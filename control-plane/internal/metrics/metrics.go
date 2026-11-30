@@ -77,6 +77,40 @@ var (
 	})
 )
 
+// InitBudgetSeries pre-initializes every known label combination of
+// the four budget counters/histograms at zero (S-323).
+//
+// client_golang omits a Vec family from /metrics while it has no
+// children, so a freshly started control-plane would expose NO budget
+// series until the first event. Alert rules such as
+// BudgetCheckErrorsSustained then cannot distinguish "no errors
+// happened" (healthy) from "the endpoint is down / never emitted"
+// (blind). Materializing the series at 0 at process start makes
+// absent() mean "scrape broken" and "== 0" mean "quiet".
+//
+// The label combinations below are the finite vocabulary actually used
+// by call sites in internal/httpapi and internal/kube (grep for
+// WithLabelValues on these metrics): source is user|platform
+// (unknown only appears on rejections when the source chain cannot be
+// resolved), rejection sites are send|wake|chokepoint, check-error
+// sites are admission|crsync. No other combinations are emitted
+// today; if new sites/sources are added, extend this list.
+func InitBudgetSeries() {
+	// Counters: Add(0) creates the child without changing its value.
+	for _, source := range []string{"user", "platform"} {
+		BudgetBlocksCreated.WithLabelValues(source).Add(0)
+		BudgetOverrunDollars.WithLabelValues(source) // histogram child exists at count=0
+	}
+	for _, source := range []string{"user", "platform", "unknown"} {
+		for _, site := range []string{"send", "wake", "chokepoint"} {
+			TurnsRejectedBudget.WithLabelValues(source, site).Add(0)
+		}
+	}
+	for _, site := range []string{"admission", "crsync"} {
+		BudgetCheckErrors.WithLabelValues(site).Add(0)
+	}
+}
+
 func init() {
 	Registry.MustRegister(
 		collectors.NewGoCollector(),
@@ -87,4 +121,5 @@ func init() {
 		BudgetOverrunDollars,
 		BudgetFanoutRemirrorDuration,
 	)
+	InitBudgetSeries()
 }

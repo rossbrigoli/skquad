@@ -54,7 +54,7 @@ func readCounter(t *testing.T, cv *prometheus.CounterVec, labels ...string) floa
 }
 
 // A confirmed-block chat send must increment
-// turns_rejected_budget_total{source="user",site="send"}.
+// turns_rejected_budget_total{site="send",source="user"}.
 func TestMetricsSendRejectionCounted(t *testing.T) {
 	handler, store := newBudgetFixture(t)
 	ctx := context.Background()
@@ -73,7 +73,7 @@ func TestMetricsSendRejectionCounted(t *testing.T) {
 }
 
 // A refused wake must increment
-// turns_rejected_budget_total{source="user",site="wake"}.
+// turns_rejected_budget_total{site="wake",source="user"}.
 func TestMetricsWakeRejectionCounted(t *testing.T) {
 	handler, store := newBudgetFixture(t)
 	ctx := context.Background()
@@ -90,7 +90,7 @@ func TestMetricsWakeRejectionCounted(t *testing.T) {
 }
 
 // A refused idle→busy transition at the chokepoint must increment
-// turns_rejected_budget_total{source="user",site="chokepoint"}; the
+// turns_rejected_budget_total{site="chokepoint",source="user"}; the
 // already-busy pass-through must NOT count.
 func TestMetricsChokepointRejectionCounted(t *testing.T) {
 	base := storage.NewMemoryStore()
@@ -170,15 +170,14 @@ func TestMetricsFanoutDurationObserved(t *testing.T) {
 }
 
 // The /metrics endpoint must serve the registry in Prometheus text
-// format and include the budget series family.
+// format and include the budget series families. S-323: the budget Vec
+// children are pre-initialized at 0 (metrics.InitBudgetSeries), so
+// every known labeled series is present WITHOUT any event having
+// touched it — no "touch one series" priming here anymore. (Values may
+// be non-zero because earlier tests in this binary emitted events; we
+// assert series presence, not the value.)
 func TestMetricsEndpointServesBudgetSeries(t *testing.T) {
-	handler, store := newBudgetFixture(t)
-	ctx := context.Background()
-	ownerID := userIDFor(t, handler, authOwner)
-	_, err := store.SetBudgetBlock(ctx, ownerID, currentBudgetPeriod(time.Now()), domain.BudgetSourceUser, true)
-	require.NoError(t, err)
-	// Touch one series so the family is present.
-	metrics.BudgetBlocksCreated.WithLabelValues(domain.BudgetSourceUser).Inc()
+	handler, _ := newBudgetFixture(t)
 
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
 	rec := httptest.NewRecorder()
@@ -186,8 +185,23 @@ func TestMetricsEndpointServesBudgetSeries(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	body, err := io.ReadAll(rec.Body)
 	require.NoError(t, err)
-	require.Contains(t, string(body), "budget_blocks_created_total")
-	require.Contains(t, string(body), "budget_check_errors_total")
-	require.Contains(t, string(body), "budget_overrun_dollars")
-	require.Contains(t, string(body), "budget_fanout_remirror_duration_seconds")
+	text := string(body)
+
+	require.Contains(t, text, "budget_fanout_remirror_duration_seconds")
+	require.Contains(t, text, "budget_overrun_dollars_count")
+
+	// Every known labeled series exists with no prior event (S-323).
+	for _, series := range []string{
+		`budget_blocks_created_total{source="user"}`,
+		`budget_blocks_created_total{source="platform"}`,
+		`turns_rejected_budget_total{site="send",source="user"}`,
+		`turns_rejected_budget_total{site="wake",source="platform"}`,
+		`turns_rejected_budget_total{site="chokepoint",source="unknown"}`,
+		`budget_check_errors_total{site="admission"}`,
+		`budget_check_errors_total{site="crsync"}`,
+		`budget_overrun_dollars_count{source="user"}`,
+		`budget_overrun_dollars_count{source="platform"}`,
+	} {
+		require.Contains(t, text, series, "series must be pre-initialized (S-323)")
+	}
 }
