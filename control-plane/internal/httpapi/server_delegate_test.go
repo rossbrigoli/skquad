@@ -160,16 +160,10 @@ func TestDelegatedTaskCompletionNotifiesRequester(t *testing.T) {
 	require.Equal(t, sent.ID, reply.CorrelationID)
 	require.Contains(t, string(reply.Payload), "Incident summarized")
 
-	// The requesting squad's owner sees the completion in the inbox.
-	var ownerInbox []domain.InboxMessage
-	doJSON(t, f.handler, http.MethodGet, "/api/v1/inbox", nil, http.StatusOK, &ownerInbox)
-	found := false
-	for _, msg := range ownerInbox {
-		if msg.TaskID == task.ID && msg.Kind == domain.InboxTaskCompleted {
-			found = true
-		}
-	}
-	require.True(t, found, "owner inbox must carry the delegated completion")
+	// The requesting squad's owner sees the completion in the inbox —
+	// exactly once. S-317: same-squad delegation used to file a second
+	// "delegated from agent" copy for the same completion.
+	assertInboxKindCount(t, f, task.ID, domain.InboxTaskCompleted, 1)
 }
 
 func TestDelegatedTaskBlockedNotifiesRequester(t *testing.T) {
@@ -186,15 +180,22 @@ func TestDelegatedTaskBlockedNotifiesRequester(t *testing.T) {
 			"summary":       "missing data source access",
 		}, http.StatusOK)
 
+	assertInboxKindCount(t, f, task.ID, domain.InboxActionRequired, 1)
+}
+
+// assertInboxKindCount asserts the owner inbox carries exactly want inbox
+// messages of the given kind for one task (S-317 duplicate-inbox guard).
+func assertInboxKindCount(t *testing.T, f *delegationFixture, taskID string, kind domain.InboxKind, want int) {
+	t.Helper()
 	var ownerInbox []domain.InboxMessage
 	doJSON(t, f.handler, http.MethodGet, "/api/v1/inbox", nil, http.StatusOK, &ownerInbox)
-	found := false
+	n := 0
 	for _, msg := range ownerInbox {
-		if msg.TaskID == task.ID && msg.Kind == domain.InboxActionRequired {
-			found = true
+		if msg.TaskID == taskID && msg.Kind == kind {
+			n++
 		}
 	}
-	require.True(t, found, "owner inbox must carry the blocked-delegation alert")
+	require.Equalf(t, want, n, "owner inbox must carry exactly %d %s message(s) for task %s", want, kind, taskID)
 }
 
 func TestNonDelegateMessagesStillQueue(t *testing.T) {
