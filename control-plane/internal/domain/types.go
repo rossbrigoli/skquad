@@ -127,6 +127,17 @@ type Agent struct {
 	// only the platform (Helm/env at the control plane) may set it.
 	StorageEnabled bool   `json:"storage_enabled"`
 	StorageSize    string `json:"storage_size,omitempty"`
+	// Flavor (S-294) selects the agent's container toolchain profile, e.g.
+	// "base" | "node-dev" | "python-dev" | "full-dev". It is chosen at
+	// creation and editable in agent settings; the control-plane config
+	// (SKQUAD_AGENT_FLAVORS, sourced from the chart's agentFlavors map)
+	// resolves it to an admin-approved image pinned by digest. Empty
+	// means the platform default flavor (DefaultAgentFlavor). A flavor
+	// change flows to the Agent CR's spec.image and the operator rolls
+	// the pod (Recreate strategy). Precedence: an explicit admin edit of
+	// the CR's spec.image wins until the next control-plane upsert
+	// re-resolves the flavor; free-form image choice is never tenant-facing.
+	Flavor string `json:"flavor,omitempty"`
 	// DeploymentName (S-156) is the deterministic Kubernetes Deployment
 	// name for the agent: skquad-<owner>-agent-<agent-name>. Computed once
 	// at creation (names are immutable) and persisted; the operator uses it

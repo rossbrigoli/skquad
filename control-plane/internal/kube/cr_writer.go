@@ -38,8 +38,13 @@ type CRWriter struct {
 	// agent.StorageSize (matches the CRD default "2Gi").
 	storageClass       string
 	defaultStorageSize string
-	token              string
-	client             *http.Client
+	// agentFlavors (S-294) resolves an agent's flavor name to its
+	// admin-approved image. A missing entry (including "base") falls
+	// back to agentImage — the platform default. The map is deployment
+	// config (SKQUAD_AGENT_FLAVORS), never tenant input.
+	agentFlavors map[string]string
+	token        string
+	client       *http.Client
 }
 
 // NewCRWriter creates a Kubernetes REST writer from config.
@@ -61,6 +66,7 @@ func NewCRWriter(cfg *config.Config) (*CRWriter, error) {
 		llmGatewayURL:      cfg.LLMGatewayURL,
 		storageClass:       strings.TrimSpace(cfg.StorageClass),
 		defaultStorageSize: strings.TrimSpace(cfg.DefaultAgentStorageSize),
+		agentFlavors:       cfg.AgentFlavors,
 		token:              strings.TrimSpace(string(token)),
 		client:             client,
 	}, nil
@@ -94,6 +100,19 @@ func (w *CRWriter) DeleteSquad(ctx context.Context, squad *domain.Squad) error {
 	return w.delete(ctx, "squads", squadCRName(squad.ID))
 }
 
+// resolveAgentImage maps an agent's flavor to its image (S-294).
+// Unknown/unset flavors (and "base") resolve to the platform default
+// agentImage, so an agent can never steer the CR toward an arbitrary
+// image: the flavor map IS the allowlist. Precedence note: an explicit
+// admin edit of the CR's spec.image wins until the next upsert rewrites
+// it from the flavor — free-form image choice stays admin-only.
+func (w *CRWriter) resolveAgentImage(flavor string) string {
+	if img, ok := w.agentFlavors[domain.NormalizeAgentFlavor(flavor)]; ok && img != "" {
+		return img
+	}
+	return w.agentImage
+}
+
 func (w *CRWriter) UpsertAgent(ctx context.Context, agent *domain.Agent, identity *domain.AgentIdentity) error {
 	spec := map[string]any{
 		"agentId":      agent.ID,
@@ -109,7 +128,7 @@ func (w *CRWriter) UpsertAgent(ctx context.Context, agent *domain.Agent, identit
 		"defaultModel":      strings.TrimSpace(agent.AIModelName),
 		"aiModelId":         agent.AIModelID,
 		"fallbackAiModelId": agent.FallbackAIModelID,
-		"image":             w.agentImage,
+		"image":             w.resolveAgentImage(agent.Flavor),
 		"permissions":       rawJSON(agent.Permissions, []any{}),
 		"idleTimeout":       fmt.Sprintf("%ds", agent.IdleTimeoutSec),
 		// S-178: per-agent reasoning effort; the operator injects it as
