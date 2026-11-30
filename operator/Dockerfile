@@ -9,7 +9,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/skquad-operator ./cmd/manager
 
-FROM alpine:3.20
+FROM alpine:3.22
 RUN apk add --no-cache ca-certificates \
     && adduser -D -H -u 65532 skquad
 COPY --from=build /out/skquad-operator /usr/local/bin/skquad-operator

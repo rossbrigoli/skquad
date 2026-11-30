@@ -16,7 +16,7 @@ COPY control-plane /src/control-plane
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/skquad-api ./cmd/api \
  && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/embed-backfill ./cmd/embed-backfill
 
-FROM alpine:3.20
+FROM alpine:3.22
 RUN apk add --no-cache ca-certificates \
     && adduser -D -H -u 65532 skquad
 COPY --from=build /out/skquad-api /usr/local/bin/skquad-api
