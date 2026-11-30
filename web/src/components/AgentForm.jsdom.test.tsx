@@ -121,6 +121,8 @@ describe("AgentFormModal create mode", () => {
         storage_enabled: false,
         storage_size: "",
         ai_model_id: "m1",
+        // S-294: create payloads always carry the flavor name (base default).
+        flavor: "base",
       }),
     );
   });
@@ -235,5 +237,48 @@ describe("AgentFormModal edit mode", () => {
       />,
     );
     expect(screen.getByText("approaching the soft warning threshold")).toBeInTheDocument();
+  });
+});
+
+// S-294: flavor picker — defaults to base, lists the deployment's
+// allowed flavors, and submits the flavor NAME with the create payload.
+describe("AgentFormModal flavor picker (S-294)", () => {
+  it("defaults to base and submits the selected flavor name", async () => {
+    const onSubmit = renderCreate();
+    await userEvent.type(screen.getByPlaceholderText("e.g. coder-1"), "coder-1");
+    await userEvent.selectOptions(screen.getByLabelText(/Primary model/), "m1");
+    const flavor = screen.getByLabelText("Agent flavor");
+    expect(flavor).toHaveValue("base");
+    expect(screen.getByRole("button", { name: "Create" })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ flavor: "base" })),
+    );
+  });
+
+  it("renders configured flavors and passes the choice through", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(
+      <AgentFormModal
+        title="New Agent"
+        submitLabel="Create"
+        models={MODELS}
+        flavors={[
+          { name: "base", default: true },
+          { name: "node-dev", image: "img@sha256:aa" },
+        ]}
+        onSubmit={onSubmit}
+        onClose={() => undefined}
+      />,
+    );
+    await userEvent.type(screen.getByPlaceholderText("e.g. coder-1"), "coder-1");
+    await userEvent.selectOptions(screen.getByLabelText(/Primary model/), "m1");
+    const flavor = screen.getByLabelText("Agent flavor");
+    await userEvent.selectOptions(flavor, "node-dev");
+    expect(screen.getByRole("option", { name: "Node Dev" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ flavor: "node-dev" })),
+    );
   });
 });

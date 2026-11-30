@@ -62,6 +62,14 @@ import { apiUploadImage } from "../../../../../lib/api";
 import { agentStatus } from "../../../../../lib/status";
 import { THINKING_LEVELS, resolveThinkingLevel, thinkingLevelLabel, type ThinkingLevel } from "../../../../../lib/thinking";
 import {
+  agentFlavorOf,
+  flavorLabel,
+  flavorRebuildNote,
+  parseAgentFlavors,
+  type AgentFlavor,
+  type AgentFlavorsPayload,
+} from "../../../../../lib/agentFlavors";
+import {
   fetchSlashCommands,
   filterSlashCommands,
   LEGACY_COMPOSER_COMMANDS,
@@ -689,6 +697,8 @@ export default function AgentProfilePage() {
   const [thinkingBusy, setThinkingBusy] = useState(false);
   // S-178: resolve the agent's bound model for the composer's model chip.
   const myModels = useApi<AIModel[]>("/models/me", 60000);
+  // S-294: selectable flavors for the Configuration tab's flavor picker.
+  const flavorOptions = useApi<AgentFlavorsPayload>("/agent-flavors");
 
   async function saveThinkingLevel(level: ThinkingLevel) {
     setThinkingBusy(true);
@@ -798,6 +808,7 @@ export default function AgentProfilePage() {
             agent={agent}
             token={token}
             squadId={squadId}
+            flavors={parseAgentFlavors(flavorOptions.data)}
             grants={resourceGrants}
             activityEntries={agentActivity}
             identityBusy={identityBusy}
@@ -888,6 +899,8 @@ function isAgentConfigDirty(
     selfApproveInitial: boolean | null;
     turnBudget: string;
     turnBudgetInitial: string;
+    flavor: string;
+    flavorInitial: string;
   },
 ): boolean {
   return (
@@ -899,7 +912,8 @@ function isAgentConfigDirty(
     v.primary !== (agent.ai_model_id ?? "") ||
     v.fallback !== (agent.fallback_ai_model_id ?? "") ||
     v.selfApprove !== v.selfApproveInitial ||
-    v.turnBudget !== v.turnBudgetInitial
+    v.turnBudget !== v.turnBudgetInitial ||
+    v.flavor !== v.flavorInitial
   );
 }
 
@@ -907,6 +921,7 @@ function AgentConfigPane({
   agent,
   token,
   squadId,
+  flavors,
   grants,
   activityEntries,
   identityBusy,
@@ -921,6 +936,7 @@ function AgentConfigPane({
   readonly agent: Agent;
   readonly token: string;
   readonly squadId: string;
+  readonly flavors: AgentFlavor[];
   readonly grants: AgentPermission[];
   readonly activityEntries: AuditEntry[];
   readonly identityBusy: boolean;
@@ -951,6 +967,10 @@ function AgentConfigPane({
   // platform default (128); 1..512 = explicit per-agent override.
   const turnBudgetInitial = agent.task_subagent_max_turns ? String(agent.task_subagent_max_turns) : "";
   const [turnBudget, setTurnBudget] = useState(turnBudgetInitial);
+  // S-294: flavor picker. Name only; saving a change re-resolves the CR
+  // image and the operator rolls the pod (the save note says so).
+  const flavorInitial = agentFlavorOf(agent);
+  const [flavor, setFlavor] = useState(flavorInitial);
   const [promptBlocked, setPromptBlocked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -972,6 +992,8 @@ function AgentConfigPane({
     selfApproveInitial,
     turnBudget,
     turnBudgetInitial,
+    flavor,
+    flavorInitial,
   });
 
   async function saveAll() {
@@ -990,6 +1012,9 @@ function AgentConfigPane({
         storage_size: storageEnabled ? storageSize.trim() : "",
         ai_model_id: binding.ai_model_id,
         fallback_ai_model_id: binding.fallback_ai_model_id,
+        // S-294: always send the flavor name — sending the current value
+        // is a no-op server-side, and a change re-resolves the image.
+        flavor,
       };
       // S-291: only send the override when it changed — an unchanged
       // field stays out of the PATCH so "inherit" never clobbers a
@@ -1004,7 +1029,8 @@ function AgentConfigPane({
         body.task_subagent_max_turns = turnBudget.trim() === "" ? null : Number(turnBudget.trim());
       }
       await apiPatch(`/agents/${agent.id}`, token, body);
-      setSavedNote("Configuration saved.");
+      const rebuildNote = flavorRebuildNote(agent.flavor ?? "", flavor);
+      setSavedNote(rebuildNote ? `Configuration saved. ${rebuildNote}` : "Configuration saved.");
       onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : "save failed");
@@ -1049,6 +1075,29 @@ function AgentConfigPane({
               inputMode="numeric"
               placeholder="Platform default (15 min)"
             />
+          </label>
+          {/* S-294: toolchain flavor. Changing it rebuilds the agent pod
+              with the flavor's image; the list is the deployment's
+              allowlist (chart agentFlavors). */}
+          <label className="field">
+            <span>Flavor (toolchain)</span>
+            <select
+              aria-label="Agent flavor"
+              value={flavor}
+              onChange={(e) => {
+                setFlavor(e.target.value);
+                setSavedNote("");
+              }}
+            >
+              {(flavors.length ? flavors : [{ name: flavor }]).map((f) => (
+                <option key={f.name} value={f.name}>
+                  {flavorLabel(f)}
+                </option>
+              ))}
+            </select>
+            <span className="field-hint">
+              Container toolchain profile. Saving a change rebuilds the agent pod with the new image.
+            </span>
           </label>
           {/* S-298: per-agent task-subagent turn budget. */}
           <label className="field">

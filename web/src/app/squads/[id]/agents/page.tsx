@@ -13,6 +13,7 @@ import { useAuth } from "../../../../lib/auth";
 import { apiPost } from "../../../../lib/api";
 import { agentStatus } from "../../../../lib/status";
 import { findModelById, modelLabel } from "../../../../lib/agentLlm";
+import { parseAgentFlavors, type AgentFlavorsPayload } from "../../../../lib/agentFlavors";
 import type { AIModel } from "../../../../lib/aimodels";
 import type { Agent } from "../../../../lib/api";
 
@@ -29,6 +30,9 @@ export default function SquadAgentsPage() {
   const { token } = useAuth();
   const agents = useApi<Agent[]>(`/squads/${squadId}/agents`, 15000);
   const myModels = useApi<AIModel[]>("/models/me", 60000);
+  // S-294: selectable flavors for the create dialog (base-only fallback
+  // until the endpoint answers).
+  const flavors = useApi<AgentFlavorsPayload>("/agent-flavors");
   const [creating, setCreating] = useState(false);
   const items = agents.data || [];
 
@@ -73,6 +77,7 @@ export default function SquadAgentsPage() {
             submitLabel="Create agent"
             models={myModels.data ?? []}
             modelsLoading={myModels.loading}
+            flavors={parseAgentFlavors(flavors.data)}
             onClose={() => setCreating(false)}
             onSubmit={async (values) => {
               await apiPost<Agent>(`/squads/${squadId}/agents`, token, values);

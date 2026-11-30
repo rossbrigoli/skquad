@@ -90,6 +90,11 @@ spec:
               value: {{ .Release.Namespace | quote }}
             - name: SKQUAD_AGENT_IMAGE
               value: {{ printf "%s:%s" .Values.image.agentRuntime.repository .Values.image.agentRuntime.tag | quote }}
+            # S-294: flavor name -> image map (JSON). The control plane
+            # validates agent flavor choices against this map and writes
+            # the resolved image into the Agent CR. {} = base only.
+            - name: SKQUAD_AGENT_FLAVORS
+              value: {{ .Values.agentFlavors | default dict | toJson | quote }}
             # Agent workspace storage front-door (S-138): default size, per-agent
             # max, and the platform-only storageClass ("" = cluster default).
             - name: SKQUAD_DEFAULT_AGENT_STORAGE_SIZE

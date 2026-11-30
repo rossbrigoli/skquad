@@ -804,6 +804,9 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 			r.Get(routeAgent, s.getAgent)
 			r.Patch(routeAgent, s.updateAgent)
 			r.Delete(routeAgent, s.deleteAgent)
+			// S-294: the selectable agent flavors (name + resolved image) for
+			// the create dialog and the Configuration tab.
+			r.Get("/agent-flavors", s.listAgentFlavors)
 			r.Post("/agents/{agentID}/chat", s.createAgentChatMessage)
 			r.Get("/agents/{agentID}/chat", s.listAgentChatMessages)
 			// S-175: stop button — cancel the agent's in-flight chat turn.
@@ -2886,6 +2889,11 @@ type createAgentRequest struct {
 	// created unbound; identity can be provisioned later from the
 	// agent screen once a model is bound.
 	AIModelID string `json:"ai_model_id"`
+	// Flavor (S-294): toolchain profile name, validated against the
+	// configured flavor map. Empty/absent = "base" (platform default
+	// agent image). Free-form image choice is NOT accepted here — the
+	// flavor name is the tenant-facing surface.
+	Flavor string `json:"flavor"`
 	// S-298: optional per-agent task-subagent turn budget at creation.
 	// Tri-state via raw JSON: absent/null = no override (platform
 	// default 128 applies), integer 1..512 = per-agent override.
@@ -2969,6 +2977,14 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// S-294: resolve the flavor BEFORE creating the row — an unknown
+	// flavor must not produce a half-born agent (same rule as the model).
+	agentFlavor, err := s.resolveAgentFlavor(req.Flavor)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+
 	agent := &domain.Agent{
 		SquadID:        squad.ID,
 		Name:           req.Name,
@@ -2980,6 +2996,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		StorageEnabled: storageEnabled,
 		StorageSize:    storageSize,
 		AIModelID:      requestedModel,
+		Flavor:         agentFlavor,
 		// S-156: deterministic K8s Deployment name, fixed at creation.
 		DeploymentName: agentDeploymentNameFor(ownerSlug(owner), req.Name),
 		// S-298: nil = inherit the platform default (128).
@@ -3119,6 +3136,10 @@ type updateAgentRequest struct {
 	// ThinkingLevel (S-178). Pointer semantics: nil = leave unchanged,
 	// "" = unset (provider default), one of low|medium|high = set.
 	ThinkingLevel *string `json:"thinking_level"`
+	// Flavor (S-294). Pointer semantics: nil = leave unchanged, "" = back
+	// to the default "base", a known name = switch profile. Changing it
+	// re-resolves the Agent CR image; the operator rolls the pod.
+	Flavor *string `json:"flavor"`
 	// SelfApproveAllowed (S-291, ADR-0016 D2). Tri-state via raw JSON:
 	// field absent = leave unchanged, null = clear the per-agent override
 	// (inherit the squad's self_approve_default), true/false = set the
@@ -3159,6 +3180,13 @@ func (s *Server) applyAgentScalarUpdates(agent *domain.Agent, req updateAgentReq
 	}
 	if err := applyThinkingLevelUpdate(agent, req.ThinkingLevel); err != nil {
 		return err
+	}
+	if req.Flavor != nil {
+		flavor, err := s.resolveAgentFlavor(*req.Flavor)
+		if err != nil {
+			return err
+		}
+		agent.Flavor = flavor
 	}
 	if err := applySelfApproveUpdate(agent, req.SelfApproveAllowed); err != nil {
 		return err

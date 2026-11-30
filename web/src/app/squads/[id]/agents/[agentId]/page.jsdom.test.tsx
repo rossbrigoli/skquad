@@ -765,6 +765,8 @@ describe("configuration tab", () => {
       storage_size: "2Gi",
       ai_model_id: "m1",
       fallback_ai_model_id: "m2",
+      // S-294: the Configuration form always sends the flavor name.
+      flavor: "base",
     });
     expect(env.refreshes).toContain("/agents/ag1/permissions");
   });
@@ -1286,6 +1288,7 @@ describe("branch coverage extras 2", () => {
       storage_size: "",
       ai_model_id: "m1",
       fallback_ai_model_id: "",
+      flavor: "base",
     });
   });
 

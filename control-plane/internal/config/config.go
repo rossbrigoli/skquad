@@ -2,6 +2,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -135,6 +136,15 @@ type Config struct {
 	MaxAgentStorage         string // SKQUAD_MAX_AGENT_STORAGE (default "10Gi")
 	StorageClass            string // SKQUAD_STORAGE_CLASS ("" = cluster default, omitted from PVC)
 
+	// AgentFlavors (S-294) maps a flavor NAME to the admin-approved image
+	// ref (pin by digest) written into the Agent CR when an agent selects
+	// that flavor. SKQUAD_AGENT_FLAVORS is a JSON object, e.g.
+	// {"node-dev":"ghcr.io/acme/agent-node@sha256:..."}. The "base"
+	// flavor needs no entry: it always resolves to AgentImage. The map is
+	// ALSO the tenant-facing allowlist — an agent may only select a
+	// flavor listed here (plus "base").
+	AgentFlavors map[string]string // SKQUAD_AGENT_FLAVORS (JSON, default {})
+
 	// Component versions (S-130 About page). The Helm chart supplies these
 	// from the image tags it actually deploys, so the About page reflects
 	// the running release. "unknown" when unset (e.g. bare `go run`).
@@ -150,6 +160,10 @@ type Config struct {
 
 // Load reads configuration from the environment, applying defaults.
 func Load() (*Config, error) {
+	agentFlavors, err := parseAgentFlavors(os.Getenv("SKQUAD_AGENT_FLAVORS"))
+	if err != nil {
+		return nil, err
+	}
 	c := &Config{
 		Addr:                      envOr("SKQUAD_ADDR", ":8080"),
 		AuthMode:                  AuthMode(envOr("SKQUAD_AUTH_MODE", string(AuthDev))),
@@ -203,6 +217,7 @@ func Load() (*Config, error) {
 		DefaultAgentStorageSize:   envOr("SKQUAD_DEFAULT_AGENT_STORAGE_SIZE", "2Gi"),
 		MaxAgentStorage:           envOr("SKQUAD_MAX_AGENT_STORAGE", "10Gi"),
 		StorageClass:              strings.TrimSpace(os.Getenv("SKQUAD_STORAGE_CLASS")),
+		AgentFlavors:              agentFlavors,
 		APIServerVersion:          envOr("SKQUAD_VERSION", "unknown"),
 		OperatorVersion:           envOr("SKQUAD_OPERATOR_VERSION", "unknown"),
 		AgentRuntimeVersion:       envOr("SKQUAD_AGENT_RUNTIME_VERSION", "unknown"),
@@ -240,6 +255,44 @@ func (c *Config) validate() error {
 		return fmt.Errorf("config: SKQUAD_MAX_AGENT_STORAGE: %w", err)
 	}
 	return nil
+}
+
+// parseAgentFlavors reads the S-294 flavor→image map from a JSON env
+// value. Empty/"{}" means "no extra flavors": every agent resolves to
+// the base flavor's default image. Keys must be valid flavor names and
+// values non-empty image refs; anything else fails the config load
+// (fail closed at boot rather than at agent-create time).
+func parseAgentFlavors(raw string) (map[string]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	var parsed map[string]string
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return nil, fmt.Errorf("config: SKQUAD_AGENT_FLAVORS must be a JSON object of flavorName=image: %w", err)
+	}
+	out := make(map[string]string, len(parsed))
+	for name, image := range parsed {
+		norm := domain.NormalizeAgentFlavor(name)
+		if !domain.IsValidAgentFlavorName(norm) {
+			return nil, fmt.Errorf("config: SKQUAD_AGENT_FLAVORS: invalid flavor name %q (want lowercase letters, digits and inner hyphens)", name)
+		}
+		if norm == domain.DefaultAgentFlavor {
+			// base is reserved: it always means SKQUAD_AGENT_IMAGE so the
+			// chart cannot silently fork the default image from the base
+			// flavor. Drop the entry (with no error) to stay forgiving.
+			continue
+		}
+		image = strings.TrimSpace(image)
+		if image == "" {
+			return nil, fmt.Errorf("config: SKQUAD_AGENT_FLAVORS: flavor %q has an empty image", norm)
+		}
+		out[norm] = image
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
 }
 
 func envOr(key, def string) string {

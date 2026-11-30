@@ -10,6 +10,12 @@ import type { Agent } from "../lib/api";
 import type { AIModel } from "../lib/aimodels";
 import { modelLabel } from "../lib/agentLlm";
 import {
+  FALLBACK_AGENT_FLAVORS,
+  agentFlavorOf,
+  flavorLabel,
+  type AgentFlavor,
+} from "../lib/agentFlavors";
+import {
   DEFAULT_AGENT_STORAGE_SIZE,
   STORAGE_PRESETS,
   isValidStorageSize,
@@ -34,6 +40,8 @@ export type AgentFormValues = {
   storage_enabled: boolean;
   storage_size: string;
   ai_model_id: string;
+  // S-294: toolchain flavor name; "base" = the platform default image.
+  flavor: string;
 };
 
 export function AgentFormModal({
@@ -42,6 +50,7 @@ export function AgentFormModal({
   submitLabel,
   models,
   modelsLoading,
+  flavors,
   onSubmit,
   onClose,
 }: {
@@ -50,11 +59,14 @@ export function AgentFormModal({
   readonly submitLabel: string;
   readonly models?: AIModel[];
   readonly modelsLoading?: boolean;
+  readonly flavors?: AgentFlavor[];
   readonly onSubmit: (values: AgentFormValues) => Promise<void>;
   readonly onClose: () => void;
 }) {
   const [name, setName] = useState(initial?.name ?? "");
   const [aiModelId, setAiModelId] = useState(initial?.ai_model_id ?? "");
+  // S-294: flavor picker — name only; the server resolves the image.
+  const [flavor, setFlavor] = useState(agentFlavorOf(initial));
   // S-156: names are immutable after creation (K8s namespace/deployment
   // names are derived from them). Edit mode renders the name read-only.
   const nameLocked = Boolean(initial?.name);
@@ -90,7 +102,7 @@ export function AgentFormModal({
           setBusy(true);
           setError("");
           try {
-            await onSubmit(buildAgentFormValues({ name, role, systemPrompt, idleTimeout, storageEnabled, storageSize, aiModelId }));
+            await onSubmit(buildAgentFormValues({ name, role, systemPrompt, idleTimeout, storageEnabled, storageSize, aiModelId, flavor }));
           } catch (err) {
             setError(submitErrorMessage(err));
             setBusy(false);
@@ -127,6 +139,23 @@ export function AgentFormModal({
             />
           </label>
         </div>
+        {/* S-294: selectable toolchain flavor. The dropdown lists the
+            flavors this deployment allows (chart agentFlavors); "base"
+            is the platform default agent image. */}
+        <label className="field">
+          <span>Flavor (toolchain)</span>
+          <select aria-label="Agent flavor" value={flavor} onChange={(e) => setFlavor(e.target.value)}>
+            {(flavors?.length ? flavors : FALLBACK_AGENT_FLAVORS).map((f) => (
+              <option key={f.name} value={f.name}>
+                {flavorLabel(f)}
+              </option>
+            ))}
+          </select>
+          <span className="field-hint">
+            Container toolchain profile for the agent pod. Changing it later rebuilds the agent
+            with the new image; available flavors are managed by your platform admin.
+          </span>
+        </label>
         {!initial?.name ? (
           <PromptTemplatePicker
             target="agent"
@@ -294,6 +323,7 @@ function buildAgentFormValues({
   storageEnabled,
   storageSize,
   aiModelId,
+  flavor,
 }: {
   readonly name: string;
   readonly role: string;
@@ -302,6 +332,7 @@ function buildAgentFormValues({
   readonly storageEnabled: boolean;
   readonly storageSize: string;
   readonly aiModelId: string;
+  readonly flavor: string;
 }): AgentFormValues {
   return {
     name: name.trim(),
@@ -311,5 +342,6 @@ function buildAgentFormValues({
     storage_enabled: storageEnabled,
     storage_size: storageEnabled ? storageSize.trim() : "",
     ai_model_id: aiModelId,
+    flavor,
   };
 }

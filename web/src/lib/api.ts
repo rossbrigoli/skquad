@@ -84,6 +84,11 @@ export type Agent = {
   // and intentionally absent from the tenant-facing surface.
   storage_enabled?: boolean;
   storage_size?: string;
+  // S-294: toolchain flavor name ("base", "node-dev", ...). Chosen at
+  // creation, editable on the Configuration tab; the control plane
+  // resolves it to an admin-approved image and the operator rolls the
+  // pod on change. Absent (pre-S-294 payloads) means "base".
+  flavor?: string;
   status?: string;
   // S-242: AI model name + current/last task shown on the reusable
   // agent tile. Optional: absent payloads simply hide those lines.

@@ -119,6 +119,22 @@ postgres:
 observability:
   enabled: false   # toggle Prometheus metrics (see docs/observability-metering.md)
 
+# S-294: agent flavors — named toolchain profiles users pick at agent
+# creation / in agent settings. This map IS the tenant-facing allowlist:
+# an agent may only select a flavor listed here (plus the implicit
+# "base"). Values are full image refs and MUST be pinned by digest in
+# production (repo:tag is accepted but defeats the pinning intent).
+# "base" is reserved and needs no entry: it always resolves to
+# image.agentRuntime above. Flavor images must be built FROM the
+# agent-runtime image (they carry the skquad runtime, not stock
+# upstream images) — see docs/adr/0018-agent-flavors.md.
+# Example (digests are placeholders — confirm before production use):
+#   agentFlavors:
+#     node-dev: "ghcr.io/rossbrigoli/skquad-agent-node-dev@sha256:<digest>"
+#     python-dev: "ghcr.io/rossbrigoli/skquad-agent-python-dev@sha256:<digest>"
+#     full-dev: "ghcr.io/rossbrigoli/skquad-agent-full-dev@sha256:<digest>"
+agentFlavors: {}
+
 agent:
   # S-183: scale to zero only after 15 minutes of no agent activity.
   # This is the deploy-time fallback; the live value is the platform
