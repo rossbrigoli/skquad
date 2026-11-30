@@ -3587,6 +3587,14 @@ func (s *Server) notifyDelegationResult(ctx context.Context, task *domain.Task, 
 	}); err == nil {
 		_ = s.syncAgentStatusFromPendingWork(ctx, source.ID)
 	}
+	// S-317: the completion path already filed one task_completed inbox
+	// message for the task squad's owner. When the requesting squad has
+	// the same inbox recipient (same squad, or different squads sharing
+	// one owner) the delegation copy would be a second message for the
+	// same event — skip it. The agent-facing reply above still flows.
+	if s.sameInboxOwner(ctx, source.SquadID, task.SquadID) {
+		return
+	}
 	delegSubject, delegBody := taskNotifySubjectBody(task, completingAgent.Name, status, summary)
 	s.notifySquadOwnerRich(ctx, ownerNotification{
 		SquadID:     source.SquadID,
@@ -3599,6 +3607,26 @@ func (s *Server) notifyDelegationResult(ctx context.Context, task *domain.Task, 
 	})
 }
 
+// sameInboxOwner reports whether two squads deliver inbox messages to the
+// same human recipient (S-317). Inbox is keyed by user, not squad, so two
+// squads with one owner would otherwise each file a message for a single
+// task event. An unresolvable squad or empty owner counts as distinct —
+// a missed duplicate is safer than a dropped notification.
+func (s *Server) sameInboxOwner(ctx context.Context, squadID, otherSquadID string) bool {
+	if squadID == otherSquadID {
+		return true
+	}
+	a, err := s.store.GetSquad(ctx, squadID)
+	if err != nil || a.OwnerID == "" {
+		return false
+	}
+	b, err := s.store.GetSquad(ctx, otherSquadID)
+	if err != nil || b.OwnerID == "" {
+		return false
+	}
+	return a.OwnerID == b.OwnerID
+}
+
 // notifyDelegationBlocked informs the requesting squad's owner when a
 // delegated task is blocked. Best-effort.
 func (s *Server) notifyDelegationBlocked(ctx context.Context, task *domain.Task, blockingAgent *domain.Agent) {
@@ -3607,6 +3635,11 @@ func (s *Server) notifyDelegationBlocked(ctx context.Context, task *domain.Task,
 	}
 	source, err := s.store.GetAgent(ctx, task.CreatedByID)
 	if err != nil || source.ID == blockingAgent.ID {
+		return
+	}
+	// S-317: same dedupe as the completion path — the block handler
+	// already notified the task squad's owner.
+	if s.sameInboxOwner(ctx, source.SquadID, task.SquadID) {
 		return
 	}
 	delegSubject, delegBody := taskNotifySubjectBody(task, blockingAgent.Name, string(domain.TaskBlocked), task.Result)
