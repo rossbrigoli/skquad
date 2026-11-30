@@ -129,6 +129,13 @@ Emitted from `control-plane/internal/metrics` (registry served at
 | `budget_overrun_dollars` | `source` (histogram) | Accepted overrun at block creation. |
 | `budget_fanout_remirror_duration_seconds` | — (histogram) | Block/resume CR fan-out drain (`remirrorUserAgents`). |
 
+All four budget counter/histogram series above are pre-initialized to
+`0` at process start (`metrics.InitBudgetSeries`, S-323): empty Vec
+families are dropped from `/metrics` by client_golang, so without this
+an alert rule could not distinguish "no errors" (series == 0) from
+"endpoint down" (series absent). With pre-initialization, `absent()`
+in alert rules means "scrape broken", `== 0` means "quiet".
+
 Verification-failure rejections are counted in
 `budget_check_errors_total`, not `turns_rejected_budget_total` — a
 turn refused by an outage is an error signal, not a budget signal.
