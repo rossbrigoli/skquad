@@ -436,17 +436,6 @@ missing refs on the task card).
 | `SKQUAD_WORKSPACES_DIR` | Root for mounted workspace tokens. Default `/var/run/skquad/workspaces`. |
 | `SKQUAD_WORKSPACE_BASE` | Local checkout root for task work. |
 
-### CI branch linkage (S-328)
-
-An agent that builds on a branch outside the managed workspace flow (for
-example a delegated task that names a branch in its description) should
-declare the linkage so CI results route back to the task:
-`PUT /api/v1/agents/me/tasks/{id}/ci-link` with `{"repo":
-"<owner>/<repo>", "branch": "<branch>"}` (assignee-only; re-linking
-replaces). When a GitHub PR run on that branch completes, the CI feedback
-hook comments the outcome (failing jobs + run URL, or green) onto the
-task thread — see `docs/ci-cd.md` § CI Feedback Hook.
-
 ---
 
 ## 14. Open Points

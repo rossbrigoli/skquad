@@ -151,17 +151,6 @@ spec:
                   name: {{ .Values.apiServer.search.secretName | default "skquad-search-keys" | quote }}
                   key: perplexity-api-key
                   optional: true
-            # S-328 (PARITY-P3): CI feedback hook bearer. Optional so a
-            # deployment without the hook keeps booting; the endpoint
-            # answers 503 until a token is wired in.
-            {{- if .Values.apiServer.ciHookTokenSecret.name }}
-            - name: SKQUAD_CI_HOOK_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.apiServer.ciHookTokenSecret.name | quote }}
-                  key: {{ .Values.apiServer.ciHookTokenSecret.key | default "token" | quote }}
-                  optional: true
-            {{- end }}
             - name: SKQUAD_DEFAULT_IDLE_TIMEOUT
               value: {{ .Values.agent.idleTimeout | quote }}
             {{- if .Values.apiServer.databaseUrlSecret.name }}

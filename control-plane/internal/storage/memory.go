@@ -53,11 +53,6 @@ type MemoryStore struct {
 	wakeLatencyKey  map[string]string // agent|containerStart -> wake event id
 	auditLog        map[string]*domain.AuditEntry
 	tasks           map[string]*domain.Task
-	// ciLinks (S-328): "repo|branch" -> task CI branch link (mirrors the
-	// Postgres task_ci_links table, migration 0072). One link per task,
-	// one task per (repo, branch).
-	ciLinks       map[string]*domain.TaskCILink
-	ciLinkByTask  map[string]string // taskID -> "repo|branch"
 	// taskDeps (S-278): taskID -> set of depends-on task IDs.
 	taskDeps    map[string]map[string]bool
 	taskExecs   map[string]*domain.TaskExecution
@@ -145,8 +140,6 @@ func NewMemoryStore() *MemoryStore {
 		tasks:               map[string]*domain.Task{},
 		scheduledJobs:       map[string]*domain.ScheduledJob{},
 		taskDeps:            map[string]map[string]bool{},
-		ciLinks:             map[string]*domain.TaskCILink{},
-		ciLinkByTask:        map[string]string{},
 		taskExecs:           map[string]*domain.TaskExecution{},
 		agentMemory:         map[string]*domain.AgentMemory{},
 		messages:            map[string]*domain.Message{},
@@ -1797,12 +1790,6 @@ func (m *MemoryStore) DeleteTask(ctx context.Context, id string) error {
 	delete(m.taskDeps, id)
 	for _, deps := range m.taskDeps {
 		delete(deps, id)
-	}
-	// S-328 cascade: drop the task's CI branch link (mirrors ON DELETE
-	// CASCADE on task_ci_links).
-	if oldKey, ok := m.ciLinkByTask[id]; ok {
-		delete(m.ciLinks, oldKey)
-		delete(m.ciLinkByTask, id)
 	}
 	m.drainPendingAuditsLocked(ctx, id)
 	return nil
