@@ -22,3 +22,9 @@ skquad-git-credential = "skquad_runtime.git_credential:main"
 [build-system]
 requires = ["setuptools>=83.0.0"]  # PYSEC-2026-3447 / GHSA-h35f-9h28-mq5c: <83 sdist NFD-exclusion bypass
 build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+# S-326: agent-runtime/flavors/ holds flavor Dockerfiles, not Python.
+# Flat-layout auto-discovery would see two top-level packages
+# (flavors, skquad_runtime) and fail `pip install .` — pin the set.
+packages = ["skquad_runtime"]

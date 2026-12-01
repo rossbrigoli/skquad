@@ -250,3 +250,53 @@ jobs:
             SKQUAD_COMMIT=${{ needs.version.outputs.commit }}
             ${{ matrix.extra_build_args }}
           cache-from: type=gha,scope=${{ matrix.component }}
+
+  # S-326 (PARITY-P1b): "full" agent flavor image (base runtime + Node 22
+  # LTS/npm + Go). A separate job — not a matrix entry — because its FROM
+  # must reference the skquad-agent-runtime image of the SAME release
+  # version, and matrix jobs build in parallel with no ordering.
+  # Chart agentFlavors entries pin the published digest (ADR-0018).
+  build-flavor-full:
+    name: Build agent-full flavor image
+    needs: [gate, version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ env.GHCR_NAMESPACE }}/skquad-agent-full
+          tags: |
+            type=sha,prefix=sha-
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=${{ needs.version.outputs.version }}
+            type=raw,value=${{ needs.version.outputs.version_series }}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Login to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish GHCR image
+        uses: docker/build-push-action@v7
+        with:
+          context: agent-runtime/flavors/full
+          file: agent-runtime/flavors/full/Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            BASE_IMAGE=ghcr.io/${{ env.GHCR_NAMESPACE }}/skquad-agent-runtime:${{ needs.version.outputs.version }}
+          cache-from: type=gha,scope=agent-full
+          cache-to: type=gha,mode=max,scope=agent-full
