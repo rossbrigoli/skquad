@@ -769,6 +769,7 @@ jobs:
             const IGNORE = [
               "GHSA-vfj7-8cjw-p6xm", // braces, unpatched (S-217)
               "GHSA-fc5q-39xc-vjpf", // picomatch, unpatched (added 2026-11-18, GO-2026-6859 CI pass)
+              "GHSA-ghv9-86vm-4v8m", // cross-spawn, unpatched (added 2026-12-01, GHSA-ghv9-86vm-4v8m)
             ];
             const bad = [];
             for (const v of Object.values(a.vulnerabilities || {})) {
