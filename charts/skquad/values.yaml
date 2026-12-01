@@ -128,11 +128,12 @@ observability:
 # image.agentRuntime above. Flavor images must be built FROM the
 # agent-runtime image (they carry the skquad runtime, not stock
 # upstream images) — see docs/adr/0018-agent-flavors.md.
-# Example (digests are placeholders — confirm before production use):
+# Published flavor images (built by .github/workflows/images.yml):
+#   full — base runtime + Node 22 LTS/npm + Go (S-326):
+#          ghcr.io/rossbrigoli/skquad-agent-full
+# Example (digest is a placeholder — pin the real one before production):
 #   agentFlavors:
-#     node-dev: "ghcr.io/rossbrigoli/skquad-agent-node-dev@sha256:<digest>"
-#     python-dev: "ghcr.io/rossbrigoli/skquad-agent-python-dev@sha256:<digest>"
-#     full-dev: "ghcr.io/rossbrigoli/skquad-agent-full-dev@sha256:<digest>"
+#     full: "ghcr.io/rossbrigoli/skquad-agent-full@sha256:<digest>"
 agentFlavors: {}
 
 agent:
