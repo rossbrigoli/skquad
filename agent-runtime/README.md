@@ -72,3 +72,37 @@ Automatic registry package installation, semantic memory search, and artifact
 persistence are still upcoming slices. Inbox handler failures are reported back
 to the control plane so messages can retry, expire, or move to the dead-letter
 state.
+
+### Git access and the credential helper
+
+The runtime image (S-T6) supports plain `git clone/fetch/push` against
+the tool-gateway's git proxy, authenticated as the agent itself:
+
+- **git is installed in the image.** The `python:3.11-slim` base image
+  gets `git` and `ca-certificates` via `apt-get install
+  --no-install-recommends` (see `Dockerfile`).
+- **A global credential helper is configured in the image.** The
+  Dockerfile writes `credential.helper = skquad-git-credential` into
+  the `skquad` user's `~/.gitconfig`, so every git invocation in the
+  pod uses it. The helper is the `skquad-git-credential` console script
+  over `skquad_runtime/git_credential.py`.
+- **The helper answers only for the tool-gateway host.** On a git
+  credential request (`get`), it compares the request's `host` against
+  the host (and optional port) parsed from `SKQUAD_TOOL_GATEWAY_URL`
+  (normalising default `:80`/`:443` both ways) and stays silent for any
+  other host, or when identity material is missing. When it does
+  answer, it presents `username = SKQUAD_AGENT_ID` and
+  `password = <agent credential>`, with the credential read at call
+  time from `SKQUAD_AGENT_CREDENTIAL_PATH` (default
+  `/var/run/skquad/credentials/agent`; the operator points it at the
+  mounted credential file that `rest_call` also sends as its bearer
+  token). Nothing is ever written to
+  disk: the credential is emitted only on the stdout pipe git reads
+  from, and `store`/`erase` are deliberately no-ops so git never
+  persists anything.
+- **The gateway does the rest.** The tool-gateway authenticates the
+  agent identity against the control-plane-delivered credential hash,
+  enforces the agent's git grant (`repos_allow`, `allow_push`), and
+  injects the real upstream PAT server-side. The upstream credential
+  never exists in the pod — agents only ever see their own gateway
+  credential, and only via this helper.
