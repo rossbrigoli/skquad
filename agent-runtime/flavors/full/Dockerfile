@@ -13,20 +13,24 @@
 # release version (the flavor build runs after the matrix build).
 # The default only exists for local/manual builds.
 ARG BASE_IMAGE=ghcr.io/rossbrigoli/skquad-agent-runtime:latest
-FROM ${BASE_IMAGE}
-
 # Toolchain upstream images, pinned by version tag:
-#   node:22        — current Node LTS line (npm ships with it).
-#   golang:1.26.11 — matches the control-plane go.mod `toolchain`
+#   node:22        - current Node LTS line (npm ships with it).
+#   golang:1.26.11 - matches the control-plane go.mod `toolchain`
 #                    directive (go 1.26.8 / toolchain go1.26.11), so
 #                    `go build` never needs to download a toolchain.
 # Supply-chain pinning of the published flavor image itself happens at
 # the chart level (agentFlavors entries are digest-pinned), per ADR-0018.
+#
+# buildkit forbids variable expansion in COPY --from, so the toolchain
+# images are pulled as named stages first (workaround per buildkit docs).
 ARG NODE_IMAGE=node:22
 ARG GO_IMAGE=golang:1.26.11
 
-# Root only for the toolchain layering; dropped back to the runtime user
-# below (matches the base image's USER 65532:65532).
+FROM ${NODE_IMAGE} AS nodeimg
+FROM ${GO_IMAGE} AS goimg
+
+FROM ${BASE_IMAGE}
+
 USER 0
 
 # Node 22 LTS + npm, copied from the official node image. COPY from an
@@ -34,14 +38,14 @@ USER 0
 # corepack entries in /usr/local/bin are symlinks into
 # /usr/local/lib/node_modules — so copy only the real `node` binary and
 # (re)create the tool symlinks by hand against the copied module tree.
-COPY --from=${NODE_IMAGE} /usr/local/bin/node /usr/local/bin/node
-COPY --from=${NODE_IMAGE} /usr/local/lib/node_modules /usr/local/lib/node_modules
+COPY --from=nodeimg /usr/local/bin/node /usr/local/bin/node
+COPY --from=nodeimg /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
     && ln -sf ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack
 
 # Go toolchain. /usr/local/go is self-contained (same debian glibc base).
-COPY --from=${GO_IMAGE} /usr/local/go /usr/local/go
+COPY --from=goimg /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:${PATH}
 
 # Git credential helper compatibility shim (S-326 finding): the base
