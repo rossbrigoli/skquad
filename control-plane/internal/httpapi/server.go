@@ -673,12 +673,6 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 		// https://skquad.lab/api/v1/versionz with no chart changes.
 		r.Get("/versionz", s.versionz)
 
-		// S-328 (PARITY-P3): CI feedback hook. Static-bearer guarded
-		// (SKQUAD_CI_HOOK_TOKEN), reachable through the public ingress so
-		// GitHub Actions can post PR outcomes; unlinked branches are a
-		// silent skip. See httpapi/ci_hook.go.
-		r.With(s.requireCIHookToken).Post("/ci/results", s.handleCIResult)
-
 		// Break-glass login. Registered outside the human-auth middleware because
 		// it is the thing that has to work when that middleware cannot be satisfied.
 		r.Route("/auth/breakglass", func(r chi.Router) {
@@ -732,10 +726,6 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 			// in-review → done, gated on leader grant + leader_approval_allowed.
 			r.Post("/tasks/{taskID}/approve", s.approveTaskAsLeader)
 			r.Post("/tasks/{taskID}/workspace", s.reportCurrentAgentTaskWorkspace)
-			// S-328 (PARITY-P3): the assignee declares the git branch its
-			// work lands on so the CI feedback hook can route PR results
-			// back to this task.
-			r.Put("/tasks/{taskID}/ci-link", s.linkCurrentAgentTaskBranch)
 			// S-183: the runtime streams the agent's working turns into the
 			// task thread while the task runs.
 			r.Post("/tasks/{taskID}/thread", s.appendCurrentAgentTaskThread)
