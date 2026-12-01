@@ -371,6 +371,17 @@ type Task struct {
 	BlockedBudget bool `json:"blocked_budget,omitempty"`
 }
 
+// TaskCILink (S-328) associates a task with the git branch its work lands
+// on, so an external CI callback can resolve (repo, branch) -> task and
+// comment on the owning task. Declared by the assignee via the agent-auth
+// ci-link endpoint; one link per task, one task per (repo, branch).
+type TaskCILink struct {
+	TaskID  string `json:"task_id"`
+	Repo    string `json:"repo"`
+	Branch  string `json:"branch"`
+	AgentID string `json:"agent_id"`
+}
+
 // TaskDependencyRef (S-278) is one edge of the task dependency graph,
 // rendered with enough context for the UI and for the claim guard's
 // 409 body (which tasks are blocking and their current status).
