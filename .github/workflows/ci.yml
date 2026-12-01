@@ -821,3 +821,46 @@ jobs:
       - name: gosec operator (fail on HIGH/CRITICAL)
         working-directory: operator
         run: $(go env GOPATH)/bin/gosec -severity high -sort severity ./...
+
+  # S-328 (PARITY-P3): CI feedback hook. When a PR run completes, post the
+  # outcome to skquad so the owning task (linked via the agent-declared
+  # branch) gets a thread comment: failing job names + run URL, or a
+  # green note. Strictly fail-open: no secrets configured, endpoint down,
+  # or unlinked branch must never affect CI status.
+  ci-hook:
+    name: CI hook (skquad)
+    needs: [versioning, scripts, go-version-sync, runner-go-drift, control-plane, shared, tool-gateway, build-service, k8s-mcp, operator, agent-runtime, llm-gateway, integration-smoke, helm, web, security-sonar, security-sca, security-sast]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report result to skquad
+        env:
+          SKQUAD_URL: ${{ secrets.SKQUAD_URL }}
+          SKQUAD_CI_HOOK_TOKEN: ${{ secrets.SKQUAD_CI_HOOK_TOKEN }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_ID: ${{ github.run_id }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -u
+          if [ -z "${SKQUAD_URL}" ] || [ -z "${SKQUAD_CI_HOOK_TOKEN}" ]; then
+            echo "skquad CI hook secrets not configured; skipping"
+            exit 0
+          fi
+          FAILED_JOBS=$(printf '%s' "$NEEDS" | jq -r '[to_entries[] | select(.value.result != "success" and .value.result != "skipped") | .key] | join(",")')
+          if [ -n "$FAILED_JOBS" ]; then STATUS=failure; else STATUS=success; fi
+          echo "reporting status=$STATUS failing_jobs=$FAILED_JOBS branch=$HEAD_BRANCH"
+          jq -n \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg branch "$HEAD_BRANCH" \
+            --arg status "$STATUS" \
+            --arg url "$RUN_URL" \
+            --arg run "$RUN_ID" \
+            --arg jobs "$FAILED_JOBS" \
+            '{repo: $repo, branch: $branch, status: $status, run_url: $url, run_id: ($run | tonumber), workflow: "CI", failing_jobs: ($jobs | split(",") | map(select(length > 0)))}' \
+            | curl -sS --max-time 20 -X POST "${SKQUAD_URL%/}/api/v1/ci/results" \
+                -H "Authorization: Bearer ${SKQUAD_CI_HOOK_TOKEN}" \
+                -H "content-type: application/json" \
+                --data-binary @- \
+            || echo "skquad CI hook post failed (fail-open)"
+          exit 0

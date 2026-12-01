@@ -79,3 +79,20 @@ secrets:
   GitOps rollout once representative fixtures are available.
 - Optionally replace manual GitOps promotion commits with ArgoCD Image Updater
   or a guarded workflow that opens promotion pull requests.
+
+## CI Feedback Hook (S-328)
+
+When a PR run completes, the `ci-hook` job posts the outcome to the
+platform (`POST /api/v1/ci/results`, bearer `SKQUAD_CI_HOOK_TOKEN`,
+secrets `SKQUAD_URL` + `SKQUAD_CI_HOOK_TOKEN` on the repo). If the PR's
+head branch was declared by a task's assignee
+(`PUT /api/v1/agents/me/tasks/{id}/ci-link`, stored in `task_ci_links`),
+the owning task's thread receives a comment: failing job names + run log
+URL for failures, a short green note for success. Unlinked branches are a
+silent skip, and the workflow step is fail-open — CI status for normal
+PRs is never affected.
+
+Wiring: `SKQUAD_CI_HOOK_TOKEN` comes from `apiServer.ciHookTokenSecret`
+(a pre-created SealedSecret); empty = endpoint answers 503. Waking or
+notifying the assignee on CI results is deliberately not part of this
+slice — comments only.

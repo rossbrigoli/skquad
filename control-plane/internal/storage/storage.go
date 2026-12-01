@@ -229,6 +229,13 @@ type TaskStore interface {
 	// SetTaskWorkspace records the git workspace branch/commit a runtime
 	// pushed for this task (audit linkage).
 	SetTaskWorkspace(ctx context.Context, taskID string, resourceID string, branch string, commitSHA string) (*domain.Task, error)
+	// UpsertTaskCILink (S-328) records the git branch a task's work lands
+	// on: one link per task (re-link replaces), one task per (repo, branch).
+	// Returns ErrConflict when another task already holds the branch.
+	UpsertTaskCILink(ctx context.Context, taskID string, repo string, branch string, agentID string) (*domain.TaskCILink, error)
+	// GetTaskByCILink resolves (repo, branch) to its task link; ErrNotFound
+	// when the branch carries no link (the CI hook's silent-skip path).
+	GetTaskByCILink(ctx context.Context, repo string, branch string) (*domain.TaskCILink, error)
 	DeleteTask(ctx context.Context, id string) error
 	// ReorderTasks (S-304) assigns sequential positions (1..n) to the
 	// given task ids within one board column. Every id must exist, belong
