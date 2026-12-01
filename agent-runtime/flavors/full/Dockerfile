@@ -25,17 +25,36 @@ FROM ${BASE_IMAGE}
 ARG NODE_IMAGE=node:22
 ARG GO_IMAGE=golang:1.26.11
 
-# Node 22 LTS + npm, copied from the official node image. In that image
-# npm/npx/corepack are symlinks into /usr/local/lib/node_modules, so the
-# binaries and the module tree must be copied together. /usr/local/bin
-# merges with the base image's (python) entries — no name collisions.
-COPY --from=${NODE_IMAGE} /usr/local/bin/node /usr/local/bin/
-COPY --from=${NODE_IMAGE} /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/
+# Root only for the toolchain layering; dropped back to the runtime user
+# below (matches the base image's USER 65532:65532).
+USER 0
+
+# Node 22 LTS + npm, copied from the official node image. COPY from an
+# image dereferences symlinks (buildah), and the node image's npm/npx/
+# corepack entries in /usr/local/bin are symlinks into
+# /usr/local/lib/node_modules — so copy only the real `node` binary and
+# (re)create the tool symlinks by hand against the copied module tree.
+COPY --from=${NODE_IMAGE} /usr/local/bin/node /usr/local/bin/node
 COPY --from=${NODE_IMAGE} /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && ln -sf ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack
 
 # Go toolchain. /usr/local/go is self-contained (same debian glibc base).
 COPY --from=${GO_IMAGE} /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:${PATH}
+
+# Git credential helper compatibility shim (S-326 finding): the base
+# image configures `credential.helper = skquad-git-credential`, but git
+# resolves a bare helper name to the subcommand
+# `git-credential-<name>` — which does not exist, so a plain
+# `git clone` against the gateway git proxy fails to authenticate
+# (base-image bug, affects ALL agents; needs a separate fix in the base
+# Dockerfile or pyproject entry point). Until then, expose the helper
+# under the name git actually looks for.
+RUN ln -s /usr/local/bin/skquad-git-credential /usr/local/bin/git-credential-skquad-git-credential
+
+USER 65532:65532
 
 # Fail the build fast if any copy drifted or the base runtime broke.
 # Runs as the unprivileged skquad user (inherited USER 65532).
