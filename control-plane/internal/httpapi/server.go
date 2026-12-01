@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -665,6 +666,13 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Post("/gateway/metering", s.ingestGatewayMetering)
 
+		// R2: unauthenticated version probe so deployed versions are
+		// verifiable without registry access. No auth, no store access
+		// (same trust level as /healthz); the existing ingress
+		// PathPrefix(`/api`) exposes it at
+		// https://skquad.lab/api/v1/versionz with no chart changes.
+		r.Get("/versionz", s.versionz)
+
 		// Break-glass login. Registered outside the human-auth middleware because
 		// it is the thing that has to work when that middleware cannot be satisfied.
 		r.Route("/auth/breakglass", func(r chi.Router) {
@@ -1293,6 +1301,24 @@ func defaultRawJSON(value json.RawMessage, fallback string) json.RawMessage {
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// versionz reports the deployed build's version and commit from env
+// (SKQUAD_VERSION / SKQUAD_COMMIT); defaults "dev"/"unknown" when unset.
+// Unauthenticated by design (R2): no secrets, no store access.
+func (s *Server) versionz(w http.ResponseWriter, _ *http.Request) {
+	version := os.Getenv("SKQUAD_VERSION")
+	if version == "" {
+		version = "dev"
+	}
+	commit := os.Getenv("SKQUAD_COMMIT")
+	if commit == "" {
+		commit = "unknown"
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"version": version,
+		"commit":  commit,
+	})
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
