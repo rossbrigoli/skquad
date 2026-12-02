@@ -15,8 +15,10 @@ gateway tools — no new mounts):
 
 - ``SKQUAD_AGENT_ID``            — the agent identity presented as the
   Basic username.
-- ``SKQUAD_AGENT_CREDENTIAL_PATH`` — file holding the agent's gateway
-  credential (same file ``rest_call`` sends as ``Bearer``).
+- ``SKQUAD_AGENT_CREDENTIAL_PATH`` — the agent's gateway credential as
+  mounted by the operator: a directory whose files are the Secret keys
+  (``token`` et al.), or a plain file in dev setups. Same material
+  ``rest_call`` sends as ``Bearer``.
 - ``SKQUAD_TOOL_GATEWAY_URL``    — the gateway base URL; the helper only
   answers for this host.
 
@@ -31,6 +33,7 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 from typing import Mapping
 from urllib.parse import urlsplit
 
@@ -38,6 +41,40 @@ from urllib.parse import urlsplit
 # deliberately: this helper must stay importable without pulling the full
 # runtime module graph (fastapi/litellm) into every git invocation.
 DEFAULT_AGENT_CREDENTIAL_PATH = "/var/run/skquad/credentials/agent"
+
+# Secret keys the operator's credential Secret may carry the value under
+# (mirrors runtime.read_secret_value; kept local for the same import
+# isolation reason as DEFAULT_AGENT_CREDENTIAL_PATH).
+_PREFERRED_KEYS = ("token", "credential", "api_key", "value")
+
+# Default ports git omits from its credential request lines.
+_DEFAULT_PORTS = {"http": "80", "https": "443", "ssh": "22", "git": "9418"}
+
+
+def _norm_netloc(host: str, port: str, protocol: str = "") -> str:
+    """lowercase ``host[:port]`` with the protocol default made explicit.
+
+    Defensive: git sends host and port as separate fields, but callers
+    (and some git versions' ``host`` field) may carry ``host:port`` in
+    one string; split it so both shapes normalize identically.
+    """
+    host = (host or "").strip().lower()
+    port = str(port or "").strip()
+    if not port and host and not host.startswith("[") and ":" in host:
+        head, _, maybe = host.rpartition(":")
+        if maybe.isdigit():
+            host, port = head, maybe
+    if not port and protocol:
+        port = _DEFAULT_PORTS.get(protocol.strip().lower(), "")
+    return f"{host}:{port}" if host and port else host
+
+
+def _bare(netloc: str) -> str:
+    """``host[:port]`` with an explicit default port stripped."""
+    for dport in (":80", ":443"):
+        if netloc.endswith(dport):
+            return netloc[: -len(dport)]
+    return netloc
 
 
 def gateway_host(environ: Mapping[str, str]) -> str:
@@ -57,6 +94,30 @@ def gateway_host(environ: Mapping[str, str]) -> str:
     return f"{host}:{port}" if port else host
 
 
+def read_credential(path: str) -> str | None:
+    """Read the agent credential from ``path``.
+
+    The operator mounts the credential Secret at this path, which makes it
+    a DIRECTORY whose files are the Secret keys (e.g. ``token``); a plain
+    file is also accepted (dev setups). Returns None when unreadable or
+    empty.
+    """
+    try:
+        p = Path(path)
+        if p.is_dir():
+            for key in _PREFERRED_KEYS:
+                candidate = p / key
+                if candidate.is_file():
+                    value = candidate.read_text(encoding="utf-8").strip()
+                    if value:
+                        return value
+            return None
+        value = p.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return value or None
+
+
 def credential_for(
     request: Mapping[str, str], environ: Mapping[str, str]
 ) -> tuple[str, str] | None:
@@ -66,10 +127,14 @@ def credential_for(
     gw = gateway_host(environ)
     if not gw:
         return None
-    host = (request.get("host") or "").strip().lower()
-    # Normalize the default-port case both ways: git omits ":80"/":443"
-    # for default schemes, the configured URL may or may not carry it.
-    if host != gw and f"{host}:80" != gw and f"{host}:443" != gw:
+    # git sends host and port as SEPARATE fields (port omitted for the
+    # protocol default); a gateway on a non-default port (e.g. :8080)
+    # only ever matches when the request's port field is honoured.
+    # Default ports are normalized away on both sides before comparing.
+    requested = _norm_netloc(
+        request.get("host", ""), request.get("port", ""), request.get("protocol", "")
+    )
+    if requested != gw and _bare(requested) != _bare(gw):
         return None
     agent_id = (environ.get("SKQUAD_AGENT_ID") or "").strip()
     if not agent_id:
@@ -77,10 +142,7 @@ def credential_for(
     cred_path = (
         environ.get("SKQUAD_AGENT_CREDENTIAL_PATH") or DEFAULT_AGENT_CREDENTIAL_PATH
     )
-    try:
-        credential = open(cred_path, encoding="utf-8").read().strip()
-    except OSError:
-        return None
+    credential = read_credential(cred_path)
     if not credential:
         return None
     return agent_id, credential

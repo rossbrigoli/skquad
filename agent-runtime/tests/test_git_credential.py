@@ -120,6 +120,97 @@ class CredentialForTests(unittest.TestCase):
         os.unlink(cred)
 
 
+class RealPodShapeTests(unittest.TestCase):
+    """S-329: regressions for the two bugs that made plain `git clone`
+    fail in live pods — git's separate `port=` field was ignored (the
+    gateway runs on :8080) and the credential mount is a DIRECTORY
+    (Secret keys as files), not a plain file."""
+
+    GW = "http://skquad-tool-gateway.skquad-system.svc.cluster.local:8080"
+
+    def _dir_mount(self, key="token"):
+        import tempfile
+        import os
+
+        d = tempfile.mkdtemp(prefix="credmount-")
+        with open(os.path.join(d, key), "w") as fh:
+            fh.write("tok123\n")
+        return d
+
+    def test_separate_port_field_matches(self):
+        # Exactly what git sends for http://gw...:8080/path — host and
+        # port arrive as separate lines; port has no default to omit to.
+        env = {
+            "SKQUAD_AGENT_ID": "agent-abc",
+            "SKQUAD_TOOL_GATEWAY_URL": self.GW,
+            "SKQUAD_AGENT_CREDENTIAL_PATH": self._dir_mount(),
+        }
+        out = io.StringIO()
+        rc = gc.main(
+            ["get"],
+            stdin=io.StringIO(
+                "protocol=http\n"
+                "host=skquad-tool-gateway.skquad-system.svc.cluster.local\n"
+                "port=8080\n"
+                "path=/git/r/x.git\n"
+            ),
+            environ=env,
+            stdout=out,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue(), "username=agent-abc\npassword=tok123\n")
+
+    def test_wrong_port_field_rejected(self):
+        env = {
+            "SKQUAD_AGENT_ID": "agent-abc",
+            "SKQUAD_TOOL_GATEWAY_URL": self.GW,
+            "SKQUAD_AGENT_CREDENTIAL_PATH": self._dir_mount(),
+        }
+        out = io.StringIO()
+        gc.main(
+            ["get"],
+            stdin=io.StringIO("protocol=http\nhost=skquad-tool-gateway.skquad-system.svc.cluster.local\nport=9090\n"),
+            environ=env,
+            stdout=out,
+        )
+        self.assertEqual(out.getvalue(), "")
+
+    def test_directory_mount_reads_token_key(self):
+        env = {
+            "SKQUAD_AGENT_ID": "agent-abc",
+            "SKQUAD_TOOL_GATEWAY_URL": self.GW,
+            "SKQUAD_AGENT_CREDENTIAL_PATH": self._dir_mount("token"),
+        }
+        self.assertEqual(
+            gc.credential_for(
+                {"protocol": "http",
+                 "host": "skquad-tool-gateway.skquad-system.svc.cluster.local",
+                 "port": "8080"},
+                env,
+            ),
+            ("agent-abc", "tok123"),
+        )
+
+    def test_directory_mount_alternate_key(self):
+        env = {
+            "SKQUAD_AGENT_ID": "agent-abc",
+            "SKQUAD_TOOL_GATEWAY_URL": self.GW,
+            "SKQUAD_AGENT_CREDENTIAL_PATH": self._dir_mount("credential"),
+        }
+        self.assertEqual(
+            gc.read_credential(env["SKQUAD_AGENT_CREDENTIAL_PATH"]), "tok123"
+        )
+
+    def test_directory_mount_without_known_key_silent(self):
+        import tempfile
+        import os
+
+        d = tempfile.mkdtemp(prefix="credmount-empty-")
+        with open(os.path.join(d, "unrelated"), "w") as fh:
+            fh.write("x")
+        self.assertIsNone(gc.read_credential(d))
+
+
 class MainTests(unittest.TestCase):
     def test_get_emits_pair(self):
         import tempfile

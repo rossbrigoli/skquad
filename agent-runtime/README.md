@@ -84,19 +84,27 @@ the tool-gateway's git proxy, authenticated as the agent itself:
 - **A global credential helper is configured in the image.** The
   Dockerfile writes `credential.helper = skquad-git-credential` into
   the `skquad` user's `~/.gitconfig`, so every git invocation in the
-  pod uses it. The helper is the `skquad-git-credential` console script
+  pod uses it. Git resolves a bare helper name to the subcommand
+  `git-credential-<name>`, so the image also ships a symlink
+  `git-credential-skquad-git-credential → skquad-git-credential` on
+  PATH (S-329: without it, plain `git clone` failed to authenticate in
+  every pod). The helper is the `skquad-git-credential` console script
   over `skquad_runtime/git_credential.py`.
 - **The helper answers only for the tool-gateway host.** On a git
-  credential request (`get`), it compares the request's `host` against
-  the host (and optional port) parsed from `SKQUAD_TOOL_GATEWAY_URL`
-  (normalising default `:80`/`:443` both ways) and stays silent for any
-  other host, or when identity material is missing. When it does
+  credential request (`get`), it compares the request's `host` **and
+  separate `port` field** (protocol defaults normalised both ways — the
+  live gateway listens on a non-default `:8080`, so honouring `port`
+  is mandatory, S-329) against the host:port parsed from
+  `SKQUAD_TOOL_GATEWAY_URL`, and stays silent for any other host, or
+  when identity material is missing. When it does
   answer, it presents `username = SKQUAD_AGENT_ID` and
   `password = <agent credential>`, with the credential read at call
   time from `SKQUAD_AGENT_CREDENTIAL_PATH` (default
-  `/var/run/skquad/credentials/agent`; the operator points it at the
-  mounted credential file that `rest_call` also sends as its bearer
-  token). Nothing is ever written to
+  `/var/run/skquad/credentials/agent`; the operator mounts the
+  credential Secret there, so the path is a **directory whose files
+  are the Secret keys** — the helper reads `token`/`credential`/
+  `api_key`/`value` in that order, same resolution as the runtime;
+  a plain file also works in dev setups). Nothing is ever written to
   disk: the credential is emitted only on the stdout pipe git reads
   from, and `store`/`erase` are deliberately no-ops so git never
   persists anything.
