@@ -52,6 +52,14 @@ const (
 	// task + busy mirror), so fires survive restarts and cannot
 	// double-run.
 	BuiltinToolCron = "cron"
+	// S-330: built-in WAIT_FOR — "wake me when an external condition is
+	// true". The control plane polls an HTTPS URL + done-condition on
+	// an interval (>= 10 min floor: minutes-scale waits stay agent-side
+	// by design) and wakes the agent exactly once on match or deadline
+	// expiry through the canonical agent-run path. Zero tokens while
+	// waiting; the check is generic (no CI/vendor concept in the
+	// platform).
+	BuiltinToolWaitFor = "wait_for"
 	// S-282: session inspection tools. Read-only mirrors of OpenClaw's
 	// sessions_list / sessions_history / session_status: an agent can
 	// inspect its own tasks, message history, task context, peer roster
@@ -102,7 +110,7 @@ const (
 )
 
 // BuiltinToolNames lists the built-in tools in canonical order.
-var BuiltinToolNames = []string{BuiltinToolExec, BuiltinToolWebFetch, BuiltinToolWebSearch, BuiltinToolSendMessage, BuiltinToolSendInbox, BuiltinToolNotifyOwner, BuiltinToolMemorySearch, BuiltinToolSpawnSubagent, BuiltinToolRead, BuiltinToolWrite, BuiltinToolEdit, BuiltinToolApplyPatch, BuiltinToolProcess, BuiltinToolCron, BuiltinToolSessionsList, BuiltinToolSessionsHistory, BuiltinToolSessionStatus, BuiltinToolBrowser, BuiltinToolBoardCreateTask, BuiltinToolBoardAssign, BuiltinToolBoardClaim, BuiltinToolBoardComplete, BuiltinToolBoardBlock, BuiltinToolBoardReopen, BuiltinToolBoardRequestChanges, BuiltinToolBoardApprove}
+var BuiltinToolNames = []string{BuiltinToolExec, BuiltinToolWebFetch, BuiltinToolWebSearch, BuiltinToolSendMessage, BuiltinToolSendInbox, BuiltinToolNotifyOwner, BuiltinToolMemorySearch, BuiltinToolSpawnSubagent, BuiltinToolRead, BuiltinToolWrite, BuiltinToolEdit, BuiltinToolApplyPatch, BuiltinToolProcess, BuiltinToolCron, BuiltinToolWaitFor, BuiltinToolSessionsList, BuiltinToolSessionsHistory, BuiltinToolSessionStatus, BuiltinToolBrowser, BuiltinToolBoardCreateTask, BuiltinToolBoardAssign, BuiltinToolBoardClaim, BuiltinToolBoardComplete, BuiltinToolBoardBlock, BuiltinToolBoardReopen, BuiltinToolBoardRequestChanges, BuiltinToolBoardApprove}
 
 // BuiltinToolDefaultEnabled reports whether a built-in ships enabled when
 // seeded. The original three are security-sensitive and ship disabled
@@ -139,6 +147,12 @@ func BuiltinToolDefaultEnabled(name string) bool {
 		// to the creating agent, capped by maxActiveJobs, throttled by
 		// the scheduler tick, and auto-disabled after repeated failures.
 		name == BuiltinToolCron ||
+		// S-330: wait_for ships enabled to match its migration 0074
+		// seed. Blast radius is bounded control-plane-side: agent-scoped
+		// rows, per-agent active cap, https-only fetch behind a
+		// public-address-only dial guard, body/timeout caps, interval and
+		// deadline floors, failure auto-disable.
+		name == BuiltinToolWaitFor ||
 		// S-282: the session inspection tools ship enabled to match
 		// their migration 0058 seed. They are strictly read-only (GET-
 		// only clients over endpoints the agent's own credential already
@@ -293,6 +307,15 @@ func ValidateBuiltinPolicy(name string, policy json.RawMessage) []string {
 		// pile up an unbounded queue of future wakes.
 		allowed = map[string]func(string, json.RawMessage) []string{
 			"maxActiveJobs": requirePositiveInt,
+		}
+	case BuiltinToolWaitFor:
+		// S-330: maxActiveWaits caps how many enabled waits one agent
+		// may hold (default 10 when unset). Enforced control-plane-side
+		// at create so an agent cannot pile up an unbounded fleet of
+		// outbound polls. Interval/deadline floors are validated per
+		// wait (domain/waits.go), not policy.
+		allowed = map[string]func(string, json.RawMessage) []string{
+			"maxActiveWaits": requirePositiveInt,
 		}
 	case BuiltinToolBrowser:
 		// S-283: runtime-side bounds only. timeoutSeconds bounds the

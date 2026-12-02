@@ -71,6 +71,10 @@ type MemoryStore struct {
 	// scheduledJobOrder keeps creation order for ListScheduledJobs
 	// (map iteration would otherwise randomize it).
 	scheduledJobOrder []string
+	// S-330: wait_for watches (mirrors the Postgres waits table,
+	// migration 0074); waitsOrder keeps creation order for ListWaits.
+	waits      map[string]*domain.Wait
+	waitsOrder []string
 	notifications     map[string]*domain.Notification
 	// S-199: per-user notification mute lists, mirroring the Postgres
 	// user_notification_preferences table. Absent key ⇒ all enabled.
@@ -139,6 +143,7 @@ func NewMemoryStore() *MemoryStore {
 		auditLog:            map[string]*domain.AuditEntry{},
 		tasks:               map[string]*domain.Task{},
 		scheduledJobs:       map[string]*domain.ScheduledJob{},
+		waits:               map[string]*domain.Wait{},
 		taskDeps:            map[string]map[string]bool{},
 		taskExecs:           map[string]*domain.TaskExecution{},
 		agentMemory:         map[string]*domain.AgentMemory{},
