@@ -19,6 +19,7 @@ RUN python -m pip install --upgrade pip "setuptools>=83.0.0" \
 # helper (answers ONLY for the gateway host; upstream PATs stay
 # server-side). See skquad_runtime/git_credential.py.
 RUN printf '[credential]\n\thelper = skquad-git-credential\n' >> /home/skquad/.gitconfig \
+    && ln -s /usr/local/bin/skquad-git-credential /usr/local/bin/git-credential-skquad-git-credential \
     && chown skquad:skquad /home/skquad/.gitconfig
 
 USER 65532:65532

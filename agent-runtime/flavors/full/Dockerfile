@@ -48,16 +48,6 @@ RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 COPY --from=goimg /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:${PATH}
 
-# Git credential helper compatibility shim (S-326 finding): the base
-# image configures `credential.helper = skquad-git-credential`, but git
-# resolves a bare helper name to the subcommand
-# `git-credential-<name>` — which does not exist, so a plain
-# `git clone` against the gateway git proxy fails to authenticate
-# (base-image bug, affects ALL agents; needs a separate fix in the base
-# Dockerfile or pyproject entry point). Until then, expose the helper
-# under the name git actually looks for.
-RUN ln -s /usr/local/bin/skquad-git-credential /usr/local/bin/git-credential-skquad-git-credential
-
 USER 65532:65532
 
 # Fail the build fast if any copy drifted or the base runtime broke.
