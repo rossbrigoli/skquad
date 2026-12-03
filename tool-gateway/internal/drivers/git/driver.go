@@ -186,7 +186,14 @@ func (d *Driver) ServeStream(w http.ResponseWriter, r *http.Request, req *driver
 	outReq.Header.Set("User-Agent", UserAgent)
 	// Forward only the headers git needs from the client; the agent's
 	// own Authorization/Cookie never rides along.
-	for _, h := range []string{"Content-Type", "Accept"} {
+	// S-329 follow-up (2026-12-03): git's remote-curl hard-codes
+	// gzip_request=1 — every git-upload-pack POST body is deflate'd and
+	// labelled Content-Encoding: gzip. The body streams through
+	// untouched, so the header MUST ride along or upstream (GitHub)
+	// parses compressed bytes as pkt-lines and answers 400.
+	// Git-Protocol is the protocol-v2 negotiation header; dropping it
+	// silently downgrades sessions to v0 and desyncs a v2 client.
+	for _, h := range []string{"Content-Type", "Accept", "Content-Encoding", "Git-Protocol"} {
 		if v := r.Header.Get(h); v != "" {
 			outReq.Header.Set(h, v)
 		}

@@ -163,6 +163,40 @@ func TestUploadPackPostStreamed(t *testing.T) {
 	require.Equal(t, ServiceUploadPack, res.Service)
 }
 
+// S-329 follow-up (2026-12-03): git's remote-curl hard-codes
+// gzip_request=1, so every real git-upload-pack POST body is gzip'd and
+// labelled with Content-Encoding: gzip. The driver streams the body
+// untouched; if the label is dropped upstream parses compressed bytes as
+// pkt-lines and answers 400 (observed against GitHub). Git-Protocol is
+// the protocol-v2 negotiation header and must ride along too.
+func TestClientProtocolHeadersForwarded(t *testing.T) {
+	var gotEncoding, gotProtocol string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotEncoding = r.Header.Get("Content-Encoding")
+		gotProtocol = r.Header.Get("Git-Protocol")
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer up.Close()
+
+	d := New(bearerCreds())
+	g := openGrant(up.URL)
+	req := streamReq("agent-1", g, "acme/widgets.git/git-upload-pack")
+	req.Payload = []byte("gzip-bytes-FAKE")
+
+	rec := &flushCountingRecorder{ResponseRecorder: httptest.NewRecorder()}
+	r := httptest.NewRequest(http.MethodPost, "http://gateway/git/git-hub-1/acme/widgets.git/git-upload-pack", bytes.NewReader(req.Payload))
+	r.Header.Set("Content-Type", "application/x-git-upload-pack-request")
+	r.Header.Set("Content-Encoding", "gzip")
+	r.Header.Set("Git-Protocol", "version=2")
+	res, err := d.ServeStream(rec, r, req)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "gzip", gotEncoding, "Content-Encoding must reach upstream with the still-compressed body")
+	require.Equal(t, "version=2", gotProtocol, "Git-Protocol must reach upstream for v2 negotiation")
+	require.Equal(t, ServiceUploadPack, res.Service)
+}
+
 // ── 2. repos_allow default-deny + org/* glob ────────────────────────────
 
 func TestRepoAllowlistDefaultDeny(t *testing.T) {
