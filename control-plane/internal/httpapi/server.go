@@ -176,6 +176,10 @@ type Server struct {
 	// label through the K8s API. Built at startup when K8s connection
 	// config is present; nil elsewhere (dev). Restart while nil → 503.
 	podRestarter PodRestarter
+	// workspaceExec (S-332) runs file-management commands inside a
+	// running agent pod via the K8s exec subresource. Nil when K8s
+	// config is absent; workspace handlers answer 503 then.
+	workspaceExec AgentWorkspaceExec
 	// gwModels is the S-GWREG gateway model-deployment registry (the
 	// model_list half of the LiteLLM admin API). Built from the same
 	// LiteLLMAdminURL/master-key config as llmGateway; nil when the
@@ -310,6 +314,11 @@ func NewWithPodRestarter(cfg *config.Config, store Store, restarter PodRestarter
 	return newServer(cfg, store, serverDeps{restarter: restarter})
 }
 
+// NewWithWorkspaceExec wires an explicit workspace exec client (S-332 tests).
+func NewWithWorkspaceExec(cfg *config.Config, store Store, oidcAuth OIDCAuthenticator, exec AgentWorkspaceExec) http.Handler {
+	return newServer(cfg, store, serverDeps{oidcAuth: oidcAuth, workspaceExec: exec})
+}
+
 // NewWithOIDCAuthenticator returns an HTTP handler using oidcAuth when
 // SKQUAD_AUTH_MODE=oidc.
 func NewWithOIDCAuthenticator(cfg *config.Config, store Store, oidcAuth OIDCAuthenticator) http.Handler {
@@ -378,6 +387,7 @@ type serverDeps struct {
 	providerKeys       ProviderKeyStore
 	resourceSecrets    ResourceSecretStore
 	restarter          PodRestarter
+	workspaceExec      AgentWorkspaceExec
 	gwReloader         GatewayReloader
 	injectedEmbeddings EmbeddingsClient
 	embedderConfig     EmbedderConfigWriter
@@ -574,6 +584,8 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 	// S-162: pod restarter for the Restart Agent button. Explicit
 	// argument wins (tests); otherwise build from in-cluster K8s config.
 	s.podRestarter = resolvePodRestarter(cfg, deps.restarter)
+	// S-332: workspace file browser exec client. Same resolve pattern.
+	s.workspaceExec = resolveWorkspaceExec(cfg, deps.workspaceExec)
 	// S-GWREG: gateway rollout reloader. Explicit argument wins (tests);
 	// otherwise build from in-cluster K8s config.
 	s.gwReloader = resolveGatewayReloader(cfg, deps.gwReloader)
@@ -822,6 +834,15 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 			// S-162: reset the chat thread / restart the agent pod.
 			r.Post("/agents/{agentID}/chat/reset", s.resetAgentChat)
 			r.Post("/agents/{agentID}/restart", s.restartAgent)
+
+			// S-332: workspace explorer (squad owner only; see workspace_files.go).
+			r.Get("/agents/{agentID}/workspace", s.listWorkspace)
+			r.Get("/agents/{agentID}/workspace/content", s.downloadWorkspace)
+			r.Put("/agents/{agentID}/workspace/content", s.uploadWorkspace)
+			r.Post("/agents/{agentID}/workspace/mkdir", s.createWorkspaceFolder)
+			r.Post("/agents/{agentID}/workspace/move", s.moveWorkspace)
+			r.Post("/agents/{agentID}/workspace/copy", s.copyWorkspace)
+			r.Delete("/agents/{agentID}/workspace", s.deleteWorkspace)
 			// S-309: bulk memory import (owner-only, trusted provenance).
 			r.Post("/agents/{agentID}/memory/import", s.importAgentMemory)
 			r.Post("/agents/{agentID}/wake", s.wakeAgent)

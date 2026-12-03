@@ -341,7 +341,10 @@ beforeEach(() => {
 });
 
 function chip(label: string): HTMLElement {
-  const el = screen.getByText(label);
+  // S-332: the agent screen now also has a "Workspace" tab button; the
+  // metric chips live under .metric-chip, so prefer that match.
+  const el =
+    screen.getAllByText(label).find((n) => n.closest(".metric-chip") !== null) ?? screen.getByText(label);
   return (el.closest(".metric-chip") ?? el.parentElement) as HTMLElement;
 }
 
