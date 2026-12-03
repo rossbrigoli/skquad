@@ -31,6 +31,18 @@ vi.mock("../lib/grantsApi", () => ({
   approveGrantOwner: (...args: unknown[]) => env.approveOwner(...args),
   approveGrantAdmin: (...args: unknown[]) => env.approveAdmin(...args),
   denyGrantRequest: (...args: unknown[]) => env.deny(...args),
+  createGrantRequest: vi.fn(),
+}));
+
+// S-331: the request form mounts with the panel; stub its picker data so
+// the review-list tests stay hermetic (GrantForms.* tests cover the form).
+vi.mock("../lib/grantPickers", () => ({
+  useGrantPickers: () => ({
+    resources: [{ id: "res1", name: "Tool One", category: "Tools", riskTier: "low", tools: [] }],
+    agents: [{ id: "ag1", name: "worker", squadName: "squad-a" }],
+    loading: false,
+    error: "",
+  }),
 }));
 
 import { GrantRequestsPanel } from "./GrantRequestsPanel";

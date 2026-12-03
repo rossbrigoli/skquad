@@ -28,6 +28,18 @@ vi.mock("../lib/useApi", () => ({
 
 vi.mock("../lib/grantsApi", () => ({
   revokeStandingGrant: (...args: unknown[]) => env.revoke(...args),
+  createStandingGrant: vi.fn(),
+}));
+
+// S-331: the create form mounts with the panel; stub its picker data so
+// the table/revoke tests stay hermetic (GrantForms.* tests cover the form).
+vi.mock("../lib/grantPickers", () => ({
+  useGrantPickers: () => ({
+    resources: [{ id: "res1", name: "Tool One", category: "Tools", riskTier: "low", tools: ["deploy"] }],
+    agents: [{ id: "ag1", name: "worker", squadName: "squad-a" }],
+    loading: false,
+    error: "",
+  }),
 }));
 
 import { StandingGrantsPanel } from "./StandingGrantsPanel";

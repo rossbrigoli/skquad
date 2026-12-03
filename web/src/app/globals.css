@@ -715,6 +715,23 @@ button.nav-group-parent {
   color: var(--status-in-review);
 }
 
+/* S-331: success feedback on the grant creation forms. */
+.notice.success {
+  background: var(--status-done-bg);
+  color: var(--status-done);
+}
+
+/* S-331: collapsed-by-default creation form fields. */
+.grant-create-fields {
+  display: grid;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+}
+
 /* ============================================================
    Responsive — primary rail becomes an overlay drawer; the
    contextual rail collapses to a sticky horizontal tab strip.

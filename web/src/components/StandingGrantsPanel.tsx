@@ -10,6 +10,7 @@
 import { useCallback, useState } from "react";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { EmptyState } from "./EmptyState";
+import { StandingGrantCreateForm } from "./GrantForms";
 import { useAuth } from "../lib/auth";
 import { useApi } from "../lib/useApi";
 import { revokeStandingGrant } from "../lib/grantsApi";
@@ -56,6 +57,7 @@ export function StandingGrantsPanel() {
         &ldquo;Approve this and future&rdquo; decisions pre-authorize an agent&rsquo;s tool calls until
         they expire. Revoking takes effect immediately (gateway cache ≤30s).
       </p>
+      <StandingGrantCreateForm onCreated={list.refresh} />
       {list.error ? <div className="notice error">{list.error}</div> : null}
       {error ? <div className="notice error" role="alert">{error}</div> : null}
       {grants.length === 0 && !list.loading ? (

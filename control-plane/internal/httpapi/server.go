@@ -897,6 +897,9 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 			r.Post("/confirmations/{confID}/deny", s.denyConfirmationHandler)
 			r.Get("/standing-grants", s.listStandingGrantsHandler)
 			r.Delete("/standing-grants/{grantID}", s.revokeStandingGrantHandler)
+			// S-331: direct pre-authorization from the UI (owner/admin,
+			// same authority as confirmation decisions). See standing_grants.go.
+			r.Post("/standing-grants", s.createStandingGrantHandler)
 
 			r.Post("/registry/ai-providers", s.createAIProvider)
 			r.Get("/registry/ai-providers", s.listAIProviders)
