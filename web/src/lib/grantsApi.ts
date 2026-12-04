@@ -84,3 +84,38 @@ export function listStandingGrants(token: string): Promise<StandingGrant[]> {
 export function revokeStandingGrant(token: string, id: string): Promise<void> {
   return apiDelete(`/standing-grants/${id}`, token);
 }
+
+// ── S-331: creation flows (request a grant, pre-authorize a standing grant) ──
+
+export type GrantRequestCreateBody = {
+  resource_id: string;
+  agent_id: string;
+  requested_scope?: unknown;
+  expiry?: string;
+};
+
+// BYO auto-approval answers 200 with auto_approved=true and no workflow
+// row; a created request answers 201 with the row (grant_requests.go).
+// The caller distinguishes on the auto_approved flag.
+export type GrantRequestCreateResult = GrantRequest & { auto_approved?: boolean };
+
+export function createGrantRequest(
+  token: string,
+  body: GrantRequestCreateBody,
+): Promise<GrantRequestCreateResult> {
+  return apiPost<GrantRequestCreateResult>("/grant-requests", token, body);
+}
+
+export type StandingGrantCreateBody = {
+  resource_id: string;
+  agent_id: string;
+  tool: string;
+  expires_at?: string;
+};
+
+export function createStandingGrant(
+  token: string,
+  body: StandingGrantCreateBody,
+): Promise<StandingGrant> {
+  return apiPost<StandingGrant>("/standing-grants", token, body);
+}

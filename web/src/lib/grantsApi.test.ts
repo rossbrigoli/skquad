@@ -34,6 +34,8 @@ import {
   listGrantRequests,
   listStandingGrants,
   revokeStandingGrant,
+  createGrantRequest,
+  createStandingGrant,
 } from "./grantsApi";
 
 beforeEach(() => {
@@ -112,5 +114,46 @@ describe("standing-grant client", () => {
   it("revokes via DELETE", async () => {
     await revokeStandingGrant("tok", "sg9");
     expect(calls.del).toEqual([["/standing-grants/sg9", "tok"]]);
+  });
+});
+
+// S-331: creation flows — exact endpoint + body shapes verified
+// against grant_requests.go / standing_grants.go.
+describe("grant creation client (S-331)", () => {
+  it("createGrantRequest posts the full body", async () => {
+    await createGrantRequest("tok", {
+      resource_id: "res1",
+      agent_id: "ag1",
+      requested_scope: { tools_allow: ["search"] },
+      expiry: "2027-01-01T00:00:00Z",
+    });
+    expect(calls.post).toEqual([["/grant-requests", "tok", {
+      resource_id: "res1",
+      agent_id: "ag1",
+      requested_scope: { tools_allow: ["search"] },
+      expiry: "2027-01-01T00:00:00Z",
+    }]]);
+  });
+  it("createGrantRequest omits optional fields when unset", async () => {
+    await createGrantRequest("tok", { resource_id: "res1", agent_id: "ag1" });
+    expect(calls.post).toEqual([["/grant-requests", "tok", { resource_id: "res1", agent_id: "ag1" }]]);
+  });
+  it("createStandingGrant posts resource/agent/tool with expiry", async () => {
+    await createStandingGrant("tok", {
+      resource_id: "res1",
+      agent_id: "ag1",
+      tool: "deploy",
+      expires_at: "2027-03-01T00:00:00Z",
+    });
+    expect(calls.post).toEqual([["/standing-grants", "tok", {
+      resource_id: "res1",
+      agent_id: "ag1",
+      tool: "deploy",
+      expires_at: "2027-03-01T00:00:00Z",
+    }]]);
+  });
+  it("createStandingGrant omits expires_at when unset (backend +90d default)", async () => {
+    await createStandingGrant("tok", { resource_id: "res1", agent_id: "ag1", tool: "deploy" });
+    expect(calls.post).toEqual([["/standing-grants", "tok", { resource_id: "res1", agent_id: "ag1", tool: "deploy" }]]);
   });
 });

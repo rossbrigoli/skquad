@@ -10,6 +10,7 @@
 
 import { useCallback, useState } from "react";
 import { EmptyState } from "./EmptyState";
+import { GrantRequestForm } from "./GrantForms";
 import { useAuth } from "../lib/auth";
 import { useApi } from "../lib/useApi";
 import {
@@ -30,17 +31,22 @@ function errMessage(err: unknown, fallback: string): string {
 }
 
 export function GrantRequestsPanel({ isAdmin }: { readonly isAdmin: boolean }) {
+  // S-331: bumping the key remounts the sections after a new request is
+  // submitted, so the submitter sees their pending row immediately.
+  const [tick, setTick] = useState(0);
+  const onCreated = useCallback(() => setTick((t) => t + 1), []);
   return (
     <div className="grant-requests-panel">
+      <GrantRequestForm onCreated={onCreated} />
       <RequestsSection
-        key="owner"
+        key={`owner-${tick}`}
         title="Requests on resources you own"
         path="/grant-requests?mine=owner"
         isAdmin={isAdmin}
       />
       {isAdmin ? (
         <RequestsSection
-          key="admin"
+          key={`admin-${tick}`}
           title="Admin co-sign queue"
           path="/grant-requests?mine=admin"
           isAdmin
