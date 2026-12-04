@@ -611,7 +611,7 @@ func (s *Server) checkBudgetForSend(ctx context.Context, agentID string) *budget
 			Period: period,
 			status: http.StatusPaymentRequired,
 			Message: "Your budget is exhausted for " + period + ", so this message was not sent. " +
-			"Your previous turn completed — nothing was lost. " +
+			budgetTurnCompletedNote +
 			"Raise or reset the budget (or contact your platform administrator if the block is platform-wide) to resume.",
 		}
 	}
@@ -620,6 +620,11 @@ func (s *Server) checkBudgetForSend(ctx context.Context, agentID string) *budget
 	// chokepoint still guards the actual start.
 	return nil
 }
+
+// budgetTurnCompletedNote reassures the user that a budget-blocked send
+// did not lose their previous turn (S1192: shared by three rejection
+// message builders).
+const budgetTurnCompletedNote = "Your previous turn completed — nothing was lost. "
 
 // budgetBlockedSendDetails resolves the actionable detail for a
 // confirmed block on agentID's owner. confirmed=false means the block
@@ -661,7 +666,7 @@ func (s *Server) budgetBlockedSendDetails(ctx context.Context, agentID, period s
 			status:        http.StatusPaymentRequired,
 			Message: fmt.Sprintf(
 				"The platform-wide monthly spend limit of $%.2f is exhausted (platform spend: $%.2f, period %s), so this message was not sent. " +
-					"Your previous turn completed — nothing was lost. " +
+					budgetTurnCompletedNote +
 					"Your platform administrator can raise or reset the platform limit; your agents resume scheduling automatically once it clears.",
 				*platform.PlatformMonthlyLimitUSD, spent, period,
 			),
@@ -686,7 +691,7 @@ func (s *Server) budgetBlockedSendDetails(ctx context.Context, agentID, period s
 			status:        http.StatusPaymentRequired,
 			Message: fmt.Sprintf(
 				"Your monthly budget is exhausted: $%.2f spent of $%.2f (period %s), so this message was not sent. " +
-					"Your previous turn completed — nothing was lost. " +
+					budgetTurnCompletedNote +
 					"Raising or resetting your budget resumes scheduling automatically — no other action is needed.",
 				spent, *capUSD, period,
 			),

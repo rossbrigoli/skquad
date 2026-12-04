@@ -54,14 +54,14 @@ class TaskBriefGitTests(unittest.TestCase):
         ):
             brief = handler._task_brief(_task(), resources=[_git_resource(repos_allow=["rossbrigoli/skquad"], allow_push=True)])
         ws = brief.to_payload()["workspace"]
-        self.assertEqual(ws["prepared"], True)
+        self.assertTrue(ws["prepared"])
         self.assertEqual(ws["path"], "/workspace/git/git-1")
         self.assertEqual(ws["branch"], "skquad/agent-1/task-1")
         self.assertEqual(ws["branch_hint"], "skquad/agent-1/task-1")
         self.assertEqual(ws["resource_id"], "git-1")
         self.assertEqual(ws["git"]["gateway"], "http://gw:8080/git/git-1/")
         self.assertEqual(ws["git"]["repos_allow"], ["rossbrigoli/skquad"])
-        self.assertEqual(ws["git"]["allow_push"], True)
+        self.assertTrue(ws["git"]["allow_push"])
 
     def test_git_guidance_without_prepared_workspace(self):
         handler = self._handler()
@@ -77,7 +77,7 @@ class TaskBriefGitTests(unittest.TestCase):
         ws = brief.to_payload()["workspace"]
         self.assertNotIn("prepared", ws)
         self.assertEqual(ws["git"]["repos_allow"], ["a/b", "c/d"])
-        self.assertEqual(ws["git"]["allow_push"], False)
+        self.assertFalse(ws["git"]["allow_push"])
 
     def test_no_git_resource_no_guidance(self):
         handler = self._handler()

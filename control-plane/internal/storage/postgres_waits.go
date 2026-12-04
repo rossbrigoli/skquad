@@ -162,7 +162,7 @@ func qualifyWaitColumns(alias string) string {
 	return strings.Join(parts, ", ")
 }
 
-func (p *PostgresStore) FinishWaitCheck(ctx context.Context, id string, checkedAt time.Time, status string, nextCheckAt time.Time, enabled bool, snippet, reason string) error {
+func (p *PostgresStore) FinishWaitCheck(ctx context.Context, id string, outcome WaitCheckOutcome) error {
 	_, err := p.pool.Exec(ctx, `
 		UPDATE waits
 		SET last_check_at = $2,
@@ -173,7 +173,7 @@ func (p *PostgresStore) FinishWaitCheck(ctx context.Context, id string, checkedA
 		    disabled_reason = CASE WHEN $5 THEN '' ELSE $6 END,
 		    result_snippet = $7
 		WHERE id = $1
-	`, id, checkedAt, status, nextCheckAt, enabled, reason, snippet)
+	`, id, outcome.CheckedAt, outcome.Status, outcome.NextCheckAt, outcome.Enabled, outcome.Reason, outcome.Snippet)
 	return mapPgErr(err)
 }
 

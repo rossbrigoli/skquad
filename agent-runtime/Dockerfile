@@ -10,15 +10,17 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml ./
 COPY skquad_runtime ./skquad_runtime
+# S7031: the pip/useradd and git-credential-helper setup steps are one
+# RUN layer (consecutive RUNs are flagged).
 RUN python -m pip install --upgrade pip "setuptools>=83.0.0" \
     && python -m pip install . \
     && python -m pip install --upgrade "setuptools>=83.0.0" \
-    && useradd --create-home --uid 65532 --shell /usr/sbin/nologin skquad
-# S-T6 (2026-11-04): every git invocation in this image authenticates to
-# the tool-gateway's git proxy through the agent-identity credential
-# helper (answers ONLY for the gateway host; upstream PATs stay
-# server-side). See skquad_runtime/git_credential.py.
-RUN printf '[credential]\n\thelper = skquad-git-credential\n' >> /home/skquad/.gitconfig \
+    && useradd --create-home --uid 65532 --shell /usr/sbin/nologin skquad \
+    # S-T6 (2026-11-04): every git invocation in this image authenticates to
+    # the tool-gateway's git proxy through the agent-identity credential
+    # helper (answers ONLY for the gateway host; upstream PATs stay
+    # server-side). See skquad_runtime/git_credential.py.
+    && printf '[credential]\n\thelper = skquad-git-credential\n' >> /home/skquad/.gitconfig \
     && ln -s /usr/local/bin/skquad-git-credential /usr/local/bin/git-credential-skquad-git-credential \
     && chown skquad:skquad /home/skquad/.gitconfig
 

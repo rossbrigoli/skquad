@@ -180,7 +180,7 @@ export function GrantRequestForm({ onCreated }: { readonly onCreated: () => void
             <input type="datetime-local" value={expiry} onChange={(e) => setExpiry(e.target.value)} aria-label="Expiry" />
           </label>
           {error ? <div className="notice error" role="alert">{error}</div> : null}
-          {done ? <div className="notice success" role="status">{done}</div> : null}
+          {done ? <output className="notice success">{done}</output> : null}
           <div className="confirmation-action-row">
             <button type="button" className="btn btn-primary grant-request-submit" disabled={busy || pickers.loading} onClick={submit}>
               Submit request
@@ -266,7 +266,7 @@ export function StandingGrantCreateForm({ onCreated }: { readonly onCreated: () 
             <input type="datetime-local" value={expiry} onChange={(e) => setExpiry(e.target.value)} aria-label="Expires" />
           </label>
           {error ? <div className="notice error" role="alert">{error}</div> : null}
-          {done ? <div className="notice success" role="status">{done}</div> : null}
+          {done ? <output className="notice success">{done}</output> : null}
           <div className="confirmation-action-row">
             <button type="button" className="btn btn-primary standing-grant-create-submit" disabled={busy || pickers.loading} onClick={submit}>
               Create standing grant

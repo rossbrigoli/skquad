@@ -61,29 +61,59 @@ type waitFetcher func(ctx context.Context, url, bearer string) (int, []byte, err
 
 // newGuardedFetcher builds the production fetcher: HTTPS-only client
 // whose dial step rejects any non-public address.
+// guardedDial resolves the host and rejects any non-public address
+// before a connection is attempted (SSRF posture, extracted from
+// newGuardedFetcher for readability / S3776).
+func guardedDial(ctx context.Context, dialer *net.Dialer, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, fmt.Errorf("resolve %s: %w", host, err)
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("resolve %s: no addresses", host)
+	}
+	for _, ip := range ips {
+		if !isPublicUnicast(ip.IP) {
+			return nil, fmt.Errorf("%s resolves to a non-public address", host)
+		}
+	}
+	return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+}
+
+// fetchGuarded performs one GET with the guarded client and returns the
+// status plus a size-capped body.
+func fetchGuarded(client *http.Client, ctx context.Context, url, bearer string) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, waitMaxBodyBytes))
+	if err != nil {
+		return resp.StatusCode, nil, err
+	}
+	return resp.StatusCode, body, nil
+}
+
 func newGuardedFetcher() waitFetcher {
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	client := &http.Client{
 		Timeout: waitFetchTimeout,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				host, port, err := net.SplitHostPort(addr)
-				if err != nil {
-					return nil, err
-				}
-				ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-				if err != nil {
-					return nil, fmt.Errorf("resolve %s: %w", host, err)
-				}
-				if len(ips) == 0 {
-					return nil, fmt.Errorf("resolve %s: no addresses", host)
-				}
-				for _, ip := range ips {
-					if !isPublicUnicast(ip.IP) {
-						return nil, fmt.Errorf("%s resolves to a non-public address", host)
-					}
-				}
-				return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+				return guardedDial(ctx, dialer, network, addr)
 			},
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -91,24 +121,7 @@ func newGuardedFetcher() waitFetcher {
 		},
 	}
 	return func(ctx context.Context, url, bearer string) (int, []byte, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			return 0, nil, err
-		}
-		if bearer != "" {
-			req.Header.Set("Authorization", "Bearer "+bearer)
-		}
-		req.Header.Set("Accept", "application/json, text/plain, */*")
-		resp, err := client.Do(req)
-		if err != nil {
-			return 0, nil, err
-		}
-		defer resp.Body.Close()
-		body, err := io.ReadAll(io.LimitReader(resp.Body, waitMaxBodyBytes))
-		if err != nil {
-			return resp.StatusCode, nil, err
-		}
-		return resp.StatusCode, body, nil
+		return fetchGuarded(client, ctx, url, bearer)
 	}
 }
 
@@ -166,27 +179,17 @@ func TickWaitsOnce(ctx context.Context, store Store, now time.Time, fetch waitFe
 	return fired, nil
 }
 
-// checkWait performs one claimed wait's check and records the outcome.
-// Returns true when the wait fired (matched or expired).
-func checkWait(ctx context.Context, store Store, w *domain.Wait, now time.Time, fetch waitFetcher) bool {
-	dw, err := domain.ValidateDoneWhen(w.DoneWhen)
-	if err != nil {
-		// Validated at creation; a failure here means the row was
-		// corrupted underneath us.
-		reason := fmt.Sprintf("auto-disabled after %d consecutive failures: %v", maxWaitFailures, err)
-		if ferr := store.FailWaitCheck(ctx, w.ID, now, maxWaitFailures, reason); ferr != nil {
-			slog.Error("recording wait failure", "wait", w.ID, "error", ferr)
-		}
-		return false
+// recordWaitFailure logs a failed check and lets the store decide when
+// the wait is auto-disabled after maxWaitFailures consecutive failures.
+func recordWaitFailure(ctx context.Context, store Store, waitID string, now time.Time, cause error) {
+	reason := fmt.Sprintf("auto-disabled after %d consecutive failures: %v", maxWaitFailures, cause)
+	if ferr := store.FailWaitCheck(ctx, waitID, now, maxWaitFailures, reason); ferr != nil {
+		slog.Error("recording wait failure", "wait", waitID, "error", ferr)
 	}
-	status, body, err := fetch(ctx, w.URL, w.Bearer)
-	if err != nil {
-		reason := fmt.Sprintf("auto-disabled after %d consecutive failures: %v", maxWaitFailures, err)
-		if ferr := store.FailWaitCheck(ctx, w.ID, now, maxWaitFailures, reason); ferr != nil {
-			slog.Error("recording wait failure", "wait", w.ID, "error", ferr)
-		}
-		return false
-	}
+}
+
+// matchWaitResponse applies the done_when predicate to one fetch result.
+func matchWaitResponse(dw *domain.DoneWhen, status int, body []byte) (bool, string) {
 	statusOK := status >= 200 && status < 300
 	if dw.StatusCode != 0 {
 		statusOK = status == dw.StatusCode
@@ -197,30 +200,79 @@ func checkWait(ctx context.Context, store Store, w *domain.Wait, now time.Time, 
 			matched, snippet = domain.MatchContains(dw, body)
 		}
 	}
+	return matched, snippet
+}
+
+// finishWait records a terminal (matched/expired) outcome and fires the
+// wake; returns true only when the wait actually fired.
+func finishWait(ctx context.Context, store Store, w *domain.Wait, now time.Time, status, snippet, reason, note string) bool {
+	if err := store.FinishWaitCheck(ctx, w.ID, storage.WaitCheckOutcome{
+		CheckedAt: now, Status: status, NextCheckAt: time.Time{}, Enabled: false, Snippet: snippet, Reason: reason,
+	}); err != nil {
+		slog.Error("finishing wait", "wait", w.ID, "status", status, "error", err)
+		return false
+	}
+	fireWait(ctx, store, w, now, status, note)
+	return true
+}
+
+// checkWait performs one claimed wait's check and records the outcome.
+// Returns true when the wait fired (matched or expired).
+func checkWait(ctx context.Context, store Store, w *domain.Wait, now time.Time, fetch waitFetcher) bool {
+	dw, err := domain.ValidateDoneWhen(w.DoneWhen)
+	if err != nil {
+		// Validated at creation; a failure here means the row was
+		// corrupted underneath us.
+		recordWaitFailure(ctx, store, w.ID, now, err)
+		return false
+	}
+	status, body, err := fetch(ctx, w.URL, w.Bearer)
+	if err != nil {
+		recordWaitFailure(ctx, store, w.ID, now, err)
+		return false
+	}
+	matched, snippet := matchWaitResponse(dw, status, body)
 	switch {
 	case matched:
 		note := fmt.Sprintf("Condition matched (HTTP %d). Response excerpt: %s", status, snippet)
-		if err := store.FinishWaitCheck(ctx, w.ID, now, domain.WaitStatusMatched, time.Time{}, false, snippet, "condition matched"); err != nil {
-			slog.Error("finishing matched wait", "wait", w.ID, "error", err)
-			return false
-		}
-		fireWait(ctx, store, w, now, domain.WaitStatusMatched, note)
-		return true
+		return finishWait(ctx, store, w, now, domain.WaitStatusMatched, snippet, "condition matched", note)
 	case !now.Before(w.Deadline):
 		note := fmt.Sprintf("Deadline %s passed without the condition becoming true (last HTTP %d).",
 			w.Deadline.UTC().Format(time.RFC3339), status)
-		if err := store.FinishWaitCheck(ctx, w.ID, now, domain.WaitStatusExpired, time.Time{}, false, "", "deadline passed"); err != nil {
-			slog.Error("finishing expired wait", "wait", w.ID, "error", err)
-			return false
-		}
-		fireWait(ctx, store, w, now, domain.WaitStatusExpired, note)
-		return true
+		return finishWait(ctx, store, w, now, domain.WaitStatusExpired, "", "deadline passed", note)
 	default:
 		next := now.Add(time.Duration(w.IntervalSeconds) * time.Second)
-		if err := store.FinishWaitCheck(ctx, w.ID, now, domain.WaitStatusPending, next, true, "", ""); err != nil {
+		if err := store.FinishWaitCheck(ctx, w.ID, storage.WaitCheckOutcome{
+			CheckedAt: now, Status: domain.WaitStatusPending, NextCheckAt: next, Enabled: true,
+		}); err != nil {
 			slog.Error("re-arming wait", "wait", w.ID, "error", err)
 		}
 		return false
+	}
+}
+
+// noteWaitOnLinkedTask appends a thread note to the task the wait
+// carried (extracted from fireWait for S3776).
+func noteWaitOnLinkedTask(ctx context.Context, store Store, w *domain.Wait, body, status string) {
+	linked, err := store.GetTask(ctx, w.TaskID)
+	if err != nil {
+		return
+	}
+	payload, _ := json.Marshal(map[string]string{"message": trimRunes(body, 4000), "task_id": linked.ID, "wait_status": status})
+	toAgent := linked.AssigneeAgentID
+	if toAgent == "" {
+		toAgent = w.AgentID
+	}
+	if _, err := store.CreateMessage(ctx, &domain.Message{
+		FromType:  "agent",
+		FromID:    w.AgentID,
+		ToAgentID: toAgent,
+		SquadID:   w.SquadID,
+		Type:      domain.MessageReply,
+		Payload:   payload,
+		Status:    domain.MessageDelivered,
+	}); err != nil {
+		slog.Warn("wait fire: thread note failed", "wait", w.ID, "error", err)
 	}
 }
 
@@ -267,24 +319,7 @@ func fireWait(ctx context.Context, store Store, w *domain.Wait, firedAt time.Tim
 		return
 	}
 	if w.TaskID != "" {
-		if linked, err := store.GetTask(ctx, w.TaskID); err == nil {
-			payload, _ := json.Marshal(map[string]string{"message": trimRunes(body, 4000), "task_id": linked.ID, "wait_status": status})
-			toAgent := linked.AssigneeAgentID
-			if toAgent == "" {
-				toAgent = w.AgentID
-			}
-			if _, err := store.CreateMessage(ctx, &domain.Message{
-				FromType:  "agent",
-				FromID:    w.AgentID,
-				ToAgentID: toAgent,
-				SquadID:   w.SquadID,
-				Type:      domain.MessageReply,
-				Payload:   payload,
-				Status:    domain.MessageDelivered,
-			}); err != nil {
-				slog.Warn("wait fire: thread note failed", "wait", w.ID, "error", err)
-			}
-		}
+		noteWaitOnLinkedTask(ctx, store, w, body, status)
 	}
 	if err := store.SetAgentStatus(ctx, agent.ID, domain.AgentBusy); err != nil {
 		slog.Warn("wait fire: busy mirror failed", "wait", w.ID, "error", err)

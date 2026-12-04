@@ -11,7 +11,7 @@ package httpapi
 //   - NO shell: every operation is one exec of a known binary
 //     (find/stat/cat/tee/mkdir/mv/cp/rm) with the path as a separate
 //     argv element, so user paths can never be interpreted as commands.
-//   - Paths are client-relative ("notes/todo.md"), canonicalized with
+//   - Paths are client-relative ("notes/plan.md"), canonicalized with
 //     path.Clean under the workspace root, and jailed there — ".." can
 //     never escape, absolute paths are re-rooted, not honored.
 //   - The agent must have a Running pod (idle agents answer 409 with a
@@ -117,6 +117,11 @@ func (s *Server) runWorkspace(ctx context.Context, agentID string, cmd []string,
 	return err
 }
 
+// workspaceUnavailableMsg is returned when the control-plane has no
+// Kubernetes exec transport (S1192: single definition, used by every
+// workspace handler guard).
+const workspaceUnavailableMsg = "workspace access (Kubernetes) is not configured on this control-plane"
+
 // listWorkspace handles GET /agents/{agentID}/workspace?path=rel.
 // One level per call (maxdepth 1) — the explorer lazy-loads the tree.
 func (s *Server) listWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -125,7 +130,7 @@ func (s *Server) listWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.workspaceExec == nil {
-		writeError(w, http.StatusServiceUnavailable, "workspace_unavailable", "workspace access (Kubernetes) is not configured on this control-plane")
+		writeError(w, http.StatusServiceUnavailable, "workspace_unavailable", workspaceUnavailableMsg)
 		return
 	}
 	abs, err := workspaceAbs(r.URL.Query().Get("path"))
@@ -219,7 +224,7 @@ func (s *Server) downloadWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.workspaceExec == nil {
-		writeError(w, http.StatusServiceUnavailable, "workspace_unavailable", "workspace access (Kubernetes) is not configured on this control-plane")
+		writeError(w, http.StatusServiceUnavailable, "workspace_unavailable", workspaceUnavailableMsg)
 		return
 	}
 	abs, err := workspaceAbs(r.URL.Query().Get("path"))
@@ -260,7 +265,7 @@ func (s *Server) uploadWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.workspaceExec == nil {
-		writeError(w, http.StatusServiceUnavailable, "workspace_unavailable", "workspace access (Kubernetes) is not configured on this control-plane")
+		writeError(w, http.StatusServiceUnavailable, "workspace_unavailable", workspaceUnavailableMsg)
 		return
 	}
 	abs, err := workspaceAbs(r.URL.Query().Get("path"))
@@ -302,7 +307,7 @@ func (s *Server) createWorkspaceFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.workspaceExec == nil {
-		writeError(w, http.StatusServiceUnavailable, "workspace_unavailable", "workspace access (Kubernetes) is not configured on this control-plane")
+		writeError(w, http.StatusServiceUnavailable, "workspace_unavailable", workspaceUnavailableMsg)
 		return
 	}
 	var body workspacePathBody
@@ -339,7 +344,7 @@ func (s *Server) transferWorkspace(w http.ResponseWriter, r *http.Request, op st
 		return
 	}
 	if s.workspaceExec == nil {
-		writeError(w, http.StatusServiceUnavailable, "workspace_unavailable", "workspace access (Kubernetes) is not configured on this control-plane")
+		writeError(w, http.StatusServiceUnavailable, "workspace_unavailable", workspaceUnavailableMsg)
 		return
 	}
 	var body workspaceMoveBody
@@ -375,7 +380,7 @@ func (s *Server) deleteWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.workspaceExec == nil {
-		writeError(w, http.StatusServiceUnavailable, "workspace_unavailable", "workspace access (Kubernetes) is not configured on this control-plane")
+		writeError(w, http.StatusServiceUnavailable, "workspace_unavailable", workspaceUnavailableMsg)
 		return
 	}
 	abs, err := workspaceAbs(r.URL.Query().Get("path"))

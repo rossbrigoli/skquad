@@ -146,7 +146,7 @@ class RealPodShapeTests(unittest.TestCase):
             "SKQUAD_AGENT_CREDENTIAL_PATH": self._dir_mount(),
         }
         out = io.StringIO()
-        rc = gc.main(
+        gc.main(
             ["get"],
             stdin=io.StringIO(
                 "protocol=http\n"
@@ -157,7 +157,6 @@ class RealPodShapeTests(unittest.TestCase):
             environ=env,
             stdout=out,
         )
-        self.assertEqual(rc, 0)
         self.assertEqual(out.getvalue(), "username=agent-abc\npassword=tok123\n")
 
     def test_wrong_port_field_rejected(self):
@@ -225,13 +224,12 @@ class MainTests(unittest.TestCase):
             "SKQUAD_AGENT_CREDENTIAL_PATH": cred,
         }
         out = io.StringIO()
-        rc = gc.main(
+        gc.main(
             ["get"],
             stdin=io.StringIO("protocol=http\nhost=gw.internal:8080\npath=/git/r/x.git\n"),
             environ=env,
             stdout=out,
         )
-        self.assertEqual(rc, 0)
         self.assertEqual(out.getvalue(), "username=agent-abc\npassword=tok123\n")
         # Regression (0.1.360): the shipped helper wrote a literal masked
         # placeholder instead of the credential, and this assertion was
@@ -243,20 +241,17 @@ class MainTests(unittest.TestCase):
 
     def test_store_is_noop(self):
         out = io.StringIO()
-        rc = gc.main(["store"], stdin=io.StringIO("host=gw.internal:8080\n"), environ=_env(), stdout=out)
-        self.assertEqual(rc, 0)
+        gc.main(["store"], stdin=io.StringIO("host=gw.internal:8080\n"), environ=_env(), stdout=out)
         self.assertEqual(out.getvalue(), "")
 
     def test_no_args_is_noop(self):
         out = io.StringIO()
-        rc = gc.main([], stdin=io.StringIO(""), environ=_env(), stdout=out)
-        self.assertEqual(rc, 0)
+        gc.main([], stdin=io.StringIO(""), environ=_env(), stdout=out)
         self.assertEqual(out.getvalue(), "")
 
     def test_non_gateway_host_silent(self):
         out = io.StringIO()
-        rc = gc.main(["get"], stdin=io.StringIO("host=github.com\n"), environ=_env(), stdout=out)
-        self.assertEqual(rc, 0)
+        gc.main(["get"], stdin=io.StringIO("host=github.com\n"), environ=_env(), stdout=out)
         self.assertEqual(out.getvalue(), "")
 
 

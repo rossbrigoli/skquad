@@ -30,14 +30,14 @@ export const FALLBACK_AGENT_FLAVORS: AgentFlavor[] = [
 // entries, guarantees a base option, and falls back to base-only for an
 // empty/failed response so the dropdown is never empty.
 export function parseAgentFlavors(payload: AgentFlavorsPayload): AgentFlavor[] {
-  const raw = Array.isArray(payload?.flavors) ? payload!.flavors : [];
+  const raw = Array.isArray(payload?.flavors) ? payload.flavors : [];
   const seen = new Set<string>();
   const flavors: AgentFlavor[] = [];
   for (const entry of raw) {
     const name = typeof entry?.name === "string" ? entry.name.trim().toLowerCase() : "";
     if (!name || seen.has(name)) continue;
     seen.add(name);
-    flavors.push({ name, image: entry.image || undefined, default: Boolean(entry.default) });
+    flavors.push({ name, image: entry.image ?? undefined, default: Boolean(entry.default) });
   }
   if (!seen.has(DEFAULT_AGENT_FLAVOR)) {
     flavors.unshift({ name: DEFAULT_AGENT_FLAVOR, default: true });
@@ -59,7 +59,7 @@ export function flavorLabel(flavor: AgentFlavor): string {
 // S-294 (or payloads without the field) are "base".
 export function agentFlavorOf(agent: Pick<Agent, "flavor"> | null | undefined): string {
   const flavor = agent?.flavor?.trim().toLowerCase();
-  return flavor || DEFAULT_AGENT_FLAVOR;
+  return flavor === undefined || flavor === "" ? DEFAULT_AGENT_FLAVOR : flavor;
 }
 
 // flavorRebuildNote is the save-time UX hint: switching flavor

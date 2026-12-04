@@ -598,7 +598,7 @@ class ProcessTool:
                             "action": {
                                 "type": "string",
                                 "enum": ["list", "poll", "log", "write", "kill", "clear"],
-                                "description": "Management action to perform.",
+                                "description": MANAGEMENT_ACTION_DESC,
                             },
                             "sessionId": {
                                 "type": "string",
@@ -2438,7 +2438,7 @@ class CronTool:
                             "action": {
                                 "type": "string",
                                 "enum": ["add", "list", "remove", "pause", "resume"],
-                                "description": "Management action to perform.",
+                                "description": MANAGEMENT_ACTION_DESC,
                             },
                             "message": {
                                 "type": "string",
@@ -2864,6 +2864,54 @@ WAIT_MAX_INTERVAL_SECONDS = 7 * 24 * 60 * 60
 WAIT_MAX_DEADLINE_SECONDS = 30 * 24 * 60 * 60
 WAIT_DEFAULT_MAX_ACTIVE = 10
 
+# S1192: shared literals for the wait_for tool surface.
+WAITS_PATH = "/api/v1/agents/me/waits"
+MANAGEMENT_ACTION_DESC = "Management action to perform."
+
+
+def _parse_wait_interval(raw: object) -> tuple[int, str]:
+    """Parse+bound interval_seconds; returns (interval, error_message)."""
+    try:
+        interval = int(raw)
+    except (TypeError, ValueError):
+        return 0, "wait_for add: interval_seconds must be a whole number"
+    if interval < WAIT_MIN_INTERVAL_SECONDS or interval > WAIT_MAX_INTERVAL_SECONDS:
+        return 0, (
+            f"wait_for add: interval_seconds {interval} out of range "
+            f"[{WAIT_MIN_INTERVAL_SECONDS}, {WAIT_MAX_INTERVAL_SECONDS}]; "
+            "waits of minutes belong to you — use cron or check inline"
+        )
+    return interval, ""
+
+
+def _validate_wait_deadline(deadline: str) -> str:
+    """Error message for a bad deadline, "" when valid."""
+    parsed = _parse_rfc3339(deadline)
+    if parsed is None:
+        return (
+            "wait_for add: deadline is required and must be RFC3339 "
+            "(e.g. 2026-10-21T19:30:00+10:30)"
+        )
+    remaining = parsed.timestamp() - time.time()
+    if remaining <= 0 or remaining > WAIT_MAX_DEADLINE_SECONDS:
+        return (
+            f"wait_for add: deadline must be in the future and within "
+            f"{WAIT_MAX_DEADLINE_SECONDS // 86400} days"
+        )
+    return ""
+
+
+def _validate_wait_done_when(done_when: object) -> str:
+    """Error message for a bad done_when, "" when valid."""
+    if not isinstance(done_when, dict):
+        return "wait_for add: done_when must be an object"
+    json_field = str(done_when.get("json_field", "") or "").strip()
+    equals = str(done_when.get("equals", "") or "").strip()
+    contains = str(done_when.get("contains", "") or "").strip()
+    if not ((json_field and equals) or contains):
+        return "wait_for add: done_when needs json_field+equals or contains"
+    return ""
+
 
 class WaitTool:
     """S-330: manage this agent's external-condition waits (WAIT_FOR).
@@ -2922,7 +2970,7 @@ class WaitTool:
                             "action": {
                                 "type": "string",
                                 "enum": ["add", "list", "cancel"],
-                                "description": "Management action to perform.",
+                                "description": MANAGEMENT_ACTION_DESC,
                             },
                             "title": {
                                 "type": "string",
@@ -2989,49 +3037,19 @@ class WaitTool:
         url = str(call.arguments.get("url", "") or "").strip()
         if not url.startswith("https://"):
             return ToolResult(content="wait_for add: url must be an absolute https:// URL", ok=False)
-        interval = call.arguments.get("interval_seconds", WAIT_MIN_INTERVAL_SECONDS)
-        try:
-            interval = int(interval)
-        except (TypeError, ValueError):
-            return ToolResult(content="wait_for add: interval_seconds must be a whole number", ok=False)
-        if interval < WAIT_MIN_INTERVAL_SECONDS or interval > WAIT_MAX_INTERVAL_SECONDS:
-            return ToolResult(
-                content=(
-                    f"wait_for add: interval_seconds {interval} out of range "
-                    f"[{WAIT_MIN_INTERVAL_SECONDS}, {WAIT_MAX_INTERVAL_SECONDS}]; "
-                    "waits of minutes belong to you — use cron or check inline"
-                ),
-                ok=False,
-            )
+        interval, interval_err = _parse_wait_interval(
+            call.arguments.get("interval_seconds", WAIT_MIN_INTERVAL_SECONDS)
+        )
+        if interval_err:
+            return ToolResult(content=interval_err, ok=False)
         deadline = str(call.arguments.get("deadline", "") or "").strip()
-        parsed = _parse_rfc3339(deadline)
-        if parsed is None:
-            return ToolResult(
-                content="wait_for add: deadline is required and must be RFC3339 (e.g. 2026-10-21T19:30:00+10:30)",
-                ok=False,
-            )
-        import time as _time
-
-        remaining = parsed.timestamp() - _time.time()
-        if remaining <= 0 or remaining > WAIT_MAX_DEADLINE_SECONDS:
-            return ToolResult(
-                content=(
-                    f"wait_for add: deadline must be in the future and within "
-                    f"{WAIT_MAX_DEADLINE_SECONDS // 86400} days"
-                ),
-                ok=False,
-            )
+        deadline_err = _validate_wait_deadline(deadline)
+        if deadline_err:
+            return ToolResult(content=deadline_err, ok=False)
         done_when = call.arguments.get("done_when")
-        if not isinstance(done_when, dict):
-            return ToolResult(content="wait_for add: done_when must be an object", ok=False)
-        json_field = str(done_when.get("json_field", "") or "").strip()
-        equals = str(done_when.get("equals", "") or "").strip()
-        contains = str(done_when.get("contains", "") or "").strip()
-        if not ((json_field and equals) or contains):
-            return ToolResult(
-                content="wait_for add: done_when needs json_field+equals or contains",
-                ok=False,
-            )
+        done_when_err = _validate_wait_done_when(done_when)
+        if done_when_err:
+            return ToolResult(content=done_when_err, ok=False)
         body: dict[str, object] = {
             "url": url,
             "interval_seconds": interval,
@@ -3052,7 +3070,7 @@ class WaitTool:
         if cap_err:
             return ToolResult(content=f"wait_for add: {cap_err}", ok=False)
         try:
-            data = self._request("POST", "/api/v1/agents/me/waits", body)
+            data = self._request("POST", WAITS_PATH, body)
         except error.HTTPError as exc:
             return ToolResult(content=f"wait_for add: {self._http_detail(exc)}", ok=False)
         except (error.URLError, OSError, json.JSONDecodeError) as exc:
@@ -3065,7 +3083,7 @@ class WaitTool:
 
     def _list(self) -> ToolResult:
         try:
-            data = self._request("GET", "/api/v1/agents/me/waits")
+            data = self._request("GET", WAITS_PATH)
         except error.HTTPError as exc:
             return ToolResult(content=f"wait_for list: {self._http_detail(exc)}", ok=False)
         except (error.URLError, OSError, json.JSONDecodeError) as exc:
@@ -3095,7 +3113,7 @@ class WaitTool:
         if not wait_id:
             return ToolResult(content="wait_for cancel: wait_id is required", ok=False)
         try:
-            self._request("DELETE", f"/api/v1/agents/me/waits/{wait_id}")
+            self._request("DELETE", f"{WAITS_PATH}/{wait_id}")
         except error.HTTPError as exc:
             return ToolResult(content=f"wait_for cancel: {self._http_detail(exc)}", ok=False)
         except (error.URLError, OSError, json.JSONDecodeError) as exc:
@@ -3107,7 +3125,7 @@ class WaitTool:
     def _check_active_cap(self) -> str:
         """Best-effort client-side maxActiveWaits guard (server is authoritative)."""
         try:
-            data = self._request("GET", "/api/v1/agents/me/waits")
+            data = self._request("GET", WAITS_PATH)
         except (error.HTTPError, error.URLError, OSError, json.JSONDecodeError):
             return ""
         waits = data.get("waits") if isinstance(data, dict) else None

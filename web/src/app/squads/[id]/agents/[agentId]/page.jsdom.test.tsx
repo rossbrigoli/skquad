@@ -1444,7 +1444,7 @@ describe("slash command autocomplete", () => {
   it('typing "/" opens the dropdown with all registry commands', async () => {
     render(<AgentProfilePage />);
     await userEvent.type(box(), "/");
-    const listbox = await screen.findByRole("listbox", { name: "Slash commands" });
+    const listbox = await screen.findByRole("menu", { name: "Slash commands" });
     expect(within(listbox).getByText("/reset")).toBeInTheDocument();
     expect(within(listbox).getByText("/restart")).toBeInTheDocument();
     expect(within(listbox).getByText("/wake")).toBeInTheDocument();
@@ -1454,8 +1454,8 @@ describe("slash command autocomplete", () => {
   it("narrows suggestions as the token is typed", async () => {
     render(<AgentProfilePage />);
     await userEvent.type(box(), "/re");
-    const listbox = await screen.findByRole("listbox", { name: "Slash commands" });
-    const options = within(listbox).getAllByRole("option");
+    const listbox = await screen.findByRole("menu", { name: "Slash commands" });
+    const options = within(listbox).getAllByRole("menuitem");
     expect(options.map((o) => o.textContent)).toEqual([
       expect.stringContaining("/reset"),
       expect.stringContaining("/restart"),
@@ -1465,31 +1465,31 @@ describe("slash command autocomplete", () => {
   it("Tab completes the highlighted command without sending anything", async () => {
     render(<AgentProfilePage />);
     await userEvent.type(box(), "/re");
-    await screen.findByRole("listbox", { name: "Slash commands" });
+    await screen.findByRole("menu", { name: "Slash commands" });
     await userEvent.keyboard("{Tab}");
     expect(box().value).toBe("/reset ");
     expect(env.posts.some((p) => p.path.endsWith("/chat"))).toBe(false);
-    expect(screen.queryByRole("listbox", { name: "Slash commands" })).toBeNull();
+    expect(screen.queryByRole("menu", { name: "Slash commands" })).toBeNull();
   });
 
   it("arrow keys move the highlight", async () => {
     render(<AgentProfilePage />);
     await userEvent.type(box(), "/");
-    const listbox = await screen.findByRole("listbox", { name: "Slash commands" });
-    const options = within(listbox).getAllByRole("option");
-    expect(options[0]).toHaveAttribute("aria-selected", "true");
+    const listbox = await screen.findByRole("menu", { name: "Slash commands" });
+    const options = within(listbox).getAllByRole("menuitem");
+    expect(options[0]).toHaveAttribute("aria-current", "true");
     await userEvent.keyboard("{ArrowDown}");
-    const after = within(screen.getByRole("listbox", { name: "Slash commands" })).getAllByRole("option");
-    expect(after[1]).toHaveAttribute("aria-selected", "true");
+    const after = within(screen.getByRole("menu", { name: "Slash commands" })).getAllByRole("menuitem");
+    expect(after[1]).toHaveAttribute("aria-current", "true");
     await userEvent.keyboard("{ArrowUp}{ArrowUp}");
-    const wrapped = within(screen.getByRole("listbox", { name: "Slash commands" })).getAllByRole("option");
-    expect(wrapped[2]).toHaveAttribute("aria-selected", "true");
+    const wrapped = within(screen.getByRole("menu", { name: "Slash commands" })).getAllByRole("menuitem");
+    expect(wrapped[2]).toHaveAttribute("aria-current", "true");
   });
 
   it("Enter on a partial token completes it instead of running it", async () => {
     render(<AgentProfilePage />);
     await userEvent.type(box(), "/w");
-    await screen.findByRole("listbox", { name: "Slash commands" });
+    await screen.findByRole("menu", { name: "Slash commands" });
     await userEvent.keyboard("{Enter}");
     expect(box().value).toBe("/wake ");
     expect(env.posts.some((p) => p.path.endsWith("/wake"))).toBe(false);
@@ -1498,7 +1498,7 @@ describe("slash command autocomplete", () => {
   it("Enter on an exact command runs it even with the dropdown open", async () => {
     render(<AgentProfilePage />);
     await userEvent.type(box(), "/wake");
-    await screen.findByRole("listbox", { name: "Slash commands" });
+    await screen.findByRole("menu", { name: "Slash commands" });
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() =>
       expect(env.posts.some((p) => p.path === "/agents/ag1/wake")).toBe(true),
@@ -1510,16 +1510,16 @@ describe("slash command autocomplete", () => {
   it("Escape dismisses the dropdown but keeps the draft", async () => {
     render(<AgentProfilePage />);
     await userEvent.type(box(), "/");
-    await screen.findByRole("listbox", { name: "Slash commands" });
+    await screen.findByRole("menu", { name: "Slash commands" });
     await userEvent.keyboard("{Escape}");
-    expect(screen.queryByRole("listbox", { name: "Slash commands" })).toBeNull();
+    expect(screen.queryByRole("menu", { name: "Slash commands" })).toBeNull();
     expect(box().value).toBe("/");
   });
 
   it("unknown slash text is sent as a normal message", async () => {
     render(<AgentProfilePage />);
     await userEvent.type(box(), "/frobnicate");
-    expect(screen.queryByRole("listbox", { name: "Slash commands" })).toBeNull();
+    expect(screen.queryByRole("menu", { name: "Slash commands" })).toBeNull();
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() =>
       expect(

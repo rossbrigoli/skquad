@@ -920,6 +920,33 @@ function isAgentConfigDirty(
   );
 }
 
+// agentConfigInitials derives the initial form values for AgentConfigPane
+// (extracted so the component body stays under the cognitive-complexity
+// limit; behaviour is identical to the previous inline defaults).
+function agentConfigInitials(agent: Agent) {
+  const selfApprove: boolean | null = agent.self_approve_allowed ?? null;
+  return {
+    role: agent.role ?? "",
+    // S-183: empty = follow the platform idle scale-to-zero setting (0).
+    idleTimeout: agent.idle_timeout_sec ? String(agent.idle_timeout_sec) : "",
+    storageEnabled: agent.storage_enabled ?? false,
+    storageSize: agent.storage_size ? agent.storage_size : DEFAULT_AGENT_STORAGE_SIZE,
+    prompt: agent.system_prompt ?? "",
+    primary: agent.ai_model_id ?? "",
+    fallback: agent.fallback_ai_model_id ?? "",
+    // S-291 (ADR-0016 D2): tri-state self-approve override — null =
+    // inherit the squad's self_approve_default, true/false = explicit
+    // per-agent override. Sent in the PATCH only when changed.
+    selfApprove,
+    // S-298: per-agent task-subagent turn budget. "" = inherit the
+    // platform default (128); 1..512 = explicit per-agent override.
+    turnBudget: agent.task_subagent_max_turns ? String(agent.task_subagent_max_turns) : "",
+    // S-294: flavor picker. Name only; saving a change re-resolves the CR
+    // image and the operator rolls the pod (the save note says so).
+    flavor: agentFlavorOf(agent),
+  };
+}
+
 function AgentConfigPane({
   agent,
   token,
@@ -951,28 +978,19 @@ function AgentConfigPane({
   readonly onRequestDelete: () => void;
   readonly onSaved: () => void;
 }) {
-  const [role, setRole] = useState(agent.role ?? "");
-  // S-183: empty = follow the platform idle scale-to-zero setting (0).
-  const [idleTimeout, setIdleTimeout] = useState(
-    agent.idle_timeout_sec ? String(agent.idle_timeout_sec) : "",
-  );
-  const [storageEnabled, setStorageEnabled] = useState(agent.storage_enabled ?? false);
-  const [storageSize, setStorageSize] = useState(agent.storage_size ? agent.storage_size : DEFAULT_AGENT_STORAGE_SIZE);
-  const [prompt, setPrompt] = useState(agent.system_prompt ?? "");
-  const [primary, setPrimary] = useState(agent.ai_model_id ?? "");
-  const [fallback, setFallback] = useState(agent.fallback_ai_model_id ?? "");
-  // S-291 (ADR-0016 D2): tri-state self-approve override — null =
-  // inherit the squad's self_approve_default, true/false = explicit
-  // per-agent override. Sent in the PATCH only when changed.
-  const selfApproveInitial = agent.self_approve_allowed ?? null;
+  const init = agentConfigInitials(agent);
+  const [role, setRole] = useState(init.role);
+  const [idleTimeout, setIdleTimeout] = useState(init.idleTimeout);
+  const [storageEnabled, setStorageEnabled] = useState(init.storageEnabled);
+  const [storageSize, setStorageSize] = useState(init.storageSize);
+  const [prompt, setPrompt] = useState(init.prompt);
+  const [primary, setPrimary] = useState(init.primary);
+  const [fallback, setFallback] = useState(init.fallback);
+  const selfApproveInitial = init.selfApprove;
   const [selfApprove, setSelfApprove] = useState<boolean | null>(selfApproveInitial);
-  // S-298: per-agent task-subagent turn budget. "" = inherit the
-  // platform default (128); 1..512 = explicit per-agent override.
-  const turnBudgetInitial = agent.task_subagent_max_turns ? String(agent.task_subagent_max_turns) : "";
+  const turnBudgetInitial = init.turnBudget;
   const [turnBudget, setTurnBudget] = useState(turnBudgetInitial);
-  // S-294: flavor picker. Name only; saving a change re-resolves the CR
-  // image and the operator rolls the pod (the save note says so).
-  const flavorInitial = agentFlavorOf(agent);
+  const flavorInitial = init.flavor;
   const [flavor, setFlavor] = useState(flavorInitial);
   const [promptBlocked, setPromptBlocked] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1519,6 +1537,43 @@ function ChatThread({
     }
   }
 
+  // Keyboard navigation for the slash-suggest dropdown (extracted to keep
+  // the composer onKeyDown handler under the cognitive-complexity limit).
+  // Returns true when the keystroke was consumed by the dropdown.
+  function suggestKeyDown(e: React.KeyboardEvent): boolean {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setCmdIndex((i) => (i + 1) % visibleCmds.length);
+      return true;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setCmdIndex((i) => (i - 1 + visibleCmds.length) % visibleCmds.length);
+      return true;
+    }
+    if (e.key === "Tab") {
+      e.preventDefault();
+      completeSlashCommand(visibleCmds[safeCmdIndex]);
+      return true;
+    }
+    if (e.key === "Enter" && !e.shiftKey) {
+      // A fully-typed exact command falls through and runs
+      // (S-304 semantics); a partial token is completed first.
+      const highlighted = visibleCmds[safeCmdIndex];
+      if (highlighted && highlighted.name.toLowerCase() !== slashQ) {
+        e.preventDefault();
+        completeSlashCommand(highlighted);
+        return true;
+      }
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setDismissedQuery(slashQ);
+      return true;
+    }
+    return false;
+  }
+
   const sideOpen = openSubagent !== null || sidePanel != null;
   return (
     <div className={sideOpen ? "chat-layout with-side" : "chat-layout"}>
@@ -1600,13 +1655,13 @@ function ChatThread({
         }}
       >
         {suggestOpen ? (
-          <div className="slash-suggest" role="listbox" aria-label="Slash commands">
+          <div className="slash-suggest" role="menu" aria-label="Slash commands">
             {visibleCmds.map((c, i) => (
               <button
                 key={c.name}
                 type="button"
-                role="option"
-                aria-selected={i === safeCmdIndex}
+                role="menuitem"
+                aria-current={i === safeCmdIndex}
                 className={`slash-suggest-item${i === safeCmdIndex ? " active" : ""}`}
                 onMouseEnter={() => setCmdIndex(i)}
                 onClick={() => completeSlashCommand(c)}
@@ -1655,37 +1710,8 @@ function ChatThread({
             // or Enter completes the highlighted command into the box
             // (a second Enter sends it, which executes it), Escape
             // dismisses the dropdown for the current token.
-            if (suggestOpen) {
-              if (e.key === "ArrowDown") {
-                e.preventDefault();
-                setCmdIndex((i) => (i + 1) % visibleCmds.length);
-                return;
-              }
-              if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setCmdIndex((i) => (i - 1 + visibleCmds.length) % visibleCmds.length);
-                return;
-              }
-              if (e.key === "Tab") {
-                e.preventDefault();
-                completeSlashCommand(visibleCmds[safeCmdIndex]);
-                return;
-              }
-              if (e.key === "Enter" && !e.shiftKey) {
-                // A fully-typed exact command falls through and runs
-                // (S-304 semantics); a partial token is completed first.
-                const highlighted = visibleCmds[safeCmdIndex];
-                if (highlighted && highlighted.name.toLowerCase() !== slashQ) {
-                  e.preventDefault();
-                  completeSlashCommand(highlighted);
-                  return;
-                }
-              }
-              if (e.key === "Escape") {
-                e.preventDefault();
-                setDismissedQuery(slashQ);
-                return;
-              }
+            if (suggestOpen && suggestKeyDown(e)) {
+              return;
             }
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();

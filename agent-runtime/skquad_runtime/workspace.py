@@ -170,6 +170,42 @@ def _field(res: object, name: str, default: object = "") -> object:
     return getattr(res, name, default)
 
 
+def _git_workspace_entry(res: object, rid: str):
+    """Resolve a TG-series ``git`` grant into the find_git_workspace tuple,
+    or ``None`` when the grant cannot auto-prepare (extracted for S3776)."""
+    if not rid:
+        return None
+    constraints = _field(res, "constraints", {}) or {}
+    if not isinstance(constraints, Mapping):
+        return None
+    repos = [
+        str(r).strip()
+        for r in constraints.get("repos_allow", []) or []
+        if str(r).strip()
+    ]
+    # A glob ("rossbrigoli/*") names many repos — ambiguous for
+    # auto-prepare just like a multi-repo list.
+    if len(repos) != 1 or any(ch in repos[0] for ch in "*?["):
+        return None
+    default_branch = str(constraints.get("default_branch") or "main")
+    return rid, repos[0], default_branch, "git"
+
+
+def _project_workspace_entry(res: object, rid: str):
+    """Resolve a legacy ``project_workspace`` git grant into the
+    find_git_workspace tuple, or ``None`` (extracted for S3776)."""
+    manifest = _field(res, "manifest", {}) or {}
+    if not isinstance(manifest, Mapping):
+        return None
+    if str(manifest.get("kind", "")).lower() != "git":
+        return None
+    endpoint = str(_field(res, "endpoint", "") or "")
+    default_branch = str(manifest.get("default_branch") or "main")
+    if endpoint and rid:
+        return rid, endpoint, default_branch, "project_workspace"
+    return None
+
+
 def find_git_workspace(resources: Sequence[object] | None):
     """Return ``(resource_id, repo_url_or_repo_path, default_branch, kind)``
     for the first usable granted git workspace, or ``None``.
@@ -190,33 +226,15 @@ def find_git_workspace(resources: Sequence[object] | None):
         resource_type = str(_field(res, "resource_type", ""))
         rid = str(_field(res, "resource_id", "") or "")
         if resource_type == "git":
-            if not rid:
-                continue
-            constraints = _field(res, "constraints", {}) or {}
-            if not isinstance(constraints, Mapping):
-                continue
-            repos = [
-                str(r).strip()
-                for r in constraints.get("repos_allow", []) or []
-                if str(r).strip()
-            ]
-            # A glob ("rossbrigoli/*") names many repos — ambiguous for
-            # auto-prepare just like a multi-repo list.
-            if len(repos) != 1 or any(ch in repos[0] for ch in "*?["):
-                continue
-            default_branch = str(constraints.get("default_branch") or "main")
-            return rid, repos[0], default_branch, "git"
+            entry = _git_workspace_entry(res, rid)
+            if entry is not None:
+                return entry
+            continue
         if resource_type != "project_workspace":
             continue
-        manifest = _field(res, "manifest", {}) or {}
-        if not isinstance(manifest, Mapping):
-            continue
-        if str(manifest.get("kind", "")).lower() != "git":
-            continue
-        endpoint = str(_field(res, "endpoint", "") or "")
-        default_branch = str(manifest.get("default_branch") or "main")
-        if endpoint and rid:
-            return rid, endpoint, default_branch, "project_workspace"
+        entry = _project_workspace_entry(res, rid)
+        if entry is not None:
+            return entry
     return None
 
 
