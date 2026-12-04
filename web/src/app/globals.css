@@ -4673,3 +4673,81 @@ button.squad-tab.active {
   justify-content: space-between;
   align-items: center;
 }
+
+/* S-332: Workspace explorer (agent screen → Workspace tab) */
+.ws-layout {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  gap: var(--space-4);
+  align-items: start;
+}
+.ws-tree {
+  border-right: 1px solid var(--line);
+  padding-right: 8px;
+  max-height: 560px;
+  overflow: auto;
+  font-size: 0.85rem;
+}
+.ws-tree-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ws-tree-item:hover { background: var(--status-idle-bg); }
+.ws-tree-item.active { background: var(--accent-soft, var(--status-idle-bg)); font-weight: 600; }
+.ws-tree-toggle {
+  border: none;
+  background: none;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 0.75rem;
+  line-height: 1;
+}
+.ws-main { min-width: 0; }
+.ws-main.dragging {
+  outline: 2px dashed var(--accent, #4c6ef5);
+  outline-offset: 4px;
+  border-radius: 8px;
+}
+.ws-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.ws-crumbs { font-size: 0.85rem; color: var(--ink-muted); }
+.ws-crumb {
+  border: none;
+  background: none;
+  cursor: pointer;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline;
+}
+.ws-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.ws-list { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+.ws-list th,
+.ws-list td {
+  text-align: left;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 340px;
+}
+.ws-list tbody tr { cursor: pointer; }
+.ws-list tbody tr:hover { background: var(--status-idle-bg); }
+.ws-list tbody tr.selected { background: var(--status-idle-bg); font-weight: 600; }
+.ws-hint { font-size: 0.75rem; color: var(--ink-muted); }
+@media (max-width: 900px) {
+  .ws-layout { grid-template-columns: 1fr; }
+  .ws-tree { border-right: none; max-height: 200px; }
+}

@@ -85,6 +85,7 @@ export default defineConfig({
         "src/components/ConfirmationDecisionCard.tsx",
         "src/components/GrantRequestsPanel.tsx",
         "src/components/StandingGrantsPanel.tsx",
+        "src/components/WorkspaceExplorer.tsx",
   // TG-9 slice C: audit dashboard + per-resource metering rollups.
   "src/app/audit/page.tsx",
       // S-241: tile toggle switch + tile grid + panel toggle wiring.

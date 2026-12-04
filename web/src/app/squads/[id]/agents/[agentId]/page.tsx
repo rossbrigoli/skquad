@@ -56,6 +56,7 @@ import {
 import { formatTaskRef } from "../../../../../lib/taskRef";
 import { SubagentThreadPanel } from "../../../../../components/SubagentThreadPanel";
 import { AgentInboxPanel } from "../../../../../components/AgentInboxPanel";
+import { WorkspaceExplorer } from "../../../../../components/WorkspaceExplorer";
 import { AttachmentThumbs } from "../../../../../components/AttachmentThumbs";
 import { MAX_MESSAGE_ATTACHMENTS, extractPastedImages, messageAttachments, validateImageFile, type UploadRef } from "../../../../../lib/uploads";
 import { apiUploadImage } from "../../../../../lib/api";
@@ -371,7 +372,7 @@ function RuntimeIdentitySection({
 }
 
 // S-189/S4323: agent profile page tabs.
-type AgentTab = "chat" | "config" | "inbox";
+type AgentTab = "chat" | "config" | "inbox" | "workspace";
 
 // S-189/S3776: pure helpers extracted from AgentProfilePage so its
 // cognitive complexity stays under the limit.
@@ -769,6 +770,8 @@ export default function AgentProfilePage() {
         <AgentSectionTabs tab={tab} onSelect={setTab} />
 
         {tab === "inbox" ? <AgentInboxPanel agentId={agentId} /> : null}
+
+        {tab === "workspace" ? <WorkspaceExplorer agentId={agentId} token={token} /> : null}
 
         {tab === "chat" ? (
           <AgentChatSection
@@ -2222,8 +2225,8 @@ function AgentSectionTabs({
   tab,
   onSelect,
 }: {
-  readonly tab: "chat" | "config" | "inbox";
-  readonly onSelect: (tab: "chat" | "config" | "inbox") => void;
+  readonly tab: "chat" | "config" | "inbox" | "workspace";
+  readonly onSelect: (tab: "chat" | "config" | "inbox" | "workspace") => void;
 }) {
   return (
     <nav className="squad-tabs agent-tabs" aria-label="Agent sections" style={{ marginTop: "var(--space-4)" }}>
@@ -2250,6 +2253,14 @@ function AgentSectionTabs({
         onClick={() => onSelect("inbox")}
       >
         Message queue
+      </button>
+      <button
+        type="button"
+        className={tab === "workspace" ? "squad-tab active" : "squad-tab"}
+        aria-current={tab === "workspace" ? "page" : undefined}
+        onClick={() => onSelect("workspace")}
+      >
+        Workspace
       </button>
     </nav>
   );

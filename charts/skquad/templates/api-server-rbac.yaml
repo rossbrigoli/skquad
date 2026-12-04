@@ -29,6 +29,14 @@ rules:
     verbs:
       - delete
       - list
+  # S-332: the Workspace explorer runs file-management commands inside
+  # the agent's Running pod via the exec subresource (kube.AgentPodExec).
+  - apiGroups:
+      - ""
+    resources:
+      - pods/exec
+    verbs:
+      - create
   # S-212 (ADR-0013 §5): the Settings UI's embedder-runtime choice is
   # written to ConfigMap skquad-embedder-config for the operator to
   # reconcile. create cannot be name-scoped; read/update/patch are
