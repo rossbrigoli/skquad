@@ -2901,6 +2901,12 @@ def _validate_wait_deadline(deadline: str) -> str:
     return ""
 
 
+def _arg_str(call: ToolCall, name: str) -> str:
+    """One string argument, trimmed (extracted from _add: each `or` in
+    the inline form counted as a branch for S3776)."""
+    return str(call.arguments.get(name, "") or "").strip()
+
+
 def _validate_wait_done_when(done_when: object) -> str:
     """Error message for a bad done_when, "" when valid."""
     if not isinstance(done_when, dict):
@@ -3034,7 +3040,7 @@ class WaitTool:
     # -- actions -------------------------------------------------------------
 
     def _add(self, call: ToolCall) -> ToolResult:
-        url = str(call.arguments.get("url", "") or "").strip()
+        url = _arg_str(call, "url")
         if not url.startswith("https://"):
             return ToolResult(content="wait_for add: url must be an absolute https:// URL", ok=False)
         interval, interval_err = _parse_wait_interval(
@@ -3042,7 +3048,7 @@ class WaitTool:
         )
         if interval_err:
             return ToolResult(content=interval_err, ok=False)
-        deadline = str(call.arguments.get("deadline", "") or "").strip()
+        deadline = _arg_str(call, "deadline")
         deadline_err = _validate_wait_deadline(deadline)
         if deadline_err:
             return ToolResult(content=deadline_err, ok=False)
@@ -3056,13 +3062,13 @@ class WaitTool:
             "deadline": deadline,
             "done_when": done_when,
         }
-        title = str(call.arguments.get("title", "") or "").strip()
+        title = _arg_str(call, "title")
         if title:
             body["title"] = title
-        bearer = str(call.arguments.get("bearer", "") or "").strip()
+        bearer = _arg_str(call, "bearer")
         if bearer:
             body["bearer"] = bearer
-        task_id = str(call.arguments.get("task_id", "") or "").strip()
+        task_id = _arg_str(call, "task_id")
         if task_id:
             body["task_id"] = task_id
 

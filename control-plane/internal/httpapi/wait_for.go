@@ -205,14 +205,25 @@ func matchWaitResponse(dw *domain.DoneWhen, status int, body []byte) (bool, stri
 
 // finishWait records a terminal (matched/expired) outcome and fires the
 // wake; returns true only when the wait actually fired.
-func finishWait(ctx context.Context, store Store, w *domain.Wait, now time.Time, status, snippet, reason, note string) bool {
+// waitFiring bundles the terminal outcome fields for finishWait
+// (S107: keeps the parameter count under the limit).
+type waitFiring struct {
+	status  string
+	note    string
+	snippet string
+	reason  string
+}
+
+// finishWait records a terminal (matched/expired) outcome and fires the
+// wake; returns true only when the wait actually fired.
+func finishWait(ctx context.Context, store Store, w *domain.Wait, now time.Time, f waitFiring) bool {
 	if err := store.FinishWaitCheck(ctx, w.ID, storage.WaitCheckOutcome{
-		CheckedAt: now, Status: status, NextCheckAt: time.Time{}, Enabled: false, Snippet: snippet, Reason: reason,
+		CheckedAt: now, Status: f.status, NextCheckAt: time.Time{}, Enabled: false, Snippet: f.snippet, Reason: f.reason,
 	}); err != nil {
-		slog.Error("finishing wait", "wait", w.ID, "status", status, "error", err)
+		slog.Error("finishing wait", "wait", w.ID, "status", f.status, "error", err)
 		return false
 	}
-	fireWait(ctx, store, w, now, status, note)
+	fireWait(ctx, store, w, now, f.status, f.note)
 	return true
 }
 
@@ -235,11 +246,15 @@ func checkWait(ctx context.Context, store Store, w *domain.Wait, now time.Time, 
 	switch {
 	case matched:
 		note := fmt.Sprintf("Condition matched (HTTP %d). Response excerpt: %s", status, snippet)
-		return finishWait(ctx, store, w, now, domain.WaitStatusMatched, snippet, "condition matched", note)
+		return finishWait(ctx, store, w, now, waitFiring{
+			status: domain.WaitStatusMatched, note: note, snippet: snippet, reason: "condition matched",
+		})
 	case !now.Before(w.Deadline):
 		note := fmt.Sprintf("Deadline %s passed without the condition becoming true (last HTTP %d).",
 			w.Deadline.UTC().Format(time.RFC3339), status)
-		return finishWait(ctx, store, w, now, domain.WaitStatusExpired, "", "deadline passed", note)
+		return finishWait(ctx, store, w, now, waitFiring{
+			status: domain.WaitStatusExpired, note: note, reason: "deadline passed",
+		})
 	default:
 		next := now.Add(time.Duration(w.IntervalSeconds) * time.Second)
 		if err := store.FinishWaitCheck(ctx, w.ID, storage.WaitCheckOutcome{

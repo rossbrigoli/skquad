@@ -238,8 +238,9 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
             onOpen={(dir) => go(dir)}
           />
         </nav>
-        <div
+        <section
           className={`ws-main${dragging ? " dragging" : ""}`}
+          aria-label="Workspace files — drop files here to upload"
           onDragOver={(e) => {
             e.preventDefault();
             setDragging(true);
@@ -249,17 +250,6 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
             e.preventDefault();
             setDragging(false);
             fire(uploadFiles(Array.from(e.dataTransfer.files)));
-          }}
-          role="region"
-          aria-label="Workspace files — drop files here to upload"
-          tabIndex={0}
-          onKeyDown={(e) => {
-            // Keyboard path for the drag-drop zone: Enter/Space opens the
-            // file picker (S6848: interactive handler needs a role + key support).
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              uploadRef.current?.click();
-            }
           }}
         >
           <div className="ws-toolbar">
@@ -381,7 +371,7 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
             </table>
           )}
           <p className="ws-hint">Double-click a folder to open it; double-click a file to download it. Drop files anywhere in this pane to upload.</p>
-        </div>
+        </section>
       </div>
 
       {modal !== null ? (

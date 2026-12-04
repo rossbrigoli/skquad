@@ -219,35 +219,40 @@ func (p *AgentPodExec) dialExec(pod string, cmd []string, hasStdin bool) (*webso
 	return nil, fmt.Errorf("podexec: dial exec: %w", err)
 }
 
-// pumpStdin frames stdin chunks with channel 0 and signals EOF with a
-// zero-length frame (k8s stream protocol); results land on stdinDone.
+// pumpStdin runs the stdin framing loop on its own goroutine;
+// results land on stdinDone.
 func pumpStdin(conn *websocket.Conn, stdin io.Reader, stdinDone chan<- error) {
-	go func() {
-		buf := make([]byte, 32*1024)
-		for {
-			n, rerr := stdin.Read(buf[1:])
-			if n > 0 {
-				frame := buf[:n+1]
-				frame[0] = streamStdin
-				if werr := conn.WriteMessage(websocket.BinaryMessage, frame); werr != nil {
-					stdinDone <- werr
-					return
-				}
-			}
-			if rerr == io.EOF {
-				break
-			}
-			if rerr != nil {
-				stdinDone <- rerr
+	go pumpStdinLoop(conn, stdin, stdinDone)
+}
+
+// pumpStdinLoop frames stdin chunks with channel 0 and signals EOF with
+// a zero-length frame (k8s stream protocol). Split out of the goroutine
+// closure so S3776 counts it as one flat function.
+func pumpStdinLoop(conn *websocket.Conn, stdin io.Reader, stdinDone chan<- error) {
+	buf := make([]byte, 32*1024)
+	for {
+		n, rerr := stdin.Read(buf[1:])
+		if n > 0 {
+			frame := buf[:n+1]
+			frame[0] = streamStdin
+			if werr := conn.WriteMessage(websocket.BinaryMessage, frame); werr != nil {
+				stdinDone <- werr
 				return
 			}
 		}
-		if werr := conn.WriteMessage(websocket.BinaryMessage, []byte{streamStdin}); werr != nil {
-			stdinDone <- werr
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			stdinDone <- rerr
 			return
 		}
-		stdinDone <- nil
-	}()
+	}
+	if werr := conn.WriteMessage(websocket.BinaryMessage, []byte{streamStdin}); werr != nil {
+		stdinDone <- werr
+		return
+	}
+	stdinDone <- nil
 }
 
 // readStream consumes frames until the server closes the connection,

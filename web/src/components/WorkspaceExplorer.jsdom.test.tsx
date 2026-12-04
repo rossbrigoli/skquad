@@ -316,20 +316,6 @@ describe("WorkspaceExplorer", () => {
     await user.click(cancels[cancels.length - 1]);
     expect(env.del).not.toHaveBeenCalled();
   });
-  it("opens the file picker from the keyboard on the drop zone", async () => {
-    // S6848 keyboard path: Enter or Space on the drop region opens the picker.
-    rendered();
-    await screen.findByText("beta.txt");
-    const input = screen.getByLabelText("Upload files") as HTMLInputElement;
-    const spy = vi.spyOn(input, "click").mockImplementation(() => undefined);
-    const zone = screen.getByRole("region", { name: /drop files here/i });
-    fireEvent.keyDown(zone, { key: "Enter" });
-    expect(spy).toHaveBeenCalledTimes(1);
-    fireEvent.keyDown(zone, { key: " " });
-    expect(spy).toHaveBeenCalledTimes(2);
-    spy.mockRestore();
-  });
-
   it("navigates from the keyboard on a tree item", async () => {
     // S6852: treeitems are focusable and Enter/Space opens the folder.
     rendered();
