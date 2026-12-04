@@ -716,6 +716,13 @@ jobs:
         working-directory: terminal-service
         run: $(go env GOPATH)/bin/govulncheck ./...
       - name: pip-audit agent-runtime
+        # Per-connection throughput to PyPI's Fastly edge intermittently stalls
+        # from this egress (Groot, 2026-12-04): a 1.9MB wheel measured 0.4s/3.7s/
+        # 18.2s on three pulls. pip's default 15s socket read-timeout with 0
+        # retries then fails the step mid-download. Raise timeout + retries so a
+        # transient stall is retried instead of failing; bound the step to 10 min
+        # so a pathological stall costs 10 min, not the whole 45-min job.
+        timeout-minutes: 10
         run: |
           # The self-hosted runner image lacks python3-venv (ensurepip), so run
           # pip-audit inside a pinned Python container instead of a local venv.
@@ -725,6 +732,7 @@ jobs:
           # workspace (checkout EACCES, run 35854258137).
           docker run --rm -v "$PWD:/w:ro,z" python:3.11-slim bash -c '
             set -e
+            export PIP_DEFAULT_TIMEOUT=60 PIP_RETRIES=5
             cp -r /w /tmp/audit
             cd /tmp/audit
             pip install --quiet --upgrade pip pip-audit
@@ -735,9 +743,11 @@ jobs:
       # S-217: llm-gateway was previously un-audited. Same container method as
       # agent-runtime (read-only mount, copy into container FS before pip).
       - name: pip-audit llm-gateway
+        timeout-minutes: 10
         run: |
           docker run --rm -v "$PWD:/w:ro,z" python:3.11-slim bash -c '
             set -e
+            export PIP_DEFAULT_TIMEOUT=60 PIP_RETRIES=5
             cp -r /w /tmp/audit
             cd /tmp/audit
             pip install --quiet --upgrade pip pip-audit
@@ -763,6 +773,12 @@ jobs:
         #    on untrusted input, and picomatch never ships in the runtime image.
         #    REMOVE this exclusion as soon as a patched picomatch lands upstream.
         run: |
+          # Same Fastly-edge stall as pip-audit (Groot 2026-12-04): raise npm's
+          # fetch timeout + retries so a stalled advisory/registry call is retried
+          # rather than failing the step.
+          npm config set fetch-timeout 60000
+          npm config set fetch-retries 5
+          npm config set fetch-retry-mintimeout 10000
           npm audit --audit-level=high --package-lock-only --json > /tmp/npm-audit-s217.json || true
           node -e '
             const a = require("/tmp/npm-audit-s217.json");
