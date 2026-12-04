@@ -59,6 +59,7 @@ type Store interface {
 	PromptTemplateStore
 	BuiltinToolStore
 	ScheduledJobStore
+	WaitStore
 	UploadStore
 	BudgetStore
 	DriftStore
@@ -74,6 +75,36 @@ type DriftStore interface {
 	// after `since`. When driftedOnly is true only in_sync=false rows
 	// count — the batch-window probe used before filing a digest.
 	CountDriftReports(ctx context.Context, resourceID string, since time.Time, driftedOnly bool) (int, error)
+}
+
+// WaitStore persists S-330 wait_for external-condition watches
+// (migration 0074). Claiming follows the ScheduledJobStore contract
+// exactly: atomic hand-off of due rows plus a safety-net push of
+// next_check_at so a crashed poller worker retries rather than loses
+// the wait.
+type WaitStore interface {
+	CreateWait(ctx context.Context, w *domain.Wait) (*domain.Wait, error)
+	GetWait(ctx context.Context, id string) (*domain.Wait, error)
+	// ListWaits returns the agent's waits (active and fired) in
+	// creation order.
+	ListWaits(ctx context.Context, agentID string) ([]*domain.Wait, error)
+	// DeleteWait removes an active wait (agent cancel). Fired waits are
+	// removed the same way; the store does not police state, the API
+	// layer does.
+	DeleteWait(ctx context.Context, id string) error
+	// ClaimDueWaits atomically claims up to `limit` enabled waits with
+	// next_check_at <= now, marking last_check_at=now /
+	// last_check_status='checking' and pushing next_check_at to
+	// now+claimSafetyNet until FinishWaitCheck / FailWaitCheck pins the
+	// real outcome.
+	ClaimDueWaits(ctx context.Context, now time.Time, limit int, claimSafetyNet time.Duration) ([]*domain.Wait, error)
+	// FinishWaitCheck records one check outcome: matched/expired fire
+	// with enabled=false and a result snippet; a non-match re-arms
+	// next_check_at and resets fail_count.
+	FinishWaitCheck(ctx context.Context, id string, checkedAt time.Time, status string, nextCheckAt time.Time, enabled bool, snippet, reason string) error
+	// FailWaitCheck records a fetch/eval failure: fail_count++ and,
+	// once fail_count reaches maxFailures, enabled=false with reason.
+	FailWaitCheck(ctx context.Context, id string, checkedAt time.Time, maxFailures int, reason string) error
 }
 
 // ScheduledJobStore persists S-281 cron scheduled jobs. Claiming is

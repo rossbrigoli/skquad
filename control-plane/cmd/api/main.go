@@ -76,6 +76,11 @@ func main() {
 	// claim guarantees a job fires once per due instant per claimant.
 	go httpapi.RunScheduledJobScheduler(context.Background(), store, httpapi.DefaultScheduledJobTick)
 	slog.Info("started scheduled job scheduler", "interval", httpapi.DefaultScheduledJobTick)
+	// S-330: wait_for poller. Claims due waits atomically and performs
+	// the outbound HTTPS check + condition eval in code (no LLM),
+	// waking the owner exactly once on match or deadline.
+	go httpapi.RunWaitPoller(context.Background(), store, httpapi.DefaultWaitPollTick)
+	slog.Info("started wait_for poller", "interval", httpapi.DefaultWaitPollTick)
 
 	providerKeys := setupProviderKeys(cfg, store)
 

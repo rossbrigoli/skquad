@@ -2856,6 +2856,307 @@ def _payload_dict(message: Mapping[str, object]) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
+# S-330: wait_for bounds — mirror domain/waits.go. The 10-minute floor
+# is deliberate policy (Ross): minutes-scale waits belong to the agent
+# itself; the platform only takes long external processes.
+WAIT_MIN_INTERVAL_SECONDS = 600
+WAIT_MAX_INTERVAL_SECONDS = 7 * 24 * 60 * 60
+WAIT_MAX_DEADLINE_SECONDS = 30 * 24 * 60 * 60
+WAIT_DEFAULT_MAX_ACTIVE = 10
+
+
+class WaitTool:
+    """S-330: manage this agent's external-condition waits (WAIT_FOR).
+
+    Actions: add (create a wait), list (this agent's waits), cancel
+    (delete). The CHECK runs control-plane-side on the interval: each
+    check is one HTTPS GET + condition evaluation in plain code — no
+    LLM, no tokens while waiting. When the condition matches (or the
+    deadline expires) the wake materializes a task on the agent's
+    board with the outcome, exactly like a cron fire. The check is
+    generic (URL + done-condition): "the CI pipeline is green" is just
+    one wait among "the booking shows availability" or "the batch job
+    reports done" — the platform knows nothing about CI.
+    """
+
+    name = "wait_for"
+
+    ACTIONS = ("add", "list", "cancel")
+
+    def __init__(self, policy: dict, context: BuiltinToolContext) -> None:
+        self.policy = policy or {}
+        self.context = context
+
+    @property
+    def max_active_waits(self) -> int:
+        try:
+            return int(self.policy.get("maxActiveWaits", WAIT_DEFAULT_MAX_ACTIVE))
+        except (TypeError, ValueError):
+            return WAIT_DEFAULT_MAX_ACTIVE
+
+    def tools(self) -> list[Mapping[str, object]]:
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": "wait_for",
+                    "description": (
+                        "Wait for an external condition without burning "
+                        "tokens. Actions: add, list, cancel. add stores "
+                        "a check the platform runs for you: one HTTPS "
+                        "GET of `url` every interval_seconds (minimum "
+                        "600 — shorter waits are yours to do yourself) "
+                        "until done_when matches or deadline passes; "
+                        "then you wake with a task carrying the outcome. "
+                        "done_when: {json_field, equals} compares a dot "
+                        "path in the JSON response (e.g. json_field="
+                        "'status', equals='success'), or {contains} "
+                        "matches a substring of the body; optional "
+                        "status_code pins the HTTP status (default any "
+                        "2xx). Use bearer for private APIs. deadline is "
+                        "RFC3339, at most 30 days out."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "action": {
+                                "type": "string",
+                                "enum": ["add", "list", "cancel"],
+                                "description": "Management action to perform.",
+                            },
+                            "title": {
+                                "type": "string",
+                                "description": "add: short label for listings and the fired task.",
+                            },
+                            "url": {
+                                "type": "string",
+                                "description": "add: absolute https:// URL to poll.",
+                            },
+                            "bearer": {
+                                "type": "string",
+                                "description": "add: optional bearer token sent to the endpoint.",
+                            },
+                            "task_id": {
+                                "type": "string",
+                                "description": "add: one of your assigned tasks to also note the outcome on.",
+                            },
+                            "interval_seconds": {
+                                "type": "integer",
+                                "description": "add: check interval, >= 600 (default 600).",
+                            },
+                            "deadline": {
+                                "type": "string",
+                                "description": "add: RFC3339 hard stop, <= 30 days out.",
+                            },
+                            "done_when": {
+                                "type": "object",
+                                "description": (
+                                    "add: {json_field?, equals?, contains?, "
+                                    "status_code?} — json_field needs "
+                                    "equals; or contains alone."
+                                ),
+                                "properties": {
+                                    "json_field": {"type": "string"},
+                                    "equals": {"type": "string"},
+                                    "contains": {"type": "string"},
+                                    "status_code": {"type": "integer"},
+                                },
+                            },
+                            "wait_id": {
+                                "type": "string",
+                                "description": "cancel only.",
+                            },
+                        },
+                        "required": ["action"],
+                    },
+                },
+            }
+        ]
+
+    def invoke(self, call: ToolCall, _config) -> ToolResult:  # noqa: ANN001
+        action = str(call.arguments.get("action", "")).strip().lower()
+        if action == "list":
+            return self._list()
+        if action == "add":
+            return self._add(call)
+        if action == "cancel":
+            return self._cancel(call)
+        return ToolResult(content="wait_for: action must be add, list or cancel", ok=False)
+
+    # -- actions -------------------------------------------------------------
+
+    def _add(self, call: ToolCall) -> ToolResult:
+        url = str(call.arguments.get("url", "") or "").strip()
+        if not url.startswith("https://"):
+            return ToolResult(content="wait_for add: url must be an absolute https:// URL", ok=False)
+        interval = call.arguments.get("interval_seconds", WAIT_MIN_INTERVAL_SECONDS)
+        try:
+            interval = int(interval)
+        except (TypeError, ValueError):
+            return ToolResult(content="wait_for add: interval_seconds must be a whole number", ok=False)
+        if interval < WAIT_MIN_INTERVAL_SECONDS or interval > WAIT_MAX_INTERVAL_SECONDS:
+            return ToolResult(
+                content=(
+                    f"wait_for add: interval_seconds {interval} out of range "
+                    f"[{WAIT_MIN_INTERVAL_SECONDS}, {WAIT_MAX_INTERVAL_SECONDS}]; "
+                    "waits of minutes belong to you — use cron or check inline"
+                ),
+                ok=False,
+            )
+        deadline = str(call.arguments.get("deadline", "") or "").strip()
+        parsed = _parse_rfc3339(deadline)
+        if parsed is None:
+            return ToolResult(
+                content="wait_for add: deadline is required and must be RFC3339 (e.g. 2026-10-21T19:30:00+10:30)",
+                ok=False,
+            )
+        import time as _time
+
+        remaining = parsed.timestamp() - _time.time()
+        if remaining <= 0 or remaining > WAIT_MAX_DEADLINE_SECONDS:
+            return ToolResult(
+                content=(
+                    f"wait_for add: deadline must be in the future and within "
+                    f"{WAIT_MAX_DEADLINE_SECONDS // 86400} days"
+                ),
+                ok=False,
+            )
+        done_when = call.arguments.get("done_when")
+        if not isinstance(done_when, dict):
+            return ToolResult(content="wait_for add: done_when must be an object", ok=False)
+        json_field = str(done_when.get("json_field", "") or "").strip()
+        equals = str(done_when.get("equals", "") or "").strip()
+        contains = str(done_when.get("contains", "") or "").strip()
+        if not ((json_field and equals) or contains):
+            return ToolResult(
+                content="wait_for add: done_when needs json_field+equals or contains",
+                ok=False,
+            )
+        body: dict[str, object] = {
+            "url": url,
+            "interval_seconds": interval,
+            "deadline": deadline,
+            "done_when": done_when,
+        }
+        title = str(call.arguments.get("title", "") or "").strip()
+        if title:
+            body["title"] = title
+        bearer = str(call.arguments.get("bearer", "") or "").strip()
+        if bearer:
+            body["bearer"] = bearer
+        task_id = str(call.arguments.get("task_id", "") or "").strip()
+        if task_id:
+            body["task_id"] = task_id
+
+        cap_err = self._check_active_cap()
+        if cap_err:
+            return ToolResult(content=f"wait_for add: {cap_err}", ok=False)
+        try:
+            data = self._request("POST", "/api/v1/agents/me/waits", body)
+        except error.HTTPError as exc:
+            return ToolResult(content=f"wait_for add: {self._http_detail(exc)}", ok=False)
+        except (error.URLError, OSError, json.JSONDecodeError) as exc:
+            return ToolResult(content=f"wait_for add: {exc}", ok=False)
+        wait_id = str(data.get("id", "")) if isinstance(data, dict) else ""
+        next_check = str(data.get("next_check_at", "")) if isinstance(data, dict) else ""
+        return ToolResult(
+            content=f"created wait {wait_id} — first check {next_check}", ok=True
+        )
+
+    def _list(self) -> ToolResult:
+        try:
+            data = self._request("GET", "/api/v1/agents/me/waits")
+        except error.HTTPError as exc:
+            return ToolResult(content=f"wait_for list: {self._http_detail(exc)}", ok=False)
+        except (error.URLError, OSError, json.JSONDecodeError) as exc:
+            return ToolResult(content=f"wait_for list: {exc}", ok=False)
+        waits = data.get("waits") if isinstance(data, dict) else None
+        if not isinstance(waits, list):
+            return ToolResult(content="wait_for list: unexpected response shape", ok=False)
+        if not waits:
+            return ToolResult(content="wait_for: no waits", ok=True)
+        lines: list[str] = []
+        for item in waits:
+            if not isinstance(item, dict):
+                continue
+            state = "active" if item.get("enabled") else str(item.get("last_check_status", "done"))
+            label = str(item.get("title") or item.get("url", "?"))
+            lines.append(
+                f"{item.get('id', '?')} [{state}] {label} "
+                f"every {item.get('interval_seconds', '?')}s "
+                f"until {str(item.get('deadline', ''))[:19]} "
+                f"last={item.get('last_check_status', '-') or '-'}"
+                + (f" ({item.get('disabled_reason')})" if item.get("disabled_reason") else "")
+            )
+        return ToolResult(content="\n".join(lines), ok=True)
+
+    def _cancel(self, call: ToolCall) -> ToolResult:
+        wait_id = str(call.arguments.get("wait_id", "") or "").strip()
+        if not wait_id:
+            return ToolResult(content="wait_for cancel: wait_id is required", ok=False)
+        try:
+            self._request("DELETE", f"/api/v1/agents/me/waits/{wait_id}")
+        except error.HTTPError as exc:
+            return ToolResult(content=f"wait_for cancel: {self._http_detail(exc)}", ok=False)
+        except (error.URLError, OSError, json.JSONDecodeError) as exc:
+            return ToolResult(content=f"wait_for cancel: {exc}", ok=False)
+        return ToolResult(content=f"wait {wait_id} cancelled", ok=True)
+
+    # -- control-plane round trips -------------------------------------------
+
+    def _check_active_cap(self) -> str:
+        """Best-effort client-side maxActiveWaits guard (server is authoritative)."""
+        try:
+            data = self._request("GET", "/api/v1/agents/me/waits")
+        except (error.HTTPError, error.URLError, OSError, json.JSONDecodeError):
+            return ""
+        waits = data.get("waits") if isinstance(data, dict) else None
+        if not isinstance(waits, list):
+            return ""
+        active = sum(1 for item in waits if isinstance(item, dict) and item.get("enabled"))
+        if active >= self.max_active_waits:
+            return (
+                f"you already have {active} active waits "
+                f"(maxActiveWaits={self.max_active_waits}); cancel one first"
+            )
+        return ""
+
+    def _request(self, method: str, path: str, body: dict | None = None):
+        url = self.context.control_plane_url.rstrip("/") + path
+        payload = json.dumps(body).encode("utf-8") if body is not None else None
+        req = request.Request(
+            url,
+            data=payload,
+            method=method,
+            headers={
+                "Authorization": f"Bearer {self.context.agent_credential}",
+                "X-Skquad-Agent-ID": self.context.agent_id,
+                "Content-Type": JSON_CONTENT_TYPE,
+                "Accept": JSON_CONTENT_TYPE,
+            },
+        )
+        timeout = int(self.policy.get("timeoutSeconds", 15))
+        with request.urlopen(req, timeout=timeout) as response:
+            raw = response.read()
+        if not raw:
+            return {}
+        return json.loads(raw.decode("utf-8"))
+
+    @staticmethod
+    def _http_detail(exc: error.HTTPError) -> str:
+        detail = ""
+        try:
+            body = json.loads(exc.read().decode("utf-8"))
+            err = body.get("error", "")
+            if isinstance(err, dict):
+                detail = str(err.get("message", ""))
+            else:
+                detail = str(err)
+        except Exception:  # noqa: BLE001 — error body is best-effort
+            pass
+        return detail or f"HTTP {exc.code}"
+
+
 class _SessionToolBase:
     """Shared GET-only control-plane access for the S-282 inspection tools.
 
@@ -4421,6 +4722,10 @@ _BUILTIN_REGISTRY: dict[str, type] = {
     # S-281: built-in CRON — thin client over the control-plane
     # scheduled-jobs API (scheduler fires the wakes, not the runtime).
     "cron": CronTool,
+    # S-330: built-in WAIT_FOR — thin client over the control-plane
+    # waits API (the poller runs the checks and fires the wakes, not
+    # the runtime). Zero-token waiting for long external processes.
+    "wait_for": WaitTool,
     # S-282: session inspection — GET-only clients over the existing
     # agent-scoped read endpoints (tasks, peers, message history, task
     # context, agent chat, model). No new endpoints, no widened access.

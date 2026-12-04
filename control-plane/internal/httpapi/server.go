@@ -133,6 +133,7 @@ type Store interface {
 	storage.PromptTemplateStore
 	storage.BuiltinToolStore
 	storage.ScheduledJobStore
+	storage.WaitStore
 	storage.PlatformSettingsStore
 	storage.BudgetStore
 	storage.BudgetEnforcementStore
@@ -729,6 +730,12 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 			// S-183: the runtime streams the agent's working turns into the
 			// task thread while the task runs.
 			r.Post("/tasks/{taskID}/thread", s.appendCurrentAgentTaskThread)
+			// S-330: wait_for — "wake me when an external condition is
+			// true". Agent-scoped CRUD; the poller fires the wakes.
+			r.Post("/waits", s.createWait)
+			r.Get("/waits", s.listWaits)
+			r.Get("/waits/{waitID}", s.getWait)
+			r.Delete("/waits/{waitID}", s.deleteWait)
 			// S-301: task-subagent live thread snapshot (replaceable view).
 			r.Post("/tasks/{taskID}/subagent-thread", s.publishCurrentAgentSubagentThread)
 			r.Post("/heartbeat", s.currentAgentHeartbeat)
