@@ -573,7 +573,10 @@ jobs:
   # ---------------------------------------------------------------------------
   security-sonar:
     name: Security — SonarQube
-    if: vars.SECURITY_RUNNER_READY == 'true'
+    # GitHub never exposes secrets to Dependabot-triggered runs, so the scanner
+    # would always hit SonarQube unauthenticated (401) on dependabot PRs.
+    # Sonar still gates human PRs and pushes to main.
+    if: vars.SECURITY_RUNNER_READY == 'true' && github.actor != 'dependabot[bot]'
     needs:
       - control-plane
       - operator
