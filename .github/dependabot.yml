@@ -1,0 +1,133 @@
+version: 2
+updates:
+  # GitHub Actions workflows
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: sunday
+      time: "19:00"
+    groups:
+      actions:
+        patterns:
+          - "*"
+
+  # Root Go modules
+  - package-ecosystem: gomod
+    directory: /control-plane
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns:
+          - "*"
+  - package-ecosystem: gomod
+    directory: /tool-gateway
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns:
+          - "*"
+  - package-ecosystem: gomod
+    directory: /operator
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns:
+          - "*"
+  - package-ecosystem: gomod
+    directory: /build-service
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns:
+          - "*"
+  - package-ecosystem: gomod
+    directory: /k8s-mcp
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns:
+          - "*"
+  - package-ecosystem: gomod
+    directory: /terminal-service
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns:
+          - "*"
+  - package-ecosystem: gomod
+    directory: /browser-proxy
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns:
+          - "*"
+  - package-ecosystem: gomod
+    directory: /shared
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns:
+          - "*"
+
+  # npm
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    groups:
+      npm:
+        patterns:
+          - "*"
+  - package-ecosystem: npm
+    directory: /browser-service
+    schedule:
+      interval: weekly
+    groups:
+      npm:
+        patterns:
+          - "*"
+
+  # Python
+  - package-ecosystem: pip
+    directory: /agent-runtime
+    schedule:
+      interval: weekly
+    groups:
+      pip:
+        patterns:
+          - "*"
+  - package-ecosystem: pip
+    directory: /llm-gateway
+    schedule:
+      interval: weekly
+    groups:
+      pip:
+        patterns:
+          - "*"
+
+  # Dockerfile base images
+  - package-ecosystem: docker
+    directory: /agent-runtime
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /llm-gateway
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /control-plane
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /tool-gateway
+    schedule:
+      interval: weekly
