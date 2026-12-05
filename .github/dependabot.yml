@@ -119,10 +119,18 @@ updates:
     directory: /agent-runtime
     schedule:
       interval: weekly
+    ignore:
+      # litellm requires Python <3.15; 3.15-slim images can never build.
+      - dependency-name: python
+        versions: ["3.15", "3.15-slim"]
   - package-ecosystem: docker
     directory: /llm-gateway
     schedule:
       interval: weekly
+    ignore:
+      # litellm requires Python <3.15; 3.15-slim images can never build.
+      - dependency-name: python
+        versions: ["3.15", "3.15-slim"]
   - package-ecosystem: docker
     directory: /control-plane
     schedule:
