@@ -165,22 +165,25 @@ def main(
     stdin=None,
     environ: Mapping[str, str] | None = None,
     stdout=None,
-) -> int:
+) -> None:
     argv = list(sys.argv[1:]) if argv is None else argv
     environ = os.environ if environ is None else environ
     stdin = sys.stdin if stdin is None else stdin
     stdout = sys.stdout if stdout is None else stdout
     # Only `get` answers. `store`/`erase` are no-ops: nothing is persisted.
+    # S3516: the helper contract is "print credentials or print nothing" —
+    # every path succeeds (a non-zero exit would abort the git operation),
+    # so main returns None and the process exit code is a constant 0.
     if not argv or argv[0] != "get":
-        return 0
+        return
     request = parse_request(stdin.read().splitlines())
     pair = credential_for(request, environ)
     if pair is None:
-        return 0
+        return
     username, password = pair
     stdout.write(f"username={username}\npassword={password}\n")
-    return 0
 
 
 if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(main())
+    main()
+    raise SystemExit(0)

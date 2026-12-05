@@ -2,10 +2,34 @@
 // workspace-relative with "/" separators; "" means the workspace root.
 // The server re-canonicalizes everything (path.Clean under /workspace);
 // these helpers only build display/UX strings client-side.
+//
+// Slash trimming uses plain string loops (no regex): the previous
+// /^\/+|\/+$/g patterns tripped SonarQube's alternation-precedence rule and
+// the ReDoS security hotspots; loops are provably linear-time.
+
+function trimLeadingSlashes(p: string): string {
+  let end = 0;
+  while (end < p.length && p[end] === "/") {
+    end += 1;
+  }
+  return p.slice(end);
+}
+
+function trimTrailingSlashes(p: string): string {
+  let end = p.length;
+  while (end > 0 && p[end - 1] === "/") {
+    end -= 1;
+  }
+  return p.slice(0, end);
+}
+
+export function trimWorkspaceSlashes(p: string): string {
+  return trimLeadingSlashes(trimTrailingSlashes(p));
+}
 
 export function joinWorkspacePath(cwd: string, name: string): string {
-  const base = cwd.replace(/^\/+|\/+$/g, "");
-  const leaf = name.replace(/^\/+/, "");
+  const base = trimWorkspaceSlashes(cwd);
+  const leaf = trimLeadingSlashes(name);
   if (base === "") {
     return leaf;
   }
@@ -13,13 +37,13 @@ export function joinWorkspacePath(cwd: string, name: string): string {
 }
 
 export function workspaceDirName(p: string): string {
-  const clean = p.replace(/\/+$/g, "");
+  const clean = trimTrailingSlashes(p);
   const idx = clean.lastIndexOf("/");
   return idx === -1 ? "" : clean.slice(0, idx);
 }
 
 export function workspaceBaseName(p: string): string {
-  const clean = p.replace(/\/+$/g, "");
+  const clean = trimTrailingSlashes(p);
   const idx = clean.lastIndexOf("/");
   return idx === -1 ? clean : clean.slice(idx + 1);
 }

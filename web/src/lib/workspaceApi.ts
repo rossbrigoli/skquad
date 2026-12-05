@@ -1,6 +1,6 @@
 // S-332: Workspace explorer API client. Thin wrappers over the
 // control-plane's /agents/{id}/workspace routes (workspace_files.go).
-// Paths are workspace-relative ("notes/todo.md", "" = root).
+// Paths are workspace-relative ("notes/plan.md", "" = root).
 
 import { ApiError, apiBaseUrl, apiGet, apiGetBlob, apiPost } from "./api";
 
@@ -48,7 +48,7 @@ export async function uploadWorkspaceFile(
     let message = response.statusText;
     try {
       const parsed = (await response.json()) as { error?: { message?: string } };
-      message = parsed?.error?.message || message;
+      message = parsed?.error?.message ?? message;
     } catch {
       // keep statusText
     }
@@ -81,7 +81,7 @@ export async function deleteWorkspace(agentId: string, token: string, path: stri
     let message = response.statusText;
     try {
       const parsed = (await response.json()) as { error?: { message?: string } };
-      message = parsed?.error?.message || message;
+      message = parsed?.error?.message ?? message;
     } catch {
       // keep statusText
     }

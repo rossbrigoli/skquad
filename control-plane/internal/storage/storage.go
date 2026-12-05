@@ -77,6 +77,17 @@ type DriftStore interface {
 	CountDriftReports(ctx context.Context, resourceID string, since time.Time, driftedOnly bool) (int, error)
 }
 
+// WaitCheckOutcome carries one check round's terminal outcome for
+// FinishWaitCheck (S107: parameter object keeps the signature short).
+type WaitCheckOutcome struct {
+	CheckedAt   time.Time
+	Status      string
+	NextCheckAt time.Time
+	Enabled     bool
+	Snippet     string
+	Reason      string
+}
+
 // WaitStore persists S-330 wait_for external-condition watches
 // (migration 0074). Claiming follows the ScheduledJobStore contract
 // exactly: atomic hand-off of due rows plus a safety-net push of
@@ -101,7 +112,7 @@ type WaitStore interface {
 	// FinishWaitCheck records one check outcome: matched/expired fire
 	// with enabled=false and a result snippet; a non-match re-arms
 	// next_check_at and resets fail_count.
-	FinishWaitCheck(ctx context.Context, id string, checkedAt time.Time, status string, nextCheckAt time.Time, enabled bool, snippet, reason string) error
+	FinishWaitCheck(ctx context.Context, id string, outcome WaitCheckOutcome) error
 	// FailWaitCheck records a fetch/eval failure: fail_count++ and,
 	// once fail_count reaches maxFailures, enabled=false with reason.
 	FailWaitCheck(ctx context.Context, id string, checkedAt time.Time, maxFailures int, reason string) error

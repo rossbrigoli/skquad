@@ -16,6 +16,28 @@ import (
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
 )
 
+// validateImportItem enforces one import item's preconditions
+// (extracted from ImportAgentMemory for S3776; error semantics are
+// unchanged).
+func (m *MemoryStore) validateImportItem(memory *domain.AgentMemory) error {
+	if memory == nil {
+		return ErrInvalidInput
+	}
+	if _, ok := m.agents[memory.AgentID]; !ok {
+		return ErrNotFound
+	}
+	if memory.SquadID != "" {
+		if _, ok := m.squads[memory.SquadID]; !ok {
+			return ErrNotFound
+		}
+	}
+	batchID, sha := importIdempotencyKeys(memory.Metadata)
+	if batchID == "" || sha == "" {
+		return ErrInvalidInput
+	}
+	return nil
+}
+
 // ImportAgentMemory (S-309) inserts pre-built memory items, skipping
 // any whose (agent_id, batch_id, content_sha256) triple already
 // exists. Returns the count of rows actually inserted.
@@ -27,21 +49,10 @@ func (m *MemoryStore) ImportAgentMemory(_ context.Context, memories []*domain.Ag
 	// transaction semantics).
 	keys := make([][2]string, 0, len(memories))
 	for _, memory := range memories {
-		if memory == nil {
-			return 0, ErrInvalidInput
-		}
-		if _, ok := m.agents[memory.AgentID]; !ok {
-			return 0, ErrNotFound
-		}
-		if memory.SquadID != "" {
-			if _, ok := m.squads[memory.SquadID]; !ok {
-				return 0, ErrNotFound
-			}
+		if err := m.validateImportItem(memory); err != nil {
+			return 0, err
 		}
 		batchID, sha := importIdempotencyKeys(memory.Metadata)
-		if batchID == "" || sha == "" {
-			return 0, ErrInvalidInput
-		}
 		keys = append(keys, [2]string{batchID, sha})
 	}
 	imported := 0

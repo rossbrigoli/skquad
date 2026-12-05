@@ -1939,6 +1939,10 @@ func (s *Server) rollbackCreatedResource(ctx context.Context, created *domain.Re
 	}
 }
 
+// resourceSecretStoreMsg is the operator-facing error when a BYO
+// credential cannot be persisted (S1192: three call sites).
+const resourceSecretStoreMsg = "could not store the resource credential as a Kubernetes Secret"
+
 // attachCreatedResourceSecret stores the BYO credential for a freshly
 // created resource and persists the resulting auth_ref, compensating
 // with a row delete when the secret cannot land (same posture as
@@ -1946,7 +1950,7 @@ func (s *Server) rollbackCreatedResource(ctx context.Context, created *domain.Re
 func (s *Server) attachCreatedResourceSecret(w http.ResponseWriter, ctx context.Context, created *domain.RegistryResource, byoAuth map[string]string) (*domain.RegistryResource, bool) {
 	if err := s.setResourceSecret(ctx, created, byoAuth); err != nil {
 		s.rollbackCreatedResource(ctx, created, "after secret failure")
-		writeError(w, http.StatusBadGateway, "resource_secret_store_failed", "could not store the resource credential as a Kubernetes Secret")
+		writeError(w, http.StatusBadGateway, "resource_secret_store_failed", resourceSecretStoreMsg)
 		return nil, false
 	}
 	updated, err := s.store.UpdateResource(ctx, created)
@@ -2146,7 +2150,7 @@ func (s *Server) rotateGitCredential(w http.ResponseWriter, r *http.Request, res
 		return false
 	}
 	if err := s.setResourceSecret(r.Context(), resource, fields); err != nil {
-		writeError(w, http.StatusBadGateway, "resource_secret_store_failed", "could not store the resource credential as a Kubernetes Secret")
+		writeError(w, http.StatusBadGateway, "resource_secret_store_failed", resourceSecretStoreMsg)
 		return false
 	}
 	return true
@@ -2329,7 +2333,7 @@ func (s *Server) rotateRestCredential(w http.ResponseWriter, r *http.Request, re
 		return false
 	}
 	if err := s.setResourceSecret(r.Context(), resource, fields); err != nil {
-		writeError(w, http.StatusBadGateway, "resource_secret_store_failed", "could not store the resource credential as a Kubernetes Secret")
+		writeError(w, http.StatusBadGateway, "resource_secret_store_failed", resourceSecretStoreMsg)
 		return false
 	}
 	return true

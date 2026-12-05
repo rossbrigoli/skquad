@@ -117,21 +117,21 @@ func (m *MemoryStore) ClaimDueWaits(_ context.Context, now time.Time, limit int,
 	return claimed, nil
 }
 
-func (m *MemoryStore) FinishWaitCheck(_ context.Context, id string, checkedAt time.Time, status string, nextCheckAt time.Time, enabled bool, snippet, reason string) error {
+func (m *MemoryStore) FinishWaitCheck(_ context.Context, id string, outcome WaitCheckOutcome) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	w, ok := m.waits[id]
 	if !ok {
 		return ErrNotFound
 	}
-	w.LastCheckAt = checkedAt.UTC()
-	w.LastCheckStatus = status
+	w.LastCheckAt = outcome.CheckedAt.UTC()
+	w.LastCheckStatus = outcome.Status
 	w.FailCount = 0
-	w.NextCheckAt = nextCheckAt.UTC()
-	w.Enabled = enabled
-	w.ResultSnippet = snippet
-	if !enabled {
-		w.DisabledReason = reason
+	w.NextCheckAt = outcome.NextCheckAt.UTC()
+	w.Enabled = outcome.Enabled
+	w.ResultSnippet = outcome.Snippet
+	if !outcome.Enabled {
+		w.DisabledReason = outcome.Reason
 	}
 	return nil
 }

@@ -316,4 +316,18 @@ describe("WorkspaceExplorer", () => {
     await user.click(cancels[cancels.length - 1]);
     expect(env.del).not.toHaveBeenCalled();
   });
+  it("navigates from the keyboard on a tree item", async () => {
+    // S6852: treeitems are focusable and Enter/Space opens the folder.
+    rendered();
+    await screen.findByText("beta.txt");
+    fireEvent.click(screen.getByLabelText("Expand ag1"));
+    const tree = screen.getByLabelText("Workspace folder tree");
+    await waitFor(() => expect(within(tree).getByText("notes")).toBeTruthy());
+    const item = within(tree).getByRole("treeitem", { name: /notes/ });
+    fireEvent.keyDown(item, { key: " " });
+    await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes"));
+    fireEvent.keyDown(item, { key: "Enter" });
+    await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes"));
+  });
 });
+

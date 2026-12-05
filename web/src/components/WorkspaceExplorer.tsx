@@ -27,6 +27,7 @@ import {
   formatWorkspaceMtime,
   formatWorkspaceSize,
   joinWorkspacePath,
+  trimWorkspaceSlashes,
   workspaceCrumbs,
   workspaceDirName,
 } from "../lib/workspacePaths";
@@ -48,6 +49,13 @@ function errMsg(err: unknown, fallback: string): string {
     return err.message;
   }
   return fallback;
+}
+
+// fire() replaces the `void` operator for intentionally-floating promises
+// (SonarQube S3735). All awaited helpers already catch internally, so the
+// noop catch only satisfies the floating-promise contract.
+function fire(p: Promise<unknown>): void {
+  p.catch(() => undefined);
 }
 
 export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string; readonly token: string }) {
@@ -84,7 +92,7 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- async listing refresh on navigation (same pattern as AdminBudgetPanel)
-    void load(cwd);
+    fire(load(cwd));
   }, [cwd, load]);
 
   // Navigation always clears the selection (kept out of the effect).
@@ -226,12 +234,13 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
             cwd={cwd}
             treeOpen={treeOpen}
             treeCache={treeCache}
-            onToggle={(dir) => void toggleTree(dir)}
+            onToggle={(dir) => fire(toggleTree(dir))}
             onOpen={(dir) => go(dir)}
           />
         </nav>
-        <div
+        <section
           className={`ws-main${dragging ? " dragging" : ""}`}
+          aria-label="Workspace files — drop files here to upload"
           onDragOver={(e) => {
             e.preventDefault();
             setDragging(true);
@@ -240,7 +249,7 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
           onDrop={(e) => {
             e.preventDefault();
             setDragging(false);
-            void uploadFiles(Array.from(e.dataTransfer.files));
+            fire(uploadFiles(Array.from(e.dataTransfer.files)));
           }}
         >
           <div className="ws-toolbar">
@@ -277,7 +286,7 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
                 multiple
                 style={{ display: "none" }}
                 aria-label="Upload files"
-                onChange={(e) => void uploadFiles(Array.from(e.target.files ?? []))}
+                onChange={(e) => fire(uploadFiles(Array.from(e.target.files ?? [])))}
               />
               <button
                 type="button"
@@ -285,7 +294,7 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
                 disabled={selected === null || selected.type !== "file" || busy}
                 onClick={() => {
                   if (selected !== null) {
-                    void downloadEntry(selected.name);
+                    fire(downloadEntry(selected.name));
                   }
                 }}
               >
@@ -310,7 +319,7 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
               >
                 Copy
               </button>
-              <button type="button" className="btn btn-sm" disabled={clipboard === null || busy} onClick={() => void paste()}>
+              <button type="button" className="btn btn-sm" disabled={clipboard === null || busy} onClick={() => fire(paste())}>
                 Paste
               </button>
               <button
@@ -321,7 +330,7 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
               >
                 Delete
               </button>
-              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void load(cwd)}>
+              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => fire(load(cwd))}>
                 Refresh
               </button>
             </div>
@@ -348,7 +357,7 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
                     key={entry.name}
                     className={selected?.name === entry.name ? "selected" : ""}
                     onClick={() => setSelected(entry)}
-                    onDoubleClick={() => void openEntry(entry)}
+                    onDoubleClick={() => fire(openEntry(entry))}
                   >
                     <td>
                       <span aria-hidden="true">{entry.type === "dir" ? "📁 " : "📄 "}</span>
@@ -362,7 +371,7 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
             </table>
           )}
           <p className="ws-hint">Double-click a folder to open it; double-click a file to download it. Drop files anywhere in this pane to upload.</p>
-        </div>
+        </section>
       </div>
 
       {modal !== null ? (
@@ -422,7 +431,15 @@ function WsTreePane({
           role="treeitem"
           aria-expanded={open}
           aria-selected={cwd === dir}
+          tabIndex={0}
           onClick={() => onOpen(dir)}
+          onKeyDown={(e) => {
+            // S6852/S1082: treeitems must be focusable and keyboard-operable.
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onOpen(dir);
+            }
+          }}
         >
           <button
             type="button"
@@ -447,6 +464,21 @@ function WsTreePane({
   return <div role="tree" aria-label="folders">{renderDir("", rootLabel, 0)}</div>;
 }
 
+function modalTitle(modal: Exclude<ModalState, null>): string {
+  switch (modal.kind) {
+    case "newFolder":
+      return "New folder";
+    case "newFile":
+      return "New file";
+    case "rename":
+      return "Rename / move";
+  }
+}
+
+function modalSubmitLabel(modal: Exclude<ModalState, null>): string {
+  return modal.kind === "rename" ? "Apply" : "Create";
+}
+
 function WsModalForm({
   modal,
   cwd,
@@ -462,8 +494,8 @@ function WsModalForm({
 }) {
   const [name, setName] = useState(modal.kind === "rename" ? modal.original : "");
   const [folder, setFolder] = useState(cwd);
-  const title =
-    modal.kind === "newFolder" ? "New folder" : modal.kind === "newFile" ? "New file" : "Rename / move";
+  const title = modalTitle(modal);
+  const submitLabel = busy ? "Working…" : modalSubmitLabel(modal);
   return (
     <Modal title={title} onClose={onCancel}>
       <label className="field">
@@ -484,9 +516,9 @@ function WsModalForm({
           type="button"
           className="btn btn-primary"
           disabled={busy || name.trim() === "" || name.includes("/")}
-          onClick={() => onSubmit(name.trim(), folder.replace(/^\/+|\/+$/g, ""))}
+          onClick={() => onSubmit(name.trim(), trimWorkspaceSlashes(folder))}
         >
-          {busy ? "Working…" : modal.kind === "rename" ? "Apply" : "Create"}
+          {submitLabel}
         </button>
       </div>
     </Modal>

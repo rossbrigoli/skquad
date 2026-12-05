@@ -2609,6 +2609,12 @@ class LLMMessageHandler:
         return completion
 
 
+def _grant_field(res: object, field: str, default: object = "") -> object:
+    """Read one grant/resource field from either a Mapping or an object
+    (extracted from _git_grant_guidance for S3776)."""
+    if isinstance(res, Mapping):
+        return res.get(field, default)
+    return getattr(res, field, default)
 class LiteLLMTaskHandler:
     def __init__(
         self,
@@ -2809,25 +2815,12 @@ class LiteLLMTaskHandler:
         if not gateway:
             return {}
         for res in resources or []:
-            resource_type = str(
-                res.get("resource_type", "")
-                if isinstance(res, Mapping)
-                else getattr(res, "resource_type", "")
-            )
-            if resource_type != "git":
+            if _grant_field(res, "resource_type") != "git":
                 continue
-            rid = str(
-                res.get("resource_id", "")
-                if isinstance(res, Mapping)
-                else getattr(res, "resource_id", "")
-            )
+            rid = str(_grant_field(res, "resource_id", "") or "")
             if not rid:
                 continue
-            constraints = (
-                res.get("constraints", {})
-                if isinstance(res, Mapping)
-                else getattr(res, "constraints", {})
-            ) or {}
+            constraints = _grant_field(res, "constraints", {}) or {}
             repos = [
                 str(r).strip()
                 for r in constraints.get("repos_allow", []) or []

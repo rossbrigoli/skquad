@@ -143,14 +143,61 @@ type execStatus struct {
 // ExecInAgentPod runs cmd (argv, no shell) in the agent's Running pod,
 // wiring stdin (when non-nil, closed after copy), stdout and stderr.
 // A non-zero exit surfaces an error including the stderr/status message.
+//
+// Split into dialExec / pumpStdin / readStream helpers to keep each
+// function's cognitive complexity within limits (S3776); behaviour is
+// unchanged from the original monolith.
 func (p *AgentPodExec) ExecInAgentPod(ctx context.Context, agentID string, cmd []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	pod, err := p.RunningPodForAgent(ctx, agentID)
 	if err != nil {
 		return err
 	}
+	conn, err := p.dialExec(pod, cmd, stdin != nil)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	stdinDone := make(chan error, 1)
+	if stdin != nil {
+		pumpStdin(conn, stdin, stdinDone)
+	} else {
+		close(stdinDone)
+	}
+
+	var stderrBuf bytes.Buffer
+	stderrCapture := stderr
+	if stderrCapture == nil {
+		stderrCapture = &stderrBuf
+	}
+	status, err := p.readStream(conn, stdout, stderrCapture)
+	if err != nil {
+		return err
+	}
+	if serr := <-stdinDone; serr != nil {
+		return fmt.Errorf("podexec: stdin: %w", serr)
+	}
+	return execStatusError(status, stderrBuf)
+}
+
+// execStatusError converts a Failure status frame into an error, falling
+// back to captured stderr when the API server sent no message.
+func execStatusError(status *execStatus, stderrBuf bytes.Buffer) error {
+	if status == nil || status.Status != "Failure" {
+		return nil
+	}
+	msg := status.Message
+	if msg == "" {
+		msg = strings.TrimSpace(stderrBuf.String())
+	}
+	return fmt.Errorf("podexec: command failed: %s", msg)
+}
+
+// dialExec upgrades the exec subresource URL to a WebSocket connection.
+func (p *AgentPodExec) dialExec(pod string, cmd []string, hasStdin bool) (*websocket.Conn, error) {
 	q := url.Values{}
 	q.Set("container", agentContainerName)
-	q.Set("stdin", fmt.Sprintf("%t", stdin != nil))
+	q.Set("stdin", fmt.Sprintf("%t", hasStdin))
 	q.Set("stdout", "true")
 	q.Set("stderr", "true")
 	q.Set("tty", "false")
@@ -161,100 +208,105 @@ func (p *AgentPodExec) ExecInAgentPod(ctx context.Context, agentID string, cmd [
 		p.wsBaseURL, p.namespace, url.PathEscape(pod), q.Encode())
 
 	conn, resp, err := p.dialer.Dial(wsURL, http.Header{"Authorization": []string{bearerPrefix + p.token}})
-	if err != nil {
-		if resp != nil {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-			resp.Body.Close()
-			return fmt.Errorf("podexec: dial exec: %v: %s", err, string(body))
-		}
-		return fmt.Errorf("podexec: dial exec: %w", err)
+	if err == nil {
+		return conn, nil
 	}
-	defer conn.Close()
+	if resp != nil {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		resp.Body.Close()
+		return nil, fmt.Errorf("podexec: dial exec: %v: %s", err, string(body))
+	}
+	return nil, fmt.Errorf("podexec: dial exec: %w", err)
+}
 
-	// stdin writer goroutine: frame each chunk with channel 0, then a
-	// zero-length frame to signal EOF (k8s stream protocol).
-	stdinDone := make(chan error, 1)
-	if stdin != nil {
-		go func() {
-			buf := make([]byte, 32*1024)
-			for {
-				n, rerr := stdin.Read(buf[1:])
-				if n > 0 {
-					frame := buf[:n+1]
-					frame[0] = streamStdin
-					if werr := conn.WriteMessage(websocket.BinaryMessage, frame); werr != nil {
-						stdinDone <- werr
-						return
-					}
-				}
-				if rerr == io.EOF {
-					break
-				}
-				if rerr != nil {
-					stdinDone <- rerr
-					return
-				}
-			}
-			if werr := conn.WriteMessage(websocket.BinaryMessage, []byte{streamStdin}); werr != nil {
+// pumpStdin runs the stdin framing loop on its own goroutine;
+// results land on stdinDone.
+func pumpStdin(conn *websocket.Conn, stdin io.Reader, stdinDone chan<- error) {
+	go pumpStdinLoop(conn, stdin, stdinDone)
+}
+
+// pumpStdinLoop frames stdin chunks with channel 0 and signals EOF with
+// a zero-length frame (k8s stream protocol). Split out of the goroutine
+// closure so S3776 counts it as one flat function.
+func pumpStdinLoop(conn *websocket.Conn, stdin io.Reader, stdinDone chan<- error) {
+	buf := make([]byte, 32*1024)
+	for {
+		n, rerr := stdin.Read(buf[1:])
+		if n > 0 {
+			frame := buf[:n+1]
+			frame[0] = streamStdin
+			if werr := conn.WriteMessage(websocket.BinaryMessage, frame); werr != nil {
 				stdinDone <- werr
 				return
 			}
-			stdinDone <- nil
-		}()
-	} else {
-		close(stdinDone)
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			stdinDone <- rerr
+			return
+		}
 	}
+	if werr := conn.WriteMessage(websocket.BinaryMessage, []byte{streamStdin}); werr != nil {
+		stdinDone <- werr
+		return
+	}
+	stdinDone <- nil
+}
 
-	// Read loop until the server closes; collect the status frame.
+// readStream consumes frames until the server closes the connection,
+// fanning stdout/stderr out and capturing the final status frame.
+func (p *AgentPodExec) readStream(conn *websocket.Conn, stdout, stderrCapture io.Writer) (*execStatus, error) {
 	var status *execStatus
-	var stderrBuf bytes.Buffer
-	stderrCapture := stderr
-	if stderrCapture == nil {
-		stderrCapture = &stderrBuf
-	}
 	for {
 		_, data, rerr := conn.ReadMessage()
 		if rerr != nil {
-			if websocket.IsCloseError(rerr, websocket.CloseNormalClosure, websocket.CloseGoingAway) || rerr == io.EOF {
-				break
+			if isNormalStreamClose(rerr, status) {
+				return status, nil
 			}
-			// Connection closed by server after command completion is
-			// normal; treat abrupt closes after a Success status as fine.
-			if status != nil {
-				break
-			}
-			return fmt.Errorf("podexec: read stream: %w", rerr)
+			return nil, fmt.Errorf("podexec: read stream: %w", rerr)
 		}
-		if len(data) == 0 {
-			continue
-		}
-		switch data[0] {
-		case streamStdout:
-			if stdout != nil {
-				if _, werr := stdout.Write(data[1:]); werr != nil {
-					return fmt.Errorf("podexec: stdout: %w", werr)
-				}
-			}
-		case streamStderr:
-			if _, werr := stderrCapture.Write(data[1:]); werr != nil {
-				return fmt.Errorf("podexec: stderr: %w", werr)
-			}
-		case streamError:
-			var st execStatus
-			if json.Unmarshal(data[1:], &st) == nil && st.Status != "" {
-				status = &st
-			}
+		var err error
+		status, err = applyFrame(data, stdout, stderrCapture, status)
+		if err != nil {
+			return nil, err
 		}
 	}
-	if err := <-stdinDone; err != nil {
-		return fmt.Errorf("podexec: stdin: %w", err)
+}
+
+// isNormalStreamClose reports whether a read error is an expected end of
+// the exec stream. A connection closed by the server after command
+// completion is normal; abrupt closes after a terminal status count as
+// fine too.
+func isNormalStreamClose(rerr error, status *execStatus) bool {
+	if websocket.IsCloseError(rerr, websocket.CloseNormalClosure, websocket.CloseGoingAway) || rerr == io.EOF {
+		return true
 	}
-	if status != nil && status.Status == "Failure" {
-		msg := status.Message
-		if msg == "" {
-			msg = strings.TrimSpace(stderrBuf.String())
+	return status != nil
+}
+
+// applyFrame dispatches one channel-prefixed frame.
+func applyFrame(data []byte, stdout, stderrCapture io.Writer, status *execStatus) (*execStatus, error) {
+	if len(data) == 0 {
+		return status, nil
+	}
+	switch data[0] {
+	case streamStdout:
+		if stdout != nil {
+			if _, werr := stdout.Write(data[1:]); werr != nil {
+				return status, fmt.Errorf("podexec: stdout: %w", werr)
+			}
 		}
-		return fmt.Errorf("podexec: command failed: %s", msg)
+	case streamStderr:
+		if _, werr := stderrCapture.Write(data[1:]); werr != nil {
+			return status, fmt.Errorf("podexec: stderr: %w", werr)
+		}
+	case streamError:
+		var st execStatus
+		if json.Unmarshal(data[1:], &st) == nil && st.Status != "" {
+			return &st, nil
+		}
 	}
-	return nil
+	return status, nil
 }

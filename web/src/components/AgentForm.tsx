@@ -44,6 +44,23 @@ export type AgentFormValues = {
   flavor: string;
 };
 
+// agentFormInitials derives the initial field values (extracted to keep
+// AgentFormModal under the cognitive-complexity limit; behaviour identical).
+function agentFormInitials(initial?: Partial<Agent>) {
+  return {
+    name: initial?.name ?? "",
+    aiModelId: initial?.ai_model_id ?? "",
+    // S-294: flavor picker — name only; the server resolves the image.
+    flavor: agentFlavorOf(initial),
+    role: initial?.role ?? "",
+    systemPrompt: initial?.system_prompt ?? "",
+    // S-183: empty = follow the platform idle scale-to-zero setting (0).
+    idleTimeout: initial?.idle_timeout_sec ? String(initial.idle_timeout_sec) : "",
+    storageEnabled: initial?.storage_enabled ?? false,
+    storageSize: initialStorageSize(initial),
+  };
+}
+
 export function AgentFormModal({
   initial,
   title,
@@ -63,21 +80,18 @@ export function AgentFormModal({
   readonly onSubmit: (values: AgentFormValues) => Promise<void>;
   readonly onClose: () => void;
 }) {
-  const [name, setName] = useState(initial?.name ?? "");
-  const [aiModelId, setAiModelId] = useState(initial?.ai_model_id ?? "");
-  // S-294: flavor picker — name only; the server resolves the image.
-  const [flavor, setFlavor] = useState(agentFlavorOf(initial));
+  const init = agentFormInitials(initial);
+  const [name, setName] = useState(init.name);
+  const [aiModelId, setAiModelId] = useState(init.aiModelId);
+  const [flavor, setFlavor] = useState(init.flavor);
   // S-156: names are immutable after creation (K8s namespace/deployment
   // names are derived from them). Edit mode renders the name read-only.
   const nameLocked = Boolean(initial?.name);
-  const [role, setRole] = useState(initial?.role ?? "");
-  const [systemPrompt, setSystemPrompt] = useState(initial?.system_prompt ?? "");
-  // S-183: empty = follow the platform idle scale-to-zero setting (0).
-  const [idleTimeout, setIdleTimeout] = useState(
-    initial?.idle_timeout_sec ? String(initial.idle_timeout_sec) : "",
-  );
-  const [storageEnabled, setStorageEnabled] = useState(initial?.storage_enabled ?? false);
-  const [storageSize, setStorageSize] = useState(initialStorageSize(initial));
+  const [role, setRole] = useState(init.role);
+  const [systemPrompt, setSystemPrompt] = useState(init.systemPrompt);
+  const [idleTimeout, setIdleTimeout] = useState(init.idleTimeout);
+  const [storageEnabled, setStorageEnabled] = useState(init.storageEnabled);
+  const [storageSize, setStorageSize] = useState(init.storageSize);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // S-PROMPT WP4: layer-4 validation battery runs debounced while typing;
