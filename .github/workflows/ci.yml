@@ -600,7 +600,7 @@ jobs:
       # its own JRE.
       - name: Cache SonarScanner CLI
         id: sonar-cli
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .sonar-scanner
           key: sonar-scanner-cli-8.1.0.6389
@@ -610,47 +610,47 @@ jobs:
           curl -sSLo /tmp/sonar.zip https://binaries.sonarsource.com/Distribution/sonar-scanner-cli/sonar-scanner-cli-8.1.0.6389-linux-x64.zip
           mkdir -p .sonar-scanner
           unzip -q /tmp/sonar.zip -d .sonar-scanner
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: coverage-control-plane
           path: control-plane
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: coverage-operator
           path: operator
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: coverage-agent-runtime
           path: agent-runtime
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: coverage-llm-gateway
           path: llm-gateway
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: coverage-web
           path: web/coverage
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: coverage-scripts
           path: scripts
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: tests-control-plane
           path: test-results
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: tests-operator
           path: test-results
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: tests-agent-runtime
           path: test-results
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: tests-llm-gateway
           path: test-results
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: tests-web
           path: test-results
@@ -692,7 +692,7 @@ jobs:
         id: sec-tools
         # Avoid recompiling govulncheck every run. Bump the date suffix to
         # refresh @latest installs (K-37).
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/go/bin
           key: sec-tools-sca-${{ runner.os }}-2026-09-26
@@ -827,7 +827,7 @@ jobs:
         id: sec-tools
         # Avoid recompiling gosec every run. Bump the date suffix to
         # refresh @latest installs (K-37).
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/go/bin
           key: sec-tools-gosec-${{ runner.os }}-2026-09-26
