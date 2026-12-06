@@ -486,7 +486,7 @@ export async function startServer(opts: StartOptions = {}): Promise<{ server: ht
     opts.instanceFactory ??
     {
       create: async (id: string) => {
-        const { PlaywrightBrowserInstance } = await import('./browser');
+        const { PlaywrightBrowserInstance } = await import('./browser.js');
         const inst = new PlaywrightBrowserInstance(id);
         await inst.launch();
         return inst;
