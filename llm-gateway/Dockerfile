@@ -18,7 +18,7 @@ RUN apt-get update \
     && python -m pip install --upgrade pip \
     && python -m pip install . \
     && useradd --create-home --uid 65532 --shell /usr/sbin/nologin skquad \
-    && prisma generate --schema /usr/local/lib/python3.11/site-packages/litellm/proxy/schema.prisma \
+    && prisma generate --schema "$(python -c 'import litellm, os; print(os.path.join(os.path.dirname(litellm.__file__), "proxy", "schema.prisma"))')" \
     && HOME=/home/skquad python -m prisma py fetch \
     && chown -R 65532:65532 /home/skquad
 
