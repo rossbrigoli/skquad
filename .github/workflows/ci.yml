@@ -391,9 +391,10 @@ jobs:
           import asyncio
           from pathlib import Path
 
+          import prisma
           from prisma import Prisma
 
-          generated = Path("/usr/local/lib/python3.11/site-packages/prisma/client.py")
+          generated = Path(prisma.__file__).parent / "client.py"
           assert generated.exists(), f"missing generated Prisma client: {generated}"
 
           async def main():
