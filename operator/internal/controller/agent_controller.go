@@ -256,7 +256,7 @@ func (r *AgentReconciler) applyAgentDeploymentSpec(ctx context.Context, agent *s
 		Env:            agentEnv(agent),
 		LivenessProbe:  httpProbe("/healthz"),
 		ReadinessProbe: httpProbe("/readyz"),
-		Resources:      r.agentResourceRequirements(ctx),
+		Resources:      r.agentResourceRequirements(ctx, agent),
 		SecurityContext: &corev1.SecurityContext{
 			RunAsNonRoot:             boolPtr(true),
 			AllowPrivilegeEscalation: boolPtr(false),
@@ -863,11 +863,24 @@ func maxAgentStorage() resource.Quantity {
 // operator's env-var override; then the built-in default. A missing,
 // unreadable, or invalid ConfigMap value is never fatal — it falls back
 // down the chain so agent scheduling cannot be wedged by a bad override.
-func (r *AgentReconciler) agentResourceRequirements(ctx context.Context) corev1.ResourceRequirements {
+func (r *AgentReconciler) agentResourceRequirements(ctx context.Context, agent *skquadv1.Agent) corev1.ResourceRequirements {
 	override := r.agentResourcesOverride(ctx)
-	pick := func(cmKey, envKey, fallback string) resource.Quantity {
+	// GP-0 precedence: ConfigMap override (live ops knob, S-287) →
+	// per-flavor tier on the CR (control-plane resolved) → operator env →
+	// built-in default. Unparseable values fall through, never fatal.
+	crCPUReq, crMemReq, crCPULim, crMemLim := "", "", "", ""
+	if agent != nil {
+		crCPUReq, crMemReq = agent.Spec.ResourceCPURequest, agent.Spec.ResourceMemoryRequest
+		crCPULim, crMemLim = agent.Spec.ResourceCPULimit, agent.Spec.ResourceMemoryLimit
+	}
+	pick := func(cmKey, crVal, envKey, fallback string) resource.Quantity {
 		if v, ok := override[cmKey]; ok {
 			if q, err := resource.ParseQuantity(v); err == nil && !q.IsZero() {
+				return q
+			}
+		}
+		if crVal != "" {
+			if q, err := resource.ParseQuantity(crVal); err == nil && !q.IsZero() {
 				return q
 			}
 		}
@@ -878,12 +891,12 @@ func (r *AgentReconciler) agentResourceRequirements(ctx context.Context) corev1.
 	}
 	return corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{
-			corev1.ResourceCPU:    pick("cpu_request", "SKQUAD_AGENT_CPU_REQUEST", "100m"),
-			corev1.ResourceMemory: pick("memory_request", "SKQUAD_AGENT_MEMORY_REQUEST", "128Mi"),
+			corev1.ResourceCPU:    pick("cpu_request", crCPUReq, "SKQUAD_AGENT_CPU_REQUEST", "100m"),
+			corev1.ResourceMemory: pick("memory_request", crMemReq, "SKQUAD_AGENT_MEMORY_REQUEST", "128Mi"),
 		},
 		Limits: corev1.ResourceList{
-			corev1.ResourceCPU:    pick("cpu_limit", "SKQUAD_AGENT_CPU_LIMIT", "500m"),
-			corev1.ResourceMemory: pick("memory_limit", "SKQUAD_AGENT_MEMORY_LIMIT", "512Mi"),
+			corev1.ResourceCPU:    pick("cpu_limit", crCPULim, "SKQUAD_AGENT_CPU_LIMIT", "500m"),
+			corev1.ResourceMemory: pick("memory_limit", crMemLim, "SKQUAD_AGENT_MEMORY_LIMIT", "512Mi"),
 		},
 	}
 }

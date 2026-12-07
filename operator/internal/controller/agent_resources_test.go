@@ -41,7 +41,7 @@ func requireQty(t *testing.T, q resource.Quantity, want string) {
 
 func TestAgentResourcesDefaultWithoutConfigMap(t *testing.T) {
 	r := resourcesReconciler(t)
-	res := r.agentResourceRequirements(context.Background())
+	res := r.agentResourceRequirements(context.Background(), nil)
 	requireQty(t, res.Requests[corev1.ResourceCPU], "100m")
 	requireQty(t, res.Requests[corev1.ResourceMemory], "128Mi")
 	requireQty(t, res.Limits[corev1.ResourceCPU], "500m")
@@ -55,7 +55,7 @@ func TestAgentResourcesConfigMapOverride(t *testing.T) {
 		"memory_request": "256Mi",
 		"memory_limit":   "1Gi",
 	}))
-	res := r.agentResourceRequirements(context.Background())
+	res := r.agentResourceRequirements(context.Background(), nil)
 	requireQty(t, res.Requests[corev1.ResourceCPU], "250m")
 	requireQty(t, res.Requests[corev1.ResourceMemory], "256Mi")
 	requireQty(t, res.Limits[corev1.ResourceCPU], "1")
@@ -69,7 +69,7 @@ func TestAgentResourcesInvalidConfigMapValuesFallBack(t *testing.T) {
 		"memory_request": "128Mi",
 		"memory_limit":   "",
 	}))
-	res := r.agentResourceRequirements(context.Background())
+	res := r.agentResourceRequirements(context.Background(), nil)
 	requireQty(t, res.Requests[corev1.ResourceCPU], "100m")
 	requireQty(t, res.Limits[corev1.ResourceCPU], "500m")
 	requireQty(t, res.Requests[corev1.ResourceMemory], "128Mi")
@@ -79,7 +79,7 @@ func TestAgentResourcesInvalidConfigMapValuesFallBack(t *testing.T) {
 func TestAgentResourcesDisabledConfigMapName(t *testing.T) {
 	_, r := newAgentTestEnv(t, resourcesOverrideMap(map[string]string{"cpu_request": "999m"}))
 	// Name unset → no override lookup at all.
-	res := r.agentResourceRequirements(context.Background())
+	res := r.agentResourceRequirements(context.Background(), nil)
 	requireQty(t, res.Requests[corev1.ResourceCPU], "100m")
 }
 
@@ -106,4 +106,43 @@ func TestMapAgentResourcesConfigMapEnqueuesAllAgents(t *testing.T) {
 	if got := disabled.mapAgentResourcesConfigMap(context.Background(), resourcesOverrideMap(nil)); got != nil {
 		t.Fatalf("expected nil when feature disabled, got %v", got)
 	}
+}
+
+// GP-0: per-flavor resource class on the CR sits between the ConfigMap
+// override and the operator env/default tiers.
+func TestAgentResourcesFlavorTier(t *testing.T) {
+	agent := &skquadv1.Agent{Spec: skquadv1.AgentSpec{
+		ResourceCPURequest:    "250m",
+		ResourceMemoryRequest: "1Gi",
+		ResourceCPULimit:      "2",
+		ResourceMemoryLimit:   "2Gi",
+	}}
+	r := resourcesReconciler(t)
+	res := r.agentResourceRequirements(context.Background(), agent)
+	requireQty(t, res.Requests[corev1.ResourceCPU], "250m")
+	requireQty(t, res.Requests[corev1.ResourceMemory], "1Gi")
+	requireQty(t, res.Limits[corev1.ResourceCPU], "2")
+	requireQty(t, res.Limits[corev1.ResourceMemory], "2Gi")
+}
+
+func TestAgentResourcesConfigMapBeatsFlavorTier(t *testing.T) {
+	agent := &skquadv1.Agent{Spec: skquadv1.AgentSpec{
+		ResourceCPURequest: "250m",
+		ResourceCPULimit:   "2",
+	}}
+	r := resourcesReconciler(t, resourcesOverrideMap(map[string]string{
+		"cpu_request": "300m",
+	}))
+	res := r.agentResourceRequirements(context.Background(), agent)
+	requireQty(t, res.Requests[corev1.ResourceCPU], "300m") // CM wins
+	requireQty(t, res.Limits[corev1.ResourceCPU], "2")      // flavor fills the rest
+}
+
+func TestAgentResourcesBadFlavorQuantityFallsThrough(t *testing.T) {
+	agent := &skquadv1.Agent{Spec: skquadv1.AgentSpec{
+		ResourceCPURequest: "not-a-quantity",
+	}}
+	r := resourcesReconciler(t)
+	res := r.agentResourceRequirements(context.Background(), agent)
+	requireQty(t, res.Requests[corev1.ResourceCPU], "100m") // built-in default
 }
