@@ -4,7 +4,9 @@
 > lab GitOps deployment target with immutable image-tag promotion.
 
 The GitHub Actions workflow in `.github/workflows/ci.yml` is the main quality
-gate for the monorepo. It runs on pushes to `main` and on pull requests.
+gate for the monorepo. It runs on pushes to `main` and on pull requests. CI is
+also the authoritative test backend for agent pods — see
+[CI-offload](ci-offload.md) for the pod-fast-loop convention.
 
 The image workflow in `.github/workflows/images.yml` builds deployable
 containers for every charted component. Pull requests build the images without
