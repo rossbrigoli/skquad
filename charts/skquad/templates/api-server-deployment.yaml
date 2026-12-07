@@ -1,3 +1,17 @@
+{{- /* GP-0: split agentFlavors (plain image string OR map with image +
+     resource keys) into the flavor→image map and the flavor→resource
+     class map consumed by the control plane. */ -}}
+{{- $flavors := dict -}}
+{{- $flavorRes := dict -}}
+{{- range $name, $v := .Values.agentFlavors | default dict -}}
+  {{- if kindIs "string" $v -}}
+    {{- $_ := set $flavors $name $v -}}
+  {{- else -}}
+    {{- $_ := set $flavors $name (get $v "image") -}}
+    {{- $res := omit $v "image" -}}
+    {{- if $res }}{{- $_ := set $flavorRes $name $res -}}{{- end -}}
+  {{- end -}}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -93,8 +107,19 @@ spec:
             # S-294: flavor name -> image map (JSON). The control plane
             # validates agent flavor choices against this map and writes
             # the resolved image into the Agent CR. {} = base only.
+            # GP-0: agentFlavors entries accept either the legacy plain
+            # image string or a map {image, cpuRequest, memoryRequest,
+            # cpuLimit, memoryLimit}; the resource keys are split into
+            # SKQUAD_AGENT_FLAVOR_RESOURCES below (see file top).
             - name: SKQUAD_AGENT_FLAVORS
-              value: {{ .Values.agentFlavors | default dict | toJson | quote }}
+              value: {{ $flavors | toJson | quote }}
+            # GP-0: flavor name -> pod resource class (JSON). {} = the
+            # operator's platform default tier (S-287) for every flavor.
+            - name: SKQUAD_AGENT_FLAVOR_RESOURCES
+              value: {{ $flavorRes | toJson | quote }}
+            # GP-0: flavor applied when an agent has none set ("" = base).
+            - name: SKQUAD_AGENT_DEFAULT_FLAVOR
+              value: {{ .Values.agentDefaultFlavor | default "" | quote }}
             # Agent workspace storage front-door (S-138): default size, per-agent
             # max, and the platform-only storageClass ("" = cluster default).
             - name: SKQUAD_DEFAULT_AGENT_STORAGE_SIZE

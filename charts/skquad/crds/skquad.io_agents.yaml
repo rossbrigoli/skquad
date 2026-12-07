@@ -102,6 +102,27 @@ spec:
                     injected as SKQUAD_TASK_SUBAGENT_MAX_TURNS; when absent the
                     platform default (operator env
                     SKQUAD_AGENT_TASK_SUBAGENT_MAX_TURNS, default 128) applies.
+                resourceCpuRequest:
+                  type: string
+                  description: >-
+                    Per-flavor pod CPU request (GP-0), control-plane resolved
+                    from SKQUAD_AGENT_FLAVOR_RESOURCES. Falls through the S-287
+                    chain (ConfigMap override wins) when absent or unparseable.
+                resourceMemoryRequest:
+                  type: string
+                  description: >-
+                    Per-flavor pod memory request (GP-0). See
+                    resourceCpuRequest for precedence.
+                resourceCpuLimit:
+                  type: string
+                  description: >-
+                    Per-flavor pod CPU limit (GP-0). See resourceCpuRequest
+                    for precedence.
+                resourceMemoryLimit:
+                  type: string
+                  description: >-
+                    Per-flavor pod memory limit (GP-0). See resourceCpuRequest
+                    for precedence.
                 desiredActive:
                   type: boolean
                 storage:

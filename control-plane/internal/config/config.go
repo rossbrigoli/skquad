@@ -145,6 +145,22 @@ type Config struct {
 	// flavor listed here (plus "base").
 	AgentFlavors map[string]string // SKQUAD_AGENT_FLAVORS (JSON, default {})
 
+	// AgentFlavorResources (GP-0) maps a flavor NAME to a pod resource
+	// class (requests/limits tier). SKQUAD_AGENT_FLAVOR_RESOURCES is a
+	// JSON object, e.g.
+	// {"full":{"cpuRequest":"250m","memoryRequest":"1Gi","cpuLimit":"2","memoryLimit":"2Gi"}}
+	// A flavor with no entry gets the operator's platform default tier
+	// (ConfigMap override → operator env → built-in, S-287 chain).
+	// The toolchain in a flavor changes capability, never authorization;
+	// the resource class only sizes the pod that capability needs.
+	AgentFlavorResources map[string]FlavorResources // SKQUAD_AGENT_FLAVOR_RESOURCES (JSON, default {})
+
+	// AgentDefaultFlavor (GP-0) is the flavor an agent gets when it has
+	// none set explicitly (agents created before S-294 included).
+	// SKQUAD_AGENT_DEFAULT_FLAVOR, default "base". Must be "base" or a
+	// key of AgentFlavors — validated at boot, fail closed.
+	AgentDefaultFlavor string // SKQUAD_AGENT_DEFAULT_FLAVOR
+
 	// Component versions (S-130 About page). The Helm chart supplies these
 	// from the image tags it actually deploys, so the About page reflects
 	// the running release. "unknown" when unset (e.g. bare `go run`).
@@ -161,6 +177,14 @@ type Config struct {
 // Load reads configuration from the environment, applying defaults.
 func Load() (*Config, error) {
 	agentFlavors, err := parseAgentFlavors(os.Getenv("SKQUAD_AGENT_FLAVORS"))
+	if err != nil {
+		return nil, err
+	}
+	agentFlavorResources, err := parseAgentFlavorResources(os.Getenv("SKQUAD_AGENT_FLAVOR_RESOURCES"))
+	if err != nil {
+		return nil, err
+	}
+	agentDefaultFlavor, err := parseAgentDefaultFlavor(os.Getenv("SKQUAD_AGENT_DEFAULT_FLAVOR"), agentFlavors)
 	if err != nil {
 		return nil, err
 	}
@@ -218,6 +242,8 @@ func Load() (*Config, error) {
 		MaxAgentStorage:           envOr("SKQUAD_MAX_AGENT_STORAGE", "10Gi"),
 		StorageClass:              strings.TrimSpace(os.Getenv("SKQUAD_STORAGE_CLASS")),
 		AgentFlavors:              agentFlavors,
+		AgentFlavorResources:      agentFlavorResources,
+		AgentDefaultFlavor:        agentDefaultFlavor,
 		APIServerVersion:          envOr("SKQUAD_VERSION", "unknown"),
 		OperatorVersion:           envOr("SKQUAD_OPERATOR_VERSION", "unknown"),
 		AgentRuntimeVersion:       envOr("SKQUAD_AGENT_RUNTIME_VERSION", "unknown"),
@@ -257,6 +283,17 @@ func (c *Config) validate() error {
 	return nil
 }
 
+// FlavorResources (GP-0) is a pod resource class for one agent flavor:
+// plain Kubernetes quantity strings, resolved by the CR writer into the
+// Agent CR and consumed by the operator (which falls back down the
+// S-287 chain for any value it cannot parse). All fields optional.
+type FlavorResources struct {
+	CPURequest    string `json:"cpuRequest,omitempty"`
+	MemoryRequest string `json:"memoryRequest,omitempty"`
+	CPULimit      string `json:"cpuLimit,omitempty"`
+	MemoryLimit   string `json:"memoryLimit,omitempty"`
+}
+
 // parseAgentFlavors reads the S-294 flavor→image map from a JSON env
 // value. Empty/"{}" means "no extra flavors": every agent resolves to
 // the base flavor's default image. Keys must be valid flavor names and
@@ -293,6 +330,50 @@ func parseAgentFlavors(raw string) (map[string]string, error) {
 		return nil, nil
 	}
 	return out, nil
+}
+
+// parseAgentFlavorResources reads the GP-0 flavor→resource-class map from
+// a JSON env value. Empty/"{}" means "no per-flavor tiers": flavored pods
+// keep the operator's platform default resources. Keys must be valid
+// flavor names; "base" is accepted (unlike the image map) because a
+// default-tier entry for base pods is meaningful. Quantity strings are
+// NOT parsed here — the operator validates and falls back gracefully
+// (S-287 posture: a bad value must never wedge scheduling).
+func parseAgentFlavorResources(raw string) (map[string]FlavorResources, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	var parsed map[string]FlavorResources
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return nil, fmt.Errorf("config: SKQUAD_AGENT_FLAVOR_RESOURCES must be a JSON object of flavorName={cpuRequest,memoryRequest,cpuLimit,memoryLimit}: %w", err)
+	}
+	out := make(map[string]FlavorResources, len(parsed))
+	for name, res := range parsed {
+		norm := domain.NormalizeAgentFlavor(name)
+		if !domain.IsValidAgentFlavorName(norm) {
+			return nil, fmt.Errorf("config: SKQUAD_AGENT_FLAVOR_RESOURCES: invalid flavor name %q", name)
+		}
+		out[norm] = res
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+// parseAgentDefaultFlavor validates SKQUAD_AGENT_DEFAULT_FLAVOR: empty
+// means "base"; anything else must be a flavor present in the image map
+// (the map IS the allowlist, S-294). Fail closed at boot.
+func parseAgentDefaultFlavor(raw string, flavors map[string]string) (string, error) {
+	f := domain.NormalizeAgentFlavor(raw)
+	if f == domain.DefaultAgentFlavor {
+		return domain.DefaultAgentFlavor, nil
+	}
+	if _, ok := flavors[f]; !ok {
+		return "", fmt.Errorf("config: SKQUAD_AGENT_DEFAULT_FLAVOR %q is not \"base\" and has no entry in SKQUAD_AGENT_FLAVORS", raw)
+	}
+	return f, nil
 }
 
 func envOr(key, def string) string {

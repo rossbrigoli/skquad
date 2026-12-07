@@ -114,7 +114,7 @@ type AgentSpec struct {
 	// DeploymentName (S-156) is the deterministic Deployment name chosen by
 	// the control plane: skquad-<owner>-agent-<agent-name>. When empty the
 	// operator falls back to the CR name (pre-S-156 agents).
-	DeploymentName   string               `json:"deploymentName,omitempty"`
+	DeploymentName string `json:"deploymentName,omitempty"`
 	// WorkspacePVCName (S-261) is the durable workspace PVC name chosen by
 	// the control plane at agent creation:
 	// <owner>-<squad>-<agent>-workspace-<agent-guid>. When non-empty the
@@ -141,7 +141,16 @@ type AgentSpec struct {
 	// injected as SKQUAD_TASK_SUBAGENT_MAX_TURNS, overriding the platform
 	// default for this agent only.
 	TaskSubagentMaxTurns int `json:"taskSubagentMaxTurns,omitempty"`
-	DesiredActive    bool                 `json:"desiredActive"`
+	// Resources (GP-0): per-flavor pod resource class resolved by the
+	// control plane from SKQUAD_AGENT_FLAVOR_RESOURCES. Flat quantity
+	// strings; any empty value falls through the S-287 chain
+	// (ConfigMap override → operator env → built-in default). A bad
+	// quantity is ignored, never fatal — scheduling must not wedge.
+	ResourceCPURequest    string `json:"resourceCpuRequest,omitempty"`
+	ResourceMemoryRequest string `json:"resourceMemoryRequest,omitempty"`
+	ResourceCPULimit      string `json:"resourceCpuLimit,omitempty"`
+	ResourceMemoryLimit   string `json:"resourceMemoryLimit,omitempty"`
+	DesiredActive         bool   `json:"desiredActive"`
 	// Storage declares a durable per-agent workspace PVC (S-135). When
 	// nil or disabled the agent runs without persistent workspace, exactly
 	// as before. PORTABILITY RULE: StorageClass is optional and NEVER

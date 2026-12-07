@@ -62,3 +62,35 @@ func TestLoadAgentFlavorsBadEnvFailsBoot(t *testing.T) {
 	_, err := Load()
 	require.Error(t, err)
 }
+
+// GP-0: flavor→resource-class parsing and default-flavor validation.
+
+func TestParseAgentFlavorResources(t *testing.T) {
+	res, err := parseAgentFlavorResources(`{"full":{"cpuRequest":"250m","memoryRequest":"1Gi","cpuLimit":"2","memoryLimit":"2Gi"}}`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	full := res["full"]
+	if full.CPURequest != "250m" || full.MemoryRequest != "1Gi" || full.CPULimit != "2" || full.MemoryLimit != "2Gi" {
+		t.Fatalf("parsed = %+v", full)
+	}
+	if empty, err := parseAgentFlavorResources(""); err != nil || empty != nil {
+		t.Fatalf("empty must be nil/nil, got %v %v", empty, err)
+	}
+	if _, err := parseAgentFlavorResources(`{"Bad Name!":{"cpuLimit":"2"}}`); err == nil {
+		t.Fatal("invalid flavor name must fail")
+	}
+}
+
+func TestParseAgentDefaultFlavor(t *testing.T) {
+	flavors := map[string]string{"full": "img"}
+	if f, err := parseAgentDefaultFlavor("", flavors); err != nil || f != "base" {
+		t.Fatalf("empty -> base, got %q %v", f, err)
+	}
+	if f, err := parseAgentDefaultFlavor("full", flavors); err != nil || f != "full" {
+		t.Fatalf("full must resolve, got %q %v", f, err)
+	}
+	if _, err := parseAgentDefaultFlavor("ghost", flavors); err == nil {
+		t.Fatal("unknown default flavor must fail closed")
+	}
+}

@@ -134,7 +134,25 @@ observability:
 # Example (digest is a placeholder — pin the real one before production):
 #   agentFlavors:
 #     full: "ghcr.io/rossbrigoli/skquad-agent-full@sha256:<digest>"
+#
+# GP-0: an entry may also be a map — image plus a per-flavor pod resource
+# class (plain Kubernetes quantities). The resource tier sizes the pod the
+# toolchain needs; it changes capability, never authorization.
+#   agentFlavors:
+#     full:
+#       image: "ghcr.io/rossbrigoli/skquad-agent-full@sha256:<digest>"
+#       cpuRequest: 250m
+#       memoryRequest: 1Gi
+#       cpuLimit: "2"
+#       memoryLimit: 2Gi
 agentFlavors: {}
+
+# agentDefaultFlavor (GP-0): the flavor agents get when none is set
+# explicitly ("" = "base"). Raise to "full" on a build-agent platform so
+# every agent can node/go/git out of the box; must be "base" or a key of
+# agentFlavors.
+agentDefaultFlavor: ""
+
 
 agent:
   # S-183: scale to zero only after 15 minutes of no agent activity.

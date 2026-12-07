@@ -43,8 +43,16 @@ type CRWriter struct {
 	// back to agentImage — the platform default. The map is deployment
 	// config (SKQUAD_AGENT_FLAVORS), never tenant input.
 	agentFlavors map[string]string
-	token        string
-	client       *http.Client
+	// agentFlavorResources (GP-0) resolves a flavor name to its pod
+	// resource class; empty/missing = operator platform default tier.
+	// agentDefaultFlavor (GP-0) is what an UNSET agent flavor resolves
+	// to ("base" unless SKQUAD_AGENT_DEFAULT_FLAVOR raises it, e.g. to
+	// "full" on a build-agent platform). Toolchain capability only —
+	// never authorization (flavor map stays the allowlist, S-294).
+	agentFlavorResources map[string]config.FlavorResources
+	agentDefaultFlavor   string
+	token                string
+	client               *http.Client
 }
 
 // NewCRWriter creates a Kubernetes REST writer from config.
@@ -58,17 +66,19 @@ func NewCRWriter(cfg *config.Config) (*CRWriter, error) {
 		return nil, err
 	}
 	return &CRWriter{
-		baseURL:            strings.TrimRight(cfg.K8sAPIBase, "/"),
-		namespace:          cfg.K8sNamespace,
-		groupVersion:       cfg.K8sGroupVersion,
-		agentImage:         cfg.AgentImage,
-		controlPlaneURL:    cfg.ControlPlaneURL,
-		llmGatewayURL:      cfg.LLMGatewayURL,
-		storageClass:       strings.TrimSpace(cfg.StorageClass),
-		defaultStorageSize: strings.TrimSpace(cfg.DefaultAgentStorageSize),
-		agentFlavors:       cfg.AgentFlavors,
-		token:              strings.TrimSpace(string(token)),
-		client:             client,
+		baseURL:              strings.TrimRight(cfg.K8sAPIBase, "/"),
+		namespace:            cfg.K8sNamespace,
+		groupVersion:         cfg.K8sGroupVersion,
+		agentImage:           cfg.AgentImage,
+		controlPlaneURL:      cfg.ControlPlaneURL,
+		llmGatewayURL:        cfg.LLMGatewayURL,
+		storageClass:         strings.TrimSpace(cfg.StorageClass),
+		defaultStorageSize:   strings.TrimSpace(cfg.DefaultAgentStorageSize),
+		agentFlavors:         cfg.AgentFlavors,
+		agentFlavorResources: cfg.AgentFlavorResources,
+		agentDefaultFlavor:   cfg.AgentDefaultFlavor,
+		token:                strings.TrimSpace(string(token)),
+		client:               client,
 	}, nil
 }
 
@@ -107,10 +117,35 @@ func (w *CRWriter) DeleteSquad(ctx context.Context, squad *domain.Squad) error {
 // admin edit of the CR's spec.image wins until the next upsert rewrites
 // it from the flavor — free-form image choice stays admin-only.
 func (w *CRWriter) resolveAgentImage(flavor string) string {
-	if img, ok := w.agentFlavors[domain.NormalizeAgentFlavor(flavor)]; ok && img != "" {
+	if img, ok := w.agentFlavors[w.normalizeFlavor(flavor)]; ok && img != "" {
 		return img
 	}
 	return w.agentImage
+}
+
+// normalizeFlavor (GP-0) maps an UNSET flavor to the deployment's default
+// flavor ("base" unless SKQUAD_AGENT_DEFAULT_FLAVOR raises it). An
+// explicit "base" stays base; unknown names pass through so
+// resolveAgentImage keeps its unknown→platform-default fallback.
+func (w *CRWriter) normalizeFlavor(flavor string) string {
+	if strings.TrimSpace(flavor) == "" && w.agentDefaultFlavor != "" {
+		return w.agentDefaultFlavor
+	}
+	return domain.NormalizeAgentFlavor(flavor)
+}
+
+// resolveAgentResources (GP-0) maps a flavor to its resource class.
+// ok=false when no tier is configured — the CR then carries no resource
+// fields and the operator applies its platform default (S-287 chain).
+func (w *CRWriter) resolveAgentResources(flavor string) (config.FlavorResources, bool) {
+	res, ok := w.agentFlavorResources[w.normalizeFlavor(flavor)]
+	if !ok {
+		return config.FlavorResources{}, false
+	}
+	if res.CPURequest == "" && res.MemoryRequest == "" && res.CPULimit == "" && res.MemoryLimit == "" {
+		return config.FlavorResources{}, false
+	}
+	return res, true
 }
 
 func (w *CRWriter) UpsertAgent(ctx context.Context, agent *domain.Agent, identity *domain.AgentIdentity) error {
@@ -143,6 +178,22 @@ func (w *CRWriter) UpsertAgent(ctx context.Context, agent *domain.Agent, identit
 	// SKQUAD_AGENT_TASK_SUBAGENT_MAX_TURNS (default 128).
 	if agent.TaskSubagentMaxTurns != nil && *agent.TaskSubagentMaxTurns > 0 {
 		spec["taskSubagentMaxTurns"] = *agent.TaskSubagentMaxTurns
+	}
+	// GP-0: per-flavor pod resource class. Emitted only when the flavor
+	// has a tier configured; absent = operator platform default (S-287).
+	if res, ok := w.resolveAgentResources(agent.Flavor); ok {
+		if res.CPURequest != "" {
+			spec["resourceCpuRequest"] = res.CPURequest
+		}
+		if res.MemoryRequest != "" {
+			spec["resourceMemoryRequest"] = res.MemoryRequest
+		}
+		if res.CPULimit != "" {
+			spec["resourceCpuLimit"] = res.CPULimit
+		}
+		if res.MemoryLimit != "" {
+			spec["resourceMemoryLimit"] = res.MemoryLimit
+		}
 	}
 	// S-156: deterministic Deployment name (skquad-<owner>-agent-<agent>).
 	// Older agents without one keep the operator's CR-name fallback.
