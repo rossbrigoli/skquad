@@ -25,6 +25,7 @@ the format: **Context → Decision → Consequences → Alternatives Considered*
 | [0015](0015-three-party-grant-model.md) | Three-Party Grant Model with No-Escalation Invariant | Accepted |
 | [0016](0016-agent-driven-board-transitions.md) | Agent-Driven Board Transitions with Agent-Decided Review | Accepted |
 | [0017](0017-budget-admission-control.md) | Budget Enforcement Is Admission Control, Not Interruption | Accepted |
+| [0018](0018-host-shell-not-a-capability.md) | The Host Shell Is Not a Capability — Boundary of Agent Translation | Accepted |
 | [0018](0018-agent-flavors.md) | Agent Flavors Are Named, Admin-Allowlisted Toolchain Profiles | Accepted |
 
 > **ADR-0010 drill (2026-09-25, S-114):** live fallback drill confirmed
