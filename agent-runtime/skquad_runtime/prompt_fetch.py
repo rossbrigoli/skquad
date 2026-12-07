@@ -25,12 +25,20 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 import urllib.error
 import urllib.request
 
 LOGGER = logging.getLogger(__name__)
 
 PROMPT_ENDPOINT = "/api/v1/agents/me/prompt"
+
+#: A transient control-plane 5xx (e.g. a prompt-composition CapError) must
+#: not kill the whole wake: retry the fetch once after this backoff.
+#: Retrying is NOT a degraded fallback — if the retry also fails the same
+#: loud PromptFetchError is raised (ADR-0011 D4 compatible).
+RETRY_BACKOFF_SECONDS = 1.0
+MAX_ATTEMPTS = 2
 
 #: The fetch could not complete trustworthily (network/5xx/404/malformed
 #: body). Per ADR-0011 D4 the wake must fail loudly — never substitute a
@@ -141,35 +149,53 @@ class PromptFetcher:
         }
         if etag:
             headers["If-None-Match"] = etag
-        req = urllib.request.Request(self.base_url + PROMPT_ENDPOINT, headers=headers, method="GET")
+        url = self.base_url + PROMPT_ENDPOINT
+
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            status, body, resp_etag = self._attempt(url, headers)
+
+            # One retry on a transient 5xx (ADR-0011 D4: retry is allowed,
+            # silent fallback is not). The retry reuses the same headers,
+            # so ETag semantics (If-None-Match) are preserved.
+            if 500 <= status <= 599 and attempt < MAX_ATTEMPTS:
+                LOGGER.warning(
+                    "prompt fetch got HTTP %s; retrying once in %.1fs", status, RETRY_BACKOFF_SECONDS
+                )
+                time.sleep(RETRY_BACKOFF_SECONDS)
+                continue
+
+            if status == 304:
+                if not cached_prompt:
+                    raise PromptFetchError(
+                        "prompt fetch returned 304 but no cached prompt exists; "
+                        "refusing to run with a degraded prompt (ADR-0011 D4)"
+                    )
+                LOGGER.info("prompt cache hit (304); reusing composed prompt sha=%s", cached_sha)
+                return PromptSource("ok", cached_prompt, cached_sha, etag or resp_etag)
+            _raise_for_bad_status(status, url)
+            prompt, sha = _parse_prompt_payload(body)
+            self.cache.store(resp_etag or f'"{sha}"', prompt, sha)
+            LOGGER.info("prompt fetched: prompt_source=composed sha=%s", sha[:12])
+            return PromptSource("ok", prompt, sha, resp_etag)
+
+        raise AssertionError("unreachable: fetch loop always returns or raises")
+
+    def _attempt(self, url: str, headers: dict) -> tuple[int, bytes, str]:
+        """One HTTP attempt; returns (status, body, etag). Raises on network errors."""
+        req = urllib.request.Request(url, headers=headers, method="GET")
         try:
             with self._opener(req) as response:
                 status = getattr(response, "status", None) or response.getcode()
                 body = response.read()
                 resp_etag = _header(response, "ETag")
         except urllib.error.HTTPError as exc:
-            status = exc.code
-            body = b""
-            resp_etag = _header(exc, "ETag")
+            return exc.code, b"", _header(exc, "ETag")
         except Exception as exc:  # URLError, socket errors, DNS, TLS, ...
             raise PromptFetchError(
                 f"prompt fetch failed: control-plane unreachable at "
-                f"{self.base_url + PROMPT_ENDPOINT}: {exc}"
+                f"{url}: {exc}"
             ) from exc
-
-        if status == 304:
-            if not cached_prompt:
-                raise PromptFetchError(
-                    "prompt fetch returned 304 but no cached prompt exists; "
-                    "refusing to run with a degraded prompt (ADR-0011 D4)"
-                )
-            LOGGER.info("prompt cache hit (304); reusing composed prompt sha=%s", cached_sha)
-            return PromptSource("ok", cached_prompt, cached_sha, etag or resp_etag)
-        _raise_for_bad_status(status, self.base_url + PROMPT_ENDPOINT)
-        prompt, sha = _parse_prompt_payload(body)
-        self.cache.store(resp_etag or f'"{sha}"', prompt, sha)
-        LOGGER.info("prompt fetched: prompt_source=composed sha=%s", sha[:12])
-        return PromptSource("ok", prompt, sha, resp_etag)
+        return status, body, resp_etag
 
 
 def _parse_prompt_payload(body: bytes) -> tuple[str, str]:
