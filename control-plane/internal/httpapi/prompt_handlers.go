@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strconv"
@@ -609,6 +610,8 @@ func (s *Server) getMyComposedPrompt(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// Stored tiers are validated at save time; a compose failure means
 		// corrupted state. Fail closed — never serve a partial prompt.
+		// Log the underlying cause (never prompt content — secrets policy).
+		slog.Error("prompt composition failed", "agent_id", principal.Agent.ID, "squad_id", principal.Agent.SquadID, "error", err)
 		writeError(w, http.StatusInternalServerError, "prompt_composition_failed", "failed to compose the effective prompt")
 		return
 	}
@@ -640,6 +643,8 @@ func (s *Server) getEffectivePrompt(w http.ResponseWriter, r *http.Request) {
 	}
 	comp, err := s.composePromptForAgent(r.Context(), agent)
 	if err != nil {
+		// Log the underlying cause (never prompt content — secrets policy).
+		slog.Error("prompt composition failed", "agent_id", agent.ID, "squad_id", agent.SquadID, "error", err)
 		writeError(w, http.StatusInternalServerError, "prompt_composition_failed", "failed to compose the effective prompt")
 		return
 	}
