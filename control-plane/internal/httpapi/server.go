@@ -1176,11 +1176,25 @@ func currentAgent(ctx context.Context) *agentPrincipal {
 	return p
 }
 
+// validAgentID reports whether an agent id is a well-formed UUID. Agent ids
+// are uuid columns in Postgres: a malformed id (e.g. the gateway probe's
+// literal "probe") reaches the store as a SQL syntax error logged as an
+// "unexpected storage error". Rejecting before the store turns that noise
+// into a clean 400 without changing behavior for valid (even unknown) uuids.
+func validAgentID(id string) bool {
+	_, err := uuid.Parse(id)
+	return err == nil
+}
+
 func (s *Server) authenticateAgent(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		agentID := strings.TrimSpace(r.Header.Get("X-Skquad-Agent-ID"))
 		if agentID == "" {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing agent id")
+			return
+		}
+		if !validAgentID(agentID) {
+			writeError(w, http.StatusBadRequest, "invalid_agent_id", "agent id must be a well-formed UUID")
 			return
 		}
 		token := bearerToken(r.Header.Get("Authorization"))

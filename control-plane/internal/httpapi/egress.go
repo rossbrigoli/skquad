@@ -200,6 +200,10 @@ func (s *Server) internalPolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "agent query parameter is required")
 		return
 	}
+	if !validAgentID(agentID) {
+		writeError(w, http.StatusBadRequest, "invalid_agent_id", "agent query parameter must be a well-formed UUID")
+		return
+	}
 	snap, err := s.buildPolicySnapshot(r.Context(), agentID)
 	if err != nil {
 		writeStorageError(w, err)
