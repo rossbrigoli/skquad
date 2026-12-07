@@ -445,3 +445,6 @@ missing refs on the task card).
 - **Shared squad memory** — whether agents in a squad share a memory space or
   keep per-agent memory (start per-agent; add shared later).
 - **Context window management** — summarisation/eviction policy for long tasks.
+
+Long-term memory operations (write-time embedding, backfill, vector search,
+latency record): see [semantic agent memory](memory-semantic-search.md).
