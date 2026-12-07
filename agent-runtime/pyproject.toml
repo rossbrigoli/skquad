@@ -10,7 +10,7 @@ dependencies = [
     # version — same pin as llm-gateway (pyproject.toml), verified importable on
     # py3.11 and running in production images 0.1.198-0.1.214. Bump deliberately.
     "litellm==1.112.0",
-    "fastapi>=0.110",
+    "fastapi>=0.115",
     "uvicorn>=0.29",
     "psycopg[binary]>=3.1",
 ]
