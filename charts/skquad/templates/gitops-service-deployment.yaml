@@ -1,0 +1,85 @@
+{{- if .Values.gitopsService.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "skquad.gitopsServiceName" . }}
+  namespace: {{ .Values.gitopsService.namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gitops-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "skquad.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: gitops-service
+  template:
+    metadata:
+      labels:
+        {{- include "skquad.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: gitops-service
+    spec:
+      serviceAccountName: {{ include "skquad.gitopsServiceName" . }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gitops-service
+          image: {{ include "skquad.gitopsServiceImage" . | quote }}
+          imagePullPolicy: IfNotPresent
+          args: ["-config", "/etc/gitops-service/config.yaml"]
+          ports:
+            - name: http
+              containerPort: {{ .Values.gitopsService.port }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/gitops-service/config.yaml
+              subPath: config.yaml
+              readOnly: true
+            - name: principals
+              mountPath: /etc/gitops-service/principals.json
+              subPath: principals.json
+              readOnly: true
+            - name: github-token
+              mountPath: /etc/gitops-service/github-token
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "skquad.gitopsServiceName" . }}-config
+        - name: principals
+          secret:
+            secretName: {{ .Values.gitopsService.principalsSecret }}
+        - name: github-token
+          secret:
+            secretName: {{ .Values.gitopsService.githubTokenSecret }}
+            defaultMode: 0400
+{{- end }}
