@@ -101,6 +101,12 @@ class WP3EnabledMixin(unittest.TestCase):
         super().setUp()
         import skquad_runtime.runtime as rt
 
+        # Retry backoff must not slow the suite; the sleep is timing, not
+        # behavior under test.
+        sleep_patch = mock.patch("skquad_runtime.prompt_fetch.time.sleep")
+        sleep_patch.start()
+        self.addCleanup(sleep_patch.stop)
+
         real = getattr(rt.PromptedRuntime, "_REAL_FETCHER_INSTANCE", None)
         if real is not None:
             previous = rt.PromptedRuntime._fetcher_instance
@@ -148,11 +154,73 @@ class PromptFetcherTest(WP3EnabledMixin):
         self.assertEqual(len(calls), 2)
 
     def test_5xx_raises_prompt_fetch_error(self):
+        calls = []
+
         def opener(req):
+            calls.append(req)
             raise error.HTTPError(req.full_url, 503, "unavailable", {}, io.BytesIO(b""))
 
         with self.assertRaises(pf.PromptFetchError):
             self._fetcher(opener).fetch()
+        self.assertEqual(len(calls), pf.MAX_ATTEMPTS, "exactly one retry on 5xx")
+
+    def test_5xx_then_200_retries_once_and_succeeds(self):
+        calls = []
+
+        def opener(req):
+            calls.append(req)
+            if len(calls) == 1:
+                raise error.HTTPError(req.full_url, 500, "boom", {}, io.BytesIO(b""))
+            return FakeHTTPResponse(200, composed_body(), etag='"v1"')
+
+        source = self._fetcher(opener).fetch()
+        self.assertEqual(source.status, "ok")
+        self.assertEqual(source.prompt, COMPOSED)
+        self.assertEqual(len(calls), 2)
+
+    def test_5xx_then_5xx_raises_after_single_retry(self):
+        calls = []
+
+        def opener(req):
+            calls.append(req)
+            raise error.HTTPError(req.full_url, 500, "boom", {}, io.BytesIO(b""))
+
+        with self.assertRaises(pf.PromptFetchError) as ctx:
+            self._fetcher(opener).fetch()
+        self.assertIn("HTTP 500", str(ctx.exception))
+        self.assertEqual(len(calls), 2, "exactly one retry, then the loud error")
+
+    def test_retry_preserves_if_none_match(self):
+        # ETag semantics survive the retry: with a warm cache, the retried
+        # request still carries the cached If-None-Match and a 304 reuses
+        # the cached body.
+        calls = []
+        fetcher = self._fetcher(None)
+        fetcher.cache.store('"v1"', COMPOSED, SHA)
+
+        def opener(req):
+            calls.append(req)
+            if len(calls) == 1:
+                raise error.HTTPError(req.full_url, 503, "unavailable", {}, io.BytesIO(b""))
+            return FakeHTTPResponse(304, b"", etag='"v1"')
+
+        fetcher._opener = opener
+        source = fetcher.fetch()
+        self.assertEqual(source.prompt, COMPOSED)
+        self.assertEqual(len(calls), 2)
+        for req in calls:
+            self.assertEqual(req.headers.get("If-none-match"), '"v1"')
+
+    def test_4xx_does_not_retry(self):
+        calls = []
+
+        def opener(req):
+            calls.append(req)
+            raise error.HTTPError(req.full_url, 403, "forbidden", {}, io.BytesIO(b""))
+
+        with self.assertRaises(pf.PromptFetchError):
+            self._fetcher(opener).fetch()
+        self.assertEqual(len(calls), 1, "4xx must fail immediately, no retry")
 
     def test_network_error_raises_prompt_fetch_error(self):
         def opener(req):
