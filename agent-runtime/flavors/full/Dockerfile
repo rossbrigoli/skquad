@@ -47,6 +47,11 @@ RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 # Go toolchain. /usr/local/go is self-contained (same debian glibc base).
 COPY --from=goimg /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:${PATH}
+# GP-2 load test: the runtime container's exec PATH omits /usr/local/go/bin
+# (operator env overrides the image ENV), so symlink the two binaries the
+# fast loop needs into /usr/local/bin, which is always on PATH.
+RUN ln -s /usr/local/go/bin/go /usr/local/bin/go \
+    && ln -s /usr/local/go/bin/gofmt /usr/local/bin/gofmt
 
 USER 65532:65532
 

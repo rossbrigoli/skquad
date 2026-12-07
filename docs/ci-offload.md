@@ -18,16 +18,20 @@ making it the single test backend costs the agent one push and one wait.
 
 | Where | What runs | Examples |
 |-------|-----------|----------|
-| **In pod** (fast loop, seconds) | the narrowest check that answers the current question | `go test -run TestName ./pkg/...`, one vitest file (`npx vitest run src/x.test.ts`), `go vet` on a package, `tsc --noEmit` while iterating, lint on changed files |
-| **CI** (ground truth, minutes) | everything else, always, before merge | full `go test ./...` matrix, full vitest suite, integration smoke, helm contract, SCA/Sonar, cross-component builds |
+| **In pod** (fast loop, seconds) | zero-dependency checks on code you just wrote | `gofmt -l`, `node --check`, `python -m py_compile`, `git diff` review, scripts from the stdlib only |
+| **CI** (ground truth, minutes) | everything that resolves dependencies, always, before merge | `go vet`/`go test ./...` (any module fetch), vitest/`next build` (any `npm ci`), integration smoke, helm contract, SCA/Sonar |
+
+If a future flavor image pre-warms the dependency caches, `go test -run
+TestName ./pkg/...` and single-file vitest graduate into the in-pod loop;
+until then they will simply fail on the fetch (see load test).
 
 Rules of thumb:
 
 1. **Never trust in-pod green as merge evidence.** CI green is the merge
    gate; the pod loop only tells you whether it's worth pushing.
-2. **Never run the full matrix in the pod by default.** The one-time load
-   test (below) exists to find the rare suite that CI cannot run; absent a
-   documented CI-only suite, CI covers everything.
+2. **The full matrix is CI-only by construction** (see load test below):
+   pods have no artifact-registry egress, so anything that resolves
+   dependencies cannot run in-pod at all. Plan for push-early, CI-verifies.
 3. **Anything expected to exceed ~5 minutes goes to CI or build-service —
    never a background `process` in the pod.** The pod may scale to zero
    mid-run and the lease dies with it; a CI job or a build-service job is
@@ -60,15 +64,35 @@ system:
 3. Merge per repo policy (squash, all checks green). Tag promotes go
    through **gitops-service** (GP-1), never a hand-edit of k3s-cluster.
 
-## One-time load test (full-flavor pod)
+## One-time load test (full-flavor pod, 2026-12-07)
 
-Run once inside the full-flavor agent pod (GP-0 resource class
-`250m/1Gi → 2/2Gi`) to (a) validate the tier is sized for the fast loop and
-(b) find CI-only suites. Results live on the GP-2 card; summary:
+Run inside the live full-flavor pod (GP-0 class `250m/1Gi → 2/2Gi`, agent
+`48da5ca3`), results on card 9139564b:
 
 | Suite | In full-flavor pod | Verdict |
 |-------|--------------------|---------|
-| _(filled by load test — see card 9139564b)_ | | |
+| `git clone` via gateway proxy | **3.1 s** | fast loop fetch ✅ |
+| `gofmt -l` (whole control-plane) | **0.2 s** | in-pod ✅ (zero-dep check) |
+| `go mod download` | **fails ~22 s**: `proxy.golang.org … connection refused` | **CI-only** |
+| `go vet` / `go test ./...` | hangs on module fetch (killed at 30 s) | **CI-only** |
+| `npm ci` (web) | hangs on blocked registry; killed at 4 m 10 s | **CI-only** |
+| `vitest` full suite | not runnable (no `node_modules`) | **CI-only** |
+
+Why: agent-pod egress is DNS + `skquad-system` platform services only
+(`default-deny` + `allow-skquad-platform-egress` NetworkPolicies) — there is
+no route to `proxy.golang.org` or `registry.npmjs.org`, and the flavor image
+ships toolchains but no dependency cache. So the split is **structural, not
+preferential**: anything that resolves dependencies is CI-only until either
+(a) the full-flavor image pre-warms the skquad repo's module/npm caches, or
+(b) an artifact-proxy route is added through the gateway (wider attack
+surface; not recommended). Until then the in-pod fast loop is exactly:
+git via proxy, `gofmt`/`node --check`/`python -m py_compile`, diff review —
+and **CI is the first place any dependency-touching check can run**. Push
+early, let CI be the loop.
+
+Also found: the runtime container's PATH omits `/usr/local/go/bin` (the
+operator's exec env overrides the image ENV); the flavor image now symlinks
+`go`/`gofmt` into `/usr/local/bin` so the fast loop works regardless.
 
 ## Related
 
