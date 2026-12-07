@@ -53,6 +53,15 @@ const CHAT_COMPONENTS: Components = {
     }
     return <pre {...props}>{children}</pre>;
   },
+  // T-11: horizontal rules are suppressed in chat. Agents routinely put
+  // `---` separators in their messages and each one rendered as a stray
+  // line inside the bubble. The only horizontal rules the chat should
+  // show are the task-lifecycle dividers (S-301 "T-n started/done"),
+  // which are rendered by the chat itself, not by message markdown.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  hr({ node }) {
+    return null;
+  },
   // S-246: ```mermaid fences render as SVG diagrams. Everything else
   // (inline code, other languages) keeps react-markdown's default rendering.
   // The sanitiser runs before this override, so `children` here is plain
