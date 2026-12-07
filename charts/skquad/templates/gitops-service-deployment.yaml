@@ -24,6 +24,9 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
+        # Secret volumes arrive root-owned; fsGroup makes the 0400 token
+        # file readable by the service uid without going world-readable.
+        fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
       containers:
