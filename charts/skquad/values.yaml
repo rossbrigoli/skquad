@@ -26,6 +26,10 @@ image:
   buildService:
     repository: ghcr.io/rossbrigoli/skquad-build-service
     tag: "0.1.0"
+  # GP-1: gitops service image.
+  gitopsService:
+    repository: ghcr.io/rossbrigoli/skquad-gitops-service
+    tag: "0.1.0"
 
 replicas:
   apiServer: 2
@@ -827,3 +831,63 @@ buildService:
     ttlSecondsAfterFinished: 604800
     cpuRequest: "1"
     memoryRequest: 2Gi
+
+# GP-1 (S-333 follow-up): agent-facing gitops service. Governed
+# promote→PR→ArgoCD path for image-tag bumps in the k3s-cluster GitOps
+# repo. Agents submit through the tool-gateway `rest` driver with
+# per-agent credentials; the service holds the repo PAT and enforces
+# component→file→key policy. Opt-in: disabled by default.
+# See gitops-service/README.md for the governance model and provisioning.
+gitopsService:
+  enabled: false
+  port: 8080
+  # Dedicated namespace (isolated from skquad-system).
+  namespace: skquad-gitops
+  # Secret with key principals.json (per-agent token hashes + component
+  # allowlists). Provisioned out-of-band by the platform admin; never committed.
+  principalsSecret: gitops-service-principals
+  # Secret with key token = fine-grained PAT, k3s-cluster contents:write
+  # ONLY. Provisioned out-of-band; never committed.
+  githubTokenSecret: gitops-service-github-token
+  githubOwner: rossbrigoli
+  githubRepo: k3s-cluster
+  baseBranch: main
+  limits:
+    maxPerHourPerPrincipal: 20
+  # The component allowlist IS the policy (fail-closed: empty = boot
+  # failure). file = repo-relative GitOps file; key = image key whose
+  # single `tag:` line may be rewritten; autoMerge = service may
+  # squash-merge its own PR (else owner review).
+  components:
+    tool-gateway:
+      file: apps/app-skquad.yaml
+      key: toolGateway
+      autoMerge: true
+    api-server:
+      file: apps/app-skquad.yaml
+      key: apiServer
+      autoMerge: true
+    operator:
+      file: apps/app-skquad.yaml
+      key: operator
+      autoMerge: true
+    llm-gateway:
+      file: apps/app-skquad.yaml
+      key: llmGateway
+      autoMerge: true
+    agent-runtime:
+      file: apps/app-skquad.yaml
+      key: agentRuntime
+      autoMerge: true
+    web:
+      file: apps/app-skquad.yaml
+      key: web
+      autoMerge: true
+    k8s-mcp:
+      file: apps/app-skquad.yaml
+      key: k8sMcp
+      autoMerge: true
+    build-service:
+      file: apps/app-skquad.yaml
+      key: buildService
+      autoMerge: true

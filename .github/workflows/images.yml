@@ -112,6 +112,11 @@ jobs:
             context: build-service
             dockerfile: build-service/Dockerfile
             image: skquad-build-service
+          # GP-1: gitops service (standalone module, no ../shared replace).
+          - component: gitops-service
+            context: gitops-service
+            dockerfile: gitops-service/Dockerfile
+            image: skquad-gitops-service
           # MIG-7: scoped Kubernetes/gitops MCP server (self-contained
           # module — builds from the component directory).
           - component: k8s-mcp
