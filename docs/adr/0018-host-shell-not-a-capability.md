@@ -33,8 +33,11 @@ needing root, systemd, firewalld, mounts, or SSH — stays with OpenClaw
 
 - **Cluster observability:** `skquad-k8s-mcp` read access (namespaced,
   grant-checked) — the `kubectl get/describe/logs` equivalent.
-- **Governed writes:** `gitops-service` promote → PR to k3s-cluster →
+- **Governed writes:** git resource write grant → agent branch+PR to the
+  GitOps repo (repo-side policy: branch protection + required checks) →
   ArgoCD remains the only applier (invariant: no imperative apply, ever).
+  (Revised same-day per GP-1b; `gitops-service` remains an optional
+  reference integration.)
 - **Pod exec:** the `full` flavor container — disposable, egress-restricted
   to DNS + `skquad-system`, no host state, no secrets.
 
@@ -52,7 +55,7 @@ crippled translation of it.
 |---|---|---|
 | `exec` on lab host (worktrees, npm/go) | `exec` in pod, `full` flavor (Node 22, Go 1.26) | Disposable pod, no host state; anything needing a host shell stays OpenClaw/Groot |
 | `kubectl` read/logs/describe | `skquad-k8s-mcp` (granted, ns-scoped) | Parity, granted per-agent |
-| `kubectl apply` / direct gitops edits | **gitops-service** → PR to k3s-cluster | Imperative apply → declarative PR; ArgoCD only applier |
+| `kubectl apply` / direct gitops edits | **git resource write grant** → branch+PR to GitOps repo; repo-side policy checks | Imperative apply → declarative PR; ArgoCD only applier |
 | `gh` CLI: PRs, checks, comments | `github-rest` resource (scoped PAT ceiling) | `rest_call`; ceiling-enforced, every call audited |
 | direct `git push` | git driver via gateway proxy | Already live |
 | full test suite locally | CI as test backend + check-runs polling | Push early; CI ground truth; pod = fast zero-dep loop only |

@@ -1,4 +1,12 @@
-# gitops-service (GP-1)
+# gitops-service (GP-1) — ⚠️ reference integration, not a platform requirement
+
+> **Status (2026-12-07, GP-1b pivot):** the governed deploy *critical path* for skquad
+> agents is now the generic **git resource write grant** (gateway git proxy, per-agent
+> credential) plus GitOps-repo-side policy (branch protection, required checks,
+> CODEOWNERS) — CD-tool agnostic and repo-layout agnostic. This service remains as an
+> optional reference integration for ArgoCD-based platforms that want a policy-holding
+> promote endpoint instead of repo-side checks. No new features. See
+> `GOVERNED-PARITY-PLAN.md` §GP-1b.
 
 Governed deploy path for skquad agents: **promote → PR → ArgoCD** —
 without giving any agent repo-wide write or host kubectl.
