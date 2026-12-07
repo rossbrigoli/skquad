@@ -144,7 +144,7 @@ function SquadCreateModal({
           />
           <small className="field-hint">
             Optional. Sits between the organization and agent context layers; you can keep editing it later on the
-            squad&rsquo;s Squad Context tab.
+            squad&rsquo;s Settings tab.
           </small>
         </label>
       </ModalForm>

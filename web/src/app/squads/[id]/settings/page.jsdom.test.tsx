@@ -36,6 +36,13 @@ vi.mock("../../../../components/EmptyState", () => ({
   EmptyState: ({ title }: { title: string }) => <div>{title}</div>,
 }));
 
+// T-12: the Squad Context section is covered by its own suite
+// (components/SquadContextSection.jsdom.test.tsx); stub it here so the
+// settings-page tests stay about board policy + integration points.
+vi.mock("../../../../components/SquadContextSection", () => ({
+  SquadContextSection: () => <div>squad-context-section</div>,
+}));
+
 vi.mock("../../../../lib/auth", () => ({
   useAuth: () => ({ user: env.user, token: "tok", mode: "token", logout: vi.fn() }),
 }));
@@ -190,6 +197,26 @@ describe("SquadSettingsPage board policy", () => {
     env.squads = [];
     render(<SquadSettingsPage />);
     expect(screen.getByText("Squad not found")).toBeInTheDocument();
+  });
+
+  // T-12: the Squad Context tab was merged into Settings — the section
+  // renders for any squad viewer (no owner gate, matching the old
+  // /squads/<id>/prompt page) and not at all when the squad is missing.
+  it("renders the Squad Context section for the resolved squad", () => {
+    render(<SquadSettingsPage />);
+    expect(screen.getByText("squad-context-section")).toBeInTheDocument();
+  });
+
+  it("renders the Squad Context section for non-owners too", () => {
+    env.squads = [{ id: "sq1", name: "Alpha", owner_id: "someone-else" }];
+    render(<SquadSettingsPage />);
+    expect(screen.getByText("squad-context-section")).toBeInTheDocument();
+  });
+
+  it("does not render the Squad Context section when the squad is missing", () => {
+    env.squads = [];
+    render(<SquadSettingsPage />);
+    expect(screen.queryByText("squad-context-section")).not.toBeInTheDocument();
   });
 
   // S-BUGFIX (2026-11-04): a platform_admin opening a squad they don't

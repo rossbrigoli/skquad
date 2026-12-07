@@ -11,6 +11,7 @@ import { AuthGate } from "../../../../components/AuthGate";
 import { AppShell } from "../../../../components/AppShell";
 import { ConfirmDialog } from "../../../../components/ConfirmDialog";
 import { EmptyState } from "../../../../components/EmptyState";
+import { SquadContextSection } from "../../../../components/SquadContextSection";
 import { useApi } from "../../../../lib/useApi";
 import { useAuth } from "../../../../lib/auth";
 import { apiDelete, apiGet, apiPut, type Agent, type BoardPolicyResponse, type LeaderGrant, type Squad } from "../../../../lib/api";
@@ -80,6 +81,15 @@ export default function SquadSettingsPage() {
             agentsError={agents.error}
             onSaved={policy.refresh}
           />
+        ) : null}
+
+        {/* T-12: the Squad Context tab was merged into Settings. Its
+            content (mission + squad-context editor, effective-prompt
+            preview, revision history) renders here as a section,
+            gated exactly as the old /squads/<id>/prompt page was —
+            any squad viewer, no owner gate. */}
+        {squad ? (
+          <SquadContextSection squad={squad} onSaved={squads.refresh} />
         ) : null}
 
         {/* S-304: Danger zone — destructive delete lives here at the

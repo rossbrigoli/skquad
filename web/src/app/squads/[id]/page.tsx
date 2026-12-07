@@ -102,8 +102,9 @@ export default function SquadCockpitPage() {
             is actionable (expired leases need a human). */}
 
         {/* S-211: the inline Configuration section was removed. The
-            mission now lives on the Squad Context tab (above the context
-            editor) and is saved together with it in one action. */}
+            mission now lives on the Settings tab's Squad Context section
+            (above the context editor) and is saved together with it in
+            one action. */}
 
         {stalled.length > 0 ? (
           <section style={{ marginTop: "var(--space-5)" }}>
