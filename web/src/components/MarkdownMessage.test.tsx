@@ -1,7 +1,7 @@
 // S-159: tests for the markdown chat renderer. Mirrors the repo's
 // node-environment test philosophy (see src/lib/chat.test.ts): we render
 // the component to a static HTML string with react-dom/server and assert on
-// the markup — no jsdom needed, and sanitization behaviour is fully
+// the markup -- no jsdom needed, and sanitization behaviour is fully
 // observable in the output.
 import { describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
@@ -82,7 +82,7 @@ describe("MarkdownMessage", () => {
     expect(html).toContain('rel="noopener noreferrer"');
   });
 
-  it("strips raw HTML — no script tags or handlers survive", () => {
+  it("strips raw HTML -- no script tags or handlers survive", () => {
     const html = render('<script>alert("xss")</script><img src=x onerror="alert(1)">');
     expect(html).not.toContain("script");
     expect(html).not.toContain("alert");
@@ -129,5 +129,21 @@ describe("MarkdownMessage", () => {
     const html = render("use `mermaid` for diagrams");
     expect(html).not.toContain('data-testid="mermaid-mock"');
     expect(html).toContain("<code>mermaid</code>");
+  });
+
+  // T-11: markdown horizontal rules are suppressed in chat bubbles. The
+  // only chat separators are the task-lifecycle dividers rendered by the
+  // chat itself. Agents habitually write `---` between sections, and each
+  // one used to draw a stray line inside the bubble.
+  it("suppresses thematic-break rules (`---`) instead of rendering <hr>", () => {
+    const html = render("before\n\n---\n\nafter");
+    expect(html).not.toContain("<hr");
+    expect(html).toContain("<p>before</p>");
+    expect(html).toContain("<p>after</p>");
+  });
+
+  it("suppresses *** rules too", () => {
+    const html = render("a\n\n***\n\nb");
+    expect(html).not.toContain("<hr");
   });
 });
