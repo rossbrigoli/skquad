@@ -71,6 +71,21 @@ describe("validateRestForm", () => {
       validateRestForm(formWith({ ...base, authKind: "api_key_header" as const }), false),
     ).toMatch(/Header name/);
   });
+
+  // S-340: resources authenticated ONLY via per-agent credentials (TG-4c)
+  // have an empty auth_ref — the form sees no stored credential, but on edit
+  // with an unchanged auth kind requireSecrets is now false, so a blank
+  // token must not block the save and the patch must carry no auth payload
+  // (the control plane leaves credential resolution as-is).
+  it("edit without auth_ref (per-agent credentials only) validates and omits auth", () => {
+    const base = { name: "github-rest", baseUrl: "https://api.github.com", authKind: "bearer" as const, secrets: {} };
+    // Same call the panel makes when authKindChanged === false.
+    expect(validateRestForm(formWith(base), false)).toBeNull();
+    const payload = buildRestResourcePayload(formWith(base), false);
+    expect(payload).not.toHaveProperty("auth");
+    // And the patch still updates the non-secret fields.
+    expect(payload).toMatchObject({ name: "github-rest", endpoint_config: { auth_kind: "bearer" } });
+  });
 });
 
 describe("buildRestResourcePayload", () => {
