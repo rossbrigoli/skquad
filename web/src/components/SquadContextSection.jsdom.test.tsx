@@ -15,15 +15,15 @@ const env = vi.hoisted(() => ({
   refresh: vi.fn(),
 }));
 
-vi.mock("../../lib/auth", () => ({
+vi.mock("../lib/auth", () => ({
   useAuth: () => ({ user: { id: "u1" }, token: "tok", mode: "token", logout: vi.fn() }),
 }));
 
-vi.mock("../../lib/api", () => ({
+vi.mock("../lib/api", () => ({
   apiPatch: (...args: unknown[]) => env.apiPatch(...args),
 }));
 
-vi.mock("../../lib/useApi", () => ({
+vi.mock("../lib/useApi", () => ({
   useApi: (path: string) => {
     let data: unknown = null;
     if (path.startsWith("/squads/sq1/agents")) data = env.agents;
@@ -33,7 +33,7 @@ vi.mock("../../lib/useApi", () => ({
 
 // The tier editor is covered by its own suite; expose its props as
 // buttons so the section-level save wiring is observable.
-vi.mock("../../components/PromptTierEditor", () => ({
+vi.mock("./PromptTierEditor", () => ({
   PromptTierEditor: ({ content, onChange, onSave, saveLabel }: {
     content: string;
     onChange: (v: string) => void;
@@ -49,7 +49,7 @@ vi.mock("../../components/PromptTierEditor", () => ({
   ),
 }));
 
-vi.mock("../../components/PromptRevisionsPanel", () => ({
+vi.mock("./PromptRevisionsPanel", () => ({
   PromptRevisionsPanel: ({ onRestore }: { onRestore: (content: string) => void }) => (
     <button type="button" onClick={() => onRestore("restored text")}>
       restore-revision
@@ -57,7 +57,7 @@ vi.mock("../../components/PromptRevisionsPanel", () => ({
   ),
 }));
 
-vi.mock("../../components/EffectivePromptPanel", () => ({
+vi.mock("./EffectivePromptPanel", () => ({
   EffectivePromptPanel: ({ agentId }: { agentId: string }) => (
     <div>effective-panel:{agentId}</div>
   ),
