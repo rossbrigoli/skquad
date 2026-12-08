@@ -68,7 +68,9 @@ func FindStaleCandidate(snap *policy.Snapshot, repo string) StaleCandidate {
 	return StaleCandidate{}
 }
 
-// StaleBody is the JSON error body attached to git 4xx responses.
+// StaleBody documents the machine-readable fields behind the git 4xx
+// denial (surfaced via headers on the text/plain path; kept as the
+// canonical shape for future JSON clients).
 type StaleBody struct {
 	Error   string `json:"error"`
 	Reason  string `json:"reason"`
@@ -79,9 +81,13 @@ type StaleBody struct {
 
 // RenderStaleError writes the loud denial for a git request with no
 // usable grant. service is "git-receive-pack" or "git-upload-pack";
-// the receive-pack path consumes the request body to extract the
-// requested refs for a protocol-valid report-status.
-func RenderStaleError(w http.ResponseWriter, r *http.Request, cand StaleCandidate, repo, service string) {
+// discovery is true for info/refs advertisement requests. On the
+// receive-pack POST path it consumes the request body to extract the
+// requested refs for a protocol-valid report-status; discovery and
+// upload-pack get a 403 whose text/plain "ERROR:" body git prints
+// verbatim (smart-HTTP server-message convention), plus JSON-safe
+// single-line content for curl.
+func RenderStaleError(w http.ResponseWriter, r *http.Request, cand StaleCandidate, repo, service string, discovery bool) {
 	reason := "no_git_grant"
 	hint := "agent has no grant to this git resource id; request a grant or remove the stale remote"
 	newPath := ""
@@ -102,12 +108,13 @@ func RenderStaleError(w http.ResponseWriter, r *http.Request, cand StaleCandidat
 		}
 	}
 	w.Header().Set("X-Skquad-Error", reason)
-	if service != "git-receive-pack" {
-		w.Header().Set("Content-Type", "application/json")
+	if service != "git-receive-pack" || discovery {
+		// Discovery (and fetch): git surfaces text/plain bodies from
+		// failed info/refs requests to the user ("remote: ERROR: ..."),
+		// so the hint rides there. Single line: git prints it as-is.
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusForbidden)
-		_ = json.NewEncoder(w).Encode(StaleBody{
-			Error: "no_grant", Reason: reason, Repo: repo, Hint: hint, NewPath: newPath,
-		})
+		fmt.Fprintf(w, "ERROR: skquad: %s - %s\n", reason, hint)
 		return
 	}
 	// receive-pack: answer with a valid report-status so the reason

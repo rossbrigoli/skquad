@@ -61,7 +61,7 @@ func TestRenderStaleErrorReceivePack(t *testing.T) {
 	w := httptest.NewRecorder()
 
 	cand := StaleCandidate{ResourceID: "live-res", SetURL: "http://gw/git/live-res/rossbrigoli/skquad.git"}
-	RenderStaleError(w, r, cand, "rossbrigoli/skquad", "git-receive-pack")
+	RenderStaleError(w, r, cand, "rossbrigoli/skquad", "git-receive-pack", false)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (protocol-level report)", w.Code)
@@ -90,7 +90,7 @@ func TestRenderStaleErrorV2ReceivePack(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/git/dead/rossbrigoli/skquad.git/git-receive-pack", nil)
 	r.Header.Set("X-Git-Protocol", "version=2")
 	w := httptest.NewRecorder()
-	RenderStaleError(w, r, StaleCandidate{ResourceID: "live"}, "rossbrigoli/skquad", "git-receive-pack")
+	RenderStaleError(w, r, StaleCandidate{ResourceID: "live"}, "rossbrigoli/skquad", "git-receive-pack", false)
 	if !strings.HasPrefix(w.Body.String(), "# v2 receive-pack responder\n") {
 		t.Fatalf("v2 banner missing:\n%s", w.Body.String())
 	}
@@ -102,18 +102,38 @@ func TestRenderStaleErrorV2ReceivePack(t *testing.T) {
 func TestRenderStaleErrorNoCandidate(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/git/dead/rossbrigoli/skquad.git/info/refs?service=git-upload-pack", nil)
 	w := httptest.NewRecorder()
-	RenderStaleError(w, r, StaleCandidate{}, "rossbrigoli/skquad", "git-upload-pack")
+	RenderStaleError(w, r, StaleCandidate{}, "rossbrigoli/skquad", "git-upload-pack", true)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403", w.Code)
 	}
 	if got := w.Header().Get("X-Skquad-Error"); got != "no_git_grant" {
 		t.Fatalf("X-Skquad-Error = %q", got)
 	}
-	var body StaleBody
-	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
-		t.Fatalf("decode: %v", err)
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		t.Fatalf("content-type = %q, want text/plain (git prints it)", ct)
 	}
-	if body.Reason != "no_git_grant" || body.Hint == "" {
-		t.Fatalf("body = %+v", body)
+	body := w.Body.String()
+	if !strings.Contains(body, "ERROR: skquad: no_git_grant") || !strings.Contains(body, "stale remote") {
+		t.Fatalf("body = %q", body)
+	}
+}
+
+func TestRenderStaleErrorDiscoveryPushIsTextPlain(t *testing.T) {
+	// info/refs?service=git-receive-pack is DISCOVERY: must be 403 +
+	// text/plain ERROR (git prints it), never a report-status (the
+	// client would parse it as a malformed advertisement).
+	r := httptest.NewRequest(http.MethodGet, "/git/dead/rossbrigoli/skquad.git/info/refs?service=git-receive-pack", nil)
+	w := httptest.NewRecorder()
+	cand := StaleCandidate{ResourceID: "live-res", SetURL: "http://gw/git/live-res/rossbrigoli/skquad.git"}
+	RenderStaleError(w, r, cand, "rossbrigoli/skquad", "git-receive-pack", true)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", w.Code)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "ERROR: skquad: git_remote_stale") || !strings.Contains(body, "set-url") {
+		t.Fatalf("body = %q", body)
+	}
+	if strings.Contains(body, "unpack") {
+		t.Fatal("discovery must not emit report-status")
 	}
 }
