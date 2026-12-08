@@ -188,14 +188,18 @@ type WorkspaceSecret struct {
 
 // AgentStatus reports reconciliation state for an Agent.
 type AgentStatus struct {
-	ReadyDeployment string             `json:"readyDeployment,omitempty"`
-	Replicas        int32              `json:"replicas,omitempty"`
-	Ready           bool               `json:"ready,omitempty"`
-	Phase           string             `json:"phase,omitempty"`
-	Reason          string             `json:"reason,omitempty"`
-	IdleSince       metav1.Time        `json:"idleSince,omitempty"`
-	UpdatedAt       metav1.Time        `json:"updatedAt,omitempty"`
-	Conditions      []metav1.Condition `json:"conditions,omitempty"`
+	ReadyDeployment string `json:"readyDeployment,omitempty"`
+	// WorkloadNamespace is the namespace the Deployment and pods live in
+	// (the squad namespace). The control-plane reads it to exec into
+	// agent pods without needing cluster-wide pod list rights.
+	WorkloadNamespace string             `json:"workloadNamespace,omitempty"`
+	Replicas          int32              `json:"replicas,omitempty"`
+	Ready             bool               `json:"ready,omitempty"`
+	Phase             string             `json:"phase,omitempty"`
+	Reason            string             `json:"reason,omitempty"`
+	IdleSince         metav1.Time        `json:"idleSince,omitempty"`
+	UpdatedAt         metav1.Time        `json:"updatedAt,omitempty"`
+	Conditions        []metav1.Condition `json:"conditions,omitempty"`
 }
 
 // Agent is the custom resource the operator reconciles into an agent

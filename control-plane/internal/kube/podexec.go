@@ -104,34 +104,72 @@ type podList struct {
 	} `json:"items"`
 }
 
-// RunningPodForAgent returns the name of one Running pod labeled with
-// the agent id, or ErrNoRunningPod.
-func (p *AgentPodExec) RunningPodForAgent(ctx context.Context, agentID string) (string, error) {
-	apiURL := fmt.Sprintf("%s/api/v1/namespaces/%s/pods?labelSelector=%s%%3D%s",
-		p.baseURL, p.namespace, LabelAgentID, url.QueryEscape(agentID))
+// agentCRWorkloadNamespace reads status.workloadNamespace (stamped by the
+// operator) off the Agent CR, so pod lookups happen in the squad
+// namespace where the agent actually runs instead of the control-plane
+// namespace. Agents managed by an operator that predates the field fall
+// back to fallback (the historical behaviour). Shared by AgentPodExec
+// and PodRestarter — both address agent pods by label and were broken
+// the same way: a squad-namespaced pod is invisible in skquad-system.
+func agentCRWorkloadNamespace(ctx context.Context, client *http.Client, baseURL, token, groupVersion, crNamespace, agentID string, fallback string) string {
+	apiURL := fmt.Sprintf("%s/apis/%s/namespaces/%s/agents/agent-%s", baseURL, groupVersion, crNamespace, url.PathEscape(agentID))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
-		return "", err
+		return fallback
+	}
+	req.Header.Set("Authorization", bearerPrefix+token)
+	resp, err := client.Do(req)
+	if err != nil {
+		return fallback
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fallback
+	}
+	var cr struct {
+		Status struct {
+			WorkloadNamespace string `json:"workloadNamespace"`
+		} `json:"status"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&cr); err != nil {
+		return fallback
+	}
+	if strings.TrimSpace(cr.Status.WorkloadNamespace) == "" {
+		return fallback
+	}
+	return cr.Status.WorkloadNamespace
+}
+
+// RunningPodForAgent returns the namespace and name of one Running pod
+// labeled with the agent id, or ErrNoRunningPod. The pod namespace is
+// resolved from the Agent CR (agents run in their squad namespace).
+func (p *AgentPodExec) RunningPodForAgent(ctx context.Context, agentID string) (string, string, error) {
+	namespace := agentCRWorkloadNamespace(ctx, p.client, p.baseURL, p.token, p.groupVersion, p.namespace, agentID, p.namespace)
+	apiURL := fmt.Sprintf("%s/api/v1/namespaces/%s/pods?labelSelector=%s%%3D%s",
+		p.baseURL, namespace, LabelAgentID, url.QueryEscape(agentID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return "", "", err
 	}
 	req.Header.Set("Authorization", bearerPrefix+p.token)
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("podexec: list pods: %w", err)
+		return "", "", fmt.Errorf("podexec: list pods: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("podexec: list pods: HTTP %d", resp.StatusCode)
+		return "", "", fmt.Errorf("podexec: list pods: HTTP %d", resp.StatusCode)
 	}
 	var list podList
 	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
-		return "", fmt.Errorf("podexec: decode pods: %w", err)
+		return "", "", fmt.Errorf("podexec: decode pods: %w", err)
 	}
 	for _, item := range list.Items {
 		if item.Status.Phase == "Running" {
-			return item.Metadata.Name, nil
+			return namespace, item.Metadata.Name, nil
 		}
 	}
-	return "", ErrNoRunningPod
+	return "", "", ErrNoRunningPod
 }
 
 // execStatus is the JSON on the error channel when the stream closes.
@@ -150,11 +188,11 @@ type execStatus struct {
 // function's cognitive complexity within limits (S3776); behaviour is
 // unchanged from the original monolith.
 func (p *AgentPodExec) ExecInAgentPod(ctx context.Context, agentID string, cmd []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	pod, err := p.RunningPodForAgent(ctx, agentID)
+	namespace, pod, err := p.RunningPodForAgent(ctx, agentID)
 	if err != nil {
 		return err
 	}
-	conn, err := p.dialExec(pod, cmd, stdin != nil)
+	conn, err := p.dialExec(namespace, pod, cmd, stdin != nil)
 	if err != nil {
 		return err
 	}
@@ -196,7 +234,7 @@ func execStatusError(status *execStatus, stderrBuf bytes.Buffer) error {
 }
 
 // dialExec upgrades the exec subresource URL to a WebSocket connection.
-func (p *AgentPodExec) dialExec(pod string, cmd []string, hasStdin bool) (*websocket.Conn, error) {
+func (p *AgentPodExec) dialExec(namespace, pod string, cmd []string, hasStdin bool) (*websocket.Conn, error) {
 	q := url.Values{}
 	q.Set("container", agentContainerName)
 	q.Set("stdin", fmt.Sprintf("%t", hasStdin))
@@ -207,7 +245,7 @@ func (p *AgentPodExec) dialExec(pod string, cmd []string, hasStdin bool) (*webso
 		q.Add("command", c)
 	}
 	wsURL := fmt.Sprintf("%s/api/v1/namespaces/%s/pods/%s/exec?%s",
-		p.wsBaseURL, p.namespace, url.PathEscape(pod), q.Encode())
+		p.wsBaseURL, namespace, url.PathEscape(pod), q.Encode())
 
 	conn, resp, err := p.dialer.Dial(wsURL, http.Header{"Authorization": []string{bearerPrefix + p.token}})
 	if err == nil {

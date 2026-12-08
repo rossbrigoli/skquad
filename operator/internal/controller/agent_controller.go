@@ -468,6 +468,7 @@ type agentStatusUpdate struct {
 func (r *AgentReconciler) updateAgentStatus(ctx context.Context, agent *skquadv1.Agent, deployment *appsv1.Deployment, upd agentStatusUpdate) (ctrl.Result, error) {
 	ready, reason, message, replicas, workspace := upd.Ready, upd.Reason, upd.Message, upd.Replicas, upd.Workspace
 	agent.Status.ReadyDeployment = deployment.Name
+	agent.Status.WorkloadNamespace = deployment.Namespace
 	agent.Status.Replicas = replicas
 	agent.Status.Ready = ready
 	if ready {

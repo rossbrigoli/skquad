@@ -151,6 +151,8 @@ spec:
               properties:
                 readyDeployment:
                   type: string
+                workloadNamespace:
+                  type: string
                 replicas:
                   type: integer
                   format: int32
