@@ -934,6 +934,9 @@ func gitAuditDetail(result *drivers.StreamResult, reason string) string {
 		if result.Service != "" {
 			payload["service"] = result.Service
 		}
+		if len(result.RefsRequested) > 0 {
+			payload["refs_requested"] = result.RefsRequested
+		}
 		if len(result.RefsAdvanced) > 0 {
 			payload["refs_advanced"] = result.RefsAdvanced
 		}

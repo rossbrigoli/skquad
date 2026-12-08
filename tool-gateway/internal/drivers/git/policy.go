@@ -10,7 +10,7 @@ package git
 // GitCeilingKeys):
 //
 //	config:    {base_url: str}
-//	ceiling:   {repos_allow: [glob], allow_push: bool, rate_per_min: int}
+//	ceiling:   {repos_allow: [glob], allow_push: bool, push_refs_allow: [glob], rate_per_min: int}
 //	constraints: same shape as the ceiling (grant narrowing only)
 
 import (
@@ -29,17 +29,26 @@ type gitConfigShape struct {
 // explicit false/empty, so default-deny and push-default semantics
 // fold correctly.
 type gitPolicyShape struct {
-	ReposAllow *[]string `json:"repos_allow"`
-	AllowPush  *bool     `json:"allow_push"`
-	RatePerMin int       `json:"rate_per_min"`
+	ReposAllow    *[]string `json:"repos_allow"`
+	AllowPush     *bool     `json:"allow_push"`
+	PushRefsAllow *[]string `json:"push_refs_allow"`
+	RatePerMin    int       `json:"rate_per_min"`
 }
 
 // Policy is the effective git policy: config ∧ ceiling ∧ constraints.
 type Policy struct {
-	BaseURL    string
-	ReposAllow []string // effective allow globs (default-deny when empty)
-	AllowPush  bool     // receive-pack permitted (ceiling AND grant must both allow)
-	RatePerMin int      // 0 = unlimited
+	BaseURL string
+	// ReposAllow: effective allow globs (default-deny when empty).
+	ReposAllow []string
+	AllowPush  bool // receive-pack permitted (ceiling AND grant must both allow)
+	// PushRefsAllow gates WHICH refs a push may move (S-345).
+	// nil = unrestricted (every pushed ref passes — the pre-S-345
+	// behavior, kept as default for backward compatibility). A set
+	// list (even empty after trim) is default-deny per ref: the push
+	// command's ref must match one glob. Globs use the same semantics
+	// as ReposAllow (exact, "*" within a segment, trailing "**").
+	PushRefsAllow []string
+	RatePerMin    int // 0 = unlimited
 }
 
 func parseObject(raw json.RawMessage, out any) error {
@@ -91,6 +100,18 @@ func EffectivePolicy(configRaw, ceilingRaw, constraintsRaw json.RawMessage) (*Po
 	// opt-in — mirrors the "private networks need both layers" rule.
 	p.AllowPush = ce.AllowPush != nil && *ce.AllowPush && con.AllowPush != nil && *con.AllowPush
 
+	// Push ref allowlist (S-345): like ReposAllow, the grant's list
+	// wins when present (the CP no-escalation validator proves it a
+	// subset when the ceiling also sets one). UNSET in both layers =
+	// nil = no ref gating (backward compatible). A set-but-empty list
+	// denies every ref (push capability present but unusable — an
+	// explicit operator choice, never an accident of omission).
+	if con.PushRefsAllow != nil {
+		p.PushRefsAllow = trimList(*con.PushRefsAllow)
+	} else if ce.PushRefsAllow != nil {
+		p.PushRefsAllow = trimList(*ce.PushRefsAllow)
+	}
+
 	// Rate: tightest (min) across layers that set one.
 	rates := []int{}
 	for _, v := range []int{ce.RatePerMin, con.RatePerMin} {
@@ -132,6 +153,21 @@ func trimList(in []string) []string {
 func (p *Policy) repoAllowed(repo string) bool {
 	for _, a := range p.ReposAllow {
 		if globMatch(a, repo) {
+			return true
+		}
+	}
+	return false
+}
+
+// refAllowed applies the push-ref gate (S-345). nil list = unrestricted
+// (pre-S-345 grants keep working). A set list is default-deny: the
+// canonical ref (e.g. "refs/heads/agent/x") must match one glob.
+func (p *Policy) refAllowed(ref string) bool {
+	if p.PushRefsAllow == nil {
+		return true
+	}
+	for _, a := range p.PushRefsAllow {
+		if globMatch(a, ref) {
 			return true
 		}
 	}

@@ -387,6 +387,15 @@ func validateGitGrant(c, ce map[string]json.RawMessage) Violations {
 			v = append(v, Violation{Field: "constraints.allow_push", Code: "exceeds_ceiling", Message: "push is not permitted by the resource ceiling (git:push)"})
 		}
 	}
+	// S-345: push_refs_allow may only narrow. When the ceiling sets
+	// one, the grant's list must be covered by it; when the ceiling
+	// sets none (universe of refs reachable via push), the grant may
+	// still restrict itself — self-narrowing is always allowed.
+	if _, has := c["push_refs_allow"]; has {
+		if _, ceHas := ce["push_refs_allow"]; ceHas {
+			v = append(v, allowSubset("constraints.push_refs_allow", listIn(c, "push_refs_allow"), listIn(ce, "push_refs_allow"))...)
+		}
+	}
 	if _, has := c["rate_per_min"]; has {
 		v = append(v, numLE(constraintRatePerMinField, intIn(c, "rate_per_min"), intIn(ce, "rate_per_min"))...)
 	}
