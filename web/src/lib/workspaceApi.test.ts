@@ -15,6 +15,7 @@ const env = vi.hoisted(() => {
     get: [] as [string, string][],
     blob: [] as [string, string][],
     post: [] as [string, string, unknown][],
+    nextGetResp: null as unknown,
     fetch: vi.fn(),
   };
 });
@@ -22,6 +23,11 @@ const env = vi.hoisted(() => {
 vi.mock("./api", () => ({
   apiGet: async (path: string, token: string) => {
     env.get.push([path, token]);
+    if (env.nextGetResp !== null) {
+      const r = env.nextGetResp;
+      env.nextGetResp = null;
+      return r;
+    }
     return { path: "/", entries: [] };
   },
   apiGetBlob: async (path: string, token: string) => {
@@ -37,6 +43,7 @@ vi.mock("./api", () => ({
 }));
 
 import {
+  AgentWakingError,
   copyWorkspace,
   deleteWorkspace,
   downloadWorkspaceFile,
@@ -50,6 +57,7 @@ beforeEach(() => {
   env.get = [];
   env.blob = [];
   env.post = [];
+  env.nextGetResp = null;
   env.fetch = vi.fn();
   vi.stubGlobal("fetch", env.fetch);
 });
@@ -160,5 +168,17 @@ describe("empty token", () => {
     env.fetch.mockResolvedValue({ ok: true, status: 204 } as Response);
     await deleteWorkspace("ag1", "", "x");
     expect((env.fetch.mock.calls[1][1] as RequestInit).headers).toEqual({});
+  });
+});
+
+describe("workspace waking handshake (WS-LEASE)", () => {
+  it("listWorkspace throws AgentWakingError on 202 waking", async () => {
+    env.nextGetResp = { status: "waking", code: "agent_waking", message: "waking" };
+    await expect(listWorkspace("ag1", "tok", "")).rejects.toBeInstanceOf(AgentWakingError);
+  });
+
+  it("listWorkspace returns a normal listing untouched", async () => {
+    const listing = await listWorkspace("ag1", "tok", "");
+    expect(listing.entries).toEqual([]);
   });
 });

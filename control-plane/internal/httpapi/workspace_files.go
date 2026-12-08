@@ -54,6 +54,52 @@ var (
 	errWorkspaceBadPath  = errors.New("invalid workspace path")
 )
 
+// WorkspaceLeaseToucher extends the workspace browse lease on the Agent
+// CR (WS-LEASE). Satisfied by *kube.AgentPodExec; nil in dev mode.
+type WorkspaceLeaseToucher interface {
+	PatchWorkspaceLease(ctx context.Context, agentID string, until time.Time) error
+}
+
+const (
+	// workspaceLeaseDuration is how far ahead each browse request pushes
+	// the lease; the operator keeps the pod up while it is fresh, so the
+	// pod stays awake as long as browsing is active plus this tail.
+	workspaceLeaseDuration = 5 * time.Minute
+	// workspaceLeaseThrottle caps CR patches per agent while browsing a
+	// listing (every request would otherwise hit the API server).
+	workspaceLeaseThrottle = 60 * time.Second
+)
+
+// touchWorkspaceLease best-effort refreshes the browse lease for agentID.
+// Failures are logged, never surfaced: the lease is an availability
+// optimization, not an authorization check.
+func (s *Server) touchWorkspaceLease(ctx context.Context, agentID string, force bool) {
+	if s.workspaceLease == nil || agentID == "" {
+		return
+	}
+	now := time.Now()
+	if !force {
+		s.wsLeaseMu.Lock()
+		last, seen := s.wsLeaseLast[agentID]
+		s.wsLeaseMu.Unlock()
+		if seen && now.Sub(last) < workspaceLeaseThrottle {
+			return
+		}
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	if err := s.workspaceLease.PatchWorkspaceLease(cctx, agentID, now.Add(workspaceLeaseDuration)); err != nil {
+		log.Printf("workspace lease patch failed for agent %s: %v", agentID, err)
+		return
+	}
+	s.wsLeaseMu.Lock()
+	if s.wsLeaseLast == nil {
+		s.wsLeaseLast = map[string]time.Time{}
+	}
+	s.wsLeaseLast[agentID] = now
+	s.wsLeaseMu.Unlock()
+}
+
 // workspaceEntry is one listing row.
 type workspaceEntry struct {
 	Name  string `json:"name"`
@@ -100,6 +146,8 @@ func mapWorkspaceExecErr(err error) error {
 // runWorkspace is the single funnel: exec + error mapping, stderr
 // captured (command failures surface their message).
 func (s *Server) runWorkspace(ctx context.Context, agentID string, cmd []string, stdin io.Reader, stdout io.Writer) error {
+	// WS-LEASE: every workspace browse keeps the pod awake.
+	s.touchWorkspaceLease(ctx, agentID, false)
 	var stderr strings.Builder
 	err := s.workspaceExec.ExecInAgentPod(ctx, agentID, cmd, stdin, stdout, &stderr)
 	if err == nil {
@@ -143,7 +191,7 @@ func (s *Server) listWorkspace(w http.ResponseWriter, r *http.Request) {
 	// names with newlines survive.
 	cmd := []string{"find", abs, "-maxdepth", "1", "-printf", "%y|%s|%T@|%f\x00"}
 	if err := s.runWorkspace(r.Context(), agent.ID, cmd, nil, &out); err != nil {
-		writeWorkspaceError(w, err)
+		s.writeWorkspaceError(w, agent.ID, err)
 		return
 	}
 	entries := parseWorkspaceListing(out.String())
@@ -235,7 +283,7 @@ func (s *Server) downloadWorkspace(w http.ResponseWriter, r *http.Request) {
 	// stat first: existence + size before committing to a streamed body.
 	var sizeOut strings.Builder
 	if err := s.runWorkspace(r.Context(), agent.ID, []string{"stat", "-c", "%s", "--", abs}, nil, &sizeOut); err != nil {
-		writeWorkspaceError(w, err)
+		s.writeWorkspaceError(w, agent.ID, err)
 		return
 	}
 	size, _ := strconv.ParseInt(strings.TrimSpace(sizeOut.String()), 10, 64)
@@ -249,10 +297,10 @@ func (s *Server) downloadWorkspace(w http.ResponseWriter, r *http.Request) {
 			// Nothing written yet at header level? headers are already
 			// sent once runWorkspace streamed; only pre-stream failures
 			// can reach here in practice.
-			writeWorkspaceError(w, err)
+			s.writeWorkspaceError(w, agent.ID, err)
 			return
 		}
-		writeWorkspaceError(w, err)
+		s.writeWorkspaceError(w, agent.ID, err)
 		return
 	}
 }
@@ -276,14 +324,14 @@ func (s *Server) uploadWorkspace(w http.ResponseWriter, r *http.Request) {
 	body := http.MaxBytesReader(w, r.Body, workspaceUploadCap)
 	if parent := path.Dir(abs); parent != workspaceRoot && parent != "." {
 		if err := s.runWorkspace(r.Context(), agent.ID, []string{"mkdir", "-p", "--", parent}, nil, io.Discard); err != nil {
-			writeWorkspaceError(w, err)
+			s.writeWorkspaceError(w, agent.ID, err)
 			return
 		}
 	}
 	// tee writes stdin to the file and echoes to stdout — discard the
 	// echo so nothing leaks back into the response.
 	if err := s.runWorkspace(r.Context(), agent.ID, []string{"tee", "--", abs}, body, io.Discard); err != nil {
-		writeWorkspaceError(w, err)
+		s.writeWorkspaceError(w, agent.ID, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"path": workspaceRelDir(abs)})
@@ -320,7 +368,7 @@ func (s *Server) createWorkspaceFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.runWorkspace(r.Context(), agent.ID, []string{"mkdir", "-p", "--", abs}, nil, io.Discard); err != nil {
-		writeWorkspaceError(w, err)
+		s.writeWorkspaceError(w, agent.ID, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"path": workspaceRelDir(abs)})
@@ -366,7 +414,7 @@ func (s *Server) transferWorkspace(w http.ResponseWriter, r *http.Request, op st
 		cmd = []string{"cp", "-r", "--", from, to}
 	}
 	if err := s.runWorkspace(r.Context(), agent.ID, cmd, nil, io.Discard); err != nil {
-		writeWorkspaceError(w, err)
+		s.writeWorkspaceError(w, agent.ID, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"from": workspaceRelDir(from), "to": workspaceRelDir(to)})
@@ -389,16 +437,26 @@ func (s *Server) deleteWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.runWorkspace(r.Context(), agent.ID, []string{"rm", "-rf", "--", abs}, nil, io.Discard); err != nil {
-		writeWorkspaceError(w, err)
+		s.writeWorkspaceError(w, agent.ID, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": workspaceRelDir(abs)})
 }
 
-func writeWorkspaceError(w http.ResponseWriter, err error) {
+// writeWorkspaceError maps workspace exec failures to HTTP. The asleep
+// case is NOT a dead end (WS-LEASE wake-on-browse): the browse lease is
+// force-stamped so the operator scales the pod up, and the client gets
+// 202 waking + Retry-After to poll.
+func (s *Server) writeWorkspaceError(w http.ResponseWriter, agentID string, err error) {
 	switch {
 	case errors.Is(err, errWorkspaceNoPod):
-		writeError(w, http.StatusConflict, "agent_asleep", err.Error())
+		s.touchWorkspaceLease(context.Background(), agentID, true)
+		w.Header().Set("Retry-After", "5")
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"status":  "waking",
+			"code":    "agent_waking",
+			"message": "agent was asleep and is being woken; retry shortly",
+		})
 	case errors.Is(err, errWorkspaceNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, errWorkspaceBadPath):

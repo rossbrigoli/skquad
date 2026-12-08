@@ -20,8 +20,24 @@ function wsBase(agentId: string): string {
   return `/agents/${agentId}/workspace`;
 }
 
-export function listWorkspace(agentId: string, token: string, path = ""): Promise<WorkspaceListing> {
-  return apiGet<WorkspaceListing>(`${wsBase(agentId)}?path=${encodeURIComponent(path)}`, token);
+// WS-LEASE: the control-plane answers 202 {status:"waking"} when the
+// agent was asleep; it has stamped the browse lease and the operator is
+// scaling the pod up. Callers should poll-retry.
+export class AgentWakingError extends Error {
+  constructor() {
+    super("Agent is waking up — just a moment.");
+  }
+}
+
+export async function listWorkspace(agentId: string, token: string, path = ""): Promise<WorkspaceListing> {
+  const res = await apiGet<WorkspaceListing | { status?: string }>(
+    `${wsBase(agentId)}?path=${encodeURIComponent(path)}`,
+    token,
+  );
+  if (res && typeof res === "object" && (res as { status?: string }).status === "waking") {
+    throw new AgentWakingError();
+  }
+  return res as WorkspaceListing;
 }
 
 export function downloadWorkspaceFile(agentId: string, token: string, path: string): Promise<Blob> {

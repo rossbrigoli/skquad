@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -181,6 +182,12 @@ type Server struct {
 	// running agent pod via the K8s exec subresource. Nil when K8s
 	// config is absent; workspace handlers answer 503 then.
 	workspaceExec AgentWorkspaceExec
+	// workspaceLease (WS-LEASE) stamps the browse lease on the Agent CR
+	// so the operator wakes/keeps the pod while a human browses. Rides
+	// the same K8s client as workspaceExec; nil in dev.
+	workspaceLease WorkspaceLeaseToucher
+	wsLeaseMu      sync.Mutex
+	wsLeaseLast    map[string]time.Time
 	// gwModels is the S-GWREG gateway model-deployment registry (the
 	// model_list half of the LiteLLM admin API). Built from the same
 	// LiteLLMAdminURL/master-key config as llmGateway; nil when the
@@ -587,6 +594,13 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 	s.podRestarter = resolvePodRestarter(cfg, deps.restarter)
 	// S-332: workspace file browser exec client. Same resolve pattern.
 	s.workspaceExec = resolveWorkspaceExec(cfg, deps.workspaceExec)
+	// WS-LEASE: the browse-lease patcher rides the same K8s client as
+	// the workspace exec (same resolve pattern).
+	if s.workspaceExec != nil {
+		if t, ok := s.workspaceExec.(WorkspaceLeaseToucher); ok {
+			s.workspaceLease = t
+		}
+	}
 	// S-GWREG: gateway rollout reloader. Explicit argument wins (tests);
 	// otherwise build from in-cluster K8s config.
 	s.gwReloader = resolveGatewayReloader(cfg, deps.gwReloader)
