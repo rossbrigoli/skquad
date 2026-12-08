@@ -1,11 +1,13 @@
-# gitops-service (GP-1) — ⚠️ reference integration, not a platform requirement
+# gitops-service (GP-1) — ⚠️ RETIRED reference integration (ADR-0019)
 
-> **Status (2026-12-07, GP-1b pivot):** the governed deploy *critical path* for skquad
-> agents is now the generic **git resource write grant** (gateway git proxy, per-agent
-> credential) plus GitOps-repo-side policy (branch protection, required checks,
-> CODEOWNERS) — CD-tool agnostic and repo-layout agnostic. This service remains as an
-> optional reference integration for ArgoCD-based platforms that want a policy-holding
-> promote endpoint instead of repo-side checks. No new features. See
+> **Status (2026-12-08, ADR-0019): RETIRED from the deploy path.** The platform must be
+> CD-tool-agnostic (a client may run Flux, not ArgoCD), so no tool-specific service may
+> sit in a critical path. The reference deployment ships `gitopsService.enabled=false`;
+> owner steps (PAT secret, CP registration, agent grant) are void — do not provision.
+> The governed deploy path is the generic **git resource write grant** (gateway git
+> proxy, per-agent credential) + policy at the git boundary (push-ref policy in the
+> proxy; repo-side branch protection/CODEOWNERS where the host offers it). Code remains
+> in-tree as a reference only; no new features. See `docs/adr/0019` and
 > `GOVERNED-PARITY-PLAN.md` §GP-1b.
 
 Governed deploy path for skquad agents: **promote → PR → ArgoCD** —
