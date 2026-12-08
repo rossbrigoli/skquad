@@ -101,6 +101,25 @@ rules:
   # S-135: per-agent durable workspace PVCs (create + lifecycle). The
   # operator never reads volume contents; it only manages claim
   # lifecycle in squad namespaces.
+  #
+  # WS-NS: the squad reconciler stamps skquad-api-agent-workspace-exec
+  # Roles granting the api-server pods get/list/delete + pods/exec
+  # create. Kubernetes' escalation guard requires the operator itself to
+  # hold what it stamps — hence these pod rights on the operator.
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+      - delete
+  - apiGroups:
+      - ""
+    resources:
+      - pods/exec
+    verbs:
+      - create
   - apiGroups:
       - ""
     resources:
