@@ -80,11 +80,12 @@ type Driver interface {
 // ResponseWriter (TG-4b git). It carries no secret material — refs
 // and identity only.
 type StreamResult struct {
-	Repo         string
-	Service      string // "git-upload-pack" | "git-receive-pack"
-	StatusCode   int    // upstream status passed through to the client
-	RefsAdvanced []string // push: refs reported "ok" by the upstream
-	RefsRejected []string // push: refs reported "ng" by the upstream
+	Repo          string
+	Service       string // "git-upload-pack" | "git-receive-pack"
+	StatusCode    int    // upstream status passed through to the client
+	RefsRequested []string // push: refs the client asked to move (S-345 gate)
+	RefsAdvanced  []string // push: refs reported "ok" by the upstream
+	RefsRejected  []string // push: refs reported "ng" by the upstream
 }
 
 // StreamingDriver is implemented by drivers that proxy raw byte

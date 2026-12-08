@@ -257,3 +257,18 @@ func TestValidateGrant_PropertyRandom(t *testing.T) {
 		}
 	}
 }
+
+// S-345: push_refs_allow grants may only narrow the ceiling.
+func TestGitGrantPushRefsAllowSubset(t *testing.T) {
+	ce := raw(`{"repos_allow":["org/*"],"allow_push":true,"push_refs_allow":["refs/heads/agent/**"]}`)
+	if v := ValidateGrant("git", raw(`{"allow_push":true,"push_refs_allow":["refs/heads/agent/x"]}`), ce); len(v) != 0 {
+		t.Fatalf("expected valid narrowing, got %+v", v)
+	}
+	if v := ValidateGrant("git", raw(`{"allow_push":true,"push_refs_allow":["refs/heads/main"]}`), ce); len(v) == 0 || v[0].Code != "not_subset" {
+		t.Fatalf("expected not_subset, got %+v", v)
+	}
+	// Ceiling sets no ref list: grant may self-narrow.
+	if v := ValidateGrant("git", raw(`{"allow_push":true,"push_refs_allow":["refs/heads/agent/*"]}`), raw(`{"repos_allow":["org/*"],"allow_push":true}`)); len(v) != 0 {
+		t.Fatalf("self-narrowing must be allowed, got %+v", v)
+	}
+}

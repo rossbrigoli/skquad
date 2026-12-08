@@ -96,3 +96,16 @@ func TestValidateCeiling_RestMCPGit(t *testing.T) {
 		t.Fatalf("legacy type must not be shape-checked: %v", v)
 	}
 }
+
+// S-345: push_refs_allow is an optional glob list on the git ceiling.
+func TestGitCeilingPushRefsAllow(t *testing.T) {
+	if v := ValidateCeiling("git", raw(`{"repos_allow":["org/*"],"allow_push":true,"push_refs_allow":["refs/heads/agent/*","refs/heads/agent/**"]}`)); len(v) != 0 {
+		t.Fatalf("expected valid, got %+v", v)
+	}
+	if v := ValidateCeiling("git", raw(`{"repos_allow":["org/*"],"push_refs_allow":"refs/heads/x"}`)); len(v) == 0 || v[0].Code != "invalid_type" {
+		t.Fatalf("expected invalid_type, got %+v", v)
+	}
+	if v := ValidateCeiling("git", raw(`{"repos_allow":["org/*"],"push_refs_allow":[""]}`)); len(v) == 0 || v[0].Code != "invalid_value" {
+		t.Fatalf("expected invalid_value, got %+v", v)
+	}
+}

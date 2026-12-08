@@ -1199,3 +1199,9 @@
 - `npx vitest run` NotificationBell + AppShell: 20 pass. Full `npm test`: 99 files / 1402 tests pass. `npm run build`: clean. `npm run lint`: 14 problems — byte-identical to baseline without my change (pre-existing, CSS-only diff, CI has no lint gate).
 
 **Not verified:** live site behind Cloudflare Access (local reproduction used the same Chromium engine + actual shipped CSS).
+
+## 2026-12-08 — S-345 push-ref policy (git driver)
+- **Objective:** platform-generic push governance (ADR-0019 follow-up): `push_refs_allow` globs gate WHICH refs a push may move (GitHub free-plan repos can't host branch protection).
+- **Files changed:** tool-gateway git driver (policy.go fold, pushgate.go new, driver.go gate wiring, drivers.go StreamResult.RefsRequested, httpapi audit refs_requested), control-plane egresspolicy (validate.go ceiling key+validation, subset.go grant-narrowing check), docs/tool-gateway.md §6.5, tests (pushgate_test.go new, CP validate/subset tests appended).
+- **Commands:** `go build ./... && go vet` both modules; `go test ./...` both modules — all green.
+- **Result:** unset = unrestricted (backward compatible); set = default-deny per ref; denial precedes credential resolution and upstream connection; gzip'd push bodies parsed via tee/replay byte-identical.

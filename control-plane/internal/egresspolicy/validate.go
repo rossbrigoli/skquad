@@ -168,7 +168,7 @@ var (
 	// §6.3 ceiling example.
 	MCPCeilingKeys = []string{"tools_allow", "tools_deny", "per_tool", "rate_per_min", "max_args_bytes", "egress_class"}
 	GitConfigKeys  = []string{"base_url"}
-	GitCeilingKeys = []string{"repos_allow", "allow_push", "rate_per_min"}
+	GitCeilingKeys = []string{"repos_allow", "allow_push", "push_refs_allow", "rate_per_min"}
 	// TG-10 ssh (Terminal-as-a-Service, §6.6): endpoint_config carries
 	// the non-secret connection shape; the private key lives in credential
 	// custody (kind "ssh_key"), never in endpoint_config.
@@ -443,6 +443,10 @@ func validateGitCeiling(obj map[string]json.RawMessage) Violations {
 	}
 	var allowPush bool
 	v = append(v, boolField(obj, "allow_push", "policy_ceiling.allow_push", &allowPush)...)
+	// S-345: optional push-ref allowlist (globs). Unset = no ref gate
+	// (backward compatible); set = default-deny per ref at the proxy.
+	var pushRefs []string
+	v = append(v, stringListField(obj, "push_refs_allow", "policy_ceiling.push_refs_allow", &pushRefs)...)
 	var rate int
 	v = append(v, positiveIntField(obj, "rate_per_min", ceilingRatePerMinField, &rate)...)
 	return sortByField(v)

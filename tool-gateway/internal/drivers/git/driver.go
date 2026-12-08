@@ -128,6 +128,22 @@ func (d *Driver) ServeStream(w http.ResponseWriter, r *http.Request, req *driver
 		return nil, drivers.Denied("push_not_allowed")
 	}
 
+	// Push-ref gate (S-345): inspect the receive-pack command section
+	// BEFORE credential resolution or any upstream connection — a
+	// denied ref never leaves the gateway. The returned body replays
+	// the inspected prefix so upstream still receives the original
+	// bytes (packfile never buffered).
+	body := streamingBody(r)
+	var requestedRefs []string
+	if service == ServiceReceivePack && r.Method == http.MethodPost {
+		gated, refs, reason := gatePushBody(r.Body, r.Header.Get("Content-Encoding"), pol)
+		if reason != "" {
+			return nil, drivers.Denied(reason)
+		}
+		body = gated
+		requestedRefs = refs
+	}
+
 	agentID := ""
 	if req.Agent != nil {
 		agentID = req.Agent.AgentID
@@ -179,7 +195,7 @@ func (d *Driver) ServeStream(w http.ResponseWriter, r *http.Request, req *driver
 	ctx, cancel := context.WithTimeout(r.Context(), Timeout)
 	defer cancel()
 
-	outReq, err := http.NewRequestWithContext(ctx, r.Method, target, streamingBody(r))
+	outReq, err := http.NewRequestWithContext(ctx, r.Method, target, body)
 	if err != nil {
 		return nil, fmt.Errorf("bad_request: invalid upstream request")
 	}
@@ -214,6 +230,7 @@ func (d *Driver) ServeStream(w http.ResponseWriter, r *http.Request, req *driver
 	w.WriteHeader(resp.StatusCode)
 
 	result := &drivers.StreamResult{Repo: repo, Service: service, StatusCode: resp.StatusCode}
+	result.RefsRequested = requestedRefs
 	flusher, _ := w.(http.Flusher)
 	// The report-status tee applies ONLY to the POST push response.
 	// The GET receive-pack advertisement

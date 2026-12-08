@@ -310,12 +310,21 @@ ceiling:
   default-deny. Read-only grants may omit `receive-pack` entirely (GET +
   upload-pack only → structurally read-only).
 - **Write governance:** push permission = grant includes `git:push` for the
-  repo. Durable PR-only enforcement lives in **GitHub branch protection**
-  (server-side, unbypassable by any client); the gateway adds a second layer
-  by denying `receive-pack` for repos not explicitly push-granted.
-- **Audit:** clone/fetch/push events with repo, refs advanced (parsed from
-  receive-pack report-status), agent/task identity. Commit-level attribution
-  remains via the existing `skquad/<agent-id>` author-stamp convention.
+  repo. **Push-ref policy (S-345):** optional `push_refs_allow: ["refs/heads/agent/*", …]`
+  on the ceiling and/or grant narrows WHICH refs a push may move — the
+  gateway parses the receive-pack command section (through gzip, replaying
+  the original bytes untouched) and refuses non-matching refs before any
+  credential resolution or upstream connection. Unset = unrestricted
+  (backward compatible); set = default-deny per ref; a grant list must be
+  covered by the ceiling list. This is the platform-generic capability
+  boundary (ADR-0019): it works against any git host, including hosts
+  without branch protection (GitHub free private). Where the git host
+  offers branch protection/rulesets, use them as defense-in-depth for
+  non-proxy traffic.
+- **Audit:** clone/fetch/push events with repo, refs requested (S-345 gate
+  input), refs advanced (parsed from receive-pack report-status), agent/task
+  identity. Commit-level attribution remains via the existing
+  `skquad/<agent-id>` author-stamp convention.
 - Registration type: `git` (added alongside `web`/`rest`/`mcp` in the §7
   type widening).
 
