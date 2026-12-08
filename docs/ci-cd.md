@@ -24,6 +24,10 @@ the ArgoCD Application `apps/app-skquad.yaml`. It tracks this repository's
 GHCR `sha-<short-sha>` image set, and keeps ingress disabled while the chart
 still defaults to development authentication.
 
+Agent-side verification that a promotion actually landed is CD-tool-agnostic —
+see [deploy verification](deploy-verification.md) and `scripts/deploycheck.sh`
+(no CD-controller API is ever called; CI + registry + k8s read signals only).
+
 ## Validation Jobs
 
 | Job | Checks |
