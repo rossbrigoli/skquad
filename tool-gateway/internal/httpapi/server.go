@@ -876,12 +876,12 @@ func (s *Server) handleGitProxy(w http.ResponseWriter, r *http.Request) {
 				cand.SetURL = scheme + "://" + host + "/git/" + cand.ResourceID + "/" + repo + ".git"
 			}
 		}
-		if service == "git-receive-pack" {
-			git.RenderStaleError(w, r, cand, repo, service)
+		if service == "git-receive-pack" && r.PathValue("trailing") != "" && !strings.HasSuffix(strings.Trim(r.PathValue("trailing"), "/"), "info/refs") {
+			git.RenderStaleError(w, r, cand, repo, service, false)
 			emit(audit.DecisionDeny, http.StatusForbidden, gitAuditDetail(&drivers.StreamResult{Service: service}, staleReason(cand)))
 			return
 		}
-		git.RenderStaleError(w, r, cand, repo, service)
+		git.RenderStaleError(w, r, cand, repo, service, true)
 		emit(audit.DecisionDeny, http.StatusForbidden, staleReason(cand))
 		return
 	}
