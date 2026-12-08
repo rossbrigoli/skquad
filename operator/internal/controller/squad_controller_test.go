@@ -93,6 +93,7 @@ func TestSquadReconcilerCreatesNamespace(t *testing.T) {
 	}
 
 	verifySquadSecretWriterRBAC(t, k8sClient, squad)
+	verifySquadWorkspaceExecRBAC(t, k8sClient, squad)
 	verifySquadEgressPolicies(t, k8sClient, squad)
 
 	var quota corev1.ResourceQuota
@@ -132,6 +133,39 @@ func verifySquadSecretWriterRBAC(t *testing.T, k8sClient client.Client, squad *s
 	}
 	if got := secretBinding.Subjects[0]; got.Name != apiServerName || got.Namespace != squad.Namespace {
 		t.Fatalf("secret writer subject = %#v, want skquad-system/skquad-api-server", got)
+	}
+}
+
+// verifySquadWorkspaceExecRBAC asserts the namespace-scoped Role that
+// lets the api-server find and exec into agent pods (workspace explorer
+// S-332, restart S-162) inside this squad namespace only.
+func verifySquadWorkspaceExecRBAC(t *testing.T, k8sClient client.Client, squad *skquadv1.Squad) {
+	t.Helper()
+	var role rbacv1.Role
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: apiWorkspaceExecRoleName, Namespace: squad.Spec.Namespace}, &role); err != nil {
+		t.Fatal(err)
+	}
+	var podRule, execRule *rbacv1.PolicyRule
+	for i := range role.Rules {
+		switch {
+		case containsString(role.Rules[i].Resources, "pods"):
+			podRule = &role.Rules[i]
+		case containsString(role.Rules[i].Resources, "pods/exec"):
+			execRule = &role.Rules[i]
+		}
+	}
+	if podRule == nil || !containsString(podRule.Verbs, "get") || !containsString(podRule.Verbs, "list") || !containsString(podRule.Verbs, "delete") {
+		t.Fatalf("workspace exec pod rule = %#v, want pods get/list/delete", podRule)
+	}
+	if execRule == nil || !containsString(execRule.Verbs, "create") {
+		t.Fatalf("workspace exec exec rule = %#v, want pods/exec create", execRule)
+	}
+	var binding rbacv1.RoleBinding
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: apiWorkspaceExecBinding, Namespace: squad.Spec.Namespace}, &binding); err != nil {
+		t.Fatal(err)
+	}
+	if got := binding.Subjects[0]; got.Name != apiServerName || got.Namespace != squad.Namespace {
+		t.Fatalf("workspace exec subject = %#v, want skquad-system/skquad-api-server", got)
 	}
 }
 

@@ -24,10 +24,11 @@ const LabelAgentID = "skquad.io/agent-id"
 
 // PodRestarter deletes agent pods by label through the Kubernetes API.
 type PodRestarter struct {
-	baseURL   string
-	namespace string
-	token     string
-	client    *http.Client
+	baseURL      string
+	namespace    string
+	groupVersion string // e.g. skquad.io/v1 (Agent CR reads)
+	token        string
+	client       *http.Client
 }
 
 // NewPodRestarter builds a PodRestarter from the same K8s connection
@@ -42,20 +43,23 @@ func NewPodRestarter(cfg *config.Config) (*PodRestarter, error) {
 		return nil, err
 	}
 	return &PodRestarter{
-		baseURL:   strings.TrimRight(cfg.K8sAPIBase, "/"),
-		namespace: cfg.K8sNamespace,
-		token:     strings.TrimSpace(string(token)),
-		client:    client,
+		baseURL:      strings.TrimRight(cfg.K8sAPIBase, "/"),
+		namespace:    cfg.K8sNamespace,
+		groupVersion: cfg.K8sGroupVersion,
+		token:        strings.TrimSpace(string(token)),
+		client:       client,
 	}, nil
 }
 
 // RestartAgentPods deletes all pods labeled with the given agent id in
-// the control-plane namespace and returns how many were deleted. A 404
-// from the collection delete (no matching pods) is reported as 0, not
-// an error.
+// the agent's workload namespace (resolved from the Agent CR — agents
+// run in their squad namespace, not the control-plane namespace) and
+// returns how many were deleted. A 404 from the collection delete (no
+// matching pods) is reported as 0, not an error.
 func (p *PodRestarter) RestartAgentPods(ctx context.Context, agentID string) (int, error) {
+	namespace := agentCRWorkloadNamespace(ctx, p.client, p.baseURL, p.token, p.groupVersion, p.namespace, agentID, p.namespace)
 	path := fmt.Sprintf("/api/v1/namespaces/%s/pods?labelSelector=%s%%3D%s",
-		p.namespace, LabelAgentID, agentID)
+		namespace, LabelAgentID, agentID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, p.baseURL+path, nil)
 	if err != nil {
 		return 0, fmt.Errorf("podrestarter: build request: %w", err)

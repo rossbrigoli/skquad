@@ -26,8 +26,10 @@ const (
 	managedBy                 = "skquad-operator"
 	squadFinalizer            = "skquad.io/squad-cleanup"
 	agentServiceAccountName   = "skquad-agent"
-	apiSecretWriterRoleName   = "skquad-api-agent-secret-writer" // #nosec G101 -- K8s Role name, not a credential
-	apiSecretWriterBinding    = "skquad-api-agent-secret-writer" // #nosec G101 -- K8s RoleBinding name, not a credential
+	apiSecretWriterRoleName   = "skquad-api-agent-secret-writer"  // #nosec G101 -- K8s Role name, not a credential
+	apiSecretWriterBinding    = "skquad-api-agent-secret-writer"  // #nosec G101 -- K8s RoleBinding name, not a credential
+	apiWorkspaceExecRoleName  = "skquad-api-agent-workspace-exec" // #nosec G101 -- K8s Role name, not a credential
+	apiWorkspaceExecBinding   = "skquad-api-agent-workspace-exec" // #nosec G101 -- K8s RoleBinding name, not a credential
 	defaultDenyPolicyName     = "default-deny"
 	dnsEgressPolicyName       = "allow-dns-egress"
 	platformEgressPolicyName  = "allow-skquad-platform-egress"
@@ -106,6 +108,7 @@ func (r *SquadReconciler) ensureBaseResources(ctx context.Context, squad *skquad
 	ensureers := []func(context.Context, *skquadv1.Squad, string) error{
 		r.ensureAgentServiceAccount,
 		r.ensureAPISecretWriterRBAC,
+		r.ensureAPIWorkspaceExecRBAC,
 		r.ensureDefaultDenyNetworkPolicy,
 		r.ensureDNSEgressNetworkPolicy,
 		r.ensurePlatformEgressNetworkPolicy,
@@ -149,6 +152,8 @@ func (r *SquadReconciler) cleanupSquad(ctx context.Context, squad *skquadv1.Squa
 		&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: grantedEgressPolicyName, Namespace: namespaceName}},
 		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: apiSecretWriterBinding, Namespace: namespaceName}},
 		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: apiSecretWriterRoleName, Namespace: namespaceName}},
+		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: apiWorkspaceExecBinding, Namespace: namespaceName}},
+		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: apiWorkspaceExecRoleName, Namespace: namespaceName}},
 		&corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Name: defaultSquadQuotaName, Namespace: namespaceName}},
 		&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: agentServiceAccountName, Namespace: namespaceName}},
 	} {
@@ -207,6 +212,56 @@ func (r *SquadReconciler) ensureAPISecretWriterRBAC(ctx context.Context, squad *
 			APIGroup: rbacv1.GroupName,
 			Kind:     "Role",
 			Name:     apiSecretWriterRoleName,
+		}
+		binding.Subjects = []rbacv1.Subject{{
+			Kind:      rbacv1.ServiceAccountKind,
+			Name:      r.apiServerServiceAccountName(),
+			Namespace: squad.Namespace,
+		}}
+		return nil
+	})
+	return err
+}
+
+// ensureAPIWorkspaceExecRBAC grants the api-server ServiceAccount the
+// rights the workspace explorer (S-332) and the Restart Agent button
+// (S-162) need INSIDE this squad namespace: find the agent pods by label,
+// exec into them, and delete them for a restart. The grant stays
+// namespace-scoped on purpose — the control-plane resolves the pod's
+// namespace from the Agent CR's status.workloadNamespace, so it never
+// needs cluster-wide pod rights.
+func (r *SquadReconciler) ensureAPIWorkspaceExecRBAC(ctx context.Context, squad *skquadv1.Squad, namespace string) error {
+	role := &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: apiWorkspaceExecRoleName, Namespace: namespace},
+	}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, role, func() error {
+		ensureSquadLabels(&role.Labels, squad)
+		role.Rules = []rbacv1.PolicyRule{
+			{
+				APIGroups: []string{""},
+				Resources: []string{"pods"},
+				Verbs:     []string{"get", "list", "delete"},
+			},
+			{
+				APIGroups: []string{""},
+				Resources: []string{"pods/exec"},
+				Verbs:     []string{"create"},
+			},
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	binding := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: apiWorkspaceExecBinding, Namespace: namespace},
+	}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, binding, func() error {
+		ensureSquadLabels(&binding.Labels, squad)
+		binding.RoleRef = rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "Role",
+			Name:     apiWorkspaceExecRoleName,
 		}
 		binding.Subjects = []rbacv1.Subject{{
 			Kind:      rbacv1.ServiceAccountKind,
