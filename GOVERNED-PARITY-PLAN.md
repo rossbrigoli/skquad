@@ -1,6 +1,6 @@
 # Governed Parity Plan (GP series) — skquad replaces OpenClaw for skquad build work
 
-**Date:** 2026-12-07 · **Revised:** 2026-12-07 (GP-1b pivot, Ross decision) · **Author:** Sherlock (OpenClaw side) · **Supersedes:** SHERLOCK-PARITY-PLAN.md (P0/P1/P1b/P2 all landed; P3 folded in as optional)
+**Date:** 2026-12-07 · **Revised:** 2026-12-08 (GP-1c: gitops-service retired, ADR-0019) · **Author:** Sherlock (OpenClaw side) · **Supersedes:** SHERLOCK-PARITY-PLAN.md (P0/P1/P1b/P2 all landed; P3 folded in as optional)
 
 **Goal:** skquad agents do everything OpenClaw agents currently do for skquad build work — research → clone → code → test → PR → CI → merge → image → deploy → verify — without breaking any platform design principle.
 
@@ -53,7 +53,7 @@ GP-1 as originally built (gitops-service) shipped and passed acceptance, but was
 - **skquad side (no new code):** git resource for the GitOps repo with a per-agent **write** credential via the gateway git proxy (agents never hold the raw PAT; `receive-pack` push proven in GP-2). Agent flow: clone → edit → push branch → PR via `github-rest`.
 - **GitOps repo side (portable policy layer):** branch protection on `main` (no direct push; PR + required checks), path-scoped CI policy check (e.g. allowlisted files / tag-line-only diffs), CODEOWNERS / auto-merge per client preference. Merge policy is the client's choice — that is the portability gitops-service lacked.
 - **Risk ownership:** the git credential is repo-wide write; the platform owner accepts this exposure and manages it with repo-side guardrails. Do not re-litigate.
-- **gitops-service:** kept as an **optional reference integration** (code + deployment remain; no new features). Its policy ideas (component allowlist, tag validation) translate into the sample repo-side CI check.
+- **gitops-service:** **RETIRED 2026-12-08 (GP-1c, ADR-0019)** — reference deployment disabled (`gitopsService.enabled=false`), owner steps void. Code stays in-tree as a reference integration only; its policy ideas (component allowlist, tag validation) translate into the sample repo-side CI check.
 - **Accept:** agent clones the GitOps repo via git proxy, pushes a branch, opens a PR (verified live); plan/docs reflect the pivot.
 
 ### GP-2 — CI-offload workflow (closes G4)
@@ -96,3 +96,4 @@ GP-0 (day 1) → GP-1/GP-1b (pivot same day) → GP-2 (convention + load test, d
 ## 5. Revision log
 
 - **2026-12-07 (GP-1b, Ross):** deploy critical path switched from gitops-service to git resource write grant + GitOps-repo-side policy. gitops-service demoted to reference integration. Rationale: platform portability (CD-tool agnostic, repo-layout agnostic); repo-wide write risk accepted by platform owner.
+- **2026-12-08 (GP-1c, Ross):** gitops-service **retired** (deployment disabled, owner steps void) — binding principle: no CD-tool-specific component in a platform critical path (client may run Flux, not ArgoCD). Enforcement moves to the git boundary: proxy push-ref policy (S-345) + repo-side policy where the git host offers it. See ADR-0019.
