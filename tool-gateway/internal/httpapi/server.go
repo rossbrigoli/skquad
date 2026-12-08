@@ -29,6 +29,7 @@ import (
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/auth"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/boundary"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers/git"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/usage"
 )
@@ -856,8 +857,32 @@ func (s *Server) handleGitProxy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if grant == nil {
-		emit(audit.DecisionDeny, http.StatusForbidden, "no_git_grant")
-		writeError(w, http.StatusForbidden, "no_grant", "agent has no grant to this git resource")
+		// S-342: distinguish a STALE workspace remote (the repo is served
+		// by another git resource this agent DOES hold a grant for — the
+		// signature of a resource re-registration) from a plain missing
+		// grant, and make the failure loud enough for the agent to
+		// self-heal with `git remote set-url`.
+		repo, service := gitProbeService(r.PathValue("trailing"), r.URL.Query().Get("service"))
+		cand := git.FindStaleCandidate(principal.Snapshot, repo)
+		if cand.ResourceID != "" {
+			// Compose the exact replacement remote from the request's own
+			// Host header — correct for both the in-cluster svc DNS and any
+			// public route, with no extra configuration.
+			scheme := "http"
+			if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+				scheme = "https"
+			}
+			if host := r.Host; host != "" && repo != "" {
+				cand.SetURL = scheme + "://" + host + "/git/" + cand.ResourceID + "/" + repo + ".git"
+			}
+		}
+		if service == "git-receive-pack" {
+			git.RenderStaleError(w, r, cand, repo, service)
+			emit(audit.DecisionDeny, http.StatusForbidden, gitAuditDetail(&drivers.StreamResult{Service: service}, staleReason(cand)))
+			return
+		}
+		git.RenderStaleError(w, r, cand, repo, service)
+		emit(audit.DecisionDeny, http.StatusForbidden, staleReason(cand))
 		return
 	}
 
@@ -918,6 +943,25 @@ func (s *Server) handleGitProxy(w http.ResponseWriter, r *http.Request) {
 
 	emit(audit.DecisionAllow, result.StatusCode, gitAuditDetail(result, ""))
 	s.reportUsage(agentID, grant)
+}
+
+// gitProbeService best-effort parses the trailing path of a git request
+// that failed grant lookup (S-342). Unlike ParseGitPath it never errors:
+// a malformed path just yields empty hints, not a different status.
+func gitProbeService(trailing, queryService string) (string, string) {
+	repo, service, err := git.ParseGitPath(trailing, "service="+queryService)
+	if err != nil {
+		return "", ""
+	}
+	return repo, service
+}
+
+// staleReason labels the audit detail for the S-342 denial path.
+func staleReason(cand git.StaleCandidate) string {
+	if cand.ResourceID != "" {
+		return "git_remote_stale"
+	}
+	return "no_git_grant"
 }
 
 // gitAuditDetail renders the secret-free audit detail for a git

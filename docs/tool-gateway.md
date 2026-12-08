@@ -325,6 +325,16 @@ ceiling:
   input), refs advanced (parsed from receive-pack report-status), agent/task
   identity. Commit-level attribution remains via the existing
   `skquad/<agent-id>` author-stamp convention.
+- **Stale remotes (S-342):** git-resource re-registration mints a new id,
+  silently breaking every workspace clone that still points at the old id
+  (`403 no_git_grant` with no actionable signal). The gateway now distinguishes
+  this case: when the agent holds a *live* git grant whose ceiling serves the
+  requested repo, the denial is `git_remote_stale` — on pushes answered as a
+  protocol-valid `report-status` (`unpack ng` + per-ref `ng` lines, so git
+  itself prints the fix), on other requests a JSON body — always with the
+  exact `git remote set-url origin <new-url>` command for the agent to
+  self-heal. Candidates are drawn only from the calling agent's own grants;
+  no cross-agent registry data is disclosed.
 - Registration type: `git` (added alongside `web`/`rest`/`mcp` in the §7
   type widening).
 
