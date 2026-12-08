@@ -41,7 +41,10 @@ function asObject(value: unknown): Record<string, unknown> {
 // field does (S3358: extracted from a nested ternary in the JSX).
 function secretPlaceholder(hasStoredCredential: boolean, isEdit: boolean): string {
   if (hasStoredCredential) return "•••••••• (unchanged — paste a new value to replace)";
-  if (isEdit) return "write-only — leave blank to keep current";
+  // S-340: an empty auth_ref does NOT mean the resource is unauthenticated —
+  // agents may authenticate via per-agent credentials (TG-4c). Blank means
+  // "change nothing", never "keep a resource-level secret that exists".
+  if (isEdit) return "no resource-level credential — blank changes nothing; type to set one";
   return "stored as a managed K8s Secret, never re-displayed";
 }
 
@@ -168,11 +171,16 @@ export function RestResourceModal({
   // credential (managed K8s Secret or operator ref). When editing such a
   // resource without changing the auth kind, the secret fields are
   // optional — blank means "keep the stored secret" (the control plane
-  // preserves it when no `auth` payload is sent). The field is only
-  // mandatory on create, when no credential exists yet, or when the auth
-  // kind changed (which requires fresh credentials for the new kind).
+  // preserves it when no `auth` payload is sent).
+  // S-340: an empty auth_ref no longer implies "no credential": per-agent
+  // credentials (TG-4c) authenticate calls invisibly to this form. Requiring
+  // secrets on every edit without a resource-level auth_ref forced operators
+  // to inject a resource-level token just to save unrelated fields. On edit,
+  // secrets are mandatory ONLY when the auth kind changed (fresh kind needs
+  // fresh credentials); blank + no auth_ref patches without an auth payload,
+  // which the control plane accepts as "leave credentials as they are".
   const hasStoredCredential = isEdit && (resource?.auth_ref ?? "").trim() !== "";
-  const requireSecrets = !isEdit || authKindChanged || !hasStoredCredential;
+  const requireSecrets = !isEdit || authKindChanged;
 
   function set<K extends keyof RestResourceForm>(key: K, value: RestResourceForm[K]) {
     setForm((f) => ({ ...f, [key]: value }));
