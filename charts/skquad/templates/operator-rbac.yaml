@@ -151,6 +151,7 @@ rules:
       - delete
     resourceNames:
       - skquad-api-agent-secret-writer
+      - skquad-api-agent-workspace-exec
   - apiGroups:
       - apps
     resources:
