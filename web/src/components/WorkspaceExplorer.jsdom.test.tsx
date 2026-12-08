@@ -26,6 +26,7 @@ vi.mock("../lib/workspaceApi", () => ({
   copyWorkspace: (...args: unknown[]) => env.cp(...args),
   deleteWorkspace: (...args: unknown[]) => env.del(...args),
   saveWorkspaceBlob: (...args: unknown[]) => env.save(...args),
+  AgentWakingError: class AgentWakingError extends Error {},
 }));
 
 import { WorkspaceExplorer } from "./WorkspaceExplorer";

@@ -13,6 +13,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { Modal } from "./Modal";
 import { EmptyState } from "./EmptyState";
 import {
+  AgentWakingError,
   copyWorkspace,
   deleteWorkspace,
   downloadWorkspaceFile,
@@ -69,6 +70,7 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
   const [confirmEntry, setConfirmEntry] = useState<WorkspaceEntry | null>(null);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
+  const [waking, setWaking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
   const uploadRef = useRef<HTMLInputElement>(null);
@@ -77,14 +79,33 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
     async (dir: string) => {
       // No synchronous setState before the first await: the cwd effect
       // calls this, and react-hooks/set-state-in-effect forbids that.
-      try {
-        const listing = await listWorkspace(agentId, token, dir);
-        setEntries(listing.entries ?? []);
-        setTreeCache((prev) => ({ ...prev, [dir]: listing.entries ?? [] }));
-        setError("");
-      } catch (err) {
-        setEntries([]);
-        setError(errMsg(err, "Could not list the workspace."));
+      // WS-LEASE: an asleep agent answers 202 waking; poll-retry while
+      // the operator scales its pod up (~3s ticks, ~90s ceiling).
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const listing = await listWorkspace(agentId, token, dir);
+          setEntries(listing.entries ?? []);
+          setTreeCache((prev) => ({ ...prev, [dir]: listing.entries ?? [] }));
+          setError("");
+          setWaking(false);
+          return;
+        } catch (err) {
+          if (err instanceof AgentWakingError) {
+            if (attempt >= 30) {
+              setWaking(false);
+              setError("The agent did not finish waking. Try again in a moment.");
+              return;
+            }
+            setWaking(true);
+            setError("");
+            await new Promise((resolve) => setTimeout(resolve, 3000));
+            continue;
+          }
+          setEntries([]);
+          setWaking(false);
+          setError(errMsg(err, "Could not list the workspace."));
+          return;
+        }
       }
     },
     [agentId, token],
@@ -337,6 +358,7 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
           </div>
 
           {note ? <div className="notice success">{note}</div> : null}
+          {waking ? <div className="notice">Agent is asleep — waking it up, this view refreshes automatically…</div> : null}
           {error ? <div className="notice error">{error}</div> : null}
           {clipboard ? <div className="notice">Clipboard: {clipboard.name} — Paste copies it here.</div> : null}
 

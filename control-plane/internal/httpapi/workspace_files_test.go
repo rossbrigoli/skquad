@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -165,12 +166,36 @@ func TestWorkspaceDeleteRootRefused(t *testing.T) {
 }
 
 func TestWorkspaceAsleepAgent(t *testing.T) {
-	fake := &fakeWsExec{err: kube.ErrNoRunningPod}
+	// WS-LEASE: asleep is no longer a 409 dead end — the CP force-stamps
+	// the browse lease (operator wakes the pod) and answers 202 waking.
+	fake := &wsLeaseFake{fakeWsExec: &fakeWsExec{err: kube.ErrNoRunningPod}}
 	handler, agentID, _ := wsHarness(t, fake)
 	var out map[string]any
-	doJSONAuth(t, handler, authAlice, http.MethodGet, wsPath(agentID, ""), nil, http.StatusConflict, &out)
-	errObj, _ := out["error"].(map[string]any)
-	require.Equal(t, "agent_asleep", errObj["code"])
+	doJSONAuth(t, handler, authAlice, http.MethodGet, wsPath(agentID, ""), nil, http.StatusAccepted, &out)
+	require.Equal(t, "waking", out["status"])
+	require.Equal(t, "agent_waking", out["code"])
+	require.NotEmpty(t, fake.patched, "wake path must stamp the lease")
+	require.True(t, fake.patched[0].After(time.Now()), "lease must be in the future")
+}
+
+func TestWorkspaceLeaseTouchedAndThrottled(t *testing.T) {
+	fake := &wsLeaseFake{fakeWsExec: &fakeWsExec{out: map[string]string{"find": ""}}}
+	handler, agentID, _ := wsHarness(t, fake)
+	var out map[string]any
+	doJSONAuth(t, handler, authAlice, http.MethodGet, wsPath(agentID, ""), nil, http.StatusOK, &out)
+	doJSONAuth(t, handler, authAlice, http.MethodGet, wsPath(agentID, ""), nil, http.StatusOK, &out)
+	require.Len(t, fake.patched, 1, "throttled: two rapid browses patch the lease once")
+}
+
+// wsLeaseFake wraps fakeWsExec and records browse-lease patches.
+type wsLeaseFake struct {
+	*fakeWsExec
+	patched []time.Time
+}
+
+func (f *wsLeaseFake) PatchWorkspaceLease(_ context.Context, _ string, until time.Time) error {
+	f.patched = append(f.patched, until)
+	return nil
 }
 
 func TestWorkspaceMissingPathMaps404(t *testing.T) {

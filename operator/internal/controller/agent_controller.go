@@ -1015,6 +1015,11 @@ func desiredReplicas(agent *skquadv1.Agent, deployment *appsv1.Deployment, now f
 	if agent.Spec.DesiredActive {
 		return 1
 	}
+	// WS-LEASE: an active workspace browse lease keeps the pod up even
+	// though the agent is not busy — a human is looking at its files.
+	if workspaceLeaseActive(agent, now()) {
+		return 1
+	}
 	current := int32(0)
 	if deployment.Spec.Replicas != nil {
 		current = *deployment.Spec.Replicas
@@ -1036,7 +1041,7 @@ func desiredReplicas(agent *skquadv1.Agent, deployment *appsv1.Deployment, now f
 }
 
 func updateIdleSince(agent *skquadv1.Agent, now func() time.Time) {
-	if agent.Spec.DesiredActive {
+	if agent.Spec.DesiredActive || workspaceLeaseActive(agent, now().UTC()) {
 		agent.Status.IdleSince = metav1.Time{}
 		return
 	}
@@ -1045,8 +1050,39 @@ func updateIdleSince(agent *skquadv1.Agent, now func() time.Time) {
 	}
 }
 
+// workspaceLeaseAnnotation is stamped by the control-plane on every
+// workspace API request (wake-on-browse + keep-awake, WS-LEASE). The
+// control-plane's CR upsert is a server-side apply that never claims this
+// annotation, so it survives spec rewrites; the CP refreshes it with a
+// plain merge-patch under its own field ownership.
+const workspaceLeaseAnnotation = "skquad.io/workspace-lease-until"
+
+func workspaceLeaseUntil(agent *skquadv1.Agent) (time.Time, bool) {
+	raw, ok := agent.Annotations[workspaceLeaseAnnotation]
+	if !ok {
+		return time.Time{}, false
+	}
+	until, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return until, true
+}
+
+func workspaceLeaseActive(agent *skquadv1.Agent, now time.Time) bool {
+	until, ok := workspaceLeaseUntil(agent)
+	return ok && until.After(now)
+}
+
 func idleRequeue(agent *skquadv1.Agent, replicas int32, now func() time.Time) ctrl.Result {
 	if agent.Spec.DesiredActive || replicas == 0 || agent.Status.IdleSince.IsZero() {
+		// WS-LEASE: a lease that will lapse needs a re-evaluation tick at
+		// expiry even while the idle timer itself is not armed.
+		if !agent.Spec.DesiredActive && replicas > 0 {
+			if until, ok := workspaceLeaseUntil(agent); ok && until.After(now()) {
+				return ctrl.Result{RequeueAfter: until.Sub(now())}
+			}
+		}
 		return ctrl.Result{}
 	}
 	timeout := idleTimeout(agent)

@@ -50,12 +50,13 @@ const (
 // skquad.io/agent-id label and runs argv commands inside its agent
 // container.
 type AgentPodExec struct {
-	baseURL   string // https://<api-server>
-	wsBaseURL string // wss://<api-server>
-	namespace string
-	token     string
-	dialer    *websocket.Dialer
-	client    *http.Client
+	baseURL      string // https://<api-server>
+	wsBaseURL    string // wss://<api-server>
+	namespace    string
+	groupVersion string // e.g. skquad.io/v1 (workspace lease patches)
+	token        string
+	dialer       *websocket.Dialer
+	client       *http.Client
 }
 
 func NewAgentPodExec(cfg *config.Config) (*AgentPodExec, error) {
@@ -78,10 +79,11 @@ func NewAgentPodExec(cfg *config.Config) (*AgentPodExec, error) {
 	wsBase := strings.Replace(base, "https://", "wss://", 1)
 	wsBase = strings.Replace(wsBase, "http://", "ws://", 1)
 	return &AgentPodExec{
-		baseURL:   base,
-		wsBaseURL: wsBase,
-		namespace: cfg.K8sNamespace,
-		token:     strings.TrimSpace(string(token)),
+		baseURL:      base,
+		wsBaseURL:    wsBase,
+		namespace:    cfg.K8sNamespace,
+		groupVersion: cfg.K8sGroupVersion,
+		token:        strings.TrimSpace(string(token)),
 		dialer: &websocket.Dialer{
 			Subprotocols:    []string{"v4.channel.k8s.io"},
 			TLSClientConfig: tlsCfg,
