@@ -746,6 +746,9 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 			// S-290 (ADR-0016 D3): assignee-only reopen, in-review →
 			// in-progress with a NEW fenced execution attempt.
 			r.Post("/tasks/{taskID}/reopen", s.reopenCurrentAgentTask)
+			// S-341 (ADR-0016 D9): assignee-only unblock, blocked →
+			// to-do (incident-residue recovery; capped, audited, owner notified).
+			r.Post("/tasks/{taskID}/unblock", s.unblockCurrentAgentTask)
 			// S-292 (ADR-0016 D1): assignee returns its own reviewed card
 			// to the pool — in-review → to-do, assignee cleared.
 			r.Post("/tasks/{taskID}/request-changes", s.requestChangesOnMyTask)
@@ -6418,6 +6421,91 @@ func (s *Server) reopenCurrentAgentTask(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, updated)
 }
 
+// unblockCurrentAgentTask S-341 (ADR-0016 D9): the board.unblock
+// builtin — the assignee returns its OWN blocked task to TO DO. Blocks
+// are designed to wait on a human, but a block raised by a platform
+// incident stays raised forever if nobody can clear it (task #11, 2026-12-08:
+// blocked by the prompt-fetch-500 incident, unrecoverable after the fix —
+// reopen is in-review-only, claim is todo-only). This is the guarded
+// recovery path: assignee-only, blocked-only, non-empty reason, rolling-24h
+// cap (unblock_cap_per_day, default 3 — beyond it the card needs human
+// intervention), audited as task.unblock, recorded in the task thread, and
+// the squad owner is notified (inbox task_unblocked) so the earlier
+// action_required wait is visibly resolved. The task keeps its assignee and
+// lands at the bottom of TO DO; the agent re-claims it through the normal
+// claim path (dependency guard S-278 still applies at claim time).
+func (s *Server) unblockCurrentAgentTask(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		writeError(w, http.StatusBadRequest, "unblock_reason_required", "reason must not be empty")
+		return
+	}
+	principal := currentAgent(r.Context())
+	taskID := chi.URLParam(r, "taskID")
+	task, err := s.store.GetTask(r.Context(), taskID)
+	if err != nil {
+		writeStorageError(w, err)
+		return
+	}
+	if task.AssigneeAgentID != principal.Agent.ID {
+		writeError(w, http.StatusForbidden, "unblock_not_assignee", "only the assigned agent can unblock this task")
+		return
+	}
+	if task.Status != domain.TaskBlocked {
+		writeError(w, http.StatusConflict, "unblock_wrong_status", fmt.Sprintf("task is in %q; only blocked tasks can be unblocked", task.Status))
+		return
+	}
+	squad, err := s.store.GetSquad(r.Context(), principal.Agent.SquadID)
+	if err != nil {
+		writeStorageError(w, err)
+		return
+	}
+	unblockCap := domain.EffectiveUnblockCap(squad)
+	auditMeta, _ := json.Marshal(map[string]string{"reason": reason})
+	updated, err := s.store.UnblockTask(
+		s.pendingAgentAuditCtx(r, principal.Agent.ID, "task.unblock", "task", taskID, principal.Agent.SquadID, auditMeta),
+		principal.Agent.ID,
+		taskID,
+		unblockCap,
+	)
+	if err != nil {
+		switch {
+		case errors.Is(err, storage.ErrUnblockCapExceeded):
+			writeError(w, http.StatusTooManyRequests, "unblock_cap_exceeded", fmt.Sprintf("unblock cap of %d per rolling 24h reached; the task stays blocked and needs human intervention", unblockCap))
+		case errors.Is(err, storage.ErrConflict):
+			writeError(w, http.StatusConflict, "unblock_wrong_status", "task is no longer unblockable (state changed concurrently)")
+		default:
+			writeStorageError(w, err)
+		}
+		return
+	}
+	if err := s.syncAgentStatusFromPendingWork(r.Context(), principal.Agent.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", msgUpdateAgentState)
+		return
+	}
+	s.appendTaskThreadEvent(r.Context(), updated, "agent", principal.Agent.ID, domain.MessageReply, trimRunes("Unblocked this task back to TO DO: "+reason, maxTaskThreadTurnChars))
+	trimmed := trimRunes(reason, maxAgentMemoryContentChars)
+	subject, body := taskNotifySubjectBody(updated, principal.Agent.Name, string(domain.TaskTodo), trimmed)
+	s.notifySquadOwnerRich(r.Context(), ownerNotification{
+		SquadID:     updated.SquadID,
+		Kind:        domain.InboxTaskUnblocked,
+		FromAgentID: principal.Agent.ID,
+		TaskID:      updated.ID,
+		Message:     fmt.Sprintf("Agent %s unblocked task %q: %s", principal.Agent.Name, updated.Title, trimmed),
+		Subject:     subject,
+		Body:        body,
+	})
+	writeJSON(w, http.StatusOK, updated)
+}
+
 // createMyTask S-292 (ADR-0016 D1): the board.create_task builtin — an
 // agent creates a task on its OWN squad's board. The task lands in
 // BACKLOG: not claimable and (per D6) invisible in agent chat until a
@@ -7119,7 +7207,7 @@ func (s *Server) applyTaskAssigneeChange(ctx context.Context, w http.ResponseWri
 }
 
 func (s *Server) moveTask(w http.ResponseWriter, r *http.Request) {
-	task, ok := s.loadOwnedTask(w, r)
+	task, ok := s.loadOwnedOrAdminTask(w, r)
 	if !ok {
 		return
 	}
@@ -7359,6 +7447,23 @@ func (s *Server) loadOwnedTask(w http.ResponseWriter, r *http.Request) (*domain.
 		return nil, false
 	}
 	if _, ok := s.ensureSquadAccess(w, r, task.SquadID, true); !ok {
+		return nil, false
+	}
+	return task, true
+}
+
+// loadOwnedOrAdminTask loads a task and admits the squad owner OR the
+// platform admin (S-341): incident recovery sometimes needs a move or a
+// dependency edit on a squad nobody owns — until now the only remaining
+// path was direct database surgery. Used by the human move/dependency
+// endpoints; the platform-admin audit trail records the override.
+func (s *Server) loadOwnedOrAdminTask(w http.ResponseWriter, r *http.Request) (*domain.Task, bool) {
+	task, err := s.store.GetTask(r.Context(), chi.URLParam(r, "taskID"))
+	if err != nil {
+		writeStorageError(w, err)
+		return nil, false
+	}
+	if _, ok := s.ensureOwnedOrAdminSquad(w, r, task.SquadID); !ok {
 		return nil, false
 	}
 	return task, true

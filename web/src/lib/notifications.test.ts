@@ -118,6 +118,9 @@ describe("inbox display helpers", () => {
   it("labels the agent_message kind", () => {
     expect(inboxKindMeta("agent_message").label).toBe("from agent");
     expect(inboxKindMeta("task_completed").className).toContain("chip-done");
+    // S-341: agent unblocked its own blocked task.
+    expect(inboxKindMeta("task_unblocked").label).toBe("unblocked");
+    expect(inboxKindMeta("task_unblocked").className).toContain("chip-done");
     expect(inboxKindMeta("mystery").label).toBe("mystery");
   });
 

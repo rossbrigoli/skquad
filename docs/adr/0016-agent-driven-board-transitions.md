@@ -47,6 +47,7 @@ allowlists, leases, fencing, dependency guard S-278, budget guard S-203).
 | `board.claim` | `todo` → `in-progress` | Same semantics as today's `/start`: creates lease-backed `task_execution`. |
 | `board.complete` | `in-progress` → `done` \| `in-review` | Carries `review_needed: bool` + `summary` (see D2). |
 | `board.block` | `in-progress` → `blocked` | Carries `reason`. |
+| `board.unblock` | `blocked` → `todo` | Assignee-only (see D9). Keeps the assignee; the agent re-claims through `board.claim`. |
 | `board.reopen` | `in-review` → `in-progress` | Assignee-only (see D3). Creates a **new** execution attempt. |
 | `board.request_changes` | `in-review` → `todo` | Reviewer-flavoured return for reassignment; clears assignee. |
 
@@ -142,6 +143,7 @@ Squad Configuration page — owned by the squad owner, holding a
 | Setting | Type | Default | Governs |
 |---|---|---|---|
 | `reopen_cap_per_day` | int ≥ 0 | 3 | Agent-initiated `board.reopen` per task per rolling 24h (D3). 0 = reopens disabled for agents. |
+| `unblock_cap_per_day` | int ≥ 0 | 3 | Agent-initiated `board.unblock` per task per rolling 24h (D9). 0 = unblocks disabled for agents. |
 | `self_approve_default` | bool | `true` | Squad-level default for agents' `self_approve_allowed` (D2); per-agent override on the agent config page wins. |
 | `leader_approval_allowed` | bool | `false` | If `true`, agents with the leader capability (D5) may move `in-review → done` on tasks assigned to **other** agents in the squad. If `false` (default), approval is strictly human (original Q1 decision preserved as the default). |
 
@@ -180,6 +182,38 @@ status**, so backlog tasks appear in agent chat immediately. Fix:
 pending and `syncAffectedAgentsFromTaskChange` fires on assignment. N
 tasks assigned to N agents wake N pods independently. No change required;
 recorded here so the requirement is pinned against regressions.
+
+### D9 — Unblock: the assignee-scoped `blocked → todo` recovery path (S-341)
+
+Blocks wait on a human **by design** — but a block raised by a platform
+incident never clears itself. Task #11 (2026-12-08) was blocked during
+the prompt-fetch-500 incident and stayed blocked after the fix:
+`board.reopen` is in-review-only, `board.claim` is todo-only, and the
+human `move`/`dependencies` endpoints refused the platform admin
+(“you do not own this squad”), leaving direct DB surgery as the only
+recovery.
+
+`board.unblock(task_id, reason)` closes the loop as a server-guarded
+transition, mirroring the reopen posture:
+
+- **Assignee-only**, source column `blocked` only, non-empty `reason`.
+- The task keeps its assignee and lands at the bottom of `todo`; the
+  agent re-claims through the normal claim path (dependency guard
+  S-278 still applies at claim time). No execution fence is involved —
+  a blocked task holds no live execution.
+- **Rolling-24h cap** `unblock_cap_per_day` (default 3, D8 knob);
+  beyond it the call is `429 unblock_cap_exceeded` and the card needs
+  human intervention — the same circuit-breaker philosophy as D3.
+- **Owner-notified**: audited as `task.unblock` (with the reason),
+  recorded in the task thread, and a `task_unblocked` inbox row tells
+  the squad owner the earlier `action_required` wait is resolved. This
+  is the deliberate trade against “blocked always means waiting on the
+  owner”: an agent may release its own stale waits, but every release
+  is loud and capped.
+
+Companion admin fix (same incident): the human `POST /tasks/{id}/move`
+and `GET/POST/DELETE /tasks/{id}/dependencies` endpoints now admit the
+**platform admin** (breakglass) in addition to the squad owner.
 
 ## Consequences
 
@@ -222,3 +256,7 @@ recorded here so the requirement is pinned against regressions.
 3. **Reopen cap: 3/24h default, configurable on the Squad
    Configuration page** (`reopen_cap_per_day`, D3 + D8). Agent-only
    circuit breaker; human board moves unlimited.
+4. **Unblock cap: 3/24h default, same page** (`unblock_cap_per_day`,
+   D9 + D8). The assignee may release its own stale blocks — each one
+   audited, threaded, and notified to the owner; human moves stay
+   unlimited and the platform admin has breakglass on move/dependencies.

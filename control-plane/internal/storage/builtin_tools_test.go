@@ -39,10 +39,10 @@ func TestMemoryStoreSeedsBuiltinTools(t *testing.T) {
 	// S-330 adds wait_for (external-condition waits), seeded ENABLED —
 	// bounded control-plane-side (caps, https-only + public-address-only
 	// fetch, interval/deadline floors, failure auto-disable).
-	if len(tools) != 27 {
-		t.Fatalf("seeded tools = %d, want 27", len(tools))
+	if len(tools) != 28 {
+		t.Fatalf("seeded tools = %d, want 28", len(tools))
 	}
-	wantNames := []string{"exec", "web_fetch", "web_search", "send_message", "send_inbox", "notify_owner", "memory_search", "spawn_subagent", "read", "write", "edit", "apply_patch", "process", "cron", "wait_for", "sessions_list", "sessions_history", "session_status", "browser", "board.create_task", "board.assign", "board.claim", "board.complete", "board.block", "board.reopen", "board.request_changes", "board.approve"}
+	wantNames := []string{"exec", "web_fetch", "web_search", "send_message", "send_inbox", "notify_owner", "memory_search", "spawn_subagent", "read", "write", "edit", "apply_patch", "process", "cron", "wait_for", "sessions_list", "sessions_history", "session_status", "browser", "board.create_task", "board.assign", "board.claim", "board.complete", "board.block", "board.unblock", "board.reopen", "board.request_changes", "board.approve"}
 	for i, tool := range tools {
 		if tool.Name != wantNames[i] {
 			t.Fatalf("tool[%d] = %q, want %q", i, tool.Name, wantNames[i])

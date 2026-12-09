@@ -31,6 +31,7 @@ export type LeaderGrant = {
 // values are resolved server-side at read time.
 export type BoardPolicy = {
   reopen_cap_per_day?: number | null;
+  unblock_cap_per_day?: number | null;
   self_approve_default?: boolean | null;
   leader_approval_allowed?: boolean | null;
   leader_grants?: Record<string, LeaderGrant> | null;
@@ -38,6 +39,7 @@ export type BoardPolicy = {
 
 export type EffectiveBoardPolicy = {
   reopen_cap_per_day: number;
+  unblock_cap_per_day: number;
   self_approve_default: boolean;
   leader_approval_allowed: boolean;
 };

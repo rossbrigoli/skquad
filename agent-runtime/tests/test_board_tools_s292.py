@@ -81,6 +81,8 @@ class BoardToolRegistrationTests(unittest.TestCase):
         "board.claim",
         "board.complete",
         "board.block",
+        # S-341 (ADR-0016 D9): blocked -> to-do recovery.
+        "board.unblock",
         "board.reopen",
         "board.request_changes",
         # S-294 (ADR-0016 D5/D8): leader approval of others' tasks.
@@ -107,6 +109,7 @@ class BoardToolRegistrationTests(unittest.TestCase):
             "board.claim": ["task_id"],
             "board.complete": ["task_id", "summary"],
             "board.block": ["task_id", "reason"],
+            "board.unblock": ["task_id", "reason"],
             "board.reopen": ["task_id", "reason"],
             "board.request_changes": ["task_id", "comment"],
             "board.approve": ["task_id"],
@@ -319,6 +322,39 @@ class BoardToolHTTPTests(unittest.TestCase):
         self.assertFalse(res.ok)
         self.assertIn("boolean", res.content)
         self.assertEqual(rec.calls, [])
+
+    # -- board.unblock --------------------------------------------------------
+
+    def test_unblock_posts_reason_without_fence(self):
+        # No claim needed: a blocked task holds no live execution, so
+        # board.unblock must work from a fresh session with no fence.
+        rec = _Recorder([FakeResponse(200, {"id": "t-1", "status": "todo"})])
+        with mock.patch("skquad_runtime.builtin_tools.request.urlopen", side_effect=rec):
+            res = tool("board.unblock").invoke(
+                call("board.unblock", task_id="t-1", reason="platform incident fixed"), None
+            )
+        self.assertTrue(res.ok)
+        method, url, body, _ = rec.calls[0]
+        self.assertEqual(method, "POST")
+        self.assertEqual(url, CP + "/api/v1/agents/me/tasks/t-1/unblock")
+        self.assertEqual(json.loads(body), {"reason": "platform incident fixed"})
+
+    def test_unblock_requires_reason(self):
+        rec = _Recorder([FakeResponse(200, {})])
+        with mock.patch("skquad_runtime.builtin_tools.request.urlopen", side_effect=rec):
+            res = tool("board.unblock").invoke(call("board.unblock", task_id="t-1"), None)
+        self.assertFalse(res.ok)
+        self.assertIn("reason is required", res.content)
+        self.assertEqual(rec.calls, [])
+
+    def test_unblock_surfaces_server_error(self):
+        rec = _Recorder([http_error(429, "unblock_cap_exceeded", "cap reached")])
+        with mock.patch("skquad_runtime.builtin_tools.request.urlopen", side_effect=rec):
+            res = tool("board.unblock").invoke(
+                call("board.unblock", task_id="t-1", reason="again"), None
+            )
+        self.assertFalse(res.ok)
+        self.assertIn("board.unblock", res.content)
 
     # -- board.block ----------------------------------------------------------
 
