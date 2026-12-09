@@ -73,9 +73,9 @@ type MemoryStore struct {
 	scheduledJobOrder []string
 	// S-330: wait_for watches (mirrors the Postgres waits table,
 	// migration 0074); waitsOrder keeps creation order for ListWaits.
-	waits      map[string]*domain.Wait
-	waitsOrder []string
-	notifications     map[string]*domain.Notification
+	waits         map[string]*domain.Wait
+	waitsOrder    []string
+	notifications map[string]*domain.Notification
 	// S-199: per-user notification mute lists, mirroring the Postgres
 	// user_notification_preferences table. Absent key ⇒ all enabled.
 	notifPrefs map[string][]domain.NotificationType
@@ -2200,6 +2200,44 @@ func (m *MemoryStore) ReopenTaskExecution(ctx context.Context, agentID string, t
 	return taskWithExecution(task, exec), nil
 }
 
+// UnblockTask implements the agent unblock (S-341, ADR-0016 D9): the
+// assignee moves its own BLOCKED task back to TO DO, clearing the
+// terminal result fields. The rolling-24h cap is counted from the audit
+// trail (task.unblock entries drained for this task), mirroring the
+// Postgres implementation.
+func (m *MemoryStore) UnblockTask(ctx context.Context, agentID string, taskID string, maxUnblocks int) (*domain.Task, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	task, ok := m.tasks[taskID]
+	if !ok || task.AssigneeAgentID != agentID {
+		return nil, ErrNotFound
+	}
+	if task.Status != domain.TaskBlocked {
+		return nil, ErrConflict
+	}
+	if maxUnblocks >= 0 {
+		windowStart := now.Add(-24 * time.Hour)
+		unblocks := 0
+		for _, entry := range m.auditLog {
+			if entry.Action == "task.unblock" && entry.ResourceID == taskID && !entry.Timestamp.Before(windowStart) {
+				unblocks++
+			}
+		}
+		if unblocks >= maxUnblocks {
+			return nil, ErrUnblockCapExceeded
+		}
+	}
+	task.Status = domain.TaskTodo
+	task.Position = m.nextTaskPosition(task.BoardID, domain.TaskTodo)
+	task.Result = ""
+	task.ResultStatus = ""
+	task.ResultAt = time.Time{}
+	task.UpdatedAt = now
+	m.drainPendingAuditsLocked(ctx, taskID)
+	return cloneTask(task), nil
+}
+
 func (m *MemoryStore) ListBoardTaskExecutions(_ context.Context, boardID string) ([]*domain.TaskExecution, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -3166,6 +3204,10 @@ func cloneBoardPolicy(p domain.BoardPolicy) domain.BoardPolicy {
 	if p.ReopenCapPerDay != nil {
 		v := *p.ReopenCapPerDay
 		out.ReopenCapPerDay = &v
+	}
+	if p.UnblockCapPerDay != nil {
+		v := *p.UnblockCapPerDay
+		out.UnblockCapPerDay = &v
 	}
 	if p.SelfApproveDefault != nil {
 		v := *p.SelfApproveDefault

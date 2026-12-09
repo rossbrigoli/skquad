@@ -88,8 +88,8 @@ beforeEach(() => {
   env.adminFetch = false;
   env.squads = [{ id: "sq1", name: "Alpha", owner_id: "u1" }];
   env.policy = {
-    raw: { reopen_cap_per_day: 5 },
-    effective: { reopen_cap_per_day: 5, self_approve_default: true, leader_approval_allowed: false },
+    raw: { reopen_cap_per_day: 5, unblock_cap_per_day: 5 },
+    effective: { reopen_cap_per_day: 5, unblock_cap_per_day: 5, self_approve_default: true, leader_approval_allowed: false },
   };
   env.agents = [];
   env.gets = [];
@@ -102,9 +102,10 @@ describe("SquadSettingsPage board policy", () => {
   it("prefills the form from the effective values", () => {
     render(<SquadSettingsPage />);
     expect(screen.getByLabelText("Reopen cap per day")).toHaveValue("5");
+    expect(screen.getByLabelText("Unblock cap per day")).toHaveValue("5");
     expect(screen.getByLabelText("Self-approve by default")).toBeChecked();
     expect(screen.getByLabelText("Leader may approve others' tasks")).not.toBeChecked();
-    expect(screen.getByText(/Currently effective: 5/)).toBeInTheDocument();
+    expect(screen.getAllByText(/Currently effective: 5/)).toHaveLength(2);
   });
 
   it("save PUTs the whole document and refreshes", async () => {
@@ -122,6 +123,7 @@ describe("SquadSettingsPage board policy", () => {
     expect(env.puts[0].path).toBe("/squads/sq1/board-policy");
     expect(env.puts[0].body).toEqual({
       reopen_cap_per_day: 2,
+      unblock_cap_per_day: 5,
       self_approve_default: false,
       leader_approval_allowed: true,
       leader_grants: {},
@@ -133,9 +135,10 @@ describe("SquadSettingsPage board policy", () => {
     env.policy = {
       raw: {
         reopen_cap_per_day: 5,
+        unblock_cap_per_day: 5,
         leader_grants: { "a-lead": { can_prioritize: true, can_assign_others: true } },
       },
-      effective: { reopen_cap_per_day: 5, self_approve_default: true, leader_approval_allowed: false },
+      effective: { reopen_cap_per_day: 5, unblock_cap_per_day: 5, self_approve_default: true, leader_approval_allowed: false },
     };
     render(<SquadSettingsPage />);
     const cap = screen.getByLabelText("Reopen cap per day");
@@ -246,7 +249,7 @@ describe("SquadSettingsPage leader grants (S-297)", () => {
     env.agents = agents;
     env.policy = {
       raw: { reopen_cap_per_day: 5, leader_grants: { "a-lead": { can_prioritize: true, can_assign_others: false } } },
-      effective: { reopen_cap_per_day: 5, self_approve_default: true, leader_approval_allowed: false },
+      effective: { reopen_cap_per_day: 5, unblock_cap_per_day: 5, self_approve_default: true, leader_approval_allowed: false },
     };
     render(<SquadSettingsPage />);
     expect(screen.getByLabelText("Lead can prioritize")).toBeChecked();
@@ -281,7 +284,7 @@ describe("SquadSettingsPage leader grants (S-297)", () => {
         some_future_policy_key: { keep: "me" },
         leader_grants: { "a-lead": { can_prioritize: true, can_assign_others: true } },
       },
-      effective: { reopen_cap_per_day: 5, self_approve_default: true, leader_approval_allowed: false },
+      effective: { reopen_cap_per_day: 5, unblock_cap_per_day: 5, self_approve_default: true, leader_approval_allowed: false },
     };
     render(<SquadSettingsPage />);
     // Revoke Lead's prioritize, grant Worker prioritize.
@@ -291,6 +294,7 @@ describe("SquadSettingsPage leader grants (S-297)", () => {
     await vi.waitFor(() => expect(env.puts).toHaveLength(1));
     expect(env.puts[0].body).toEqual({
       reopen_cap_per_day: 5,
+      unblock_cap_per_day: 5,
       self_approve_default: true,
       leader_approval_allowed: false,
       some_future_policy_key: { keep: "me" },
@@ -324,7 +328,7 @@ describe("SquadSettingsPage leader grants (S-297)", () => {
     env.agents = agents;
     env.policy = {
       raw: { reopen_cap_per_day: 5, leader_grants: { "a-lead": { can_prioritize: true, can_assign_others: true } } },
-      effective: { reopen_cap_per_day: 5, self_approve_default: true, leader_approval_allowed: false },
+      effective: { reopen_cap_per_day: 5, unblock_cap_per_day: 5, self_approve_default: true, leader_approval_allowed: false },
     };
     render(<SquadSettingsPage />);
     await userEvent.click(screen.getByLabelText("Lead can prioritize"));

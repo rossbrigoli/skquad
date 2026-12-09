@@ -576,6 +576,11 @@ const (
 	// InboxBudgetStopped (S-203 WP3) tells a user their budget/limit is
 	// exhausted and their agents were stopped at end of turn.
 	InboxBudgetStopped InboxKind = "budget_stopped"
+	// InboxTaskUnblocked (S-341) tells the squad owner that an agent
+	// returned one of its own blocked tasks to TO DO via board.unblock —
+	// the wait the earlier action_required row announced is over. System-
+	// emitted only; the audit trail carries the agent's reason.
+	InboxTaskUnblocked InboxKind = "task_unblocked"
 )
 
 // NotificationType classifies what went wrong (S-193). Notifications are

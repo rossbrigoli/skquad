@@ -57,6 +57,7 @@ TOOL_ASSIGN = "board.assign"
 TOOL_CLAIM = "board.claim"
 TOOL_COMPLETE = "board.complete"
 TOOL_BLOCK = "board.block"
+TOOL_UNBLOCK = "board.unblock"
 TOOL_REOPEN = "board.reopen"
 TOOL_REQUEST_CHANGES = "board.request_changes"
 TOOL_APPROVE = "board.approve"
@@ -4508,6 +4509,80 @@ class BoardBlockTool(_BoardToolBase):
         return ToolResult(content=f"blocked task {task_id}: {reason}", ok=True)
 
 
+class BoardUnblockTool(_BoardToolBase):
+    """S-341 (ADR-0016 D9): board.unblock — BLOCKED -> TO DO.
+
+    The assignee returns its OWN blocked task to the claimable pool —
+    the recovery path for blocks whose cause has cleared (e.g. a block
+    raised during a platform incident). No claim fence is involved:
+    the blocked task holds no live execution, and any session of the
+    assignee agent may call it. The server guards the rest: assignee-
+    only, blocked-only, capped per rolling 24h (429 beyond it — do not
+    retry), audited, and the squad owner is notified.
+    """
+
+    name = TOOL_UNBLOCK
+
+    def tools(self) -> list[Mapping[str, object]]:
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": TOOL_UNBLOCK,
+                    "description": (
+                        "Unblock YOUR task that sits in BLOCKED back "
+                        "to TO DO (legal source column: BLOCKED only; "
+                        "you must be the assignee). Use it only when "
+                        "whatever the block was waiting on is genuinely "
+                        "resolved — e.g. a platform incident you cited "
+                        "in the block reason has been fixed. Requires a "
+                        "non-empty reason; the squad owner is notified. "
+                        "The card keeps your assignment and re-claim it "
+                        "with board.claim. Subject to the squad unblock "
+                        "cap: beyond it you get 429 unblock_cap_exceeded "
+                        "and the card needs human intervention — do "
+                        "not retry."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "task_id": {
+                                "type": "string",
+                                "description": "Task UUID to unblock.",
+                            },
+                            "reason": {
+                                "type": "string",
+                                "description": (
+                                    "Why the block no longer holds "
+                                    "(what was resolved). Required."
+                                ),
+                            },
+                        },
+                        "required": ["task_id", "reason"],
+                    },
+                },
+            }
+        ]
+
+    def invoke(self, call: ToolCall, _config) -> ToolResult:  # noqa: ANN001
+        task_id = str(call.arguments.get("task_id", "")).strip()
+        reason = str(call.arguments.get("reason", "")).strip()
+        if not task_id:
+            return ToolResult(content="board.unblock: task_id is required", ok=False)
+        if not reason:
+            return ToolResult(content="board.unblock: reason is required", ok=False)
+        data, err = self._call(
+            "POST", f"/api/v1/agents/me/tasks/{task_id}/unblock", {"reason": reason}
+        )
+        if err:
+            return ToolResult(content=f"board.unblock: {err}", ok=False)
+        status = str(data.get("status", "todo"))
+        return ToolResult(
+            content=f"unblocked task {task_id} -> {status.upper()}; re-claim it with {TOOL_CLAIM}",
+            ok=True,
+        )
+
+
 class BoardReopenTool(_BoardToolBase):
     """S-292: board.reopen — IN REVIEW -> IN PROGRESS, new attempt (D3)."""
 
@@ -4767,6 +4842,7 @@ _BUILTIN_REGISTRY: dict[str, type] = {
     TOOL_CLAIM: BoardClaimTool,
     TOOL_COMPLETE: BoardCompleteTool,
     TOOL_BLOCK: BoardBlockTool,
+    TOOL_UNBLOCK: BoardUnblockTool,
     TOOL_REOPEN: BoardReopenTool,
     TOOL_REQUEST_CHANGES: BoardRequestChangesTool,
     # S-294 (ADR-0016 D5/D8): leader approval of others' in-review

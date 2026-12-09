@@ -86,6 +86,9 @@ export const INBOX_KIND_META: Record<string, { label: string; className: string 
   // S-203 WP3: budget enforcement notifications (user-level, no squad link).
   budget_warning: { label: "budget", className: "chip chip-info" },
   budget_stopped: { label: "budget", className: "chip chip-blocked" },
+  // S-341: an agent unblocked its own blocked task back to TO DO — the
+  // wait the earlier action_required row announced is over.
+  task_unblocked: { label: "unblocked", className: "chip chip-done" },
 };
 
 export function inboxKindMeta(kind: string): { label: string; className: string } {

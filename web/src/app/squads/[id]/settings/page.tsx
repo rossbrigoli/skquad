@@ -176,6 +176,7 @@ function BoardPolicyForm({
   // The form shows the EFFECTIVE values as the current state (ADR-0016
   // D8); saving PUTs the whole document, so every field is always sent.
   const [reopenCap, setReopenCap] = useState(String(policy.effective.reopen_cap_per_day));
+  const [unblockCap, setUnblockCap] = useState(String(policy.effective.unblock_cap_per_day));
   const [selfApprove, setSelfApprove] = useState(policy.effective.self_approve_default);
   const [leaderApproval, setLeaderApproval] = useState(policy.effective.leader_approval_allowed);
   // S-297: per-agent leader grants (ADR-0016 D5). Initialised from the
@@ -188,10 +189,12 @@ function BoardPolicyForm({
   const [savedNote, setSavedNote] = useState("");
 
   const capInvalid = reopenCap.trim() === "" || !Number.isInteger(Number(reopenCap)) || Number(reopenCap) < 0;
+  const unblockCapInvalid = unblockCap.trim() === "" || !Number.isInteger(Number(unblockCap)) || Number(unblockCap) < 0;
   const grantsDirty =
     JSON.stringify(grants) !== JSON.stringify(normalizeGrants(policy.raw.leader_grants));
   const dirty =
     Number(reopenCap) !== policy.effective.reopen_cap_per_day ||
+    Number(unblockCap) !== policy.effective.unblock_cap_per_day ||
     selfApprove !== policy.effective.self_approve_default ||
     leaderApproval !== policy.effective.leader_approval_allowed ||
     grantsDirty;
@@ -223,6 +226,7 @@ function BoardPolicyForm({
       await apiPut(`/squads/${squadId}/board-policy`, token, {
         ...(fresh.raw ?? {}),
         reopen_cap_per_day: Number(reopenCap),
+        unblock_cap_per_day: Number(unblockCap),
         self_approve_default: selfApprove,
         leader_approval_allowed: leaderApproval,
         // S-294/S-297: this form owns grants for agents listed in the
@@ -261,8 +265,24 @@ function BoardPolicyForm({
             Currently effective: {policy.effective.reopen_cap_per_day}.
           </span>
         </label>
+        <label className="field">
+          <span>Unblock cap per day</span>
+          <input
+            value={unblockCap}
+            onChange={(e) => {
+              setUnblockCap(e.target.value.replace(/\D/g, ""));
+              setSavedNote("");
+            }}
+            inputMode="numeric"
+            aria-label="Unblock cap per day"
+          />
+          <span className="field-hint">
+            Agent-initiated unblocks per task per rolling 24h; 0 disables agent unblocks.
+            Currently effective: {policy.effective.unblock_cap_per_day}.
+          </span>
+        </label>
       </div>
-      {capInvalid ? (
+      {capInvalid || unblockCapInvalid ? (
         <p className="field-hint" style={{ color: "var(--danger, #c0392b)" }}>
           Must be a whole number of 0 or more.
         </p>

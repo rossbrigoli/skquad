@@ -96,11 +96,17 @@ const (
 	// side (backlog default, assignee-only reopen/request-changes,
 	// self-approval policy on complete), and invisible-if-disabled would
 	// defeat the point of the card.
-	BuiltinToolBoardCreateTask     = "board.create_task"
-	BuiltinToolBoardAssign         = "board.assign"
-	BuiltinToolBoardClaim          = "board.claim"
-	BuiltinToolBoardComplete       = "board.complete"
-	BuiltinToolBoardBlock          = "board.block"
+	BuiltinToolBoardCreateTask = "board.create_task"
+	BuiltinToolBoardAssign     = "board.assign"
+	BuiltinToolBoardClaim      = "board.claim"
+	BuiltinToolBoardComplete   = "board.complete"
+	BuiltinToolBoardBlock      = "board.block"
+	// BuiltinToolBoardUnblock (S-341, ADR-0016 D9): the assignee returns
+	// its OWN blocked task to TO DO — the recovery path for blocks that
+	// outlived their cause (e.g. platform-incident residue). Server-guarded
+	// like every board verb: assignee-only, blocked-only, capped, audited,
+	// squad owner notified.
+	BuiltinToolBoardUnblock        = "board.unblock"
 	BuiltinToolBoardReopen         = "board.reopen"
 	BuiltinToolBoardRequestChanges = "board.request_changes"
 	// S-294 (ADR-0016 D5/D8): leader approval of others' in-review
@@ -110,7 +116,7 @@ const (
 )
 
 // BuiltinToolNames lists the built-in tools in canonical order.
-var BuiltinToolNames = []string{BuiltinToolExec, BuiltinToolWebFetch, BuiltinToolWebSearch, BuiltinToolSendMessage, BuiltinToolSendInbox, BuiltinToolNotifyOwner, BuiltinToolMemorySearch, BuiltinToolSpawnSubagent, BuiltinToolRead, BuiltinToolWrite, BuiltinToolEdit, BuiltinToolApplyPatch, BuiltinToolProcess, BuiltinToolCron, BuiltinToolWaitFor, BuiltinToolSessionsList, BuiltinToolSessionsHistory, BuiltinToolSessionStatus, BuiltinToolBrowser, BuiltinToolBoardCreateTask, BuiltinToolBoardAssign, BuiltinToolBoardClaim, BuiltinToolBoardComplete, BuiltinToolBoardBlock, BuiltinToolBoardReopen, BuiltinToolBoardRequestChanges, BuiltinToolBoardApprove}
+var BuiltinToolNames = []string{BuiltinToolExec, BuiltinToolWebFetch, BuiltinToolWebSearch, BuiltinToolSendMessage, BuiltinToolSendInbox, BuiltinToolNotifyOwner, BuiltinToolMemorySearch, BuiltinToolSpawnSubagent, BuiltinToolRead, BuiltinToolWrite, BuiltinToolEdit, BuiltinToolApplyPatch, BuiltinToolProcess, BuiltinToolCron, BuiltinToolWaitFor, BuiltinToolSessionsList, BuiltinToolSessionsHistory, BuiltinToolSessionStatus, BuiltinToolBrowser, BuiltinToolBoardCreateTask, BuiltinToolBoardAssign, BuiltinToolBoardClaim, BuiltinToolBoardComplete, BuiltinToolBoardBlock, BuiltinToolBoardUnblock, BuiltinToolBoardReopen, BuiltinToolBoardRequestChanges, BuiltinToolBoardApprove}
 
 // BuiltinToolDefaultEnabled reports whether a built-in ships enabled when
 // seeded. The original three are security-sensitive and ship disabled
@@ -177,6 +183,7 @@ func BuiltinToolDefaultEnabled(name string) bool {
 		name == BuiltinToolBoardClaim ||
 		name == BuiltinToolBoardComplete ||
 		name == BuiltinToolBoardBlock ||
+		name == BuiltinToolBoardUnblock ||
 		name == BuiltinToolBoardReopen ||
 		name == BuiltinToolBoardRequestChanges ||
 		// S-294 (ADR-0016 D5/D8): board.approve ships enabled to match

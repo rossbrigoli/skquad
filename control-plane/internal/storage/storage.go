@@ -35,6 +35,11 @@ var ErrDependencyExists = fmt.Errorf("%w: dependency already exists", ErrConflic
 // agent-reopen attempts in the rolling 24h window. Maps to HTTP 429.
 var ErrReopenCapExceeded = fmt.Errorf("%w: reopen cap exceeded", ErrConflict)
 
+// ErrUnblockCapExceeded (S-341, ADR-0016 D9) is returned by UnblockTask
+// when the task already carries maxUnblocks agent unblocks in the
+// rolling 24h window. Maps to HTTP 429.
+var ErrUnblockCapExceeded = fmt.Errorf("%w: unblock cap exceeded", ErrConflict)
+
 // Store is the aggregate persistence interface used by the API server.
 type Store interface {
 	UserStore
@@ -346,6 +351,15 @@ type TaskStore interface {
 	// the task is not in-review, the agent already holds a live execution,
 	// or the assignee does not match.
 	ReopenTaskExecution(ctx context.Context, agentID string, taskID string, workerID string, reviewerFeedback string, leaseFor time.Duration, maxReopens int) (*domain.Task, error)
+	// UnblockTask implements the agent unblock (S-341, ADR-0016 D9): the
+	// assignee moves its own BLOCKED task back to TO DO — the recovery
+	// path for blocks whose cause has cleared (e.g. platform-incident
+	// residue). Guarded: assignee must match, status must be blocked
+	// (ErrConflict otherwise), and maxUnblocks bounds unblocks per task
+	// in the rolling 24h window (ErrUnblockCapExceeded, counted from the
+	// audit trail). The terminal result fields (result/result_status/
+	// result_at) are cleared so the row matches a healthy TO DO card.
+	UnblockTask(ctx context.Context, agentID string, taskID string, maxUnblocks int) (*domain.Task, error)
 	// ReapExpiredTaskExecutions marks active executions whose lease expired
 	// before cutoff as expired and re-queues their tasks (in-progress → TO DO)
 	// when no other live execution remains. Returns the reaped executions

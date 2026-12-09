@@ -34,9 +34,10 @@ func (s *Server) getTaskDependencies(w http.ResponseWriter, r *http.Request) {
 }
 
 // addTaskDependency records that this task depends on another task in
-// the same squad.
+// the same squad. Platform admin is admitted (S-341): incident recovery
+// may need dependency surgery on any squad.
 func (s *Server) addTaskDependency(w http.ResponseWriter, r *http.Request) {
-	task, ok := s.loadOwnedTask(w, r)
+	task, ok := s.loadOwnedOrAdminTask(w, r)
 	if !ok {
 		return
 	}
@@ -79,8 +80,9 @@ func (s *Server) addTaskDependency(w http.ResponseWriter, r *http.Request) {
 }
 
 // removeTaskDependency drops one depends-on edge of this task.
+// Platform admin is admitted (S-341) for the same reason as add.
 func (s *Server) removeTaskDependency(w http.ResponseWriter, r *http.Request) {
-	task, ok := s.loadOwnedTask(w, r)
+	task, ok := s.loadOwnedOrAdminTask(w, r)
 	if !ok {
 		return
 	}

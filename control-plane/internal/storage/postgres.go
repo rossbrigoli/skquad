@@ -2896,6 +2896,76 @@ func (p *PostgresStore) ReopenTaskExecution(ctx context.Context, agentID string,
 	return taskWithExecution(task, exec), nil
 }
 
+// UnblockTask implements the agent unblock (S-341, ADR-0016 D9): the
+// assignee moves its own BLOCKED task back to TO DO. The rolling-24h cap
+// is counted from the audit trail (task.unblock entries for this task),
+// written by the caller's pending-audit context — the count runs before
+// this call's own audit row is inserted, so it counts prior unblocks.
+func (p *PostgresStore) UnblockTask(ctx context.Context, agentID string, taskID string, maxUnblocks int) (*domain.Task, error) {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, mapPgErr(err)
+	}
+	defer tx.Rollback(ctx)
+
+	// Lock the task row: assignee-scoped, then enforce the status guard.
+	var status domain.TaskStatus
+	if err := tx.QueryRow(ctx, `
+		SELECT status FROM tasks
+		WHERE id = $1 AND assignee_agent_id = $2
+		FOR UPDATE
+	`, taskID, agentID).Scan(&status); err != nil {
+		return nil, mapPgErr(err)
+	}
+	if status != domain.TaskBlocked {
+		return nil, ErrConflict
+	}
+
+	// Rolling-24h unblock cap over this task's audit trail (agent-only).
+	if maxUnblocks >= 0 {
+		var unblocks int
+		if err := tx.QueryRow(ctx, `
+			SELECT count(*) FROM audit_log
+			WHERE action = 'task.unblock' AND resource_id = $1
+			  AND timestamp > now() - interval '24 hours'
+		`, taskID).Scan(&unblocks); err != nil {
+			return nil, mapPgErr(err)
+		}
+		if unblocks >= maxUnblocks {
+			return nil, ErrUnblockCapExceeded
+		}
+	}
+
+	row := tx.QueryRow(ctx, `
+		WITH next_position AS (
+			SELECT coalesce(max(position) + 1, 1) AS position
+			FROM tasks
+			WHERE board_id = (SELECT board_id FROM tasks WHERE id = $1)
+			  AND status = $2
+		)
+		UPDATE tasks
+		SET status = $2,
+		    position = (SELECT position FROM next_position),
+		    result = NULL, result_status = NULL, result_at = NULL,
+		    updated_at = now()
+		WHERE id = $1 AND assignee_agent_id = $3 AND status = $4
+		RETURNING id::text, board_id::text, squad_id::text, title, description, status,
+		          coalesce(assignee_agent_id::text, ''), created_by_type, created_by_id::text,
+		          position, created_at, updated_at, coalesce(origin_message_id, ''), coalesce(workspace_resource_id, ''), coalesce(workspace_branch, ''), coalesce(workspace_commit_sha, ''), coalesce(result, ''), coalesce(result_status, ''), result_at, task_number
+	`, taskID, domain.TaskTodo, agentID, domain.TaskBlocked)
+	task, err := scanTask(row)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.writePendingAuditsTx(ctx, tx, task.ID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, mapPgErr(err)
+	}
+	return task, nil
+}
+
 func (p *PostgresStore) CreateAgentMemory(ctx context.Context, memory *domain.AgentMemory) (*domain.AgentMemory, error) {
 	applyMemoryDefaults(memory)
 	row := p.pool.QueryRow(ctx, `

@@ -17,6 +17,9 @@ type BoardPolicy struct {
 	// ReopenCapPerDay bounds agent-initiated board.reopen calls per task
 	// per rolling 24h (ADR-0016 D3). 0 disables agent reopens.
 	ReopenCapPerDay *int `json:"reopen_cap_per_day,omitempty"`
+	// UnblockCapPerDay bounds agent-initiated board.unblock calls per task
+	// per rolling 24h (S-341, ADR-0016 D9). 0 disables agent unblocks.
+	UnblockCapPerDay *int `json:"unblock_cap_per_day,omitempty"`
 	// SelfApproveDefault is the squad-level default for agents'
 	// self_approve_allowed (ADR-0016 D2); a per-agent override wins.
 	SelfApproveDefault *bool `json:"self_approve_default,omitempty"`
@@ -50,6 +53,7 @@ func (g LeaderGrant) Any() bool { return g.CanPrioritize || g.CanAssignOthers }
 // agent levels override them.
 const (
 	PlatformReopenCapPerDay       = 3
+	PlatformUnblockCapPerDay      = 3
 	PlatformSelfApproveDefault    = true
 	PlatformLeaderApprovalAllowed = false
 )
@@ -58,6 +62,7 @@ const (
 // resolved — no pointers, safe to hand to transition guards.
 type EffectiveBoardPolicy struct {
 	ReopenCapPerDay       int  `json:"reopen_cap_per_day"`
+	UnblockCapPerDay      int  `json:"unblock_cap_per_day"`
 	SelfApproveDefault    bool `json:"self_approve_default"`
 	LeaderApprovalAllowed bool `json:"leader_approval_allowed"`
 }
@@ -66,11 +71,15 @@ type EffectiveBoardPolicy struct {
 func (p BoardPolicy) Effective() EffectiveBoardPolicy {
 	eff := EffectiveBoardPolicy{
 		ReopenCapPerDay:       PlatformReopenCapPerDay,
+		UnblockCapPerDay:      PlatformUnblockCapPerDay,
 		SelfApproveDefault:    PlatformSelfApproveDefault,
 		LeaderApprovalAllowed: PlatformLeaderApprovalAllowed,
 	}
 	if p.ReopenCapPerDay != nil {
 		eff.ReopenCapPerDay = *p.ReopenCapPerDay
+	}
+	if p.UnblockCapPerDay != nil {
+		eff.UnblockCapPerDay = *p.UnblockCapPerDay
 	}
 	if p.SelfApproveDefault != nil {
 		eff.SelfApproveDefault = *p.SelfApproveDefault
@@ -82,10 +91,14 @@ func (p BoardPolicy) Effective() EffectiveBoardPolicy {
 }
 
 // Validate rejects policy documents the API must not store. Currently:
-// reopen_cap_per_day must be >= 0 (0 = reopens disabled for agents).
+// reopen_cap_per_day and unblock_cap_per_day must be >= 0 (0 = the
+// respective agent-initiated transition is disabled).
 func (p BoardPolicy) Validate() error {
 	if p.ReopenCapPerDay != nil && *p.ReopenCapPerDay < 0 {
 		return errors.New("reopen_cap_per_day must be >= 0")
+	}
+	if p.UnblockCapPerDay != nil && *p.UnblockCapPerDay < 0 {
+		return errors.New("unblock_cap_per_day must be >= 0")
 	}
 	for agentID := range p.LeaderGrants {
 		if strings.TrimSpace(agentID) == "" {
@@ -136,6 +149,15 @@ func EffectiveReopenCap(squad *Squad) int {
 		return *squad.BoardPolicy.ReopenCapPerDay
 	}
 	return PlatformReopenCapPerDay
+}
+
+// EffectiveUnblockCap resolves the agent unblock cap for a squad:
+// squad override ?? platform 3 (S-341, ADR-0016 D9).
+func EffectiveUnblockCap(squad *Squad) int {
+	if squad != nil && squad.BoardPolicy.UnblockCapPerDay != nil {
+		return *squad.BoardPolicy.UnblockCapPerDay
+	}
+	return PlatformUnblockCapPerDay
 }
 
 // EffectiveLeaderApproval resolves whether leader agents may approve
