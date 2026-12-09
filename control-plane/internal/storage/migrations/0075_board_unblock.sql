@@ -31,9 +31,14 @@ INSERT INTO builtin_tools_config (name, enabled, policy)
 -- (2) inbox_messages.kind gains 'task_unblocked': the owner-facing signal
 --     that the wait announced by the earlier action_required row is over
 --     (system-emitted only, same posture as task_completed).
+--     NOTE: the list must carry EVERY kind admitted by 0049/0050
+--     (grant_approved, grant_denied, confirmation_denied) — replacing a
+--     CHECK re-validates all rows, and live rows already carry those
+--     kinds (initial 0075 missed them; startup failed on a violated
+--     constraint).
 ALTER TABLE inbox_messages
     DROP CONSTRAINT IF EXISTS inbox_messages_kind_check;
 
 ALTER TABLE inbox_messages
     ADD CONSTRAINT inbox_messages_kind_check
-    CHECK (kind IN ('task_completed','action_required','agent_message','budget_warning','budget_stopped','task_unblocked'));
+    CHECK (kind IN ('task_completed','action_required','agent_message','budget_warning','budget_stopped','grant_approved','grant_denied','confirmation_denied','task_unblocked'));
