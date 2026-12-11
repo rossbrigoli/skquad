@@ -22,6 +22,7 @@ import { useApi } from "../../../../../lib/useApi";
 import { useAuth } from "../../../../../lib/auth";
 import {
   apiDelete,
+  apiGet,
   apiPatch,
   apiPost,
   apiPut,
@@ -260,6 +261,62 @@ function TaskDelegatedChip({
   );
 }
 
+// S-357: grant.resource_type → registry URL path (mirrors the CP's
+// registryTypeFromRequest switch). Used to resolve grant GUIDs to the
+// human-readable names the grant modal already shows.
+const REGISTRY_PATHS: Record<string, string> = {
+  skill: "skills",
+  tool: "tools",
+  api: "apis",
+  rest: "rest",
+  web: "web",
+  mcp: "mcp",
+  git: "git",
+  ssh: "ssh",
+  knowledge_base: "knowledge-bases",
+  project_workspace: "project-workspaces",
+};
+
+// One registry fetch per distinct grant type; returns `${type}:${id}` →
+// name plus a done flag (rows show the GUID until resolution, and an
+// "unregistered" hint once resolution proves the resource is gone).
+function useRegistryNames(token: string, types: string[]): { names: Map<string, string>; done: boolean } {
+  const [names, setNames] = useState<Map<string, string>>(new Map());
+  const [done, setDone] = useState(false);
+  const key = types.join(",");
+  useEffect(() => {
+    if (!token || key === "") {
+      setNames(new Map());
+      setDone(true);
+      return;
+    }
+    let alive = true;
+    setDone(false);
+    void Promise.all(
+      key.split(",").map(async (t) => {
+        const path = REGISTRY_PATHS[t];
+        if (!path) return [];
+        try {
+          const list = await apiGet<RegistryResource[]>(`/registry/${path}`, token);
+          return (list ?? []).map((r) => [`${t}:${r.id}`, r.name] as const);
+        } catch {
+          return []; // unreachable registry type — rows fall back to the GUID
+        }
+      }),
+    ).then((groups) => {
+      if (!alive) return;
+      const map = new Map<string, string>();
+      for (const g of groups) for (const [k, n] of g) map.set(k, n);
+      setNames(map);
+      setDone(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [token, key]);
+  return { names, done };
+}
+
 function GrantedResourcesSection({
   grants,
   agentId,
@@ -273,6 +330,8 @@ function GrantedResourcesSection({
   onGrantClick: () => void;
   onRevoke: (next: { resource_type: string; resource_id: string }[]) => Promise<void>;
 }>) {
+  const types = useMemo(() => Array.from(new Set(grants.map((g) => g.resource_type as string))), [grants]);
+  const { names, done } = useRegistryNames(token, types);
   return (
     <section style={{ marginTop: "var(--space-5)" }}>
       <div className="section-head">
@@ -291,8 +350,21 @@ function GrantedResourcesSection({
           {grants.map((grant) => (
             <div key={grant.id} className="entity-row">
               <div className="entity-main">
-                <span className="entity-title">{grant.resource_type}</span>
-                <span className="entity-meta mono">{grant.resource_id.slice(0, 12)}</span>
+                {(() => {
+                  // S-357: lead with the resource name; the GUID only earns
+                  // screen space while unresolved (loading or unregistered).
+                  const name = names.get(`${grant.resource_type}:${grant.resource_id}`);
+                  return (
+                    <>
+                      <span className="entity-title" title={grant.resource_id}>
+                        {name ?? (done ? `${grant.resource_type} (unregistered)` : grant.resource_type)}
+                      </span>
+                      <span className="entity-meta mono">
+                        {name ? grant.resource_type : `${grant.resource_type} ${grant.resource_id.slice(0, 12)}`}
+                      </span>
+                    </>
+                  );
+                })()}
                 {grantConstraintsLabel(grant.constraints) ? (
                   <span className="entity-meta">narrowing: {grantConstraintsLabel(grant.constraints)}</span>
                 ) : null}

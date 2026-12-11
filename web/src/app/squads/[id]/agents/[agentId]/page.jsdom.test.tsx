@@ -209,6 +209,10 @@ vi.mock("../../../../../lib/api", () => ({
         ],
       };
     }
+    if (path.startsWith("/registry/")) {
+      // S-357: grant-row name resolution fetches registries via apiGet.
+      return env.registryNull ? [] : env.registry;
+    }
     return {};
   },
   apiPost: async (path: string, _token: string, body: unknown) => {
@@ -997,6 +1001,38 @@ describe("configuration tab", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     await vi.waitFor(() => expect(env.puts.length).toBe(1));
     expect(env.puts[0].body).toEqual([{ resource_type: "git", resource_id: "git2" }]);
+  });
+
+  // S-357: grant rows lead with the resource name; GUIDs are hidden once resolved.
+  it("grant rows resolve resource names and drop the GUID", async () => {
+    env.registry = [
+      { id: "1ec450c3-66bb-4c01-9a1b-2f9a1c2d3e4f", type: "rest", name: "GitHub API", status: "active" },
+      { id: "4ffc0c2f-cdb2-402c-8790-f95aebbfe747", type: "git", name: "Skquad Project Git Repo", status: "active" },
+    ];
+    env.perms = [
+      { id: "g1", agent_id: "ag1", resource_type: "rest", resource_id: "1ec450c3-66bb-4c01-9a1b-2f9a1c2d3e4f", created_at: new Date().toISOString() },
+      { id: "g2", agent_id: "ag1", resource_type: "git", resource_id: "4ffc0c2f-cdb2-402c-8790-f95aebbfe747", created_at: new Date().toISOString() },
+    ];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    expect(await screen.findByText("GitHub API")).toBeInTheDocument();
+    expect(screen.getByText("Skquad Project Git Repo")).toBeInTheDocument();
+    // Resolved rows show the bare type label where the GUID used to be.
+    expect(screen.getByText("rest")).toBeInTheDocument();
+    expect(screen.getByText("git")).toBeInTheDocument();
+    // GUID stays available on hover (title attr) for debugging.
+    expect(screen.getByText("GitHub API")).toHaveAttribute("title", "1ec450c3-66bb-4c01-9a1b-2f9a1c2d3e4f");
+  });
+
+  it("grant rows flag resources missing from the registry", async () => {
+    env.registry = [];
+    env.perms = [
+      { id: "g1", agent_id: "ag1", resource_type: "web", resource_id: "736b7175-616a-4c1e-9e5f-abcdef012345", created_at: new Date().toISOString() },
+    ];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    expect(await screen.findByText("web (unregistered)")).toBeInTheDocument();
+    expect(screen.getByText(/736b7175-616/)).toBeInTheDocument();
   });
 
   it("provisions a missing identity", async () => {
