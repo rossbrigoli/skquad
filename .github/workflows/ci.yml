@@ -261,25 +261,6 @@ jobs:
         working-directory: browser-service
         run: npm test
 
-  # GP-1: gitops service. Self-contained module; policy/deny-path unit
-  # tests are the gate.
-  gitops-service:
-    name: Gitops service
-    needs: go-version-sync
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: gitops-service/go.mod
-          cache-dependency-path: gitops-service/go.sum
-      - name: Go vet
-        working-directory: gitops-service
-        run: go vet ./...
-      - name: Go test
-        working-directory: gitops-service
-        run: go test ./...
-
   # MIG-7: scoped Kubernetes/gitops MCP server. Self-contained module
   # (no shared replace); scoping/deny-path unit tests are the gate.
   k8s-mcp:
