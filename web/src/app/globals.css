@@ -3422,8 +3422,10 @@ button.squad-tab.active {
   left: auto;
   right: 0;
   z-index: 60;
-  width: min(380px, 92vw);
-  max-height: 420px;
+  /* T-53: the old 380x420 box truncated notification text; widened so
+     messages read comfortably without scrolling on the common case. */
+  width: min(520px, 92vw);
+  max-height: min(70vh, 640px);
   overflow-y: auto;
   background: var(--surface-raised, var(--surface));
   border: 1px solid var(--border);
@@ -3539,6 +3541,94 @@ button.squad-tab.active {
 .notif-time {
   color: var(--ink-muted);
   font-size: var(--text-xs, 12px);
+}
+
+/* T-53: footer of the bell popover — the full-list destination link. */
+.notif-popover-footer {
+  display: flex;
+  justify-content: center;
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+
+.notif-popover-footer a {
+  color: var(--accent, #1971c2);
+  font-size: var(--text-sm, 13px);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.notif-popover-footer a:hover {
+  text-decoration: underline;
+}
+
+/* --- notifications page (T-53) -------------------------------------- */
+.notif-page-columns {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) 140px;
+  gap: var(--space-3);
+  align-items: center;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 2px solid var(--line-strong);
+  font-size: var(--text-xs, 12px);
+  font-weight: 600;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.notif-page-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.notif-page-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.notif-page-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: 10px;
+  background: var(--surface-raised, var(--surface));
+}
+
+.notif-page-item.notif-unread {
+  background: rgba(201, 42, 42, 0.05);
+}
+
+.notif-page-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.notif-page-message {
+  font-size: var(--text-sm, 13px);
+  overflow-wrap: anywhere;
+}
+
+.notif-page-item.notif-unread .notif-page-message {
+  font-weight: 600;
+}
+
+.notif-page-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
 }
 
 /* --- email-like inbox ------------------------------------------------ */

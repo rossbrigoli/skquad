@@ -828,6 +828,11 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 			r.Put("/notifications/preferences", s.putNotificationPreferences)
 			r.Post("/notifications/{notificationID}/read", s.markNotificationRead)
 			r.Post("/notifications/read-all", s.markAllNotificationsRead)
+			// Notifications page: explicit delete of one alert, and of the
+			// caller's whole notification list (recipient-only, same scope
+			// rule as mark-read).
+			r.Delete("/notifications/all", s.deleteAllNotifications)
+			r.Delete("/notifications/{notificationID}", s.deleteNotification)
 
 			// S-194: image attachments (chat composer + task threads).
 			r.Post("/uploads", s.createUpload)

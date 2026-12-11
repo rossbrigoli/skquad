@@ -205,6 +205,14 @@ export function NotificationBell() {
               })}
             </ul>
           )}
+          {/* T-53: full-list destination — the popover is a preview; the
+              notifications page carries paging, per-row delete and
+              delete-all. */}
+          <div className="notif-popover-footer">
+            <Link href="/notifications" onClick={() => setOpen(false)}>
+              All notifications →
+            </Link>
+          </div>
         </dialog>
       ) : null}
     </div>
