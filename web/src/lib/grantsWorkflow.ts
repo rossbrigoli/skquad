@@ -65,6 +65,36 @@ export type StandingGrant = {
   revoked_at?: string;
 };
 
+// S-350: direct squad access grants (POST/GET /squads/{id}/access-grants,
+// DELETE /access-grants/{id}). Squad-owner-only surface (loadOwnedSquad /
+// ensureSquadAccess ownerOnly). Permissions is a comma-separated string of
+// talk,add_task,ping (domain/types.go AccessGrant). No expiry, no tool
+// scope — the backend simply does not carry those fields.
+export type AccessGrant = {
+  id: string;
+  squad_id: string;
+  grantee_type: "user" | "agent";
+  grantee_id: string;
+  permissions: string;
+  granted_by: string;
+  created_at: string;
+};
+
+// ACCESS_GRANT_PERMISSIONS is the canonical permission set the backend
+// documents (comma-separated in domain.AccessGrant.Permissions).
+export const ACCESS_GRANT_PERMISSIONS = ["talk", "add_task", "ping"] as const;
+export type AccessGrantPermission = (typeof ACCESS_GRANT_PERMISSIONS)[number];
+
+// parseAccessGrantPermissions splits and normalises the comma-separated
+// permissions string, dropping unknown/empty tokens defensively.
+export function parseAccessGrantPermissions(raw: string): AccessGrantPermission[] {
+  const known = new Set<string>(ACCESS_GRANT_PERMISSIONS);
+  return (raw ?? "")
+    .split(",")
+    .map((p) => p.trim())
+    .filter((p): p is AccessGrantPermission => known.has(p));
+}
+
 // STANDING_GRANT_DEFAULT_DAYS mirrors the backend's standingGrantDefaultExpiry
 // (confirmations.go): "approve this and future" defaults to 90 days.
 export const STANDING_GRANT_DEFAULT_DAYS = 90;
