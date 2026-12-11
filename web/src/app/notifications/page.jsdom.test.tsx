@@ -63,7 +63,10 @@ vi.mock("../../lib/api", async (importOriginal) => {
       env.postCalls.push(path);
       if (path === "/notifications/read-all") {
         const now = new Date().toISOString();
-        env.notifications = env.notifications.map((n) => ({ ...n, read_at: now }));
+        env.notifications = env.notifications.map((n) => ({
+          ...(n as object),
+          read_at: now,
+        }));
       }
       return {};
     },

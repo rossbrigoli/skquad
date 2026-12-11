@@ -16,7 +16,7 @@ import (
 // T-53: notifications-page endpoint coverage — paged listing with
 // X-Total-Count, single delete, and delete-all. All recipient-scoped.
 
-func seedNotifications(t *testing.T, store storage.Store, userID, squadID string, n int) []*domain.Notification {
+func seedNotifications(t *testing.T, store storage.NotificationStore, userID, squadID string, n int) []*domain.Notification {
 	t.Helper()
 	ctx := context.Background()
 	out := make([]*domain.Notification, 0, n)
