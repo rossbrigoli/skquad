@@ -245,7 +245,13 @@ func (r *SquadReconciler) ensureAPIWorkspaceExecRBAC(ctx context.Context, squad 
 			{
 				APIGroups: []string{""},
 				Resources: []string{"pods/exec"},
-				Verbs:     []string{"create"},
+				// "create" covers POST exec (kubectl-style); "get" is
+				// required because the control-plane's exec client
+				// upgrades the exec subresource over a GET websocket
+				// handshake, which the API server authorizes as verb
+				// "get" on pods/exec. Without it the workspace
+				// explorer 403s on every listing.
+				Verbs: []string{"create", "get"},
 			},
 		}
 		return nil

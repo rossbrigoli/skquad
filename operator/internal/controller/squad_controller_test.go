@@ -157,8 +157,8 @@ func verifySquadWorkspaceExecRBAC(t *testing.T, k8sClient client.Client, squad *
 	if podRule == nil || !containsString(podRule.Verbs, "get") || !containsString(podRule.Verbs, "list") || !containsString(podRule.Verbs, "delete") {
 		t.Fatalf("workspace exec pod rule = %#v, want pods get/list/delete", podRule)
 	}
-	if execRule == nil || !containsString(execRule.Verbs, "create") {
-		t.Fatalf("workspace exec exec rule = %#v, want pods/exec create", execRule)
+	if execRule == nil || !containsString(execRule.Verbs, "create") || !containsString(execRule.Verbs, "get") {
+		t.Fatalf("workspace exec exec rule = %#v, want pods/exec create+get", execRule)
 	}
 	var binding rbacv1.RoleBinding
 	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: apiWorkspaceExecBinding, Namespace: squad.Spec.Namespace}, &binding); err != nil {
