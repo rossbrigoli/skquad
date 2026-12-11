@@ -102,8 +102,11 @@ describe("PlatformSettingsTab load", () => {
   it("load failure surfaces a role=alert error", async () => {
     env.loadError = new Error("boom");
     render(<PlatformSettingsTab />);
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Load failed: boom");
+    // S-353: the drift panel fetches independently and may render its
+    // own alert from the same failing transport mock — scope the check
+    // to the tab's settings-load alert.
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts.some((el) => el.textContent?.includes("Load failed: boom"))).toBe(true);
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 

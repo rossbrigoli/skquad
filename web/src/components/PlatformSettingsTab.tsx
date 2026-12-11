@@ -22,6 +22,7 @@ import {
   RUNTIME_LABELS,
 } from "../lib/embedderRuntime";
 import { DEFAULT_IDLE_SCALE_TO_ZERO_MINUTES } from "../lib/idleScaleToZero";
+import { DriftReportsPanel } from "./DriftReportsPanel";
 import {
   type PlatformSettingsChanges,
   type PlatformSettingsCurrent,
@@ -334,6 +335,7 @@ export function PlatformSettingsTab() {
         ) : null}
         {gwNote ? <p className="field-hint">{gwNote}</p> : null}
       </div>
+      <DriftReportsPanel />
 
       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
         <button

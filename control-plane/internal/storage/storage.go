@@ -76,6 +76,13 @@ type Store interface {
 // CountDriftReports rather than a row-level uniqueness constraint.
 type DriftStore interface {
 	CreateDriftReport(ctx context.Context, r *domain.DriftReport) (*domain.DriftReport, error)
+	// ListLatestDriftReports returns the most recent report per
+	// (resource, host_group) pair — the current drift status board
+	// (S-353). Ordered by resource id, then host group.
+	ListLatestDriftReports(ctx context.Context) ([]*domain.DriftReport, error)
+	// ListRecentDriftReports returns the newest-first history across all
+	// resources, capped at limit (S-353).
+	ListRecentDriftReports(ctx context.Context, limit int) ([]*domain.DriftReport, error)
 	// CountDriftReports counts reports for one resource checked at or
 	// after `since`. When driftedOnly is true only in_sync=false rows
 	// count — the batch-window probe used before filing a digest.
