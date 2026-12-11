@@ -18,6 +18,11 @@ const categorySource = readFileSync(
   new URL("./[resourceType]/page.tsx", import.meta.url),
   "utf8",
 );
+const mcpListSource = readFileSync(new URL("./mcp/page.tsx", import.meta.url), "utf8");
+const mcpDetailSource = readFileSync(
+  new URL("./mcp/[resourceId]/page.tsx", import.meta.url),
+  "utf8",
+);
 
 describe("Resources index page (S-204 follow-up)", () => {
   it("links the category routes via the shared catalog", () => {
@@ -59,5 +64,17 @@ describe("Resource category page (S-204 follow-up)", () => {
     expect(categorySource).toContain("findResourceCategory");
     expect(categorySource).toContain("notFound()");
     expect(categorySource).toContain("<ResourceRegistryPanel");
+  });
+});
+
+describe("MCP server routes (S-352)", () => {
+  it("lists MCP servers on the canonical static route", () => {
+    expect(mcpListSource).toContain("<McpResourcePanel");
+  });
+
+  it("renders the approval panel from the mcp registry GET", () => {
+    expect(mcpDetailSource).toContain("/registry/mcp/");
+    expect(mcpDetailSource).toContain("<McpToolsPanel");
+    expect(mcpDetailSource).toContain('href="/settings/resources/mcp"');
   });
 });
