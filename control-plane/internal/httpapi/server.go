@@ -920,6 +920,10 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 			r.Post("/admin/dead-letters/{messageID}/replay", s.replayAdminDeadLetter)
 			r.Delete("/admin/dead-letters/{messageID}", s.pruneAdminDeadLetter)
 
+			// S-353 (UI-6): artifact drift reports browse surface
+			// (platform_admin only, read-only).
+			r.Get("/admin/drift-reports", s.handleAdminDriftReports)
+
 			// S-183: platform-admin settings (idle scale-to-zero minutes).
 			r.Get("/admin/settings", s.getAdminSettings)
 			r.Put("/admin/settings", s.putAdminSettings)

@@ -5001,6 +5001,64 @@ func (p *PostgresStore) CreateDriftReport(ctx context.Context, r *domain.DriftRe
 	return &created, nil
 }
 
+// scanDriftReportRows collects drift_reports rows from a pgx Rows
+// iterator; drifted_hosts is stored as a JSONB array.
+func scanDriftReportRows(rows pgx.Rows) ([]*domain.DriftReport, error) {
+	out := make([]*domain.DriftReport, 0, 16)
+	for rows.Next() {
+		var r domain.DriftReport
+		var hostsJSON []byte
+		if err := rows.Scan(&r.ID, &r.ResourceID, &r.HostGroup, &r.Playbook, &r.GitRev, &r.CheckedAt, &hostsJSON, &r.InSync); err != nil {
+			return nil, mapPgErr(err)
+		}
+		if len(hostsJSON) > 0 {
+			if err := json.Unmarshal(hostsJSON, &r.DriftedHosts); err != nil {
+				return nil, err
+			}
+		}
+		if r.DriftedHosts == nil {
+			r.DriftedHosts = []string{}
+		}
+		out = append(out, &r)
+	}
+	return out, rows.Err()
+}
+
+const driftReportColumns = `id, resource_id, host_group, playbook, git_rev, checked_at, drifted_hosts, in_sync`
+
+// ListLatestDriftReports returns the newest row per (resource, host_group)
+// via DISTINCT ON — the S-353 current-status projection.
+func (p *PostgresStore) ListLatestDriftReports(ctx context.Context) ([]*domain.DriftReport, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT DISTINCT ON (resource_id, host_group) `+driftReportColumns+`
+		FROM drift_reports
+		ORDER BY resource_id, host_group, checked_at DESC
+	`)
+	if err != nil {
+		return nil, mapPgErr(err)
+	}
+	defer rows.Close()
+	return scanDriftReportRows(rows)
+}
+
+// ListRecentDriftReports returns the newest-first global history, capped.
+func (p *PostgresStore) ListRecentDriftReports(ctx context.Context, limit int) ([]*domain.DriftReport, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := p.pool.Query(ctx, `
+		SELECT `+driftReportColumns+`
+		FROM drift_reports
+		ORDER BY checked_at DESC, id DESC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, mapPgErr(err)
+	}
+	defer rows.Close()
+	return scanDriftReportRows(rows)
+}
+
 // CountDriftReports implements the digest batch-window probe.
 func (p *PostgresStore) CountDriftReports(ctx context.Context, resourceID string, since time.Time, driftedOnly bool) (int, error) {
 	var n int

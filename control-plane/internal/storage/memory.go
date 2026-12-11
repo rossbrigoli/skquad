@@ -4100,6 +4100,47 @@ func (m *MemoryStore) CreateDriftReport(_ context.Context, r *domain.DriftReport
 	return &out, nil
 }
 
+func (m *MemoryStore) ListLatestDriftReports(_ context.Context) ([]*domain.DriftReport, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	type key struct{ resource, group string }
+	latest := map[key]*domain.DriftReport{}
+	for _, r := range m.driftReports {
+		k := key{r.ResourceID, r.HostGroup}
+		if cur, ok := latest[k]; !ok || cur.CheckedAt.Before(r.CheckedAt) {
+			latest[k] = r
+		}
+	}
+	out := make([]*domain.DriftReport, 0, len(latest))
+	for _, r := range latest {
+		out = append(out, r)
+	}
+	slices.SortFunc(out, func(a, b *domain.DriftReport) int {
+		if c := strings.Compare(a.ResourceID, b.ResourceID); c != 0 {
+			return c
+		}
+		return strings.Compare(a.HostGroup, b.HostGroup)
+	})
+	return out, nil
+}
+
+func (m *MemoryStore) ListRecentDriftReports(_ context.Context, limit int) ([]*domain.DriftReport, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if limit <= 0 {
+		limit = 50
+	}
+	out := make([]*domain.DriftReport, len(m.driftReports))
+	copy(out, m.driftReports)
+	slices.SortFunc(out, func(a, b *domain.DriftReport) int {
+		return b.CheckedAt.Compare(a.CheckedAt)
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 func (m *MemoryStore) CountDriftReports(_ context.Context, resourceID string, since time.Time, driftedOnly bool) (int, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
