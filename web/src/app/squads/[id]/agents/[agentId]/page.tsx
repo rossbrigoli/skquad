@@ -285,7 +285,9 @@ function useRegistryNames(token: string, types: string[]): { names: Map<string, 
   const [done, setDone] = useState(false);
   const key = types.join(",");
   useEffect(() => {
-    if (!token || key === "") {
+    // Empty token is valid in OIDC mode (cookie auth) — same contract
+    // as useApi; gating on token here broke name resolution for SSO users.
+    if (key === "") {
       setNames(new Map());
       setDone(true);
       return;
@@ -322,12 +324,14 @@ function GrantedResourcesSection({
   agentId,
   token,
   onGrantClick,
+  onEdit,
   onRevoke,
 }: Readonly<{
   grants: AgentPermission[];
   agentId: string;
   token: string;
   onGrantClick: () => void;
+  onEdit: (grant: AgentPermission) => void;
   onRevoke: (next: { resource_type: string; resource_id: string }[]) => Promise<void>;
 }>) {
   const types = useMemo(() => Array.from(new Set(grants.map((g) => g.resource_type as string))), [grants]);
@@ -390,6 +394,12 @@ function GrantedResourcesSection({
               </div>
               <div className="entity-side">
                 <span className="entity-meta">{formatRelativeTime(grant.created_at)}</span>
+                {["git", "rest", "api"].includes(grant.resource_type as string) ? (
+                  // S-358: constraints are editable in place — no revoke/regrant dance.
+                  <button type="button" className="btn btn-sm" onClick={() => onEdit(grant)}>
+                    Edit
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="btn btn-sm btn-danger"
@@ -677,7 +687,7 @@ function AgentProfileOverlays(props: {
   readonly deleting: boolean;
   readonly confirmReset: boolean;
   readonly confirmRestart: boolean;
-  readonly granting: boolean;
+  readonly grantModal: { editing: AgentPermission | null } | null;
   readonly previewEffective: boolean;
   readonly onDelete: () => Promise<void>;
   readonly onConfirmReset: () => Promise<void>;
@@ -719,11 +729,12 @@ function AgentProfileOverlays(props: {
           onClose={props.onCloseRestart}
         />
       ) : null}
-      {props.granting ? (
+      {props.grantModal ? (
         <GrantModal
           existing={resourceGrants}
           token={token}
           agentId={agentId}
+          editing={props.grantModal.editing}
           onClose={props.onCloseGranting}
           onGranted={props.onGranted}
         />
@@ -766,7 +777,7 @@ export default function AgentProfilePage() {
   // window.confirm, matching every other destructive action in the app.
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmRestart, setConfirmRestart] = useState(false);
-  const [granting, setGranting] = useState(false);
+  const [grantModal, setGrantModal] = useState<{ editing: AgentPermission | null } | null>(null);
   const [identityBusy, setIdentityBusy] = useState(false);
   const [identityError, setIdentityError] = useState("");
   const [previewEffective, setPreviewEffective] = useState(false);
@@ -904,7 +915,8 @@ export default function AgentProfilePage() {
             activityEntries={agentActivity}
             identityBusy={identityBusy}
             identityError={identityError}
-            onGrantClick={() => setGranting(true)}
+            onGrantClick={() => setGrantModal({ editing: null })}
+            onEditGrant={(g) => setGrantModal({ editing: g })}
             onRevoke={async (next) => {
               await apiPut(`/agents/${agentId}/permissions`, token, next);
               perms.refresh();
@@ -932,7 +944,7 @@ export default function AgentProfilePage() {
           deleting={deleting}
           confirmReset={confirmReset}
           confirmRestart={confirmRestart}
-          granting={granting}
+          grantModal={grantModal}
           previewEffective={previewEffective}
           onDelete={async () => {
             await apiDelete(`/agents/${agentId}`, token);
@@ -949,9 +961,9 @@ export default function AgentProfilePage() {
           onCloseDeleting={() => setDeleting(false)}
           onCloseReset={() => setConfirmReset(false)}
           onCloseRestart={() => setConfirmRestart(false)}
-          onCloseGranting={() => setGranting(false)}
+          onCloseGranting={() => setGrantModal(null)}
           onGranted={() => {
-            setGranting(false);
+            setGrantModal(null);
             perms.refresh();
           }}
           onClosePreview={() => setPreviewEffective(false)}
@@ -1045,6 +1057,7 @@ function AgentConfigPane({
   identityBusy,
   identityError,
   onGrantClick,
+  onEditGrant,
   onRevoke,
   onIdentityAction,
   onPreviewEffective,
@@ -1060,6 +1073,7 @@ function AgentConfigPane({
   readonly identityBusy: boolean;
   readonly identityError: string;
   readonly onGrantClick: () => void;
+  readonly onEditGrant: (grant: AgentPermission) => void;
   readonly onRevoke: (next: { resource_type: string; resource_id: string }[]) => Promise<void>;
   readonly onIdentityAction: () => Promise<void>;
   readonly onPreviewEffective: () => void;
@@ -1338,7 +1352,14 @@ function AgentConfigPane({
         </div>
       ) : null}
 
-      <GrantedResourcesSection grants={grants} agentId={agent.id} token={token} onGrantClick={onGrantClick} onRevoke={onRevoke} />
+      <GrantedResourcesSection
+        grants={grants}
+        agentId={agent.id}
+        token={token}
+        onGrantClick={onGrantClick}
+        onEdit={onEditGrant}
+        onRevoke={onRevoke}
+      />
 
       <RuntimeIdentitySection
         hasIdentity={!!agent.identity_id}
@@ -2133,26 +2154,39 @@ function GrantModal({
   existing,
   agentId,
   token,
+  editing = null,
   onClose,
   onGranted,
 }: {
   readonly existing: AgentPermission[];
   readonly agentId: string;
   readonly token: string;
+  readonly editing?: AgentPermission | null;
   readonly onClose: () => void;
   readonly onGranted: () => void;
 }) {
-  const [typeIdx, setTypeIdx] = useState(0);
-  const [resourceId, setResourceId] = useState("");
+  // S-358: edit mode re-opens the modal with an existing grant's
+  // constraints pre-filled; type and resource are locked.
+  const isEdit = !!editing;
+  const ec = (editing?.constraints ?? {}) as Record<string, unknown>;
+  const editTypeIdx = editing
+    ? GRANTABLE_TYPES.findIndex(
+        (t) => t.type === editing.resource_type || (t.type === "api" && (editing.resource_type as string) === "rest"),
+      )
+    : 0;
+  const [typeIdx, setTypeIdx] = useState(editTypeIdx >= 0 ? editTypeIdx : 0);
+  const [resourceId, setResourceId] = useState(editing?.resource_id ?? "");
   // TG-4: optional grant-level constraints for rest (BYO) resources.
-  const [methods, setMethods] = useState<string[]>([]);
-  const [pathAllow, setPathAllow] = useState("");
-  const [ratePerMin, setRatePerMin] = useState("");
+  const [methods, setMethods] = useState<string[]>(Array.isArray(ec.methods) ? (ec.methods as string[]) : []);
+  const [pathAllow, setPathAllow] = useState(Array.isArray(ec.path_allow) ? (ec.path_allow as string[]).join(", ") : "");
+  const [ratePerMin, setRatePerMin] = useState(typeof ec.rate_per_min === "number" ? String(ec.rate_per_min) : "");
   // S-356: grant-level constraints for git resources (allow_push is an
   // explicit opt-in — policy blocks push unless BOTH ceiling and grant
   // allow it; push_refs_allow narrows the ceiling's ref globs).
-  const [gitAllowPush, setGitAllowPush] = useState(false);
-  const [gitPushRefs, setGitPushRefs] = useState("");
+  const [gitAllowPush, setGitAllowPush] = useState(ec.allow_push === true);
+  const [gitPushRefs, setGitPushRefs] = useState(
+    Array.isArray(ec.push_refs_allow) ? (ec.push_refs_allow as string[]).join(", ") : "",
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const selectedType = GRANTABLE_TYPES[typeIdx];
@@ -2175,30 +2209,49 @@ function GrantModal({
   const hasDraft = Object.keys(draftConstraints).length > 0;
 
   const alreadyGranted = (id: string) =>
-    existing.some((p) => p.resource_type === selectedType.type && p.resource_id === id);
+    isEdit
+      ? false
+      : existing.some((p) => p.resource_type === selectedType.type && p.resource_id === id);
 
   return (
-    <Modal title="Grant resource access" onClose={onClose}>
+    <Modal title={isEdit ? "Edit grant" : "Grant resource access"} onClose={onClose}>
       <ModalForm
         busy={busy}
         error={error}
-        submitLabel="Grant"
+        submitLabel={isEdit ? "Save" : "Grant"}
         submitDisabled={resourceId === ""}
         onCancel={onClose}
         onSubmit={async () => {
           setBusy(true);
           setError("");
           try {
-            const next = [
-              // Preserve existing grants' constraints (TG-2) — the PUT
-              // replaces the whole set, so drop nothing silently.
-              ...existing.map((p) => ({
-                resource_type: p.resource_type,
-                resource_id: p.resource_id,
-                ...(p.constraints && Object.keys(p.constraints as object).length > 0 ? { constraints: p.constraints } : {}),
-              })),
-              { resource_type: selectedType.type, resource_id: resourceId, ...(hasDraft ? { constraints: draftConstraints } : {}) },
-            ];
+            const preserve = (p: AgentPermission) => ({
+              resource_type: p.resource_type,
+              resource_id: p.resource_id,
+              ...(p.constraints && Object.keys(p.constraints as object).length > 0 ? { constraints: p.constraints } : {}),
+            });
+            const isEdited = (p: AgentPermission) =>
+              isEdit &&
+              p.resource_id === editing!.resource_id &&
+              (p.resource_type === selectedType.type || (selectedType.type === "api" && (p.resource_type as string) === "rest"));
+            const next = isEdit
+              ? // S-358: replace ONLY the edited grant's constraints; clearing
+                // every field resets the grant to full-ceiling inheritance.
+                existing.map((p) =>
+                  isEdited(p)
+                    ? {
+                        resource_type: p.resource_type,
+                        resource_id: p.resource_id,
+                        ...(hasDraft ? { constraints: draftConstraints } : {}),
+                      }
+                    : preserve(p),
+                )
+              : [
+                  // Preserve existing grants' constraints (TG-2) — the PUT
+                  // replaces the whole set, so drop nothing silently.
+                  ...existing.map(preserve),
+                  { resource_type: selectedType.type, resource_id: resourceId, ...(hasDraft ? { constraints: draftConstraints } : {}) },
+                ];
             await apiPut(`/agents/${agentId}/permissions`, token, next);
             onGranted();
           } catch (err) {
@@ -2210,6 +2263,7 @@ function GrantModal({
         <label className="field">
           <span>Resource type</span>
           <select
+            disabled={isEdit}
             value={String(typeIdx)}
             onChange={(e) => {
               setTypeIdx(Number(e.target.value));
@@ -2225,7 +2279,7 @@ function GrantModal({
         </label>
         <label className="field">
           <span>Resource</span>
-          <select value={resourceId} onChange={(e) => setResourceId(e.target.value)}>
+          <select disabled={isEdit} value={resourceId} onChange={(e) => setResourceId(e.target.value)}>
             <option value="">— choose one —</option>
             {(resources.data || [])
               .filter((r) => !alreadyGranted(r.id))
