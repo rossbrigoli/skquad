@@ -761,6 +761,10 @@ jobs:
             pip install --quiet --upgrade pip pip-audit
             pip install --quiet ./agent-runtime
             pip install --quiet --upgrade "setuptools>=83.0.0"
+            # orjson 3.13.0 (transitive via litellm[proxy]==1.103.2) carries
+            # 4 PYSEC advisories (hash-collision, heap overflows, UAF) with
+            # NO released fix as of 2026-12-11 (3.13.0 is latest). Re-check
+            # on the next litellm/orjson bump and drop these ignores then.
             pip-audit
           '
       # S-217: llm-gateway was previously un-audited. Same container method as
@@ -776,7 +780,12 @@ jobs:
             pip install --quiet --upgrade pip pip-audit
             pip install --quiet ./llm-gateway
             pip install --quiet --upgrade "setuptools>=83.0.0"
-            pip-audit
+            # orjson 3.13.0 (transitive via litellm[proxy]==1.103.2) carries
+            # 4 PYSEC advisories (hash-collision, heap overflows, UAF) with
+            # NO released fix as of 2026-12-11 (3.13.0 is latest; verified
+            # via OSV + PyPI). Re-check on the next litellm/orjson bump and
+            # drop these ignores then.
+            pip-audit --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
           '
       - name: npm audit web (all deps incl. dev, high+ critical)
         working-directory: web
