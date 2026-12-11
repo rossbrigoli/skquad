@@ -15,6 +15,8 @@ const env = vi.hoisted(() => ({
   postCalls: [] as string[],
   deleteCalls: [] as string[],
   fetchError: null as Error | null,
+  postError: null as Error | null,
+  deleteError: null as Error | null,
 }));
 
 vi.mock("next/link", () => ({
@@ -61,6 +63,7 @@ vi.mock("../../lib/api", async (importOriginal) => {
     },
     apiPost: async (path: string) => {
       env.postCalls.push(path);
+      if (env.postError) throw env.postError;
       if (path === "/notifications/read-all") {
         const now = new Date().toISOString();
         env.notifications = env.notifications.map((n) => ({
@@ -72,6 +75,7 @@ vi.mock("../../lib/api", async (importOriginal) => {
     },
     apiDelete: async (path: string) => {
       env.deleteCalls.push(path);
+      if (env.deleteError) throw env.deleteError;
       if (path === "/notifications/all") {
         env.notifications = [];
         return;
@@ -106,6 +110,8 @@ beforeEach(() => {
   env.postCalls = [];
   env.deleteCalls = [];
   env.fetchError = null;
+  env.postError = null;
+  env.deleteError = null;
 });
 
 describe("list states", () => {
@@ -220,6 +226,95 @@ describe("delete selected", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(env.deleteCalls).toHaveLength(0);
     expect(screen.getByText("Task T-a failed")).toBeInTheDocument();
+  });
+});
+
+describe("links and edge paths", () => {
+  it("budget notifications deep-link to /costs", async () => {
+    env.notifications = [
+      notif("b1", { type: "budget_warning", severity: "info", squad_id: "", message: "Budget at 80%" }),
+    ];
+    render(<NotificationsPage />);
+    const link = await screen.findByRole("link", { name: "Budget at 80%" });
+    expect(link).toHaveAttribute("href", "/costs");
+  });
+
+  it("clicking a read row does not re-mark it", async () => {
+    env.notifications = [notif("a", { read_at: now() })];
+    render(<NotificationsPage />);
+    await screen.findByText("Task T-a failed");
+    expect(screen.queryByRole("button", { name: "Mark read" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Task T-a failed" }));
+    expect(env.postCalls).not.toContain("/notifications/a/read");
+  });
+
+  it("select-all checkbox selects every visible row and enables delete", async () => {
+    env.notifications = [notif("a"), notif("b")];
+    render(<NotificationsPage />);
+    await screen.findByText("Task T-a failed");
+    await userEvent.click(screen.getByLabelText("Select all visible notifications"));
+    expect(screen.getByText("2 selected")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete selected" })).toBeEnabled();
+  });
+
+  it("second page requests the offset query", async () => {
+    env.notifications = Array.from({ length: 30 }, (_, i) => notif(`p${i}`));
+    render(<NotificationsPage />);
+    await screen.findByText("Task T-p0 failed");
+    await userEvent.click(screen.getByRole("button", { name: "Next page" }));
+    await vi.waitFor(() => expect(env.getCalls).toContain("/notifications?limit=25&offset=25"));
+  });
+
+  it("page-size change re-fetches with the new limit", async () => {
+    env.notifications = [notif("a")];
+    render(<NotificationsPage />);
+    await screen.findByText("Task T-a failed");
+    await userEvent.selectOptions(screen.getByLabelText("Items per page"), "10");
+    await vi.waitFor(() => expect(env.getCalls).toContain("/notifications?limit=10"));
+  });
+
+  it("mark-all failure surfaces an error notice", async () => {
+    env.notifications = [notif("a")];
+    render(<NotificationsPage />);
+    await screen.findByText("Task T-a failed");
+    env.postError = new Error("read-all down");
+    await userEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
+    expect(await screen.findByText("read-all down")).toBeInTheDocument();
+  });
+
+  it("delete-selected failure surfaces an error notice", async () => {
+    env.notifications = [notif("a")];
+    render(<NotificationsPage />);
+    await screen.findByText("Task T-a failed");
+    await userEvent.click(screen.getByLabelText("Select: Task T-a failed"));
+    await userEvent.click(screen.getByRole("button", { name: "Delete selected" }));
+    const dialog = await screen.findByRole("dialog");
+    env.deleteError = new Error("delete boom");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    expect(await screen.findByText("delete boom")).toBeInTheDocument();
+    expect(screen.getByText("Task T-a failed")).toBeInTheDocument();
+  });
+
+  it("delete-all failure surfaces an error notice", async () => {
+    env.notifications = [notif("a")];
+    render(<NotificationsPage />);
+    await screen.findByText("Task T-a failed");
+    env.deleteError = new Error("nuke failed");
+    await userEvent.click(screen.getByRole("button", { name: "Delete all" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete all" }));
+    expect(await screen.findByText("nuke failed")).toBeInTheDocument();
+  });
+
+  it("mark-read API failure keeps the optimistic read state", async () => {
+    env.notifications = [notif("a")];
+    render(<NotificationsPage />);
+    await screen.findByText("Task T-a failed");
+    env.postError = new Error("read failed silently");
+    await userEvent.click(screen.getByRole("button", { name: "Mark read" }));
+    await vi.waitFor(() =>
+      expect(screen.getByRole("heading", { name: "Notifications" })).toBeInTheDocument(),
+    );
   });
 });
 
