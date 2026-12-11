@@ -93,3 +93,47 @@ describe("scheduledJobsIsEmpty", () => {
     expect(scheduledJobsIsEmpty({ jobs: [job()] })).toBe(false);
   });
 });
+
+// Coverage completion (post-merge gate): exercise the API wrappers as
+// passthroughs (paths + verbs) and the remaining label branches.
+import { vi } from "vitest";
+import * as api from "./api";
+
+vi.mock("./api", () => ({
+  apiGet: vi.fn(async () => ({ jobs: [] })),
+  apiPost: vi.fn(async () => ({ ok: true })),
+  apiDelete: vi.fn(async () => undefined),
+}));
+
+describe("api wrappers", () => {
+  it("hits the documented user-auth paths", async () => {
+    await lib.listScheduledJobs("tok", "ag-1");
+    expect(api.apiGet).toHaveBeenCalledWith("/agents/ag-1/scheduled-jobs", "tok");
+    await lib.pauseScheduledJob("tok", "ag-1", "j1");
+    expect(api.apiPost).toHaveBeenCalledWith("/agents/ag-1/scheduled-jobs/j1/pause", "tok", {});
+    await lib.resumeScheduledJob("tok", "ag-1", "j1");
+    expect(api.apiPost).toHaveBeenCalledWith("/agents/ag-1/scheduled-jobs/j1/resume", "tok", {});
+    await lib.deleteScheduledJob("tok", "ag-1", "j1");
+    expect(api.apiDelete).toHaveBeenCalledWith("/agents/ag-1/scheduled-jobs/j1", "tok");
+  });
+});
+
+import * as lib from "./scheduledJobs";
+
+describe("scheduleLabel branches", () => {
+  it("keeps UTC cron bare and non-UTC cron annotated", () => {
+    expect(
+      lib.scheduleLabel(job({ schedule_kind: "cron", schedule_spec: { expression: "0 9 * * 1-5", timezone: "UTC" } })),
+    ).toBe("cron · 0 9 * * 1-5");
+    expect(
+      lib.scheduleLabel(job({ schedule_kind: "cron", schedule_spec: { expression: "0 9 * * 1-5", timezone: "Australia/Adelaide" } })),
+    ).toBe("cron · 0 9 * * 1-5 (Australia/Adelaide)");
+  });
+
+  it("falls back for missing spec pieces and unknown kinds", () => {
+    expect(lib.scheduleLabel(job({ schedule_kind: "at", schedule_spec: {} }))).toBe("one-shot");
+    expect(lib.scheduleLabel(job({ schedule_kind: "at", schedule_spec: { at: "not-a-date" } }))).toContain("not-a-date");
+    expect(lib.scheduleLabel(job({ schedule_kind: "every", schedule_spec: {} }))).toBe("every 0s");
+    expect(lib.scheduleLabel(job({ schedule_kind: "weird" as ScheduledJob["schedule_kind"] }))).toBe("weird");
+  });
+});
