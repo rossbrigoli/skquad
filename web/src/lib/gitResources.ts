@@ -24,8 +24,49 @@ export type GitEndpointConfig = {
 export type GitCeiling = {
   repos_allow?: string[];
   allow_push?: boolean;
+  // S-356: ref-level push policy (glob patterns on git refs). Lives on
+  // the ceiling AND may be narrowed per grant; the tool-gateway enforces
+  // it against the command section of every receive-pack.
+  push_refs_allow?: string[];
   rate_per_min?: number;
 };
+
+// S-356: grant-level git constraints — a NARROWING subset of the ceiling
+// (control-plane egresspolicy.ValidateGrant rejects anything wider).
+// Absent keys mean "inherit the ceiling"; allow_push must be explicitly
+// true for the agent to push at all (both ceiling AND grant must allow).
+export type GitGrantConstraints = {
+  allow_push?: boolean;
+  push_refs_allow?: string[];
+};
+
+// gitGrantConstraintsLabel renders a git grant's constraints for the
+// grants list. Returns "" when the grant carries no constraints (the
+// caller hides the label then).
+export function gitGrantConstraintsLabel(constraints: unknown): string {
+  if (!constraints || typeof constraints !== "object" || Array.isArray(constraints)) return "";
+  const c = constraints as Record<string, unknown>;
+  const bits: string[] = [];
+  if (c.allow_push === true) {
+    const refs = Array.isArray(c.push_refs_allow) ? (c.push_refs_allow as string[]) : [];
+    bits.push(refs.length > 0 ? `push allowed (refs: ${refs.join(", ")})` : "push allowed");
+  } else if (c.allow_push === false) {
+    bits.push("push blocked");
+  }
+  return bits.join(" · ");
+}
+
+// buildGitGrantConstraints folds the GrantModal's git controls into the
+// payload. Returns undefined when nothing was set — an empty constraints
+// object must NOT be sent, it would overwrite narrowing semantics with
+// a redundant (though equivalent) explicit-empty grant.
+export function buildGitGrantConstraints(allowPush: boolean, pushRefsAllow: string): GitGrantConstraints | undefined {
+  const out: GitGrantConstraints = {};
+  if (allowPush) out.allow_push = true;
+  const refs = splitList(pushRefsAllow);
+  if (refs.length > 0) out.push_refs_allow = refs;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
 
 import { meteringPayload, validateMeteringFields } from "./meteringFields";
 
