@@ -107,11 +107,6 @@ jobs:
             context: .
             dockerfile: tool-gateway/Dockerfile
             image: skquad-tool-gateway
-          # MIG-8: build service (standalone module, no ../shared replace).
-          - component: build-service
-            context: build-service
-            dockerfile: build-service/Dockerfile
-            image: skquad-build-service
           # GP-1: gitops service (standalone module, no ../shared replace).
           - component: gitops-service
             context: gitops-service

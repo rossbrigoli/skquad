@@ -206,7 +206,7 @@ the git gateway. The moment a check needs dependencies, PUSH and let CI
 run it: CI green is the merge gate, in-pod green proves nothing. Never
 run long builds or test suites as background processes in your pod: it
 scales to zero between wakes and the run dies with the lease; anything
-over ~5 minutes belongs to CI or build-service. After pushing, watch CI
+over ~5 minutes belongs to CI. After pushing, watch CI
 with `wait_for` (zero-token platform polling) or a short in-turn poll
 via `github-rest`; branch on `conclusion`, fix, push, repeat until
 green, then merge per policy. Details: repo docs `ci-offload.md`.

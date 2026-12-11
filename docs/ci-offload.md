@@ -32,10 +32,10 @@ Rules of thumb:
 2. **The full matrix is CI-only by construction** (see load test below):
    pods have no artifact-registry egress, so anything that resolves
    dependencies cannot run in-pod at all. Plan for push-early, CI-verifies.
-3. **Anything expected to exceed ~5 minutes goes to CI or build-service —
-   never a background `process` in the pod.** The pod may scale to zero
-   mid-run and the lease dies with it; a CI job or a build-service job is
-   durable, observable, and leaves an artifact.
+3. **Anything expected to exceed ~5 minutes goes to CI — never a
+   background `process` in the pod.** The pod may scale to zero
+   mid-run and the lease dies with it; a CI job is durable, observable,
+   and leaves an artifact.
 
 ## CI visibility from the pod
 
