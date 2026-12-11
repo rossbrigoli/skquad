@@ -16,6 +16,7 @@ import { AuthGate } from "../../../../components/AuthGate";
 import { ResourceRegistryPanel } from "../../../../components/ResourceRegistryPanel";
 import { RestResourcePanel } from "../../../../components/RestResourcePanel";
 import { GitResourcePanel } from "../../../../components/GitResourcePanel";
+import { SshResourcePanel } from "../../../../components/SshResourcePanel";
 import { useAuth } from "../../../../lib/auth";
 import { isPlatformAdmin } from "../../../../lib/aimodels";
 import { findResourceCategory } from "../../../../lib/resourceCategories";
@@ -51,6 +52,19 @@ export default function ResourceCategoryPage() {
       <AuthGate>
         <AppShell>
           <GitResourcePanel isAdmin={isAdmin} />
+        </AppShell>
+      </AuthGate>
+    );
+  }
+
+  // S-349 (UI-2): the "ssh" category is the BYO terminal surface —
+  // ssh_user/known_hosts/auth-mode registration (write-only static-key
+  // custody, CA mode carries no secret) plus the host/command ceiling.
+  if (category.key === "ssh") {
+    return (
+      <AuthGate>
+        <AppShell>
+          <SshResourcePanel isAdmin={isAdmin} />
         </AppShell>
       </AuthGate>
     );

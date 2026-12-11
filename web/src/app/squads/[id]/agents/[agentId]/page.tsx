@@ -92,6 +92,7 @@ import {
 import { foldRestConstraints, grantConstraintsLabel, restCeilingSummary, splitList, type RestCeiling } from "../../../../../lib/restResources";
 import { RestAgentCredential } from "../../../../../components/RestAgentCredential";
 import { GitAgentCredential } from "../../../../../components/GitAgentCredential";
+import { SshAgentCredential } from "../../../../../components/SshAgentCredential";
 
 const GRANTABLE_TYPES: { type: ResourceType; path: string; label: string }[] = [
   { type: "skill", path: "skills", label: "Skills" },
@@ -302,6 +303,11 @@ function GrantedResourcesSection({
                   // TG-4b: same own-vs-default custody for git grants
                   // (bearer PAT, skquad-git- Secret prefix).
                   <GitAgentCredential resourceId={grant.resource_id} agentId={agentId} token={token} />
+                ) : null}
+                {grant.resource_type === ("ssh" as string) ? (
+                  // S-349: own-vs-default static-key custody for ssh
+                  // grants (CA-mode resources report the default only).
+                  <SshAgentCredential resourceId={grant.resource_id} agentId={agentId} token={token} />
                 ) : null}
               </div>
               <div className="entity-side">
