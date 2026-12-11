@@ -1003,6 +1003,61 @@ describe("configuration tab", () => {
     expect(env.puts[0].body).toEqual([{ resource_type: "git", resource_id: "git2" }]);
   });
 
+  // S-358: existing grants get an in-place Edit for their constraints.
+  it("edit button reopens the modal locked to the grant and saves new constraints", async () => {
+    env.registry = [
+      { id: "git1", type: "git", name: "Skquad Repo", status: "active", policy_ceiling: { repos_allow: ["a/*"], allow_push: true } },
+    ];
+    env.perms = [
+      { id: "g1", agent_id: "ag1", resource_type: "git", resource_id: "git1", created_at: new Date().toISOString() },
+      { id: "g2", agent_id: "ag1", resource_type: "tool", resource_id: "tl1", created_at: new Date().toISOString() },
+    ];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    // Only the git row carries Edit; the tool row does not.
+    expect(screen.getAllByRole("button", { name: "Edit" })).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("Edit grant")).toBeInTheDocument();
+    // Type and resource are locked to the grant being edited.
+    expect(within(dialog).getByLabelText("Resource type")).toBeDisabled();
+    expect(within(dialog).getByLabelText("Resource")).toBeDisabled();
+    await userEvent.click(within(dialog).getByLabelText("Allow push"));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(env.puts.length).toBe(1));
+    // Edited entry carries the new constraints; the tool grant is preserved as-is.
+    expect(env.puts[0].body).toEqual([
+      { resource_type: "git", resource_id: "git1", constraints: { allow_push: true } },
+      { resource_type: "tool", resource_id: "tl1" },
+    ]);
+  });
+
+  it("clearing allow push in edit mode resets the grant to ceiling inheritance", async () => {
+    env.registry = [
+      { id: "git1", type: "git", name: "Skquad Repo", status: "active", policy_ceiling: { repos_allow: ["a/*"], allow_push: true } },
+    ];
+    env.perms = [
+      {
+        id: "g1",
+        agent_id: "ag1",
+        resource_type: "git",
+        resource_id: "git1",
+        created_at: new Date().toISOString(),
+        constraints: { allow_push: true },
+      },
+    ];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const dialog = screen.getByRole("dialog");
+    const checkbox = within(dialog).getByLabelText("Allow push");
+    expect(checkbox).toBeChecked();
+    await userEvent.click(checkbox);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(env.puts.length).toBe(1));
+    expect(env.puts[0].body).toEqual([{ resource_type: "git", resource_id: "git1" }]);
+  });
+
   // S-357: grant rows lead with the resource name; GUIDs are hidden once resolved.
   it("grant rows resolve resource names and drop the GUID", async () => {
     env.registry = [
