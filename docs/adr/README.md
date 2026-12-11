@@ -28,6 +28,7 @@ the format: **Context → Decision → Consequences → Alternatives Considered*
 | [0018](0018-host-shell-not-a-capability.md) | The Host Shell Is Not a Capability — Boundary of Agent Translation | Accepted |
 | [0018](0018-agent-flavors.md) | Agent Flavors Are Named, Admin-Allowlisted Toolchain Profiles | Accepted |
 | [0019](0019-cd-tool-agnostic-deploy-path.md) | The Deploy Path Is CD-Tool-Agnostic — gitops-service Retired | Accepted |
+| [0020](0020-build-service-retired.md) | build-service Retired — Image Builds Belong to Client CI | Accepted |
 
 > **ADR-0010 drill (2026-09-25, S-114):** live fallback drill confirmed
 > primary→fallback failover and metering (`model_used`), and confirmed the L1

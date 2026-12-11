@@ -38,14 +38,6 @@ updates:
         patterns:
           - "*"
   - package-ecosystem: gomod
-    directory: /build-service
-    schedule:
-      interval: weekly
-    groups:
-      go:
-        patterns:
-          - "*"
-  - package-ecosystem: gomod
     directory: /k8s-mcp
     schedule:
       interval: weekly
