@@ -906,6 +906,14 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 			r.Get("/agents/{agentID}/inbox", s.getAgentInbox)
 			r.Post("/agents/{agentID}/messages/{messageID}/replay", s.replayAgentDeadMessage)
 
+			// S-348 (UI-1): scheduled-jobs (cron) observability + management
+			// for the agent detail screen (squad owner or platform_admin,
+			// enforced in-handler — same rule as the inbox screen).
+			r.Get("/agents/{agentID}/scheduled-jobs", s.listAgentScheduledJobs)
+			r.Post("/agents/{agentID}/scheduled-jobs/{jobID}/pause", s.pauseAgentScheduledJob)
+			r.Post("/agents/{agentID}/scheduled-jobs/{jobID}/resume", s.resumeAgentScheduledJob)
+			r.Delete("/agents/{agentID}/scheduled-jobs/{jobID}", s.deleteAgentScheduledJob)
+
 			// S-174: platform-admin dead-letter screen (list / replay any /
 			// prune any).
 			r.Get("/admin/dead-letters", s.listAdminDeadLetters)
