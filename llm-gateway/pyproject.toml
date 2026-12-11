@@ -6,7 +6,7 @@ requires-python = ">=3.11"
 dependencies = [
     # Pinned exactly for deterministic rebuilds (S-220): matches the tested
     # version running live as of 2026-10-04. Bump deliberately, not by accident.
-    "litellm[proxy]==1.103.2",
+    "litellm[proxy]==1.112.3",
     "prisma>=0.15",
     "psycopg[binary]>=3.1",
 ]
