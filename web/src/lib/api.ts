@@ -292,6 +292,13 @@ export type RegistryResource = {
   metered?: boolean;
   price_per_call?: number | null;
   currency?: string;
+  // S-352 / TG-5 slice B2b: MCP enumeration + drift surface (mcp
+  // resources only). tools_snapshot is the gateway-enumerated tool
+  // array; drift is the computed review view (pending tool names).
+  tools_snapshot?: unknown;
+  tools_hash?: string;
+  tools_enumerated_at?: string;
+  drift?: unknown;
 };
 
 export type AgentPermission = {

@@ -15,6 +15,7 @@ describe("resourceCategories (S-204 follow-up)", () => {
       "apis",
       "git",
       "ssh",
+      "mcp",
       "knowledge-bases",
       "project-workspaces",
     ]);

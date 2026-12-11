@@ -22,6 +22,7 @@ export const RESOURCE_CATEGORIES: readonly ResourceCategory[] = [
   { key: "apis", label: "APIs", description: "External API resources agents may be granted." },
   { key: "git", label: "Git repos", description: "BYO git hosts with repo-scoped, credential-governed access." },
   { key: "ssh", label: "SSH hosts", description: "BYO ssh hosts — governed diagnostics via the terminal-service." },
+  { key: "mcp", label: "MCP servers", description: "Registered MCP servers — enumerate and approve their tools before agents can call them." },
   { key: "knowledge-bases", label: "Knowledge bases", description: "Curated knowledge agents can search." },
   { key: "project-workspaces", label: "Project workspaces", description: "Workspace resources scoped to projects." },
 ];
