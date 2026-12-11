@@ -27,9 +27,13 @@ import {
   type PlatformSettingsCurrent,
   type PlatformSettingsFormValues,
   diffPlatformSettings,
+  formatGatewayKeysResult,
+  formatGatewayModelsResult,
   formFromPlatformSettings,
   hasPlatformSettingsChanges,
   loadPlatformSettings,
+  reconcileGatewayKeys,
+  reconcileGatewayModels,
   savePlatformSettingsChanges,
 } from "../lib/platformSettings";
 
@@ -90,6 +94,11 @@ export function PlatformSettingsTab() {
   const [saving, setSaving] = useState(false);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
+  // S-351: gateway reconcile buttons keep their own note/error lane so
+  // a reconcile result never collides with the Save form's messages.
+  const [reconciling, setReconciling] = useState<"keys" | "models" | null>(null);
+  const [gwNote, setGwNote] = useState("");
+  const [gwError, setGwError] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -156,6 +165,26 @@ export function PlatformSettingsTab() {
       setError(err instanceof ApiError ? `Save failed: ${err.message}` : "Save failed.");
     } finally {
       setSaving(false);
+    }
+  }
+
+  // runReconcile drives the S-351 gateway convergence buttons. Both
+  // endpoints are idempotent; the formatted summary (or the ApiError
+  // detail) is rendered inline in the card.
+  async function runReconcile(which: "keys" | "models") {
+    setReconciling(which);
+    setGwNote("");
+    setGwError("");
+    try {
+      const message =
+        which === "keys"
+          ? formatGatewayKeysResult(await reconcileGatewayKeys(authedToken))
+          : formatGatewayModelsResult(await reconcileGatewayModels(authedToken));
+      setGwNote(message);
+    } catch (err) {
+      setGwError(err instanceof ApiError ? `Reconcile failed: ${err.message}` : "Reconcile failed.");
+    } finally {
+      setReconciling(null);
     }
   }
 
@@ -266,6 +295,44 @@ export function PlatformSettingsTab() {
             {current.agentResources.memory_limit} memory.
           </p>
         ) : null}
+      </div>
+
+      <div className="card" style={{ marginBottom: "var(--space-4, 16px)" }}>
+        <h3>Gateway convergence</h3>
+        <p className="field-hint">
+          Repair drift between skquad's state and the LLM gateway. Reconcile keys converges every
+          agent's gateway virtual key with its current grants; reconcile models registers active
+          models missing from the gateway and re-keys stale credentials. Both are idempotent and safe
+          to re-run.
+        </p>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={reconciling !== null}
+            onClick={() => {
+              void runReconcile("keys");
+            }}
+          >
+            {reconciling === "keys" ? "Reconciling…" : "Reconcile gateway keys"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={reconciling !== null}
+            onClick={() => {
+              void runReconcile("models");
+            }}
+          >
+            {reconciling === "models" ? "Reconciling…" : "Reconcile gateway models"}
+          </button>
+        </div>
+        {gwError ? (
+          <p className="notice error" role="alert">
+            {gwError}
+          </p>
+        ) : null}
+        {gwNote ? <p className="field-hint">{gwNote}</p> : null}
       </div>
 
       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>

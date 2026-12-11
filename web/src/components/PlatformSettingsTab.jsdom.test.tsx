@@ -25,6 +25,10 @@ const env = vi.hoisted(() => {
     loadError: null as Error | null,
     putCalls: [] as { path: string; token: string; body: unknown }[],
     putError: null as Error | null,
+    postCalls: [] as { path: string; token: string; body: unknown }[],
+    postResponse: null as Record<string, unknown> | null,
+    postError: null as Error | null,
+    postGate: null as Promise<void> | null,
     FakeApiError,
   };
 });
@@ -48,6 +52,12 @@ vi.mock("../lib/api", () => ({
     if (env.putError) throw env.putError;
     return body;
   },
+  apiPost: async (path: string, token: string, body: unknown) => {
+    env.postCalls.push({ path, token, body });
+    if (env.postGate) await env.postGate;
+    if (env.postError) throw env.postError;
+    return env.postResponse ?? {};
+  },
 }));
 
 import { PlatformSettingsTab } from "./PlatformSettingsTab";
@@ -59,6 +69,10 @@ beforeEach(() => {
   env.loadError = null;
   env.putCalls = [];
   env.putError = null;
+  env.postCalls = [];
+  env.postResponse = null;
+  env.postError = null;
+  env.postGate = null;
 });
 
 async function mount() {
@@ -281,5 +295,84 @@ describe("PlatformSettingsTab agent pod resources", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Memory request is required.");
     expect(env.putCalls).toHaveLength(0);
+  });
+});
+
+// S-351: gateway convergence buttons — wire contract (POST path + token),
+// success summaries, failure alerts, and in-flight disabled state.
+describe("PlatformSettingsTab gateway reconcile", () => {
+  it("keys button POSTs the keys endpoint with the token and renders the summary", async () => {
+    env.postResponse = { checked: 4, provisioned: 1, updated: 2, revoked: 0, adopted: 0, none: 1, errors: 0 };
+    await mount();
+    await userEvent.click(screen.getByRole("button", { name: "Reconcile gateway keys" }));
+    await vi.waitFor(() => expect(env.postCalls).toHaveLength(1));
+    expect(env.postCalls[0].path).toBe("/admin/gateway/keys/reconcile");
+    expect(env.postCalls[0].token).toBe("tok");
+    expect(
+      await screen.findByText("Gateway keys: checked 4 agent(s) — 1 provisioned, 2 updated, 0 revoked, 0 adopted, 1 unchanged."),
+    ).toBeInTheDocument();
+  });
+
+  it("keys result surfaces per-agent failures", async () => {
+    env.postResponse = { checked: 2, errors: 1, failures: [{ agent_id: "agent-9", error: "gateway 502" }] };
+    await mount();
+    await userEvent.click(screen.getByRole("button", { name: "Reconcile gateway keys" }));
+    expect(await screen.findByText(/1 failure\(s\): agent-9: gateway 502/)).toBeInTheDocument();
+  });
+
+  it("keys reconcile ApiError surfaces a role=alert with the detail", async () => {
+    env.postError = new FakeApiError(500, "keys exploded");
+    await mount();
+    await userEvent.click(screen.getByRole("button", { name: "Reconcile gateway keys" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Reconcile failed: keys exploded");
+  });
+
+  it("models button POSTs the models endpoint and renders the summary", async () => {
+    env.postResponse = { registered: ["llama"], already_present: ["gpt"], rekeyed: [], failed: [], extras: [] };
+    await mount();
+    await userEvent.click(screen.getByRole("button", { name: "Reconcile gateway models" }));
+    await vi.waitFor(() => expect(env.postCalls).toHaveLength(1));
+    expect(env.postCalls[0].path).toBe("/admin/gateway/models/reconcile");
+    expect(env.postCalls[0].token).toBe("tok");
+    expect(await screen.findByText("Gateway models: 1 registered, 0 re-keyed, 1 already present.")).toBeInTheDocument();
+  });
+
+  it("models result surfaces failures and extras", async () => {
+    env.postResponse = {
+      registered: [],
+      rekeyed: ["a"],
+      already_present: [],
+      failed: [{ model: "b", error: "no provider" }],
+      extras: [{ model_name: "ghost", deployment_id: "d1" }],
+    };
+    await mount();
+    await userEvent.click(screen.getByRole("button", { name: "Reconcile gateway models" }));
+    expect(await screen.findByText(/1 failure\(s\): b: no provider/)).toBeInTheDocument();
+    expect(screen.getByText(/1 extra gateway deployment\(s\) left as-is: ghost\./)).toBeInTheDocument();
+  });
+
+  it("models reconcile ApiError (gateway_unavailable) surfaces the detail", async () => {
+    env.postError = new FakeApiError(503, "LLM gateway is not configured; model reconcile is unavailable");
+    await mount();
+    await userEvent.click(screen.getByRole("button", { name: "Reconcile gateway models" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Reconcile failed: LLM gateway is not configured");
+  });
+
+  it("both buttons disable while a reconcile is in flight", async () => {
+    let release!: () => void;
+    env.postGate = new Promise<void>((res) => {
+      release = res;
+    });
+    await mount();
+    await userEvent.click(screen.getByRole("button", { name: "Reconcile gateway keys" }));
+    await vi.waitFor(() => expect(env.postCalls).toHaveLength(1));
+    expect(screen.getByRole("button", { name: "Reconciling…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reconcile gateway models" })).toBeDisabled();
+    release();
+    await vi.waitFor(() =>
+      expect(screen.getByRole("button", { name: "Reconcile gateway keys" })).not.toBeDisabled(),
+    );
   });
 });
