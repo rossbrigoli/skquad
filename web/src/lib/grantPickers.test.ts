@@ -26,6 +26,12 @@ vi.mock("./api", () => ({
       ];
     }
     if (path === "/registry/git") return null; // null body ⇒ [] fallback
+    if (path === "/registry/ssh") {
+      // S-349: ssh resources must flow into the grant picker.
+      return [
+        { id: "ssh1", name: "prod-hosts", type: "ssh", status: "active" },
+      ];
+    }
     if (path === "/registry/skills") return []; // empty category
     throw new Error(`unexpected path ${path}`);
   },
@@ -49,6 +55,13 @@ describe("fetchGrantResourceOptions", () => {
     const opts = await fetchGrantResourceOptions("tok");
     expect(opts.some((o) => o.id === "t1")).toBe(true);
     expect(opts.some((o) => o.id === "g1")).toBe(false); // null body ⇒ no rows
+  });
+
+  it("includes ssh resources under the SSH hosts category (S-349)", async () => {
+    expect(calls).toContain("/registry/ssh");
+    const opts = await fetchGrantResourceOptions("tok");
+    const ssh1 = opts.find((o) => o.id === "ssh1");
+    expect(ssh1).toMatchObject({ name: "prod-hosts", category: "SSH hosts" });
   });
 });
 

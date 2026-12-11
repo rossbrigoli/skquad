@@ -251,7 +251,7 @@ export type AppNotification = {
   created_at: string;
 };
 
-export type ResourceType = "ai_provider" | "skill" | "tool" | "api" | "knowledge_base" | "project_workspace" | "git";
+export type ResourceType = "ai_provider" | "skill" | "tool" | "api" | "knowledge_base" | "project_workspace" | "git" | "ssh";
 
 export type AIProvider = {
   id: string;

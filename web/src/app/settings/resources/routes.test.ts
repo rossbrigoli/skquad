@@ -46,6 +46,14 @@ describe("Tool config page back-link (S-204 follow-up)", () => {
   });
 });
 
+describe("Resource category page (S-349 follow-up)", () => {
+  it("routes the ssh category to the purpose-built SshResourcePanel", () => {
+    expect(categorySource).toContain("SshResourcePanel");
+    expect(categorySource).toContain('category.key === "ssh"');
+    expect(categorySource).toContain("<SshResourcePanel isAdmin={isAdmin} />");
+  });
+});
+
 describe("Resource category page (S-204 follow-up)", () => {
   it("validates the type against the catalog and 404s unknown types", () => {
     expect(categorySource).toContain("findResourceCategory");
