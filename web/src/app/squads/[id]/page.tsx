@@ -11,6 +11,7 @@ import { AuthGate } from "../../../components/AuthGate";
 import { AppShell } from "../../../components/AppShell";
 import { MetricTile } from "../../../components/MetricTile";
 import { StatusChip } from "../../../components/StatusChip";
+import { WakeLatencyPanel } from "../../../components/WakeLatencyPanel";
 import { useApi } from "../../../lib/useApi";
 import { useAuth } from "../../../lib/auth";
 import { apiPost } from "../../../lib/api";
@@ -140,6 +141,10 @@ export default function SquadCockpitPage() {
           </div>
           <AgentTilesGrid agents={agentItems} />
         </section>
+
+        {/* S-354: wake-latency SLO surface (owner/admin data; the panel
+            degrades to a quiet note for other members). */}
+        <WakeLatencyPanel squadId={squadId} agentName={agentName} />
 
         <Collapsible id="squad-recent-activity" title="Recent activity">
           <ActivityFeed
