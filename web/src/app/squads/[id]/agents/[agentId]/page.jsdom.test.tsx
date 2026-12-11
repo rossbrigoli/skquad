@@ -933,6 +933,72 @@ describe("configuration tab", () => {
     ]);
   });
 
+  // S-356: git grants carry allow_push / push_refs_allow constraints.
+  it("git grant rows show the constraints label", async () => {
+    env.perms = [
+      {
+        id: "g1",
+        agent_id: "ag1",
+        resource_type: "git",
+        resource_id: "git1",
+        created_at: new Date().toISOString(),
+        constraints: { allow_push: true, push_refs_allow: ["refs/heads/feat/**"] },
+      },
+    ];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    expect(screen.getByText(/constraints: push allowed \(refs: refs\/heads\/feat\/\*\*\)/)).toBeInTheDocument();
+  });
+
+  it("grant modal git branch builds allow_push + refs constraints into the PUT", async () => {
+    env.registry = [
+      {
+        id: "git1",
+        type: "git",
+        name: "Skquad Project Git Repo",
+        status: "active",
+        policy_ceiling: { repos_allow: ["rossbrigoli/skquad"], allow_push: true, push_refs_allow: ["refs/heads/feat/**"] },
+      },
+    ];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
+    const dialog = screen.getByRole("dialog");
+    const typeSel = within(dialog).getByLabelText("Resource type");
+    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "Git repos" }));
+    const resSel = within(dialog).getByLabelText("Resource");
+    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "Skquad Project Git Repo" }));
+    expect(within(dialog).getByText(/Resource ceiling: repos: rossbrigoli\/skquad · push: allowed/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByLabelText("Allow push"));
+    await userEvent.type(within(dialog).getByLabelText(/Push refs allow-list/), "refs/heads/feat/**");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
+    await vi.waitFor(() => expect(env.puts.length).toBe(1));
+    expect(env.puts[0].body).toEqual([
+      { resource_type: "git", resource_id: "git1", constraints: { allow_push: true, push_refs_allow: ["refs/heads/feat/**"] } },
+    ]);
+  });
+
+  it("grant modal git branch blocks push when the ceiling forbids it", async () => {
+    env.registry = [
+      { id: "git2", type: "git", name: "ReadOnly Repo", status: "active", policy_ceiling: { repos_allow: ["acme/*"], allow_push: false } },
+    ];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
+    const dialog = screen.getByRole("dialog");
+    const typeSel = within(dialog).getByLabelText("Resource type");
+    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "Git repos" }));
+    const resSel = within(dialog).getByLabelText("Resource");
+    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "ReadOnly Repo" }));
+    const checkbox = within(dialog).getByLabelText("Allow push");
+    expect(checkbox).toBeDisabled();
+    expect(within(dialog).getByText(/ceiling blocks push/)).toBeInTheDocument();
+    // Grant without constraints → plain grant entry, push stays blocked.
+    await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
+    await vi.waitFor(() => expect(env.puts.length).toBe(1));
+    expect(env.puts[0].body).toEqual([{ resource_type: "git", resource_id: "git2" }]);
+  });
+
   it("provisions a missing identity", async () => {
     env.agents = [agent({ identity_id: undefined })];
     render(<AgentProfilePage />);

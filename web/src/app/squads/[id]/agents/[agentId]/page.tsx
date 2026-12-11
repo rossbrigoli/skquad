@@ -91,6 +91,7 @@ import {
   withCurrentOption,
 } from "../../../../../lib/agentLlm";
 import { foldRestConstraints, grantConstraintsLabel, restCeilingSummary, splitList, type RestCeiling } from "../../../../../lib/restResources";
+import { buildGitGrantConstraints, gitCeilingSummary, gitGrantConstraintsLabel, type GitCeiling, type GitGrantConstraints } from "../../../../../lib/gitResources";
 import { RestAgentCredential } from "../../../../../components/RestAgentCredential";
 import { GitAgentCredential } from "../../../../../components/GitAgentCredential";
 import { SshAgentCredential } from "../../../../../components/SshAgentCredential";
@@ -294,6 +295,10 @@ function GrantedResourcesSection({
                 <span className="entity-meta mono">{grant.resource_id.slice(0, 12)}</span>
                 {grantConstraintsLabel(grant.constraints) ? (
                   <span className="entity-meta">narrowing: {grantConstraintsLabel(grant.constraints)}</span>
+                ) : null}
+                {grant.resource_type === ("git" as string) && gitGrantConstraintsLabel(grant.constraints) ? (
+                  // S-356: git grants narrow via allow_push / push_refs_allow.
+                  <span className="entity-meta">constraints: {gitGrantConstraintsLabel(grant.constraints)}</span>
                 ) : null}
                 {["api", "rest"].includes(grant.resource_type as string) ? (
                   // TG-4c (S-259): own-vs-default credential per agent.
@@ -2071,22 +2076,30 @@ function GrantModal({
   const [methods, setMethods] = useState<string[]>([]);
   const [pathAllow, setPathAllow] = useState("");
   const [ratePerMin, setRatePerMin] = useState("");
+  // S-356: grant-level constraints for git resources (allow_push is an
+  // explicit opt-in — policy blocks push unless BOTH ceiling and grant
+  // allow it; push_refs_allow narrows the ceiling's ref globs).
+  const [gitAllowPush, setGitAllowPush] = useState(false);
+  const [gitPushRefs, setGitPushRefs] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const selectedType = GRANTABLE_TYPES[typeIdx];
   const resources = useApi<RegistryResource[]>(`/registry/${selectedType.path}`, 0);
   const selectedResource = (resources.data || []).find((r) => r.id === resourceId);
   const ceiling = (selectedResource?.policy_ceiling ?? undefined) as RestCeiling | undefined;
+  const gitCeiling = (selectedResource?.policy_ceiling ?? undefined) as GitCeiling | undefined;
   const isRest = selectedType.type === "api";
+  const isGit = selectedType.type === "git";
 
   function toggleGrantMethod(m: string) {
     setMethods((prev) => (prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m]));
   }
 
-  const draftConstraints: RestCeiling = {};
+  const draftConstraints: RestCeiling & GitGrantConstraints = {};
   if (isRest && methods.length > 0) draftConstraints.methods = methods;
   if (isRest && splitList(pathAllow).length > 0) draftConstraints.path_allow = splitList(pathAllow);
   if (isRest && ratePerMin.trim() !== "" && Number(ratePerMin) > 0) draftConstraints.rate_per_min = Number(ratePerMin);
+  if (isGit) Object.assign(draftConstraints, buildGitGrantConstraints(gitAllowPush, gitPushRefs) ?? {});
   const hasDraft = Object.keys(draftConstraints).length > 0;
 
   const alreadyGranted = (id: string) =>
@@ -2188,6 +2201,39 @@ function GrantModal({
               <div className="notice">Effective for this agent: {restCeilingSummary(foldRestConstraints(ceiling, draftConstraints))}</div>
             ) : (
               <div className="notice">No grant narrowing — agent gets the full resource ceiling.</div>
+            )}
+          </>
+        ) : null}
+        {isGit && selectedResource ? (
+          <>
+            <div className="notice">Resource ceiling: {gitCeilingSummary(gitCeiling)}</div>
+            <div className="field">
+              <label className="field-checkbox">
+                <input
+                  type="checkbox"
+                  checked={gitAllowPush}
+                  disabled={gitCeiling?.allow_push !== true}
+                  onChange={(e) => setGitAllowPush(e.target.checked)}
+                />{" "}
+                Allow push
+              </label>
+              {gitCeiling?.allow_push !== true ? (
+                <span className="field-hint">This resource&apos;s ceiling blocks push — the agent stays read-only.</span>
+              ) : (
+                <span className="field-hint">Push is an explicit opt-in: without this box the agent can fetch but never push.</span>
+              )}
+            </div>
+            {gitAllowPush ? (
+              <label className="field">
+                <span>Push refs allow-list (optional, comma-separated globs)</span>
+                <input value={gitPushRefs} onChange={(e) => setGitPushRefs(e.target.value)} placeholder="refs/heads/feat/**, refs/heads/fix/**" />
+                <span className="field-hint">Empty inherits the ceiling&apos;s ref policy; entries must stay within it.</span>
+              </label>
+            ) : null}
+            {hasDraft ? (
+              <div className="notice">Effective for this agent: {gitGrantConstraintsLabel(draftConstraints) || "no narrowing"}</div>
+            ) : (
+              <div className="notice">No grant narrowing — agent gets the full ceiling, but push stays blocked until this grant allows it.</div>
             )}
           </>
         ) : null}
