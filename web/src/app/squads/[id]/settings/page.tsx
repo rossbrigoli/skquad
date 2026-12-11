@@ -12,6 +12,7 @@ import { AppShell } from "../../../../components/AppShell";
 import { ConfirmDialog } from "../../../../components/ConfirmDialog";
 import { EmptyState } from "../../../../components/EmptyState";
 import { SquadContextSection } from "../../../../components/SquadContextSection";
+import { SquadAccessGrantsPanel } from "../../../../components/SquadAccessGrantsPanel";
 import { useApi } from "../../../../lib/useApi";
 import { useAuth } from "../../../../lib/auth";
 import { apiDelete, apiGet, apiPut, type Agent, type BoardPolicyResponse, type LeaderGrant, type Squad } from "../../../../lib/api";
@@ -81,6 +82,14 @@ export default function SquadSettingsPage() {
             agentsError={agents.error}
             onSaved={policy.refresh}
           />
+        ) : null}
+
+        {/* S-350: direct squad access grants (talk/add_task/ping to a
+            user or agent). Gated on isOwner, NOT canManage: the backend
+            endpoints are strictly owner-only (loadOwnedSquad rejects
+            even platform admins), unlike board policy (S-304). */}
+        {squad && isOwner ? (
+          <SquadAccessGrantsPanel squadId={squadId} agents={agents.data ?? []} />
         ) : null}
 
         {/* T-12: the Squad Context tab was merged into Settings. Its

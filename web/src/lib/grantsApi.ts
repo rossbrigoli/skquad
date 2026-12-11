@@ -7,7 +7,7 @@
 //   control-plane/internal/httpapi/grant_requests.go (slice B)
 //   control-plane/internal/httpapi/confirmations.go  (slice C1)
 import { apiDelete, apiGet, apiPost } from "./api";
-import type { GrantRequest, PendingConfirmation, StandingGrant } from "./grantsWorkflow";
+import type { AccessGrant, GrantRequest, PendingConfirmation, StandingGrant } from "./grantsWorkflow";
 
 // ── Grant requests (slice B) ─────────────────────────────────────────────
 
@@ -118,4 +118,33 @@ export function createStandingGrant(
   body: StandingGrantCreateBody,
 ): Promise<StandingGrant> {
   return apiPost<StandingGrant>("/standing-grants", token, body);
+}
+
+// ── S-350: direct squad access grants ──────────────────────────────────
+// Squad-owner-only endpoints (server.go createGrant/listGrants/deleteGrant;
+// platform admins are rejected too — loadOwnedSquad is strict ownership).
+
+export type AccessGrantCreateBody = {
+  grantee_type: "user" | "agent";
+  grantee_id: string;
+  // comma-separated permission tokens (talk, add_task, ping); the backend
+  // defaults to "talk" when empty.
+  permissions: string;
+};
+
+export function listSquadAccessGrants(token: string, squadId: string): Promise<AccessGrant[]> {
+  return apiGet<AccessGrant[]>(`/squads/${squadId}/access-grants`, token);
+}
+
+export function createSquadAccessGrant(
+  token: string,
+  squadId: string,
+  body: AccessGrantCreateBody,
+): Promise<AccessGrant> {
+  return apiPost<AccessGrant>(`/squads/${squadId}/access-grants`, token, body);
+}
+
+// DELETE answers 204 No Content; the panel refetches the list.
+export function revokeAccessGrant(token: string, grantId: string): Promise<void> {
+  return apiDelete(`/access-grants/${grantId}`, token);
 }
