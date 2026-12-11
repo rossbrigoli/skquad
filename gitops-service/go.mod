@@ -2,7 +2,7 @@ module github.com/rossbrigoli/skquad/gitops-service
 
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require sigs.k8s.io/yaml v1.6.0
 
