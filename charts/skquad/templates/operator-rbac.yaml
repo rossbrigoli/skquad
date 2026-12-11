@@ -120,6 +120,9 @@ rules:
       - pods/exec
     verbs:
       - create
+      # websocket upgrade (the CP exec client GETs the subresource;
+      # the API server authorizes that as verb get on pods/exec).
+      - get
   - apiGroups:
       - ""
     resources:
