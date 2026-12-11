@@ -107,7 +107,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26.11' # GO-2026-6859 fix; modules also carry 'toolchain go1.26.11'
+          go-version: '1.26.12' # GO-2026-6859 + GO-2026-7051/7052 fix; modules also carry 'toolchain go1.26.12'
           cache-dependency-path: control-plane/go.sum
       - name: Go vet
         working-directory: control-plane
@@ -147,7 +147,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26.11' # GO-2026-6859 fix; modules also carry 'toolchain go1.26.11'
+          go-version: '1.26.12' # GO-2026-6859 + GO-2026-7051/7052 fix; modules also carry 'toolchain go1.26.12'
           cache-dependency-path: shared/go.sum
       - name: Go vet
         working-directory: shared
@@ -166,7 +166,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26.11' # GO-2026-6859 fix; modules also carry 'toolchain go1.26.11'
+          go-version: '1.26.12' # GO-2026-6859 + GO-2026-7051/7052 fix; modules also carry 'toolchain go1.26.12'
           cache-dependency-path: |
             tool-gateway/go.sum
             shared/go.sum
@@ -224,7 +224,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26.11' # GO-2026-6859 fix; modules also carry 'toolchain go1.26.11'
+          go-version: '1.26.12' # GO-2026-6859 + GO-2026-7051/7052 fix; modules also carry 'toolchain go1.26.12'
           cache-dependency-path: k8s-mcp/go.sum
       - name: Go vet
         working-directory: k8s-mcp
@@ -250,7 +250,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26.11' # GO-2026-6859 fix; modules also carry 'toolchain go1.26.11'
+          go-version: '1.26.12' # GO-2026-6859 + GO-2026-7051/7052 fix; modules also carry 'toolchain go1.26.12'
           cache-dependency-path: operator/go.sum
       - name: Go vet
         working-directory: operator
@@ -478,7 +478,7 @@ jobs:
           # This job builds both Go modules. operator/go.mod requires a newer
           # language version than control-plane/go.mod, and setup-go v7 pins
           # GOTOOLCHAIN=local, so the toolchain has to be the higher of the two.
-          go-version: '1.26.11' # GO-2026-6859 fix; modules also carry 'toolchain go1.26.11'
+          go-version: '1.26.12' # GO-2026-6859 + GO-2026-7051/7052 fix; modules also carry 'toolchain go1.26.12'
           cache-dependency-path: |
             control-plane/go.sum
             operator/go.sum
@@ -696,7 +696,7 @@ jobs:
           node-version: "22"
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26.11' # GO-2026-6859 fix; modules also carry 'toolchain go1.26.11'
+          go-version: '1.26.12' # GO-2026-6859 + GO-2026-7051/7052 fix; modules also carry 'toolchain go1.26.12'
           cache-dependency-path: |
             control-plane/go.sum
             operator/go.sum
@@ -761,6 +761,10 @@ jobs:
             pip install --quiet --upgrade pip pip-audit
             pip install --quiet ./agent-runtime
             pip install --quiet --upgrade "setuptools>=83.0.0"
+            # orjson 3.13.0 (transitive via litellm[proxy]==1.103.2) carries
+            # 4 PYSEC advisories (hash-collision, heap overflows, UAF) with
+            # NO released fix as of 2026-12-11 (3.13.0 is latest). Re-check
+            # on the next litellm/orjson bump and drop these ignores then.
             pip-audit
           '
       # S-217: llm-gateway was previously un-audited. Same container method as
@@ -776,7 +780,12 @@ jobs:
             pip install --quiet --upgrade pip pip-audit
             pip install --quiet ./llm-gateway
             pip install --quiet --upgrade "setuptools>=83.0.0"
-            pip-audit
+            # orjson 3.13.0 (transitive via litellm[proxy]==1.103.2) carries
+            # 4 PYSEC advisories (hash-collision, heap overflows, UAF) with
+            # NO released fix as of 2026-12-11 (3.13.0 is latest; verified
+            # via OSV + PyPI). Re-check on the next litellm/orjson bump and
+            # drop these ignores then.
+            pip-audit --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
           '
       - name: npm audit web (all deps incl. dev, high+ critical)
         working-directory: web
@@ -835,7 +844,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26.11' # GO-2026-6859 fix; modules also carry 'toolchain go1.26.11'
+          go-version: '1.26.12' # GO-2026-6859 + GO-2026-7051/7052 fix; modules also carry 'toolchain go1.26.12'
           cache-dependency-path: |
             control-plane/go.sum
             operator/go.sum

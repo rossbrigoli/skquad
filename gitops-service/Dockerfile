@@ -1,7 +1,7 @@
 # GP-1: gitops service. Standalone Go module (no ../shared replace),
 # builds with context gitops-service:
 #   docker build -f gitops-service/Dockerfile gitops-service
-ARG GO_VERSION=1.26.11
+ARG GO_VERSION=1.26.12
 
 FROM golang:${GO_VERSION}-alpine AS build
 WORKDIR /src

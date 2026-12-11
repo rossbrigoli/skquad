@@ -152,3 +152,29 @@ describe("sshCeilingSummary", () => {
     expect(s).toContain("2 host groups");
   });
 });
+
+// Coverage completion (post-merge gate): numeric-bound and host-group
+// shape branches.
+describe("validateSshForm bounds (coverage)", () => {
+  it("rejects over-cap sessions and exec timeout", () => {
+    expect(validateSshForm(form({ ...base, maxSessions: "17" }))).toMatch(/<= 16/);
+    expect(validateSshForm(form({ ...base, execTimeout: "301" }))).toMatch(/<= 300/);
+    expect(validateSshForm(form({ ...base, port: "70000" }))).toMatch(/<= 65535/);
+    expect(validateSshForm(form({ ...base, certTtl: "10" }))).toMatch(/between 15 and 60/);
+  });
+
+  it("surfaces numeric parse failures as messages", () => {
+    expect(validateSshForm(form({ ...base, port: "not-a-number" }))).toMatch(/Port/i);
+  });
+});
+
+describe("parseHostGroupsJson shapes (coverage)", () => {
+  it("rejects non-object payloads and non-object groups", () => {
+    expect(parseHostGroupsJson("")).toBeUndefined();
+    expect(() => parseHostGroupsJson("[1,2]")).toThrow(/JSON object/);
+    expect(() => parseHostGroupsJson('{"web": "nope"}')).toThrow(/must be an object/);
+    expect(parseHostGroupsJson('{"web": {"hosts": ["a*"], "tier": "high"}}')).toEqual({
+      web: { hosts: ["a*"], tier: "high" },
+    });
+  });
+});
