@@ -5,10 +5,14 @@ import { defaultAgentResources } from "./agentResources";
 import {
   type PlatformSettingsCurrent,
   diffPlatformSettings,
+  formatGatewayKeysResult,
+  formatGatewayModelsResult,
   formFromPlatformSettings,
   hasPlatformSettingsChanges,
   loadPlatformSettings,
   normalizeEmbedderRuntime,
+  reconcileGatewayKeys,
+  reconcileGatewayModels,
   savePlatformSettingsChanges,
 } from "./platformSettings";
 
@@ -21,6 +25,7 @@ vi.mock("./api", async (importOriginal) => {
     ...actual,
     apiGet: vi.fn(),
     apiPut: vi.fn(),
+    apiPost: vi.fn(),
   };
 });
 
@@ -211,5 +216,70 @@ describe("normalizeEmbedderRuntime", () => {
     expect(normalizeEmbedderRuntime("CUDA")).toBe("cuda");
     expect(normalizeEmbedderRuntime("bogus")).toBe("auto");
     expect(normalizeEmbedderRuntime(undefined)).toBe("auto");
+  });
+});
+
+// S-351: gateway reconcile wrappers + summary formatters.
+describe("gateway reconcile wrappers", () => {
+  it("reconcileGatewayKeys POSTs the admin endpoint with the token", async () => {
+    vi.mocked(api.apiPost).mockResolvedValueOnce({ checked: 2 });
+    await expect(reconcileGatewayKeys("tok")).resolves.toEqual({ checked: 2 });
+    expect(api.apiPost).toHaveBeenCalledWith("/admin/gateway/keys/reconcile", "tok", {});
+  });
+
+  it("reconcileGatewayModels POSTs the admin endpoint with the token", async () => {
+    vi.mocked(api.apiPost).mockResolvedValueOnce({ registered: ["m"] });
+    await expect(reconcileGatewayModels("tok")).resolves.toEqual({ registered: ["m"] });
+    expect(api.apiPost).toHaveBeenCalledWith("/admin/gateway/models/reconcile", "tok", {});
+  });
+});
+
+describe("formatGatewayKeysResult", () => {
+  it("summarises the action counts", () => {
+    expect(
+      formatGatewayKeysResult({ checked: 4, provisioned: 1, updated: 2, revoked: 0, adopted: 0, none: 1, errors: 0 }),
+    ).toBe("Gateway keys: checked 4 agent(s) — 1 provisioned, 2 updated, 0 revoked, 0 adopted, 1 unchanged.");
+  });
+
+  it("appends per-agent failures when present", () => {
+    const text = formatGatewayKeysResult({
+      checked: 2,
+      errors: 1,
+      failures: [{ agent_id: "agent-9", error: "gateway 502" }],
+    });
+    expect(text).toContain("1 failure(s): agent-9: gateway 502");
+  });
+
+  it("caps the failure list with a (+N more) tail", () => {
+    const failures = Array.from({ length: 5 }, (_, i) => ({ agent_id: `a${i}`, error: "e" }));
+    expect(formatGatewayKeysResult({ checked: 5, failures })).toContain("5 failure(s): a0: e; a1: e; a2: e (+2 more)");
+  });
+
+  it("tolerates a missing body", () => {
+    expect(formatGatewayKeysResult({})).toBe("Gateway keys: checked 0 agent(s) — 0 provisioned, 0 updated, 0 revoked, 0 adopted, 0 unchanged.");
+  });
+});
+
+describe("formatGatewayModelsResult", () => {
+  it("summarises registered/re-keyed/already-present", () => {
+    expect(
+      formatGatewayModelsResult({ registered: ["llama"], rekeyed: [], already_present: ["gpt", "mixtral"], failed: [], extras: [] }),
+    ).toBe("Gateway models: 1 registered, 0 re-keyed, 2 already present.");
+  });
+
+  it("appends failures and extras when present", () => {
+    const text = formatGatewayModelsResult({
+      registered: [],
+      rekeyed: ["a"],
+      already_present: [],
+      failed: [{ model: "b", error: "no provider" }],
+      extras: [{ model_name: "ghost", deployment_id: "d1" }],
+    });
+    expect(text).toContain("1 failure(s): b: no provider");
+    expect(text).toContain("1 extra gateway deployment(s) left as-is: ghost.");
+  });
+
+  it("tolerates a missing body", () => {
+    expect(formatGatewayModelsResult({})).toBe("Gateway models: 0 registered, 0 re-keyed, 0 already present.");
   });
 });

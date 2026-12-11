@@ -6,7 +6,7 @@
 // partial bodies (pointer fields; absent fields are left untouched), so
 // the diff maps directly onto the wire format.
 
-import { apiGet, apiPut } from "./api";
+import { apiGet, apiPost, apiPut } from "./api";
 import {
   type AgentResourcesSettings,
   normalizeAgentResources,
@@ -158,4 +158,90 @@ export async function savePlatformSettingsChanges(
         ? normalizeAgentResources({ ...current.agentResources, ...res.agent_resources })
         : current.agentResources,
   };
+}
+
+// --- S-351: gateway convergence ---------------------------------------
+// Two admin POST endpoints that already existed in the control plane
+// without any UI. Both are idempotent and safe to re-run after partial
+// failures; the endpoints are also the documented repair path for the
+// cascade key-convergence warnings in lib/aimodels.ts.
+
+// GatewayKeysResult mirrors the control-plane summary map: per-action
+// counts over every agent, plus per-agent failures only when errors > 0.
+export type GatewayKeysResult = {
+  checked?: number;
+  provisioned?: number;
+  updated?: number;
+  revoked?: number;
+  adopted?: number;
+  none?: number;
+  errors?: number;
+  failures?: { agent_id?: string; error?: string }[];
+};
+
+// GatewayModelsResult mirrors gatewayModelReconcileReport: which models
+// were registered/re-keyed, which failed, and gateway deployments with
+// no matching ACTIVE model (extras — reported, never auto-deleted).
+export type GatewayModelsResult = {
+  registered?: string[];
+  already_present?: string[];
+  rekeyed?: string[];
+  failed?: { model?: string; error?: string }[];
+  extras?: { model_name?: string; deployment_id?: string }[];
+};
+
+export async function reconcileGatewayKeys(token: string): Promise<GatewayKeysResult> {
+  return apiPost<GatewayKeysResult>("/admin/gateway/keys/reconcile", token, {});
+}
+
+export async function reconcileGatewayModels(token: string): Promise<GatewayModelsResult> {
+  return apiPost<GatewayModelsResult>("/admin/gateway/models/reconcile", token, {});
+}
+
+// formatFailureList renders up to `max` "who: error" entries and a
+// (+N more) tail so a long failure list cannot flood the note line.
+function formatFailureList(items: { who: string; error: string }[], max = 3): string {
+  const shown = items.slice(0, max).map((f) => `${f.who}: ${f.error}`);
+  const more = items.length > max ? ` (+${items.length - max} more)` : "";
+  return `${items.length} failure(s): ${shown.join("; ")}${more}`;
+}
+
+export function formatGatewayKeysResult(r: GatewayKeysResult): string {
+  const parts = [
+    `${r.provisioned ?? 0} provisioned`,
+    `${r.updated ?? 0} updated`,
+    `${r.revoked ?? 0} revoked`,
+    `${r.adopted ?? 0} adopted`,
+    `${r.none ?? 0} unchanged`,
+  ];
+  let text = `Gateway keys: checked ${r.checked ?? 0} agent(s) — ${parts.join(", ")}.`;
+  const failures = Array.isArray(r.failures) ? r.failures : [];
+  if (failures.length > 0) {
+    text += ` ${formatFailureList(
+      failures.map((f) => ({ who: f.agent_id ?? "unknown agent", error: f.error ?? "unknown error" })),
+    )}`;
+  }
+  return text;
+}
+
+export function formatGatewayModelsResult(r: GatewayModelsResult): string {
+  const registered = Array.isArray(r.registered) ? r.registered : [];
+  const rekeyed = Array.isArray(r.rekeyed) ? r.rekeyed : [];
+  const already = Array.isArray(r.already_present) ? r.already_present : [];
+  const failed = Array.isArray(r.failed) ? r.failed : [];
+  const extras = Array.isArray(r.extras) ? r.extras : [];
+  let text =
+    `Gateway models: ${registered.length} registered, ${rekeyed.length} re-keyed, ` +
+    `${already.length} already present.`;
+  if (failed.length > 0) {
+    text += ` ${formatFailureList(
+      failed.map((f) => ({ who: f.model ?? "unknown model", error: f.error ?? "unknown error" })),
+    )}`;
+  }
+  if (extras.length > 0) {
+    text += ` ${extras.length} extra gateway deployment(s) left as-is: ${extras
+      .map((e) => e.model_name ?? e.deployment_id ?? "unknown")
+      .join(", ")}.`;
+  }
+  return text;
 }
