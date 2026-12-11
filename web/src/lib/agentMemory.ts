@@ -1,0 +1,157 @@
+// S-355: agent memory client logic (Memory tab on the agent page).
+//
+// Pure, browser-independent helpers for:
+//   GET  /api/v1/agents/{id}/memory?limit=N   owner | platform_admin
+//   POST /api/v1/agents/{id}/memory/import    owner only
+//
+// Import contract (S-309): {"batch_id": "...", "items": [{"content",
+// "tags"}]} → {"batch_id", "imported", "skipped", "failed"}. Max 100
+// items per batch, 4000 characters per item; the server validates
+// fail-fast, but the UI pre-validates to give instant feedback.
+//
+// Entry labels mirror the real write paths: provenance "chat_reset"
+// (chat reset archives the transcript), "task_completion" (agent
+// persist_memory) and "migrated" (owner import, trusted_user/approved).
+
+import type { ApiState } from "./api";
+
+export type AgentMemoryEntry = {
+  id: string;
+  agent_id: string;
+  squad_id?: string;
+  content: string;
+  raw_content?: string;
+  trust_level: string;
+  provenance: string;
+  review_status: string;
+  source_task_id?: string;
+  metadata?: Record<string, unknown>;
+  created_at: string;
+};
+
+export type MemoryListResponse = { memories: AgentMemoryEntry[] };
+
+export type MemoryImportItem = { content: string; tags?: string[] };
+
+export type MemoryImportResult = {
+  batch_id: string;
+  imported: number;
+  skipped: number;
+  failed: number;
+};
+
+export type MemoryPanelState = ApiState<MemoryListResponse>;
+
+export const MEMORY_IMPORT_MAX_ITEMS = 100;
+export const MEMORY_ITEM_MAX_CHARS = 4000;
+
+// countChars counts code points, matching the server's utf8 rune count.
+export function countChars(value: string): number {
+  return [...value].length;
+}
+
+// splitMemoryText turns pasted/file text into candidate entries on
+// blank-line boundaries (single newlines stay inside one entry, so
+// multi-line memories survive intact).
+export function splitMemoryText(text: string): string[] {
+  return text
+    .split(/\n\s*\n/)
+    .map((chunk) => chunk.trim())
+    .filter((chunk) => chunk !== "");
+}
+
+// parseMemoryFile interprets an uploaded file. .json accepts either a
+// string array or {"items": [{"content", "tags"} | "str"]}; everything
+// else is treated as plain text and split on blank lines.
+export function parseMemoryFile(
+  filename: string,
+  text: string,
+): { items: MemoryImportItem[]; error?: string } {
+  if (filename.toLowerCase().endsWith(".json")) {
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      const rawItems = Array.isArray(parsed)
+        ? parsed
+        : (parsed as { items?: unknown })?.items;
+      if (!Array.isArray(rawItems)) {
+        return { items: [], error: "JSON must be an array of strings or {\"items\": [...]}." };
+      }
+      const items: MemoryImportItem[] = [];
+      for (const raw of rawItems) {
+        if (typeof raw === "string") {
+          items.push({ content: raw.trim(), tags: ["migrated"] });
+        } else if (raw && typeof raw === "object" && typeof (raw as MemoryImportItem).content === "string") {
+          const item = raw as MemoryImportItem;
+          items.push({ content: item.content.trim(), tags: item.tags ?? ["migrated"] });
+        } else {
+          return { items: [], error: `Invalid item at index ${items.length}: expected a string or {content, tags}.` };
+        }
+      }
+      return { items };
+    } catch {
+      return { items: [], error: "Could not parse JSON file." };
+    }
+  }
+  return { items: splitMemoryText(text).map((content) => ({ content, tags: ["migrated"] })) };
+}
+
+// validateImportBatch mirrors the server's fail-fast rules so the
+// button can explain problems before a round-trip. Returns "" when ok.
+export function validateImportBatch(items: MemoryImportItem[]): string {
+  if (items.length === 0) return "Add at least one memory item.";
+  if (items.length > MEMORY_IMPORT_MAX_ITEMS) {
+    return `A batch may contain at most ${MEMORY_IMPORT_MAX_ITEMS} items (got ${items.length}).`;
+  }
+  for (let i = 0; i < items.length; i += 1) {
+    const content = items[i].content.trim();
+    if (content === "") return `Item ${i + 1}: content is required.`;
+    if (countChars(content) > MEMORY_ITEM_MAX_CHARS) {
+      return `Item ${i + 1}: content exceeds ${MEMORY_ITEM_MAX_CHARS} characters.`;
+    }
+  }
+  return "";
+}
+
+// makeBatchId builds a retry-stable batch id: the same seed within one
+// panel session yields the same id, so re-sending a failed import is
+// idempotent server-side (rows key on agent+batch+content hash).
+export function makeBatchId(seed: string): string {
+  const clean = seed.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+  return clean === "" ? `memory-${Date.now()}` : `memory-${clean}`;
+}
+
+// summarizeImportResult renders the one-line feedback after an import.
+export function summarizeImportResult(result: MemoryImportResult): string {
+  return `Batch ${result.batch_id}: ${result.imported} imported · ${result.skipped} skipped (already present) · ${result.failed} failed`;
+}
+
+// provenanceLabel labels each entry by how it actually got there.
+export function provenanceLabel(entry: AgentMemoryEntry): string {
+  switch (entry.provenance) {
+    case "chat_reset":
+      return "chat reset archive";
+    case "task_completion":
+      return "task completion";
+    case "migrated":
+      return "owner import";
+    default:
+      return entry.provenance;
+  }
+}
+
+// entryTags reads the metadata.tags array written by the import path.
+export function entryTags(entry: AgentMemoryEntry): string[] {
+  const tags = entry.metadata?.tags;
+  if (!Array.isArray(tags)) return [];
+  return tags.filter((tag): tag is string => typeof tag === "string");
+}
+
+// memoryIsEmpty drives the empty state.
+export function memoryIsEmpty(state: { data: MemoryListResponse | null }): boolean {
+  return state.data === null || state.data.memories.length === 0;
+}
+
+// buildMemoryListPath builds the GET path with the panel's default cap.
+export function buildMemoryListPath(agentId: string, limit = 100): string {
+  return `/agents/${agentId}/memory?limit=${limit}`;
+}

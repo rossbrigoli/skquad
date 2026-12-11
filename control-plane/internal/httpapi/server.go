@@ -869,6 +869,9 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 			r.Delete("/agents/{agentID}/workspace", s.deleteWorkspace)
 			// S-309: bulk memory import (owner-only, trusted provenance).
 			r.Post("/agents/{agentID}/memory/import", s.importAgentMemory)
+			// S-355: read-only memory view for the Memory tab (owner or admin,
+			// same rule as the S-174 inbox screens).
+			r.Get("/agents/{agentID}/memory", s.listAgentMemory)
 			r.Post("/agents/{agentID}/wake", s.wakeAgent)
 			// Composer autocomplete: discoverable slash commands (see
 			// slash_commands.go — the registry is the source of truth).

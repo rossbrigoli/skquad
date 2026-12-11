@@ -57,6 +57,7 @@ import { formatTaskRef } from "../../../../../lib/taskRef";
 import { SubagentThreadPanel } from "../../../../../components/SubagentThreadPanel";
 import { AgentInboxPanel } from "../../../../../components/AgentInboxPanel";
 import { AgentScheduledJobsPanel } from "../../../../../components/AgentScheduledJobsPanel";
+import { AgentMemoryPanel } from "../../../../../components/AgentMemoryPanel";
 import { WorkspaceExplorer } from "../../../../../components/WorkspaceExplorer";
 import { AttachmentThumbs } from "../../../../../components/AttachmentThumbs";
 import { MAX_MESSAGE_ATTACHMENTS, extractPastedImages, messageAttachments, validateImageFile, type UploadRef } from "../../../../../lib/uploads";
@@ -379,7 +380,7 @@ function RuntimeIdentitySection({
 }
 
 // S-189/S4323: agent profile page tabs.
-type AgentTab = "chat" | "config" | "inbox" | "workspace" | "scheduled";
+type AgentTab = "chat" | "config" | "inbox" | "workspace" | "scheduled" | "memory";
 
 // S-189/S3776: pure helpers extracted from AgentProfilePage so its
 // cognitive complexity stays under the limit.
@@ -779,6 +780,7 @@ export default function AgentProfilePage() {
         {tab === "inbox" ? <AgentInboxPanel agentId={agentId} /> : null}
 
         {tab === "scheduled" ? <AgentScheduledJobsPanel agentId={agentId} /> : null}
+        {tab === "memory" ? <AgentMemoryPanel agentId={agentId} /> : null}
 
         {tab === "workspace" ? <WorkspaceExplorer agentId={agentId} token={token} /> : null}
 
@@ -2260,8 +2262,8 @@ function AgentSectionTabs({
   tab,
   onSelect,
 }: {
-  readonly tab: "chat" | "config" | "inbox" | "workspace" | "scheduled";
-  readonly onSelect: (tab: "chat" | "config" | "inbox" | "workspace" | "scheduled") => void;
+  readonly tab: AgentTab;
+  readonly onSelect: (tab: AgentTab) => void;
 }) {
   return (
     <nav className="squad-tabs agent-tabs" aria-label="Agent sections" style={{ marginTop: "var(--space-4)" }}>
@@ -2304,6 +2306,14 @@ function AgentSectionTabs({
         onClick={() => onSelect("workspace")}
       >
         Workspace
+      </button>
+      <button
+        type="button"
+        className={tab === "memory" ? "squad-tab active" : "squad-tab"}
+        aria-current={tab === "memory" ? "page" : undefined}
+        onClick={() => onSelect("memory")}
+      >
+        Memory
       </button>
     </nav>
   );
