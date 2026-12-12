@@ -25,6 +25,14 @@
 #     → verifies endpoint liveness, ETag/304 revalidation behaviour, reads the
 #       gateway's configured PolicyTTL, and reports the theoretical bound.
 #
+# S-359 PR-1b: the CP now answers the gateway-facing /internal/v1 routes
+# only to Running tool-gateway pods (TCP source IP). A port-forwarded
+# request arrives from loopback and is denied 403
+# internal_source_not_allowed. Poll-only mode records that denial as a
+# PASS (non-gateway source refused) and stops. Full mode cannot measure
+# revocation from this position and exits 2. Measuring revocation from the
+# gateway's position is tracked in S-360.
+#
 # Read-only against the cluster (port-forward + GETs). Exit 0 on PASS.
 
 set -u -o pipefail
@@ -44,7 +52,7 @@ LOCAL_PORT="${LOCAL_PORT:-18080}"
 TARGET_STALENESS=30
 
 usage() {
-  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -86,6 +94,14 @@ start_port_forward() {
   exit 2
 }
 
+# internal_guard_denies → 0 when the CP's S-359 PR-1b source-IP guard
+# refuses this (port-forwarded, loopback) caller.
+internal_guard_denies() {
+  local body
+  body=$(curl -s --max-time 5 "http://127.0.0.1:${LOCAL_PORT}/internal/v1/policy?agent=preflight")
+  grep -q 'internal_source_not_allowed' <<<"$body"
+}
+
 # poll_once <agent> [etag] → prints: http_code|etag|sha256|body_len
 poll_once() {
   local agent="$1" etag="${2:-}"
@@ -116,6 +132,14 @@ if [[ "$POLL_ONLY" -eq 1 ]]; then
   [[ -n "$AGENT_ID" ]] || { err "no agent available to poll (no Ready agents.skquad.io found)"; exit 2; }
   log "POLL-ONLY mode: agent=${AGENT_ID} interval=${INTERVAL}s window=${POLL_SECONDS}s"
   start_port_forward
+
+  if internal_guard_denies; then
+    record "$SUITE" "internal-api-source-guard" PASS "port-forwarded (non-gateway) caller → 403 internal_source_not_allowed on /internal/v1/policy (S-359 PR-1b)"
+    record "$SUITE" "policy-polling" INFO "skipped: the policy endpoint answers only tool-gateway pods; revocation timing must be measured from the gateway position (S-360)"
+    flush_results "$SUITE"
+    summary_exit
+    exit $?
+  fi
 
   FIRST=$(poll_once "$AGENT_ID")
   log "first poll: http|etag|sha|len = ${FIRST}"
@@ -164,6 +188,10 @@ fi
 DELETE_EPOCH=$(date -d "$DELETE_TS" +%s 2>/dev/null) || { err "bad --grant-delete-ts: $DELETE_TS"; exit 2; }
 
 start_port_forward
+if internal_guard_denies; then
+  err "the CP's /internal/v1 source-IP guard (S-359 PR-1b) refuses port-forwarded callers; full-mode revocation timing needs the gateway position (S-360)"
+  exit 2
+fi
 BASE=$(poll_once "$AGENT_ID")
 BASE_SHA=$(echo "$BASE" | cut -d'|' -f3)
 BASE_HAS_RES="no"

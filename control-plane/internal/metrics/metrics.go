@@ -77,6 +77,31 @@ var (
 	})
 )
 
+// S-359 PR-1b: legacy source-IP guard on the /internal/v1 routes.
+//
+// Label vocabularies:
+//   - decision: "allowed" | "denied".
+//   - reason (allowed): "gateway_pod".
+//   - reason (denied): "not_gateway_pod" (source IP not in the
+//     tool-gateway pod set), "list_error" (pod list failed — fail
+//     closed), "empty_set" (no Running gateway pod), "bad_remote_addr".
+//
+// A sustained denied{reason="list_error"} means the guard is blocking
+// the gateway because the control plane cannot list pods (RBAC or
+// apiserver outage) — every governed call fails closed meanwhile.
+var InternalIPGuardDecisions = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "internal_ip_guard_decisions_total",
+	Help: "Source-IP guard decisions on /internal/v1 (S-359 PR-1b), by decision (allowed|denied) and reason.",
+}, []string{"decision", "reason"})
+
+// InternalIPGuardReasons maps every decision to its finite reason
+// vocabulary (pre-initialized at zero, same rationale as the budget
+// series below).
+var InternalIPGuardReasons = map[string][]string{
+	"allowed": {"gateway_pod"},
+	"denied":  {"not_gateway_pod", "list_error", "empty_set", "bad_remote_addr"},
+}
+
 // InitBudgetSeries pre-initializes every known label combination of
 // the four budget counters/histograms at zero (S-323).
 //
@@ -120,6 +145,12 @@ func init() {
 		BudgetCheckErrors,
 		BudgetOverrunDollars,
 		BudgetFanoutRemirrorDuration,
+		InternalIPGuardDecisions,
 	)
 	InitBudgetSeries()
+	for decision, reasons := range InternalIPGuardReasons {
+		for _, reason := range reasons {
+			InternalIPGuardDecisions.WithLabelValues(decision, reason).Add(0)
+		}
+	}
 }

@@ -5,13 +5,17 @@
 // control-plane-managed Kubernetes Secret (the same custody pattern as
 // S-155 provider API keys) and the resource's auth_ref points at it.
 // Secret values are never serialized by any admin GET — only the
-// internal, network-gated credentials API serves them to the tool
-// gateway, one resolution per governed call.
+// internal credentials API serves them to the tool gateway, one
+// resolution per governed call.
 //
-// Trust class: GET /internal/v1/credentials is identical to
-// /internal/v1/policy (design §5.1.5 / TG-1) — no app-layer auth,
-// reachability enforced by cluster NetworkPolicy (internal-only).
-// Every access is audited WITHOUT secret values (kind + outcome only).
+// Trust class (S-359): GET /internal/v1/credentials sits behind the
+// PR-1b source-IP guard (only Running tool-gateway pods in the control
+// plane's namespace; see internal_ip_guard.go) and, as a second layer
+// (PR-1), answers only for an agent that holds an active grant on the
+// resource — the same grant source as /internal/v1/policy. There is no
+// authenticated caller identity yet (S-359 PR-2). Every access —
+// served AND denied — is audited WITHOUT secret values (kind, outcome,
+// reason, agent, remote_addr and how the caller was admitted).
 package httpapi
 
 import (
@@ -24,6 +28,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
 	"github.com/rossbrigoli/skquad/control-plane/internal/egresspolicy"
@@ -258,7 +264,7 @@ func (s *Server) clearResourceSecret(ctx context.Context, resource *domain.Regis
 	resource.AuthRef = ""
 }
 
-// internalCredentials — GET /internal/v1/credentials?resource=<id>[&agent=<id>]
+// internalCredentials — GET /internal/v1/credentials?resource=<id>&agent=<id>
 //
 // The tool gateway's per-call secret resolution (TG-4, per-agent
 // extension TG-4c / S-259). Serves exactly the shape the gateway
@@ -266,44 +272,71 @@ func (s *Server) clearResourceSecret(ctx context.Context, resource *domain.Regis
 //
 //	{"resource_id": "...", "kind": "...", "fields": {...}, "scope": "agent|resource"}
 //
-// Resolution order (S-259): when an agent is supplied, the agent's OWN
-// per-(resource,agent) Secret wins if present; otherwise the
-// resource-level default Secret (auth_ref) is served. A read error on
-// the per-agent Secret falls back to the resource default (the default
-// is a legitimate credential for this resource; a hard store failure
-// still 503s below). When no agent is supplied only the resource
-// default resolves — the backwards-compatible pre-TG-4c path.
+// S-359 PR-1: agent= is REQUIRED (400 when missing, 400
+// invalid_agent_id when not a UUID) and the agent must hold an active
+// grant on the resource (activeGrantFor — the /policy snapshot source);
+// otherwise 403 credential_not_granted. The grant check runs before
+// any resource lookup, so an ungranted caller learns nothing about the
+// resource (uniform 403). Every gateway driver already sends agent=.
 //
-// Unknown / wrong-type / deprecated resources collapse to a uniform
-// 404 (no existence/type leakage beyond id knowledge).
-// Responses are Cache-Control: no-store — the gateway resolves per
-// call so revocation is immediate.
+// Resolution order (S-259): the agent's OWN per-(resource,agent)
+// Secret wins if present; otherwise the resource-level default Secret
+// (auth_ref) is served. A read error on the per-agent Secret falls back
+// to the resource default (the default is a legitimate credential for
+// this resource; a hard store failure still 503s below).
+//
+// Granted but unusable resources (wrong type, auth_kind none, no
+// secret) collapse to a uniform 404. Responses are Cache-Control:
+// no-store — the gateway resolves per call so revocation is immediate.
 func (s *Server) internalCredentials(w http.ResponseWriter, r *http.Request) {
 	resourceID := strings.TrimSpace(r.URL.Query().Get("resource"))
+	agentID := strings.TrimSpace(r.URL.Query().Get("agent"))
+	a := credentialAudit{s: s, r: r, resourceID: resourceID, agentID: agentID}
+	w.Header().Set("Cache-Control", "no-store")
 	if resourceID == "" {
+		a.deny("missing_resource")
 		writeError(w, http.StatusBadRequest, "bad_request", "resource query parameter is required")
 		return
 	}
-	agentID := strings.TrimSpace(r.URL.Query().Get("agent"))
-	resource, err := s.store.GetResourceByID(r.Context(), resourceID)
+	if agentID == "" {
+		a.deny("missing_agent")
+		writeError(w, http.StatusBadRequest, "bad_request", "agent query parameter is required")
+		return
+	}
+	if !validAgentID(agentID) {
+		a.deny("invalid_agent_id")
+		writeError(w, http.StatusBadRequest, "invalid_agent_id", "agent query parameter must be a well-formed UUID")
+		return
+	}
+	_, resource, err := s.activeGrantFor(r.Context(), agentID, resourceID)
+	if err != nil {
+		if errors.Is(err, errGrantNotHeld) {
+			a.deny("not_granted")
+			writeError(w, http.StatusForbidden, "credential_not_granted", "agent holds no active grant on this resource")
+			return
+		}
+		a.outcome("unavailable", "grant_check_failed")
+		writeError(w, http.StatusServiceUnavailable, "credentials_unavailable", "grant check failed")
+		return
+	}
 	// TG-4b: git resources join rest in BYO custody (bearer PAT).
 	// TG-5 slice B2a: mcp resources join with bearer custody too — the
 	// gateway resolves the per-call bearer for mcp_call through this
-	// same endpoint (agent-scoped when supplied).
-	if !credentialResourceUsable(resource, err) {
-		s.auditCredentialAccess(r, "", resourceID, agentID, "", "denied")
+	// same endpoint (agent-scoped).
+	if !credentialResourceUsable(resource, nil) {
+		a.deny("resource_unusable")
 		writeError(w, http.StatusNotFound, "not_found", noResourceAuthMsg)
 		return
 	}
-	resType := string(resource.Type)
-	kind := authKindForType(resource)
-	if kind == "none" {
-		s.auditCredentialAccess(r, resType, resourceID, agentID, kind, "denied")
+	a.resType = string(resource.Type)
+	a.kind = authKindForType(resource)
+	if a.kind == "none" {
+		a.deny("auth_kind_none")
 		writeError(w, http.StatusNotFound, "not_found", noResourceAuthMsg)
 		return
 	}
 	if s.resourceSecrets == nil {
-		s.auditCredentialAccess(r, resType, resourceID, agentID, kind, "unavailable")
+		a.outcome("unavailable", "secret_store_unconfigured")
 		writeError(w, http.StatusServiceUnavailable, "credentials_unavailable", "secret store not configured")
 		return
 	}
@@ -311,22 +344,22 @@ func (s *Server) internalCredentials(w http.ResponseWriter, r *http.Request) {
 	// fields served for (resource, agent) are that agent's own secret
 	// whenever one exists — never another agent's. Git per-agent
 	// custody (TG-4b) uses the same resolution with the git prefix.
-	if agentID != "" && s.tryServeAgentCredential(w, r, resource, resType, resourceID, agentID, kind) {
+	if s.tryServeAgentCredential(w, a, resource) {
 		return
 	}
 	if resource.AuthRef == "" {
-		s.auditCredentialAccess(r, resType, resourceID, agentID, kind, "denied")
+		a.deny("no_secret")
 		writeError(w, http.StatusNotFound, "not_found", noResourceAuthMsg)
 		return
 	}
 	name := resource.AuthRef[strings.LastIndex(resource.AuthRef, "/")+1:]
 	fields, err := s.resourceSecrets.GetResourceSecret(r.Context(), name)
 	if err != nil || len(fields) == 0 {
-		s.auditCredentialAccess(r, resType, resourceID, agentID, kind, "unavailable")
+		a.outcome("unavailable", "secret_unreadable")
 		writeError(w, http.StatusServiceUnavailable, "credentials_unavailable", "credential could not be resolved")
 		return
 	}
-	s.serveCredential(credentialServe{w: w, r: r, resType: resType, resourceID: resourceID, agentID: agentID, kind: kind, scope: "resource", fields: fields})
+	s.serveCredential(w, a, "resource", fields)
 }
 
 // credentialResourceUsable gates the credentials endpoint: only active
@@ -347,18 +380,18 @@ func credentialResourceUsable(resource *domain.RegistryResource, err error) bool
 // secret and serves it when present and consistent with the auth kind.
 // Returns true when the response was served; false means "fall back to
 // the resource default".
-func (s *Server) tryServeAgentCredential(w http.ResponseWriter, r *http.Request, resource *domain.RegistryResource, resType, resourceID, agentID, kind string) bool {
-	agentSecretName := kube.ResourceAgentSecretName(resourceID, agentID)
+func (s *Server) tryServeAgentCredential(w http.ResponseWriter, a credentialAudit, resource *domain.RegistryResource) bool {
+	agentSecretName := kube.ResourceAgentSecretName(a.resourceID, a.agentID)
 	switch resource.Type {
 	case domain.ResGit:
-		agentSecretName = kube.GitAgentSecretName(resourceID, agentID)
+		agentSecretName = kube.GitAgentSecretName(a.resourceID, a.agentID)
 	case domain.ResMCP:
-		agentSecretName = kube.MCPAgentSecretName(resourceID, agentID)
+		agentSecretName = kube.MCPAgentSecretName(a.resourceID, a.agentID)
 	}
 	if agentSecretName == "" {
 		return false
 	}
-	fields, err := s.resourceSecrets.GetResourceSecret(r.Context(), agentSecretName)
+	fields, err := s.resourceSecrets.GetResourceSecret(a.r.Context(), agentSecretName)
 	if err != nil {
 		// Per-agent read failed: fall back to the resource
 		// default. Log without values; a store-wide failure
@@ -369,60 +402,106 @@ func (s *Server) tryServeAgentCredential(w http.ResponseWriter, r *http.Request,
 	if len(fields) == 0 {
 		return false
 	}
-	if !restFieldsMatchKind(kind, fields) {
+	if !restFieldsMatchKind(a.kind, fields) {
 		// Stale payload (e.g. auth_kind rotated on the resource
 		// after the per-agent secret was written): refuse rather
 		// than inject the wrong shape; fall back to the default.
 		log.Printf("credentials: per-agent secret %s inconsistent with auth_kind, falling back to resource default", agentSecretName)
 		return false
 	}
-	s.serveCredential(credentialServe{w: w, r: r, resType: resType, resourceID: resourceID, agentID: agentID, kind: kind, scope: "agent", fields: fields})
+	s.serveCredential(w, a, "agent", fields)
 	return true
 }
 
-// credentialServe carries everything needed to serve one resolved
-// credential response (S-107: params struct).
-type credentialServe struct {
-	w          http.ResponseWriter
+// serveCredential writes a resolved credential response and audits
+// the serve. Values go to the response body only — never the audit.
+func (s *Server) serveCredential(w http.ResponseWriter, a credentialAudit, scope string, fields map[string]string) {
+	a.scope = scope
+	a.outcome("served", "")
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"resource_id": a.resourceID,
+		"kind":        a.kind,
+		"fields":      fields,
+		"scope":       scope,
+	})
+}
+
+// credentialAudit carries one credentials-API access through the
+// handler so every exit — served or denied — writes exactly one
+// credentials.access audit row (S-359 PR-1).
+type credentialAudit struct {
+	s          *Server
 	r          *http.Request
 	resType    string
 	resourceID string
 	agentID    string
 	kind       string
 	scope      string
-	fields     map[string]string
 }
 
-// serveCredential writes a resolved credential response and audits
-// the serve. Values go to the response body only — never the audit.
-func (s *Server) serveCredential(p credentialServe) {
-	s.auditCredentialAccess(p.r, p.resType, p.resourceID, p.agentID, p.kind, "served")
-	p.w.Header().Set("Cache-Control", "no-store")
-	writeJSON(p.w, http.StatusOK, map[string]any{
-		"resource_id": p.resourceID,
-		"kind":        p.kind,
-		"fields":      p.fields,
-		"scope":       p.scope,
-	})
+// credentialAuditFieldCap bounds caller-supplied ids echoed into audit
+// metadata (they are attacker-controlled on a denial).
+const credentialAuditFieldCap = 128
+
+func (a credentialAudit) deny(reason string) { a.outcome("denied", reason) }
+
+func (a credentialAudit) outcome(outcome, reason string) {
+	a.s.auditCredentialAccess(a, outcome, reason)
 }
 
 // auditCredentialAccess records one credentials-API access with NO
-// secret values — resource id, agent id, auth kind, resolution scope
-// and outcome only.
-func (s *Server) auditCredentialAccess(r *http.Request, resType, resourceID, agentID, kind, outcome string) {
-	metadata, _ := json.Marshal(map[string]string{
-		"kind": kind, "outcome": outcome, "agent": agentID,
-	})
+// secret values: resource id, agent id, auth kind, resolution scope,
+// outcome, denial reason, remote_addr and how the caller was admitted
+// (internalCaller — never a claimed identity; S-359 PR-2 adds one).
+//
+// audit_log.actor_id and resource_id are uuid columns, so the actor is
+// the nil system UUID with the caller description in metadata, and a
+// resource id that is not a canonical 36-char UUID (caller-supplied on
+// a denial) goes to metadata only.
+func (s *Server) auditCredentialAccess(a credentialAudit, outcome, reason string) {
+	caller := internalCallerFrom(a.r)
+	md := map[string]string{
+		"kind":        a.kind,
+		"outcome":     outcome,
+		"agent":       truncateAuditField(a.agentID),
+		"actor":       caller.actor,
+		"remote_addr": caller.remoteAddr,
+	}
+	if reason != "" {
+		md["reason"] = reason
+	}
+	if a.scope != "" {
+		md["scope"] = a.scope
+	}
+	if caller.pod != "" {
+		md["caller_pod"] = caller.pod
+	}
+	resourceID := a.resourceID
+	if _, err := uuid.Parse(resourceID); err != nil || len(resourceID) != 36 {
+		if resourceID != "" {
+			md["resource"] = truncateAuditField(resourceID)
+		}
+		resourceID = ""
+	}
+	metadata, _ := json.Marshal(md)
 	entry := &domain.AuditEntry{
 		ActorType:    "system",
-		ActorID:      "tool-gateway",
+		ActorID:      uuid.Nil.String(),
 		Action:       "credentials.access",
-		ResourceType: resType,
+		ResourceType: a.resType,
 		ResourceID:   resourceID,
 		Metadata:     metadata,
 		Timestamp:    time.Now().UTC(),
 	}
-	if err := s.store.RecordAudit(r.Context(), entry); err != nil {
+	if err := s.store.RecordAudit(a.r.Context(), entry); err != nil {
 		log.Printf("credentials audit failed resource=%s: %v", resourceID, err)
 	}
+}
+
+func truncateAuditField(v string) string {
+	if len(v) > credentialAuditFieldCap {
+		return v[:credentialAuditFieldCap]
+	}
+	return v
 }

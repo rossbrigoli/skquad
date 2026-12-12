@@ -247,14 +247,30 @@
   This works because the CP serves internal routes on the same port agents
   use for `/api/v1/agents/me/*`, and NetworkPolicy cannot filter by path. The
   ingress only routes `/api`, so the threat is cluster-internal.
-- **Status:** **open; fix in progress (S-359, ADR-0021).** Credential reads
-  before the fix are audited as `tool-gateway` and cannot be attributed; treat
-  BYO credentials reachable by exec-enabled agents as possibly exposed.
+- **Status:** **partly mitigated (S-359 PR-1 + PR-1b, interim); full fix in
+  progress (ADR-0021 PR-2..PR-4).** Credential reads before PR-1 cannot be
+  attributed. On Postgres their `credentials.access` audit rows were rejected,
+  because the non-UUID actor id `tool-gateway` does not fit the `uuid`
+  `audit_log.actor_id` column (look for `credentials audit failed` in CP
+  logs). Treat BYO credentials reachable by exec-enabled agents as possibly
+  exposed. Since PR-1, rows use the nil system UUID as actor and carry the
+  caller details in metadata.
 - **Mitigations (ADR-0021):**
-  - **CP grant checks:** credentials and confirmations require that the named
-    agent holds the grant. Usage reports are capped, and denials are audited.
-  - **Interim source-IP guard:** the legacy `:8080` internal routes only accept
-    tool-gateway pod IPs.
+  - **CP grant checks (shipped, PR-1):** `/credentials` requires `agent=`
+    and an active (agent, resource) grant, using the same rules as the policy
+    snapshot. `/confirmation/check` requires the same grant before any side
+    effect. `/resource-usage` caps count (1..1000) and timestamp skew (±1h).
+    Every outcome is audited with `remote_addr`.
+  - **Interim source-IP guard (shipped, PR-1b):**
+    - Scope: the gateway-facing `:8080` internal routes.
+    - Admits only TCP sources that are Running `tool-gateway` pods in the
+      CP's own namespace, read through the existing namespaced `pods: list`
+      Role. `X-Forwarded-For` is ignored.
+    - The pod set is cached for 5s. A list error or an empty set denies
+      every request.
+    - Agents run with `Drop: ALL` (no `NET_RAW`) in squad namespaces.
+    - Drift routes are exempt, since they carry a bearer token.
+    - Metric: `internal_ip_guard_decisions_total`.
   - **Interim internal token (S-359 PR-1c):** a source-IP check alone admits
     the gateway's own web driver, which an agent can point at
     `http://<api-server>/internal/v1/credentials?agent=<other>`. The gateway's
@@ -268,6 +284,12 @@
     ServiceAccount tokens via TokenReview, with per-route roles.
   - **Metrics:** `/metrics` moves to its own port (`:9091`).
   - **Network layer:** the first ingress NetworkPolicy on the api-server.
+- **Residual until PR-4:**
+  - The guard checks network identity only. Anything that can run code in
+    a tool-gateway pod, or create pods with that label in the release
+    namespace, inherits its access.
+  - Dev/memory mode (`SKQUAD_K8S_ENABLED=false`) and
+    `SKQUAD_INTERNAL_IP_GUARD=disabled` run unguarded (logged loudly).
 
 ---
 

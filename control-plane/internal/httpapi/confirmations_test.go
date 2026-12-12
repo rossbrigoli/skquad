@@ -74,6 +74,10 @@ func confServiceSetup(t *testing.T) (*Server, *storage.MemoryStore, *domain.Regi
 		Type: domain.ResTool, Name: "conf-gated-tool", OwnerUserID: owner.ID, RiskTier: "high",
 	})
 	require.NoError(t, err)
+	// S-359 PR-1: requestConfirmation requires an active grant.
+	require.NoError(t, store.GrantAgentPermission(ctx, &domain.AgentPermission{
+		AgentID: agent.ID, ResourceType: res.Type, ResourceID: res.ID, GrantedBy: owner.ID,
+	}))
 	start := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
 	now := start
 	s := &Server{store: store, confirmationNow: func() time.Time { return now }}
@@ -88,6 +92,7 @@ func TestConfirmationCheckCreatesPendingAndInbox(t *testing.T) {
 	alice := userIDOf(t, handler, authAlice)
 	res := createOwnedResource(t, handler, "conf-res-1", "high", alice)
 	agent := createAgentOf(t, handler, authBob, "conf-squad-1")
+	grantAgentOn(t, store, agent.ID, res) // S-359 PR-1: check requires an active grant
 
 	checked := checkConfirmation(t, handler, res.ID, agent.ID, "write_object", confArgsHash)
 	require.Equal(t, "pending", checked.Mode)
@@ -112,10 +117,11 @@ func TestConfirmationCheckCreatesPendingAndInbox(t *testing.T) {
 
 func TestConfirmationApproveOnceSingleUse(t *testing.T) {
 	t.Parallel()
-	handler, _ := confHarness(t)
+	handler, store := confHarness(t)
 	alice := userIDOf(t, handler, authAlice)
 	res := createOwnedResource(t, handler, "conf-res-2", "high", alice)
 	agent := createAgentOf(t, handler, authBob, "conf-squad-2")
+	grantAgentOn(t, store, agent.ID, res) // S-359 PR-1: check requires an active grant
 
 	checked := checkConfirmation(t, handler, res.ID, agent.ID, "write_object", confArgsHash)
 	var approved domain.PendingConfirmation
@@ -136,10 +142,11 @@ func TestConfirmationApproveOnceSingleUse(t *testing.T) {
 
 func TestConfirmationConsumeWrongHash(t *testing.T) {
 	t.Parallel()
-	handler, _ := confHarness(t)
+	handler, store := confHarness(t)
 	alice := userIDOf(t, handler, authAlice)
 	res := createOwnedResource(t, handler, "conf-res-3", "high", alice)
 	agent := createAgentOf(t, handler, authBob, "conf-squad-3")
+	grantAgentOn(t, store, agent.ID, res) // S-359 PR-1: check requires an active grant
 
 	checked := checkConfirmation(t, handler, res.ID, agent.ID, "write_object", confArgsHash)
 	doJSONAuth(t, handler, authAlice, http.MethodPost, "/api/v1/confirmations/"+checked.ConfirmationID+"/approve-once", nil, http.StatusOK, &map[string]any{})
@@ -157,10 +164,11 @@ func TestConfirmationConsumeWrongHash(t *testing.T) {
 
 func TestConfirmationApproveStandingAutoMatch(t *testing.T) {
 	t.Parallel()
-	handler, _ := confHarness(t)
+	handler, store := confHarness(t)
 	alice := userIDOf(t, handler, authAlice)
 	res := createOwnedResource(t, handler, "conf-res-4", "high", alice)
 	agent := createAgentOf(t, handler, authBob, "conf-squad-4")
+	grantAgentOn(t, store, agent.ID, res) // S-359 PR-1: check requires an active grant
 
 	checked := checkConfirmation(t, handler, res.ID, agent.ID, "write_object", confArgsHash)
 	var resp struct {
@@ -240,6 +248,7 @@ func TestConfirmationRevokeStopsMatchKeepsRow(t *testing.T) {
 	alice := userIDOf(t, handler, authAlice)
 	res := createOwnedResource(t, handler, "conf-res-6", "high", alice)
 	agent := createAgentOf(t, handler, authBob, "conf-squad-6")
+	grantAgentOn(t, store, agent.ID, res) // S-359 PR-1: check requires an active grant
 
 	checked := checkConfirmation(t, handler, res.ID, agent.ID, "write_object", confArgsHash)
 	var resp struct {
@@ -272,10 +281,11 @@ func TestConfirmationRevokeStopsMatchKeepsRow(t *testing.T) {
 
 func TestConfirmationOwnerOnlyAuthz(t *testing.T) {
 	t.Parallel()
-	handler, _ := confHarness(t)
+	handler, store := confHarness(t)
 	alice := userIDOf(t, handler, authAlice)
 	res := createOwnedResource(t, handler, "conf-res-7", "high", alice)
 	agent := createAgentOf(t, handler, authBob, "conf-squad-7")
+	grantAgentOn(t, store, agent.ID, res) // S-359 PR-1: check requires an active grant
 
 	checked := checkConfirmation(t, handler, res.ID, agent.ID, "write_object", confArgsHash)
 
@@ -317,6 +327,7 @@ func TestConfirmationDenyFlow(t *testing.T) {
 	alice := userIDOf(t, handler, authAlice)
 	res := createOwnedResource(t, handler, "conf-res-8", "high", alice)
 	agent := createAgentOf(t, handler, authBob, "conf-squad-8")
+	grantAgentOn(t, store, agent.ID, res) // S-359 PR-1: check requires an active grant
 
 	checked := checkConfirmation(t, handler, res.ID, agent.ID, "write_object", confArgsHash)
 	var denied domain.PendingConfirmation
@@ -337,10 +348,11 @@ func TestConfirmationDenyFlow(t *testing.T) {
 
 func TestConfirmationDoubleApproveRace(t *testing.T) {
 	t.Parallel()
-	handler, _ := confHarness(t)
+	handler, store := confHarness(t)
 	alice := userIDOf(t, handler, authAlice)
 	res := createOwnedResource(t, handler, "conf-res-9", "high", alice)
 	agent := createAgentOf(t, handler, authBob, "conf-squad-9")
+	grantAgentOn(t, store, agent.ID, res) // S-359 PR-1: check requires an active grant
 
 	checked := checkConfirmation(t, handler, res.ID, agent.ID, "write_object", confArgsHash)
 	doJSONAuth(t, handler, authAlice, http.MethodPost, "/api/v1/confirmations/"+checked.ConfirmationID+"/approve-once", nil, http.StatusOK, &map[string]any{})
@@ -390,9 +402,10 @@ func TestConfirmationOnceTTLExpired(t *testing.T) {
 
 func TestConfirmationValidationAndNoOwner(t *testing.T) {
 	t.Parallel()
-	handler, _ := confHarness(t)
+	handler, store := confHarness(t)
 	agent := createAgentOf(t, handler, authBob, "conf-squad-11")
 	orphan := createOwnedResource(t, handler, "conf-orphan", "high", "")
+	grantAgentOn(t, store, agent.ID, orphan) // S-359 PR-1: reach the no-owner branch
 
 	// No owner ⇒ nobody can decide.
 	doJSONAuth(t, handler, authBob, http.MethodPost, "/internal/v1/confirmation/check", map[string]any{
@@ -407,10 +420,13 @@ func TestConfirmationValidationAndNoOwner(t *testing.T) {
 		"id": "x",
 	}, http.StatusBadRequest, &map[string]any{})
 
-	// Unknown resource / confirmation ⇒ 404.
+	// Unknown resource ⇒ 403 (S-359 PR-1: an agent cannot hold a grant
+	// on a resource that does not exist; the grant check runs first so
+	// the answer is uniform and leaks no existence). Unknown
+	// confirmation ⇒ 404.
 	doJSONAuth(t, handler, authBob, http.MethodPost, "/internal/v1/confirmation/check", map[string]any{
 		"resource_id": "11111111-1111-1111-1111-111111111111", "agent_id": agent.ID, "tool": "t", "args_hash": "h",
-	}, http.StatusNotFound, &map[string]any{})
+	}, http.StatusForbidden, &map[string]any{})
 	doJSONAuth(t, handler, authBob, http.MethodPost, "/internal/v1/confirmation/consume", map[string]any{
 		"id": "22222222-2222-2222-2222-222222222222", "args_hash": "h",
 	}, http.StatusNotFound, &map[string]any{})

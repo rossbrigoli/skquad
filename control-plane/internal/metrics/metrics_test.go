@@ -51,6 +51,12 @@ func TestBudgetSeriesPreinitializedAtZero(t *testing.T) {
 		{`turns_rejected_budget_total`, `site="chokepoint",source="unknown"`},
 		{`budget_check_errors_total`, `site="admission"`},
 		{`budget_check_errors_total`, `site="crsync"`},
+		// S-359 PR-1b guard decisions.
+		{`internal_ip_guard_decisions_total`, `decision="allowed",reason="gateway_pod"`},
+		{`internal_ip_guard_decisions_total`, `decision="denied",reason="not_gateway_pod"`},
+		{`internal_ip_guard_decisions_total`, `decision="denied",reason="list_error"`},
+		{`internal_ip_guard_decisions_total`, `decision="denied",reason="empty_set"`},
+		{`internal_ip_guard_decisions_total`, `decision="denied",reason="bad_remote_addr"`},
 	}
 	for _, k := range known {
 		require.Regexp(t, line(k.family, k.labels), text,

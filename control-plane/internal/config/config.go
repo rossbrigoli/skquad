@@ -102,6 +102,22 @@ type Config struct {
 	// SECRET: never logged, never echoed.
 	DriftIngestToken string // SKQUAD_DRIFT_INGEST_TOKEN - SECRET
 
+	// S-359 PR-1b: legacy source-IP guard on the /internal/v1 routes
+	// served on the public listener (:8080). The guard admits a request
+	// only when its TCP source IP (r.RemoteAddr — X-Forwarded-For is
+	// never consulted) belongs to a Running pod in the control-plane's
+	// own namespace (K8sNamespace) matching InternalIPGuardSelector.
+	// The drift routes are exempt (bearer-token protected, cross-
+	// namespace caller).
+	//
+	// InternalIPGuard is "" (auto: on iff K8sEnabled), "enabled" or
+	// "disabled". "enabled" without K8sEnabled is a startup error (the
+	// guard cannot list pods); "disabled" is an explicit escape hatch
+	// and is logged loudly at startup.
+	InternalIPGuard         string        // SKQUAD_INTERNAL_IP_GUARD
+	InternalIPGuardTTL      time.Duration // SKQUAD_INTERNAL_IP_GUARD_TTL_SECONDS (default 5s, 1..60)
+	InternalIPGuardSelector string        // SKQUAD_INTERNAL_IP_GUARD_SELECTOR (default app.kubernetes.io/component=tool-gateway)
+
 	// Built-in web_search providers (BT-2, ADR-0012 §3). SECRETS: they
 	// must come from a SealedSecret on the control-plane deployment and
 	// never cross to the agent runtime. Empty key = provider unavailable
@@ -223,6 +239,9 @@ func Load() (*Config, error) {
 		WebFetchViaGateway:        envBool("SKQUAD_WEBFETCH_VIA_GATEWAY", true),
 		GatewayInternalToken:      strings.TrimSpace(os.Getenv("SKQUAD_GATEWAY_INTERNAL_TOKEN")),
 		DriftIngestToken:          strings.TrimSpace(os.Getenv("SKQUAD_DRIFT_INGEST_TOKEN")),
+		InternalIPGuard:           strings.ToLower(strings.TrimSpace(os.Getenv("SKQUAD_INTERNAL_IP_GUARD"))),
+		InternalIPGuardTTL:        envSeconds("SKQUAD_INTERNAL_IP_GUARD_TTL_SECONDS", DefaultInternalIPGuardTTLSeconds),
+		InternalIPGuardSelector:   envOr("SKQUAD_INTERNAL_IP_GUARD_SELECTOR", DefaultInternalIPGuardSelector),
 		SearchBraveAPIKey:         strings.TrimSpace(os.Getenv("SKQUAD_SEARCH_BRAVE_API_KEY")),
 		SearchPerplexityAPIKey:    strings.TrimSpace(os.Getenv("SKQUAD_SEARCH_PERPLEXITY_API_KEY")),
 		MemoryEmbeddingsEnabled:   envBool("SKQUAD_MEMORY_EMBEDDINGS_ENABLED", false),
@@ -274,11 +293,73 @@ func (c *Config) validate() error {
 	if c.AuthMode == AuthOIDC && c.Audience == "" {
 		return fmt.Errorf("config: SKQUAD_OIDC_AUDIENCE is required when SKQUAD_AUTH_MODE=oidc")
 	}
+	if err := c.validateInternalIPGuard(); err != nil {
+		return err
+	}
 	if _, err := domain.ParseStorageSize(c.DefaultAgentStorageSize); err != nil {
 		return fmt.Errorf("config: SKQUAD_DEFAULT_AGENT_STORAGE_SIZE: %w", err)
 	}
 	if _, err := domain.ParseStorageSize(c.MaxAgentStorage); err != nil {
 		return fmt.Errorf("config: SKQUAD_MAX_AGENT_STORAGE: %w", err)
+	}
+	return nil
+}
+
+// S-359 PR-1b internal source-IP guard settings.
+const (
+	// InternalIPGuardEnabled / InternalIPGuardDisabled are the explicit
+	// SKQUAD_INTERNAL_IP_GUARD values; empty means auto (on iff K8s).
+	InternalIPGuardEnabled  = "enabled"
+	InternalIPGuardDisabled = "disabled"
+	// DefaultInternalIPGuardTTLSeconds is how long the allowed gateway
+	// pod-IP set is cached between Kubernetes pod lists.
+	DefaultInternalIPGuardTTLSeconds = 5
+	// DefaultInternalIPGuardSelector matches the tool-gateway pods the
+	// chart renders (charts/skquad/templates/tool-gateway-deployment.yaml:
+	// app.kubernetes.io/component=tool-gateway). The list is always
+	// scoped to the control-plane's own namespace (K8sNamespace).
+	DefaultInternalIPGuardSelector = "app.kubernetes.io/component=tool-gateway"
+
+	maxInternalIPGuardTTL = 60 * time.Second
+)
+
+// InternalIPGuardActive reports whether the S-359 PR-1b source-IP
+// guard is on: explicitly enabled, or auto (unset) with Kubernetes
+// enabled. Explicitly disabled, or auto without Kubernetes (dev /
+// memory mode), leaves the /internal/v1 routes unguarded.
+func (c *Config) InternalIPGuardActive() bool {
+	switch c.InternalIPGuard {
+	case InternalIPGuardEnabled:
+		return true
+	case InternalIPGuardDisabled:
+		return false
+	default:
+		return c.K8sEnabled
+	}
+}
+
+// validateInternalIPGuard fails startup on an unknown guard mode, an
+// explicit "enabled" that cannot work (no Kubernetes to list pods), an
+// out-of-range cache TTL or an empty selector. Fail closed at boot
+// rather than silently serving the internal API unguarded.
+func (c *Config) validateInternalIPGuard() error {
+	switch c.InternalIPGuard {
+	case "", InternalIPGuardEnabled, InternalIPGuardDisabled:
+	default:
+		return fmt.Errorf("config: unknown SKQUAD_INTERNAL_IP_GUARD %q (want %q or %q)",
+			c.InternalIPGuard, InternalIPGuardEnabled, InternalIPGuardDisabled)
+	}
+	if c.InternalIPGuard == InternalIPGuardEnabled && !c.K8sEnabled {
+		return fmt.Errorf("config: SKQUAD_INTERNAL_IP_GUARD=enabled requires SKQUAD_K8S_ENABLED=true (the guard lists tool-gateway pods)")
+	}
+	if !c.InternalIPGuardActive() {
+		return nil
+	}
+	if c.InternalIPGuardTTL < time.Second || c.InternalIPGuardTTL > maxInternalIPGuardTTL {
+		return fmt.Errorf("config: SKQUAD_INTERNAL_IP_GUARD_TTL_SECONDS must be between 1 and %d", int(maxInternalIPGuardTTL/time.Second))
+	}
+	if strings.TrimSpace(c.InternalIPGuardSelector) == "" {
+		return fmt.Errorf("config: SKQUAD_INTERNAL_IP_GUARD_SELECTOR must not be empty")
 	}
 	return nil
 }

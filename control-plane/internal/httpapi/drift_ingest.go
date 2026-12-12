@@ -9,9 +9,10 @@ package httpapi
 // per (resource, host_group) here. Hosts whose check run reported
 // changed/failed/unreachable are OFF the approved state.
 //
-// Unlike the /internal/v1 policy/credentials routes (no app-layer auth
-// by contract, NetworkPolicy-only), the drift surface is bearer-token
-// authenticated with SKQUAD_DRIFT_INGEST_TOKEN: the drift runner is a
+// Unlike the gateway-facing /internal/v1 routes (no caller credential;
+// S-359 PR-1b source-IP guard admits only tool-gateway pods), the drift
+// surface is bearer-token authenticated with SKQUAD_DRIFT_INGEST_TOKEN
+// and is EXEMPT from the source-IP guard: the drift runner is a
 // scheduled batch job crossing the namespace boundary, and a token keeps
 // the ingest honest even if the L3 fence is widened later. Unconfigured
 // token → 503 (fail closed); wrong/missing token → 401.

@@ -78,6 +78,7 @@ func paPath(resID, agentID string) string {
 
 func TestPerAgentCredentialSetProbeDelete(t *testing.T) {
 	f := paSetup(t)
+	grantAgentOn(t, f.store, f.agent.ID, f.resource) // S-359 PR-1: resolution needs a grant
 	secretName := kube.ResourceAgentSecretName(f.resource.ID, f.agent.ID)
 
 	// Owner sets the agent's own credential (write-only).
@@ -181,6 +182,7 @@ func TestPerAgentCredentialValidation(t *testing.T) {
 
 func TestPerAgentStaleKindFallsBackToDefault(t *testing.T) {
 	f := paSetup(t)
+	grantAgentOn(t, f.store, f.agent.ID, f.resource) // S-359 PR-1: resolution needs a grant
 	// Agent owns a bearer credential on a bearer resource.
 	doJSONAuth(t, f.handler, authOwner, http.MethodPut, paPath(f.resource.ID, f.agent.ID),
 		map[string]any{"auth": map[string]string{"token": paAgentToken}}, http.StatusOK, &map[string]any{})

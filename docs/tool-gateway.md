@@ -106,6 +106,40 @@ explicitly granted object — never an implicit hole.
    authenticated by the shared internal token until ADR-0021 PR-2; see
    §5.2 "CP↔gateway authentication".)
 
+   > **As built + S-359 PR-1/PR-1b (internal API hardening).** The
+   > credential fetch shipped as `GET /internal/v1/credentials?resource=<id>&agent=<id>`
+   > with no mTLS and no caller identity; until S-359 the whole
+   > `/internal/v1` surface on the api-server's `:8080` relied on
+   > NetworkPolicy alone, which every squad pod could pass. Two layers now
+   > apply until the authenticated internal listener lands (S-359 PR-2..PR-4):
+   >
+   > - **PR-1b source-IP guard** on `/policy`, `/credentials`,
+   >   `/confirmation/check`, `/confirmation/consume`, `/resource-usage`:
+   >   the TCP source IP (`RemoteAddr`, never `X-Forwarded-For`) must be a
+   >   Running pod in the control plane's own namespace matching
+   >   `app.kubernetes.io/component=tool-gateway`, listed with the CP's
+   >   existing namespaced `pods: list` RBAC and cached 5s
+   >   (`SKQUAD_INTERNAL_IP_GUARD_TTL_SECONDS`, 1..60; selector override
+   >   `SKQUAD_INTERNAL_IP_GUARD_SELECTOR`). Anything else gets
+   >   `403 internal_source_not_allowed`; a pod-list failure or an empty
+   >   gateway set denies everything (fail closed). On by default whenever
+   >   `SKQUAD_K8S_ENABLED=true`; off (loud startup WARN) in dev/memory
+   >   mode or with `SKQUAD_INTERNAL_IP_GUARD=disabled`. Decisions are
+   >   counted in `internal_ip_guard_decisions_total{decision,reason}`.
+   >   The drift routes (`/drift-reports`, `/artifact-resources`) are
+   >   exempt — they carry the drift bearer token and their caller runs in
+   >   the terminal namespace.
+   > - **PR-1 grant checks in the CP:** `/credentials` requires `agent=`
+   >   (UUID) and an active grant on the resource from the same source as
+   >   the `/policy` snapshot (`403 credential_not_granted`; uniform for
+   >   unknown resources). Every access, served or denied, is audited
+   >   with `remote_addr` and how the caller was admitted (no
+   >   authenticated identity is claimed). `/confirmation/check` requires
+   >   the same grant before any standing-grant match, pending row or
+   >   owner inbox message (`403 resource_not_granted`).
+   >   `/resource-usage` accepts `count` 1..1000 and a timestamp within
+   >   ±1h of server time. The api-server sets `ReadHeaderTimeout: 10s`.
+
 ### 5.2 Tool Gateway (new component)
 
 - **Deployment:** separate Deployment + Service in `skquad-system`; separate
