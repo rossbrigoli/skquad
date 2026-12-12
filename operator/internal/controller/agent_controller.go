@@ -143,6 +143,9 @@ type AgentReconciler struct {
 	// pre-S-287 behaviour.
 	ResourcesConfigMapName      string
 	ResourcesConfigMapNamespace string
+	// Browser (S-375) configures per-agent browser pods. Zero value: no
+	// browser namespace, nothing browser-related happens.
+	Browser BrowserConfig
 }
 
 // eventf emits a warning event if a Recorder is wired; never fails a
@@ -168,6 +171,13 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{Requeue: true}, nil
+	}
+
+	// S-375: the browser step runs before the squad-dependent steps, so a
+	// broken squad or a stuck PVC never blocks a revoke's cleanup.
+	browser, err := r.reconcileBrowser(ctx, &agent)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 
 	namespace, err := r.squadNamespaceForAgent(ctx, &agent)
@@ -207,6 +217,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		Message:   message,
 		Replicas:  replicas,
 		Workspace: workspace,
+		Browser:   browser,
 	})
 }
 
@@ -463,6 +474,7 @@ type agentStatusUpdate struct {
 	Message   string
 	Replicas  int32
 	Workspace *workspaceState
+	Browser   browserResult
 }
 
 func (r *AgentReconciler) updateAgentStatus(ctx context.Context, agent *skquadv1.Agent, deployment *appsv1.Deployment, upd agentStatusUpdate) (ctrl.Result, error) {
@@ -503,6 +515,7 @@ func (r *AgentReconciler) updateAgentStatus(ctx context.Context, agent *skquadv1
 			ObservedGeneration: agent.Generation,
 		})
 	}
+	applyBrowserStatus(agent, upd.Browser)
 	if err := r.Status().Update(ctx, agent); err != nil {
 		if apierrors.IsConflict(err) {
 			// Lost a status race; re-check shortly instead of stalling.
@@ -516,9 +529,24 @@ func (r *AgentReconciler) updateAgentStatus(ctx context.Context, agent *skquadv1
 	if !ready {
 		// Keep polling so credential-mount/secret drift and never-ready pods
 		// are retried instead of being silently accepted (S-104).
-		return ctrl.Result{RequeueAfter: readinessRequeue}, nil
+		return ctrl.Result{RequeueAfter: minRequeue(readinessRequeue, upd.Browser.requeue)}, nil
 	}
-	return idleRequeue(agent, replicas, time.Now), nil
+	res := idleRequeue(agent, replicas, time.Now)
+	// S-375: keep status.browser fresh (observedAt) and poll a starting
+	// browser; also re-check the browser's own idle timer.
+	if upd.Browser.status != nil {
+		next := upd.Browser.requeue
+		if since := browserIdleSince(agent); !since.IsZero() && upd.Browser.status.Phase != skquadv1.BrowserPhaseAsleep {
+			if left := browserIdleLeft(agent, r.Browser, since, time.Now()); left > 0 {
+				next = minRequeue(next, left)
+			}
+		}
+		if res.Requeue {
+			return res, nil
+		}
+		res.RequeueAfter = minRequeue(res.RequeueAfter, next)
+	}
+	return res, nil
 }
 
 // evaluateAgentReadiness derives the agent's Ready condition from real cluster
@@ -617,6 +645,13 @@ func containerHasVolumeMount(deployment *appsv1.Deployment, name string) bool {
 }
 
 func (r *AgentReconciler) cleanupAgent(ctx context.Context, agent *skquadv1.Agent) error {
+	// S-375: browser objects first, before the squad lookup, so a broken
+	// squad cannot keep an agent's browser pod running.
+	if r.Browser.Namespace != "" && agent.Spec.AgentID != "" {
+		if err := deleteBrowserObjects(ctx, r.Client, r.Browser.Namespace, browserObjectName(r.Browser, agent.Spec.AgentID)); err != nil {
+			return err
+		}
+	}
 	namespace, err := r.squadNamespaceForAgent(ctx, agent)
 	if err != nil {
 		return err

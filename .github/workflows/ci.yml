@@ -581,6 +581,8 @@ jobs:
         run: |
           python3 -m pip install --quiet pyyaml
           bash scripts/check_fence_canary_template.sh
+      - name: Per-agent browser chart-shape check (S-375)
+        run: bash scripts/check_browser_per_agent_template.sh
       - name: Render default chart
         run: helm template skquad charts/skquad --namespace skquad-system --set toolGateway.internalToken=ci-dummy
       - name: Default chart without the gateway internal token must fail

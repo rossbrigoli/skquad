@@ -793,6 +793,59 @@ browserService:
     - 169.254.0.0/16    # link-local
   nodeSelector: {}
   tolerations: []
+  # S-375 (docs/browser-per-agent.md): one browser pod per agent that holds
+  # a browser grant, created by the operator in browserService.namespace.
+  # OFF by default. With it on, the shared Deployment/Service above are not
+  # rendered and the CP, operator and gateway all switch mode together.
+  # Turn it on only once the CP, operator, gateway, runtime and
+  # browser-service images that support it are pinned (chart/image skew).
+  perAgent:
+    enabled: false
+    # Object names are <namePrefix><agentId>.
+    namePrefix: browser-
+    # Memory requests equal limits so the namespace quota counts real use.
+    resources:
+      requests:
+        cpu: 100m
+        memory: 1Gi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+    # The quota below tracks limits.memory, so the API server rejects any
+    # container without a memory limit: the proxy needs one too. Pods stay
+    # Burstable (CPU request < limit above) and, with the low PriorityClass,
+    # are evicted before agent pods under node pressure (§5 QoS).
+    proxyResources:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+      limits:
+        cpu: 500m
+        memory: 128Mi
+    # Namespace-wide ResourceQuota. Keep memoryQuota >= maxPods × (browser +
+    # proxy memory limits); a pod past either cap shows `error: quota`.
+    maxPods: 10
+    memoryQuota: 12Gi
+    # Browser Deployments one squad may hold (checked by the operator).
+    maxPerSquad: 3
+    idleCapMinutes: 15
+    maxLifetimeHours: 4
+    # Low PriorityClass rendered by the chart (value below agent/CP pods).
+    priorityClass:
+      create: true
+      name: skquad-browser-low
+      value: 100
+    nodeSelector: {}
+    tolerations: []
+    runtimeClassName: ""
+    # K: the HMAC key the operator and gateway derive each pod's token from
+    # (§4). A pre-created Secret, at least 32 bytes (`openssl rand -hex 32`),
+    # in the release namespace. Required with perAgent.enabled. The operator
+    # stamps a fingerprint of K on each pod template, so rotating K rolls
+    # every browser pod; no separate version id is needed.
+    tokenKeySecret:
+      name: ""
+      key: key
 
 # TG-1: explicit no-internet-egress assertion for the control plane
 # (design §5.4). DISABLED by default: enabling requires enumerating every

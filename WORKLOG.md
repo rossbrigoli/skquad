@@ -1782,3 +1782,48 @@
   - runtime retry;
   - chart wiring and CI check;
   - drills and ADR-0022.
+
+## 2026-12-12 22:42 ACDT — S-375 per-agent browser: operator reconcile and chart wiring (Claude Code)
+
+- **Card:** S-375. Stacked on `claude/s375-browser-per-agent` (#428). Inert with `browserService.perAgent.enabled: false`, the default.
+- **What:**
+  - the operator creates, for every Agent CR with `spec.browser`, a Secret, Service and Deployment `browser-<agentId>` in the browser namespace (docs/browser-per-agent.md §3);
+  - the operator removes them when `spec.browser` goes away, when the agent is deleted, or when per-agent mode is off.
+- **Files changed:**
+  - `operator/internal/controller/browser.go` (new):
+    - the reconcile and the two gates (namespace configured; `spec.browser` set);
+    - the per-squad cap;
+    - the token Secret via server-side apply, so the operator never reads it;
+    - Service forced to ClusterIP;
+    - Deployment with Recreate and the hardened pod;
+    - the idle cap and maximum lifetime;
+    - the K fingerprint and epoch on the pod template;
+    - status phase and reason from the Deployment and the pods' waiting reasons;
+    - the `BrowserReady` condition.
+  - `browser_config.go` (new): `SKQUAD_BROWSER_*` env. An invalid config or a missing K disables create and keeps cleanup.
+  - `browser_gc.go` (new): a 15-minute orphan sweep.
+  - `agent_controller.go`: browser step before the squad steps, status and requeue merge, cleanup on delete.
+  - `cmd/manager/main.go`: Service and Pod read uncached (`DisableFor`).
+  - Chart:
+    - `browserService.perAgent` values;
+    - the operator env;
+    - CP `SKQUAD_BROWSER_PER_AGENT`;
+    - the operator's Role in the browser namespace (Services; Pods read), rendered whenever `browserService.enabled` so cleanup works with the flag off;
+    - a low PriorityClass;
+    - a ResourceQuota (pods, `limits.memory`);
+    - the allow network policies select the component label alone with the flag on;
+    - the shared Deployment and Service are not rendered with the flag on;
+    - render-time `fail` without the K Secret name or with the browser namespace in `k8sMcp.readNamespaces`.
+  - `scripts/check_browser_per_agent_template.sh` (new) and its CI step.
+  - Design doc §5 and §8.
+- **Commands:**
+  - operator `go vet ./...` and `go test ./...` (17 browser tests, including the chart-default env);
+  - `scripts/check_browser_per_agent_template.sh` (6/6);
+  - `helm template` diffs: the default render is unchanged; with `browserService.enabled` and the flag off, the render adds only the operator's Role and `SKQUAD_BROWSER_NAMESPACE`.
+- **Found while wiring the chart:** a quota on `limits.memory` rejects any container without a memory limit, so the proxy now has requests and limits (64Mi/128Mi). Pods stay Burstable because the browser container's CPU request is below its limit (doc §5 QoS corrected).
+- **Next:**
+  - gateway routing and token (with the gateway env);
+  - runtime retry on `browser_starting`;
+  - the pinned browser snapshot in per-agent mode;
+  - drills and ADR-0022.
+  - Enablement waits on S-381 and image pins.

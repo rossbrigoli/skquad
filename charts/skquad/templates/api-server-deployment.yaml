@@ -213,6 +213,12 @@ spec:
             - name: SKQUAD_TOOL_GATEWAY_URL
               value: {{ default (printf "http://%s.%s.svc.cluster.local:%v" (include "skquad.toolGatewayName" .) .Release.Namespace .Values.toolGateway.port) .Values.apiServer.runtimeToolGatewayUrl | quote }}
             {{- end }}
+            {{- if include "skquad.browserPerAgent" . }}
+            # S-375: the CP writes spec.browser on Agent CRs of agents with
+            # a browser grant and reports browser status (browser-per-agent.md §3).
+            - name: SKQUAD_BROWSER_PER_AGENT
+              value: "true"
+            {{- end }}
             {{- with .Values.apiServer.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

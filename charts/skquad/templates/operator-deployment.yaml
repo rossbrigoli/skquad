@@ -129,6 +129,59 @@ spec:
             - name: SKQUAD_TOOL_GATEWAY_URL
               value: {{ default (printf "http://%s.%s.svc.cluster.local:%v" (include "skquad.toolGatewayName" .) .Release.Namespace .Values.toolGateway.port) .Values.operator.toolGatewayUrl | quote }}
             {{- end }}
+            {{- if .Values.browserService.enabled }}
+            # S-375 (docs/browser-per-agent.md §3): the operator owns
+            # per-agent browser pods in this namespace. Rendered whenever the
+            # namespace exists, so turning perAgent off still lets the
+            # operator remove every per-agent object.
+            - name: SKQUAD_BROWSER_NAMESPACE
+              value: {{ .Values.browserService.namespace | quote }}
+            {{- end }}
+            {{- if include "skquad.browserPerAgent" . }}
+            {{- $pa := .Values.browserService.perAgent }}
+            - name: SKQUAD_BROWSER_PER_AGENT
+              value: "true"
+            - name: SKQUAD_BROWSER_NAME_PREFIX
+              value: {{ $pa.namePrefix | quote }}
+            - name: SKQUAD_BROWSER_SERVICE_IMAGE
+              value: {{ include "skquad.browserServiceImage" . | quote }}
+            - name: SKQUAD_BROWSER_PROXY_IMAGE
+              value: {{ include "skquad.browserProxyImage" . | quote }}
+            - name: SKQUAD_BROWSER_IMAGE_PULL_POLICY
+              value: {{ .Values.browserService.imagePullPolicy | quote }}
+            - name: SKQUAD_BROWSER_PORT
+              value: {{ .Values.browserService.port | quote }}
+            - name: SKQUAD_BROWSER_PROXY_PORT
+              value: {{ .Values.browserService.proxyPort | quote }}
+            - name: SKQUAD_BROWSER_EXECUTABLE
+              value: {{ .Values.browserService.browserExecutable | quote }}
+            - name: SKQUAD_BROWSER_RESOURCES
+              value: {{ $pa.resources | toJson | quote }}
+            - name: SKQUAD_BROWSER_PROXY_RESOURCES
+              value: {{ $pa.proxyResources | toJson | quote }}
+            - name: SKQUAD_BROWSER_NODE_SELECTOR
+              value: {{ $pa.nodeSelector | toJson | quote }}
+            - name: SKQUAD_BROWSER_TOLERATIONS
+              value: {{ $pa.tolerations | toJson | quote }}
+            - name: SKQUAD_BROWSER_PRIORITY_CLASS
+              value: {{ $pa.priorityClass.name | quote }}
+            - name: SKQUAD_BROWSER_RUNTIME_CLASS
+              value: {{ $pa.runtimeClassName | quote }}
+            - name: SKQUAD_BROWSER_MAX_PER_SQUAD
+              value: {{ $pa.maxPerSquad | quote }}
+            - name: SKQUAD_BROWSER_IDLE_CAP_MINUTES
+              value: {{ $pa.idleCapMinutes | quote }}
+            - name: SKQUAD_BROWSER_MAX_LIFETIME_HOURS
+              value: {{ $pa.maxLifetimeHours | quote }}
+            # K (§4), optional so a missing Secret disables per-agent create
+            # (fail closed) instead of crash-looping the operator.
+            - name: SKQUAD_BROWSER_TOKEN_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "skquad.browserTokenKeySecretName" . }}
+                  key: {{ $pa.tokenKeySecret.key }}
+                  optional: true
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /healthz
