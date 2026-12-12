@@ -34,7 +34,9 @@
  *     peer handles, and fork away before the SIGKILL;
  *   - a fork-then-exit "pid hopper" is never seen alive by a snapshot;
  *   - any renderer can SIGSTOP Node itself (the liveness probe then restarts
- *     the container).
+ *     the container);
+ *   - if Node dies between the SIGSTOP and the SIGKILL, the frozen targets
+ *     survive as stopped orphans until the container restarts.
  * This removes ordinary leftovers and anything that is not built to evade
  * it. The real fix is a kernel boundary per agent or session (separate
  * pods, or Chromium's own sandbox): see docs/security-threat-model.md §5.

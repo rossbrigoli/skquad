@@ -17,7 +17,7 @@ import net, { AddressInfo } from 'node:net';
 import os from 'node:os';
 import { BrowserInstance } from './browser';
 import { BrowserPool, BrowserBusyError } from './pool';
-import { Session, SessionStore } from './sessions';
+import { AgentMismatchError, Session, SessionStore } from './sessions';
 import { checkRequest } from './enforce';
 import { reapAndLog } from './reaper';
 
@@ -574,15 +574,20 @@ export function createRequestHandler(deps: ServerDeps) {
           throw new HttpError(400, { error: 'binding_required' });
         }
         try {
-          const s = await deps.store.create({ agent_id, task_id, resource_id }, policy);
+          const { session: s, reused } = await deps.store.open({ agent_id, task_id, resource_id }, policy);
+          // 201 also for a reused session: the gateway expects 201.
           sendJson(res, 201, {
             session_id: s.id,
             token: s.token,
             expires_at: new Date(s.expiresAt).toISOString(),
+            ...(reused ? { reused: true } : {}),
           });
         } catch (err) {
           if (err instanceof BrowserBusyError) {
             throw new HttpError(503, { error: 'browser_busy' });
+          }
+          if (err instanceof AgentMismatchError) {
+            throw new HttpError(403, { error: 'agent_mismatch' });
           }
           throw err;
         }
@@ -653,6 +658,31 @@ export interface StartOptions {
   peerIsInPod?: (addr: string | undefined) => boolean;
   /** Fresh instances kept launched ahead of use (env BROWSER_POOL_WARM, default 0 until S-375 step 3). */
   warm?: number;
+  /** S-375 per-agent mode: the only agent this pod serves (env BROWSER_AGENT_ID). */
+  agentId?: string;
+}
+
+const AGENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Reads a non-negative integer env var; a bad value is a startup error naming it. */
+export function nonNegativeIntEnv(name: string, fallback: number, env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const v = Number(raw.trim());
+  if (!Number.isInteger(v) || v < 0) {
+    throw new Error(`${name} must be a non-negative integer, got ${JSON.stringify(raw)}`);
+  }
+  return v;
+}
+
+/** Reads BROWSER_AGENT_ID; it must be a lowercase UUID when set. */
+export function pinnedAgentIdFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const raw = env.BROWSER_AGENT_ID?.trim();
+  if (!raw) return undefined;
+  if (!AGENT_ID_RE.test(raw)) {
+    throw new Error('BROWSER_AGENT_ID must be a lowercase UUID');
+  }
+  return raw;
 }
 
 export async function startServer(opts: StartOptions = {}): Promise<{ server: http.Server; store: SessionStore; pool: BrowserPool; port: number }> {
@@ -678,14 +708,18 @@ export async function startServer(opts: StartOptions = {}): Promise<{ server: ht
       },
     };
 
-  const warm = opts.warm ?? Number(process.env.BROWSER_POOL_WARM ?? 0);
+  const warm = opts.warm ?? nonNegativeIntEnv('BROWSER_POOL_WARM', 0);
+  const pinnedAgentId = opts.agentId ?? pinnedAgentIdFromEnv();
   const pool = new BrowserPool(poolSize, factory, acquireTimeoutMs, warm);
   // S-375: kill processes a closed instance left behind, after every close,
   // before every launch and once a minute (no-op unless Node runs under tini).
   pool.onInstanceClosed = reapAndLog;
   const reapTimer = setInterval(reapAndLog, 60_000);
   reapTimer.unref?.();
-  const store = new SessionStore(pool);
+  const store = new SessionStore(pool, { pinnedAgentId });
+  if (pinnedAgentId) {
+    console.log(JSON.stringify({ event: 'browser_pinned_to_agent', agent_id: pinnedAgentId }));
+  }
   store.startSweeper(60_000);
 
   const server = createServer({ store, internalToken, peerIsInPod: opts.peerIsInPod });

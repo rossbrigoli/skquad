@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BrowserPool } from '../src/pool';
-import { SessionStore } from '../src/sessions';
+import { AgentMismatchError, SessionStore, samePolicy } from '../src/sessions';
+import { BrowserPolicy, normalizePolicy } from '../src/enforce';
 import { FakeBrowserInstance } from '../src/browser';
 
 function makeStore(size = 4) {
@@ -20,6 +21,27 @@ function makeStore(size = 4) {
   );
   return { pool, store: new SessionStore(pool), made };
 }
+
+const AGENT = '0b3f5f3e-7a51-4c55-9a0e-2f7b1d6c9a10';
+
+function makePinned(size = 1) {
+  const made: FakeBrowserInstance[] = [];
+  const pool = new BrowserPool(
+    size,
+    {
+      create: async (id) => {
+        const f = new FakeBrowserInstance(id);
+        made.push(f);
+        await f.launch();
+        return f;
+      },
+    },
+    250,
+  );
+  return { pool, store: new SessionStore(pool, { pinnedAgentId: ` ${AGENT} ` }), made };
+}
+
+const PINNED = { agent_id: AGENT, task_id: 'task-1', resource_id: 'res-1' };
 
 const BINDING = { agent_id: 'agent-1', task_id: 'task-1', resource_id: 'res-1' };
 
@@ -229,5 +251,129 @@ test('S-375: a browser that never builds the context fails create and frees the 
   } finally {
     FakeBrowserInstance.prototype.newContext = orig;
   }
+  await pool.drain();
+});
+
+// ---------------- S-375 per-agent mode (BROWSER_AGENT_ID) ----------------
+
+test('S-375: samePolicy ignores deny_hosts order and nothing else', () => {
+  const a = normalizePolicy({ deny_hosts: ['a.example', 'b.example'], max_pages: 5 });
+  assert.equal(samePolicy(a, normalizePolicy({ deny_hosts: ['b.example', 'a.example'], max_pages: 5 })), true);
+  assert.equal(samePolicy(a, normalizePolicy({ deny_hosts: ['a.example'], max_pages: 5 })), false);
+  assert.equal(samePolicy(a, normalizePolicy({ deny_hosts: ['a.example', 'b.example'], max_pages: 6 })), false);
+  // samePolicy must not reorder the session's own list.
+  assert.deepEqual(a.deny_hosts, ['a.example', 'b.example']);
+});
+
+test('S-375: unpinned open() is create(): never reuses', async () => {
+  const { store, pool } = makeStore(2);
+  const a = await store.open(BINDING, null);
+  const b = await store.open(BINDING, null);
+  assert.equal(a.reused, false);
+  assert.equal(b.reused, false);
+  assert.notEqual(a.session.id, b.session.id);
+  assert.equal(store.pinnedAgentId, undefined);
+  await store.closeSession(a.session);
+  await store.closeSession(b.session);
+  await pool.drain();
+});
+
+test('S-375: pinned store refuses another agent', async () => {
+  const { store, pool, made } = makePinned();
+  assert.equal(store.pinnedAgentId, AGENT);
+  await assert.rejects(store.open({ ...PINNED, agent_id: 'other-agent' }, null), AgentMismatchError);
+  assert.equal(made.length, 0, 'no browser launched for a refused create');
+  await pool.drain();
+});
+
+test('S-375: pinned store reuses the live session for the same binding and policy', async () => {
+  const { store, pool, made } = makePinned();
+  const first = await store.open(PINNED, { deny_hosts: ['x.example', 'y.example'] });
+  const again = await store.open(PINNED, { deny_hosts: ['y.example', 'x.example'] });
+  assert.equal(first.reused, false);
+  assert.equal(again.reused, true);
+  assert.equal(again.session.id, first.session.id);
+  assert.equal(again.session.token, first.session.token);
+  assert.equal(made.length, 1, 'one browser for both creates');
+  await store.closeSession(first.session);
+  await pool.drain();
+});
+
+test('S-375: pinned store replaces the session for another task, resource or policy', async () => {
+  const { store, pool, made } = makePinned();
+  let cur = (await store.open(PINNED, null)).session;
+  const steps: Array<[typeof PINNED, BrowserPolicy | null]> = [
+    [{ ...PINNED, task_id: 'task-2' }, null],
+    [{ ...PINNED, task_id: 'task-2', resource_id: 'res-2' }, null],
+    [{ ...PINNED, task_id: 'task-2', resource_id: 'res-2' }, { deny_hosts: ['leak.example'] }],
+  ];
+  for (const [binding, policy] of steps) {
+    const next = await store.open(binding, policy);
+    assert.equal(next.reused, false);
+    assert.notEqual(next.session.id, cur.id);
+    assert.equal(cur.closed, true, 'the previous session is closed first');
+    assert.equal(store.list().length, 1);
+    cur = next.session;
+  }
+  assert.deepEqual(cur.policy.deny_hosts, ['leak.example'], 'the new policy applies, never the old one');
+  assert.equal(made.length, 4, 'a fresh browser for each new session');
+  await store.closeSession(cur);
+  await pool.drain();
+});
+
+test('S-375: pinned store serializes concurrent creates into one session', async () => {
+  const { store, pool, made } = makePinned();
+  const [a, b, c] = await Promise.all([store.open(PINNED, null), store.open(PINNED, null), store.open(PINNED, null)]);
+  assert.equal(a.session.id, b.session.id);
+  assert.equal(b.session.id, c.session.id);
+  assert.deepEqual([a.reused, b.reused, c.reused], [false, true, true]);
+  assert.equal(made.length, 1);
+  await store.closeSession(a.session);
+  await pool.drain();
+});
+
+test('S-375: pinned store does not reuse an idle, expired or crashed session', async () => {
+  const { store, pool } = makePinned();
+  let s = (await store.open(PINNED, { idle_timeout_s: 30 })).session;
+  s.lastActivityAt -= 31_000;
+  let next = await store.open(PINNED, { idle_timeout_s: 30 });
+  assert.equal(next.reused, false, 'idle past its timeout');
+  assert.equal(s.closed, true);
+
+  s = next.session;
+  s.expiresAt = Date.now() - 1;
+  next = await store.open(PINNED, { idle_timeout_s: 30 });
+  assert.equal(next.reused, false, 'past its hard cap');
+
+  s = next.session;
+  (s.instance as FakeBrowserInstance).crash();
+  next = await store.open(PINNED, { idle_timeout_s: 30 });
+  assert.equal(next.reused, false, 'browser crashed');
+  await store.closeSession(next.session);
+  await pool.drain();
+});
+
+test('S-375: a failed pinned create does not block the next one', async () => {
+  let fail = true;
+  const pool = new BrowserPool(
+    1,
+    {
+      create: async (id) => {
+        if (fail) {
+          fail = false;
+          throw new Error('launch failed');
+        }
+        const f = new FakeBrowserInstance(id);
+        await f.launch();
+        return f;
+      },
+    },
+    250,
+  );
+  const store = new SessionStore(pool, { pinnedAgentId: AGENT });
+  await assert.rejects(store.open(PINNED, null));
+  const ok = await store.open(PINNED, null);
+  assert.equal(ok.reused, false);
+  await store.closeSession(ok.session);
   await pool.drain();
 });

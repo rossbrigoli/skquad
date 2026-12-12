@@ -1768,3 +1768,16 @@
   - LOW: an `auth_ref` echo padded with whitespace was stored raw and broke the exact match; the update now stores the existing ref or `""`.
   - LOW (test gap): `mcpStoredTokenFor` now has a test for foreign, other-resource, wrong-prefix and wrong-namespace refs.
   - Each new test fails with its fix reverted. Full CP suite passes against Postgres; vet and gosec clean.
+## 2026-12-12 22:50 ACST — S-375 per-agent browser, PR 2: browser-service pinning and idempotent create
+- **Objective:** browser-service side of per-agent pods (`docs/browser-per-agent.md` §3.6), plus Sherlock's two #427 nits.
+- **Files changed (branch `claude/s375-browser-pinning`):**
+  - `browser-service/src/sessions.ts`: `SessionStore` takes `pinnedAgentId`. Its `open()` refuses another agent (`AgentMismatchError`), serializes creates, and returns the live session when task, resource and policy match (`samePolicy`). Otherwise it closes the live session first.
+  - `src/server.ts`:
+    - `POST /v1/sessions` uses `open()`: 403 `agent_mismatch`, and `201` with `reused: true` for a reused session;
+    - `BROWSER_AGENT_ID` must be a lowercase UUID;
+    - a garbage `BROWSER_POOL_WARM` is a startup error naming the variable (Sherlock's nit).
+  - `src/reaper.ts`: the header notes that frozen targets survive if Node dies between SIGSTOP and SIGKILL (Sherlock's nit).
+  - Docs: `tg6-browser-protocol.md`, the browser-service README.
+- **Commands:** `npm test` gives 101/101.
+- **Result:** inert unless `BROWSER_AGENT_ID` is set, and only the operator sets it, in PR 3.
+- **Next:** CI and a PR; operator PR 3.

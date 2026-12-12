@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DeniedCallerLog, isInPodPeer, localInterfaceAddresses, startServer } from '../src/server';
+import {
+  DeniedCallerLog,
+  isInPodPeer,
+  localInterfaceAddresses,
+  nonNegativeIntEnv,
+  pinnedAgentIdFromEnv,
+  startServer,
+} from '../src/server';
 import { FakeBrowserInstance } from '../src/browser';
 import { BrowserBusyError } from '../src/pool';
 
@@ -12,7 +19,7 @@ interface Stack {
   close: () => Promise<void>;
 }
 
-async function stack(poolSize = 4, acquireTimeoutMs = 250, realPeerCheck = false): Promise<Stack> {
+async function stack(poolSize = 4, acquireTimeoutMs = 250, realPeerCheck = false, agentId?: string): Promise<Stack> {
   const made: FakeBrowserInstance[] = [];
   const { server, store, pool, port } = await startServer({
     port: 0,
@@ -22,6 +29,7 @@ async function stack(poolSize = 4, acquireTimeoutMs = 250, realPeerCheck = false
     // Tests call over loopback, which the real check refuses (S-375).
     peerIsInPod: realPeerCheck ? undefined : () => false,
     warm: 0, // tests count launches; prewarming is covered in pool.test.ts
+    agentId,
     instanceFactory: {
       create: async (id) => {
         const f = new FakeBrowserInstance(id);
@@ -566,5 +574,74 @@ test('S-375: local_caller_denied is logged as structured JSON, rate-limited', ()
   assert.equal(third.peer, '10.42.0.9');
   for (const l of lines) {
     assert.ok(!/authorization|bearer|token/i.test(l), 'no credentials in the log line');
+  }
+});
+
+// ---------------- S-375 per-agent mode ----------------
+
+const PIN = '0b3f5f3e-7a51-4c55-9a0e-2f7b1d6c9a10';
+
+test('S-375: a pinned pod refuses a session for another agent with 403', async () => {
+  const s = await stack(1, 250, false, PIN);
+  try {
+    const r = await api(s.port, 'POST', '/v1/sessions', {
+      token: TOKEN,
+      body: { agent_id: 'someone-else', task_id: 't1', resource_id: 'r1', policy: {} },
+    });
+    assert.equal(r.status, 403);
+    assert.deepEqual(r.json, { error: 'agent_mismatch' });
+  } finally {
+    await s.close();
+  }
+});
+
+test('S-375: a pinned pod returns the live session again, marked reused, with 201', async () => {
+  const s = await stack(1, 250, false, PIN);
+  try {
+    const binding = { agent_id: PIN, task_id: 't1', resource_id: 'r1' };
+    const first = await api(s.port, 'POST', '/v1/sessions', { token: TOKEN, body: { ...binding, policy: {} } });
+    const again = await api(s.port, 'POST', '/v1/sessions', { token: TOKEN, body: { ...binding, policy: {} } });
+    assert.equal(first.status, 201);
+    assert.equal(first.json.reused, undefined);
+    assert.equal(again.status, 201);
+    assert.equal(again.json.reused, true);
+    assert.equal(again.json.session_id, first.json.session_id);
+    const other = await api(s.port, 'POST', '/v1/sessions', {
+      token: TOKEN,
+      body: { ...binding, task_id: 't2', policy: {} },
+    });
+    assert.equal(other.status, 201, 'another task replaces the session instead of browser_busy');
+    assert.notEqual(other.json.session_id, first.json.session_id);
+    const list = await api(s.port, 'GET', '/v1/sessions', { token: TOKEN });
+    assert.equal(list.json.sessions.length, 1);
+  } finally {
+    await s.close();
+  }
+});
+
+test('S-375: BROWSER_AGENT_ID must be a lowercase UUID', () => {
+  assert.equal(pinnedAgentIdFromEnv({}), undefined);
+  assert.equal(pinnedAgentIdFromEnv({ BROWSER_AGENT_ID: '  ' }), undefined);
+  assert.equal(pinnedAgentIdFromEnv({ BROWSER_AGENT_ID: ` ${PIN} ` }), PIN);
+  assert.throws(() => pinnedAgentIdFromEnv({ BROWSER_AGENT_ID: PIN.toUpperCase() }), /BROWSER_AGENT_ID/);
+  assert.throws(() => pinnedAgentIdFromEnv({ BROWSER_AGENT_ID: 'agent-1' }), /BROWSER_AGENT_ID/);
+});
+
+test('S-375: a bad integer env var is a startup error that names it', () => {
+  assert.equal(nonNegativeIntEnv('BROWSER_POOL_WARM', 0, {}), 0);
+  assert.equal(nonNegativeIntEnv('BROWSER_POOL_WARM', 0, { BROWSER_POOL_WARM: ' 2 ' }), 2);
+  for (const bad of ['abc', '-1', '1.5', 'NaN']) {
+    assert.throws(() => nonNegativeIntEnv('BROWSER_POOL_WARM', 0, { BROWSER_POOL_WARM: bad }), /BROWSER_POOL_WARM must be a non-negative integer/);
+  }
+});
+
+test('S-375: startServer refuses a garbage BROWSER_POOL_WARM', async () => {
+  const before = process.env.BROWSER_POOL_WARM;
+  process.env.BROWSER_POOL_WARM = 'two';
+  try {
+    await assert.rejects(startServer({ port: 0, internalToken: TOKEN }), /BROWSER_POOL_WARM/);
+  } finally {
+    if (before === undefined) delete process.env.BROWSER_POOL_WARM;
+    else process.env.BROWSER_POOL_WARM = before;
   }
 });

@@ -38,6 +38,15 @@ Response `201`:
 - `expires_at = now + max_session_minutes` (hard cap) and idle timeout applies
   independently (default 600 s).
 - No capacity (pool exhausted + queue timeout 30 s) → `503 {"error":"browser_busy"}`.
+- **Per-agent mode** (S-375, `BROWSER_AGENT_ID` set; see `docs/browser-per-agent.md`):
+  - a create for any other `agent_id` → `403 {"error":"agent_mismatch"}`;
+  - creates run one at a time;
+  - when a live session has the same `task_id`, `resource_id` and policy
+    (`deny_hosts` order ignored), the create returns that session again,
+    still with `201`, plus `"reused": true`. This covers a gateway restart or a
+    second gateway replica;
+  - otherwise the live session is closed first, so the pod holds at most
+    one, and a changed policy or resource always gets a new session.
 
 ### GET /v1/sessions
 List active sessions (id, agent_id, task_id, resource_id, pages_used,
