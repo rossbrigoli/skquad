@@ -106,6 +106,67 @@ explicitly granted object — never an implicit hole.
    authenticated by the shared internal token until ADR-0021 PR-2; see
    §5.2 "CP↔gateway authentication".)
 
+   > **As built + S-359 PR-1/PR-1b/PR-1c (internal API hardening).** The
+   > credential fetch shipped as `GET /internal/v1/credentials?resource=<id>&agent=<id>`
+   > with no mTLS and no caller identity; until S-359 the whole
+   > `/internal/v1` surface on the api-server's `:8080` relied on
+   > NetworkPolicy alone, which every squad pod could pass. Three layers now
+   > apply until the authenticated internal listener lands (S-359 PR-2..PR-4):
+   >
+   > - **PR-1c internal token (interim)** on `/policy`, `/credentials`,
+   >   `/confirmation/check`, `/confirmation/consume`, `/resource-usage`:
+   >   the request must carry `X-Skquad-Internal-Token` equal to
+   >   `SKQUAD_GATEWAY_INTERNAL_TOKEN` (the same Secret the CP already
+   >   sends to the gateway's MCP enumerate endpoint), compared in constant
+   >   time. Missing or wrong ⇒ `401 internal_token_invalid`; a CP without
+   >   the token ⇒ `503 internal_auth_unconfigured` on every one of these
+   >   routes (fail closed, logged at startup). The check runs before the
+   >   IP guard and is **independent of it**: `SKQUAD_INTERNAL_IP_GUARD=disabled`
+   >   or dev/memory mode never turn it off. Why it exists: the IP guard
+   >   admits anything from a gateway pod IP, including a URL that an agent
+   >   asks a gateway driver (web, REST, MCP; browser navigation leaves from the browser-service pod, which the guard does not admit) to fetch, such as
+   >   `http://<api-server>/internal/v1/credentials?resource=R&agent=B`.
+   >   The gateway sends the header only from its CP clients, never through
+   >   a driver, so that confused-deputy request has no token. Counted in
+   >   `internal_token_decisions_total{decision}` (allowed, missing,
+   >   invalid, unconfigured). **Rollout order:** the gateway release that
+   >   sends the header must be deployed before the CP release that
+   >   requires it, or every governed call fails with 401. The token stays
+   >   required on the legacy `:8080` routes until they are deleted
+   >   (ADR-0021 release N+1); the PR-2 `:8081` TokenReview listener never
+   >   accepts it, so no route accepts both.
+   > - **PR-1b source-IP guard** on `/policy`, `/credentials`,
+   >   `/confirmation/check`, `/confirmation/consume`, `/resource-usage`:
+   >   the TCP source IP (`RemoteAddr`, never `X-Forwarded-For`) must be a
+   >   Running pod in the control plane's own namespace matching
+   >   `app.kubernetes.io/component=tool-gateway`, listed with the CP's
+   >   existing namespaced `pods: list` RBAC and cached 5s
+   >   (`SKQUAD_INTERNAL_IP_GUARD_TTL_SECONDS`, 1..10; capped because a
+   >   deleted gateway pod's IP stays admitted for up to the TTL plus
+   >   kube-apiserver status lag; selector override
+   >   `SKQUAD_INTERNAL_IP_GUARD_SELECTOR`). Anything else gets
+   >   `403 internal_source_not_allowed`; a pod-list failure or an empty
+   >   gateway set denies everything (fail closed). On by default whenever
+   >   `SKQUAD_K8S_ENABLED=true`; off (loud startup WARN) in dev/memory
+   >   mode or with `SKQUAD_INTERNAL_IP_GUARD=disabled`. Decisions are
+   >   counted in `internal_ip_guard_decisions_total{decision,reason}`.
+   >   The drift routes (`/drift-reports`, `/artifact-resources`) are
+   >   exempt from the guard and the internal token — they carry the
+   >   drift bearer token, their caller is the terminal-service drift
+   >   runner in the terminal namespace, and the gateway never calls them.
+   > - **PR-1 grant checks in the CP:** `/credentials` requires `agent=`
+   >   (UUID) and an active grant on the resource from the same source as
+   >   the `/policy` snapshot (`403 credential_not_granted`; uniform for
+   >   unknown resources). Every access, served or denied, is audited
+   >   with `remote_addr` and how the caller was admitted (no
+   >   authenticated identity is claimed). `/confirmation/check` requires
+   >   the same grant before any standing-grant match, pending row or
+   >   owner inbox message (`403 resource_not_granted`), and
+   >   `/confirmation/consume` re-checks it before releasing an approval
+   >   (`{allowed:false, reason:"grant_revoked"}`, approval not claimed).
+   >   `/resource-usage` accepts `count` 1..1000 and a timestamp within
+   >   ±1h of server time. The api-server sets `ReadHeaderTimeout: 10s`.
+
 ### 5.2 Tool Gateway (new component)
 
 - **Deployment:** separate Deployment + Service in `skquad-system`; separate
@@ -132,7 +193,8 @@ explicitly granted object — never an implicit hole.
     the transition); the CP refuses those calls once it enforces the token.
   - **Replacement:** ADR-0021 PR-2 moves `/internal/v1` to a separate
     listener authenticated with projected ServiceAccount tokens via
-    TokenReview, and deletes this token path.
+    TokenReview. That listener never accepts the shared token, and the
+    token is deleted together with the legacy routes (release N+1).
 - **Route table:** cached view of registry+grants (TTL 30 s, ETag). Cache miss
   → fail-closed (deny), never fail-open. As built (S-368):
   - Concurrent misses for one agent share a single CP fetch (single-flight).

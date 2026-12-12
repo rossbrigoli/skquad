@@ -572,6 +572,9 @@ toolGateway:
   # Separate from the LiteLLM callback token. Set internalTokenSecret.name
   # to a pre-created (Sealed)Secret (recommended) and leave internalToken
   # "", or set internalToken inline (e.g. `openssl rand -hex 32`) for dev.
+  # The api-server requires it on the gateway-facing /internal/v1 routes
+  # (503 when unset). Deploy a gateway that sends the header before an
+  # api-server that requires it.
   internalToken: ""
   internalTokenSecret:
     name: ""

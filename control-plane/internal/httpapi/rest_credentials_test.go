@@ -137,14 +137,19 @@ func createBYORestResource(t *testing.T, handler http.Handler, name string) doma
 }
 
 // ── Internal credentials endpoint ────────────────────────────────────────
+//
+// S-359 PR-1: every resolution needs agent= and an active grant. These
+// tests run with the guard OFF (testConfig: K8s disabled, no injected
+// pod-IP source); internal_api_s359_test.go covers the guarded path.
 
 func TestInternalCredentialsServesBYOSecret(t *testing.T) {
 	store := storage.NewMemoryStore()
 	secrets := newFakeResourceSecretStore()
 	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	res := createBYORestResource(t, handler, "byo-1")
+	agent := seedGrantedAgent(t, store, "byo-1-agent", res)
 
-	rec := doRawNoAuth(t, handler, http.MethodGet, "/internal/v1/credentials?resource="+res.ID, "")
+	rec := doRawNoAuth(t, handler, http.MethodGet, credPathFor(res.ID, agent.ID), "")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 
@@ -163,12 +168,19 @@ func TestInternalCredentialsMissingParam(t *testing.T) {
 	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: newFakeResourceSecretStore()})
 	rec := doRawNoAuth(t, handler, http.MethodGet, "/internal/v1/credentials", "")
 	require.Equal(t, http.StatusBadRequest, rec.Code)
+	// S-359 PR-1: agent is required.
+	rec = doRawNoAuth(t, handler, http.MethodGet, "/internal/v1/credentials?resource=00000000-0000-0000-0000-000000000000", "")
+	require.Equal(t, http.StatusBadRequest, rec.Code)
 }
 
 func TestInternalCredentialsUnknownResource(t *testing.T) {
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: newFakeResourceSecretStore()})
-	rec := doRawNoAuth(t, handler, http.MethodGet, "/internal/v1/credentials?resource=00000000-0000-0000-0000-000000000000", "")
-	require.Equal(t, http.StatusNotFound, rec.Code)
+	store := storage.NewMemoryStore()
+	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: newFakeResourceSecretStore()})
+	agent := seedAgent(t, store, "unknown-res-agent")
+	// S-359 PR-1: no agent can hold a grant on a missing resource; the
+	// grant check runs first, so the answer is a uniform 403.
+	rec := doRawNoAuth(t, handler, http.MethodGet, credPathFor("00000000-0000-0000-0000-000000000000", agent.ID), "")
+	require.Equal(t, http.StatusForbidden, rec.Code)
 }
 
 func TestInternalCredentialsWrongTypeDenied(t *testing.T) {
@@ -178,8 +190,9 @@ func TestInternalCredentialsWrongTypeDenied(t *testing.T) {
 	doJSON(t, handler, http.MethodPost, registryBase+"web",
 		map[string]any{"name": "web-byo", "auth_ref": "k8s://skquad-system/somewhere"},
 		http.StatusCreated, &web)
-	rec := doRawNoAuth(t, handler, http.MethodGet, "/internal/v1/credentials?resource="+web.ID, "")
-	require.Equal(t, http.StatusNotFound, rec.Code, "non-rest resources must never serve credentials")
+	agent := seedGrantedAgent(t, store, "web-agent", web)
+	rec := doRawNoAuth(t, handler, http.MethodGet, credPathFor(web.ID, agent.ID), "")
+	require.Equal(t, http.StatusNotFound, rec.Code, "non-rest resources must never serve credentials, even when granted")
 }
 
 func TestInternalCredentialsAuthNoneDenied(t *testing.T) {
@@ -192,7 +205,8 @@ func TestInternalCredentialsAuthNoneDenied(t *testing.T) {
 			"endpoint_config": map[string]any{"base_url": "https://api.example.com/v2", "auth_kind": "none"},
 		},
 		http.StatusCreated, &res)
-	rec := doRawNoAuth(t, handler, http.MethodGet, "/internal/v1/credentials?resource="+res.ID, "")
+	agent := seedGrantedAgent(t, store, "open-api-agent", res)
+	rec := doRawNoAuth(t, handler, http.MethodGet, credPathFor(res.ID, agent.ID), "")
 	require.Equal(t, http.StatusNotFound, rec.Code)
 }
 
@@ -209,13 +223,15 @@ func TestInternalCredentialsMissingSecretUnavailable(t *testing.T) {
 			"endpoint_config": map[string]any{"base_url": "https://api.example.com/v2", "auth_kind": "bearer"},
 		},
 		http.StatusCreated, &res)
-	rec := doRawNoAuth(t, handler, http.MethodGet, "/internal/v1/credentials?resource="+res.ID, "")
+	agent := seedGrantedAgent(t, store, "ghost-agent", res)
+	rec := doRawNoAuth(t, handler, http.MethodGet, credPathFor(res.ID, agent.ID), "")
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	require.NotContains(t, rec.Body.String(), byoFakeToken)
 }
 
 func TestInternalCredentialsNoStoreConfigured(t *testing.T) {
-	handler := New(testConfig(), storage.NewMemoryStore())
+	store := storage.NewMemoryStore()
+	handler := New(testConfig(), store)
 	var res domain.RegistryResource
 	doJSON(t, handler, http.MethodPost, registryBase+"rest",
 		map[string]any{
@@ -224,24 +240,40 @@ func TestInternalCredentialsNoStoreConfigured(t *testing.T) {
 			"endpoint_config": map[string]any{"base_url": "https://api.example.com/v2", "auth_kind": "bearer"},
 		},
 		http.StatusCreated, &res)
-	rec := doRawNoAuth(t, handler, http.MethodGet, "/internal/v1/credentials?resource="+res.ID, "")
+	agent := seedGrantedAgent(t, store, "nostore-agent", res)
+	rec := doRawNoAuth(t, handler, http.MethodGet, credPathFor(res.ID, agent.ID), "")
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 }
 
+// TestInternalCredentialsAuthClassParityWithPolicy — inverted by S-359.
+// Before PR-1 the contract was "neither endpoint applies app-layer
+// checks; reachability is the network's job". Now: both sit behind the
+// same source-IP guard, and /credentials additionally refuses (403) an
+// agent without an active grant, while /policy (which only describes
+// the agent's own grants) has no grant precondition.
 func TestInternalCredentialsAuthClassParityWithPolicy(t *testing.T) {
-	// Same trust class: neither endpoint applies app-layer auth —
-	// reachability is the network's job (TG-1 contract).
 	store := storage.NewMemoryStore()
-	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: newFakeResourceSecretStore()})
+	handler := newServer(testConfig(), store, withTestGateway(serverDeps{resourceSecrets: newFakeResourceSecretStore()}))
 	res := createBYORestResource(t, handler, "parity-api")
+	agent := seedAgent(t, store, "parity-agent")
 
-	pol := doRawNoAuth(t, handler, http.MethodGet, "/internal/v1/policy?agent=00000000-0000-0000-0000-000000000000", "")
-	cred := doRawNoAuth(t, handler, http.MethodGet, "/internal/v1/credentials?resource="+res.ID, "")
-	for _, rec := range []*httptest.ResponseRecorder{pol, cred} {
-		require.NotEqual(t, http.StatusUnauthorized, rec.Code, "internal endpoints must not add app-layer auth")
-		require.NotEqual(t, http.StatusForbidden, rec.Code, "internal endpoints must not add app-layer auth")
+	// Same guard: a non-gateway source is refused on both.
+	for _, path := range []string{"/internal/v1/policy?agent=" + agent.ID, credPathFor(res.ID, agent.ID)} {
+		rec := internalCall(t, handler, http.MethodGet, path, "", testAgentPodIP+":1")
+		require.Equal(t, http.StatusForbidden, rec.Code, path)
+		require.Contains(t, rec.Body.String(), codeNotAllowed, path)
 	}
-	require.Equal(t, http.StatusNotFound, pol.Code) // unknown agent
+
+	// From the gateway: policy answers, credentials require a grant.
+	pol := doRawNoAuth(t, handler, http.MethodGet, "/internal/v1/policy?agent="+agent.ID, "")
+	require.Equal(t, http.StatusOK, pol.Code)
+	cred := doRawNoAuth(t, handler, http.MethodGet, credPathFor(res.ID, agent.ID), "")
+	require.Equal(t, http.StatusForbidden, cred.Code, "ungranted agent must not resolve credentials")
+	require.Contains(t, cred.Body.String(), "credential_not_granted")
+	require.NotContains(t, cred.Body.String(), byoFakeToken)
+
+	grantAgentOn(t, store, agent.ID, res)
+	cred = doRawNoAuth(t, handler, http.MethodGet, credPathFor(res.ID, agent.ID), "")
 	require.Equal(t, http.StatusOK, cred.Code)
 }
 
@@ -254,11 +286,7 @@ func resolveCreds(t *testing.T, handler http.Handler, resourceID, agentID string
 	Scope      string            `json:"scope"`
 }) {
 	t.Helper()
-	url := "/internal/v1/credentials?resource=" + resourceID
-	if agentID != "" {
-		url += "&agent=" + agentID
-	}
-	rec := doRawNoAuth(t, handler, http.MethodGet, url, "")
+	rec := doRawNoAuth(t, handler, http.MethodGet, credPathFor(resourceID, agentID), "")
 	var out struct {
 		ResourceID string            `json:"resource_id"`
 		Kind       string            `json:"kind"`
@@ -272,10 +300,12 @@ func resolveCreds(t *testing.T, handler http.Handler, resourceID, agentID string
 }
 
 func TestInternalCredentialsPerAgentWinsOverDefault(t *testing.T) {
+	store := storage.NewMemoryStore()
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
+	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	res := createBYORestResource(t, handler, "pa-win-api")
-	agentA := "11111111-1111-4111-8111-111111111111"
+	agentA := seedGrantedAgent(t, store, "pa-win-a", res).ID
+	agentB := seedGrantedAgent(t, store, "pa-win-b", res).ID
 	secrets.set(kube.ResourceAgentSecretName(res.ID, agentA), map[string]string{"token": "fake-pat-agentA-DO-NOT-USE"})
 
 	code, out := resolveCreds(t, handler, res.ID, agentA)
@@ -284,28 +314,38 @@ func TestInternalCredentialsPerAgentWinsOverDefault(t *testing.T) {
 	require.Equal(t, "fake-pat-agentA-DO-NOT-USE", out.Fields["token"])
 	require.NotContains(t, out.Fields["token"], byoFakeToken)
 
-	// Resource-only call keeps serving the default (backwards compat).
-	code, out = resolveCreds(t, handler, res.ID, "")
+	// A granted agent without its own credential gets the default.
+	code, out = resolveCreds(t, handler, res.ID, agentB)
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "resource", out.Scope)
 	require.Equal(t, byoFakeToken, out.Fields["token"])
+
+	// S-359 PR-1: the agent-less (resource-default only) call is gone.
+	code, _ = resolveCreds(t, handler, res.ID, "")
+	require.Equal(t, http.StatusBadRequest, code)
 }
 
 func TestInternalCredentialsAgentFallsBackToDefault(t *testing.T) {
+	store := storage.NewMemoryStore()
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
+	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	res := createBYORestResource(t, handler, "pa-fallback-api")
-	unknownAgent := "22222222-2222-4222-8222-222222222222"
+	agent := seedGrantedAgent(t, store, "pa-fallback", res)
 
-	code, out := resolveCreds(t, handler, res.ID, unknownAgent)
+	code, out := resolveCreds(t, handler, res.ID, agent.ID)
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "resource", out.Scope, "agent without its own credential must get the resource default")
 	require.Equal(t, byoFakeToken, out.Fields["token"])
+
+	// S-359 PR-1: an unknown (hence ungranted) agent gets nothing.
+	code, _ = resolveCreds(t, handler, res.ID, "22222222-2222-4222-8222-222222222222")
+	require.Equal(t, http.StatusForbidden, code)
 }
 
 func TestInternalCredentialsAgentWithoutDefaultStillServesOwn(t *testing.T) {
+	store := storage.NewMemoryStore()
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
+	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	// Resource with NO resource-level secret (no auth payload, no auth_ref).
 	var res domain.RegistryResource
 	doJSON(t, handler, http.MethodPost, registryBase+"rest",
@@ -313,27 +353,26 @@ func TestInternalCredentialsAgentWithoutDefaultStillServesOwn(t *testing.T) {
 			"name":            "no-default-api",
 			"endpoint_config": map[string]any{"base_url": "https://api.example.com/v2", "auth_kind": "bearer"},
 		}, http.StatusCreated, &res)
-	agent := "33333333-3333-4333-8333-333333333333"
+	agent := seedGrantedAgent(t, store, "no-default-a", res).ID
+	other := seedGrantedAgent(t, store, "no-default-b", res).ID
 	secrets.set(kube.ResourceAgentSecretName(res.ID, agent), map[string]string{"token": "fake-pat-onlyagent-DO-NOT-USE"})
 
 	code, out := resolveCreds(t, handler, res.ID, agent)
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "agent", out.Scope)
 
-	// Same resource, different agent, no default → 404 (neither exists).
-	code, _ = resolveCreds(t, handler, res.ID, "44444444-4444-4444-8444-444444444444")
-	require.Equal(t, http.StatusNotFound, code)
-	// Resource-only call on the ref-less resource also 404s (unchanged).
-	code, _ = resolveCreds(t, handler, res.ID, "")
+	// Same resource, different granted agent, no default → 404 (neither exists).
+	code, _ = resolveCreds(t, handler, res.ID, other)
 	require.Equal(t, http.StatusNotFound, code)
 }
 
 func TestInternalCredentialsTwoAgentIsolation(t *testing.T) {
+	store := storage.NewMemoryStore()
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
+	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	res := createBYORestResource(t, handler, "isolation-api")
-	agentA := "aaaaaaa1-0000-4000-8000-000000000001"
-	agentB := "aaaaaaa2-0000-4000-8000-000000000002"
+	agentA := seedGrantedAgent(t, store, "iso-a", res).ID
+	agentB := seedGrantedAgent(t, store, "iso-b", res).ID
 	secrets.set(kube.ResourceAgentSecretName(res.ID, agentA), map[string]string{"token": "fake-token-A-DO-NOT-USE"})
 	secrets.set(kube.ResourceAgentSecretName(res.ID, agentB), map[string]string{"token": "fake-token-B-DO-NOT-USE"})
 
@@ -350,12 +389,13 @@ func TestInternalCredentialsPerAgentAuditCarriesAgentNoValues(t *testing.T) {
 	secrets := newFakeResourceSecretStore()
 	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	res := createBYORestResource(t, handler, "audit-pa-api")
-	agent := "55555555-5555-4555-8555-555555555555"
+	agent := seedGrantedAgent(t, store, "audit-pa-a", res).ID
+	fallback := seedGrantedAgent(t, store, "audit-pa-b", res).ID
 	secretVal := "fake-audit-agent-DO-NOT-USE"
 	secrets.set(kube.ResourceAgentSecretName(res.ID, agent), map[string]string{"token": secretVal})
 
 	resolveCreds(t, handler, res.ID, agent)
-	resolveCreds(t, handler, res.ID, "66666666-6666-4666-8666-666666666666") // falls back to default
+	resolveCreds(t, handler, res.ID, fallback) // falls back to default
 
 	entries, err := store.ListAudit(context.Background(), "", 200)
 	require.NoError(t, err)
@@ -374,8 +414,11 @@ func TestInternalCredentialsPerAgentAuditCarriesAgentNoValues(t *testing.T) {
 		}
 		if md["agent"] == agent {
 			servedAgent++
+			require.Equal(t, "agent", md["scope"])
 		} else {
 			servedResource++
+			require.Equal(t, fallback, md["agent"])
+			require.Equal(t, "resource", md["scope"])
 		}
 	}
 	require.Equal(t, 1, servedAgent)
@@ -459,8 +502,10 @@ func TestBYORegistrationValidation(t *testing.T) {
 
 func TestBYOSecretRotation(t *testing.T) {
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
+	store := storage.NewMemoryStore()
+	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	res := createBYORestResource(t, handler, "rotate-api")
+	agent := seedGrantedAgent(t, store, "rotate-agent", res)
 	secretName := "skquad-rest-" + res.ID
 
 	rotated := "rotated-token-DO-NOT-USE"
@@ -472,7 +517,7 @@ func TestBYOSecretRotation(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, rotated, stored["token"])
 
-	rec := doRawNoAuth(t, handler, http.MethodGet, "/internal/v1/credentials?resource="+res.ID, "")
+	rec := doRawNoAuth(t, handler, http.MethodGet, credPathFor(res.ID, agent.ID), "")
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), rotated)
 	require.NotContains(t, rec.Body.String(), byoFakeToken, "old secret must be gone after rotation")
@@ -571,11 +616,12 @@ func TestCredentialAccessAuditHasNoValues(t *testing.T) {
 	secrets := newFakeResourceSecretStore()
 	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	res := createBYORestResource(t, handler, "audit-api")
+	agent := seedGrantedAgent(t, store, "audit-agent", res)
 
-	rec := doRawNoAuth(t, handler, http.MethodGet, "/internal/v1/credentials?resource="+res.ID, "")
+	rec := doRawNoAuth(t, handler, http.MethodGet, credPathFor(res.ID, agent.ID), "")
 	require.Equal(t, http.StatusOK, rec.Code)
-	// A denied access too (unknown resource).
-	doRawNoAuth(t, handler, http.MethodGet, "/internal/v1/credentials?resource=00000000-0000-0000-0000-000000000001", "")
+	// A denied access too (unknown resource ⇒ not granted).
+	doRawNoAuth(t, handler, http.MethodGet, credPathFor("00000000-0000-0000-0000-000000000001", agent.ID), "")
 
 	entries, err := store.ListAudit(context.Background(), "", 200)
 	require.NoError(t, err)

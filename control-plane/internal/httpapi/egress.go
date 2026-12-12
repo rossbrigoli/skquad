@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -100,10 +101,12 @@ func isEmptyJSONObject(raw json.RawMessage) bool {
 // are schema-validated to never contain secrets, but a future schema slip
 // must not become an exfil path.
 //
-// Network posture: /internal/* is reachable only from the cluster
-// internal network (NetworkPolicy); no app-layer auth, matching the
-// TG-1 gateway client which sends no credential on this path. Do not
-// expose this route outside the cluster.
+// Caller posture (S-359): the route requires the PR-1c interim
+// internal token (requireInternalToken, X-Skquad-Internal-Token) and
+// sits behind the PR-1b source-IP guard (requireInternalSource: only
+// Running tool-gateway pods in the control plane's namespace; fail
+// closed). Both run before this handler, so a 304 is never served to
+// another caller. Do not expose this route outside the cluster.
 
 // policyGrant is one effective grant in the policy snapshot.
 type policyGrant struct {
@@ -289,4 +292,44 @@ func (s *Server) buildPolicySnapshot(ctx context.Context, agentID string) (*poli
 		})
 	}
 	return snap, nil
+}
+
+// errGrantNotHeld: the agent holds no active grant on the resource.
+var errGrantNotHeld = errors.New("agent holds no active grant on resource")
+
+// activeGrantFor returns the agent's grant on resourceID and the
+// resource it points at, using exactly the source and liveness rules
+// of buildPolicySnapshot (ListAgentPermissions; grants on missing or
+// non-active resources are skipped). An unknown agent holds no grant.
+// errGrantNotHeld when nothing matches; any other error is a store
+// failure the caller maps to 5xx (never to "granted").
+//
+// S-359 PR-1: the control plane's second layer behind the tool
+// gateway — /internal/v1/credentials and /confirmation/check answer
+// only for (agent, resource) pairs the policy snapshot would surface.
+func (s *Server) activeGrantFor(ctx context.Context, agentID, resourceID string) (*domain.AgentPermission, *domain.RegistryResource, error) {
+	perms, err := s.store.ListAgentPermissions(ctx, agentID)
+	if err != nil {
+		if isNotFound(err) {
+			return nil, nil, errGrantNotHeld
+		}
+		return nil, nil, err
+	}
+	for _, perm := range perms {
+		if perm.ResourceID != resourceID {
+			continue
+		}
+		resource, err := s.store.GetResource(ctx, perm.ResourceType, perm.ResourceID)
+		if err != nil {
+			if isNotFound(err) {
+				continue
+			}
+			return nil, nil, err
+		}
+		if resource.Status != domain.ResourceActive {
+			continue
+		}
+		return perm, resource, nil
+	}
+	return nil, nil, errGrantNotHeld
 }

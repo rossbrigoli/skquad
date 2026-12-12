@@ -22,14 +22,17 @@ package httpapi
 //     metering retention policy — no separate rollup table or new
 //     retention stream (S-203 alignment).
 //   - Usage reaches the CP via the gateway's resource-usage report on
-//     the existing internal trust channel (same class as
-//     /internal/v1/policy, /internal/v1/credentials and
-//     /internal/v1/confirmation/*: NetworkPolicy-internal, no
-//     app-layer auth). The CP resolves agent → squad and the
-//     resource's metering config at ingest time.
+//     the internal channel (same class as /internal/v1/policy,
+//     /internal/v1/credentials and /internal/v1/confirmation/*: behind
+//     the S-359 PR-1c internal token and PR-1b source-IP guard, no
+//     per-workload identity yet). The CP resolves agent → squad and the
+//     resource's metering config at ingest time. Because agent_id in the
+//     report is still asserted by the gateway, S-359 PR-1 bounds what one report can do: count 1..1000 and an
+//     event timestamp within ±1h of server time (400 otherwise).
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -135,14 +138,27 @@ func zeroResourceMeteringRow(resource *domain.RegistryResource) domain.ResourceM
 	}
 }
 
+// S-359 PR-1 bounds on one usage report.
+const (
+	// maxResourceUsageCount caps calls per report. The gateway reports
+	// one call per governed request (count=1); the cap bounds the
+	// per-report insert loop and any metering inflation.
+	maxResourceUsageCount = 1000
+	// maxResourceUsageSkew bounds how far an event timestamp may sit
+	// from server time in either direction (no backdating into closed
+	// billing windows, no future-dated events).
+	maxResourceUsageSkew = time.Hour
+)
+
 // resourceUsageReport is the gateway's per-call usage report posted to
 // POST /internal/v1/resource-usage (internal trust class — see the
-// package comment). Count defaults to 1.
+// package comment). An absent count means 1; an explicit count must be
+// 1..maxResourceUsageCount.
 type resourceUsageReport struct {
 	ResourceID   string `json:"resource_id"`
 	ResourceType string `json:"resource_type"`
 	AgentID      string `json:"agent_id"`
-	Count        int    `json:"count,omitempty"`
+	Count        *int   `json:"count,omitempty"`
 	Timestamp    string `json:"timestamp,omitempty"`
 }
 
@@ -162,12 +178,27 @@ func (s *Server) ingestResourceUsage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "resource_id and agent_id are required")
 		return
 	}
-	if report.Count == 0 {
-		report.Count = 1
+	count := 1
+	if report.Count != nil {
+		count = *report.Count
 	}
-	if report.Count < 0 {
-		writeError(w, http.StatusBadRequest, "bad_request", "count must be positive")
+	if count < 1 || count > maxResourceUsageCount {
+		writeError(w, http.StatusBadRequest, "invalid_count", fmt.Sprintf("count must be between 1 and %d", maxResourceUsageCount))
 		return
+	}
+	now := time.Now().UTC()
+	ts := now
+	if report.Timestamp != "" {
+		parsed, err := time.Parse(time.RFC3339, report.Timestamp)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_timestamp", "timestamp must be an RFC3339 value")
+			return
+		}
+		ts = parsed.UTC()
+		if skew := ts.Sub(now); skew > maxResourceUsageSkew || skew < -maxResourceUsageSkew {
+			writeError(w, http.StatusBadRequest, "timestamp_out_of_range", "timestamp must be within 1h of server time")
+			return
+		}
 	}
 	resource, err := s.store.GetResourceByID(r.Context(), report.ResourceID)
 	if err != nil {
@@ -179,15 +210,6 @@ func (s *Server) ingestResourceUsage(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
-	ts := time.Now().UTC()
-	if report.Timestamp != "" {
-		parsed, err := time.Parse(time.RFC3339, report.Timestamp)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_timestamp", "timestamp must be an RFC3339 value")
-			return
-		}
-		ts = parsed.UTC()
-	}
 	currency := resource.Currency
 	if currency == "" {
 		currency = "USD"
@@ -197,9 +219,11 @@ func (s *Server) ingestResourceUsage(w http.ResponseWriter, r *http.Request) {
 		resourceType = string(domain.CanonicalResourceType(resource.Type))
 	}
 	// One event per call keeps the rollup's Calls == calls invariant
-	// (the rollup counts events; gateway reports are per-call so this
-	// loop is a no-op in the common case, count=1).
-	for i := 0; i < report.Count; i++ {
+	// (the rollup counts events and MeteringEvent has no quantity
+	// field, so there is no single-row batch). Gateway reports are
+	// per-call, so this is one insert in the common case (count=1);
+	// the S-359 cap bounds the worst case at maxResourceUsageCount.
+	for i := 0; i < count; i++ {
 		event := &domain.MeteringEvent{
 			AgentID:      agent.ID,
 			SquadID:      agent.SquadID,
@@ -216,9 +240,9 @@ func (s *Server) ingestResourceUsage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	cost := resourceCallCost(resource, report.Count)
+	cost := resourceCallCost(resource, count)
 	_ = s.recordSystemAudit(r.Context(), "resource.usage.ingest", "resource", resource.ID, agent.SquadID,
-		usageAuditJSON(map[string]any{"agent_id": agent.ID, "calls": report.Count, "metered": resource.Metered, "cost": cost}))
+		usageAuditJSON(map[string]any{"agent_id": agent.ID, "calls": count, "metered": resource.Metered, "cost": cost}))
 	writeJSON(w, http.StatusCreated, map[string]any{"recorded": true, "metered": resource.Metered, "cost": cost, "currency": currency})
 }
 

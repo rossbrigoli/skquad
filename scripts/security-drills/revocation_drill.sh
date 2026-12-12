@@ -25,6 +25,19 @@
 #     → verifies endpoint liveness, ETag/304 revalidation behaviour, reads the
 #       gateway's configured PolicyTTL, and reports the theoretical bound.
 #
+# S-359 PR-1b/PR-1c: the CP now answers the gateway-facing /internal/v1
+# routes only to callers holding the interim internal token
+# (X-Skquad-Internal-Token; checked first, independent of the IP guard)
+# AND coming from a Running tool-gateway pod (TCP source IP). This drill
+# never sends the token, so a port-forwarded request is denied 401
+# internal_token_invalid. Poll-only mode records that denial as a PASS
+# (untokened, non-gateway caller refused) and stops; 403
+# internal_source_not_allowed also counts (older CP: guard only). A 503
+# internal_auth_unconfigured is a FAIL: the CP has no token, so the
+# gateway's governed calls fail closed too. Full mode cannot measure
+# revocation from this position and exits 2. Measuring revocation from the
+# gateway's position is tracked in S-360.
+#
 # Read-only against the cluster (port-forward + GETs). Exit 0 on PASS.
 
 set -u -o pipefail
@@ -44,7 +57,7 @@ LOCAL_PORT="${LOCAL_PORT:-18080}"
 TARGET_STALENESS=30
 
 usage() {
-  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -86,6 +99,23 @@ start_port_forward() {
   exit 2
 }
 
+# internal_access_check → sets INTERNAL_DENIAL to the error code the CP
+# returns to this (port-forwarded, untokened) caller, or "" when the
+# request was not refused by S-359 access control. Codes:
+#   internal_token_invalid      PR-1c token check (expected)
+#   internal_source_not_allowed PR-1b source-IP guard (CP without PR-1c)
+#   internal_auth_unconfigured  CP has no internal token (misconfigured)
+INTERNAL_DENIAL=""
+internal_access_check() {
+  local body code
+  body=$(curl -s --max-time 5 "http://127.0.0.1:${LOCAL_PORT}/internal/v1/policy?agent=preflight")
+  INTERNAL_DENIAL=""
+  for code in internal_token_invalid internal_source_not_allowed internal_auth_unconfigured; do
+    if grep -q "$code" <<<"$body"; then INTERNAL_DENIAL="$code"; return 0; fi
+  done
+  return 1
+}
+
 # poll_once <agent> [etag] → prints: http_code|etag|sha256|body_len
 poll_once() {
   local agent="$1" etag="${2:-}"
@@ -116,6 +146,21 @@ if [[ "$POLL_ONLY" -eq 1 ]]; then
   [[ -n "$AGENT_ID" ]] || { err "no agent available to poll (no Ready agents.skquad.io found)"; exit 2; }
   log "POLL-ONLY mode: agent=${AGENT_ID} interval=${INTERVAL}s window=${POLL_SECONDS}s"
   start_port_forward
+
+  if internal_access_check; then
+    case "$INTERNAL_DENIAL" in
+      internal_token_invalid)
+        record "$SUITE" "internal-api-access-control" PASS "port-forwarded caller without the internal token → 401 internal_token_invalid on /internal/v1/policy (S-359 PR-1c)" ;;
+      internal_source_not_allowed)
+        record "$SUITE" "internal-api-access-control" PASS "port-forwarded (non-gateway) caller → 403 internal_source_not_allowed on /internal/v1/policy (S-359 PR-1b; CP predates the PR-1c token)" ;;
+      internal_auth_unconfigured)
+        record "$SUITE" "internal-api-access-control" FAIL "CP answers 503 internal_auth_unconfigured: SKQUAD_GATEWAY_INTERNAL_TOKEN is not set on the api-server, so the gateway's governed calls fail closed too" ;;
+    esac
+    record "$SUITE" "policy-polling" INFO "skipped: the policy endpoint answers only the tool gateway (internal token + pod IP); revocation timing must be measured from the gateway position (S-360)"
+    flush_results "$SUITE"
+    summary_exit
+    exit $?
+  fi
 
   FIRST=$(poll_once "$AGENT_ID")
   log "first poll: http|etag|sha|len = ${FIRST}"
@@ -164,6 +209,10 @@ fi
 DELETE_EPOCH=$(date -d "$DELETE_TS" +%s 2>/dev/null) || { err "bad --grant-delete-ts: $DELETE_TS"; exit 2; }
 
 start_port_forward
+if internal_access_check; then
+  err "the CP's /internal/v1 access control (S-359 PR-1b/PR-1c: ${INTERNAL_DENIAL}) refuses port-forwarded callers; full-mode revocation timing needs the gateway position (S-360)"
+  exit 2
+fi
 BASE=$(poll_once "$AGENT_ID")
 BASE_SHA=$(echo "$BASE" | cut -d'|' -f3)
 BASE_HAS_RES="no"

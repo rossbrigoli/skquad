@@ -24,6 +24,10 @@ import (
 	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
 )
 
+// readHeaderTimeout bounds how long a client may take to send request
+// headers (S-359 PR-1).
+const readHeaderTimeout = 10 * time.Second
+
 func main() {
 	cfg, err := config.Load()
 	if err != nil {
@@ -93,6 +97,10 @@ func main() {
 	server := &http.Server{
 		Addr:    cfg.Addr,
 		Handler: handler,
+		// S-359 PR-1: bound slow-header (slowloris) clients. Bodies are
+		// already capped per handler; long-lived streaming responses are
+		// unaffected (this only times the request header read).
+		ReadHeaderTimeout: readHeaderTimeout,
 	}
 
 	slog.Info("starting skquad control-plane API", "addr", cfg.Addr, "auth_mode", cfg.AuthMode)

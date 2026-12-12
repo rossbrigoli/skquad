@@ -233,6 +233,14 @@ type Server struct {
 	// confirmation TTL / standing-grant expiry. nil ⇒ time.Now().UTC();
 	// tests drive it to age approvals past the 15-minute TTL.
 	confirmationNow func() time.Time
+	// internalGuard (S-359 PR-1b) is the source-IP guard on the
+	// gateway-facing /internal/v1 routes. nil ⇒ guard off (K8s disabled
+	// or explicitly disabled; logged loudly at startup).
+	internalGuard *internalIPGuard
+	// internalToken (S-359 PR-1c, interim) is the X-Skquad-Internal-Token
+	// check on the same routes. Independent of internalGuard: it applies
+	// even when the guard is off. Unconfigured ⇒ 503 (fail closed).
+	internalToken internalTokenCheck
 }
 
 // EmbedderConfigWriter persists the admin's embedder runtime choice to
@@ -402,6 +410,12 @@ type serverDeps struct {
 	agentResources     AgentResourcesConfigWriter
 	mcpEnumerate       MCPEnumerateClient
 	grantLinter        GrantLinter
+	// internalSourceIPs (S-359 PR-1b test seam) replaces the Kubernetes
+	// pod lister behind the /internal/v1 source-IP guard. Non-nil
+	// always enables the guard, regardless of cfg.K8sEnabled.
+	internalSourceIPs InternalSourceIPSource
+	// internalGuardNow is the guard cache clock (nil ⇒ time.Now).
+	internalGuardNow func() time.Time
 }
 
 // buildLLMGateway constructs the LiteLLM gateway provisioner and model
@@ -653,6 +667,11 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 	// silent failure would only be discovered at 3am when it is actually needed.
 	s.breakGlass = buildBreakGlass(cfg)
 
+	// S-359 PR-1b: source-IP guard for the gateway-facing internal API.
+	s.internalGuard = resolveInternalIPGuard(cfg, deps)
+	// S-359 PR-1c: interim internal token, independent of the guard.
+	s.internalToken = resolveInternalToken(cfg)
+
 	r := chi.NewRouter()
 	r.Get("/healthz", s.health)
 	// S-321 / WI-9: Prometheus scrape endpoint (S-203 WP3-R3). Same
@@ -660,32 +679,57 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 	// never route this path through the public ingress.
 	r.Handle("/metrics", promhttp.HandlerFor(metrics.Registry, promhttp.HandlerOpts{}))
 
-	// TG-2: internal policy read API for the tool gateway (design §5.1.5).
-	// No app-layer auth by contract (the TG-1 gateway client sends none) —
-	// reachability is enforced by cluster NetworkPolicy (internal-only).
-	// Never expose this path outside the cluster. ETag/If-None-Match per
-	// the gateway cache contract.
+	// Internal API for the tool gateway (TG-2 policy, TG-4 credentials,
+	// TG-8 confirmations, S-269 usage) and the drift runner (TG-11).
+	// Never expose this path outside the cluster.
+	//
+	// S-359: these routes are no longer "NetworkPolicy-only, no
+	// app-layer checks". Three layers apply until the internal API moves
+	// to its own authenticated listener (S-359 PR-2..PR-4):
+	//   - PR-1c internal token (requireInternalToken, outermost):
+	//     X-Skquad-Internal-Token must equal SKQUAD_GATEWAY_INTERNAL_TOKEN
+	//     (401 otherwise; 503 when the CP has none). It closes the
+	//     confused-deputy path through the gateway's own drivers, which
+	//     the IP guard cannot see. It is NOT tied to the IP guard: the
+	//     guard's off switch never disables it. Interim — ADR-0021 PR-2
+	//     deletes it (no dual acceptance with the SA token).
+	//   - PR-1b source-IP guard (requireInternalSource): every gateway-
+	//     facing route answers only to Running tool-gateway pods in the
+	//     control plane's own namespace (TCP source IP, never
+	//     X-Forwarded-For); fail closed on pod-list errors. Off only in
+	//     dev/memory mode (K8s disabled) or when explicitly disabled.
+	//   - PR-1 grant checks in the handlers: /credentials and
+	//     /confirmation/check require the agent to hold an active grant
+	//     on the resource (same source as the /policy snapshot);
+	//     /resource-usage caps count and timestamp skew.
 	r.Route("/internal/v1", func(r chi.Router) {
-		r.Get("/policy", s.internalPolicy)
-		// TG-4: per-call BYO credential resolution for the tool gateway.
-		// Same trust class as /policy: internal-only via NetworkPolicy,
-		// no app-layer auth. Never expose outside the cluster.
-		r.Get("/credentials", s.internalCredentials)
-		// TG-8 slice C: confirmation gates for the tool gateway (check
-		// standing-first, consume the owner's decision). Same internal
-		// trust class as /policy — the gateway sends no app-layer auth.
-		r.Post("/confirmation/check", s.confirmationCheckHandler)
-		r.Post("/confirmation/consume", s.confirmationConsumeHandler)
-		// S-269: per-resource usage reports from the tool gateway
-		// (governed resource calls). Same internal trust class as
-		// /policy — netpol-internal, no app-layer auth.
-		r.Post("/resource-usage", s.ingestResourceUsage)
+		r.Group(func(r chi.Router) {
+			// Order matters: the token runs first and unconditionally;
+			// the guard (which may be off) runs second.
+			r.Use(s.requireInternalToken)
+			r.Use(s.requireInternalSource)
+			// TG-2: effective policy per agent. ETag/If-None-Match per
+			// the gateway cache contract (the guard runs first, so a 304
+			// is never served to a non-gateway source).
+			r.Get("/policy", s.internalPolicy)
+			// TG-4: per-call BYO credential resolution. Requires agent=
+			// and an active (agent, resource) grant (S-359 PR-1).
+			r.Get("/credentials", s.internalCredentials)
+			// TG-8 slice C: confirmation gates (check standing-first,
+			// consume the owner's decision). check requires an active
+			// grant before any pending row / inbox message (S-359 PR-1).
+			r.Post("/confirmation/check", s.confirmationCheckHandler)
+			r.Post("/confirmation/consume", s.confirmationConsumeHandler)
+			// S-269: per-resource usage reports from the tool gateway
+			// (governed resource calls); count and timestamp capped.
+			r.Post("/resource-usage", s.ingestResourceUsage)
+		})
 		// TG-11 slice D: artifact drift surface for the terminal-service
-		// drift runner. Unlike /policy, this IS token-authenticated
-		// (Bearer SKQUAD_DRIFT_INGEST_TOKEN): the runner is a scheduled
-		// batch job crossing the namespace boundary, so the ingest and
-		// the resource listing carry an explicit credential on top of
-		// the internal-only NetworkPolicy fence.
+		// drift runner. EXEMPT from the source-IP guard and the internal
+		// token: the runner is a scheduled batch job in another namespace
+		// (the gateway never calls these) and the routes carry their own
+		// credential (Bearer SKQUAD_DRIFT_INGEST_TOKEN), which no gateway
+		// driver holds.
 		r.With(s.requireDriftIngestToken).Post("/drift-reports", s.handleDriftIngest)
 		r.With(s.requireDriftIngestToken).Get("/artifact-resources", s.listDriftArtifactResources)
 	})

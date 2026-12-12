@@ -89,10 +89,12 @@ func mustJSONString(t *testing.T, v any) string {
 
 func TestGitInternalCredentialsResourceDefault(t *testing.T) {
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
+	store := storage.NewMemoryStore()
+	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	res := createTypedResource(t, handler, "git", gitResourceBody("gh-default"))
+	agent := seedGrantedAgent(t, store, "git-default-agent", res)
 
-	code, got := resolveCreds(t, handler, res.ID, "agent-1")
+	code, got := resolveCreds(t, handler, res.ID, agent.ID)
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "bearer", got.Kind, "git custody kind is always bearer")
 	require.Equal(t, "resource", got.Scope)
@@ -104,7 +106,8 @@ func TestGitPerAgentCredentialIsolation(t *testing.T) {
 	cfg.AuthMode = config.AuthOIDC
 	cfg.OIDCAdminGroups = []string{platformAdminGroup}
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(cfg, storage.NewMemoryStore(), serverDeps{
+	store := storage.NewMemoryStore()
+	handler := newServer(cfg, store, serverDeps{
 		oidcAuth: headerOIDC{
 			authOwner: {Email: "git-owner@example.com", Name: "Owner"},
 			authAdmin: {Email: "git-admin@example.com", Name: "Admin", Groups: []string{platformAdminGroup}},
@@ -120,6 +123,8 @@ func TestGitPerAgentCredentialIsolation(t *testing.T) {
 	doJSONAuth(t, handler, authOwner, http.MethodPost, pathSquadsPrefix+squad.ID+pathAgents, map[string]any{"name": "agent-b"}, http.StatusCreated, &agentB)
 
 	res := createTypedResourceAuthed(t, handler, "git-iso")
+	grantAgentOn(t, store, agentA.ID, res)
+	grantAgentOn(t, store, agentB.ID, res)
 
 	credPath := func(agentID string) string {
 		return registryBase + "git/" + res.ID + "/agent-credentials/" + agentID

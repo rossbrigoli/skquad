@@ -18,9 +18,11 @@
 // effective (invariant 2).
 //
 // Authz: the resource owner attribute (registry_resources.owner_user_id)
-// or platform_admin decides. Internal endpoints share the /internal/v1
-// trust class (no app-layer auth; cluster NetworkPolicy enforces
-// reachability) — same contract as /policy and /credentials.
+// or platform_admin decides. The internal endpoints sit behind the
+// S-359 PR-1b source-IP guard (tool-gateway pods only; see
+// internal_ip_guard.go), and /confirmation/check additionally requires
+// the agent to hold an active grant on the resource (S-359 PR-1) before
+// any standing-grant match, pending row or owner inbox message.
 package httpapi
 
 import (
@@ -33,6 +35,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
 	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
@@ -56,6 +59,9 @@ var (
 	errConfirmationForbidden = errors.New("confirmation: caller lacks authority")
 	errConfirmationConflict  = errors.New("confirmation: invalid state transition")
 	errConfirmationNoOwner   = errors.New("confirmation: resource has no owner to decide")
+	// errConfirmationNotGranted (S-359 PR-1): the agent holds no active
+	// grant on the resource, so there is nothing to confirm.
+	errConfirmationNotGranted = errors.New("confirmation: agent holds no active grant on resource")
 )
 
 // confirmationTime is the injectable clock (TTL/expiry evaluation).
@@ -89,7 +95,19 @@ type ConfirmationConsumeResult struct {
 
 // requestConfirmation runs the §C check: standing-first, then create
 // pending row + owner inbox message.
+//
+// S-359 PR-1: the agent must hold an active grant on the resource (the
+// /policy snapshot source) BEFORE anything else — an ungranted pair
+// gets errConfirmationNotGranted with no standing-grant match, no
+// pending row and no owner inbox message (only a denial audit row).
 func (s *Server) requestConfirmation(ctx context.Context, resourceID, agentID, tool, argsHash string) (*ConfirmationCheckResult, error) {
+	if _, _, err := s.activeGrantFor(ctx, agentID, resourceID); err != nil {
+		if errors.Is(err, errGrantNotHeld) {
+			s.auditConfirmationNotGranted(ctx, resourceID, agentID, tool)
+			return nil, errConfirmationNotGranted
+		}
+		return nil, err
+	}
 	resource, err := s.store.GetResourceByID(ctx, resourceID)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
@@ -280,6 +298,12 @@ func (s *Server) denyConfirmation(ctx context.Context, caller *domain.User, conf
 // the gateway after the owner's decision. The args_hash must match the
 // hash the confirmation was bound to — approvals never leak across
 // argument sets.
+//
+// S-359 PR-1c (defense in depth): an approved confirmation is released
+// only while the agent still holds an active grant on the resource
+// (same source as the /policy snapshot). A grant revoked between check
+// and consume yields {allowed:false, reason:"grant_revoked"} and the
+// approval is NOT claimed (an approved_once row stays unconsumed).
 func (s *Server) consumeConfirmation(ctx context.Context, confID, argsHash string) (*ConfirmationConsumeResult, error) {
 	conf, err := s.store.GetPendingConfirmation(ctx, confID)
 	if err != nil {
@@ -292,6 +316,16 @@ func (s *Server) consumeConfirmation(ctx context.Context, confID, argsHash strin
 		return &ConfirmationConsumeResult{Allowed: false, Reason: "args_hash_mismatch"}, nil
 	}
 	now := s.confirmationTime()
+	if conf.State == domain.ConfirmationApprovedOnce || conf.State == domain.ConfirmationApprovedStanding {
+		if _, _, gErr := s.activeGrantFor(ctx, conf.AgentID, conf.ResourceID); gErr != nil {
+			if !errors.Is(gErr, errGrantNotHeld) {
+				return nil, gErr
+			}
+			s.auditConfirmationDenied(ctx, conf.ResourceID, conf.AgentID, conf.Tool, "grant_revoked",
+				map[string]any{"confirmation_id": conf.ID})
+			return &ConfirmationConsumeResult{Allowed: false, Reason: "grant_revoked"}, nil
+		}
+	}
 	switch conf.State {
 	case domain.ConfirmationApprovedOnce:
 		return s.consumeApprovedOnce(ctx, conf, now)
@@ -347,7 +381,7 @@ func (s *Server) consumeStanding(ctx context.Context, conf *domain.PendingConfir
 		}
 		return nil, gErr
 	}
-	s.auditConfirmation(ctx, "system", "", "confirmation.standing_match", conf.ResourceID, map[string]any{
+	s.auditConfirmation(ctx, "system", uuid.Nil.String(), "confirmation.standing_match", conf.ResourceID, map[string]any{
 		"confirmation_id": conf.ID, "agent_id": conf.AgentID, "tool": conf.Tool,
 		"matched_standing_grant": grant.ID,
 	})
@@ -421,6 +455,38 @@ func (s *Server) auditConfirmation(ctx context.Context, actorType, actorID, acti
 	})
 }
 
+// auditConfirmationNotGranted records a refused confirmation check
+// (S-359 PR-1). audit_log ids are uuid columns: the actor is the nil
+// system UUID and a non-canonical resource id goes to metadata only.
+func (s *Server) auditConfirmationNotGranted(ctx context.Context, resourceID, agentID, tool string) {
+	s.auditConfirmationDenied(ctx, resourceID, agentID, tool, "not_granted", nil)
+}
+
+// auditConfirmationDenied writes a confirmation.denied row with the
+// internal caller's admission details; extra is merged into metadata.
+func (s *Server) auditConfirmationDenied(ctx context.Context, resourceID, agentID, tool, reason string, extra map[string]any) {
+	md := map[string]any{
+		"agent_id": truncateAuditField(agentID),
+		"tool":     truncateAuditField(tool),
+		"reason":   reason,
+	}
+	for k, v := range extra {
+		md[k] = v
+	}
+	if caller, ok := ctx.Value(internalCallerKey{}).(internalCaller); ok {
+		md["actor"] = caller.actor
+		md["remote_addr"] = caller.remoteAddr
+		if caller.pod != "" {
+			md["caller_pod"] = caller.pod
+		}
+	}
+	if _, err := uuid.Parse(resourceID); err != nil || len(resourceID) != 36 {
+		md["resource"] = truncateAuditField(resourceID)
+		resourceID = ""
+	}
+	s.auditConfirmation(ctx, "system", uuid.Nil.String(), "confirmation.denied", resourceID, md)
+}
+
 // ── HTTP handlers ────────────────────────────────────────────────────────
 
 func writeConfirmationError(w http.ResponseWriter, err error) {
@@ -433,14 +499,18 @@ func writeConfirmationError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "invalid_transition", err.Error())
 	case errors.Is(err, errConfirmationNoOwner):
 		writeError(w, http.StatusBadRequest, "no_owner", err.Error())
+	case errors.Is(err, errConfirmationNotGranted):
+		writeError(w, http.StatusForbidden, "resource_not_granted", "agent holds no active grant on this resource")
 	default:
 		writeError(w, http.StatusInternalServerError, "internal", "confirmation request failed")
 	}
 }
 
 // confirmationCheckHandler handles POST /internal/v1/confirmation/check
-// (gateway trust class — no app-layer auth, internal-only by
-// NetworkPolicy, same as /policy and /credentials).
+// (gateway trust class — behind the S-359 internal token and source-IP
+// guard, same as /policy and /credentials).
+// agent_id must be a UUID (400 invalid_agent_id) holding an active
+// grant on resource_id (403 resource_not_granted, no side effects).
 // Request:  {resource_id, agent_id, tool, args_hash}
 // Response: {mode: "auto"|"pending", confirmation_id?, matched_standing_grant_id?}
 func (s *Server) confirmationCheckHandler(w http.ResponseWriter, r *http.Request) {
@@ -456,6 +526,10 @@ func (s *Server) confirmationCheckHandler(w http.ResponseWriter, r *http.Request
 	if strings.TrimSpace(req.ResourceID) == "" || strings.TrimSpace(req.AgentID) == "" ||
 		strings.TrimSpace(req.Tool) == "" || strings.TrimSpace(req.ArgsHash) == "" {
 		writeError(w, http.StatusBadRequest, "bad_request", "resource_id, agent_id, tool and args_hash are required")
+		return
+	}
+	if !validAgentID(strings.TrimSpace(req.AgentID)) {
+		writeError(w, http.StatusBadRequest, "invalid_agent_id", "agent_id must be a well-formed UUID")
 		return
 	}
 	result, err := s.requestConfirmation(r.Context(), req.ResourceID, req.AgentID, req.Tool, req.ArgsHash)

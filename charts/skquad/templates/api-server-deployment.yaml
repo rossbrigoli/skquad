@@ -149,7 +149,9 @@ spec:
             # components only: the CP sends it to the gateway's MCP enumerate
             # endpoint (TG-5, gates the drift scanner) and the gateway sends
             # it on every /internal/v1 call to the CP (S-359). Distinct from
-            # the LiteLLM callback token above.
+            # the LiteLLM callback token above. The CP requires it on the
+            # gateway-facing /internal/v1 routes (S-359 PR-1c); unset means
+            # those routes answer 503 (fail closed).
             - name: SKQUAD_GATEWAY_INTERNAL_TOKEN
               valueFrom:
                 secretKeyRef:

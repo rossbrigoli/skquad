@@ -34,6 +34,7 @@ func rawCall(t *testing.T, handler http.Handler, method, path, body, authorizati
 	if ifNoneMatch != "" {
 		req.Header.Set("If-None-Match", ifNoneMatch)
 	}
+	setTestInternalToken(req)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	return rec
@@ -42,7 +43,8 @@ func rawCall(t *testing.T, handler http.Handler, method, path, body, authorizati
 func doRawNoAuth(t *testing.T, handler http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	// Default test auth is injected by middleware only when present; the
-	// /internal path ignores auth entirely.
+	// /internal path ignores user auth (rawCall adds the S-359 PR-1c
+	// internal token for /internal/v1 paths).
 	return rawCall(t, handler, method, path, body, "", "")
 }
 
