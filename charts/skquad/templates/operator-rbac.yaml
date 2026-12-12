@@ -297,3 +297,56 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "skquad.operatorName" . }}
     namespace: {{ .Release.Namespace }}
+{{- if .Values.browserService.enabled }}
+---
+# S-375 (docs/browser-per-agent.md §5): per-agent browser Services in the
+# browser namespace. The ClusterRole carries no Services rights, so this
+# Role confines them to the quarantine namespace. Pods get/list here too
+# (the operator reads waiting reasons for status). Rendered whenever the
+# namespace exists, so the operator can clean up with perAgent off. The
+# manager reads Services and Pods uncached (DisableFor), so no watch.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "skquad.operatorName" . }}-browser
+  namespace: {{ .Values.browserService.namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: operator
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - services
+    verbs:
+      - get
+      - list
+      - create
+      - update
+      - patch
+      - delete
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "skquad.operatorName" . }}-browser
+  namespace: {{ .Values.browserService.namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: operator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "skquad.operatorName" . }}-browser
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "skquad.operatorName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
