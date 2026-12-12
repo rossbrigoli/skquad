@@ -56,7 +56,7 @@ func TestTaskMessageHeldWhileBacklogAndReleasedOnClaim(t *testing.T) {
 
 	// The agent's chat window must NOT show it.
 	var chat []domain.Message
-	doJSON(t, h, http.MethodGet, pathSquadsPrefix+f.squadID+"/agents/"+f.workerID+"/chat", nil, http.StatusOK, &chat)
+	doJSON(t, h, http.MethodGet, pathAgentsPrefix+f.workerID+"/chat", nil, http.StatusOK, &chat)
 	for _, msg := range chat {
 		require.NotEqual(t, sent.ID, msg.ID, "held message must not leak into the agent chat view")
 	}
@@ -84,7 +84,7 @@ func TestTaskMessageHeldWhileBacklogAndReleasedOnClaim(t *testing.T) {
 	require.Equal(t, domain.MessagePending, pending[0].Status)
 
 	// And now it is visible in the chat view too.
-	doJSON(t, h, http.MethodGet, pathSquadsPrefix+f.squadID+"/agents/"+f.workerID+"/chat", nil, http.StatusOK, &chat)
+	doJSON(t, h, http.MethodGet, pathAgentsPrefix+f.workerID+"/chat", nil, http.StatusOK, &chat)
 	var found bool
 	for _, msg := range chat {
 		if msg.ID == sent.ID {
@@ -159,7 +159,7 @@ func TestHeldMessagesNotArchivedByChatReset(t *testing.T) {
 	// Reset the worker's chat while the message is held: the held message
 	// is not part of the visible chat, so it must not be archived and it
 	// must survive the reset boundary to be released on claim.
-	doJSONNoBody(t, h, http.MethodPost, pathSquadsPrefix+f.squadID+"/agents/"+f.workerID+"/chat/reset", nil, http.StatusOK)
+	doJSONNoBody(t, h, http.MethodPost, pathAgentsPrefix+f.workerID+"/chat/reset", nil, http.StatusOK)
 
 	// Prioritise the card so it becomes claimable, then claim.
 	var moved domain.Task
