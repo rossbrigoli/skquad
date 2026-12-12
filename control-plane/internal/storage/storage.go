@@ -503,6 +503,13 @@ type NotificationStore interface {
 	ListNotifications(ctx context.Context, userID string, unreadOnly bool, limit int) ([]*domain.Notification, error)
 	MarkNotificationRead(ctx context.Context, userID string, id string) (*domain.Notification, error)
 	MarkAllNotificationsRead(ctx context.Context, userID string) (int, error)
+	// DeleteNotification removes one recipient-owned notification row.
+	// T-53: explicit user delete from the notifications page; ErrNotFound
+	// when the id is unknown or belongs to another user.
+	DeleteNotification(ctx context.Context, userID string, id string) error
+	// DeleteAllNotifications removes every notification of one recipient
+	// (read and unread alike) and returns how many rows went away.
+	DeleteAllNotifications(ctx context.Context, userID string) (int, error)
 	// GetNotificationPreferences returns the user's mute list (S-199).
 	// No stored row ⇒ empty MutedTypes (all types enabled by default).
 	GetNotificationPreferences(ctx context.Context, userID string) (*domain.NotificationPreferences, error)

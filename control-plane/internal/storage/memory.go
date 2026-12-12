@@ -3707,6 +3707,35 @@ func (m *MemoryStore) MarkAllNotificationsRead(_ context.Context, userID string)
 	return count, nil
 }
 
+// DeleteNotification (T-53) removes one recipient-owned notification.
+// Unknown ids and other users' rows both report ErrNotFound so the
+// handler can answer 404 without leaking existence.
+func (m *MemoryStore) DeleteNotification(_ context.Context, userID string, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n, ok := m.notifications[id]
+	if !ok || n.UserID != userID {
+		return ErrNotFound
+	}
+	delete(m.notifications, id)
+	return nil
+}
+
+// DeleteAllNotifications (T-53) clears the recipient's whole notification
+// list — read and unread alike — and returns the deleted count.
+func (m *MemoryStore) DeleteAllNotifications(_ context.Context, userID string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	deleted := 0
+	for id, n := range m.notifications {
+		if n.UserID == userID {
+			delete(m.notifications, id)
+			deleted++
+		}
+	}
+	return deleted, nil
+}
+
 // DeleteReadNotificationsBefore (S-198) purges READ notifications created
 // before cutoff. The read_at predicate is the guard: unread alerts are
 // never touched here, and inbox messages live in a separate table that

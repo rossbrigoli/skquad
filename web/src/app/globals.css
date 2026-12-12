@@ -3422,14 +3422,46 @@ button.squad-tab.active {
   left: auto;
   right: 0;
   z-index: 60;
-  width: min(380px, 92vw);
-  max-height: 420px;
-  overflow-y: auto;
+  /* T-53: the 380x420 popover made notification text hard to read. The
+     preview is now a roomier panel; the list scrolls internally so the
+     header and the "All notifications" footer stay visible. */
+  width: min(560px, 92vw);
+  max-height: min(70vh, 640px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--surface-raised, var(--surface));
   border: 1px solid var(--border);
   border-radius: 10px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
   padding: var(--space-3);
+}
+
+.notif-popover-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.notif-popover-footer {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: center;
+  border-top: 1px solid var(--border);
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+}
+
+.notif-view-all {
+  font-size: var(--text-sm, 13px);
+  font-weight: 600;
+  color: var(--accent, #1971c2);
 }
 
 .notif-popover-header {
@@ -3455,6 +3487,7 @@ button.squad-tab.active {
     left: var(--space-4);
     right: var(--space-4);
     width: auto;
+    max-height: calc(100vh - 64px);
   }
 }
 
@@ -3462,15 +3495,6 @@ button.squad-tab.active {
   color: var(--ink-muted);
   font-size: var(--text-sm, 13px);
   padding: var(--space-3) 0;
-}
-
-.notif-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
 }
 
 .notif-item {
@@ -3539,6 +3563,23 @@ button.squad-tab.active {
 .notif-time {
   color: var(--ink-muted);
   font-size: var(--text-xs, 12px);
+}
+
+/* --- T-53: notifications page ---------------------------------------- */
+.notif-page-list {
+  list-style: none;
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.notif-page-actions {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  flex: 0 0 auto;
 }
 
 /* --- email-like inbox ------------------------------------------------ */

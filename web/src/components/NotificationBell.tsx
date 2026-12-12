@@ -149,7 +149,7 @@ export function NotificationBell() {
           {items.length === 0 ? (
             <div className="notif-empty">Nothing needs you right now.</div>
           ) : (
-            <ul className="notif-list">
+            <ul className="notif-popover-list">
               {items.map((n) => {
                 const meta = notificationMeta(n);
                 const href = notificationLink(n);
@@ -205,6 +205,13 @@ export function NotificationBell() {
               })}
             </ul>
           )}
+          {/* T-53: the popover is a preview — the full list, with bulk
+              mark-read/delete tooling, lives on the notifications page. */}
+          <div className="notif-popover-footer">
+            <Link className="notif-view-all" href="/notifications" onClick={() => setOpen(false)}>
+              All notifications
+            </Link>
+          </div>
         </dialog>
       ) : null}
     </div>

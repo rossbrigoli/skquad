@@ -3905,6 +3905,35 @@ func (p *PostgresStore) MarkAllNotificationsRead(ctx context.Context, userID str
 	return int(tag.RowsAffected()), nil
 }
 
+// DeleteNotification (T-53) removes one recipient-owned notification.
+// RowsAffected==0 (unknown id or another user's row) maps to ErrNotFound
+// so the handler answers 404 without leaking existence.
+func (p *PostgresStore) DeleteNotification(ctx context.Context, userID string, id string) error {
+	tag, err := p.pool.Exec(ctx, `
+		DELETE FROM notifications
+		WHERE id = $1 AND user_id = $2
+	`, id, userID)
+	if err != nil {
+		return mapPgErr(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteAllNotifications (T-53) clears the recipient's whole notification
+// list — read and unread alike — and returns the deleted count.
+func (p *PostgresStore) DeleteAllNotifications(ctx context.Context, userID string) (int, error) {
+	tag, err := p.pool.Exec(ctx, `
+		DELETE FROM notifications WHERE user_id = $1
+	`, userID)
+	if err != nil {
+		return 0, mapPgErr(err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
 // DeleteReadNotificationsBefore (S-198) purges READ notifications created
 // before cutoff. The read_at IS NOT NULL predicate is the guard: unread
 // alerts are never touched, and inbox messages live in a separate table

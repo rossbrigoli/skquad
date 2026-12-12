@@ -198,6 +198,33 @@ func (s *Server) markAllNotificationsRead(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]int{"marked_read": count})
 }
 
+// deleteNotification (T-53) removes one notification of the caller's own
+// list. Recipient-scoped like mark-read: another user's id (or an unknown
+// one) 404s without leaking existence. Unlike inbox messages, bell
+// notifications are transient alerts, so no audit row is written — the
+// retention sweep only purges 'inbox.deleted' audit actions (S-198) and
+// notification deletes must not accumulate unbounded audit rows.
+func (s *Server) deleteNotification(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r.Context())
+	if err := s.store.DeleteNotification(r.Context(), u.ID, chi.URLParam(r, "notificationID")); err != nil {
+		writeStorageError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteAllNotifications (T-53) clears the caller's whole notification
+// list (read and unread alike) and reports how many rows were removed.
+func (s *Server) deleteAllNotifications(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r.Context())
+	count, err := s.store.DeleteAllNotifications(r.Context(), u.ID)
+	if err != nil {
+		writeStorageError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"deleted": count})
+}
+
 // getNotificationPreferences serves the S-199 per-user mute list.
 // Response shape is stable: {"muted_types": [...]} — an empty list
 // means every notification type is enabled (the default).

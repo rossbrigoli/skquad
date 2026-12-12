@@ -63,3 +63,15 @@ describe("NotificationBell budget deep-link (S-203 WP4)", () => {
     expect(source).toMatch(/href \? \(\s*<Link[^>]*href=\{href\}/);
   });
 });
+
+describe("NotificationBell all-notifications link (T-53)", () => {
+  it("popover footer links to the full notifications page", () => {
+    expect(source).toMatch(
+      /notif-popover-footer[\s\S]*?<Link className="notif-view-all" href="\/notifications"/,
+    );
+  });
+
+  it("following the link closes the popover", () => {
+    expect(source).toMatch(/href="\/notifications" onClick=\{\(\) => setOpen\(false\)\}/);
+  });
+});

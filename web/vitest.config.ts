@@ -72,6 +72,8 @@ export default defineConfig({
         // platform/tool settings surfaces (jsdom behaviour tests).
         "src/app/squads/[id]/agents/[agentId]/page.tsx",
         "src/app/inbox/page.tsx",
+        // T-53: notifications page (jsdom behaviour suite).
+        "src/app/notifications/page.tsx",
         "src/components/PromptTemplatesPanel.tsx",
         "src/components/PlatformSettingsTab.tsx",
         "src/app/settings/resources/tools/[toolId]/page.tsx",
