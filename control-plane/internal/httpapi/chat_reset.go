@@ -42,11 +42,13 @@ func (s *Server) resetAgentChat(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
-	transcript := renderChatTranscript(messages)
+	// T-15: held task-thread messages are not part of the visible chat
+	// yet, so they must not be archived into memory by a reset either.
+	transcript := renderChatTranscript(filterHeldMessages(messages))
 	metadata, _ := json.Marshal(map[string]any{
-		"kind":         "chat_transcript",
+		"kind":          "chat_transcript",
 		"message_count": len(messages),
-		"reset_by":     currentUser(r.Context()).ID,
+		"reset_by":      currentUser(r.Context()).ID,
 	})
 	// S-212: embed the transcript at write time (best-effort; the
 	// backfill job catches rows stored without a vector).

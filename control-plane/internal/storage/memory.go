@@ -2614,6 +2614,41 @@ func (m *MemoryStore) CreateMessage(ctx context.Context, msg *domain.Message) (*
 	return cloneMessage(created), nil
 }
 
+// ReleaseHeldTaskMessages (T-15) releases held task-thread messages of
+// one task to the pending inbox. Expiry is refreshed from release time so
+// a message parked in Backlog for days is not born expired.
+func (m *MemoryStore) ReleaseHeldTaskMessages(_ context.Context, taskID, agentID string) (int, error) {
+	if strings.TrimSpace(taskID) == "" || strings.TrimSpace(agentID) == "" {
+		return 0, ErrInvalidInput
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	released := 0
+	for _, msg := range m.messages {
+		if msg.Status != domain.MessageHeld || msg.ToAgentID != agentID || payloadTaskID(msg.Payload) != taskID {
+			continue
+		}
+		msg.Status = domain.MessagePending
+		msg.NextRetryAt = now
+		msg.ExpiresAt = now.Add(defaultMessageTTL)
+		released++
+	}
+	return released, nil
+}
+
+// payloadTaskID extracts task_id from a message payload (” when absent).
+func payloadTaskID(payload []byte) string {
+	var obj map[string]any
+	if err := json.Unmarshal(payload, &obj); err != nil || obj == nil {
+		return ""
+	}
+	if id, ok := obj["task_id"].(string); ok {
+		return id
+	}
+	return ""
+}
+
 func (m *MemoryStore) ListPendingMessages(_ context.Context, agentID string) ([]*domain.Message, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

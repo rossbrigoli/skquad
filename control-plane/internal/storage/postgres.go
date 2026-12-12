@@ -3367,6 +3367,25 @@ func (p *PostgresStore) CreateMessage(ctx context.Context, m *domain.Message) (*
 	return created, nil
 }
 
+// ReleaseHeldTaskMessages (T-15) releases held task-thread messages of
+// one task to the pending inbox (see the storage interface). Expiry is
+// refreshed from release time so a message parked in Backlog for days is
+// not born expired.
+func (p *PostgresStore) ReleaseHeldTaskMessages(ctx context.Context, taskID, agentID string) (int, error) {
+	if strings.TrimSpace(taskID) == "" || strings.TrimSpace(agentID) == "" {
+		return 0, ErrInvalidInput
+	}
+	tag, err := p.pool.Exec(ctx, `
+		UPDATE messages
+		SET status = $3, next_retry_at = now(), expires_at = now() + $4::interval
+		WHERE status = $5 AND to_agent_id = $2::uuid AND payload->>'task_id' = $1
+	`, taskID, agentID, domain.MessagePending, defaultMessageTTL.String(), domain.MessageHeld)
+	if err != nil {
+		return 0, mapPgErr(err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
 func (p *PostgresStore) ListPendingMessages(ctx context.Context, agentID string) ([]*domain.Message, error) {
 	if err := p.expireMessagesForAgent(ctx, agentID); err != nil {
 		return nil, err
