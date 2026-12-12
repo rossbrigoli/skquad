@@ -1443,6 +1443,9 @@ func (s *Server) versionz(w http.ResponseWriter, _ *http.Request) {
 	}
 	commit := os.Getenv("SKQUAD_COMMIT")
 	if commit == "" {
+		commit = s.cfg.GitCommit
+	}
+	if commit == "" {
 		commit = "unknown"
 	}
 	writeJSON(w, http.StatusOK, map[string]string{

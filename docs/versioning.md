@@ -71,8 +71,14 @@ class of mistake fails in one 5-second job instead of five build jobs.
   build must not claim a release version.
 - **Other components** keep the existing S-130 path: the Helm chart maps the deployed
   image tag to `SKQUAD_*_VERSION`, and `GET /api/v1/versions` returns them.
-- **Commit hash** flows `git.commit` (chart values) → `SKQUAD_GIT_COMMIT` →
-  `GET /api/v1/versions` `commit` field.
+- **Commit hash** (api-server): the image bakes the `SKQUAD_COMMIT` build
+  arg into its env (control-plane/Dockerfile). `GET /api/v1/versions`
+  `commit` uses `git.commit` (chart values → `SKQUAD_GIT_COMMIT`) when it
+  is set to something other than "unknown", otherwise the baked commit.
+  `GET /api/v1/versionz` reports the baked `SKQUAD_COMMIT`, falling back to
+  the same value. Before this, the api-server image ignored the build arg
+  and the chart default rendered "unknown", so both endpoints said
+  "unknown" on every deploy.
 
 ### Displayed
 
