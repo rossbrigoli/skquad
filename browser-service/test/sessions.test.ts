@@ -191,3 +191,17 @@ test('S-375: a failure in route() after newContext() gives the slot back', async
   await store.closeSession(ok);
   await pool.drain();
 });
+
+test('S-375: a context that never closes still retires its instance and frees the slot', async () => {
+  const { store, pool, made } = makeStore(1);
+  store.closeTimeoutMs = 30;
+  const s = await store.create(BINDING, {});
+  (s.context as any).close = () => new Promise(() => undefined); // hung browser
+  await store.closeSession(s);
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(made[0].closed, true, 'instance closed anyway');
+  const s2 = await store.create(BINDING, {});
+  assert.notEqual(s2.instance, s.instance);
+  await store.closeSession(s2);
+  await pool.drain();
+});

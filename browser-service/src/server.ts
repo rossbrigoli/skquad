@@ -669,6 +669,9 @@ export async function startServer(opts: StartOptions = {}): Promise<{ server: ht
     {
       create: async (id: string) => {
         const { PlaywrightBrowserInstance } = await import('./browser.js');
+        // S-375: no orphan from an earlier session may outlive into the
+        // launch of a new browser.
+        reapAndLog();
         const inst = new PlaywrightBrowserInstance(id);
         await inst.launch();
         return inst;
@@ -677,8 +680,8 @@ export async function startServer(opts: StartOptions = {}): Promise<{ server: ht
 
   const warm = opts.warm ?? Number(process.env.BROWSER_POOL_WARM ?? 0);
   const pool = new BrowserPool(poolSize, factory, acquireTimeoutMs, warm);
-  // S-375: kill processes a closed instance left behind, after every close
-  // and once a minute (no-op unless Node runs under tini).
+  // S-375: kill processes a closed instance left behind, after every close,
+  // before every launch and once a minute (no-op unless Node runs under tini).
   pool.onInstanceClosed = reapAndLog;
   const reapTimer = setInterval(reapAndLog, 60_000);
   reapTimer.unref?.();

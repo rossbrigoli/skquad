@@ -80,6 +80,13 @@ export class BrowserPool {
   /** Called after each instance has closed (e.g. to reap its leftovers). */
   onInstanceClosed: (() => void) | null = null;
 
+  /**
+   * Backstop: an instance whose close() has not settled after this long is
+   * counted as closed, so a stuck close never keeps a slot for good.
+   * (PlaywrightBrowserInstance.close() kills its own tree after 5 s.)
+   */
+  closeTimeoutMs = 15_000;
+
   /** Launch the warm instance(s) now instead of on first use. */
   prewarm(): void {
     this.topUp();
@@ -172,19 +179,30 @@ export class BrowserPool {
 
   /** Close an instance, then give its slot to a waiter or keep one warm. */
   private dispose(inst: BrowserInstance): void {
+    let done = false;
+    const finish = (): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      this.live -= 1;
+      try {
+        this.onInstanceClosed?.();
+      } catch {
+        /* best effort */
+      }
+      this.serveWaiters();
+      this.topUp();
+    };
+    const timer = setTimeout(() => {
+      // eslint-disable-next-line no-console
+      console.warn(JSON.stringify({ level: 'warn', msg: 'browser_close_stuck', instance: inst.id }));
+      finish();
+    }, this.closeTimeoutMs);
+    timer.unref?.();
     void inst
       .close()
       .catch(() => undefined)
-      .finally(() => {
-        this.live -= 1;
-        try {
-          this.onInstanceClosed?.();
-        } catch {
-          /* best effort */
-        }
-        this.serveWaiters();
-        this.topUp();
-      });
+      .finally(finish);
   }
 
   /**

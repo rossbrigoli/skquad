@@ -11,7 +11,7 @@
  */
 
 import crypto from 'node:crypto';
-import { BrowserContextHandle, BrowserInstance, BrowserPageHandle } from './browser';
+import { BrowserContextHandle, BrowserInstance, BrowserPageHandle, CLOSE_TIMEOUT_MS, settlesWithin } from './browser';
 import { BrowserPolicy, RequiredPolicy, checkRequest, normalizePolicy } from './enforce';
 import { BrowserPool } from './pool';
 
@@ -51,6 +51,9 @@ export class SessionStore {
   private byId = new Map<string, Session>();
   private byToken = new Map<string, Session>();
   private sweeperTimer: NodeJS.Timeout | null = null;
+
+  /** How long a context gets to close before its instance is retired anyway. */
+  closeTimeoutMs = CLOSE_TIMEOUT_MS;
 
   constructor(private readonly pool: BrowserPool) {}
 
@@ -146,11 +149,10 @@ export class SessionStore {
     session.closed = true;
     this.byId.delete(session.id);
     this.byToken.delete(session.token);
-    try {
-      await session.context.close();
-    } catch {
-      /* context may already be gone (crash) */
-    }
+    // Bounded: a browser that never answers (hung, or stopped by its own
+    // renderer) must not keep its session's instance alive. Rejections
+    // (context already gone after a crash) count as settled.
+    await settlesWithin(session.context.close(), this.closeTimeoutMs);
     // Healthy or crashed, the instance is closed and its slot freed. (Before
     // S-375 step 2 a crashed instance was never released, so each crash
     // leaked a pool slot until the pod restarted.)

@@ -219,3 +219,18 @@ test('S-375: a late launch with no waiter left is closed, not kept beyond warm',
   pool.retire(b);
   await pool.drain();
 });
+
+test('S-375: an instance whose close() hangs frees its slot after closeTimeoutMs', async () => {
+  const { pool, made } = makePool(1, 1000);
+  pool.closeTimeoutMs = 30;
+  const a = await pool.acquire();
+  (made[0] as any).close = () => new Promise(() => undefined);
+  const waiting = pool.acquire();
+  pool.retire(a);
+  const b = await waiting;
+  assert.notEqual(b, a, 'the waiter got a fresh instance');
+  assert.equal(pool.stats.live, 1);
+  pool.retire(b);
+  await settle();
+  await pool.drain();
+});

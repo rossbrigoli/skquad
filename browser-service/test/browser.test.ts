@@ -5,7 +5,14 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chromiumEnv, chromiumLaunchOptions, DEFAULT_BROWSER_PROXY } from '../src/browser';
+import {
+  CHROMIUM_NO_CRASHPAD,
+  chromiumEnv,
+  chromiumLaunchOptions,
+  DEFAULT_BROWSER_PROXY,
+  instanceTagArg,
+  settlesWithin,
+} from '../src/browser';
 
 test('default launch routes Chromium through the netguard sidecar proxy', () => {
   const saved = process.env.BROWSER_PROXY;
@@ -33,7 +40,7 @@ test('BROWSER_PROXY env overrides the sidecar URL', () => {
 
 test("BROWSER_PROXY='none' disables the proxy (dev-only escape hatch)", () => {
   const opts = chromiumLaunchOptions('/usr/bin/chromium', 'none');
-  assert.deepEqual(opts.args, []);
+  assert.deepEqual(opts.args, [CHROMIUM_NO_CRASHPAD]);
 });
 
 test('BROWSER_PROXY env var is read when no explicit proxy passed', () => {
@@ -84,4 +91,23 @@ test('S-375: launch options always carry an explicit env (never inherit process.
     if (saved === undefined) delete process.env.BROWSER_INTERNAL_TOKEN;
     else process.env.BROWSER_INTERNAL_TOKEN = saved;
   }
+});
+
+// ---------- S-375 step 2: crashpad off, instance tag, bounded close ----------
+
+test('S-375: Chromium launches without crashpad and carries its instance tag', () => {
+  const tag = instanceTagArg('/tmp/inst-Xy12ab');
+  assert.equal(tag, '--skquad-instance=inst-Xy12ab');
+  const opts = chromiumLaunchOptions('/usr/bin/chromium', undefined, chromiumEnv('/tmp/inst-Xy12ab'), tag);
+  assert.ok(opts.args.includes('--disable-crashpad-for-testing'));
+  assert.ok(opts.args.includes(tag));
+  assert.ok(opts.args.some((a) => a.startsWith('--proxy-server=')), 'proxy still set');
+});
+
+test('S-375: settlesWithin reports a hang without waiting for it', async () => {
+  assert.equal(await settlesWithin(Promise.resolve(), 50), true);
+  assert.equal(await settlesWithin(Promise.reject(new Error('gone')), 50), true, 'a rejection counts as settled');
+  const t0 = Date.now();
+  assert.equal(await settlesWithin(new Promise(() => undefined), 30), false);
+  assert.ok(Date.now() - t0 < 1000);
 });

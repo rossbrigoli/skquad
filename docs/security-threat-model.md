@@ -416,18 +416,29 @@
        time.
     3. **Leftover processes.** Native code in a renderer can start its
        own processes (fork + setsid) that outlive the browser and get
-       re-parented to tini. After every instance closes, and once a
-       minute, Node kills every child of PID 1 except itself, and logs
-       `orphan_processes_killed` when it finds anything other than
-       Chromium's crashpad handler.
+       re-parented to tini. Under tini every legitimate process is Node
+       or a descendant of Node (Chromium's crashpad handler, which would
+       otherwise sit under PID 1, is disabled), or a `kubectl exec`
+       process. Before every launch, after every instance closes and
+       once a minute, Node freezes (SIGSTOP) every other process that
+       descends from PID 1, rescans until nothing new appears, kills
+       them all, and logs `orphan_processes_killed`. That includes a
+       process whose main thread exited while other threads run. A
+       browser that does not close within 5 s (for example because its
+       own renderer stopped it with SIGSTOP) has its whole process tree
+       killed, so a session's processes never outlive it.
+    4. **Downloads.** Contexts refuse downloads, which Playwright would
+       otherwise store in a shared `/tmp/playwright-artifacts-*` dir.
 
     What is still open until step 3 (the sandbox): processes of one
     session can still signal (kill) other sessions' Chromium, write
     files under `/tmp` that another live instance may read (its
     instance dir, or Playwright's `/tmp/playwright_chromiumdev_profile-*`
     profile dir), and connect to another instance's Chromium singleton
-    socket. A process started from a renderer lives until the next close
-    or the minute's reap. `/dev/shm` is not used: Chromium's shared memory
+    socket. A process started from a renderer can do this to sessions
+    running at the same time; it lives at most until the next launch,
+    close or the minute's reap, so it never meets a session that starts
+    after it. `/dev/shm` is not used: Chromium's shared memory
     is anonymous memfd (Playwright passes `--disable-dev-shm-usage`), freed
     when the instance's processes exit. Playwright removes the profile dir
     on close and on crash, and the per-instance HOME/TMPDIR is wiped.

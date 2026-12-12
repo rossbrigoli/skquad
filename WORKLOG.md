@@ -1711,4 +1711,25 @@
   - `podman stop` took about 1 s.
   - After the zombie fix (image step2c): an orphan that left a zombie behind gave `killed: 1` (no double count), the crashpad handlers exited with their browser, the drill again gave 5 PASS and 1 INFO, and `podman stop` took 0.2 s.
   - `npm test`: 79/79. The new route-failure and late-launch tests fail on the earlier code.
+- **Second adversarial re-check** (commit 726cf59; 2 reviewers, one verifier each; 5 findings, all confirmed with reproductions):
+  - HIGH: the reaper skipped every State Z process. A thread-group leader whose main thread exits while another thread runs shows State Z, and tini cannot collect it, so a renderer-started process could live indefinitely.
+  - MEDIUM: the kill loop stopped at the first pass with no child of PID 1. Children of a just-killed orphan are re-parented only once its exit completes, so they slipped through until the next reap. A process that re-forks on every re-parent lived on.
+  - MEDIUM: closing a session waited on Chromium with no limit. A renderer can SIGSTOP its own browser (same uid; kill() needs no dumpability), which kept the whole process tree and its pool slot for good.
+  - LOW: Playwright accepts downloads by default into a shared `/tmp/playwright-artifacts-*`, readable by any same-uid process.
+  - LOW: the alert was chosen by process name, so an orphan named `chrome_crashpad` was killed silently.
+- **Fixes:**
+  - Chromium runs with `--disable-crashpad-for-testing`, so no legitimate process sits under PID 1 besides Node. Every orphan is now unexpected and always logged; the name no longer matters.
+  - `reaper.ts` rewritten. An orphan is any process whose ancestry reaches PID 1 without passing through Node; `kubectl exec` trees (PPid 0) are left alone. Targets are frozen with SIGSTOP, the tree is rescanned until nothing new appears, then all are killed. Only real zombies (State Z with one thread) are skipped.
+  - The reaper also runs before every browser launch, so an orphan never meets a session that starts after it.
+  - Each Chromium carries `--skquad-instance=<instance dir>`. A browser that does not close within 5 s has its whole tree frozen and killed (`browser_close_timeout_killed`). The session's context close is bounded the same way, and the pool counts a close stuck past 15 s as done (`browser_close_stuck`).
+  - Contexts are created with `acceptDownloads: false`.
+  - Drill §2b matches crashpad by its binary path. The browser's own command line now contains `crashpad`, which made the drill miss the browser process and report INFO; found on the live run.
+- **Live check on the rebuilt image (step2d):**
+  - a session runs 5 Chromium processes and no crashpad;
+  - the reviewers' zombie-leader and 300 MB chain programs were both killed when the session closed (`killed: 3`);
+  - a SIGSTOPped browser: DELETE returned after 5 s, and 5 s later its 5 processes were killed and logged; the next session worked;
+  - a download is refused and nothing lands in the artifacts dir;
+  - the drill with a session open gives 5 PASS and 1 INFO;
+  - `podman stop` took 0.14 s.
+  - `npm test`: 86/86. The stub harness gives the expected result in every scenario.
 - **Next:** CI, Sherlock to review, merge and pin `browserService` (no chart change). Groot re-runs the drill with a browser session open. Then step 3 (sandbox via a Localhost seccomp profile), which needs a node-level file and goes to Ross as a proposal first.

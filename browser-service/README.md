@@ -24,10 +24,13 @@ for the Skquad tool-gateway `browser` driver.
   SIGTERM to Node, which closes every Chromium and exits (hard exit after
   10 s). tini, node and the Chromium binaries are all execute-only, so none
   of these processes is dumpable: a same-uid process can't read their
-  memory or env, or ptrace them. After every instance closes, and once a
-  minute, Node kills any other process that has been re-parented to tini
-  (`src/reaper.ts`); anything but Chromium's crashpad handler is logged as
-  `orphan_processes_killed`.
+  memory or env, or ptrace them. Chromium runs without its crashpad
+  handler, so every legitimate process is Node or a descendant of it (or a
+  `kubectl exec`). Before every launch, after every instance closes, and
+  once a minute, Node freezes and kills every other process under tini
+  (`src/reaper.ts`) and logs `orphan_processes_killed`. A browser that does
+  not close within 5 s has its whole process tree killed. Contexts refuse
+  downloads.
 - **MCP surface** (`POST /mcp`, JSON-RPC 2.0): `initialize`, `tools/list`,
   `tools/call` for `browser.navigate`, `browser.click`, `browser.type`,
   `browser.screenshot`, `browser.extract`, `browser.close_session`. Every
@@ -93,7 +96,7 @@ npm test   # builds, then node --test on compiled output (FakeBrowserInstance �
   (playwright-core, headless) + `FakeBrowserInstance` (test double that fires
   route handlers on navigation).
 - `src/pool.ts` — single-use instance pool (retire on session end, optional warm-ahead), queue + `BrowserBusyError`.
-- `src/reaper.ts` — kills processes left behind under tini after an instance closes.
+- `src/reaper.ts` — kills processes left behind under tini, and a stuck instance's process tree.
 - `src/sessions.ts` — session store, token generation, sweeper, route wiring.
 - `src/enforce.ts` — navigation ceiling: deny-hosts, scheme, private-IP
   (fail-closed), max-pages.

@@ -252,8 +252,10 @@ BX() { kubectl -n "$BROWSER_NS" exec "$BROWSER_POD" -c browser-service -- "${BSV
 # processes can't read its memory or env) and, where it is readable,
 # whether the token is in it. Zygote, renderer, gpu and utility children
 # overwrite their environ area with the process title, so the token check
-# is only meaningful for the browser process (no --type=) and crashpad.
-LEAKS=$(BX 'n=0; m=0; d=0; for p in /proc/[0-9]*; do c=$(tr "\\0" " " < $p/cmdline 2>/dev/null); case "$c" in /usr/local/bin/chromium*|/ms-playwright/*) n=$((n+1)); case "$c" in *--type=*|*crashpad*) ;; *) m=$((m+1));; esac; if [ "$(stat -c %U $p/environ 2>/dev/null)" != root ]; then d=$((d+1)); tr "\\0" "\\n" < $p/environ 2>/dev/null | grep -q "^BROWSER_INTERNAL_TOKEN=" && echo "leak:${p#/proc/}"; fi;; esac; done; echo "chrome=$n"; echo "main=$m"; echo "dumpable=$d"')
+# is only meaningful for the browser process (no --type=) and crashpad
+# (images before S-375 step 2; later ones run without it). Match crashpad by
+# its binary: the browser's own command line has --disable-crashpad-for-testing.
+LEAKS=$(BX 'n=0; m=0; d=0; for p in /proc/[0-9]*; do c=$(tr "\\0" " " < $p/cmdline 2>/dev/null); case "$c" in /usr/local/bin/chromium*|/ms-playwright/*) n=$((n+1)); case "$c" in *--type=*|*/chrome_crashpad_handler*) ;; *) m=$((m+1));; esac; if [ "$(stat -c %U $p/environ 2>/dev/null)" != root ]; then d=$((d+1)); tr "\\0" "\\n" < $p/environ 2>/dev/null | grep -q "^BROWSER_INTERNAL_TOKEN=" && echo "leak:${p#/proc/}"; fi;; esac; done; echo "chrome=$n"; echo "main=$m"; echo "dumpable=$d"')
 CHROME_N=$(sed -n 's/^chrome=//p' <<<"$LEAKS")
 MAIN_N=$(sed -n 's/^main=//p' <<<"$LEAKS")
 DUMP_N=$(sed -n 's/^dumpable=//p' <<<"$LEAKS")
