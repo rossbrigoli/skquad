@@ -220,7 +220,7 @@ With the flag on:
   - `resources`: memory requests equal to limits (1Gi), CPU requests 100m and limits 1;
   - `proxyResources`: requests 10m/64Mi, limits 500m/128Mi. The quota tracks `limits.memory`, and the API server rejects a container without a memory limit in such a namespace;
   - `maxPods: 10`, `memoryQuota: 12Gi` (at least `maxPods` × the two memory limits), `maxPerSquad: 3`, `idleCapMinutes: 15`, `maxLifetimeHours: 4`;
-  - `priorityClass`: a new class (`skquad-browser-low`, `preemptionPolicy: Never`), rendered by the chart. Its value is **0** for now: agent and CP pods carry no PriorityClass and run at priority 0, so the planned 100 would have outranked them (PR #430 review). The open choice is in §9;
+  - `priorityClass`: a new class (`skquad-browser-low`, `preemptionPolicy: Never`), rendered by the chart. Its value is **-1**: agent and CP pods carry no PriorityClass and run at priority 0, so the planned 100 would have outranked them (PR #430 review). At -1, when the cluster is full, a pending agent or CP pod can preempt a browser pod; the agent's browser shows Starting until there is room. Kubernetes does not allow changing a PriorityClass value in place: delete the class before changing it (§9 decision 6);
   - optional `nodeSelector`, `tolerations` and `runtimeClassName`;
   - the K Secret name and key (`tokenKeySecret`). The render fails without the name. The operator reads it through an optional `secretKeyRef`, so a missing Secret disables create instead of crash-looping. The operator and gateway read K once at start, and the chart cannot see inside a pre-created Secret, so `tokenKeySecret.version` goes on their pod templates: bump it after rotating K. The restarted operator then rolls every browser pod through the K fingerprint on the pod template.
 - A `ResourceQuota` in `skquad-browser` caps pod count and `limits.memory`. Pods beyond either limit show `error: quota`.
@@ -326,7 +326,7 @@ Each PR is inert with the flag off.
 4. **Defaults agreed:** `maxPods: 10`, `maxPerSquad: 3`, 1Gi per pod, browser idle cap 15 minutes, maximum lifetime 4 hours. Pods stay Burstable (§5).
 5. **The `/mcp` fix applies in per-agent mode only: agreed.** The install docs say plainly that the browser requires per-agent mode. Once the sandbox step lands, the flag defaults to on.
 6. **Low PriorityClass: no objection.** Its value is below the agent and CP pods, and at least 0.
-   - *Open (PR #430 review):* agent and CP pods have no PriorityClass, so they run at 0. "Below them" and "at least 0" cannot both hold. The chart ships 0 with `preemptionPolicy: Never`, which never outranks them. The choice for Sherlock: a negative browser value, or a platform class above 0 for agent and CP pods.
+   - *Resolved (Ross, 2026-12-12):* agent and CP pods have no PriorityClass, so they run at 0, and "below them" and "at least 0" could not both hold. The value is **-1** with `preemptionPolicy: Never`: a pending agent or CP pod can preempt a browser pod when the cluster is full, and a browser pod never preempts anything. Memory-pressure eviction is unaffected (§5 Eviction).
 
 ## 10. Review record
 

@@ -23,7 +23,8 @@
 #        egress still excludes every denied CIDR;
 #      - a ResourceQuota caps pods and limits.memory, and the per-agent
 #        container memory limits fit maxPods times under it;
-#      - the PriorityClass renders, with preemptionPolicy Never;
+#      - the PriorityClass renders below 0 (agent and CP pods run at 0),
+#        with preemptionPolicy Never;
 #      - the operator's Role in the browser namespace covers Services
 #        (get list create update patch delete) and Pods (get list);
 #   4. perAgent on FAILS the render without tokenKeySecret.name, and with
@@ -206,8 +207,8 @@ elif mode == "perAgent":
                 errs.append("memoryQuota is below maxPods × (browser + proxy memory limits)")
     if len(pclass) != 1 or pclass[0].get("preemptionPolicy") != "Never":
         errs.append("PriorityClass missing or able to preempt")
-    elif int(pclass[0].get("value", 0)) > 0:
-        errs.append("browser PriorityClass outranks agent and CP pods (they run at priority 0)")
+    elif int(pclass[0].get("value", 0)) >= 0:
+        errs.append("browser PriorityClass does not rank below agent and CP pods (they run at priority 0)")
     opdep = [d for d in find("Deployment") if d["metadata"]["name"].endswith("-operator")]
     if not opdep or not (opdep[0]["spec"]["template"]["metadata"].get("annotations") or {}).get("skquad.io/browser-key-version"):
         errs.append("operator pod template lacks the K version annotation (rotation would not restart it)")
