@@ -16,7 +16,7 @@ COPY control-plane /src/control-plane
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/skquad-api ./cmd/api \
  && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/embed-backfill ./cmd/embed-backfill
 
-FROM alpine:3.24
+FROM alpine:3.25
 # Build commit for /versionz and the About page. CI's images workflow
 # passes it as a build arg; local builds leave it empty ("unknown").
 ARG SKQUAD_COMMIT=""
