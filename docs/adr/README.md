@@ -30,6 +30,7 @@ the format: **Context → Decision → Consequences → Alternatives Considered*
 | [0019](0019-cd-tool-agnostic-deploy-path.md) | The Deploy Path Is CD-Tool-Agnostic — gitops-service Retired | Accepted |
 | [0020](0020-build-service-retired.md) | build-service Retired — Image Builds Belong to Client CI | Accepted |
 | [0021](0021-cp-internal-workload-identity.md) | Internal Control-Plane API Uses Workload Identity, Not Network Topology | Accepted |
+| [0022](0022-per-agent-browser-pods.md) | Per-Agent Browser Pods | Accepted |
 
 > **ADR-0010 drill (2026-09-25, S-114):** live fallback drill confirmed
 > primary→fallback failover and metering (`model_used`), and confirmed the L1

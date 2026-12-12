@@ -85,6 +85,53 @@ Callers on the same host count as in-pod, so they get 403 on everything but
 | `BROWSER_INSTANCE_ROOT` | OS tmp dir | Parent of each Chromium instance's private `inst-*` HOME/TMPDIR. |
 | `BROWSER_ACQUIRE_TIMEOUT_MS` | `30000` | Queue timeout before `browser_busy`. |
 
+## Per-agent mode
+
+With `browserService.enabled` and `browserService.perAgent.enabled` both on,
+the chart drops the shared Deployment and Service, and the operator runs one
+browser-service pod per agent that holds a browser grant (S-375). Design:
+[`docs/browser-per-agent.md`](../docs/browser-per-agent.md).
+
+- **Single tenant.** Deployment, Service and Secret are all named
+  `<namePrefix><agentId>` (`browserService.perAgent.namePrefix`, default
+  `browser-`) in `browserService.namespace`. One replica,
+  `strategy: Recreate`. The operator sets `POOL_SIZE=1` and
+  `BROWSER_POOL_WARM=0`, so the pod runs one Chromium at a time; a second
+  session create queues behind it and gets `503 browser_busy` if no slot
+  frees within `BROWSER_ACQUIRE_TIMEOUT_MS`.
+- **Token.** `BROWSER_INTERNAL_TOKEN` comes from the pod's own Secret
+  through `secretKeyRef` (key `token`). The operator writes that Secret: it
+  holds `hex(HMAC-SHA256(K, "skquad-browser-pod:v1:" + agentId))`, so the
+  token works for this pod only. K itself never reaches the pod.
+- **Other env from the operator:** `PORT`, `HOME=/tmp`, `NODE_ENV=production`,
+  `BROWSER_PROXY=http://127.0.0.1:<proxyPort>`, `BROWSER_EXECUTABLE` when
+  set, and `BROWSER_AGENT_ID`.
+- **Pinned to its agent (`BROWSER_AGENT_ID`, design §3.6).** The value must
+  be a lowercase UUID, or the service refuses to start. A session create for
+  any other agent gets `403 agent_mismatch`. Creates run one at a time. A
+  live session with the same task, resource and policy is returned as it is
+  (`201` with `reused: true`), so a gateway restart does not leave the pod's
+  only browser held by an orphan. Any other live session is closed first, so
+  the pod holds at most one session, and a changed policy always gets a new
+  one. Without `BROWSER_AGENT_ID` (shared mode) none of this applies.
+- **Lifetime is the operator's job**, not the reaper's. The pod scales to
+  zero once the agent has been idle for its idle timeout or
+  `browserService.perAgent.idleCapMinutes` (default 15), whichever is
+  shorter. The operator replaces the pod (new PID namespace, new emptyDirs)
+  after `perAgent.maxLifetimeHours` (default 4) once the agent is idle, or
+  at twice that regardless, and on chat reset and K rotation. Inside the pod, the
+  session sweeper still applies `idle_timeout_s` and `max_session_minutes`.
+- **The gateway is the only caller.** In per-agent mode the namespace's
+  ingress and egress NetworkPolicies select on
+  `app.kubernetes.io/component: browser-service` alone, so every per-agent
+  pod gets the shared pod's rules: ingress only from tool-gateway pods on
+  the service port. Pods cannot reach each other. The in-pod caller guard
+  still applies.
+- **Same image.** The pod uses `browserService.image` and
+  `browserService.proxyImage`, with the same hardening and container names
+  (`browser-service`, `browser-proxy`) as the shared Deployment. An image bump
+  recreates every browser pod and drops in-flight sessions.
+
 ## Test
 
 ```bash
