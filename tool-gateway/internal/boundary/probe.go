@@ -30,12 +30,23 @@ import (
 //   - timeout, refused, host/network unreachable → blocked: streak+1.
 //     NetworkPolicy implementations either drop (timeout) or reject
 //     (refused / ICMP unreachable).
-//   - DNS failure or any other error → inconclusive: state unchanged, so
-//     a DNS outage can neither fabricate a healthy fence nor flap it.
+//   - DNS failure or any other error → inconclusive: the streak and the
+//     applied flag are unchanged, so a DNS blip can neither fabricate a
+//     healthy fence nor flap it.
 //
-// The result is cached and refreshed by Run. A result older than
-// staleAfter (3× Interval) reads as not applied, so a stalled probe loop
-// fails closed.
+// The result is cached and refreshed by Run; Verify is a mutex-guarded
+// read and never dials, so it is cheap enough to call per request. The
+// freshness check runs against the last CONCLUSIVE result (S-364
+// follow-up): if no reachable/blocked outcome has been seen for longer
+// than staleAfter (3× Interval + DialTimeout), Verify reports not
+// applied. That covers both a stalled probe loop and a long run of
+// inconclusive results (e.g. a DNS outage), during which a removed fence
+// would otherwise go unnoticed while the cached "applied" stayed true.
+//
+// The probe proves NetworkPolicy enforcement for the canary path only.
+// It does not by itself prove the rest of the gateway policy (for
+// example that toolGateway.clusterCIDRs covers the real pod/service
+// ranges).
 type ProbeVerifier struct {
 	canary          string
 	interval        time.Duration
@@ -45,11 +56,18 @@ type ProbeVerifier struct {
 	dial            DialFunc
 	now             func() time.Time
 
-	mu        sync.Mutex
-	streak    int       // consecutive blocked dials
-	applied   bool      // confirmed and not since contradicted
-	lastProbe time.Time // zero until the first conclusive or inconclusive probe
-	lastNote  string
+	mu             sync.Mutex
+	streak         int       // consecutive blocked dials
+	applied        bool      // confirmed and not since contradicted
+	lastProbe      time.Time // last probe of any outcome; zero until the first
+	lastConclusive time.Time // last reachable/blocked outcome; staleness is measured from here
+	lastNote       string
+	// lastInconclusive is the reason of the latest probe when it was
+	// inconclusive, "" when the latest probe was conclusive.
+	lastInconclusive string
+	// staleLogged suppresses repeat "fence unconfirmed" logs during one
+	// inconclusive run.
+	staleLogged bool
 }
 
 // DialFunc matches (*net.Dialer).DialContext; tests inject fakes.
@@ -118,11 +136,13 @@ func NewProbeVerifier(opts ProbeOptions) (*ProbeVerifier, error) {
 	}, nil
 }
 
-// staleAfter is how old the last probe may be before Verify stops
-// trusting it.
+// staleAfter is how old the last conclusive probe result may be before
+// Verify stops trusting it.
 func (p *ProbeVerifier) staleAfter() time.Duration { return 3*p.interval + p.dialTimeout }
 
-// Verify returns the cached fence state. It never dials.
+// Verify returns the cached fence state. It never dials and does no I/O
+// (one mutex, no syscalls), so the HTTP layer calls it on every tool
+// dispatch.
 func (p *ProbeVerifier) Verify(context.Context) FenceState {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -133,15 +153,27 @@ func (p *ProbeVerifier) Verify(context.Context) FenceState {
 		CheckedAt: now.UTC().Format(time.RFC3339),
 		Note:      fmt.Sprintf("canary %s: %s (blocked streak %d/%d)", p.canary, p.lastNote, p.streak, p.requiredBlocked),
 	}
-	if p.lastProbe.IsZero() {
+	if p.lastConclusive.IsZero() {
 		fs.Applied = false
 		return fs
 	}
-	if age := now.Sub(p.lastProbe); age > p.staleAfter() {
+	if age := now.Sub(p.lastConclusive); age > p.staleAfter() {
 		fs.Applied = false
-		fs.Note = fmt.Sprintf("canary %s: last probe %s ago exceeds %s; fence unconfirmed", p.canary, age.Truncate(time.Second), p.staleAfter())
+		fs.Note = p.staleNote(now, age)
 	}
 	return fs
+}
+
+// staleNote explains why a once-conclusive result is no longer trusted.
+// Callers hold p.mu.
+func (p *ProbeVerifier) staleNote(now time.Time, age time.Duration) string {
+	if p.lastInconclusive != "" && now.Sub(p.lastProbe) <= p.staleAfter() {
+		// The loop is alive but has seen only inconclusive results.
+		return fmt.Sprintf("canary %s inconclusive for %s (last error: %s), longer than %s; fence unconfirmed",
+			p.canary, age.Truncate(time.Second), p.lastInconclusive, p.staleAfter())
+	}
+	return fmt.Sprintf("canary %s: last conclusive probe %s ago exceeds %s; fence unconfirmed",
+		p.canary, age.Truncate(time.Second), p.staleAfter())
 }
 
 // Run probes until ctx is done: back to back (FastInterval) until the
@@ -190,7 +222,13 @@ func (p *ProbeVerifier) ProbeOnce(ctx context.Context) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	wasApplied := p.applied
-	p.lastProbe = p.now()
+	now := p.now()
+	p.lastProbe = now
+	if outcome != outcomeInconclusive {
+		p.lastConclusive = now
+		p.lastInconclusive = ""
+		p.staleLogged = false
+	}
 	switch outcome {
 	case outcomeReachable:
 		p.streak = 0
@@ -204,6 +242,12 @@ func (p *ProbeVerifier) ProbeOnce(ctx context.Context) {
 		p.lastNote = "blocked (" + why + ")"
 	case outcomeInconclusive:
 		p.lastNote = "inconclusive (" + why + "); state unchanged"
+		p.lastInconclusive = why
+		if age := now.Sub(p.lastConclusive); p.applied && !p.staleLogged && age > p.staleAfter() {
+			p.staleLogged = true
+			log.Printf("boundary: egress fence UNCONFIRMED: canary %s inconclusive for %s (last error: %s); gateway not ready",
+				p.canary, age.Truncate(time.Second), why)
+		}
 	}
 	switch {
 	case wasApplied && !p.applied:

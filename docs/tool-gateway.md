@@ -138,11 +138,58 @@ explicitly granted object — never an implicit hole.
   > egress fence. The `probe` verifier (chart default) dials a canary the
   > gateway NetworkPolicy must block (`kubernetes.default.svc:443`).
   > - **Confirm:** after 3 consecutive blocked dials (timeout, refused or
-  >   unreachable).
+  >   unreachable). Which one you see depends on the CNI: a policy that
+  >   drops gives `blocked (timeout)`, one that rejects gives
+  >   `blocked (refused)`. On the lab (kube-router, which REJECTs)
+  >   `/internal/verify-boundary` reads
+  >   `canary kubernetes.default.svc:443: blocked (refused) (blocked streak N/3)`.
   > - **Revoke:** the moment the canary answers.
-  > - **Inconclusive:** DNS errors change nothing.
-  > - **Re-check:** every 10s. A result older than 3 intervals reads as
-  >   unconfirmed.
+  > - **Inconclusive:** DNS and unknown dial errors neither count nor reset
+  >   the streak, so a short blip changes nothing.
+  > - **Re-check:** every 10s. Freshness is measured from the last
+  >   *conclusive* (blocked or reachable) result: if none has been seen for
+  >   longer than 3 intervals + the dial timeout (32s by default), the fence
+  >   reads as unconfirmed. That covers a stalled probe loop and a long run
+  >   of inconclusive results, e.g. a DNS outage during which the fence
+  >   could have been removed. The note then says
+  >   `canary ... inconclusive for 40s (last error: ...), longer than 32s; fence unconfirmed`.
+  > - **Startup race:** at pod start the canary can be briefly reachable
+  >   before the CNI has programmed the gateway NetworkPolicy for the new
+  >   pod (observed on the lab: about 2s). The 3-consecutive-blocked rule
+  >   keeps the pod NotReady until the policy lands; a reachable dial in
+  >   that window just resets the streak.
+  > - **Dispatch gate (S-364 follow-up):** every tool dispatch route
+  >   (`/v1/echo`, `/v1/web/fetch`, `/v1/rest/*`, `/v1/mcp/*/call`,
+  >   `/v1/ssh/*`, `/git/*`, `/internal/mcp/enumerate`) also refuses with
+  >   `503 {"error":"boundary_unconfirmed"}` while the fence is
+  >   unconfirmed, right after the kill switch and before authn. Readiness
+  >   only takes the pod out of the Service; this also covers kept-alive
+  >   connections and clients dialling the pod IP. The gate reads the
+  >   cached result (no I/O per request). `/healthz`, `/readyz` and
+  >   `/internal/verify-boundary` are not gated.
+  >
+  > **What the probe proves, and what it does not.** It proves that
+  > NetworkPolicy is enforced for the gateway pod *on the canary path*.
+  > It does not by itself prove the rest of the gateway policy is right,
+  > in particular that `toolGateway.clusterCIDRs` covers the cluster's
+  > real pod and service ranges: the default canary is the API Service,
+  > which can be blocked for reasons that have nothing to do with those
+  > CIDRs. Proving the CIDRs needs a canary inside them (a dedicated
+  > in-cluster canary is planned).
+  >
+  > **Custom canary (`toolGateway.boundaryCanary`).** It must be a
+  > destination the gateway policy blocks (not CP, DNS, the browser
+  > service or an `internalServiceEgress` peer), and if it is a Service it
+  > must have **live endpoints**. kube-proxy REJECTs traffic to a Service
+  > with no endpoints, so the dial is refused and would be counted as
+  > blocked even with no NetworkPolicy at all.
+  >
+  > **Managed clusters (GKE, AKS, EKS).** The API server endpoint behind
+  > `kubernetes.default.svc` often listens on 443 at an address outside
+  > the cluster CIDRs. The gateway's public `0.0.0.0/0:443` rule then
+  > legitimately admits it and the default canary reads `REACHABLE`. Set
+  > `boundaryCanary` to an in-cluster Service (live endpoints, port 80 or
+  > 443, not an allowed peer) instead of switching to `static`.
   >
   > The `static` verifier reports the fence applied without checking. It is
   > an explicit opt-in for clusters without NetworkPolicy enforcement and

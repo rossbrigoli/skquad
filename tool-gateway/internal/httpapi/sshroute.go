@@ -92,6 +92,13 @@ func (s *Server) handleSSHCall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 0b. Boundary fence (see fenceApplied).
+	if !s.fenceApplied(r.Context()) {
+		emit(audit.DecisionDeny, http.StatusServiceUnavailable, errBoundaryUnconfirmed)
+		writeError(w, http.StatusServiceUnavailable, errBoundaryUnconfirmed, msgBoundaryUnconfirmed)
+		return
+	}
+
 	// 1. Authn.
 	principal, err := auth.Middleware(r.Context(), s.deps.Policy,
 		r.Header.Get("X-Skquad-Agent-ID"), r.Header.Get("Authorization"))

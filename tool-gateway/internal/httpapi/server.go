@@ -1,6 +1,13 @@
 // Package httpapi wires the tool-gateway request pipeline:
 //
-//	kill switch -> authn -> policy lookup -> driver dispatch -> audit emit
+//	kill switch -> boundary fence -> authn -> policy lookup -> driver dispatch -> audit emit
+//
+// The boundary fence gate (S-364 follow-up) refuses every tool dispatch
+// with 503 boundary_unconfirmed while the cached boundary verifier result
+// is not applied. /readyz already takes the pod out of the Service, but a
+// keep-alive connection or a client dialling the pod IP directly would
+// otherwise still be served. Health, readiness and verify-boundary stay
+// ungated.
 //
 // Endpoints:
 //
@@ -8,7 +15,7 @@
 //	GET  /readyz                  fail-closed readiness: CP policy path proven
 //	                              reachable at least once AND boundary fence
 //	                              confirmed; otherwise 503
-//	GET  /internal/verify-boundary  fence state (TG-1 stub, interface in place)
+//	GET  /internal/verify-boundary  cached boundary fence state (S-364)
 //	POST /internal/mcp/enumerate  CP-only upstream MCP tool enumeration (TG-5 B1)
 //	POST /v1/echo                 pipeline-proving driver
 package httpapi
@@ -37,8 +44,8 @@ import (
 // Deps are the server's collaborators, injected for testability.
 type Deps struct {
 	Policy       policy.Lookup
-	PolicyClient *policy.Client // optional: for readiness reachability signal
-	Boundary     boundary.Verifier
+	PolicyClient *policy.Client    // optional: for readiness reachability signal
+	Boundary     boundary.Verifier // gates /readyz and every dispatch; Verify must be a cached read (no I/O); nil = fail closed
 	Audit        audit.Emitter
 	Enabled      *atomic.Bool // kill switch; false => refuse all non-health traffic
 	Drivers      map[string]drivers.Driver
@@ -83,6 +90,9 @@ func New(deps Deps) *Server {
 	}
 	if deps.MaxBodyBytes == 0 {
 		deps.MaxBodyBytes = 1 << 20 // 1 MiB default cap for TG-1
+	}
+	if deps.Boundary == nil {
+		deps.Boundary = boundary.NoneVerifier{} // fail closed
 	}
 	s := &Server{deps: deps, mux: http.NewServeMux()}
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
@@ -150,6 +160,24 @@ func (s *Server) handleVerifyBoundary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.deps.Boundary.Verify(r.Context()))
 }
 
+// Boundary gate response (S-364 follow-up). The message is fixed: the
+// fence detail (canary, last error) is available on the ungated
+// /internal/verify-boundary endpoint, not echoed to tool callers.
+const (
+	errBoundaryUnconfirmed = "boundary_unconfirmed"
+	msgBoundaryUnconfirmed = "network boundary fence not confirmed; tool dispatch refused"
+)
+
+// fenceApplied gates every tool dispatch handler (right after the kill
+// switch) on the boundary verifier: no dispatch while the egress fence is
+// unconfirmed, even on a kept-alive or direct-to-pod-IP connection that
+// readiness cannot take away. It reads the cached result and does no
+// I/O: ProbeVerifier.Verify is a mutex-guarded read of the background
+// probe's result, and the static/none verifiers return constants.
+func (s *Server) fenceApplied(ctx context.Context) bool {
+	return s.deps.Boundary.Verify(ctx).Applied
+}
+
 // handleEcho runs the full pipeline for the echo driver.
 func (s *Server) handleEcho(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
@@ -176,6 +204,13 @@ func (s *Server) handleEcho(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Enabled != nil && !s.deps.Enabled.Load() {
 		emit(audit.DecisionDeny, http.StatusServiceUnavailable, "kill_switch")
 		writeError(w, http.StatusServiceUnavailable, "gateway_disabled", "tool gateway is disabled by kill switch")
+		return
+	}
+
+	// 0b. Boundary fence (see fenceApplied).
+	if !s.fenceApplied(r.Context()) {
+		emit(audit.DecisionDeny, http.StatusServiceUnavailable, errBoundaryUnconfirmed)
+		writeError(w, http.StatusServiceUnavailable, errBoundaryUnconfirmed, msgBoundaryUnconfirmed)
 		return
 	}
 
@@ -284,6 +319,13 @@ func (s *Server) handleWebFetch(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Enabled != nil && !s.deps.Enabled.Load() {
 		emit(audit.DecisionDeny, http.StatusServiceUnavailable, "kill_switch")
 		writeError(w, http.StatusServiceUnavailable, "gateway_disabled", "tool gateway is disabled by kill switch")
+		return
+	}
+
+	// 0b. Boundary fence (see fenceApplied).
+	if !s.fenceApplied(r.Context()) {
+		emit(audit.DecisionDeny, http.StatusServiceUnavailable, errBoundaryUnconfirmed)
+		writeError(w, http.StatusServiceUnavailable, errBoundaryUnconfirmed, msgBoundaryUnconfirmed)
 		return
 	}
 
@@ -423,6 +465,13 @@ func (s *Server) handleRestCall(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Enabled != nil && !s.deps.Enabled.Load() {
 		emit(audit.DecisionDeny, http.StatusServiceUnavailable, "kill_switch")
 		writeError(w, http.StatusServiceUnavailable, "gateway_disabled", "tool gateway is disabled by kill switch")
+		return
+	}
+
+	// 0b. Boundary fence (see fenceApplied).
+	if !s.fenceApplied(r.Context()) {
+		emit(audit.DecisionDeny, http.StatusServiceUnavailable, errBoundaryUnconfirmed)
+		writeError(w, http.StatusServiceUnavailable, errBoundaryUnconfirmed, msgBoundaryUnconfirmed)
 		return
 	}
 
@@ -575,6 +624,13 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Enabled != nil && !s.deps.Enabled.Load() {
 		emit(audit.DecisionDeny, http.StatusServiceUnavailable, "kill_switch")
 		writeError(w, http.StatusServiceUnavailable, "gateway_disabled", "tool gateway is disabled by kill switch")
+		return
+	}
+
+	// 0b. Boundary fence (see fenceApplied).
+	if !s.fenceApplied(r.Context()) {
+		emit(audit.DecisionDeny, http.StatusServiceUnavailable, errBoundaryUnconfirmed)
+		writeError(w, http.StatusServiceUnavailable, errBoundaryUnconfirmed, msgBoundaryUnconfirmed)
 		return
 	}
 
@@ -783,6 +839,13 @@ func (s *Server) handleGitProxy(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Enabled != nil && !s.deps.Enabled.Load() {
 		emit(audit.DecisionDeny, http.StatusServiceUnavailable, "kill_switch")
 		writeError(w, http.StatusServiceUnavailable, "gateway_disabled", "tool gateway is disabled by kill switch")
+		return
+	}
+
+	// 0b. Boundary fence (see fenceApplied).
+	if !s.fenceApplied(r.Context()) {
+		emit(audit.DecisionDeny, http.StatusServiceUnavailable, errBoundaryUnconfirmed)
+		writeError(w, http.StatusServiceUnavailable, errBoundaryUnconfirmed, msgBoundaryUnconfirmed)
 		return
 	}
 
