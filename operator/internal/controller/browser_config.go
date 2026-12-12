@@ -11,8 +11,8 @@ import (
 )
 
 // Operator env for per-agent browser pods (S-375). The chart renders
-// SKQUAD_BROWSER_NAMESPACE whenever the browser namespace exists, and the
-// rest only with browserService.perAgent.enabled.
+// SKQUAD_BROWSER_NAMESPACE and _NAME_PREFIX whenever the browser namespace
+// exists (cleanup), and the rest only with browserService.perAgent.enabled.
 const (
 	EnvBrowserNamespace      = "SKQUAD_BROWSER_NAMESPACE"
 	EnvBrowserPerAgent       = "SKQUAD_BROWSER_PER_AGENT"
@@ -35,7 +35,7 @@ const (
 	// EnvBrowserTokenKey is K (docs/browser-per-agent.md §4), from a
 	// secretKeyRef marked optional: a missing Secret disables per-agent
 	// create instead of crash-looping the operator.
-	EnvBrowserTokenKey = "SKQUAD_BROWSER_TOKEN_KEY"
+	EnvBrowserTokenKey = "SKQUAD_BROWSER_TOKEN_KEY" // #nosec G101 -- env var name, not a credential
 )
 
 // BrowserConfigFromEnv reads the browser config. With per-agent mode off
@@ -47,13 +47,23 @@ func BrowserConfigFromEnv(getenv func(string) string) (BrowserConfig, error) {
 	if cfg.Namespace == "" {
 		return cfg, nil
 	}
-	on, _ := strconv.ParseBool(strings.TrimSpace(getenv(EnvBrowserPerAgent)))
-	if !on {
-		return cfg, nil
-	}
+	// The prefix is read even with the mode off: cleanup must find objects
+	// created under a custom prefix after the flag is turned off.
 	cfg.NamePrefix = strings.TrimSpace(getenv(EnvBrowserNamePrefix))
 	if cfg.NamePrefix == "" {
-		cfg.NamePrefix = "browser-"
+		cfg.NamePrefix = defaultBrowserNamePrefix
+	}
+	var prefixErr error
+	if !validBrowserNamePrefix(cfg.NamePrefix) {
+		prefixErr = fmt.Errorf("%s %q does not form a DNS label with an agent id", EnvBrowserNamePrefix, cfg.NamePrefix)
+		cfg.NamePrefix = defaultBrowserNamePrefix
+	}
+	on, _ := strconv.ParseBool(strings.TrimSpace(getenv(EnvBrowserPerAgent)))
+	if !on {
+		return cfg, prefixErr
+	}
+	if prefixErr != nil {
+		return disabled(cfg, prefixErr)
 	}
 	cfg.ServiceImage = strings.TrimSpace(getenv(EnvBrowserServiceImage))
 	cfg.ProxyImage = strings.TrimSpace(getenv(EnvBrowserProxyImage))
@@ -112,9 +122,16 @@ func BrowserConfigFromEnv(getenv func(string) string) (BrowserConfig, error) {
 	return cfg, nil
 }
 
-// disabled keeps the namespace (cleanup) and drops everything else.
+// disabled keeps the namespace and name prefix (cleanup) and drops
+// everything else.
 func disabled(cfg BrowserConfig, err error) (BrowserConfig, error) {
-	return BrowserConfig{Namespace: cfg.Namespace}, fmt.Errorf("per-agent browser pods disabled: %w", err)
+	return BrowserConfig{Namespace: cfg.Namespace, NamePrefix: cfg.NamePrefix}, fmt.Errorf("per-agent browser pods disabled: %w", err)
+}
+
+// validBrowserNamePrefix: prefix + a 36-character UUID must be a DNS-1035
+// label (Service names), at most 63 characters.
+func validBrowserNamePrefix(p string) bool {
+	return browserPrefixPattern.MatchString(p) && len(p)+36 <= 63
 }
 
 func int32Env(getenv func(string) string, name string, def int32) (int32, error) {

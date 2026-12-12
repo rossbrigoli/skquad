@@ -158,10 +158,11 @@ func main() {
 		ctrl.Log.Info("per-agent browser pods enabled", "namespace", browserCfg.Namespace)
 	}
 	if err := (&controller.AgentReconciler{
-		Browser:  browserCfg,
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorderFor("skquad-agent-controller"),
+		Browser:   browserCfg,
+		APIReader: mgr.GetAPIReader(),
+		Client:    mgr.GetClient(),
+		Scheme:    mgr.GetScheme(),
+		Recorder:  mgr.GetEventRecorderFor("skquad-agent-controller"),
 		// S-287: platform-configurable agent pod resources. The
 		// control-plane writes the admin's Settings → Platform choices
 		// into this ConfigMap; the operator reads it on every reconcile
@@ -183,7 +184,7 @@ func main() {
 	}
 	// S-375: orphaned per-agent browser objects (leader-elected).
 	if browserCfg.Namespace != "" {
-		if err := mgr.Add(orphanBrowserGCRunnable(mgr, browserCfg.Namespace)); err != nil {
+		if err := mgr.Add(orphanBrowserGCRunnable(mgr, browserCfg)); err != nil {
 			ctrl.Log.Error(err, "unable to add orphan browser GC runnable")
 			os.Exit(1)
 		}
@@ -240,8 +241,8 @@ const envAPIServerServiceAccount = "SKQUAD_API_SERVER_SERVICE_ACCOUNT_NAME"
 // startup, then a fixed-interval sweep until the context ends.
 // orphanBrowserGCRunnable sweeps per-agent browser objects whose Agent is
 // gone, at start and every 15 minutes.
-func orphanBrowserGCRunnable(mgr manager.Manager, namespace string) manager.Runnable {
-	gc := &controller.OrphanBrowserGC{Client: mgr.GetClient(), Namespace: namespace}
+func orphanBrowserGCRunnable(mgr manager.Manager, cfg controller.BrowserConfig) manager.Runnable {
+	gc := &controller.OrphanBrowserGC{Client: mgr.GetClient(), Namespace: cfg.Namespace, NamePrefix: cfg.NamePrefix}
 	return manager.RunnableFunc(func(ctx context.Context) error {
 		sweep := func() {
 			removed, err := gc.Sweep(ctx)

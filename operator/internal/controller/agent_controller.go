@@ -146,6 +146,9 @@ type AgentReconciler struct {
 	// Browser (S-375) configures per-agent browser pods. Zero value: no
 	// browser namespace, nothing browser-related happens.
 	Browser BrowserConfig
+	// APIReader is an uncached reader for the per-squad browser cap
+	// (S-375). Optional: nil falls back to the cached client (tests).
+	APIReader client.Reader
 }
 
 // eventf emits a warning event if a Recorder is wired; never fails a

@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -438,10 +439,24 @@ func TestReconcileBrowserIdleAndChatReset(t *testing.T) {
 	if got.Status.Browser == nil || got.Status.Browser.IdleSince == nil {
 		t.Fatal("browser idleSince not set when the agent went idle")
 	}
+	if err := brGet(t, c, name, &dep); err != nil {
+		t.Fatal(err)
+	}
+	if dep.Annotations[annBrowserIdleSince] == "" {
+		t.Fatal("idle start not persisted on the Deployment")
+	}
+	if _, ok := dep.Spec.Template.Annotations[annBrowserIdleSince]; ok {
+		t.Fatal("idle start must not be on the pod template (it would roll the pod)")
+	}
 
-	// Past the cap: scaled to zero and Asleep.
-	past := metav1.NewTime(time.Now().Add(-20 * time.Minute))
-	got.Status.Browser.IdleSince = &past
+	// Past the cap: scaled to zero and Asleep. The Deployment annotation
+	// is the timer of record; a lost status write cannot reset it.
+	dep.Annotations[annBrowserIdleSince] = time.Now().Add(-20 * time.Minute).UTC().Format(time.RFC3339)
+	if err := c.Update(context.Background(), &dep); err != nil {
+		t.Fatal(err)
+	}
+	got = brStatus(t, c, agent)
+	got.Status.Browser.IdleSince = nil
 	if err := c.Status().Update(context.Background(), &got); err != nil {
 		t.Fatal(err)
 	}
@@ -532,7 +547,7 @@ func TestBrowserFailureReasons(t *testing.T) {
 		{cond(appsv1.DeploymentReplicaFailure, corev1.ConditionTrue, "FailedCreate", "pods \"x\" is forbidden: exceeded quota: browser-pods, used: pods=10"), "quota", true},
 		{cond(appsv1.DeploymentReplicaFailure, corev1.ConditionTrue, "FailedCreate", "pods \"x\" is forbidden: violates PodSecurity"), "config", true},
 		{cond(appsv1.DeploymentReplicaFailure, corev1.ConditionTrue, "FailedCreate", "something else"), "unknown", true},
-		{cond(appsv1.DeploymentProgressing, corev1.ConditionFalse, "ProgressDeadlineExceeded", ""), "crashloop", true},
+		{cond(appsv1.DeploymentProgressing, corev1.ConditionFalse, "ProgressDeadlineExceeded", ""), browserReasonDeadline, true},
 		{cond(appsv1.DeploymentProgressing, corev1.ConditionTrue, "NewReplicaSetAvailable", ""), "", false},
 	} {
 		reason, failed := deploymentFailure(tc.dep)
@@ -741,5 +756,111 @@ func TestBrowserConfigFromChartDefaults(t *testing.T) {
 	cfg, err = BrowserConfigFromEnv(func(k string) string { return chart[k] })
 	if err == nil || cfg.Enabled || cfg.Namespace != "skquad-browser" {
 		t.Fatalf("missing K: %+v %v", cfg, err)
+	}
+}
+
+// Review fixes (PR #430): a config error is requeued so observedAt stays
+// fresh, and later passes neither re-delete nor emit BrowserRemoved.
+func TestReconcileBrowserConfigErrorRequeuesQuietly(t *testing.T) {
+	t.Parallel()
+	agent := brAgent("agent-cfgq", brAgentID, true)
+	c, r := brEnv(t, BrowserConfig{Namespace: brNS, NamePrefix: "browser-"}, agent)
+	rec := record.NewFakeRecorder(20)
+	r.Recorder = rec
+	res := reconcileAgent(t, r, agent)
+	if res.RequeueAfter <= 0 || res.RequeueAfter > browserStatusRefresh {
+		t.Fatalf("config error requeue = %v, want (0, %v]", res.RequeueAfter, browserStatusRefresh)
+	}
+	got := brStatus(t, c, agent)
+	direct, err := r.reconcileBrowser(context.Background(), &got)
+	if err != nil || direct.requeue != browserStatusRefresh {
+		t.Fatalf("reconcileBrowser requeue = %v, %v; want %v", direct.requeue, err, browserStatusRefresh)
+	}
+	reconcileAgent(t, r, &got)
+	reconcileAgent(t, r, &got)
+	close(rec.Events)
+	for e := range rec.Events {
+		if strings.Contains(e, "BrowserRemoved") {
+			t.Fatalf("unexpected event %q with nothing to remove", e)
+		}
+	}
+}
+
+// A custom prefix survives the mode being turned off, so cleanup finds
+// the objects; an invalid prefix falls back to the default and disables
+// create.
+func TestBrowserConfigPrefixWithModeOff(t *testing.T) {
+	t.Parallel()
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	cfg, err := BrowserConfigFromEnv(env(map[string]string{EnvBrowserNamespace: brNS, EnvBrowserNamePrefix: "b-"}))
+	if err != nil || cfg.Enabled || cfg.NamePrefix != "b-" {
+		t.Fatalf("mode off keeps the prefix: %+v %v", cfg, err)
+	}
+	for _, bad := range []string{"B-", "-b", "b.", "evil.example.com.", strings.Repeat("a", 28)} {
+		cfg, err = BrowserConfigFromEnv(env(map[string]string{EnvBrowserNamespace: brNS, EnvBrowserNamePrefix: bad}))
+		if err == nil || cfg.NamePrefix != defaultBrowserNamePrefix {
+			t.Fatalf("bad prefix %q (mode off): %+v %v", bad, cfg, err)
+		}
+		on := map[string]string{
+			EnvBrowserNamespace: brNS, EnvBrowserPerAgent: "true", EnvBrowserNamePrefix: bad,
+			EnvBrowserServiceImage: "s:1", EnvBrowserProxyImage: "p:1", EnvBrowserTokenKey: brKey,
+		}
+		cfg, err = BrowserConfigFromEnv(env(on))
+		if err == nil || cfg.Enabled || cfg.NamePrefix != defaultBrowserNamePrefix {
+			t.Fatalf("bad prefix %q (mode on) must disable create: %+v %v", bad, cfg, err)
+		}
+	}
+	// disabled() keeps the prefix for cleanup.
+	cfg, err = BrowserConfigFromEnv(env(map[string]string{
+		EnvBrowserNamespace: brNS, EnvBrowserPerAgent: "true", EnvBrowserNamePrefix: "b-",
+	}))
+	if err == nil || cfg.Enabled || cfg.NamePrefix != "b-" {
+		t.Fatalf("disabled config keeps the prefix: %+v %v", cfg, err)
+	}
+}
+
+// Past the progress deadline with no pod failure reason is starting, not
+// crashloop (a slow first image pull).
+func TestReconcileBrowserDeadlineWithoutPodReasonIsStarting(t *testing.T) {
+	t.Parallel()
+	agent := brAgent("agent-dl", brAgentID, true)
+	c, r := brEnv(t, brConfig(), agent)
+	reconcileAgent(t, r, agent)
+	var dep appsv1.Deployment
+	if err := brGet(t, c, "browser-"+brAgentID, &dep); err != nil {
+		t.Fatal(err)
+	}
+	dep.Status.Conditions = []appsv1.DeploymentCondition{{
+		Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded",
+	}}
+	if err := c.Status().Update(context.Background(), &dep); err != nil {
+		t.Fatal(err)
+	}
+	got := brStatus(t, c, agent)
+	reconcileAgent(t, r, &got)
+	got = brStatus(t, c, agent)
+	if got.Status.Browser.Phase != skquadv1.BrowserPhaseStarting {
+		t.Fatalf("phase = %q/%q, want Starting", got.Status.Browser.Phase, got.Status.Browser.Reason)
+	}
+}
+
+// The sweeper removes a live agent's set left under an old prefix.
+func TestOrphanBrowserGCRemovesOldPrefix(t *testing.T) {
+	t.Parallel()
+	agent := brAgent("agent-gcp", brAgentID, true)
+	labels := browserDeploymentLabels(agent)
+	old := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "b-" + brAgentID, Namespace: brNS, Labels: labels}}
+	cur := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "browser-" + brAgentID, Namespace: brNS, Labels: labels}}
+	c, _ := brEnv(t, brConfig(), agent, old, cur)
+	gc := &OrphanBrowserGC{Client: c, Namespace: brNS, NamePrefix: "browser-"}
+	n, err := gc.Sweep(context.Background())
+	if err != nil || n != 1 {
+		t.Fatalf("sweep = %d, %v; want 1", n, err)
+	}
+	if err := brGet(t, c, "b-"+brAgentID, &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("old-prefix Deployment still present: %v", err)
+	}
+	if err := brGet(t, c, "browser-"+brAgentID, &appsv1.Deployment{}); err != nil {
+		t.Fatalf("current Deployment removed: %v", err)
 	}
 }
