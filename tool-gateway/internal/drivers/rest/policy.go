@@ -17,9 +17,9 @@ const (
 const (
 	AuthNone              = "none"
 	AuthBearer            = "bearer"
-	AuthAPIKeyHeader      = "api_key_header"
+	AuthAPIKeyHeader      = "api_key_header" // #nosec G101 -- auth kind identifier, not a credential
 	AuthBasic             = "basic"
-	AuthOAuth2ClientCreds = "oauth2_client_credentials"
+	AuthOAuth2ClientCreds = "oauth2_client_credentials" // #nosec G101 -- auth kind identifier, not a credential
 )
 
 // restConfigShape is the resource config JSON (admin floor).

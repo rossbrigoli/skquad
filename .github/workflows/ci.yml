@@ -181,6 +181,10 @@ jobs:
         run: |
           go tool cover -func=coverage.out | tail -n 25
           python3 ../scripts/go-coverage-gate.py coverage.out --min 78
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-tool-gateway
+          path: tool-gateway/coverage.out
 
   # S-363: terminal service (SSH exec/apply, drift runner). Its tests
   # existed but no CI job ran them; only govulncheck covered the module.
@@ -205,6 +209,10 @@ jobs:
         run: |
           go tool cover -func=coverage.out | tail -n 25
           python3 ../scripts/go-coverage-gate.py coverage.out --min 68
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-terminal-service
+          path: terminal-service/coverage.out
 
   # S-363: browser egress proxy (netguard sidecar). Tests existed but no
   # CI job ran them.
@@ -229,6 +237,10 @@ jobs:
         run: |
           go tool cover -func=coverage.out | tail -n 25
           python3 ../scripts/go-coverage-gate.py coverage.out --min 74
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-browser-proxy
+          path: browser-proxy/coverage.out
 
   # S-363: Playwright-MCP browser service (Node). Tests existed but no CI
   # job ran them.
@@ -293,6 +305,10 @@ jobs:
         run: |
           go tool cover -func=coverage.out | tail -n 25
           python3 ../scripts/go-coverage-gate.py coverage.out --min 70
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-k8s-mcp
+          path: k8s-mcp/coverage.out
       - name: Build image
         run: docker build -t skquad-k8s-mcp-ci ./k8s-mcp
 
@@ -658,6 +674,10 @@ jobs:
       - llm-gateway
       - web
       - scripts
+      - tool-gateway
+      - terminal-service
+      - browser-proxy
+      - k8s-mcp
     runs-on: [self-hosted, skquad]
     timeout-minutes: 45
     env:
@@ -708,6 +728,22 @@ jobs:
         with:
           name: coverage-scripts
           path: scripts
+      - uses: actions/download-artifact@v8
+        with:
+          name: coverage-tool-gateway
+          path: tool-gateway
+      - uses: actions/download-artifact@v8
+        with:
+          name: coverage-terminal-service
+          path: terminal-service
+      - uses: actions/download-artifact@v8
+        with:
+          name: coverage-browser-proxy
+          path: browser-proxy
+      - uses: actions/download-artifact@v8
+        with:
+          name: coverage-k8s-mcp
+          path: k8s-mcp
       - uses: actions/download-artifact@v8
         with:
           name: tests-control-plane
@@ -902,6 +938,11 @@ jobs:
           cache-dependency-path: |
             control-plane/go.sum
             operator/go.sum
+            tool-gateway/go.sum
+            terminal-service/go.sum
+            browser-proxy/go.sum
+            shared/go.sum
+            k8s-mcp/go.sum
           # GO-2026-66xx (net/http HPACK race, crypto/tls) fixed in go1.26.9 —
           # toolchain directive in go.mod now selects 1.26.9 (runner cache has
           # 1.26.8 pre-seeded per K-37; setup-go downloads 1.26.9, ~1 min).
@@ -922,4 +963,21 @@ jobs:
         run: $(go env GOPATH)/bin/gosec -severity high -sort severity ./...
       - name: gosec operator (fail on HIGH/CRITICAL)
         working-directory: operator
+        run: $(go env GOPATH)/bin/gosec -severity high -sort severity ./...
+      # S-363: the remaining production Go modules. Findings triaged on
+      # 2026-12-12 are annotated inline with #nosec and a reason.
+      - name: gosec tool-gateway (fail on HIGH/CRITICAL)
+        working-directory: tool-gateway
+        run: $(go env GOPATH)/bin/gosec -severity high -sort severity ./...
+      - name: gosec terminal-service (fail on HIGH/CRITICAL)
+        working-directory: terminal-service
+        run: $(go env GOPATH)/bin/gosec -severity high -sort severity ./...
+      - name: gosec browser-proxy (fail on HIGH/CRITICAL)
+        working-directory: browser-proxy
+        run: $(go env GOPATH)/bin/gosec -severity high -sort severity ./...
+      - name: gosec shared (fail on HIGH/CRITICAL)
+        working-directory: shared
+        run: $(go env GOPATH)/bin/gosec -severity high -sort severity ./...
+      - name: gosec k8s-mcp (fail on HIGH/CRITICAL)
+        working-directory: k8s-mcp
         run: $(go env GOPATH)/bin/gosec -severity high -sort severity ./...

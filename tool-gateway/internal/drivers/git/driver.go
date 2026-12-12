@@ -218,7 +218,7 @@ func (d *Driver) ServeStream(w http.ResponseWriter, r *http.Request, req *driver
 		return nil, err
 	}
 
-	resp, err := client.Do(outReq)
+	resp, err := client.Do(outReq) // #nosec G704 -- governed egress by design: upstream comes from the grant-validated resource and every dial is pinned by the netguard SSRF guard
 	if err != nil {
 		return classifyDoError(err)
 	}

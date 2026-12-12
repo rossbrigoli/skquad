@@ -21,7 +21,7 @@ const (
 	DefaultAddr          = ":8081"
 	DefaultAPIURL        = "https://kubernetes.default.svc:443"
 	DefaultCAPath        = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
-	DefaultSATokenPath   = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	DefaultSATokenPath   = "/var/run/secrets/kubernetes.io/serviceaccount/token" // #nosec G101 -- well-known file path, not a credential
 	DefaultArgoNamespace = "argocd"
 	DefaultMaxLogLines   = 500
 	DefaultTimeout       = 30 * time.Second
@@ -121,7 +121,7 @@ func Load() (*Config, error) {
 // required; the file wins when both are set. Empty is a fatal error.
 func loadToken() (string, error) {
 	if path := strings.TrimSpace(os.Getenv("K8SMCP_AUTH_TOKEN_FILE")); path != "" {
-		b, err := os.ReadFile(path)
+		b, err := os.ReadFile(path) // #nosec G703 -- path comes from the deployment's own env (operator-controlled), not from request input
 		if err != nil {
 			return "", fmt.Errorf("config: cannot read K8SMCP_AUTH_TOKEN_FILE: %w", err)
 		}
