@@ -2048,3 +2048,18 @@
   - Sherlock to review, merge and deploy web and control-plane.
   - Ross can then grant the Web Browser from the agent page.
   - Follow-up for Sherlock's decision: a plain-MCP grant without `tools_allow` gives `mcp_list` no tools, because the runtime reads only the grant's allowlist while the gateway falls back to the ceiling. Fixing that changes the runtime surface; the section notes it for now.
+
+## 2026-12-13 08:59 ACDT — S-384 follow-up: revoke from a fresh read; grant dialog offers only active resources (Claude Code)
+
+- **Objective:** Sherlock's two non-blocking findings on #443, plus what the adversarial review of this fix found.
+- **Files changed** (`web/src/lib/agentGrantSet.ts` new, `grantCategories.ts`, agent page):
+  - **Revoke, grant and edit all read the agent's grants fresh before the PUT that replaces the whole set**, and write nothing if that read fails.
+    - Revoke drops only the revoked grant and keeps every other grant with its constraints. A grant added since the page loaded survives.
+    - A grant the fresh read shows the agent already holds is refused ("use Edit"). Before, re-adding it replaced its stored constraints with none, widening it to the full ceiling.
+    - Editing a grant that was revoked meanwhile is refused instead of reported as success.
+    - Grants are matched by canonical type and id (api counts as rest).
+  - **Revoke UI:** failures show "Revoke failed: …"; Grant access, Edit and Revoke are disabled while a revoke runs; the error clears when the list changes.
+  - **Every grant category** (Skills, APIs, Git repos, Knowledge bases, Project workspaces) offers only active resources, like Tools. Editing a grant on a since-deprecated resource still works and is labelled "(deprecated)".
+- **Commands / result:** web `npx tsc --noEmit` passes; full `npx vitest run` passes (129 files, 1837 tests); `npm run build` passes, run on a copy because this worktree's node_modules is a symlink. ESLint is left to CI.
+- **Remaining window:** two tabs writing at once can still race between the read and the PUT. Closing that needs a version check (If-Match) on PUT /permissions in the CP; not in this change.
+- **Next:** CI, then Sherlock's review.
