@@ -4,8 +4,8 @@
 //	POST {CP}/internal/v1/confirmation/check   {resource_id, agent_id, tool, args_hash}
 //	POST {CP}/internal/v1/confirmation/consume {id, args_hash}
 //
-// Same trust class as /internal/v1/policy (netpol-internal, no app-layer
-// auth). The client is FAIL-CLOSED: any transport error or unexpected
+// Same trust class as /internal/v1/policy (netpol-internal, plus the
+// shared internal token on every call, S-359). The client is FAIL-CLOSED: any transport error or unexpected
 // status is ErrUnavailable and the caller must not execute the gated
 // call. Only a well-formed 200 answer drives a decision.
 package confirmation
@@ -22,6 +22,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
 )
 
 // ErrUnavailable means the CP could not deliver a usable confirmation
@@ -72,8 +74,9 @@ type Client struct {
 }
 
 // NewClient builds a confirmation client. timeout bounds each CP call.
-func NewClient(cpBaseURL string, timeout time.Duration) *Client {
-	return &Client{baseURL: cpBaseURL, http: &http.Client{Timeout: timeout}}
+// internalToken is sent on every CP call (cpclient, S-359).
+func NewClient(cpBaseURL string, timeout time.Duration, internalToken string) *Client {
+	return &Client{baseURL: cpBaseURL, http: cpclient.NewHTTPClient(cpBaseURL, internalToken, timeout)}
 }
 
 // Check asks the CP whether the call needs owner confirmation.

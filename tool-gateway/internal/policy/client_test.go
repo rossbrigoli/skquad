@@ -56,7 +56,7 @@ func expire(t *testing.T, c *Client, agentID string) {
 }
 
 func TestNewClient(t *testing.T) {
-	c := NewClient("http://cp.test", 30*time.Second, 2*time.Second)
+	c := NewClient("http://cp.test", 30*time.Second, 2*time.Second, "")
 	require.Equal(t, "http://cp.test", c.baseURL)
 	require.Equal(t, 30*time.Second, c.ttl)
 	require.NotNil(t, c.http)
@@ -82,7 +82,7 @@ func TestGetHappyPathDecodesSnapshot(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Minute, 2*time.Second)
+	c := NewClient(srv.URL, time.Minute, 2*time.Second, "")
 	before := time.Now()
 	s, err := c.Get(context.Background(), "agent-1")
 	require.NoError(t, err)
@@ -118,7 +118,7 @@ func TestGetServesCacheWithinTTL(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Hour, 2*time.Second)
+	c := NewClient(srv.URL, time.Hour, 2*time.Second, "")
 	first, err := c.Get(context.Background(), "agent-1")
 	require.NoError(t, err)
 	for i := 0; i < 5; i++ {
@@ -138,7 +138,7 @@ func TestGetCacheIsPerAgent(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Hour, 2*time.Second)
+	c := NewClient(srv.URL, time.Hour, 2*time.Second, "")
 	a, err := c.Get(context.Background(), "agent-a")
 	require.NoError(t, err)
 	b, err := c.Get(context.Background(), "agent-b")
@@ -162,7 +162,7 @@ func TestGetZeroTTLAlwaysFetches(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, 0, 2*time.Second)
+	c := NewClient(srv.URL, 0, 2*time.Second, "")
 	for i := 0; i < 3; i++ {
 		_, err := c.Get(context.Background(), "agent-1")
 		require.NoError(t, err)
@@ -186,7 +186,7 @@ func TestGetRefreshesAfterTTLWith200(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Minute, 2*time.Second)
+	c := NewClient(srv.URL, time.Minute, 2*time.Second, "")
 	s1, err := c.Get(context.Background(), "agent-1")
 	require.NoError(t, err)
 	require.Equal(t, "h1", s1.CredentialHash)
@@ -223,7 +223,7 @@ func TestGetNotModifiedReusesCachedSnapshot(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Minute, 2*time.Second)
+	c := NewClient(srv.URL, time.Minute, 2*time.Second, "")
 	s1, err := c.Get(context.Background(), "agent-1")
 	require.NoError(t, err)
 
@@ -261,7 +261,7 @@ func TestGetNoETagMeansNoConditionalRequest(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Minute, 2*time.Second)
+	c := NewClient(srv.URL, time.Minute, 2*time.Second, "")
 	_, err := c.Get(context.Background(), "agent-1")
 	require.NoError(t, err)
 	expire(t, c, "agent-1")
@@ -278,7 +278,7 @@ func TestGetNotModifiedWithoutCacheFailsClosed(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Minute, 2*time.Second)
+	c := NewClient(srv.URL, time.Minute, 2*time.Second, "")
 	s, err := c.Get(context.Background(), "agent-1")
 	require.ErrorIs(t, err, ErrPolicyUnavailable)
 	require.Contains(t, err.Error(), "304 without cached entry")
@@ -295,7 +295,7 @@ func TestGetNotModifiedWithNilCachedSnapshotFailsClosed(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Minute, 2*time.Second)
+	c := NewClient(srv.URL, time.Minute, 2*time.Second, "")
 	// Defensive branch: an entry exists but has no snapshot.
 	_, err := c.fetch(context.Background(), "agent-1", &entry{etag: `"x"`})
 	require.ErrorIs(t, err, ErrPolicyUnavailable)
@@ -326,7 +326,7 @@ func TestGetNon200StatusesFailClosed(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			c := NewClient(srv.URL, time.Minute, 2*time.Second)
+			c := NewClient(srv.URL, time.Minute, 2*time.Second, "")
 			c.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 			s, err := c.Get(context.Background(), "agent-1")
 			require.ErrorIs(t, err, ErrPolicyUnavailable)
@@ -348,7 +348,7 @@ func TestGetExpiredEntryAndUpstreamErrorDoesNotServeStale(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Minute, 2*time.Second)
+	c := NewClient(srv.URL, time.Minute, 2*time.Second, "")
 	_, err := c.Get(context.Background(), "agent-1")
 	require.NoError(t, err)
 
@@ -374,7 +374,7 @@ func TestGetExpiredEntryAndTransportErrorFailsClosed(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(snapJSON))
 	}))
-	c := NewClient(srv.URL, time.Minute, 2*time.Second)
+	c := NewClient(srv.URL, time.Minute, 2*time.Second, "")
 	_, err := c.Get(context.Background(), "agent-1")
 	require.NoError(t, err)
 	require.True(t, c.Reachable())
@@ -392,7 +392,7 @@ func TestGetFreshEntryServedEvenIfCPDown(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(snapJSON))
 	}))
-	c := NewClient(srv.URL, time.Hour, 2*time.Second)
+	c := NewClient(srv.URL, time.Hour, 2*time.Second, "")
 	first, err := c.Get(context.Background(), "agent-1")
 	require.NoError(t, err)
 	srv.Close()
@@ -421,7 +421,7 @@ func TestGetMalformedBodiesFailClosed(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			c := NewClient(srv.URL, time.Minute, 2*time.Second)
+			c := NewClient(srv.URL, time.Minute, 2*time.Second, "")
 			s, err := c.Get(context.Background(), "agent-1")
 			require.ErrorIs(t, err, ErrPolicyUnavailable)
 			require.Nil(t, s)
@@ -443,7 +443,7 @@ func TestGetMalformedRefreshDoesNotServeStale(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Minute, 2*time.Second)
+	c := NewClient(srv.URL, time.Minute, 2*time.Second, "")
 	_, err := c.Get(context.Background(), "agent-1")
 	require.NoError(t, err)
 	bad.Store(true)
@@ -464,7 +464,7 @@ func TestGetBodyOverOneMiBIsRejected(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Minute, 2*time.Second)
+	c := NewClient(srv.URL, time.Minute, 2*time.Second, "")
 	_, err := c.Get(context.Background(), "agent-1")
 	require.ErrorIs(t, err, ErrPolicyUnavailable)
 	require.Contains(t, err.Error(), "decoding policy")
@@ -494,7 +494,7 @@ func TestGetBodyExactlyOneMiBIsAccepted(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			s, err := NewClient(srv.URL, time.Minute, 2*time.Second).Get(context.Background(), "agent-1")
+			s, err := NewClient(srv.URL, time.Minute, 2*time.Second, "").Get(context.Background(), "agent-1")
 			if tc.ok {
 				require.NoError(t, err)
 				require.Equal(t, "agent-1", s.AgentID)
@@ -525,7 +525,7 @@ func TestGetBodyReadErrorFailsClosed(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Minute, 2*time.Second)
+	c := NewClient(srv.URL, time.Minute, 2*time.Second, "")
 	_, err := c.Get(context.Background(), "agent-1")
 	require.ErrorIs(t, err, ErrPolicyUnavailable)
 	require.Contains(t, err.Error(), "reading policy")
@@ -541,7 +541,7 @@ func TestGetRejectsSnapshotForDifferentAgentID(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Minute, 2*time.Second)
+	c := NewClient(srv.URL, time.Minute, 2*time.Second, "")
 	s, err := c.Get(context.Background(), "agent-1")
 	require.ErrorIs(t, err, ErrPolicyUnavailable)
 	require.Contains(t, err.Error(), "different agent")
@@ -571,7 +571,7 @@ func TestGetQueryEscapesAgentID(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			c := NewClient(srv.URL, time.Minute, 2*time.Second)
+			c := NewClient(srv.URL, time.Minute, 2*time.Second, "")
 			_, err := c.Get(context.Background(), id)
 			if id == "" {
 				// The echoed snapshot has no agent_id: fail closed.
@@ -596,7 +596,7 @@ func TestGetRawQueryEncoding(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Minute, 2*time.Second)
+	c := NewClient(srv.URL, time.Minute, 2*time.Second, "")
 	_, err := c.Get(context.Background(), "a b&c=d")
 	require.NoError(t, err)
 	require.Equal(t, "agent=a+b%26c%3Dd", rec.last().URL.RawQuery)
@@ -610,7 +610,7 @@ func TestGetBaseURLWithPathPrefix(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL+"/cp", time.Minute, 2*time.Second)
+	c := NewClient(srv.URL+"/cp", time.Minute, 2*time.Second, "")
 	_, err := c.Get(context.Background(), "agent-1")
 	require.NoError(t, err)
 	require.Equal(t, "/cp/internal/v1/policy", rec.last().URL.Path)
@@ -626,14 +626,14 @@ func TestGetBaseURLTrailingSlashYieldsDoubleSlash(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL+"/", time.Minute, 2*time.Second)
+	c := NewClient(srv.URL+"/", time.Minute, 2*time.Second, "")
 	_, _ = c.Get(context.Background(), "agent-1")
 	require.Equal(t, 1, rec.count())
 	require.Equal(t, "//internal/v1/policy", rec.last().URL.Path)
 }
 
 func TestGetBadBaseURL(t *testing.T) {
-	c := NewClient("://not a url", time.Minute, time.Second)
+	c := NewClient("://not a url", time.Minute, time.Second, "")
 	c.setReachable(true)
 	s, err := c.Get(context.Background(), "agent-1")
 	require.ErrorIs(t, err, ErrPolicyUnavailable)
@@ -643,7 +643,7 @@ func TestGetBadBaseURL(t *testing.T) {
 }
 
 func TestGetUnsupportedSchemeIsTransportError(t *testing.T) {
-	c := NewClient("ftp://cp.invalid", time.Minute, time.Second)
+	c := NewClient("ftp://cp.invalid", time.Minute, time.Second, "")
 	c.setReachable(true)
 	_, err := c.Get(context.Background(), "agent-1")
 	require.ErrorIs(t, err, ErrPolicyUnavailable)
@@ -652,7 +652,7 @@ func TestGetUnsupportedSchemeIsTransportError(t *testing.T) {
 }
 
 func TestGetNilContextFailsClosed(t *testing.T) {
-	c := NewClient("http://cp.invalid", time.Minute, time.Second)
+	c := NewClient("http://cp.invalid", time.Minute, time.Second, "")
 	// A nil context exercises the NewRequestWithContext error branch.
 	var nilCtx context.Context
 	_, err := c.Get(nilCtx, "agent-1")
@@ -667,7 +667,7 @@ func TestGetCanceledContextFailsClosed(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Minute, 2*time.Second)
+	c := NewClient(srv.URL, time.Minute, 2*time.Second, "")
 	c.setReachable(true)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -696,7 +696,7 @@ func TestGetTimeoutFailsClosed(t *testing.T) {
 	defer srv.Close()
 	defer close(release)
 
-	c := NewClient(srv.URL, time.Minute, 50*time.Millisecond)
+	c := NewClient(srv.URL, time.Minute, 50*time.Millisecond, "")
 	_, err := c.Get(context.Background(), "agent-1")
 	require.ErrorIs(t, err, ErrPolicyUnavailable)
 	require.Contains(t, err.Error(), "control plane unreachable")
@@ -712,7 +712,7 @@ func TestReachableTransitions(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(snapJSON))
 	}))
-	c := NewClient(srv.URL, 0, 2*time.Second) // TTL 0: every Get hits the CP.
+	c := NewClient(srv.URL, 0, 2*time.Second, "") // TTL 0: every Get hits the CP.
 	require.False(t, c.Reachable(), "initially unknown => false")
 
 	_, err := c.Get(context.Background(), "agent-1")
@@ -741,7 +741,7 @@ func TestReachableTransitions(t *testing.T) {
 }
 
 func TestSetReachable(t *testing.T) {
-	c := NewClient("http://cp.test", time.Minute, time.Second)
+	c := NewClient("http://cp.test", time.Minute, time.Second, "")
 	c.setReachable(true)
 	require.True(t, c.Reachable())
 	c.setReachable(true)
@@ -763,7 +763,7 @@ func TestProbe(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Hour, 2*time.Second)
+	c := NewClient(srv.URL, time.Hour, 2*time.Second, "")
 	require.False(t, c.Reachable())
 	c.Probe(context.Background(), "probe-agent")
 	require.Equal(t, 1, rec.count())
@@ -785,7 +785,7 @@ func TestProbeUnreachable(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
 	srv.Close()
 
-	c := NewClient(srv.URL, time.Minute, time.Second)
+	c := NewClient(srv.URL, time.Minute, time.Second, "")
 	c.setReachable(true)
 	c.Probe(context.Background(), "agent-1")
 	require.False(t, c.Reachable())
@@ -803,7 +803,7 @@ func TestGetConcurrentSafe(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Millisecond, 2*time.Second)
+	c := NewClient(srv.URL, time.Millisecond, 2*time.Second, "")
 	var wg sync.WaitGroup
 	for i := 0; i < 16; i++ {
 		wg.Add(1)
@@ -845,7 +845,7 @@ func TestGetSingleFlightPerAgent(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Minute, 5*time.Second)
+	c := NewClient(srv.URL, time.Minute, 5*time.Second, "")
 	const n = 32
 	results := make(chan *Snapshot, 2*n)
 	errs := make(chan error, 2*n)
@@ -897,7 +897,7 @@ func TestGetSingleFlightSharesFailureWithoutCachingIt(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Minute, 5*time.Second)
+	c := NewClient(srv.URL, time.Minute, 5*time.Second, "")
 	var wg sync.WaitGroup
 	var failed atomic.Int32
 	for i := 0; i < 8; i++ {
@@ -936,7 +936,7 @@ func TestGetOneCallerCancelDoesNotFailOthers(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, time.Minute, 5*time.Second)
+	c := NewClient(srv.URL, time.Minute, 5*time.Second, "")
 	c.setReachable(true)
 
 	leaderCtx, cancelLeader := context.WithCancel(context.Background())

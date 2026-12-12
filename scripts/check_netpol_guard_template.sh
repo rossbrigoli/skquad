@@ -21,6 +21,9 @@ set -u -o pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHART="${CHART:-$DIR/../charts/skquad}"
 FAILS=0
+# The chart refuses to render without the shared gateway<->CP internal
+# token (S-359); these renders pass a dummy one.
+REQ=(--set toolGateway.internalToken=drill-dummy)
 
 say() { printf '%-70s %s\n' "$1" "$2"; }
 check() { # check <label> <needle> <rendered>
@@ -35,7 +38,7 @@ command -v helm >/dev/null 2>&1 || { echo "helm not installed" >&2; exit 2; }
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
 # --- 1. defaults -------------------------------------------------------------
-helm template drill "$CHART" > "$TMP/default.yaml" || { echo "helm template (defaults) failed" >&2; exit 2; }
+helm template drill "$CHART" "${REQ[@]}" > "$TMP/default.yaml" || { echo "helm template (defaults) failed" >&2; exit 2; }
 check "default: guard enabled env"        'name: SKQUAD_NETPOL_GUARD_ENABLED' "$TMP/default.yaml"
 check "default: guard enabled=true"      'value: "true"' "$TMP/default.yaml"
 check "default: canary url"              'name: SKQUAD_NETPOL_GUARD_CANARY_URL' "$TMP/default.yaml"
@@ -47,7 +50,7 @@ check "default: guard image"             'name: SKQUAD_NETPOL_GUARD_IMAGE' "$TMP
 check "default: guard image value"       'value: "curlimages/curl:8.10.1"' "$TMP/default.yaml"
 
 # --- 2. disabled -------------------------------------------------------------
-helm template drill "$CHART" --set agentNetpolGuard.enabled=false > "$TMP/off.yaml" || { echo "helm template (off) failed" >&2; exit 2; }
+helm template drill "$CHART" "${REQ[@]}" --set agentNetpolGuard.enabled=false > "$TMP/off.yaml" || { echo "helm template (off) failed" >&2; exit 2; }
 if awk '/name: SKQUAD_NETPOL_GUARD_ENABLED/{f=1} f && /value:/{print; exit}' "$TMP/off.yaml" | grep -q 'value: "false"'; then
   say "disabled: guard enabled=false" PASS
 else
@@ -56,7 +59,7 @@ else
 fi
 
 # --- 3. knob overrides --------------------------------------------------------
-helm template drill "$CHART" \
+helm template drill "$CHART" "${REQ[@]}" \
   --set agentNetpolGuard.canaryUrl=https://canary.invalid \
   --set agentNetpolGuard.probeIntervalMs=500 \
   --set agentNetpolGuard.maxWaitSeconds=60 \

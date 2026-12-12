@@ -17,6 +17,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+# The chart refuses to render without the shared gateway<->CP internal
+# token (S-359); smoke renders pass a dummy one.
+CHART_REQUIRED_SET = ["--set", "toolGateway.internalToken=smoke-dummy"]
+
 class IntegrationSmokeTest(unittest.TestCase):
     maxDiff = 2000
 
@@ -82,6 +86,7 @@ class IntegrationSmokeTest(unittest.TestCase):
                 "charts/skquad",
                 "--namespace",
                 "skquad-system",
+                *CHART_REQUIRED_SET,
                 "--include-crds",
             ],
             cwd=REPO_ROOT,
@@ -129,6 +134,7 @@ class IntegrationSmokeTest(unittest.TestCase):
                     "charts/skquad",
                     "--namespace",
                     "skquad-system",
+                    *CHART_REQUIRED_SET,
                 ],
                 cwd=REPO_ROOT,
             ).stdout,
@@ -140,6 +146,7 @@ class IntegrationSmokeTest(unittest.TestCase):
                     "charts/skquad",
                     "--namespace",
                     "skquad-system",
+                    *CHART_REQUIRED_SET,
                     "-f",
                     "-",
                 ],

@@ -562,12 +562,16 @@ toolGateway:
   # Accepted: true/false, 1/0, yes/no, on/off. Any other value fails gateway
   # startup (S-366) rather than silently leaving the gateway enabled.
   enabledRuntime: true
-  # TG-5: shared secret for the CP→gateway MCP enumerate direction
-  # (X-Skquad-Internal-Token on POST /internal/mcp/enumerate). The
-  # control-plane sends it; the gateway requires it; the MCP drift scanner
-  # is gated on it. Separate from the gateway callback token (direction-
-  # scoped). Inline dev value below; for a hardened deployment set
-  # internalTokenSecret.name to a SealedSecret and leave internalToken "".
+  # REQUIRED when enabled (the render fails without it, S-359): the shared
+  # gateway<->CP internal token, sent as X-Skquad-Internal-Token in both
+  # directions between exactly these two components. The CP presents it
+  # on POST /internal/mcp/enumerate (TG-5; the MCP drift scanner is gated
+  # on it) and the gateway presents it on every call to the CP's
+  # /internal/v1 API (policy, credentials, confirmation, resource-usage;
+  # interim until ADR-0021 PR-2's projected SA token + TokenReview).
+  # Separate from the LiteLLM callback token. Set internalTokenSecret.name
+  # to a pre-created (Sealed)Secret (recommended) and leave internalToken
+  # "", or set internalToken inline (e.g. `openssl rand -hex 32`) for dev.
   internalToken: ""
   internalTokenSecret:
     name: ""

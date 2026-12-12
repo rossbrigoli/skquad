@@ -74,7 +74,7 @@ func newUsageTestServer(t *testing.T, rep usage.Reporter) (*Server, *recordingRe
 	t.Helper()
 	st := newCPStub(t)
 	st.set("agent-1", auth.HashCredential(testToken))
-	pc := policy.NewClient(st.srv.URL, 30*time.Second, 2*time.Second)
+	pc := policy.NewClient(st.srv.URL, 30*time.Second, 2*time.Second, "")
 	rec, ok := rep.(*recordingReporter)
 	if !ok {
 		t.Fatal("expected *recordingReporter")
@@ -122,7 +122,7 @@ func TestUsageReportFieldsOnExecutedCall(t *testing.T) {
 	st.mu.Unlock()
 
 	rec := &recordingReporter{}
-	pc := policy.NewClient(st.srv.URL, 30*time.Second, 2*time.Second)
+	pc := policy.NewClient(st.srv.URL, 30*time.Second, 2*time.Second, "")
 	srv := New(Deps{
 		Policy:   pc,
 		Boundary: boundary.StaticVerifier{},
@@ -161,7 +161,7 @@ func TestUsageClientPostsToCP(t *testing.T) {
 	}))
 	defer cp.Close()
 
-	c := usage.NewClient(cp.URL, 2*time.Second)
+	c := usage.NewClient(cp.URL, 2*time.Second, "")
 	ts := time.Date(2026, 10, 17, 1, 2, 3, 0, time.UTC)
 	if err := c.Report(context.Background(), usage.Report{
 		Timestamp: ts, AgentID: "a1", ResourceID: "r1", ResourceType: "rest",
@@ -180,7 +180,7 @@ func TestUsageClientPostsToCP(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer bad.Close()
-	if err := usage.NewClient(bad.URL, 2*time.Second).Report(context.Background(),
+	if err := usage.NewClient(bad.URL, 2*time.Second, "").Report(context.Background(),
 		usage.Report{AgentID: "a1", ResourceID: "r1"}); err == nil || !strings.Contains(err.Error(), "500") {
 		t.Fatalf("non-2xx must error, got %v", err)
 	}
@@ -202,7 +202,7 @@ func TestUsageReportFailureDoesNotBreakCall(t *testing.T) {
 		Grants:         []policy.Grant{{ResourceID: "web-res-1", ResourceType: "web"}},
 	}
 	st.mu.Unlock()
-	pc := policy.NewClient(st.srv.URL, 30*time.Second, 2*time.Second)
+	pc := policy.NewClient(st.srv.URL, 30*time.Second, 2*time.Second, "")
 	srv := New(Deps{
 		Policy:   pc,
 		Boundary: boundary.StaticVerifier{},

@@ -102,6 +102,9 @@ explicitly granted object — never an implicit hole.
    ETag-cached. Gateway never reads the vault directly; it fetches
    *credential material* via a dedicated, mTLS/internal-only
    `POST /internal/v1/credentials/{ref}` with its own service identity.
+   (As built: `GET /internal/v1/credentials?resource=<id>&agent=<id>`,
+   authenticated by the shared internal token until ADR-0021 PR-2; see
+   §5.2 "CP↔gateway authentication".)
 
 ### 5.2 Tool Gateway (new component)
 
@@ -109,6 +112,27 @@ explicitly granted object — never an implicit hole.
   binary in the skquad repo (`tool-gateway/`, Go). Stateless; HPA on RPS.
 - **Authn:** existing agent credentials (ADR-0007). Same verifier as CP.
   No anonymous access.
+- **CP↔gateway authentication (as built, S-359 PR-1c; interim):** the two
+  components share one internal token (`SKQUAD_GATEWAY_INTERNAL_TOKEN`, chart
+  `toolGateway.internalToken` / `toolGateway.internalTokenSecret`, required
+  when the gateway is enabled). It is sent as `X-Skquad-Internal-Token` in
+  both directions and is distinct from the LiteLLM callback token.
+  - **CP → gateway:** required on `POST /internal/mcp/enumerate` (TG-5).
+  - **Gateway → CP:** sent on every call to the CP's `/internal/v1` API
+    (policy, credentials, confirmation check/consume, resource-usage). All
+    CP clients build their HTTP client with `internal/cpclient`, which adds
+    the header only for the configured CP origin and never follows
+    redirects. Driver HTTP clients are separate and never carry it, so an
+    agent that points the web driver at the CP's `/internal/v1` API gets a
+    request without the token. A guard test fails the build if a package
+    that calls `/internal/v1/` builds its own `http.Client`, or if a driver
+    package imports `cpclient`.
+  - **Missing token:** the gateway logs a startup warning and calls the CP
+    without the header (it does not crash, so installs keep working during
+    the transition); the CP refuses those calls once it enforces the token.
+  - **Replacement:** ADR-0021 PR-2 moves `/internal/v1` to a separate
+    listener authenticated with projected ServiceAccount tokens via
+    TokenReview, and deletes this token path.
 - **Route table:** cached view of registry+grants (TTL 30 s, ETag). Cache miss
   → fail-closed (deny), never fail-open. As built (S-368):
   - Concurrent misses for one agent share a single CP fetch (single-flight).

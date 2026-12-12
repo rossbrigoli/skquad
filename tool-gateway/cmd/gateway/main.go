@@ -36,11 +36,23 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 
-	policyClient := policy.NewClient(cfg.CPBaseURL, cfg.PolicyTTL, cfg.PolicyTimeout)
-	credsClient := credentials.NewClient(cfg.CPBaseURL, cfg.PolicyTimeout)
-	confirmClient := confirmation.NewClient(cfg.CPBaseURL, cfg.PolicyTimeout)
+	if cfg.InternalToken == "" {
+		// S-359: do not crash (installs mid-transition would break), but
+		// say loudly what stops working once the CP enforces the token.
+		log.Printf("WARNING: SKQUAD_GATEWAY_INTERNAL_TOKEN is not set: calls to the control plane's " +
+			"/internal/v1 API (policy, credentials, confirmation, resource-usage) are sent without " +
+			"X-Skquad-Internal-Token and will be refused once the control plane enforces it; " +
+			"the gateway's own internal endpoints (MCP enumerate) are also disabled. " +
+			"Set toolGateway.internalToken or toolGateway.internalTokenSecret.name in the chart.")
+	}
+
+	// Every CP client sends X-Skquad-Internal-Token on each call (S-359,
+	// internal/cpclient); driver clients never do.
+	policyClient := policy.NewClient(cfg.CPBaseURL, cfg.PolicyTTL, cfg.PolicyTimeout, cfg.InternalToken)
+	credsClient := credentials.NewClient(cfg.CPBaseURL, cfg.PolicyTimeout, cfg.InternalToken)
+	confirmClient := confirmation.NewClient(cfg.CPBaseURL, cfg.PolicyTimeout, cfg.InternalToken)
 	// S-269: per-resource usage reporting to the CP (best-effort).
-	usageClient := usage.NewClient(cfg.CPBaseURL, cfg.PolicyTimeout)
+	usageClient := usage.NewClient(cfg.CPBaseURL, cfg.PolicyTimeout, cfg.InternalToken)
 
 	var auditSink audit.Emitter
 	switch cfg.AuditSink {

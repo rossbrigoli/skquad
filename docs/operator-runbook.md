@@ -40,9 +40,14 @@ export KUBECONFIG=$HOME/projects/k3s-cluster/kubeconfig
 Development install with chart-managed PostgreSQL and development auth:
 
 ```bash
+# One-time: the shared gateway<->CP internal token. The chart requires it
+# (the render fails without it); keep this file and reuse it on upgrades.
+printf 'toolGateway:\n  internalToken: "%s"\n' "$(openssl rand -hex 32)" > skquad-local-values.yaml
+
 helm upgrade --install skquad charts/skquad \
   --namespace skquad-system \
-  --create-namespace
+  --create-namespace \
+  -f skquad-local-values.yaml
 ```
 
 Verify control-plane workloads:
@@ -168,8 +173,8 @@ Operating rules:
 Render and lint before upgrading:
 
 ```bash
-helm lint charts/skquad
-helm template skquad charts/skquad --namespace skquad-system --include-crds >/tmp/skquad-render.yaml
+helm lint charts/skquad -f values-prod.yaml
+helm template skquad charts/skquad --namespace skquad-system --include-crds -f values-prod.yaml >/tmp/skquad-render.yaml
 ```
 
 For lab GitOps, update the Skquad Application values in the k3s GitOps repo and

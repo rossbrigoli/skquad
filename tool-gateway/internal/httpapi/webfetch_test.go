@@ -45,7 +45,7 @@ func (st *cpStub) setWebGrant(agent, credHash, config, ceiling, constraints stri
 
 func newWebTestServer(t *testing.T, st *cpStub, enabled bool) (*Server, *bytes.Buffer) {
 	t.Helper()
-	pc := policy.NewClient(st.srv.URL, time.Hour, 2*time.Second)
+	pc := policy.NewClient(st.srv.URL, time.Hour, 2*time.Second, "")
 	auditBuf := &bytes.Buffer{}
 	srv := New(Deps{
 		Policy:       pc,
@@ -91,8 +91,8 @@ func TestWebFetchRouteHappyPath(t *testing.T) {
 		URL         string `json:"url"`
 		Status      int    `json:"status"`
 		ContentType string `json:"contentType"`
-		BodyB64   string `json:"bodyB64"`
-		Truncated bool   `json:"truncated"`
+		BodyB64     string `json:"bodyB64"`
+		Truncated   bool   `json:"truncated"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
 	require.Equal(t, 200, out.Status)

@@ -255,6 +255,15 @@
     agent holds the grant. Usage reports are capped, and denials are audited.
   - **Interim source-IP guard:** the legacy `:8080` internal routes only accept
     tool-gateway pod IPs.
+  - **Interim internal token (S-359 PR-1c):** a source-IP check alone admits
+    the gateway's own web driver, which an agent can point at
+    `http://<api-server>/internal/v1/credentials?agent=<other>`. The gateway's
+    CP clients therefore send the shared gateway<->CP internal token
+    (`X-Skquad-Internal-Token`) on every `/internal/v1` call, and driver
+    traffic never carries it. The gateway side ships first; the CP then
+    requires the token. It stays required on the legacy `:8080` routes until
+    those routes are deleted (ADR-0021 release N+1). The `:8081` TokenReview
+    listener never accepts it, so no route accepts both.
   - **Separate internal listener** (`:8081`), authenticated with projected
     ServiceAccount tokens via TokenReview, with per-route roles.
   - **Metrics:** `/metrics` moves to its own port (`:9091`).

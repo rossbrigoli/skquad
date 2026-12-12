@@ -122,8 +122,13 @@ minikube) plus Helm. You need:
 ```bash
 git clone https://github.com/rossbrigoli/skquad && cd skquad
 
+# One-time: the shared gateway<->CP internal token. The chart requires it
+# (the render fails without it); keep this file and reuse it on upgrades.
+printf 'toolGateway:\n  internalToken: "%s"\n' "$(openssl rand -hex 32)" > skquad-local-values.yaml
+
 helm upgrade --install skquad charts/skquad \
-  --namespace skquad-system --create-namespace
+  --namespace skquad-system --create-namespace \
+  -f skquad-local-values.yaml
 
 kubectl -n skquad-system rollout status deployment/skquad-api-server
 ```
@@ -208,9 +213,14 @@ steps.
 Install the default development stack:
 
 ```bash
+# One-time: the shared gateway<->CP internal token. The chart requires it
+# (the render fails without it); keep this file and reuse it on upgrades.
+printf 'toolGateway:\n  internalToken: "%s"\n' "$(openssl rand -hex 32)" > skquad-local-values.yaml
+
 helm upgrade --install skquad charts/skquad \
   --namespace skquad-system \
-  --create-namespace
+  --create-namespace \
+  -f skquad-local-values.yaml
 
 kubectl --namespace skquad-system get pods
 kubectl --namespace skquad-system rollout status deployment/skquad-api-server
@@ -260,8 +270,8 @@ Run the main repository checks:
 (cd operator && go vet ./... && go test ./...)
 (cd agent-runtime && python -m pip install -e . && python -m unittest discover -s tests)
 (cd web && npm ci && npm run build)
-helm lint charts/skquad
-helm template skquad charts/skquad --namespace skquad-system --include-crds >/dev/null
+helm lint charts/skquad --set toolGateway.internalToken=dummy
+helm template skquad charts/skquad --namespace skquad-system --include-crds --set toolGateway.internalToken=dummy >/dev/null
 python3 -m unittest discover -s tests/integration
 ```
 

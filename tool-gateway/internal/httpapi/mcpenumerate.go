@@ -59,11 +59,14 @@ import (
 	"time"
 
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/audit"
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
 	mcpdriver "github.com/rossbrigoli/skquad/tool-gateway/internal/drivers/mcp"
 )
 
-// InternalTokenHeader carries the CP→gateway shared internal token.
-const InternalTokenHeader = "X-Skquad-Internal-Token" // #nosec G101 -- HTTP header name, not a credential
+// InternalTokenHeader carries the gateway<->CP shared internal token
+// (CP→gateway here; the gateway's CP clients send the same header,
+// internal/cpclient).
+const InternalTokenHeader = cpclient.InternalTokenHeader
 
 type mcpEnumerateRequest struct {
 	ResourceID string `json:"resource_id"`

@@ -52,11 +52,17 @@ type Config struct {
 	// sink can be added behind the audit.Emitter interface later.
 	AuditSink string // SKQUAD_TOOL_GATEWAY_AUDIT_SINK, default "stdout"
 
-	// InternalToken is the shared secret for trusted-internal callers
-	// INTO the gateway (CP → gateway, e.g. the TG-5 slice B1 MCP
-	// enumerate endpoint). Presented via X-Skquad-Internal-Token or
-	// Authorization: Bearer; constant-time compared. Empty (default)
-	// disables internal endpoints fail-closed (503).
+	// InternalToken is the gateway<->CP shared internal token, used in
+	// both directions between exactly these two components:
+	//   - CP → gateway: required on the gateway's internal endpoints (the
+	//     TG-5 slice B1 MCP enumerate endpoint), presented via
+	//     X-Skquad-Internal-Token or Authorization: Bearer; constant-time
+	//     compared. Empty disables those endpoints fail-closed (503).
+	//   - gateway → CP (S-359): sent as X-Skquad-Internal-Token on every
+	//     call to the CP's /internal/v1 API (internal/cpclient). Empty
+	//     sends no header and logs a startup warning; the CP refuses the
+	//     calls once it enforces the token.
+	// Interim until ADR-0021 PR-2 (projected SA token + TokenReview).
 	InternalToken string // SKQUAD_GATEWAY_INTERNAL_TOKEN
 
 	// BrowserInternalToken is the gateway's internal token presented TO
