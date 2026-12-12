@@ -124,7 +124,7 @@ explicitly granted object — never an implicit hole.
    >   IP guard and is **independent of it**: `SKQUAD_INTERNAL_IP_GUARD=disabled`
    >   or dev/memory mode never turn it off. Why it exists: the IP guard
    >   admits anything from a gateway pod IP, including a URL that an agent
-   >   asks a gateway driver (web, REST, browser) to fetch, such as
+   >   asks a gateway driver (web, REST, MCP; browser navigation leaves from the browser-service pod, which the guard does not admit) to fetch, such as
    >   `http://<api-server>/internal/v1/credentials?resource=R&agent=B`.
    >   The gateway sends the header only from its CP clients, never through
    >   a driver, so that confused-deputy request has no token. Counted in

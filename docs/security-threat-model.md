@@ -273,7 +273,7 @@
     - Metric: `internal_ip_guard_decisions_total`.
     - **The guard alone does not close the confused-deputy path through
       the gateway's own drivers.** The gateway fetches URLs for agents
-      (web, REST, browser) from its own pod IP. An agent with a
+      (web, REST, MCP; browser navigation leaves from the browser-service pod, which the guard does not admit) from its own pod IP. An agent with a
       private-network web grant could have the gateway fetch
       `http://<api-server>/internal/v1/credentials?resource=R&agent=B`;
       the guard admits it, and `agent=` is not bound to the caller, so the

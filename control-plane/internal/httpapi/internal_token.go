@@ -3,7 +3,7 @@
 //
 // Why the source-IP guard (internal_ip_guard.go) is not enough: the
 // guard admits any request whose TCP source is a tool-gateway pod. The
-// gateway's own drivers (web fetch, REST, browser) make outbound HTTP
+// gateway's own drivers (web fetch, REST, MCP) make outbound HTTP
 // requests on an agent's behalf, from that same pod IP. An agent with a
 // private-network web grant could ask the gateway to fetch
 // http://<api-server>/internal/v1/credentials?resource=R&agent=B; the
@@ -38,6 +38,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/config"
 	"github.com/rossbrigoli/skquad/control-plane/internal/metrics"
@@ -91,8 +92,13 @@ func (s *Server) requireInternalToken(next http.Handler) http.Handler {
 			writeError(w, http.StatusServiceUnavailable, "internal_auth_unconfigured",
 				"internal API authentication is not configured on the control plane")
 		default:
-			slog.Warn("internal token rejected",
-				"remote_addr", r.RemoteAddr, "method", r.Method, "path", r.URL.Path, "reason", decision)
+			// Rate-limited: a deputy loop through the gateway must not be able
+			// to flood the log. The counter above records every rejection.
+			if suppressed, ok := internalTokenRejectLog.allow(time.Now()); ok {
+				slog.Warn("internal token rejected",
+					"remote_addr", r.RemoteAddr, "method", r.Method, "path", r.URL.Path, "reason", decision,
+					"suppressed_since_last", suppressed)
+			}
 			writeError(w, http.StatusUnauthorized, "internal_token_invalid", "missing or invalid internal token")
 		}
 	})
@@ -116,4 +122,28 @@ func resolveInternalToken(cfg *config.Config) internalTokenCheck {
 		})
 	}
 	return check
+}
+
+// rejectLogLimiter allows one log line per interval and counts the rest.
+type rejectLogLimiter struct {
+	mu         sync.Mutex
+	interval   time.Duration
+	last       time.Time
+	suppressed int
+}
+
+var internalTokenRejectLog = &rejectLogLimiter{interval: 10 * time.Second}
+
+// allow reports whether to log now and how many lines were suppressed
+// since the last one that was logged.
+func (l *rejectLogLimiter) allow(now time.Time) (int, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.last.IsZero() && now.Sub(l.last) < l.interval {
+		l.suppressed++
+		return 0, false
+	}
+	n := l.suppressed
+	l.last, l.suppressed = now, 0
+	return n, true
 }
