@@ -210,7 +210,7 @@ The residual risk, a compromised renderer persisting into the same agent's later
 
 All new behaviour sits behind **`browserService.perAgent.enabled` (default false)**. That one value drives the CP, operator and gateway env (`SKQUAD_BROWSER_PER_AGENT`), so the three cannot disagree.
 
-The flag-off render equals the render of the base commit, with `crds/` excluded. A CI step checks this.
+The flag-off render equals the render of the base commit, with `crds/` excluded, except for two cleanup pieces rendered whenever `browserService.enabled`: the operator's `SKQUAD_BROWSER_NAMESPACE` env and its namespaced Role (below). The default render (`browserService.enabled: false`) is byte-identical. A CI step checks the shape.
 
 With the flag on:
 
@@ -218,26 +218,26 @@ With the flag on:
 - `values.yaml` gains a `browserService.perAgent` block with:
   - `namePrefix: browser-`;
   - `resources`: memory requests equal to limits (1Gi), CPU requests 100m and limits 1;
-  - `proxyResources`: the proxy has none today;
-  - `maxPods: 10`, `maxPerSquad: 3`, `idleCapMinutes: 15`, `maxLifetimeHours: 4`;
-  - `priorityClassName`: a new low-priority class, rendered by the chart;
+  - `proxyResources`: requests 10m/64Mi, limits 500m/128Mi. The quota tracks `limits.memory`, and the API server rejects a container without a memory limit in such a namespace;
+  - `maxPods: 10`, `memoryQuota: 12Gi` (at least `maxPods` × the two memory limits), `maxPerSquad: 3`, `idleCapMinutes: 15`, `maxLifetimeHours: 4`;
+  - `priorityClass`: a new low-priority class (`skquad-browser-low`, value 100, `preemptionPolicy: Never`), rendered by the chart;
   - optional `nodeSelector`, `tolerations` and `runtimeClassName`;
-  - the K Secret name and version id.
+  - the K Secret name and key (`tokenKeySecret`). The render fails without the name. The operator reads it through an optional `secretKeyRef`, so a missing Secret disables create instead of crash-looping. No separate version id: the K fingerprint on the pod template rolls every pod when K changes.
 - A `ResourceQuota` in `skquad-browser` caps pod count and `limits.memory`. Pods beyond either limit show `error: quota`.
 - **Network policies.** Today the gateway-ingress and egress allow policies select `selectorLabels` plus the component label. Per-agent pods do not carry `selectorLabels`, so with the flag on the two allow policies select on `app.kubernetes.io/component: browser-service` alone; the namespace holds nothing else. Per-agent pods then get the same rules as the shared pod:
   - ingress on the service port only from tool-gateway pods;
   - egress only to DNS and to 80/443 outside RFC1918 and the cluster CIDRs.
 
   Pod A therefore cannot reach pod B at the network layer, and the per-pod token is a second, independent barrier.
-- **QoS.** Browser pods stay Burstable on purpose: the proxy container keeps no requests. Under node pressure kubelet evicts by QoS first, so Burstable plus the low PriorityClass makes browser pods the first to go. Giving the proxy requests equal to limits would make the pod Guaranteed and evicted last.
-- The operator's namespaced Role in `skquad-browser` covers Services (get, create, patch, delete, list) and Pods (get, list). It is rendered whenever `browserService.enabled`, so cleanup still works with the flag off.
+- **QoS.** Browser pods stay Burstable on purpose: the browser container's CPU request (100m) is below its limit (1). Under node pressure kubelet evicts by QoS first, so Burstable plus the low PriorityClass makes browser pods the first to go. Setting every request equal to its limit would make the pod Guaranteed and evicted last.
+- The operator's namespaced Role in `skquad-browser` covers Services (get, list, create, update, patch, delete) and Pods (get, list). The ClusterRole already covers Deployments and Secrets. It is rendered whenever `browserService.enabled`, so cleanup still works with the flag off.
 - The CRD gains `spec.browser` and `status.browser`. ArgoCD applies CRDs on the k3s test cluster; other installs need a manual apply, noted in the runbook.
 - A new CI template check, `scripts/check_browser_per_agent_template.sh`, asserts that:
   - the flag-off render is unchanged;
   - with the flag on, the operator, CP and gateway env are present and K is required;
   - the namespace policies match per-agent pods;
   - the quota is present;
-  - `browserService.namespace` is not in `k8sMcp.readNamespaces`. Otherwise any agent with a k8s-mcp grant could list every agent's browser pods, logs and Events.
+  - `browserService.namespace` is not in `k8sMcp.readNamespaces`. Otherwise any agent with a k8s-mcp grant could list every agent's browser pods, logs and Events. The chart enforces this at render time with `fail`, and the script checks that the render fails.
 
 **Version skew.** The chart syncs from main before images are pinned. The flag stays off until the CP, operator, gateway, runtime and browser-service images that support it are pinned. Turning it on with old images fails closed: the shared service is gone and no per-agent pods exist yet.
 
@@ -289,18 +289,19 @@ With the flag on:
 
 Each PR is inert with the flag off.
 
-1. **CP** (written, on `claude/s375-browser-per-agent`):
+1. **CP** (PR #428):
    - re-sync fan-out fixes, with update re-syncs limited to CR-relevant changes;
    - the worker writes the live agent row;
    - the browser predicate and `spec.browser`, with the mode read from `platform_settings`;
    - the mode-change re-sync at startup;
    - CRD and operator type fields;
    - `Agent.browser` in the API;
-   - still to do: `spec.browser.epoch` on chat reset, and the pinned browser snapshot in per-agent mode.
-2. **browser-service:** `BROWSER_AGENT_ID` pinning, and idempotent create on the full binding.
-3. **Operator:**
+   - `spec.browser.epoch` from the last chat reset;
+   - still to do: the pinned browser snapshot in per-agent mode.
+2. **browser-service** (PR #429): `BROWSER_AGENT_ID` pinning, and idempotent create on the full binding.
+3. **Operator** (branch `claude/s375-operator-browser`):
    - browser config, the two gates, reconcile before the squad steps, Recreate, status and reasons, per-squad cap, idle cap and lifetime, cleanup, sweeper, Events, cache guards;
-   - the chart's operator env, Role, PriorityClass and quota.
+   - the chart: `browserService.perAgent` values, operator and CP env, the operator's Role, PriorityClass, quota, network-policy selectors, the shared service dropped with the flag on, and `scripts/check_browser_per_agent_template.sh` in CI.
 4. **Gateway:**
    - per-agent routing with the trailing dot;
    - derived token with two keys;
@@ -309,8 +310,8 @@ Each PR is inert with the flag off.
    - session pinning to the issuing pod;
    - `max_sessions_per_agent` clamp.
 5. **Agent runtime:** retry on `browser_starting`.
-6. **Chart:** the remaining flag-on wiring and the CI template check.
-7. **Web:** the indicator.
+6. **Chart:** the gateway env (with the gateway PR); the rest landed with the operator.
+7. **Web:** the indicator (PR #428).
 8. **Drills and docs:**
    - an ADR-0022 entry superseding ADR-0014's shared pool, with the residual risks of §1 and §3.6;
    - tg6-browser-protocol, tool-gateway, the threat model, resource-registry, the operator runbook, web-app-ux and the browser-service README.

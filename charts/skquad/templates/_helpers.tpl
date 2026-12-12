@@ -157,6 +157,18 @@ kubernetes.default.svc:443
 {{- end -}}
 {{- end -}}
 
+{{- /*
+S-375: "true" when per-agent browser pods are on (docs/browser-per-agent.md
+§5). One value drives the CP, operator and gateway so they cannot disagree.
+*/ -}}
+{{- define "skquad.browserPerAgent" -}}
+{{- if and .Values.browserService.enabled .Values.browserService.perAgent.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{- define "skquad.browserTokenKeySecretName" -}}
+{{- required "browserService.perAgent.enabled requires browserService.perAgent.tokenKeySecret.name: a pre-created Secret in the release namespace holding K (at least 32 bytes, e.g. `openssl rand -hex 32`)" .Values.browserService.perAgent.tokenKeySecret.name -}}
+{{- end -}}
+
 {{- /* TG-10: terminal-service (Terminal-as-a-Service) helpers */ -}}
 {{- define "skquad.terminalServiceName" -}}
 {{- printf "%s-terminal-service" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}

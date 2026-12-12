@@ -1,0 +1,46 @@
+{{- if include "skquad.browserPerAgent" . }}
+{{- /*
+S-375 (docs/browser-per-agent.md §5): cluster objects for per-agent browser
+pods. The operator creates the pods themselves; the chart only bounds them.
+
+  * PriorityClass — low, so under node pressure browser pods are preempted
+    and evicted before agent and CP pods.
+  * ResourceQuota — namespace-wide cap on pod count and limits.memory. The
+    operator's per-squad cap (maxPerSquad) stops one squad taking every slot.
+
+Render-time guards: the K Secret name is required, so a perAgent install
+without K fails here rather than as an operator that creates nothing; and
+the browser namespace may not be readable through k8s-mcp.
+*/ -}}
+{{- $_ := include "skquad.browserTokenKeySecretName" . }}
+{{- if has .Values.browserService.namespace .Values.k8sMcp.readNamespaces }}
+{{- fail "browserService.perAgent.enabled: browserService.namespace must not be in k8sMcp.readNamespaces (any agent with a k8s-mcp grant could read every agent's browser pods, logs and Events)" }}
+{{- end }}
+{{- $pa := .Values.browserService.perAgent }}
+{{- if $pa.priorityClass.create }}
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ $pa.priorityClass.name }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: browser-service
+value: {{ $pa.priorityClass.value | int }}
+globalDefault: false
+preemptionPolicy: Never
+description: "Per-agent browser pods (S-375): evicted before agent and control-plane pods."
+---
+{{- end }}
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: skquad-browser-per-agent
+  namespace: {{ .Values.browserService.namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: browser-service
+spec:
+  hard:
+    pods: {{ $pa.maxPods | quote }}
+    limits.memory: {{ $pa.memoryQuota | quote }}
+{{- end }}
