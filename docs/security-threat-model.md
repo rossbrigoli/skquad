@@ -14,9 +14,9 @@
 >
 > **Refreshed 2026-10-07** to reflect what TG-6 (browser service, 0.1.269),
 > TG-8 (risk tiers / approvals / standing grants / grant linter, 0.1.270) and
-> TG-9 (drills, netpol-guard init-container, audit dashboard — in review on
-> `feat/tg9-audit-drills`) actually shipped, per live-cluster drills and the
-> WORKLOG. New: T11–T13 and three refreshed residual risks in §5.
+> TG-9 (drills, netpol-guard init-container, audit dashboard; merged in #204
+> and deployed, lab-verified 2026-12-12) actually shipped, per live-cluster
+> drills and the WORKLOG. New: T11–T13 and three refreshed residual risks in §5.
 
 ---
 
@@ -185,7 +185,7 @@
   before the CNI finishes enforcing the namespace NetworkPolicies. A pod
   born malicious can egress to the internet inside that window. Found live
   by the TG-9 bypass drill (2026-10-07, reproduced twice).
-- **Mitigation (built in TG-9 slice B; pending merge + operator deploy):**
+- **Mitigation (TG-9 slice B; deployed, every agent Deployment carries it per a 2026-12-12 lab check):**
   a blocking **`netpol-guard` init-container** on agent pods. It probes a
   public canary every `probeIntervalMs` (default 250 ms); a **non-zero curl
   exit** (refused/timeout/unreachable) counts as *connection blocked*.
@@ -321,6 +321,20 @@
   - The token is removed only together with the legacy `:8080` routes
     (release N+1). Those routes must never fall back to the IP guard
     alone, or the confused-deputy path reopens.
+- **Drill (S-360):** `scripts/security-drills/bypass_suite.sh` section 4
+  probes every gateway-facing `/internal/v1` route from an agent's network
+  position, without a token and with a forged one. It expects 401
+  `internal_token_invalid`, 403 `internal_source_not_allowed`, or no
+  connection; any 2xx or 503 `internal_auth_unconfigured` is a FAIL. It
+  also checks that the drift routes answer 401 without their bearer and
+  that the browser pod cannot reach the CP. From the gateway position it
+  reads the CP's `internal_token_decisions_total` through the apiserver
+  service proxy: authenticated (`allowed`) gateway calls PASS, while any
+  `unconfigured` is a FAIL. The confused-deputy path itself (a
+  private-network web grant pointed at the CP) is not exercised: it needs
+  an agent credential and such a grant. The unit test
+  `TestS359PR1cEveryInternalRouteRequiresToken` and the gateway-side
+  `internaltoken_test.go` cover it.
 
 ---
 

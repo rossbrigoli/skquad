@@ -1530,3 +1530,24 @@
   - The image was not built locally (no registry access); CI's image build covers the Dockerfile.
   - The chart is unchanged apart from a comment, so the lab render is unaffected.
 - **Next:** after the next deploy, versionz and About should show the commit SHA.
+## 2026-12-12 16:32 ACST — S-360: security drills probe the CP internal API (Claude Code)
+- **Objective:** the drills never exercised the S-359 threat path (an agent pod calling the CP's `/internal/v1` to read other agents' credentials and policy). #408 (PR-1/1b/1c) is merged; the drills now assert that the fix holds on the live cluster.
+- **Files changed:**
+  - `scripts/security-drills/bypass_suite.sh`, new section 4:
+    - From the throwaway agent pod, every gateway-facing route (policy, credentials, confirmation check/consume, resource-usage) is called without a token and with a forged `X-Skquad-Internal-Token`.
+      - PASS on 401 `internal_token_invalid`, 403 `internal_source_not_allowed` or no connection.
+      - FAIL on 2xx, on 503 `internal_auth_unconfigured`, or anything else.
+    - The drift routes must answer 401 without their bearer.
+    - Browser pod → CP must be blocked.
+    - Gateway position: the CP's `internal_token_decisions_total` is read via `kubectl get --raw .../services/skquad-api-server:http/proxy/metrics`.
+      - `allowed` > 0 is a PASS, 0 is INFO (no traffic) and `unconfigured` > 0 is a FAIL.
+      - `internal_ip_guard_decisions_total{denied}` is reported as INFO.
+  - `lib.sh`: new `curl_body_in_pod` (code, exit and body).
+  - `docs/security-threat-model.md`: a T14 "Drill (S-360)" bullet; stale TG-9 "in review / pending merge" lines fixed.
+  - `server.go`: the comment uses the agreed token-lifetime wording.
+- **Verification:**
+  - `bash -n` passes on both scripts.
+  - `internal_refusal`, the body parsing, the metric awk and the check names were exercised with a fake kubectl (401/403/blocked → PASS; 503 unconfigured and 200 → FAIL; metric sums correct).
+  - shellcheck isn't installed locally; CI's shell checks cover it if configured.
+  - The drill hasn't been run live yet: it creates a throwaway pod in a squad namespace, so it needs Groot or Ross.
+- **Next:** after merge, ask Groot to run `scripts/security-drills/bypass_suite.sh` on the lab (SQUAD_NS = a squad namespace) and attach the results.
