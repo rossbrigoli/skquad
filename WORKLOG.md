@@ -1220,3 +1220,12 @@
 - **Next:**
   - Other deployments: run `SELECT count(*) FROM agent_identities WHERE credential_hash = ''` before upgrading, and rotate any rows it finds.
   - Side finding: 7 pre-existing files under control-plane/internal/httpapi are not gofmt-clean and CI has no gofmt check. Track separately.
+
+## 2026-12-12 12:30 ACST — S-359 PR-0: ADR-0021 internal CP API identity (Claude Code)
+- **Objective:** record the architecture decision for S-359. The CP's `/internal/v1/*` routes are reachable from agent pods because they share the `:8080` listener that agents use for `/api/v1/agents/me/*`, and they have no app-layer auth. Sherlock reviewed and agreed to the design on 2026-12-12 (Q1–Q6).
+- **Files changed:**
+  - `docs/adr/0021-cp-internal-workload-identity.md` (new): separate listeners (8080/8081/9091), projected SA token plus TokenReview, per-route roles, CP grant checks, first api-server ingress netpol, interim source-IP guard, two-release cutover.
+  - `docs/adr/README.md`: index row.
+  - `docs/security-threat-model.md`: new T14.
+- **Result:** docs only. This reverses the TG-1 / TG-8 C1 "topology-protected internal API" decision.
+- **Next:** PR-1 + PR-1b (CP grant checks and the source-IP guard) close the live hole in one deploy. Then PR-2 (listeners + TokenReview, additive), PR-3 (gateway SA identity), PR-4 (enforce, netpol, drills; the k3s-cluster changes are Sherlock's). Rotating possibly exposed BYO credentials is Ross's decision.
