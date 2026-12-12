@@ -10,8 +10,9 @@
 #   2. browserService on, perAgent off (the k3s test cluster today): the
 #      shared browser-service Deployment and Service render, the two allow
 #      NetworkPolicies select the chart's selectorLabels as before, the
-#      operator gets only SKQUAD_BROWSER_NAMESPACE (cleanup) and its
-#      namespaced Role, and no per-agent env, quota or PriorityClass exists.
+#      operator gets only SKQUAD_BROWSER_NAMESPACE and _NAME_PREFIX
+#      (cleanup) and its namespaced Role, and no per-agent env, quota or
+#      PriorityClass exists.
 #   3. perAgent on:
 #      - the shared Deployment and Service are gone;
 #      - the CP and the operator carry SKQUAD_BROWSER_PER_AGENT=true, the
@@ -125,8 +126,8 @@ if mode == "off":
         errs.append("browser Role/quota/PriorityClass rendered with browserService off")
 
 elif mode == "shared":
-    if browser_env(op) != ["SKQUAD_BROWSER_NAMESPACE"]:
-        errs.append(f"operator env with perAgent off must be SKQUAD_BROWSER_NAMESPACE only, got {browser_env(op)}")
+    if browser_env(op) != ["SKQUAD_BROWSER_NAMESPACE", "SKQUAD_BROWSER_NAME_PREFIX"]:
+        errs.append(f"operator env with perAgent off must be the namespace and name prefix only (cleanup), got {browser_env(op)}")
     elif op["SKQUAD_BROWSER_NAMESPACE"].get("value") != BNS:
         errs.append("SKQUAD_BROWSER_NAMESPACE is not the browser namespace")
     if browser_env(cp):
@@ -205,6 +206,11 @@ elif mode == "perAgent":
                 errs.append("memoryQuota is below maxPods × (browser + proxy memory limits)")
     if len(pclass) != 1 or pclass[0].get("preemptionPolicy") != "Never":
         errs.append("PriorityClass missing or able to preempt")
+    elif int(pclass[0].get("value", 0)) > 0:
+        errs.append("browser PriorityClass outranks agent and CP pods (they run at priority 0)")
+    opdep = [d for d in find("Deployment") if d["metadata"]["name"].endswith("-operator")]
+    if not opdep or not (opdep[0]["spec"]["template"]["metadata"].get("annotations") or {}).get("skquad.io/browser-key-version"):
+        errs.append("operator pod template lacks the K version annotation (rotation would not restart it)")
     elif op.get("SKQUAD_BROWSER_PRIORITY_CLASS", {}).get("value") != pclass[0]["metadata"]["name"]:
         errs.append("operator priority class env does not name the rendered PriorityClass")
     if len(role) != 1:

@@ -27,6 +27,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -61,9 +62,15 @@ const (
 	annBrowserKeyFingerprint = "skquad.io/browser-key-fingerprint"
 	annBrowserEpoch          = "skquad.io/browser-epoch"
 	annBrowserIncarnation    = "skquad.io/browser-incarnation"
+	// annBrowserIdleSince is on the Deployment's own metadata (it does not
+	// roll the pod): the browser idle timer survives a reconcile that fails
+	// after the browser step, before the status write.
+	annBrowserIdleSince = "skquad.io/browser-idle-since"
+
+	defaultBrowserNamePrefix = "browser-"
 
 	// browserTokenPrefix versions the derived token (§4).
-	browserTokenPrefix = "skquad-browser-pod:v1:"
+	browserTokenPrefix = "skquad-browser-pod:v1:" // #nosec G101 -- HMAC domain-separation prefix, not a credential
 	// minBrowserKeyLen: HMAC accepts an empty key, and HMAC("", ...) is
 	// computable by anyone who knows an agent id. Refuse short keys.
 	minBrowserKeyLen = 32
@@ -126,9 +133,15 @@ func (c BrowserConfig) Validate() error {
 		return fmt.Errorf("browser ports are not set")
 	case len(c.Key) < minBrowserKeyLen:
 		return fmt.Errorf("browser token key is shorter than %d bytes", minBrowserKeyLen)
+	case c.NamePrefix != "" && !validBrowserNamePrefix(c.NamePrefix):
+		return fmt.Errorf("browser name prefix %q does not form a DNS label with an agent id", c.NamePrefix)
 	}
 	return nil
 }
+
+// browserPrefixPattern: lowercase alphanumerics and '-', starting with a
+// letter (DNS-1035, which Service names require).
+var browserPrefixPattern = regexp.MustCompile(`^[a-z][-a-z0-9]*$`)
 
 // BrowserPodToken derives the per-pod token. The gateway computes the same
 // value; the shared test vector lives in browser_test.go and the gateway's
@@ -150,7 +163,7 @@ func browserKeyFingerprint(key []byte) string {
 func browserObjectName(cfg BrowserConfig, agentID string) string {
 	prefix := cfg.NamePrefix
 	if prefix == "" {
-		prefix = "browser-"
+		prefix = defaultBrowserNamePrefix
 	}
 	return prefix + agentID
 }
@@ -198,7 +211,10 @@ func (r *AgentReconciler) reconcileBrowser(ctx context.Context, agent *skquadv1.
 		if err := r.removeBrowserIfPresent(ctx, agent); err != nil {
 			return browserResult{}, err
 		}
-		return browserResult{status: browserStatus(skquadv1.BrowserPhaseError, "config", false, agent)}, nil
+		return browserResult{
+			status:  browserStatus(skquadv1.BrowserPhaseError, "config", false, agent),
+			requeue: browserStatusRefresh,
+		}, nil
 	}
 	return r.applyBrowser(ctx, agent)
 }
@@ -211,10 +227,14 @@ func (r *AgentReconciler) removeBrowserIfPresent(ctx context.Context, agent *skq
 	name := browserObjectName(r.Browser, agent.Spec.AgentID)
 	var dep appsv1.Deployment
 	err := r.Get(ctx, client.ObjectKey{Namespace: r.Browser.Namespace, Name: name}, &dep)
+	found := err == nil
 	switch {
-	case err == nil:
+	case found:
 	case apierrors.IsNotFound(err):
-		if agent.Status.Browser == nil {
+		// No Deployment. A leftover Secret or Service can only follow a
+		// browser that status still reports, and never an Error/config
+		// status: that one is written after this removal already ran.
+		if st := agent.Status.Browser; st == nil || (st.Phase == skquadv1.BrowserPhaseError && st.Reason == "config") {
 			return nil
 		}
 	default:
@@ -223,7 +243,9 @@ func (r *AgentReconciler) removeBrowserIfPresent(ctx context.Context, agent *skq
 	if err := deleteBrowserObjects(ctx, r.Client, r.Browser.Namespace, name); err != nil {
 		return err
 	}
-	r.eventf(agent, corev1.EventTypeNormal, "BrowserRemoved", "removed browser pod %s/%s", r.Browser.Namespace, name)
+	if found {
+		r.eventf(agent, corev1.EventTypeNormal, "BrowserRemoved", "removed browser pod %s/%s", r.Browser.Namespace, name)
+	}
 	return nil
 }
 
@@ -258,6 +280,12 @@ func (r *AgentReconciler) applyBrowser(ctx context.Context, agent *skquadv1.Agen
 	if exists && current.Spec.Replicas != nil {
 		currentReplicas = *current.Spec.Replicas
 	}
+	var currentDep *appsv1.Deployment
+	if exists {
+		currentDep = &current
+	}
+	idleSince := browserIdleStart(agent, currentDep, now)
+	setBrowserIdleSince(agent, idleSince)
 	replicas := browserReplicas(agent, cfg, currentReplicas, now)
 
 	// Per-squad cap, checked on every scale-up from zero.
@@ -293,6 +321,14 @@ func (r *AgentReconciler) applyBrowser(ctx context.Context, agent *skquadv1.Agen
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cfg.Namespace}}
 	op, err := controllerutil.CreateOrUpdate(ctx, r.Client, dep, func() error {
 		r.applyBrowserDeploymentSpec(agent, dep, replicas, now)
+		if dep.Annotations == nil {
+			dep.Annotations = map[string]string{}
+		}
+		if idleSince.IsZero() {
+			delete(dep.Annotations, annBrowserIdleSince)
+		} else {
+			dep.Annotations[annBrowserIdleSince] = idleSince.UTC().Format(time.RFC3339)
+		}
 		return nil
 	})
 	if err != nil {
@@ -346,6 +382,42 @@ func browserIdleLeft(agent *skquadv1.Agent, cfg BrowserConfig, since, now time.T
 	return timeout - now.Sub(since)
 }
 
+// browserIdleStart is when the agent's browser idle timer started: zero
+// while the agent is desired active; otherwise the Deployment annotation,
+// then status, then now.
+func browserIdleStart(agent *skquadv1.Agent, dep *appsv1.Deployment, now time.Time) time.Time {
+	if agent.Spec.DesiredActive {
+		return time.Time{}
+	}
+	if dep != nil {
+		if raw := dep.Annotations[annBrowserIdleSince]; raw != "" {
+			if t, err := time.Parse(time.RFC3339, raw); err == nil {
+				return t
+			}
+		}
+	}
+	if since := browserIdleSince(agent); !since.IsZero() {
+		return since
+	}
+	return now
+}
+
+// setBrowserIdleSince puts the idle start on the in-memory status, where
+// browserReplicas and browserStatus read it.
+func setBrowserIdleSince(agent *skquadv1.Agent, since time.Time) {
+	if since.IsZero() {
+		if agent.Status.Browser != nil {
+			agent.Status.Browser.IdleSince = nil
+		}
+		return
+	}
+	if agent.Status.Browser == nil {
+		agent.Status.Browser = &skquadv1.AgentBrowserStatus{}
+	}
+	t := metav1.NewTime(since)
+	agent.Status.Browser.IdleSince = &t
+}
+
 func browserIdleSince(agent *skquadv1.Agent) time.Time {
 	if agent.Status.Browser == nil || agent.Status.Browser.IdleSince == nil {
 		return time.Time{}
@@ -354,8 +426,14 @@ func browserIdleSince(agent *skquadv1.Agent) time.Time {
 }
 
 func (r *AgentReconciler) runningSquadBrowsers(ctx context.Context, agent *skquadv1.Agent) (int, error) {
+	// Uncached: two agents of one squad reconciled back to back must not
+	// both pass the cap on a cache that has not seen the first scale-up.
+	var reader client.Reader = r.Client
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
 	var deps appsv1.DeploymentList
-	if err := r.List(ctx, &deps, client.InNamespace(r.Browser.Namespace), client.MatchingLabels{
+	if err := reader.List(ctx, &deps, client.InNamespace(r.Browser.Namespace), client.MatchingLabels{
 		LabelBrowserMode: browserModePerAgent,
 		labelSquadID:     agent.Spec.SquadID,
 	}); err != nil {
@@ -582,8 +660,14 @@ func (r *AgentReconciler) observeBrowser(ctx context.Context, agent *skquadv1.Ag
 		return browserResult{status: browserStatus(skquadv1.BrowserPhaseAsleep, "", false, agent), requeue: browserStatusRefresh}, nil
 	}
 	if reason, failed := deploymentFailure(dep); failed {
-		if podReason, err := r.browserPodWaitingReason(ctx, agent); err == nil && podReason != "" {
+		podReason, err := r.browserPodWaitingReason(ctx, agent)
+		if err == nil && podReason != "" {
 			reason = podReason
+		}
+		if reason == browserReasonDeadline {
+			// Past the progress deadline with no pod failure reason: a slow
+			// first image pull, or a pod still Pending. Not a crash loop.
+			return browserResult{status: browserStatus(skquadv1.BrowserPhaseStarting, "", false, agent), requeue: browserStartingRequeue}, nil
 		}
 		return browserResult{status: browserStatus(skquadv1.BrowserPhaseError, reason, false, agent), requeue: browserStatusRefresh}, nil
 	}
@@ -607,6 +691,10 @@ func browserDeploymentOnline(dep *appsv1.Deployment) bool {
 		dep.Status.UpdatedReplicas >= 1
 }
 
+// browserReasonDeadline is internal: the progress deadline passed. The
+// status shows the pod's waiting reason, or starting without one.
+const browserReasonDeadline = "deadline"
+
 // deploymentFailure maps Deployment conditions to a fixed reason code.
 func deploymentFailure(dep *appsv1.Deployment) (string, bool) {
 	for _, c := range dep.Status.Conditions {
@@ -622,7 +710,7 @@ func deploymentFailure(dep *appsv1.Deployment) (string, bool) {
 			}
 		}
 		if c.Type == appsv1.DeploymentProgressing && c.Status == corev1.ConditionFalse && c.Reason == "ProgressDeadlineExceeded" {
-			return "crashloop", true
+			return browserReasonDeadline, true
 		}
 	}
 	return "", false

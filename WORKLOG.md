@@ -1827,3 +1827,18 @@
   - the pinned browser snapshot in per-agent mode;
   - drills and ADR-0022.
   - Enablement waits on S-381 and image pins.
+
+### 2026-12-12 23:20 ACDT — S-375 operator: review fixes and gosec (PR #430)
+
+- **gosec G101 (CI fail):** two false positives, an env-var name and the HMAC domain prefix. Marked `#nosec G101` with a reason, following the repo's convention.
+- **Adversarial review:** 2 lenses, each with a verifier; 10 findings (8 confirmed, 2 plausible). All fixed except one plausible finding, which is self-healing and documented:
+  - **Config error requeue.** `error: config` is now requeued, so `observedAt` stays fresh. Later passes no longer re-delete or emit `BrowserRemoved`.
+  - **Name prefix.** It is read and validated with the mode off and when the config is disabled, and the chart renders it with the namespace. The sweeper also removes a live agent's set left under an old prefix.
+  - **Idle timer.** It persists in a Deployment annotation (not the pod template), so a reconcile that fails after the browser step cannot keep an idle browser up.
+  - **Per-squad cap.** Counted with the uncached API reader.
+  - **Progress deadline.** Exceeded with no pod failure reason now reads `starting`, not `crashloop` (slow first pull).
+  - **PriorityClass.** 100 would have outranked agent and CP pods, which run at priority 0. Set to 0 with `preemptionPolicy: Never`, and the choice goes to Sherlock (doc §9).
+  - **K rotation.** The operator reads K once, so `tokenKeySecret.version` goes on its pod template. Bump it after rotating K.
+  - **Eviction text.** The doc's eviction paragraph was wrong (kubelet ranks by usage over requests, then priority) and is corrected.
+  - **Shared proxy and the quota (plausible).** On a flag flip, the shared proxy without a memory limit is refused until the quota is gone. The ReplicaSet retries, so it heals itself; documented in §5.
+- **Tests:** 5 new or updated operator tests. Operator `go test ./...`, the chart check (6/6) and the default render (byte-identical) all pass.

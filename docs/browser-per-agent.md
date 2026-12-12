@@ -220,16 +220,16 @@ With the flag on:
   - `resources`: memory requests equal to limits (1Gi), CPU requests 100m and limits 1;
   - `proxyResources`: requests 10m/64Mi, limits 500m/128Mi. The quota tracks `limits.memory`, and the API server rejects a container without a memory limit in such a namespace;
   - `maxPods: 10`, `memoryQuota: 12Gi` (at least `maxPods` × the two memory limits), `maxPerSquad: 3`, `idleCapMinutes: 15`, `maxLifetimeHours: 4`;
-  - `priorityClass`: a new low-priority class (`skquad-browser-low`, value 100, `preemptionPolicy: Never`), rendered by the chart;
+  - `priorityClass`: a new class (`skquad-browser-low`, `preemptionPolicy: Never`), rendered by the chart. Its value is **0** for now: agent and CP pods carry no PriorityClass and run at priority 0, so the planned 100 would have outranked them (PR #430 review). The open choice is in §9;
   - optional `nodeSelector`, `tolerations` and `runtimeClassName`;
-  - the K Secret name and key (`tokenKeySecret`). The render fails without the name. The operator reads it through an optional `secretKeyRef`, so a missing Secret disables create instead of crash-looping. No separate version id: the K fingerprint on the pod template rolls every pod when K changes.
+  - the K Secret name and key (`tokenKeySecret`). The render fails without the name. The operator reads it through an optional `secretKeyRef`, so a missing Secret disables create instead of crash-looping. The operator and gateway read K once at start, and the chart cannot see inside a pre-created Secret, so `tokenKeySecret.version` goes on their pod templates: bump it after rotating K. The restarted operator then rolls every browser pod through the K fingerprint on the pod template.
 - A `ResourceQuota` in `skquad-browser` caps pod count and `limits.memory`. Pods beyond either limit show `error: quota`.
 - **Network policies.** Today the gateway-ingress and egress allow policies select `selectorLabels` plus the component label. Per-agent pods do not carry `selectorLabels`, so with the flag on the two allow policies select on `app.kubernetes.io/component: browser-service` alone; the namespace holds nothing else. Per-agent pods then get the same rules as the shared pod:
   - ingress on the service port only from tool-gateway pods;
   - egress only to DNS and to 80/443 outside RFC1918 and the cluster CIDRs.
 
   Pod A therefore cannot reach pod B at the network layer, and the per-pod token is a second, independent barrier.
-- **QoS.** Browser pods stay Burstable on purpose: the browser container's CPU request (100m) is below its limit (1). Under node pressure kubelet evicts by QoS first, so Burstable plus the low PriorityClass makes browser pods the first to go. Setting every request equal to its limit would make the pod Guaranteed and evicted last.
+- **Eviction.** Under memory pressure kubelet ranks pods by whether their usage exceeds their memory request, then by priority, then by how far usage exceeds the request. Browser memory requests equal limits (1Gi), so a browser pod never exceeds its request. Agent pods that burst past their requests are therefore evicted before browser pods, and the PriorityClass only orders pods within the same group. This trades eviction order for no memory overcommit, and the quota counts real reservations. Pods stay Burstable because the CPU request is below the limit; that affects CPU only. Revisit if node pressure shows up in drills.
 - The operator's namespaced Role in `skquad-browser` covers Services (get, list, create, update, patch, delete) and Pods (get, list). The ClusterRole already covers Deployments and Secrets. It is rendered whenever `browserService.enabled`, so cleanup still works with the flag off.
 - The CRD gains `spec.browser` and `status.browser`. ArgoCD applies CRDs on the k3s test cluster; other installs need a manual apply, noted in the runbook.
 - A new CI template check, `scripts/check_browser_per_agent_template.sh`, asserts that:
@@ -243,7 +243,7 @@ With the flag on:
 
 **Image bumps** change the operator env, so every browser Deployment is recreated and in-flight sessions drop. With Recreate this does not deadlock at the quota. It is acceptable for an ephemeral browser and is documented in the runbook.
 
-**Turning the flag off** (runbook): the operator removes every per-agent object. If the operator is down, run `kubectl delete deploy,svc,secret -n skquad-browser -l skquad.io/browser-mode=per-agent,app.kubernetes.io/managed-by=skquad-operator`.
+**Turning the flag off** (runbook): the operator removes every per-agent object. It reads the name prefix with the flag off too, and the sweeper removes sets left under an old prefix. If the operator is down, run `kubectl delete deploy,svc,secret -n skquad-browser -l skquad.io/browser-mode=per-agent,app.kubernetes.io/managed-by=skquad-operator`. The shared Deployment returns in the same sync as the quota is removed. Its proxy has no memory limit, so until the quota is gone its pod is refused, and the ReplicaSet retries.
 
 ## 6. API and UI
 
@@ -326,6 +326,7 @@ Each PR is inert with the flag off.
 4. **Defaults agreed:** `maxPods: 10`, `maxPerSquad: 3`, 1Gi per pod, browser idle cap 15 minutes, maximum lifetime 4 hours. Pods stay Burstable (§5).
 5. **The `/mcp` fix applies in per-agent mode only: agreed.** The install docs say plainly that the browser requires per-agent mode. Once the sandbox step lands, the flag defaults to on.
 6. **Low PriorityClass: no objection.** Its value is below the agent and CP pods, and at least 0.
+   - *Open (PR #430 review):* agent and CP pods have no PriorityClass, so they run at 0. "Below them" and "at least 0" cannot both hold. The chart ships 0 with `preemptionPolicy: Never`, which never outranks them. The choice for Sherlock: a negative browser value, or a platform class above 0 for agent and CP pods.
 
 ## 10. Review record
 
