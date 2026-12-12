@@ -31,9 +31,13 @@ import (
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
 )
 
-// dashboardProbeTimeout bounds each provider liveness probe. Package-level so
-// tests can shrink it.
-var dashboardProbeTimeout = 2 * time.Second
+// dashboardProbeTimeout bounds each provider liveness probe. It is a
+// constant on purpose (S-373): it used to be a mutable package var that a
+// t.Parallel() test overwrote and restored, which raced with probe
+// goroutines of other parallel dashboard tests reading it. The probes
+// themselves never outlive the request (probeProviders waits for all of
+// them and each is bound to r.Context()), so nothing needs to shrink it.
+const dashboardProbeTimeout = 2 * time.Second
 
 // dashboardResourceTypes are the generic registry types surfaced in the
 // resources overview. ai_provider is excluded — it has its own section.

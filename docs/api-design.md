@@ -211,7 +211,8 @@ owned squads **plus** squads granted to them with the `read` action (same grant
 semantics as `GET /squads/{id}`). Provider liveness is a lightweight HTTP probe
 of each **active** provider's `base_url` (2s timeout; any HTTP answer = online,
 transport failure = offline; deprecated providers are reported inactive without a
-probe).
+probe). Probes run concurrently, are bound to the request context, and all
+finish before the response is written, so none outlive the request.
 
 ---
 
