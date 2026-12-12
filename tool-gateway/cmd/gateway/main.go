@@ -17,7 +17,6 @@ import (
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/boundary"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/config"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/confirmation"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/usage"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/credentials"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
 	browserdriver "github.com/rossbrigoli/skquad/tool-gateway/internal/drivers/browser"
@@ -28,6 +27,7 @@ import (
 	webdriver "github.com/rossbrigoli/skquad/tool-gateway/internal/drivers/web"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/httpapi"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/usage"
 )
 
 func main() {
@@ -53,13 +53,28 @@ func main() {
 	enabled := &atomic.Bool{}
 	enabled.Store(cfg.Enabled)
 
+	// S-364: fail-closed fence proof. An unknown kind or a bad probe
+	// setting stops startup rather than falling back to "applied".
+	verifier, err := boundary.NewVerifier(boundary.Options{
+		Kind: cfg.BoundaryVerifier,
+		Probe: boundary.ProbeOptions{
+			Canary:          cfg.BoundaryCanary,
+			Interval:        cfg.BoundaryProbeInterval,
+			DialTimeout:     cfg.BoundaryProbeTimeout,
+			RequiredBlocked: cfg.BoundaryProbeRequired,
+		},
+	})
+	if err != nil {
+		log.Fatalf("boundary: %v", err)
+	}
+
 	srv := httpapi.New(httpapi.Deps{
 		Policy:       policyClient,
 		PolicyClient: policyClient,
-		Boundary:     boundary.NewVerifier(cfg.BoundaryVerifier),
+		Boundary:     verifier,
 		Audit:        auditSink,
 		Enabled:      enabled,
-		Drivers: buildDrivers(cfg, auditSink, confirmClient, credsClient),
+		Drivers:      buildDrivers(cfg, auditSink, confirmClient, credsClient),
 		StreamDrivers: map[string]drivers.StreamingDriver{
 			"git": gitdriver.New(credsClient),
 		},
@@ -74,6 +89,11 @@ func main() {
 	// Keep the readiness signal fresh: gateway is NOT ready until the CP
 	// policy path has answered at least once (fail-closed launch, §5.2).
 	httpapi.StartProbeLoop(ctx, policyClient, cfg.ProbeAgent, cfg.PolicyProbeGap)
+	// S-364: the probe verifier re-checks the egress fence in the
+	// background; readiness reads its cached result.
+	if r, ok := verifier.(boundary.Runner); ok {
+		go r.Run(ctx)
+	}
 
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr,
@@ -81,8 +101,8 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	log.Printf("tool-gateway listening on %s (enabled=%t, cp=%s, boundary=%s)",
-		cfg.Addr, cfg.Enabled, cfg.CPBaseURL, cfg.BoundaryVerifier)
+	log.Printf("tool-gateway listening on %s (enabled=%t, cp=%s, boundary=%s, canary=%s)",
+		cfg.Addr, cfg.Enabled, cfg.CPBaseURL, cfg.BoundaryVerifier, cfg.BoundaryCanary)
 	go func() {
 		<-ctx.Done()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

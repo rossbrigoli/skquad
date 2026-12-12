@@ -6,8 +6,10 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -34,10 +36,17 @@ type Config struct {
 	Enabled bool // SKQUAD_TOOL_GATEWAY_ENABLED, default true
 
 	// Boundary verification (fail-closed launch, design §5.2).
-	// "static" = stub verifier that reports the fence as applied (TG-1
-	// placeholder until the operator wires the real netpol-applied hook).
-	// "none" = verifier always reports not-applied; readiness never passes.
-	BoundaryVerifier string // SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER, default "static"
+	// "probe" (default, S-364) = dial a canary the gateway NetworkPolicy
+	// must block; ready only after BoundaryProbeRequired consecutive
+	// blocked dials, unready again the moment the canary answers.
+	// "static" = report the fence applied without checking (clusters
+	// without NetworkPolicy enforcement only; logs a warning).
+	// "none" = never applied; readiness never passes.
+	BoundaryVerifier      string        // SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER, default "probe"
+	BoundaryCanary        string        // SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY, default "kubernetes.default.svc:443"
+	BoundaryProbeInterval time.Duration // SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_INTERVAL, default 10s
+	BoundaryProbeTimeout  time.Duration // SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_TIMEOUT, default 2s
+	BoundaryProbeRequired int           // SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_REQUIRED, default 3
 
 	// Audit sink. TG-1 ships the stdout structured-JSON sink; a CP/pipe
 	// sink can be added behind the audit.Emitter interface later.
@@ -86,28 +95,42 @@ func Load() (*Config, error) {
 		}
 		return b
 	}
+	intVar := func(key string, def int) int {
+		n, err := envPositiveInt(key, def)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		return n
+	}
 	cfg := &Config{
-		Addr:                 envString("SKQUAD_TOOL_GATEWAY_ADDR", ":8080"),
-		CPBaseURL:            strings.TrimRight(envString("SKQUAD_CP_BASE_URL", "http://skquad-api-server.skquad-system.svc.cluster.local:8080"), "/"),
-		ProbeAgent:           envString("SKQUAD_TOOL_GATEWAY_PROBE_AGENT", "probe"),
-		PolicyTTL:            durationVar("SKQUAD_TOOL_GATEWAY_POLICY_TTL", 30*time.Second),
-		PolicyProbeGap:       durationVar("SKQUAD_TOOL_GATEWAY_PROBE_GAP", 10*time.Second),
-		PolicyTimeout:        durationVar("SKQUAD_TOOL_GATEWAY_POLICY_TIMEOUT", 5*time.Second),
-		Enabled:              boolVar("SKQUAD_TOOL_GATEWAY_ENABLED", true),
-		BoundaryVerifier:     envString("SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER", "static"),
-		AuditSink:            envString("SKQUAD_TOOL_GATEWAY_AUDIT_SINK", "stdout"),
-		InternalToken:        strings.TrimSpace(os.Getenv("SKQUAD_GATEWAY_INTERNAL_TOKEN")),
-		BrowserInternalToken: strings.TrimSpace(os.Getenv("SKQUAD_BROWSER_INTERNAL_TOKEN")),
-		TerminalServiceURL:   strings.TrimSpace(os.Getenv("SKQUAD_TERMINAL_SERVICE_URL")),
-		TerminalServiceToken: strings.TrimSpace(os.Getenv("SKQUAD_TERMINAL_INTERNAL_TOKEN")),
+		Addr:                  envString("SKQUAD_TOOL_GATEWAY_ADDR", ":8080"),
+		CPBaseURL:             strings.TrimRight(envString("SKQUAD_CP_BASE_URL", "http://skquad-api-server.skquad-system.svc.cluster.local:8080"), "/"),
+		ProbeAgent:            envString("SKQUAD_TOOL_GATEWAY_PROBE_AGENT", "probe"),
+		PolicyTTL:             durationVar("SKQUAD_TOOL_GATEWAY_POLICY_TTL", 30*time.Second),
+		PolicyProbeGap:        durationVar("SKQUAD_TOOL_GATEWAY_PROBE_GAP", 10*time.Second),
+		PolicyTimeout:         durationVar("SKQUAD_TOOL_GATEWAY_POLICY_TIMEOUT", 5*time.Second),
+		Enabled:               boolVar("SKQUAD_TOOL_GATEWAY_ENABLED", true),
+		BoundaryVerifier:      envString("SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER", "probe"),
+		BoundaryCanary:        envString("SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY", "kubernetes.default.svc:443"),
+		BoundaryProbeInterval: durationVar("SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_INTERVAL", 10*time.Second),
+		BoundaryProbeTimeout:  durationVar("SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_TIMEOUT", 2*time.Second),
+		BoundaryProbeRequired: intVar("SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_REQUIRED", 3),
+		AuditSink:             envString("SKQUAD_TOOL_GATEWAY_AUDIT_SINK", "stdout"),
+		InternalToken:         strings.TrimSpace(os.Getenv("SKQUAD_GATEWAY_INTERNAL_TOKEN")),
+		BrowserInternalToken:  strings.TrimSpace(os.Getenv("SKQUAD_BROWSER_INTERNAL_TOKEN")),
+		TerminalServiceURL:    strings.TrimSpace(os.Getenv("SKQUAD_TERMINAL_SERVICE_URL")),
+		TerminalServiceToken:  strings.TrimSpace(os.Getenv("SKQUAD_TERMINAL_INTERNAL_TOKEN")),
 	}
 	if err := validateBaseURL("SKQUAD_CP_BASE_URL", cfg.CPBaseURL); err != nil {
 		errs = append(errs, err)
 	}
 	switch cfg.BoundaryVerifier {
-	case "static", "none":
+	case "probe", "static", "none":
 	default:
-		errs = append(errs, fmt.Errorf("SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER must be one of: static, none"))
+		errs = append(errs, fmt.Errorf("SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER must be one of: probe, static, none"))
+	}
+	if _, port, err := net.SplitHostPort(cfg.BoundaryCanary); err != nil || port == "" {
+		errs = append(errs, fmt.Errorf("SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY must be host:port, got %q", cfg.BoundaryCanary))
 	}
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
@@ -170,4 +193,18 @@ func envDuration(key string, def time.Duration) (time.Duration, error) {
 		return def, fmt.Errorf("%s: must be positive, got %s", key, d)
 	}
 	return d, nil
+}
+
+// envPositiveInt parses a positive integer env var; anything else that is
+// set is an error.
+func envPositiveInt(key string, def int) (int, error) {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return def, fmt.Errorf("%s: must be a positive integer, got %q", key, v)
+	}
+	return n, nil
 }

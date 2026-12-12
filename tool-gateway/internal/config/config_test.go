@@ -24,6 +24,10 @@ var allKeys = []string{
 	"SKQUAD_BROWSER_INTERNAL_TOKEN",
 	"SKQUAD_TERMINAL_SERVICE_URL",
 	"SKQUAD_TERMINAL_INTERNAL_TOKEN",
+	"SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY",
+	"SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_INTERVAL",
+	"SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_TIMEOUT",
+	"SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_REQUIRED",
 }
 
 func clearEnv(t *testing.T) {
@@ -39,15 +43,19 @@ func TestLoadDefaults(t *testing.T) {
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, &Config{
-		Addr:             ":8080",
-		CPBaseURL:        "http://skquad-api-server.skquad-system.svc.cluster.local:8080",
-		ProbeAgent:       "probe",
-		PolicyTTL:        30 * time.Second,
-		PolicyProbeGap:   10 * time.Second,
-		PolicyTimeout:    5 * time.Second,
-		Enabled:          true,
-		BoundaryVerifier: "static",
-		AuditSink:        "stdout",
+		Addr:                  ":8080",
+		CPBaseURL:             "http://skquad-api-server.skquad-system.svc.cluster.local:8080",
+		ProbeAgent:            "probe",
+		PolicyTTL:             30 * time.Second,
+		PolicyProbeGap:        10 * time.Second,
+		PolicyTimeout:         5 * time.Second,
+		Enabled:               true,
+		BoundaryVerifier:      "probe",
+		BoundaryCanary:        "kubernetes.default.svc:443",
+		BoundaryProbeInterval: 10 * time.Second,
+		BoundaryProbeTimeout:  2 * time.Second,
+		BoundaryProbeRequired: 3,
+		AuditSink:             "stdout",
 	}, cfg)
 	require.Empty(t, cfg.InternalToken, "internal token must default to empty (fail-closed)")
 	require.Empty(t, cfg.BrowserInternalToken)
@@ -70,23 +78,31 @@ func TestLoadEnvOverrides(t *testing.T) {
 	t.Setenv("SKQUAD_BROWSER_INTERNAL_TOKEN", "test-browser-DO-NOT-USE")
 	t.Setenv("SKQUAD_TERMINAL_SERVICE_URL", "http://terminal.example:7000")
 	t.Setenv("SKQUAD_TERMINAL_INTERNAL_TOKEN", "test-terminal-DO-NOT-USE")
+	t.Setenv("SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY", "10.43.0.1:443")
+	t.Setenv("SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_INTERVAL", "20s")
+	t.Setenv("SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_TIMEOUT", "1s")
+	t.Setenv("SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_REQUIRED", "5")
 
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, &Config{
-		Addr:                 ":9090",
-		CPBaseURL:            "http://cp.example:8080",
-		ProbeAgent:           "agent-probe",
-		PolicyTTL:            time.Minute,
-		PolicyProbeGap:       250 * time.Millisecond,
-		PolicyTimeout:        2 * time.Second,
-		Enabled:              false,
-		BoundaryVerifier:     "none",
-		AuditSink:            "cp",
-		InternalToken:        "test-internal-DO-NOT-USE",
-		BrowserInternalToken: "test-browser-DO-NOT-USE",
-		TerminalServiceURL:   "http://terminal.example:7000",
-		TerminalServiceToken: "test-terminal-DO-NOT-USE",
+		Addr:                  ":9090",
+		CPBaseURL:             "http://cp.example:8080",
+		ProbeAgent:            "agent-probe",
+		PolicyTTL:             time.Minute,
+		PolicyProbeGap:        250 * time.Millisecond,
+		PolicyTimeout:         2 * time.Second,
+		Enabled:               false,
+		BoundaryVerifier:      "none",
+		BoundaryCanary:        "10.43.0.1:443",
+		BoundaryProbeInterval: 20 * time.Second,
+		BoundaryProbeTimeout:  time.Second,
+		BoundaryProbeRequired: 5,
+		AuditSink:             "cp",
+		InternalToken:         "test-internal-DO-NOT-USE",
+		BrowserInternalToken:  "test-browser-DO-NOT-USE",
+		TerminalServiceURL:    "http://terminal.example:7000",
+		TerminalServiceToken:  "test-terminal-DO-NOT-USE",
 	}, cfg)
 }
 
@@ -186,12 +202,14 @@ func TestLoadBoundaryVerifierValidation(t *testing.T) {
 		want    string
 		wantErr bool
 	}{
-		{in: "", want: "static"},
+		{in: "", want: "probe"}, // S-364: probe is the default
+		{in: "probe", want: "probe"},
 		{in: "static", want: "static"},
 		{in: "none", want: "none"},
 		{in: "netpol", wantErr: true},
 		{in: "STATIC", wantErr: true}, // case-sensitive
 		{in: "None", wantErr: true},
+		{in: "Probe", wantErr: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.in, func(t *testing.T) {
@@ -201,7 +219,7 @@ func TestLoadBoundaryVerifierValidation(t *testing.T) {
 			if tc.wantErr {
 				require.Error(t, err)
 				require.Nil(t, cfg)
-				require.Contains(t, err.Error(), "SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER must be one of: static, none")
+				require.Contains(t, err.Error(), "SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER must be one of: probe, static, none")
 				return
 			}
 			require.NoError(t, err)
@@ -334,6 +352,31 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		"SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER",
 	} {
 		require.Contains(t, err.Error(), want)
+	}
+}
+
+func TestLoadBoundaryProbeSettingsValidation(t *testing.T) {
+	cases := []struct {
+		key, val, want string
+	}{
+		{"SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY", "kubernetes.default.svc", "must be host:port"},
+		{"SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY", "10.43.0.1:", "must be host:port"},
+		{"SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_INTERVAL", "0s", "must be positive"},
+		{"SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_TIMEOUT", "fast", "is not a duration"},
+		{"SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_REQUIRED", "0", "must be a positive integer"},
+		{"SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_REQUIRED", "-3", "must be a positive integer"},
+		{"SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_REQUIRED", "three", "must be a positive integer"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.key+"="+tc.val, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv(tc.key, tc.val)
+			cfg, err := Load()
+			require.Error(t, err)
+			require.Nil(t, cfg)
+			require.Contains(t, err.Error(), tc.key)
+			require.Contains(t, err.Error(), tc.want)
+		})
 	}
 }
 

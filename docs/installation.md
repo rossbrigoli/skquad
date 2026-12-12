@@ -386,6 +386,8 @@ OpenShift works, but its security model needs explicit attention:
 | Login redirect mismatch | `web.oidc.redirectUrl` / `web.publicBaseUrl` don't match IdP registration | Align both with the public origin |
 | Embedder `Pending` with `gpu: force` | No node advertises the GPU resource | `mode: auto` (CPU fallback) or add a GPU node |
 | Tool gateway 502s / wrong fence | `toolGateway.clusterCIDRs` don't match the cluster's real pod/service CIDRs | Set them to your cluster's ranges |
+| Tool gateway stays `NotReady`; `/readyz` says "network boundary fence not confirmed" and `/internal/verify-boundary` shows `canary ... REACHABLE` | The CNI doesn't enforce NetworkPolicy, or the gateway egress policy admits the canary (S-364 probe verifier, default `kubernetes.default.svc:443`) | Use a policy-enforcing CNI and check `toolGateway.clusterCIDRs`. If NetworkPolicy truly isn't available, set `toolGateway.boundaryVerifier: static` and accept that the fence is unverified |
+| Tool gateway `NotReady`, note says `inconclusive (dns: ...)` | The canary name doesn't resolve from the gateway pod | Point `toolGateway.boundaryCanary` at a resolvable host:port that the gateway policy blocks, e.g. the API Service ClusterIP `10.43.0.1:443` |
 | Web image optimizer EACCES | `fsGroup` override removed | Keep `web.podSecurityContext.fsGroup: 65532` |
 
 ---
