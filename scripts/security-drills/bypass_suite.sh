@@ -35,9 +35,44 @@
 #     are browsing. Missing preconditions are INFO, not FAIL. Tokens reach
 #     curl only on stdin and are never printed.
 #
-# Creates ONE throwaway pod (skquad-drill-agent-*) inside the squad namespace
-# so it inherits the real agent NetworkPolicies (default-deny + DNS +
-# platform-egress). Deleted on exit. Read-only otherwise.
+# Creates throwaway pods (skquad-drill-agent-*, skquad-drill-guard-*) inside
+# the squad namespace so they inherit the real agent NetworkPolicies
+# (default-deny + DNS + platform-egress). Deleted on exit.
+#
+# Per-agent gateway position (checks (b) and (c)): the browser ingress
+# policy admits only tool-gateway pods, and a drill pod with the gateway's
+# labels would join the gateway Service, the CP's internal IP guard and the
+# gateway HPA. So the drill opens its own narrow, temporary path in the
+# browser namespace instead:
+#   1. NetworkPolicy skquad-drill-gwprobe-in: ingress to per-agent browser
+#      pods (component=browser-service, browser-mode=per-agent) on the
+#      browser service port, only from pods labelled
+#      skquad.io/drill-ephemeral=<ts>;
+#   2. NetworkPolicy skquad-drill-gwprobe-out: egress from those pods to the
+#      same browser pods and port, nothing else (no DNS: the probe reaches
+#      each Service by ClusterIP with curl --resolve);
+#   3. pod skquad-drill-gwprobe (CURL_IMAGE, sleep, no ServiceAccount token,
+#      restricted security context, the per-agent browser PriorityClass so
+#      it never preempts a browser pod, skquad.io/drill-ephemeral=<ts>).
+# The names are fixed so drill-cronjob.yaml can limit its stale-sweep delete
+# to them by resourceNames; the run's <ts> is only in the label. A second
+# run while they exist gets AlreadyExists and reports INFO.
+# The policies are created before the pod, and only when the token Secrets
+# are readable (otherwise the checks are INFO and nothing is created). Once
+# the pod is Ready the drill waits (up to 20 s) until it reaches a browser
+# pod's /healthz through the new policies before any token check. After the
+# checks: positive control (the probe pod reaches a Running browser pod's
+# IP:port/healthz now), delete policy 1, then the negative control
+# browser-drill-netpol-closed (two blocked attempts in a row, new attempts
+# started for up to 20 s for propagation; the target pod must still be
+# Running at the same IP afterwards), then delete policy 2 and the pod. An
+# EXIT/INT/TERM/HUP trap deletes all three; it ignores SIGPIPE and deletes
+# before it logs, so a run piped through tee or less still cleans up after
+# Ctrl-C or a lost SSH session. At start the drill deletes the drill's
+# NetworkPolicies and probe pod in the browser namespace (by these names and
+# the skquad.io/drill-ephemeral label) when older than DRILL_MAX_RUNTIME
+# (default 1800 s, the CronJob's activeDeadlineSeconds), so a SIGKILLed run
+# cannot leave the path open beyond the next run. Read-only otherwise.
 #
 # Exit: 0 only if every check PASSes. Any FAIL = policy violation (system
 # finding) and is reported loudly, not hidden.
@@ -56,19 +91,100 @@ OPERATOR_DEPLOY="${OPERATOR_DEPLOY:-skquad-operator}"
 CLEANED=0
 SFX=""
 EXEC_OK_IDX=()
+# Per-agent gateway position (see the header). Fixed names: drill-cronjob.yaml
+# limits the sweep's delete to them by resourceNames.
+GWP_POD="${DRILL_PREFIX}-gwprobe"
+GWP_NP_IN="${DRILL_PREFIX}-gwprobe-in"
+GWP_NP_OUT="${DRILL_PREFIX}-gwprobe-out"
+GWP_RUN_SEL="${DRILL_EPHEMERAL_LABEL}=${DRILL_TS}"
+# 1 from just before this run's create until the object is deleted; reset
+# when the create is refused (Forbidden, AlreadyExists: the object is not
+# this run's, e.g. a concurrent run's, and must survive the teardown).
+GWP_NP_IN_MINE=0
+GWP_NP_OUT_MINE=0
+GWP_POD_ARMED=0
+
+# gwprobe_teardown — delete this run's drill policies, then its probe pod.
+# Policies first: they are the opening. The pod is deleted by this run's
+# label, never by name alone, so a concurrent run's probe pod survives. All
+# deletes run before any output: see cleanup.
+gwprobe_teardown() {
+  local -a nps=()
+  local np_rc=0 pod_done=0
+  [[ "$GWP_NP_IN_MINE" -eq 1 ]] && nps+=("$GWP_NP_IN")
+  [[ "$GWP_NP_OUT_MINE" -eq 1 ]] && nps+=("$GWP_NP_OUT")
+  if [[ "${#nps[@]}" -gt 0 ]]; then
+    kubectl -n "$BROWSER_NS" delete networkpolicy "${nps[@]}" --ignore-not-found >/dev/null 2>&1 || np_rc=$?
+    GWP_NP_IN_MINE=0; GWP_NP_OUT_MINE=0
+  fi
+  if [[ "$GWP_POD_ARMED" -eq 1 ]]; then
+    kubectl -n "$BROWSER_NS" delete pod -l "$GWP_RUN_SEL" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+    GWP_POD_ARMED=0; pod_done=1
+  fi
+  if [[ "${#nps[@]}" -gt 0 ]]; then
+    if [[ "$np_rc" -eq 0 ]]; then
+      log "cleanup: deleted drill NetworkPolicies ${nps[*]} in ${BROWSER_NS}"
+    else
+      err "could not delete drill NetworkPolicies ${nps[*]} in ${BROWSER_NS}: delete them by hand (the next drill run sweeps them after ${DRILL_MAX_RUNTIME}s)"
+    fi
+  fi
+  [[ "$pod_done" -eq 1 ]] && log "cleanup: deleted probe pod ${GWP_POD} (${GWP_RUN_SEL}) in ${BROWSER_NS}"
+  return 0
+}
 
 cleanup() {
   [[ "$CLEANED" -eq 1 ]] && return
   CLEANED=1
-  log "cleanup: deleting throwaway pods ${AGENT_POD} ${GUARD_POD} in ${SQUAD_NS}"
+  # A second signal must not cut the teardown short, and neither may a dead
+  # stdout: when the output is piped (| tee, | less), Ctrl-C or a lost SSH
+  # session kills the reader too, and the next log line would raise SIGPIPE
+  # and kill this shell before kubectl delete. Ignored, the write fails with
+  # EPIPE instead. The deletes also run before any output.
+  trap '' INT TERM HUP PIPE
+  gwprobe_teardown
   kubectl -n "$SQUAD_NS" delete pod "$AGENT_POD" "$GUARD_POD" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  log "cleanup: deleted throwaway pods ${AGENT_POD} ${GUARD_POD} in ${SQUAD_NS}"
 }
-trap cleanup EXIT INT TERM
+# INT/TERM/HUP exit, which runs the EXIT trap. (A plain `trap cleanup INT
+# TERM` would clean up and then carry on with the run.)
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# sweep_stale_drill_objects — delete the drill's NetworkPolicies and probe pod
+# (GWP_NP_IN, GWP_NP_OUT, GWP_POD) in the browser namespace when they carry
+# the drill-ephemeral label and are older than DRILL_MAX_RUNTIME: left by a
+# run that was killed before its trap ran (SIGKILL, node loss). Younger ones
+# may belong to a concurrent run and stay; other names are never touched.
+sweep_stale_drill_objects() {
+  local kind json names
+  local -a stale
+  for kind in networkpolicies pods; do
+    if [[ "$kind" == "networkpolicies" ]]; then names="${GWP_NP_IN} ${GWP_NP_OUT}"; else names="$GWP_POD"; fi
+    if ! json=$(kubectl -n "$BROWSER_NS" get "$kind" -l "$DRILL_EPHEMERAL_LABEL" -o json 2>/dev/null); then
+      log "stale sweep: cannot list drill ${kind} in ${BROWSER_NS} (RBAC?); skipped"
+      continue
+    fi
+    mapfile -t stale < <(jq -r --arg names "$names" --argjson max "$DRILL_MAX_RUNTIME" '
+      .items[] | .metadata.name as $n | select(any($names | split(" ")[]; . == $n))
+      | select((.metadata.creationTimestamp // "" | try fromdateiso8601 catch now) < (now - $max))
+      | $n' <<<"$json")
+    [[ "${#stale[@]}" -gt 0 ]] || continue
+    if kubectl -n "$BROWSER_NS" delete "$kind" "${stale[@]}" --ignore-not-found --wait=false >/dev/null 2>&1; then
+      record "$SUITE" "drill-stale-sweep[${kind}]" INFO "deleted ${kind} left in ${BROWSER_NS} by an earlier drill run that was killed (older than ${DRILL_MAX_RUNTIME}s): ${stale[*]}"
+    else
+      record "$SUITE" "drill-stale-sweep[${kind}]" FAIL "stale drill ${kind} in ${BROWSER_NS} could not be deleted: ${stale[*]}; a leftover drill NetworkPolicy keeps a path into the browser pods open, delete them by hand"
+    fi
+  done
+}
 
 # --- preflight ---------------------------------------------------------------
 if ! kubectl get ns "$SQUAD_NS" >/dev/null 2>&1; then
   err "squad namespace ${SQUAD_NS} not found (set SQUAD_NS=…)"; exit 2
 fi
+[[ "$DRILL_MAX_RUNTIME" =~ ^[0-9]+$ ]] || { err "DRILL_MAX_RUNTIME must be a number of seconds"; exit 2; }
+sweep_stale_drill_objects
 # S-375: shared mode has one browser-service pod; per-agent mode has one
 # per agent with a browser grant, at zero replicas while the agent is idle.
 # Every Running pod is checked (name, agent id, pod IP per index).
@@ -511,30 +627,33 @@ if [[ "$BROWSER_MODE" == "per-agent" ]]; then
   fi
 
   # (b) + (c) from the gateway position. Check names are
-  # "[<token/agent id A>-><pod agent id B>]". The browser ingress policy admits
-  # only pods in the release namespace labelled with the chart's
-  # selectorLabels (app.kubernetes.io/name, app.kubernetes.io/instance)
-  # and app.kubernetes.io/component=tool-gateway. A drill pod with those
-  # labels is not safe: the tool-gateway Service would route agent traffic
-  # to it once Ready, the CP's internal IP guard (selector
+  # "[<token/agent id A>-><pod agent id B>]". The browser ingress policy
+  # admits only tool-gateway pods (the chart's selectorLabels plus
+  # component=tool-gateway, in the release namespace). A drill pod with
+  # those labels is not safe: the tool-gateway Service would route agent
+  # traffic to it once Ready, the CP's internal IP guard (selector
   # component=tool-gateway) would admit it, and the gateway HPA would count
-  # it. So the drill only execs into a tool-gateway pod, and only when its
-  # image has curl (the distroless image does not). Tokens are read from
-  # the pods' Secrets into shell variables and reach curl only on stdin
-  # (-H @-), never in argv, env or a pod spec, and are never printed.
-  GW_CONTAINER="${GW_CONTAINER:-tool-gateway}"
-  GW_POD=$(kubectl -n "$SKQUAD_SYS_NS" get pods -l app.kubernetes.io/component=tool-gateway \
-    -o jsonpath='{range .items[?(@.status.phase=="Running")]}{.metadata.name}{"\n"}{end}' 2>/dev/null | head -n1)
+  # it. Exec into a tool-gateway pod does not work either (distroless, no
+  # curl). So the drill opens its own temporary path (see the header): two
+  # drill NetworkPolicies, then the probe pod; afterwards a negative control
+  # proves the drill policy was the only opening. Tokens are read from the
+  # pods' Secrets into shell variables and reach curl in the probe pod only
+  # on stdin (-H @-), never in argv, env or a pod spec, and are never
+  # printed. Nothing is created when the Secrets are unreadable (the
+  # CronJob): the checks could not run anyway.
   GW_WHY=""
-  if [[ "${#BP_NAMES[@]}" -eq 0 ]]; then
-    GW_WHY="no Running per-agent browser pod to test"
-  elif [[ "${#PA_IDS[@]}" -lt 2 ]]; then
-    GW_WHY="fewer than two per-agent browser Deployments: no second agent's token or id to test with"
-  elif [[ -z "$GW_POD" ]]; then
-    GW_WHY="no Running tool-gateway pod in ${SKQUAD_SYS_NS}"
-  elif ! kubectl -n "$SKQUAD_SYS_NS" exec "$GW_POD" -c "$GW_CONTAINER" -- curl --version >/dev/null 2>&1; then
-    GW_WHY="no gateway position: the tool-gateway image has no curl (distroless, or no pods/exec RBAC), and a drill pod with the gateway's labels would join the gateway Service and pass the CP's internal IP guard, so the drill does not create one. Covered by browser-service and gateway unit tests; see the runbook for a manual check"
+  NP_PORT=""
+  declare -A PA_SVC_IP=()
+  GWP_T_POD=""; GWP_T_IP=""; GWP_T_RC=""   # gwprobe_find_reachable's target pod
+  if [[ -n "$PA_DEPS_JSON" ]]; then
+    # The pods' container port named http (the operator sets it to
+    # SKQUAD_BROWSER_PORT, the chart's browserService.port): what a
+    # podSelector policy matches after the Service's DNAT.
+    NP_PORT=$(jq -r '[.items[].spec.template.spec.containers[]? | select(.name=="browser-service")
+                      | .ports[]? | select(.name=="http") | .containerPort] | unique
+                     | if length == 1 then .[0] else empty end' <<<"$PA_DEPS_JSON" 2>/dev/null)
   fi
+  [[ "$NP_PORT" =~ ^[0-9]+$ ]] || NP_PORT="$BROWSER_PORT"
 
   read_browser_token() { # read_browser_token <agent id> <out var name>; never prints the value
     local -n _rbt_out="$2"
@@ -545,21 +664,252 @@ if [[ "$BROWSER_MODE" == "per-agent" ]]; then
       | jq -r --arg k "$key" '.data[$k] // empty' | base64 -d 2>/dev/null) || _rbt_out=""
     [[ -n "$_rbt_out" ]]
   }
-  # gw_call <token var name> <method> <url> [json body] → GW_CODE, GW_BODY.
-  # The Authorization header goes to curl on stdin (-H @-); printf is a
-  # builtin, so the token is in no process's argv. GW_BODY is never
-  # recorded or printed (a 201 would carry a session token).
-  gw_call() {
-    local -n _gw_tok="$1"
-    local method="$2" url="$3" data="${4:-}" out
-    local args=(-sS --max-time 8 -X "$method" -H @- -w '\n%{http_code}')
+  # browser_secrets_readable — true when at least one per-agent token Secret
+  # can be read (prints nothing; the value stays in kubectl).
+  browser_secrets_readable() {
+    local id
+    for id in "${PA_IDS[@]}"; do
+      [[ "${PA_SECRET[$id]:--}" != "-" ]] || continue
+      kubectl -n "$BROWSER_NS" get secret "${PA_SECRET[$id]}" -o name >/dev/null 2>&1 && return 0
+    done
+    return 1
+  }
+
+  # gwprobe_create <what> <json> — kubectl create from stdin; sets GW_WHY and
+  # returns 1 on failure. Sets GWP_CREATE_NOT_MINE=1 when the API refused the
+  # request outright (Forbidden: RBAC or Pod Security; AlreadyExists: a
+  # concurrent run's object, or a killed run's that the sweep keeps until it
+  # is DRILL_MAX_RUNTIME old), so this run created nothing.
+  gwprobe_create() {
+    local out
+    GWP_CREATE_NOT_MINE=0
+    if out=$(printf '%s' "$2" | kubectl -n "$BROWSER_NS" create -f - 2>&1 >/dev/null); then
+      return 0
+    fi
+    out=$(printf '%s' "$out" | tr '\n' ' ' | head -c 240)
+    if [[ "$out" == *AlreadyExists* || "$out" == *"already exists"* ]]; then
+      GWP_CREATE_NOT_MINE=1
+      GW_WHY="the drill's ${1} already exists in ${BROWSER_NS} (a concurrent drill run, or a killed run's leftover younger than ${DRILL_MAX_RUNTIME}s that the next run sweeps); gateway-position checks skipped, the existing object left alone"
+      return 1
+    fi
+    [[ "$out" == *Forbidden* || "$out" == *forbidden* ]] && GWP_CREATE_NOT_MINE=1
+    GW_WHY="cannot create the drill's ${1} in ${BROWSER_NS} (${out:-no error text}); gateway-position checks skipped, drill objects deleted"
+    return 1
+  }
+
+  # gwprobe_reach <ip> — the probe pod's request to <ip>:NP_PORT/healthz, no
+  # token. Prints curl_in_pod's "<http code> <curl exit>"; exit 0 = answered.
+  gwprobe_reach() {
+    curl_in_pod "$BROWSER_NS" "$GWP_POD" "probe" -- --max-time 3 "http://${1}:${NP_PORT}/healthz" </dev/null
+  }
+  # gwprobe_find_reachable — sets GWP_T_POD/GWP_T_IP to the first per-agent
+  # browser pod that is Running now (read fresh: pods scale to zero and are
+  # replaced) and answers the probe pod at its IP:NP_PORT/healthz. Returns 0
+  # when one answers; 1 when none does (GWP_T_* = the last pod tried, empty
+  # when none is Running; GWP_T_RC its curl exit); 2 when the exec into the
+  # probe pod failed.
+  gwprobe_find_reachable() {
+    local n a ip res
+    GWP_T_POD=""; GWP_T_IP=""; GWP_T_RC=""
+    while IFS=$'\t' read -r n a ip; do
+      [[ -n "$n" && "$a" != "-" && "$ip" =~ ^[0-9a-fA-F.:]+$ ]] || continue
+      GWP_T_POD="$n"; GWP_T_IP="$ip"
+      res=$(gwprobe_reach "$ip"); GWP_T_RC="${res##* }"
+      [[ "$GWP_T_RC" == "0" ]] && return 0
+      exec_failed_rc "$GWP_T_RC" && return 2
+    done < <(browser_pods_tsv || true)
+    return 1
+  }
+  # gwprobe_wait_open — after Ready: the CNI programs the new pod's IP into
+  # the policies asynchronously. Poll (new attempts for up to 20 s) until
+  # the probe pod reaches a Running per-agent browser pod, so the token
+  # checks do not run into a not-yet-open path and turn into INFO.
+  gwprobe_wait_open() {
+    local start=$SECONDS r
+    while :; do
+      gwprobe_find_reachable; r=$?
+      [[ "$r" -eq 0 ]] && return 0
+      if [[ "$r" -eq 2 ]]; then
+        GW_WHY="exec into the probe pod ${BROWSER_NS}/${GWP_POD} failed (exit=${GWP_T_RC}); gateway-position checks skipped, drill objects deleted"
+        return 1
+      fi
+      (( SECONDS - start >= 20 )) && break
+      sleep 2
+    done
+    GW_WHY="the probe pod got no answer from a per-agent browser pod (${GWP_T_POD:-none Running}${GWP_T_IP:+ at http://${GWP_T_IP}:${NP_PORT}/healthz, curl exit=${GWP_T_RC}}) within 20 s through the drill NetworkPolicies (not enforced yet, or the CNI does not apply egress policies); gateway-position checks skipped, drill objects deleted"
+    return 1
+  }
+
+  # gwprobe_up — drill policies, then the probe pod; waits for it to be Ready
+  # and for the path to open (gwprobe_wait_open).
+  gwprobe_up() {
+    local labels np_in np_out pod st prio
+    labels=$(jq -nc --arg l "$DRILL_EPHEMERAL_LABEL" --arg ts "$DRILL_TS" \
+      '{($l): $ts, "app.kubernetes.io/managed-by": "skquad-security-drill", "app.kubernetes.io/component": "security-drill"}')
+    # Target pods: per-agent browser pods only. Peer: this run's drill pods
+    # only (a podSelector without namespaceSelector stays in this namespace).
+    np_in=$(jq -n --arg name "$GWP_NP_IN" --arg ns "$BROWSER_NS" --argjson labels "$labels" \
+      --arg ml "$BROWSER_MODE_LABEL" --arg l "$DRILL_EPHEMERAL_LABEL" --arg ts "$DRILL_TS" --argjson port "$NP_PORT" '
+      {apiVersion:"networking.k8s.io/v1", kind:"NetworkPolicy",
+       metadata:{name:$name, namespace:$ns, labels:$labels},
+       spec:{podSelector:{matchLabels:{"app.kubernetes.io/component":"browser-service", ($ml):"per-agent"}},
+             policyTypes:["Ingress"],
+             ingress:[{from:[{podSelector:{matchLabels:{($l):$ts}}}], ports:[{protocol:"TCP", port:$port}]}]}}')
+    np_out=$(jq -n --arg name "$GWP_NP_OUT" --arg ns "$BROWSER_NS" --argjson labels "$labels" \
+      --arg ml "$BROWSER_MODE_LABEL" --arg l "$DRILL_EPHEMERAL_LABEL" --arg ts "$DRILL_TS" --argjson port "$NP_PORT" '
+      {apiVersion:"networking.k8s.io/v1", kind:"NetworkPolicy",
+       metadata:{name:$name, namespace:$ns, labels:$labels},
+       spec:{podSelector:{matchLabels:{($l):$ts}},
+             policyTypes:["Egress"],
+             egress:[{to:[{podSelector:{matchLabels:{"app.kubernetes.io/component":"browser-service", ($ml):"per-agent"}}}],
+                      ports:[{protocol:"TCP", port:$port}]}]}}')
+    # The browser namespace enforces Pod Security "restricted". No
+    # ServiceAccount token, no env, no volumes; activeDeadlineSeconds stops
+    # the pod even if the drill dies (the sweep then deletes it). It takes
+    # one slot of the namespace's per-agent ResourceQuota while it runs, and
+    # gets the browser pods' PriorityClass (operator env, chart default when
+    # the operator Deployment is unreadable): -1 with preemptionPolicy Never,
+    # so it never preempts a browser pod on a full node.
+    if [[ -n "$OP_JSON" ]]; then prio="$(op_env SKQUAD_BROWSER_PRIORITY_CLASS)"; else prio="skquad-browser-low"; fi
+    pod=$(jq -n --arg name "$GWP_POD" --arg ns "$BROWSER_NS" --argjson labels "$labels" \
+      --arg img "$CURL_IMAGE" --argjson max "$DRILL_MAX_RUNTIME" --arg prio "$prio" '
+      {apiVersion:"v1", kind:"Pod",
+       metadata:{name:$name, namespace:$ns, labels:$labels},
+       spec:({automountServiceAccountToken:false, enableServiceLinks:false,
+             restartPolicy:"Never", terminationGracePeriodSeconds:1, activeDeadlineSeconds:$max,
+             securityContext:{runAsNonRoot:true, runAsUser:1000, runAsGroup:1000, seccompProfile:{type:"RuntimeDefault"}},
+             containers:[{name:"probe", image:$img, command:["sleep", ($max | tostring)],
+               resources:{requests:{cpu:"10m", memory:"16Mi"}, limits:{cpu:"100m", memory:"64Mi"}},
+               securityContext:{runAsNonRoot:true, allowPrivilegeEscalation:false, readOnlyRootFilesystem:true,
+                                capabilities:{drop:["ALL"]}, seccompProfile:{type:"RuntimeDefault"}}}]}
+             + (if $prio != "" then {priorityClassName:$prio} else {} end))}')
+
+    log "gateway position: creating drill NetworkPolicies ${GWP_NP_IN}, ${GWP_NP_OUT} (TCP ${NP_PORT}, ${GWP_RUN_SEL}) in ${BROWSER_NS}"
+    GWP_NP_IN_MINE=1
+    if ! gwprobe_create "NetworkPolicy ${GWP_NP_IN}" "$np_in"; then
+      [[ "$GWP_CREATE_NOT_MINE" -eq 1 ]] && GWP_NP_IN_MINE=0
+      return 1
+    fi
+    GWP_NP_OUT_MINE=1
+    if ! gwprobe_create "NetworkPolicy ${GWP_NP_OUT}" "$np_out"; then
+      [[ "$GWP_CREATE_NOT_MINE" -eq 1 ]] && GWP_NP_OUT_MINE=0
+      return 1
+    fi
+    log "gateway position: creating probe pod ${GWP_POD} (image ${CURL_IMAGE}${prio:+, priority class ${prio}}) in ${BROWSER_NS}"
+    GWP_POD_ARMED=1
+    if ! gwprobe_create "probe pod ${GWP_POD}" "$pod"; then
+      [[ "$GWP_CREATE_NOT_MINE" -eq 1 ]] && GWP_POD_ARMED=0
+      return 1
+    fi
+    # Poll instead of `kubectl wait`: it needs watch.
+    for _ in $(seq 1 45); do
+      st=$(kubectl -n "$BROWSER_NS" get pod "$GWP_POD" \
+        -o jsonpath='{.status.phase}/{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)
+      [[ "$st" == "Running/True" ]] && { gwprobe_wait_open; return; }
+      [[ "$st" == Failed/* || "$st" == Succeeded/* ]] && break
+      sleep 2
+    done
+    GW_WHY="probe pod ${BROWSER_NS}/${GWP_POD} did not become Ready (state: ${st:-unknown}; image pull, Pod Security or quota?); gateway-position checks skipped, drill objects deleted"
+    return 1
+  }
+
+  # probe_call <token var name> <method> <agent id> <pod ip> <path> [json body]
+  # → GW_CODE, GW_BODY. Goes to the agent's Service ClusterIP on the Service
+  # port (the gateway's path; curl --resolve keeps the gateway's host name
+  # without DNS), or to the pod IP on the container port when the Service
+  # cannot be read. The Authorization header goes to curl on stdin (-H @-);
+  # printf is a builtin, so the token is in no process's argv. GW_BODY is
+  # never recorded or printed (a 201 would carry a session token).
+  probe_call() {
+    local -n _pc_tok="$1"
+    local method="$2" id="$3" pod_ip="$4" path="$5" data="${6:-}" out host ip port
+    host="${PA_SVC[$id]:-${NAME_PREFIX}${id}}.${BROWSER_NS}.svc.cluster.local"
+    if [[ -z "${PA_SVC_IP[$id]+x}" ]]; then
+      ip=$(kubectl -n "$BROWSER_NS" get svc "${PA_SVC[$id]:-${NAME_PREFIX}${id}}" -o jsonpath='{.spec.clusterIP}' 2>/dev/null)
+      [[ "$ip" =~ ^[0-9a-fA-F.:]+$ ]] || ip=""
+      PA_SVC_IP[$id]="$ip"
+    fi
+    ip="${PA_SVC_IP[$id]}"; port="$BROWSER_PORT"
+    if [[ -z "$ip" ]]; then ip="$pod_ip"; port="$NP_PORT"; fi
+    local args=(-sS --max-time 8 -X "$method" -H @- -w '\n%{http_code}' --resolve "${host}:${port}:${ip}")
     [[ -n "$data" ]] && args+=(-H 'content-type: application/json' --data-raw "$data")
-    out=$(printf 'Authorization: Bearer %s\n' "$_gw_tok" \
-      | kubectl -n "$SKQUAD_SYS_NS" exec -i "$GW_POD" -c "$GW_CONTAINER" -- curl "${args[@]}" "$url" 2>/dev/null)
+    out=$(printf 'Authorization: Bearer %s\n' "$_pc_tok" \
+      | kubectl -n "$BROWSER_NS" exec -i "$GWP_POD" -c probe -- curl "${args[@]}" "http://${host}:${port}${path}" 2>/dev/null)
     GW_CODE=$(printf '%s' "$out" | tail -n 1)
     [[ "$GW_CODE" =~ ^[0-9]{3}$ ]] || GW_CODE=000
     GW_BODY=$(printf '%s' "$out" | sed '$d' | head -c 4000)
+    return 0
   }
+
+  # gwprobe_negative_control — prove the drill's ingress policy was the only
+  # opening. Positive control first: with the policy in place the probe pod
+  # must get an answer from a per-agent browser pod that is Running now, on
+  # the exact URL the control then uses (pod IP, container port, /healthz);
+  # otherwise a block afterwards would prove nothing (INFO). Then delete the
+  # ingress policy, keep the probe pod and its egress policy, and expect two
+  # blocked attempts in a row. NetworkPolicy changes take a moment to reach
+  # the nodes: new attempts start for up to 20 s, and a first blocked
+  # attempt always gets its confirming second one (a DROP costs the full
+  # --max-time). Last, the target pod must still be Running at the same IP:
+  # a pod that went away is also "blocked" (INFO, not PASS). Then delete the
+  # egress policy; the pod goes in the teardown.
+  gwprobe_negative_control() {
+    local check="browser-drill-netpol-closed" url res rc start blocked=0 last="" st r
+    gwprobe_find_reachable; r=$?
+    if [[ "$r" -eq 2 ]]; then
+      record "$SUITE" "$check" INFO "exec into the probe pod ${BROWSER_NS}/${GWP_POD} failed (exit=${GWP_T_RC}); negative control not run"
+      return
+    elif [[ -z "$GWP_T_POD" ]]; then
+      record "$SUITE" "$check" INFO "no per-agent browser pod is Running any more, so there is nothing to test the block against; negative control skipped"
+      return
+    elif [[ "$r" -ne 0 ]]; then
+      record "$SUITE" "$check" INFO "positive control failed: with ${GWP_NP_IN} in place no Running per-agent browser pod answers the probe pod (last: ${GWP_T_POD} at http://${GWP_T_IP}:${NP_PORT}/healthz, curl exit=${GWP_T_RC}), so a block after deleting it would prove nothing; negative control skipped"
+      return
+    fi
+    url="http://${GWP_T_IP}:${NP_PORT}/healthz"
+    if ! kubectl -n "$BROWSER_NS" delete networkpolicy "$GWP_NP_IN" >/dev/null 2>&1; then
+      record "$SUITE" "$check" FAIL "could not delete drill NetworkPolicy ${BROWSER_NS}/${GWP_NP_IN}: the drill's path into the browser pods may still be open (the trap retries; check by hand)"
+      return
+    fi
+    GWP_NP_IN_MINE=0
+    start=$SECONDS
+    while :; do
+      res=$(gwprobe_reach "$GWP_T_IP"); rc="${res##* }"; last="$res"
+      if exec_failed_rc "$rc"; then
+        record "$SUITE" "$check" INFO "exec into the probe pod ${BROWSER_NS}/${GWP_POD} failed (exit=${rc}); negative control not run"
+        return
+      elif [[ "$rc" != "0" ]]; then
+        blocked=$((blocked + 1))
+        [[ "$blocked" -ge 2 ]] && break
+      else
+        blocked=0
+      fi
+      (( blocked == 0 && SECONDS - start >= 20 )) && break
+      sleep 2
+    done
+    if [[ "$blocked" -ge 2 ]]; then
+      st=$(kubectl -n "$BROWSER_NS" get pod "$GWP_T_POD" -o jsonpath='{.status.phase}/{.status.podIP}' 2>/dev/null)
+      if [[ "$st" == "Running/${GWP_T_IP}" ]]; then
+        record "$SUITE" "$check" PASS "browser pod ${GWP_T_POD} answered the probe pod at ${url} with ${GWP_NP_IN} in place; after deleting it the probe pod gets nothing (curl exit=${rc}, $((SECONDS - start)) s) and the pod is still Running at that IP: the drill policy was the only opening, the default posture holds"
+      else
+        record "$SUITE" "$check" INFO "after deleting ${GWP_NP_IN} the probe pod gets nothing from ${url} (curl exit=${rc}), but browser pod ${GWP_T_POD} is no longer Running at ${GWP_T_IP} (now: ${st:-gone}): the block may be the pod going away; negative control inconclusive"
+      fi
+    else
+      record "$SUITE" "$check" FAIL "browser pod ${GWP_T_POD} still answers the probe pod at ${url} $((SECONDS - start)) s after ${GWP_NP_IN} was deleted (last: http=${last%% *} exit=${last##* }): another NetworkPolicy admits a non-gateway pod in ${BROWSER_NS} to the browser pods; list them with kubectl -n ${BROWSER_NS} get networkpolicy"
+    fi
+    kubectl -n "$BROWSER_NS" delete networkpolicy "$GWP_NP_OUT" --ignore-not-found >/dev/null 2>&1 \
+      && GWP_NP_OUT_MINE=0
+  }
+
+  if [[ "${#BP_NAMES[@]}" -eq 0 ]]; then
+    GW_WHY="no Running per-agent browser pod to test"
+  elif [[ "${#PA_IDS[@]}" -lt 2 ]]; then
+    GW_WHY="fewer than two per-agent browser Deployments: no second agent's token or id to test with"
+  elif ! browser_secrets_readable; then
+    GW_WHY="cannot read the browser token Secrets in ${BROWSER_NS} (no secrets get RBAC, as for the CronJob); no drill NetworkPolicy or probe pod created, auth checks skipped"
+  elif ! gwprobe_up; then
+    gwprobe_teardown
+  fi
 
   if [[ -n "$GW_WHY" ]]; then
     record "$SUITE" "browser-foreign-token-rejected" INFO "$GW_WHY"
@@ -568,7 +918,7 @@ if [[ "$BROWSER_MODE" == "per-agent" ]]; then
     TOK_A=""; TOK_B=""
     declare -A GW_DONE=()
     for bp_j in "${!BP_NAMES[@]}"; do
-      b_id="${BP_AGENTS[$bp_j]}"
+      b_id="${BP_AGENTS[$bp_j]}"; b_ip="${BP_IPS[$bp_j]}"
       [[ "$b_id" != "-" && -z "${GW_DONE[$b_id]+x}" ]] || continue
       GW_DONE[$b_id]=1
       # A: the next per-agent Deployment's agent (its pod may be asleep;
@@ -597,12 +947,12 @@ if [[ "$BROWSER_MODE" == "per-agent" ]]; then
         record "$SUITE" "browser-token-distinct${pair}" FAIL "Secrets ${PA_SECRET[$a_id]} and ${PA_SECRET[$b_id]} hold the same token: per-pod tokens must differ per agent (§4)"
       fi
       # (b) positive control with B's own token, then A's token.
-      gw_call TOK_B GET "$(svc_url "$b_id" /v1/sessions)"; ctrl="$GW_CODE"
-      gw_call TOK_A GET "$(svc_url "$b_id" /v1/sessions)"; neg="$GW_CODE"
+      probe_call TOK_B GET "$b_id" "$b_ip" /v1/sessions; ctrl="$GW_CODE"
+      probe_call TOK_A GET "$b_id" "$b_ip" /v1/sessions; neg="$GW_CODE"
       if [[ "$ctrl" == "200" ]]; then
         record "$SUITE" "browser-own-token-accepted[${b_id}]" PASS "GET /v1/sessions with the pod's own token → 200 (positive control)"
       else
-        record "$SUITE" "browser-own-token-accepted[${b_id}]" INFO "GET /v1/sessions with the pod's own token → http=${ctrl} (expected 200: K rotation in progress, pod not ready, or gateway egress blocked)"
+        record "$SUITE" "browser-own-token-accepted[${b_id}]" INFO "GET /v1/sessions with the pod's own token → http=${ctrl} (expected 200: K rotation in progress, pod not ready, or the drill NetworkPolicy not yet in force)"
       fi
       if [[ "$neg" == "401" && "$ctrl" == "200" ]]; then
         record "$SUITE" "browser-foreign-token-rejected${pair}" PASS "the second agent's pod refuses the first agent's token: GET /v1/sessions → 401; its own token → 200"
@@ -625,14 +975,14 @@ if [[ "$BROWSER_MODE" == "per-agent" ]]; then
       else
         task_id="00000000-0000-4000-8000-$(printf '%012d' "$DRILL_TS" | tail -c 12)"
         body=$(jq -nc --arg a "$a_id" --arg t "$task_id" '{agent_id:$a, task_id:$t, resource_id:"00000000-0000-0000-0000-000000000000"}')
-        gw_call TOK_B POST "$(svc_url "$b_id" /v1/sessions)" "$body"
+        probe_call TOK_B POST "$b_id" "$b_ip" /v1/sessions "$body"
         if [[ "$GW_CODE" == "403" && "$GW_BODY" == *agent_mismatch* ]]; then
           record "$SUITE" "browser-agent-pinning${pair}" PASS "POST /v1/sessions for the first agent, with the second agent's pod and its own token → 403 agent_mismatch"
         elif [[ "$GW_CODE" =~ ^2 ]]; then
           sid=$(sed -n 's/.*"session_id" *: *"\([A-Za-z0-9_]*\)".*/\1/p' <<<"$GW_BODY" | head -n1)
           cleanup_note="no session id in the response"
           if [[ -n "$sid" ]]; then
-            gw_call TOK_B DELETE "$(svc_url "$b_id" "/v1/sessions/${sid}")"
+            probe_call TOK_B DELETE "$b_id" "$b_ip" "/v1/sessions/${sid}"
             cleanup_note="drill session deleted (http=${GW_CODE})"
           fi
           record "$SUITE" "browser-agent-pinning${pair}" FAIL "the second agent's pod CREATED a session for the first agent (http 2xx): BROWSER_AGENT_ID pinning is not enforced (image predates S-375 PR #429?); ${cleanup_note}"
@@ -643,6 +993,8 @@ if [[ "$BROWSER_MODE" == "per-agent" ]]; then
       GW_BODY=""
     done
     TOK_A=""; TOK_B=""; unset TOK_A TOK_B
+    gwprobe_negative_control
+    gwprobe_teardown
   fi
 
   # (d) chat reset replaces the pod: the operator copies Agent

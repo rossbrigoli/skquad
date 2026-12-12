@@ -25,6 +25,14 @@ BROWSER_NS="${BROWSER_NS:-skquad-browser}"
 # so they inherit the SAME network policy as real agent runtime pods.
 SQUAD_NS="${SQUAD_NS:-squad-test-squad-6d9ed084}"
 CURL_IMAGE="${CURL_IMAGE:-curlimages/curl:8.10.1}"
+# S-375: drill-owned objects in the browser namespace (bypass_suite.sh's
+# gateway position) are named skquad-drill-* and labelled
+# skquad.io/drill-ephemeral=<DRILL_TS>. A run never lasts longer than
+# DRILL_MAX_RUNTIME seconds (the CronJob's activeDeadlineSeconds); older
+# drill objects are leftovers of a killed run and are swept at start.
+# shellcheck disable=SC2034  # used by bypass_suite.sh
+DRILL_EPHEMERAL_LABEL="skquad.io/drill-ephemeral"
+DRILL_MAX_RUNTIME="${DRILL_MAX_RUNTIME:-1800}"
 
 FAIL_COUNT=0
 PASS_COUNT=0

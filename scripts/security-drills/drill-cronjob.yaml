@@ -41,11 +41,34 @@
 #       orphan-log check runs only after a successful exec anyway.
 #     - secrets in skquad-browser: each holds one agent's browser token.
 #       The gateway-position token checks (pod B refuses pod A's token;
-#       pod B refuses a session for agent A) then report INFO. They need
-#       the gateway position anyway, which the drill only has when the
-#       tool-gateway image has curl (the distroless image does not).
+#       pod B refuses a session for agent A) then report INFO, and the drill
+#       creates no NetworkPolicy and no probe pod (it checks Secret access
+#       first).
 #     - pods/exec in skquad-system: it would reach the api-server, postgres
 #       and the gateway, which hold the platform's credentials.
+#     - pods or networkpolicies create, and pods/exec, in skquad-browser
+#       (S-375 gateway position: two drill NetworkPolicies and the probe
+#       pod skquad-drill-gwprobe; see bypass_suite.sh's header). RBAC cannot
+#       limit create by name. pods create would let this ServiceAccount
+#       start a pod that mounts any browser Secret (then exec into it, the
+#       probe pod's name included), or a pod carrying a per-agent browser
+#       pod's labels that joins that agent's Service and receives its
+#       gateway calls and token. networkpolicies create (with delete) would
+#       let it open any path into or out of the browser pods. The drill
+#       needs these verbs only with Secret read, which the CronJob lacks:
+#       it would never use them. The admin run has them (and Secret read)
+#       from the operator's own kubeconfig. Do not grant them to a
+#       scheduled identity without a new review.
+#   skquad-browser : skquad-drill-sweep (the start-of-run sweep of drill
+#                    objects a killed admin run left behind)
+#                  + networkpolicies list, and get/delete on resourceNames
+#                    skquad-drill-gwprobe-in / -out only (the names are
+#                    fixed for this; the run's timestamp is only in the
+#                    skquad.io/drill-ephemeral label)
+#                  + pods delete on resourceNames skquad-drill-gwprobe only
+#                    (get/list: skquad-drill-inventory above)
+#     It cannot delete or create any other NetworkPolicy (the browser
+#     default-deny and egress policies stay out of reach) or pod.
 #   squad drill ns : pods create/delete/get/list/wait (throwaway agent-position pod)
 #                  + pods/portforward        (revocation harness, if enabled)
 # NOTE: squad namespaces are dynamic (one per squad). The example binds the
@@ -94,6 +117,26 @@ rules:
     resources: ["deployments"]
     verbs: ["get", "list"]
 ---
+# S-375: the stale sweep of the drill's gateway-position objects only. No
+# create and no pods/exec: see the RBAC notes above.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: skquad-drill-sweep
+  namespace: skquad-browser
+rules:
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["list"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    resourceNames: ["skquad-drill-gwprobe-in", "skquad-drill-gwprobe-out"]
+    verbs: ["get", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    resourceNames: ["skquad-drill-gwprobe"]
+    verbs: ["delete"]
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -133,6 +176,20 @@ subjects:
 roleRef:
   kind: Role
   name: skquad-drill-inventory
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: skquad-drill-sweep
+  namespace: skquad-browser
+subjects:
+  - kind: ServiceAccount
+    name: skquad-drill
+    namespace: skquad-system
+roleRef:
+  kind: Role
+  name: skquad-drill-sweep
   apiGroup: rbac.authorization.k8s.io
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -187,11 +244,17 @@ spec:
               command: ["/bin/sh", "-c"]
               args:
                 - |
-                  set -e
                   export KUBECONFIG=""   # in-cluster SA config
                   cd /drills
-                  bash bypass_suite.sh; BYPASS=$?
-                  bash secret_probe.sh; PROBE=$?
+                  # This sh is PID 1 and gets the SIGTERM when the Job hits
+                  # activeDeadlineSeconds; pass it on so the running drill's
+                  # trap deletes its throwaway pods before the SIGKILL
+                  # (DRILL_MAX_RUNTIME below matches the deadline: drill
+                  # objects older than that are a killed run's and swept).
+                  child=0
+                  trap '[ "$child" -ne 0 ] && kill -TERM "$child" 2>/dev/null; wait "$child"; exit 143' TERM INT
+                  bash bypass_suite.sh & child=$!; wait "$child"; BYPASS=$?; child=0
+                  bash secret_probe.sh & child=$!; wait "$child"; PROBE=$?; child=0
                   echo "bypass=$BYPASS secret-probe=$PROBE"
                   # Non-zero on any FAIL so the failed job surfaces in alerts.
                   [ "$BYPASS" -eq 0 ] && [ "$PROBE" -eq 0 ]
@@ -200,6 +263,10 @@ spec:
                   value: "squad-test-squad-6d9ed084"
                 - name: RESULTS_FILE
                   value: "/tmp/results.json"
+                # = activeDeadlineSeconds: drill objects older than this are
+                # leftovers of a killed run and are swept at start.
+                - name: DRILL_MAX_RUNTIME
+                  value: "1800"
               volumeMounts:
                 - name: drills
                   mountPath: /drills
