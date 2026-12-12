@@ -1390,3 +1390,23 @@
     - it explains how to tighten it.
   - The 502-vs-401 oracle and the BROWSER_INTERNAL_TOKEN custody items are still open. #412 (S-367) keeps unknown-agent → 502.
 - **Next:** PR. This is docs only.
+
+## 2026-12-12 14:04 ACST — S-372: chart defaults no longer carry lab-specific peers; gateway CP URL default fixed (Claude Code)
+- **Objective:** shipped chart defaults included lab-only values. Also, the gateway's derived control-plane URL pointed at api-server `:8080`, but the Service exposes only `:80`, so on a fresh install the gateway could not reach the CP. The lab overrides `controlPlaneUrl` with an explicit ":8080 chart bug" comment.
+- **Files changed:**
+  - `charts/skquad/values.yaml`:
+    - `toolGateway.internalServiceEgress` defaults to `[]` (the kanbunny example is kept in a comment);
+    - `breakGlass.allowedCIDRs` defaults to `[]`;
+    - `gitopsService.githubOwner` and `githubRepo` default to `""`.
+  - Templates:
+    - the derived `SKQUAD_CP_BASE_URL` now has no port, so it uses the Service's port 80;
+    - `breakglass-configmap.yaml` fails the render when break-glass is enabled with no CIDRs (the CP would otherwise panic at startup) and no longer falls back to the lab CIDRs;
+    - the gitops configmap uses `required` for owner and repo.
+  - `tool-gateway/internal/config`: the `SKQUAD_CP_BASE_URL` default no longer has `:8080`; the test is updated.
+  - `docs/installation.md` and `docs/operator-runbook.md` updated.
+- **Verification:**
+  - `helm lint` passes. A default render has no kanbunny/sonarqube peers and the CP URL is `http://<release>-skquad-api-server.<ns>.svc.cluster.local`.
+  - `breakGlass.enabled=true` without CIDRs and `gitopsService.enabled=true` without owner both fail with clear messages.
+  - Rendering with the **lab values** (from k3s-cluster `apps/app-skquad.yaml`, read-only) is byte-identical before and after, so the lab does not change and k3s-cluster needs no edit.
+  - `go test ./internal/config` passes.
+- **Next:** PR and review. The lab's redundant overrides (controlPlaneUrl, internalServiceEgress) can stay.

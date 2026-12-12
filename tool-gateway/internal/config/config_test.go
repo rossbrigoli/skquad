@@ -44,7 +44,7 @@ func TestLoadDefaults(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, &Config{
 		Addr:                  ":8080",
-		CPBaseURL:             "http://skquad-api-server.skquad-system.svc.cluster.local:8080",
+		CPBaseURL:             "http://skquad-api-server.skquad-system.svc.cluster.local",
 		ProbeAgent:            "probe",
 		PolicyTTL:             30 * time.Second,
 		PolicyProbeGap:        10 * time.Second,
@@ -140,7 +140,7 @@ func TestLoadWhitespaceOnlyFallsBackToDefault(t *testing.T) {
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, ":8080", cfg.Addr)
-	require.Equal(t, "http://skquad-api-server.skquad-system.svc.cluster.local:8080", cfg.CPBaseURL)
+	require.Equal(t, "http://skquad-api-server.skquad-system.svc.cluster.local", cfg.CPBaseURL)
 	require.Equal(t, "probe", cfg.ProbeAgent)
 	require.True(t, cfg.Enabled)
 	require.Equal(t, 30*time.Second, cfg.PolicyTTL)

@@ -337,10 +337,10 @@ breakGlass:
   tokenTTL: 60m
   maxAttempts: 5
   window: 15m
-  # RFC1918 LAN + Tailscale CGNAT range.
-  allowedCIDRs:
-    - 192.168.68.0/24
-    - 100.64.0.0/10
+  # Source networks allowed to use break-glass, e.g. your admin LAN and
+  # the Tailscale CGNAT range (100.64.0.0/10). Empty by default (S-372);
+  # enabling break-glass with no CIDRs fails the chart render.
+  allowedCIDRs: []
   # SealedSecret name holding `password-hash` and `jwt-key`.
   secretName: skquad-breakglass
   # Only for local/dev. Leave empty under GitOps — put the values in the
@@ -621,18 +621,15 @@ toolGateway:
   # and the gateway gets a pod-selector egress rule per entry here
   # (matches post-DNAT podIP:targetPort, bypassing the service-CIDR
   # except). Same mechanism as the api-server / k8s-mcp peers above.
-  internalServiceEgress:
-    - name: kanbunny
-      namespace: kanbunny
-      podSelector:
-        app: kanbunny
-      port: 3500
-    - name: sonarqube
-      namespace: sonarqube
-      podSelector:
-        app: sonarqube
-        release: sonarqube
-      port: 9000
+  # Empty by default: these peers are specific to each installation (S-372).
+  # Example:
+  #   internalServiceEgress:
+  #     - name: kanbunny
+  #       namespace: kanbunny
+  #       podSelector:
+  #         app: kanbunny
+  #       port: 3500
+  internalServiceEgress: []
   resources:
     requests:
       cpu: "100m"
@@ -828,8 +825,9 @@ gitopsService:
   # Secret with key token = fine-grained PAT, k3s-cluster contents:write
   # ONLY. Provisioned out-of-band; never committed.
   githubTokenSecret: gitops-service-github-token
-  githubOwner: rossbrigoli
-  githubRepo: k3s-cluster
+  # Required when enabled (S-372: no installation-specific default).
+  githubOwner: ""
+  githubRepo: ""
   baseBranch: main
   limits:
     maxPerHourPerPrincipal: 20

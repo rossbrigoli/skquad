@@ -125,8 +125,8 @@ breakGlass:
   tokenTTL: 60m
   maxAttempts: 5
   window: 15m
-  allowedCIDRs:
-    - 192.168.68.0/24    # LAN
+  allowedCIDRs:           # required when enabled; no chart default
+    - 192.168.1.0/24     # your admin LAN
     - 100.64.0.0/10      # Tailscale CGNAT
   secretName: skquad-breakglass   # SealedSecret: password-hash + jwt-key
 ```
