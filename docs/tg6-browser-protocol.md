@@ -82,6 +82,7 @@ gateway driver; agents never see or supply it).
 - `tools/call` → MCP `CallToolResult`: `{"content":[{"type":"text","text":"…"}],"isError":bool}`.
 
 Errors (JSON-RPC level, not tool results):
+- `-32000 navigation_failed:<net::code>` — infrastructure failure during navigation (proxy down, DNS dead, broken network service). The gateway maps this unknown code to a plain tool error, so infra failures never masquerade as policy denials (S-383).
 - `-32001 session_invalid` — missing/unknown/expired/wrong-agent token.
 - `-32002 ceiling_exceeded` — navigation/policy violation (host denied, max_pages, size cap).
 - `-32003 browser_busy` — no instance available.

@@ -306,6 +306,36 @@ test('ceiling: deny_hosts blocks navigate with -32002', async () => {
   }
 });
 
+test('S-383: infra navigation failure → -32000 navigation_failed, not a ceiling', async () => {
+  const s = await stack(1);
+  try {
+    const { token } = await createSession(s.port);
+    const sess: any = s.store.getByToken(token);
+    sess.instance.contexts[0].gotoError = 'net::ERR_PROXY_CONNECTION_FAILED';
+    const r = await toolCall(s.port, 'browser.navigate', { session: token, url: 'http://93.184.216.34/' });
+    assert.equal(r.json.error.code, -32000, JSON.stringify(r.json));
+    assert.match(r.json.error.message, /navigation_failed:net::ERR_PROXY_CONNECTION_FAILED/);
+  } finally {
+    await s.close();
+  }
+});
+
+test('S-383: redirect into a denied host → -32002 ceiling (route abort mid-goto)', async () => {
+  const s = await stack(1);
+  try {
+    const { token } = await createSession(s.port, { deny_hosts: ['*.internal'] });
+    const sess: any = s.store.getByToken(token);
+    // Pre-check passes (93.184.216.34 allowed); the page redirects into a
+    // denied host, the route callback aborts mid-goto → policy ceiling.
+    sess.instance.contexts[0].gotoVia = 'http://db.internal/steal';
+    const r = await toolCall(s.port, 'browser.navigate', { session: token, url: 'http://93.184.216.34/' });
+    assert.equal(r.json.error.code, -32002, JSON.stringify(r.json));
+    assert.match(r.json.error.message, /ceiling_exceeded:navigation_aborted/);
+  } finally {
+    await s.close();
+  }
+});
+
 test('ceiling: deny_hosts blocks SUBRESOURCE via route callback', async () => {
   const s = await stack(1);
   try {
