@@ -249,6 +249,15 @@ the CR converges. This requires the API server service account to have Secret
 write/delete access for squad namespaces. Raw token material is not written to
 the outbox.
 
+Agent bearer tokens are verified only against the stored `credential_hash`
+(base64 SHA-256, constant-time compare), in both the API server and the tool
+gateway. Since S-362, an identity without a hash never authenticates. Earlier
+versions fell back to comparing the token with `credential_ref`, which is a
+Secret reference returned in API responses rather than a secret. Legacy
+identities created before hashing must be rotated
+(`POST /api/v1/agents/{agentID}/identity/rotate`); the API server logs
+`agent identity has no credential hash` when one is used.
+
 ---
 
 ## 10. Relationship to Other Components

@@ -1205,3 +1205,18 @@
 - **Files changed:** tool-gateway git driver (policy.go fold, pushgate.go new, driver.go gate wiring, drivers.go StreamResult.RefsRequested, httpapi audit refs_requested), control-plane egresspolicy (validate.go ceiling key+validation, subset.go grant-narrowing check), docs/tool-gateway.md §6.5, tests (pushgate_test.go new, CP validate/subset tests appended).
 - **Commands:** `go build ./... && go vet` both modules; `go test ./...` both modules — all green.
 - **Result:** unset = unrestricted (backward compatible); set = default-deny per ref; denial precedes credential resolution and upstream connection; gzip'd push bodies parsed via tee/replay byte-identical.
+
+## 2026-12-12 11:50 ACST — S-362 drop plaintext credential_ref fallback in agent auth (Claude Code)
+- **Objective:** close the S-362 finding from the 2026-12-12 repo review. `matchesAgentCredential` fell back to comparing the bearer token with `credential_ref` when `credential_hash` was empty. `credential_ref` is a predictable Secret reference (`k8s://<ns>/agent-<id>-credential-<8 hex>`) returned in API responses, so any legacy unhashed identity could be impersonated by anyone who could read it.
+- **Files changed:**
+  - `control-plane/internal/httpapi/server.go`: an unhashed identity never matches. `authenticateAgent` logs `agent identity has no credential hash; rotate the agent identity`.
+  - `control-plane/internal/httpapi/agent_credential_s362_test.go` (new): a unit test plus an HTTP test showing a legacy row rejects both its credential_ref and its old token.
+  - `tool-gateway/internal/auth/agent.go`: comment now says the CP and the gateway behave the same.
+  - `docs/identity-security.md`: verification contract and rotation note.
+- **Commands:**
+  - Ran the new tests against the old server.go: both FAIL on the impersonation path. Against the fix: PASS.
+  - `go vet ./... && go test ./... -count=1` in control-plane and tool-gateway: green.
+- **Result:** fallback removed. Test env (Groot, read-only SQL): 12 identities, 0 without a hash, so no rotations needed there.
+- **Next:**
+  - Other deployments: run `SELECT count(*) FROM agent_identities WHERE credential_hash = ''` before upgrading, and rotate any rows it finds.
+  - Side finding: 7 pre-existing files under control-plane/internal/httpapi are not gofmt-clean and CI has no gofmt check. Track separately.
