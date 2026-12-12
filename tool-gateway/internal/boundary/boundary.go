@@ -1,6 +1,8 @@
 // Package boundary implements the fail-closed launch verification hook
-// (design §5.2, OpenShell-adopted). The gateway readiness gate requires a
-// positive fence-state confirmation before it serves traffic.
+// (design §5.2, OpenShell-adopted). The gateway readiness gate, and the
+// per-request gate on every tool dispatch route (S-364 follow-up), require
+// a positive fence-state confirmation before the gateway serves traffic.
+// Verify is called per request, so implementations must not do I/O in it.
 //
 // Verifiers:
 //   - ProbeVerifier ("probe", the default since S-364): proves the

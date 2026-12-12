@@ -103,6 +103,13 @@ func (s *Server) handleMCPEnumerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 0b. Boundary fence (see fenceApplied).
+	if !s.fenceApplied(r.Context()) {
+		emit("mcp", audit.DecisionDeny, http.StatusServiceUnavailable, errBoundaryUnconfirmed)
+		writeError(w, http.StatusServiceUnavailable, errBoundaryUnconfirmed, msgBoundaryUnconfirmed)
+		return
+	}
+
 	// 1. Internal auth (fail-closed): a configured secret is
 	//    required; constant-time compare; missing/invalid → 401.
 	expected := strings.TrimSpace(s.deps.InternalToken)

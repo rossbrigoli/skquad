@@ -581,20 +581,30 @@ toolGateway:
   policyTtl: "30s"
   policyTimeout: "5s"
   probeGap: "10s"
-  # Boundary verifier (S-364), gating /readyz:
+  # Boundary verifier (S-364), gating /readyz AND every tool dispatch
+  # (503 boundary_unconfirmed while unconfirmed):
   #   "probe"  = dial boundaryCanary, which the gateway NetworkPolicy must
   #              block; ready only after boundaryProbeRequired consecutive
-  #              blocked dials (timeout/refused/unreachable), not ready the
-  #              moment the canary answers. DNS failures are inconclusive.
+  #              blocked dials (timeout/refused/unreachable, depending on
+  #              the CNI), not ready the moment the canary answers. DNS
+  #              failures are inconclusive; with no conclusive result for
+  #              3 intervals + timeout the fence reads as unconfirmed.
   #              On a cluster WITHOUT NetworkPolicy enforcement the gateway
   #              stays NotReady: that is the intended fail-closed signal.
+  #              It proves enforcement on the canary path only, not that
+  #              clusterCIDRs is correct.
   #   "static" = report the fence applied without checking (opt-in for
   #              clusters without NetworkPolicy enforcement; logs a warning).
   #   "none"   = never ready (proves the gate blocks).
   boundaryVerifier: "probe"
   # Canary host:port. The Kubernetes API Service is always up and is never
   # an allowed gateway destination (service CIDR on 443 pre-DNAT,
-  # node-ip:6443 post-DNAT).
+  # node-ip:6443 post-DNAT). On managed clusters (GKE/AKS/EKS) the API
+  # endpoint may listen on 443 outside the cluster CIDRs, so the gateway's
+  # 0.0.0.0/0:443 rule admits it: set an in-cluster Service here instead
+  # (live endpoints, port 80/443, not an allowed peer) rather than "static".
+  # A custom canary Service must have live endpoints: one with none is
+  # REJECTed by kube-proxy and would falsely count as blocked.
   boundaryCanary: "kubernetes.default.svc:443"
   boundaryProbeInterval: "10s"
   boundaryProbeTimeout: "2s"

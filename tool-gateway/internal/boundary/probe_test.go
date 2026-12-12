@@ -1,9 +1,11 @@
 package boundary
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"strings"
@@ -233,6 +235,145 @@ func TestProbeStaleResultFailsClosed(t *testing.T) {
 	p.ProbeOnce(context.Background())
 	if !applied(p) {
 		t.Fatal("fresh blocked dial should restore the confirmed state")
+	}
+}
+
+// S-364 follow-up: inconclusive results must not keep a confirmed fence
+// fresh forever. Staleness is measured from the last conclusive result.
+func TestProbeLongInconclusiveRunFailsClosed(t *testing.T) {
+	for name, e := range map[string]error{"dns": errDNS, "other": errWeird} {
+		t.Run(name, func(t *testing.T) {
+			clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+			d := &scriptedDial{results: []error{errTimeout}}
+			p := newTestProbe(t, d, clk)
+			ctx := context.Background()
+			for i := 0; i < 3; i++ {
+				p.ProbeOnce(ctx)
+			}
+			if !applied(p) {
+				t.Fatal("setup: fence should be confirmed")
+			}
+
+			// Inconclusive probes every Interval. Within staleAfter of the
+			// last blocked dial the confirmed state holds.
+			d.set(e)
+			stale := p.staleAfter() // 3*10s + 1s = 31s
+			for elapsed := 10 * time.Second; elapsed <= stale; elapsed += 10 * time.Second {
+				clk.advance(10 * time.Second)
+				p.ProbeOnce(ctx)
+				if !applied(p) {
+					t.Fatalf("inconclusive %s after the last blocked dial (< staleAfter %s) must keep the fence confirmed", elapsed, stale)
+				}
+			}
+
+			// The next inconclusive probe lands past staleAfter: fail closed,
+			// even though every probe was fresh.
+			clk.advance(10 * time.Second)
+			p.ProbeOnce(ctx)
+			fs := p.Verify(ctx)
+			if fs.Applied {
+				t.Fatalf("40s of inconclusive results (> %s) must read as not applied: %+v", stale, fs)
+			}
+			for _, want := range []string{"inconclusive for 40s", "last error:", "fence unconfirmed"} {
+				if !strings.Contains(fs.Note, want) {
+					t.Fatalf("note %q should contain %q", fs.Note, want)
+				}
+			}
+			// The Run loop keeps the steady interval (no fast DNS hammering)
+			// and the state stays unconfirmed while inconclusive persists.
+			for i := 0; i < 5; i++ {
+				clk.advance(10 * time.Second)
+				p.ProbeOnce(ctx)
+				if applied(p) {
+					t.Fatal("a continuing inconclusive run must stay unconfirmed")
+				}
+			}
+
+			// A fence removed during the outage is caught by the first
+			// conclusive probe.
+			d.set(nil)
+			p.ProbeOnce(ctx)
+			if fs := p.Verify(ctx); fs.Applied || !strings.Contains(fs.Note, "REACHABLE") {
+				t.Fatalf("reachable canary after the outage must revoke: %+v", fs)
+			}
+
+			// A fresh blocked streak reconfirms.
+			d.set(errTimeout)
+			for i := 0; i < 3; i++ {
+				p.ProbeOnce(ctx)
+			}
+			if !applied(p) {
+				t.Fatal("3 fresh blocked dials must reconfirm")
+			}
+		})
+	}
+}
+
+func TestProbeInconclusiveThenBlockedRestores(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	d := &scriptedDial{results: []error{errTimeout}}
+	p := newTestProbe(t, d, clk)
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		p.ProbeOnce(ctx)
+	}
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	d.set(errDNS)
+	for i := 0; i < 5; i++ {
+		clk.advance(10 * time.Second)
+		p.ProbeOnce(ctx)
+	}
+	if applied(p) {
+		t.Fatal("50s inconclusive must be unconfirmed")
+	}
+	if n := strings.Count(logs.String(), "egress fence UNCONFIRMED"); n != 1 {
+		t.Fatalf("want exactly one UNCONFIRMED log for the episode, got %d:\n%s", n, logs.String())
+	}
+	// The fence is still there: one conclusive blocked dial refreshes the
+	// timestamp and the intact streak confirms again.
+	d.set(errTimeout)
+	p.ProbeOnce(ctx)
+	if fs := p.Verify(ctx); !fs.Applied || !strings.Contains(fs.Note, "blocked (timeout)") {
+		t.Fatalf("a blocked dial after the outage should restore: %+v", fs)
+	}
+	if !strings.Contains(logs.String(), "egress fence re-confirmed") {
+		t.Fatalf("the end of the UNCONFIRMED episode must be logged:\n%s", logs.String())
+	}
+	// Later blocked dials don't repeat it.
+	p.ProbeOnce(ctx)
+	if n := strings.Count(logs.String(), "re-confirmed"); n != 1 {
+		t.Fatalf("re-confirmed should be logged once, got %d", n)
+	}
+}
+
+func TestProbeStalledLoopNote(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	d := &scriptedDial{results: []error{errTimeout, errTimeout, errTimeout, errDNS}}
+	p := newTestProbe(t, d, clk)
+	for i := 0; i < 4; i++ {
+		p.ProbeOnce(context.Background())
+	}
+	// The latest probe was inconclusive, but the loop then stalled: the
+	// note must blame the stall, not the canary.
+	clk.advance(time.Minute)
+	fs := p.Verify(context.Background())
+	if fs.Applied || !strings.Contains(fs.Note, "last conclusive probe 1m0s ago") {
+		t.Fatalf("stalled loop: %+v", fs)
+	}
+}
+
+// Verify is called on every tool dispatch, so it must never dial.
+func TestProbeVerifyNeverDials(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	d := &scriptedDial{results: []error{errTimeout}}
+	p := newTestProbe(t, d, clk)
+	for i := 0; i < 100; i++ {
+		_ = p.Verify(context.Background())
+	}
+	if d.calls != 0 {
+		t.Fatalf("Verify dialled %d times", d.calls)
 	}
 }
 
