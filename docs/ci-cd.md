@@ -33,13 +33,30 @@ see [deploy verification](deploy-verification.md) and `scripts/deploycheck.sh`
 | Job | Checks |
 |-----|--------|
 | Versioning | unit tests for the release-version computation (`major.minor.build`) and a `version.json` load check |
-| Control plane | `go vet ./...` and `go test ./...` in `control-plane/` |
-| Operator | `go vet ./...` and `go test ./...` in `operator/` |
-| Agent runtime | installs the Python package, runs `unittest`, and compiles runtime/test modules |
+| Scripts (python helpers) | unit tests for `scripts/*.py`, coverage gate 90% |
+| Go version sync | `.go-version` matches every `go.mod`, Dockerfile and `setup-go` pin |
+| Runner Go drift guard | self-hosted runner Go toolchain matches `.go-version` (self-hosted runner only) |
+| Control plane | `go vet` and `go test` in `control-plane/`, with the Postgres store tests against a pgvector service, coverage gate 62% |
+| Shared library | `go vet` and `go test` in `shared/` |
+| Tool gateway | `go vet` and `go test` in `tool-gateway/`, coverage gate 78% |
+| Terminal service | `go vet` and `go test` in `terminal-service/`, coverage gate 68% |
+| Browser proxy | `go vet` and `go test` in `browser-proxy/`, coverage gate 74% |
+| Browser service | `npm ci`, TypeScript build and `node --test` in `browser-service/` |
+| Gitops service | `go vet` and `go test` in `gitops-service/` (retired component, kept as a reference) |
+| K8s MCP server | `go vet` and `go test` in `k8s-mcp/`, coverage gate 70%, image build |
+| Operator | `go vet` and `go test` in `operator/`, coverage gate 78% |
+| Agent runtime | installs the Python package, runs the tests with coverage (gate 80%), and compiles runtime/test modules |
 | LLM gateway | validates Python project metadata/config, builds the gateway image, imports the Skquad LiteLLM callback inside the image, checks generated Prisma client artifacts against Postgres, and smoke-tests LiteLLM readiness against Postgres |
-| Integration smoke | runs representative cross-component API, outbox, operator, runtime, and Helm contract checks from `tests/integration` |
+| Integration smoke | representative cross-component API, outbox, operator, runtime and Helm contract checks from `tests/integration` |
 | Helm chart | `helm lint`, default chart render, and provider-configured gateway render |
-| Web | deterministic `npm ci` and `next build` |
+| Web | deterministic `npm ci`, tests with coverage, and `next build` |
+| Security — SonarQube | SonarQube analysis and a Critical/High severity gate that **fails the job** (self-hosted runner; skipped for Dependabot) |
+| Security — SCA | `govulncheck` (control-plane, operator, shared, tool-gateway, browser-proxy, terminal-service), `pip-audit` (agent-runtime, llm-gateway) and `npm audit` (web, high and above) on the self-hosted runner |
+| Security — SAST (gosec) | `gosec` static analysis on the self-hosted runner |
+
+Every Go module and the browser service has its own test job (S-363). Before
+S-363, `terminal-service`, `browser-proxy` and `browser-service` were only
+covered by vulnerability scanning.
 
 ## Current Boundaries
 
