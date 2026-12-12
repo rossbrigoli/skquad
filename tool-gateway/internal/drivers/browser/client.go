@@ -136,6 +136,11 @@ func (c *serviceClient) createSession(binding map[string]any) (*sessionResponse,
 		}
 		return nil, fmt.Errorf("browser_failed: session create status %d", status)
 	}
+	if status == http.StatusUnauthorized {
+		// S-375: a per-agent pod still on the previous K answers 401;
+		// the driver retries once with the previous key.
+		return nil, errUnauthorized
+	}
 	if status != http.StatusCreated {
 		return nil, fmt.Errorf("browser_failed: session create status %d", status)
 	}

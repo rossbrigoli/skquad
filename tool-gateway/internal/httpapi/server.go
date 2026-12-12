@@ -28,6 +28,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -721,6 +722,18 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 		ConfirmationID: strings.TrimSpace(r.Header.Get(ConfirmationIDHeader)),
 	})
 	if err != nil {
+		// S-375: the agent's browser pod is not reachable yet (starting,
+		// scaled to zero, or quota-blocked). Retryable; the message does
+		// not promise the browser is coming.
+		var unavailable *drivers.UnavailableError
+		if errors.As(err, &unavailable) {
+			emit(audit.DecisionError, http.StatusServiceUnavailable, unavailable.Reason)
+			if secs := int(unavailable.RetryAfter / time.Second); secs > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(secs))
+			}
+			writeError(w, http.StatusServiceUnavailable, unavailable.Reason, "the agent's browser is not ready; retry shortly")
+			return
+		}
 		var denied *drivers.DeniedError
 		if errors.As(err, &denied) {
 			code := http.StatusForbidden

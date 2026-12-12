@@ -127,6 +127,26 @@ func main() {
 	}
 }
 
+// newBrowserDriver builds the TG-6 browser driver, in per-agent mode
+// when configured (S-375). An unusable per-agent config is logged (never
+// the key) and the driver denies browser calls instead of falling back
+// to the shared Service.
+func newBrowserDriver(cfg *config.Config) *browserdriver.Driver {
+	b := cfg.Browser
+	d := browserdriver.NewWithPerAgent(cfg.BrowserInternalToken, browserdriver.PerAgentConfig{
+		Enabled:     b.Enabled,
+		Namespace:   b.Namespace,
+		NamePrefix:  b.NamePrefix,
+		Port:        b.Port,
+		Key:         b.Key,
+		PreviousKey: b.PreviousKey,
+	})
+	if err := d.PerAgentError(); err != nil {
+		log.Printf("WARNING: per-agent browser routing disabled, browser calls are denied: %v", err)
+	}
+	return d
+}
+
 // buildDrivers assembles the driver registry. The TG-10 ssh driver is
 // registered only when the terminal-service URL + token are both
 // configured; otherwise ssh resource dispatch fails closed with
@@ -137,7 +157,7 @@ func buildDrivers(cfg *config.Config, em audit.Emitter, conf *confirmation.Clien
 		"web":     webdriver.New(),
 		"rest":    restdriver.New(creds),
 		"mcp":     mcpdriver.New(creds),
-		"browser": browserdriver.New(cfg.BrowserInternalToken),
+		"browser": newBrowserDriver(cfg),
 	}
 	if cfg.TerminalServiceURL != "" && cfg.TerminalServiceToken != "" {
 		d["ssh"] = sshdriver.New(cfg.TerminalServiceURL, cfg.TerminalServiceToken, em, conf, creds)
