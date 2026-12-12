@@ -129,6 +129,10 @@ func TestResourceNamesScopedTypesBypassCache(t *testing.T) {
 		&rbacv1.RoleBinding{},
 		&networkingv1.NetworkPolicy{},
 		&corev1.ResourceQuota{},
+		// S-375: browser Services and Pods are only readable in the
+		// browser namespace.
+		&corev1.Service{},
+		&corev1.Pod{},
 	}
 	for _, obj := range required {
 		if !disabled[fmt.Sprintf("%T", obj)] {

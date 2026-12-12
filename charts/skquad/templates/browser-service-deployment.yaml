@@ -1,4 +1,4 @@
-{{- if .Values.browserService.enabled }}
+{{- if and .Values.browserService.enabled (not (include "skquad.browserPerAgent" .)) }}
 {{- /*
 TG-6 quarantine pod (docs/tg6-browser-protocol.md §4/§5/§7):
   * browser-service  — Playwright MCP + session API on :8090 (internal-token auth)

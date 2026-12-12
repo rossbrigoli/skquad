@@ -98,6 +98,13 @@ func managerOptions(cfg config) ctrl.Options {
 					// demand cluster-wide configmaps list/watch (forbidden by
 					// design — same posture as Secrets above).
 					&corev1.ConfigMap{},
+					// S-375: per-agent browser Services and Pods are read in
+					// the browser namespace only, where a namespaced Role
+					// grants get/list. A cached read would start a
+					// cluster-wide informer that can never sync and hang the
+					// single Agent worker (the 2026-09-24 incident again).
+					&corev1.Service{},
+					&corev1.Pod{},
 				},
 			},
 		},
@@ -142,10 +149,20 @@ func main() {
 		ctrl.Log.Error(err, "unable to create Squad controller")
 		os.Exit(1)
 	}
+	// S-375: per-agent browser pods. A bad or missing config disables
+	// per-agent create (fail closed) but keeps cleanup and the operator up.
+	browserCfg, browserErr := controller.BrowserConfigFromEnv(os.Getenv)
+	if browserErr != nil {
+		ctrl.Log.Error(browserErr, "per-agent browser pods unavailable", "namespace", browserCfg.Namespace)
+	} else if browserCfg.Enabled {
+		ctrl.Log.Info("per-agent browser pods enabled", "namespace", browserCfg.Namespace)
+	}
 	if err := (&controller.AgentReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorderFor("skquad-agent-controller"),
+		Browser:   browserCfg,
+		APIReader: mgr.GetAPIReader(),
+		Client:    mgr.GetClient(),
+		Scheme:    mgr.GetScheme(),
+		Recorder:  mgr.GetEventRecorderFor("skquad-agent-controller"),
 		// S-287: platform-configurable agent pod resources. The
 		// control-plane writes the admin's Settings → Platform choices
 		// into this ConfigMap; the operator reads it on every reconcile
@@ -164,6 +181,13 @@ func main() {
 	if err := mgr.Add(orphanPVCGCRunnable(mgr)); err != nil {
 		ctrl.Log.Error(err, "unable to add orphan workspace PVC GC runnable")
 		os.Exit(1)
+	}
+	// S-375: orphaned per-agent browser objects (leader-elected).
+	if browserCfg.Namespace != "" {
+		if err := mgr.Add(orphanBrowserGCRunnable(mgr, browserCfg)); err != nil {
+			ctrl.Log.Error(err, "unable to add orphan browser GC runnable")
+			os.Exit(1)
+		}
 	}
 
 	// S-212: GPU-aware embedder reconciliation. Polls cluster Nodes and
@@ -215,6 +239,35 @@ const envAPIServerServiceAccount = "SKQUAD_API_SERVER_SERVICE_ACCOUNT_NAME"
 
 // orphanPVCGCRunnable builds the S-139 manager runnable: one sweep at
 // startup, then a fixed-interval sweep until the context ends.
+// orphanBrowserGCRunnable sweeps per-agent browser objects whose Agent is
+// gone, at start and every 15 minutes.
+func orphanBrowserGCRunnable(mgr manager.Manager, cfg controller.BrowserConfig) manager.Runnable {
+	gc := &controller.OrphanBrowserGC{Client: mgr.GetClient(), Namespace: cfg.Namespace, NamePrefix: cfg.NamePrefix}
+	return manager.RunnableFunc(func(ctx context.Context) error {
+		sweep := func() {
+			removed, err := gc.Sweep(ctx)
+			if err != nil {
+				ctrl.Log.Error(err, "orphan browser sweep failed")
+				return
+			}
+			if removed > 0 {
+				ctrl.Log.Info("orphan browser sweep removed per-agent browser objects", "sets", removed)
+			}
+		}
+		sweep()
+		ticker := time.NewTicker(15 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-ticker.C:
+				sweep()
+			}
+		}
+	})
+}
+
 func orphanPVCGCRunnable(mgr manager.Manager) manager.Runnable {
 	gc := &controller.OrphanPVCGC{
 		Client:   mgr.GetClient(),
