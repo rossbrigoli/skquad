@@ -8,6 +8,7 @@ interface FakeP {
   state?: string; // default S
   threads?: number; // default 1
   cmdline?: string[];
+  exe?: string; // /proc/<pid>/exe target (S-383 crashpad exemption)
   stopped?: boolean;
 }
 
@@ -34,6 +35,12 @@ function fakeProc(
       if (m[2] === 'cmdline') return (e.cmdline ?? [e.name]).join('\0') + '\0';
       const state = e.stopped ? 'T (stopped)' : `${e.state ?? 'S'} (x)`;
       return `Name:\t${e.name}\nState:\t${state}\nPPid:\t${e.ppid}\nThreads:\t${e.threads ?? 1}\n`;
+    },
+    readlink: (p) => {
+      const m = /\/proc\/(\d+)\/exe/.exec(p)!;
+      const e = procs[Number(m[1])];
+      if (!e || !e.exe) throw new Error('ENOENT');
+      return e.exe;
     },
     signal: (pid, sig) => {
       const e = procs[pid];
@@ -65,16 +72,30 @@ test('S-375: reaper kills every orphan and spares Node, its descendants and exec
     301: { ppid: 300, name: 'sh' }, // and its child
     302: { ppid: 301, name: 'nc' }, // and grandchild
     310: { ppid: 1, name: 'chrome_crashpad' }, // a name is no excuse
+    311: { ppid: 1, name: 'chrome_crashpad', exe: '/opt/chrome/chrome_crashpad_handler' }, // the real handler: exempt
     400: { ppid: 0, name: 'sh' }, // kubectl exec: no parent in the pod
     401: { ppid: 400, name: 'cat' }, // child of the exec
   };
   const { fs, killed } = fakeProc(procs);
-  const r = reapOrphans(2, fs);
+  const r = reapOrphans(2, fs, '/opt/chrome/chrome_crashpad_handler');
   assert.deepEqual(sorted(killed), [300, 301, 302, 310]);
   assert.equal(r.killed, 4);
   assert.equal(r.comms.length, 4);
   assert.ok(r.comms.includes('chrome_crashpad'), 'every orphan is reported');
-  for (const pid of [1, 2, 13, 20, 21, 400, 401]) assert.ok(procs[pid], `pid ${pid} survives`);
+  for (const pid of [1, 2, 13, 20, 21, 311, 400, 401]) assert.ok(procs[pid], `pid ${pid} survives`);
+});
+
+test('S-383: crashpad exemption is by exe path, not name; strict when unresolvable', () => {
+  const procs: Record<number, FakeP> = {
+    1: { ppid: 0, name: 'tini' },
+    2: { ppid: 1, name: 'node' },
+    311: { ppid: 1, name: 'chrome_crashpad', exe: '/opt/chrome/chrome_crashpad_handler' },
+  };
+  // No exemption configured (handler path unresolvable): even the real
+  // handler binary run as a stray process is killed — strict by default.
+  const { fs, killed } = fakeProc(procs);
+  reapOrphans(2, fs, null);
+  assert.deepEqual(sorted(killed), [311]);
 });
 
 test('S-375: reaper freezes everything before killing, so a dying parent cannot hide a child', () => {

@@ -73,6 +73,14 @@ RUN node_bin="$(readlink -f "$(command -v node)")" \
 # forked renderers. Tested: pages render and screenshot normally, and a
 # same-uid process gets EACCES on /proc/<pid>/maps and /mem of the browser
 # and of its renderers.
+# S-383: chrome_crashpad_handler MUST stay (deleting it, or replacing it
+# with a no-op, makes Chromium FATAL-abort at launch: crashpad's
+# posix_spawn treats a missing/uncooperative handler as fatal). It is also
+# NOT flag-disableable: --disable-crashpad-for-testing aborts every network
+# request (the S-375 drill failure) and --disable-crash-reporter is ignored
+# by this build. The reaper therefore exempts the handler by exact
+# /proc/<pid>/exe path (reaper.ts crashpadExePath); it dies with its
+# browser via --monitor-self.
 RUN cd /ms-playwright/chromium-*/chrome-linux64 \
     && for f in chrome chrome_crashpad_handler; do chown root:root "$f" && chmod 0111 "$f"; done \
     && ls -l chrome chrome_crashpad_handler

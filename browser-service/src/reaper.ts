@@ -8,9 +8,16 @@
  *
  * Under tini, every legitimate process in the pod's PID namespace is one of:
  *   - PID 1 (tini) or Node itself;
- *   - a descendant of Node (Playwright spawns each Chromium as Node's child,
- *     and Chromium's crashpad handler, which would double-fork to PID 1, is
- *     disabled with --disable-crashpad-for-testing, see browser.ts);
+ *   - a descendant of Node (Playwright spawns each Chromium as Node's child);
+ *   - the Chromium crashpad handler: it double-forks to PID 1, so it is NOT
+ *     under Node, but it is exempted by exact exe-path match (see
+ *     crashpadExePath). The handler cannot be removed from the image (a
+ *     missing or replaced binary makes Chromium abort at launch, S-383) and
+ *     cannot be flag-disabled (--disable-crashpad-for-testing aborts every
+ *     network request; --disable-crash-reporter is ignored by this build).
+ *     It dies with its browser via --monitor-self, so it never outlives an
+ *     instance. Exemption is by /proc/<pid>/exe, not by name: a process
+ *     merely named chrome_crashpad is still an orphan and still killed.
  *   - a kubectl exec process or its descendant: those have no parent inside
  *     the namespace (PPid 0), so the drill's execs are left alone.
  * Anything else descends from PID 1 without passing through Node. It is an
@@ -45,6 +52,7 @@
  */
 
 import fs from 'node:fs';
+import path from 'node:path';
 
 export interface ReapResult {
   killed: number;
@@ -55,7 +63,29 @@ export interface ReapResult {
 export interface ProcFs {
   list(): string[];
   read(path: string): string;
+  readlink(path: string): string;
   signal(pid: number, sig: 'SIGSTOP' | 'SIGKILL'): void;
+}
+
+const realProc: ProcFs = {
+  list: () => fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x)),
+  read: (p) => fs.readFileSync(p, 'utf8'),
+  readlink: (p) => fs.readlinkSync(p),
+  signal: (pid, sig) => process.kill(pid, sig),
+};
+
+/**
+ * S-383: the crashpad handler that belongs to the bundled Chromium, resolved
+ * to the same real path /proc/<pid>/exe reports. Null when it cannot be
+ * resolved — then nothing is exempt and the reaper stays strict.
+ */
+export function crashpadExePath(env: NodeJS.ProcessEnv = process.env): string | null {
+  const exe = env.BROWSER_EXECUTABLE || 'chromium';
+  try {
+    return path.join(path.dirname(fs.realpathSync(exe)), 'chrome_crashpad_handler');
+  } catch {
+    return null;
+  }
 }
 
 export interface ProcInfo {
@@ -65,12 +95,6 @@ export interface ProcInfo {
   threads: number;
   comm: string;
 }
-
-const realProc: ProcFs = {
-  list: () => fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x)),
-  read: (p) => fs.readFileSync(p, 'utf8'),
-  signal: (pid, sig) => process.kill(pid, sig),
-};
 
 export function reaperEnabled(pid = process.pid, ppid = process.ppid): boolean {
   return pid !== 1 && ppid === 1;
@@ -172,8 +196,24 @@ export function freezeAndKill(
 }
 
 /** Kill every orphan (see the header) in the pod's PID namespace. */
-export function reapOrphans(self = process.pid, procfs: ProcFs = realProc): ReapResult {
-  const killed = freezeAndKill(procfs, (snap) => orphansOf(snap, self));
+export function reapOrphans(
+  self = process.pid,
+  procfs: ProcFs = realProc,
+  exemptExe: string | null = crashpadExePath(),
+): ReapResult {
+  const killed = freezeAndKill(procfs, (snap) => {
+    const out = orphansOf(snap, self);
+    if (exemptExe) {
+      for (const pid of [...out]) {
+        try {
+          if (procfs.readlink(`/proc/${pid}/exe`) === exemptExe) out.delete(pid);
+        } catch {
+          /* exited, or exe unreadable: stays an orphan */
+        }
+      }
+    }
+    return out;
+  });
   return { killed: killed.length, comms: killed.map((p) => p.comm) };
 }
 

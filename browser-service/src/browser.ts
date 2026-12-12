@@ -106,11 +106,16 @@ export function chromiumEnv(
 }
 
 /**
- * S-375: no crashpad handler. It double-forks to PID 1, so with it running
- * the reaper (reaper.ts) could not treat every child of PID 1 as an orphan.
- * Crash reporting is off anyway.
+ * S-383: NO crashpad flag is passed — and none may be added back.
+ * `--disable-crashpad-for-testing` is a test-only switch: empirically it
+ * makes headless Chromium abort EVERY network request (net::ERR_ABORTED,
+ * no dials reach the proxy) while the renderer stays healthy. It was the
+ * root cause of the S-375 drill navigation failure. The handler also
+ * cannot be removed or faked in the image (Chromium FATAL-aborts at
+ * launch), and `--disable-crash-reporter` is ignored by this build — so
+ * the live handler is exempted in the reaper by exe-path match instead
+ * (see reaper.ts crashpadExePath and the Dockerfile notes).
  */
-export const CHROMIUM_NO_CRASHPAD = '--disable-crashpad-for-testing';
 
 /** S-375: the argument that marks an instance's browser process (see close()). */
 export function instanceTagArg(instanceDir: string): string {
@@ -169,7 +174,7 @@ export function chromiumLaunchOptions(
   env: Record<string, string>;
   timeout: number;
 } {
-  const args: string[] = [CHROMIUM_NO_CRASHPAD];
+  const args: string[] = [];
   if (tagArg) args.push(tagArg);
   const proxy = proxyUrl ?? DEFAULT_BROWSER_PROXY;
   if (proxy !== 'none') {
@@ -380,8 +385,16 @@ export class FakePage implements BrowserPageHandle {
 
   async goto(url: string): Promise<{ title: string }> {
     // Fire the context's route handlers exactly like Chromium would for a
-    // top-level navigation. If any handler aborts, navigation fails.
-    await this.ctx.fireRoute({ url, resourceType: 'document' });
+    // top-level navigation. gotoVia simulates a server-side redirect: the
+    // route sees the final URL, so a redirect into a denied host aborts
+    // mid-navigation. If any handler aborts, navigation fails with
+    // net::ERR_FAILED — like Chromium.
+    const routedUrl = this.ctx.gotoVia ?? url;
+    const result = await this.ctx.fireRoute({ url: routedUrl, resourceType: 'document' });
+    if (result === 'aborted') throw new Error(`page.goto: net::ERR_FAILED at ${routedUrl}`);
+    // S-383 test hook: simulate an infrastructure failure (proxy down, DNS
+    // dead, broken network service) after routing, as Chromium would hit it.
+    if (this.ctx.gotoError) throw new Error(`page.goto: ${this.ctx.gotoError} at ${url}`);
     return { title: `Fake: ${url}` };
   }
 
@@ -412,6 +425,10 @@ export class FakeContext implements BrowserContextHandle {
   closed = false;
   pages: FakePage[] = [];
   routeHandlers: RouteHandler[] = [];
+  /** S-383: when set, FakePage.goto throws it (see FakeOptions.gotoError). */
+  gotoError?: string;
+  /** S-383: route URL during goto (see FakeOptions.gotoVia). */
+  gotoVia?: string;
   /** How many requests were allowed vs aborted (observable in tests). */
   allowedCount = 0;
   abortedCount = 0;
@@ -457,6 +474,10 @@ export class FakeContext implements BrowserContextHandle {
 export interface FakeOptions {
   screenshotSize?: number;
   text?: string;
+  /** S-383: when set, goto() throws this message (simulated infra failure). */
+  gotoError?: string;
+  /** S-383: URL the route handler sees during goto (simulated redirect target). */
+  gotoVia?: string;
 }
 
 export class FakeBrowserInstance implements BrowserInstance {
@@ -466,11 +487,15 @@ export class FakeBrowserInstance implements BrowserInstance {
   contexts: FakeContext[] = [];
   screenshotSize: number;
   text: string;
+  gotoError?: string;
+  gotoVia?: string;
 
   constructor(id: string, opts: FakeOptions = {}) {
     this.id = id;
     this.screenshotSize = opts.screenshotSize ?? 1024;
     this.text = opts.text ?? 'fake visible page text';
+    this.gotoError = opts.gotoError;
+    this.gotoVia = opts.gotoVia;
   }
 
   async launch(): Promise<void> {
@@ -480,6 +505,8 @@ export class FakeBrowserInstance implements BrowserInstance {
   async newContext(): Promise<BrowserContextHandle> {
     if (!this.launched || this.closed) throw new Error('instance not usable');
     const ctx = new FakeContext(this.id);
+    ctx.gotoError = this.gotoError;
+    ctx.gotoVia = this.gotoVia;
     this.contexts.push(ctx);
     return ctx;
   }

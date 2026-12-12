@@ -6,7 +6,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CHROMIUM_NO_CRASHPAD,
   chromiumEnv,
   chromiumLaunchOptions,
   DEFAULT_BROWSER_PROXY,
@@ -40,7 +39,7 @@ test('BROWSER_PROXY env overrides the sidecar URL', () => {
 
 test("BROWSER_PROXY='none' disables the proxy (dev-only escape hatch)", () => {
   const opts = chromiumLaunchOptions('/usr/bin/chromium', 'none');
-  assert.deepEqual(opts.args, [CHROMIUM_NO_CRASHPAD]);
+  assert.deepEqual(opts.args, []);
 });
 
 test('BROWSER_PROXY env var is read when no explicit proxy passed', () => {
@@ -93,13 +92,18 @@ test('S-375: launch options always carry an explicit env (never inherit process.
   }
 });
 
-// ---------- S-375 step 2: crashpad off, instance tag, bounded close ----------
+// ---------- S-375 step 2: instance tag, bounded close; S-383: no crashpad flag ----------
 
-test('S-375: Chromium launches without crashpad and carries its instance tag', () => {
+test('S-375: Chromium carries its instance tag; S-383: no crashpad flag ever', () => {
   const tag = instanceTagArg('/tmp/inst-Xy12ab');
   assert.equal(tag, '--skquad-instance=inst-Xy12ab');
   const opts = chromiumLaunchOptions('/usr/bin/chromium', undefined, chromiumEnv('/tmp/inst-Xy12ab'), tag);
-  assert.ok(opts.args.includes('--disable-crashpad-for-testing'));
+  // S-383: --disable-crashpad-for-testing aborted EVERY network request in
+  // headless; crashpad is removed in the image instead. Never add it back.
+  assert.ok(
+    !opts.args.some((a) => a.includes('crashpad')),
+    `no crashpad switch may be launched, got: ${JSON.stringify(opts.args)}`,
+  );
   assert.ok(opts.args.includes(tag));
   assert.ok(opts.args.some((a) => a.startsWith('--proxy-server=')), 'proxy still set');
 });
