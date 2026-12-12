@@ -1304,3 +1304,21 @@
 - **Deploy safety:** the chart renders "true", "30s", "5s" and "10s", and the lab (`apps/app-skquad.yaml`) overrides only `controlPlaneUrl` (`http://skquad-api-server.skquad-system.svc.cluster.local:80`, valid). The current deploy keeps starting.
 - **Commands:** `go vet ./internal/config`, `go test ./... -count=1` (tool-gateway) and `helm lint charts/skquad` all pass.
 - **Next:** PR, CI, Sherlock review. S-364 (the boundary verifier) needs a design decision first: the real verifier would give the gateway Kubernetes API access and RBAC, so I'm consulting Sherlock.
+
+## 2026-12-12 13:43 ACST — S-364: tool-gateway proves its egress fence (probe verifier) (Claude Code)
+- **Objective:** the gateway's `/readyz` fence gate was a no-op. The chart default `static` verifier reported the fence applied without checking. Sherlock approved design A (probe, mirroring the agent netpol-guard) over B (a Kubernetes API read of the NetworkPolicy object, which proves only that it exists) and C (operator status in a ConfigMap).
+- **Files changed:**
+  - `tool-gateway/internal/boundary/probe.go` (new): `ProbeVerifier`.
+    - Dials the canary (default `kubernetes.default.svc:443`).
+    - Applied after 3 consecutive blocked dials (timeout, refused, host/net unreachable); revoked the moment the canary answers.
+    - DNS and unknown errors are inconclusive: no state change.
+    - Fast probing until confirmed, then every 10s. A result older than 3× the interval reads as unconfirmed. Shutdown cancellation is ignored.
+  - `boundary.go`: `NewVerifier(Options)` returns an error for an unknown kind. `static` logs a warning at most every 10 minutes. New `Runner` interface.
+  - `config.go`: default verifier `probe`; new `_BOUNDARY_CANARY`, `_PROBE_INTERVAL`, `_PROBE_TIMEOUT` and `_PROBE_REQUIRED`, strictly parsed.
+  - `cmd/gateway/main.go`: builds the verifier (fatal on error) and runs the probe loop. Also gofmt'd; its import order was already off.
+  - Chart: `values.yaml` (probe default plus the knobs) and `tool-gateway-deployment.yaml` (env).
+  - Docs: `docs/tool-gateway.md` "As built (S-364)" and two troubleshooting rows in `docs/installation.md`.
+- **Fence check (rendered chart):** gateway egress allows `0.0.0.0/0` only on 80/443, excluding `10.42.0.0/16` and `10.43.0.0/16`. The canary `10.43.0.1:443` is therefore blocked before DNAT, and `node-ip:6443` after it. Sherlock confirmed live enforcement (TG-9 drills).
+- **Rollout safety:** if the probe finds the canary reachable, the new pod stays NotReady and the RollingUpdate stalls with the old pod still serving. A fence lost later flips that pod NotReady (fail closed, intended).
+- **Commands:** `go vet ./...`, `go test ./...` (tool-gateway) and `go test -race ./internal/boundary -count=3` all pass. Coverage is 98.9% for boundary and 100% for config. `helm lint` passes, and `helm template` renders the env.
+- **Next:** PR, CI, adversarial review after 15:10, Sherlock review and deploy. After deploy, `/internal/verify-boundary` on the gateway pod should show "blocked (timeout)" with streak 3/3, and the pod should be Ready.

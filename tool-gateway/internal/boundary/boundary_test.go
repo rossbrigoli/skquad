@@ -90,47 +90,49 @@ func TestVerifiersIgnoreContextCancellation(t *testing.T) {
 }
 
 func TestNewVerifier(t *testing.T) {
-	cases := []struct {
-		name        string
-		kind        string
-		wantApplied bool
-		wantName    string
-	}{
-		{name: "static", kind: "static", wantApplied: true, wantName: "static"},
-		{name: "none", kind: "none", wantApplied: false, wantName: "none"},
-		// Anything other than exactly "none" falls through to the default
-		// branch, which is StaticVerifier (applied=true). config.Load
-		// rejects such values before they reach NewVerifier, but the
-		// function itself defaults OPEN, not closed.
-		{name: "empty defaults to static", kind: "", wantApplied: true, wantName: "static"},
-		{name: "unknown defaults to static", kind: "netpol", wantApplied: true, wantName: "static"},
-		{name: "case-sensitive NONE defaults to static", kind: "NONE", wantApplied: true, wantName: "static"},
-		{name: "padded none defaults to static", kind: " none ", wantApplied: true, wantName: "static"},
+	v, err := NewVerifier(Options{Kind: "static"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			v := NewVerifier(tc.kind)
-			if v == nil {
-				t.Fatal("NewVerifier must never return nil")
-			}
-			switch tc.wantName {
-			case "static":
-				if _, ok := v.(StaticVerifier); !ok {
-					t.Fatalf("kind %q: want StaticVerifier, got %T", tc.kind, v)
-				}
-			case "none":
-				if _, ok := v.(NoneVerifier); !ok {
-					t.Fatalf("kind %q: want NoneVerifier, got %T", tc.kind, v)
-				}
-			}
-			fs := v.Verify(context.Background())
-			if fs.Applied != tc.wantApplied {
-				t.Fatalf("kind %q: applied want %v, got %v", tc.kind, tc.wantApplied, fs.Applied)
-			}
-			if fs.Verifier != tc.wantName {
-				t.Fatalf("kind %q: verifier want %q, got %q", tc.kind, tc.wantName, fs.Verifier)
-			}
-		})
+	if _, ok := v.(StaticVerifier); !ok {
+		t.Fatalf("static: got %T", v)
+	}
+	v, err = NewVerifier(Options{Kind: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := v.(NoneVerifier); !ok {
+		t.Fatalf("none: got %T", v)
+	}
+	v, err = NewVerifier(Options{Kind: "probe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pv, ok := v.(*ProbeVerifier)
+	if !ok {
+		t.Fatalf("probe: got %T", v)
+	}
+	if _, ok := v.(Runner); !ok {
+		t.Fatal("probe verifier must implement Runner")
+	}
+	if pv.canary != DefaultProbeCanary || pv.requiredBlocked != DefaultProbeRequiredBlocked {
+		t.Fatalf("probe defaults not applied: %+v", pv)
+	}
+	if fs := v.Verify(context.Background()); fs.Applied {
+		t.Fatal("probe verifier must not report applied before any probe")
+	}
+
+	// S-364: anything unknown is an error, never a verifier that reports
+	// the fence applied.
+	for _, kind := range []string{"", "netpol", "NONE", " none ", "Static", "probe "} {
+		v, err := NewVerifier(Options{Kind: kind})
+		if err == nil || v != nil {
+			t.Fatalf("kind %q: want error and nil verifier, got %T, %v", kind, v, err)
+		}
+	}
+	// A bad probe setting surfaces as an error too.
+	if _, err := NewVerifier(Options{Kind: "probe", Probe: ProbeOptions{Canary: "no-port"}}); err == nil {
+		t.Fatal("probe with bad canary must error")
 	}
 }
 
@@ -172,7 +174,7 @@ func TestFenceStateJSON(t *testing.T) {
 
 func TestVerifiersConcurrentUse(t *testing.T) {
 	// The interface contract requires concurrency safety; run under -race.
-	verifiers := []Verifier{NewVerifier("static"), NewVerifier("none")}
+	verifiers := []Verifier{StaticVerifier{}, NoneVerifier{}}
 	var wg sync.WaitGroup
 	for i := 0; i < 32; i++ {
 		for _, v := range verifiers {

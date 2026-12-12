@@ -128,6 +128,19 @@ explicitly granted object — never an implicit hole.
   live before the agent container starts; the gateway refuses traffic for
   unconfirmed generations. (OpenShell holds launch until the supervisor
   confirms the boundary — same property, adapted to our netpol topology.)
+  > **As built (S-364):** the gateway's own `/readyz` requires a *proven*
+  > egress fence. The `probe` verifier (chart default) dials a canary the
+  > gateway NetworkPolicy must block (`kubernetes.default.svc:443`).
+  > - **Confirm:** after 3 consecutive blocked dials (timeout, refused or
+  >   unreachable).
+  > - **Revoke:** the moment the canary answers.
+  > - **Inconclusive:** DNS errors change nothing.
+  > - **Re-check:** every 10s. A result older than 3 intervals reads as
+  >   unconfirmed.
+  >
+  > The `static` verifier reports the fence applied without checking. It is
+  > an explicit opt-in for clusters without NetworkPolicy enforcement and
+  > logs a warning. Unknown verifier names fail startup.
 - **Generation-bound tokens (adopted from OpenShell):** each agent run is a
   *generation*; agent credentials/JWTs are bound to
   `(agent_id, generation)` and are minted fresh on every restart — old

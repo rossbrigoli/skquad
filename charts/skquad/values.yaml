@@ -581,10 +581,24 @@ toolGateway:
   policyTtl: "30s"
   policyTimeout: "5s"
   probeGap: "10s"
-  # Boundary verifier: "static" = TG-1 placeholder (reports fence applied);
-  # "none" = never ready (used to prove the fail-closed gate). Real
-  # operator-verified hook replaces this in TG-2/TG-9.
-  boundaryVerifier: "static"
+  # Boundary verifier (S-364), gating /readyz:
+  #   "probe"  = dial boundaryCanary, which the gateway NetworkPolicy must
+  #              block; ready only after boundaryProbeRequired consecutive
+  #              blocked dials (timeout/refused/unreachable), not ready the
+  #              moment the canary answers. DNS failures are inconclusive.
+  #              On a cluster WITHOUT NetworkPolicy enforcement the gateway
+  #              stays NotReady: that is the intended fail-closed signal.
+  #   "static" = report the fence applied without checking (opt-in for
+  #              clusters without NetworkPolicy enforcement; logs a warning).
+  #   "none"   = never ready (proves the gate blocks).
+  boundaryVerifier: "probe"
+  # Canary host:port. The Kubernetes API Service is always up and is never
+  # an allowed gateway destination (service CIDR on 443 pre-DNAT,
+  # node-ip:6443 post-DNAT).
+  boundaryCanary: "kubernetes.default.svc:443"
+  boundaryProbeInterval: "10s"
+  boundaryProbeTimeout: "2s"
+  boundaryProbeRequired: 3
   # Pod/service CIDRs of the cluster. The gateway's public-egress rule
   # allows 0.0.0.0/0 on 80,443 EXCEPT these ranges, so cluster-internal
   # addresses are unreachable from the gateway except via the explicit

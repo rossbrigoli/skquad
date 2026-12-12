@@ -2,17 +2,22 @@
 // (design §5.2, OpenShell-adopted). The gateway readiness gate requires a
 // positive fence-state confirmation before it serves traffic.
 //
-// TG-1 ships the interface plus two stubs:
-//   - StaticVerifier: reports the fence as applied (placeholder so the
-//     gateway is deployable; the REAL cluster verification — operator
-//     proving the netpol is applied for the agent generation — lands with
-//     TG-2/TG-9 wiring and should replace this via configuration).
-//   - NoneVerifier: always reports not-applied (used to prove the gate
-//     actually blocks).
+// Verifiers:
+//   - ProbeVerifier ("probe", the default since S-364): proves the
+//     gateway's egress NetworkPolicy is enforced by dialling a canary the
+//     policy must block (see probe.go).
+//   - StaticVerifier ("static"): reports the fence as applied without
+//     checking. Explicit opt-in only, for clusters without NetworkPolicy
+//     enforcement; it logs a warning while in use.
+//   - NoneVerifier ("none"): always reports not applied (proves the gate
+//     blocks).
 package boundary
 
 import (
 	"context"
+	"fmt"
+	"log"
+	"sync/atomic"
 	"time"
 )
 
@@ -31,18 +36,27 @@ type Verifier interface {
 	Verify(ctx context.Context) FenceState
 }
 
-// StaticVerifier always reports applied — an explicit, configurable
-// placeholder. TODO(TG-2/TG-9): replace with a real hook that reads the
-// applied NetworkPolicy state (operator-written status configmap or the
-// K8s API) and fails closed when the fence is missing.
+// StaticVerifier always reports applied without checking anything. It
+// exists for clusters that do not enforce NetworkPolicy; choosing it
+// gives up the fence proof, so Verify logs a warning at most once per
+// staticWarnEvery.
 type StaticVerifier struct{}
 
+const staticWarnEvery = 10 * time.Minute
+
+// staticWarnedAt is the unix-nano time of the last static warning.
+var staticWarnedAt atomic.Int64
+
 func (StaticVerifier) Verify(context.Context) FenceState {
+	now := time.Now()
+	if last := staticWarnedAt.Load(); now.UnixNano()-last >= int64(staticWarnEvery) && staticWarnedAt.CompareAndSwap(last, now.UnixNano()) {
+		log.Printf("boundary: WARNING static verifier in use: egress fence NOT verified (set SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER=probe)")
+	}
 	return FenceState{
 		Applied:   true,
 		Verifier:  "static",
-		CheckedAt: time.Now().UTC().Format(time.RFC3339),
-		Note:      "TG-1 placeholder: static confirmation (real netpol-applied hook is TODO)",
+		CheckedAt: now.UTC().Format(time.RFC3339),
+		Note:      "placeholder: fence reported applied without verification (use the probe verifier)",
 	}
 }
 
@@ -58,12 +72,29 @@ func (NoneVerifier) Verify(context.Context) FenceState {
 	}
 }
 
-// NewVerifier maps the config value to an implementation.
-func NewVerifier(kind string) Verifier {
-	switch kind {
+// Options selects and configures a verifier.
+type Options struct {
+	Kind  string // "probe" | "static" | "none"
+	Probe ProbeOptions
+}
+
+// NewVerifier maps the configured kind to an implementation. An unknown
+// kind is an error (fail closed, S-364): it must never fall back to a
+// verifier that reports the fence applied.
+func NewVerifier(opts Options) (Verifier, error) {
+	switch opts.Kind {
+	case "probe":
+		return NewProbeVerifier(opts.Probe)
+	case "static":
+		return StaticVerifier{}, nil
 	case "none":
-		return NoneVerifier{}
+		return NoneVerifier{}, nil
 	default:
-		return StaticVerifier{}
+		return nil, fmt.Errorf("unknown boundary verifier %q (want probe, static or none)", opts.Kind)
 	}
+}
+
+// Runner is implemented by verifiers that need a background loop.
+type Runner interface {
+	Run(ctx context.Context)
 }

@@ -52,6 +52,14 @@ spec:
               value: {{ .Values.toolGateway.probeGap | quote }}
             - name: SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER
               value: {{ .Values.toolGateway.boundaryVerifier | quote }}
+            - name: SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY
+              value: {{ .Values.toolGateway.boundaryCanary | quote }}
+            - name: SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_INTERVAL
+              value: {{ .Values.toolGateway.boundaryProbeInterval | quote }}
+            - name: SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_TIMEOUT
+              value: {{ .Values.toolGateway.boundaryProbeTimeout | quote }}
+            - name: SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_REQUIRED
+              value: {{ .Values.toolGateway.boundaryProbeRequired | quote }}
             - name: SKQUAD_TOOL_GATEWAY_AUDIT_SINK
               value: "stdout"
             # TG-5: shared internal token for the CP→gateway MCP enumerate
