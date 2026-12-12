@@ -1596,3 +1596,33 @@
   - `docs/security-threat-model.md`: T14 drill bullet (drift 503, first lab run); §5 corrects "bypassing the proxy's SSRF host-denylist" (the proxy has no host list) and adds the `--no-sandbox` residual (S-375).
 - **Verification:** `bash -n` passes. A stub harness extracts sections 2–4 and runs them with fake kubectl/curl helpers in ten scenarios: the lab case (stale then good, a deleting CR skipped) PASSes with the INFO line; all-stale, no-CR, wrong token accepted (200) and another 502 FAIL; drift 401, 503-no-runner PASS; drift open FAILs; runner plus unconfigured FAILs; RBAC → INFO; browser blocked → PASS.
 - **Next:** review and merge, then Groot re-runs the drill on the lab. Expected result: 0 FAIL (the wrong token gets 401 on a live agent), plus INFO lines for S-376/S-377. Then move S-360 to done with the results. Lab cleanup of the two orphan CRs waits for Sherlock's OK (S-377).
+## 2026-12-12 18:30 ACST — S-377: stale outbox upserts can no longer recreate deleted Agent/Squad CRs (Claude Code)
+- **Objective:** the S-360 drill found 2 orphaned Agent CRs on the lab (no CP row, finalizer, never deleted). Groot deleted them on Ross's go and Sherlock's agreement. This change stops new ones.
+- **Root cause (lab evidence, Groot's read-only outbox and audit queries):**
+  - On 2026-09-29, agents 1841ddf7 and 23fd4c1c were created and rolled back within a second (`agent.create` then `agent.create_rollback`), which enqueued `upsert_agent` then `delete_agent` for each.
+  - Under that day's 430k-event backlog, each upsert was **applied after its delete**: 43 ms and 11 ms later. Server-side apply recreated each CR, and 1841ddf7's creationTimestamp equals the apply time. The squad was deleted at 06:56; with no agent rows left, nothing deleted the recreated CRs.
+  - Nothing stops two events for one aggregate being applied out of order (two API replicas, a 20-event batch, a backlog).
+  - The research workflow, with an adversarial critic, found three more ways to orphan a CR on main:
+    - an upsert enqueued after a delete coalesced the delete, e.g. the idle-setting fan-out reading the agent list before a delete committed;
+    - `MarkKubernetesOutboxFailed` revived an event that had been coalesced while in flight;
+    - `DeleteSquad` listed agents without locking the squad, so an agent INSERT committing in between was cascade-deleted with no `delete_agent` event.
+- **Files changed:**
+  - `control-plane/internal/kube/outbox_worker.go`: `applyUpsertGuarded`. `upsert_agent` and `upsert_squad` check that the row exists before the write and again after it, and apply the delete instead when it is gone. Only `storage.ErrNotFound` counts as gone; a lookup error fails the event for retry. The second check closes the in-flight race without locks: a delete that commits after it has its event committed after our write.
+  - `control-plane/internal/metrics/metrics.go`: `outbox_stale_upserts_converted_total{aggregate}`, initialised at 0.
+  - `control-plane/internal/storage/postgres.go`:
+    - the coalesce UPDATE never supersedes `delete_agent`/`delete_squad`;
+    - `MarkKubernetesOutboxFailed` revives an `applied` (coalesced) row only when its aggregate has a delete event, so a stale payload is never re-applied over a newer upsert, but a write that raced a delete still gets its retry. It returns ErrNotFound only for unknown ids;
+    - `DeleteSquad` takes `FOR UPDATE` on the squad row.
+  - `control-plane/internal/storage/memory.go`: MarkFailed parity.
+  - `docs/data-model.md` §9: the outbox ordering rules.
+- **Verification:**
+  - `go test -race ./...` for control-plane passes, with Postgres (pgvector:pg16 container, as in CI).
+  - New Postgres tests: an upsert never supersedes a delete; MarkFailed doesn't revive a coalesced event; DeleteSquad waits for an in-flight agent INSERT and enqueues its delete (two connections). All three FAIL on origin/main's postgres.go.
+  - New worker tests: the stale agent upsert becomes a delete (the lab case), plus the metric; a delete during the write is deleted after it; the stale squad upsert becomes a delete; a lookup error retries and never deletes. All four FAIL with the guard disabled.
+  - **Adversarial review (2 reviewers plus a verifier)** found two problems, both fixed:
+    - **C1 (medium, confirmed and reproduced on Postgres).** My first version never revived coalesced events. That dropped the retry exactly in the race being fixed: a delete coalesces the in-flight upsert, the write lands after the delete ran, and the corrective delete fails, so the CR is orphaned with 2 replicas. Fix: revive when the aggregate has a delete event; the worker also re-checks liveness after a failed write. New tests `TestPostgresMarkFailedRevivesEventCoalescedByDelete` and `TestOutboxFailedUpsertStillDeletesWhenRowGone` FAIL without their fixes.
+    - **C2 (low).** The DeleteSquad lock test leaked an outbox row per run and used a fixed sleep. Fix: cleanup, plus polling `pg_stat_activity` for the lock wait; it passes 5/5 with `-count=5`.
+  - The safety reviewer found no way for the guard to delete a live CR: GetAgent and GetSquad have no status or owner filters, ErrNotFound comes only from no rows, ids are server-generated, and outbox events commit with their row.
+- **Not done (proposed separately):**
+  - An operator `Orphaned` status instead of endless reconcile errors. It needs a Squad watch to avoid delaying new agents.
+  - A CP-side orphan sweep, report-only first. Both need Sherlock's input; the sweep is an architecture change.

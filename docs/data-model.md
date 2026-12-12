@@ -398,6 +398,25 @@ CREATE TABLE kubernetes_outbox (
   row is gone.
 - Workers lease rows with `FOR UPDATE SKIP LOCKED`, apply idempotent Kubernetes
   writes/deletes, and record applied or failed state with retry scheduling.
+- Enqueue coalesces: a new event for an aggregate marks its older
+  pending/failed events `applied` ("coalesced: superseded…"). A delete is
+  never superseded (S-377): ids are never reused, so anything enqueued
+  after a delete is a stale upsert.
+- An upsert is applied only while its squad/agent row exists (S-377). The
+  worker checks before and after the CR write; if the row is gone it
+  applies the delete instead (counter
+  `outbox_stale_upserts_converted_total{aggregate}`). Events for one
+  aggregate can be applied out of order (two API replicas, a batch, or a
+  backlog), and server-side apply would otherwise recreate a deleted CR.
+  Only "not found" counts as gone; a lookup error fails the event for
+  retry.
+- A failed apply revives an event coalesced while in flight only when
+  its aggregate was deleted (a `delete_*` event exists), so the retry
+  applies the delete. An event superseded by a newer upsert stays
+  applied, so a stale payload is never re-applied over a newer one.
+- `DeleteSquad` locks the squad row before listing its agents, so an agent
+  created concurrently is either listed (and gets its `delete_agent`) or
+  fails its FK check.
 - Raw credential and virtual-key token values are not stored in the outbox.
 
 ---

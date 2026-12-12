@@ -2532,6 +2532,11 @@ func (m *MemoryStore) MarkKubernetesOutboxFailed(_ context.Context, id string, l
 	if !ok {
 		return ErrNotFound
 	}
+	if event.Status == domain.KubernetesOutboxApplied && !m.outboxHasDeleteLocked(event.AggregateType, event.AggregateID) {
+		// S-377: parity with Postgres — a superseded event is revived only
+		// when its aggregate was deleted (the worker then applies the delete).
+		return nil
+	}
 	event.Status = domain.KubernetesOutboxFailed
 	event.Attempts++
 	event.LastError = lastError
@@ -2539,6 +2544,18 @@ func (m *MemoryStore) MarkKubernetesOutboxFailed(_ context.Context, id string, l
 	event.LockedUntil = time.Time{}
 	event.UpdatedAt = time.Now().UTC()
 	return nil
+}
+
+// outboxHasDeleteLocked reports whether a delete event exists for the
+// aggregate. Callers hold m.mu.
+func (m *MemoryStore) outboxHasDeleteLocked(aggregateType, aggregateID string) bool {
+	for _, e := range m.k8sOutbox {
+		if e.AggregateType == aggregateType && e.AggregateID == aggregateID &&
+			(e.Operation == domain.KubernetesOpDeleteAgent || e.Operation == domain.KubernetesOpDeleteSquad) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *MemoryStore) ListKubernetesOutbox(_ context.Context, status domain.KubernetesOutboxStatus, limit int) ([]*domain.KubernetesOutboxEvent, error) {

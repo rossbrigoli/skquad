@@ -157,8 +157,18 @@ func InitBudgetSeries() {
 	}
 }
 
+// OutboxStaleUpsertsConverted counts Kubernetes outbox upserts whose
+// squad or agent row was already gone, which the worker applied as a
+// delete instead (S-377). Each one is an Agent or Squad CR that would
+// otherwise have been left orphaned.
+var OutboxStaleUpsertsConverted = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "outbox_stale_upserts_converted_total",
+	Help: "Kubernetes outbox upserts applied as deletes because the squad/agent row was gone, by aggregate (squad|agent).",
+}, []string{"aggregate"})
+
 func init() {
 	Registry.MustRegister(
+		OutboxStaleUpsertsConverted,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		BudgetBlocksCreated,
@@ -170,6 +180,9 @@ func init() {
 		InternalTokenDecisions,
 	)
 	InitBudgetSeries()
+	for _, aggregate := range []string{"squad", "agent"} {
+		OutboxStaleUpsertsConverted.WithLabelValues(aggregate).Add(0)
+	}
 	for decision, reasons := range InternalIPGuardReasons {
 		for _, reason := range reasons {
 			InternalIPGuardDecisions.WithLabelValues(decision, reason).Add(0)

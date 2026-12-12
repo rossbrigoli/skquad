@@ -233,6 +233,12 @@ func (p *PostgresStore) enqueueKubernetesOutboxTx(ctx context.Context, tx pgx.Tx
 	// retry loop) grows the backlog unboundedly and delays the one wake that
 	// matters. Same-tx UPDATE keeps ordering-safe: the INSERT below is the
 	// only live event for this aggregate when the worker leases it.
+	//
+	// S-377: a delete is never superseded. Aggregate ids are never reused,
+	// so an event enqueued after a delete is a stale upsert (e.g. a fan-out
+	// that read the agent before the delete committed); letting it
+	// supersede the delete left the CR in place forever. The worker turns
+	// such a stale upsert into a delete (kube.applyOutboxEvent).
 	if _, err := tx.Exec(ctx, `
 		UPDATE kubernetes_outbox
 		SET status = 'applied',
@@ -240,6 +246,7 @@ func (p *PostgresStore) enqueueKubernetesOutboxTx(ctx context.Context, tx pgx.Tx
 		    updated_at = now()
 		WHERE aggregate_type = $1 AND aggregate_id = $2
 		  AND status IN ('pending', 'failed')
+		  AND operation NOT IN ('delete_agent', 'delete_squad')
 	`, aggregateType, aggregateID); err != nil {
 		return mapPgErr(err)
 	}
@@ -581,10 +588,18 @@ func (p *PostgresStore) DeleteSquad(ctx context.Context, id string) error {
 	}
 	defer tx.Rollback(ctx)
 
+	// S-377: lock the squad row before listing its agents. Without the
+	// lock, an agent INSERT that commits after the list below but before
+	// DELETE FROM squads is removed by the FK cascade with no delete_agent
+	// event, and its committed upsert_agent then creates an orphaned Agent
+	// CR. With FOR UPDATE, a concurrent CreateAgent (which takes a KEY
+	// SHARE lock on the squad row through the FK) either committed first,
+	// so the list sees it, or waits and then fails the FK check.
 	row := tx.QueryRow(ctx, `
 		SELECT id::text, name, mission, prompt, operating_model, owner_id::text, namespace, status, created_at, updated_at, board_policy
 		FROM squads
 		WHERE id = $1
+		FOR UPDATE
 	`, id)
 	squad, err := scanSquad(row)
 	if err != nil {
@@ -3188,21 +3203,40 @@ func (p *PostgresStore) MarkKubernetesOutboxApplied(ctx context.Context, id stri
 }
 
 func (p *PostgresStore) MarkKubernetesOutboxFailed(ctx context.Context, id string, lastError string, retryAfter time.Duration) error {
+	// S-377: an event coalesced while it was in flight is already
+	// 'applied'. If a newer upsert superseded it, reviving it would
+	// re-apply a stale payload after the newer one, so it stays applied.
+	// If the aggregate was deleted (a delete_* event exists; ids are never
+	// reused and deletes are never coalesced), it IS revived: the worker's
+	// liveness guard turns the retry into a delete. Without that retry, a
+	// write that landed after the delete ran, followed by a failed
+	// corrective delete, would leave the CR orphaned.
 	tag, err := p.pool.Exec(ctx, `
-		UPDATE kubernetes_outbox
+		UPDATE kubernetes_outbox k
 		SET status = 'failed',
 		    attempts = attempts + 1,
 		    last_error = $2,
 		    next_attempt_at = now() + $3::interval,
 		    locked_until = NULL,
 		    updated_at = now()
-		WHERE id = $1
+		WHERE k.id = $1
+		  AND (k.status <> 'applied'
+		       OR EXISTS (SELECT 1 FROM kubernetes_outbox d
+		                  WHERE d.aggregate_type = k.aggregate_type
+		                    AND d.aggregate_id = k.aggregate_id
+		                    AND d.operation IN ('delete_agent', 'delete_squad')))
 	`, id, lastError, fmt.Sprintf(secondsFormat, int(retryAfter/time.Second)))
 	if err != nil {
 		return mapPgErr(err)
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		var exists bool
+		if err := p.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM kubernetes_outbox WHERE id = $1)`, id).Scan(&exists); err != nil {
+			return mapPgErr(err)
+		}
+		if !exists {
+			return ErrNotFound
+		}
 	}
 	return nil
 }
