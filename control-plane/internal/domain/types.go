@@ -489,6 +489,14 @@ const (
 	// chat UI. The runtime polls for it and abandons the in-flight turn
 	// without posting a reply.
 	MessageCancelled MessageStatus = "cancelled"
+	// MessageHeld (T-15) parks a task-thread message created while the
+	// task is not yet claimed (Backlog or To-Do). ADR-0016 D6: a backlog
+	// task is invisible to the agent until a human prioritises it and the
+	// agent claims it — so its thread messages (e.g. an attached image)
+	// must not hit the agent's chat/inbox before then. Held messages stay
+	// visible on the task page thread and are released to pending when
+	// the assignee claims/starts the task.
+	MessageHeld MessageStatus = "held"
 )
 
 // Message is a durable queued message for an agent inbox.

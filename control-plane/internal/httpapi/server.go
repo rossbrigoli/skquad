@@ -5111,7 +5111,9 @@ func (s *Server) listCurrentAgentMessageHistory(w http.ResponseWriter, r *http.R
 		writeStorageError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, messages)
+	// T-15: held task-thread messages (unclaimed task) are not part of
+	// the agent's context yet.
+	writeJSON(w, http.StatusOK, filterHeldMessages(messages))
 }
 
 type agentWorkWaitResponse struct {
@@ -5528,6 +5530,9 @@ func (s *Server) listAgentChatMessages(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
+	// T-15: held task-thread messages (unclaimed task) do not belong in
+	// the agent's chat window yet — they surface when the agent claims.
+	messages = filterHeldMessages(messages)
 	u := currentUser(r.Context())
 	squad, err := s.store.GetSquad(r.Context(), target.SquadID)
 	if err != nil {
@@ -5792,6 +5797,16 @@ func (s *Server) claimCurrentAgentTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", msgUpdateAgentState)
 		return
 	}
+	// T-15: the claim is the moment the task becomes the agent's — release
+	// any thread messages (e.g. an image attached at creation time) that
+	// were held while the task sat unclaimed.
+	if n, err := s.store.ReleaseHeldTaskMessages(r.Context(), task.ID, principal.Agent.ID); err != nil {
+		slog.Warn("release held task messages failed", "task_id", task.ID, "error", err)
+	} else if n > 0 {
+		if err := s.syncAgentStatusFromPendingWork(r.Context(), principal.Agent.ID); err != nil {
+			slog.Warn("agent status sync after held release failed", "task_id", task.ID, "error", err)
+		}
+	}
 	s.recordWakeLatency(r.Context(), principal.Agent, task.ID, startedAt)
 	writeJSON(w, http.StatusOK, task)
 }
@@ -5968,6 +5983,15 @@ func (s *Server) startCurrentAgentTask(w http.ResponseWriter, r *http.Request) {
 	updated, ok := s.updateCurrentAgentTaskStatus(w, r, domain.TaskInProgress, domain.AgentBusy, "task.start")
 	if !ok {
 		return
+	}
+	// T-15: releasing held thread messages on start covers the chat-path
+	// claim that rides this endpoint (S-292) without a prior claim call.
+	if n, err := s.store.ReleaseHeldTaskMessages(r.Context(), updated.ID, principal.Agent.ID); err != nil {
+		slog.Warn("release held task messages failed", "task_id", updated.ID, "error", err)
+	} else if n > 0 {
+		if err := s.syncAgentStatusFromPendingWork(r.Context(), principal.Agent.ID); err != nil {
+			slog.Warn("agent status sync after held release failed", "task_id", updated.ID, "error", err)
+		}
 	}
 	// S-301 follow-up: mark the claim in the chat thread with a thin
 	// "Task started" divider so the run has a clear beginning.
@@ -7099,6 +7123,22 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, task)
 }
 
+// filterHeldMessages (T-15) drops held task-thread messages from views
+// the agent consumes (chat history, runtime context, chat-reset
+// transcript). Held messages belong to tasks the agent has not claimed
+// yet — ADR-0016 D6 — and are released to pending on claim. The task
+// page thread intentionally still shows them (humans see the full card).
+func filterHeldMessages(messages []*domain.Message) []*domain.Message {
+	out := make([]*domain.Message, 0, len(messages))
+	for _, msg := range messages {
+		if msg.Status == domain.MessageHeld {
+			continue
+		}
+		out = append(out, msg)
+	}
+	return out
+}
+
 func taskIDFromPayload(payload json.RawMessage) string {
 	var obj map[string]any
 	if err := json.Unmarshal(payload, &obj); err != nil || obj == nil {
@@ -7184,6 +7224,17 @@ func (s *Server) createTaskMessage(w http.ResponseWriter, r *http.Request) {
 		writeBudgetSendRejection(w, rej)
 		return
 	}
+	// T-15: while the task is unclaimed (Backlog or To-Do) its thread
+	// messages are HELD, not pending — ADR-0016 D6 says a task is
+	// invisible to the agent until it is claimed, so an image attached
+	// at creation time (or a composer note on a to-do card) must not
+	// appear in the agent's chat/inbox yet. The messages stay on the
+	// task page thread and are released to pending when the assignee
+	// claims/starts the task (releaseHeldTaskMessages).
+	msgStatus := domain.MessagePending
+	if task.Status == domain.TaskBacklog || task.Status == domain.TaskTodo {
+		msgStatus = domain.MessageHeld
+	}
 	created, err := s.store.CreateMessage(s.pendingUserAuditCtx(r, "task.message", "task", task.ID, task.SquadID, nil), &domain.Message{
 		FromType:      "user",
 		FromID:        u.ID,
@@ -7191,7 +7242,7 @@ func (s *Server) createTaskMessage(w http.ResponseWriter, r *http.Request) {
 		SquadID:       task.SquadID,
 		Type:          messageType,
 		Payload:       withAttachments(withTaskID(messagePayload(req), task.ID), attachments),
-		Status:        domain.MessagePending,
+		Status:        msgStatus,
 		CorrelationID: strings.TrimSpace(req.CorrelationID),
 		MaxAttempts:   req.MaxAttempts,
 		ExpiresAt:     messageExpiresAt(req),

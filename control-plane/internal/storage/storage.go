@@ -464,6 +464,14 @@ type MessageStore interface {
 	// UpdateMessagePayload replaces a message's payload and status (used to
 	// link a materialized delegated task back to its trigger message).
 	UpdateMessagePayload(ctx context.Context, messageID string, payload json.RawMessage, status domain.MessageStatus) (*domain.Message, error)
+	// ReleaseHeldTaskMessages (T-15) moves held thread messages of one
+	// task addressed to one agent back to pending, so the assignee
+	// receives them the moment it claims the task. Returns the number
+	// released. Held messages are created by the task-page composer while
+	// the task is unclaimed (Backlog/To-Do); releasing refreshes their
+	// expiry window. Scoping by agent means a mid-flight reassignment
+	// never delivers the previous assignee's held messages to the new one.
+	ReleaseHeldTaskMessages(ctx context.Context, taskID, agentID string) (int, error)
 }
 
 // InboxStore persists owner-facing notifications (task completions, action
