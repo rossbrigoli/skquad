@@ -142,18 +142,40 @@ func TestLoadCPBaseURLTrailingSlashTrimmed(t *testing.T) {
 	}
 }
 
-func TestLoadCPBaseURLRequired(t *testing.T) {
-	// The only way to end up with an empty CP base URL is a value made
-	// entirely of slashes: envString returns it as-is, then TrimRight
-	// strips it to "".
-	for _, in := range []string{"/", "///"} {
-		t.Run(in, func(t *testing.T) {
+func TestLoadCPBaseURLValidation(t *testing.T) {
+	// S-369: the default is non-empty, so "required" alone never fired
+	// for real misconfigurations. The URL must be absolute http(s) with
+	// a host.
+	cases := []struct {
+		in   string
+		want string // error substring
+	}{
+		{"/", "SKQUAD_CP_BASE_URL is required"},
+		{"///", "SKQUAD_CP_BASE_URL is required"},
+		{"skquad-api-server:80", "absolute http(s) URL"},
+		{"skquad-api-server.skquad-system.svc", "absolute http(s) URL"},
+		{"ftp://cp:21", "absolute http(s) URL"},
+		{"http://", "absolute http(s) URL"},
+		{"http:///policy", "absolute http(s) URL"},
+		{"://cp", "absolute http(s) URL"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.in, func(t *testing.T) {
 			clearEnv(t)
-			t.Setenv("SKQUAD_CP_BASE_URL", in)
+			t.Setenv("SKQUAD_CP_BASE_URL", tc.in)
 			cfg, err := Load()
 			require.Error(t, err)
 			require.Nil(t, cfg)
-			require.Contains(t, err.Error(), "SKQUAD_CP_BASE_URL is required")
+			require.Contains(t, err.Error(), tc.want)
+		})
+	}
+	for _, ok := range []string{"http://cp:8080", "https://cp.example", "http://10.43.0.10:80"} {
+		t.Run("ok "+ok, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("SKQUAD_CP_BASE_URL", ok)
+			cfg, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, ok, cfg.CPBaseURL)
 		})
 	}
 }
@@ -197,16 +219,19 @@ func TestLoadEnabledParsing(t *testing.T) {
 		{"TRUE", true},
 		{"1", true},
 		{"t", true},
+		{"yes", true},
+		{"Y", true},
+		{"on", true},
 		{"false", false},
 		{"False", false},
 		{"0", false},
 		{"f", false},
-		// Unparseable values silently fall back to the default (true);
-		// Load does NOT return an error for them.
-		{"yes", true},
-		{"no", true},
-		{"off", true},
-		{"garbage", true},
+		{"no", false},
+		{"n", false},
+		// S-366: "off" used to fall back to the default (true), leaving
+		// the gateway enabled when the operator meant to kill it.
+		{"off", false},
+		{"OFF", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.in, func(t *testing.T) {
@@ -219,33 +244,97 @@ func TestLoadEnabledParsing(t *testing.T) {
 	}
 }
 
-func TestLoadInvalidDurationsFallBackToDefaults(t *testing.T) {
-	clearEnv(t)
-	// Bare integers have no unit and are rejected by time.ParseDuration.
-	t.Setenv("SKQUAD_TOOL_GATEWAY_POLICY_TTL", "30")
-	t.Setenv("SKQUAD_TOOL_GATEWAY_PROBE_GAP", "soon")
-	t.Setenv("SKQUAD_TOOL_GATEWAY_POLICY_TIMEOUT", "5 seconds")
+func TestLoadEnabledRejectsUnknownValues(t *testing.T) {
+	// S-366: an unrecognised kill-switch value fails startup instead of
+	// silently keeping the gateway enabled.
+	for _, in := range []string{"garbage", "disabled", "enable", "2", "-1", "nope"} {
+		t.Run(in, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("SKQUAD_TOOL_GATEWAY_ENABLED", in)
+			cfg, err := Load()
+			require.Error(t, err)
+			require.Nil(t, cfg)
+			require.Contains(t, err.Error(), "SKQUAD_TOOL_GATEWAY_ENABLED")
+			require.Contains(t, err.Error(), "is not a boolean")
+		})
+	}
+}
 
-	cfg, err := Load()
-	require.NoError(t, err, "invalid durations are ignored, not rejected")
-	require.Equal(t, 30*time.Second, cfg.PolicyTTL)
-	require.Equal(t, 10*time.Second, cfg.PolicyProbeGap)
-	require.Equal(t, 5*time.Second, cfg.PolicyTimeout)
+func TestLoadRejectsUnparseableDurations(t *testing.T) {
+	// S-369: bare integers have no unit and are rejected by
+	// time.ParseDuration; these used to fall back to defaults silently.
+	cases := map[string]string{
+		"SKQUAD_TOOL_GATEWAY_POLICY_TTL":     "30",
+		"SKQUAD_TOOL_GATEWAY_PROBE_GAP":      "soon",
+		"SKQUAD_TOOL_GATEWAY_POLICY_TIMEOUT": "5 seconds",
+	}
+	for key, val := range cases {
+		t.Run(key, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv(key, val)
+			cfg, err := Load()
+			require.Error(t, err)
+			require.Nil(t, cfg)
+			require.Contains(t, err.Error(), key)
+			require.Contains(t, err.Error(), "is not a duration")
+		})
+	}
+}
+
+func TestLoadRejectsNonPositiveDurations(t *testing.T) {
+	// S-369: a zero TTL would disable the policy cache and a zero or
+	// negative probe gap or timeout would remove backoff or bounds.
+	for _, key := range []string{
+		"SKQUAD_TOOL_GATEWAY_POLICY_TTL",
+		"SKQUAD_TOOL_GATEWAY_PROBE_GAP",
+		"SKQUAD_TOOL_GATEWAY_POLICY_TIMEOUT",
+	} {
+		for _, val := range []string{"0s", "0", "-5s", "-1ns"} {
+			t.Run(key+"="+val, func(t *testing.T) {
+				clearEnv(t)
+				t.Setenv(key, val)
+				cfg, err := Load()
+				require.Error(t, err)
+				require.Nil(t, cfg)
+				require.Contains(t, err.Error(), key)
+				require.Contains(t, err.Error(), "must be positive")
+			})
+		}
+	}
 }
 
 func TestLoadDurationEdgeValuesAccepted(t *testing.T) {
-	// Documents current behaviour: zero and negative durations parse
-	// successfully and are passed through unvalidated.
 	clearEnv(t)
-	t.Setenv("SKQUAD_TOOL_GATEWAY_POLICY_TTL", "0s")
-	t.Setenv("SKQUAD_TOOL_GATEWAY_PROBE_GAP", "-5s")
+	t.Setenv("SKQUAD_TOOL_GATEWAY_POLICY_TTL", "1ns")
+	t.Setenv("SKQUAD_TOOL_GATEWAY_PROBE_GAP", "250ms")
 	t.Setenv("SKQUAD_TOOL_GATEWAY_POLICY_TIMEOUT", "1h30m")
 
 	cfg, err := Load()
 	require.NoError(t, err)
-	require.Equal(t, time.Duration(0), cfg.PolicyTTL)
-	require.Equal(t, -5*time.Second, cfg.PolicyProbeGap)
+	require.Equal(t, time.Nanosecond, cfg.PolicyTTL)
+	require.Equal(t, 250*time.Millisecond, cfg.PolicyProbeGap)
 	require.Equal(t, 90*time.Minute, cfg.PolicyTimeout)
+}
+
+func TestLoadReportsEveryProblem(t *testing.T) {
+	// Startup lists all bad settings at once, not just the first.
+	clearEnv(t)
+	t.Setenv("SKQUAD_TOOL_GATEWAY_ENABLED", "off-ish")
+	t.Setenv("SKQUAD_TOOL_GATEWAY_POLICY_TTL", "0s")
+	t.Setenv("SKQUAD_CP_BASE_URL", "cp:80")
+	t.Setenv("SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER", "netpol")
+
+	cfg, err := Load()
+	require.Error(t, err)
+	require.Nil(t, cfg)
+	for _, want := range []string{
+		"SKQUAD_TOOL_GATEWAY_ENABLED",
+		"SKQUAD_TOOL_GATEWAY_POLICY_TTL",
+		"SKQUAD_CP_BASE_URL",
+		"SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER",
+	} {
+		require.Contains(t, err.Error(), want)
+	}
 }
 
 func TestLoadReturnsFreshConfig(t *testing.T) {
@@ -265,22 +354,35 @@ func TestEnvHelpers(t *testing.T) {
 	t.Run("unset", func(t *testing.T) {
 		t.Setenv(key, "")
 		require.Equal(t, "def", envString(key, "def"))
-		require.True(t, envBool(key, true))
-		require.False(t, envBool(key, false))
-		require.Equal(t, 7*time.Second, envDuration(key, 7*time.Second))
+		b, err := envBool(key, true)
+		require.NoError(t, err)
+		require.True(t, b)
+		b, err = envBool(key, false)
+		require.NoError(t, err)
+		require.False(t, b)
+		d, err := envDuration(key, 7*time.Second)
+		require.NoError(t, err)
+		require.Equal(t, 7*time.Second, d)
 	})
-	t.Run("set", func(t *testing.T) {
+	t.Run("bool set", func(t *testing.T) {
 		t.Setenv(key, "false")
 		require.Equal(t, "false", envString(key, "def"))
-		require.False(t, envBool(key, true))
-		// "false" is not a duration: default wins.
-		require.Equal(t, 7*time.Second, envDuration(key, 7*time.Second))
+		b, err := envBool(key, true)
+		require.NoError(t, err)
+		require.False(t, b)
+		// "false" is not a duration: error, default returned.
+		d, err := envDuration(key, 7*time.Second)
+		require.Error(t, err)
+		require.Equal(t, 7*time.Second, d)
 	})
-	t.Run("duration", func(t *testing.T) {
+	t.Run("duration set", func(t *testing.T) {
 		t.Setenv(key, "3ms")
-		require.Equal(t, 3*time.Millisecond, envDuration(key, time.Second))
-		// "3ms" is not a bool: default wins in both directions.
-		require.True(t, envBool(key, true))
-		require.False(t, envBool(key, false))
+		d, err := envDuration(key, time.Second)
+		require.NoError(t, err)
+		require.Equal(t, 3*time.Millisecond, d)
+		// "3ms" is not a bool: error, default returned.
+		b, err := envBool(key, true)
+		require.Error(t, err)
+		require.True(t, b)
 	})
 }

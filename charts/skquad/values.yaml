@@ -559,6 +559,8 @@ toolGateway:
   port: 8080
   # Runtime kill switch (SKQUAD_TOOL_GATEWAY_ENABLED). Flip to false to make
   # the gateway refuse ALL non-health traffic without removing the Deployment.
+  # Accepted: true/false, 1/0, yes/no, on/off. Any other value fails gateway
+  # startup (S-366) rather than silently leaving the gateway enabled.
   enabledRuntime: true
   # TG-5: shared secret for the CP→gateway MCP enumerate direction
   # (X-Skquad-Internal-Token on POST /internal/mcp/enumerate). The
@@ -572,7 +574,10 @@ toolGateway:
     key: token
   # Control plane base URL for the internal policy API. Empty => derived
   # in-cluster from the api-server Service.
+  # Must be an absolute http(s) URL with a host (S-369).
   controlPlaneUrl: ""
+  # Go durations ("30s", "250ms"). An unparseable, zero or negative value
+  # fails gateway startup (S-369).
   policyTtl: "30s"
   policyTimeout: "5s"
   probeGap: "10s"

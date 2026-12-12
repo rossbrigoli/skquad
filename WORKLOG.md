@@ -1294,3 +1294,13 @@
 - **Result:** every production module is now in SAST and Sonar.
 - **Risk:** the Sonar severity gate is project-wide. If the newly scanned code has CRITICAL or BLOCKER issues, this PR's security-sonar job fails and shows them. Triage them here rather than weakening the gate.
 - **Next:** read the security-sonar result on this PR. The CI runner's cached gosec (cache key dated 2026-09-26) may be older than the version used locally, so its rule set can differ.
+
+## 2026-12-12 13:35 ACST — S-366 + S-369: strict tool-gateway config parsing (Claude Code)
+- **Objective:** two fail-open config bugs found in S-363. `SKQUAD_TOOL_GATEWAY_ENABLED=off` left the gateway enabled, because `strconv.ParseBool` rejects "off" and the default (true) won. Durations that were unparseable, zero or negative were accepted or silently defaulted. The "CP base URL is required" check could never fire, because the default is non-empty.
+- **Files changed:**
+  - `tool-gateway/internal/config/config.go`: `envBool` accepts true/false, 1/0, t/f, yes/no, y/n and on/off (case-insensitive) and errors on anything else. `envDuration` errors on unparseable or non-positive values. New `validateBaseURL` requires an absolute http(s) URL with a host. `Load` reports every problem at once (`errors.Join`), and the gateway exits via `log.Fatalf`.
+  - `config_test.go`: the tests that pinned the old lenient behaviour now assert the strict behaviour; the package is at 100% coverage.
+  - `charts/skquad/values.yaml`: accepted values documented for `enabledRuntime`, `controlPlaneUrl`, `policyTtl`, `policyTimeout` and `probeGap`.
+- **Deploy safety:** the chart renders "true", "30s", "5s" and "10s", and the lab (`apps/app-skquad.yaml`) overrides only `controlPlaneUrl` (`http://skquad-api-server.skquad-system.svc.cluster.local:80`, valid). The current deploy keeps starting.
+- **Commands:** `go vet ./internal/config`, `go test ./... -count=1` (tool-gateway) and `helm lint charts/skquad` all pass.
+- **Next:** PR, CI, Sherlock review. S-364 (the boundary verifier) needs a design decision first: the real verifier would give the gateway Kubernetes API access and RBAC, so I'm consulting Sherlock.

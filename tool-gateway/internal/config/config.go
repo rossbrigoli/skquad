@@ -4,9 +4,10 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -63,15 +64,36 @@ type Config struct {
 }
 
 // Load reads configuration from the process environment.
+//
+// Parsing is strict (S-366, S-369): a boolean or duration that is set but
+// cannot be parsed, a non-positive duration, or a malformed CP base URL
+// fails startup with every problem listed, instead of silently falling
+// back to a default. An empty or whitespace-only value means "unset" and
+// takes the default.
 func Load() (*Config, error) {
+	var errs []error
+	durationVar := func(key string, def time.Duration) time.Duration {
+		d, err := envDuration(key, def)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		return d
+	}
+	boolVar := func(key string, def bool) bool {
+		b, err := envBool(key, def)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		return b
+	}
 	cfg := &Config{
 		Addr:                 envString("SKQUAD_TOOL_GATEWAY_ADDR", ":8080"),
 		CPBaseURL:            strings.TrimRight(envString("SKQUAD_CP_BASE_URL", "http://skquad-api-server.skquad-system.svc.cluster.local:8080"), "/"),
 		ProbeAgent:           envString("SKQUAD_TOOL_GATEWAY_PROBE_AGENT", "probe"),
-		PolicyTTL:            envDuration("SKQUAD_TOOL_GATEWAY_POLICY_TTL", 30*time.Second),
-		PolicyProbeGap:       envDuration("SKQUAD_TOOL_GATEWAY_PROBE_GAP", 10*time.Second),
-		PolicyTimeout:        envDuration("SKQUAD_TOOL_GATEWAY_POLICY_TIMEOUT", 5*time.Second),
-		Enabled:              envBool("SKQUAD_TOOL_GATEWAY_ENABLED", true),
+		PolicyTTL:            durationVar("SKQUAD_TOOL_GATEWAY_POLICY_TTL", 30*time.Second),
+		PolicyProbeGap:       durationVar("SKQUAD_TOOL_GATEWAY_PROBE_GAP", 10*time.Second),
+		PolicyTimeout:        durationVar("SKQUAD_TOOL_GATEWAY_POLICY_TIMEOUT", 5*time.Second),
+		Enabled:              boolVar("SKQUAD_TOOL_GATEWAY_ENABLED", true),
 		BoundaryVerifier:     envString("SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER", "static"),
 		AuditSink:            envString("SKQUAD_TOOL_GATEWAY_AUDIT_SINK", "stdout"),
 		InternalToken:        strings.TrimSpace(os.Getenv("SKQUAD_GATEWAY_INTERNAL_TOKEN")),
@@ -79,15 +101,33 @@ func Load() (*Config, error) {
 		TerminalServiceURL:   strings.TrimSpace(os.Getenv("SKQUAD_TERMINAL_SERVICE_URL")),
 		TerminalServiceToken: strings.TrimSpace(os.Getenv("SKQUAD_TERMINAL_INTERNAL_TOKEN")),
 	}
-	if cfg.CPBaseURL == "" {
-		return nil, fmt.Errorf("SKQUAD_CP_BASE_URL is required")
+	if err := validateBaseURL("SKQUAD_CP_BASE_URL", cfg.CPBaseURL); err != nil {
+		errs = append(errs, err)
 	}
 	switch cfg.BoundaryVerifier {
 	case "static", "none":
 	default:
-		return nil, fmt.Errorf("SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER must be one of: static, none")
+		errs = append(errs, fmt.Errorf("SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER must be one of: static, none"))
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
 	}
 	return cfg, nil
+}
+
+// validateBaseURL requires an absolute http(s) URL with a host. The
+// default CP URL is never empty, so this is what makes a bad
+// SKQUAD_CP_BASE_URL fail startup instead of failing every policy call
+// later (S-369).
+func validateBaseURL(key, raw string) error {
+	if raw == "" {
+		return fmt.Errorf("%s is required", key)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("%s must be an absolute http(s) URL with a host, got %q", key, raw)
+	}
+	return nil
 }
 
 func envString(key, def string) string {
@@ -97,20 +137,37 @@ func envString(key, def string) string {
 	return def
 }
 
-func envBool(key string, def bool) bool {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		if b, err := strconv.ParseBool(v); err == nil {
-			return b
-		}
+// envBool parses a boolean env var. Accepted (case-insensitive):
+// true/false, 1/0, t/f, yes/no, y/n, on/off. Any other non-empty value is
+// an error: a kill switch set to "off" must never leave the gateway
+// enabled (S-366).
+func envBool(key string, def bool) (bool, error) {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	switch v {
+	case "":
+		return def, nil
+	case "true", "1", "t", "yes", "y", "on":
+		return true, nil
+	case "false", "0", "f", "no", "n", "off":
+		return false, nil
 	}
-	return def
+	return def, fmt.Errorf("%s: %q is not a boolean (use true/false, 1/0, yes/no or on/off)", key, v)
 }
 
-func envDuration(key string, def time.Duration) time.Duration {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			return d
-		}
+// envDuration parses a Go duration env var ("30s", "250ms"). An
+// unparseable or non-positive value is an error (S-369): a zero policy
+// TTL or probe gap would silently disable caching or backoff.
+func envDuration(key string, def time.Duration) (time.Duration, error) {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return def, nil
 	}
-	return def
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return def, fmt.Errorf("%s: %q is not a duration (e.g. 30s, 250ms)", key, v)
+	}
+	if d <= 0 {
+		return def, fmt.Errorf("%s: must be positive, got %s", key, d)
+	}
+	return d, nil
 }
