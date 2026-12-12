@@ -167,9 +167,10 @@ func setupCRWriter(cfg *config.Config, store httpapi.Store) httpapi.CRWriter {
 	return writer
 }
 
-// syncBrowserMode re-syncs the Agent CRs when SKQUAD_BROWSER_PER_AGENT
-// changed since they were last written (S-375). A failure is logged, not
-// fatal: the next agent change or restart converges the CRs.
+// syncBrowserMode applies SKQUAD_BROWSER_PER_AGENT to the stored browser
+// mode and re-syncs the Agent CRs when needed (S-375). It runs in the
+// background and retries until it succeeds: the outbox worker follows the
+// stored mode, so one failed attempt must not leave the old mode in force.
 func syncBrowserMode(cfg *config.Config, store httpapi.Store) {
 	modeStore, ok := store.(interface {
 		storage.PlatformSettingsStore
@@ -178,11 +179,7 @@ func syncBrowserMode(cfg *config.Config, store httpapi.Store) {
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if _, err := kube.SyncBrowserMode(ctx, modeStore, cfg.BrowserPerAgent); err != nil {
-		slog.Error("sync browser mode", "error", err)
-	}
+	go kube.RunBrowserModeSync(context.Background(), modeStore, cfg.BrowserPerAgent)
 }
 
 // setupProviderKeys builds the managed provider-key secret store when K8s

@@ -61,7 +61,7 @@ grant saved ──► upsert_agent outbox event ──► CP outbox worker deriv
   - `RevokeAgentPermission`, only when a row was deleted;
   - resource deprecate and delete;
   - resource update, only when `status`, `auth_ref`, `manifest` or `endpoint_config` changed. The hourly MCP drift scan rewrites every mcp row; it must not re-apply every grantee's CR each hour.
-- **Mode change re-sync.** `browser_per_agent_synced` records the mode of the last all-agents re-sync. When it differs from the applied mode, startup re-syncs every Agent CR, then records the mode. Turning the flag on or off therefore reaches idle agents too, and a normal restart enqueues nothing. A crash between the two steps repeats the re-sync, which is idempotent.
+- **Mode re-sync.** `browser_per_agent_synced` records the mode of the last all-agents re-sync. Startup re-syncs every Agent CR, then records the mode, when the recorded mode differs, and also at every start while the mode is on. A CP image older than this change, run during a rollback, rewrites CRs without `spec.browser` and never updates these settings. With the flag off, a restart enqueues nothing once the off mode is recorded. A crash between the two steps repeats the re-sync, which is idempotent. The sync runs in the background and retries with backoff until it succeeds, because the outbox worker follows the stored mode.
 - **Browser registration:** a browser-driver resource has a fixed tool set (six tools). In per-agent mode there is no shared service to enumerate, so registration and the MCP drift scanner use the pinned snapshot instead. With the flag off nothing changes.
 
 ### 3.2 Operator

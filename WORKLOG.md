@@ -1748,3 +1748,37 @@
 - **Decision (Ross, 2026-12-12):** one browser pod per agent with a browser grant, created by the operator; the agent page shows whether the agent has a browser and whether it is online. #427 ships as the interim hardening of the shared service; its code becomes the single-tenant browser in each agent's pod.
 - `npm test`: 88/88.
 - **Next:** CI, Sherlock to review, merge and pin `browserService`; this PR now has a chart change (probes), which works with the deployed image. Groot re-runs the drill with a browser session open. Per-agent browser pods: design (`docs/browser-per-agent.md`) to Sherlock, then implementation behind a chart flag that defaults off. Then step 3 (sandbox via a Localhost seccomp profile), which needs a node-level file and goes to Ross as a proposal first.
+
+## 2026-12-12 22:27 ACST — S-375 pivot: one browser pod per agent (design + CP slice + web indicator)
+- **Objective:** Ross decided to replace the shared browser-service pool with one browser pod per agent that has a browser grant, and to show the browser's state on the agent page. Design it, get Sherlock's review, and start the implementation behind a chart flag that defaults off.
+- **Design:** `docs/browser-per-agent.md`.
+  - One adversarial review (security plus correctness and operations) gave 25 findings, all folded in. Main ones: Recreate strategy, operator cache safety, a per-squad cap, the pod lifetime bound (chat reset and a maximum lifetime), fail-closed K handling, and the `/mcp` fix in per-agent mode only.
+  - Sherlock approved the design and all six decisions: HMAC token, Recreate, chat reset replaces the pod, the defaults, `/mcp` fix per-agent only, low PriorityClass.
+  - Sherlock added three findings: the network-policy selectors, the operator following `spec.browser` rather than its own flag, and `status.browser.observedAt` freshness. His condition is that S-381 (`auth_ref` prefix restriction, new card) lands before enablement.
+- **Files changed (branch `claude/s375-browser-per-agent`):**
+  - CP:
+    - `internal/storage/{postgres,memory}.go`: re-sync fan-out on grant approve/revoke, resource deprecate/delete, CR-relevant resource updates (`resource_cr_fields.go`) and chat reset;
+    - `internal/kube/outbox_worker.go`: writes the live agent row; `deriveBrowserPod` reads the mode from `platform_settings`;
+    - `internal/kube/browser_mode.go`: startup mode sync, retried;
+    - `internal/kube/cr_writer.go`: `spec.browser` and `epoch`;
+    - `internal/kube/browser_status.go` and `internal/httpapi/agent_browser.go`: `Agent.browser` from one Agent CR LIST per squad (watch cache, 2 s timeout, fixed reasons, 3-minute freshness);
+    - `config.go`: `SKQUAD_BROWSER_PER_AGENT`.
+  - CRD and operator types: `spec.browser{epoch}`, `status.browser{phase,reason,ready,idleSince,observedAt}`.
+  - Web: `lib/browserState.ts`, `components/BrowserStateChip.tsx`, a Browser metric chip on the agent page and a chip on the agents list.
+  - Docs: `web-app-ux.md`.
+- **Commands:**
+  - CP `go vet ./...` and `go test ./...` with a local Postgres (`SKQUAD_TEST_DATABASE_URL`);
+  - operator `go test ./...`;
+  - web `npm run test:coverage` (1780 tests, branches 90.13 %) and `npm run build`.
+- **Result:**
+  - All green locally.
+  - A two-lens review of the CP diff gave 2 confirmed low findings, both fixed: the startup sync is now retried, and it re-syncs at every start while the mode is on, which repairs a rollback below S-375. The correctness lens did not run because it hit the usage limit; re-run it after the reset.
+- **Next:**
+  - draft PR for the CP slice and web indicator, then CI, then Sherlock's review;
+  - re-run the correctness review;
+  - browser-service pinning and idempotent create;
+  - operator reconcile;
+  - gateway routing and token;
+  - runtime retry;
+  - chart wiring and CI check;
+  - drills and ADR-0022.
