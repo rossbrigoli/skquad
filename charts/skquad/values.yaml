@@ -81,7 +81,8 @@ version:
   webUi: ""
 
 # S-141: commit the release was built from, shown on the About page next to the
-# version. The Images workflow prints it per release; leave empty for "unknown".
+# version. Leave empty to use the commit baked into the api-server image at
+# build time (CI passes it); set it only to override that.
 git:
   commit: ""
 

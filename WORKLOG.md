@@ -1516,3 +1516,17 @@
   - **Deploy order:** the gateway change that sends the header (branch `claude/s359-gw-internal-token`) must be live before #408 deploys, or every governed call gets 401.
   - After deploy: `internal_token_decisions_total{decision="allowed"}` rises, `missing`/`invalid`/`unconfigured` stay at 0 for gateway traffic.
   - PR-2 deletes this token path. The legacy `:8080` routes must not fall back to the IP guard alone when it does.
+
+## 2026-12-12 16:30 ACST — versionz/About commit always "unknown" (Claude Code)
+- **Objective:** `/api/v1/versionz` and the About page showed `commit: "unknown"` on every lab deploy (Sherlock traced it, 2026-12-12). versionz read `SKQUAD_COMMIT`, which nothing set at runtime: CI passes it as a Docker build arg, but control-plane/Dockerfile never declared it. The About page read `SKQUAD_GIT_COMMIT` from the chart's `git.commit`, which defaults to "" and renders "unknown".
+- **Files changed:**
+  - `control-plane/Dockerfile`: `ARG SKQUAD_COMMIT` plus `ENV SKQUAD_COMMIT` in the runtime stage.
+  - `internal/config`: `gitCommit()` uses SKQUAD_GIT_COMMIT unless it is empty or "unknown", then SKQUAD_COMMIT, then "unknown".
+  - `versionz` falls back to the config commit.
+  - Tests: `gitcommit_test.go` and a versionz fallback test.
+  - `docs/versioning.md` and the values.yaml comment.
+- **Verification:**
+  - Control-plane tests pass.
+  - The image was not built locally (no registry access); CI's image build covers the Dockerfile.
+  - The chart is unchanged apart from a comment, so the lab render is unaffected.
+- **Next:** after the next deploy, versionz and About should show the commit SHA.

@@ -194,7 +194,10 @@ type Config struct {
 	WebUIVersion        string // SKQUAD_WEB_UI_VERSION
 	// GitCommit (S-141) is the commit the release was built from, shown next to
 	// the semantic version on the About page.
-	GitCommit string // SKQUAD_GIT_COMMIT
+	// SKQUAD_GIT_COMMIT (chart git.commit) wins when set to something other
+	// than "unknown"; otherwise SKQUAD_COMMIT, which the image bakes in at
+	// build time from the CI build arg; otherwise "unknown".
+	GitCommit string
 }
 
 // Load reads configuration from the environment, applying defaults.
@@ -275,7 +278,7 @@ func Load() (*Config, error) {
 		AgentRuntimeVersion:       envOr("SKQUAD_AGENT_RUNTIME_VERSION", "unknown"),
 		LLMGatewayVersion:         envOr("SKQUAD_LLM_GATEWAY_VERSION", "unknown"),
 		WebUIVersion:              envOr("SKQUAD_WEB_UI_VERSION", "unknown"),
-		GitCommit:                 envOr("SKQUAD_GIT_COMMIT", "unknown"),
+		GitCommit:                 gitCommit(),
 	}
 	if c.LiteLLMAdminURL == "" {
 		c.LiteLLMAdminURL = c.LLMGatewayURL
@@ -468,6 +471,19 @@ func parseAgentDefaultFlavor(raw string, flavors map[string]string) (string, err
 		return "", fmt.Errorf("config: SKQUAD_AGENT_DEFAULT_FLAVOR %q is not \"base\" and has no entry in SKQUAD_AGENT_FLAVORS", raw)
 	}
 	return f, nil
+}
+
+// gitCommit resolves the build commit: an explicit chart value
+// (SKQUAD_GIT_COMMIT), else the one baked into the image (SKQUAD_COMMIT),
+// else "unknown". The chart renders SKQUAD_GIT_COMMIT="unknown" when
+// git.commit is empty, so "unknown" there means "not set".
+func gitCommit() string {
+	for _, key := range []string{"SKQUAD_GIT_COMMIT", "SKQUAD_COMMIT"} {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" && v != "unknown" {
+			return v
+		}
+	}
+	return "unknown"
 }
 
 func envOr(key, def string) string {

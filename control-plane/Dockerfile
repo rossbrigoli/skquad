@@ -17,6 +17,10 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/skquad-
  && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/embed-backfill ./cmd/embed-backfill
 
 FROM alpine:3.24
+# Build commit for /versionz and the About page. CI's images workflow
+# passes it as a build arg; local builds leave it empty ("unknown").
+ARG SKQUAD_COMMIT=""
+ENV SKQUAD_COMMIT=${SKQUAD_COMMIT}
 RUN apk add --no-cache ca-certificates \
     && adduser -D -H -u 65532 skquad
 COPY --from=build /out/skquad-api /usr/local/bin/skquad-api
