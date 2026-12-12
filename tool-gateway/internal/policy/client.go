@@ -71,30 +71,71 @@ type Client struct {
 
 	mu        sync.Mutex
 	entries   map[string]*entry
-	reachable bool // any non-transport-error response since last failure
+	inflight  map[string]*call // S-368: one CP fetch per agent at a time
+	reachable bool             // any non-transport-error response since last failure
+}
+
+// call is one in-flight fetch shared by every concurrent Get for the
+// same agent (single-flight, S-368).
+type call struct {
+	done chan struct{}
+	snap *Snapshot
+	err  error
 }
 
 // NewClient builds a policy cache client. timeout bounds each CP call.
 func NewClient(cpBaseURL string, ttl, timeout time.Duration) *Client {
 	return &Client{
-		baseURL: cpBaseURL,
-		ttl:     ttl,
-		http:    &http.Client{Timeout: timeout},
-		entries: make(map[string]*entry),
+		baseURL:  cpBaseURL,
+		ttl:      ttl,
+		http:     &http.Client{Timeout: timeout},
+		entries:  make(map[string]*entry),
+		inflight: make(map[string]*call),
 	}
 }
 
 // Get resolves a snapshot for agentID. Fresh cache entries are served
 // without a network call; stale/missing entries trigger a fetch. On fetch
 // failure the result is always ErrPolicyUnavailable (fail-closed).
+//
+// S-368: concurrent misses for the same agent share ONE fetch (no
+// stampede on TTL expiry). The shared fetch runs on a context detached
+// from any single caller's cancellation (the HTTP client timeout still
+// bounds it), so one aborted request can neither fail the others nor mark
+// the control plane unreachable. Each caller still stops waiting when its
+// own context ends.
 func (c *Client) Get(ctx context.Context, agentID string) (*Snapshot, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("%w: nil context", ErrPolicyUnavailable)
+	}
 	c.mu.Lock()
 	e := c.entries[agentID]
-	c.mu.Unlock()
 	if e != nil && time.Since(e.fetched) < c.ttl {
+		c.mu.Unlock()
 		return e.snapshot, nil
 	}
-	return c.fetch(ctx, agentID, e)
+	cl, joined := c.inflight[agentID]
+	if !joined {
+		cl = &call{done: make(chan struct{})}
+		c.inflight[agentID] = cl
+		fetchCtx := context.WithoutCancel(ctx)
+		go func() {
+			snap, err := c.fetch(fetchCtx, agentID, e)
+			c.mu.Lock()
+			delete(c.inflight, agentID)
+			c.mu.Unlock()
+			cl.snap, cl.err = snap, err
+			close(cl.done)
+		}()
+	}
+	c.mu.Unlock()
+
+	select {
+	case <-cl.done:
+		return cl.snap, cl.err
+	case <-ctx.Done():
+		return nil, fmt.Errorf("%w: request ended before policy resolved: %v", ErrPolicyUnavailable, ctx.Err())
+	}
 }
 
 func (c *Client) fetch(ctx context.Context, agentID string, cached *entry) (*Snapshot, error) {
@@ -136,6 +177,10 @@ func (c *Client) fetch(ctx context.Context, agentID string, cached *entry) (*Sna
 		}
 		if snap.AgentID == "" {
 			return nil, fmt.Errorf("%w: policy missing agent_id", ErrPolicyUnavailable)
+		}
+		if snap.AgentID != agentID {
+			// S-368: never cache or serve another agent's snapshot.
+			return nil, fmt.Errorf("%w: policy is for a different agent", ErrPolicyUnavailable)
 		}
 		snap.FetchedAt = time.Now()
 		c.mu.Lock()

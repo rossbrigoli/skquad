@@ -1343,3 +1343,13 @@
   - `docs/resource-registry.md`: the gate paragraph notes the fail-closed parsing.
 - **Commands:** `go vet` and `go test ./...` (tool-gateway) pass. The new gate test fails on the old code (200, executed) and passes on the fix.
 - **Next:** PR, CI, review, then deploy with the next gateway release.
+## 2026-12-12 13:50 ACST — S-368: policy client single-flight, cancel isolation, agent check (Claude Code)
+- **Objective:** three `policy.Client` weaknesses found in S-363.
+  - (a) It accepted and cached a snapshot whose `agent_id` differed from the requested agent.
+  - (b) No single-flight: on TTL expiry every concurrent caller fetched from the CP.
+  - (c) A caller's context cancellation surfaced as a transport error and flipped `Reachable()` to false, failing readiness for every agent.
+- **Files changed:**
+  - `tool-gateway/internal/policy/client.go`: per-agent in-flight map. The leader runs the fetch in a goroutine on `context.WithoutCancel(ctx)`, still bounded by the HTTP client timeout. Each waiter returns on its own `ctx.Done()` with `ErrPolicyUnavailable`. A failure is shared with the current waiters but not cached. A mismatched `agent_id` gives `ErrPolicyUnavailable` and is not cached. A nil ctx gives an explicit error.
+  - `client_test.go`: the pinned "accepts mismatch" and "cancel flips unreachable" tests are inverted. Encoding tests now use echo servers. New tests: single-flight per agent (32×2 callers → 2 fetches), a shared failure that isn't cached, and one caller's cancel not failing the others or touching reachability.
+  - `docs/tool-gateway.md`: the route-table bullet notes the as-built behaviour.
+- **Commands:** `go vet ./...` and `go test ./...` (tool-gateway) pass; `go test -race ./internal/policy -count=5` passes; policy coverage 98.9%.

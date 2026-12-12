@@ -4,6 +4,9 @@ package policy
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -529,19 +532,25 @@ func TestGetBodyReadErrorFailsClosed(t *testing.T) {
 	require.True(t, c.Reachable(), "headers were received, so CP is reachable")
 }
 
-func TestGetAcceptsSnapshotForDifferentAgentID(t *testing.T) {
-	// Documents current behavior: the client only checks agent_id is
-	// non-empty; it does not verify it matches the requested agent.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+func TestGetRejectsSnapshotForDifferentAgentID(t *testing.T) {
+	// S-368: a snapshot for another agent is never served or cached.
+	rec := &recorder{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec.record(r)
 		_, _ = w.Write([]byte(`{"agent_id":"someone-else","credential_hash":"h"}`))
 	}))
 	defer srv.Close()
 
 	c := NewClient(srv.URL, time.Minute, 2*time.Second)
 	s, err := c.Get(context.Background(), "agent-1")
-	require.NoError(t, err)
-	require.Equal(t, "someone-else", s.AgentID)
-	require.Nil(t, s.Grants)
+	require.ErrorIs(t, err, ErrPolicyUnavailable)
+	require.Contains(t, err.Error(), "different agent")
+	require.Nil(t, s)
+	_, err = c.Get(context.Background(), "agent-1")
+	require.ErrorIs(t, err, ErrPolicyUnavailable)
+	require.Equal(t, 2, rec.count(), "the mismatched snapshot must not be cached")
+	_, err = c.Get(context.Background(), "someone-else")
+	require.NoError(t, err, "...and it is fine for the agent it belongs to")
 }
 
 func TestGetQueryEscapesAgentID(t *testing.T) {
@@ -558,13 +567,18 @@ func TestGetQueryEscapesAgentID(t *testing.T) {
 			rec := &recorder{}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				rec.record(r)
-				_, _ = w.Write([]byte(`{"agent_id":"x"}`))
+				writeEcho(w, r)
 			}))
 			defer srv.Close()
 
 			c := NewClient(srv.URL, time.Minute, 2*time.Second)
 			_, err := c.Get(context.Background(), id)
-			require.NoError(t, err)
+			if id == "" {
+				// The echoed snapshot has no agent_id: fail closed.
+				require.ErrorIs(t, err, ErrPolicyUnavailable)
+			} else {
+				require.NoError(t, err)
+			}
 			r := rec.last()
 			require.Equal(t, "/internal/v1/policy", r.URL.Path, "agent id must not leak into the path")
 			q := r.URL.Query()
@@ -578,7 +592,7 @@ func TestGetRawQueryEncoding(t *testing.T) {
 	rec := &recorder{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec.record(r)
-		_, _ = w.Write([]byte(`{"agent_id":"x"}`))
+		writeEcho(w, r)
 	}))
 	defer srv.Close()
 
@@ -592,7 +606,7 @@ func TestGetBaseURLWithPathPrefix(t *testing.T) {
 	rec := &recorder{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec.record(r)
-		_, _ = w.Write([]byte(`{"agent_id":"x"}`))
+		writeEcho(w, r)
 	}))
 	defer srv.Close()
 
@@ -608,7 +622,7 @@ func TestGetBaseURLTrailingSlashYieldsDoubleSlash(t *testing.T) {
 	rec := &recorder{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec.record(r)
-		_, _ = w.Write([]byte(`{"agent_id":"x"}`))
+		writeEcho(w, r)
 	}))
 	defer srv.Close()
 
@@ -659,10 +673,16 @@ func TestGetCanceledContextFailsClosed(t *testing.T) {
 	cancel()
 	_, err := c.Get(ctx, "agent-1")
 	require.ErrorIs(t, err, ErrPolicyUnavailable)
-	require.Equal(t, 0, rec.count())
-	// Documents current behavior: a caller-side cancellation is treated as
-	// a transport failure and flips readiness to unreachable.
-	require.False(t, c.Reachable())
+	require.ErrorContains(t, err, "request ended before policy resolved")
+	// S-368: a caller-side cancellation says nothing about the CP.
+	require.True(t, c.Reachable())
+	// The detached fetch still completes and warms the cache.
+	require.Eventually(t, func() bool { return rec.count() == 1 }, 2*time.Second, time.Millisecond)
+	require.Eventually(t, func() bool {
+		_, err := c.Get(context.Background(), "agent-1")
+		return err == nil
+	}, 2*time.Second, time.Millisecond)
+	require.Equal(t, 1, rec.count())
 }
 
 func TestGetTimeoutFailsClosed(t *testing.T) {
@@ -739,7 +759,7 @@ func TestProbe(t *testing.T) {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		_, _ = w.Write([]byte(snapJSON))
+		writeEcho(w, r)
 	}))
 	defer srv.Close()
 
@@ -805,5 +825,153 @@ func TestGetConcurrentSafe(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+	require.True(t, c.Reachable())
+}
+
+// writeEcho answers with a minimal snapshot for the requested agent.
+func writeEcho(w http.ResponseWriter, r *http.Request) {
+	b, _ := json.Marshal(map[string]string{"agent_id": r.URL.Query().Get("agent")})
+	_, _ = w.Write(b)
+}
+
+func TestGetSingleFlightPerAgent(t *testing.T) {
+	// S-368: concurrent misses for one agent share one CP fetch.
+	release := make(chan struct{})
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		<-release
+		writeEcho(w, r)
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, time.Minute, 5*time.Second)
+	const n = 32
+	results := make(chan *Snapshot, 2*n)
+	errs := make(chan error, 2*n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		for _, id := range []string{"agent-a", "agent-b"} {
+			wg.Add(1)
+			go func(id string) {
+				defer wg.Done()
+				s, err := c.Get(context.Background(), id)
+				if err != nil {
+					errs <- err
+					return
+				}
+				if s.AgentID != id {
+					errs <- fmt.Errorf("got %s for %s", s.AgentID, id)
+					return
+				}
+				results <- s
+			}(id)
+		}
+	}
+	require.Eventually(t, func() bool { return calls.Load() == 2 }, 2*time.Second, time.Millisecond)
+	time.Sleep(20 * time.Millisecond) // give any stampede a chance to show
+	close(release)
+	wg.Wait()
+	close(errs)
+	close(results)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	require.Len(t, results, 2*n)
+	require.EqualValues(t, 2, calls.Load(), "one fetch per agent, not one per caller")
+}
+
+func TestGetSingleFlightSharesFailureWithoutCachingIt(t *testing.T) {
+	release := make(chan struct{})
+	var calls atomic.Int32
+	var fail atomic.Bool
+	fail.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		<-release
+		if fail.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		writeEcho(w, r)
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, time.Minute, 5*time.Second)
+	var wg sync.WaitGroup
+	var failed atomic.Int32
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := c.Get(context.Background(), "agent-1"); errors.Is(err, ErrPolicyUnavailable) {
+				failed.Add(1)
+			}
+		}()
+	}
+	require.Eventually(t, func() bool { return calls.Load() == 1 }, 2*time.Second, time.Millisecond)
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	require.EqualValues(t, 8, failed.Load(), "every waiter sees the shared failure")
+	require.EqualValues(t, 1, calls.Load())
+
+	// The failure is not cached: the next Get fetches again.
+	fail.Store(false)
+	s, err := c.Get(context.Background(), "agent-1")
+	require.NoError(t, err)
+	require.Equal(t, "agent-1", s.AgentID)
+	require.EqualValues(t, 2, calls.Load())
+}
+
+func TestGetOneCallerCancelDoesNotFailOthers(t *testing.T) {
+	// S-368: the leader's cancellation must not abort the shared fetch,
+	// fail the other waiters, or mark the CP unreachable.
+	release := make(chan struct{})
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		<-release
+		writeEcho(w, r)
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, time.Minute, 5*time.Second)
+	c.setReachable(true)
+
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	leaderErr := make(chan error, 1)
+	go func() {
+		_, err := c.Get(leaderCtx, "agent-1")
+		leaderErr <- err
+	}()
+	require.Eventually(t, func() bool { return calls.Load() == 1 }, 2*time.Second, time.Millisecond)
+
+	followerRes := make(chan error, 1)
+	go func() {
+		s, err := c.Get(context.Background(), "agent-1")
+		if err == nil && s.AgentID != "agent-1" {
+			err = fmt.Errorf("wrong snapshot %s", s.AgentID)
+		}
+		followerRes <- err
+	}()
+
+	cancelLeader()
+	select {
+	case err := <-leaderErr:
+		require.ErrorIs(t, err, ErrPolicyUnavailable)
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelled caller must stop waiting")
+	}
+	require.True(t, c.Reachable(), "caller cancel must not mark the CP unreachable")
+
+	close(release)
+	select {
+	case err := <-followerRes:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("follower never got the shared result")
+	}
+	require.EqualValues(t, 1, calls.Load())
 	require.True(t, c.Reachable())
 }
