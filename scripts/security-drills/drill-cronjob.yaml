@@ -14,7 +14,38 @@
 #
 # RBAC (least privilege, namespace-scoped — NO cluster roles):
 #   skquad-system  : pods get/list            (secret inventory)
+#                  + agents.skquad.io get/list (S-375 epoch check; Agent CRs
+#                    live in the release namespace)
+#                  + deployments get, resourceNames skquad-operator only
+#                    (S-375: SKQUAD_BROWSER_PER_AGENT for the mode,
+#                    _MAX_PER_SQUAD, _NAME_PREFIX, _PORT; also the
+#                    existing guard-birth parameters)
 #   skquad-browser : pods get/list           (secret inventory + browser checks)
+#                  + deployments, services get/list (S-375: per-agent
+#                    Deployments, token refs, cap, Service names)
+#   NOT granted, deliberately:
+#     - pods/exec in skquad-browser. RBAC cannot limit exec to one
+#       container or to the drill's BSVC_EXEC wrapper, and every exec
+#       starts with the container env: `kubectl exec ... -c browser-service
+#       -- printenv BROWSER_INTERNAL_TOKEN` would hand this ServiceAccount
+#       every Running agent's browser token (in shared mode the one token
+#       that controls every agent's sessions), and it is arbitrary code
+#       execution inside the browser quarantine. That is MORE than Secret
+#       read, not less. So in the CronJob every exec-based browser-pod
+#       check (egress, process hardening, crashpad, cross-pod, browser->CP)
+#       reports INFO (`browser-pod-exec`); the full per-pod coverage is the
+#       admin run (docs/operator-runbook.md, "Security Drill in Per-agent
+#       Mode").
+#     - pods/log in skquad-browser: it also covers browser-proxy, whose
+#       per-connection log lines show which hosts each agent visited. The
+#       orphan-log check runs only after a successful exec anyway.
+#     - secrets in skquad-browser: each holds one agent's browser token.
+#       The gateway-position token checks (pod B refuses pod A's token;
+#       pod B refuses a session for agent A) then report INFO. They need
+#       the gateway position anyway, which the drill only has when the
+#       tool-gateway image has curl (the distroless image does not).
+#     - pods/exec in skquad-system: it would reach the api-server, postgres
+#       and the gateway, which hold the platform's credentials.
 #   squad drill ns : pods create/delete/get/list/wait (throwaway agent-position pod)
 #                  + pods/portforward        (revocation harness, if enabled)
 # NOTE: squad namespaces are dynamic (one per squad). The example binds the
@@ -41,6 +72,13 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
+  - apiGroups: ["skquad.io"]
+    resources: ["agents"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["skquad-operator"]
+    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -49,7 +87,11 @@ metadata:
   namespace: skquad-browser
 rules:
   - apiGroups: [""]
-    resources: ["pods"]
+    resources: ["pods", "services"]
+    verbs: ["get", "list"]
+  # No pods/exec or pods/log here, deliberately: see the RBAC notes above.
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
     verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

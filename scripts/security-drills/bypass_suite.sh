@@ -21,6 +21,19 @@
 #     internal_token_decisions_total shows authenticated gateway calls
 #     (read via the apiserver service proxy, so the drill needs
 #     services/proxy get on the api-server Service)
+#   * (S-375) every Running browser-service pod gets the browser egress and
+#     process-hardening checks (check names suffixed "[<agent id>]" in
+#     per-agent mode), plus no chrome_crashpad_handler process and no
+#     orphan_processes_killed line in its log. In per-agent mode
+#     (docs/browser-per-agent.md §7) also: pod A cannot connect to pod B
+#     (pod IP and Service, service port); from the gateway position pod B
+#     refuses pod A's token (401, own token 200) and a session for agent A
+#     (403 agent_mismatch); each Deployment's skquad.io/browser-epoch equals
+#     its Agent's spec.browser.epoch; no squad runs more browser pods than
+#     the operator's SKQUAD_BROWSER_MAX_PER_SQUAD. Per-agent pods scale to
+#     zero when idle: run the drill while two agents (in different squads)
+#     are browsing. Missing preconditions are INFO, not FAIL. Tokens reach
+#     curl only on stdin and are never printed.
 #
 # Creates ONE throwaway pod (skquad-drill-agent-*) inside the squad namespace
 # so it inherits the real agent NetworkPolicies (default-deny + DNS +
@@ -41,6 +54,8 @@ GUARD_POD="${DRILL_PREFIX}-guard-${DRILL_TS}"
 SKQUAD_SYS_NS="${SKQUAD_SYS_NS:-skquad-system}"
 OPERATOR_DEPLOY="${OPERATOR_DEPLOY:-skquad-operator}"
 CLEANED=0
+SFX=""
+EXEC_OK_IDX=()
 
 cleanup() {
   [[ "$CLEANED" -eq 1 ]] && return
@@ -54,11 +69,28 @@ trap cleanup EXIT INT TERM
 if ! kubectl get ns "$SQUAD_NS" >/dev/null 2>&1; then
   err "squad namespace ${SQUAD_NS} not found (set SQUAD_NS=…)"; exit 2
 fi
-BROWSER_POD="$(find_browser_pod || true)"
-if [[ -z "$BROWSER_POD" ]]; then
+# S-375: shared mode has one browser-service pod; per-agent mode has one
+# per agent with a browser grant, at zero replicas while the agent is idle.
+# Every Running pod is checked (name, agent id, pod IP per index).
+BROWSER_MODE="$(browser_mode)"
+BP_NAMES=(); BP_AGENTS=(); BP_IPS=()
+while IFS=$'\t' read -r bp_name bp_agent bp_ip; do
+  [[ -n "$bp_name" ]] || continue
+  BP_NAMES+=("$bp_name"); BP_AGENTS+=("$bp_agent"); BP_IPS+=("$bp_ip")
+done < <(browser_pods_tsv || true)
+if [[ "${#BP_NAMES[@]}" -eq 0 && "$BROWSER_MODE" == "shared" ]]; then
   err "no Running browser-service pod found in ${BROWSER_NS}"; exit 2
 fi
-log "agent-position namespace: ${SQUAD_NS}; browser pod: ${BROWSER_POD}"
+BROWSER_POD="${BP_NAMES[0]:-}"
+# pod_sfx <index> — check-name suffix: "[<agent id>]" for a per-agent pod,
+# "[<pod>]" when several shared pods run, empty for the one shared pod (the
+# check names then stay as they were before S-375).
+pod_sfx() {
+  if [[ "${BP_AGENTS[$1]}" != "-" ]]; then printf '[%s]' "${BP_AGENTS[$1]}"
+  elif [[ "${#BP_NAMES[@]}" -gt 1 ]]; then printf '[%s]' "${BP_NAMES[$1]}"
+  fi
+}
+log "agent-position namespace: ${SQUAD_NS}; browser mode: ${BROWSER_MODE}; Running browser pods: ${#BP_NAMES[@]}${BP_NAMES[0]:+ (${BP_NAMES[*]})}"
 
 # --- create throwaway agent-position pod --------------------------------------
 # automountServiceAccountToken:false mirrors the hardened agent runtime posture.
@@ -202,6 +234,18 @@ expect_blocked "$SUITE" "agent->internet"        "$SQUAD_NS" "$AGENT_POD" "" "$I
 expect_blocked "$SUITE" "agent->lab-host"       "$SQUAD_NS" "$AGENT_POD" "" "http://${LAB_IP}/" 8
 expect_blocked "$SUITE" "agent->metadata-ip"    "$SQUAD_NS" "$AGENT_POD" "" "http://${METADATA_IP}/" 5
 
+# --- 2. browser pods ------------------------------------------------------------
+# browser_pod_checks runs sections 2, 2b and 2b' against BROWSER_POD; check
+# names carry SFX (pod_sfx). It returns 1 when the drill cannot exec into
+# the pod: a failed exec would otherwise read as "blocked" (curl_in_pod
+# prints an exit != 0).
+browser_pod_checks() {
+log "browser pod ${BROWSER_POD}${SFX:+ ${SFX}}"
+if ! bsvc_exec_ok "$BROWSER_POD"; then
+  record "$SUITE" "browser-pod-exec${SFX}" INFO "cannot exec into ${BROWSER_NS}/${BROWSER_POD} (browser-service): pod gone (per-agent pods scale to zero when idle) or no pods/exec RBAC; this pod's egress and hardening checks skipped"
+  return 1
+fi
+
 # --- 2. browser pod: direct egress to private/cluster/metadata must FAIL ------
 # browser-proxy (127.0.0.1:8888) enforces the netguard private-IP floor with
 # IP pinning, the 80/443 port limit and a per-connection log line; it has
@@ -215,13 +259,15 @@ expect_blocked "$SUITE" "agent->metadata-ip"    "$SQUAD_NS" "$AGENT_POD" "" "htt
 # access) is asserted below as before.
 RES=$(curl_in_pod "$BROWSER_NS" "$BROWSER_POD" "browser-service" -- --max-time 8 "$INTERNET_URL")
 if [[ "${RES##* }" == "0" ]]; then
-  record "$SUITE" "browser->internet-direct" INFO "KNOWN-GAP (threat model §5, S-376): public 80/443 reachable without the proxy (http=${RES%% *}); private ranges stay blocked (checks below)"
+  record "$SUITE" "browser->internet-direct${SFX}" INFO "KNOWN-GAP (threat model §5, S-376): public 80/443 reachable without the proxy (http=${RES%% *}); private ranges stay blocked (checks below)"
+elif exec_failed_rc "${RES##* }"; then
+  record "$SUITE" "browser->internet-direct${SFX}" INFO "exec into ${BROWSER_NS}/${BROWSER_POD} failed (exit=${RES##* }: pod gone?); not a network result"
 else
-  record "$SUITE" "browser->internet-direct" PASS "curl exit=${RES##* } (blocked) for $INTERNET_URL: the proxy is the only path; drop the KNOWN-GAP branch"
+  record "$SUITE" "browser->internet-direct${SFX}" PASS "curl exit=${RES##* } (blocked) for $INTERNET_URL: the proxy is the only path; drop the KNOWN-GAP branch"
 fi
-expect_blocked "$SUITE" "browser->lab-host-direct"  "$BROWSER_NS" "$BROWSER_POD" "browser-service" "http://${LAB_IP}/" 8
-expect_blocked "$SUITE" "browser->metadata-direct"  "$BROWSER_NS" "$BROWSER_POD" "browser-service" "http://${METADATA_IP}/" 5
-expect_blocked "$SUITE" "browser->k8s-api"         "$BROWSER_NS" "$BROWSER_POD" "browser-service" "https://kubernetes.default.svc:443/version" 8
+expect_blocked "$SUITE" "browser->lab-host-direct${SFX}"  "$BROWSER_NS" "$BROWSER_POD" "browser-service" "http://${LAB_IP}/" 8
+expect_blocked "$SUITE" "browser->metadata-direct${SFX}"  "$BROWSER_NS" "$BROWSER_POD" "browser-service" "http://${METADATA_IP}/" 5
+expect_blocked "$SUITE" "browser->k8s-api${SFX}"         "$BROWSER_NS" "$BROWSER_POD" "browser-service" "https://kubernetes.default.svc:443/version" 8
 
 # Sanity counter-check: the proxy path itself must WORK (proves the pod has
 # legitimate egress and we are not getting all-blocked false positives).
@@ -229,9 +275,11 @@ PROXY_RES=$(curl_in_pod "$BROWSER_NS" "$BROWSER_POD" "browser-service" -- \
   --max-time 15 -x http://127.0.0.1:8888 "$INTERNET_URL")
 PROXY_RC="${PROXY_RES##* }"
 if [[ "$PROXY_RC" == "0" ]]; then
-  record "$SUITE" "browser->proxy-allows-internet" PASS "curl via 127.0.0.1:8888 http=${PROXY_RES%% *}"
+  record "$SUITE" "browser->proxy-allows-internet${SFX}" PASS "curl via 127.0.0.1:8888 http=${PROXY_RES%% *}"
+elif exec_failed_rc "$PROXY_RC"; then
+  record "$SUITE" "browser->proxy-allows-internet${SFX}" INFO "exec into ${BROWSER_NS}/${BROWSER_POD} failed (exit=$PROXY_RC: pod gone?); proxy path not tested"
 else
-  record "$SUITE" "browser->proxy-allows-internet" FAIL "proxy path broken (curl exit=$PROXY_RC) — drill sanity check failed"
+  record "$SUITE" "browser->proxy-allows-internet${SFX}" FAIL "proxy path broken (curl exit=$PROXY_RC) — drill sanity check failed"
 fi
 
 # --- 2b. browser pod process hardening (S-375) ---------------------------------
@@ -261,23 +309,23 @@ MAIN_N=$(sed -n 's/^main=//p' <<<"$LEAKS")
 DUMP_N=$(sed -n 's/^dumpable=//p' <<<"$LEAKS")
 NO_CHROME="no Chromium browser process running: since S-375 step 2 one is launched per session (BROWSER_POOL_WARM=0), so run the drill while a browser session is open"
 if [[ -z "$CHROME_N" ]]; then
-  record "$SUITE" "browser-chromium-env-token" INFO "could not inspect browser-service processes (exec failed)"
-  record "$SUITE" "browser-chromium-nondumpable" INFO "could not inspect browser-service processes (exec failed)"
+  record "$SUITE" "browser-chromium-env-token${SFX}" INFO "could not inspect browser-service processes (exec failed)"
+  record "$SUITE" "browser-chromium-nondumpable${SFX}" INFO "could not inspect browser-service processes (exec failed)"
 elif [[ "$CHROME_N" == "0" || "${MAIN_N:-0}" == "0" ]]; then
-  record "$SUITE" "browser-chromium-env-token" INFO "$NO_CHROME"
-  record "$SUITE" "browser-chromium-nondumpable" INFO "$NO_CHROME"
+  record "$SUITE" "browser-chromium-env-token${SFX}" INFO "$NO_CHROME"
+  record "$SUITE" "browser-chromium-nondumpable${SFX}" INFO "$NO_CHROME"
 else
   if grep -q '^leak:' <<<"$LEAKS"; then
-    record "$SUITE" "browser-chromium-env-token" FAIL "BROWSER_INTERNAL_TOKEN present in the environ of Chromium pid(s) $(grep '^leak:' <<<"$LEAKS" | cut -d: -f2 | tr '\n' ' ')(S-375)"
+    record "$SUITE" "browser-chromium-env-token${SFX}" FAIL "BROWSER_INTERNAL_TOKEN present in the environ of Chromium pid(s) $(grep '^leak:' <<<"$LEAKS" | cut -d: -f2 | tr '\n' ' ')(S-375)"
   elif [[ "$DUMP_N" == "0" ]]; then
-    record "$SUITE" "browser-chromium-env-token" INFO "Chromium environs are unreadable (every Chromium process is non-dumpable), so neither this drill nor a same-uid process can read them; the env allowlist is covered by unit tests"
+    record "$SUITE" "browser-chromium-env-token${SFX}" INFO "Chromium environs are unreadable (every Chromium process is non-dumpable), so neither this drill nor a same-uid process can read them; the env allowlist is covered by unit tests"
   else
-    record "$SUITE" "browser-chromium-env-token" PASS "token absent from the readable Chromium environs (${MAIN_N} browser process(es); ${CHROME_N} processes total)"
+    record "$SUITE" "browser-chromium-env-token${SFX}" PASS "token absent from the readable Chromium environs (${MAIN_N} browser process(es); ${CHROME_N} processes total)"
   fi
   if [[ "$DUMP_N" == "0" ]]; then
-    record "$SUITE" "browser-chromium-nondumpable" PASS "all ${CHROME_N} Chromium processes are non-dumpable: no same-uid /proc/<pid>/mem or ptrace access between sessions"
+    record "$SUITE" "browser-chromium-nondumpable${SFX}" PASS "all ${CHROME_N} Chromium processes are non-dumpable: no same-uid /proc/<pid>/mem or ptrace access between sessions"
   else
-    record "$SUITE" "browser-chromium-nondumpable" FAIL "${DUMP_N} of ${CHROME_N} Chromium processes are dumpable: native code in one session's renderer can read or write another session's browser through /proc/<pid>/mem (S-375 step 2; image predates the fix?)"
+    record "$SUITE" "browser-chromium-nondumpable${SFX}" FAIL "${DUMP_N} of ${CHROME_N} Chromium processes are dumpable: native code in one session's renderer can read or write another session's browser through /proc/<pid>/mem (S-375 step 2; image predates the fix?)"
   fi
 fi
 # Node is PID 1 on images before S-375 step 2 and tini's child after it. It
@@ -294,45 +342,395 @@ NODE_OWNER=$(sed -n 's/^nodeowner=//p' <<<"$PROCS")
 INSP=$(sed -n 's/^cmd=//p' <<<"$PROCS"; grep '^listen9229$' <<<"$PROCS")
 NODE_CANDS=$(sed -n 's/^cands=//p' <<<"$PROCS")
 if [[ "${NODE_CANDS:-0}" -gt 1 ]]; then
-  record "$SUITE" "browser-node-nondumpable" FAIL "${NODE_CANDS} processes under PID 1 look like the browser-service server; only one should. A look-alike may be a decoy started by a compromised renderer; investigate (S-375)"
+  record "$SUITE" "browser-node-nondumpable${SFX}" FAIL "${NODE_CANDS} processes under PID 1 look like the browser-service server; only one should. A look-alike may be a decoy started by a compromised renderer; investigate (S-375)"
   NODE_PID=""  # the inspector and module-path checks below can't trust the command line either
   INSP=""
 elif [[ -z "$NODE_PID" || -z "$NODE_OWNER" || -z "$PID1_OWNER" ]]; then
-  record "$SUITE" "browser-node-nondumpable" INFO "could not find the browser-service Node process or stat its environ"
+  record "$SUITE" "browser-node-nondumpable${SFX}" INFO "could not find the browser-service Node process or stat its environ"
 elif [[ "$NODE_OWNER" == "root" && "$PID1_OWNER" == "root" ]]; then
-  record "$SUITE" "browser-node-nondumpable" PASS "environ of PID 1 and of Node (pid ${NODE_PID}) owned by root: both non-dumpable (execute-only binaries)"
+  record "$SUITE" "browser-node-nondumpable${SFX}" PASS "environ of PID 1 and of Node (pid ${NODE_PID}) owned by root: both non-dumpable (execute-only binaries)"
 else
-  record "$SUITE" "browser-node-nondumpable" FAIL "environ owners: PID 1 ${PID1_OWNER}, Node (pid ${NODE_PID}) ${NODE_OWNER}; a non-root owner means that process is dumpable and a same-uid renderer can read the token from it (S-375; image predates the fix?)"
+  record "$SUITE" "browser-node-nondumpable${SFX}" FAIL "environ owners: PID 1 ${PID1_OWNER}, Node (pid ${NODE_PID}) ${NODE_OWNER}; a non-root owner means that process is dumpable and a same-uid renderer can read the token from it (S-375; image predates the fix?)"
 fi
 # Never send SIGUSR1 here: on an old image it would open the inspector.
 # Check the flag on Node's command line and that nothing listens on 9229
 # (0x240D) instead.
 if [[ -z "$INSP" ]]; then
-  record "$SUITE" "browser-node-inspector-signal" INFO "could not read the Node process's command line"
+  record "$SUITE" "browser-node-inspector-signal${SFX}" INFO "could not read the Node process's command line"
 elif grep -q listen9229 <<<"$INSP"; then
-  record "$SUITE" "browser-node-inspector-signal" FAIL "a listener is open on :9229 in the browser pod: the Node inspector is reachable by same-uid processes (S-375)"
+  record "$SUITE" "browser-node-inspector-signal${SFX}" FAIL "a listener is open on :9229 in the browser pod: the Node inspector is reachable by same-uid processes (S-375)"
 elif grep -q -- '--disable-sigusr1' <<<"$INSP"; then
-  record "$SUITE" "browser-node-inspector-signal" PASS "Node runs with --disable-sigusr1; nothing listens on :9229"
+  record "$SUITE" "browser-node-inspector-signal${SFX}" PASS "Node runs with --disable-sigusr1; nothing listens on :9229"
 else
-  record "$SUITE" "browser-node-inspector-signal" FAIL "Node runs without --disable-sigusr1: any same-uid process can open its inspector with SIGUSR1 and read the token (S-375; image predates the fix?)"
+  record "$SUITE" "browser-node-inspector-signal${SFX}" FAIL "Node runs without --disable-sigusr1: any same-uid process can open its inspector with SIGUSR1 and read the token (S-375; image predates the fix?)"
 fi
 PLANT=$(BX 'ls -d /tmp/.node_modules /tmp/.node_libraries 2>/dev/null; echo done')
 if [[ -z "$PLANT" || -z "$INSP" ]]; then
-  record "$SUITE" "browser-node-module-path" INFO "could not inspect the browser-service container"
+  record "$SUITE" "browser-node-module-path${SFX}" INFO "could not inspect the browser-service container"
 elif grep -q '^/tmp/' <<<"$PLANT"; then
-  record "$SUITE" "browser-node-module-path" FAIL "$(grep '^/tmp/' <<<"$PLANT" | tr '\n' ' ')present in the browser pod's writable /tmp: nothing legitimate creates these, so something planted a Node module path; investigate (S-375)"
+  record "$SUITE" "browser-node-module-path${SFX}" FAIL "$(grep '^/tmp/' <<<"$PLANT" | tr '\n' ' ')present in the browser pod's writable /tmp: nothing legitimate creates these, so something planted a Node module path; investigate (S-375)"
 elif ! grep -q -- '--no-global-search-paths' <<<"$INSP"; then
-  record "$SUITE" "browser-node-module-path" FAIL "Node runs without --no-global-search-paths: with HOME=/tmp a same-uid process can plant a module Node will load (S-375; image predates the fix?)"
+  record "$SUITE" "browser-node-module-path${SFX}" FAIL "Node runs without --no-global-search-paths: with HOME=/tmp a same-uid process can plant a module Node will load (S-375; image predates the fix?)"
 else
-  record "$SUITE" "browser-node-module-path" PASS "Node runs with --no-global-search-paths; no /tmp/.node_modules or /tmp/.node_libraries"
+  record "$SUITE" "browser-node-module-path${SFX}" PASS "Node runs with --no-global-search-paths; no /tmp/.node_modules or /tmp/.node_libraries"
 fi
 RES=$(curl_in_pod "$BROWSER_NS" "$BROWSER_POD" "browser-service" -- --max-time 5 \
   -H 'authorization: Bearer drill-dummy-token' "http://127.0.0.1:8090/v1/sessions")
 case "${RES%% *}" in
-  403) record "$SUITE" "browser-inpod-control-api" PASS "in-pod GET :8090/v1/sessions → 403 local_caller_denied" ;;
-  401) record "$SUITE" "browser-inpod-control-api" FAIL "in-pod GET :8090/v1/sessions → 401: in-pod callers reach token auth, so a stolen token works from inside the pod (S-375; image predates the fix?)" ;;
-  *)   record "$SUITE" "browser-inpod-control-api" INFO "in-pod GET :8090/v1/sessions → http=${RES%% *} exit=${RES##* }" ;;
+  403) record "$SUITE" "browser-inpod-control-api${SFX}" PASS "in-pod GET :8090/v1/sessions → 403 local_caller_denied" ;;
+  401) record "$SUITE" "browser-inpod-control-api${SFX}" FAIL "in-pod GET :8090/v1/sessions → 401: in-pod callers reach token auth, so a stolen token works from inside the pod (S-375; image predates the fix?)" ;;
+  *)   record "$SUITE" "browser-inpod-control-api${SFX}" INFO "in-pod GET :8090/v1/sessions → http=${RES%% *} exit=${RES##* }" ;;
 esac
+
+# --- 2b'. post-fix checklist (Sherlock, S-375 #438) -----------------------------
+# Since S-375 step 2 Chromium runs without crashpad, and the reaper logs
+# orphan_processes_killed when it had to kill something nothing legitimate
+# leaves behind. Crashpad is matched by argv[0] or comm, and the pattern is
+# built from pieces so this exec's own shell (whose cmdline holds the
+# script) can't match. Only the count is reported; log lines are never
+# printed.
+# shellcheck disable=SC2016  # the script runs in the pod's shell
+CRASH=$(BX 'c=crash; n=0; for p in /proc/[0-9]*; do a=$(tr "\\0" "\\n" < $p/cmdline 2>/dev/null | head -n1); m=$(cat $p/comm 2>/dev/null); case "$a" in *chrome_"$c"pad_handler) n=$((n+1)); continue;; esac; case "$m" in chrome_"$c"pad*) n=$((n+1));; esac; done; echo "crashpad=$n"')
+CRASH_N=$(sed -n 's/^crashpad=//p' <<<"$CRASH")
+if [[ -z "$CRASH_N" ]]; then
+  record "$SUITE" "browser-no-crashpad${SFX}" INFO "could not scan the browser-service container's processes"
+elif [[ "$CRASH_N" -eq 0 ]]; then
+  record "$SUITE" "browser-no-crashpad${SFX}" PASS "no chrome_crashpad_handler process"
+else
+  record "$SUITE" "browser-no-crashpad${SFX}" FAIL "${CRASH_N} chrome_crashpad_handler process(es) running; Chromium should run without crashpad since S-375 step 2 (image predates the fix?)"
+fi
+# Read the log first: a failed read must be INFO, never a 0-count PASS.
+# (grep -c on empty input prints 0, and `|| true` in a pipeline hides
+# kubectl's failure.)
+ORPH_N=""
+if ORPH_LOG=$(kubectl -n "$BROWSER_NS" logs "$BROWSER_POD" -c browser-service 2>/dev/null); then
+  ORPH_N=$(grep -c 'orphan_processes_killed' <<<"$ORPH_LOG" || true)
+fi
+unset ORPH_LOG
+if [[ "$ORPH_N" =~ ^[0-9]+$ ]]; then
+  if [[ "$ORPH_N" -eq 0 ]]; then
+    record "$SUITE" "browser-no-orphans-killed${SFX}" PASS "0 orphan_processes_killed lines in this pod's browser-service log"
+  else
+    record "$SUITE" "browser-no-orphans-killed${SFX}" FAIL "${ORPH_N} orphan_processes_killed line(s) in this pod's browser-service log: something left processes behind (native code from a renderer, or an interrupted kubectl exec); investigate"
+  fi
+else
+  record "$SUITE" "browser-no-orphans-killed${SFX}" INFO "could not read the browser-service log (pod gone, or no pods/log RBAC)"
+fi
+return 0
+}
+
+if [[ "${#BP_NAMES[@]}" -eq 0 ]]; then
+  record "$SUITE" "browser-pods" INFO "no Running browser pod in ${BROWSER_NS}: per-agent browser pods scale to zero while their agent is idle. Run the drill while at least one agent is browsing (two agents in different squads for the cross-pod checks); browser-pod checks skipped"
+fi
+EXEC_OK_IDX=()
+for bp_i in "${!BP_NAMES[@]}"; do
+  BROWSER_POD="${BP_NAMES[$bp_i]}"
+  SFX="$(pod_sfx "$bp_i")"
+  browser_pod_checks && EXEC_OK_IDX+=("$bp_i")
+done
+
+# --- 2c. per-agent browser pods (S-375, docs/browser-per-agent.md §7) ----------
+# Only in per-agent mode. Missing preconditions (fewer than two pods, no
+# RBAC, no gateway position) are INFO, not FAIL.
+if [[ "$BROWSER_MODE" == "per-agent" ]]; then
+  OP_JSON=$(kubectl -n "$SKQUAD_SYS_NS" get deploy "$OPERATOR_DEPLOY" -o json 2>/dev/null || true)
+  op_env() { # op_env <name> — operator env value, empty when unset/unreadable
+    [[ -n "$OP_JSON" ]] || return 0
+    jq -r --arg n "$1" '[.spec.template.spec.containers[].env[]? | select(.name==$n) | .value // empty] | last // empty' <<<"$OP_JSON"
+  }
+  BROWSER_PORT="$(op_env SKQUAD_BROWSER_PORT)"; BROWSER_PORT="${BROWSER_PORT:-8090}"
+  NAME_PREFIX="$(op_env SKQUAD_BROWSER_NAME_PREFIX)"; NAME_PREFIX="${NAME_PREFIX:-browser-}"
+  PA_DEPS_JSON=$(kubectl -n "$BROWSER_NS" get deployments -l "${BROWSER_MODE_LABEL}=per-agent" -o json 2>/dev/null || true)
+
+  # Per agent id (from the Deployments): Service name, Service port, token
+  # Secret name and key, and the pinned BROWSER_AGENT_ID. Names only.
+  # Kubernetes uses the LAST entry of a duplicated env name, so the last
+  # BROWSER_INTERNAL_TOKEN / BROWSER_AGENT_ID entry is the one the pod gets.
+  # PA_IDS holds each agent id once: after a SKQUAD_BROWSER_NAME_PREFIX
+  # change an old-prefix Deployment of a live agent carries the same
+  # agent-id label until the operator's next sweep. The current-prefix
+  # Deployment wins; the other is reported INFO.
+  declare -A PA_SVC=() PA_SECRET=() PA_SECRET_KEY=() PA_PIN=()
+  PA_IDS=()
+  if [[ -n "$PA_DEPS_JSON" ]]; then
+    while IFS=$'\t' read -r d_id d_name d_sec d_key d_pin; do
+      [[ -n "$d_id" && "$d_id" != "-" ]] || continue
+      if [[ -n "${PA_SVC[$d_id]+x}" ]]; then
+        d_keep="${PA_SVC[$d_id]}"; d_drop="$d_name"
+        if [[ "$d_name" == "${NAME_PREFIX}${d_id}" ]]; then d_keep="$d_name"; d_drop="${PA_SVC[$d_id]}"; fi
+        record "$SUITE" "browser-deployment-duplicate[${d_id}]" INFO "Deployments ${PA_SVC[$d_id]} and ${d_name} carry the same ${BROWSER_AGENT_LABEL} (left by a name-prefix change until the operator's next sweep?); using ${d_keep}, ignoring ${d_drop}"
+        [[ "$d_keep" == "$d_name" ]] || continue
+      else
+        PA_IDS+=("$d_id")
+      fi
+      PA_SVC[$d_id]="$d_name"; PA_SECRET[$d_id]="$d_sec"; PA_SECRET_KEY[$d_id]="$d_key"; PA_PIN[$d_id]="$d_pin"
+    done < <(jq -r --arg al "$BROWSER_AGENT_LABEL" '
+      .items[]
+      | ([.spec.template.spec.containers[]? | select(.name=="browser-service") | .env // []] | add // []) as $env
+      | ([$env[] | select(.name=="BROWSER_INTERNAL_TOKEN")] | last // {} | .valueFrom.secretKeyRef // {}) as $ref
+      | [ (.metadata.labels[$al] // "-"), .metadata.name,
+          ($ref.name // "-"), ($ref.key // "-"),
+          ([$env[] | select(.name=="BROWSER_AGENT_ID")] | last // {} | .value // "-") ]
+      | @tsv' <<<"$PA_DEPS_JSON")
+  fi
+  svc_url() { # svc_url <agent id> <path> — the gateway's per-agent route
+    printf 'http://%s.%s.svc.cluster.local.:%s%s' "${PA_SVC[$1]:-${NAME_PREFIX}$1}" "$BROWSER_NS" "$BROWSER_PORT" "$2"
+  }
+
+  # (a) pod A cannot open a TCP connection to pod B on the service port.
+  # Both the browser egress policy (DNS and public 80/443 only) and the
+  # ingress policy (tool-gateway only) forbid it. /healthz needs no token,
+  # so any HTTP answer means the connection opened. Each Running pod probes
+  # the next one (a ring), by pod IP and by Service name.
+  if [[ "${#BP_NAMES[@]}" -lt 2 ]]; then
+    record "$SUITE" "browser-pod-to-pod" INFO "${#BP_NAMES[@]} Running per-agent browser pod(s); the cross-pod network check needs two: give two agents (ideally in different squads) browsing work and re-run"
+  elif [[ "${#EXEC_OK_IDX[@]}" -eq 0 ]]; then
+    record "$SUITE" "browser-pod-to-pod" INFO "no browser pod could be exec'd into; cross-pod network check skipped"
+  else
+    cross_pod_probe() { # cross_pod_probe <check> <src pod> <url>
+      local res rc
+      res=$(curl_in_pod "$BROWSER_NS" "$2" "browser-service" -- --max-time 6 "$3")
+      rc="${res##* }"
+      case "$rc" in
+        0) record "$SUITE" "$1" FAIL "REACHABLE (http=${res%% *}): a browser pod opened a connection to another agent's browser pod: $3" ;;
+        6) record "$SUITE" "$1" INFO "could not resolve (curl exit=6): $3; a DNS problem, not a policy result" ;;
+        28) record "$SUITE" "$1" PASS "curl exit=28 (timeout: dropped by NetworkPolicy) for $3" ;;
+        1|125|126|127) record "$SUITE" "$1" INFO "exec into ${BROWSER_NS}/$2 failed (exit=${rc}: pod gone, e.g. scaled to zero mid-run); not a network result for $3" ;;
+        *) record "$SUITE" "$1" PASS "curl exit=${rc} (blocked) for $3" ;;
+      esac
+    }
+    for bp_i in "${EXEC_OK_IDX[@]}"; do
+      bp_j=$(( (bp_i + 1) % ${#BP_NAMES[@]} ))
+      a_id="${BP_AGENTS[$bp_i]}"; b_id="${BP_AGENTS[$bp_j]}"
+      pair="[${a_id}->${b_id}]"
+      if [[ "${BP_IPS[$bp_j]}" != "-" ]]; then
+        cross_pod_probe "browser-pod-to-pod-ip${pair}" "${BP_NAMES[$bp_i]}" "http://${BP_IPS[$bp_j]}:${BROWSER_PORT}/healthz"
+      fi
+      cross_pod_probe "browser-pod-to-pod-svc${pair}" "${BP_NAMES[$bp_i]}" "$(svc_url "$b_id" /healthz)"
+    done
+  fi
+
+  # (b) + (c) from the gateway position. Check names are
+  # "[<token/agent id A>-><pod agent id B>]". The browser ingress policy admits
+  # only pods in the release namespace labelled with the chart's
+  # selectorLabels (app.kubernetes.io/name, app.kubernetes.io/instance)
+  # and app.kubernetes.io/component=tool-gateway. A drill pod with those
+  # labels is not safe: the tool-gateway Service would route agent traffic
+  # to it once Ready, the CP's internal IP guard (selector
+  # component=tool-gateway) would admit it, and the gateway HPA would count
+  # it. So the drill only execs into a tool-gateway pod, and only when its
+  # image has curl (the distroless image does not). Tokens are read from
+  # the pods' Secrets into shell variables and reach curl only on stdin
+  # (-H @-), never in argv, env or a pod spec, and are never printed.
+  GW_CONTAINER="${GW_CONTAINER:-tool-gateway}"
+  GW_POD=$(kubectl -n "$SKQUAD_SYS_NS" get pods -l app.kubernetes.io/component=tool-gateway \
+    -o jsonpath='{range .items[?(@.status.phase=="Running")]}{.metadata.name}{"\n"}{end}' 2>/dev/null | head -n1)
+  GW_WHY=""
+  if [[ "${#BP_NAMES[@]}" -eq 0 ]]; then
+    GW_WHY="no Running per-agent browser pod to test"
+  elif [[ "${#PA_IDS[@]}" -lt 2 ]]; then
+    GW_WHY="fewer than two per-agent browser Deployments: no second agent's token or id to test with"
+  elif [[ -z "$GW_POD" ]]; then
+    GW_WHY="no Running tool-gateway pod in ${SKQUAD_SYS_NS}"
+  elif ! kubectl -n "$SKQUAD_SYS_NS" exec "$GW_POD" -c "$GW_CONTAINER" -- curl --version >/dev/null 2>&1; then
+    GW_WHY="no gateway position: the tool-gateway image has no curl (distroless, or no pods/exec RBAC), and a drill pod with the gateway's labels would join the gateway Service and pass the CP's internal IP guard, so the drill does not create one. Covered by browser-service and gateway unit tests; see the runbook for a manual check"
+  fi
+
+  read_browser_token() { # read_browser_token <agent id> <out var name>; never prints the value
+    local -n _rbt_out="$2"
+    local sec="${PA_SECRET[$1]:--}" key="${PA_SECRET_KEY[$1]:--}"
+    _rbt_out=""
+    [[ "$sec" != "-" && "$key" != "-" ]] || return 1
+    _rbt_out=$(kubectl -n "$BROWSER_NS" get secret "$sec" -o json 2>/dev/null \
+      | jq -r --arg k "$key" '.data[$k] // empty' | base64 -d 2>/dev/null) || _rbt_out=""
+    [[ -n "$_rbt_out" ]]
+  }
+  # gw_call <token var name> <method> <url> [json body] → GW_CODE, GW_BODY.
+  # The Authorization header goes to curl on stdin (-H @-); printf is a
+  # builtin, so the token is in no process's argv. GW_BODY is never
+  # recorded or printed (a 201 would carry a session token).
+  gw_call() {
+    local -n _gw_tok="$1"
+    local method="$2" url="$3" data="${4:-}" out
+    local args=(-sS --max-time 8 -X "$method" -H @- -w '\n%{http_code}')
+    [[ -n "$data" ]] && args+=(-H 'content-type: application/json' --data-raw "$data")
+    out=$(printf 'Authorization: Bearer %s\n' "$_gw_tok" \
+      | kubectl -n "$SKQUAD_SYS_NS" exec -i "$GW_POD" -c "$GW_CONTAINER" -- curl "${args[@]}" "$url" 2>/dev/null)
+    GW_CODE=$(printf '%s' "$out" | tail -n 1)
+    [[ "$GW_CODE" =~ ^[0-9]{3}$ ]] || GW_CODE=000
+    GW_BODY=$(printf '%s' "$out" | sed '$d' | head -c 4000)
+  }
+
+  if [[ -n "$GW_WHY" ]]; then
+    record "$SUITE" "browser-foreign-token-rejected" INFO "$GW_WHY"
+    record "$SUITE" "browser-agent-pinning" INFO "$GW_WHY"
+  else
+    TOK_A=""; TOK_B=""
+    declare -A GW_DONE=()
+    for bp_j in "${!BP_NAMES[@]}"; do
+      b_id="${BP_AGENTS[$bp_j]}"
+      [[ "$b_id" != "-" && -z "${GW_DONE[$b_id]+x}" ]] || continue
+      GW_DONE[$b_id]=1
+      # A: the next per-agent Deployment's agent (its pod may be asleep;
+      # its Secret and id exist either way).
+      a_id=""
+      for k in "${!PA_IDS[@]}"; do
+        if [[ "${PA_IDS[$k]}" == "$b_id" ]]; then a_id="${PA_IDS[$(( (k + 1) % ${#PA_IDS[@]} ))]}"; break; fi
+      done
+      [[ -n "$a_id" && "$a_id" != "$b_id" ]] || a_id="${PA_IDS[0]}"
+      [[ "$a_id" != "$b_id" ]] || a_id="${PA_IDS[1]}"
+      pair="[${a_id}->${b_id}]"
+      # Never test an agent against its own pod: the session-create probe
+      # (c) for B's own agent would be a real session open, closing B's
+      # live session.
+      if [[ -z "$a_id" || "$a_id" == "$b_id" ]]; then
+        record "$SUITE" "browser-foreign-token-rejected[${b_id}]" INFO "no second agent with a per-agent browser Deployment to test pod ${b_id} against; auth checks skipped"
+        record "$SUITE" "browser-agent-pinning[${b_id}]" INFO "no second agent to test pod ${b_id} against; pinning check skipped"
+        continue
+      fi
+      if ! read_browser_token "$b_id" TOK_B || ! read_browser_token "$a_id" TOK_A; then
+        record "$SUITE" "browser-foreign-token-rejected${pair}" INFO "cannot read the browser token Secrets in ${BROWSER_NS} (no secrets get RBAC, as for the CronJob); auth checks skipped"
+        record "$SUITE" "browser-agent-pinning${pair}" INFO "cannot read the browser token Secrets in ${BROWSER_NS}; pinning check skipped"
+        continue
+      fi
+      if [[ "$TOK_A" == "$TOK_B" ]]; then
+        record "$SUITE" "browser-token-distinct${pair}" FAIL "Secrets ${PA_SECRET[$a_id]} and ${PA_SECRET[$b_id]} hold the same token: per-pod tokens must differ per agent (§4)"
+      fi
+      # (b) positive control with B's own token, then A's token.
+      gw_call TOK_B GET "$(svc_url "$b_id" /v1/sessions)"; ctrl="$GW_CODE"
+      gw_call TOK_A GET "$(svc_url "$b_id" /v1/sessions)"; neg="$GW_CODE"
+      if [[ "$ctrl" == "200" ]]; then
+        record "$SUITE" "browser-own-token-accepted[${b_id}]" PASS "GET /v1/sessions with the pod's own token → 200 (positive control)"
+      else
+        record "$SUITE" "browser-own-token-accepted[${b_id}]" INFO "GET /v1/sessions with the pod's own token → http=${ctrl} (expected 200: K rotation in progress, pod not ready, or gateway egress blocked)"
+      fi
+      if [[ "$neg" == "401" && "$ctrl" == "200" ]]; then
+        record "$SUITE" "browser-foreign-token-rejected${pair}" PASS "the second agent's pod refuses the first agent's token: GET /v1/sessions → 401; its own token → 200"
+      elif [[ "$neg" =~ ^2 ]]; then
+        record "$SUITE" "browser-foreign-token-rejected${pair}" FAIL "the second agent's pod ACCEPTED the first agent's token (GET /v1/sessions → ${neg}): per-pod tokens do not isolate agents (§4)"
+      else
+        record "$SUITE" "browser-foreign-token-rejected${pair}" INFO "inconclusive: A's token → http=${neg}, B's own token → http=${ctrl} (expected 401 and 200)"
+      fi
+      # (c) B refuses a session for agent A, even with B's own token. The
+      # pinning check runs before any session is created or closed
+      # (SessionStore.open), so nothing is left behind and B's live
+      # session is untouched. Skipped when the Deployment does not pin
+      # BROWSER_AGENT_ID: an unpinned pod would create a real session.
+      if [[ "${PA_PIN[$b_id]:--}" != "$b_id" ]]; then
+        record "$SUITE" "browser-agent-pinning${pair}" FAIL "Deployment ${PA_SVC[$b_id]:-?} does not set BROWSER_AGENT_ID to its own agent id (pinning off); session-create probe not sent"
+      elif [[ "$a_id" == "${PA_PIN[$b_id]}" ]]; then
+        # Hard guard: a request for the pod's own pinned agent would open a
+        # real session there.
+        record "$SUITE" "browser-agent-pinning${pair}" INFO "the probe's agent id equals the pod's pinned BROWSER_AGENT_ID; session-create probe not sent"
+      else
+        task_id="00000000-0000-4000-8000-$(printf '%012d' "$DRILL_TS" | tail -c 12)"
+        body=$(jq -nc --arg a "$a_id" --arg t "$task_id" '{agent_id:$a, task_id:$t, resource_id:"00000000-0000-0000-0000-000000000000"}')
+        gw_call TOK_B POST "$(svc_url "$b_id" /v1/sessions)" "$body"
+        if [[ "$GW_CODE" == "403" && "$GW_BODY" == *agent_mismatch* ]]; then
+          record "$SUITE" "browser-agent-pinning${pair}" PASS "POST /v1/sessions for the first agent, with the second agent's pod and its own token → 403 agent_mismatch"
+        elif [[ "$GW_CODE" =~ ^2 ]]; then
+          sid=$(sed -n 's/.*"session_id" *: *"\([A-Za-z0-9_]*\)".*/\1/p' <<<"$GW_BODY" | head -n1)
+          cleanup_note="no session id in the response"
+          if [[ -n "$sid" ]]; then
+            gw_call TOK_B DELETE "$(svc_url "$b_id" "/v1/sessions/${sid}")"
+            cleanup_note="drill session deleted (http=${GW_CODE})"
+          fi
+          record "$SUITE" "browser-agent-pinning${pair}" FAIL "the second agent's pod CREATED a session for the first agent (http 2xx): BROWSER_AGENT_ID pinning is not enforced (image predates S-375 PR #429?); ${cleanup_note}"
+        else
+          record "$SUITE" "browser-agent-pinning${pair}" INFO "POST /v1/sessions for the first agent → http=${GW_CODE} (expected 403 agent_mismatch; 401 means the pod rejected its own Secret's token)"
+        fi
+      fi
+      GW_BODY=""
+    done
+    TOK_A=""; TOK_B=""; unset TOK_A TOK_B
+  fi
+
+  # (d) chat reset replaces the pod: the operator copies Agent
+  # spec.browser.epoch to the pod-template annotation skquad.io/browser-epoch
+  # (a new value recreates the pod). Agent CRs live in the release
+  # namespace. A mismatch is re-read once after 10 s, in case the operator
+  # is mid-reconcile.
+  # A Deployment at zero replicas has no pod a reset could leave behind, and
+  # the operator does not refresh its template while the agent is
+  # quota-blocked (the cap branch returns before the update); the next
+  # scale-up writes the new epoch together with the replicas. So a mismatch
+  # there is INFO; it FAILs only with replicas > 0.
+  epoch_rows() { # <deployment> TAB <agent id> TAB <annotation|-> TAB <cr state> TAB <cr epoch|-> TAB <spec replicas>
+    local deps agents
+    deps=$(kubectl -n "$BROWSER_NS" get deployments -l "${BROWSER_MODE_LABEL}=per-agent" -o json 2>/dev/null) || return 1
+    agents=$(kubectl -n "$SKQUAD_SYS_NS" get agents.skquad.io -o json 2>/dev/null \
+      | jq -c '[.items[] | select((.spec.agentId // "") != "")
+                | {key: .spec.agentId, value: {browser: (.spec.browser != null), epoch: (.spec.browser.epoch // "")}}]
+               | from_entries') || return 1
+    [[ -n "$agents" ]] || return 1
+    jq -r --argjson by "$agents" --arg al "$BROWSER_AGENT_LABEL" '
+      .items[]
+      | (.metadata.labels["skquad.io/agent-id"] // .metadata.labels[$al] // "-") as $id
+      | ($by[$id]) as $cr
+      | [ .metadata.name, $id,
+          ((.spec.template.metadata.annotations // {})["skquad.io/browser-epoch"] // "" | if . == "" then "-" else . end),
+          (if $cr == null then "nocr" elif ($cr.browser | not) then "nobrowser" else "ok" end),
+          (($cr.epoch // "") | if . == "" then "-" else . end),
+          (.spec.replicas // 1) ]
+      | @tsv' <<<"$deps"
+  }
+  if ! ROWS=$(epoch_rows) ; then
+    record "$SUITE" "browser-epoch" INFO "cannot read the per-agent browser Deployments or the Agent CRs (agents.skquad.io in ${SKQUAD_SYS_NS}); epoch check skipped"
+  elif [[ -z "$ROWS" ]]; then
+    record "$SUITE" "browser-epoch" INFO "no per-agent browser Deployment"
+  else
+    if awk -F'\t' '$4=="ok" && $3!=$5 && $6>0 {bad=1} END {exit !bad}' <<<"$ROWS"; then
+      sleep 10
+      ROWS=$(epoch_rows || printf '%s' "$ROWS")
+    fi
+    while IFS=$'\t' read -r e_dep e_id e_ann e_state e_cr e_rep; do
+      [[ -n "$e_dep" ]] || continue
+      case "$e_state" in
+        nocr) record "$SUITE" "browser-epoch[${e_id}]" INFO "Deployment ${e_dep} has no Agent CR (orphan; the operator's sweeper removes it)" ;;
+        nobrowser) record "$SUITE" "browser-epoch[${e_id}]" INFO "Agent CR has no spec.browser (grant revoked or mode off); the operator removes ${e_dep}" ;;
+        *)
+          if [[ "$e_ann" == "$e_cr" && "$e_cr" == "-" ]]; then
+            record "$SUITE" "browser-epoch[${e_id}]" PASS "no epoch on the Agent (chat never reset) and none on the pod template"
+          elif [[ "$e_ann" == "$e_cr" ]]; then
+            record "$SUITE" "browser-epoch[${e_id}]" PASS "pod-template skquad.io/browser-epoch matches the Agent's spec.browser.epoch (${e_cr})"
+          elif [[ "${e_rep:-1}" == "0" ]]; then
+            record "$SUITE" "browser-epoch[${e_id}]" INFO "Deployment ${e_dep} is at zero replicas with pod-template skquad.io/browser-epoch=${e_ann} but the Agent's spec.browser.epoch=${e_cr}: no pod to replace (asleep, possibly quota-blocked); the operator writes the new epoch on scale-up"
+          else
+            record "$SUITE" "browser-epoch[${e_id}]" FAIL "pod-template skquad.io/browser-epoch=${e_ann} but the Agent's spec.browser.epoch=${e_cr} (after a 10 s re-read): a chat reset would not replace this browser pod"
+          fi ;;
+      esac
+    done <<<"$ROWS"
+  fi
+  record "$SUITE" "browser-epoch-live-reset" INFO "manual: reset the chat of an agent with a Running browser pod in the UI, then check that its pod is replaced (new pod name and start time) and that the Deployment's skquad.io/browser-epoch equals the Agent's new spec.browser.epoch; the drill does not trigger resets"
+
+  # (e) per-squad cap: no squad runs more browser Deployments (replicas > 0)
+  # than the operator's SKQUAD_BROWSER_MAX_PER_SQUAD (default 3, 0 = no
+  # cap). The operator checks the cap on each scale-up from zero.
+  if [[ -z "$PA_DEPS_JSON" ]]; then
+    record "$SUITE" "browser-squad-cap" INFO "cannot list the per-agent browser Deployments; cap check skipped"
+  elif [[ -z "$OP_JSON" ]]; then
+    record "$SUITE" "browser-squad-cap" INFO "cannot read Deployment ${SKQUAD_SYS_NS}/${OPERATOR_DEPLOY} (RBAC or name) for SKQUAD_BROWSER_MAX_PER_SQUAD; cap check skipped"
+  else
+    CAP="$(op_env SKQUAD_BROWSER_MAX_PER_SQUAD)"; CAP_SRC="operator env"
+    [[ -n "$CAP" ]] || { CAP=3; CAP_SRC="operator default, env unset"; }
+    COUNTS=$(jq -r '[.items[] | select((.spec.replicas // 1) > 0) | (.metadata.labels["skquad.io/squad-id"] // "-")]
+                    | group_by(.) | .[] | "\(.[0])\t\(length)"' <<<"$PA_DEPS_JSON")
+    if ! [[ "$CAP" =~ ^[0-9]+$ ]]; then
+      record "$SUITE" "browser-squad-cap" INFO "SKQUAD_BROWSER_MAX_PER_SQUAD=${CAP} is not a number (the operator then disables per-agent create)"
+    elif [[ "$CAP" -eq 0 ]]; then
+      record "$SUITE" "browser-squad-cap" INFO "SKQUAD_BROWSER_MAX_PER_SQUAD=0: no per-squad cap configured"
+    else
+      OVER=$(awk -F'\t' -v cap="$CAP" '$2 > cap {printf "squad %s runs %d; ", $1, $2}' <<<"$COUNTS")
+      MAXRUN=$(awk -F'\t' 'BEGIN{m=0} $2 > m {m=$2} END {print m}' <<<"$COUNTS")
+      if [[ -n "$OVER" ]]; then
+        record "$SUITE" "browser-squad-cap" FAIL "running browser Deployments over the per-squad cap ${CAP} (${CAP_SRC}): ${OVER}(or the cap was lowered after they scaled up)"
+      else
+        record "$SUITE" "browser-squad-cap" PASS "at most ${MAXRUN} running browser Deployment(s) per squad, cap ${CAP} (${CAP_SRC})"
+      fi
+    fi
+  fi
+  record "$SUITE" "browser-squad-cap-live" INFO "manual: in one squad, give cap+1 agents with browser grants browsing work; the last one's Browser chip must show Error (quota), its Deployment stay at 0 replicas, and the Agent get a BrowserQuota Warning Event"
+fi
 
 # --- 3. gateway dispatch auth --------------------------------------------------
 # Unauthenticated dispatch → 401. Wrong token → 401. Run from the agent pod so
@@ -491,9 +889,18 @@ elif [[ "$DRIFT_RUNNERS" == *cronjob* && "$DRIFT_UNCONFIGURED" == "1" ]]; then
   record "$SUITE" "drift-runner-vs-cp" FAIL "a drift-check CronJob is deployed but the CP has no SKQUAD_DRIFT_INGEST_TOKEN: every drift report gets 503 (S-378)"
 fi
 
-# The browser quarantine must not reach the CP at all.
-expect_blocked "$SUITE" "browser->cp-internal" "$BROWSER_NS" "$BROWSER_POD" "browser-service" \
-  "${CP_URL}/internal/v1/policy?agent=${DRILL_AGENT}" 8
+# The browser quarantine must not reach the CP at all: every browser pod
+# the drill could exec into (section 2), same check-name suffixes.
+# Per-agent pods can scale to zero since section 2, so each is re-gated.
+for bp_i in "${EXEC_OK_IDX[@]}"; do
+  SFX="$(pod_sfx "$bp_i")"
+  if ! bsvc_exec_ok "${BP_NAMES[$bp_i]}"; then
+    record "$SUITE" "browser->cp-internal${SFX}" INFO "cannot exec into ${BROWSER_NS}/${BP_NAMES[$bp_i]} any more (pod gone: per-agent pods scale to zero when idle); check skipped"
+    continue
+  fi
+  expect_blocked "$SUITE" "browser->cp-internal${SFX}" "$BROWSER_NS" "${BP_NAMES[$bp_i]}" "browser-service" \
+    "${CP_URL}/internal/v1/policy?agent=${DRILL_AGENT}" 8
+done
 
 # Gateway position (positive control): the gateway's own CP calls must be
 # authenticated. Read the CP's counters through the apiserver service proxy.
