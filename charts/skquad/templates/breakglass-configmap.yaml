@@ -1,4 +1,7 @@
 {{- $bg := .Values.breakGlass | default dict }}
+{{- if and $bg.enabled (empty $bg.allowedCIDRs) }}
+{{- fail "breakGlass.enabled requires breakGlass.allowedCIDRs (the networks admins use for break-glass, e.g. your LAN and 100.64.0.0/10)" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -17,4 +20,4 @@ data:
   SKQUAD_BREAKGLASS_WINDOW: {{ $bg.window | default "15m" | quote }}
   # LAN + Tailscale CGNAT only. Requests arriving through Cloudflare are
   # rejected outright regardless of these values.
-  SKQUAD_BREAKGLASS_ALLOWED_CIDRS: {{ $bg.allowedCIDRs | default (list "192.168.68.0/24" "100.64.0.0/10") | join "," | quote }}
+  SKQUAD_BREAKGLASS_ALLOWED_CIDRS: {{ $bg.allowedCIDRs | default list | join "," | quote }}

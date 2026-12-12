@@ -12,8 +12,8 @@ data:
     listen: ":{{ .Values.gitopsService.port }}"
     principals_file: /etc/gitops-service/principals.json
     github_token_file: /etc/gitops-service/github-token/token
-    github_owner: {{ .Values.gitopsService.githubOwner | quote }}
-    github_repo: {{ .Values.gitopsService.githubRepo | quote }}
+    github_owner: {{ required "gitopsService.githubOwner is required when gitopsService.enabled" .Values.gitopsService.githubOwner | quote }}
+    github_repo: {{ required "gitopsService.githubRepo is required when gitopsService.enabled" .Values.gitopsService.githubRepo | quote }}
     base_branch: {{ .Values.gitopsService.baseBranch | quote }}
     components:
       {{- range $name, $c := .Values.gitopsService.components }}

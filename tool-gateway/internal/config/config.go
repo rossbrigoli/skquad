@@ -20,7 +20,7 @@ type Config struct {
 	Addr string // SKQUAD_TOOL_GATEWAY_ADDR, default ":8080"
 
 	// Control plane
-	CPBaseURL string // SKQUAD_CP_BASE_URL, e.g. http://skquad-api-server.skquad-system.svc.cluster.local:8080
+	CPBaseURL string // SKQUAD_CP_BASE_URL, default http://skquad-api-server.skquad-system.svc.cluster.local (the api-server Service listens on 80; S-372)
 	// ProbeAgent is the agent id used by the background reachability probe
 	// against the CP policy API (SKQUAD_TOOL_GATEWAY_PROBE_AGENT). Any HTTP
 	// response (even 401/404) counts as "CP reachable".
@@ -104,7 +104,7 @@ func Load() (*Config, error) {
 	}
 	cfg := &Config{
 		Addr:                  envString("SKQUAD_TOOL_GATEWAY_ADDR", ":8080"),
-		CPBaseURL:             strings.TrimRight(envString("SKQUAD_CP_BASE_URL", "http://skquad-api-server.skquad-system.svc.cluster.local:8080"), "/"),
+		CPBaseURL:             strings.TrimRight(envString("SKQUAD_CP_BASE_URL", "http://skquad-api-server.skquad-system.svc.cluster.local"), "/"),
 		ProbeAgent:            envString("SKQUAD_TOOL_GATEWAY_PROBE_AGENT", "probe"),
 		PolicyTTL:             durationVar("SKQUAD_TOOL_GATEWAY_POLICY_TTL", 30*time.Second),
 		PolicyProbeGap:        durationVar("SKQUAD_TOOL_GATEWAY_PROBE_GAP", 10*time.Second),

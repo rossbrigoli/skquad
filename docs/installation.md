@@ -143,6 +143,10 @@ non-local deployment you must at minimum:
   `apiServer.databaseUrlSecret`;
 - `llmGateway.masterKeySecret.name` (don't ship the default master key);
 - `toolGateway.internalTokenSecret.name` for the CP↔gateway internal token;
+- `toolGateway.internalServiceEgress` for any in-cluster REST/MCP resources
+  the gateway must reach (empty by default);
+- `breakGlass.allowedCIDRs` if you enable break-glass. There is no default,
+  and enabling break-glass without it fails the render.
 - ingress with TLS.
 
 Without `apiServer.oidc.adminGroups` every OIDC user lands as a plain user

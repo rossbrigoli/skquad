@@ -43,7 +43,7 @@ spec:
             - name: SKQUAD_TOOL_GATEWAY_ENABLED
               value: {{ .Values.toolGateway.enabledRuntime | quote }}
             - name: SKQUAD_CP_BASE_URL
-              value: {{ default (printf "http://%s.%s.svc.cluster.local:8080" (include "skquad.apiServerName" .) .Release.Namespace) .Values.toolGateway.controlPlaneUrl | quote }}
+              value: {{ default (printf "http://%s.%s.svc.cluster.local" (include "skquad.apiServerName" .) .Release.Namespace) .Values.toolGateway.controlPlaneUrl | quote }}
             - name: SKQUAD_TOOL_GATEWAY_POLICY_TTL
               value: {{ .Values.toolGateway.policyTtl | quote }}
             - name: SKQUAD_TOOL_GATEWAY_POLICY_TIMEOUT
