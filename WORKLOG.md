@@ -1886,3 +1886,17 @@
   - the CP pinned browser snapshot in per-agent mode;
   - drills, ADR-0022, threat model and runbook.
   - Enablement waits on S-381 and image pins.
+
+## 2026-12-12 22:58 ACDT — S-375 per-agent browser: runtime waits for a starting browser (Claude Code)
+
+- **Card:** S-375. Stacked on `claude/s375-gateway-browser` (#431).
+- **What:** `BrowserTool` retries a gateway `503 browser_starting` after its `Retry-After` (clamped to 1–10 s), for up to 20 s in total. It then returns "the agent's browser is not ready yet", which points at the Browser chip. Every other error, including other 503s such as the kill switch, is unchanged and not retried.
+- **Files changed:**
+  - `agent-runtime/skquad_runtime/builtin_tools.py`;
+  - `agent-runtime/tests/test_browser_starting_s375.py` (new, 6 tests with a fake clock);
+  - design doc §8.
+- **Commands:** `python3 -m unittest discover -s tests` in `agent-runtime` (742 tests, OK).
+- **Next:**
+  - the CP pinned browser snapshot in per-agent mode;
+  - drills, ADR-0022, threat model and runbook.
+  - Enablement waits on S-381 and image pins.
