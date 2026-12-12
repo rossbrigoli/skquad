@@ -79,7 +79,8 @@ Callers on the same host count as in-pod, so they get 403 on everything but
 | `BROWSER_INTERNAL_TOKEN` | — (required) | Bearer token for the control API (`/v1/*`). Service refuses to start without it. |
 | `PORT` | `8090` | HTTP listen port. |
 | `POOL_SIZE` | `4` | Most Chromium instances at once, warm ones included (each ≈ 150–300 MB). |
-| `BROWSER_POOL_WARM` | `0` | Fresh instances kept launched ahead of use. Keep `0` until S-375 step 3 (sandbox). |
+| `BROWSER_POOL_WARM` | `0` | Fresh instances kept launched ahead of use. Keep `0` until S-375 step 3 (sandbox). A value that is not a non-negative integer is a startup error. |
+| `BROWSER_AGENT_ID` | unset | S-375 per-agent mode: the one agent (lowercase UUID) this pod serves. Creates for other agents get `403 agent_mismatch`; creates for this agent are serialized and return the live session when task, resource and policy match (see `docs/tg6-browser-protocol.md`). Set by the operator on per-agent browser pods. |
 | `BROWSER_EXECUTABLE` | `chromium` | Chromium executable path for `playwright-core`. Browsers are NOT downloaded at build time. |
 | `BROWSER_INSTANCE_ROOT` | OS tmp dir | Parent of each Chromium instance's private `inst-*` HOME/TMPDIR. |
 | `BROWSER_ACQUIRE_TIMEOUT_MS` | `30000` | Queue timeout before `browser_busy`. |

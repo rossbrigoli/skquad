@@ -46,6 +46,41 @@ export interface Session {
   closed: boolean;
 }
 
+/**
+ * S-375 per-agent mode: a create for another agent than the one this pod
+ * serves. It means a routing bug upstream; the server answers 403.
+ */
+export class AgentMismatchError extends Error {
+  constructor() {
+    super('agent_mismatch');
+    this.name = 'AgentMismatchError';
+  }
+}
+
+export interface SessionStoreOptions {
+  /**
+   * S-375 per-agent mode (env BROWSER_AGENT_ID): the only agent this pod
+   * serves. Creates for any other agent are refused; creates for this one
+   * are serialized and idempotent (see open()).
+   */
+  pinnedAgentId?: string;
+}
+
+/** Result of open(): the session, and whether a live one was returned. */
+export interface OpenResult {
+  session: Session;
+  reused: boolean;
+}
+
+/**
+ * Policies compare by value; deny_hosts order does not matter. A reused
+ * session must enforce exactly the policy the caller asked for.
+ */
+export function samePolicy(a: RequiredPolicy, b: RequiredPolicy): boolean {
+  const canon = (p: RequiredPolicy) => JSON.stringify({ ...p, deny_hosts: [...p.deny_hosts].sort() });
+  return canon(a) === canon(b);
+}
+
 export function newSessionId(): string {
   return 'bs_' + crypto.randomBytes(16).toString('hex');
 }
@@ -64,7 +99,63 @@ export class SessionStore {
   /** How long building a session's context may take (a stopped browser never answers). */
   setupTimeoutMs = 10_000;
 
-  constructor(private readonly pool: BrowserPool) {}
+  /** S-375 per-agent mode: the agent this pod serves, if pinned. */
+  readonly pinnedAgentId: string | undefined;
+  /** Serializes open() in per-agent mode. */
+  private openChain: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    private readonly pool: BrowserPool,
+    opts: SessionStoreOptions = {},
+  ) {
+    const pinned = opts.pinnedAgentId?.trim();
+    this.pinnedAgentId = pinned ? pinned : undefined;
+  }
+
+  /**
+   * Open a session for the control API. Unpinned, this is create().
+   *
+   * Pinned (one pod per agent, docs/browser-per-agent.md §3.6):
+   *   - a create for another agent throws AgentMismatchError;
+   *   - creates run one at a time;
+   *   - a live session with the same task, resource and policy is returned
+   *     as it is (a gateway restart or a second gateway replica re-creating
+   *     the agent's session), so the pod's only browser is not held by an
+   *     orphaned session until its idle timeout;
+   *   - any other live session is closed first: the pod holds at most one,
+   *     and a tightened ceiling or another resource always gets a new
+   *     session with the new policy, never the old one.
+   */
+  async open(binding: SessionBinding, policyIn?: BrowserPolicy | null): Promise<OpenResult> {
+    if (this.pinnedAgentId === undefined) {
+      return { session: await this.create(binding, policyIn), reused: false };
+    }
+    if (binding.agent_id !== this.pinnedAgentId) throw new AgentMismatchError();
+    const run = this.openChain.then(() => this.openPinned(binding, policyIn));
+    this.openChain = run.catch(() => undefined);
+    return run;
+  }
+
+  private async openPinned(binding: SessionBinding, policyIn?: BrowserPolicy | null): Promise<OpenResult> {
+    const policy = normalizePolicy(policyIn);
+    const now = Date.now();
+    const live = this.list();
+    const match = live.find(
+      (s) =>
+        s.taskId === binding.task_id &&
+        s.resourceId === binding.resource_id &&
+        samePolicy(s.policy, policy) &&
+        s.instance.isAlive() &&
+        now < s.expiresAt &&
+        (now - s.lastActivityAt) / 1000 < s.policy.idle_timeout_s,
+    );
+    if (match) {
+      this.touch(match);
+      return { session: match, reused: true };
+    }
+    for (const s of live) await this.closeSession(s);
+    return { session: await this.create(binding, policyIn), reused: false };
+  }
 
   /**
    * Create a session: acquire a pool instance, build a private context, wire
