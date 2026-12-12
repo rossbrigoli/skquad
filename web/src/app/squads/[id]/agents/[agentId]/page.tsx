@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityFeed } from "../../../../../components/ActivityFeed";
 import { AuthGate } from "../../../../../components/AuthGate";
 import { AppShell } from "../../../../../components/AppShell";
@@ -102,6 +102,8 @@ const GRANTABLE_TYPES: { type: ResourceType; path: string; label: string }[] = [
   { type: "tool", path: "tools", label: "Tools" },
   { type: "api", path: "apis", label: "APIs" },
   { type: "git", path: "git", label: "Git repos" },
+  { type: "mcp", path: "mcp", label: "MCP servers" },
+  { type: "ssh", path: "ssh", label: "SSH hosts" },
   { type: "knowledge_base", path: "knowledge-bases", label: "Knowledge bases" },
   { type: "project_workspace", path: "project-workspaces", label: "Project workspaces" },
 ];
@@ -339,7 +341,7 @@ function GrantedResourcesSection({
   return (
     <section style={{ marginTop: "var(--space-5)" }}>
       <div className="section-head">
-        <h2>Granted resources</h2>
+        <h2>Permission Grants</h2>
         <button type="button" className="btn btn-sm" onClick={onGrantClick}>
           + Grant access
         </button>
@@ -778,6 +780,15 @@ export default function AgentProfilePage() {
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmRestart, setConfirmRestart] = useState(false);
   const [grantModal, setGrantModal] = useState<{ editing: AgentPermission | null } | null>(null);
+  // S-360: stable identities so the memoized GrantModal does not re-render
+  // on the page's poll ticks — a re-render re-applies the controlled
+  // <select> value and Chromium closes an open native dropdown (the
+  // "options flash then vanish" bug).
+  const closeGranting = useCallback(() => setGrantModal(null), []);
+  const grantCompleted = useCallback(() => {
+    setGrantModal(null);
+    perms.refresh();
+  }, [perms.refresh]);
   const [identityBusy, setIdentityBusy] = useState(false);
   const [identityError, setIdentityError] = useState("");
   const [previewEffective, setPreviewEffective] = useState(false);
@@ -822,7 +833,10 @@ export default function AgentProfilePage() {
   // WP2 (ADR-0010) made ai_provider grants legacy: they are no longer
   // grantable and the LLM tab supersedes them, so hide any surviving
   // ai_provider rows from the permissions surface (WP8 drops the type).
-  const resourceGrants = (perms.data || []).filter((p) => p.resource_type !== "ai_provider");
+  const resourceGrants = useMemo(
+    () => (perms.data || []).filter((p) => p.resource_type !== "ai_provider"),
+    [perms.data],
+  );
   // S-169 item 12: the context-window stat moved from under the chat box
   // up into the compact chip row.
   const contextTokens = useMemo(() => chatContextTokens(chat.data || []), [chat.data]);
@@ -961,11 +975,8 @@ export default function AgentProfilePage() {
           onCloseDeleting={() => setDeleting(false)}
           onCloseReset={() => setConfirmReset(false)}
           onCloseRestart={() => setConfirmRestart(false)}
-          onCloseGranting={() => setGrantModal(null)}
-          onGranted={() => {
-            setGrantModal(null);
-            perms.refresh();
-          }}
+          onCloseGranting={closeGranting}
+          onGranted={grantCompleted}
           onClosePreview={() => setPreviewEffective(false)}
         />
       </AppShell>
@@ -2150,7 +2161,10 @@ function withoutAttachment(list: UploadRef[], id: string): UploadRef[] {
   return list.filter((a) => a.id !== id);
 }
 
-function GrantModal({
+// S-360: memoized — see closeGranting/grantCompleted. The modal only
+// re-renders when its own state or a stable prop identity changes,
+// keeping native <select> popups open while the page polls.
+function GrantModalInner({
   existing,
   agentId,
   token,
@@ -2214,7 +2228,7 @@ function GrantModal({
       : existing.some((p) => p.resource_type === selectedType.type && p.resource_id === id);
 
   return (
-    <Modal title={isEdit ? "Edit grant" : "Grant resource access"} onClose={onClose}>
+    <Modal title={isEdit ? "Edit grant" : "Permission Grants"} onClose={onClose}>
       <ModalForm
         busy={busy}
         error={error}
@@ -2367,6 +2381,8 @@ function GrantModal({
     </Modal>
   );
 }
+
+const GrantModal = memo(GrantModalInner);
 
 // S-189/S4323: shared shape for the two metering fetch states.
 type MeteringState = { loading: boolean; error: string | null; data: MeteringSummary | null };
