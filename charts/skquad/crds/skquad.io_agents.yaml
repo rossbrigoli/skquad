@@ -173,6 +173,12 @@ spec:
                       type: string
                     ready:
                       type: boolean
+                    idleSince:
+                      type: string
+                      format: date-time
+                    observedAt:
+                      type: string
+                      format: date-time
                 readyDeployment:
                   type: string
                 workloadNamespace:

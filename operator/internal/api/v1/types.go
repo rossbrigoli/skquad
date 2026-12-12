@@ -194,6 +194,14 @@ type AgentBrowserStatus struct {
 	Reason string `json:"reason,omitempty"`
 	// Ready is true when the browser Deployment has a ready replica.
 	Ready bool `json:"ready,omitempty"`
+	// IdleSince is when the agent stopped being desired active; the
+	// browser scales to zero after the browser idle cap. Leases do not
+	// clear it.
+	IdleSince *metav1.Time `json:"idleSince,omitempty"`
+	// ObservedAt is when the operator last confirmed this state. It is
+	// refreshed at least every minute while a browser exists; the control
+	// plane treats an older status as unknown.
+	ObservedAt *metav1.Time `json:"observedAt,omitempty"`
 }
 
 // AgentStorage configures the per-agent durable workspace PVC (S-135).
@@ -311,6 +319,12 @@ func (in *Agent) DeepCopyObject() runtime.Object {
 	if in.Status.Browser != nil {
 		out.Status.Browser = new(AgentBrowserStatus)
 		*out.Status.Browser = *in.Status.Browser
+		if in.Status.Browser.IdleSince != nil {
+			out.Status.Browser.IdleSince = in.Status.Browser.IdleSince.DeepCopy()
+		}
+		if in.Status.Browser.ObservedAt != nil {
+			out.Status.Browser.ObservedAt = in.Status.Browser.ObservedAt.DeepCopy()
+		}
 	}
 	return out
 }

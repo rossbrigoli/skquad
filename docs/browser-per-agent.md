@@ -1,6 +1,6 @@
 # One browser pod per agent (S-375)
 
-- **Status:** Proposed. Ross decided the direction on 2026-12-12. This design is for Sherlock's review. It has had one adversarial review (security, correctness and operations); its findings are folded in and listed in §10.
+- **Status:** Accepted. Ross decided the direction on 2026-12-12. Sherlock approved the design and the §9 decisions the same day, with the additions in §9 and §10. One adversarial review (security, correctness and operations) is folded in; §10 lists its findings.
 - **Supersedes:** the shared, pooled browser-service of ADR-0014. ADR-0014's quarantine model stays: browsing runs outside the agent pod, in `skquad-browser`, behind the tool gateway and the egress proxy.
 - **Card:** S-375.
 
@@ -68,9 +68,9 @@ grant saved ──► upsert_agent outbox event ──► CP outbox worker deriv
 
 New `AgentReconciler.Browser` config, filled from env in `main.go`: namespace, images, ports, resources, name prefix, per-squad cap, idle cap, maximum lifetime, and the K version id.
 
-**Two gates.**
+**The operator follows `spec.browser`, not its own flag.** The CP decides the mode (§3.1) and writes `spec.browser` only when it is on. If the operator also read its own env, an operator rollout that flips the flag could delete an agent's browser on the old leader seconds before the new leader recreates it, dropping a live session (Sherlock's review).
 
-- *Create and scale up* follow `SKQUAD_BROWSER_PER_AGENT`.
+- *Create and scale up* need `spec.browser` and the browser config in the operator's env. The chart renders that config only with the flag on. `spec.browser` without config reports `error: config`.
 - *Delete, scale to zero and the orphan sweeper* run whenever the browser namespace exists (`browserService.enabled`). Turning the flag off then removes every per-agent object, instead of leaving pods running and holding quota.
 
 **Cache safety.** This repeats the lesson of the 2026-09-24 hang. Service and Pod reads must not start a cluster-wide informer that the namespaced Role can never sync, because that would block the single Agent reconcile worker for every agent.
@@ -109,7 +109,9 @@ When `spec.browser` is set and the squad is under its cap, the operator applies,
 - An orphan sweeper, modelled on `workspace_gc.go`, lists browser Deployments and Services by `browser-mode=per-agent`. It deletes those whose agent no longer exists and derives the Secret names from them (the operator cannot list Secrets).
 - There are no owner references: they cannot cross namespaces.
 
-**Status.** `status.browser` holds `{phase, reason, ready, idleSince}` plus a `BrowserReady` condition.
+**Status.** `status.browser` holds `{phase, reason, ready, idleSince, observedAt}` plus a `BrowserReady` condition.
+
+- `observedAt` is refreshed every 60 s while a browser exists, through a `RequeueAfter`. When nothing else changed, that is the only status write, at most one a minute per browser. The CP treats a status older than 3 minutes as `starting` with reason `unknown`, so a stopped operator never leaves a confident `online` (Sherlock's review).
 
 - `Online` needs `readyReplicas == 1`, `updatedReplicas == 1` and `observedGeneration` current. A pod still on an old spec is not reported online.
 - Reasons come from the Deployment (`ReplicaFailure` from the quota gives `quota`; `ProgressDeadlineExceeded` gives `crashloop` or `image`). While the browser is starting, the operator also lists the agent's browser pods uncached by `browser-agent-id` and maps container waiting reasons:
@@ -222,6 +224,12 @@ With the flag on:
   - optional `nodeSelector`, `tolerations` and `runtimeClassName`;
   - the K Secret name and version id.
 - A `ResourceQuota` in `skquad-browser` caps pod count and `limits.memory`. Pods beyond either limit show `error: quota`.
+- **Network policies.** Today the gateway-ingress and egress allow policies select `selectorLabels` plus the component label. Per-agent pods do not carry `selectorLabels`, so with the flag on the two allow policies select on `app.kubernetes.io/component: browser-service` alone; the namespace holds nothing else. Per-agent pods then get the same rules as the shared pod:
+  - ingress on the service port only from tool-gateway pods;
+  - egress only to DNS and to 80/443 outside RFC1918 and the cluster CIDRs.
+
+  Pod A therefore cannot reach pod B at the network layer, and the per-pod token is a second, independent barrier.
+- **QoS.** Browser pods stay Burstable on purpose: the proxy container keeps no requests. Under node pressure kubelet evicts by QoS first, so Burstable plus the low PriorityClass makes browser pods the first to go. Giving the proxy requests equal to limits would make the pod Guaranteed and evicted last.
 - The operator's namespaced Role in `skquad-browser` covers Services (get, create, patch, delete, list) and Pods (get, list). It is rendered whenever `browserService.enabled`, so cleanup still works with the flag off.
 - The CRD gains `spec.browser` and `status.browser`. ArgoCD applies CRDs on the k3s test cluster; other installs need a manual apply, noted in the runbook.
 - A new CI template check, `scripts/check_browser_per_agent_template.sh`, asserts that:
@@ -258,14 +266,14 @@ With the flag on:
   - with the field absent (old CP, flag off) nothing renders;
   - jsdom tests in the existing agent page suite.
 
-**Known limit:** if the operator is down, `status.browser` is not updated, and a pod that died can still show `online`. A future operator heartbeat can cover this.
+- **Freshness:** a status without `observedAt`, or older than 3 minutes, gives `starting` with reason `unknown`.
 
 ## 7. Security drills
 
 - `lib.sh` and `bypass_suite.sh` loop over every browser pod instead of picking the first one. No Running pod is an INFO result, and the drill opens a session from a second pod, as Sherlock noted.
 - New checks:
-  - pod A cannot reach pod B on :8090;
-  - pod B rejects pod A's token;
+  - pod A cannot open a TCP connection to pod B on :8090 (network policy);
+  - pod B rejects pod A's token, tested from the gateway's position (auth);
   - pod B rejects a session for another agent;
   - chat reset replaces the agent's browser pod;
   - the per-squad cap blocks a fourth browser in one squad.
@@ -309,14 +317,14 @@ Each PR is inert with the flag off.
 9. **Turning it on:** Sherlock pins the images, Groot sets the flag and runs the drill.
 10. **Next:** the Chromium sandbox step.
 
-## 9. Open questions for Sherlock
+## 9. Decisions (Sherlock, 2026-12-12)
 
-1. Token: derived from K in the gateway and operator (proposed), or minted by the CP?
-2. With Recreate, each image bump recreates all browser pods at once and drops in-flight sessions. Acceptable?
-3. Chat reset replaces the browser pod (§3.6). Agreed?
-4. Defaults for the k3s test cluster: `maxPods: 10`, `maxPerSquad: 3`, 1Gi per pod (requests equal to limits), a browser idle cap of 15 minutes and a maximum lifetime of 4 hours?
-5. The `/mcp` base fix applies in per-agent mode only, so a fresh install has no working browser until per-agent mode is on. Agreed?
-6. A low PriorityClass for browser pods is new to the chart. Any objection?
+1. **Token: HMAC-derived from K**, held by the gateway and the operator only, never mounted into browser pods or the CP. The CP-minted alternative would put every agent's token where the `auth_ref` path can reach it. **Condition:** the card restricting CP-resolvable `auth_ref` names to the managed prefixes lands before per-agent mode is turned on. Until then a platform admin could point `auth_ref` at K itself, which is a token for every agent's browser.
+2. **Recreate on image bumps: accepted.** Only active agents have pods. Runbook: bump browser images outside heavy browsing hours.
+3. **Chat reset replaces the browser pod: agreed.**
+4. **Defaults agreed:** `maxPods: 10`, `maxPerSquad: 3`, 1Gi per pod, browser idle cap 15 minutes, maximum lifetime 4 hours. Pods stay Burstable (§5).
+5. **The `/mcp` fix applies in per-agent mode only: agreed.** The install docs say plainly that the browser requires per-agent mode. Once the sandbox step lands, the flag defaults to on.
+6. **Low PriorityClass: no objection.** Its value is below the agent and CP pods, and at least 0.
 
 ## 10. Review record
 
@@ -349,3 +357,11 @@ One adversarial review (security, correctness and operations) on 2026-12-12. Con
 | `browser-mode: shared` label redundant | §3.3 |
 | Unrelated failures block revoke cleanup | §3.2 ordering |
 | Lease keeps the browser awake | §3.2 scaling |
+
+Sherlock's review on 2026-12-12 added:
+
+| Finding | Where |
+|---|---|
+| The drill's "pod A cannot reach pod B" had no stated enforcement; the allow policies did not select per-agent pods | §5 network policies, §7 |
+| The operator's own flag could flap objects during an operator rollout | §3.2: the operator follows `spec.browser` |
+| `status.browser` stays `online` when the operator is down | §3.2 `observedAt`, §6 (CP done) |
