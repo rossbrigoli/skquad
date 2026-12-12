@@ -37,8 +37,11 @@ for the Skquad tool-gateway `browser` driver.
   capped at the control plane's bounds (`idle_timeout_s` ≤ 86400,
   `max_session_minutes` ≤ 240). The image makes `node` execute-only (so
   the Node process is non-dumpable) and starts it with
-  `env HOME=/nonexistent node --disable-sigusr1`, so same-uid processes
-  can't open its inspector or plant modules on its search path.
+  `node --disable-sigusr1 --no-global-search-paths`, so same-uid processes
+  can't open its inspector or plant modules on its search path. Don't
+  `kubectl exec` a shell into this container: the exec process starts with
+  the token in its env and is readable by Chromium. Use the `BSVC_EXEC`
+  wrapper in `scripts/security-drills/lib.sh` or `kubectl debug --target`.
 - **Sweeper**: every 60 s (and on `POST /v1/sweeper/pass`) reaps idle,
   hard-capped, or crashed-instance sessions.
 

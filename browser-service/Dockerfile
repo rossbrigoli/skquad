@@ -71,10 +71,10 @@ EXPOSE 8090
 # - SIGUSR1: kill() needs only a matching uid, not dumpability, and Node
 #   answers SIGUSR1 by opening an inspector on 127.0.0.1:9229 that can
 #   evaluate code in the process. --disable-sigusr1 turns that off.
-# - HOME: the chart sets HOME=/tmp (Chromium used to need it), which puts
-#   /tmp/.node_modules and /tmp/.node_libraries on Node's module path, and
-#   /tmp is writable by Chromium. Chromium now gets its own per-instance
-#   HOME (browser.ts), so Node runs with a HOME nobody can write. Set here,
-#   not in the chart, so it holds whichever chart version is deployed.
-# env execs node, so node is still PID 1 and still non-dumpable.
-ENTRYPOINT ["env", "HOME=/nonexistent", "node", "--disable-sigusr1", "dist/src/server.js"]
+# - Module paths: the chart sets HOME=/tmp (Chromium used to need it),
+#   which puts /tmp/.node_modules and /tmp/.node_libraries on Node's global
+#   search path, and /tmp is writable by Chromium. --no-global-search-paths
+#   drops those (and NODE_PATH).
+# node is exec'd directly (no env/sh wrapper): a readable wrapper binary
+# would be dumpable, with the token in its environ, until it exec'd node.
+ENTRYPOINT ["node", "--disable-sigusr1", "--no-global-search-paths", "dist/src/server.js"]

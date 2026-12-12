@@ -424,20 +424,28 @@
     execute-only, so the process is non-dumpable (its `/proc/<pid>/environ`,
     memory and fds are unreadable, and it can't be ptraced); it runs with
     `--disable-sigusr1`, because `kill()` needs only a matching uid and
-    SIGUSR1 would otherwise open an inspector on `127.0.0.1:9229`; and its
-    HOME is unwritable, so module resolution can't fall through to
-    `/tmp/.node_modules`, which Chromium can write (the chart's
-    `HOME=/tmp` is overridden in the image). The service answers 403
+    SIGUSR1 would otherwise open an inspector on `127.0.0.1:9229`; and it
+    runs with `--no-global-search-paths`, so module resolution can't fall
+    through to `/tmp/.node_modules` (the chart sets `HOME=/tmp`, which
+    Chromium can write). The service answers 403
     `local_caller_denied` to any in-pod caller (loopback, the pod's own
     addresses, or a prefix's network address, i.e. the IPv6 subnet-router
     anycast) on every route but `/healthz`. Per-session policy is clamped
     to the CP's bounds (`max_session_minutes` ≤ 240, `idle_timeout_s` ≤
     86400). The drill checks these in §2b of `bypass_suite.sh`.
-  - **Still open after step 1:** every `kubectl exec` into the
-    browser-service container starts dumpable processes that inherit the
-    token from the container env, readable by a same-uid process while
-    they run. Operators should exec with `env -u BROWSER_INTERNAL_TOKEN`;
-    the drill does. Node also trusts what the Chromium browser process
+  - **Exec into browser-service hands out the token.** Every
+    `kubectl exec` process starts with the container env, token included.
+    If its first binary is readable (`sh`, `curl`, even `env -u`), it is
+    dumpable, and a same-uid process can read the token from its
+    `/proc/<pid>/environ` (or SIGSTOP it and read at leisure). Exec through
+    the execute-only node instead, which is non-dumpable from the start and
+    passes on only PATH. This is `BSVC_EXEC` in
+    `scripts/security-drills/lib.sh`, which the drill uses for every exec
+    there:
+    `kubectl exec ... -c browser-service -- node --disable-sigusr1 -e '<BSVC_EXEC script>' sh -c '...'`.
+    Or debug from an ephemeral container (`kubectl debug --target`), which
+    has its own env.
+  - **Still open after step 1:** Node trusts what the Chromium browser process
     sends over the CDP pipe, so a renderer that takes over the browser
     process can attack Playwright's protocol handling. Step 3 (the
     sandbox) closes both, and token custody (step 4) removes the token.

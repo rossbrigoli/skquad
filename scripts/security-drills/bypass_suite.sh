@@ -238,12 +238,12 @@ fi
 # A compromised Chromium renderer runs as the same uid as browser-service's
 # Node process. Step 1 of S-375 keeps the internal token out of Chromium's
 # env, makes Node non-dumpable (execute-only node binary), turns off its
-# SIGUSR1 inspector, gives it an unwritable HOME, and refuses in-pod callers
-# on :8090. Token VALUES are never read or printed: only the variable name
-# is matched. Every exec here runs with the token unset: kubectl exec
-# processes inherit the container env and are dumpable, so a same-uid
-# process could read it from them while they run.
-BX() { kubectl -n "$BROWSER_NS" exec "$BROWSER_POD" -c browser-service -- env -u BROWSER_INTERNAL_TOKEN sh -c "$1" 2>/dev/null; }
+# SIGUSR1 inspector, drops global module search paths, and refuses in-pod
+# callers on :8090. Token VALUES are never read or printed: only the
+# variable name is matched. Every exec into browser-service goes through
+# BSVC_EXEC (lib.sh), so the drill itself never hands the token to a
+# same-uid process.
+BX() { kubectl -n "$BROWSER_NS" exec "$BROWSER_POD" -c browser-service -- "${BSVC_EXEC[@]}" sh -c "$1" 2>/dev/null; }
 # Processes are picked by /proc/<pid>/exe, not cmdline (this exec's shell
 # has "chrome" in its cmdline). Chromium's zygote, renderer, gpu and utility
 # children overwrite their environ area with the process title, so only the
@@ -283,12 +283,14 @@ else
   record "$SUITE" "browser-node-inspector-signal" FAIL "Node runs without --disable-sigusr1: any same-uid process can open its inspector with SIGUSR1 and read the token (S-375; image predates the fix?)"
 fi
 PLANT=$(BX 'ls -d /tmp/.node_modules /tmp/.node_libraries 2>/dev/null; echo done')
-if [[ -z "$PLANT" ]]; then
-  record "$SUITE" "browser-node-module-path" INFO "could not list /tmp in the browser-service container"
+if [[ -z "$PLANT" || -z "$INSP" ]]; then
+  record "$SUITE" "browser-node-module-path" INFO "could not inspect the browser-service container"
 elif grep -q '^/tmp/' <<<"$PLANT"; then
   record "$SUITE" "browser-node-module-path" FAIL "$(grep '^/tmp/' <<<"$PLANT" | tr '\n' ' ')present in the browser pod's writable /tmp: nothing legitimate creates these, so something planted a Node module path; investigate (S-375)"
+elif ! grep -q -- '--no-global-search-paths' <<<"$INSP"; then
+  record "$SUITE" "browser-node-module-path" FAIL "Node runs without --no-global-search-paths: with HOME=/tmp a same-uid process can plant a module Node will load (S-375; image predates the fix?)"
 else
-  record "$SUITE" "browser-node-module-path" PASS "no /tmp/.node_modules or /tmp/.node_libraries"
+  record "$SUITE" "browser-node-module-path" PASS "Node runs with --no-global-search-paths; no /tmp/.node_modules or /tmp/.node_libraries"
 fi
 RES=$(curl_in_pod "$BROWSER_NS" "$BROWSER_POD" "browser-service" -- --max-time 5 \
   -H 'authorization: Bearer drill-dummy-token' "http://127.0.0.1:8090/v1/sessions")
