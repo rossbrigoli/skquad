@@ -179,6 +179,23 @@
   - **Scale-to-zero** — idle agents consume no resources.
   - **Backpressure** — message queue + task backlog bounds concurrent work.
   - **Alerts** on resource saturation.
+  - **Per-agent browser pods (S-375, `browserService.perAgent.enabled`):**
+    browser pods run in `skquad-browser`, so the squad's own ResourceQuota
+    no longer bounds them. Instead:
+    - a `ResourceQuota` in that namespace caps pods (`maxPods`, default
+      10) and `limits.memory` (`memoryQuota`, default 12Gi);
+    - the operator caps running browser pods per squad (`maxPerSquad`,
+      default 3) and reports `error: quota` past the cap;
+    - a browser scales to zero at most `idleCapMinutes` (default 15)
+      after its agent goes idle, even when the agent's own idle timeout
+      is longer;
+    - PriorityClass `skquad-browser-low` (value -1,
+      `preemptionPolicy: Never`): a pending agent or CP pod can preempt
+      a browser pod, and a browser pod never preempts anything.
+
+    Residual: with the defaults, four squads with active browsing agents
+    can fill the namespace quota, and other agents' browsers then show
+    `error: quota`.
 
 ### T11. Network-policy startup race (exfiltration window at pod birth)
 - **Threat:** A freshly scheduled pod in a squad namespace runs for ~1–3 s
@@ -198,6 +215,15 @@
   runtime pod only — browser pods are covered by the proxy/netguard story
   (T12) instead. The drill's `agent-guard-birth` check asserts the first
   app-container probe is already blocked before the workload starts.
+- **Per-agent browser pods (S-375):** these carry no `netpol-guard`
+  either, and the operator creates them far more often than the shared
+  pod (scale-up from zero, chat reset, maximum lifetime, a new K). The
+  browser image is not attacker-controlled at birth: untrusted pages load
+  only after the pod is Ready and the gateway opens a session. Nothing
+  checks that the namespace policies are enforced by then, so a renderer
+  exploit in a session opened inside the window could egress before
+  enforcement. Within the window the mandatory proxy and netguard still
+  apply to Chromium's own traffic.
 
 ### T12. Browser quarantine escape
 - **Threat:** A compromised browser session (drive-by / Chromium exploit) or
@@ -219,6 +245,78 @@
      IPv6 ULA denied), ports 80/443 only.
 - **Residual:** layers 2–3 are process-level; a raw socket from the pod
   bypasses both (see §5, first bullet).
+
+**Per-agent mode (S-375, `browserService.perAgent.enabled`, default
+false).** Design: [browser-per-agent.md](browser-per-agent.md). The three
+layers above stay. What changes with the flag on:
+
+- **One pod per agent.** For each agent with an active browser grant the
+  operator runs Deployment, Service and Secret `browser-<agentId>` in
+  `skquad-browser`. The shared Deployment and Service are not rendered.
+  Pods share no PID namespace, `/tmp`, network namespace or memory limit,
+  so a compromised renderer reaches only its own agent's sessions. Each
+  pod copies the shared pod's hardening (PSA restricted, uid 1000,
+  RuntimeDefault seccomp, no ServiceAccount token, read-only root, drop
+  ALL). Revoking the grant deletes the set.
+- **Per-pod token.**
+  `token = hex(HMAC-SHA256(K, "skquad-browser-pod:v1:" + agentId))`.
+  - K is a pre-created Secret in the release namespace
+    (`browserService.perAgent.tokenKeySecret`). Only the gateway and the
+    operator get it, as `SKQUAD_BROWSER_TOKEN_KEY`; during rotation the
+    gateway also gets the previous K, as
+    `SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS`. The CP and browser pods never
+    do.
+  - The operator writes the derived token into Secret `browser-<agentId>`
+    with server-side apply. The pod reads it as `BROWSER_INTERNAL_TOKEN`,
+    so it holds only its own token, which no other pod accepts.
+  - Both binaries refuse a K shorter than 32 bytes. A short or missing K
+    fails closed: the gateway denies browser calls with
+    `browser_unconfigured`, and the operator creates no pod and reports
+    `error: config`.
+  - The gateway routes by the authenticated agent id, only if it is a
+    lowercase UUID, to `<prefix><agentId>.<namespace>.svc.cluster.local.`
+    (trailing dot: no search-domain expansion). It ignores the grant's URL
+    and never falls back to the shared Service.
+- **Network policies.** The namespace default-deny selects every pod.
+  With the flag on, the ingress and egress allow policies select
+  `app.kubernetes.io/component: browser-service` alone, which every
+  per-agent pod carries, so each pod gets the shared pod's rules: ingress
+  only from tool-gateway pods on the service port, egress only to DNS and
+  public 80/443. One browser pod therefore cannot open a connection to
+  another: the receiver admits only the gateway. The per-pod token is a
+  second, independent barrier. `scripts/check_browser_per_agent_template.sh`
+  fails CI if the allow policies stop matching per-agent pod labels.
+- **Bounded lifetime.** The in-pod reaper stays best effort, so the
+  operator bounds how long a compromise can live inside one agent's pod.
+  The agent gets a new pod (Recreate: new PID namespace, new emptyDirs):
+  - after the browser scales to zero, `idleCapMinutes` (default 15) after
+    the agent goes idle, or sooner with a shorter agent idle timeout;
+  - on chat reset: the CP writes the reset time into `spec.browser.epoch`,
+    and the operator copies it to the `skquad.io/browser-epoch`
+    pod-template annotation;
+  - after `maxLifetimeHours` (default 4) once the agent is idle, and at
+    twice that limit regardless;
+  - when K changes (`skquad.io/browser-key-fingerprint`).
+- **Residual (per-agent mode):**
+  - Within those bounds a compromised renderer can persist into the same
+    agent's later sessions.
+  - **K custody.** K yields every agent's token. Beyond the gateway and
+    the operator: the CP's Role has `secrets get` in the release
+    namespace, and a platform admin could point a resource's `auth_ref`
+    at K's Secret so the mcp driver sends it to the resource's URL. S-381
+    (PR #434, T15: the CP resolves only a resource's own managed
+    `auth_ref`) closes that path; per-agent mode must not be turned on
+    with a CP image that predates it. The operator adds no new reach: its ClusterRole already
+    has cluster-wide `secrets get` and `pods/exec`.
+  - **Not a kernel boundary.** Pods share the node kernel, and Chromium
+    still runs without its sandbox until step 3, the sandbox (§5). A kernel
+    exploit from a renderer reaches the node. `perAgent.runtimeClassName`
+    (gVisor or Kata) is optional hardening.
+  - Direct public 80/443 egress from the pod is unchanged (§5, first
+    bullet).
+  - **Flag off (the default):** one shared pod serves every agent, and
+    isolation between agents inside it still rests on the best-effort
+    same-uid reaper (§5).
 
 ### T13. Risky grant change (silent widening)
 - **Threat:** A grant/ceiling edit quietly gives an agent new credentialed
@@ -346,7 +444,7 @@
 
 | Layer | Control |
 |-------|---------|
-| **Network** | Namespace isolation, egress policies, default-deny, `netpol-guard` init-container on agent pods (T11), browser quarantine except-list + mandatory proxy + netguard floor (T12). |
+| **Network** | Namespace isolation, egress policies, default-deny, `netpol-guard` init-container on agent pods (T11), browser quarantine except-list + mandatory proxy + netguard floor (T12), one browser pod per agent with a per-pod token when `browserService.perAgent.enabled` (T12). |
 | **Identity** | OIDC (users), owner-created agent identities, virtual keys. |
 | **Authorization** | Two-layer RBAC (user + agent), access grants, deny-by-default, risk tiers + pre-effect grant-change linting (T13), confirmation gates / standing grants. |
 | **Data** | Scoped credentials, no raw secrets in DB, RLS (optional). |
@@ -394,7 +492,9 @@
   container carries the platform-internal gateway↔browser service token in
   its env (secretRef). Strict gateway-custody says data-plane pods hold no
   tokens; the browser zone is currently classified as trusted infra.
-  **Custody ruling pending** (TG-9 drill finding 3, MEDIUM).
+  **Custody ruling pending** (TG-9 drill finding 3, MEDIUM). In per-agent
+  mode (T12) the variable holds the pod's own derived token, which no
+  other pod accepts.
 - **Chromium runs without its sandbox.** Playwright launches Chromium with
   `--no-sandbox` (confirmed on the lab 2026-12-12). A renderer exploit
   therefore runs as the pod's uid 1000 with no further OS boundary. What
@@ -447,11 +547,13 @@
     profile dir), and connect to another instance's Chromium singleton
     socket. A process started from a renderer and built to evade the
     reaper can do this to sessions running at the same time and to
-    later ones, until the pod restarts. The fix is a kernel boundary
-    per agent: **one browser pod per agent with a browser grant**
-    (decided 2026-12-12, see `docs/browser-per-agent.md`), after which
+    later ones, until the pod restarts. The fix is a pod boundary per
+    agent: **one browser pod per agent with a browser grant**
+    (decided 2026-12-12, see `docs/browser-per-agent.md`; built behind
+    `browserService.perAgent.enabled`, default false, T12), after which
     this residual is limited to one agent's own later sessions, until
-    its pod is recycled. `/dev/shm` is not used: Chromium's shared memory
+    its pod is recycled. Pods are not a kernel boundary, so the sandbox
+    step is still needed. `/dev/shm` is not used: Chromium's shared memory
     is anonymous memfd (Playwright passes `--disable-dev-shm-usage`), freed
     when the instance's processes exit. Playwright removes the profile dir
     on close and on crash, and the per-instance HOME/TMPDIR is wiped.

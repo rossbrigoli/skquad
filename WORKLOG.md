@@ -1914,3 +1914,11 @@
   - `mcp_registration.go`, `mcp_drift.go`, `server.go`: `enumerateResource`, plus the enumerate client wrapped in per-agent mode;
   - design doc §3.1 and §8.
 - **Commands:** CP `go vet` and `go test ./...` with the local Postgres: all pass.
+
+## 2026-12-13 01:54 ACST — S-375 per-agent browser: docs (Claude Code)
+
+- **Card:** S-375. Stacked on `claude/s375-cp-browser-snapshot` (#433). Docs only.
+- **What:** ADR-0022 (per-agent browser pods, with the alternatives and why each was rejected); operator runbook section "Per-agent Browser Pods" (prerequisites, creating K without printing it, enabling, chip states and reason codes with the kubectl commands to investigate, K rotation, image bumps, capacity, PriorityClass -1, disabling); threat model per-agent parts of T10, T11 and T12 (no new T-number; T15 is S-381's); tg6 protocol per-agent routing, derived token, `503 browser_starting` with Retry-After 5, runtime retry, `browser_unconfigured`, the pinned tool snapshot; browser-service README per-agent mode.
+- **How:** one writer per doc, then an adversarial check of every concrete claim against the code (265 claims checked, 25 errors found and fixed), then a cross-doc consistency pass (4 more fixes). Where the code and the design doc differ, the docs follow the code, for example: max lifetime replaces the pod when the agent is idle, or at twice the limit regardless; the runtime retry is a 20 s budget with Retry-After clamped to 1–10 s, not an attempt count; the previous-key retry happens only on session create.
+- **Reviewed by me:** fixed the ADR's description of ADR-0014 and its S-381 wording (now merged); the K rotation command passes the patch on stdin so key values never appear in the process list.
+- **Note:** browser-service agent pinning (`BROWSER_AGENT_ID`, 403 for another agent) is in #429, not in this stack; the docs say so.

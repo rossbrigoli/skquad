@@ -404,6 +404,363 @@ kubectl --namespace squad-<id> get deploy <agent-cr-name> \
 Do not print Secret contents in shared logs. Verify only the Secret names and
 mount paths unless actively debugging on a private terminal.
 
+### Per-agent Browser
+
+Symptoms:
+
+- the agent page shows the Browser chip as Error, or as Starting for more
+  than a few minutes;
+- browser tool calls fail with "the agent's browser is not ready yet";
+- an agent with a browser grant shows no Browser chip.
+
+What each chip state means is listed under
+[Browser chip states](#browser-chip-states). Checks, with `AGENT` set to the
+agent id (`<squadId>` is the agent's squad id):
+
+```bash
+AGENT=<agent-id>
+# What the CP asked for and what the operator reported.
+kubectl --namespace skquad-system get agent agent-$AGENT \
+  -o jsonpath='{.spec.browser}{"\n"}{.status.browser}{"\n"}'
+# BrowserReady condition and the BrowserCreated / BrowserRemoved /
+# BrowserQuota Events.
+kubectl --namespace skquad-system describe agent agent-$AGENT
+# The agent's browser objects. Lists the Secret's name only.
+kubectl --namespace skquad-browser get deploy,svc,secret browser-$AGENT
+kubectl --namespace skquad-browser describe deploy browser-$AGENT
+kubectl --namespace skquad-browser describe pods -l skquad.io/browser-agent-id=$AGENT
+kubectl --namespace skquad-browser logs deploy/browser-$AGENT -c browser-service --tail=100
+kubectl --namespace skquad-browser logs deploy/browser-$AGENT -c browser-proxy --tail=100
+# Capacity: namespace quota, and the squad's browser Deployments. Only
+# those with a replica (not asleep) count toward maxPerSquad.
+kubectl --namespace skquad-browser describe resourcequota skquad-browser-per-agent
+kubectl --namespace skquad-browser get deploy \
+  -l skquad.io/browser-mode=per-agent,skquad.io/squad-id=<squadId>
+# Operator, gateway and CP logs.
+kubectl --namespace skquad-system logs deployment/skquad-operator --tail=200 | grep -i browser
+kubectl --namespace skquad-system logs deployment/skquad-tool-gateway --tail=200 | grep -i browser
+kubectl --namespace skquad-system logs deployment/skquad-api-server --tail=200 | grep -i browser
+```
+
+`skquad-browser` and `browser-` are the defaults of `browserService.namespace`
+and `browserService.perAgent.namePrefix`. Raw Kubernetes messages (quota use,
+registry errors) appear only in these Events and logs, never on the chip.
+
+## Per-agent Browser Pods
+
+With `browserService.perAgent.enabled`, every agent that holds an active
+browser grant gets its own browser pod, instead of sharing one
+browser-service pod. The design is
+[browser-per-agent.md](browser-per-agent.md). The flag is off by default.
+
+For each such agent the operator runs three objects in the browser namespace
+(`browserService.namespace`, default `skquad-browser`), all named
+`browser-<agentId>`:
+
+- a Secret with the pod's token, derived from the key K;
+- a ClusterIP Service;
+- a Deployment with one replica (zero while the browser is asleep) and the
+  `Recreate` strategy.
+
+They carry these labels:
+
+- `app.kubernetes.io/managed-by: skquad-operator`,
+  `app.kubernetes.io/component: browser-service`,
+  `skquad.io/browser-mode: per-agent`, `skquad.io/browser-agent-id: <agentId>`;
+- the Deployment, Service and Secret also carry `skquad.io/agent-id` and
+  `skquad.io/squad-id`. Pods do not carry `skquad.io/agent-id`.
+
+The operator reports the pod's state in the Agent CR's `status.browser`
+(`phase`, `reason`, `ready`, `idleSince`, `observedAt`) and in a
+`BrowserReady` condition. The control plane reads it and shows it as the
+Browser chip on the agent page.
+
+### Prerequisites
+
+- **S-381 is deployed.** The CP resolves only a resource's own managed
+  `auth_ref` (PR #434, threat model T15). Without it, a platform admin could
+  point a resource's `auth_ref` at the K Secret, which is a token for every
+  agent's browser. Do not turn per-agent mode on before S-381 is live.
+- **Images.** The CP, operator, tool gateway, agent runtime and
+  browser-service images must support per-agent mode. The chart can sync
+  before the images: turning the flag on with older images fails closed (the
+  shared browser-service is gone and no per-agent pods appear).
+- **CRD.** The Agent CRD gains `spec.browser` and `status.browser`. Helm does
+  not upgrade files under `crds/`; apply the CRD by hand unless your GitOps
+  tool applies it:
+
+  ```bash
+  kubectl apply -f charts/skquad/crds/skquad.io_agents.yaml
+  ```
+
+- **The K Secret.** A pre-created Secret in the release namespace. The
+  operator and gateway refuse a K shorter than 32 bytes. Create it without
+  printing the value:
+
+  ```bash
+  openssl rand -hex 32 | tr -d '\n' \
+    | kubectl --namespace skquad-system create secret generic skquad-browser-key \
+        --from-file=key=/dev/stdin
+  ```
+
+  Check its length, still without printing it (expect 64):
+
+  ```bash
+  kubectl --namespace skquad-system get secret skquad-browser-key \
+    -o jsonpath='{.data.key}' | base64 -d | wc -c
+  ```
+
+  `browserService.perAgent.tokenKeySecret.name` names the Secret and
+  `tokenKeySecret.key` (default `key`) the data key. Under GitOps, store the
+  value as a SealedSecret instead; never commit it in plain. Never generate K
+  in the chart: it would change on every render.
+- **Memory.** Each browser pod reserves 1Gi for the browser and 64Mi to
+  128Mi for its proxy. Check node headroom against `maxPods` browser pods.
+
+### Enabling
+
+```yaml
+browserService:
+  enabled: true
+  perAgent:
+    enabled: true
+    tokenKeySecret:
+      name: skquad-browser-key
+```
+
+Per-agent mode needs `browserService.enabled` as well. With both on, the
+chart:
+
+- renders `SKQUAD_BROWSER_PER_AGENT=true` on the API server, the operator and
+  the tool gateway, so the three cannot disagree;
+- gives the operator the full `SKQUAD_BROWSER_*` set and K
+  (`SKQUAD_BROWSER_TOKEN_KEY`), and gives the gateway K and the previous key
+  (`SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS`). All key refs are `optional: true`;
+- puts the `skquad.io/browser-key-version` annotation on the operator and
+  gateway pod templates;
+- renders the PriorityClass `skquad-browser-low` (when
+  `priorityClass.create`) and the ResourceQuota `skquad-browser-per-agent` in
+  the browser namespace;
+- makes the browser ingress and egress NetworkPolicies select on
+  `app.kubernetes.io/component: browser-service` alone, so they match the
+  per-agent pods;
+- **stops rendering** the shared `skquad-browser-service` Deployment and
+  Service.
+
+With `browserService.enabled` and the flag off, the operator still gets
+`SKQUAD_BROWSER_NAMESPACE`, `SKQUAD_BROWSER_NAME_PREFIX` and its Role
+`skquad-operator-browser` in the browser namespace, so it can clean up.
+
+The render fails without `tokenKeySecret.name`, and when
+`browserService.namespace` is in `k8sMcp.readNamespaces`. CI runs the shape
+check; run it locally before changing these values (needs `helm` and
+`python3` with PyYAML):
+
+```bash
+bash scripts/check_browser_per_agent_template.sh
+```
+
+The render cannot see inside the Secret: a missing or short K does not fail
+the render. It disables per-agent mode at run time instead (see below).
+
+After the sync:
+
+- the CP records the mode at startup and re-syncs every Agent CR. Agents with
+  an active browser grant get `spec.browser`;
+- the operator creates each agent's Secret, Service and Deployment. Idle
+  agents get them at zero replicas and show Asleep;
+- until an agent's pod is ready, its browser calls get
+  `503 browser_starting` with `Retry-After: 5`. The agent runtime retries
+  for up to about 20 s, then reports that the browser is not ready yet.
+
+Confirm both binaries took the config:
+
+```bash
+kubectl --namespace skquad-system logs deployment/skquad-operator | grep 'per-agent browser pods'
+kubectl --namespace skquad-system logs deployment/skquad-tool-gateway | grep 'per-agent browser routing'
+```
+
+The operator logs `per-agent browser pods enabled`, or
+`per-agent browser pods unavailable` with the reason (missing or short K,
+images not set, bad name prefix). The gateway logs
+`WARNING: per-agent browser routing disabled` only when its config is bad;
+it then denies every browser call with 403 `denied`, message
+`browser_unconfigured`.
+
+### Browser chip states
+
+| Chip | Meaning |
+|---|---|
+| Online | The pod is ready and runs the current spec. |
+| Starting | The pod is being created, is not ready yet, or is rolling to a new spec. Also shown past the 120 s progress deadline when no pod reports a failure, for example a slow first image pull or a pod still Pending. |
+| Starting, "status not confirmed yet" | Reason `unknown`: the operator's last report is older than 3 minutes, or has no `observedAt`. Check that the operator is running. Before the operator's first report the chip shows plain Starting. |
+| Asleep | The agent is idle and its browser is scaled to zero. It starts again when the agent becomes active. |
+| Error | The pod cannot start. The reason is one of the codes below. |
+| no chip | Per-agent mode is off, the agent has no browser grant, or the CP could not read the Agent CRs (it logs `read agent browser states`). |
+
+Error reasons:
+
+- `quota`: the squad already runs `maxPerSquad` browser pods (the operator
+  records a `BrowserQuota` Warning Event and creates nothing, or keeps an
+  existing browser at zero replicas), or the
+  namespace ResourceQuota refused the pod (`exceeded quota` on the
+  Deployment). It clears by itself, within about a minute, once a slot frees.
+- `image`: a container is in `ImagePullBackOff`, `ErrImagePull` or
+  `InvalidImageName`. Check the image tags and registry access.
+- `crashloop`: a container is in `CrashLoopBackOff`. Check the
+  `browser-service` and `browser-proxy` logs.
+- `config`: the operator's per-agent config is unusable (missing or short K,
+  images not set); it removes the agent's browser objects and reports this.
+  Also a container in `CreateContainerConfigError` or `CreateContainerError`,
+  or a pod the API server refused as forbidden.
+- `unknown`: any other Deployment failure. The raw message is in
+  `kubectl describe deploy browser-<agentId>`.
+
+### Rotating K
+
+The operator and gateway read K once at start. The gateway accepts a current
+and a previous key: it creates sessions with the current one and retries a
+401 once with the previous one. The operator puts a fingerprint of K on each
+browser pod template (`skquad.io/browser-key-fingerprint`), so a new K
+recreates every browser pod.
+
+1. Move the current K to the previous key (`tokenKeySecret.previousKey`,
+   default `previous`) and write a new K, without printing either:
+
+   ```bash
+   OLD=$(kubectl --namespace skquad-system get secret skquad-browser-key -o jsonpath='{.data.key}')
+   NEW=$(openssl rand -hex 32 | tr -d '\n' | base64 | tr -d '\n')
+   # printf is a shell builtin: the values never appear in the process list.
+   printf '{"data":{"previous":"%s","key":"%s"}}' "$OLD" "$NEW" \
+     | kubectl --namespace skquad-system patch secret skquad-browser-key \
+         --type merge --patch-file /dev/stdin
+   unset OLD NEW
+   ```
+
+2. Bump `browserService.perAgent.tokenKeySecret.version` (for example `"1"`
+   to `"2"`) and sync. That restarts the operator and the gateway. The
+   operator then rewrites each `browser-<agentId>` Secret and recreates each
+   running browser pod; in-flight sessions drop. Do this outside heavy
+   browsing hours.
+3. Wait until every browser Deployment shows the same fingerprint and its
+   pods are ready:
+
+   ```bash
+   kubectl --namespace skquad-browser get deploy -l skquad.io/browser-mode=per-agent \
+     -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.template.metadata.annotations.skquad\.io/browser-key-fingerprint}{"\n"}{end}'
+   ```
+
+4. Remove the previous key, then bump `version` again so the gateway restarts
+   without it. The operator restarts too, but K is unchanged, so no browser
+   pod is recreated:
+
+   ```bash
+   kubectl --namespace skquad-system patch secret skquad-browser-key --type json \
+     -p '[{"op":"remove","path":"/data/previous"}]'
+   ```
+
+A previous key shorter than 32 bytes, or equal to the current one, is
+ignored.
+
+### Browser Image Bumps
+
+A change to `browserService.image` or `browserService.proxyImage` changes the
+operator's env. The restarted operator updates every browser Deployment, and
+with `Recreate` every active agent's browser restarts and drops its in-flight
+session. Agents at zero replicas only get the new template. Bump browser
+images outside heavy browsing hours. The same happens for changes to the
+per-agent resources, priority class, node selector, tolerations or runtime
+class.
+
+The first pod on a node pulls the browser-service image, which is large.
+Pre-pull it on the nodes to keep the chips from sitting at Starting.
+
+### Capacity
+
+Defaults under `browserService.perAgent`:
+
+| Key | Default | Effect |
+|---|---|---|
+| `maxPods` | `10` | ResourceQuota `pods` in the browser namespace. |
+| `memoryQuota` | `12Gi` | ResourceQuota `limits.memory`. Keep it at least `maxPods` × (browser + proxy memory limits). The CI shape check asserts this for the chart defaults only, not for your overrides. |
+| `maxPerSquad` | `3` | Running browser pods one squad may hold. Checked by the operator when a browser scales up from zero; asleep browsers do not count. |
+| `resources` | 1Gi memory request and limit; CPU 100m request, 1 limit | Browser container. |
+| `proxyResources` | requests 10m/64Mi, limits 500m/128Mi | Proxy container. It needs a memory limit, because the quota tracks `limits.memory`. |
+| `idleCapMinutes` | `15` | After the agent goes idle, the browser stays up for the agent's idle timeout or this cap, whichever is shorter, then scales to zero (Asleep). |
+| `maxLifetimeHours` | `4` | A browser pod older than this is replaced once its agent is idle, and at twice this age regardless. |
+
+The operator also replaces an agent's browser pod on chat reset.
+
+When a limit is hit, the user sees the Browser chip as Error with reason
+`quota`. The agent's browser calls get `503 browser_starting`, and after
+about 20 s of retries the agent reports that its browser is not ready yet and
+may be held by a capacity limit. The browser starts once a slot frees; no
+action is needed unless the limits are too low for the load.
+
+### PriorityClass
+
+The chart renders `skquad-browser-low` (`priorityClass.name`) with value
+`-1` and `preemptionPolicy: Never`. Agent and CP pods carry no PriorityClass
+and run at 0, so when the cluster is full a pending agent or CP pod can
+preempt a browser pod. The agent's browser then shows Starting until there
+is room. A browser pod never preempts anything.
+
+Kubernetes does not allow changing a PriorityClass value in place, so a sync
+with a new `priorityClass.value` fails. Delete the class first, then sync:
+
+```bash
+kubectl delete priorityclass skquad-browser-low
+```
+
+Until the class exists again, new browser pods are refused and show Error
+with reason `config`. Running pods keep their old priority until they are
+recreated. With `priorityClass.create: false`, the class named by
+`priorityClass.name` must already exist.
+
+### Turning Per-agent Mode Off
+
+Set `browserService.perAgent.enabled: false`, keep
+`browserService.enabled: true`, and sync. Cleanup runs through the
+operator's two gates: create and scale-up need both `spec.browser` and the
+per-agent config, while delete, scale to zero and the orphan sweeper run
+whenever the browser namespace is configured. So:
+
+1. The chart renders the shared browser-service again, removes the
+   ResourceQuota and the PriorityClass, and drops the per-agent env from the
+   CP, operator and gateway. The operator keeps the namespace, name prefix
+   and Role it needs for cleanup.
+2. The CP records the off mode at startup and re-syncs every Agent CR
+   without `spec.browser`.
+3. For each agent, the operator deletes the Secret, then the Service, then
+   the Deployment. A leftover Deployment therefore always marks a leftover
+   set. An agent whose CR still has `spec.browser` when the new operator
+   starts loses its objects too; its `status.browser` reports Error `config`
+   until the CP rewrites the CR.
+4. The orphan sweeper runs at operator start and every 15 minutes. It removes
+   sets whose agent no longer exists, and sets left under an old name
+   prefix.
+
+The Browser chips disappear: the CP omits the field with the flag off. The
+shared pod's proxy has no memory limit, so the pod is refused until the quota
+is gone; its ReplicaSet retries.
+
+Confirm cleanup:
+
+```bash
+kubectl --namespace skquad-browser get deploy,svc,secret -l skquad.io/browser-mode=per-agent
+```
+
+If the operator is down, delete the sets by hand:
+
+```bash
+kubectl --namespace skquad-browser delete deploy,svc,secret \
+  -l skquad.io/browser-mode=per-agent,app.kubernetes.io/managed-by=skquad-operator
+```
+
+Delete the K Secret once nothing uses it. To remove browsing entirely, turn
+per-agent mode off first, confirm cleanup, then set
+`browserService.enabled: false`.
+
 ## Security and RBAC Notes
 
 - The operator needs cluster-scope access for namespaces and cross-namespace
