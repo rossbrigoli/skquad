@@ -115,7 +115,7 @@ func TestNewVerifier(t *testing.T) {
 	if _, ok := v.(Runner); !ok {
 		t.Fatal("probe verifier must implement Runner")
 	}
-	if pv.canary != DefaultProbeCanary || pv.requiredBlocked != DefaultProbeRequiredBlocked {
+	if len(pv.targets) != 1 || pv.targets[0].addr != DefaultProbeCanary || pv.requiredBlocked != DefaultProbeRequiredBlocked {
 		t.Fatalf("probe defaults not applied: %+v", pv)
 	}
 	if fs := v.Verify(context.Background()); fs.Applied {

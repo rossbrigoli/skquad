@@ -6,12 +6,13 @@ package config
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/boundary"
 )
 
 // Config holds all tool-gateway settings.
@@ -42,7 +43,11 @@ type Config struct {
 	// "static" = report the fence applied without checking (clusters
 	// without NetworkPolicy enforcement only; logs a warning).
 	// "none" = never applied; readiness never passes.
-	BoundaryVerifier      string        // SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER, default "probe"
+	BoundaryVerifier string // SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER, default "probe"
+	// BoundaryCanary is one host:port, or (S-364 step 1) a comma-separated
+	// list of up to boundary.MaxProbeCanaries host:port targets that must
+	// ALL be blocked, e.g. the chart's dedicated fence canary on :80 and
+	// :443. Normalised to "a:80,b:443" (no spaces) by Load.
 	BoundaryCanary        string        // SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY, default "kubernetes.default.svc:443"
 	BoundaryProbeInterval time.Duration // SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_INTERVAL, default 10s
 	BoundaryProbeTimeout  time.Duration // SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_TIMEOUT, default 2s
@@ -135,8 +140,11 @@ func Load() (*Config, error) {
 	default:
 		errs = append(errs, fmt.Errorf("SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER must be one of: probe, static, none"))
 	}
-	if _, port, err := net.SplitHostPort(cfg.BoundaryCanary); err != nil || port == "" {
-		errs = append(errs, fmt.Errorf("SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY must be host:port, got %q", cfg.BoundaryCanary))
+	if canaries, err := boundary.ParseCanaries(cfg.BoundaryCanary); err != nil {
+		errs = append(errs, fmt.Errorf("SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY must be host:port or a comma-separated list of up to %d host:port: %v",
+			boundary.MaxProbeCanaries, err))
+	} else {
+		cfg.BoundaryCanary = strings.Join(canaries, ",")
 	}
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)

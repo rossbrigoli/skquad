@@ -570,10 +570,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: azure/setup-helm@v5
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
       # The chart refuses to render without the shared gateway<->CP
       # internal token (S-359); CI renders pass a dummy one.
       - name: Lint chart
         run: helm lint charts/skquad --set toolGateway.internalToken=ci-dummy
+      - name: Fence canary chart-shape check (S-364)
+        run: |
+          python3 -m pip install --quiet pyyaml
+          bash scripts/check_fence_canary_template.sh
       - name: Render default chart
         run: helm template skquad charts/skquad --namespace skquad-system --set toolGateway.internalToken=ci-dummy
       - name: Default chart without the gateway internal token must fail

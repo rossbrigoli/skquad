@@ -361,6 +361,11 @@ func TestLoadBoundaryProbeSettingsValidation(t *testing.T) {
 	}{
 		{"SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY", "kubernetes.default.svc", "must be host:port"},
 		{"SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY", "10.43.0.1:", "must be host:port"},
+		// S-364 step 1: comma-separated list validation.
+		{"SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY", "a:80,", "must be host:port or a comma-separated list"},
+		{"SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY", "a:80,b", "must be host:port or a comma-separated list"},
+		{"SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY", "a:80,a:80", "duplicate canary"},
+		{"SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY", "a:1,b:2,c:3,d:4,e:5", "at most 4 canaries"},
 		{"SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_INTERVAL", "0s", "must be positive"},
 		{"SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_TIMEOUT", "fast", "is not a duration"},
 		{"SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_REQUIRED", "0", "must be a positive integer"},
@@ -378,6 +383,26 @@ func TestLoadBoundaryProbeSettingsValidation(t *testing.T) {
 			require.Contains(t, err.Error(), tc.want)
 		})
 	}
+}
+
+func TestLoadBoundaryCanaryList(t *testing.T) {
+	// S-364 step 1: the chart's fence canary renders two targets; Load
+	// normalises the list (whitespace trimmed) and keeps the order.
+	clearEnv(t)
+	t.Setenv("SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY",
+		" skquad-fence-canary.skquad-system.svc:80 , skquad-fence-canary.skquad-system.svc:443 ")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t,
+		"skquad-fence-canary.skquad-system.svc:80,skquad-fence-canary.skquad-system.svc:443",
+		cfg.BoundaryCanary)
+
+	// A single value is the pre-list behaviour, unchanged.
+	clearEnv(t)
+	t.Setenv("SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY", "kubernetes.default.svc:443")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, "kubernetes.default.svc:443", cfg.BoundaryCanary)
 }
 
 func TestLoadReturnsFreshConfig(t *testing.T) {

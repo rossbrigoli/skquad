@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -14,41 +15,57 @@ import (
 
 // S-364: ProbeVerifier proves the gateway's egress NetworkPolicy is
 // ENFORCED, not merely present, the same way the agent netpol-guard does
-// (operator/internal/controller, chart agentNetpolGuard): it dials a
-// canary that the gateway's own NetworkPolicy must block and confirms the
-// fence only after RequiredBlocked consecutive blocked dials.
+// (operator/internal/controller, chart agentNetpolGuard): it dials one or
+// more canaries that the gateway's own NetworkPolicy must block and
+// confirms the fence only after RequiredBlocked consecutive blocked dials
+// to EACH of them.
 //
-// The default canary is the Kubernetes API Service
-// (kubernetes.default.svc:443). It is always up and cluster-internal, and
-// the gateway policy admits neither the service CIDR on 443 (pre-DNAT)
-// nor node-ip:6443 (post-DNAT). The gateway itself never needs the API.
+// Canaries:
+//   - Default: the Kubernetes API Service (kubernetes.default.svc:443).
+//     The gateway policy admits neither the service CIDR on 443
+//     (pre-DNAT) nor node-ip:6443 (post-DNAT). This proves only the port
+//     rule, and on managed clusters whose API server listens on 443
+//     outside the cluster CIDRs it is legitimately reachable.
+//   - Dedicated fence canary (chart toolGateway.fenceCanary, S-364 step
+//     1; it REPLACES the API Service canary): pods in the release
+//     namespace listening on 80 and 443 behind a headless Service,
+//     probed as two targets (<svc>.<ns>.svc:80 and :443, resolved through
+//     the pod's DNS search path like kubernetes.default.svc). Their IPs
+//     lie in the pod CIDR, so only the toolGateway.clusterCIDRs exclusion
+//     from the 0.0.0.0/0:80,443 rule can block them: a blocked result
+//     proves the POD CIDR is excluded (the service-CIDR entries are not
+//     exercised; a headless Service has no ClusterIP). Headless also
+//     means no kube-proxy REJECT path, and a canary with no ready pods is
+//     a DNS failure, i.e. inconclusive. Residual false "blocked": a dial
+//     to a pod IP from a cached DNS answer after that pod died. The
+//     canary drains on SIGTERM (keeps accepting) to cover planned
+//     terminations; for unplanned pod loss the window is up to the DNS
+//     TTL, and with several replicas the dial still reaches a live one
+//     (the dialer tries the resolved addresses in order and succeeds if
+//     any connects).
 //
-// Dial outcomes:
-//   - TCP connect succeeds  → fence ABSENT: applied=false at once and the
-//     blocked streak resets (fail closed, including a fence deleted after
-//     startup).
+// Every target keeps its own state. Dial outcomes per target:
+//   - TCP connect succeeds → fence ABSENT for that path: the target's
+//     streak resets and the fence is reported not applied at once (fail
+//     closed, including a fence deleted after startup).
 //   - timeout, refused, host/network unreachable → blocked: streak+1.
 //     NetworkPolicy implementations either drop (timeout) or reject
 //     (refused / ICMP unreachable).
-//   - DNS failure or any other error → inconclusive: the streak and the
-//     applied flag are unchanged, so a DNS blip can neither fabricate a
-//     healthy fence nor flap it.
+//   - DNS failure or any other error → inconclusive: the target's streak
+//     and applied flag are unchanged, so a DNS blip can neither fabricate
+//     a healthy fence nor flap it.
 //
-// The result is cached and refreshed by Run; Verify is a mutex-guarded
-// read and never dials, so it is cheap enough to call per request. The
-// freshness check runs against the last CONCLUSIVE result (S-364
-// follow-up): if no reachable/blocked outcome has been seen for longer
-// than staleAfter (3× Interval + DialTimeout), Verify reports not
-// applied. That covers both a stalled probe loop and a long run of
-// inconclusive results (e.g. a DNS outage), during which a removed fence
+// The combined fence is applied only when EVERY target is applied (its
+// own streak reached RequiredBlocked and no reachable dial since) AND
+// every target has a CONCLUSIVE (reachable/blocked) result no older than
+// staleAfter (3× Interval + DialTimeout). That covers a stalled probe
+// loop and a long run of inconclusive results for any one target (e.g.
+// the canary pod gone, or a DNS outage), during which a removed fence
 // would otherwise go unnoticed while the cached "applied" stayed true.
 //
-// The probe proves NetworkPolicy enforcement for the canary path only.
-// It does not by itself prove the rest of the gateway policy (for
-// example that toolGateway.clusterCIDRs covers the real pod/service
-// ranges).
+// The result is cached and refreshed by Run; Verify is a mutex-guarded
+// read and never dials.
 type ProbeVerifier struct {
-	canary          string
 	interval        time.Duration
 	fastInterval    time.Duration
 	dialTimeout     time.Duration
@@ -56,12 +73,22 @@ type ProbeVerifier struct {
 	dial            DialFunc
 	now             func() time.Time
 
-	mu             sync.Mutex
+	mu      sync.Mutex
+	targets []*probeTarget // fixed at construction; fields guarded by mu
+}
+
+// probeTarget is the per-canary state. Guarded by ProbeVerifier.mu.
+type probeTarget struct {
+	addr           string
 	streak         int       // consecutive blocked dials
 	applied        bool      // confirmed and not since contradicted
 	lastProbe      time.Time // last probe of any outcome; zero until the first
 	lastConclusive time.Time // last reachable/blocked outcome; staleness is measured from here
-	lastNote       string
+	// note is the formatted per-target note ("canary <addr>: <detail>
+	// (blocked streak n/m)"), rebuilt only when a probe result is
+	// recorded so that Verify, which runs on every tool dispatch, does no
+	// formatting on the fresh path.
+	note string
 	// lastInconclusive is the reason of the latest probe when it was
 	// inconclusive, "" when the latest probe was conclusive.
 	lastInconclusive string
@@ -75,11 +102,13 @@ type DialFunc func(ctx context.Context, network, address string) (net.Conn, erro
 
 // ProbeOptions configures a ProbeVerifier. Zero values take defaults.
 type ProbeOptions struct {
-	Canary          string        // host:port, default DefaultProbeCanary
+	// Canary is one host:port or a comma-separated list of up to
+	// MaxProbeCanaries host:port targets. Default DefaultProbeCanary.
+	Canary          string
 	Interval        time.Duration // steady-state re-check, default 10s
 	FastInterval    time.Duration // until first confirmation, default 500ms
 	DialTimeout     time.Duration // per dial, default 2s
-	RequiredBlocked int           // consecutive blocked dials, default 3
+	RequiredBlocked int           // consecutive blocked dials per target, default 3
 	Dial            DialFunc      // default net.Dialer.DialContext
 	Now             func() time.Time
 }
@@ -91,7 +120,38 @@ const (
 	DefaultProbeFastInterval    = 500 * time.Millisecond
 	DefaultProbeDialTimeout     = 2 * time.Second
 	DefaultProbeRequiredBlocked = 3
+	// MaxProbeCanaries bounds the canary list: every target is dialled
+	// each round, so the list is meant for a handful of addresses.
+	MaxProbeCanaries = 4
 )
+
+// ParseCanaries splits a canary setting into its host:port targets. A
+// single host:port (the pre-S-364-step-1 form) yields one target; a
+// comma-separated list yields several. Whitespace around entries is
+// ignored. Empty entries, entries that are not host:port with a
+// non-empty host and port, duplicates and more than MaxProbeCanaries
+// entries are errors.
+func ParseCanaries(raw string) ([]string, error) {
+	parts := strings.Split(raw, ",")
+	if len(parts) > MaxProbeCanaries {
+		return nil, fmt.Errorf("at most %d canaries allowed, got %d", MaxProbeCanaries, len(parts))
+	}
+	out := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		host, port, err := net.SplitHostPort(p)
+		if err != nil || host == "" || port == "" {
+			return nil, fmt.Errorf("canary must be host:port, got %q", p)
+		}
+		if seen[p] {
+			return nil, fmt.Errorf("duplicate canary %q", p)
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	return out, nil
+}
 
 // NewProbeVerifier validates opts and builds a verifier. Call Run to
 // start probing; until then Verify reports not applied.
@@ -99,8 +159,9 @@ func NewProbeVerifier(opts ProbeOptions) (*ProbeVerifier, error) {
 	if opts.Canary == "" {
 		opts.Canary = DefaultProbeCanary
 	}
-	if _, port, err := net.SplitHostPort(opts.Canary); err != nil || port == "" {
-		return nil, fmt.Errorf("boundary probe canary must be host:port, got %q", opts.Canary)
+	addrs, err := ParseCanaries(opts.Canary)
+	if err != nil {
+		return nil, fmt.Errorf("boundary probe: %w", err)
 	}
 	if opts.Interval == 0 {
 		opts.Interval = DefaultProbeInterval
@@ -124,66 +185,96 @@ func NewProbeVerifier(opts ProbeOptions) (*ProbeVerifier, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	return &ProbeVerifier{
-		canary:          opts.Canary,
+	p := &ProbeVerifier{
 		interval:        opts.Interval,
 		fastInterval:    opts.FastInterval,
 		dialTimeout:     opts.DialTimeout,
 		requiredBlocked: opts.RequiredBlocked,
 		dial:            opts.Dial,
 		now:             opts.Now,
-		lastNote:        "probe not run yet",
-	}, nil
+	}
+	for _, a := range addrs {
+		t := &probeTarget{addr: a}
+		p.setNote(t, "probe not run yet")
+		p.targets = append(p.targets, t)
+	}
+	return p, nil
 }
 
-// staleAfter is how old the last conclusive probe result may be before
-// Verify stops trusting it.
+// staleAfter is how old a target's last conclusive probe result may be
+// before Verify stops trusting it.
 func (p *ProbeVerifier) staleAfter() time.Duration { return 3*p.interval + p.dialTimeout }
+
+// setNote rebuilds a target's cached note. Callers hold p.mu (or own t
+// exclusively, during construction).
+func (p *ProbeVerifier) setNote(t *probeTarget, detail string) {
+	t.note = fmt.Sprintf("canary %s: %s (blocked streak %d/%d)", t.addr, detail, t.streak, p.requiredBlocked)
+}
 
 // Verify returns the cached fence state. It never dials and does no I/O
 // (one mutex, no syscalls), so the HTTP layer calls it on every tool
-// dispatch.
+// dispatch. Per-target notes are pre-formatted when results are
+// recorded; only a stale target's note is formatted here.
 func (p *ProbeVerifier) Verify(context.Context) FenceState {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.now()
 	fs := FenceState{
-		Applied:   p.applied,
+		Applied:   true,
 		Verifier:  "probe",
 		CheckedAt: now.UTC().Format(time.RFC3339),
-		Note:      fmt.Sprintf("canary %s: %s (blocked streak %d/%d)", p.canary, p.lastNote, p.streak, p.requiredBlocked),
 	}
-	if p.lastConclusive.IsZero() {
-		fs.Applied = false
+	if len(p.targets) == 1 {
+		fs.Applied, fs.Note = p.targetState(p.targets[0], now)
 		return fs
 	}
-	if age := now.Sub(p.lastConclusive); age > p.staleAfter() {
-		fs.Applied = false
-		fs.Note = p.staleNote(now, age)
+	notes := make([]string, len(p.targets))
+	for i, t := range p.targets {
+		ok, note := p.targetState(t, now)
+		fs.Applied = fs.Applied && ok
+		notes[i] = note
 	}
+	fs.Note = strings.Join(notes, "; ")
 	return fs
 }
 
-// staleNote explains why a once-conclusive result is no longer trusted.
-// Callers hold p.mu.
-func (p *ProbeVerifier) staleNote(now time.Time, age time.Duration) string {
-	if p.lastInconclusive != "" && now.Sub(p.lastProbe) <= p.staleAfter() {
-		// The loop is alive but has seen only inconclusive results.
-		return fmt.Sprintf("canary %s inconclusive for %s (last error: %s), longer than %s; fence unconfirmed",
-			p.canary, age.Truncate(time.Second), p.lastInconclusive, p.staleAfter())
+// targetState reports whether one target currently vouches for the
+// fence, and why. Callers hold p.mu.
+func (p *ProbeVerifier) targetState(t *probeTarget, now time.Time) (bool, string) {
+	if t.lastConclusive.IsZero() {
+		return false, t.note
 	}
-	return fmt.Sprintf("canary %s: last conclusive probe %s ago exceeds %s; fence unconfirmed",
-		p.canary, age.Truncate(time.Second), p.staleAfter())
+	if age := now.Sub(t.lastConclusive); age > p.staleAfter() {
+		if t.lastInconclusive != "" && now.Sub(t.lastProbe) <= p.staleAfter() {
+			// The loop is alive but has seen only inconclusive results.
+			return false, fmt.Sprintf("canary %s inconclusive for %s (last error: %s), longer than %s; fence unconfirmed",
+				t.addr, age.Truncate(time.Second), t.lastInconclusive, p.staleAfter())
+		}
+		return false, fmt.Sprintf("canary %s: last conclusive probe %s ago exceeds %s; fence unconfirmed",
+			t.addr, age.Truncate(time.Second), p.staleAfter())
+	}
+	return t.applied, t.note
+}
+
+// allApplied reports whether every target is confirmed, ignoring
+// staleness (that is Verify's job). Callers hold p.mu.
+func (p *ProbeVerifier) allApplied() bool {
+	for _, t := range p.targets {
+		if !t.applied {
+			return false
+		}
+	}
+	return true
 }
 
 // Run probes until ctx is done: back to back (FastInterval) until the
-// fence is confirmed, then every Interval.
+// fence is confirmed on every target, then every Interval.
 func (p *ProbeVerifier) Run(ctx context.Context) {
 	for {
 		p.ProbeOnce(ctx)
 		p.mu.Lock()
 		wait := p.interval
-		if !p.applied {
+		if !p.allApplied() {
 			wait = p.fastInterval
 		}
 		p.mu.Unlock()
@@ -204,62 +295,86 @@ const (
 	outcomeInconclusive
 )
 
-// ProbeOnce dials the canary once and updates the cached state.
+// ProbeOnce dials every canary once (concurrently, so a round takes at
+// most one DialTimeout) and updates the cached state.
 func (p *ProbeVerifier) ProbeOnce(ctx context.Context) {
-	dctx, cancel := context.WithTimeout(ctx, p.dialTimeout)
-	conn, err := p.dial(dctx, "tcp", p.canary)
-	cancel()
-	if conn != nil {
-		_ = conn.Close()
+	errs := make([]error, len(p.targets))
+	var wg sync.WaitGroup
+	for i, t := range p.targets {
+		wg.Add(1)
+		go func(i int, addr string) {
+			defer wg.Done()
+			dctx, cancel := context.WithTimeout(ctx, p.dialTimeout)
+			conn, err := p.dial(dctx, "tcp", addr)
+			cancel()
+			if conn != nil {
+				_ = conn.Close()
+			}
+			errs[i] = err
+		}(i, t.addr) // addr is immutable after construction
 	}
-	if err != nil && ctx.Err() != nil {
-		// Shutting down: the caller's cancellation says nothing about
-		// the fence.
-		return
-	}
-	outcome, why := classifyDial(err)
+	wg.Wait()
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	wasApplied := p.applied
+	wasAll := p.allApplied()
 	now := p.now()
-	p.lastProbe = now
-	wasStale := p.staleLogged
+	for i, t := range p.targets {
+		if errs[i] != nil && ctx.Err() != nil {
+			// Shutting down: the caller's cancellation says nothing
+			// about the fence.
+			continue
+		}
+		outcome, why := classifyDial(errs[i])
+		p.record(t, outcome, why, now)
+	}
+	if !wasAll && p.allApplied() {
+		parts := make([]string, 0, len(p.targets))
+		for _, t := range p.targets {
+			parts = append(parts, fmt.Sprintf("%s %d/%d", t.addr, t.streak, p.requiredBlocked))
+		}
+		log.Printf("boundary: egress fence confirmed (consecutive blocked dials: %s)", strings.Join(parts, ", "))
+	}
+}
+
+// record applies one classified dial to a target. Callers hold p.mu.
+func (p *ProbeVerifier) record(t *probeTarget, outcome probeOutcome, why string, now time.Time) {
+	wasApplied := t.applied
+	wasStale := t.staleLogged
+	t.lastProbe = now
 	if outcome != outcomeInconclusive {
-		p.lastConclusive = now
-		p.lastInconclusive = ""
-		p.staleLogged = false
+		t.lastConclusive = now
+		t.lastInconclusive = ""
+		t.staleLogged = false
 	}
 	switch outcome {
 	case outcomeReachable:
-		p.streak = 0
-		p.applied = false
-		p.lastNote = "REACHABLE: egress fence is not enforced"
+		t.streak = 0
+		t.applied = false
+		p.setNote(t, "REACHABLE: egress fence is not enforced")
 	case outcomeBlocked:
-		p.streak++
-		if p.streak >= p.requiredBlocked {
-			p.applied = true
+		t.streak++
+		if t.streak >= p.requiredBlocked {
+			t.applied = true
 		}
-		p.lastNote = "blocked (" + why + ")"
+		p.setNote(t, "blocked ("+why+")")
 	case outcomeInconclusive:
-		p.lastNote = "inconclusive (" + why + "); state unchanged"
-		p.lastInconclusive = why
-		if age := now.Sub(p.lastConclusive); p.applied && !p.staleLogged && age > p.staleAfter() {
-			p.staleLogged = true
+		p.setNote(t, "inconclusive ("+why+"); state unchanged")
+		t.lastInconclusive = why
+		if age := now.Sub(t.lastConclusive); t.applied && !t.staleLogged && age > p.staleAfter() {
+			t.staleLogged = true
 			log.Printf("boundary: egress fence UNCONFIRMED: canary %s inconclusive for %s (last error: %s); gateway not ready",
-				p.canary, age.Truncate(time.Second), why)
+				t.addr, age.Truncate(time.Second), why)
 		}
 	}
 	switch {
-	case wasApplied && !p.applied:
-		log.Printf("boundary: egress fence LOST: canary %s reachable; gateway not ready", p.canary)
-	case !wasApplied && p.applied:
-		log.Printf("boundary: egress fence confirmed (%d consecutive blocked dials to %s)", p.streak, p.canary)
+	case wasApplied && !t.applied:
+		log.Printf("boundary: egress fence LOST: canary %s reachable; gateway not ready", t.addr)
 	case outcome == outcomeReachable:
-		log.Printf("boundary: canary %s reachable: egress fence not enforced; gateway not ready", p.canary)
-	case wasStale && outcome == outcomeBlocked && p.applied:
+		log.Printf("boundary: canary %s reachable: egress fence not enforced; gateway not ready", t.addr)
+	case wasStale && outcome == outcomeBlocked && t.applied:
 		// Close the "UNCONFIRMED" episode in the logs.
-		log.Printf("boundary: egress fence re-confirmed: canary %s blocked (%s) after an inconclusive period", p.canary, why)
+		log.Printf("boundary: egress fence re-confirmed: canary %s blocked (%s) after an inconclusive period", t.addr, why)
 	}
 }
 

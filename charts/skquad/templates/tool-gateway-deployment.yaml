@@ -53,7 +53,7 @@ spec:
             - name: SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER
               value: {{ .Values.toolGateway.boundaryVerifier | quote }}
             - name: SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY
-              value: {{ .Values.toolGateway.boundaryCanary | quote }}
+              value: {{ include "skquad.toolGatewayBoundaryCanary" . | quote }}
             - name: SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_INTERVAL
               value: {{ .Values.toolGateway.boundaryProbeInterval | quote }}
             - name: SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_TIMEOUT

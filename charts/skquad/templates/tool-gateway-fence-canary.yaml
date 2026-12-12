@@ -1,0 +1,215 @@
+{{- if and .Values.toolGateway.enabled .Values.toolGateway.fenceCanary.enabled }}
+{{- $fc := .Values.toolGateway.fenceCanary }}
+{{- $replicas := int $fc.replicas }}
+{{- if lt $replicas 1 }}
+{{- fail "toolGateway.fenceCanary.replicas must be at least 1 (2 or more recommended)" }}
+{{- end }}
+{{- $drain := int $fc.drainSeconds }}
+{{- if lt $drain 0 }}
+{{- fail "toolGateway.fenceCanary.drainSeconds must not be negative" }}
+{{- end }}
+# S-364 step 1: dedicated in-cluster fence canary for the tool-gateway
+# boundary probe. A tiny listener (skquad-fence-canary, shipped in the
+# tool-gateway image) accepts TCP on 80 and 443 and closes at once. The
+# gateway dials <this Service>:80 and :443 and reports its egress fence
+# applied only when BOTH are blocked.
+#
+# What this proves: the canary's pod IP is in the pod CIDR, and no
+# explicit peer of the gateway egress policy selects it (asserted by
+# scripts/check_fence_canary_template.sh), so the ONLY rule that could let
+# the gateway reach it on 80/443 is the 0.0.0.0/0 allow, and only if
+# toolGateway.clusterCIDRs fails to exclude the POD CIDR. A blocked result
+# proves that exclusion, independent of where the API server is. The
+# service-CIDR entries of clusterCIDRs are NOT exercised (headless: no
+# ClusterIP). Enabling the canary REPLACES the API Service canary
+# (kubernetes.default.svc:443); it does not add to it.
+#
+# Headless Service (no ClusterIP, ready endpoints only): no kube-proxy
+# REJECT path that could fake "refused", and a canary with no ready pods
+# is a DNS failure, which the probe treats as inconclusive. Residual false
+# "blocked": a dial to a pod IP the gateway still holds from a cached DNS
+# answer after that pod has gone (refused / unreachable). Planned
+# terminations are covered by the drain below (the pod keeps accepting for
+# drainSeconds after SIGTERM); unplanned pod loss leaves a window of up to
+# the DNS TTL, narrowed by replicas > 1 (a dial succeeds if ANY resolved
+# address accepts).
+#
+# Availability: with no ready canary the probe is inconclusive, and after
+# 3 intervals + the dial timeout the fence reads as unconfirmed: the
+# gateway goes NotReady and every tool dispatch returns 503
+# boundary_unconfirmed. Hence 2 replicas by default, spread across nodes
+# (soft), a PodDisruptionBudget, and an optional priorityClassName.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "skquad.fenceCanaryName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: fence-canary
+spec:
+  replicas: {{ $replicas }}
+  # Bring the replacement up before the old pod goes, so DNS keeps
+  # pointing at a live canary during a rollout.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "skquad.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: fence-canary
+  template:
+    metadata:
+      labels:
+        {{- include "skquad.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: fence-canary
+    spec:
+      # The canary never calls the Kubernetes API: no SA token, no
+      # service-link env.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # Above drainSeconds, so the drain finishes before SIGKILL.
+      terminationGracePeriodSeconds: {{ add $drain 10 }}
+      {{- with $fc.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      # Soft spread across nodes: one node going away should not take
+      # every canary with it, but scheduling never blocks on it.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "skquad.selectorLabels" . | nindent 20 }}
+                    app.kubernetes.io/component: fence-canary
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+        # Lets the non-root process bind 80/443 without NET_BIND_SERVICE.
+        # A namespaced "safe" sysctl (allowed by Pod Security baseline and
+        # restricted); it only affects this pod's network namespace.
+        sysctls:
+          - name: net.ipv4.ip_unprivileged_port_start
+            value: "0"
+      containers:
+        - name: fence-canary
+          image: {{ include "skquad.toolGatewayImage" . | quote }}
+          imagePullPolicy: {{ .Values.toolGateway.imagePullPolicy }}
+          command: ["skquad-fence-canary"]
+          env:
+            - name: SKQUAD_FENCE_CANARY_DRAIN
+              value: {{ printf "%ds" $drain | quote }}
+          ports:
+            - name: canary-80
+              containerPort: 80
+              protocol: TCP
+            - name: canary-443
+              containerPort: 443
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            tcpSocket:
+              port: canary-80
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          livenessProbe:
+            tcpSocket:
+              port: canary-80
+            periodSeconds: 20
+            timeoutSeconds: 2
+            failureThreshold: 3
+          resources:
+            {{- toYaml $fc.resources | nindent 12 }}
+      {{- with $fc.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $fc.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- if gt $replicas 1 }}
+---
+# Voluntary disruptions (node drains) take at most one canary at a time.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "skquad.fenceCanaryName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: fence-canary
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "skquad.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: fence-canary
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "skquad.fenceCanaryName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: fence-canary
+spec:
+  # Headless: DNS answers with ready pod IPs only (no ClusterIP, no
+  # kube-proxy rules). Must stay headless; see the header comment.
+  clusterIP: None
+  publishNotReadyAddresses: false
+  selector:
+    {{- include "skquad.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: fence-canary
+  ports:
+    - name: canary-80
+      port: 80
+      targetPort: canary-80
+      protocol: TCP
+    - name: canary-443
+      port: 443
+      targetPort: canary-443
+      protocol: TCP
+---
+# Explicit ingress allow for the canary on 80/443 from any source, so a
+# namespace default-deny ingress policy can never be what blocks the
+# gateway (that would fake "blocked" without the gateway's own egress
+# fence doing anything). NetworkPolicies are additive; this one only
+# opens the two canary ports.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ printf "%s-ingress" (include "skquad.fenceCanaryName" .) | trunc 63 | trimSuffix "-" }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: fence-canary
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "skquad.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: fence-canary
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443
+{{- end }}
