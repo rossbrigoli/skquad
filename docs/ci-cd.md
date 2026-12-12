@@ -48,7 +48,7 @@ see [deploy verification](deploy-verification.md) and `scripts/deploycheck.sh`
 | Agent runtime | installs the Python package, runs the tests with coverage (gate 80%), and compiles runtime/test modules |
 | LLM gateway | validates Python project metadata/config, builds the gateway image, imports the Skquad LiteLLM callback inside the image, checks generated Prisma client artifacts against Postgres, and smoke-tests LiteLLM readiness against Postgres |
 | Integration smoke | representative cross-component API, outbox, operator, runtime and Helm contract checks from `tests/integration` |
-| Helm chart | `helm lint`, default chart render, and provider-configured gateway render |
+| Helm chart | `helm lint`, default chart render, provider-configured gateway and IngressRoute renders (all with a dummy `toolGateway.internalToken`), and a check that the render fails without that token |
 | Web | deterministic `npm ci`, tests with coverage, and `next build` |
 | Security — SonarQube | SonarQube analysis of every component (Go, Python, TypeScript, chart) with Go coverage from each Go job, and a Critical/High severity gate that **fails the job** (self-hosted runner; skipped for Dependabot) |
 | Security — SCA | `govulncheck` (control-plane, operator, shared, tool-gateway, browser-proxy, terminal-service), `pip-audit` (agent-runtime, llm-gateway) and `npm audit` (web, high and above) on the self-hosted runner |

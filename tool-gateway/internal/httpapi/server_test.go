@@ -30,14 +30,21 @@ type cpStub struct {
 	fail      bool // when true => 503
 	calls     int
 	lastETag  string
+	// S-359: path + X-Skquad-Internal-Token of every request received.
+	seen []cpSeen
 
 	srv *httptest.Server
 }
+
+type cpSeen struct{ path, token string }
 
 func newCPStub(t *testing.T) *cpStub {
 	t.Helper()
 	st := &cpStub{snapshots: map[string]policy.Snapshot{}}
 	st.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		st.mu.Lock()
+		st.seen = append(st.seen, cpSeen{r.URL.Path, r.Header.Get(InternalTokenHeader)})
+		st.mu.Unlock()
 		if r.URL.Path != "/internal/v1/policy" {
 			http.NotFound(w, r)
 			return
@@ -88,7 +95,7 @@ func (st *cpStub) callCount() int {
 
 func newTestServer(t *testing.T, st *cpStub, ttl time.Duration, enabled bool) (*Server, *policy.Client, *bytes.Buffer) {
 	t.Helper()
-	pc := policy.NewClient(st.srv.URL, ttl, 2*time.Second)
+	pc := policy.NewClient(st.srv.URL, ttl, 2*time.Second, "")
 	auditBuf := &bytes.Buffer{}
 	srv := New(Deps{
 		Policy:       pc,
@@ -211,7 +218,7 @@ func TestFailClosed_CPTransportDown(t *testing.T) {
 	// Point the client at a closed port: transport error, no cache => deny.
 	st := newCPStub(t)
 	st.srv.Close() // simulate CP fully down
-	pc := policy.NewClient(st.srv.URL, 30*time.Second, 500*time.Millisecond)
+	pc := policy.NewClient(st.srv.URL, 30*time.Second, 500*time.Millisecond, "")
 	srv := New(Deps{
 		Policy:       pc,
 		PolicyClient: pc,
@@ -300,7 +307,7 @@ func TestKillSwitch(t *testing.T) {
 
 func TestReadyzFailClosedUntilCPReachable(t *testing.T) {
 	st := newCPStub(t)
-	pc := policy.NewClient(st.srv.URL, time.Minute, 2*time.Second)
+	pc := policy.NewClient(st.srv.URL, time.Minute, 2*time.Second, "")
 	srv := New(Deps{
 		Policy:       pc,
 		PolicyClient: pc,
@@ -329,7 +336,7 @@ func TestReadyzFailClosedUntilCPReachable(t *testing.T) {
 
 func TestReadyzBlockedByBoundaryVerifier(t *testing.T) {
 	st := newCPStub(t)
-	pc := policy.NewClient(st.srv.URL, time.Minute, 2*time.Second)
+	pc := policy.NewClient(st.srv.URL, time.Minute, 2*time.Second, "")
 	pc.Probe(context.Background(), "nobody")
 	srv := New(Deps{
 		Policy:       pc,
@@ -350,7 +357,7 @@ func TestReadyzBlockedByBoundaryVerifier(t *testing.T) {
 
 func TestVerifyBoundaryEndpoint(t *testing.T) {
 	st := newCPStub(t)
-	pc := policy.NewClient(st.srv.URL, time.Minute, 2*time.Second)
+	pc := policy.NewClient(st.srv.URL, time.Minute, 2*time.Second, "")
 	srv := New(Deps{
 		Policy:       pc,
 		PolicyClient: pc,
@@ -375,7 +382,7 @@ func TestVerifyBoundaryEndpoint(t *testing.T) {
 func TestPayloadTooLarge(t *testing.T) {
 	st := newCPStub(t)
 	st.set("agent-1", auth.HashCredential(testToken))
-	pc := policy.NewClient(st.srv.URL, time.Hour, 2*time.Second)
+	pc := policy.NewClient(st.srv.URL, time.Hour, 2*time.Second, "")
 	srv := New(Deps{
 		Policy:       pc,
 		PolicyClient: pc,

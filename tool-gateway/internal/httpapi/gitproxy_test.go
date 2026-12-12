@@ -49,7 +49,7 @@ func newGitRouteServer(t *testing.T, baseURL string, enabled bool) (*Server, *by
 	st.snapshots["agent-1"] = snap
 	st.mu.Unlock()
 
-	pc := policy.NewClient(st.srv.URL, 30*time.Second, 2*time.Second)
+	pc := policy.NewClient(st.srv.URL, 30*time.Second, 2*time.Second, "")
 	auditBuf := &bytes.Buffer{}
 	srv := New(Deps{
 		Policy:       pc,
@@ -165,7 +165,7 @@ func TestGitRouteNoGrantDenied(t *testing.T) {
 
 	st := newCPStub(t)
 	st.set("agent-none", auth.HashCredential(testToken)) // no grants
-	pc := policy.NewClient(st.srv.URL, 30*time.Second, 2*time.Second)
+	pc := policy.NewClient(st.srv.URL, 30*time.Second, 2*time.Second, "")
 	srv := New(Deps{
 		Policy:        pc,
 		Boundary:      boundary.StaticVerifier{},
@@ -292,7 +292,7 @@ func TestGitRouteReadOnlyGrantPushDenied(t *testing.T) {
 	st.snapshots["agent-ro"] = snap
 	st.mu.Unlock()
 
-	pc := policy.NewClient(st.srv.URL, 30*time.Second, 2*time.Second)
+	pc := policy.NewClient(st.srv.URL, 30*time.Second, 2*time.Second, "")
 	srv := New(Deps{
 		Policy:        pc,
 		Boundary:      boundary.StaticVerifier{},

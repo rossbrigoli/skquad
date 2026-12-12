@@ -66,7 +66,7 @@ func captureServer(t *testing.T, status int) (*httptest.Server, func() []capture
 
 func TestReportRequestShape(t *testing.T) {
 	srv, got := captureServer(t, http.StatusAccepted)
-	c := NewClient(srv.URL, 2*time.Second)
+	c := NewClient(srv.URL, 2*time.Second, "")
 
 	ts := time.Date(2026, 12, 12, 10, 30, 0, 0, time.UTC)
 	err := c.Report(context.Background(), Report{
@@ -106,7 +106,7 @@ func TestReportRequestShape(t *testing.T) {
 
 func TestReportDefaultsCountToOne(t *testing.T) {
 	srv, got := captureServer(t, http.StatusOK)
-	c := NewClient(srv.URL, 2*time.Second)
+	c := NewClient(srv.URL, 2*time.Second, "")
 
 	require.NoError(t, c.Report(context.Background(), Report{AgentID: "a", ResourceID: "r"}))
 
@@ -126,7 +126,7 @@ func TestReportZeroTimestampIsStillSerialized(t *testing.T) {
 	// Timestamp is sent as the Go zero time rather than omitted. This
 	// documents current behaviour.
 	srv, got := captureServer(t, http.StatusOK)
-	c := NewClient(srv.URL, 2*time.Second)
+	c := NewClient(srv.URL, 2*time.Second, "")
 
 	require.NoError(t, c.Report(context.Background(), Report{AgentID: "a", ResourceID: "r"}))
 
@@ -139,7 +139,7 @@ func TestReportNegativeCountPassedThrough(t *testing.T) {
 	// Only Count == 0 is defaulted; negative counts are not validated
 	// client-side.
 	srv, got := captureServer(t, http.StatusOK)
-	c := NewClient(srv.URL, 2*time.Second)
+	c := NewClient(srv.URL, 2*time.Second, "")
 
 	require.NoError(t, c.Report(context.Background(), Report{AgentID: "a", ResourceID: "r", Count: -2}))
 
@@ -150,7 +150,7 @@ func TestReportNegativeCountPassedThrough(t *testing.T) {
 
 func TestReportDoesNotMutateCallerReport(t *testing.T) {
 	srv, _ := captureServer(t, http.StatusOK)
-	c := NewClient(srv.URL, 2*time.Second)
+	c := NewClient(srv.URL, 2*time.Second, "")
 
 	rep := Report{AgentID: "a", ResourceID: "r"}
 	require.NoError(t, c.Report(context.Background(), rep))
@@ -164,7 +164,7 @@ func TestReportRequiresIDs(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
-	c := NewClient(srv.URL, 2*time.Second)
+	c := NewClient(srv.URL, 2*time.Second, "")
 
 	cases := map[string]Report{
 		"missing both":     {},
@@ -198,7 +198,7 @@ func TestReportNon2xxIsError(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			err := NewClient(srv.URL, 2*time.Second).Report(context.Background(), Report{AgentID: "a", ResourceID: "r"})
+			err := NewClient(srv.URL, 2*time.Second, "").Report(context.Background(), Report{AgentID: "a", ResourceID: "r"})
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "usage ingest returned")
 			require.Contains(t, err.Error(), http.StatusText(status))
@@ -210,7 +210,7 @@ func TestReport2xxIsSuccess(t *testing.T) {
 	for _, status := range []int{http.StatusOK, http.StatusCreated, http.StatusAccepted, http.StatusNoContent, 299} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			srv, got := captureServer(t, status)
-			err := NewClient(srv.URL, 2*time.Second).Report(context.Background(), Report{AgentID: "a", ResourceID: "r"})
+			err := NewClient(srv.URL, 2*time.Second, "").Report(context.Background(), Report{AgentID: "a", ResourceID: "r"})
 			require.NoError(t, err)
 			require.Len(t, got(), 1)
 		})
@@ -225,7 +225,7 @@ func TestReportDrainsLargeResponseBody(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	require.NoError(t, NewClient(srv.URL, 2*time.Second).Report(context.Background(), Report{AgentID: "a", ResourceID: "r"}))
+	require.NoError(t, NewClient(srv.URL, 2*time.Second, "").Report(context.Background(), Report{AgentID: "a", ResourceID: "r"}))
 }
 
 func TestReportTransportError(t *testing.T) {
@@ -235,7 +235,7 @@ func TestReportTransportError(t *testing.T) {
 	url := srv.URL
 	srv.Close() // nothing is listening any more
 
-	err := NewClient(url, 2*time.Second).Report(context.Background(), Report{AgentID: "a", ResourceID: "r"})
+	err := NewClient(url, 2*time.Second, "").Report(context.Background(), Report{AgentID: "a", ResourceID: "r"})
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "usage ingest returned")
 }
@@ -256,12 +256,12 @@ func TestReportConnectionDroppedByServer(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	err := NewClient(srv.URL, 2*time.Second).Report(context.Background(), Report{AgentID: "a", ResourceID: "r"})
+	err := NewClient(srv.URL, 2*time.Second, "").Report(context.Background(), Report{AgentID: "a", ResourceID: "r"})
 	require.Error(t, err)
 }
 
 func TestReportInvalidBaseURL(t *testing.T) {
-	err := NewClient("http://bad\x7fhost", time.Second).Report(context.Background(), Report{AgentID: "a", ResourceID: "r"})
+	err := NewClient("http://bad\x7fhost", time.Second, "").Report(context.Background(), Report{AgentID: "a", ResourceID: "r"})
 	require.Error(t, err)
 }
 
@@ -280,7 +280,7 @@ func TestReportClientTimeout(t *testing.T) {
 	// quickly instead of hanging the whole package until -timeout.
 	done := make(chan error, 1)
 	go func() {
-		done <- NewClient(srv.URL, 50*time.Millisecond).Report(context.Background(), Report{AgentID: "a", ResourceID: "r"})
+		done <- NewClient(srv.URL, 50*time.Millisecond, "").Report(context.Background(), Report{AgentID: "a", ResourceID: "r"})
 	}()
 	select {
 	case err := <-done:
@@ -294,7 +294,7 @@ func TestReport3xxNonRedirectIsError(t *testing.T) {
 	// 300 Multiple Choices is not followed by net/http; it must be
 	// reported as a failure (only 2xx is success).
 	srv, _ := captureServer(t, http.StatusMultipleChoices)
-	err := NewClient(srv.URL, 2*time.Second).Report(context.Background(), Report{AgentID: "a", ResourceID: "r"})
+	err := NewClient(srv.URL, 2*time.Second, "").Report(context.Background(), Report{AgentID: "a", ResourceID: "r"})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "usage ingest returned 300")
 }
@@ -319,7 +319,7 @@ func TestReport1xxFinalStatusIsError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	err := NewClient(srv.URL, 2*time.Second).Report(context.Background(), Report{AgentID: "a", ResourceID: "r"})
+	err := NewClient(srv.URL, 2*time.Second, "").Report(context.Background(), Report{AgentID: "a", ResourceID: "r"})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "usage ingest returned 101")
 }
@@ -334,7 +334,7 @@ func TestReportHonoursContextCancellation(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := NewClient(srv.URL, 2*time.Second).Report(ctx, Report{AgentID: "a", ResourceID: "r"})
+	err := NewClient(srv.URL, 2*time.Second, "").Report(ctx, Report{AgentID: "a", ResourceID: "r"})
 	require.Error(t, err)
 	require.True(t, errors.Is(err, context.Canceled), "got %v", err)
 	require.Equal(t, int32(0), hits.Load())
@@ -358,7 +358,7 @@ func TestReportCancelledWhileInFlight(t *testing.T) {
 		<-entered
 		cancel()
 	}()
-	err := NewClient(srv.URL, 10*time.Second).Report(ctx, Report{AgentID: "a", ResourceID: "r"})
+	err := NewClient(srv.URL, 10*time.Second, "").Report(ctx, Report{AgentID: "a", ResourceID: "r"})
 	require.Error(t, err)
 	require.True(t, errors.Is(err, context.Canceled), "got %v", err)
 }
@@ -366,7 +366,7 @@ func TestReportCancelledWhileInFlight(t *testing.T) {
 func TestNewClientTrimsTrailingSlash(t *testing.T) {
 	srv, got := captureServer(t, http.StatusOK)
 
-	c := NewClient(srv.URL+"///", time.Second)
+	c := NewClient(srv.URL+"///", time.Second, "")
 	require.Equal(t, srv.URL, c.baseURL)
 	require.NoError(t, c.Report(context.Background(), Report{AgentID: "a", ResourceID: "r"}))
 	require.Equal(t, "/internal/v1/resource-usage", got()[0].Path)
@@ -375,7 +375,7 @@ func TestNewClientTrimsTrailingSlash(t *testing.T) {
 func TestNewClientBaseURLPathPrefixPreserved(t *testing.T) {
 	srv, got := captureServer(t, http.StatusOK)
 
-	c := NewClient(srv.URL+"/cp/", time.Second)
+	c := NewClient(srv.URL+"/cp/", time.Second, "")
 	require.NoError(t, c.Report(context.Background(), Report{AgentID: "a", ResourceID: "r"}))
 	require.Equal(t, "/cp/internal/v1/resource-usage", got()[0].Path)
 }
@@ -390,7 +390,7 @@ func TestNewClientTimeoutDefaults(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			c := NewClient("http://cp", tc.in)
+			c := NewClient("http://cp", tc.in, "")
 			require.NotNil(t, c.http)
 			require.Equal(t, tc.want, c.http.Timeout)
 		})
@@ -415,7 +415,7 @@ func TestReportConcurrentUse(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, 2*time.Second)
+	c := NewClient(srv.URL, 2*time.Second, "")
 	const n = 25
 	var wg sync.WaitGroup
 	errs := make(chan error, n)

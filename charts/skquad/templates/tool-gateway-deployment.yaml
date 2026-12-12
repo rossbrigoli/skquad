@@ -62,9 +62,13 @@ spec:
               value: {{ .Values.toolGateway.boundaryProbeRequired | quote }}
             - name: SKQUAD_TOOL_GATEWAY_AUDIT_SINK
               value: "stdout"
-            # TG-5: shared internal token for the CP→gateway MCP enumerate
-            # direction. Optional so a deployment without it simply keeps the
-            # enumerate endpoint disabled (503) rather than crash-looping.
+            # Shared gateway<->CP internal token (see
+            # tool-gateway-internal-secret.yaml): required on the gateway's
+            # MCP enumerate endpoint (TG-5) and sent on every gateway call to
+            # the CP's /internal/v1 API (S-359). Distinct from the LiteLLM
+            # callback token. The chart refuses to render without it;
+            # optional here only so a missing external Secret degrades
+            # (enumerate 503, startup warning) instead of crash-looping.
             - name: SKQUAD_GATEWAY_INTERNAL_TOKEN
               valueFrom:
                 secretKeyRef:

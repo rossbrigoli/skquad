@@ -18,6 +18,8 @@ import (
 	"net/url"
 	"sync"
 	"time"
+
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
 )
 
 // ErrPolicyUnavailable means the policy for an agent could not be resolved
@@ -84,11 +86,12 @@ type call struct {
 }
 
 // NewClient builds a policy cache client. timeout bounds each CP call.
-func NewClient(cpBaseURL string, ttl, timeout time.Duration) *Client {
+// internalToken is sent on every CP call (cpclient, S-359).
+func NewClient(cpBaseURL string, ttl, timeout time.Duration, internalToken string) *Client {
 	return &Client{
 		baseURL:  cpBaseURL,
 		ttl:      ttl,
-		http:     &http.Client{Timeout: timeout},
+		http:     cpclient.NewHTTPClient(cpBaseURL, internalToken, timeout),
 		entries:  make(map[string]*entry),
 		inflight: make(map[string]*call),
 	}

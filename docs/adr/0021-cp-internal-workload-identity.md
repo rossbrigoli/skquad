@@ -116,6 +116,14 @@ routes `/api`, so none of this is internet-exposed.
      - The drift routes are exempt, because they are already token-protected.
      - Source IPs can't be spoofed here: agent pods drop all capabilities and
        mount no SA token.
+   - **PR-1c (gateway side deploys first, then the CP side):** the source-IP
+     guard alone admits the gateway's own web driver, which an agent can
+     point at the CP's `/internal/v1` API. So the gateway's CP clients send
+     the existing shared gateway<->CP internal token
+     (`X-Skquad-Internal-Token`) on every `/internal/v1` call, driver traffic
+     never carries it, and the CP then requires it. Both components already
+     hold the token (TG-5), so this adds no custody edge. It goes away with
+     the legacy routes in release N+1.
    - **Release N:** the new listeners and gateway identity are added, while the
      legacy routes stay up behind the guard. A counter tracks legacy hits.
    - **Release N+1:** once the counter has stayed at 0, the legacy routes and

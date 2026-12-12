@@ -1427,3 +1427,22 @@
   - The lab render (`-f lab-values.yaml`) is byte-identical before and after (values comments only).
   - No env var, config or chart default changed, so there is no chart/image skew. While the fence is confirmed (the lab today), the gate is a no-op.
 - **Next:** PR, CI, review (Sherlock), deploy. Later card: a dedicated in-cluster canary (proves `clusterCIDRs`, fixes managed clusters).
+## 2026-12-12 15:28 ACST — S-359 PR-1c (gateway side): the gateway sends the internal token on every CP /internal/v1 call (Claude Code)
+- **Objective:** a confirmed review finding: an agent can make the gateway's own web driver fetch `http://<api-server>/internal/v1/credentials?agent=<other>`, and the CP's source-IP guard (#408, not merged) admits it because it comes from a gateway pod. Agreed fix with Sherlock: the gateway's CP clients send `X-Skquad-Internal-Token: <SKQUAD_GATEWAY_INTERNAL_TOKEN>` on every `/internal/v1` call, and #408 then makes the CP require it. This PR deploys first; the current CP ignores the extra header.
+- **Files changed:**
+  - `tool-gateway/internal/cpclient` (new):
+    - `NewHTTPClient(cpBaseURL, token, timeout)`: a RoundTripper adds the header only when the request's scheme+host equal the CP base URL's, and redirects are never followed;
+    - a guard test fails if a package that uses an `/internal/v1/` path builds its own `http.Client` or does not use cpclient, or if a driver package imports cpclient.
+  - The policy, credentials, confirmation and usage clients take the token as a new `NewClient` argument and build their client with cpclient. `cmd/gateway/main.go` passes `cfg.InternalToken` and logs a startup warning (never the token) when it is empty; it does not crash.
+  - Tests: one header test per client; httpapi tests that a web upstream and a rest upstream never get the token, and that a web fetch aimed at the CP's `/internal/v1/credentials` reaches it without the token. Existing tests pass `""`.
+  - Chart:
+    - `tool-gateway-internal-secret.yaml` fails the render when `toolGateway.enabled` and neither `internalToken` nor `internalTokenSecret.name` is set (S-372 pattern; the default render now fails on purpose);
+    - template and values comments no longer call the token "direction-scoped CP→gateway": it is used both ways between exactly these two components, which both already hold it, and it is distinct from the LiteLLM callback token.
+  - CI and scripts: the `helm` job lints and renders with `--set toolGateway.internalToken=ci-dummy` and checks the tokenless render fails; `tests/integration/test_smoke.py` and `scripts/check_netpol_guard_template.sh` pass a dummy token.
+  - Docs: `docs/tool-gateway.md` §5.2 (CP↔gateway authentication), ADR-0021 rollout (PR-1c), `docs/security-threat-model.md`, `docs/installation.md` (token required), README, chart README, `docs/operator-runbook.md`, `docs/testing-strategy.md`, `docs/deployment-operator.md`, `docs/ci-cd.md`.
+- **Verification:**
+  - In `tool-gateway/`: `gofmt -l` is clean for touched files, `go vet ./...` passes, and `go test -race ./...` passes.
+  - `helm lint charts/skquad` passes (Helm treats `fail` as INFO when linting). `helm template t charts/skquad` fails with the new message. It renders with `internalToken`, with `internalTokenSecret.name`, and with `toolGateway.enabled=false`.
+  - Rendering with the lab values: only comment lines change, in the api-server and tool-gateway Deployments. The lab already sets `toolGateway.internalToken`.
+  - `scripts/check_netpol_guard_template.sh` passes, and so do the helm smoke tests in `tests/integration`.
+- **Next:** PR, CI, Sherlock review, then deploy the gateway before #408 merges. After deploy, check that the gateway logs show no internal-token warning. #408 (CP side) then requires the header.

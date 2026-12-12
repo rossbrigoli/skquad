@@ -144,10 +144,12 @@ spec:
                 secretKeyRef:
                   name: {{ include "skquad.llmGatewayMasterKeySecretName" . }}
                   key: {{ .Values.llmGateway.masterKeySecret.key }}
-            # TG-5: shared internal token the CP sends to the gateway's
-            # MCP enumerate endpoint (and which gates the drift scanner).
-            # Same secret the tool-gateway reads; direction-scoped, distinct
-            # from the callback token above.
+            # Shared gateway<->CP internal token, same Secret the
+            # tool-gateway reads, used in both directions between these two
+            # components only: the CP sends it to the gateway's MCP enumerate
+            # endpoint (TG-5, gates the drift scanner) and the gateway sends
+            # it on every /internal/v1 call to the CP (S-359). Distinct from
+            # the LiteLLM callback token above.
             - name: SKQUAD_GATEWAY_INTERNAL_TOKEN
               valueFrom:
                 secretKeyRef:

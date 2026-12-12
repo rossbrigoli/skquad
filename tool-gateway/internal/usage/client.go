@@ -6,7 +6,7 @@
 //	POST {CP}/internal/v1/resource-usage {resource_id, resource_type, agent_id, count, timestamp}
 //
 // Same trust class as the confirmation client: the internal network
-// policy is the fence, no app-layer auth. Unlike confirmation — which
+// policy plus the shared internal token on every call (S-359). Unlike confirmation — which
 // is fail-CLOSED because it gates execution — usage reporting is
 // best-effort telemetry: a report failure must never block or fail
 // the governed request path. The server-side helper fires the POST on
@@ -24,6 +24,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
 )
 
 // Report is one per-resource usage report. Count defaults to 1 per
@@ -56,14 +58,16 @@ type Client struct {
 }
 
 // NewClient builds a usage client against the CP base URL with the
-// given per-request timeout.
-func NewClient(baseURL string, timeout time.Duration) *Client {
+// given per-request timeout. internalToken is sent on every CP call
+// (cpclient, S-359).
+func NewClient(baseURL string, timeout time.Duration, internalToken string) *Client {
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
+	baseURL = strings.TrimRight(baseURL, "/")
 	return &Client{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		http:    &http.Client{Timeout: timeout},
+		baseURL: baseURL,
+		http:    cpclient.NewHTTPClient(baseURL, internalToken, timeout),
 	}
 }
 

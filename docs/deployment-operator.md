@@ -334,8 +334,10 @@ over `*.lab`. Immutable image promotion remains a CI/CD follow-up.
 
 ## 10. Installation & Upgrades
 
-- **Install:** `helm install skquad charts/skquad -n skquad-system --create-namespace`
-  (CRDs installed first).
+- **Install:** `helm install skquad charts/skquad -n skquad-system --create-namespace -f my-values.yaml`
+  (CRDs installed first). The values must provide the shared gateway<->CP
+  internal token (`toolGateway.internalTokenSecret.name` or
+  `toolGateway.internalToken`); the render fails without it.
 - **Configure:** set values (Postgres, OIDC, LLM providers, idle timeout,
   ingress, observability). Use existing Secrets for production database
   credentials instead of committing credentials into values.

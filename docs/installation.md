@@ -111,7 +111,7 @@ for private mirrors or `sha-<digest>` pinning.
 git clone https://github.com/rossbrigoli/skquad && cd skquad
 
 # Review first:
-helm lint charts/skquad
+helm lint charts/skquad -f my-values.yaml
 
 # Dev-grade install (NOT for exposed environments):
 helm upgrade --install skquad charts/skquad \
@@ -129,7 +129,20 @@ kubectl -n skquad-system port-forward service/skquad-api-server 8080:80
 curl --fail http://127.0.0.1:8080/healthz
 ```
 
-The chart's defaults are **development defaults**: `apiServer.authMode: dev`
+`my-values.yaml` must at least provide the shared gateway<->CP internal
+token, which has no default: with `toolGateway.enabled` (the default) and
+neither `toolGateway.internalToken` nor `toolGateway.internalTokenSecret.name`
+set, the render fails. For a dev install an inline value is enough:
+
+```yaml
+toolGateway:
+  internalToken: "<output of: openssl rand -hex 32>"
+```
+
+Generate it once and keep it: the control plane and the tool gateway read the
+same Secret at startup, so changing it needs a restart of both.
+
+The chart's other defaults are **development defaults**: `apiServer.authMode: dev`
 (no human authentication; a fixed admin principal), a bundled Postgres with
 a well-known password, and a development LiteLLM master key. For any
 non-local deployment you must at minimum:
@@ -142,7 +155,12 @@ non-local deployment you must at minimum:
   PostgreSQL and set `postgres.enabled: false` with
   `apiServer.databaseUrlSecret`;
 - `llmGateway.masterKeySecret.name` (don't ship the default master key);
-- `toolGateway.internalTokenSecret.name` for the CP↔gateway internal token;
+- `toolGateway.internalTokenSecret.name` for the CP↔gateway internal token
+  (required: the render fails if neither it nor `toolGateway.internalToken`
+  is set). Both components send it to each other: the CP on the gateway's
+  MCP enumerate endpoint, the gateway on every call to the CP's
+  `/internal/v1` API. The Secret must exist before the pods start, and both
+  must be restarted after it changes;
 - `toolGateway.internalServiceEgress` for any in-cluster REST/MCP resources
   the gateway must reach (empty by default);
 - `breakGlass.allowedCIDRs` if you enable break-glass. There is no default,
@@ -210,7 +228,7 @@ nodes:
 ```
 
 Then `helm upgrade --install skquad charts/skquad -n skquad-system
---create-namespace` and open `http://localhost:8080` through an Ingress
+--create-namespace -f my-values.yaml` (with the internal token from §3) and open `http://localhost:8080` through an Ingress
 with `ingress.className: kind`.
 
 ## 5. Vanilla Kubernetes (kubeadm)

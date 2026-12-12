@@ -8,8 +8,16 @@ Packages and deploys the skquad control plane + operator on vanilla Kubernetes
   [`docs/operator-runbook.md`](../../docs/operator-runbook.md)
 
 ## Install
+
+The shared gateway<->CP internal token is required whenever
+`toolGateway.enabled` (the default): set `toolGateway.internalTokenSecret.name`
+to a pre-created Secret (recommended) or `toolGateway.internalToken` inline,
+otherwise the render fails. See
+[`docs/installation.md`](../../docs/installation.md).
+
 ```
-helm install skquad charts/skquad -n skquad-system --create-namespace
+printf 'toolGateway:\n  internalToken: "%s"\n' "$(openssl rand -hex 32)" > skquad-local-values.yaml
+helm install skquad charts/skquad -n skquad-system --create-namespace -f skquad-local-values.yaml
 ```
 
 ## Images

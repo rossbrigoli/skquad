@@ -41,8 +41,9 @@ Use component suites when editing one area:
 (cd operator && go vet ./... && go test ./...)
 (cd agent-runtime && python3 -m unittest discover -s tests)
 (cd web && npm run lint && NEXT_TELEMETRY_DISABLED=1 npm run build)
-helm lint charts/skquad
-helm template skquad charts/skquad --namespace skquad-system --include-crds >/dev/null
+# The chart requires the gateway<->CP internal token; any value renders.
+helm lint charts/skquad --set toolGateway.internalToken=dummy
+helm template skquad charts/skquad --namespace skquad-system --include-crds --set toolGateway.internalToken=dummy >/dev/null
 ```
 
 ## Cluster-Required Verification
@@ -61,6 +62,7 @@ For lab verification, export the lab kubeconfig first:
 ```bash
 export KUBECONFIG=$HOME/projects/k3s-cluster/kubeconfig
 helm template skquad charts/skquad --namespace skquad-system --include-crds \
+  --set toolGateway.internalToken=dummy \
   | kubectl apply --dry-run=server -f -
 ```
 

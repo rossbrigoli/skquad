@@ -570,13 +570,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: azure/setup-helm@v5
+      # The chart refuses to render without the shared gateway<->CP
+      # internal token (S-359); CI renders pass a dummy one.
       - name: Lint chart
-        run: helm lint charts/skquad
+        run: helm lint charts/skquad --set toolGateway.internalToken=ci-dummy
       - name: Render default chart
-        run: helm template skquad charts/skquad --namespace skquad-system
+        run: helm template skquad charts/skquad --namespace skquad-system --set toolGateway.internalToken=ci-dummy
+      - name: Default chart without the gateway internal token must fail
+        run: |
+          if out=$(helm template skquad charts/skquad --namespace skquad-system 2>&1); then
+            echo "expected the render to fail without toolGateway.internalToken" >&2; exit 1
+          fi
+          echo "$out" | grep -q "requires the shared gateway<->CP internal token"
       - name: Render provider-configured gateway chart
         run: |
-          helm template skquad charts/skquad --namespace skquad-system -f - <<'EOF'
+          helm template skquad charts/skquad --namespace skquad-system --set toolGateway.internalToken=ci-dummy -f - <<'EOF'
           llmGateway:
             masterKeySecret:
               name: skquad-litellm-master
@@ -605,7 +613,7 @@ jobs:
           EOF
       - name: Render Traefik IngressRoute chart
         run: |
-          helm template skquad charts/skquad --namespace skquad-system -f - <<'EOF'
+          helm template skquad charts/skquad --namespace skquad-system --set toolGateway.internalToken=ci-dummy -f - <<'EOF'
           ingressRoute:
             enabled: true
             entryPoints:
