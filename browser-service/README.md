@@ -26,7 +26,12 @@ for the Skquad tool-gateway `browser` driver.
   of these processes is dumpable: a same-uid process can't read their
   memory or env, or ptrace them. Chromium runs without its crashpad
   handler, so every legitimate process is Node or a descendant of it (or a
-  `kubectl exec`). Before every launch, after every instance closes, and
+  `kubectl exec`). Without crashpad, Chromium's out-of-process network
+  service fails every request, so the network service runs inside the
+  browser process (`--enable-features=...,NetworkServiceInProcess2`;
+  Chromium has no sandbox, so no boundary is lost).
+  `test/chromium-e2e.test.ts` loads a page through a proxy with a real
+  Chromium in CI. Before every launch, after every instance closes, and
   once a minute, Node freezes and kills every other process under tini
   (`src/reaper.ts`) and logs `orphan_processes_killed`. A browser that does
   not close within 5 s has its whole process tree killed. Contexts refuse
