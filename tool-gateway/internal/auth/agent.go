@@ -18,7 +18,9 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -95,6 +97,11 @@ func Middleware(ctx context.Context, lookup policy.Lookup, agentID, authorizatio
 		// Propagate policy errors (fail-closed handled by caller mapping).
 		return nil, err
 	}
+	if snap == nil {
+		// S-367: a lookup that returns neither a snapshot nor an error
+		// must not panic below; treat it as policy unavailable.
+		return nil, fmt.Errorf("%w: lookup returned no snapshot", policy.ErrPolicyUnavailable)
+	}
 	if snap.AgentID != agentID {
 		// CP returned a snapshot for a different agent — treat as unavailable.
 		return nil, policy.ErrPolicyUnavailable
@@ -105,13 +112,33 @@ func Middleware(ctx context.Context, lookup policy.Lookup, agentID, authorizatio
 	return &AgentPrincipal{AgentID: agentID, Snapshot: snap}, nil
 }
 
+// Classify maps a Middleware error to an HTTP response (S-367). Only
+// the fixed messages of the auth sentinels (missing agent id, missing
+// token, bad credential) reach the client, with 401. Everything else is
+// policy resolution failing, and becomes 502 policy_unavailable with a
+// fixed message: err.Error() is never echoed, because policy errors can
+// carry control-plane addresses and internals.
+func Classify(err error) (status int, code, message string) {
+	for _, sentinel := range []error{ErrMissingAgentID, ErrMissingToken, ErrBadCredential} {
+		if errors.Is(err, sentinel) {
+			return http.StatusUnauthorized, "unauthorized", sentinel.Error()
+		}
+	}
+	return http.StatusBadGateway, "policy_unavailable", "policy could not be resolved; failing closed"
+}
+
 // MiddlewareHandler is an http middleware variant kept for future routes;
 // current pipeline calls Middleware directly so audit can classify errors.
+// Errors are mapped by Classify and written as the gateway's JSON error
+// envelope.
 func MiddlewareHandler(lookup policy.Lookup, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, err := Middleware(r.Context(), lookup, r.Header.Get("X-Skquad-Agent-ID"), r.Header.Get("Authorization"))
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusUnauthorized)
+			status, code, message := Classify(err)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": code, "message": message})
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))
