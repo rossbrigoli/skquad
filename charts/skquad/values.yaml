@@ -854,6 +854,10 @@ browserService:
       name: ""
       key: key
       version: "1"
+      # Rotation: put the old K under this key while the operator rolls
+      # the browser pods; the gateway retries a 401 with it. Remove it
+      # once every pod carries the new fingerprint (runbook).
+      previousKey: previous
 
 # TG-1: explicit no-internet-egress assertion for the control plane
 # (design §5.4). DISABLED by default: enabling requires enumerating every

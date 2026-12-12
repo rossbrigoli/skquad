@@ -28,6 +28,12 @@ var allKeys = []string{
 	"SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_INTERVAL",
 	"SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_TIMEOUT",
 	"SKQUAD_TOOL_GATEWAY_BOUNDARY_PROBE_REQUIRED",
+	"SKQUAD_BROWSER_PER_AGENT",
+	"SKQUAD_BROWSER_NAMESPACE",
+	"SKQUAD_BROWSER_NAME_PREFIX",
+	"SKQUAD_BROWSER_PORT",
+	"SKQUAD_BROWSER_TOKEN_KEY",
+	"SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS",
 }
 
 func clearEnv(t *testing.T) {
@@ -453,4 +459,39 @@ func TestEnvHelpers(t *testing.T) {
 		require.Error(t, err)
 		require.True(t, b)
 	})
+}
+
+// S-375: per-agent browser routing is off unless SKQUAD_BROWSER_PER_AGENT
+// is true; the other browser keys are ignored while it is off.
+func TestLoadBrowserPerAgent(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("SKQUAD_BROWSER_NAMESPACE", "ignored")
+	t.Setenv("SKQUAD_BROWSER_TOKEN_KEY", "ignored-while-off")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, BrowserPerAgent{}, cfg.Browser)
+
+	t.Setenv("SKQUAD_BROWSER_PER_AGENT", "true")
+	t.Setenv("SKQUAD_BROWSER_NAMESPACE", "")
+	t.Setenv("SKQUAD_BROWSER_TOKEN_KEY", " k-with-spaces-is-kept-verbatim ")
+	t.Setenv("SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS", "prev")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, BrowserPerAgent{
+		Enabled:     true,
+		Namespace:   "skquad-browser",
+		NamePrefix:  "browser-",
+		Port:        8090,
+		Key:         []byte(" k-with-spaces-is-kept-verbatim "),
+		PreviousKey: []byte("prev"),
+	}, cfg.Browser)
+
+	t.Setenv("SKQUAD_BROWSER_PER_AGENT", "maybe")
+	_, err = Load()
+	require.ErrorContains(t, err, "SKQUAD_BROWSER_PER_AGENT")
+
+	t.Setenv("SKQUAD_BROWSER_PER_AGENT", "true")
+	t.Setenv("SKQUAD_BROWSER_PORT", "0")
+	_, err = Load()
+	require.ErrorContains(t, err, "SKQUAD_BROWSER_PORT")
 }

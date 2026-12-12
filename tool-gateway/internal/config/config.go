@@ -75,12 +75,30 @@ type Config struct {
 	// docs/tg6-browser-protocol.md §1/§6). Empty (default) disables
 	// the browser driver fail-closed (denial, never unauthenticated calls).
 	BrowserInternalToken string // SKQUAD_BROWSER_INTERNAL_TOKEN
+	// Browser is S-375 per-agent browser routing
+	// (docs/browser-per-agent.md §3.4). Zero value = off. Filled only
+	// when SKQUAD_BROWSER_PER_AGENT is true.
+	Browser BrowserPerAgent
 	// TerminalServiceURL / TerminalServiceToken configure the TG-10
 	// ssh driver (gateway → terminal-service channel). The driver is
 	// registered only when BOTH are set; otherwise ssh dispatches fail
 	// closed with driver_not_found.
 	TerminalServiceURL   string // SKQUAD_TERMINAL_SERVICE_URL
 	TerminalServiceToken string // SKQUAD_TERMINAL_INTERNAL_TOKEN
+}
+
+// BrowserPerAgent is the per-agent browser config. The keys are taken
+// verbatim (not trimmed), exactly as the operator reads K, so both derive
+// the same tokens. A missing or short key is not a startup error: the
+// browser driver then denies browser calls (browser_unconfigured), and
+// the gateway keeps serving everything else.
+type BrowserPerAgent struct {
+	Enabled     bool   // SKQUAD_BROWSER_PER_AGENT
+	Namespace   string // SKQUAD_BROWSER_NAMESPACE (default skquad-browser)
+	NamePrefix  string // SKQUAD_BROWSER_NAME_PREFIX (default browser-)
+	Port        int    // SKQUAD_BROWSER_PORT (default 8090)
+	Key         []byte // SKQUAD_BROWSER_TOKEN_KEY
+	PreviousKey []byte // SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS
 }
 
 // Load reads configuration from the process environment.
@@ -131,6 +149,16 @@ func Load() (*Config, error) {
 		BrowserInternalToken:  strings.TrimSpace(os.Getenv("SKQUAD_BROWSER_INTERNAL_TOKEN")),
 		TerminalServiceURL:    strings.TrimSpace(os.Getenv("SKQUAD_TERMINAL_SERVICE_URL")),
 		TerminalServiceToken:  strings.TrimSpace(os.Getenv("SKQUAD_TERMINAL_INTERNAL_TOKEN")),
+	}
+	if boolVar("SKQUAD_BROWSER_PER_AGENT", false) {
+		cfg.Browser = BrowserPerAgent{
+			Enabled:     true,
+			Namespace:   envString("SKQUAD_BROWSER_NAMESPACE", "skquad-browser"),
+			NamePrefix:  envString("SKQUAD_BROWSER_NAME_PREFIX", "browser-"),
+			Port:        intVar("SKQUAD_BROWSER_PORT", 8090),
+			Key:         []byte(os.Getenv("SKQUAD_BROWSER_TOKEN_KEY")),
+			PreviousKey: []byte(os.Getenv("SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS")),
+		}
 	}
 	if err := validateBaseURL("SKQUAD_CP_BASE_URL", cfg.CPBaseURL); err != nil {
 		errs = append(errs, err)

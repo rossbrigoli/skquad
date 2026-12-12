@@ -15,11 +15,14 @@
 #      PriorityClass exists.
 #   3. perAgent on:
 #      - the shared Deployment and Service are gone;
-#      - the CP and the operator carry SKQUAD_BROWSER_PER_AGENT=true, the
-#        operator carries the full SKQUAD_BROWSER_* set, and K comes from
-#        an optional secretKeyRef (never an inline value);
+#      - the CP, operator and gateway carry SKQUAD_BROWSER_PER_AGENT=true,
+#        the operator carries the full SKQUAD_BROWSER_* set, the gateway
+#        agrees with it on namespace, prefix, port and K, and K (and the
+#        gateway's previous K) come from optional secretKeyRefs, never an
+#        inline value;
 #      - the ingress and egress allow policies select on the component
-#        label alone, so they match the operator's per-agent pod labels;
+#        label alone, so they match the operator's per-agent pod labels,
+#        and the tool-gateway's egress policy reaches them on the port;
 #        egress still excludes every denied CIDR;
 #      - a ResourceQuota caps pods and limits.memory, and the per-agent
 #        container memory limits fit maxPods times under it;
@@ -111,6 +114,7 @@ def browser_env(env):
 
 op = deployment_env("-operator")
 cp = deployment_env("-api-server")
+gw = deployment_env("-tool-gateway")
 shared_dep = [d for d in find("Deployment", ns=BNS) if d["metadata"]["name"].endswith("-browser-service")]
 shared_svc = find("Service", ns=BNS)
 quota = find("ResourceQuota", ns=BNS)
@@ -121,8 +125,8 @@ ALLOW = ["skquad-browser-ingress-from-tool-gateway", "skquad-browser-egress"]
 COMPONENT = {"app.kubernetes.io/component": "browser-service"}
 
 if mode == "off":
-    if browser_env(op) or browser_env(cp):
-        errs.append(f"S-375 env rendered with browserService off: {browser_env(op) + browser_env(cp)}")
+    if browser_env(op) or browser_env(cp) or browser_env(gw):
+        errs.append(f"S-375 env rendered with browserService off: {browser_env(op) + browser_env(cp) + browser_env(gw)}")
     if role or quota or pclass:
         errs.append("browser Role/quota/PriorityClass rendered with browserService off")
 
@@ -131,8 +135,8 @@ elif mode == "shared":
         errs.append(f"operator env with perAgent off must be the namespace and name prefix only (cleanup), got {browser_env(op)}")
     elif op["SKQUAD_BROWSER_NAMESPACE"].get("value") != BNS:
         errs.append("SKQUAD_BROWSER_NAMESPACE is not the browser namespace")
-    if browser_env(cp):
-        errs.append(f"CP has S-375 env with perAgent off: {browser_env(cp)}")
+    if browser_env(cp) or browser_env(gw):
+        errs.append(f"CP/gateway have S-375 env with perAgent off: {browser_env(cp) + browser_env(gw)}")
     if len(shared_dep) != 1 or len(shared_svc) != 1:
         errs.append("shared browser-service Deployment/Service missing with perAgent off")
     if quota or pclass:
@@ -161,6 +165,19 @@ elif mode == "perAgent":
                     f"extra {sorted(set(browser_env(op)) - set(want))}")
     if op.get("SKQUAD_BROWSER_PER_AGENT", {}).get("value") != "true":
         errs.append("operator lacks SKQUAD_BROWSER_PER_AGENT=true")
+    gw_want = ["SKQUAD_BROWSER_NAMESPACE", "SKQUAD_BROWSER_NAME_PREFIX", "SKQUAD_BROWSER_PER_AGENT",
+               "SKQUAD_BROWSER_PORT", "SKQUAD_BROWSER_TOKEN_KEY", "SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS"]
+    if browser_env(gw) != gw_want:
+        errs.append(f"gateway S-375 env mismatch: got {browser_env(gw)}")
+    for name in ("SKQUAD_BROWSER_NAMESPACE", "SKQUAD_BROWSER_NAME_PREFIX", "SKQUAD_BROWSER_PORT"):
+        if gw.get(name, {}).get("value") != op.get(name, {}).get("value"):
+            errs.append(f"gateway and operator disagree on {name}")
+    for name in ("SKQUAD_BROWSER_TOKEN_KEY", "SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS"):
+        ref = gw.get(name, {}).get("valueFrom", {}).get("secretKeyRef", {})
+        if "value" in gw.get(name, {}) or not ref.get("name") or ref.get("optional") is not True:
+            errs.append(f"gateway {name} must come from an optional secretKeyRef, never inline")
+    if gw.get("SKQUAD_BROWSER_TOKEN_KEY", {}).get("valueFrom") != op.get("SKQUAD_BROWSER_TOKEN_KEY", {}).get("valueFrom"):
+        errs.append("gateway and operator read K from different Secret keys")
     k = op.get("SKQUAD_BROWSER_TOKEN_KEY", {})
     ref = k.get("valueFrom", {}).get("secretKeyRef", {})
     if "value" in k or not ref.get("name") or ref.get("optional") is not True:
@@ -176,6 +193,18 @@ elif mode == "perAgent":
         sel = pols.get(n, {}).get("spec", {}).get("podSelector", {}).get("matchLabels", {})
         if not sel or any(pod_labels.get(a) != b for a, b in sel.items()):
             errs.append(f"{n} does not select per-agent browser pods")
+    # The gateway's own egress must reach per-agent pods on the port.
+    gwpol = [p for p in find("NetworkPolicy") if p["metadata"]["name"].endswith("-tool-gateway-egress")]
+    reach = False
+    for r in (gwpol[0]["spec"].get("egress", []) if gwpol else []):
+        ports = [pp.get("port") for pp in r.get("ports", [])]
+        for peer in r.get("to", []):
+            ns = peer.get("namespaceSelector", {}).get("matchLabels", {}).get("kubernetes.io/metadata.name")
+            sel = peer.get("podSelector", {}).get("matchLabels")
+            if ns == BNS and sel and all(pod_labels.get(a) == b for a, b in sel.items()) and 8090 in ports:
+                reach = True
+    if not reach:
+        errs.append("tool-gateway egress does not reach per-agent browser pods on 8090")
     if pols.get("skquad-browser-default-deny", {}).get("spec", {}).get("podSelector") != {}:
         errs.append("default-deny policy no longer selects every pod")
     egress = pols.get("skquad-browser-egress", {}).get("spec", {}).get("egress", [])
@@ -212,6 +241,9 @@ elif mode == "perAgent":
     opdep = [d for d in find("Deployment") if d["metadata"]["name"].endswith("-operator")]
     if not opdep or not (opdep[0]["spec"]["template"]["metadata"].get("annotations") or {}).get("skquad.io/browser-key-version"):
         errs.append("operator pod template lacks the K version annotation (rotation would not restart it)")
+    gwdep = [d for d in find("Deployment") if d["metadata"]["name"].endswith("-tool-gateway")]
+    if not gwdep or not (gwdep[0]["spec"]["template"]["metadata"].get("annotations") or {}).get("skquad.io/browser-key-version"):
+        errs.append("gateway pod template lacks the K version annotation (rotation would not restart it)")
     elif op.get("SKQUAD_BROWSER_PRIORITY_CLASS", {}).get("value") != pclass[0]["metadata"]["name"]:
         errs.append("operator priority class env does not name the rendered PriorityClass")
     if len(role) != 1:
