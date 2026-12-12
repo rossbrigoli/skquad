@@ -14,12 +14,15 @@ const REASONS: Record<string, string> = {
   image: "browser image cannot be pulled",
   crashloop: "browser keeps crashing",
   config: "browser not configured on the platform",
-  unknown: "status not confirmed yet",
 };
 
-function reasonText(reason: string | undefined, fallback: string): string {
-  if (!reason) return fallback;
-  return REASONS[reason] ?? REASONS.unknown;
+// "unknown" on a starting browser means the CP has no fresh status yet.
+// On an error it is a failure the operator could not classify, so the
+// error default applies; so does any reason outside the list.
+function reasonText(state: "starting" | "error", reason: string | undefined, fallback: string): string {
+  if (reason && Object.hasOwn(REASONS, reason)) return REASONS[reason];
+  if (state === "starting" && reason === "unknown") return "status not confirmed yet";
+  return fallback;
 }
 
 // browserChip returns null when nothing should render: the field is
@@ -31,11 +34,11 @@ export function browserChip(browser: AgentBrowser | null | undefined): BrowserCh
     case "online":
       return { label: "Online", chipClass: "chip-done", detail: "dedicated browser pod ready" };
     case "starting":
-      return { label: "Starting", chipClass: "chip-pending", detail: reasonText(browser.reason, "browser pod starting") };
+      return { label: "Starting", chipClass: "chip-pending", detail: reasonText("starting", browser.reason, "browser pod starting") };
     case "asleep":
       return { label: "Asleep", chipClass: "chip-idle", detail: "wakes with the agent" };
     case "error":
-      return { label: "Error", chipClass: "chip-error", detail: reasonText(browser.reason, "browser pod failed") };
+      return { label: "Error", chipClass: "chip-error", detail: reasonText("error", browser.reason, "browser pod failed") };
     default:
       return null;
   }

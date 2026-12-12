@@ -27,7 +27,10 @@ describe("browserChip (S-375)", () => {
     expect(browserChip({ state: "error", reason: "crashloop" })?.detail).toBe("browser keeps crashing");
     expect(browserChip({ state: "error", reason: "config" })?.detail).toBe("browser not configured on the platform");
     expect(browserChip({ state: "starting", reason: "unknown" })?.detail).toBe("status not confirmed yet");
+    expect(browserChip({ state: "error", reason: "unknown" })?.detail).toBe("browser pod failed");
     const odd = { state: "error", reason: "used: pods=10" } as unknown as AgentBrowser;
-    expect(browserChip(odd)?.detail).toBe("status not confirmed yet");
+    expect(browserChip(odd)?.detail).toBe("browser pod failed");
+    const oddStarting = { state: "starting", reason: "toString" } as unknown as AgentBrowser;
+    expect(browserChip(oddStarting)?.detail).toBe("browser pod starting");
   });
 });
