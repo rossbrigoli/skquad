@@ -210,8 +210,23 @@ Squad owner → "Create agent identity" (one-click)
     access grants, task create/assign, registry changes, metering views.
   - **Agent actions:** task start/complete, LLM calls (via gateway), memory
     writes, messages sent, resource access.
-- Each audit row: `actor_type` (user/agent), `actor_id`, `action`,
+- Each audit row: `actor_type` (user/agent/system), `actor_id`, `action`,
   `resource_type`, `resource_id`, `squad_id`, `metadata` (JSON), `timestamp`.
+- **Ids are uuids; system actors use the nil uuid (S-370).** `actor_id`,
+  `resource_id` and `squad_id` are `uuid` columns. Both stores normalise an
+  entry that would not fit instead of losing it:
+  - a non-uuid actor becomes the nil uuid, with the original in
+    `metadata.actor_label` (e.g. `budget-enforcement`, `tool-gateway`);
+  - a non-uuid resource or squad id goes to `metadata.resource_ref` /
+    `squad_ref`;
+  - an unknown actor type becomes `system`, kept as
+    `metadata.actor_type_label`;
+  - non-object metadata is wrapped as `original_metadata`.
+
+  Each rewrite logs a warning so the call site gets fixed. Before S-370
+  these inserts failed and were only logged, which silently dropped every
+  `credentials.access`, `confirmation.standing_match` and
+  `budget.chat_expired` row.
 - The audit log is **retained** even after a squad/agent is deleted.
 - The **platform admin** can query the audit log (for compliance / forensics).
 

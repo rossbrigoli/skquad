@@ -3,7 +3,10 @@ package storage
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
 )
@@ -117,9 +120,10 @@ func TestMemoryStoreBuiltinToolUnknownName(t *testing.T) {
 func TestMemoryStoreBuiltinToolUpdateCarriesPendingAudit(t *testing.T) {
 	t.Parallel()
 	store := NewMemoryStore()
-	ctx := WithPendingAudit(context.Background(), NewAuditEntry("user", "admin-9", "builtin_tools.update", "builtin_tools", "web_fetch", "", nil))
+	admin := uuid.NewString()
+	ctx := WithPendingAudit(context.Background(), NewAuditEntry("user", admin, "builtin_tools.update", "builtin_tools", "", "", []byte(`{"tool":"web_fetch"}`)))
 	enabled := true
-	if _, err := store.UpdateBuiltinTool(ctx, "web_fetch", &enabled, nil, "admin-9"); err != nil {
+	if _, err := store.UpdateBuiltinTool(ctx, "web_fetch", &enabled, nil, admin); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := store.ListAudit(context.Background(), "", 10)
@@ -128,7 +132,8 @@ func TestMemoryStoreBuiltinToolUpdateCarriesPendingAudit(t *testing.T) {
 	}
 	found := false
 	for _, e := range entries {
-		if e.Action == "builtin_tools.update" && e.ActorID == "admin-9" && e.ResourceID == "web_fetch" {
+		// Like Postgres, the tool name is not a resource id (uuid column).
+		if e.Action == "builtin_tools.update" && e.ActorID == admin && e.ResourceID == "" && strings.Contains(string(e.Metadata), `"web_fetch"`) {
 			found = true
 		}
 	}

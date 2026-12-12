@@ -1618,7 +1618,7 @@ func sortMeteringRows(out []domain.MeteringDailyRow) {
 func (m *MemoryStore) RecordAudit(_ context.Context, entry *domain.AuditEntry) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	created := cloneAuditEntry(entry)
+	created := cloneAuditEntry(normalizeAuditEntry(entry)) // S-370: same shape as Postgres
 	created.ID = uuid.NewString()
 	if len(created.Metadata) == 0 {
 		created.Metadata = []byte(`{}`)
@@ -4000,7 +4000,7 @@ func (m *MemoryStore) drainPendingAuditsLocked(ctx context.Context, resourceID s
 		if entry.ResourceType == "squad" && entry.SquadID == "" && resourceID != "" {
 			entry.SquadID = resourceID
 		}
-		created := cloneAuditEntry(entry)
+		created := cloneAuditEntry(normalizeAuditEntry(entry)) // S-370
 		created.ID = uuid.NewString()
 		if len(created.Metadata) == 0 {
 			created.Metadata = []byte(`{}`)
