@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -332,21 +334,28 @@ func TestMiddlewareHandlerSuccess(t *testing.T) {
 }
 
 func TestMiddlewareHandlerFailures(t *testing.T) {
+	const fixedPolicyMsg = "policy could not be resolved; failing closed"
+	leaky := fmt.Errorf("%w: control plane unreachable: Get \"http://skquad-api-server.skquad-system.svc:80/internal/v1/policy\": dial tcp 10.43.12.7:80: connect: refused", policy.ErrPolicyUnavailable)
 	cases := []struct {
-		name    string
-		lk      *fakeLookup
-		agentID string
-		auth    string
-		wantMsg string
+		name       string
+		lk         *fakeLookup
+		agentID    string
+		auth       string
+		wantStatus int
+		wantCode   string
+		wantMsg    string
 	}{
-		{"missing agent id", &fakeLookup{snap: snapFor("agent-1", testToken)}, "", "Bearer " + testToken, ErrMissingAgentID.Error()},
-		{"missing token", &fakeLookup{snap: snapFor("agent-1", testToken)}, "agent-1", "", ErrMissingToken.Error()},
-		{"bad credential", &fakeLookup{snap: snapFor("agent-1", testToken)}, "agent-1", "Bearer nope", ErrBadCredential.Error()},
-		{"empty credential hash", &fakeLookup{snap: &policy.Snapshot{AgentID: "agent-1"}}, "agent-1", "Bearer " + testToken, ErrBadCredential.Error()},
-		// Note: the handler variant maps every error, including policy
-		// errors, to 401 (the main pipeline maps policy errors to 502).
-		{"policy unavailable", &fakeLookup{err: policy.ErrPolicyUnavailable}, "agent-1", "Bearer " + testToken, policy.ErrPolicyUnavailable.Error()},
-		{"agent mismatch", &fakeLookup{snap: snapFor("agent-2", testToken)}, "agent-1", "Bearer " + testToken, policy.ErrPolicyUnavailable.Error()},
+		{"missing agent id", &fakeLookup{snap: snapFor("agent-1", testToken)}, "", "Bearer " + testToken, 401, "unauthorized", ErrMissingAgentID.Error()},
+		{"missing token", &fakeLookup{snap: snapFor("agent-1", testToken)}, "agent-1", "", 401, "unauthorized", ErrMissingToken.Error()},
+		{"bad credential", &fakeLookup{snap: snapFor("agent-1", testToken)}, "agent-1", "Bearer nope", 401, "unauthorized", ErrBadCredential.Error()},
+		{"empty credential hash", &fakeLookup{snap: &policy.Snapshot{AgentID: "agent-1"}}, "agent-1", "Bearer " + testToken, 401, "unauthorized", ErrBadCredential.Error()},
+		// S-367: policy failures are 502 (as in the main pipeline), with a
+		// fixed message.
+		{"policy unavailable", &fakeLookup{err: policy.ErrPolicyUnavailable}, "agent-1", "Bearer " + testToken, 502, "policy_unavailable", fixedPolicyMsg},
+		{"policy error with internals", &fakeLookup{err: leaky}, "agent-1", "Bearer " + testToken, 502, "policy_unavailable", fixedPolicyMsg},
+		{"unexpected error", &fakeLookup{err: errors.New("boom at 10.0.0.1")}, "agent-1", "Bearer " + testToken, 502, "policy_unavailable", fixedPolicyMsg},
+		{"agent mismatch", &fakeLookup{snap: snapFor("agent-2", testToken)}, "agent-1", "Bearer " + testToken, 502, "policy_unavailable", fixedPolicyMsg},
+		{"nil snapshot nil error", &fakeLookup{}, "agent-1", "Bearer " + testToken, 502, "policy_unavailable", fixedPolicyMsg},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -365,10 +374,37 @@ func TestMiddlewareHandlerFailures(t *testing.T) {
 			h.ServeHTTP(rec, req)
 
 			require.False(t, called, "next must not be called on auth failure")
-			require.Equal(t, http.StatusUnauthorized, rec.Code)
-			require.Contains(t, rec.Body.String(), tc.wantMsg)
-			require.NotContains(t, rec.Body.String(), testToken, "token must not be echoed")
+			require.Equal(t, tc.wantStatus, rec.Code)
+			require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+			var body map[string]string
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			require.Equal(t, map[string]string{"error": tc.wantCode, "message": tc.wantMsg}, body)
+			for _, secret := range []string{testToken, "10.43.12.7", "skquad-api-server", "10.0.0.1", "boom"} {
+				require.NotContains(t, rec.Body.String(), secret, "internals must not be echoed")
+			}
 		})
+	}
+}
+
+func TestMiddlewareNilSnapshotIsPolicyUnavailable(t *testing.T) {
+	// S-367: (nil, nil) from the lookup used to panic on snap.AgentID.
+	p, err := Middleware(context.Background(), &fakeLookup{}, "agent-1", "Bearer "+testToken)
+	require.Nil(t, p)
+	require.ErrorIs(t, err, policy.ErrPolicyUnavailable)
+}
+
+func TestClassify(t *testing.T) {
+	for _, sentinel := range []error{ErrMissingAgentID, ErrMissingToken, ErrBadCredential} {
+		status, code, msg := Classify(fmt.Errorf("wrapped: %w", sentinel))
+		require.Equal(t, http.StatusUnauthorized, status)
+		require.Equal(t, "unauthorized", code)
+		require.Equal(t, sentinel.Error(), msg, "only the sentinel text, never the wrapper")
+	}
+	for _, e := range []error{policy.ErrPolicyUnavailable, errors.New("x"), nil} {
+		status, code, msg := Classify(e)
+		require.Equal(t, http.StatusBadGateway, status)
+		require.Equal(t, "policy_unavailable", code)
+		require.Equal(t, "policy could not be resolved; failing closed", msg)
 	}
 }
 

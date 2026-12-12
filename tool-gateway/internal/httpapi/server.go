@@ -184,14 +184,7 @@ func (s *Server) handleEcho(w http.ResponseWriter, r *http.Request) {
 	principal, err := auth.Middleware(r.Context(), s.deps.Policy,
 		r.Header.Get("X-Skquad-Agent-ID"), r.Header.Get("Authorization"))
 	if err != nil {
-		switch {
-		case errors.Is(err, policy.ErrPolicyUnavailable):
-			emit(audit.DecisionDeny, http.StatusBadGateway, "policy_unavailable")
-			writeError(w, http.StatusBadGateway, "policy_unavailable", "policy could not be resolved; failing closed")
-		default:
-			emit(audit.DecisionDeny, http.StatusUnauthorized, err.Error())
-			writeError(w, http.StatusUnauthorized, "unauthorized", err.Error())
-		}
+		writeAuthFailure(w, err, emit, false)
 		return
 	}
 	agentID = principal.AgentID
@@ -298,14 +291,7 @@ func (s *Server) handleWebFetch(w http.ResponseWriter, r *http.Request) {
 	principal, err := auth.Middleware(r.Context(), s.deps.Policy,
 		r.Header.Get("X-Skquad-Agent-ID"), r.Header.Get("Authorization"))
 	if err != nil {
-		switch {
-		case errors.Is(err, policy.ErrPolicyUnavailable):
-			emit(audit.DecisionDeny, http.StatusBadGateway, "policy_unavailable")
-			writeError(w, http.StatusBadGateway, "policy_unavailable", "policy could not be resolved; failing closed")
-		default:
-			emit(audit.DecisionDeny, http.StatusUnauthorized, err.Error())
-			writeError(w, http.StatusUnauthorized, "unauthorized", err.Error())
-		}
+		writeAuthFailure(w, err, emit, false)
 		return
 	}
 	agentID = principal.AgentID
@@ -444,14 +430,7 @@ func (s *Server) handleRestCall(w http.ResponseWriter, r *http.Request) {
 	principal, err := auth.Middleware(r.Context(), s.deps.Policy,
 		r.Header.Get("X-Skquad-Agent-ID"), r.Header.Get("Authorization"))
 	if err != nil {
-		switch {
-		case errors.Is(err, policy.ErrPolicyUnavailable):
-			emit(audit.DecisionDeny, http.StatusBadGateway, "policy_unavailable")
-			writeError(w, http.StatusBadGateway, "policy_unavailable", "policy could not be resolved; failing closed")
-		default:
-			emit(audit.DecisionDeny, http.StatusUnauthorized, err.Error())
-			writeError(w, http.StatusUnauthorized, "unauthorized", err.Error())
-		}
+		writeAuthFailure(w, err, emit, false)
 		return
 	}
 	agentID = principal.AgentID
@@ -603,14 +582,7 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 	principal, err := auth.Middleware(r.Context(), s.deps.Policy,
 		r.Header.Get("X-Skquad-Agent-ID"), r.Header.Get("Authorization"))
 	if err != nil {
-		switch {
-		case errors.Is(err, policy.ErrPolicyUnavailable):
-			emit(audit.DecisionDeny, http.StatusBadGateway, "policy_unavailable")
-			writeError(w, http.StatusBadGateway, "policy_unavailable", "policy could not be resolved; failing closed")
-		default:
-			emit(audit.DecisionDeny, http.StatusUnauthorized, err.Error())
-			writeError(w, http.StatusUnauthorized, "unauthorized", err.Error())
-		}
+		writeAuthFailure(w, err, emit, false)
 		return
 	}
 	agentID = principal.AgentID
@@ -825,21 +797,13 @@ func (s *Server) handleGitProxy(w http.ResponseWriter, r *http.Request) {
 	gitAgentID, gitAuthHeader := gitProxyCredentials(r)
 	principal, err := auth.Middleware(r.Context(), s.deps.Policy, gitAgentID, gitAuthHeader)
 	if err != nil {
-		switch {
-		case errors.Is(err, policy.ErrPolicyUnavailable):
-			emit(audit.DecisionDeny, http.StatusBadGateway, "policy_unavailable")
-			writeError(w, http.StatusBadGateway, "policy_unavailable", "policy could not be resolved; failing closed")
-		default:
-			// Raw git clients authenticate via the HTTP Basic challenge:
-			// without WWW-Authenticate on the 401, git's HTTP layer never
-			// attaches the credential its helper provided, so the retry
-			// arrives anonymous and fails "missing agent id" even though
-			// the helper answered correctly. Advertise Basic here; other
-			// gateway routes keep the standard (non-Basic) 401.
-			w.Header().Set("WWW-Authenticate", `Basic realm="skquad-git", charset="UTF-8"`)
-			emit(audit.DecisionDeny, http.StatusUnauthorized, err.Error())
-			writeError(w, http.StatusUnauthorized, "unauthorized", err.Error())
-		}
+		// Raw git clients authenticate via the HTTP Basic challenge:
+		// without WWW-Authenticate on the 401, git's HTTP layer never
+		// attaches the credential its helper provided, so the retry
+		// arrives anonymous and fails "missing agent id" even though
+		// the helper answered correctly. Advertise Basic here; other
+		// gateway routes keep the standard (non-Basic) 401.
+		writeAuthFailure(w, err, emit, true)
 		return
 	}
 	agentID = principal.AgentID
@@ -1059,4 +1023,21 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeError(w http.ResponseWriter, code int, kind, message string) {
 	writeJSON(w, code, map[string]string{"error": kind, "message": message})
+}
+
+// writeAuthFailure maps an auth.Middleware error to the audit event and
+// the response via auth.Classify (S-367): 401 with the fixed auth
+// message, or 502 policy_unavailable, never err.Error(). basicChallenge
+// adds the git Basic WWW-Authenticate header on 401.
+func writeAuthFailure(w http.ResponseWriter, err error, emit func(decision string, code int, detail string), basicChallenge bool) {
+	status, code, message := auth.Classify(err)
+	detail := message
+	if status != http.StatusUnauthorized {
+		detail = code
+	}
+	if status == http.StatusUnauthorized && basicChallenge {
+		w.Header().Set("WWW-Authenticate", `Basic realm="skquad-git", charset="UTF-8"`)
+	}
+	emit(audit.DecisionDeny, status, detail)
+	writeError(w, status, code, message)
 }

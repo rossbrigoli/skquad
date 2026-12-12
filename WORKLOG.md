@@ -1322,3 +1322,15 @@
 - **Rollout safety:** if the probe finds the canary reachable, the new pod stays NotReady and the RollingUpdate stalls with the old pod still serving. A fence lost later flips that pod NotReady (fail closed, intended).
 - **Commands:** `go vet ./...`, `go test ./...` (tool-gateway) and `go test -race ./internal/boundary -count=3` all pass. Coverage is 98.9% for boundary and 100% for config. `helm lint` passes, and `helm template` renders the env.
 - **Next:** PR, CI, adversarial review after 15:10, Sherlock review and deploy. After deploy, `/internal/verify-boundary` on the gateway pod should show "blocked (timeout)" with streak 3/3, and the pod should be Ready.
+## 2026-12-12 13:48 ACST — S-367: gateway auth error mapping, no internals echoed, nil snapshot (Claude Code)
+- **Objective:** three auth-middleware weaknesses found in S-363.
+  - (a) `MiddlewareHandler` mapped policy failures to 401; the docs and the main pipeline say 502.
+  - (b) It echoed `err.Error()`, which can carry CP addresses.
+  - (c) `Middleware` panicked when the lookup returned `(nil, nil)`.
+  - Also: the pipeline's six call sites echoed `err.Error()` on their 401 path for any error that wasn't `ErrPolicyUnavailable`.
+- **Files changed:**
+  - `tool-gateway/internal/auth/agent.go`: a nil snapshot becomes `ErrPolicyUnavailable`. New `Classify(err)`: only the auth sentinels give 401 (with the sentinel's fixed text, never a wrapper's); everything else gives 502 `policy_unavailable` with a fixed message. `MiddlewareHandler` uses it and writes the JSON error envelope.
+  - `internal/httpapi/server.go` and `sshroute.go`: the six duplicated switch blocks are replaced by `writeAuthFailure`. The audit detail is the fixed message or the code, and the git route keeps its Basic challenge on 401 only.
+  - Tests: the handler table now expects 502 for policy, unexpected and mismatch errors and for a nil snapshot, and asserts no internals leak. New tests cover the nil-snapshot case, `Classify` and `writeAuthFailure`. Auth coverage is 100%.
+- **Behaviour change in the pipeline:** none for today's errors, which all wrap `ErrPolicyUnavailable` or are sentinels. A future unexpected error now becomes 502 with a fixed message instead of a 401 that echoes it.
+- **Commands:** `go vet ./...` and `go test ./...` (tool-gateway) pass.

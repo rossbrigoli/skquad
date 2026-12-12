@@ -96,14 +96,7 @@ func (s *Server) handleSSHCall(w http.ResponseWriter, r *http.Request) {
 	principal, err := auth.Middleware(r.Context(), s.deps.Policy,
 		r.Header.Get("X-Skquad-Agent-ID"), r.Header.Get("Authorization"))
 	if err != nil {
-		switch {
-		case errors.Is(err, policy.ErrPolicyUnavailable):
-			emit(audit.DecisionDeny, http.StatusBadGateway, "policy_unavailable")
-			writeError(w, http.StatusBadGateway, "policy_unavailable", "policy could not be resolved; failing closed")
-		default:
-			emit(audit.DecisionDeny, http.StatusUnauthorized, err.Error())
-			writeError(w, http.StatusUnauthorized, "unauthorized", err.Error())
-		}
+		writeAuthFailure(w, err, emit, false)
 		return
 	}
 	agentID = principal.AgentID

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -423,3 +425,47 @@ func lastAuditEvent(t *testing.T, buf *bytes.Buffer) audit.Event {
 }
 
 // Guard: fmt import used by helper error strings in future edits.
+
+func TestWriteAuthFailureNeverEchoesInternals(t *testing.T) {
+	// S-367: any non-auth error is a 502 with a fixed message; the audit
+	// detail is the code, not err.Error().
+	leaky := fmt.Errorf("%w: dial tcp 10.43.12.7:80: connect: refused (http://skquad-api-server:80)", policy.ErrPolicyUnavailable)
+	cases := []struct {
+		name        string
+		err         error
+		basic       bool
+		wantStatus  int
+		wantDetail  string
+		wantWWWAuth bool
+	}{
+		{"policy error", leaky, false, http.StatusBadGateway, "policy_unavailable", false},
+		{"unexpected error", errors.New("boom 10.0.0.9"), false, http.StatusBadGateway, "policy_unavailable", false},
+		{"bad credential", auth.ErrBadCredential, false, http.StatusUnauthorized, auth.ErrBadCredential.Error(), false},
+		{"git bad credential gets Basic", auth.ErrMissingAgentID, true, http.StatusUnauthorized, auth.ErrMissingAgentID.Error(), true},
+		{"git policy error no Basic", leaky, true, http.StatusBadGateway, "policy_unavailable", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			var gotDecision, gotDetail string
+			var gotCode int
+			writeAuthFailure(rec, tc.err, func(decision string, code int, detail string) {
+				gotDecision, gotCode, gotDetail = decision, code, detail
+			}, tc.basic)
+			if rec.Code != tc.wantStatus || gotCode != tc.wantStatus {
+				t.Fatalf("status: response %d audit %d, want %d", rec.Code, gotCode, tc.wantStatus)
+			}
+			if gotDecision != audit.DecisionDeny || gotDetail != tc.wantDetail {
+				t.Fatalf("audit: %q %q, want deny %q", gotDecision, gotDetail, tc.wantDetail)
+			}
+			if (rec.Header().Get("WWW-Authenticate") != "") != tc.wantWWWAuth {
+				t.Fatalf("WWW-Authenticate = %q", rec.Header().Get("WWW-Authenticate"))
+			}
+			for _, leak := range []string{"10.43.12.7", "skquad-api-server", "10.0.0.9", "boom"} {
+				if strings.Contains(rec.Body.String(), leak) || strings.Contains(gotDetail, leak) {
+					t.Fatalf("leaked %q: body=%s detail=%s", leak, rec.Body.String(), gotDetail)
+				}
+			}
+		})
+	}
+}
