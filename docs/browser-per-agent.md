@@ -62,7 +62,7 @@ grant saved ──► upsert_agent outbox event ──► CP outbox worker deriv
   - resource deprecate and delete;
   - resource update, only when `status`, `auth_ref`, `manifest` or `endpoint_config` changed. The hourly MCP drift scan rewrites every mcp row; it must not re-apply every grantee's CR each hour.
 - **Mode re-sync.** `browser_per_agent_synced` records the mode of the last all-agents re-sync. Startup re-syncs every Agent CR, then records the mode, when the recorded mode differs, and also at every start while the mode is on. A CP image older than this change, run during a rollback, rewrites CRs without `spec.browser` and never updates these settings. With the flag off, a restart enqueues nothing once the off mode is recorded. A crash between the two steps repeats the re-sync, which is idempotent. The sync runs in the background and retries with backoff until it succeeds, because the outbox worker follows the stored mode.
-- **Browser registration:** a browser-driver resource has a fixed tool set (six tools). In per-agent mode there is no shared service to enumerate, so registration and the MCP drift scanner use the pinned snapshot instead. With the flag off nothing changes.
+- **Browser registration:** a browser-driver resource has a fixed tool set (six tools). In per-agent mode there is no shared service to enumerate, so registration and the MCP drift scanner use the pinned snapshot instead. With the flag off nothing changes. The pinned set equals `TOOLS` in browser-service, and its hash uses the gateway's canonical algorithm, so it equals a live enumeration's hash: switching modes raises no false drift. A test pins the hash. Non-browser MCP resources still enumerate live.
 
 ### 3.2 Operator
 
@@ -298,7 +298,7 @@ Each PR is inert with the flag off.
    - CRD and operator type fields;
    - `Agent.browser` in the API;
    - `spec.browser.epoch` from the last chat reset;
-   - still to do: the pinned browser snapshot in per-agent mode.
+   - the pinned browser snapshot in per-agent mode (branch `claude/s375-cp-browser-snapshot`).
 2. **browser-service** (PR #429): `BROWSER_AGENT_ID` pinning, and idempotent create on the full binding.
 3. **Operator** (branch `claude/s375-operator-browser`):
    - browser config, the two gates, reconcile before the squad steps, Recreate, status and reasons, per-squad cap, idle cap and lifetime, cleanup, sweeper, Events, cache guards;

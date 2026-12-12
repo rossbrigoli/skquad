@@ -309,10 +309,10 @@ func checkMCPResourceDrift(
 		return nil, fmt.Errorf("mcp drift check: %w", err)
 	}
 	upstream := mcpURLFromConfig(resource.EndpointConfig)
-	if upstream == "" {
+	if upstream == "" && !usesPinnedBrowserTools(enum, resource) {
 		return nil, errors.New("mcp drift check: resource has no upstream url")
 	}
-	fresh, err := enum.Enumerate(ctx, resource.ID, upstream, token, mcpAllowPrivateFor(resource.EgressClass, resource.PolicyCeiling))
+	fresh, err := enumerateResource(ctx, enum, resource, upstream, token, mcpAllowPrivateFor(resource.EgressClass, resource.PolicyCeiling))
 	if err != nil {
 		return nil, fmt.Errorf("mcp drift check: %w", err)
 	}
@@ -622,7 +622,7 @@ func StartMCPDriftScanner(ctx context.Context, store Store, cfg *config.Config) 
 		log.Printf("mcp drift scanner not started: resource secret store unavailable")
 		return false
 	}
-	go RunMCPDriftScanner(ctx, store, enum, secrets, cfg.MCPDriftScanInterval)
+	go RunMCPDriftScanner(ctx, store, withPinnedBrowserTools(enum, cfg.BrowserPerAgent), secrets, cfg.MCPDriftScanInterval)
 	slog.Info("started mcp drift scanner", "interval", cfg.MCPDriftScanInterval)
 	return true
 }

@@ -1900,3 +1900,17 @@
   - the CP pinned browser snapshot in per-agent mode;
   - drills, ADR-0022, threat model and runbook.
   - Enablement waits on S-381 and image pins.
+
+## 2026-12-12 23:45 ACDT — S-375 per-agent browser: pinned browser tool snapshot in the CP (Claude Code)
+
+- **Card:** S-375. Stacked on `claude/s375-runtime-browser-retry` (#432).
+- **What (design §3.1):** in per-agent mode there is no shared browser service to enumerate, so browser-driver resources register and drift-check against a pinned six-tool snapshot. Non-browser MCP resources enumerate live as before. With the flag off nothing changes.
+- **Hash:**
+  - the pinned set equals browser-service `TOOLS`, checked by dumping the built `TOOLS` and comparing;
+  - its hash uses the gateway's canonical algorithm, reimplemented in the CP. The vector `ad0233f5…` was computed with the gateway's own `CanonicalToolSetHash`;
+  - a live enumeration therefore has the same hash, and switching modes raises no false drift.
+- **Files changed:**
+  - `control-plane/internal/httpapi/browser_pinned_tools.go` and its test (new);
+  - `mcp_registration.go`, `mcp_drift.go`, `server.go`: `enumerateResource`, plus the enumerate client wrapped in per-agent mode;
+  - design doc §3.1 and §8.
+- **Commands:** CP `go vet` and `go test ./...` with the local Postgres: all pass.

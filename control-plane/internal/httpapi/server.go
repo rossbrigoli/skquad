@@ -647,6 +647,9 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 			s.mcpEnumerate = client
 		}
 	}
+	// S-375: in per-agent browser mode, browser resources register and
+	// drift-check against the pinned tool set (browser_pinned_tools.go).
+	s.mcpEnumerate = withPinnedBrowserTools(s.mcpEnumerate, cfg != nil && cfg.BrowserPerAgent)
 	// S-212: embeddings client for memory RAG. Built only when the
 	// feature is enabled with a model and a reachable gateway config.
 	s.embeddings = buildMemoryEmbeddings(cfg)
