@@ -1245,6 +1245,10 @@ func (s *Server) authenticateAgent(next http.Handler) http.Handler {
 			return
 		}
 		if !matchesAgentCredential(token, identity) {
+			if identity.CredentialHash == "" {
+				slog.Warn("agent identity has no credential hash; rotate the agent identity",
+					"agent_id", agent.ID, "squad_id", agent.SquadID)
+			}
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid agent credential")
 			return
 		}
@@ -7911,14 +7915,17 @@ func bearerToken(authorization string) string {
 	return strings.TrimSpace(strings.TrimPrefix(authorization, prefix))
 }
 
+// matchesAgentCredential verifies an agent bearer token against the stored
+// credential hash in constant time. An identity without a hash never
+// matches (S-362): legacy rows used to fall back to comparing the token
+// with CredentialRef, but that reference is a predictable string returned
+// in API responses, so the fallback let anyone who could read it
+// impersonate the agent. Such identities must be rotated.
 func matchesAgentCredential(token string, identity *domain.AgentIdentity) bool {
-	if token == "" || identity == nil {
+	if token == "" || identity == nil || identity.CredentialHash == "" {
 		return false
 	}
-	if identity.CredentialHash != "" {
-		return subtle.ConstantTimeCompare([]byte(hashCredential(token)), []byte(identity.CredentialHash)) == 1
-	}
-	return subtle.ConstantTimeCompare([]byte(token), []byte(identity.CredentialRef)) == 1
+	return subtle.ConstantTimeCompare([]byte(hashCredential(token)), []byte(identity.CredentialHash)) == 1
 }
 
 func generateCredential() (string, error) {

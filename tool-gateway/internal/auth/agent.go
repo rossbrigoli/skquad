@@ -9,8 +9,8 @@
 //   - The gateway verifies the token against the CredentialHash delivered by
 //     the CP policy API: base64(sha256(token)) with RawStdEncoding,
 //     compared in constant time.
-//   - Unlike the CP, the gateway NEVER falls back to plaintext CredentialRef
-//     comparison: it must not depend on secret material beyond the hash.
+//   - Like the CP (since S-362), the gateway never falls back to comparing
+//     the token with CredentialRef: an identity without a hash never matches.
 package auth
 
 import (
