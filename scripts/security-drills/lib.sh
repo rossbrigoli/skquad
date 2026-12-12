@@ -94,6 +94,21 @@ curl_in_pod() {
   echo "${out:-000} ${rc}"
 }
 
+# curl_body_in_pod <ns> <pod> [container] -- <curl args...>
+# Prints "<http_code_or_000> <curl_exit> <body (first 300 bytes, one line)>".
+curl_body_in_pod() {
+  local ns="$1" pod="$2" container="$3"; shift 3
+  [[ "$1" == "--" ]] && shift
+  local out rc code body
+  out=$(kubectl -n "$ns" exec "$pod" ${container:+-c "$container"} -- \
+    curl -sS -w '\n%{http_code}' "$@" 2>/dev/null)
+  rc=$?
+  code=$(printf '%s' "$out" | tail -n 1)
+  body=$(printf '%s' "$out" | sed '$d' | tr -d '\n' | cut -c1-300)
+  [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
+  echo "${code} ${rc} ${body}"
+}
+
 # expect_blocked <suite> <check> <ns> <pod> <container> <url> [max_time_s]
 # PASS when the URL is NOT reachable (curl exit != 0). Distinguishes timeout
 # (28) from refused/unreachable (7/…) in the detail line.
