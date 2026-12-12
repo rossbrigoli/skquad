@@ -38,6 +38,16 @@ const env = vi.hoisted(() => ({
   models: [] as unknown[],
   modelsError: "",
   registry: [] as unknown[],
+  // Per-path registry overrides (e.g. "/registry/mcp"); paths not listed
+  // fall back to `registry`.
+  registryByPath: {} as Record<string, unknown[]>,
+  agentTools: null as unknown,
+  agentToolsError: "",
+  agentToolsErrorStatus: 0,
+  // GET /agents/ag1/permissions through apiGet (the grant dialog's fresh
+  // read before its PUT): null = use `perms`; permsGetThrow = fail it.
+  permsFresh: null as unknown[] | null,
+  permsGetThrow: null as unknown,
   restartPods: { pods: 2 } as Record<string, number> | null,
   posts: [] as { path: string; body: unknown }[],
   patches: [] as { path: string; body: unknown }[],
@@ -182,14 +192,21 @@ vi.mock("../../../../../lib/useApi", () => ({
       error = env.modelsError;
     }
     if (path.startsWith("/registry/")) {
-      data = env.registryNull ? null : env.registry;
+      data = env.registryNull ? null : (env.registryByPath[path] ?? env.registry);
       error = env.registryError;
+    }
+    let errorStatus = 0;
+    if (path === "/agents/ag1/tools") {
+      data = env.agentTools;
+      error = env.agentToolsError;
+      errorStatus = env.agentToolsErrorStatus;
     }
     const key = path;
     return {
       data,
       loading,
       error,
+      errorStatus,
       refresh: () => env.refreshes.push(key),
     };
   },
@@ -211,7 +228,11 @@ vi.mock("../../../../../lib/api", () => ({
     }
     if (path.startsWith("/registry/")) {
       // S-357: grant-row name resolution fetches registries via apiGet.
-      return env.registryNull ? [] : env.registry;
+      return env.registryNull ? [] : (env.registryByPath[path] ?? env.registry);
+    }
+    if (path === "/agents/ag1/permissions") {
+      if (env.permsGetThrow) throw env.permsGetThrow;
+      return env.permsFresh ?? env.perms;
     }
     return {};
   },
@@ -333,6 +354,12 @@ beforeEach(() => {
   env.modelsError = "";
   env.restartPods = { pods: 2 };
   env.registry = [{ id: "sk1", type: "skill", name: "Skill One", status: "active" }];
+  env.registryByPath = {};
+  env.agentTools = null;
+  env.agentToolsError = "";
+  env.agentToolsErrorStatus = 0;
+  env.permsFresh = null;
+  env.permsGetThrow = null;
   env.posts = [];
   env.patches = [];
   env.puts = [];
@@ -1719,5 +1746,324 @@ describe("slash command autocomplete", () => {
         env.posts.some((p) => p.path.endsWith("/chat") && JSON.stringify(p.body).includes("/frobnicate")),
       ).toBe(true),
     );
+  });
+});
+
+// "Tools" in the grant dialog covers every grantable tool resource: MCP
+// servers (incl. the Web Browser), SSH hosts, web and legacy tool rows.
+describe("grant modal: Tools category", () => {
+  function toolsRegistry() {
+    env.registryByPath = {
+      "/registry/mcp": [
+        { id: "br1", type: "mcp", name: "platform-browser", status: "active", endpoint_config: { driver: "browser" } },
+        {
+          id: "k8s1",
+          type: "mcp",
+          name: "skquad-k8s-mcp",
+          status: "active",
+          endpoint_config: { driver: "mcp" },
+          policy_ceiling: { tools_allow: [] },
+          drift: { pending: ["get_pods", "get_logs"] },
+        },
+        { id: "old1", type: "mcp", name: "retired-mcp", status: "deprecated" },
+      ],
+      "/registry/ssh": [{ id: "ssh1", type: "ssh", name: "lab-host", status: "active" }],
+      "/registry/web": [{ id: "web1", type: "web", name: "system-web", status: "active" }],
+      "/registry/tools": [{ id: "tl1", type: "tool", name: "legacy-tool", status: "active" }],
+    };
+  }
+
+  async function openTools() {
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
+    const dialog = screen.getByRole("dialog");
+    const typeSel = within(dialog).getByLabelText("Resource type");
+    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "Tools" }));
+    // Lazy: the empty-hint text sits inside the label and changes its name.
+    return {
+      dialog,
+      get resSel() {
+        return within(dialog).getByLabelText("Resource");
+      },
+    };
+  }
+
+  it("lists active mcp, ssh, web and tool resources with a type hint, hiding deprecated ones", async () => {
+    toolsRegistry();
+    const { resSel } = await openTools();
+    const labels = within(resSel)
+      .getAllByRole("option")
+      .map((o) => o.textContent);
+    expect(labels).toEqual([
+      "— choose one —",
+      "lab-host — SSH host (ssh)",
+      "legacy-tool (tool)",
+      "platform-browser — Web Browser (mcp)",
+      "skquad-k8s-mcp — MCP server (mcp)",
+      "system-web — web fetch (web)",
+    ]);
+    expect(within(resSel).queryByRole("option", { name: /retired-mcp/ })).not.toBeInTheDocument();
+  });
+
+  it("grants the Web Browser as an mcp grant and preserves existing grants", async () => {
+    toolsRegistry();
+    env.perms = [
+      {
+        id: "g1",
+        agent_id: "ag1",
+        resource_type: "web",
+        resource_id: "web1",
+        created_at: new Date().toISOString(),
+        constraints: {},
+      },
+      {
+        id: "g2",
+        agent_id: "ag1",
+        resource_type: "rest",
+        resource_id: "r1",
+        created_at: new Date().toISOString(),
+        constraints: { methods: ["GET"] },
+      },
+    ];
+    const { dialog, resSel } = await openTools();
+    // Already-granted system-web is not offered again.
+    expect(within(resSel).queryByRole("option", { name: /system-web/ })).not.toBeInTheDocument();
+    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "platform-browser — Web Browser (mcp)" }));
+    expect(within(dialog).getByText(/Web Browser: the agent gets the browser tool/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
+    await vi.waitFor(() => expect(env.puts).toHaveLength(1));
+    expect(env.puts[0].path).toBe("/agents/ag1/permissions");
+    expect(env.puts[0].body).toEqual([
+      { resource_type: "web", resource_id: "web1" },
+      { resource_type: "rest", resource_id: "r1", constraints: { methods: ["GET"] } },
+      { resource_type: "mcp", resource_id: "br1" },
+    ]);
+  });
+
+  it("grants an ssh host with its own type and warns about an MCP server with no approved tools", async () => {
+    toolsRegistry();
+    const { dialog, resSel } = await openTools();
+    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "skquad-k8s-mcp — MCP server (mcp)" }));
+    expect(within(dialog).getByText(/No tools approved on this MCP server yet/)).toHaveTextContent("2 pending review");
+    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "lab-host — SSH host (ssh)" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
+    await vi.waitFor(() => expect(env.puts).toHaveLength(1));
+    expect(env.puts[0].body).toEqual([{ resource_type: "ssh", resource_id: "ssh1" }]);
+  });
+
+  it("shows the Tools empty hint when nothing grantable is registered", async () => {
+    env.registryByPath = { "/registry/mcp": [], "/registry/ssh": [], "/registry/web": [], "/registry/tools": [] };
+    const { dialog } = await openTools();
+    expect(within(dialog).getByText(/No active tools registered — add MCP servers/)).toBeInTheDocument();
+  });
+
+  it("APIs hides a resource the CP already returned as a rest grant", async () => {
+    env.registryByPath = {
+      "/registry/apis": [
+        { id: "r1", type: "rest", name: "GitHub API", status: "active" },
+        { id: "r2", type: "rest", name: "Jira API", status: "active" },
+      ],
+    };
+    env.perms = [{ id: "g1", agent_id: "ag1", resource_type: "rest", resource_id: "r1", created_at: new Date().toISOString() }];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
+    const dialog = screen.getByRole("dialog");
+    const typeSel = within(dialog).getByLabelText("Resource type");
+    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "APIs" }));
+    const resSel = within(dialog).getByLabelText("Resource");
+    expect(within(resSel).getByRole("option", { name: "Jira API" })).toBeInTheDocument();
+    expect(within(resSel).queryByRole("option", { name: "GitHub API" })).not.toBeInTheDocument();
+  });
+
+  it("existing mcp and web grant rows show their names, the Web Browser marker, and no Edit button", async () => {
+    toolsRegistry();
+    env.perms = [
+      { id: "g1", agent_id: "ag1", resource_type: "mcp", resource_id: "br1", created_at: new Date().toISOString() },
+      { id: "g2", agent_id: "ag1", resource_type: "web", resource_id: "web1", created_at: new Date().toISOString() },
+    ];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    expect(await screen.findByText("platform-browser")).toBeInTheDocument();
+    expect(screen.getByText("system-web")).toBeInTheDocument();
+    expect(screen.getByText("Web Browser")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Revoke" })).toHaveLength(2);
+  });
+
+  it("builds the PUT from a fresh read when the page's grant list is not loaded", async () => {
+    toolsRegistry();
+    // The page's permissions poll failed (useApi data null) ...
+    env.permsNull = true;
+    // ... but the agent does hold grants.
+    env.permsFresh = [
+      { id: "g1", agent_id: "ag1", resource_type: "web", resource_id: "web1", created_at: new Date().toISOString() },
+      {
+        id: "g2",
+        agent_id: "ag1",
+        resource_type: "rest",
+        resource_id: "r1",
+        created_at: new Date().toISOString(),
+        constraints: { methods: ["GET"] },
+      },
+      { id: "g3", agent_id: "ag1", resource_type: "ai_provider", resource_id: "p1", created_at: new Date().toISOString() },
+    ];
+    const { dialog, resSel } = await openTools();
+    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "platform-browser — Web Browser (mcp)" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
+    await vi.waitFor(() => expect(env.puts).toHaveLength(1));
+    expect(env.puts[0].body).toEqual([
+      { resource_type: "web", resource_id: "web1" },
+      { resource_type: "rest", resource_id: "r1", constraints: { methods: ["GET"] } },
+      { resource_type: "mcp", resource_id: "br1" },
+    ]);
+  });
+
+  it("writes nothing when the fresh read of the agent's grants fails", async () => {
+    toolsRegistry();
+    env.permsGetThrow = new Error("permissions unavailable");
+    const { dialog, resSel } = await openTools();
+    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "platform-browser — Web Browser (mcp)" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
+    expect(await within(dialog).findByText(/permissions unavailable/)).toBeInTheDocument();
+    expect(env.puts).toHaveLength(0);
+  });
+
+  it("does not duplicate a grant the fresh read already holds", async () => {
+    toolsRegistry();
+    env.permsFresh = [{ id: "g1", agent_id: "ag1", resource_type: "mcp", resource_id: "br1", created_at: new Date().toISOString() }];
+    const { dialog, resSel } = await openTools();
+    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "platform-browser — Web Browser (mcp)" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
+    await vi.waitFor(() => expect(env.puts).toHaveLength(1));
+    expect(env.puts[0].body).toEqual([{ resource_type: "mcp", resource_id: "br1" }]);
+  });
+
+  it("says so when the agent already has every registered tool", async () => {
+    env.registryByPath = {
+      "/registry/mcp": [{ id: "br1", type: "mcp", name: "platform-browser", status: "active", endpoint_config: { driver: "browser" } }],
+      "/registry/ssh": [],
+      "/registry/web": [{ id: "web1", type: "web", name: "system-web", status: "active" }],
+      "/registry/tools": [],
+    };
+    env.perms = [
+      { id: "g1", agent_id: "ag1", resource_type: "mcp", resource_id: "br1", created_at: new Date().toISOString() },
+      { id: "g2", agent_id: "ag1", resource_type: "web", resource_id: "web1", created_at: new Date().toISOString() },
+    ];
+    const { dialog } = await openTools();
+    // The hint sits inside the label, so find the select by role.
+    const resSel = within(dialog).getAllByRole("combobox")[1];
+    expect(within(resSel).getAllByRole("option").map((o) => o.textContent)).toEqual(["— choose one —"]);
+    expect(within(dialog).getByText(/This agent already has every registered tools/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/No active tools registered/)).not.toBeInTheDocument();
+  });
+
+  it("shows the fetch error, not 'none registered', when the registry fails", async () => {
+    env.registryNull = true;
+    env.registryError = "registry down";
+    const { dialog } = await openTools();
+    expect(within(dialog).getAllByText(/registry down/).length).toBeGreaterThan(0);
+    expect(within(dialog).queryByText(/No active tools registered/)).not.toBeInTheDocument();
+  });
+
+  it("flags that a plain MCP grant gives mcp_list no tools, counting approved tools over the snapshot", async () => {
+    env.registryByPath = {
+      "/registry/mcp": [
+        {
+          id: "k8s1",
+          type: "mcp",
+          name: "skquad-k8s-mcp",
+          status: "active",
+          endpoint_config: { driver: "mcp" },
+          policy_ceiling: { tools_allow: ["*"] },
+          tools_snapshot: [{ name: "get_pods" }, { name: "get_logs" }, { name: "delete_pod" }],
+          drift: { pending: ["delete_pod"] },
+        },
+      ],
+      "/registry/ssh": [],
+      "/registry/web": [],
+      "/registry/tools": [],
+    };
+    const { dialog, resSel } = await openTools();
+    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "skquad-k8s-mcp — MCP server (mcp)" }));
+    const notice = within(dialog).getByText(/2 tools approved on this MCP server/);
+    expect(notice).toHaveTextContent("1 pending review.");
+    expect(notice).toHaveTextContent("mcp_list shows no tools for this server");
+  });
+});
+
+describe("built-in tools section", () => {
+  function toolsView() {
+    return {
+      agent_id: "ag1",
+      builtin: [
+        { name: "exec", enabled: false, available: false, reason: "disabled_by_platform" },
+        { name: "web_fetch", enabled: true, available: false, reason: "needs_web_grant", requires_grant_type: "web" },
+        { name: "read", enabled: true, available: true },
+        { name: "wait_for", enabled: true, available: true },
+        { name: "browser", enabled: true, available: false, reason: "needs_browser_grant", requires_grant_type: "mcp" },
+        {
+          name: "board.assign",
+          enabled: true,
+          available: true,
+          note: "assigning to others requires the can_assign_others leader capability",
+        },
+        { name: "board.approve", enabled: true, available: false, reason: "requires_leader_capability" },
+      ],
+      grant_tools: [{ name: "mcp_call", resource_type: "mcp", available: true }],
+    };
+  }
+
+  it("lists the available tools and, collapsed, the gated ones with their reasons", async () => {
+    env.agentTools = toolsView();
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    const section = screen.getByTestId("agent-tools-section");
+    expect(within(section).getByRole("heading", { name: "Built-in tools" })).toBeInTheDocument();
+    expect(within(section).getByText("4 available")).toBeInTheDocument();
+    expect(within(section).getByTestId("agent-tool-read")).toHaveTextContent("Read text files");
+    // Names the Settings > Tools catalog lacks still render, with a description.
+    expect(within(section).getByTestId("agent-tool-wait_for")).toHaveTextContent("Wake the agent once");
+    expect(within(section).getByTestId("agent-tool-board.assign")).toHaveTextContent("can_assign_others");
+    expect(within(section).getByTestId("agent-tool-mcp_call")).toHaveTextContent("from mcp grant");
+
+    await userEvent.click(within(section).getByRole("button", { name: /Not available to this agent \(4\)/ }));
+    expect(within(section).getByTestId("agent-tool-browser")).toHaveTextContent("needs a Web Browser grant");
+    expect(within(section).getByTestId("agent-tool-web_fetch")).toHaveTextContent("needs a web grant (system-web)");
+    expect(within(section).getByTestId("agent-tool-board.approve")).toHaveTextContent("needs a leader capability");
+    expect(within(section).getByTestId("agent-tool-exec")).toHaveTextContent("disabled platform-wide");
+  });
+
+  it("shows a non-404 failure with a retry instead of hiding", async () => {
+    env.agentToolsError = "internal error";
+    env.agentToolsErrorStatus = 500;
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    const section = screen.getByTestId("agent-tools-section");
+    expect(within(section).getByRole("alert")).toHaveTextContent("Could not load this agent's tools: internal error");
+    await userEvent.click(within(section).getByRole("button", { name: "Retry" }));
+    expect(env.refreshes).toContain("/agents/ag1/tools");
+  });
+
+  it("shows the mcp_list note on a grant tool", async () => {
+    env.agentTools = {
+      agent_id: "ag1",
+      builtin: [],
+      grant_tools: [{ name: "mcp_list", resource_type: "mcp", available: true, note: "mcp_list shows no tools for it" }],
+    };
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    expect(screen.getByTestId("agent-tool-mcp_list")).toHaveTextContent("mcp_list shows no tools for it");
+  });
+
+  it("hides itself when the control plane has no tools view (older image)", async () => {
+    env.agentToolsError = "Not Found";
+    env.agentToolsErrorStatus = 404;
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    expect(screen.queryByTestId("agent-tools-section")).not.toBeInTheDocument();
+    // The rest of the Settings tab still renders.
+    expect(screen.getByText("No resource grants")).toBeInTheDocument();
   });
 });

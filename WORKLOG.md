@@ -2016,3 +2016,35 @@
     - A planted fake token never appears in output, results or argv.
     - `bash -n` passes; shellcheck reports only what main already reports.
   - **Not run on the cluster:** that kube-router enforces the two policies on ClusterIP traffic, and how fast a deleted policy stops traffic. Groot's run will show both.
+
+## 2026-12-13 08:13 ACDT — S-384: Grant access dialog lists no tools; agent page lists the agent's tools (Claude Code)
+
+- **Objective:** Ross's report: Agent page > Settings > + Grant access > Tools showed an empty resource dropdown, so the Web Browser could not be granted from the UI. This blocks the S-375 two-squad drill. Ross also asked that the agent page list the built-in tools the agent has.
+- **Cause:** "Tools" fetched only `/registry/tools`, which holds the legacy `tool` type, and the test env has none. Grantable tools are registered as `mcp` (Web Browser `platform-browser`, `skquad-k8s-mcp`), `web` (`system-web`) and `ssh`. The dialog had no category for any of them. Built-in tools were readable only by platform admins (`/admin/tools`).
+- **Files changed:**
+  - **Grant dialog** (`web/src/lib/grantCategories.ts`, agent page):
+    - "Tools" merges active `mcp`, `ssh`, `web` and `tool` resources, each labelled with its kind ("platform-browser — Web Browser (mcp)").
+    - The grant carries the resource's own type.
+    - It warns when an MCP server has no approved tools, and notes that the Web Browser may start a browser pod.
+    - The PUT is built from a fresh read of the agent's permissions. Before, a failed or unfinished load sent an empty set and revoked every grant (pre-existing).
+    - APIs no longer offers resources the agent already has (pre-existing: the server stores 'rest', the dialog compared 'api').
+    - `useApi` gains opt-in `resetOnPathChange` (no stale rows after a category switch) and `errorStatus`.
+  - **New `GET /api/v1/agents/{agentID}/tools`** (`control-plane/internal/httpapi/agent_tools_view.go`, squad owner only, like `/permissions`). It returns:
+    - each of the 28 built-ins with its platform flag, whether this agent can use it, and why not (disabled by platform, needs a browser grant, needs a web grant, leader-only, gateway not configured);
+    - the grant-derived tools (`rest_call`, `mcp_list`/`mcp_call`, `ssh_exec`).
+    - No policy bodies or secrets. New fact for owners: the per-built-in platform enabled flag (was admin-only).
+  - **Agent page:** a "Tools" section (`web/src/components/AgentToolsSection.tsx`) under Granted resources. It hides on 404, for chart/image skew.
+  - Docs: `docs/api-design.md`.
+- **Commands / result:**
+  - Web:
+    - `npx tsc --noEmit` passes;
+    - full `npx vitest run` passes: 128 files, 1813 tests;
+    - `npm run build` passes.
+  - Control plane:
+    - `go build`, `go vet` and `go test ./internal/httpapi/...` pass on the memory store;
+    - the 8 new `TestAgentToolsView*` tests cover 401/403/404/200, an admin who is not the owner, cross-tenant access, the browser and web gates, leader gates and missing resources.
+  - Workflow: mapper, implementer, correctness and security reviews (8 findings: 7 fixed, 1 informational).
+- **Next:**
+  - Sherlock to review, merge and deploy web and control-plane.
+  - Ross can then grant the Web Browser from the agent page.
+  - Follow-up for Sherlock's decision: a plain-MCP grant without `tools_allow` gives `mcp_list` no tools, because the runtime reads only the grant's allowlist while the gateway falls back to the ceiling. Fixing that changes the runtime surface; the section notes it for now.
