@@ -40,9 +40,13 @@ import (
 //     to a pod IP from a cached DNS answer after that pod died. The
 //     canary drains on SIGTERM (keeps accepting) to cover planned
 //     terminations; for unplanned pod loss the window is up to the DNS
-//     TTL, and with several replicas the dial still reaches a live one
-//     (the dialer tries the resolved addresses in order and succeeds if
-//     any connects).
+//     TTL. The probe resolves each canary name itself and dials EVERY
+//     resolved IP (a plain dial would give the first address the whole
+//     2s budget, so one dead IP could hide a live one): a target is
+//     reachable if any IP connects and blocked only if every IP is
+//     blocked. With replicas > 1 one live canary pod therefore suffices
+//     to detect a missing fence; only if every resolved IP is dead at
+//     once can a false "blocked" be recorded.
 //
 // Every target keeps its own state. Dial outcomes per target:
 //   - TCP connect succeeds → fence ABSENT for that path: the target's
@@ -71,6 +75,7 @@ type ProbeVerifier struct {
 	dialTimeout     time.Duration
 	requiredBlocked int
 	dial            DialFunc
+	lookup          LookupFunc // nil: dial host:port directly (tests)
 	now             func() time.Time
 
 	mu      sync.Mutex
@@ -100,6 +105,12 @@ type probeTarget struct {
 // DialFunc matches (*net.Dialer).DialContext; tests inject fakes.
 type DialFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
+// LookupFunc matches (*net.Resolver).LookupHost.
+type LookupFunc func(ctx context.Context, host string) ([]string, error)
+
+// maxProbeIPs bounds how many resolved addresses one target dials.
+const maxProbeIPs = 8
+
 // ProbeOptions configures a ProbeVerifier. Zero values take defaults.
 type ProbeOptions struct {
 	// Canary is one host:port or a comma-separated list of up to
@@ -110,7 +121,11 @@ type ProbeOptions struct {
 	DialTimeout     time.Duration // per dial, default 2s
 	RequiredBlocked int           // consecutive blocked dials per target, default 3
 	Dial            DialFunc      // default net.Dialer.DialContext
-	Now             func() time.Time
+	// Lookup resolves canary hosts so every address is dialled. Default
+	// net.DefaultResolver.LookupHost when Dial is also defaulted; when a
+	// test injects Dial without Lookup, host:port is dialled as is.
+	Lookup LookupFunc
+	Now    func() time.Time
 }
 
 // Defaults for ProbeOptions.
@@ -181,6 +196,9 @@ func NewProbeVerifier(opts ProbeOptions) (*ProbeVerifier, error) {
 	if opts.Dial == nil {
 		d := &net.Dialer{}
 		opts.Dial = d.DialContext
+		if opts.Lookup == nil {
+			opts.Lookup = net.DefaultResolver.LookupHost
+		}
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -191,6 +209,7 @@ func NewProbeVerifier(opts ProbeOptions) (*ProbeVerifier, error) {
 		dialTimeout:     opts.DialTimeout,
 		requiredBlocked: opts.RequiredBlocked,
 		dial:            opts.Dial,
+		lookup:          opts.Lookup,
 		now:             opts.Now,
 	}
 	for _, a := range addrs {
@@ -304,13 +323,7 @@ func (p *ProbeVerifier) ProbeOnce(ctx context.Context) {
 		wg.Add(1)
 		go func(i int, addr string) {
 			defer wg.Done()
-			dctx, cancel := context.WithTimeout(ctx, p.dialTimeout)
-			conn, err := p.dial(dctx, "tcp", addr)
-			cancel()
-			if conn != nil {
-				_ = conn.Close()
-			}
-			errs[i] = err
+			errs[i] = p.dialTarget(ctx, addr)
 		}(i, t.addr) // addr is immutable after construction
 	}
 	wg.Wait()
@@ -335,6 +348,72 @@ func (p *ProbeVerifier) ProbeOnce(ctx context.Context) {
 		}
 		log.Printf("boundary: egress fence confirmed (consecutive blocked dials: %s)", strings.Join(parts, ", "))
 	}
+}
+
+// dialOnce dials one address with the per-dial timeout. nil = connected.
+func (p *ProbeVerifier) dialOnce(ctx context.Context, addr string) error {
+	dctx, cancel := context.WithTimeout(ctx, p.dialTimeout)
+	defer cancel()
+	conn, err := p.dial(dctx, "tcp", addr)
+	if conn != nil {
+		_ = conn.Close()
+	}
+	return err
+}
+
+// dialTarget probes one canary target. A hostname is resolved and every
+// address (up to maxProbeIPs) is dialled concurrently: nil if any
+// connects (reachable); a blocked error only if every address is blocked;
+// otherwise the first inconclusive error. A resolver failure or an empty
+// answer is a *net.DNSError, so it classifies as inconclusive.
+func (p *ProbeVerifier) dialTarget(ctx context.Context, addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || p.lookup == nil || net.ParseIP(host) != nil {
+		return p.dialOnce(ctx, addr)
+	}
+	lctx, cancel := context.WithTimeout(ctx, p.dialTimeout)
+	ips, err := p.lookup(lctx, host)
+	cancel()
+	if err != nil {
+		var dnsErr *net.DNSError
+		if errors.As(err, &dnsErr) {
+			return err
+		}
+		return &net.DNSError{Err: err.Error(), Name: host}
+	}
+	if len(ips) == 0 {
+		return &net.DNSError{Err: "no addresses", Name: host, IsNotFound: true}
+	}
+	if len(ips) > maxProbeIPs {
+		ips = ips[:maxProbeIPs]
+	}
+	errs := make([]error, len(ips))
+	var wg sync.WaitGroup
+	for i, ip := range ips {
+		wg.Add(1)
+		go func(i int, a string) {
+			defer wg.Done()
+			errs[i] = p.dialOnce(ctx, a)
+		}(i, net.JoinHostPort(ip, port))
+	}
+	wg.Wait()
+	var firstBlocked, firstInconclusive error
+	for _, e := range errs {
+		if e == nil {
+			return nil
+		}
+		if o, _ := classifyDial(e); o == outcomeBlocked {
+			if firstBlocked == nil {
+				firstBlocked = e
+			}
+		} else if firstInconclusive == nil {
+			firstInconclusive = e
+		}
+	}
+	if firstInconclusive != nil {
+		return firstInconclusive
+	}
+	return firstBlocked
 }
 
 // record applies one classified dial to a target. Callers hold p.mu.

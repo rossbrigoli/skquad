@@ -635,8 +635,11 @@ toolGateway:
   # What it proves: the canary pod IPs are in the pod CIDR, so the gateway
   # is blocked from them only if clusterCIDRs below really excludes the POD
   # CIDR from the 0.0.0.0/0:80,443 rule. The service-CIDR entries of
-  # clusterCIDRs are not exercised (headless: no ClusterIP). It also works
-  # on managed clusters.
+  # clusterCIDRs are not exercised (headless: no ClusterIP). On CNIs whose
+  # ipBlock never matches pod IPs (e.g. Cilium's default) it proves only
+  # that 0.0.0.0/0 does not admit pod IPs. It also works on managed
+  # clusters. The probe dials every resolved canary IP, so one live replica
+  # is enough to detect a missing fence.
   # Availability: with no ready canary pod the probe is inconclusive (DNS),
   # and after 3 intervals + the timeout (32s by default) the fence reads as
   # unconfirmed: the gateway goes NotReady and every tool dispatch returns

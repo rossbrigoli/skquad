@@ -330,9 +330,18 @@ explicitly granted object — never an implicit hole.
   >   target revokes at once; an inconclusive result leaves that target
   >   unchanged until it goes stale. Targets are dialled concurrently, so a
   >   round takes at most one dial timeout. With 2 replicas the name
-  >   resolves to both pod IPs; Go dials the resolved addresses in order
-  >   (splitting the dial timeout between them) and succeeds if any one
-  >   accepts, so "blocked" means every resolved canary IP was blocked.
+  >   resolves to both pod IPs. The probe resolves the name itself and
+  >   dials **every** resolved IP concurrently (up to 8). A plain dial
+  >   would not do: with a 2s timeout Go gives the first address the whole
+  >   budget, so one blackholed dead IP could hide a live one. A target is
+  >   reachable if any IP connects and blocked only if every IP is blocked,
+  >   so one live replica is enough to detect a missing fence.
+  > - **CNI caveat:** "blocked" proves the pod CIDR is excluded only on
+  >   CNIs where `ipBlock` can match pod IPs (kube-router, Calico,
+  >   kube-proxy based). On CNIs whose `ipBlock` never matches pod IPs
+  >   (for example Cilium's default), a blocked result proves that the
+  >   0.0.0.0/0 rule does not admit pod IPs, not that `clusterCIDRs` is
+  >   correct.
   > - **Precedence:** with `fenceCanary.enabled` the gateway probes the
   >   fence canary, and a non-empty `toolGateway.boundaryCanary` **fails
   >   the render** ("toolGateway.boundaryCanary overrides the fence canary;
