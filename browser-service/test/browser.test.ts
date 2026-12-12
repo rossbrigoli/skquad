@@ -6,6 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CHROMIUM_FEATURES,
   CHROMIUM_NO_CRASHPAD,
   chromiumEnv,
   chromiumLaunchOptions,
@@ -40,7 +41,7 @@ test('BROWSER_PROXY env overrides the sidecar URL', () => {
 
 test("BROWSER_PROXY='none' disables the proxy (dev-only escape hatch)", () => {
   const opts = chromiumLaunchOptions('/usr/bin/chromium', 'none');
-  assert.deepEqual(opts.args, [CHROMIUM_NO_CRASHPAD]);
+  assert.deepEqual(opts.args, [CHROMIUM_NO_CRASHPAD, CHROMIUM_FEATURES]);
 });
 
 test('BROWSER_PROXY env var is read when no explicit proxy passed', () => {
@@ -101,6 +102,16 @@ test('S-375: Chromium launches without crashpad and carries its instance tag', (
   const opts = chromiumLaunchOptions('/usr/bin/chromium', undefined, chromiumEnv('/tmp/inst-Xy12ab'), tag);
   assert.ok(opts.args.includes('--disable-crashpad-for-testing'));
   assert.ok(opts.args.includes(tag));
+  // Without crashpad, the out-of-process network service aborts every
+  // request (Chromium 159): the network service must run in-process.
+  const features = opts.args.filter((a) => a.startsWith('--enable-features='));
+  assert.equal(features.length, 1, 'exactly one --enable-features switch');
+  const list = features[0].slice('--enable-features='.length).split(',');
+  assert.ok(list.includes('NetworkServiceInProcess2'));
+  // Chromium honours only the last --enable-features: Playwright's own
+  // features must be repeated, or they turn off.
+  assert.ok(list.includes('CDPScreenshotNewSurface'));
+  assert.ok(list.includes('SkipListAccountsWithoutGaiaCookies'));
   assert.ok(opts.args.some((a) => a.startsWith('--proxy-server=')), 'proxy still set');
 });
 

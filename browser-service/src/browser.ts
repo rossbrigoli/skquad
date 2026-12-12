@@ -112,6 +112,28 @@ export function chromiumEnv(
  */
 export const CHROMIUM_NO_CRASHPAD = '--disable-crashpad-for-testing';
 
+/**
+ * S-375: Playwright's own --enable-features list (playwright-core
+ * chromiumSwitches.ts, 1.65). Chromium honours only the LAST
+ * --enable-features switch, and Playwright puts its own before ours, so
+ * CHROMIUM_FEATURES must repeat this list or these features silently turn
+ * off. Re-check on every Playwright upgrade; the real-Chromium test
+ * (test/chromium-e2e.test.ts) fails if Chromium's command line enables a
+ * feature that ours drops.
+ */
+export const PLAYWRIGHT_ENABLED_FEATURES = ['CDPScreenshotNewSurface', 'SkipListAccountsWithoutGaiaCookies'] as const;
+
+/**
+ * S-375: run Chromium's network service inside the browser process.
+ * With CHROMIUM_NO_CRASHPAD, Chromium 159's out-of-process network service
+ * fails every request with net::ERR_ABORTED before it reaches the proxy, so
+ * nothing loads. This was found on the k3s test cluster after #427 shipped
+ * (browser-service 0.1.484). Chromium runs without its sandbox, so a
+ * separate network-service process was never a boundary and nothing is
+ * lost. (The feature without the "2" does not fix it on 159.)
+ */
+export const CHROMIUM_FEATURES = `--enable-features=${[...PLAYWRIGHT_ENABLED_FEATURES, 'NetworkServiceInProcess2'].join(',')}`;
+
 /** S-375: the argument that marks an instance's browser process (see close()). */
 export function instanceTagArg(instanceDir: string): string {
   return `--skquad-instance=${path.basename(instanceDir)}`;
@@ -169,7 +191,7 @@ export function chromiumLaunchOptions(
   env: Record<string, string>;
   timeout: number;
 } {
-  const args: string[] = [CHROMIUM_NO_CRASHPAD];
+  const args: string[] = [CHROMIUM_NO_CRASHPAD, CHROMIUM_FEATURES];
   if (tagArg) args.push(tagArg);
   const proxy = proxyUrl ?? DEFAULT_BROWSER_PROXY;
   if (proxy !== 'none') {

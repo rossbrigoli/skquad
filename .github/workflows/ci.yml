@@ -257,9 +257,20 @@ jobs:
       - name: Install
         working-directory: browser-service
         run: npm ci --no-audit --no-fund
+      # S-375: test/chromium-e2e.test.ts launches a real Chromium with the
+      # service's launch options and loads a page through a loopback proxy.
+      # Unit tests only pin the arguments; a flag that breaks Chromium's
+      # network stack (#427's crashpad flag did) passes them.
+      - name: Install Chromium (Playwright's build, matching playwright-core)
+        working-directory: browser-service
+        run: npx --no-install playwright-core install --with-deps chromium
       - name: Build and test
         working-directory: browser-service
-        run: npm test
+        run: |
+          BROWSER_E2E_EXECUTABLE="$(node -e "process.stdout.write(require('playwright-core').chromium.executablePath())")"
+          export BROWSER_E2E_EXECUTABLE
+          test -x "$BROWSER_E2E_EXECUTABLE"
+          npm test
 
   # MIG-7: scoped Kubernetes/gitops MCP server. Self-contained module
   # (no shared replace); scoping/deny-path unit tests are the gate.
