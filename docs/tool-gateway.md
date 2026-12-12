@@ -421,6 +421,26 @@ Full rationale in ADR-0014. Summary:
   8 GB worker. Enforcement: `max_sessions_per_agent: 1`, global instance cap,
   queue-with-timeout ("browser busy") instead of OOM. Pod-per-session
   (gVisor-grade) isolation is a future option if the threat model escalates.
+- **Per-agent browser pods (S-375, `browserService.perAgent.enabled`, off
+  by default; design in [browser-per-agent.md](browser-per-agent.md)):**
+  every agent with a browser grant gets its own browser-service pod
+  `browser-<agentId>` in `skquad-browser`, created by the operator. In this
+  mode the gateway's `browser` driver:
+  - routes to `http://browser-<agentId>.skquad-browser.svc.cluster.local.:8090`
+    (trailing dot: no search-domain expansion), only for a lowercase-UUID
+    agent id, and ignores the grant's `url`. There is no fallback to the
+    shared Service;
+  - authenticates session control with `hex(HMAC-SHA256(K,
+    "skquad-browser-pod:v1:" + agentId))`, the token the operator puts in
+    the pod. During a K rotation a 401 is retried once with the previous K
+    (`SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS`). A missing or short K denies
+    browser calls with `browser_unconfigured`;
+  - dials with a 3 s connect timeout and answers `503 browser_starting`
+    with `Retry-After: 5` when the pod cannot be reached (starting, scaled
+    to zero after idle, or quota-blocked);
+  - clamps `max_sessions_per_agent` to 1, sends close and forwarded calls
+    to the pod that issued the session, and re-creates a session once when
+    a restarted pod answers `session_invalid`.
 
 ### 5.4 NetworkPolicy topology (enforcement of *topology*, not semantics)
 

@@ -20,6 +20,12 @@ spec:
       labels:
         {{- include "skquad.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: tool-gateway
+      {{- if include "skquad.browserPerAgent" . }}
+      annotations:
+        # S-375: the gateway reads K once at start; bump
+        # tokenKeySecret.version after rotating K to restart it.
+        skquad.io/browser-key-version: {{ .Values.browserService.perAgent.tokenKeySecret.version | quote }}
+      {{- end }}
     spec:
       # The gateway never calls the Kubernetes API (TG-1) — no SA token.
       automountServiceAccountToken: false
@@ -87,6 +93,33 @@ spec:
                 secretKeyRef:
                   name: {{ include "skquad.browserInternalTokenSecretName" . }}
                   key: {{ .Values.browserService.internalTokenSecret.key }}
+                  optional: true
+            {{- end }}
+            {{- if include "skquad.browserPerAgent" . }}
+            {{- $pa := .Values.browserService.perAgent }}
+            # S-375 (docs/browser-per-agent.md §3.4): route each agent to
+            # its own browser pod and derive the pod's control token from
+            # K. Both key refs are optional: a missing K denies browser
+            # calls (browser_unconfigured) instead of crash-looping.
+            - name: SKQUAD_BROWSER_PER_AGENT
+              value: "true"
+            - name: SKQUAD_BROWSER_NAMESPACE
+              value: {{ .Values.browserService.namespace | quote }}
+            - name: SKQUAD_BROWSER_NAME_PREFIX
+              value: {{ $pa.namePrefix | quote }}
+            - name: SKQUAD_BROWSER_PORT
+              value: {{ .Values.browserService.port | quote }}
+            - name: SKQUAD_BROWSER_TOKEN_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "skquad.browserTokenKeySecretName" . }}
+                  key: {{ $pa.tokenKeySecret.key }}
+                  optional: true
+            - name: SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "skquad.browserTokenKeySecretName" . }}
+                  key: {{ $pa.tokenKeySecret.previousKey }}
                   optional: true
             {{- end }}
             {{- if .Values.terminalService.enabled }}

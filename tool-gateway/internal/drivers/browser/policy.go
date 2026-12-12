@@ -66,6 +66,13 @@ type Policy struct {
 
 // EffectivePolicy folds config ∧ ceiling ∧ constraints.
 func EffectivePolicy(configRaw, ceilingRaw, constraintsRaw json.RawMessage) (*Policy, error) {
+	return effectivePolicy(configRaw, ceilingRaw, constraintsRaw, true)
+}
+
+// effectivePolicy folds the layers. requireURL is false in per-agent mode
+// (S-375), where the driver routes to the agent's own pod and ignores the
+// grant's url; ServiceURL is then left for the caller to set.
+func effectivePolicy(configRaw, ceilingRaw, constraintsRaw json.RawMessage, requireURL bool) (*Policy, error) {
 	var cfg browserConfigShape
 	if err := parseObject(configRaw, &cfg); err != nil {
 		return nil, fmt.Errorf("config: invalid browser config JSON: %w", err)
@@ -83,7 +90,7 @@ func EffectivePolicy(configRaw, ceilingRaw, constraintsRaw json.RawMessage) (*Po
 	if base == "" {
 		base = strings.TrimRight(strings.TrimSpace(cfg.URL), "/")
 	}
-	if base == "" {
+	if base == "" && requireURL {
 		return nil, fmt.Errorf("config: base_url (or url) is required")
 	}
 

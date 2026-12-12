@@ -28,6 +28,12 @@
 // agent-supplied, and is an in-cluster http endpoint; the driver talks
 // to it directly. All agent-driven web egress is the browser service's
 // problem (netguard sidecar), not this driver's.
+//
+// Per-agent mode (S-375, peragent.go): each agent is routed to its own
+// browser pod, the grant's url is ignored, session control uses a token
+// derived from K, and an unreachable pod is a retryable 503
+// browser_starting. Each session remembers the pod and the control token
+// that created it.
 package browser
 
 import (
@@ -43,6 +49,7 @@ import (
 
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers/mcp"
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
 )
 
 // Timeout bounds each upstream exchange (control + MCP).
@@ -86,6 +93,11 @@ type session struct {
 	token     string
 	taskID    string
 	expiresAt time.Time
+	// base, endpoint and ctrlToken are where and how the session was
+	// created; close and forwarding always go back there.
+	base      string
+	endpoint  string
+	ctrlToken string
 }
 
 // expired reports whether the session is past its hard cap. A zero
@@ -100,6 +112,12 @@ func (s *session) expired(now time.Time) bool {
 type Driver struct {
 	internalToken string
 
+	// S-375 per-agent mode. perAgentErr set = fail closed.
+	perAgent    PerAgentConfig
+	perAgentErr error
+	podHTTP     *http.Client
+	podBase     func(agentID string) string
+
 	mu            sync.Mutex
 	sessions      map[string][]*session // agentID → active sessions (creation order)
 	agentLocks    map[string]*sync.Mutex
@@ -113,14 +131,86 @@ type Driver struct {
 // New builds a browser driver bound to the gateway's internal service
 // token. An empty token disables the driver fail-closed.
 func New(internalToken string) *Driver {
-	return &Driver{
+	return NewWithPerAgent(internalToken, PerAgentConfig{})
+}
+
+// NewWithPerAgent builds the driver with per-agent mode configured. With
+// pa.Enabled and an invalid pa (missing or short K, bad namespace or
+// prefix), every browser call is denied browser_unconfigured.
+func NewWithPerAgent(internalToken string, pa PerAgentConfig) *Driver {
+	d := &Driver{
 		internalToken: strings.TrimSpace(internalToken),
+		perAgent:      pa,
 		sessions:      map[string][]*session{},
 		agentLocks:    map[string]*sync.Mutex{},
 		agentLockRefs: map[string]int{},
 		httpClient:    &http.Client{Timeout: Timeout},
 		now:           time.Now,
 	}
+	if pa.Enabled {
+		d.perAgentErr = pa.Validate()
+		d.podHTTP = newPodHTTPClient()
+		d.podBase = pa.podBaseURL
+	}
+	return d
+}
+
+// PerAgentError reports why per-agent mode is unusable (nil when off or
+// valid), for the startup log.
+func (d *Driver) PerAgentError() error { return d.perAgentErr }
+
+// target is where one call goes and how session control authenticates.
+type target struct {
+	pol      *Policy
+	base     string
+	endpoint string
+	tokens   []string // control tokens to try, in order
+	http     *http.Client
+	perAgent bool
+}
+
+// resolveTarget folds the policy and picks the browser instance.
+func (d *Driver) resolveTarget(grant *policy.Grant, agentID string) (*target, error) {
+	if d.perAgent.Enabled {
+		if !agentIDPattern.MatchString(agentID) {
+			return nil, drivers.Denied("agent_identity_invalid")
+		}
+		pol, err := effectivePolicy(grant.Config, grant.Ceiling, grant.Constraints, false)
+		if err != nil {
+			return nil, drivers.Denied("invalid_policy")
+		}
+		base := d.podBase(agentID)
+		pol.ServiceURL = base
+		// One pod holds at most one session (docs/browser-per-agent.md §3.4).
+		if pol.MaxSessionsPerAgent > 1 {
+			pol.MaxSessionsPerAgent = 1
+		}
+		return &target{
+			pol: pol, base: base, endpoint: base + "/mcp",
+			tokens: d.perAgent.controlTokens(agentID), http: d.podHTTP, perAgent: true,
+		}, nil
+	}
+	pol, err := EffectivePolicy(grant.Config, grant.Ceiling, grant.Constraints)
+	if err != nil {
+		return nil, drivers.Denied("invalid_policy")
+	}
+	endpoint, err := mcpEndpoint(pol.ServiceURL)
+	if err != nil {
+		return nil, fmt.Errorf("bad_request: invalid browser service endpoint")
+	}
+	return &target{
+		pol: pol, base: pol.ServiceURL, endpoint: endpoint,
+		tokens: []string{d.internalToken}, http: d.httpClient,
+	}, nil
+}
+
+// upstreamErr turns "could not reach the agent's pod" into a retryable
+// browser_starting in per-agent mode. Everything else is unchanged.
+func (t *target) upstreamErr(ctx context.Context, err error) error {
+	if t.perAgent && isPodUnreachable(err) && !ctxDone(ctx) {
+		return drivers.Unavailable(ReasonBrowserStarting, StartingRetryAfter)
+	}
+	return err
 }
 
 func (d *Driver) Name() string { return "browser" }
@@ -133,7 +223,12 @@ func (d *Driver) Handle(ctx context.Context, req *drivers.Request) (*drivers.Res
 	if req.Grant == nil {
 		return nil, drivers.Denied("no_grant")
 	}
-	if d.internalToken == "" {
+	if d.perAgent.Enabled {
+		if d.perAgentErr != nil {
+			// Fail closed: no K, never the shared Service.
+			return nil, drivers.Denied("browser_unconfigured")
+		}
+	} else if d.internalToken == "" {
 		// Fail-closed: without the internal token we cannot broker.
 		return nil, drivers.Denied("browser_unconfigured")
 	}
@@ -159,13 +254,9 @@ func (d *Driver) Handle(ctx context.Context, req *drivers.Request) (*drivers.Res
 		return nil, drivers.Denied("agent_identity_missing")
 	}
 
-	pol, err := EffectivePolicy(req.Grant.Config, req.Grant.Ceiling, req.Grant.Constraints)
+	tgt, err := d.resolveTarget(req.Grant, agentID)
 	if err != nil {
-		return nil, drivers.Denied("invalid_policy")
-	}
-	endpoint, err := mcpEndpoint(pol.ServiceURL)
-	if err != nil {
-		return nil, fmt.Errorf("bad_request: invalid browser service endpoint")
+		return nil, err
 	}
 
 	// Serialize everything for one agent: acquire + forward, so two
@@ -173,75 +264,99 @@ func (d *Driver) Handle(ctx context.Context, req *drivers.Request) (*drivers.Res
 	unlock := d.lockAgent(agentID)
 	defer unlock()
 
-	sess, err := d.acquireSession(ctx, req, pol, agentID, in.TaskID)
-	if err != nil {
-		return nil, err
+	// In per-agent mode a session_invalid on a forwarded call means the
+	// pod restarted and lost its sessions: re-create once and retry.
+	for attempt := 0; ; attempt++ {
+		sess, err := d.acquireSession(ctx, req, tgt, agentID, in.TaskID)
+		if err != nil {
+			return nil, tgt.upstreamErr(ctx, err)
+		}
+		resp, rpcErr, err := d.forward(ctx, req, tgt, agentID, sess, in.Tool, argsObj)
+		if err != nil {
+			return nil, err
+		}
+		if rpcErr == nil {
+			return resp, nil
+		}
+		if tgt.perAgent && attempt == 0 && rpcErr.Code == ErrCodeSessionInvalid && in.Tool != "browser.close_session" {
+			d.unbind(agentID, sess)
+			continue
+		}
+		return d.mapRPCError(rpcErr, agentID, sess, in.Tool)
 	}
+}
 
+// forward injects the session token and performs one MCP exchange on
+// the instance that created the session. A JSON-RPC error comes back
+// in-band for the caller to map.
+func (d *Driver) forward(ctx context.Context, req *drivers.Request, tgt *target, agentID string, sess *session, tool string, argsObj map[string]any) (*drivers.Response, *rpcError, error) {
 	// Token injection: strip any agent-supplied session field, then
 	// set ours. The agent value is never forwarded.
-	delete(argsObj, "session")
-	argsObj["session"] = sess.token
-	forwardArgs, err := json.Marshal(argsObj)
+	args := make(map[string]any, len(argsObj)+1)
+	for k, v := range argsObj {
+		if k != "session" {
+			args[k] = v
+		}
+	}
+	args["session"] = sess.token
+	forwardArgs, err := json.Marshal(args)
 	if err != nil {
-		return nil, fmt.Errorf("bad_request: arguments not serializable")
+		return nil, nil, fmt.Errorf("bad_request: arguments not serializable")
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	callCtx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
 
-	c := newServiceClient(ctx, pol.ServiceURL, sess.token, d.httpClient)
-	if err := c.initialize(endpoint); err != nil {
+	c := newServiceClient(callCtx, sess.base, sess.token, tgt.http)
+	if err := c.initialize(sess.endpoint); err != nil {
 		// Transport/protocol failure: drop the binding so the next
 		// call re-brokers; the service sweeper reaps the orphan.
 		d.unbind(agentID, sess)
-		return nil, err
+		return nil, nil, tgt.upstreamErr(ctx, err)
 	}
-	resultRaw, rpcErr, err := c.toolsCall(endpoint, in.Tool, forwardArgs)
+	resultRaw, rpcErr, err := c.toolsCall(sess.endpoint, tool, forwardArgs)
 	if err != nil {
 		d.unbind(agentID, sess)
-		return nil, err
+		return nil, nil, tgt.upstreamErr(ctx, err)
 	}
 	if rpcErr != nil {
-		return d.mapRPCError(rpcErr, agentID, sess, in.Tool)
+		return nil, rpcErr, nil
 	}
 
 	// close_session succeeded upstream: unbind locally.
-	if in.Tool == "browser.close_session" {
+	if tool == "browser.close_session" {
 		d.unbind(agentID, sess)
 	}
 
 	content, err := extractContent(resultRaw)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	wrapped := mcp.WrapUntrusted(content, "browser", map[string]string{
 		"resource": req.Resource,
-		"tool":     in.Tool,
+		"tool":     tool,
 	})
 	return &drivers.Response{
 		StatusCode: http.StatusOK,
 		Body: &CallResult{
-			Tool:      in.Tool,
+			Tool:      tool,
 			Content:   wrapped,
 			SessionID: sess.sessionID,
 		},
-	}, nil
+	}, nil, nil
 }
 
 // acquireSession returns a live session for (agent, task), creating
 // one when needed. Caller holds the agent lock.
-func (d *Driver) acquireSession(ctx context.Context, req *drivers.Request, pol *Policy, agentID, taskID string) (*session, error) {
+func (d *Driver) acquireSession(ctx context.Context, req *drivers.Request, tgt *target, agentID, taskID string) (*session, error) {
+	pol := tgt.pol
 	now := d.now()
 	live, stale := d.partitionSessions(agentID, now)
 
 	// Stale bindings: unbind already happened in partition; close the
 	// remote sessions best-effort (the service sweeper is the backstop).
-	if len(stale) > 0 {
-		ctrl := newServiceClient(ctx, pol.ServiceURL, d.internalToken, d.httpClient)
-		for _, s := range stale {
-			_ = ctrl.closeSession(s.sessionID)
-		}
+	for _, s := range stale {
+		_ = newServiceClient(ctx, s.base, s.ctrlToken, tgt.http).closeSession(s.sessionID)
 	}
 
 	// Reuse rule: an explicit task must match the bound task; an
@@ -276,8 +391,21 @@ func (d *Driver) acquireSession(ctx context.Context, req *drivers.Request, pol *
 			"max_session_minutes":  pol.MaxSessionMinutes,
 		},
 	}
-	ctrl := newServiceClient(ctx, pol.ServiceURL, d.internalToken, d.httpClient)
-	sr, err := ctrl.createSession(binding)
+	// Current control token first; a 401 retries with the next one (the
+	// previous K during rotation, per-agent mode only).
+	var (
+		sr        *sessionResponse
+		err       error
+		ctrlToken string
+	)
+	for i, tok := range tgt.tokens {
+		ctrlToken = tok
+		sr, err = newServiceClient(ctx, tgt.base, tok, tgt.http).createSession(binding)
+		if errors.Is(err, errUnauthorized) && i+1 < len(tgt.tokens) {
+			continue
+		}
+		break
+	}
 	if err != nil {
 		if errors.Is(err, ErrBrowserBusy) {
 			return nil, drivers.Denied("browser_busy")
@@ -289,6 +417,9 @@ func (d *Driver) acquireSession(ctx context.Context, req *drivers.Request, pol *
 		token:     sr.Token,
 		taskID:    taskID,
 		expiresAt: sr.ExpiresAt,
+		base:      tgt.base,
+		endpoint:  tgt.endpoint,
+		ctrlToken: ctrlToken,
 	}
 	d.mu.Lock()
 	d.sessions[agentID] = append(d.sessions[agentID], sess)

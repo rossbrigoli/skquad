@@ -195,8 +195,9 @@ The residual risk, a compromised renderer persisting into the same agent's later
 
 **Rotation:**
 
-- K carries a version id. The operator puts `HMAC(K, "fingerprint")` in a pod-template annotation, never the token itself, so a new K rolls every browser pod.
-- The gateway holds the previous key until the roll finishes (§3.4).
+- The operator puts a fingerprint of K in a pod-template annotation, never the token itself, so a new K rolls every browser pod.
+- The operator and gateway read K once at start. `tokenKeySecret.version` sits on both pod templates; bumping it after a rotation restarts them.
+- The gateway holds the previous key (`tokenKeySecret.previousKey` in the same Secret) until the roll finishes (§3.4).
 
 **Who can read K.** More than the gateway and the operator:
 
@@ -302,7 +303,7 @@ Each PR is inert with the flag off.
 3. **Operator** (branch `claude/s375-operator-browser`):
    - browser config, the two gates, reconcile before the squad steps, Recreate, status and reasons, per-squad cap, idle cap and lifetime, cleanup, sweeper, Events, cache guards;
    - the chart: `browserService.perAgent` values, operator and CP env, the operator's Role, PriorityClass, quota, network-policy selectors, the shared service dropped with the flag on, and `scripts/check_browser_per_agent_template.sh` in CI.
-4. **Gateway:**
+4. **Gateway** (branch `claude/s375-gateway-browser`, with its chart env):
    - per-agent routing with the trailing dot;
    - derived token with two keys;
    - the `/mcp` base fix in per-agent mode;
@@ -310,7 +311,7 @@ Each PR is inert with the flag off.
    - session pinning to the issuing pod;
    - `max_sessions_per_agent` clamp.
 5. **Agent runtime:** retry on `browser_starting`.
-6. **Chart:** the gateway env (with the gateway PR); the rest landed with the operator.
+6. **Chart:** landed with the operator and gateway PRs.
 7. **Web:** the indicator (PR #428).
 8. **Drills and docs:**
    - an ADR-0022 entry superseding ADR-0014's shared pool, with the residual risks of §1 and §3.6;
