@@ -205,3 +205,29 @@ test('S-375: a context that never closes still retires its instance and frees th
   await store.closeSession(s2);
   await pool.drain();
 });
+
+test('S-375: a browser that never builds the context fails create and frees the slot', async () => {
+  const { store, pool, made } = makeStore(1);
+  store.setupTimeoutMs = 30;
+  store.closeTimeoutMs = 30;
+  let first = true;
+  const orig = FakeBrowserInstance.prototype.newContext;
+  FakeBrowserInstance.prototype.newContext = function (this: FakeBrowserInstance) {
+    if (first) {
+      first = false;
+      return new Promise(() => undefined); // stopped browser
+    }
+    return orig.call(this);
+  };
+  try {
+    await assert.rejects(store.create(BINDING, {}), /new_context_timeout/);
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+    assert.equal(made[0].closed, true, 'the stuck instance is closed');
+    const s = await store.create(BINDING, {});
+    assert.notEqual(s.instance, made[0]);
+    await store.closeSession(s);
+  } finally {
+    FakeBrowserInstance.prototype.newContext = orig;
+  }
+  await pool.drain();
+});

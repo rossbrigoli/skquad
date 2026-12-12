@@ -11,7 +11,14 @@
  */
 
 import crypto from 'node:crypto';
-import { BrowserContextHandle, BrowserInstance, BrowserPageHandle, CLOSE_TIMEOUT_MS, settlesWithin } from './browser';
+import {
+  BrowserContextHandle,
+  BrowserInstance,
+  BrowserPageHandle,
+  CLOSE_TIMEOUT_MS,
+  settlesWithin,
+  within,
+} from './browser';
 import { BrowserPolicy, RequiredPolicy, checkRequest, normalizePolicy } from './enforce';
 import { BrowserPool } from './pool';
 
@@ -54,6 +61,8 @@ export class SessionStore {
 
   /** How long a context gets to close before its instance is retired anyway. */
   closeTimeoutMs = CLOSE_TIMEOUT_MS;
+  /** How long building a session's context may take (a stopped browser never answers). */
+  setupTimeoutMs = 10_000;
 
   constructor(private readonly pool: BrowserPool) {}
 
@@ -67,7 +76,7 @@ export class SessionStore {
     let context: BrowserContextHandle | null = null;
     let session: Session;
     try {
-      context = await instance.newContext();
+      context = await within(instance.newContext(), this.setupTimeoutMs, 'new_context');
       const now = Date.now();
       session = {
         id: newSessionId(),
@@ -87,7 +96,7 @@ export class SessionStore {
       };
 
       // ---- SECURITY CORE: Context.route(doublestar-all) → enforce.ts for ALL traffic ----
-      await context.route('**/*', async (req, ctrl) => {
+      const routed = context.route('**/*', async (req, ctrl) => {
         const topLevel = req.resourceType === 'document';
         const decision = await checkRequest(req.url, policy, {
           topLevel,
@@ -100,11 +109,12 @@ export class SessionStore {
         if (topLevel) session.pagesUsed += 1; // top-level navigations count toward max_pages
         await ctrl.continue();
       });
+      await within(routed, this.setupTimeoutMs, 'route');
     } catch (err) {
       // Any failure before the session is registered (newContext, or route
       // when Chromium died in between) must give the slot back: nothing else
       // can find this instance afterwards.
-      if (context) await context.close().catch(() => undefined);
+      if (context) await settlesWithin(context.close(), this.closeTimeoutMs);
       this.pool.retire(instance);
       throw err;
     }

@@ -173,3 +173,12 @@ test('S-375: reaper only runs under an init', () => {
   assert.equal(reaperEnabled(1, 0), false, 'Node is PID 1 itself');
   assert.equal(reaperEnabled(4242, 4000), false, 'local run under a shell');
 });
+
+test('S-375: reaper finds orphans at any depth (no ancestry cap)', () => {
+  const procs: Record<number, FakeP> = { 1: { ppid: 0, name: 'tini' }, 2: { ppid: 1, name: 'node' } };
+  for (let i = 0; i < 5000; i++) procs[1000 + i] = { ppid: i === 0 ? 1 : 1000 + i - 1, name: 'deep' };
+  const { fs } = fakeProc(procs);
+  const r = reapOrphans(2, fs);
+  assert.equal(r.killed, 5000);
+  assert.equal(Object.values(procs).filter((p) => p.name === 'deep').length, 0);
+});

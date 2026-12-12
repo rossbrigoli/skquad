@@ -27,9 +27,19 @@
  * When Node is PID 1 itself (older images, local runs) it cannot tell its
  * own Chromium from orphans, so it does nothing.
  *
- * Limitation: /proc gives no handle on a process, so a pid that exits and is
- * reused between the scan and the signal could be hit. With pid_max in the
- * millions and the scan taking milliseconds this needs a full pid wrap.
+ * BEST EFFORT, NOT A BOUNDARY. A process of the same uid in the same PID
+ * namespace can outrun a /proc-based reaper, and adversarial review showed
+ * it (S-375 step 2, third pass):
+ *   - processes that PTRACE_SEIZE each other turn SIGSTOP into a stop the
+ *     peer handles, and fork away before the SIGKILL;
+ *   - a fork-then-exit "pid hopper" is never seen alive by a snapshot;
+ *   - any renderer can SIGSTOP Node itself (the liveness probe then restarts
+ *     the container).
+ * This removes ordinary leftovers and anything that is not built to evade
+ * it. The real fix is a kernel boundary per agent or session (separate
+ * pods, or Chromium's own sandbox): see docs/security-threat-model.md §5.
+ * Also: /proc gives no handle on a process, so a pid reused between the
+ * scan and the signal could be hit.
  */
 
 import fs from 'node:fs';
@@ -93,25 +103,35 @@ function isDeadZombie(p: ProcInfo): boolean {
   return p.state === 'Z' && p.threads <= 1;
 }
 
-/** The pids from `p` up to the root of its tree, `p` first. */
-function ancestry(snap: Map<number, ProcInfo>, p: ProcInfo): number[] {
-  const chain = [p.pid];
-  let cur = p.ppid;
-  for (let i = 0; i < 4096 && cur > 0; i++) {
-    chain.push(cur);
-    const next = snap.get(cur);
-    if (!next) break;
-    cur = next.ppid;
+/** Every pid in the subtrees under `roots` (roots included), skipping `skip`'s subtree. */
+export function subtree(snap: Map<number, ProcInfo>, roots: number[], skip = -1): Set<number> {
+  const children = new Map<number, number[]>();
+  for (const p of snap.values()) {
+    const list = children.get(p.ppid);
+    if (list) list.push(p.pid);
+    else children.set(p.ppid, [p.pid]);
   }
-  return chain;
+  const out = new Set<number>();
+  const queue = roots.filter((r) => r !== skip);
+  while (queue.length > 0) {
+    const pid = queue.pop()!;
+    if (out.has(pid)) continue;
+    out.add(pid);
+    for (const c of children.get(pid) ?? []) if (c !== skip) queue.push(c);
+  }
+  return out;
 }
 
-/** An orphan: its ancestry reaches PID 1 without passing through `self`. */
-export function isOrphan(snap: Map<number, ProcInfo>, p: ProcInfo, self: number): boolean {
-  if (p.pid === 1 || p.pid === self) return false;
-  const chain = ancestry(snap, p);
-  if (chain.includes(self)) return false;
-  return chain[chain.length - 1] === 1;
+/**
+ * Orphans: every process under PID 1 outside Node's subtree, found top-down
+ * (no depth limit). kubectl exec trees hang off PPid 0, not PID 1, so they
+ * are not reached. A process whose parent vanished between the listing and
+ * the read is not reached either; the next pass sees it under PID 1.
+ */
+export function orphansOf(snap: Map<number, ProcInfo>, self: number): Set<number> {
+  const out = subtree(snap, [1], self);
+  out.delete(1);
+  return out;
 }
 
 /**
@@ -120,14 +140,15 @@ export function isOrphan(snap: Map<number, ProcInfo>, p: ProcInfo, self: number)
  */
 export function freezeAndKill(
   procfs: ProcFs,
-  select: (snap: Map<number, ProcInfo>, p: ProcInfo) => boolean,
+  select: (snap: Map<number, ProcInfo>) => Set<number>,
 ): ProcInfo[] {
   const stopped = new Map<number, ProcInfo>();
   for (let pass = 0; pass < 64; pass++) {
     const snap = snapshot(procfs);
+    const targets = select(snap);
     let fresh = 0;
     for (const p of snap.values()) {
-      if (stopped.has(p.pid) || isDeadZombie(p) || !select(snap, p)) continue;
+      if (stopped.has(p.pid) || isDeadZombie(p) || !targets.has(p.pid)) continue;
       try {
         procfs.signal(p.pid, 'SIGSTOP');
       } catch {
@@ -150,7 +171,7 @@ export function freezeAndKill(
 
 /** Kill every orphan (see the header) in the pod's PID namespace. */
 export function reapOrphans(self = process.pid, procfs: ProcFs = realProc): ReapResult {
-  const killed = freezeAndKill(procfs, (snap, p) => isOrphan(snap, p, self));
+  const killed = freezeAndKill(procfs, (snap) => orphansOf(snap, self));
   return { killed: killed.length, comms: killed.map((p) => p.comm) };
 }
 
@@ -162,26 +183,16 @@ export function reapOrphans(self = process.pid, procfs: ProcFs = realProc): Reap
  */
 export function killInstanceTree(tag: string, self = process.pid, procfs: ProcFs = realProc): number {
   const roots = new Set<number>();
-  const isRoot = (p: ProcInfo): boolean => {
-    if (roots.has(p.pid)) return true;
-    if (p.ppid !== self) return false;
-    try {
-      if (!procfs.read(`/proc/${p.pid}/cmdline`).split('\0').includes(tag)) return false;
-    } catch {
-      return false;
+  return freezeAndKill(procfs, (snap) => {
+    for (const p of snap.values()) {
+      if (roots.has(p.pid) || p.ppid !== self) continue;
+      try {
+        if (procfs.read(`/proc/${p.pid}/cmdline`).split('\0').includes(tag)) roots.add(p.pid);
+      } catch {
+        /* exited */
+      }
     }
-    roots.add(p.pid);
-    return true;
-  };
-  return freezeAndKill(procfs, (snap, p) => {
-    if (isRoot(p)) return true;
-    // A descendant: some ancestor between it and Node is a root.
-    const chain = ancestry(snap, p);
-    const at = chain.indexOf(self);
-    return chain.slice(1, at === -1 ? chain.length : at).some((pid) => {
-      const a = snap.get(pid);
-      return a !== undefined && isRoot(a);
-    });
+    return subtree(snap, [...roots].filter((r) => snap.has(r)));
   }).length;
 }
 

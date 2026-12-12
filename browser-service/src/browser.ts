@@ -120,6 +120,26 @@ export function instanceTagArg(instanceDir: string): string {
 /** How long a browser or context gets to close before it is killed. */
 export const CLOSE_TIMEOUT_MS = 5_000;
 
+/** How long a Chromium launch may take (Playwright's default is 180 s). */
+export const LAUNCH_TIMEOUT_MS = 30_000;
+
+/** `p`, or a rejection with Error(`${what}_timeout`) after `ms`. */
+export function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`${what}_timeout`)), ms);
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      },
+    );
+  });
+}
+
 /** Resolve true if `p` settles within `ms`, false otherwise. Never rejects. */
 export function settlesWithin(p: Promise<unknown>, ms: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -147,6 +167,7 @@ export function chromiumLaunchOptions(
   executablePath: string;
   args: string[];
   env: Record<string, string>;
+  timeout: number;
 } {
   const args: string[] = [CHROMIUM_NO_CRASHPAD];
   if (tagArg) args.push(tagArg);
@@ -156,7 +177,7 @@ export function chromiumLaunchOptions(
     // No bypasses: even localhost targets must traverse the guard (it denies them).
     args.push('--proxy-bypass-list=<-loopback>');
   }
-  return { headless: true, executablePath, args, env };
+  return { headless: true, executablePath, args, env, timeout: LAUNCH_TIMEOUT_MS };
 }
 
 /**

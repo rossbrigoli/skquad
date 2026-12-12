@@ -1732,4 +1732,19 @@
   - the drill with a session open gives 5 PASS and 1 INFO;
   - `podman stop` took 0.14 s.
   - `npm test`: 86/86. The stub harness gives the expected result in every scenario.
-- **Next:** CI, Sherlock to review, merge and pin `browserService` (no chart change). Groot re-runs the drill with a browser session open. Then step 3 (sandbox via a Localhost seccomp profile), which needs a node-level file and goes to Ross as a proposal first.
+- **Third adversarial pass** (commit 711ad7d; 2 reviewers, one verifier each; 9 of 10 findings confirmed, with reproductions in the step2d image):
+  - HIGH: processes that `PTRACE_SEIZE` each other defeat freeze-then-kill: the SIGSTOP becomes a stop the peer handles, and it forks away before the SIGKILL. A ring survived 10/10 reap rounds.
+  - HIGH/MEDIUM: a fork-then-exit "pid hopper" is never seen alive by a `/proc` scan and survived 20 reap rounds; no ptrace needed.
+  - MEDIUM: `ancestry()` stopped after 4096 levels, so a deeper chain was never reached.
+  - MEDIUM: session create waited on a stopped browser with no limit (slot lost for good); Chromium launch used Playwright's 180 s default.
+  - MEDIUM: a closed session's processes run for up to about 5 s after DELETE returns, next to the next session's browser.
+  - LOW: any renderer can SIGSTOP Node; the TCP probes keep passing, so the pod is never restarted.
+  - LOW/NIT: false `orphan_processes_killed` alerts when a reap runs while a browser is mid-close; reaps block the event loop when an attacker keeps many processes.
+- **Conclusion:** a same-uid reaper in a shared PID namespace cannot be made reliable against code built to evade it. I stopped hardening it and fixed only what is cheap and robust:
+  - session create is bounded (`new_context`/`route` 10 s, then the instance is retired), and Chromium launch has a 30 s timeout;
+  - orphans are found top-down from a children map (no depth cap, less work per scan);
+  - the chart's browser-service probes are HTTP `GET /healthz` instead of TCP, so a frozen Node fails liveness and the container restarts. `/healthz` is unauthenticated and exempt from the in-pod guard in the deployed step-1 image too, so the chart works with the old image;
+  - the threat model and the reaper's header now call the reaper best effort and list the evasions.
+- **Decision (Ross, 2026-12-12):** one browser pod per agent with a browser grant, created by the operator; the agent page shows whether the agent has a browser and whether it is online. #427 ships as the interim hardening of the shared service; its code becomes the single-tenant browser in each agent's pod.
+- `npm test`: 88/88.
+- **Next:** CI, Sherlock to review, merge and pin `browserService`; this PR now has a chart change (probes), which works with the deployed image. Groot re-runs the drill with a browser session open. Per-agent browser pods: design (`docs/browser-per-agent.md`) to Sherlock, then implementation behind a chart flag that defaults off. Then step 3 (sandbox via a Localhost seccomp profile), which needs a node-level file and goes to Ross as a proposal first.

@@ -426,7 +426,17 @@
        process whose main thread exited while other threads run. A
        browser that does not close within 5 s (for example because its
        own renderer stopped it with SIGSTOP) has its whole process tree
-       killed, so a session's processes never outlive it.
+       killed, and session create is bounded the same way.
+
+       **This is best effort, not a boundary.** A process of the same
+       uid in the same PID namespace can outrun a `/proc`-based reaper;
+       the third adversarial pass showed it: processes that
+       `PTRACE_SEIZE` each other turn the SIGSTOP into a stop they
+       handle and fork away before the kill, and a fork-then-exit
+       "pid hopper" is never seen alive by a scan. A renderer can also
+       SIGSTOP Node itself; the HTTP liveness probe then restarts the
+       container. The reaper removes ordinary leftovers and anything not
+       built to evade it.
     4. **Downloads.** Contexts refuse downloads, which Playwright would
        otherwise store in a shared `/tmp/playwright-artifacts-*` dir.
 
@@ -435,10 +445,13 @@
     files under `/tmp` that another live instance may read (its
     instance dir, or Playwright's `/tmp/playwright_chromiumdev_profile-*`
     profile dir), and connect to another instance's Chromium singleton
-    socket. A process started from a renderer can do this to sessions
-    running at the same time; it lives at most until the next launch,
-    close or the minute's reap, so it never meets a session that starts
-    after it. `/dev/shm` is not used: Chromium's shared memory
+    socket. A process started from a renderer and built to evade the
+    reaper can do this to sessions running at the same time and to
+    later ones, until the pod restarts. The fix is a kernel boundary
+    per agent: **one browser pod per agent with a browser grant**
+    (decided 2026-12-12, see `docs/browser-per-agent.md`), after which
+    this residual is limited to one agent's own later sessions, until
+    its pod is recycled. `/dev/shm` is not used: Chromium's shared memory
     is anonymous memfd (Playwright passes `--disable-dev-shm-usage`), freed
     when the instance's processes exit. Playwright removes the profile dir
     on close and on crash, and the per-instance HOME/TMPDIR is wiped.
