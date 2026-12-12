@@ -1666,3 +1666,85 @@
   - a token-free same-uid scanner polling `/proc/*/environ` for that whole drill run caught the token 0 times.
 - **Re-verification:** `npm test` 65/65. Drill §2b against local containers: new image 4 PASS, plus the module-path FAIL that was expected because I had planted the dirs; the first image (SIGUSR1 sent) FAILs the inspector check. Stub harness: all 2b scenarios and the ten earlier ones as expected.
 - **Next:** CI, then Sherlock to review, merge and pin the browser image. After the deploy, Groot re-runs the drill. Expect 4 PASS in §2b, plus `browser-chromium-env-token` PASS if a browser session has run since the pod started; the pool is lazy, so otherwise it is INFO. On the current lab image, the new checks FAIL with "image predates the fix?". No node change: `kernel.yama.ptrace_scope=1` (Sherlock's extra-layer suggestion) and SELinux being Permissive were raised with Ross, and neither is needed for S-375, so the k3s test cluster's nodes stay as they are. The only node-level piece left in the plan is step 3's seccomp profile, to be proposed to Ross when we get there.
+## 2026-12-12 20:15 ACST — S-375 step 2: a fresh Chromium for every session, tini as PID 1 (Claude Code)
+- **Objective:** Step 2 of the S-375 plan. A browser instance used by one agent's session must never serve a later session, because Chromium runs without its sandbox. Also folded in Sherlock's asks from the #425 review: log in-pod refusals, cover `/dev/shm`, name `BROWSER_INSTANCE_ROOT` in errors, and comment the double instance-dir removal.
+- **Found along the way:** a crashed instance was never released (`closeSession` skipped `release` when `!isAlive()`), so its slot stayed counted as borrowed. Each Chromium crash cut the pool's capacity by one until the pod restarted; after `POOL_SIZE` crashes every session got `browser_busy`. Retiring every instance at session end fixes this as a side effect.
+- **Files changed:**
+  - `browser-service/src/pool.ts`: rewritten. `release` is replaced by `retire`, which closes the instance and frees its slot, crashed or healthy. A freed slot goes to the next waiter as a freshly launched instance, or is used to keep `warm` (env `BROWSER_POOL_WARM`, default 0 after the review below) fresh instances launched ahead. At most `POOL_SIZE` instances exist at once, counting ones launching and closing. A failed launch frees its slot. `drain()` closes in-flight launches too. Instance ids come from a sequence, no longer the live count.
+  - Also in `pool.ts`: a fresh instance is matched to a waiter when its launch completes, not when it starts. In my first version, a waiter whose 30 s timeout fired during the launch was rejected, and the instance was then added to the borrowed set with no owner, permanently leaking a slot. A regression test fails on that version and passes now.
+  - `browser-service/src/sessions.ts`: session close and a failed context creation both retire the instance.
+  - `browser-service/src/server.ts`: `local_caller_denied` refusals are logged as a structured warn line with peer, method and path, never headers or bodies. The log is rate-limited to 10 per minute, and the next line reports how many were suppressed. `startServer` prewarms the pool after listen. SIGTERM/SIGINT stop the server, drain the pool (closing every Chromium) and exit, with a hard exit after 10 s.
+  - `browser-service/src/browser.ts`: a failed instance-dir creation names the root and whether it came from `BROWSER_INSTANCE_ROOT`. A comment explains the harmless second removal on close.
+  - `browser-service/Dockerfile`: tini (from Ubuntu's package) is PID 1. It reaps orphaned Chromium processes and forwards SIGTERM. tini holds the container env for the pod's lifetime, so its binary is execute-only like node's. ENTRYPOINT: `/usr/bin/tini -- node --disable-sigusr1 --no-global-search-paths dist/src/server.js`.
+  - `scripts/security-drills/bypass_suite.sh` §2b: Node is no longer PID 1, so the drill finds the server by its command line. The pattern is built from pieces so the drill's own shell can't match it. `browser-node-nondumpable` checks both PID 1 and Node. The cold-pool INFO text is updated.
+  - Docs: threat model §5, tg6-browser-protocol §4, tool-gateway and the browser-service README. The first version overclaimed; it was rewritten after the review below.
+- **`/dev/shm`:** no code change needed; `/dev/shm` stays empty during a session. My first explanation was wrong (review below): Chromium's shared memory is anonymous memfd, freed when its processes exit. The profile lives in Playwright's `/tmp/playwright_chromiumdev_profile-*`, which Playwright removes on close and on crash. The instance dir holds only the singleton socket and cookie, the fontconfig cache and crash-report config.
+- **Verification:**
+  - `npm test`: 73 pass, 0 fail. New tests cover a waiter timing out during its launch, a retired instance never handed out again, a waiter getting a fresh instance, 5 crash cycles on a size-1 pool, warm-ahead, warming within `size`, a failed launch freeing its slot, retire idempotency, consecutive sessions on different instances, crashed sessions freeing their slot, and the denied-caller log (content, rate limit, no credentials).
+  - Image under podman (uid 1000, read-only root, all caps dropped, no-new-privileges, `HOME=/tmp`, sessions opened from a second container):
+    - PID 1 is tini and Node is PID 2; both have root-owned environs (non-dumpable).
+    - One Chromium is warm at startup.
+    - Session 1 used it (pid 13) and a replacement was warmed (225). Deleting session 1 closed 13; session 2 got 225 and 413 was warmed.
+    - No zombies; `/dev/shm` empty.
+    - `podman stop` took under 1 s with "SIGTERM: shutting down" logged; the step-1 image needed the full 10 s and a SIGKILL.
+    - A token-free same-uid scanner over three session cycles plus execs caught the token 0 times.
+    - An in-pod call returned 403 and logged `{"level":"warn","msg":"local_caller_denied","peer":"::ffff:127.0.0.1","method":"GET","path":"/v1/sessions"}`.
+  - Drill §2b against the step-2 image gave 5 PASS (chromium-env-token passes from startup because of the warm instance). Against the step-1 image it gave 4 PASS and 1 INFO. Stub harness: all scenarios as expected.
+- **Adversarial review** (3 reviewers, one verifier each; 8 findings, all confirmed). The main one was found independently by all three reviewers and shown on the image:
+  - MEDIUM: "a compromise no longer persists into a later session" was false. A process a renderer starts with setsid outlives the browser, is re-parented to tini, and could read and write the next session's Chromium through `/proc/<pid>/mem` (same uid, `ptrace_scope=0`). The warm instance was reachable by the session running next to it. Fixed in three parts:
+    - (a) The Chromium binaries (`chrome`, `chrome_crashpad_handler`) are execute-only, so every Chromium process is non-dumpable, the zygote's renderers too. On the image a same-uid process gets EACCES on another browser's `/proc/<pid>/mem` and `maps`. This also closes same-uid memory access between sessions running at the same time, which I had left to step 3. Pages render and screenshot normally.
+    - (b) `src/reaper.ts`: after every instance close, and once a minute, Node kills every child of PID 1 except itself (only when it runs under tini). Anything but crashpad is logged as `orphan_processes_killed`. Killing live instances' crashpad handlers was tested as harmless. Zombies are skipped, so nothing is counted twice.
+    - (c) `BROWSER_POOL_WARM` now defaults to 0 until step 3.
+  - LOW: a failure in `context.route()` after `newContext()` left the instance borrowed with no session, leaking the slot (this predates step 2). `create()` now retires the instance on any failure before the session is registered.
+  - LOW: a launch whose waiter had timed out went to the idle list regardless of `warm`. It is now closed unless it is needed as a warm instance.
+  - LOW: the drill took the first `/proc` entry that looked like the server, and a same-uid decoy (`node … dist/src/server.js`, which sorts before pid 2) could stand in for it. Now only PID 1 or a child of PID 1 counts, and more than one match is a FAIL.
+  - LOW: the `/dev/shm` explanation was wrong; corrected above.
+  - Docs were rewritten to say what step 2 actually guarantees and what stays open until step 3: signals, shared `/tmp` files, and the Chromium singleton socket.
+- **Drill §2b after the review:** Chromium is found by its command-line prefix, because `/proc/<pid>/exe` is unreadable once it is non-dumpable. The new `browser-chromium-nondumpable` check FAILs on any dumpable Chromium process. `browser-chromium-env-token` reports INFO when the environs are unreadable; the allowlist stays covered by unit tests. With the warm instance off, both Chromium checks need a browser session open while the drill runs.
+- **Re-verification on the rebuilt image** (step2b):
+  - no Chromium at startup;
+  - during a session all 8 Chromium processes are non-dumpable, and a same-uid read of the browser's mem/maps gets EACCES;
+  - a planted `setsid sleep` was killed when its session closed, and logged;
+  - with a session open the drill gives 5 PASS and 1 INFO (env-token unreadable);
+  - a decoy server process gives the intended FAIL and is reaped;
+  - a token scanner over three session cycles caught 0;
+  - `podman stop` took about 1 s.
+  - After the zombie fix (image step2c): an orphan that left a zombie behind gave `killed: 1` (no double count), the crashpad handlers exited with their browser, the drill again gave 5 PASS and 1 INFO, and `podman stop` took 0.2 s.
+  - `npm test`: 79/79. The new route-failure and late-launch tests fail on the earlier code.
+- **Second adversarial re-check** (commit 726cf59; 2 reviewers, one verifier each; 5 findings, all confirmed with reproductions):
+  - HIGH: the reaper skipped every State Z process. A thread-group leader whose main thread exits while another thread runs shows State Z, and tini cannot collect it, so a renderer-started process could live indefinitely.
+  - MEDIUM: the kill loop stopped at the first pass with no child of PID 1. Children of a just-killed orphan are re-parented only once its exit completes, so they slipped through until the next reap. A process that re-forks on every re-parent lived on.
+  - MEDIUM: closing a session waited on Chromium with no limit. A renderer can SIGSTOP its own browser (same uid; kill() needs no dumpability), which kept the whole process tree and its pool slot for good.
+  - LOW: Playwright accepts downloads by default into a shared `/tmp/playwright-artifacts-*`, readable by any same-uid process.
+  - LOW: the alert was chosen by process name, so an orphan named `chrome_crashpad` was killed silently.
+- **Fixes:**
+  - Chromium runs with `--disable-crashpad-for-testing`, so no legitimate process sits under PID 1 besides Node. Every orphan is now unexpected and always logged; the name no longer matters.
+  - `reaper.ts` rewritten. An orphan is any process whose ancestry reaches PID 1 without passing through Node; `kubectl exec` trees (PPid 0) are left alone. Targets are frozen with SIGSTOP, the tree is rescanned until nothing new appears, then all are killed. Only real zombies (State Z with one thread) are skipped.
+  - The reaper also runs before every browser launch, so an orphan never meets a session that starts after it.
+  - Each Chromium carries `--skquad-instance=<instance dir>`. A browser that does not close within 5 s has its whole tree frozen and killed (`browser_close_timeout_killed`). The session's context close is bounded the same way, and the pool counts a close stuck past 15 s as done (`browser_close_stuck`).
+  - Contexts are created with `acceptDownloads: false`.
+  - Drill §2b matches crashpad by its binary path. The browser's own command line now contains `crashpad`, which made the drill miss the browser process and report INFO; found on the live run.
+- **Live check on the rebuilt image (step2d):**
+  - a session runs 5 Chromium processes and no crashpad;
+  - the reviewers' zombie-leader and 300 MB chain programs were both killed when the session closed (`killed: 3`);
+  - a SIGSTOPped browser: DELETE returned after 5 s, and 5 s later its 5 processes were killed and logged; the next session worked;
+  - a download is refused and nothing lands in the artifacts dir;
+  - the drill with a session open gives 5 PASS and 1 INFO;
+  - `podman stop` took 0.14 s.
+  - `npm test`: 86/86. The stub harness gives the expected result in every scenario.
+- **Third adversarial pass** (commit 711ad7d; 2 reviewers, one verifier each; 9 of 10 findings confirmed, with reproductions in the step2d image):
+  - HIGH: processes that `PTRACE_SEIZE` each other defeat freeze-then-kill: the SIGSTOP becomes a stop the peer handles, and it forks away before the SIGKILL. A ring survived 10/10 reap rounds.
+  - HIGH/MEDIUM: a fork-then-exit "pid hopper" is never seen alive by a `/proc` scan and survived 20 reap rounds; no ptrace needed.
+  - MEDIUM: `ancestry()` stopped after 4096 levels, so a deeper chain was never reached.
+  - MEDIUM: session create waited on a stopped browser with no limit (slot lost for good); Chromium launch used Playwright's 180 s default.
+  - MEDIUM: a closed session's processes run for up to about 5 s after DELETE returns, next to the next session's browser.
+  - LOW: any renderer can SIGSTOP Node; the TCP probes keep passing, so the pod is never restarted.
+  - LOW/NIT: false `orphan_processes_killed` alerts when a reap runs while a browser is mid-close; reaps block the event loop when an attacker keeps many processes.
+- **Conclusion:** a same-uid reaper in a shared PID namespace cannot be made reliable against code built to evade it. I stopped hardening it and fixed only what is cheap and robust:
+  - session create is bounded (`new_context`/`route` 10 s, then the instance is retired), and Chromium launch has a 30 s timeout;
+  - orphans are found top-down from a children map (no depth cap, less work per scan);
+  - the chart's browser-service probes are HTTP `GET /healthz` instead of TCP, so a frozen Node fails liveness and the container restarts. `/healthz` is unauthenticated and exempt from the in-pod guard in the deployed step-1 image too, so the chart works with the old image;
+  - the threat model and the reaper's header now call the reaper best effort and list the evasions.
+- **Decision (Ross, 2026-12-12):** one browser pod per agent with a browser grant, created by the operator; the agent page shows whether the agent has a browser and whether it is online. #427 ships as the interim hardening of the shared service; its code becomes the single-tenant browser in each agent's pod.
+- `npm test`: 88/88.
+- **Next:** CI, Sherlock to review, merge and pin `browserService`; this PR now has a chart change (probes), which works with the deployed image. Groot re-runs the drill with a browser session open. Per-agent browser pods: design (`docs/browser-per-agent.md`) to Sherlock, then implementation behind a chart flag that defaults off. Then step 3 (sandbox via a Localhost seccomp profile), which needs a node-level file and goes to Ross as a proposal first.

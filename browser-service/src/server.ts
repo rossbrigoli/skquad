@@ -19,6 +19,7 @@ import { BrowserInstance } from './browser';
 import { BrowserPool, BrowserBusyError } from './pool';
 import { Session, SessionStore } from './sessions';
 import { checkRequest } from './enforce';
+import { reapAndLog } from './reaper';
 
 export const SERVER_NAME = 'skquad-browser-service';
 export const SERVER_VERSION = '0.1.0';
@@ -481,6 +482,52 @@ export function isInPodPeer(
   return false;
 }
 
+/**
+ * S-375: a local_caller_denied refusal means something inside the pod tried
+ * the API, so it is logged as a structured warning: peer, method and path,
+ * never headers or bodies. Rate-limited per window so an in-pod flood can't
+ * fill the log; suppressed refusals are counted in the next line.
+ */
+export class DeniedCallerLog {
+  private windowStart = 0;
+  private logged = 0;
+  private suppressed = 0;
+
+  constructor(
+    private readonly perWindow = 10,
+    private readonly windowMs = 60_000,
+    private readonly sink: (line: string) => void = (l) => console.warn(l), // eslint-disable-line no-console
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  record(peer: string | undefined, method: string, path: string): void {
+    const t = this.now();
+    if (t - this.windowStart >= this.windowMs) {
+      this.windowStart = t;
+      this.logged = 0;
+    }
+    if (this.logged >= this.perWindow) {
+      this.suppressed += 1;
+      return;
+    }
+    this.logged += 1;
+    const line: Record<string, unknown> = {
+      level: 'warn',
+      msg: 'local_caller_denied',
+      peer: peer ?? null,
+      method,
+      path: path.slice(0, 200),
+    };
+    if (this.suppressed > 0) {
+      line.suppressed_since_last = this.suppressed;
+      this.suppressed = 0;
+    }
+    this.sink(JSON.stringify(line));
+  }
+}
+
+const deniedLog = new DeniedCallerLog();
+
 // ---------- control API + routing ----------
 
 export interface ServerDeps {
@@ -500,6 +547,7 @@ export function createRequestHandler(deps: ServerDeps) {
       if (!(path === '/healthz' && method === 'GET')) {
         const inPod = (deps.peerIsInPod ?? isInPodPeer)(req.socket.remoteAddress);
         if (inPod) {
+          deniedLog.record(req.socket.remoteAddress, method, path);
           throw new HttpError(403, { error: 'local_caller_denied' });
         }
       }
@@ -603,6 +651,8 @@ export interface StartOptions {
   instanceFactory?: { create(id: string): Promise<BrowserInstance> | BrowserInstance };
   /** Tests only: override the in-pod caller check (default isInPodPeer). */
   peerIsInPod?: (addr: string | undefined) => boolean;
+  /** Fresh instances kept launched ahead of use (env BROWSER_POOL_WARM, default 0 until S-375 step 3). */
+  warm?: number;
 }
 
 export async function startServer(opts: StartOptions = {}): Promise<{ server: http.Server; store: SessionStore; pool: BrowserPool; port: number }> {
@@ -619,18 +669,28 @@ export async function startServer(opts: StartOptions = {}): Promise<{ server: ht
     {
       create: async (id: string) => {
         const { PlaywrightBrowserInstance } = await import('./browser.js');
+        // S-375: no orphan from an earlier session may outlive into the
+        // launch of a new browser.
+        reapAndLog();
         const inst = new PlaywrightBrowserInstance(id);
         await inst.launch();
         return inst;
       },
     };
 
-  const pool = new BrowserPool(poolSize, factory, acquireTimeoutMs);
+  const warm = opts.warm ?? Number(process.env.BROWSER_POOL_WARM ?? 0);
+  const pool = new BrowserPool(poolSize, factory, acquireTimeoutMs, warm);
+  // S-375: kill processes a closed instance left behind, after every close,
+  // before every launch and once a minute (no-op unless Node runs under tini).
+  pool.onInstanceClosed = reapAndLog;
+  const reapTimer = setInterval(reapAndLog, 60_000);
+  reapTimer.unref?.();
   const store = new SessionStore(pool);
   store.startSweeper(60_000);
 
   const server = createServer({ store, internalToken, peerIsInPod: opts.peerIsInPod });
   await new Promise<void>((resolve) => server.listen(port, resolve));
+  pool.prewarm();
   const actualPort = (server.address() as AddressInfo).port;
   return { server, store, pool, port: actualPort };
 }
@@ -638,9 +698,24 @@ export async function startServer(opts: StartOptions = {}): Promise<{ server: ht
 /* istanbul ignore next */
 if (require.main === module) {
   startServer()
-    .then(({ port }) => {
+    .then(({ server, store, pool, port }) => {
       // eslint-disable-next-line no-console
       console.log(`${SERVER_NAME} listening on :${port}`);
+      // Graceful stop on SIGTERM/SIGINT (tini forwards them): stop taking
+      // requests, close every Chromium, exit. Hard exit after 10 s.
+      let stopping = false;
+      const stop = (sig: string) => {
+        if (stopping) return;
+        stopping = true;
+        // eslint-disable-next-line no-console
+        console.log(`${SERVER_NAME} ${sig}: shutting down`);
+        setTimeout(() => process.exit(0), 10_000).unref();
+        store.stopSweeper();
+        server.close();
+        pool.drain().finally(() => process.exit(0));
+      };
+      process.on('SIGTERM', () => stop('SIGTERM'));
+      process.on('SIGINT', () => stop('SIGINT'));
     })
     .catch((err) => {
       // eslint-disable-next-line no-console

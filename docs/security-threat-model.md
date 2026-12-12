@@ -395,19 +395,66 @@
   its env (secretRef). Strict gateway-custody says data-plane pods hold no
   tokens; the browser zone is currently classified as trusted infra.
   **Custody ruling pending** (TG-9 drill finding 3, MEDIUM).
-- **Chromium runs without its sandbox, in a shared pool.** Playwright
-  launches Chromium with `--no-sandbox` (confirmed on the lab 2026-12-12),
-  and browser instances are pooled across agents (a fresh context per
-  session). A renderer exploit therefore runs as the pod's uid 1000 with
-  no further OS boundary. What it can and cannot reach:
-  - **Other agents' sessions.** A pool instance is exclusive while a
-    session holds it, but it goes back to the pool afterwards, so a
-    compromise can persist into a later agent's session on the same
-    Chromium. Concurrent sessions run in other Chromium processes with
-    the same uid, so the renderer can read or ptrace those too (node
-    `ptrace_scope=0`). This is the main cross-agent exposure. Fix: S-375
-    step 2 (a fresh Chromium per session) and step 3 (sandbox via a
-    Localhost seccomp profile).
+- **Chromium runs without its sandbox.** Playwright launches Chromium with
+  `--no-sandbox` (confirmed on the lab 2026-12-12). A renderer exploit
+  therefore runs as the pod's uid 1000 with no further OS boundary. What
+  it can and cannot reach:
+  - **Other agents' sessions** (S-375 step 2). Every process in the pod
+    runs as uid 1000 and the nodes have `ptrace_scope=0`, so the risk was
+    a renderer reading or writing another session's browser, or a
+    browser being reused by a later session. Step 2 addresses three ways
+    in, all tested on the image:
+    1. **Reuse.** Each Chromium instance serves one session and is closed
+       when it ends, never handed to a later session. No instance is
+       launched ahead by default (`BROWSER_POOL_WARM=0`), because a warm
+       instance would run, unused, next to the session before it.
+    2. **Memory.** The Chromium binaries are execute-only, like node, so
+       every Chromium process is non-dumpable (the zygote's forked
+       renderers too). A same-uid process gets EACCES on another
+       browser's `/proc/<pid>/mem`, `/proc/<pid>/maps` and environ, and
+       cannot ptrace it. This also covers sessions running at the same
+       time.
+    3. **Leftover processes.** Native code in a renderer can start its
+       own processes (fork + setsid) that outlive the browser and get
+       re-parented to tini. Under tini every legitimate process is Node
+       or a descendant of Node (Chromium's crashpad handler, which would
+       otherwise sit under PID 1, is disabled), or a `kubectl exec`
+       process. Before every launch, after every instance closes and
+       once a minute, Node freezes (SIGSTOP) every other process that
+       descends from PID 1, rescans until nothing new appears, kills
+       them all, and logs `orphan_processes_killed`. That includes a
+       process whose main thread exited while other threads run. A
+       browser that does not close within 5 s (for example because its
+       own renderer stopped it with SIGSTOP) has its whole process tree
+       killed, and session create is bounded the same way.
+
+       **This is best effort, not a boundary.** A process of the same
+       uid in the same PID namespace can outrun a `/proc`-based reaper;
+       the third adversarial pass showed it: processes that
+       `PTRACE_SEIZE` each other turn the SIGSTOP into a stop they
+       handle and fork away before the kill, and a fork-then-exit
+       "pid hopper" is never seen alive by a scan. A renderer can also
+       SIGSTOP Node itself; the HTTP liveness probe then restarts the
+       container. The reaper removes ordinary leftovers and anything not
+       built to evade it.
+    4. **Downloads.** Contexts refuse downloads, which Playwright would
+       otherwise store in a shared `/tmp/playwright-artifacts-*` dir.
+
+    What is still open until step 3 (the sandbox): processes of one
+    session can still signal (kill) other sessions' Chromium, write
+    files under `/tmp` that another live instance may read (its
+    instance dir, or Playwright's `/tmp/playwright_chromiumdev_profile-*`
+    profile dir), and connect to another instance's Chromium singleton
+    socket. A process started from a renderer and built to evade the
+    reaper can do this to sessions running at the same time and to
+    later ones, until the pod restarts. The fix is a kernel boundary
+    per agent: **one browser pod per agent with a browser grant**
+    (decided 2026-12-12, see `docs/browser-per-agent.md`), after which
+    this residual is limited to one agent's own later sessions, until
+    its pod is recycled. `/dev/shm` is not used: Chromium's shared memory
+    is anonymous memfd (Playwright passes `--disable-dev-shm-usage`), freed
+    when the instance's processes exit. Playwright removes the profile dir
+    on close and on crash, and the per-instance HOME/TMPDIR is wiped.
   - **Egress controls.** `Context.route` and the navigation ceiling run in
     Node and the netguard proxy is opt-in per socket, so native code in
     the renderer bypasses both and keeps only the L3 except-list (public

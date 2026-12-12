@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { killInstanceTree } from './reaper';
 
 // ---------- minimal handle types (framework-agnostic) ----------
 
@@ -104,24 +105,79 @@ export function chromiumEnv(
   return env;
 }
 
+/**
+ * S-375: no crashpad handler. It double-forks to PID 1, so with it running
+ * the reaper (reaper.ts) could not treat every child of PID 1 as an orphan.
+ * Crash reporting is off anyway.
+ */
+export const CHROMIUM_NO_CRASHPAD = '--disable-crashpad-for-testing';
+
+/** S-375: the argument that marks an instance's browser process (see close()). */
+export function instanceTagArg(instanceDir: string): string {
+  return `--skquad-instance=${path.basename(instanceDir)}`;
+}
+
+/** How long a browser or context gets to close before it is killed. */
+export const CLOSE_TIMEOUT_MS = 5_000;
+
+/** How long a Chromium launch may take (Playwright's default is 180 s). */
+export const LAUNCH_TIMEOUT_MS = 30_000;
+
+/** `p`, or a rejection with Error(`${what}_timeout`) after `ms`. */
+export function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`${what}_timeout`)), ms);
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      },
+    );
+  });
+}
+
+/** Resolve true if `p` settles within `ms`, false otherwise. Never rejects. */
+export function settlesWithin(p: Promise<unknown>, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const t = setTimeout(() => resolve(false), ms);
+    p.then(
+      () => {
+        clearTimeout(t);
+        resolve(true);
+      },
+      () => {
+        clearTimeout(t);
+        resolve(true);
+      },
+    );
+  });
+}
+
 export function chromiumLaunchOptions(
   executablePath: string,
   proxyUrl: string | undefined = process.env.BROWSER_PROXY,
   env: Record<string, string> = chromiumEnv(os.tmpdir()),
+  tagArg?: string,
 ): {
   headless: true;
   executablePath: string;
   args: string[];
   env: Record<string, string>;
+  timeout: number;
 } {
-  const args: string[] = [];
+  const args: string[] = [CHROMIUM_NO_CRASHPAD];
+  if (tagArg) args.push(tagArg);
   const proxy = proxyUrl ?? DEFAULT_BROWSER_PROXY;
   if (proxy !== 'none') {
     args.push(`--proxy-server=${proxy}`);
     // No bypasses: even localhost targets must traverse the guard (it denies them).
     args.push('--proxy-bypass-list=<-loopback>');
   }
-  return { headless: true, executablePath, args, env };
+  return { headless: true, executablePath, args, env, timeout: LAUNCH_TIMEOUT_MS };
 }
 
 /**
@@ -149,6 +205,9 @@ export class PlaywrightBrowserInstance implements BrowserInstance {
   private browser: import('playwright-core').Browser | null = null;
   private readonly executablePath: string;
   private instanceDir: string | null = null;
+  private tagArg: string | null = null;
+  /** Overridable for tests. */
+  closeTimeoutMs = CLOSE_TIMEOUT_MS;
 
   constructor(id: string, executablePath?: string) {
     this.id = id;
@@ -160,20 +219,34 @@ export class PlaywrightBrowserInstance implements BrowserInstance {
 
   async launch(): Promise<void> {
     const { chromium } = await import('playwright-core');
-    const dir = fs.mkdtempSync(path.join(instanceRoot(), 'inst-'));
+    const root = instanceRoot();
+    let dir: string;
+    try {
+      dir = fs.mkdtempSync(path.join(root, 'inst-'));
+    } catch (err) {
+      const why = (err as Error)?.message ?? String(err);
+      const src = process.env.BROWSER_INSTANCE_ROOT ? 'BROWSER_INSTANCE_ROOT' : 'the OS temp dir';
+      throw new Error(`cannot create a Chromium instance dir under ${root} (${src}): ${why}`);
+    }
     this.instanceDir = dir;
+    const tagArg = instanceTagArg(dir);
+    this.tagArg = tagArg;
     try {
       this.browser = await chromium.launch(
-        chromiumLaunchOptions(this.executablePath, undefined, chromiumEnv(dir)),
+        chromiumLaunchOptions(this.executablePath, undefined, chromiumEnv(dir), tagArg),
       );
     } catch (err) {
       this.instanceDir = null;
+      // A launch that timed out may have left a browser running.
+      killInstanceTree(tagArg);
       removeInstanceDir(dir);
       throw err;
     }
     this.browser.on('disconnected', () => {
       this.browser = null;
       // Crash or kill: wipe the instance's files too, not only on close().
+      // On a normal close() this also fires, so the dir may be removed twice;
+      // removeInstanceDir uses force: true, so the second call is a no-op.
       if (this.instanceDir === dir) this.instanceDir = null;
       removeInstanceDir(dir);
     });
@@ -184,6 +257,10 @@ export class PlaywrightBrowserInstance implements BrowserInstance {
     const ctx = await this.browser.newContext({
       // Session isolation: no persistence (§4).
       storageState: undefined,
+      // S-375: Playwright accepts downloads by default and stores them in a
+      // shared /tmp/playwright-artifacts-* dir, readable by every process of
+      // the same uid. No tool exposes downloads, so refuse them.
+      acceptDownloads: false,
     });
     return new PlaywrightContextHandle(ctx);
   }
@@ -192,11 +269,24 @@ export class PlaywrightBrowserInstance implements BrowserInstance {
     return ctx.newPage();
   }
 
+  /**
+   * Close the browser. If it does not close within closeTimeoutMs (it hangs,
+   * or a renderer stopped it with SIGSTOP), its whole process tree is killed,
+   * found by the instance's tag argument, so a stuck instance never keeps
+   * its processes or its pool slot.
+   */
   async close(): Promise<void> {
     if (this.browser) {
       const b = this.browser;
       this.browser = null;
-      await b.close().catch(() => undefined);
+      const closed = await settlesWithin(b.close(), this.closeTimeoutMs);
+      if (!closed && this.tagArg) {
+        const killed = killInstanceTree(this.tagArg);
+        // eslint-disable-next-line no-console
+        console.warn(
+          JSON.stringify({ level: 'warn', msg: 'browser_close_timeout_killed', instance: this.id, killed }),
+        );
+      }
     }
     const dir = this.instanceDir;
     this.instanceDir = null;

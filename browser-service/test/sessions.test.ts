@@ -63,16 +63,41 @@ test('session route: document nav increments pagesUsed; subresource does not', a
   await pool.drain();
 });
 
-test('session close: destroys context, releases instance, token invalidated', async () => {
+test('session close: destroys context, retires instance, token invalidated', async () => {
   const { store, pool } = makeStore(1);
   const s = await store.create(BINDING, null);
   const inst = s.instance as FakeBrowserInstance;
   await store.closeSession(s);
+  await new Promise((r) => setImmediate(r));
   assert.equal(s.closed, true);
   assert.equal((s.context as any).closed, true, 'context destroyed');
-  assert.equal(pool.stats.borrowed, 0, 'instance released back to pool');
-  assert.equal(inst.closed, false, 'alive instance is pooled, not closed');
+  assert.equal(pool.stats.borrowed, 0, 'instance no longer borrowed');
+  assert.equal(inst.closed, true, 'S-375: the instance is closed, never pooled for reuse');
   assert.equal(store.getByToken(s.token), undefined);
+  await pool.drain();
+});
+
+test('S-375: consecutive sessions never share a Chromium instance', async () => {
+  const { store, pool } = makeStore(1);
+  const s1 = await store.create(BINDING, null);
+  await store.closeSession(s1);
+  const s2 = await store.create({ ...BINDING, agent_id: 'agent-other' }, null);
+  assert.notEqual(s1.instance, s2.instance);
+  await store.closeSession(s2);
+  await pool.drain();
+});
+
+test('S-375: a crashed session frees its pool slot', async () => {
+  const { store, pool } = makeStore(1);
+  for (let i = 0; i < 3; i++) {
+    const s = await store.create(BINDING, { idle_timeout_s: 3600, max_session_minutes: 999 });
+    (s.instance as FakeBrowserInstance).crash();
+    assert.equal(store.sweep(), 1);
+    for (let j = 0; j < 5; j++) await new Promise((r) => setImmediate(r));
+  }
+  const ok = await store.create(BINDING, null);
+  assert.equal(ok.instance.isAlive(), true);
+  await store.closeSession(ok);
   await pool.drain();
 });
 
@@ -131,5 +156,78 @@ test('touch: resets idle clock', async () => {
   assert.ok(Date.now() - s.lastActivityAt < 100);
   assert.equal(store.sweep(), 0);
   await store.closeSession(s);
+  await pool.drain();
+});
+
+test('S-375: a failure in route() after newContext() gives the slot back', async () => {
+  const { store, pool } = makeStore(1);
+  const s0 = await store.create(BINDING, null);
+  const inst = s0.instance as FakeBrowserInstance;
+  await store.closeSession(s0);
+  for (let j = 0; j < 5; j++) await new Promise((r) => setImmediate(r));
+  // Next instance: its context's route() throws, as Playwright does when
+  // Chromium dies between newContext and route.
+  const origNew = FakeBrowserInstance.prototype.newContext;
+  let once = true;
+  FakeBrowserInstance.prototype.newContext = async function (this: FakeBrowserInstance) {
+    const ctx: any = await origNew.call(this);
+    if (once) {
+      once = false;
+      ctx.route = async () => {
+        throw new Error('Target page, context or browser has been closed');
+      };
+    }
+    return ctx;
+  };
+  try {
+    await assert.rejects(store.create(BINDING, null), /has been closed/);
+  } finally {
+    FakeBrowserInstance.prototype.newContext = origNew;
+  }
+  for (let j = 0; j < 5; j++) await new Promise((r) => setImmediate(r));
+  assert.equal(pool.stats.borrowed, 0, 'no instance left borrowed');
+  const ok = await store.create(BINDING, null);
+  assert.notEqual(ok.instance, inst);
+  await store.closeSession(ok);
+  await pool.drain();
+});
+
+test('S-375: a context that never closes still retires its instance and frees the slot', async () => {
+  const { store, pool, made } = makeStore(1);
+  store.closeTimeoutMs = 30;
+  const s = await store.create(BINDING, {});
+  (s.context as any).close = () => new Promise(() => undefined); // hung browser
+  await store.closeSession(s);
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(made[0].closed, true, 'instance closed anyway');
+  const s2 = await store.create(BINDING, {});
+  assert.notEqual(s2.instance, s.instance);
+  await store.closeSession(s2);
+  await pool.drain();
+});
+
+test('S-375: a browser that never builds the context fails create and frees the slot', async () => {
+  const { store, pool, made } = makeStore(1);
+  store.setupTimeoutMs = 30;
+  store.closeTimeoutMs = 30;
+  let first = true;
+  const orig = FakeBrowserInstance.prototype.newContext;
+  FakeBrowserInstance.prototype.newContext = function (this: FakeBrowserInstance) {
+    if (first) {
+      first = false;
+      return new Promise(() => undefined); // stopped browser
+    }
+    return orig.call(this);
+  };
+  try {
+    await assert.rejects(store.create(BINDING, {}), /new_context_timeout/);
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+    assert.equal(made[0].closed, true, 'the stuck instance is closed');
+    const s = await store.create(BINDING, {});
+    assert.notEqual(s.instance, made[0]);
+    await store.closeSession(s);
+  } finally {
+    FakeBrowserInstance.prototype.newContext = orig;
+  }
   await pool.drain();
 });

@@ -4,13 +4,21 @@
  * A session is immutably bound to (agent_id, task_id, resource_id), owns
  * EXACTLY ONE Chromium instance + ONE BrowserContext (destroyed on
  * close/idle/reap, no profile persistence), and carries the enforcement
- * policy. The Context.route(doublestar-all) wiring lives here — this is the security
+ * policy. The instance is fresh and is retired with the session; no other
+ * session ever uses it (S-375 step 2). The Context.route(doublestar-all) wiring lives here — this is the security
  * core: every request the page makes (top-level, subresources, fetch/XHR,
  * WebSocket) is checked against the session policy before it may leave.
  */
 
 import crypto from 'node:crypto';
-import { BrowserContextHandle, BrowserInstance, BrowserPageHandle } from './browser';
+import {
+  BrowserContextHandle,
+  BrowserInstance,
+  BrowserPageHandle,
+  CLOSE_TIMEOUT_MS,
+  settlesWithin,
+  within,
+} from './browser';
 import { BrowserPolicy, RequiredPolicy, checkRequest, normalizePolicy } from './enforce';
 import { BrowserPool } from './pool';
 
@@ -51,6 +59,11 @@ export class SessionStore {
   private byToken = new Map<string, Session>();
   private sweeperTimer: NodeJS.Timeout | null = null;
 
+  /** How long a context gets to close before its instance is retired anyway. */
+  closeTimeoutMs = CLOSE_TIMEOUT_MS;
+  /** How long building a session's context may take (a stopped browser never answers). */
+  setupTimeoutMs = 10_000;
+
   constructor(private readonly pool: BrowserPool) {}
 
   /**
@@ -60,46 +73,51 @@ export class SessionStore {
   async create(binding: SessionBinding, policyIn?: BrowserPolicy | null): Promise<Session> {
     const policy = normalizePolicy(policyIn);
     const instance = await this.pool.acquire();
-    let context: BrowserContextHandle;
+    let context: BrowserContextHandle | null = null;
+    let session: Session;
     try {
-      context = await instance.newContext();
+      context = await within(instance.newContext(), this.setupTimeoutMs, 'new_context');
+      const now = Date.now();
+      session = {
+        id: newSessionId(),
+        token: newSessionToken(),
+        agentId: binding.agent_id,
+        taskId: binding.task_id,
+        resourceId: binding.resource_id,
+        policy,
+        createdAt: now,
+        expiresAt: now + policy.max_session_minutes * 60_000,
+        lastActivityAt: now,
+        pagesUsed: 0,
+        instance,
+        context,
+        page: null,
+        closed: false,
+      };
+
+      // ---- SECURITY CORE: Context.route(doublestar-all) → enforce.ts for ALL traffic ----
+      const routed = context.route('**/*', async (req, ctrl) => {
+        const topLevel = req.resourceType === 'document';
+        const decision = await checkRequest(req.url, policy, {
+          topLevel,
+          pagesUsed: session.pagesUsed,
+        });
+        if (!decision.allowed) {
+          await ctrl.abort();
+          return;
+        }
+        if (topLevel) session.pagesUsed += 1; // top-level navigations count toward max_pages
+        await ctrl.continue();
+      });
+      await within(routed, this.setupTimeoutMs, 'route');
     } catch (err) {
-      this.pool.release(instance);
+      // Any failure before the session is registered (newContext, or route
+      // when Chromium died in between) must give the slot back: nothing else
+      // can find this instance afterwards.
+      if (context) await settlesWithin(context.close(), this.closeTimeoutMs);
+      this.pool.retire(instance);
       throw err;
     }
-
-    const now = Date.now();
-    const session: Session = {
-      id: newSessionId(),
-      token: newSessionToken(),
-      agentId: binding.agent_id,
-      taskId: binding.task_id,
-      resourceId: binding.resource_id,
-      policy,
-      createdAt: now,
-      expiresAt: now + policy.max_session_minutes * 60_000,
-      lastActivityAt: now,
-      pagesUsed: 0,
-      instance,
-      context,
-      page: null,
-      closed: false,
-    };
-
-    // ---- SECURITY CORE: Context.route(doublestar-all) → enforce.ts for ALL traffic ----
-    await context.route('**/*', async (req, ctrl) => {
-      const topLevel = req.resourceType === 'document';
-      const decision = await checkRequest(req.url, policy, {
-        topLevel,
-        pagesUsed: session.pagesUsed,
-      });
-      if (!decision.allowed) {
-        await ctrl.abort();
-        return;
-      }
-      if (topLevel) session.pagesUsed += 1; // top-level navigations count toward max_pages
-      await ctrl.continue();
-    });
 
     this.byId.set(session.id, session);
     this.byToken.set(session.token, session);
@@ -135,21 +153,20 @@ export class SessionStore {
     return true;
   }
 
-  /** Close a session: destroy context + release the instance back to the pool. */
+  /** Close a session: destroy its context and retire its instance. */
   async closeSession(session: Session): Promise<void> {
     if (session.closed) return;
     session.closed = true;
     this.byId.delete(session.id);
     this.byToken.delete(session.token);
-    try {
-      await session.context.close();
-    } catch {
-      /* context may already be gone (crash) */
-    }
-    if (session.instance.isAlive()) {
-      this.pool.release(session.instance);
-    }
-    // Crashed instances are not returned to the pool.
+    // Bounded: a browser that never answers (hung, or stopped by its own
+    // renderer) must not keep its session's instance alive. Rejections
+    // (context already gone after a crash) count as settled.
+    await settlesWithin(session.context.close(), this.closeTimeoutMs);
+    // Healthy or crashed, the instance is closed and its slot freed. (Before
+    // S-375 step 2 a crashed instance was never released, so each crash
+    // leaked a pool slot until the pod restarted.)
+    this.pool.retire(session.instance);
   }
 
   /**

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isInPodPeer, localInterfaceAddresses, startServer } from '../src/server';
+import { DeniedCallerLog, isInPodPeer, localInterfaceAddresses, startServer } from '../src/server';
 import { FakeBrowserInstance } from '../src/browser';
 import { BrowserBusyError } from '../src/pool';
 
@@ -21,6 +21,7 @@ async function stack(poolSize = 4, acquireTimeoutMs = 250, realPeerCheck = false
     internalToken: TOKEN,
     // Tests call over loopback, which the real check refuses (S-375).
     peerIsInPod: realPeerCheck ? undefined : () => false,
+    warm: 0, // tests count launches; prewarming is covered in pool.test.ts
     instanceFactory: {
       create: async (id) => {
         const f = new FakeBrowserInstance(id);
@@ -543,5 +544,27 @@ test('S-375: interface prefixes add the subnet-router anycast and IPv4 network/b
   }
   for (const a of ['fd00::1', '10.42.0.1', '10.42.1.0']) {
     assert.equal(isInPodPeer(a, own), false, `expected remote: ${a}`);
+  }
+});
+
+test('S-375: local_caller_denied is logged as structured JSON, rate-limited', () => {
+  const lines: string[] = [];
+  let t = 1_000_000;
+  const log = new DeniedCallerLog(2, 60_000, (l) => lines.push(l), () => t);
+  log.record('127.0.0.1', 'GET', '/v1/sessions');
+  log.record('::1', 'POST', '/mcp');
+  log.record('127.0.0.1', 'GET', '/v1/sessions'); // over the limit
+  log.record('127.0.0.1', 'GET', '/v1/sessions'); // over the limit
+  assert.equal(lines.length, 2);
+  const first = JSON.parse(lines[0]);
+  assert.deepEqual(first, { level: 'warn', msg: 'local_caller_denied', peer: '127.0.0.1', method: 'GET', path: '/v1/sessions' });
+  t += 60_000; // next window
+  log.record('10.42.0.9', 'DELETE', '/v1/sessions/bs_x');
+  assert.equal(lines.length, 3);
+  const third = JSON.parse(lines[2]);
+  assert.equal(third.suppressed_since_last, 2, 'suppressed refusals are reported');
+  assert.equal(third.peer, '10.42.0.9');
+  for (const l of lines) {
+    assert.ok(!/authorization|bearer|token/i.test(l), 'no credentials in the log line');
   }
 });
