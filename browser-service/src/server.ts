@@ -7,8 +7,8 @@
  *   token injected in every tool `arguments.session`. Validate the session
  *   BEFORE any browser work.
  *
- * JSON-RPC error codes (pinned): -32001 session_invalid,
- * -32002 ceiling_exceeded, -32003 browser_busy.
+ * JSON-RPC error codes (pinned): -32000 navigation_failed,
+ * -32001 session_invalid, -32002 ceiling_exceeded, -32003 browser_busy.
  */
 
 import http from 'node:http';
@@ -191,14 +191,21 @@ export async function executeTool(store: SessionStore, name: string, args: any):
       if (!decision.allowed) throw new McpError(-32002, `ceiling_exceeded:${decision.reason}`);
       const page = await ensurePage(session);
       let title = '';
+      session.policyAborted = false;
       try {
         const nav = await page.goto(url);
         title = nav?.title ?? '';
       } catch (err: any) {
-        if (err?.aborted || /aborted|ERR_FAILED|ERR_BLOCKED|net::/i.test(String(err?.message ?? err))) {
+        // S-383: only an abort recorded by the route handler is a policy
+        // denial. Every other failure (proxy down, DNS dead, Chromium
+        // network service broken) is infrastructure and must NOT masquerade
+        // as ceiling_exceeded — the gateway maps -32000 to a plain tool
+        // error, keeping policy denials and infra failures distinguishable.
+        if (session.policyAborted) {
           throw new McpError(-32002, 'ceiling_exceeded:navigation_aborted');
         }
-        throw err;
+        const net = String(err?.message ?? err).match(/net::[A-Z_0-9]+/i);
+        throw new McpError(-32000, `navigation_failed:${net?.[0] ?? 'unknown'}`);
       }
       return JSON.stringify({ url, title, page_index: session.pagesUsed });
     }

@@ -43,6 +43,13 @@ export interface Session {
   context: BrowserContextHandle;
   /** Lazily-created working page for click/type/screenshot/extract. */
   page: BrowserPageHandle | null;
+  /**
+   * S-383: set when the route handler aborts a TOP-LEVEL navigation for
+   * policy reasons, so the browser.navigate catch can tell a genuine
+   * policy abort from an infrastructure failure (was: every net:: error
+   * was reported as ceiling_exceeded:navigation_aborted).
+   */
+  policyAborted: boolean;
   closed: boolean;
 }
 
@@ -186,6 +193,7 @@ export class SessionStore {
         instance,
         context,
         page: null,
+        policyAborted: false,
         closed: false,
       };
 
@@ -197,6 +205,8 @@ export class SessionStore {
           pagesUsed: session.pagesUsed,
         });
         if (!decision.allowed) {
+          // S-383: remember top-level policy aborts for browser.navigate.
+          if (topLevel) session.policyAborted = true;
           await ctrl.abort();
           return;
         }
