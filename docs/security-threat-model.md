@@ -236,6 +236,30 @@
   grant-request workflow with the findings shown; warns ride along without
   blocking (v1).
 
+### T14. Agent reaches the internal control-plane API
+- **Threat:** An agent pod (compromised or prompt-injected, using its `exec`
+  tool) calls `/internal/v1/*` on the api-server. It can then:
+  - read raw BYO credentials, including other agents' per-agent secrets;
+  - map every agent's grants;
+  - forge confirmation requests;
+  - write unbounded metering.
+
+  This works because the CP serves internal routes on the same port agents
+  use for `/api/v1/agents/me/*`, and NetworkPolicy cannot filter by path. The
+  ingress only routes `/api`, so the threat is cluster-internal.
+- **Status:** **open; fix in progress (S-359, ADR-0021).** Credential reads
+  before the fix are audited as `tool-gateway` and cannot be attributed; treat
+  BYO credentials reachable by exec-enabled agents as possibly exposed.
+- **Mitigations (ADR-0021):**
+  - **CP grant checks:** credentials and confirmations require that the named
+    agent holds the grant. Usage reports are capped, and denials are audited.
+  - **Interim source-IP guard:** the legacy `:8080` internal routes only accept
+    tool-gateway pod IPs.
+  - **Separate internal listener** (`:8081`), authenticated with projected
+    ServiceAccount tokens via TokenReview, with per-route roles.
+  - **Metrics:** `/metrics` moves to its own port (`:9091`).
+  - **Network layer:** the first ingress NetworkPolicy on the api-server.
+
 ---
 
 ## 4. Defense in Depth
