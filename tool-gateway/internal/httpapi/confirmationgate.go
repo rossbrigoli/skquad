@@ -23,6 +23,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -61,8 +62,14 @@ func (s *Server) confirmationGate(
 	operation, tool string,
 	payload []byte,
 ) (context.Context, bool) {
-	if !policy.ConfirmationRequired(grant, tool) {
+	required, configProblem := policy.ConfirmationRequirement(grant, tool)
+	if !required {
 		return r.Context(), true
+	}
+	if configProblem != "" {
+		// S-365: malformed gating config fails closed: the call is gated
+		// as if confirmation were required. Surface why.
+		log.Printf("confirmation gate: malformed gating config on resource %s (%s); requiring owner confirmation", grant.ResourceID, configProblem)
 	}
 	resourceID := grant.ResourceID
 	argsHash := confirmation.ArgsHash(resourceID, operation, payload)
@@ -70,6 +77,9 @@ func (s *Server) confirmationGate(
 
 	gateAudit := func(outcome string, code int, confirmationID, standingID, reason string) {
 		detail := map[string]any{"gate": outcome}
+		if configProblem != "" {
+			detail["config_problem"] = configProblem
+		}
 		if confirmationID != "" {
 			detail["confirmation_id"] = confirmationID
 		}

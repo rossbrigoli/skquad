@@ -8,13 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestOrTrue(t *testing.T) {
-	tr, fa := true, false
-	require.False(t, orTrue(nil))
-	require.False(t, orTrue(&fa))
-	require.True(t, orTrue(&tr))
-}
-
 func TestConfirmationRequiredNilGrant(t *testing.T) {
 	require.False(t, ConfirmationRequired(nil, "any"))
 	require.False(t, ConfirmationRequired(nil, ""))
@@ -79,17 +72,31 @@ func TestConfirmationRequired(t *testing.T) {
 		"per_tool in each layer, other tools": {config: `{"per_tool":{"a":{"require_confirmation":true}}}`, ceiling: `{"per_tool":{"b":{"require_confirmation":true}}}`, tool: "c", want: false},
 		"per_tool split across layers":        {config: `{"per_tool":{"a":{"require_confirmation":true}}}`, ceiling: `{"per_tool":{"b":{"require_confirmation":true}}}`, tool: "b", want: true},
 
-		// Malformed layers are ignored but never un-gate the other layer.
-		"malformed config, ceiling true":  {config: `{not json`, ceiling: `{"require_confirmation":true}`, tool: "t", want: true},
-		"config true, malformed ceiling":  {config: `{"require_confirmation":true}`, ceiling: `[1,2,3]`, tool: "t", want: true},
-		"both malformed":                  {config: `"string"`, ceiling: `42`, tool: "t", want: false},
-		"array layer":                     {config: `[{"require_confirmation":true}]`, tool: "t", want: false},
-		"string-typed flag":               {config: `{"require_confirmation":"true"}`, tool: "t", want: false},
-		"numeric flag":                    {config: `{"require_confirmation":1}`, tool: "t", want: false},
-		"per_tool wrong type":             {config: `{"per_tool":["t"]}`, tool: "t", want: false},
-		"per_tool rule wrong type":        {config: `{"per_tool":{"t":true}}`, tool: "t", want: false},
-		"type error drops whole layer":    {config: `{"require_confirmation":"yes","per_tool":{"t":{"require_confirmation":true}}}`, tool: "t", want: false},
-		"type error layer, ceiling gates": {config: `{"require_confirmation":"yes"}`, ceiling: `{"per_tool":{"t":{"requires_confirmation":true}}}`, tool: "t", want: true},
+		// S-365: malformed gating config fails closed (gated). It used to
+		// drop the whole layer, silently un-gating a valid per-tool true.
+		"malformed config, ceiling true":   {config: `{not json`, ceiling: `{"require_confirmation":true}`, tool: "t", want: true},
+		"config true, malformed ceiling":   {config: `{"require_confirmation":true}`, ceiling: `[1,2,3]`, tool: "t", want: true},
+		"both malformed":                   {config: `"string"`, ceiling: `42`, tool: "t", want: true},
+		"invalid json alone":               {config: `{not json`, tool: "t", want: true},
+		"array layer":                      {config: `[{"require_confirmation":true}]`, tool: "t", want: true},
+		"bool layer":                       {ceiling: `false`, tool: "t", want: true},
+		"string-typed flag":                {config: `{"require_confirmation":"true"}`, tool: "t", want: true},
+		"string false flag":                {config: `{"require_confirmation":"false"}`, tool: "t", want: true},
+		"numeric flag":                     {config: `{"require_confirmation":1}`, tool: "t", want: true},
+		"numeric zero alias":               {config: `{"requires_confirmation":0}`, tool: "t", want: true},
+		"per_tool wrong type":              {config: `{"per_tool":["t"]}`, tool: "t", want: true},
+		"per_tool string":                  {config: `{"per_tool":"t"}`, tool: "t", want: true},
+		"per_tool rule wrong type":         {config: `{"per_tool":{"t":true}}`, tool: "t", want: true},
+		"per_tool rule flag wrong type":    {config: `{"per_tool":{"t":{"require_confirmation":"yes"}}}`, tool: "t", want: true},
+		"type error no longer drops layer": {config: `{"require_confirmation":"yes","per_tool":{"t":{"require_confirmation":true}}}`, tool: "t", want: true},
+		"type error layer, ceiling gates":  {config: `{"require_confirmation":"yes"}`, ceiling: `{"per_tool":{"t":{"requires_confirmation":true}}}`, tool: "t", want: true},
+		// A malformed entry for ANOTHER tool does not concern this one.
+		"other tool's rule malformed": {config: `{"per_tool":{"other":true,"t":{"require_confirmation":false}}}`, tool: "t", want: false},
+		"other tool's flag malformed": {config: `{"per_tool":{"other":{"require_confirmation":"x"}}}`, tool: "t", want: false},
+		// Unrelated keys with any type are not gating config.
+		"unrelated key wrong type": {config: `{"methods":"GET","timeout":"soon"}`, tool: "t", want: false},
+		// Whitespace around null is still null.
+		"padded null layer": {config: ` null `, tool: "t", want: false},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -111,22 +118,44 @@ func TestConfirmationRequiredIgnoresConstraints(t *testing.T) {
 	require.False(t, ConfirmationRequired(g, "t"))
 }
 
-func TestConfirmationFlagLayerGated(t *testing.T) {
-	tr, fa := true, false
-	l := &confirmationFlagLayer{}
-	require.False(t, l.gated("x"), "zero layer is ungated")
+func TestConfirmationRequirementReportsMalformed(t *testing.T) {
+	cases := []struct {
+		config, ceiling, tool string
+		want                  string
+	}{
+		{config: `{not json`, want: "config: layer is not a JSON object"},
+		{ceiling: `[1]`, want: "ceiling: layer is not a JSON object"},
+		{config: `{"require_confirmation":"yes"}`, want: "config: require_confirmation is not a boolean"},
+		{ceiling: `{"requires_confirmation":1}`, want: "ceiling: requires_confirmation is not a boolean"},
+		{config: `{"per_tool":[]}`, want: "config: per_tool is not a JSON object"},
+		{config: `{"per_tool":{"t":7}}`, tool: "t", want: `config: per_tool["t"] is not a JSON object`},
+		{config: `{"per_tool":{"t":{"require_confirmation":"on"}}}`, tool: "t", want: `config: per_tool["t"].require_confirmation is not a boolean`},
+		// Malformed ceiling behind a gating config: still reported.
+		{config: `{"require_confirmation":true}`, ceiling: `"x"`, want: "ceiling: layer is not a JSON object"},
+	}
+	for _, c := range cases {
+		g := &Grant{}
+		if c.config != "" {
+			g.Config = json.RawMessage(c.config)
+		}
+		if c.ceiling != "" {
+			g.Ceiling = json.RawMessage(c.ceiling)
+		}
+		required, malformed := ConfirmationRequirement(g, c.tool)
+		require.True(t, required, "%+v", c)
+		require.Equal(t, c.want, malformed, "%+v", c)
+	}
 
-	l = &confirmationFlagLayer{RequireConfirmation: &fa, RequiresConfirmation: &fa}
-	require.False(t, l.gated("x"))
-
-	l = &confirmationFlagLayer{RequiresConfirmation: &tr}
-	require.True(t, l.gated("x"))
-
-	var parsed confirmationFlagLayer
-	require.NoError(t, json.Unmarshal([]byte(`{"per_tool":{"x":{"requires_confirmation":true},"y":{"require_confirmation":false}}}`), &parsed))
-	require.True(t, parsed.gated("x"))
-	require.False(t, parsed.gated("y"))
-	require.False(t, parsed.gated("z"))
+	// Well-formed configs report no problem, gated or not.
+	for _, g := range []*Grant{
+		nil,
+		{},
+		{Config: json.RawMessage(`{"require_confirmation":true}`)},
+		{Config: json.RawMessage(`{"per_tool":{"t":{"requires_confirmation":false}}}`), Ceiling: json.RawMessage(`null`)},
+	} {
+		_, malformed := ConfirmationRequirement(g, "t")
+		require.Empty(t, malformed)
+	}
 }
 
 func TestConfirmationRequiredFromDecodedSnapshot(t *testing.T) {

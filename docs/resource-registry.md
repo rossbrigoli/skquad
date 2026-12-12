@@ -97,7 +97,10 @@ Grants carry two governance fields beyond "allow":
   `pending_confirmation`) until the owner decides **deny / approve-once /
   approve-standing**; the retry carries `X-Skquad-Confirmation-Id`. The
   gate is fail-closed: gateway cannot reach the control plane ⇒ 503, the
-  tool never runs.
+  tool never runs. Malformed gating config also gates the call (S-365):
+  a layer that isn't an object, a non-boolean flag, or a non-object
+  `per_tool` (or entry for the called tool) all count as "confirmation
+  required". The audit detail carries `config_problem`.
 - **Standing grants** — "Approve This and Future" materializes a
   `(resource, agent, tool)` row with expiry (default +90 d). Every
   auto-passing call logs `matched_standing_grant_id` (audit honesty —
