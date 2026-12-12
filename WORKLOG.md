@@ -1848,3 +1848,41 @@
 - **Decision (Ross, 2026-12-12):** the per-agent browser PriorityClass is **-1** (with `preemptionPolicy: Never`). §9 decision 6 asked for "below the agent and CP pods, and at least 0", but those pods carry no PriorityClass and run at 0, so both could not hold. At -1 a pending agent or CP pod can preempt a browser pod when the cluster is full; a browser pod never preempts anything. Memory-pressure eviction is unchanged (browser requests equal limits).
 - **Change (#430):** `browserService.perAgent.priorityClass.value: -1`; the CI template check now fails on any value ≥ 0 (confirmed it fails at 0); design doc §5 and §9 updated. A PriorityClass value cannot be changed in place, so the values comment says to delete the class first.
 - Also on the stack today: #434 (S-381) and #428 review fixes; #430–#433 rebased.
+
+## 2026-12-12 22:48 ACDT — S-375 per-agent browser: gateway routing and token (Claude Code)
+
+- **Card:** S-375. Stacked on `claude/s375-operator-browser` (#430). Inert with `browserService.perAgent.enabled: false`. With it off, the shared-mode driver behaves as before; the existing tests pass unchanged.
+- **What (docs/browser-per-agent.md §3.4 and §4):** in per-agent mode the browser driver:
+  - routes each agent to its own pod by a fully qualified name, for lowercase-UUID agent ids only, and ignores the grant url;
+  - derives the control token from K and retries a 401 once with the previous K;
+  - pins each session to the pod and token that created it;
+  - uses a 3 s dial timeout and turns an unreachable pod into `503 browser_starting` with `Retry-After`;
+  - clamps `max_sessions_per_agent` to 1;
+  - re-creates a session once after `session_invalid`.
+- **Files changed:**
+  - `tool-gateway/internal/drivers/browser/peragent.go` (new);
+  - `driver.go`: `resolveTarget` and `forward`; sessions record base and control token;
+  - `client.go`: typed 401;
+  - `policy.go`: url optional in per-agent mode;
+  - `drivers/drivers.go`: `UnavailableError`;
+  - `httpapi/server.go`: 503 plus Retry-After;
+  - `config/config.go`: `SKQUAD_BROWSER_PER_AGENT`, `_NAMESPACE`, `_NAME_PREFIX`, `_PORT`, `_TOKEN_KEY`, `_TOKEN_KEY_PREVIOUS`;
+  - `cmd/gateway/main.go`.
+  - Chart: gateway env; `tokenKeySecret.previousKey`. The check script now also asserts:
+    - the gateway env;
+    - that the gateway and operator agree on namespace, prefix, port and K;
+    - that the gateway's egress reaches per-agent pods.
+  - Docs: `tool-gateway.md` §5.3 and the design doc §4 and §8.
+- **Tests:**
+  - 14 per-agent driver tests, including the token vector shared with the operator, rotation, unreachable pod, session pinning and the single re-create;
+  - a server 503 test;
+  - config tests.
+- **Commands:**
+  - `go vet ./...`, `go test ./...` and `go test -race` on the browser driver (tool-gateway);
+  - `scripts/check_browser_per_agent_template.sh` (6/6);
+  - `helm lint`.
+- **Next:**
+  - runtime retry on `browser_starting`;
+  - the CP pinned browser snapshot in per-agent mode;
+  - drills, ADR-0022, threat model and runbook.
+  - Enablement waits on S-381 and image pins.

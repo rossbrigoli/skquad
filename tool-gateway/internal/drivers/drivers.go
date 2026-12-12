@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/auth"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
@@ -133,4 +134,21 @@ func jsonOrString(b []byte) any {
 		return v
 	}
 	return string(b)
+}
+
+// UnavailableError is a transient "not ready yet" condition the caller
+// should retry after RetryAfter (S-375: a per-agent browser pod that is
+// starting, scaled to zero, or blocked by quota). The pipeline answers
+// 503 with the stable Reason and a Retry-After header. The reason must
+// be client-safe, like DeniedError's.
+type UnavailableError struct {
+	Reason     string
+	RetryAfter time.Duration
+}
+
+func (e *UnavailableError) Error() string { return "unavailable: " + e.Reason }
+
+// Unavailable builds a retryable 503 condition.
+func Unavailable(reason string, retryAfter time.Duration) *UnavailableError {
+	return &UnavailableError{Reason: reason, RetryAfter: retryAfter}
 }
