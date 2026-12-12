@@ -48,6 +48,8 @@ const env = vi.hoisted(() => ({
   // read before its PUT): null = use `perms`; permsGetThrow = fail it.
   permsFresh: null as unknown[] | null,
   permsGetThrow: null as unknown,
+  // When set, that fresh read waits on it (an in-flight revoke or grant).
+  permsGetGate: null as Promise<void> | null,
   restartPods: { pods: 2 } as Record<string, number> | null,
   posts: [] as { path: string; body: unknown }[],
   patches: [] as { path: string; body: unknown }[],
@@ -231,6 +233,7 @@ vi.mock("../../../../../lib/api", () => ({
       return env.registryNull ? [] : (env.registryByPath[path] ?? env.registry);
     }
     if (path === "/agents/ag1/permissions") {
+      if (env.permsGetGate) await env.permsGetGate;
       if (env.permsGetThrow) throw env.permsGetThrow;
       return env.permsFresh ?? env.perms;
     }
@@ -360,6 +363,7 @@ beforeEach(() => {
   env.agentToolsErrorStatus = 0;
   env.permsFresh = null;
   env.permsGetThrow = null;
+  env.permsGetGate = null;
   env.posts = [];
   env.patches = [];
   env.puts = [];
@@ -1430,7 +1434,7 @@ describe("branch coverage extras", () => {
     await openConfigTab();
     await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText(/No skills registered/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/No active skills registered/)).toBeInTheDocument();
   });
 
   it("grant failure shows the error in the modal", async () => {
@@ -1930,14 +1934,30 @@ describe("grant modal: Tools category", () => {
     expect(env.puts).toHaveLength(0);
   });
 
-  it("does not duplicate a grant the fresh read already holds", async () => {
+  it("writes nothing, keeping the stored constraints, when the fresh read already holds the picked grant", async () => {
     toolsRegistry();
-    env.permsFresh = [{ id: "g1", agent_id: "ag1", resource_type: "mcp", resource_id: "br1", created_at: new Date().toISOString() }];
+    // The page's copy is stale (poll failed), so the dialog offers the
+    // browser; the agent already holds it, narrowed.
+    env.permsNull = true;
+    env.permsFresh = [
+      {
+        id: "g1",
+        agent_id: "ag1",
+        resource_type: "mcp",
+        resource_id: "br1",
+        created_at: new Date().toISOString(),
+        constraints: { max_pages: 1 },
+      },
+    ];
     const { dialog, resSel } = await openTools();
-    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "platform-browser — Web Browser (mcp)" }));
+    const browserOpt = "platform-browser — Web Browser (mcp)";
+    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: browserOpt }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
-    await vi.waitFor(() => expect(env.puts).toHaveLength(1));
-    expect(env.puts[0].body).toEqual([{ resource_type: "mcp", resource_id: "br1" }]);
+    expect(await within(dialog).findByText(/already holds this grant; nothing was changed/)).toBeInTheDocument();
+    expect(env.puts).toHaveLength(0);
+    // The held grant is no longer offered; the selection is cleared.
+    expect(within(resSel).queryByRole("option", { name: browserOpt })).not.toBeInTheDocument();
+    expect((resSel as HTMLSelectElement).value).toBe("");
   });
 
   it("says so when the agent already has every registered tool", async () => {
@@ -2065,5 +2085,209 @@ describe("built-in tools section", () => {
     expect(screen.queryByTestId("agent-tools-section")).not.toBeInTheDocument();
     // The rest of the Settings tab still renders.
     expect(screen.getByText("No resource grants")).toBeInTheDocument();
+  });
+});
+
+// Sherlock #443 follow-ups: revoke builds its PUT from a fresh read (the PUT
+// replaces the whole set), and every grant category offers active
+// resources only, while edit mode still resolves a since-deprecated one.
+describe("grants: revoke from a fresh read, active resources only", () => {
+  const now = () => new Date().toISOString();
+
+  it("revoke PUTs the fresh set minus the grant, keeping a grant added after the page last loaded", async () => {
+    env.perms = [
+      { id: "g1", agent_id: "ag1", resource_type: "skill", resource_id: "sk1", created_at: now() },
+      { id: "g2", agent_id: "ag1", resource_type: "tool", resource_id: "tl1", created_at: now() },
+    ];
+    // Since the page's last good read someone granted the browser, with
+    // constraints, and a legacy ai_provider row is still stored.
+    env.permsFresh = [
+      ...env.perms,
+      { id: "g3", agent_id: "ag1", resource_type: "mcp", resource_id: "br1", created_at: now(), constraints: { tools_allow: ["*"] } },
+      { id: "g4", agent_id: "ag1", resource_type: "ai_provider", resource_id: "p1", created_at: now() },
+    ];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    // Row order follows env.perms: skill first.
+    await userEvent.click(screen.getAllByRole("button", { name: "Revoke" })[0]);
+    await vi.waitFor(() => expect(env.puts).toHaveLength(1));
+    expect(env.puts[0]).toEqual({
+      path: "/agents/ag1/permissions",
+      body: [
+        { resource_type: "tool", resource_id: "tl1" },
+        { resource_type: "mcp", resource_id: "br1", constraints: { tools_allow: ["*"] } },
+      ],
+    });
+    expect(env.refreshes).toContain("/agents/ag1/permissions");
+    expect(screen.queryByText(/Revoke failed/)).not.toBeInTheDocument();
+  });
+
+  it("revoke writes nothing and shows the error when the fresh read fails", async () => {
+    env.perms = [
+      { id: "g1", agent_id: "ag1", resource_type: "skill", resource_id: "sk1", created_at: now() },
+      { id: "g2", agent_id: "ag1", resource_type: "tool", resource_id: "tl1", created_at: now() },
+    ];
+    env.permsGetThrow = new Error("permissions unavailable");
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    await userEvent.click(screen.getAllByRole("button", { name: "Revoke" })[0]);
+    const alert = await screen.findByText(/Revoke failed/);
+    expect(alert).toHaveTextContent(
+      "Revoke failed: could not load this agent's current grants: permissions unavailable; nothing was changed",
+    );
+    expect(env.puts).toHaveLength(0);
+    // The page re-reads its list: the failure may mean it is stale.
+    expect(env.refreshes).toContain("/agents/ag1/permissions");
+    // The buttons are usable again for a retry.
+    expect(screen.getAllByRole("button", { name: "Revoke" })[0]).toBeEnabled();
+  });
+
+  it("revoke shows a PUT failure and re-reads the list", async () => {
+    env.perms = [{ id: "g1", agent_id: "ag1", resource_type: "skill", resource_id: "sk1", created_at: now() }];
+    env.putError = new Error("409 conflict");
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    await userEvent.click(screen.getByRole("button", { name: "Revoke" }));
+    expect(await screen.findByText("Revoke failed: 409 conflict")).toBeInTheDocument();
+    expect(env.refreshes).toContain("/agents/ag1/permissions");
+  });
+
+  it("while a revoke runs, Revoke, Edit and Grant access are disabled and a second click writes nothing", async () => {
+    env.perms = [
+      { id: "g1", agent_id: "ag1", resource_type: "skill", resource_id: "sk1", created_at: now() },
+      { id: "g2", agent_id: "ag1", resource_type: "git", resource_id: "git1", created_at: now() },
+    ];
+    let release!: () => void;
+    env.permsGetGate = new Promise<void>((r) => {
+      release = r;
+    });
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    const revokes = screen.getAllByRole("button", { name: "Revoke" });
+    await userEvent.click(revokes[0]);
+    await vi.waitFor(() => expect(revokes[0]).toBeDisabled());
+    for (const b of screen.getAllByRole("button", { name: "Revoke" })) expect(b).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Edit" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "+ Grant access" })).toBeDisabled();
+    await userEvent.click(revokes[1]);
+    release();
+    await vi.waitFor(() => expect(env.puts).toHaveLength(1));
+    expect(env.puts[0].body).toEqual([{ resource_type: "git", resource_id: "git1" }]);
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "+ Grant access" })).toBeEnabled());
+    expect(screen.getByRole("button", { name: "Edit" })).toBeEnabled();
+    // The click made while disabled never became a second write.
+    expect(env.puts).toHaveLength(1);
+  });
+
+  it("a revoke error clears once the list changes, and can be dismissed", async () => {
+    env.perms = [
+      { id: "g1", agent_id: "ag1", resource_type: "skill", resource_id: "sk1", created_at: now() },
+      { id: "g2", agent_id: "ag1", resource_type: "tool", resource_id: "tl1", created_at: now() },
+    ];
+    env.putError = new Error("response lost");
+    const { rerender } = render(<AgentProfilePage />);
+    await openConfigTab();
+    await userEvent.click(screen.getAllByRole("button", { name: "Revoke" })[0]);
+    expect(await screen.findByText(/Revoke failed: response lost/)).toBeInTheDocument();
+    // A refresh with the same content keeps it ...
+    env.perms = [...env.perms];
+    rerender(<AgentProfilePage />);
+    expect(screen.getByText(/Revoke failed: response lost/)).toBeInTheDocument();
+    // ... one showing the grant gone (the PUT did land) clears it.
+    env.perms = env.perms.slice(1);
+    rerender(<AgentProfilePage />);
+    await vi.waitFor(() => expect(screen.queryByText(/Revoke failed/)).not.toBeInTheDocument());
+    // Dismiss clears it too.
+    await userEvent.click(screen.getByRole("button", { name: "Revoke" }));
+    expect(await screen.findByText(/Revoke failed: response lost/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(/Revoke failed/)).not.toBeInTheDocument();
+  });
+
+  it("edit of a grant revoked meanwhile writes nothing and says so", async () => {
+    env.registry = [{ id: "git1", type: "git", name: "Repo", status: "active", policy_ceiling: { allow_push: true } }];
+    env.perms = [
+      { id: "g1", agent_id: "ag1", resource_type: "git", resource_id: "git1", created_at: now() },
+      { id: "g2", agent_id: "ag1", resource_type: "skill", resource_id: "sk1", created_at: now() },
+    ];
+    // Revoked in another tab since the page loaded.
+    env.permsFresh = [env.perms[1]];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.click(within(dialog).getByLabelText("Allow push"));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByText(/no longer exists .*nothing was changed/)).toBeInTheDocument();
+    expect(env.puts).toHaveLength(0);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("revoke matches the api alias against the CP's rest grant", async () => {
+    // The page's copy says "api"; the fresh read returns the canonical "rest".
+    env.perms = [{ id: "g1", agent_id: "ag1", resource_type: "api", resource_id: "r1", created_at: now() }];
+    env.permsFresh = [
+      { id: "g1", agent_id: "ag1", resource_type: "rest", resource_id: "r1", created_at: now(), constraints: { methods: ["GET"] } },
+      { id: "g2", agent_id: "ag1", resource_type: "git", resource_id: "r1", created_at: now() },
+    ];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    await userEvent.click(screen.getByRole("button", { name: "Revoke" }));
+    await vi.waitFor(() => expect(env.puts).toHaveLength(1));
+    // Same id, other type: the git grant is not the one revoked.
+    expect(env.puts[0].body).toEqual([{ resource_type: "git", resource_id: "r1" }]);
+  });
+
+  it("Git repos offers active repos only", async () => {
+    env.registryByPath = {
+      "/registry/git": [
+        { id: "git1", type: "git", name: "Live Repo", status: "active" },
+        { id: "git2", type: "git", name: "Old Repo", status: "deprecated" },
+      ],
+    };
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
+    const dialog = screen.getByRole("dialog");
+    const typeSel = within(dialog).getByLabelText("Resource type");
+    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "Git repos" }));
+    const resSel = within(dialog).getByLabelText("Resource");
+    expect(within(resSel).getAllByRole("option").map((o) => o.textContent)).toEqual(["— choose one —", "Live Repo"]);
+  });
+
+  it("a category with only deprecated resources shows the no-active hint", async () => {
+    env.registry = [{ id: "sk1", type: "skill", name: "Skill One", status: "deprecated" }];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(/No active skills registered/)).toBeInTheDocument();
+  });
+
+  it("edit mode still resolves a grant on a since-deprecated repo and saves it", async () => {
+    env.registry = [
+      {
+        id: "git2",
+        type: "git",
+        name: "Old Repo",
+        status: "deprecated",
+        policy_ceiling: { repos_allow: ["a/*"], allow_push: true },
+      },
+    ];
+    env.perms = [{ id: "g1", agent_id: "ag1", resource_type: "git", resource_id: "git2", created_at: now() }];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const dialog = screen.getByRole("dialog");
+    const resSel = within(dialog).getByLabelText("Resource") as HTMLSelectElement;
+    expect(resSel).toBeDisabled();
+    expect(resSel.value).toBe("git2");
+    expect(within(resSel).getByRole("option", { name: "Old Repo (deprecated)" })).toBeInTheDocument();
+    // The ceiling resolves, so the constraints form works.
+    expect(within(dialog).getByText(/Resource ceiling: repos: a\/\*/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByLabelText("Allow push"));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(env.puts).toHaveLength(1));
+    expect(env.puts[0].body).toEqual([{ resource_type: "git", resource_id: "git2", constraints: { allow_push: true } }]);
   });
 });

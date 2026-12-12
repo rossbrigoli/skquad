@@ -27,7 +27,6 @@ import {
   apiGet,
   apiPatch,
   apiPost,
-  apiPut,
   type Agent,
   type AgentPermission,
   type AuditEntry,
@@ -100,13 +99,22 @@ import { SshAgentCredential } from "../../../../../components/SshAgentCredential
 import { AgentToolsSection } from "../../../../../components/AgentToolsSection";
 import {
   GRANT_CATEGORIES,
-  canonicalGrantType,
   grantCandidates,
   grantCategoryIndexFor,
   isAlreadyGranted,
   isBrowserResource,
   mcpApprovalSummary,
 } from "../../../../../lib/grantCategories";
+import {
+  GrantAlreadyHeldError,
+  grantEntry,
+  type GrantEntry,
+  putGrantSet,
+  readCurrentGrants,
+  revokeAgentGrant,
+  withAddedGrant,
+  withEditedGrant,
+} from "../../../../../lib/agentGrantSet";
 
 // S3776 extractions from AgentProfilePage — presentation split, no behavior change.
 
@@ -346,18 +354,57 @@ function GrantedResourcesSection({
   token: string;
   onGrantClick: () => void;
   onEdit: (grant: AgentPermission) => void;
-  onRevoke: (next: { resource_type: string; resource_id: string }[]) => Promise<void>;
+  onRevoke: (grant: AgentPermission) => Promise<void>;
 }>) {
   const types = useMemo(() => Array.from(new Set(grants.map((g) => g.resource_type as string))), [grants]);
   const { names, browsers, done } = useRegistryNames(token, types);
+  // The grant being revoked and the last revoke failure, shown above the
+  // list. While a revoke runs, Grant, Edit and Revoke are all disabled: each
+  // is a read-then-PUT of the whole set, and one whose read lands before the
+  // revoke's PUT and whose PUT lands after it would restore the revoked
+  // grant. (Writers in another tab or session can still interleave; closing
+  // that needs a version / If-Match on PUT /permissions server-side.)
+  const [revokingId, setRevokingId] = useState("");
+  const revoking = revokingId !== "";
+  const [revokeError, setRevokeError] = useState("");
+  // The failure is about the list it was shown over: once the list's
+  // content changes (the refresh shows the grant gone, or a later grant or
+  // edit landed) it is stale, so it is cleared (render-time state reset).
+  const grantsKey = grants
+    .map((g) => `${g.resource_type}:${g.resource_id}:${JSON.stringify(g.constraints ?? null)}`)
+    .join("|");
+  const [errorGrantsKey, setErrorGrantsKey] = useState(grantsKey);
+  if (errorGrantsKey !== grantsKey) {
+    setErrorGrantsKey(grantsKey);
+    setRevokeError("");
+  }
+  async function revoke(grant: AgentPermission) {
+    setRevokingId(grant.id);
+    setRevokeError("");
+    try {
+      await onRevoke(grant);
+    } catch (err) {
+      setRevokeError(`Revoke failed: ${errMsg(err, "unknown error")}`);
+    } finally {
+      setRevokingId("");
+    }
+  }
   return (
     <section style={{ marginTop: "var(--space-5)" }}>
       <div className="section-head">
         <h2>Granted resources</h2>
-        <button type="button" className="btn btn-sm" onClick={onGrantClick}>
+        <button type="button" className="btn btn-sm" disabled={revoking} onClick={onGrantClick}>
           + Grant access
         </button>
       </div>
+      {revokeError ? (
+        <div className="notice error" role="alert">
+          {revokeError}{" "}
+          <button type="button" className="btn btn-sm" onClick={() => setRevokeError("")}>
+            Dismiss
+          </button>
+        </div>
+      ) : null}
       {grants.length === 0 ? (
         <EmptyState
           title="No resource grants"
@@ -412,29 +459,18 @@ function GrantedResourcesSection({
                 <span className="entity-meta">{formatRelativeTime(grant.created_at)}</span>
                 {["git", "rest", "api"].includes(grant.resource_type as string) ? (
                   // S-358: constraints are editable in place — no revoke/regrant dance.
-                  <button type="button" className="btn btn-sm" onClick={() => onEdit(grant)}>
+                  <button type="button" className="btn btn-sm" disabled={revoking} onClick={() => onEdit(grant)}>
                     Edit
                   </button>
                 ) : null}
                 <button
                   type="button"
                   className="btn btn-sm btn-danger"
-                  onClick={() =>
-                    onRevoke(
-                      // Rebuild from grants (ai_provider rows excluded): the
-                      // backend rejects them on PUT, so replaying legacy rows
-                      // would break every revoke.
-                      grants
-                        .filter((p) => p.id !== grant.id)
-                        .map((p) => ({
-                          resource_type: p.resource_type,
-                          resource_id: p.resource_id,
-                          // TG-4: preserve constraints — the PUT
-                          // replaces the whole set.
-                          ...(p.constraints && Object.keys(p.constraints as object).length > 0 ? { constraints: p.constraints } : {}),
-                        })),
-                    ).catch(() => undefined)
-                  }
+                  disabled={revoking}
+                  // The PUT replaces the whole set, so the parent builds it
+                  // from a fresh read (lib/agentGrantSet), never from this
+                  // list, which may be stale.
+                  onClick={() => void revoke(grant)}
                 >
                   Revoke
                 </button>
@@ -933,9 +969,13 @@ export default function AgentProfilePage() {
             identityError={identityError}
             onGrantClick={() => setGrantModal({ editing: null })}
             onEditGrant={(g) => setGrantModal({ editing: g })}
-            onRevoke={async (next) => {
-              await apiPut(`/agents/${agentId}/permissions`, token, next);
-              perms.refresh();
+            onRevoke={async (grant) => {
+              try {
+                await revokeAgentGrant(agentId, token, grant);
+              } finally {
+                // Success or not, re-read: a failure may mean the list is stale.
+                perms.refresh();
+              }
             }}
             onIdentityAction={() =>
               runIdentityAction(agentId, agent?.identity_id, token, agents.refresh, setIdentityBusy, setIdentityError)
@@ -1090,7 +1130,7 @@ function AgentConfigPane({
   readonly identityError: string;
   readonly onGrantClick: () => void;
   readonly onEditGrant: (grant: AgentPermission) => void;
-  readonly onRevoke: (next: { resource_type: string; resource_id: string }[]) => Promise<void>;
+  readonly onRevoke: (grant: AgentPermission) => Promise<void>;
   readonly onIdentityAction: () => Promise<void>;
   readonly onPreviewEffective: () => void;
   readonly onRequestDelete: () => void;
@@ -2205,6 +2245,8 @@ function GrantModal({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // The last fresh read that showed the page's grant list was stale.
+  const [freshGrants, setFreshGrants] = useState<AgentPermission[] | null>(null);
   const selectedType = GRANT_CATEGORIES[typeIdx];
   // One fetch per source slot so the hook count stays fixed; an empty path
   // is a no-op in useApi. "Tools" fans out over mcp, ssh, web and tool.
@@ -2221,8 +2263,17 @@ function GrantModal({
   const activeResults = sourceResults.slice(0, selectedType.sources.length);
   const resourcesLoading = activeResults.some((r) => r.loading);
   const resourcesError = activeResults.map((r) => r.error).filter(Boolean).join("; ");
-  const candidates = grantCandidates(selectedType, activeResults.map((r) => r.data));
-  const offered = candidates.filter((c) => isEdit || !isAlreadyGranted(existing, c));
+  // Edit mode keeps the locked resource even if it has since been
+  // deprecated; new grants are offered active resources only.
+  const candidates = grantCandidates(
+    selectedType,
+    activeResults.map((r) => r.data),
+    editing?.resource_id ?? "",
+  );
+  // A fresh read that found the page's copy stale also hides what it holds.
+  const offered = candidates.filter(
+    (c) => isEdit || !(isAlreadyGranted(existing, c) || (freshGrants !== null && isAlreadyGranted(freshGrants, c))),
+  );
   // "None registered" only when every source answered; a failed source
   // shows its error instead.
   const showEmptyHint = !resourcesLoading && !resourcesError && candidates.length === 0;
@@ -2259,54 +2310,47 @@ function GrantModal({
           setBusy(true);
           setError("");
           try {
-            // The PUT replaces the agent's whole grant set, so build it from
-            // a fresh read, never from the page's copy: that copy is empty
-            // while the permissions poll is loading or has failed, and a
-            // grant built from it would revoke every other grant. A failed
-            // read aborts here, before anything is written. ai_provider
-            // rows are legacy and rejected on PUT (WP2), as in the page.
-            const fresh = await apiGet<AgentPermission[]>(`/agents/${agentId}/permissions`, token);
-            if (!Array.isArray(fresh)) throw new Error("could not load this agent's current grants; nothing was changed");
-            const current = fresh.filter((p) => p.resource_type !== "ai_provider");
+            // The PUT replaces the agent's whole grant set, so it is built
+            // from a fresh read, never from the page's copy (empty while the
+            // permissions poll is loading or has failed). A failed read
+            // throws here, before anything is written (lib/agentGrantSet).
+            const current = await readCurrentGrants(agentId, token);
             const newType = selectedCandidate?.grantType ?? selectedType.sources[0].type;
-            const preserve = (p: AgentPermission) => ({
-              resource_type: p.resource_type,
-              resource_id: p.resource_id,
-              ...(p.constraints && Object.keys(p.constraints as object).length > 0 ? { constraints: p.constraints } : {}),
-            });
-            const isEdited = (p: AgentPermission) =>
-              isEdit &&
-              p.resource_id === editing!.resource_id &&
-              canonicalGrantType(p.resource_type) === canonicalGrantType(editing!.resource_type);
-            const next = isEdit
-              ? // S-358: replace ONLY the edited grant's constraints; clearing
-                // every field resets the grant to full-ceiling inheritance.
-                // Types without a constraints form here (Tools) keep theirs.
-                current.map((p) =>
-                  isEdited(p) && (isRest || isGit)
-                    ? {
-                        resource_type: p.resource_type,
-                        resource_id: p.resource_id,
-                        ...(hasDraft ? { constraints: draftConstraints } : {}),
-                      }
-                    : preserve(p),
-                )
-              : [
-                  // Preserve existing grants' constraints (TG-2) — the PUT
-                  // replaces the whole set, so drop nothing silently.
-                  ...current
-                    .filter(
-                      (p) => !(p.resource_id === resourceId && canonicalGrantType(p.resource_type) === canonicalGrantType(newType)),
-                    )
-                    .map(preserve),
-                  // The picked row's own type: a Tools row is mcp / ssh / web / tool.
-                  {
-                    resource_type: newType,
-                    resource_id: resourceId,
-                    ...(hasDraft ? { constraints: draftConstraints } : {}),
-                  },
-                ];
-            await apiPut(`/agents/${agentId}/permissions`, token, next);
+            let next: GrantEntry[];
+            if (isEdit) {
+              // S-358: replace ONLY the edited grant's constraints; clearing
+              // every field resets the grant to full-ceiling inheritance.
+              // Types without a constraints form here (Tools) keep theirs.
+              // Throws if the grant was revoked meanwhile.
+              next = withEditedGrant(current, editing!, (p) =>
+                isRest || isGit
+                  ? {
+                      resource_type: p.resource_type,
+                      resource_id: p.resource_id,
+                      ...(hasDraft ? { constraints: draftConstraints } : {}),
+                    }
+                  : grantEntry(p),
+              );
+            } else {
+              // Every other grant keeps its constraints (TG-2); the picked
+              // row's own type (a Tools row is mcp / ssh / web / tool).
+              try {
+                next = withAddedGrant(current, {
+                  resource_type: newType,
+                  resource_id: resourceId,
+                  ...(hasDraft ? { constraints: draftConstraints } : {}),
+                });
+              } catch (err) {
+                // The page's copy was stale and offered a grant the agent
+                // holds: stop offering it (its stored constraints stay).
+                if (err instanceof GrantAlreadyHeldError) {
+                  setFreshGrants(current);
+                  setResourceId("");
+                }
+                throw err;
+              }
+            }
+            await putGrantSet(agentId, token, next);
             onGranted();
           } catch (err) {
             setError(err instanceof Error ? err.message : "grant failed");

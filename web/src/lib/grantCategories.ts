@@ -26,7 +26,7 @@ export const GRANT_CATEGORIES: readonly GrantCategory[] = [
     key: "skill",
     label: "Skills",
     sources: [{ type: "skill", path: "skills" }],
-    emptyHint: "No skills registered — add some in Settings → Resources.",
+    emptyHint: "No active skills registered — add some in Settings → Resources.",
   },
   {
     key: "tools",
@@ -44,25 +44,25 @@ export const GRANT_CATEGORIES: readonly GrantCategory[] = [
     key: "api",
     label: "APIs",
     sources: [{ type: "api", path: "apis" }],
-    emptyHint: "No apis registered — add some in Settings → Resources.",
+    emptyHint: "No active APIs registered — add some in Settings → Resources.",
   },
   {
     key: "git",
     label: "Git repos",
     sources: [{ type: "git", path: "git" }],
-    emptyHint: "No git repos registered — add some in Settings → Resources.",
+    emptyHint: "No active git repos registered — add some in Settings → Resources.",
   },
   {
     key: "knowledge_base",
     label: "Knowledge bases",
     sources: [{ type: "knowledge_base", path: "knowledge-bases" }],
-    emptyHint: "No knowledge bases registered — add some in Settings → Resources.",
+    emptyHint: "No active knowledge bases registered — add some in Settings → Resources.",
   },
   {
     key: "project_workspace",
     label: "Project workspaces",
     sources: [{ type: "project_workspace", path: "project-workspaces" }],
-    emptyHint: "No project workspaces registered — add some in Settings → Resources.",
+    emptyHint: "No active project workspaces registered — add some in Settings → Resources.",
   },
 ];
 
@@ -127,30 +127,34 @@ function sameSourceType(r: RegistryResource, source: GrantSource): boolean {
 }
 
 // grantCandidates turns the per-source registry lists into dropdown rows.
-// Single-source categories keep their old behaviour (every row of the
-// source's type, registry order, the category's type). Multi-source
-// categories keep only active rows of the source's own type (the runtime
-// ignores grants on inactive resources), take each row's own type, and
-// sort by label.
+// Only active rows are offered, in every category: the runtime ignores
+// grants on inactive (deprecated) resources. Rows must be of the source's
+// own type and carry that type as the grant type. Single-source categories
+// keep registry order and label rows by name; multi-source categories
+// (Tools) label rows by kind and sort by label.
+//
+// keepId (edit mode) is the id of the grant being edited: that row is kept
+// whatever its status, so a grant on a since-deprecated resource still
+// resolves (name, ceiling, constraints form). It is labelled with its
+// status so the dialog says why it is no longer offered for new grants.
 export function grantCandidates(
   category: GrantCategory,
   lists: readonly (readonly RegistryResource[] | null | undefined)[],
+  keepId = "",
 ): GrantCandidate[] {
-  if (category.sources.length === 1) {
-    const source = category.sources[0];
-    return (lists[0] ?? [])
-      .filter((r) => sameSourceType(r, source))
-      .map((r) => ({ resource: r, grantType: source.type, label: r.name }));
-  }
+  const single = category.sources.length === 1;
   const out: GrantCandidate[] = [];
   category.sources.forEach((source, i) => {
     for (const r of lists[i] ?? []) {
-      if (r.status !== "active") continue;
+      const active = r.status === "active";
+      if (!active && !(keepId !== "" && r.id === keepId)) continue;
       if (!sameSourceType(r, source)) continue;
-      out.push({ resource: r, grantType: source.type, label: toolOptionLabel({ ...r, type: source.type }) });
+      const base = single ? r.name : toolOptionLabel({ ...r, type: source.type });
+      const label = active ? base : `${base} (${r.status || "inactive"})`;
+      out.push({ resource: r, grantType: source.type, label });
     }
   });
-  return out.sort((a, b) => a.label.localeCompare(b.label));
+  return single ? out : out.sort((a, b) => a.label.localeCompare(b.label));
 }
 
 // isAlreadyGranted reports whether the agent already holds this candidate.

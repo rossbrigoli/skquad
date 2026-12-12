@@ -67,10 +67,41 @@ describe("grant categories", () => {
     ]);
   });
 
-  it("single-source categories keep every row and the category type", () => {
+  it("single-source categories offer only active rows, in registry order, with the category type", () => {
     const skills = GRANT_CATEGORIES[grantCategoryIndexFor("skill")];
-    const got = grantCandidates(skills, [[res({ id: "a", type: "skill", status: "deprecated" })]]);
-    expect(got).toEqual([{ resource: expect.objectContaining({ id: "a" }), grantType: "skill", label: "x" }]);
+    const got = grantCandidates(skills, [
+      [
+        res({ id: "b", type: "skill", name: "zz" }),
+        res({ id: "a", type: "skill", name: "old", status: "deprecated" }),
+        res({ id: "c", type: "skill", name: "aa" }),
+        res({ id: "d", type: "skill", name: "nostatus", status: undefined }),
+      ],
+    ]);
+    expect(got).toEqual([
+      { resource: expect.objectContaining({ id: "b" }), grantType: "skill", label: "zz" },
+      { resource: expect.objectContaining({ id: "c" }), grantType: "skill", label: "aa" },
+    ]);
+  });
+
+  it("every single-source category drops inactive rows, like Tools", () => {
+    for (const c of GRANT_CATEGORIES.filter((x) => x.sources.length === 1)) {
+      const t = c.sources[0].type;
+      const got = grantCandidates(c, [[res({ id: "on", type: t }), res({ id: "off", type: t, status: "deprecated" })]]);
+      expect(got.map((g) => g.resource.id)).toEqual(["on"]);
+    }
+  });
+
+  it("keeps the edited grant's resource even when it is no longer active, labelled with its status", () => {
+    const git = GRANT_CATEGORIES[grantCategoryIndexFor("git")];
+    const lists = [[res({ id: "g1", type: "git", name: "Old Repo", status: "deprecated" }), res({ id: "g2", type: "git", name: "Other", status: "deprecated" })]];
+    expect(grantCandidates(git, lists, "g1")).toEqual([
+      { resource: expect.objectContaining({ id: "g1" }), grantType: "git", label: "Old Repo (deprecated)" },
+    ]);
+    // Tools too, with the kind label.
+    const kept = grantCandidates(tools, [[res({ id: "m1", name: "retired", status: "" })]], "m1");
+    expect(kept.map((c) => c.label)).toEqual(["retired — MCP server (mcp) (inactive)"]);
+    // Without keepId nothing inactive is offered.
+    expect(grantCandidates(git, lists)).toEqual([]);
   });
 
   it("already-granted compares canonical types", () => {
