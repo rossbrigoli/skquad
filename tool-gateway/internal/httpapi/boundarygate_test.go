@@ -53,7 +53,7 @@ func newGateServer(t *testing.T, v boundary.Verifier) (*Server, *cpStub, *string
 	t.Helper()
 	st := newCPStub(t)
 	st.set("agent-1", auth.HashCredential(testToken))
-	pc := policy.NewClient(st.srv.URL, time.Hour, 2*time.Second)
+	pc := policy.NewClient(st.srv.URL, time.Hour, 2*time.Second, "")
 	auditBuf := &strings.Builder{}
 	enabled := &atomic.Bool{}
 	enabled.Store(true)
