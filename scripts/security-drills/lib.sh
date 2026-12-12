@@ -84,12 +84,24 @@ find_browser_pod() {
 
 # curl_in_pod <ns> <pod> [container] -- <curl args...>
 # Prints "<http_code_or_000> <curl_exit>" on one line.
+# S-375: how to exec into the browser-service container. Every exec starts
+# with the container env, BROWSER_INTERNAL_TOKEN included, and a readable
+# first binary (sh, curl, env) makes the process dumpable, so any same-uid
+# process (a compromised Chromium) can read the token from its
+# /proc/<pid>/environ while it runs; `env -u` does not help, env itself
+# holds it. The image's node is execute-only, so a node first binary is
+# non-dumpable from its first instruction; it runs the real command with
+# only PATH. --disable-sigusr1 keeps SIGUSR1 from opening its inspector.
+BSVC_EXEC=(node --disable-sigusr1 -e 'const r=require("child_process").spawnSync(process.argv[1],process.argv.slice(2),{env:{PATH:process.env.PATH},stdio:"inherit"});process.exit(r.status===null?125:r.status)')
+
 curl_in_pod() {
   local ns="$1" pod="$2" container="$3"; shift 3
   [[ "$1" == "--" ]] && shift
+  local scrub=()
+  [[ "$container" == "browser-service" ]] && scrub=("${BSVC_EXEC[@]}")
   local out rc
   out=$(kubectl -n "$ns" exec "$pod" ${container:+-c "$container"} -- \
-    curl -sS -o /dev/null -w '%{http_code}' "$@" 2>/dev/null)
+    ${scrub[@]+"${scrub[@]}"} curl -sS -o /dev/null -w '%{http_code}' "$@" 2>/dev/null)
   rc=$?
   echo "${out:-000} ${rc}"
 }
@@ -99,9 +111,11 @@ curl_in_pod() {
 curl_body_in_pod() {
   local ns="$1" pod="$2" container="$3"; shift 3
   [[ "$1" == "--" ]] && shift
+  local scrub=()
+  [[ "$container" == "browser-service" ]] && scrub=("${BSVC_EXEC[@]}")
   local out rc code body
   out=$(kubectl -n "$ns" exec "$pod" ${container:+-c "$container"} -- \
-    curl -sS -w '\n%{http_code}' "$@" 2>/dev/null)
+    ${scrub[@]+"${scrub[@]}"} curl -sS -w '\n%{http_code}' "$@" 2>/dev/null)
   rc=$?
   code=$(printf '%s' "$out" | tail -n 1)
   body=$(printf '%s' "$out" | sed '$d' | tr -d '\n' | cut -c1-300)

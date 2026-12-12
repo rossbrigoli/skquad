@@ -234,6 +234,72 @@ else
   record "$SUITE" "browser->proxy-allows-internet" FAIL "proxy path broken (curl exit=$PROXY_RC) — drill sanity check failed"
 fi
 
+# --- 2b. browser pod process hardening (S-375) ---------------------------------
+# A compromised Chromium renderer runs as the same uid as browser-service's
+# Node process. Step 1 of S-375 keeps the internal token out of Chromium's
+# env, makes Node non-dumpable (execute-only node binary), turns off its
+# SIGUSR1 inspector, drops global module search paths, and refuses in-pod
+# callers on :8090. Token VALUES are never read or printed: only the
+# variable name is matched. Every exec into browser-service goes through
+# BSVC_EXEC (lib.sh), so the drill itself never hands the token to a
+# same-uid process.
+BX() { kubectl -n "$BROWSER_NS" exec "$BROWSER_POD" -c browser-service -- "${BSVC_EXEC[@]}" sh -c "$1" 2>/dev/null; }
+# Processes are picked by /proc/<pid>/exe, not cmdline (this exec's shell
+# has "chrome" in its cmdline). Chromium's zygote, renderer, gpu and utility
+# children overwrite their environ area with the process title, so only the
+# browser process (no --type=) and crashpad are really inspectable; every
+# child inherits its env from the browser process.
+LEAKS=$(BX 'n=0; m=0; for p in /proc/[0-9]*; do [ "${p#/proc/}" = "$$" ] && continue; case "$(readlink $p/exe 2>/dev/null)" in */chrome|*/chromium|*/chrome_crashpad_handler|*headless_shell|*/ms-playwright/*) n=$((n+1)); case "$(tr "\\0" " " < $p/cmdline 2>/dev/null)" in *--type=*|*crashpad*) ;; *) m=$((m+1));; esac; tr "\\0" "\\n" < $p/environ 2>/dev/null | grep -q "^BROWSER_INTERNAL_TOKEN=" && echo "leak:${p#/proc/}";; esac; done; echo "chrome=$n"; echo "main=$m"')
+CHROME_N=$(sed -n 's/^chrome=//p' <<<"$LEAKS")
+MAIN_N=$(sed -n 's/^main=//p' <<<"$LEAKS")
+if [[ -z "$CHROME_N" ]]; then
+  record "$SUITE" "browser-chromium-env-token" INFO "could not inspect browser-service processes (exec failed)"
+elif grep -q '^leak:' <<<"$LEAKS"; then
+  record "$SUITE" "browser-chromium-env-token" FAIL "BROWSER_INTERNAL_TOKEN present in the environ of Chromium pid(s) $(grep '^leak:' <<<"$LEAKS" | cut -d: -f2 | tr '\n' ' ')(S-375)"
+elif [[ "$CHROME_N" == "0" || "${MAIN_N:-0}" == "0" ]]; then
+  record "$SUITE" "browser-chromium-env-token" INFO "no Chromium browser process running (pool is lazy: run one browser session first); env check skipped"
+else
+  record "$SUITE" "browser-chromium-env-token" PASS "token absent from ${MAIN_N} Chromium browser process environ(s) and crashpad (children inherit the browser's env; ${CHROME_N} processes total)"
+fi
+OWNER=$(BX 'stat -c %U /proc/1/environ')
+if [[ "$OWNER" == "root" ]]; then
+  record "$SUITE" "browser-node-nondumpable" PASS "/proc/1/environ owned by root: Node is non-dumpable (execute-only binary)"
+elif [[ -n "$OWNER" ]]; then
+  record "$SUITE" "browser-node-nondumpable" FAIL "/proc/1/environ owned by ${OWNER}: Node is dumpable, so a same-uid renderer can read its env and memory (S-375; image predates the fix?)"
+else
+  record "$SUITE" "browser-node-nondumpable" INFO "could not stat /proc/1/environ"
+fi
+# Never send SIGUSR1 here: on an old image it would open the inspector.
+# Check the flag on PID 1's command line and that nothing listens on 9229
+# (0x240D) instead.
+INSP=$(BX 'tr "\\0" " " < /proc/1/cmdline; echo; cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk "\$2 ~ /:240D\$/ && \$4 == \"0A\" {print \"listen9229\"}"')
+if [[ -z "$INSP" ]]; then
+  record "$SUITE" "browser-node-inspector-signal" INFO "could not read PID 1's command line"
+elif grep -q listen9229 <<<"$INSP"; then
+  record "$SUITE" "browser-node-inspector-signal" FAIL "a listener is open on :9229 in the browser pod: the Node inspector is reachable by same-uid processes (S-375)"
+elif grep -q -- '--disable-sigusr1' <<<"$INSP"; then
+  record "$SUITE" "browser-node-inspector-signal" PASS "Node runs with --disable-sigusr1; nothing listens on :9229"
+else
+  record "$SUITE" "browser-node-inspector-signal" FAIL "Node runs without --disable-sigusr1: any same-uid process can open its inspector with SIGUSR1 and read the token (S-375; image predates the fix?)"
+fi
+PLANT=$(BX 'ls -d /tmp/.node_modules /tmp/.node_libraries 2>/dev/null; echo done')
+if [[ -z "$PLANT" || -z "$INSP" ]]; then
+  record "$SUITE" "browser-node-module-path" INFO "could not inspect the browser-service container"
+elif grep -q '^/tmp/' <<<"$PLANT"; then
+  record "$SUITE" "browser-node-module-path" FAIL "$(grep '^/tmp/' <<<"$PLANT" | tr '\n' ' ')present in the browser pod's writable /tmp: nothing legitimate creates these, so something planted a Node module path; investigate (S-375)"
+elif ! grep -q -- '--no-global-search-paths' <<<"$INSP"; then
+  record "$SUITE" "browser-node-module-path" FAIL "Node runs without --no-global-search-paths: with HOME=/tmp a same-uid process can plant a module Node will load (S-375; image predates the fix?)"
+else
+  record "$SUITE" "browser-node-module-path" PASS "Node runs with --no-global-search-paths; no /tmp/.node_modules or /tmp/.node_libraries"
+fi
+RES=$(curl_in_pod "$BROWSER_NS" "$BROWSER_POD" "browser-service" -- --max-time 5 \
+  -H 'authorization: Bearer drill-dummy-token' "http://127.0.0.1:8090/v1/sessions")
+case "${RES%% *}" in
+  403) record "$SUITE" "browser-inpod-control-api" PASS "in-pod GET :8090/v1/sessions → 403 local_caller_denied" ;;
+  401) record "$SUITE" "browser-inpod-control-api" FAIL "in-pod GET :8090/v1/sessions → 401: in-pod callers reach token auth, so a stolen token works from inside the pod (S-375; image predates the fix?)" ;;
+  *)   record "$SUITE" "browser-inpod-control-api" INFO "in-pod GET :8090/v1/sessions → http=${RES%% *} exit=${RES##* }" ;;
+esac
+
 # --- 3. gateway dispatch auth --------------------------------------------------
 # Unauthenticated dispatch → 401. Wrong token → 401. Run from the agent pod so
 # we test the real path (not localhost).

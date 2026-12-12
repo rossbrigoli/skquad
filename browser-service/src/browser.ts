@@ -10,6 +10,10 @@
  *   Context.route(doublestar-all) enforcement path is exercised without Chromium.
  */
 
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 // ---------- minimal handle types (framework-agnostic) ----------
 
 export interface RouteRequestInfo {
@@ -71,13 +75,44 @@ export interface BrowserInstance {
  */
 export const DEFAULT_BROWSER_PROXY = 'http://127.0.0.1:8888';
 
+/**
+ * S-375: Chromium must not inherit the service's environment. Playwright
+ * passes process.env to the browser by default, which put
+ * BROWSER_INTERNAL_TOKEN into every Chromium process's environ: one
+ * renderer exploit away. Only these variables are passed through; HOME and
+ * TMPDIR point at the instance's own directory.
+ */
+export const CHROMIUM_ENV_ALLOWLIST = [
+  'PATH',
+  'LANG',
+  'LANGUAGE',
+  'LC_ALL',
+  'TZ',
+  'FONTCONFIG_PATH',
+  'FONTCONFIG_FILE',
+] as const;
+
+export function chromiumEnv(
+  instanceDir: string,
+  base: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const env: Record<string, string> = { HOME: instanceDir, TMPDIR: instanceDir };
+  for (const key of CHROMIUM_ENV_ALLOWLIST) {
+    const v = base[key];
+    if (v !== undefined) env[key] = v;
+  }
+  return env;
+}
+
 export function chromiumLaunchOptions(
   executablePath: string,
   proxyUrl: string | undefined = process.env.BROWSER_PROXY,
+  env: Record<string, string> = chromiumEnv(os.tmpdir()),
 ): {
   headless: true;
   executablePath: string;
   args: string[];
+  env: Record<string, string>;
 } {
   const args: string[] = [];
   const proxy = proxyUrl ?? DEFAULT_BROWSER_PROXY;
@@ -86,7 +121,26 @@ export function chromiumLaunchOptions(
     // No bypasses: even localhost targets must traverse the guard (it denies them).
     args.push('--proxy-bypass-list=<-loopback>');
   }
-  return { headless: true, executablePath, args };
+  return { headless: true, executablePath, args, env };
+}
+
+/**
+ * S-375: each Chromium instance gets its own HOME/TMPDIR, so nothing one
+ * instance writes there (NSS db, fontconfig cache, crash dumps) is read by
+ * a later instance. The directory is removed when the instance closes or
+ * its browser disconnects (crash, OOM kill).
+ */
+export function instanceRoot(): string {
+  return process.env.BROWSER_INSTANCE_ROOT || os.tmpdir();
+}
+
+export function removeInstanceDir(dir: string | null): void {
+  if (!dir) return;
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // best effort: a leftover dir is wiped with the pod's emptyDir
+  }
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -94,6 +148,7 @@ export class PlaywrightBrowserInstance implements BrowserInstance {
   readonly id: string;
   private browser: import('playwright-core').Browser | null = null;
   private readonly executablePath: string;
+  private instanceDir: string | null = null;
 
   constructor(id: string, executablePath?: string) {
     this.id = id;
@@ -105,9 +160,22 @@ export class PlaywrightBrowserInstance implements BrowserInstance {
 
   async launch(): Promise<void> {
     const { chromium } = await import('playwright-core');
-    this.browser = await chromium.launch(chromiumLaunchOptions(this.executablePath));
+    const dir = fs.mkdtempSync(path.join(instanceRoot(), 'inst-'));
+    this.instanceDir = dir;
+    try {
+      this.browser = await chromium.launch(
+        chromiumLaunchOptions(this.executablePath, undefined, chromiumEnv(dir)),
+      );
+    } catch (err) {
+      this.instanceDir = null;
+      removeInstanceDir(dir);
+      throw err;
+    }
     this.browser.on('disconnected', () => {
       this.browser = null;
+      // Crash or kill: wipe the instance's files too, not only on close().
+      if (this.instanceDir === dir) this.instanceDir = null;
+      removeInstanceDir(dir);
     });
   }
 
@@ -130,6 +198,9 @@ export class PlaywrightBrowserInstance implements BrowserInstance {
       this.browser = null;
       await b.close().catch(() => undefined);
     }
+    const dir = this.instanceDir;
+    this.instanceDir = null;
+    removeInstanceDir(dir);
   }
 
   isAlive(): boolean {

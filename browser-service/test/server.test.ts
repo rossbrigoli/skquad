@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { startServer } from '../src/server';
+import { isInPodPeer, localInterfaceAddresses, startServer } from '../src/server';
 import { FakeBrowserInstance } from '../src/browser';
 import { BrowserBusyError } from '../src/pool';
 
@@ -12,13 +12,15 @@ interface Stack {
   close: () => Promise<void>;
 }
 
-async function stack(poolSize = 4, acquireTimeoutMs = 250): Promise<Stack> {
+async function stack(poolSize = 4, acquireTimeoutMs = 250, realPeerCheck = false): Promise<Stack> {
   const made: FakeBrowserInstance[] = [];
   const { server, store, pool, port } = await startServer({
     port: 0,
     poolSize,
     acquireTimeoutMs,
     internalToken: TOKEN,
+    // Tests call over loopback, which the real check refuses (S-375).
+    peerIsInPod: realPeerCheck ? undefined : () => false,
     instanceFactory: {
       create: async (id) => {
         const f = new FakeBrowserInstance(id);
@@ -485,5 +487,61 @@ test('session isolation: two sessions get different instances', async () => {
     assert.notEqual(sa.instance, sb.instance, 'two sessions never share a Chromium instance');
   } finally {
     await s.close();
+  }
+});
+
+
+// ---------- S-375: in-pod callers are refused ----------
+
+test('S-375: control API and /mcp refuse in-pod (loopback) callers even with valid tokens; /healthz stays open', async () => {
+  const st = await stack(4, 250, true);
+  try {
+    let r = await api(st.port, 'POST', '/v1/sessions', {
+      token: TOKEN,
+      body: { agent_id: 'a', task_id: 't', resource_id: 'r' },
+    });
+    assert.equal(r.status, 403);
+    assert.equal(r.json.error, 'local_caller_denied');
+    r = await api(st.port, 'GET', '/v1/sessions', { token: TOKEN });
+    assert.equal(r.status, 403);
+    r = await mcp(st.port, 'tools/list');
+    assert.equal(r.status, 403);
+    r = await api(st.port, 'GET', '/healthz');
+    assert.equal(r.status, 200);
+  } finally {
+    await st.close();
+  }
+});
+
+test('S-375: isInPodPeer classifies loopback, link-local and own addresses as in-pod', () => {
+  const own = () => new Set(['10.42.0.9', 'fd00::9']);
+  for (const a of ['127.0.0.1', '127.9.9.9', '::1', '::ffff:127.0.0.1', 'fe80::1', 'fe80::abcd%eth0', '10.42.0.9', '::ffff:10.42.0.9', 'fd00::9', undefined, '', 'garbage']) {
+    assert.equal(isInPodPeer(a, own), true, `expected in-pod: ${String(a)}`);
+  }
+  for (const a of ['10.42.1.5', '::ffff:10.42.1.5', 'fd00::10', '192.168.1.2']) {
+    assert.equal(isInPodPeer(a, own), false, `expected remote: ${a}`);
+  }
+  // Other textual forms of the same addresses.
+  for (const a of ['0:0:0:0:0:0:0:1', 'FD00:0:0:0:0:0:0:9', 'FE80::1', 'febf::1', '::FFFF:7F00:1']) {
+    assert.equal(isInPodPeer(a, own), true, `expected in-pod: ${a}`);
+  }
+  assert.equal(isInPodPeer('fec0::1', own), false, 'fec0::/10 is not link-local');
+});
+
+test('S-375: interface prefixes add the subnet-router anycast and IPv4 network/broadcast', () => {
+  const ifaces = {
+    eth0: [
+      { address: '10.42.0.9', netmask: '255.255.255.0', family: 'IPv4', mac: '', internal: false, cidr: '10.42.0.9/24' },
+      { address: 'fd00::9', netmask: 'ffff:ffff:ffff:ffff::', family: 'IPv6', mac: '', internal: false, cidr: 'fd00::9/64', scopeid: 0 },
+    ],
+  } as any;
+  const own = () => localInterfaceAddresses(ifaces);
+  // fd00:: is the anycast an unprivileged IPV6_FREEBIND socket can bind
+  // when forwarding is on (review finding on PR #425).
+  for (const a of ['fd00::', 'fd00:0::0', '10.42.0.0', '10.42.0.255', '10.42.0.9', 'fd00::9']) {
+    assert.equal(isInPodPeer(a, own), true, `expected in-pod: ${a}`);
+  }
+  for (const a of ['fd00::1', '10.42.0.1', '10.42.1.0']) {
+    assert.equal(isInPodPeer(a, own), false, `expected remote: ${a}`);
   }
 });

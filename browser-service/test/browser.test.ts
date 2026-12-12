@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chromiumLaunchOptions, DEFAULT_BROWSER_PROXY } from '../src/browser';
+import { chromiumEnv, chromiumLaunchOptions, DEFAULT_BROWSER_PROXY } from '../src/browser';
 
 test('default launch routes Chromium through the netguard sidecar proxy', () => {
   const saved = process.env.BROWSER_PROXY;
@@ -45,5 +45,43 @@ test('BROWSER_PROXY env var is read when no explicit proxy passed', () => {
   } finally {
     if (saved === undefined) delete process.env.BROWSER_PROXY;
     else process.env.BROWSER_PROXY = saved;
+  }
+});
+
+
+// ---------- S-375: Chromium env allowlist ----------
+
+test('S-375: Chromium never inherits the internal token or other service env', () => {
+  const base = {
+    BROWSER_INTERNAL_TOKEN: 'secret-token',
+    NODE_ENV: 'production',
+    PORT: '8090',
+    POOL_SIZE: '4',
+    PATH: '/usr/bin:/bin',
+    LANG: 'C.UTF-8',
+    HOME: '/tmp',
+  } as NodeJS.ProcessEnv;
+  const env = chromiumEnv('/tmp/inst-abc', base);
+  assert.equal(env.BROWSER_INTERNAL_TOKEN, undefined);
+  assert.equal(env.NODE_ENV, undefined);
+  assert.equal(env.PORT, undefined);
+  assert.equal(env.HOME, '/tmp/inst-abc');
+  assert.equal(env.TMPDIR, '/tmp/inst-abc');
+  assert.equal(env.PATH, '/usr/bin:/bin');
+  assert.equal(env.LANG, 'C.UTF-8');
+  assert.deepEqual(Object.keys(env).sort(), ['HOME', 'LANG', 'PATH', 'TMPDIR']);
+});
+
+test('S-375: launch options always carry an explicit env (never inherit process.env)', () => {
+  const saved = process.env.BROWSER_INTERNAL_TOKEN;
+  process.env.BROWSER_INTERNAL_TOKEN = 'secret-token';
+  try {
+    const opts = chromiumLaunchOptions('/usr/bin/chromium', 'none');
+    assert.ok(opts.env, 'env must be set so Playwright does not pass process.env');
+    assert.equal(opts.env.BROWSER_INTERNAL_TOKEN, undefined);
+    assert.ok(!JSON.stringify(opts).includes('secret-token'));
+  } finally {
+    if (saved === undefined) delete process.env.BROWSER_INTERNAL_TOKEN;
+    else process.env.BROWSER_INTERNAL_TOKEN = saved;
   }
 });

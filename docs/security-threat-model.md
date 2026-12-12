@@ -398,13 +398,61 @@
 - **Chromium runs without its sandbox, in a shared pool.** Playwright
   launches Chromium with `--no-sandbox` (confirmed on the lab 2026-12-12),
   and browser instances are pooled across agents (a fresh context per
-  session). A renderer exploit therefore runs as the pod's uid 1000, the
-  same uid as the Node service whose env holds `BROWSER_INTERNAL_TOKEN`,
-  and could reach other agents' sessions through the localhost control
-  API. PSA restricted, dropped capabilities, a read-only root filesystem
-  and the L3 except-list limit the blast radius to the browser zone.
-  MEDIUM, tracked in S-375 (sandbox under PSA restricted, per-agent pools,
-  token custody).
+  session). A renderer exploit therefore runs as the pod's uid 1000 with
+  no further OS boundary. What it can and cannot reach:
+  - **Other agents' sessions.** A pool instance is exclusive while a
+    session holds it, but it goes back to the pool afterwards, so a
+    compromise can persist into a later agent's session on the same
+    Chromium. Concurrent sessions run in other Chromium processes with
+    the same uid, so the renderer can read or ptrace those too (node
+    `ptrace_scope=0`). This is the main cross-agent exposure. Fix: S-375
+    step 2 (a fresh Chromium per session) and step 3 (sandbox via a
+    Localhost seccomp profile).
+  - **Egress controls.** `Context.route` and the navigation ceiling run in
+    Node and the netguard proxy is opt-in per socket, so native code in
+    the renderer bypasses both and keeps only the L3 except-list (public
+    hosts reachable; see the first bullet and S-376).
+  - **The control API** (`/v1/sessions` create, list, delete; sweeper
+    pass) needs `BROWSER_INTERNAL_TOKEN`. List returns metadata only, not
+    session tokens, so the API cannot read another session's pages; a
+    token holder can open sessions under any agent binding and delete
+    other agents' sessions.
+  - **Step 1 mitigations (S-375):** Chromium gets an allowlisted env (no
+    `BROWSER_INTERNAL_TOKEN`) and a private per-instance HOME/TMPDIR that
+    is wiped on close and on crash. Node, which holds the token, is closed
+    to same-uid processes on three paths: the `node` binary is
+    execute-only, so the process is non-dumpable (its `/proc/<pid>/environ`,
+    memory and fds are unreadable, and it can't be ptraced); it runs with
+    `--disable-sigusr1`, because `kill()` needs only a matching uid and
+    SIGUSR1 would otherwise open an inspector on `127.0.0.1:9229`; and it
+    runs with `--no-global-search-paths`, so module resolution can't fall
+    through to `/tmp/.node_modules` (the chart sets `HOME=/tmp`, which
+    Chromium can write). The service answers 403
+    `local_caller_denied` to any in-pod caller (loopback, the pod's own
+    addresses, or a prefix's network address, i.e. the IPv6 subnet-router
+    anycast) on every route but `/healthz`. Per-session policy is clamped
+    to the CP's bounds (`max_session_minutes` ≤ 240, `idle_timeout_s` ≤
+    86400). The drill checks these in §2b of `bypass_suite.sh`.
+  - **Exec into browser-service hands out the token.** Every
+    `kubectl exec` process starts with the container env, token included.
+    If its first binary is readable (`sh`, `curl`, even `env -u`), it is
+    dumpable, and a same-uid process can read the token from its
+    `/proc/<pid>/environ` (or SIGSTOP it and read at leisure). Exec through
+    the execute-only node instead, which is non-dumpable from the start and
+    passes on only PATH. This is `BSVC_EXEC` in
+    `scripts/security-drills/lib.sh`, which the drill uses for every exec
+    there:
+    `kubectl exec ... -c browser-service -- node --disable-sigusr1 -e '<BSVC_EXEC script>' sh -c '...'`.
+    Or debug from an ephemeral container (`kubectl debug --target`), which
+    has its own env.
+  - **Still open after step 1:** Node trusts what the Chromium browser process
+    sends over the CDP pipe, so a renderer that takes over the browser
+    process can attack Playwright's protocol handling. Step 3 (the
+    sandbox) closes both, and token custody (step 4) removes the token.
+
+  PSA restricted, dropped capabilities, a read-only root filesystem and
+  the L3 except-list limit the blast radius to the browser zone. MEDIUM,
+  tracked in S-375 (steps 2 and 3 above; token custody in step 4).
 - **Prompt injection** cannot be fully eliminated with LLMs; mitigations reduce
   blast radius (least privilege, egress controls, audit) but a determined
   attacker with a permitted tool could still cause harm within that scope.
