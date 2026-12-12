@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/config"
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
@@ -73,7 +74,15 @@ func (r *BrowserStatusReader) SquadBrowserStates(ctx context.Context, squadID st
 type crBrowserStatus struct {
 	Phase  string `json:"phase"`
 	Reason string `json:"reason"`
+	// ObservedAt is when the operator last confirmed the state. It
+	// refreshes it at least every minute while a browser exists.
+	ObservedAt *time.Time `json:"observedAt"`
 }
+
+// browserStatusMaxAge is how old status.browser may be before the CP stops
+// trusting it: a stopped operator must not leave a confident "online"
+// (S-375, Sherlock's review). Twice the operator's refresh plus slack.
+const browserStatusMaxAge = 3 * time.Minute
 
 // agentBrowserList is the slice of an AgentList the reader needs.
 type agentBrowserList struct {
@@ -95,26 +104,31 @@ func browserStatesFromAgentList(body io.Reader) (map[string]domain.AgentBrowser,
 	if err := json.NewDecoder(io.LimitReader(body, 16<<20)).Decode(&list); err != nil {
 		return nil, fmt.Errorf("browser status: decode agent list: %w", err)
 	}
+	now := time.Now()
 	out := make(map[string]domain.AgentBrowser, len(list.Items))
 	for _, item := range list.Items {
 		agentID := item.Metadata.Labels[LabelAgentID]
 		if agentID == "" {
 			continue
 		}
-		out[agentID] = browserStateFromCR(item.Spec.Browser != nil, item.Status.Browser)
+		out[agentID] = browserStateFromCR(item.Spec.Browser != nil, item.Status.Browser, now)
 	}
 	return out, nil
 }
 
 // browserStateFromCR maps the CR to an API state. No spec.browser means
 // the agent has no browser pod, whatever stale status remains. A request
-// the operator has not reported on yet is starting.
-func browserStateFromCR(requested bool, status *crBrowserStatus) domain.AgentBrowser {
+// the operator has not reported on yet, or not for browserStatusMaxAge, is
+// starting.
+func browserStateFromCR(requested bool, status *crBrowserStatus, now time.Time) domain.AgentBrowser {
 	if !requested {
 		return domain.AgentBrowser{State: domain.AgentBrowserStateNone}
 	}
 	if status == nil {
 		return domain.AgentBrowser{State: domain.AgentBrowserStateStarting}
+	}
+	if status.ObservedAt == nil || now.Sub(*status.ObservedAt) > browserStatusMaxAge {
+		return domain.AgentBrowser{State: domain.AgentBrowserStateStarting, Reason: "unknown"}
 	}
 	state := domain.AgentBrowserStateStarting
 	switch strings.ToLower(strings.TrimSpace(status.Phase)) {
