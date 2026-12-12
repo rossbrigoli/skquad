@@ -189,8 +189,9 @@ const (
 type AgentBrowserStatus struct {
 	// Phase is one of the BrowserPhase* constants.
 	Phase string `json:"phase,omitempty"`
-	// Reason is a short machine-readable cause for Starting or Error,
-	// for example QuotaExceeded or ImagePullBackOff.
+	// Reason is a short machine-readable cause for Starting or Error: one
+	// of quota, image, crashloop, config or unknown
+	// (docs/browser-per-agent.md §2). The CP maps any other value to unknown.
 	Reason string `json:"reason,omitempty"`
 	// Ready is true when the browser Deployment has a ready replica.
 	Ready bool `json:"ready,omitempty"`
