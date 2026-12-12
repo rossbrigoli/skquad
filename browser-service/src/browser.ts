@@ -160,7 +160,15 @@ export class PlaywrightBrowserInstance implements BrowserInstance {
 
   async launch(): Promise<void> {
     const { chromium } = await import('playwright-core');
-    const dir = fs.mkdtempSync(path.join(instanceRoot(), 'inst-'));
+    const root = instanceRoot();
+    let dir: string;
+    try {
+      dir = fs.mkdtempSync(path.join(root, 'inst-'));
+    } catch (err) {
+      const why = (err as Error)?.message ?? String(err);
+      const src = process.env.BROWSER_INSTANCE_ROOT ? 'BROWSER_INSTANCE_ROOT' : 'the OS temp dir';
+      throw new Error(`cannot create a Chromium instance dir under ${root} (${src}): ${why}`);
+    }
     this.instanceDir = dir;
     try {
       this.browser = await chromium.launch(
@@ -174,6 +182,8 @@ export class PlaywrightBrowserInstance implements BrowserInstance {
     this.browser.on('disconnected', () => {
       this.browser = null;
       // Crash or kill: wipe the instance's files too, not only on close().
+      // On a normal close() this also fires, so the dir may be removed twice;
+      // removeInstanceDir uses force: true, so the second call is a no-op.
       if (this.instanceDir === dir) this.instanceDir = null;
       removeInstanceDir(dir);
     });

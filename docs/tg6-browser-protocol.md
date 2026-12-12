@@ -88,9 +88,12 @@ Errors (JSON-RPC level, not tool results):
   (non-full-page); still larger → error `ceiling_exceeded`.
 - **Session isolation:** one Chromium instance + one BrowserContext per
   session; destroyed on close/idle/reap. No profile persistence.
-- **Process isolation:** warm pool hands out instances EXCLUSIVELY; two
-  sessions never share a Chromium process. Pool size configurable
-  (`POOL_SIZE`, default 4; each instance ≈ 150–300 MB).
+- **Process isolation:** the pool hands out instances EXCLUSIVELY and each
+  instance serves ONE session: when the session ends it is closed, never
+  reused (S-375 step 2). Two sessions, concurrent or consecutive, never
+  share a Chromium process. Pool size configurable (`POOL_SIZE`, default
+  4; each instance ≈ 150–300 MB); `BROWSER_POOL_WARM` (default 1) fresh
+  instances are launched ahead so a new session doesn't wait for a launch.
 
 ## 5. Egress proxy (browser-proxy sidecar, Go)
 

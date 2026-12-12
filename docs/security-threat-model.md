@@ -395,19 +395,20 @@
   its env (secretRef). Strict gateway-custody says data-plane pods hold no
   tokens; the browser zone is currently classified as trusted infra.
   **Custody ruling pending** (TG-9 drill finding 3, MEDIUM).
-- **Chromium runs without its sandbox, in a shared pool.** Playwright
-  launches Chromium with `--no-sandbox` (confirmed on the lab 2026-12-12),
-  and browser instances are pooled across agents (a fresh context per
-  session). A renderer exploit therefore runs as the pod's uid 1000 with
-  no further OS boundary. What it can and cannot reach:
-  - **Other agents' sessions.** A pool instance is exclusive while a
-    session holds it, but it goes back to the pool afterwards, so a
-    compromise can persist into a later agent's session on the same
-    Chromium. Concurrent sessions run in other Chromium processes with
-    the same uid, so the renderer can read or ptrace those too (node
-    `ptrace_scope=0`). This is the main cross-agent exposure. Fix: S-375
-    step 2 (a fresh Chromium per session) and step 3 (sandbox via a
-    Localhost seccomp profile).
+- **Chromium runs without its sandbox.** Playwright launches Chromium with
+  `--no-sandbox` (confirmed on the lab 2026-12-12). A renderer exploit
+  therefore runs as the pod's uid 1000 with no further OS boundary. What
+  it can and cannot reach:
+  - **Other agents' sessions.** Since S-375 step 2 each Chromium instance
+    serves one session and is closed when it ends, so a compromise no
+    longer persists into a later agent's session. Its files go with it:
+    the per-instance HOME/TMPDIR is wiped, and shared memory lives there
+    too (Playwright passes `--disable-dev-shm-usage`, so nothing is
+    written to `/dev/shm`; checked on the image). Still open: sessions
+    running at the same time are separate Chromium processes with the
+    same uid, so a renderer can read or ptrace another agent's live
+    browser (node `ptrace_scope=0`). This is the remaining cross-agent
+    exposure. Fix: S-375 step 3 (sandbox via a Localhost seccomp profile).
   - **Egress controls.** `Context.route` and the navigation ceiling run in
     Node and the netguard proxy is opt-in per socket, so native code in
     the renderer bypasses both and keeps only the L3 except-list (public

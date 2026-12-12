@@ -64,6 +64,17 @@ RUN usermod -u 1000 pwuser && groupmod -g 1000 pwuser || true \
 RUN node_bin="$(readlink -f "$(command -v node)")" \
     && chown root:root "$node_bin" && chmod 0111 "$node_bin" \
     && ls -l "$node_bin"
+
+# S-375 step 2: tini as PID 1 reaps orphaned Chromium processes (Node is
+# not an init) and forwards SIGTERM to Node, which then closes every
+# Chromium and exits instead of sitting out the grace period. tini holds
+# the container env (BROWSER_INTERNAL_TOKEN included) for the pod's
+# lifetime, so it gets the same execute-only treatment as node.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tini \
+    && rm -rf /var/lib/apt/lists/* \
+    && chown root:root /usr/bin/tini && chmod 0111 /usr/bin/tini \
+    && ls -l /usr/bin/tini
 USER pwuser
 
 EXPOSE 8090
@@ -75,6 +86,7 @@ EXPOSE 8090
 #   which puts /tmp/.node_modules and /tmp/.node_libraries on Node's global
 #   search path, and /tmp is writable by Chromium. --no-global-search-paths
 #   drops those (and NODE_PATH).
-# node is exec'd directly (no env/sh wrapper): a readable wrapper binary
-# would be dumpable, with the token in its environ, until it exec'd node.
-ENTRYPOINT ["node", "--disable-sigusr1", "--no-global-search-paths", "dist/src/server.js"]
+# No env/sh wrapper anywhere in the chain: a readable wrapper binary would
+# be dumpable, with the token in its environ, until it exec'd the next one.
+# tini and node are both execute-only.
+ENTRYPOINT ["/usr/bin/tini", "--", "node", "--disable-sigusr1", "--no-global-search-paths", "dist/src/server.js"]

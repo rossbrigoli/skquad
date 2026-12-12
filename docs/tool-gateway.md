@@ -411,7 +411,9 @@ Full rationale in ADR-0014. Summary:
 - **Multi-tenant concurrency (Ross Q1, 2026-10-06):** agents never share a
   browser *process*. The service maintains a **warm pool of browser
   instances**; each session binds one instance exclusively (one context per
-  instance) → process-level isolation between agents. A crash/exploit kills
+  instance) → process-level isolation between agents. Since S-375 step 2 an
+  instance is closed when its session ends, never handed to a later
+  session. A crash/exploit kills
   only that agent's session (retryable error), not co-residents. Capacity:
   headless Chromium ≈ 150–300 MB/instance → ~20 concurrent sessions per
   8 GB worker. Enforcement: `max_sessions_per_agent: 1`, global instance cap,

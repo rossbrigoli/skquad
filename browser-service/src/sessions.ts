@@ -4,7 +4,8 @@
  * A session is immutably bound to (agent_id, task_id, resource_id), owns
  * EXACTLY ONE Chromium instance + ONE BrowserContext (destroyed on
  * close/idle/reap, no profile persistence), and carries the enforcement
- * policy. The Context.route(doublestar-all) wiring lives here — this is the security
+ * policy. The instance is fresh and is retired with the session; no other
+ * session ever uses it (S-375 step 2). The Context.route(doublestar-all) wiring lives here — this is the security
  * core: every request the page makes (top-level, subresources, fetch/XHR,
  * WebSocket) is checked against the session policy before it may leave.
  */
@@ -64,7 +65,7 @@ export class SessionStore {
     try {
       context = await instance.newContext();
     } catch (err) {
-      this.pool.release(instance);
+      this.pool.retire(instance);
       throw err;
     }
 
@@ -135,7 +136,7 @@ export class SessionStore {
     return true;
   }
 
-  /** Close a session: destroy context + release the instance back to the pool. */
+  /** Close a session: destroy its context and retire its instance. */
   async closeSession(session: Session): Promise<void> {
     if (session.closed) return;
     session.closed = true;
@@ -146,10 +147,10 @@ export class SessionStore {
     } catch {
       /* context may already be gone (crash) */
     }
-    if (session.instance.isAlive()) {
-      this.pool.release(session.instance);
-    }
-    // Crashed instances are not returned to the pool.
+    // Healthy or crashed, the instance is closed and its slot freed. (Before
+    // S-375 step 2 a crashed instance was never released, so each crash
+    // leaked a pool slot until the pod restarted.)
+    this.pool.retire(session.instance);
   }
 
   /**

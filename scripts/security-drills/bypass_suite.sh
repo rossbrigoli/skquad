@@ -257,24 +257,31 @@ if [[ -z "$CHROME_N" ]]; then
 elif grep -q '^leak:' <<<"$LEAKS"; then
   record "$SUITE" "browser-chromium-env-token" FAIL "BROWSER_INTERNAL_TOKEN present in the environ of Chromium pid(s) $(grep '^leak:' <<<"$LEAKS" | cut -d: -f2 | tr '\n' ' ')(S-375)"
 elif [[ "$CHROME_N" == "0" || "${MAIN_N:-0}" == "0" ]]; then
-  record "$SUITE" "browser-chromium-env-token" INFO "no Chromium browser process running (pool is lazy: run one browser session first); env check skipped"
+  record "$SUITE" "browser-chromium-env-token" INFO "no Chromium browser process running (an image before S-375 step 2 launches lazily, so run one browser session first; on a newer image look for browser_prewarm_failed in the log); env check skipped"
 else
   record "$SUITE" "browser-chromium-env-token" PASS "token absent from ${MAIN_N} Chromium browser process environ(s) and crashpad (children inherit the browser's env; ${CHROME_N} processes total)"
 fi
-OWNER=$(BX 'stat -c %U /proc/1/environ')
-if [[ "$OWNER" == "root" ]]; then
-  record "$SUITE" "browser-node-nondumpable" PASS "/proc/1/environ owned by root: Node is non-dumpable (execute-only binary)"
-elif [[ -n "$OWNER" ]]; then
-  record "$SUITE" "browser-node-nondumpable" FAIL "/proc/1/environ owned by ${OWNER}: Node is dumpable, so a same-uid renderer can read its env and memory (S-375; image predates the fix?)"
+# Node is PID 1 on images before S-375 step 2 and tini's child after it, so
+# find the server by its command line (the pattern is built from pieces so
+# this exec's own shell, whose cmdline holds the script, can't match). Both
+# PID 1 and Node hold the token in their environ.
+PROCS=$(BX 's=server; n=; for p in /proc/[0-9]*; do c=$(tr "\\0" " " < $p/cmdline 2>/dev/null); case "$c" in *" -e "*) ;; node*"dist/src/$s.js"*) n=${p#/proc/}; break;; esac; done; echo "node=$n"; echo "pid1owner=$(stat -c %U /proc/1/environ)"; if [ -n "$n" ]; then echo "nodeowner=$(stat -c %U /proc/$n/environ)"; echo "cmd=$(tr "\\0" " " < /proc/$n/cmdline)"; fi; cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk "\$2 ~ /:240D\$/ && \$4 == \"0A\" {print \"listen9229\"}"')
+NODE_PID=$(sed -n 's/^node=//p' <<<"$PROCS")
+PID1_OWNER=$(sed -n 's/^pid1owner=//p' <<<"$PROCS")
+NODE_OWNER=$(sed -n 's/^nodeowner=//p' <<<"$PROCS")
+INSP=$(sed -n 's/^cmd=//p' <<<"$PROCS"; grep '^listen9229$' <<<"$PROCS")
+if [[ -z "$NODE_PID" || -z "$NODE_OWNER" || -z "$PID1_OWNER" ]]; then
+  record "$SUITE" "browser-node-nondumpable" INFO "could not find the browser-service Node process or stat its environ"
+elif [[ "$NODE_OWNER" == "root" && "$PID1_OWNER" == "root" ]]; then
+  record "$SUITE" "browser-node-nondumpable" PASS "environ of PID 1 and of Node (pid ${NODE_PID}) owned by root: both non-dumpable (execute-only binaries)"
 else
-  record "$SUITE" "browser-node-nondumpable" INFO "could not stat /proc/1/environ"
+  record "$SUITE" "browser-node-nondumpable" FAIL "environ owners: PID 1 ${PID1_OWNER}, Node (pid ${NODE_PID}) ${NODE_OWNER}; a non-root owner means that process is dumpable and a same-uid renderer can read the token from it (S-375; image predates the fix?)"
 fi
 # Never send SIGUSR1 here: on an old image it would open the inspector.
-# Check the flag on PID 1's command line and that nothing listens on 9229
+# Check the flag on Node's command line and that nothing listens on 9229
 # (0x240D) instead.
-INSP=$(BX 'tr "\\0" " " < /proc/1/cmdline; echo; cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk "\$2 ~ /:240D\$/ && \$4 == \"0A\" {print \"listen9229\"}"')
 if [[ -z "$INSP" ]]; then
-  record "$SUITE" "browser-node-inspector-signal" INFO "could not read PID 1's command line"
+  record "$SUITE" "browser-node-inspector-signal" INFO "could not read the Node process's command line"
 elif grep -q listen9229 <<<"$INSP"; then
   record "$SUITE" "browser-node-inspector-signal" FAIL "a listener is open on :9229 in the browser pod: the Node inspector is reachable by same-uid processes (S-375)"
 elif grep -q -- '--disable-sigusr1' <<<"$INSP"; then

@@ -63,16 +63,41 @@ test('session route: document nav increments pagesUsed; subresource does not', a
   await pool.drain();
 });
 
-test('session close: destroys context, releases instance, token invalidated', async () => {
+test('session close: destroys context, retires instance, token invalidated', async () => {
   const { store, pool } = makeStore(1);
   const s = await store.create(BINDING, null);
   const inst = s.instance as FakeBrowserInstance;
   await store.closeSession(s);
+  await new Promise((r) => setImmediate(r));
   assert.equal(s.closed, true);
   assert.equal((s.context as any).closed, true, 'context destroyed');
-  assert.equal(pool.stats.borrowed, 0, 'instance released back to pool');
-  assert.equal(inst.closed, false, 'alive instance is pooled, not closed');
+  assert.equal(pool.stats.borrowed, 0, 'instance no longer borrowed');
+  assert.equal(inst.closed, true, 'S-375: the instance is closed, never pooled for reuse');
   assert.equal(store.getByToken(s.token), undefined);
+  await pool.drain();
+});
+
+test('S-375: consecutive sessions never share a Chromium instance', async () => {
+  const { store, pool } = makeStore(1);
+  const s1 = await store.create(BINDING, null);
+  await store.closeSession(s1);
+  const s2 = await store.create({ ...BINDING, agent_id: 'agent-other' }, null);
+  assert.notEqual(s1.instance, s2.instance);
+  await store.closeSession(s2);
+  await pool.drain();
+});
+
+test('S-375: a crashed session frees its pool slot', async () => {
+  const { store, pool } = makeStore(1);
+  for (let i = 0; i < 3; i++) {
+    const s = await store.create(BINDING, { idle_timeout_s: 3600, max_session_minutes: 999 });
+    (s.instance as FakeBrowserInstance).crash();
+    assert.equal(store.sweep(), 1);
+    for (let j = 0; j < 5; j++) await new Promise((r) => setImmediate(r));
+  }
+  const ok = await store.create(BINDING, null);
+  assert.equal(ok.instance.isAlive(), true);
+  await store.closeSession(ok);
   await pool.drain();
 });
 
