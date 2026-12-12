@@ -42,7 +42,6 @@ see [deploy verification](deploy-verification.md) and `scripts/deploycheck.sh`
 | Terminal service | `go vet` and `go test` in `terminal-service/`, coverage gate 68% |
 | Browser proxy | `go vet` and `go test` in `browser-proxy/`, coverage gate 74% |
 | Browser service | `npm ci`, TypeScript build and `node --test` in `browser-service/` |
-| Gitops service | `go vet` and `go test` in `gitops-service/` (retired component, kept as a reference) |
 | K8s MCP server | `go vet` and `go test` in `k8s-mcp/`, coverage gate 70%, image build |
 | Operator | `go vet` and `go test` in `operator/`, coverage gate 78% |
 | Agent runtime | installs the Python package, runs the tests with coverage (gate 80%), and compiles runtime/test modules |
