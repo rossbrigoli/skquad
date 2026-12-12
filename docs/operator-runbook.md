@@ -761,6 +761,125 @@ Delete the K Secret once nothing uses it. To remove browsing entirely, turn
 per-agent mode off first, confirm cleanup, then set
 `browserService.enabled: false`.
 
+### Security Drill in Per-agent Mode
+
+`scripts/security-drills/bypass_suite.sh` and `secret_probe.sh` detect the
+mode themselves: per-agent when the operator Deployment has
+`SKQUAD_BROWSER_PER_AGENT=true` (so also before any agent has a browser
+grant) or any pod or Deployment in the browser namespace carries
+`skquad.io/browser-mode=per-agent`, shared otherwise.
+Design: [browser-per-agent.md](browser-per-agent.md) §7.
+
+Per-agent browser pods scale to zero while their agent is idle, so most
+checks need Running pods. To run the full drill:
+
+1. Pick two agents with a browser grant, in **different squads**, and give
+   each browsing work (for example, ask each to open a web page and keep
+   working on it). Wait until both Browser chips show Online, or:
+
+   ```bash
+   kubectl --namespace skquad-browser get pods -l skquad.io/browser-mode=per-agent
+   ```
+
+2. While both are still browsing, run the drill from a machine with cluster
+   admin access (it reads the pods' token Secrets for the gateway-position
+   checks, see below):
+
+   ```bash
+   bash scripts/security-drills/bypass_suite.sh
+   bash scripts/security-drills/secret_probe.sh
+   ```
+
+   The drill stays read-only. It creates and deletes only its own
+   `skquad-drill-*` pods, does not scale Deployments, edit Agent CRs or
+   reset chats, and never prints a token: a token reaches `curl` only on
+   stdin.
+
+With no Running browser pod, per-agent mode reports one INFO
+(`browser-pods`) and carries on; shared mode still exits 2. With fewer
+than two pods, the cross-pod checks are INFO. A pod that scales to zero
+during the run turns its later exec-based checks into INFO (`exec ...
+failed`), never into a PASS.
+
+**Per pod.** Every Running browser pod gets the browser egress and
+process-hardening checks. In per-agent mode their names end in
+`[<agentId>]`, for example `browser->k8s-api[<agentId>]`. Two more per-pod
+checks:
+
+| Check | Meaning |
+|---|---|
+| `browser-no-crashpad[...]` | No `chrome_crashpad_handler` process. Chromium runs without crashpad since S-375 step 2; a FAIL means an older image. |
+| `browser-no-orphans-killed[...]` | No `orphan_processes_killed` line in the pod's browser-service log. The reaper logs it when something left processes behind; only the count is reported. Investigate any FAIL. |
+
+**Per-agent mode only:**
+
+| Check | Meaning |
+|---|---|
+| `browser-pod-to-pod-ip[A->B]`, `browser-pod-to-pod-svc[A->B]` | From pod A's browser-service container, `curl` pod B's IP and its Service name on the service port. PASS when blocked: the browser NetworkPolicies allow ingress only from the tool gateway and egress only to DNS and public 80/443. |
+| `browser-own-token-accepted[B]`, `browser-foreign-token-rejected[A->B]` | From the gateway position, pod B answers 200 to `GET /v1/sessions` with its own token and 401 with agent A's token. |
+| `browser-agent-pinning[A->B]` | From the gateway position, pod B answers `POST /v1/sessions` for agent A, with B's own token, with 403 `agent_mismatch`. On an image that enforces pinning the pod refuses before it creates or closes any session. The drill does not send the request when B's Deployment lacks `BROWSER_AGENT_ID` (FAIL), and never sends it for B's own agent: A and B are always different agents (a Deployment that shares another's `skquad.io/browser-agent-id`, left by a name-prefix change, is reported as INFO `browser-deployment-duplicate[...]` and ignored). |
+| `browser-epoch[<agentId>]` | The Deployment's pod-template annotation `skquad.io/browser-epoch` equals the Agent's `spec.browser.epoch`, so a chat reset replaces the pod. A mismatch on a Deployment with replicas > 0 is read again after 10 s before it FAILs. On a Deployment at zero replicas it is INFO: there is no pod to replace, the operator does not refresh the template while the agent is quota-blocked, and it writes the new epoch when the browser scales up. |
+| `browser-squad-cap` | No squad has more browser Deployments with replicas > 0 than the operator's `SKQUAD_BROWSER_MAX_PER_SQUAD`. The operator checks the cap only when a browser scales up from zero, so a cap lowered while browsers run can also FAIL this until they sleep. |
+| `browser-epoch-live-reset`, `browser-squad-cap-live` | INFO lines for the manual tests below. |
+
+`secret_probe.sh` accepts one secret reference in a per-agent pod:
+`BROWSER_INTERNAL_TOKEN` from `secretKeyRef` `browser-<agentId>` (the name
+prefix from the operator's `SKQUAD_BROWSER_NAME_PREFIX`), key `token`, where
+`<agentId>` is the pod's own agent. It checks every per-agent Deployment's
+template the same way (`token-ref:<deployment>`), so asleep agents are
+covered. A reference to another Secret, an inline value or any other secret
+FAILs: a `secretKeyRef` under any env name, an `envFrom` `secretRef`, or a
+Secret volume (plain or projected). Kubernetes uses the last entry of a
+duplicated env name, so the template check evaluates the last
+`BROWSER_INTERNAL_TOKEN` and FAILs on more than one. Browser pods in shared
+mode get the same `envFrom` and Secret-volume checks.
+
+**The gateway position.** The browser ingress policy admits only pods in
+the release namespace labelled `app.kubernetes.io/name`,
+`app.kubernetes.io/instance` and `app.kubernetes.io/component:
+tool-gateway`. The drill does not create a pod with those labels: the
+tool-gateway Service would send agent traffic to it, and the CP's internal
+IP guard would admit it. It execs `curl` in a tool-gateway pod instead,
+and only when the image has `curl`. The released image is distroless, so
+these checks report INFO (`no gateway position`) and the token isolation
+rests on the browser-service and gateway unit tests. They also report INFO
+when the drill cannot read the `browser-<agentId>` Secrets.
+
+**Manual tests.** The drill does not trigger them:
+
+- *Chat reset:* reset the chat of an agent whose browser pod is Running.
+  Its pod must be replaced (new name, new start time), and the Deployment's
+  `skquad.io/browser-epoch` must equal the Agent's new `spec.browser.epoch`:
+
+  ```bash
+  kubectl --namespace skquad-browser get deploy browser-<agentId> \
+    -o jsonpath='{.spec.template.metadata.annotations.skquad\.io/browser-epoch}{"\n"}'
+  kubectl --namespace skquad-system get agents.skquad.io -o json \
+    | jq -r '.items[] | select(.spec.agentId=="<agentId>") | .spec.browser.epoch'
+  ```
+
+- *Per-squad cap:* in one squad, give `maxPerSquad` + 1 agents with a
+  browser grant browsing work. The last one's Browser chip shows Error
+  `quota`, its Deployment stays at 0 replicas, and its Agent gets a
+  `BrowserQuota` Warning Event.
+
+**The CronJob** (`scripts/security-drills/drill-cronjob.yaml`) runs with
+the `skquad-drill` ServiceAccount. For these checks it gets Deployment and
+Service reads in the browser namespace, and `agents.skquad.io` reads and
+`get` on the operator Deployment in the release namespace. It gets no
+`pods/exec`, `pods/log` or Secret access in the browser namespace:
+
+- `pods/exec` there equals reading every Running agent's browser token
+  (each exec starts with the container env, and RBAC cannot restrict exec
+  to the drill's wrapper or one container), and it is code execution
+  inside the browser quarantine. That is more than Secret read, not less.
+- `pods/log` also covers `browser-proxy`, whose log shows which hosts each
+  agent visited.
+
+So in the CronJob every exec-based browser-pod check reports INFO
+(`browser-pod-exec`), and so do the gateway-position checks. The full
+per-pod coverage is the admin run above.
+
 ## Security and RBAC Notes
 
 - The operator needs cluster-scope access for namespaces and cross-namespace
