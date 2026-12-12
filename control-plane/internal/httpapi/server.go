@@ -1822,6 +1822,10 @@ func (s *Server) createRegistryResource(w http.ResponseWriter, r *http.Request) 
 	if !validateName(w, req.Name) {
 		return
 	}
+	// S-381: the CP writes auth_ref for the types it resolves.
+	if rejectClientAuthRefOnCreate(w, typ, req.AuthRef) {
+		return
+	}
 	if !validateCreateResourceShape(w, typ, &req) {
 		return
 	}
@@ -1912,8 +1916,10 @@ func (s *Server) resolveBYOAuthForCreate(w http.ResponseWriter, typ domain.Resou
 		return s.resolvePlainBYOAuthForCreate(w, typ, req)
 	case browserResource:
 		return s.resolveBrowserBYOAuthForCreate(w, req)
+	case typ == domain.ResSSH:
+		return s.resolveSSHBYOAuthForCreate(w, req)
 	case !isEmptyJSONObject(req.Auth):
-		writeError(w, http.StatusBadRequest, "bad_request", "auth payload is only valid for rest, git and mcp resources")
+		writeError(w, http.StatusBadRequest, "bad_request", authPayloadTypesMsg)
 		return nil, false
 	}
 	return nil, true
@@ -2160,6 +2166,10 @@ func (s *Server) updateRegistryResource(w http.ResponseWriter, r *http.Request) 
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	// S-381: auth_ref may be cleared or echoed, never repointed.
+	if rejectClientAuthRefOnUpdate(w, resource, req.AuthRef) {
+		return
+	}
 	if !applyUpdateScalarFields(w, resource, &req) {
 		return
 	}
@@ -2217,8 +2227,11 @@ func (s *Server) validateAndRotateUpdateAuth(
 	eff updateEffective,
 	req *updateRegistryResourceReq,
 ) bool {
-	if req.Auth != nil && resource.Type != domain.ResRest && resource.Type != domain.ResGit && resource.Type != domain.ResMCP {
-		writeError(w, http.StatusBadRequest, "bad_request", "auth payload is only valid for rest, git and mcp resources")
+	if req.Auth != nil && resource.Type != domain.ResRest && resource.Type != domain.ResGit && resource.Type != domain.ResMCP && resource.Type != domain.ResSSH {
+		writeError(w, http.StatusBadRequest, "bad_request", authPayloadTypesMsg)
+		return false
+	}
+	if resource.Type == domain.ResSSH && !s.rotateSSHCredential(w, r, resource, eff.config, req.Auth) {
 		return false
 	}
 	if resource.Type == domain.ResRest && req.Auth != nil && !s.rotateRestCredential(w, r, resource, eff.config, *req.Auth) {
@@ -2276,7 +2289,7 @@ func applyUpdateScalarFields(w http.ResponseWriter, resource *domain.RegistryRes
 		resource.Endpoint = *req.Endpoint
 	}
 	if req.AuthRef != nil {
-		resource.AuthRef = *req.AuthRef
+		resource.AuthRef = updatedAuthRef(resource, *req.AuthRef)
 	}
 	if req.Manifest != nil {
 		resource.Manifest = *req.Manifest

@@ -1748,3 +1748,23 @@
 - **Decision (Ross, 2026-12-12):** one browser pod per agent with a browser grant, created by the operator; the agent page shows whether the agent has a browser and whether it is online. #427 ships as the interim hardening of the shared service; its code becomes the single-tenant browser in each agent's pod.
 - `npm test`: 88/88.
 - **Next:** CI, Sherlock to review, merge and pin `browserService`; this PR now has a chart change (probes), which works with the deployed image. Groot re-runs the drill with a browser session open. Per-agent browser pods: design (`docs/browser-per-agent.md`) to Sherlock, then implementation behind a chart flag that defaults off. Then step 3 (sandbox via a Localhost seccomp profile), which needs a node-level file and goes to Ross as a proposal first.
+
+## 2026-12-12 23:15 ACST — S-381: the CP resolves only its own managed auth_ref (Claude Code)
+
+- **Why:** found in the S-375 per-agent browser design review and confirmed by Sherlock. A platform admin could point any rest/git/mcp/ssh resource's `auth_ref` at any Secret in the release namespace. The CP served that Secret to the gateway, and the gateway sent it to the resource's URL. The per-agent browser key K would have been exposed this way. Sherlock's condition: this lands before per-agent browser mode is enabled.
+- **Change (`control-plane/internal/httpapi/auth_ref_guard.go`):**
+  - resolve time: `/internal/v1/credentials` and MCP drift enumeration read the Secret only when `auth_ref` equals the managed ref for that exact resource (`custodySecretName`). Anything else gives 404, audited as `auth_ref_unmanaged`;
+  - create: a client-supplied `auth_ref` for rest/git/mcp/ssh is rejected with 400 `auth_ref_not_allowed`, before shape validation. The credential goes in `auth` and the CP writes the ref;
+  - update: `auth_ref` may be empty or unchanged, never a new value;
+  - startup: the CP logs every existing row whose ref is not the managed one (ids only).
+- **Web:** the generic registry modal (used for MCP servers) shows `auth_ref` read-only for these types and no longer sends it.
+- **Tests:** `auth_ref_guard_test.go` (create, update, resolve, cross-resource ref, startup warning). Two `rest_credentials_test.go` tests that seeded hand-set refs through the API now seed through the store. Panel tests updated (15 pass). Full CP suite passes against Postgres.
+- **Docs:** threat model T15; resource-registry §7.
+- **Live impact:** a row with a hand-set ref loses its credential until an admin re-enters it through `auth`. Groot is checking the k3s test cluster for such rows.
+- **Live data (Groot, k3s test cluster, read-only):** all 7 rows with an `auth_ref` (git 2, mcp 2, rest 3) already hold their own managed ref, so none lose their credential.
+- **Adversarial review (2 agents: review + verify; 4 of 4 findings confirmed), all fixed:**
+  - MEDIUM: `clearResourceSecret` (rest delete, `auth_kind=none`) still deleted whatever Secret a `k8s://` ref named. It now deletes only the managed Secret and only unlinks any other ref.
+  - MEDIUM: ssh was in the managed set, but nothing wrote an ssh managed ref: create and update rejected `auth` for ssh, so static_key resources had no way to set a resource-level key (the SSH panel's key field already got a 400). `auth` with `{private_key_pem}` (kind `ssh_key`) is now accepted for `auth_mode=static_key` on create and update (`ssh_credentials.go`); CA mode rejects `auth`, and switching to CA drops the managed key.
+  - LOW: an `auth_ref` echo padded with whitespace was stored raw and broke the exact match; the update now stores the existing ref or `""`.
+  - LOW (test gap): `mcpStoredTokenFor` now has a test for foreign, other-resource, wrong-prefix and wrong-namespace refs.
+  - Each new test fails with its fix reverted. Full CP suite passes against Postgres; vet and gosec clean.

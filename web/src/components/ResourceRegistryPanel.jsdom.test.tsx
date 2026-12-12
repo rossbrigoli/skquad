@@ -40,7 +40,7 @@ vi.mock("./DeleteResourceButton", () => ({
   },
 }));
 
-import { ResourceRegistryPanel, resourceLabel } from "./ResourceRegistryPanel";
+import { ResourceRegistryPanel, cpManagesAuthRef, resourceLabel } from "./ResourceRegistryPanel";
 
 beforeEach(() => {
   env.items = [];
@@ -57,6 +57,13 @@ describe("resourceLabel", () => {
     expect(resourceLabel("skills")).toBe("skill");
     expect(resourceLabel("knowledge-bases")).toBe("knowledge base");
     expect(resourceLabel("workspaces")).toBe("workspace");
+  });
+});
+
+describe("cpManagesAuthRef", () => {
+  it("covers exactly the types whose credentials the CP holds (S-381)", () => {
+    for (const t of ["apis", "rest", "git", "mcp", "ssh"]) expect(cpManagesAuthRef(t)).toBe(true);
+    for (const t of ["skills", "tools", "knowledge-bases", "project-workspaces"]) expect(cpManagesAuthRef(t)).toBe(false);
   });
 });
 
@@ -157,7 +164,10 @@ describe("ResourceModal create + edit", () => {
     await user.click(screen.getByRole("button", { name: "Edit" }));
     const dialog = screen.getByRole("dialog", { name: /Edit “api-x”/ });
     expect(within(dialog).getByLabelText(/Endpoint/)).toHaveValue("https://e");
-    expect(within(dialog).getByLabelText(/Auth ref/)).toHaveValue("vault/1");
+    // S-381: the CP owns auth_ref for rest — shown, read-only, never sent.
+    const authRef = within(dialog).getByLabelText(/Auth ref/);
+    expect(authRef).toHaveValue("vault/1");
+    expect(authRef).toHaveAttribute("readonly");
     await user.clear(within(dialog).getByLabelText(/Name/));
     await user.type(within(dialog).getByLabelText(/Name/), "api-y");
     await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
@@ -166,11 +176,43 @@ describe("ResourceModal create + edit", () => {
         name: "api-y",
         description: "d",
         endpoint: "https://e",
-        auth_ref: "vault/1",
         manifest: undefined,
         metered: false,
       }),
     );
+  });
+
+  it("edit: a type without managed custody still edits and sends auth_ref", async () => {
+    const user = userEvent.setup();
+    env.items = [{ id: "k1", name: "kb", status: "active", auth_ref: "vault/kb" }];
+    render(<ResourceRegistryPanel resourceType="knowledge-bases" label="Knowledge Bases" isAdmin />);
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const dialog = screen.getByRole("dialog", { name: /Edit “kb”/ });
+    const authRef = within(dialog).getByLabelText(/Auth ref/);
+    expect(authRef).not.toHaveAttribute("readonly");
+    await user.clear(authRef);
+    await user.type(authRef, " vault/kb2 ");
+    await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+    await vi.waitFor(() =>
+      expect(env.apiPatch).toHaveBeenCalledWith(
+        "/registry/knowledge-bases/k1",
+        "tok",
+        expect.objectContaining({ auth_ref: "vault/kb2" }),
+      ),
+    );
+  });
+
+  it("create mcp: auth_ref is read-only and omitted from the body", async () => {
+    const user = userEvent.setup();
+    env.items = [{ id: "m1", name: "m", status: "active" }];
+    render(<ResourceRegistryPanel resourceType="mcp" label="MCP servers" isAdmin />);
+    await user.click(screen.getByRole("button", { name: /\+ Register/ }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByLabelText(/Auth ref/)).toHaveAttribute("readonly");
+    await user.type(within(dialog).getByLabelText(/Name/), "srv");
+    await user.click(within(dialog).getByRole("button", { name: "Register" }));
+    await vi.waitFor(() => expect(env.apiPost).toHaveBeenCalled());
+    expect(env.apiPost.mock.calls[0][2]).not.toHaveProperty("auth_ref");
   });
 
   it("metering toggle: price box appears only when metered and posts the price", async () => {

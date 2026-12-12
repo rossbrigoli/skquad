@@ -250,17 +250,16 @@ func (s *Server) setResourceSecret(ctx context.Context, resource *domain.Registr
 	return nil
 }
 
-// clearResourceSecret deletes the managed Secret behind a managed
-// auth_ref and blanks the ref. Operator-provided (non-managed) refs
-// are only unlinked, never deleted.
+// clearResourceSecret deletes the resource's own managed Secret and
+// blanks the ref. S-381: any other ref (operator-provided, legacy, or
+// pointing at a foreign Secret) is only unlinked, never deleted.
 func (s *Server) clearResourceSecret(ctx context.Context, resource *domain.RegistryResource) {
 	if resource.AuthRef == "" {
 		return
 	}
-	if s.resourceSecrets != nil && kube.IsManagedRef(resource.AuthRef) {
-		name := resource.AuthRef[strings.LastIndex(resource.AuthRef, "/")+1:]
+	if name, ok := managedSecretNameFor(s.resourceSecrets, resource); ok {
 		if err := s.resourceSecrets.DeleteResourceSecret(ctx, name); err != nil {
-			log.Printf("rest resource %s: delete managed secret: %v", resource.ID, err)
+			log.Printf("%s resource %s: delete managed secret: %v", resource.Type, resource.ID, err)
 		}
 	}
 	resource.AuthRef = ""
@@ -354,7 +353,13 @@ func (s *Server) internalCredentials(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", noResourceAuthMsg)
 		return
 	}
-	name := resource.AuthRef[strings.LastIndex(resource.AuthRef, "/")+1:]
+	// S-381: only the resource's own managed Secret, never another one.
+	name, ok := managedSecretNameFor(s.resourceSecrets, resource)
+	if !ok {
+		a.deny("auth_ref_unmanaged")
+		writeError(w, http.StatusNotFound, "not_found", noResourceAuthMsg)
+		return
+	}
 	fields, err := s.resourceSecrets.GetResourceSecret(r.Context(), name)
 	if err != nil || len(fields) == 0 {
 		a.outcome("unavailable", "secret_unreadable")
