@@ -237,6 +237,10 @@ type Server struct {
 	// gateway-facing /internal/v1 routes. nil ⇒ guard off (K8s disabled
 	// or explicitly disabled; logged loudly at startup).
 	internalGuard *internalIPGuard
+	// internalToken (S-359 PR-1c, interim) is the X-Skquad-Internal-Token
+	// check on the same routes. Independent of internalGuard: it applies
+	// even when the guard is off. Unconfigured ⇒ 503 (fail closed).
+	internalToken internalTokenCheck
 }
 
 // EmbedderConfigWriter persists the admin's embedder runtime choice to
@@ -665,6 +669,8 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 
 	// S-359 PR-1b: source-IP guard for the gateway-facing internal API.
 	s.internalGuard = resolveInternalIPGuard(cfg, deps)
+	// S-359 PR-1c: interim internal token, independent of the guard.
+	s.internalToken = resolveInternalToken(cfg)
 
 	r := chi.NewRouter()
 	r.Get("/healthz", s.health)
@@ -678,8 +684,15 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 	// Never expose this path outside the cluster.
 	//
 	// S-359: these routes are no longer "NetworkPolicy-only, no
-	// app-layer checks". Two layers apply until the internal API moves
+	// app-layer checks". Three layers apply until the internal API moves
 	// to its own authenticated listener (S-359 PR-2..PR-4):
+	//   - PR-1c internal token (requireInternalToken, outermost):
+	//     X-Skquad-Internal-Token must equal SKQUAD_GATEWAY_INTERNAL_TOKEN
+	//     (401 otherwise; 503 when the CP has none). It closes the
+	//     confused-deputy path through the gateway's own drivers, which
+	//     the IP guard cannot see. It is NOT tied to the IP guard: the
+	//     guard's off switch never disables it. Interim — ADR-0021 PR-2
+	//     deletes it (no dual acceptance with the SA token).
 	//   - PR-1b source-IP guard (requireInternalSource): every gateway-
 	//     facing route answers only to Running tool-gateway pods in the
 	//     control plane's own namespace (TCP source IP, never
@@ -689,9 +702,11 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 	//     /confirmation/check require the agent to hold an active grant
 	//     on the resource (same source as the /policy snapshot);
 	//     /resource-usage caps count and timestamp skew.
-	// The gateway sends no app-layer credential yet (TG-1 client).
 	r.Route("/internal/v1", func(r chi.Router) {
 		r.Group(func(r chi.Router) {
+			// Order matters: the token runs first and unconditionally;
+			// the guard (which may be off) runs second.
+			r.Use(s.requireInternalToken)
 			r.Use(s.requireInternalSource)
 			// TG-2: effective policy per agent. ETag/If-None-Match per
 			// the gateway cache contract (the guard runs first, so a 304
@@ -710,9 +725,11 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 			r.Post("/resource-usage", s.ingestResourceUsage)
 		})
 		// TG-11 slice D: artifact drift surface for the terminal-service
-		// drift runner. EXEMPT from the source-IP guard: the runner is a
-		// scheduled batch job in another namespace and these routes are
-		// token-authenticated (Bearer SKQUAD_DRIFT_INGEST_TOKEN).
+		// drift runner. EXEMPT from the source-IP guard and the internal
+		// token: the runner is a scheduled batch job in another namespace
+		// (the gateway never calls these) and the routes carry their own
+		// credential (Bearer SKQUAD_DRIFT_INGEST_TOKEN), which no gateway
+		// driver holds.
 		r.With(s.requireDriftIngestToken).Post("/drift-reports", s.handleDriftIngest)
 		r.With(s.requireDriftIngestToken).Get("/artifact-resources", s.listDriftArtifactResources)
 	})

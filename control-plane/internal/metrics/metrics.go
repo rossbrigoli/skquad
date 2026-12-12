@@ -102,6 +102,27 @@ var InternalIPGuardReasons = map[string][]string{
 	"denied":  {"not_gateway_pod", "list_error", "empty_set", "bad_remote_addr"},
 }
 
+// S-359 PR-1c: interim internal-token check on the gateway-facing
+// /internal/v1 routes (X-Skquad-Internal-Token). Runs before the
+// source-IP guard, independent of it.
+//
+// decision vocabulary: "allowed" | "missing" (no header) | "invalid"
+// (wrong token) | "unconfigured" (the CP has no token: fail closed, 503).
+//
+// Any sustained "missing"/"invalid" from a gateway pod means the gateway
+// does not send the token (rollout order: gateway first). "invalid" from
+// elsewhere is someone guessing. "unconfigured" means every governed
+// call is failing: set SKQUAD_GATEWAY_INTERNAL_TOKEN on the api-server.
+// ADR-0021 PR-2 deletes this check together with the metric.
+var InternalTokenDecisions = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "internal_token_decisions_total",
+	Help: "Internal-token decisions on /internal/v1 (S-359 PR-1c), by decision (allowed|missing|invalid|unconfigured).",
+}, []string{"decision"})
+
+// InternalTokenDecisionValues is the finite decision vocabulary
+// (pre-initialized at zero).
+var InternalTokenDecisionValues = []string{"allowed", "missing", "invalid", "unconfigured"}
+
 // InitBudgetSeries pre-initializes every known label combination of
 // the four budget counters/histograms at zero (S-323).
 //
@@ -146,11 +167,15 @@ func init() {
 		BudgetOverrunDollars,
 		BudgetFanoutRemirrorDuration,
 		InternalIPGuardDecisions,
+		InternalTokenDecisions,
 	)
 	InitBudgetSeries()
 	for decision, reasons := range InternalIPGuardReasons {
 		for _, reason := range reasons {
 			InternalIPGuardDecisions.WithLabelValues(decision, reason).Add(0)
 		}
+	}
+	for _, decision := range InternalTokenDecisionValues {
+		InternalTokenDecisions.WithLabelValues(decision).Add(0)
 	}
 }

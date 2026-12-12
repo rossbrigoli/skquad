@@ -298,6 +298,12 @@ func (s *Server) denyConfirmation(ctx context.Context, caller *domain.User, conf
 // the gateway after the owner's decision. The args_hash must match the
 // hash the confirmation was bound to — approvals never leak across
 // argument sets.
+//
+// S-359 PR-1c (defense in depth): an approved confirmation is released
+// only while the agent still holds an active grant on the resource
+// (same source as the /policy snapshot). A grant revoked between check
+// and consume yields {allowed:false, reason:"grant_revoked"} and the
+// approval is NOT claimed (an approved_once row stays unconsumed).
 func (s *Server) consumeConfirmation(ctx context.Context, confID, argsHash string) (*ConfirmationConsumeResult, error) {
 	conf, err := s.store.GetPendingConfirmation(ctx, confID)
 	if err != nil {
@@ -310,6 +316,16 @@ func (s *Server) consumeConfirmation(ctx context.Context, confID, argsHash strin
 		return &ConfirmationConsumeResult{Allowed: false, Reason: "args_hash_mismatch"}, nil
 	}
 	now := s.confirmationTime()
+	if conf.State == domain.ConfirmationApprovedOnce || conf.State == domain.ConfirmationApprovedStanding {
+		if _, _, gErr := s.activeGrantFor(ctx, conf.AgentID, conf.ResourceID); gErr != nil {
+			if !errors.Is(gErr, errGrantNotHeld) {
+				return nil, gErr
+			}
+			s.auditConfirmationDenied(ctx, conf.ResourceID, conf.AgentID, conf.Tool, "grant_revoked",
+				map[string]any{"confirmation_id": conf.ID})
+			return &ConfirmationConsumeResult{Allowed: false, Reason: "grant_revoked"}, nil
+		}
+	}
 	switch conf.State {
 	case domain.ConfirmationApprovedOnce:
 		return s.consumeApprovedOnce(ctx, conf, now)
@@ -443,10 +459,19 @@ func (s *Server) auditConfirmation(ctx context.Context, actorType, actorID, acti
 // (S-359 PR-1). audit_log ids are uuid columns: the actor is the nil
 // system UUID and a non-canonical resource id goes to metadata only.
 func (s *Server) auditConfirmationNotGranted(ctx context.Context, resourceID, agentID, tool string) {
+	s.auditConfirmationDenied(ctx, resourceID, agentID, tool, "not_granted", nil)
+}
+
+// auditConfirmationDenied writes a confirmation.denied row with the
+// internal caller's admission details; extra is merged into metadata.
+func (s *Server) auditConfirmationDenied(ctx context.Context, resourceID, agentID, tool, reason string, extra map[string]any) {
 	md := map[string]any{
 		"agent_id": truncateAuditField(agentID),
 		"tool":     truncateAuditField(tool),
-		"reason":   "not_granted",
+		"reason":   reason,
+	}
+	for k, v := range extra {
+		md[k] = v
 	}
 	if caller, ok := ctx.Value(internalCallerKey{}).(internalCaller); ok {
 		md["actor"] = caller.actor
@@ -482,8 +507,8 @@ func writeConfirmationError(w http.ResponseWriter, err error) {
 }
 
 // confirmationCheckHandler handles POST /internal/v1/confirmation/check
-// (gateway trust class — behind the S-359 source-IP guard, same as
-// /policy and /credentials; the gateway sends no app-layer credential).
+// (gateway trust class — behind the S-359 internal token and source-IP
+// guard, same as /policy and /credentials).
 // agent_id must be a UUID (400 invalid_agent_id) holding an active
 // grant on resource_id (403 resource_not_granted, no side effects).
 // Request:  {resource_id, agent_id, tool, args_hash}

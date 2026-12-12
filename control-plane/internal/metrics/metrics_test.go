@@ -57,6 +57,11 @@ func TestBudgetSeriesPreinitializedAtZero(t *testing.T) {
 		{`internal_ip_guard_decisions_total`, `decision="denied",reason="list_error"`},
 		{`internal_ip_guard_decisions_total`, `decision="denied",reason="empty_set"`},
 		{`internal_ip_guard_decisions_total`, `decision="denied",reason="bad_remote_addr"`},
+		// S-359 PR-1c internal-token decisions.
+		{`internal_token_decisions_total`, `decision="allowed"`},
+		{`internal_token_decisions_total`, `decision="missing"`},
+		{`internal_token_decisions_total`, `decision="invalid"`},
+		{`internal_token_decisions_total`, `decision="unconfigured"`},
 	}
 	for _, k := range known {
 		require.Regexp(t, line(k.family, k.labels), text,

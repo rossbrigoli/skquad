@@ -92,6 +92,13 @@ type Config struct {
 	// enumeration at registration (POST /internal/mcp/enumerate with
 	// X-Skquad-Internal-Token). Mirrors the gateway's env var of the
 	// same name. SECRET: never logged, never echoed.
+	//
+	// S-359 PR-1c (interim): the CP also REQUIRES this token, in the
+	// same header, on every gateway-facing /internal/v1 route
+	// (requireInternalToken). Empty ⇒ those routes answer 503
+	// internal_auth_unconfigured (fail closed). ADR-0021 PR-2
+	// (projected SA token + TokenReview) deletes this inbound check;
+	// the CP will never accept both credentials side by side.
 	GatewayInternalToken string // SKQUAD_GATEWAY_INTERNAL_TOKEN - SECRET
 
 	// TG-11 slice D: bearer token accepted on the CP internal drift
@@ -115,7 +122,7 @@ type Config struct {
 	// guard cannot list pods); "disabled" is an explicit escape hatch
 	// and is logged loudly at startup.
 	InternalIPGuard         string        // SKQUAD_INTERNAL_IP_GUARD
-	InternalIPGuardTTL      time.Duration // SKQUAD_INTERNAL_IP_GUARD_TTL_SECONDS (default 5s, 1..60)
+	InternalIPGuardTTL      time.Duration // SKQUAD_INTERNAL_IP_GUARD_TTL_SECONDS (default 5s, 1..10)
 	InternalIPGuardSelector string        // SKQUAD_INTERNAL_IP_GUARD_SELECTOR (default app.kubernetes.io/component=tool-gateway)
 
 	// Built-in web_search providers (BT-2, ADR-0012 §3). SECRETS: they
@@ -320,7 +327,13 @@ const (
 	// scoped to the control-plane's own namespace (K8sNamespace).
 	DefaultInternalIPGuardSelector = "app.kubernetes.io/component=tool-gateway"
 
-	maxInternalIPGuardTTL = 60 * time.Second
+	// maxInternalIPGuardTTL caps the cache (S-359 PR-1c). A deleted
+	// gateway pod's IP stays admitted until the next list, i.e. for up
+	// to TTL + kube-apiserver status lag; if the CNI hands that IP to
+	// another pod in the meantime, the new pod inherits the admission.
+	// The internal token (requireInternalToken) is the control that
+	// still applies in that window; the cap keeps the window short.
+	maxInternalIPGuardTTL = 10 * time.Second
 )
 
 // InternalIPGuardActive reports whether the S-359 PR-1b source-IP

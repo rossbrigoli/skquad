@@ -527,7 +527,7 @@ func TestGatewayMeteringCallbackStampsProviderFromServedModel(t *testing.T) {
 	doGatewayCallback(t, handler, callbackToken, map[string]any{
 		"agent_id": agent.ID, "squad_id": squad.ID,
 		"provider_id": provB.ID,
-		"model": "client-alias", "model_used": "stamp-served",
+		"model":       "client-alias", "model_used": "stamp-served",
 		"input_tokens": 3, "output_tokens": 1, "cost": 0.04, "currency": "USD",
 	}, http.StatusAccepted)
 
@@ -543,7 +543,8 @@ func TestGatewayMeteringCallbackStampsProviderFromServedModel(t *testing.T) {
 	require.Contains(t, byProv, provB.ID, "reporter-supplied provider_id wins")
 }
 
-func TestGatewayMeteringCallbackRejectsBadToken(t *testing.T) {	t.Parallel()
+func TestGatewayMeteringCallbackRejectsBadToken(t *testing.T) {
+	t.Parallel()
 
 	cfg := testConfig()
 	cfg.GatewayCallbackToken = callbackToken
@@ -1963,6 +1964,9 @@ func testConfig() *config.Config {
 		DefaultIdleTimeout:   5 * time.Minute,
 		ConsultTimeout:       15 * time.Minute,
 		ConsultSweepInterval: 60 * time.Second,
+		// S-359 PR-1c: the gateway-facing /internal/v1 routes require
+		// this token; the request helpers send it (setTestInternalToken).
+		GatewayInternalToken: testInternalToken,
 	}
 }
 
@@ -2019,6 +2023,7 @@ func doJSONAuth(t *testing.T, handler http.Handler, authorization, method, path 
 	if authorization != "" {
 		req.Header.Set("Authorization", authorization)
 	}
+	setTestInternalToken(req)
 	rec := httptest.NewRecorder()
 
 	handler.ServeHTTP(rec, req)

@@ -121,7 +121,8 @@ routes `/api`, so none of this is internet-exposed.
      point at the CP's `/internal/v1` API. So the gateway's CP clients send
      the existing shared gateway<->CP internal token
      (`X-Skquad-Internal-Token`) on every `/internal/v1` call, driver traffic
-     never carries it, and the CP then requires it. Both components already
+     never carries it, and the CP then requires it, independent of the
+     guard's off switch. Both components already
      hold the token (TG-5), so this adds no custody edge. The token stays
      required on the legacy `:8080` routes for as long as they exist, and it
      is deleted together with them in release N+1. No route ever accepts both

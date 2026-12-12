@@ -247,8 +247,8 @@
   This works because the CP serves internal routes on the same port agents
   use for `/api/v1/agents/me/*`, and NetworkPolicy cannot filter by path. The
   ingress only routes `/api`, so the threat is cluster-internal.
-- **Status:** **partly mitigated (S-359 PR-1 + PR-1b, interim); full fix in
-  progress (ADR-0021 PR-2..PR-4).** Credential reads before PR-1 cannot be
+- **Status:** **partly mitigated (S-359 PR-1 + PR-1b + PR-1c, interim); full
+  fix in progress (ADR-0021 PR-2..PR-4).** Credential reads before PR-1 cannot be
   attributed. On Postgres their `credentials.access` audit rows were rejected,
   because the non-UUID actor id `tool-gateway` does not fit the `uuid`
   `audit_log.actor_id` column (look for `credentials audit failed` in CP
@@ -271,15 +271,34 @@
     - Agents run with `Drop: ALL` (no `NET_RAW`) in squad namespaces.
     - Drift routes are exempt, since they carry a bearer token.
     - Metric: `internal_ip_guard_decisions_total`.
-  - **Interim internal token (S-359 PR-1c):** a source-IP check alone admits
-    the gateway's own web driver, which an agent can point at
-    `http://<api-server>/internal/v1/credentials?agent=<other>`. The gateway's
-    CP clients therefore send the shared gateway<->CP internal token
-    (`X-Skquad-Internal-Token`) on every `/internal/v1` call, and driver
-    traffic never carries it. The gateway side ships first; the CP then
-    requires the token. It stays required on the legacy `:8080` routes until
-    those routes are deleted (ADR-0021 release N+1). The `:8081` TokenReview
-    listener never accepts it, so no route accepts both.
+    - **The guard alone does not close the confused-deputy path through
+      the gateway's own drivers.** The gateway fetches URLs for agents
+      (web, REST, browser) from its own pod IP. An agent with a
+      private-network web grant could have the gateway fetch
+      `http://<api-server>/internal/v1/credentials?resource=R&agent=B`;
+      the guard admits it, and `agent=` is not bound to the caller, so the
+      agent reads agent B's BYO secret. The same works for `/policy`.
+  - **Interim internal token (PR-1c):** closes that path.
+    - Every gateway-facing `/internal/v1` route requires
+      `X-Skquad-Internal-Token` equal to `SKQUAD_GATEWAY_INTERNAL_TOKEN`,
+      compared in constant time. Missing or wrong: 401
+      `internal_token_invalid`. The token is never logged or echoed.
+    - The gateway sends it only from its CP clients (policy, credentials,
+      confirmation, usage), never through a driver, so a fetch the agent
+      steers arrives without it. Agents never see the token.
+    - It runs first and does **not** depend on the IP guard:
+      `SKQUAD_INTERNAL_IP_GUARD=disabled` and dev/memory mode leave it on.
+    - A CP with no token configured answers 503
+      `internal_auth_unconfigured` on every gateway-facing route (fail
+      closed, logged at startup).
+    - `/confirmation/consume` also re-checks the active grant before it
+      releases an approval (`grant_revoked`, approval not claimed).
+    - Metric: `internal_token_decisions_total{decision}`.
+    - Rollout order: the gateway must send the header before the CP
+      requires it. The gateway change ships first.
+    - Interim: the token stays required on the legacy `:8080` routes until
+      those routes are deleted (ADR-0021 release N+1). The `:8081`
+      TokenReview listener never accepts it, so no route accepts both.
   - **Separate internal listener** (`:8081`), authenticated with projected
     ServiceAccount tokens via TokenReview, with per-route roles.
   - **Metrics:** `/metrics` moves to its own port (`:9091`).
@@ -288,8 +307,20 @@
   - The guard checks network identity only. Anything that can run code in
     a tool-gateway pod, or create pods with that label in the release
     namespace, inherits its access.
+  - The internal token is a static shared secret in a namespace Secret.
+    Anything that can read that Secret, or run code in a tool-gateway or
+    api-server pod, holds it. It does not rotate on its own.
+  - Pod-IP reuse window: a deleted gateway pod's IP stays admitted by the
+    guard until the next pod list, at most the cache TTL (capped at 10s,
+    `SKQUAD_INTERNAL_IP_GUARD_TTL_SECONDS`) plus kube-apiserver status
+    lag. A pod that receives that IP in the window passes the guard, but
+    still needs the token.
   - Dev/memory mode (`SKQUAD_K8S_ENABLED=false`) and
-    `SKQUAD_INTERNAL_IP_GUARD=disabled` run unguarded (logged loudly).
+    `SKQUAD_INTERNAL_IP_GUARD=disabled` run without the IP guard (logged
+    loudly); the token check still applies.
+  - The token is removed only together with the legacy `:8080` routes
+    (release N+1). Those routes must never fall back to the IP guard
+    alone, or the confused-deputy path reopens.
 
 ---
 

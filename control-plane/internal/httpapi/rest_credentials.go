@@ -8,12 +8,14 @@
 // internal credentials API serves them to the tool gateway, one
 // resolution per governed call.
 //
-// Trust class (S-359): GET /internal/v1/credentials sits behind the
-// PR-1b source-IP guard (only Running tool-gateway pods in the control
-// plane's namespace; see internal_ip_guard.go) and, as a second layer
+// Trust class (S-359): GET /internal/v1/credentials requires the PR-1c
+// interim internal token (internal_token.go; closes the confused-deputy
+// path through the gateway's own drivers), sits behind the PR-1b
+// source-IP guard (only Running tool-gateway pods in the control
+// plane's namespace; see internal_ip_guard.go) and, as a further layer
 // (PR-1), answers only for an agent that holds an active grant on the
 // resource — the same grant source as /internal/v1/policy. There is no
-// authenticated caller identity yet (S-359 PR-2). Every access —
+// per-workload caller identity yet (S-359 PR-2). Every access —
 // served AND denied — is audited WITHOUT secret values (kind, outcome,
 // reason, agent, remote_addr and how the caller was admitted).
 package httpapi

@@ -1491,3 +1491,28 @@
 - **Commands:** `go vet ./...` and `go test ./... -count=1` pass in control-plane and tool-gateway; `go test -race -run S359 -count=3` passes; gofmt is clean on the touched files.
 - **Correction:** the timestamps of the three entries above were wrong when written (12:30, 12:45, 13:20). They are now the commit author times (12:00, 12:02, 12:06).
 - **Next:** open the PR, watch CI and get Sherlock's review. Adversarial review once the subagent limit resets (15:10). After deploy: check `internal_ip_guard_decisions_total{decision="denied"}` and gateway governed calls (no 403 `internal_source_not_allowed` from gateway pods), and ask Groot to confirm no audit-insert errors.
+
+## 2026-12-12 15:28 ACST — S-359 PR-1c (CP side, #408): interim internal token on /internal/v1, consume grant re-check, guard TTL cap (Claude Code)
+- **Objective:** close the confused-deputy finding from the adversarial review of #408 (medium). The IP guard admits anything from a gateway pod IP, including a URL an agent makes a gateway driver fetch (`http://<api-server>/internal/v1/credentials?resource=R&agent=B`), and `agent=` is not bound to the caller, so an agent with a private-network web grant could read another agent's BYO secret. Fix agreed with Sherlock: an interim app-layer token until ADR-0021 PR-2, which deletes it (no dual acceptance).
+- **Files changed:**
+  - `control-plane/internal/httpapi/internal_token.go` (new): `requireInternalToken`.
+    - `X-Skquad-Internal-Token` vs `SKQUAD_GATEWAY_INTERNAL_TOKEN`, sha256 + `crypto/subtle`.
+    - Missing/wrong ⇒ 401 `internal_token_invalid`. No token on the CP ⇒ 503 `internal_auth_unconfigured`, one startup ERROR.
+    - Outermost on the gateway-facing group, never reads the guard: `SKQUAD_INTERNAL_IP_GUARD=disabled` and dev mode leave it on. A tokenless caller never triggers a pod list.
+  - `server.go`: token middleware before `requireInternalSource`. The drift routes stay as they are: their only caller is the terminal-service drift runner (`terminal-service/internal/drift/cpclient.go`), the gateway never calls them, and they carry the drift bearer.
+  - `confirmations.go`: `/confirmation/consume` re-checks `activeGrantFor` for approved rows before claiming. No grant ⇒ `{allowed:false, reason:"grant_revoked"}`, approval not claimed, `confirmation.denied` audit row.
+  - `config.go`: `SKQUAD_INTERNAL_IP_GUARD_TTL_SECONDS` max 60 ⇒ 10 (pod-IP reuse window).
+  - `metrics.go`: `internal_token_decisions_total{decision}` (allowed, missing, invalid, unconfigured), pre-initialised.
+  - `internal_ip_guard.go`, `egress.go`, `rest_credentials.go`, `resource_metering.go`: comments; audit actor strings now say "internal token".
+  - Tests: `internal_api_s359_test.go` (confused deputy, token before guard, unconfigured 503, guard off + no token still 401, route walk for the token, consume `grant_revoked`). `testConfig()` sets a test token and the shared request helpers send it on `/internal/v1` paths. `metrics_test.go`, `config_internal_guard_test.go` (11 and 60 rejected). gofmt also fixed two pre-existing hunks in `server_test.go`.
+  - `scripts/security-drills/revocation_drill.sh`: a 401 `internal_token_invalid` (or 403 from an older CP) is the PASS; 503 `internal_auth_unconfigured` is a FAIL.
+  - Docs: `docs/security-threat-model.md` T14, `docs/tool-gateway.md` §5.1, ADR-0021 phase list (short "Interim (PR-1c)" bullet). Chart comments only: `values.yaml`, `api-server-deployment.yaml`, `tool-gateway-internal-secret.yaml`.
+- **Verification:**
+  - `go vet ./...` clean; `go test -count=1 ./...` passes in control-plane.
+  - `go test -race -count=1 ./internal/httpapi/ ./internal/config/ ./internal/kube/ ./internal/metrics/` passes (the S-373 race did not trigger this run).
+  - Mutation check: with the token middleware commented out, all five PR-1c tests fail.
+  - `helm lint charts/skquad` OK. Lab render (lab values) before vs after: only the 4 rendered comment lines in the api-server Deployment change. The lab already sets `toolGateway.internalToken`.
+- **Next:**
+  - **Deploy order:** the gateway change that sends the header (branch `claude/s359-gw-internal-token`) must be live before #408 deploys, or every governed call gets 401.
+  - After deploy: `internal_token_decisions_total{decision="allowed"}` rises, `missing`/`invalid`/`unconfigured` stay at 0 for gateway traffic.
+  - PR-2 deletes this token path. The legacy `:8080` routes must not fall back to the IP guard alone when it does.

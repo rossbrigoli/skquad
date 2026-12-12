@@ -24,10 +24,10 @@ package httpapi
 //   - Usage reaches the CP via the gateway's resource-usage report on
 //     the internal channel (same class as /internal/v1/policy,
 //     /internal/v1/credentials and /internal/v1/confirmation/*: behind
-//     the S-359 PR-1b source-IP guard, no caller credential yet). The
-//     CP resolves agent → squad and the resource's metering config at
-//     ingest time. Because the report is still only network-trusted,
-//     S-359 PR-1 bounds what one report can do: count 1..1000 and an
+//     the S-359 PR-1c internal token and PR-1b source-IP guard, no
+//     per-workload identity yet). The CP resolves agent → squad and the
+//     resource's metering config at ingest time. Because agent_id in the
+//     report is still asserted by the gateway, S-359 PR-1 bounds what one report can do: count 1..1000 and an
 //     event timestamp within ±1h of server time (400 otherwise).
 
 import (

@@ -101,12 +101,12 @@ func isEmptyJSONObject(raw json.RawMessage) bool {
 // are schema-validated to never contain secrets, but a future schema slip
 // must not become an exfil path.
 //
-// Caller posture (S-359): the TG-1 gateway client sends no credential
-// on this path, so the route sits behind the PR-1b source-IP guard
-// (requireInternalSource: only Running tool-gateway pods in the
-// control plane's namespace; fail closed). The guard runs before this
-// handler, so a 304 is never served to another source. Do not expose
-// this route outside the cluster.
+// Caller posture (S-359): the route requires the PR-1c interim
+// internal token (requireInternalToken, X-Skquad-Internal-Token) and
+// sits behind the PR-1b source-IP guard (requireInternalSource: only
+// Running tool-gateway pods in the control plane's namespace; fail
+// closed). Both run before this handler, so a 304 is never served to
+// another caller. Do not expose this route outside the cluster.
 
 // policyGrant is one effective grant in the policy snapshot.
 type policyGrant struct {

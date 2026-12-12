@@ -24,6 +24,16 @@
 // The drift routes (/drift-reports, /artifact-resources) are EXEMPT:
 // they carry their own bearer (requireDriftIngestToken) and their
 // caller runs in another namespace.
+//
+// The guard alone does NOT stop a confused deputy: the gateway's own
+// drivers fetch URLs for agents from a gateway pod IP, which the guard
+// admits. The PR-1c internal token (internal_token.go) closes that
+// path; it runs before this guard and stays on when the guard is off.
+//
+// Pod-IP reuse window: a deleted gateway pod's IP stays in the allowed
+// set until the next list (≤ TTL, capped at 10s, plus apiserver status
+// lag). A pod that inherits the IP in that window passes the guard but
+// still needs the token.
 package httpapi
 
 import (
@@ -51,11 +61,12 @@ const (
 	// internalGuardListTimeout bounds one pod list.
 	internalGuardListTimeout = 3 * time.Second
 
-	// Audit/caller descriptions for the internal API. No authenticated
-	// identity exists yet (S-359 PR-2 adds one): these record HOW the
-	// caller was admitted, never a claimed identity.
-	internalCallerGuarded   = "tool-gateway (unauthenticated, source-ip-guarded)"
-	internalCallerUnguarded = "internal caller (unauthenticated, source-ip guard disabled)"
+	// Audit/caller descriptions for the internal API. No per-workload
+	// identity exists yet (S-359 PR-2 adds one; PR-1c's internal token
+	// is a shared secret): these record HOW the caller was admitted,
+	// never a claimed identity.
+	internalCallerGuarded   = "tool-gateway (internal token, source-ip-guarded)"
+	internalCallerUnguarded = "internal caller (internal token, source-ip guard disabled)"
 )
 
 var errInternalGuardEmptySet = errors.New("no running tool-gateway pod")
@@ -237,7 +248,8 @@ func internalCallerFrom(r *http.Request) internalCaller {
 
 // requireInternalSource is the PR-1b middleware on every gateway-facing
 // /internal/v1 route. Guard off (nil) passes through, recording the
-// caller as unguarded.
+// caller as unguarded. It runs after requireInternalToken, which is
+// never switched off with the guard.
 func (s *Server) requireInternalSource(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.internalGuard == nil {
@@ -285,7 +297,7 @@ func resolveInternalIPGuard(cfg *config.Config, deps serverDeps) *internalIPGuar
 			if cfg != nil && cfg.InternalIPGuard == config.InternalIPGuardDisabled {
 				reason = "SKQUAD_INTERNAL_IP_GUARD=disabled"
 			}
-			slog.Warn("S-359: /internal/v1 source-IP guard is OFF — any pod that can reach this listener can call the internal API (credentials, confirmations, usage). Never run like this in a shared cluster.",
+			slog.Warn("S-359: /internal/v1 source-IP guard is OFF — any pod that can reach this listener and holds the internal token can call the internal API (credentials, confirmations, usage). The internal-token check stays on. Never run like this in a shared cluster.",
 				"reason", reason)
 		})
 		return nil

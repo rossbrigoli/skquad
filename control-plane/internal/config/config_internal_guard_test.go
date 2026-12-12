@@ -76,7 +76,7 @@ func TestInternalIPGuardExplicitModes(t *testing.T) {
 }
 
 func TestInternalIPGuardTTLAndSelectorValidation(t *testing.T) {
-	for _, ttl := range []string{"0", "61"} {
+	for _, ttl := range []string{"0", "11", "60"} {
 		t.Run("ttl "+ttl, func(t *testing.T) {
 			clearEnv(t)
 			t.Setenv("SKQUAD_K8S_ENABLED", "true")
