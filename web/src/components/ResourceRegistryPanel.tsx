@@ -20,6 +20,14 @@ import { StatusChip } from "./StatusChip";
 
 // resourceLabel turns a registry type key into the register-button label
 // ("skills" → "skill", "knowledge-bases" → "knowledge base").
+// S-381: registry types whose auth_ref the control plane owns. The URL
+// keys are the registry route names ("apis" is the legacy rest alias).
+const CP_MANAGED_AUTH_REF_TYPES = new Set(["apis", "rest", "git", "mcp", "ssh"]);
+
+export function cpManagesAuthRef(type: string): boolean {
+  return CP_MANAGED_AUTH_REF_TYPES.has(type);
+}
+
 export function resourceLabel(type: string): string {
   return type.replace(/-/g, " ").replace(/s$/, "");
 }
@@ -130,6 +138,10 @@ export function ResourceModal({
   const [description, setDescription] = useState(resource?.description ?? "");
   const [endpoint, setEndpoint] = useState(resource?.endpoint ?? "");
   const [authRef, setAuthRef] = useState(resource?.auth_ref ?? "");
+  // S-381: for rest/git/mcp/ssh the CP writes auth_ref itself (managed
+  // credential custody) and rejects a client-supplied value, so the
+  // field is shown read-only and never sent.
+  const authRefManaged = cpManagesAuthRef(resourceType);
   const [manifest, setManifest] = useState(resource?.manifest ? JSON.stringify(resource.manifest, null, 2) : "");
   // S-269: optional per-resource metering. Default OFF — a
   // non-metered resource needs no metering config and every call to
@@ -157,10 +169,12 @@ export function ResourceModal({
               name: name.trim(),
               description: description.trim(),
               endpoint: endpoint.trim(),
-              auth_ref: authRef.trim(),
               manifest: parseJsonField(manifest, "Manifest"),
               metered,
             };
+            if (!authRefManaged) {
+              body.auth_ref = authRef.trim();
+            }
             if (metered) {
               const price = Number.parseFloat(pricePerCall);
               if (!Number.isFinite(price) || price < 0) {
@@ -197,7 +211,16 @@ export function ResourceModal({
           </label>
           <label className="field">
             <span>Auth ref</span>
-            <input value={authRef} onChange={(e) => setAuthRef(e.target.value)} placeholder="secret / vault ref (never the secret itself)" />
+            {authRefManaged ? (
+              <input
+                value={authRef}
+                readOnly
+                aria-readonly="true"
+                placeholder="managed by skquad (set via the credential form)"
+              />
+            ) : (
+              <input value={authRef} onChange={(e) => setAuthRef(e.target.value)} placeholder="secret / vault ref (never the secret itself)" />
+            )}
           </label>
         </div>
         <label className="field">

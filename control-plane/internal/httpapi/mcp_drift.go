@@ -224,7 +224,11 @@ func mcpStoredTokenFor(ctx context.Context, secrets ResourceSecretStore, resourc
 	if secrets == nil || resource.AuthRef == "" {
 		return "", errors.New("no managed MCP credential")
 	}
-	name := resource.AuthRef[strings.LastIndex(resource.AuthRef, "/")+1:]
+	// S-381: only the resource's own managed Secret.
+	name, ok := managedSecretNameFor(secrets, resource)
+	if !ok {
+		return "", errors.New("auth_ref is not the resource's managed credential")
+	}
 	fields, err := secrets.GetResourceSecret(ctx, name)
 	if err != nil {
 		return "", err

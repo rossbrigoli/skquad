@@ -65,6 +65,8 @@ func main() {
 	// CP→gateway enumerate path + secret store being configured; a
 	// no-op otherwise.
 	httpapi.StartMCPDriftScanner(context.Background(), store, cfg)
+	// S-381: list resources whose auth_ref the CP no longer resolves.
+	go httpapi.WarnUnmanagedAuthRefs(context.Background(), store, cfg)
 
 	// S-198: notification retention sweep. Purges READ notifications
 	// older than the retention window (default 90 days) plus the

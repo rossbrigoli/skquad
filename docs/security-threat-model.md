@@ -340,6 +340,39 @@
   `TestS359PR1cEveryInternalRouteRequiresToken` and the gateway-side
   `internaltoken_test.go` cover it.
 
+### T15. Admin points a resource's auth_ref at an arbitrary Secret
+- **Threat:** a platform admin (or a stolen admin session) sets a registry
+  resource's `auth_ref` to any Secret in the release namespace. The CP then
+  serves that Secret's data to the gateway as the resource's credential, and
+  the gateway sends it to the resource's URL. Any release-namespace Secret
+  can leave the cluster this way: the internal token, the drift token, or
+  the per-agent browser key K (`docs/browser-per-agent.md` §4), which
+  derives every agent's browser token.
+- **Status:** **mitigated (S-381).** This must be in place before per-agent
+  browser mode is enabled.
+- **Mitigations:**
+  - For `rest`, `git`, `mcp` and `ssh`, the CP is the only writer of
+    `auth_ref`. It sets it when it stores a credential sent in the `auth`
+    payload, and the ref always names the resource's own custody Secret
+    (`custodySecretName(resource)`).
+  - Create rejects any client-supplied `auth_ref` for those types with 400
+    `auth_ref_not_allowed`. Update accepts it only when it is empty or
+    equal to the stored value (clients echo the field back).
+  - At resolve time (`/internal/v1/credentials` and MCP drift
+    enumeration), the CP reads the Secret only when `auth_ref` equals the
+    managed ref for that exact resource. Anything else is treated as no
+    credential: 404, audited as `auth_ref_unmanaged`. A ref that names
+    another resource's custody Secret is refused too.
+  - At startup the CP logs each existing row whose `auth_ref` is not the
+    managed ref (`S-381: resource auth_ref is not its managed credential`). Such a row has no working
+    credential until an admin re-enters it through the `auth` payload.
+  - The web registry modal shows `auth_ref` read-only for these types and
+    never sends it.
+- **Residual:** per-agent credentials already use per-(resource, agent)
+  custody names and are unaffected. Other resource types (`skills`,
+  `knowledge-bases`, `project-workspaces`) keep a free-form `auth_ref`; the
+  CP does not resolve it for any gateway call.
+
 ---
 
 ## 4. Defense in Depth

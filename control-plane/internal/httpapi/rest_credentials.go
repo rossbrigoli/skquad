@@ -354,7 +354,13 @@ func (s *Server) internalCredentials(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", noResourceAuthMsg)
 		return
 	}
-	name := resource.AuthRef[strings.LastIndex(resource.AuthRef, "/")+1:]
+	// S-381: only the resource's own managed Secret, never another one.
+	name, ok := managedSecretNameFor(s.resourceSecrets, resource)
+	if !ok {
+		a.deny("auth_ref_unmanaged")
+		writeError(w, http.StatusNotFound, "not_found", noResourceAuthMsg)
+		return
+	}
 	fields, err := s.resourceSecrets.GetResourceSecret(r.Context(), name)
 	if err != nil || len(fields) == 0 {
 		a.outcome("unavailable", "secret_unreadable")

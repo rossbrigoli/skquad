@@ -1822,6 +1822,10 @@ func (s *Server) createRegistryResource(w http.ResponseWriter, r *http.Request) 
 	if !validateName(w, req.Name) {
 		return
 	}
+	// S-381: the CP writes auth_ref for the types it resolves.
+	if rejectClientAuthRefOnCreate(w, typ, req.AuthRef) {
+		return
+	}
 	if !validateCreateResourceShape(w, typ, &req) {
 		return
 	}
@@ -2158,6 +2162,10 @@ func (s *Server) updateRegistryResource(w http.ResponseWriter, r *http.Request) 
 	}
 	var req updateRegistryResourceReq
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	// S-381: auth_ref may be cleared or echoed, never repointed.
+	if rejectClientAuthRefOnUpdate(w, resource, req.AuthRef) {
 		return
 	}
 	if !applyUpdateScalarFields(w, resource, &req) {

@@ -210,19 +210,24 @@ func TestInternalCredentialsAuthNoneDenied(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, rec.Code)
 }
 
+// S-381: a managed ref whose Secret was never created is unavailable
+// (503), never another Secret.
 func TestInternalCredentialsMissingSecretUnavailable(t *testing.T) {
 	store := storage.NewMemoryStore()
 	secrets := newFakeResourceSecretStore()
 	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
-	// Operator-style resource: auth_ref set by hand, no managed secret.
 	var res domain.RegistryResource
 	doJSON(t, handler, http.MethodPost, registryBase+"rest",
 		map[string]any{
 			"name":            "ghost-api",
-			"auth_ref":        "k8s://skquad-system/never-created",
 			"endpoint_config": map[string]any{"base_url": "https://api.example.com/v2", "auth_kind": "bearer"},
 		},
 		http.StatusCreated, &res)
+	row, err := store.GetResource(context.Background(), domain.ResRest, res.ID)
+	require.NoError(t, err)
+	row.AuthRef = secrets.RefFor(custodySecretName(row))
+	_, err = store.UpdateResource(context.Background(), row)
+	require.NoError(t, err)
 	agent := seedGrantedAgent(t, store, "ghost-agent", res)
 	rec := doRawNoAuth(t, handler, http.MethodGet, credPathFor(res.ID, agent.ID), "")
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
@@ -236,10 +241,14 @@ func TestInternalCredentialsNoStoreConfigured(t *testing.T) {
 	doJSON(t, handler, http.MethodPost, registryBase+"rest",
 		map[string]any{
 			"name":            "nostore-api",
-			"auth_ref":        "k8s://skquad-system/x",
 			"endpoint_config": map[string]any{"base_url": "https://api.example.com/v2", "auth_kind": "bearer"},
 		},
 		http.StatusCreated, &res)
+	row, err := store.GetResource(context.Background(), domain.ResRest, res.ID)
+	require.NoError(t, err)
+	row.AuthRef = "k8s://skquad-system/" + custodySecretName(row)
+	_, err = store.UpdateResource(context.Background(), row)
+	require.NoError(t, err)
 	agent := seedGrantedAgent(t, store, "nostore-agent", res)
 	rec := doRawNoAuth(t, handler, http.MethodGet, credPathFor(res.ID, agent.ID), "")
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
