@@ -1374,3 +1374,19 @@
   - Against main, `RecordAudit(actor=budget-enforcement)` returns `22P02 invalid input syntax for type uuid`; with the fix the row is stored.
   - The full control-plane suite passes against a local `pgvector/pgvector:pg16` (`SKQUAD_TEST_DATABASE_URL`, `-p 1`) and with the memory store. The container is stopped.
 - **Next:** PR, CI, review, deploy. After deploy, ask Groot for `SELECT count(*) FROM audit_log WHERE action IN ('credentials.access','budget.chat_expired', ...)` to rise above 0, and for api-server logs to show the normalisation warnings (expected only from call sites not yet fixed).
+
+## 2026-12-12 14:02 ACST — S-371: TG-9 rows in implementation-status were stale (Claude Code)
+- **Objective:** `docs/implementation-status.md` still listed TG-9 as "In review on feat/tg9-audit-drills (not yet deployed)", PR #203 as open, and the netpol-guard as "not yet effective".
+- **Verified:**
+  - #204 (S-255) and #203 were both merged on 2026-10-07.
+  - Groot's read-only lab check on 2026-12-12:
+    - all 12 agent Deployments carry the `netpol-guard` init container (operator 0.1.447);
+    - the `skquad-browser-egress` except list holds 10/8, 172.16/12, 192.168/16, 100.64/10, 169.254/16, 10.42/16 and 10.43/16;
+    - api-server is on 0.1.456.
+- **Files changed:**
+  - `docs/implementation-status.md`: the TG-9 row now says Deployed, with the evidence; the residual-findings row is updated (finding 2 fixed); the "netpol-guard not yet effective" row is removed.
+  - `docs/security-threat-model.md` §5:
+    - the "hotfix pending merge" bullet is replaced by a new residual: the tool-gateway's 80/443 rule excludes only `clusterCIDRs`, so private and LAN reach is refused only by the in-process netguard guard (by design, for internal-class resources; the template says so, but the threat model did not);
+    - it explains how to tighten it.
+  - The 502-vs-401 oracle and the BROWSER_INTERNAL_TOKEN custody items are still open. #412 (S-367) keeps unknown-agent → 502.
+- **Next:** PR. This is docs only.

@@ -284,14 +284,21 @@
   from the browser container therefore reaches any **public** host directly,
   bypassing the proxy's SSRF host-denylist — the proxy denylist is an L7
   control and is **not network-enforced** for public destinations. Private
-  space is excluded at L3 (post-hotfix; see next bullet). Accepted for v1;
+  space is excluded at L3 (since the PR #203 hotfix, deployed). Accepted for v1;
   pod-per-session isolation is the eventual answer.
-- **Deployed browser/gateway except-list bug (hotfix pending merge).** The
-  shipped chart emitted one `except:` key per loop iteration; duplicate YAML
-  keys collapsed to the **last CIDR only** (10.43.0.0/16), so on the live
-  cluster (0.1.270) RFC1918/CGNAT/link-local are still reachable from the
-  quarantine pod. Fixed by a single-`except:` rendering fix, **open as PR
-  #203** — treat as live until merged and deployed. (TG-9 drill finding 2.)
+- **Tool-gateway private-range egress is process-level only.** The
+  gateway's public-egress NetworkPolicy allows `0.0.0.0/0` on `80/443`
+  excluding only `toolGateway.clusterCIDRs`. RFC1918, CGNAT and
+  link-local destinations (LAN hosts, the tailnet) are therefore
+  reachable at L3, and only the netguard dial-time SSRF guard refuses
+  them unless the resource is `egress_class=internal`. Internal-class
+  REST/MCP/git resources live on private addresses, so a gateway
+  compromise would not be fenced from the LAN. This is deliberate and noted in the chart template. Operators who
+  have no internal-class resources on private addresses can append the
+  private ranges to `toolGateway.clusterCIDRs`, which feeds the except
+  list. A lab check on 2026-12-12 found only 10.42/16 and 10.43/16
+  excluded. The S-364 probe
+  verifier proves the cluster fence only, not this one.
 - **Gateway agent-existence oracle (502-vs-401).** With a valid internal
   token, an unknown agent id returns `502 policy_unavailable` (a
   fail-closed deny) while a bad credential returns `401` — letting a
