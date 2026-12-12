@@ -122,10 +122,14 @@ routes `/api`, so none of this is internet-exposed.
      the existing shared gateway<->CP internal token
      (`X-Skquad-Internal-Token`) on every `/internal/v1` call, driver traffic
      never carries it, and the CP then requires it. Both components already
-     hold the token (TG-5), so this adds no custody edge. It goes away with
-     the legacy routes in release N+1.
-   - **Release N:** the new listeners and gateway identity are added, while the
-     legacy routes stay up behind the guard. A counter tracks legacy hits.
+     hold the token (TG-5), so this adds no custody edge. The token stays
+     required on the legacy `:8080` routes for as long as they exist, and it
+     is deleted together with them in release N+1. No route ever accepts both
+     the shared token and an SA token.
+   - **Release N:** the new listeners and gateway identity are added. The new
+     `:8081` listener accepts only projected SA tokens (TokenReview). The
+     legacy routes stay up behind the guard **and the internal token**. A
+     counter tracks legacy hits.
    - **Release N+1:** once the counter has stayed at 0, the legacy routes and
      the guard are removed and the ingress NetworkPolicy goes live.
 

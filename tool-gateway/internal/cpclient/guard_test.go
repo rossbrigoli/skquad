@@ -64,8 +64,32 @@ func TestEveryCPCallerUsesCPClient(t *testing.T) {
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch x := n.(type) {
 			case *ast.BasicLit:
-				if x.Kind == token.STRING && strings.Contains(x.Value, "/internal/v1/") {
-					pf.callsCP = true
+				if x.Kind == token.STRING {
+					// Path-shaped literals only ("/internal/v1", "/internal/v1/x",
+					// "%s/internal/v1/..."), not prose that mentions the API.
+					if v, err := strconv.Unquote(x.Value); err == nil &&
+						(strings.Contains(v, "/internal/v1/") || strings.Contains(v, "/internal/v1?") ||
+							strings.HasSuffix(v, "/internal/v1")) {
+						pf.callsCP = true
+					}
+				}
+			case *ast.SelectorExpr:
+				// http.DefaultClient, http.Get/Post/Head/PostForm bypass any
+				// configured client, so the token would be missing.
+				if id, ok := x.X.(*ast.Ident); ok && id.Name == "http" {
+					switch x.Sel.Name {
+					case "DefaultClient", "Get", "Post", "Head", "PostForm":
+						pf.httpClientLits = append(pf.httpClientLits, fset.Position(x.Pos()).String())
+					}
+				}
+			case *ast.CallExpr:
+				// new(http.Client)
+				if fn, ok := x.Fun.(*ast.Ident); ok && fn.Name == "new" && len(x.Args) == 1 {
+					if sel, ok := x.Args[0].(*ast.SelectorExpr); ok && sel.Sel.Name == "Client" {
+						if id, ok := sel.X.(*ast.Ident); ok && id.Name == "http" {
+							pf.httpClientLits = append(pf.httpClientLits, fset.Position(x.Pos()).String())
+						}
+					}
 				}
 			case *ast.CompositeLit:
 				if sel, ok := x.Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "Client" {
