@@ -146,9 +146,39 @@ spec:
                     mountPath:
                       type: string
                       default: "/workspace"
+                browser:
+                  type: object
+                  description: >-
+                    S-375: request a dedicated browser pod for this agent.
+                    Set by the control plane only when per-agent browser
+                    pods are enabled and the agent holds an active browser
+                    grant. Absent means no browser pod.
+                  properties:
+                    epoch:
+                      type: string
+                      description: >-
+                        The agent's last chat reset (RFC 3339). A new epoch
+                        replaces the browser pod. Empty means never reset.
             status:
               type: object
               properties:
+                browser:
+                  type: object
+                  description: S-375 per-agent browser pod state.
+                  properties:
+                    phase:
+                      type: string
+                      description: Online, Starting, Asleep or Error.
+                    reason:
+                      type: string
+                    ready:
+                      type: boolean
+                    idleSince:
+                      type: string
+                      format: date-time
+                    observedAt:
+                      type: string
+                      format: date-time
                 readyDeployment:
                   type: string
                 workloadNamespace:

@@ -1655,6 +1655,20 @@ func (p *PostgresStore) UpdateResource(ctx context.Context, resource *domain.Reg
 	}
 	defer tx.Rollback(ctx)
 
+	// S-375: read the CR-relevant fields before the update so only a real
+	// change re-syncs the grantees (the hourly MCP drift scan rewrites
+	// every mcp row without changing them).
+	var before domain.RegistryResource
+	err = tx.QueryRow(ctx, `
+		SELECT status, auth_ref, manifest, endpoint_config
+		FROM registry_resources
+		WHERE type = $1 AND id = $2
+		FOR UPDATE
+	`, domain.CanonicalResourceType(resource.Type), resource.ID).Scan(&before.Status, &before.AuthRef, &before.Manifest, &before.EndpointConfig)
+	if err != nil {
+		return nil, mapPgErr(err)
+	}
+
 	txRow := tx.QueryRow(ctx, `
 		UPDATE registry_resources
 		SET name = $3,
@@ -1687,6 +1701,11 @@ func (p *PostgresStore) UpdateResource(ctx context.Context, resource *domain.Reg
 	if err != nil {
 		return nil, err
 	}
+	if agentCRFieldsChanged(&before, created) {
+		if err := p.enqueueUpsertsForResourceGrantsTx(ctx, tx, created.Type, created.ID); err != nil {
+			return nil, err
+		}
+	}
 	if err := p.writePendingAuditsTx(ctx, tx, created.ID); err != nil {
 		return nil, err
 	}
@@ -1694,6 +1713,54 @@ func (p *PostgresStore) UpdateResource(ctx context.Context, resource *domain.Reg
 		return nil, mapPgErr(err)
 	}
 	return created, nil
+}
+
+// enqueueUpsertsForResourceGrantsTx re-syncs the Agent CR of every agent
+// granted the resource: grant-derived CR fields (workspaceSecrets, the
+// per-agent browser) depend on the resource's status and config, not only
+// on the grant row (S-375).
+func (p *PostgresStore) enqueueUpsertsForResourceGrantsTx(ctx context.Context, tx pgx.Tx, typ domain.ResourceType, id string) error {
+	rows, err := tx.Query(ctx, `
+		SELECT DISTINCT agent_id::text
+		FROM agent_permissions
+		WHERE resource_type = $1 AND resource_id = $2
+		ORDER BY 1
+	`, domain.CanonicalResourceType(typ), id)
+	if err != nil {
+		return mapPgErr(err)
+	}
+	var agentIDs []string
+	for rows.Next() {
+		var agentID string
+		if err := rows.Scan(&agentID); err != nil {
+			rows.Close()
+			return mapPgErr(err)
+		}
+		agentIDs = append(agentIDs, agentID)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return mapPgErr(err)
+	}
+	for _, agentID := range agentIDs {
+		if err := p.enqueueAgentUpsertByIDTx(ctx, tx, agentID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// enqueueAgentUpsertByIDTx enqueues upsert_agent for one agent, skipping an
+// agent that no longer exists.
+func (p *PostgresStore) enqueueAgentUpsertByIDTx(ctx context.Context, tx pgx.Tx, agentID string) error {
+	agent, err := getAgentTx(ctx, tx, agentID)
+	if err != nil {
+		if errors.Is(mapPgErr(err), ErrNotFound) {
+			return nil
+		}
+		return mapPgErr(err)
+	}
+	return p.enqueueAgentOutboxTx(ctx, tx, domain.KubernetesOpUpsertAgent, agent)
 }
 
 func (p *PostgresStore) DeprecateResource(ctx context.Context, typ domain.ResourceType, id string) error {
@@ -1714,6 +1781,9 @@ func (p *PostgresStore) DeprecateResource(ctx context.Context, typ domain.Resour
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	if err := p.enqueueUpsertsForResourceGrantsTx(ctx, tx, typ, id); err != nil {
+		return err
+	}
 	if err := p.writePendingAuditsTx(ctx, tx, id); err != nil {
 		return err
 	}
@@ -1729,6 +1799,12 @@ func (p *PostgresStore) DeleteResource(ctx context.Context, typ domain.ResourceT
 	}
 	defer tx.Rollback(ctx)
 
+	// Re-sync the affected agents' CRs. The outbox payload's grant-derived
+	// fields are computed when the worker runs, after this transaction, so
+	// they see the grants gone.
+	if err := p.enqueueUpsertsForResourceGrantsTx(ctx, tx, typ, id); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx,
 		`DELETE FROM agent_permissions WHERE resource_type = $1 AND resource_id = $2`,
 		domain.CanonicalResourceType(typ), id,
@@ -1771,21 +1847,51 @@ func (p *PostgresStore) ListResources(ctx context.Context, typ domain.ResourceTy
 	return resources, mapPgErr(rows.Err())
 }
 
+// GrantAgentPermission adds one grant (grant-request approval) and re-syncs
+// the agent's CR, like SetAgentPermissions, so grant-derived CR fields
+// (workspaceSecrets, the per-agent browser) follow (S-375).
 func (p *PostgresStore) GrantAgentPermission(ctx context.Context, perm *domain.AgentPermission) error {
-	_, err := p.pool.Exec(ctx, `
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return mapPgErr(err)
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
 		INSERT INTO agent_permissions (agent_id, resource_type, resource_id, granted_by, constraints)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (agent_id, resource_type, resource_id) DO NOTHING
 	`, perm.AgentID, domain.CanonicalResourceType(perm.ResourceType), perm.ResourceID, perm.GrantedBy, defaultJSON(perm.Constraints, "{}"))
-	return mapPgErr(err)
+	if err != nil {
+		return mapPgErr(err)
+	}
+	if tag.RowsAffected() > 0 {
+		if err := p.enqueueAgentUpsertByIDTx(ctx, tx, perm.AgentID); err != nil {
+			return err
+		}
+	}
+	return mapPgErr(tx.Commit(ctx))
 }
 
+// RevokeAgentPermission removes one grant and re-syncs the agent's CR.
 func (p *PostgresStore) RevokeAgentPermission(ctx context.Context, agentID string, typ domain.ResourceType, resourceID string) error {
-	_, err := p.pool.Exec(ctx, `
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return mapPgErr(err)
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
 		DELETE FROM agent_permissions
 		WHERE agent_id = $1 AND resource_type = $2 AND resource_id = $3
 	`, agentID, domain.CanonicalResourceType(typ), resourceID)
-	return mapPgErr(err)
+	if err != nil {
+		return mapPgErr(err)
+	}
+	if tag.RowsAffected() > 0 {
+		if err := p.enqueueAgentUpsertByIDTx(ctx, tx, agentID); err != nil {
+			return err
+		}
+	}
+	return mapPgErr(tx.Commit(ctx))
 }
 
 func (p *PostgresStore) ListAgentPermissions(ctx context.Context, agentID string) ([]*domain.AgentPermission, error) {
@@ -3483,6 +3589,11 @@ func (p *PostgresStore) ResetAgentChat(ctx context.Context, agentID, squadID, tr
 
 	if _, err := tx.Exec(ctx, `UPDATE agents SET chat_reset_at = $2, updated_at = now() WHERE id = $1`, agentID, resetAt); err != nil {
 		return 0, time.Time{}, mapPgErr(err)
+	}
+	// S-375: the reset time is the browser epoch on the Agent CR; a new
+	// epoch replaces the agent's browser pod.
+	if err := p.enqueueAgentUpsertByIDTx(ctx, tx, agentID); err != nil {
+		return 0, time.Time{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, time.Time{}, mapPgErr(err)

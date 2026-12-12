@@ -49,6 +49,7 @@ export default defineConfig({
         // S-246: mermaid chat renderer (jsdom behaviour suite).
         "src/components/MermaidDiagram.tsx",
         "src/components/AgentTiles.tsx",
+        "src/components/BrowserStateChip.tsx",
         "src/lib/auth.tsx",
         "src/components/ActivityFeed.tsx",
         "src/components/AuthGate.tsx",

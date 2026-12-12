@@ -126,6 +126,12 @@ drop, and live updates remain follow-up work.
   - **Permissions** — which resources the agent may use (grant/revoke). LLM
     access is not granted here: it comes from the squad's LLM.
   - **Metering** — tokens + cost for this agent.
+  - **Browser** (S-375, per-agent browser mode only) — a metric chip showing
+    the agent's dedicated browser pod: Online, Starting, Asleep (scaled to
+    zero with the agent) or Error, with a fixed reason such as "browser pod
+    limit reached". Hidden when the agent has no browser grant or the
+    platform does not run per-agent browser pods. The agents list shows the
+    same state as a small "Browser …" chip. See `docs/browser-per-agent.md`.
 - **Chat** — open a 1:1 chat with the agent.
 
 Current implementation: users can create agents (choosing a model from the

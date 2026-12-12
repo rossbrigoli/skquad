@@ -97,8 +97,21 @@ export type Agent = {
   model?: string;
   current_task?: AgentTaskBrief | null;
   last_task?: AgentTaskBrief | null;
+  // S-375: the agent's dedicated browser pod. Present only when the
+  // platform runs per-agent browser pods; absent (mode off, old control
+  // plane, cluster unreadable) means "show nothing".
+  browser?: AgentBrowser | null;
   created_at?: string;
   updated_at?: string;
+};
+
+// S-375 (docs/browser-per-agent.md §6): browser pod state from the Agent
+// CR. "none" = the agent has no browser grant.
+export type AgentBrowserState = "none" | "online" | "starting" | "asleep" | "error";
+export type AgentBrowserReason = "quota" | "image" | "crashloop" | "config" | "unknown";
+export type AgentBrowser = {
+  state: AgentBrowserState;
+  reason?: AgentBrowserReason;
 };
 
 export type AgentIdentity = {

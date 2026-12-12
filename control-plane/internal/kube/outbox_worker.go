@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/rossbrigoli/skquad/control-plane/internal/egresspolicy"
 	"github.com/rossbrigoli/skquad/control-plane/internal/metrics"
 	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
 )
@@ -131,6 +132,55 @@ func workspaceSecretForGrant(ctx context.Context, reader workspaceGrantReader, a
 		return nil, nil
 	}
 	return &domain.WorkspaceSecret{ResourceID: res.ID, SecretName: secretName}, nil
+}
+
+// deriveHasBrowser reports whether the agent holds a grant on an active mcp
+// resource whose endpoint_config selects the browser driver (S-375,
+// docs/browser-per-agent.md). A grant pointing at a missing resource is
+// skipped like a stale workspace grant; any other read error fails the
+// CR sync so a transient store error cannot delete the agent's browser
+// pod.
+func deriveHasBrowser(ctx context.Context, reader workspaceGrantReader, agentID string) (bool, error) {
+	perms, err := reader.ListAgentPermissions(ctx, agentID)
+	if err != nil {
+		return false, fmt.Errorf("derive browser: list grants: %w", err)
+	}
+	for _, perm := range perms {
+		if perm.ResourceType != domain.ResMCP {
+			continue
+		}
+		res, err := reader.GetResource(ctx, domain.ResMCP, perm.ResourceID)
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				continue
+			}
+			return false, fmt.Errorf("derive browser: resource %s: %w", perm.ResourceID, err)
+		}
+		if res.Status == domain.ResourceActive && egresspolicy.IsBrowserConfig(res.EndpointConfig) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// deriveBrowserPod reports whether the agent's CR asks for a browser pod:
+// per-agent mode is on and the agent has a browser. The mode is read from
+// platform_settings at apply time, never from this replica's env, so every
+// replica writes the same answer during a CP rollout that flips the flag
+// (S-375 review). A failed read retries the event rather than flip the pod.
+func deriveBrowserPod(ctx context.Context, store storage.KubernetesOutboxStore, reader workspaceGrantReader, agentID string) (bool, error) {
+	settings, ok := store.(platformSettingReader)
+	if !ok {
+		return false, nil
+	}
+	raw, found, err := settings.GetPlatformSetting(ctx, domain.PlatformSettingBrowserPerAgentApplied)
+	if err != nil {
+		return false, fmt.Errorf("derive browser: read mode: %w", err)
+	}
+	if !found || strings.TrimSpace(raw) != "true" {
+		return false, nil
+	}
+	return deriveHasBrowser(ctx, reader, agentID)
 }
 
 // aiModelResolver resolves bound AI Model ids to their registry rows.
@@ -333,12 +383,33 @@ func applyUpsertGuarded(ctx context.Context, store storage.KubernetesOutboxStore
 // secrets and bound model names before writing the CR. Extracted from
 // applyOutboxEvent for cognitive complexity (S-126 / S3776).
 func upsertAgentFromOutbox(ctx context.Context, store storage.KubernetesOutboxStore, writer outboxWriter, payload *domain.KubernetesOutboxPayload) error {
+	// S-375: write the live agent row, not the enqueue-time snapshot. A
+	// fan-out (grant, resource or mode change) that read the agent before
+	// a newer status change committed would otherwise supersede that
+	// event with stale state (desiredActive=false mid-turn). A row deleted
+	// meanwhile keeps the snapshot: applyUpsertGuarded turns it into a
+	// delete.
+	if live, ok := store.(aggregateLiveness); ok {
+		current, err := live.GetAgent(ctx, payload.Agent.ID)
+		switch {
+		case err == nil:
+			payload.Agent = current
+		case errors.Is(err, storage.ErrNotFound):
+		default:
+			return fmt.Errorf("read live agent %s: %w", payload.Agent.ID, err)
+		}
+	}
 	if reader, ok := store.(workspaceGrantReader); ok {
 		secrets, err := deriveWorkspaceSecrets(ctx, reader, payload.Agent)
 		if err != nil {
 			return err
 		}
 		payload.Agent.WorkspaceSecrets = secrets
+		browserPod, err := deriveBrowserPod(ctx, store, reader, payload.Agent.ID)
+		if err != nil {
+			return err
+		}
+		payload.Agent.BrowserPod = browserPod
 	}
 	if resolver, ok := store.(aiModelResolver); ok {
 		deriveBindingModelNames(ctx, resolver, payload.Agent)

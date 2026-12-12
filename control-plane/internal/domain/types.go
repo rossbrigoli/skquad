@@ -170,7 +170,44 @@ type Agent struct {
 	// legacy free-text column (WP5, ADR-0010 D4).
 	AIModelName         string `json:"ai_model_name,omitempty"`
 	FallbackAIModelName string `json:"fallback_ai_model_name,omitempty"`
+	// BrowserPod is derived at CR-apply time (outbox worker): true when
+	// per-agent browser pods are on (PlatformSettingBrowserPerAgentApplied)
+	// and the agent holds an active mcp resource whose endpoint_config
+	// selects the browser driver. NOT persisted. The CR writer turns it
+	// into spec.browser (S-375, docs/browser-per-agent.md).
+	BrowserPod bool `json:"-"`
+	// Browser is the agent's browser pod state (S-375), read from the
+	// Agent CR status when per-agent browser pods are enabled. NOT
+	// persisted; nil (omitted) when the mode is off or the cluster could
+	// not be read.
+	Browser *AgentBrowser `json:"browser,omitempty"`
 }
+
+// AgentBrowser reports an agent's dedicated browser pod (S-375).
+type AgentBrowser struct {
+	// State is one of the AgentBrowserState* constants.
+	State string `json:"state"`
+	// Reason is a short cause for starting or error, when known.
+	Reason string `json:"reason,omitempty"`
+}
+
+// S-375 browser mode bookkeeping in platform_settings (not admin
+// settings). Applied is the mode the outbox worker writes Agent CRs in;
+// the CP sets it from SKQUAD_BROWSER_PER_AGENT at startup. Synced is the
+// mode the last all-agents re-sync ran for.
+const (
+	PlatformSettingBrowserPerAgentApplied = "browser_per_agent_applied"
+	PlatformSettingBrowserPerAgentSynced  = "browser_per_agent_synced"
+)
+
+// AgentBrowser states (S-375, docs/browser-per-agent.md §2).
+const (
+	AgentBrowserStateNone     = "none"
+	AgentBrowserStateOnline   = "online"
+	AgentBrowserStateStarting = "starting"
+	AgentBrowserStateAsleep   = "asleep"
+	AgentBrowserStateError    = "error"
+)
 
 // WorkspaceSecret links a granted git workspace (registry resource id) to the
 // name of a Kubernetes Secret in the agent namespace holding its HTTPS git

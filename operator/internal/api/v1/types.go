@@ -158,6 +158,51 @@ type AgentSpec struct {
 	// storageClassName from the PVC so Kubernetes uses the cluster
 	// default (works on OpenShift/EKS/GKE/any flavour).
 	Storage *AgentStorage `json:"storage,omitempty"`
+	// Browser asks for a dedicated browser pod for this agent (S-375,
+	// docs/browser-per-agent.md). The control plane sets it, as an empty
+	// object, only when per-agent browser pods are enabled and the agent
+	// holds an active browser grant. Nil means no browser pod: the
+	// operator removes any it created.
+	Browser *AgentBrowserSpec `json:"browser,omitempty"`
+}
+
+// AgentBrowserSpec is the per-agent browser request (S-375). Platform
+// config (image, resources, ports) comes from the operator's environment,
+// never from the CR.
+type AgentBrowserSpec struct {
+	// Epoch is the agent's last chat reset (RFC 3339), set by the control
+	// plane. The operator copies it to a pod-template annotation, so a new
+	// epoch replaces the browser pod. Empty: never reset.
+	Epoch string `json:"epoch,omitempty"`
+}
+
+// Browser pod phases reported in AgentStatus.Browser.Phase (S-375).
+const (
+	BrowserPhaseOnline   = "Online"
+	BrowserPhaseStarting = "Starting"
+	BrowserPhaseAsleep   = "Asleep"
+	BrowserPhaseError    = "Error"
+)
+
+// AgentBrowserStatus reports the agent's browser pod (S-375). Absent when
+// the agent has no browser pod.
+type AgentBrowserStatus struct {
+	// Phase is one of the BrowserPhase* constants.
+	Phase string `json:"phase,omitempty"`
+	// Reason is a short machine-readable cause for Starting or Error: one
+	// of quota, image, crashloop, config or unknown
+	// (docs/browser-per-agent.md §2). The CP maps any other value to unknown.
+	Reason string `json:"reason,omitempty"`
+	// Ready is true when the browser Deployment has a ready replica.
+	Ready bool `json:"ready,omitempty"`
+	// IdleSince is when the agent stopped being desired active; the
+	// browser scales to zero after the browser idle cap. Leases do not
+	// clear it.
+	IdleSince *metav1.Time `json:"idleSince,omitempty"`
+	// ObservedAt is when the operator last confirmed this state. It is
+	// refreshed at least every minute while a browser exists; the control
+	// plane treats an older status as unknown.
+	ObservedAt *metav1.Time `json:"observedAt,omitempty"`
 }
 
 // AgentStorage configures the per-agent durable workspace PVC (S-135).
@@ -200,6 +245,8 @@ type AgentStatus struct {
 	IdleSince         metav1.Time        `json:"idleSince,omitempty"`
 	UpdatedAt         metav1.Time        `json:"updatedAt,omitempty"`
 	Conditions        []metav1.Condition `json:"conditions,omitempty"`
+	// Browser is the S-375 per-agent browser pod state.
+	Browser *AgentBrowserStatus `json:"browser,omitempty"`
 }
 
 // Agent is the custom resource the operator reconciles into an agent
@@ -262,7 +309,24 @@ func (in *Agent) DeepCopyObject() runtime.Object {
 		out.Spec.Storage = new(AgentStorage)
 		*out.Spec.Storage = *in.Spec.Storage
 	}
+	if in.Spec.WorkspaceSecrets != nil {
+		out.Spec.WorkspaceSecrets = append([]WorkspaceSecret(nil), in.Spec.WorkspaceSecrets...)
+	}
+	if in.Spec.Browser != nil {
+		out.Spec.Browser = new(AgentBrowserSpec)
+		*out.Spec.Browser = *in.Spec.Browser
+	}
 	out.Status.Conditions = append([]metav1.Condition(nil), in.Status.Conditions...)
+	if in.Status.Browser != nil {
+		out.Status.Browser = new(AgentBrowserStatus)
+		*out.Status.Browser = *in.Status.Browser
+		if in.Status.Browser.IdleSince != nil {
+			out.Status.Browser.IdleSince = in.Status.Browser.IdleSince.DeepCopy()
+		}
+		if in.Status.Browser.ObservedAt != nil {
+			out.Status.Browser.ObservedAt = in.Status.Browser.ObservedAt.DeepCopy()
+		}
+	}
 	return out
 }
 

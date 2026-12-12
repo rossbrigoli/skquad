@@ -15,6 +15,8 @@ import { PromptRevisionsPanel } from "../../../../../components/PromptRevisionsP
 import { PromptTierEditor } from "../../../../../components/PromptTierEditor";
 import { Modal, ModalForm } from "../../../../../components/Modal";
 import { StatusChip } from "../../../../../components/StatusChip";
+import { BrowserStateChip } from "../../../../../components/BrowserStateChip";
+import { browserChip } from "../../../../../lib/browserState";
 import { DEFAULT_AGENT_STORAGE_SIZE, STORAGE_PRESETS, isValidStorageSize, storageDisplay } from "../../../../../lib/agentStorage";
 import { chatSenderAttribution } from "../../../../../lib/actorDisplay";
 import { monthStartISO } from "../../../../../lib/metering";
@@ -2373,6 +2375,23 @@ type MeteringState = { loading: boolean; error: string | null; data: MeteringSum
 
 // S-189/S3776: title-row metric chips and the section tab bar extracted
 // from AgentProfilePage; render output identical to the inline JSX.
+// S-375 (docs/browser-per-agent.md §6): the agent's dedicated browser pod.
+// Hidden when the agent has no browser or the platform does not report
+// per-agent browsers.
+function AgentBrowserMetricChip({ agent }: { readonly agent: Agent | undefined }) {
+  const chip = browserChip(agent?.browser);
+  if (!chip) return null;
+  return (
+    <span className="metric-chip" data-testid="browser-metric-chip">
+      <span className="metric-chip-label">Browser</span>
+      <span className="metric-chip-value">
+        <BrowserStateChip browser={agent?.browser} />
+      </span>
+      <span className="metric-chip-sub">{chip.detail}</span>
+    </span>
+  );
+}
+
 function AgentMetricChips({
   live,
   stalled,
@@ -2421,6 +2440,7 @@ function AgentMetricChips({
         <span className="metric-chip-value">{storageDisplay(agent?.storage_enabled, agent?.storage_size)}</span>
         <span className="metric-chip-sub">{agent?.storage_enabled ? "durable" : "ephemeral"}</span>
       </span>
+      <AgentBrowserMetricChip agent={agent} />
       <span className="metric-chip">
         <span className="metric-chip-label">Context</span>
         <span className="metric-chip-value">{contextTokens === null ? "—" : formatContextTokens(contextTokens)}</span>

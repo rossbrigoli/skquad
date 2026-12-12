@@ -383,6 +383,42 @@ describe("title + tabs", () => {
     expect(chip("Context")).toHaveTextContent("12,345");
   });
 
+  it("S-375: shows no Browser chip when the platform reports none", () => {
+    render(<AgentProfilePage />);
+    expect(screen.queryByTestId("browser-metric-chip")).not.toBeInTheDocument();
+  });
+
+  it("S-375: shows no Browser chip for an agent without a browser grant", () => {
+    env.agents = [agent({ browser: { state: "none" } })];
+    render(<AgentProfilePage />);
+    expect(screen.queryByTestId("browser-metric-chip")).not.toBeInTheDocument();
+  });
+
+  it("S-375: Browser chip shows online, asleep and error states", () => {
+    env.agents = [agent({ browser: { state: "online" } })];
+    const { unmount } = render(<AgentProfilePage />);
+    let browser = screen.getByTestId("browser-metric-chip");
+    expect(browser).toHaveTextContent("Browser");
+    expect(browser).toHaveTextContent("Online");
+    expect(browser).toHaveTextContent("dedicated browser pod ready");
+    expect(browser.querySelector(".chip")?.className).toContain("chip-done");
+    unmount();
+
+    env.agents = [agent({ browser: { state: "asleep" } })];
+    const second = render(<AgentProfilePage />);
+    browser = screen.getByTestId("browser-metric-chip");
+    expect(browser).toHaveTextContent("Asleep");
+    expect(browser.querySelector(".chip")?.className).toContain("chip-idle");
+    second.unmount();
+
+    env.agents = [agent({ browser: { state: "error", reason: "quota" } })];
+    render(<AgentProfilePage />);
+    browser = screen.getByTestId("browser-metric-chip");
+    expect(browser).toHaveTextContent("Error");
+    expect(browser).toHaveTextContent("browser pod limit reached");
+    expect(browser.querySelector(".chip")?.className).toContain("chip-error");
+  });
+
   it("MTD metering error shows the restricted-view hint", () => {
     env.meteringMtd = null;
     env.meteringMtdError = "403";
