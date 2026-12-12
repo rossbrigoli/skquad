@@ -1,9 +1,11 @@
 package boundary
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"strings"
@@ -315,6 +317,9 @@ func TestProbeInconclusiveThenBlockedRestores(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		p.ProbeOnce(ctx)
 	}
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	d.set(errDNS)
 	for i := 0; i < 5; i++ {
 		clk.advance(10 * time.Second)
@@ -323,12 +328,23 @@ func TestProbeInconclusiveThenBlockedRestores(t *testing.T) {
 	if applied(p) {
 		t.Fatal("50s inconclusive must be unconfirmed")
 	}
+	if n := strings.Count(logs.String(), "egress fence UNCONFIRMED"); n != 1 {
+		t.Fatalf("want exactly one UNCONFIRMED log for the episode, got %d:\n%s", n, logs.String())
+	}
 	// The fence is still there: one conclusive blocked dial refreshes the
 	// timestamp and the intact streak confirms again.
 	d.set(errTimeout)
 	p.ProbeOnce(ctx)
 	if fs := p.Verify(ctx); !fs.Applied || !strings.Contains(fs.Note, "blocked (timeout)") {
 		t.Fatalf("a blocked dial after the outage should restore: %+v", fs)
+	}
+	if !strings.Contains(logs.String(), "egress fence re-confirmed") {
+		t.Fatalf("the end of the UNCONFIRMED episode must be logged:\n%s", logs.String())
+	}
+	// Later blocked dials don't repeat it.
+	p.ProbeOnce(ctx)
+	if n := strings.Count(logs.String(), "re-confirmed"); n != 1 {
+		t.Fatalf("re-confirmed should be logged once, got %d", n)
 	}
 }
 

@@ -224,6 +224,7 @@ func (p *ProbeVerifier) ProbeOnce(ctx context.Context) {
 	wasApplied := p.applied
 	now := p.now()
 	p.lastProbe = now
+	wasStale := p.staleLogged
 	if outcome != outcomeInconclusive {
 		p.lastConclusive = now
 		p.lastInconclusive = ""
@@ -256,6 +257,9 @@ func (p *ProbeVerifier) ProbeOnce(ctx context.Context) {
 		log.Printf("boundary: egress fence confirmed (%d consecutive blocked dials to %s)", p.streak, p.canary)
 	case outcome == outcomeReachable:
 		log.Printf("boundary: canary %s reachable: egress fence not enforced; gateway not ready", p.canary)
+	case wasStale && outcome == outcomeBlocked && p.applied:
+		// Close the "UNCONFIRMED" episode in the logs.
+		log.Printf("boundary: egress fence re-confirmed: canary %s blocked (%s) after an inconclusive period", p.canary, why)
 	}
 }
 
