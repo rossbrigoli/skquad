@@ -77,7 +77,10 @@ export interface OpenResult {
  * session must enforce exactly the policy the caller asked for.
  */
 export function samePolicy(a: RequiredPolicy, b: RequiredPolicy): boolean {
-  const canon = (p: RequiredPolicy) => JSON.stringify({ ...p, deny_hosts: [...p.deny_hosts].sort() });
+  // Explicit comparator on purpose: canonicalization must be deterministic
+  // (UTF-16 code-unit order), so localeCompare would be wrong here.
+  const canon = (p: RequiredPolicy) =>
+    JSON.stringify({ ...p, deny_hosts: [...p.deny_hosts].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0)) });
   return canon(a) === canon(b);
 }
 
