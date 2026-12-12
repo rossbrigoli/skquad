@@ -1761,3 +1761,10 @@
 - **Tests:** `auth_ref_guard_test.go` (create, update, resolve, cross-resource ref, startup warning). Two `rest_credentials_test.go` tests that seeded hand-set refs through the API now seed through the store. Panel tests updated (15 pass). Full CP suite passes against Postgres.
 - **Docs:** threat model T15; resource-registry §7.
 - **Live impact:** a row with a hand-set ref loses its credential until an admin re-enters it through `auth`. Groot is checking the k3s test cluster for such rows.
+- **Live data (Groot, k3s test cluster, read-only):** all 7 rows with an `auth_ref` (git 2, mcp 2, rest 3) already hold their own managed ref, so none lose their credential.
+- **Adversarial review (2 agents: review + verify; 4 of 4 findings confirmed), all fixed:**
+  - MEDIUM: `clearResourceSecret` (rest delete, `auth_kind=none`) still deleted whatever Secret a `k8s://` ref named. It now deletes only the managed Secret and only unlinks any other ref.
+  - MEDIUM: ssh was in the managed set, but nothing wrote an ssh managed ref: create and update rejected `auth` for ssh, so static_key resources had no way to set a resource-level key (the SSH panel's key field already got a 400). `auth` with `{private_key_pem}` (kind `ssh_key`) is now accepted for `auth_mode=static_key` on create and update (`ssh_credentials.go`); CA mode rejects `auth`, and switching to CA drops the managed key.
+  - LOW: an `auth_ref` echo padded with whitespace was stored raw and broke the exact match; the update now stores the existing ref or `""`.
+  - LOW (test gap): `mcpStoredTokenFor` now has a test for foreign, other-resource, wrong-prefix and wrong-namespace refs.
+  - Each new test fails with its fix reverted. Full CP suite passes against Postgres; vet and gosec clean.

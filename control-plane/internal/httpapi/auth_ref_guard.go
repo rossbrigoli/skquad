@@ -84,6 +84,21 @@ func rejectClientAuthRefOnUpdate(w http.ResponseWriter, resource *domain.Registr
 	return true
 }
 
+// updatedAuthRef is the auth_ref an update stores once
+// rejectClientAuthRefOnUpdate has passed. For the CP-resolved types the
+// client can only clear the ref or echo it, so the stored value is
+// either "" or the existing ref: never the raw client string, whose
+// stray whitespace would break managedSecretNameFor's exact match.
+func updatedAuthRef(resource *domain.RegistryResource, requested string) string {
+	if !cpResolvesAuthRef(resource.Type) {
+		return requested
+	}
+	if strings.TrimSpace(requested) == "" {
+		return ""
+	}
+	return resource.AuthRef
+}
+
 // WarnUnmanagedAuthRefs logs, once at startup, every CP-resolved resource
 // whose auth_ref the CP will now refuse: ids and types only. Called from
 // main in the background; returns how many it found.

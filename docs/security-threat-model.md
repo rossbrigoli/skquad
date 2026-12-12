@@ -366,6 +366,15 @@
   - At startup the CP logs each existing row whose `auth_ref` is not the
     managed ref (`S-381: resource auth_ref is not its managed credential`). Such a row has no working
     credential until an admin re-enters it through the `auth` payload.
+  - Clearing a credential (resource delete, `auth_kind=none`, ssh switched
+    to CA mode) deletes only the resource's own managed Secret. Any other
+    ref is unlinked and its Secret left alone, so a legacy row cannot be
+    used to delete the internal token or K.
+  - An update that echoes `auth_ref` stores the existing ref (or `""` for a
+    clear), never the raw client string.
+  - `ssh` static_key resources take their key in `auth`
+    (`{private_key_pem}`, kind `ssh_key`) on create and update, stored like
+    the other types. CA-mode resources accept no `auth`.
   - The web registry modal shows `auth_ref` read-only for these types and
     never sends it.
 - **Residual:** per-agent credentials already use per-(resource, agent)

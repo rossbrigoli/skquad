@@ -251,8 +251,10 @@ belongs to the runtime/plugin-loader slice.
   the `auth` payload. A client-supplied `auth_ref` is rejected on create
   (400 `auth_ref_not_allowed`); on update only an empty or unchanged value is
   accepted. The CP resolves only the managed ref for that resource; any other
-  value is treated as no credential and logged at startup. See threat model
-  T15.
+  value is treated as no credential and logged at startup, and clearing a
+  credential deletes only the managed Secret. For `ssh` the `auth` payload is
+  `{private_key_pem}` and is accepted only with `auth_mode=static_key`. See
+  threat model T15.
 
 ---
 
