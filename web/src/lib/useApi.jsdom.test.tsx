@@ -123,4 +123,51 @@ describe("useApi", () => {
     });
     expect(mockedGet).toHaveBeenCalledTimes(before);
   });
+
+  it("reports the HTTP status of a failed fetch, 0 when there is none", async () => {
+    mockedGet.mockRejectedValueOnce(Object.assign(new Error("Not Found"), { status: 404 }));
+    const { result } = renderHook(() => useApi("/x"));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.errorStatus).toBe(404);
+
+    mockedGet.mockRejectedValueOnce(new Error("network down"));
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.error).toBe("network down"));
+    expect(result.current.errorStatus).toBe(0);
+  });
+
+  it("keeps the previous path's data on a path change by default", async () => {
+    let release: (v: string) => void = () => {};
+    mockedGet.mockResolvedValueOnce("a").mockImplementationOnce(() => new Promise((r) => (release = r)));
+    const { result, rerender } = renderHook(({ p }) => useApi<string>(p), { initialProps: { p: "/a" } });
+    await waitFor(() => expect(result.current.data).toBe("a"));
+    rerender({ p: "/b" });
+    expect(result.current).toMatchObject({ data: "a", loading: false });
+    await act(async () => release("b"));
+    expect(result.current.data).toBe("b");
+  });
+
+  it("with resetOnPathChange, reports loading and no data until the new path's data lands", async () => {
+    let release: (v: string) => void = () => {};
+    mockedGet.mockResolvedValueOnce("a").mockImplementationOnce(() => new Promise((r) => (release = r)));
+    const { result, rerender } = renderHook(({ p }) => useApi<string>(p, 0, { resetOnPathChange: true }), {
+      initialProps: { p: "/a" },
+    });
+    await waitFor(() => expect(result.current.data).toBe("a"));
+    rerender({ p: "/b" });
+    expect(result.current).toMatchObject({ data: null, loading: true, error: "" });
+    await act(async () => release("b"));
+    expect(result.current).toMatchObject({ data: "b", loading: false });
+  });
+
+  it("with resetOnPathChange, a switch to the empty path settles at once", async () => {
+    mockedGet.mockResolvedValueOnce("a");
+    const { result, rerender } = renderHook(({ p }) => useApi<string>(p, 0, { resetOnPathChange: true }), {
+      initialProps: { p: "/a" },
+    });
+    await waitFor(() => expect(result.current.data).toBe("a"));
+    rerender({ p: "" });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.data).toBeNull();
+  });
 });

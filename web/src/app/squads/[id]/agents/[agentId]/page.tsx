@@ -35,7 +35,6 @@ import {
   type Message,
   type MeteringSummary,
   type RegistryResource,
-  type ResourceType,
   type Task,
 } from "../../../../../lib/api";
 import { formatCost, formatRelativeTime, leaseState } from "../../../../../lib/format";
@@ -98,15 +97,16 @@ import { buildGitGrantConstraints, gitCeilingSummary, gitGrantConstraintsLabel, 
 import { RestAgentCredential } from "../../../../../components/RestAgentCredential";
 import { GitAgentCredential } from "../../../../../components/GitAgentCredential";
 import { SshAgentCredential } from "../../../../../components/SshAgentCredential";
-
-const GRANTABLE_TYPES: { type: ResourceType; path: string; label: string }[] = [
-  { type: "skill", path: "skills", label: "Skills" },
-  { type: "tool", path: "tools", label: "Tools" },
-  { type: "api", path: "apis", label: "APIs" },
-  { type: "git", path: "git", label: "Git repos" },
-  { type: "knowledge_base", path: "knowledge-bases", label: "Knowledge bases" },
-  { type: "project_workspace", path: "project-workspaces", label: "Project workspaces" },
-];
+import { AgentToolsSection } from "../../../../../components/AgentToolsSection";
+import {
+  GRANT_CATEGORIES,
+  canonicalGrantType,
+  grantCandidates,
+  grantCategoryIndexFor,
+  isAlreadyGranted,
+  isBrowserResource,
+  mcpApprovalSummary,
+} from "../../../../../lib/grantCategories";
 
 // S3776 extractions from AgentProfilePage — presentation split, no behavior change.
 
@@ -282,8 +282,13 @@ const REGISTRY_PATHS: Record<string, string> = {
 // One registry fetch per distinct grant type; returns `${type}:${id}` →
 // name plus a done flag (rows show the GUID until resolution, and an
 // "unregistered" hint once resolution proves the resource is gone).
-function useRegistryNames(token: string, types: string[]): { names: Map<string, string>; done: boolean } {
+// `browsers` holds the keys of mcp grants on the Web Browser resource.
+function useRegistryNames(
+  token: string,
+  types: string[],
+): { names: Map<string, string>; browsers: Set<string>; done: boolean } {
   const [names, setNames] = useState<Map<string, string>>(new Map());
+  const [browsers, setBrowsers] = useState<Set<string>>(new Set());
   const [done, setDone] = useState(false);
   const key = types.join(",");
   useEffect(() => {
@@ -291,6 +296,7 @@ function useRegistryNames(token: string, types: string[]): { names: Map<string, 
     // as useApi; gating on token here broke name resolution for SSO users.
     if (key === "") {
       setNames(new Map());
+      setBrowsers(new Set());
       setDone(true);
       return;
     }
@@ -302,7 +308,7 @@ function useRegistryNames(token: string, types: string[]): { names: Map<string, 
         if (!path) return [];
         try {
           const list = await apiGet<RegistryResource[]>(`/registry/${path}`, token);
-          return (list ?? []).map((r) => [`${t}:${r.id}`, r.name] as const);
+          return (list ?? []).map((r) => [`${t}:${r.id}`, r.name, t === "mcp" && isBrowserResource({ ...r, type: "mcp" })] as const);
         } catch {
           return []; // unreachable registry type — rows fall back to the GUID
         }
@@ -310,15 +316,21 @@ function useRegistryNames(token: string, types: string[]): { names: Map<string, 
     ).then((groups) => {
       if (!alive) return;
       const map = new Map<string, string>();
-      for (const g of groups) for (const [k, n] of g) map.set(k, n);
+      const browserKeys = new Set<string>();
+      for (const g of groups)
+        for (const [k, n, isBrowser] of g) {
+          map.set(k, n);
+          if (isBrowser) browserKeys.add(k);
+        }
       setNames(map);
+      setBrowsers(browserKeys);
       setDone(true);
     });
     return () => {
       alive = false;
     };
   }, [token, key]);
-  return { names, done };
+  return { names, browsers, done };
 }
 
 function GrantedResourcesSection({
@@ -337,7 +349,7 @@ function GrantedResourcesSection({
   onRevoke: (next: { resource_type: string; resource_id: string }[]) => Promise<void>;
 }>) {
   const types = useMemo(() => Array.from(new Set(grants.map((g) => g.resource_type as string))), [grants]);
-  const { names, done } = useRegistryNames(token, types);
+  const { names, browsers, done } = useRegistryNames(token, types);
   return (
     <section style={{ marginTop: "var(--space-5)" }}>
       <div className="section-head">
@@ -359,7 +371,8 @@ function GrantedResourcesSection({
                 {(() => {
                   // S-357: lead with the resource name; the GUID only earns
                   // screen space while unresolved (loading or unregistered).
-                  const name = names.get(`${grant.resource_type}:${grant.resource_id}`);
+                  const key = `${grant.resource_type}:${grant.resource_id}`;
+                  const name = names.get(key);
                   return (
                     <>
                       <span className="entity-title" title={grant.resource_id}>
@@ -368,6 +381,7 @@ function GrantedResourcesSection({
                       <span className="entity-meta mono">
                         {name ? grant.resource_type : `${grant.resource_type} ${grant.resource_id.slice(0, 12)}`}
                       </span>
+                      {browsers.has(key) ? <span className="entity-meta">Web Browser</span> : null}
                     </>
                   );
                 })()}
@@ -1363,6 +1377,8 @@ function AgentConfigPane({
         onRevoke={onRevoke}
       />
 
+      <AgentToolsSection agentId={agent.id} grantsKey={grants.map((g) => `${g.resource_type}:${g.resource_id}`).join(",")} />
+
       <RuntimeIdentitySection
         hasIdentity={!!agent.identity_id}
         busy={identityBusy}
@@ -2171,11 +2187,9 @@ function GrantModal({
   // constraints pre-filled; type and resource are locked.
   const isEdit = !!editing;
   const ec = (editing?.constraints ?? {}) as Record<string, unknown>;
-  const editTypeIdx = editing
-    ? GRANTABLE_TYPES.findIndex(
-        (t) => t.type === editing.resource_type || (t.type === "api" && (editing.resource_type as string) === "rest"),
-      )
-    : 0;
+  // Grant dialog categories live in lib/grantCategories.ts; an existing
+  // mcp / ssh / web / tool grant resolves to "Tools", rest to "APIs".
+  const editTypeIdx = editing ? grantCategoryIndexFor(editing.resource_type) : 0;
   const [typeIdx, setTypeIdx] = useState(editTypeIdx >= 0 ? editTypeIdx : 0);
   const [resourceId, setResourceId] = useState(editing?.resource_id ?? "");
   // TG-4: optional grant-level constraints for rest (BYO) resources.
@@ -2191,13 +2205,36 @@ function GrantModal({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const selectedType = GRANTABLE_TYPES[typeIdx];
-  const resources = useApi<RegistryResource[]>(`/registry/${selectedType.path}`, 0);
-  const selectedResource = (resources.data || []).find((r) => r.id === resourceId);
+  const selectedType = GRANT_CATEGORIES[typeIdx];
+  // One fetch per source slot so the hook count stays fixed; an empty path
+  // is a no-op in useApi. "Tools" fans out over mcp, ssh, web and tool.
+  const sourcePath = (i: number) => (selectedType.sources[i] ? `/registry/${selectedType.sources[i].path}` : "");
+  // MAX_GRANT_SOURCES (4) slots in lib/grantCategories.ts; its test pins
+  // that no category is wider. resetOnPathChange: after a category switch
+  // a slot reads as loading, never as the previous category's rows.
+  const sourceResults = [
+    useApi<RegistryResource[]>(sourcePath(0), 0, { resetOnPathChange: true }),
+    useApi<RegistryResource[]>(sourcePath(1), 0, { resetOnPathChange: true }),
+    useApi<RegistryResource[]>(sourcePath(2), 0, { resetOnPathChange: true }),
+    useApi<RegistryResource[]>(sourcePath(3), 0, { resetOnPathChange: true }),
+  ];
+  const activeResults = sourceResults.slice(0, selectedType.sources.length);
+  const resourcesLoading = activeResults.some((r) => r.loading);
+  const resourcesError = activeResults.map((r) => r.error).filter(Boolean).join("; ");
+  const candidates = grantCandidates(selectedType, activeResults.map((r) => r.data));
+  const offered = candidates.filter((c) => isEdit || !isAlreadyGranted(existing, c));
+  // "None registered" only when every source answered; a failed source
+  // shows its error instead.
+  const showEmptyHint = !resourcesLoading && !resourcesError && candidates.length === 0;
+  const showAllGrantedHint = !resourcesLoading && candidates.length > 0 && offered.length === 0;
+  const selectedCandidate = candidates.find((c) => c.resource.id === resourceId);
+  const selectedResource = selectedCandidate?.resource;
   const ceiling = (selectedResource?.policy_ceiling ?? undefined) as RestCeiling | undefined;
   const gitCeiling = (selectedResource?.policy_ceiling ?? undefined) as GitCeiling | undefined;
-  const isRest = selectedType.type === "api";
-  const isGit = selectedType.type === "git";
+  const isRest = selectedType.key === "api";
+  const isGit = selectedType.key === "git";
+  const isBrowser = !!selectedResource && selectedCandidate?.grantType === "mcp" && isBrowserResource({ ...selectedResource, type: "mcp" });
+  const isPlainMcp = !!selectedResource && selectedCandidate?.grantType === "mcp" && !isBrowser;
 
   function toggleGrantMethod(m: string) {
     setMethods((prev) => (prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m]));
@@ -2209,11 +2246,6 @@ function GrantModal({
   if (isRest && ratePerMin.trim() !== "" && Number(ratePerMin) > 0) draftConstraints.rate_per_min = Number(ratePerMin);
   if (isGit) Object.assign(draftConstraints, buildGitGrantConstraints(gitAllowPush, gitPushRefs) ?? {});
   const hasDraft = Object.keys(draftConstraints).length > 0;
-
-  const alreadyGranted = (id: string) =>
-    isEdit
-      ? false
-      : existing.some((p) => p.resource_type === selectedType.type && p.resource_id === id);
 
   return (
     <Modal title={isEdit ? "Edit grant" : "Grant resource access"} onClose={onClose}>
@@ -2227,6 +2259,16 @@ function GrantModal({
           setBusy(true);
           setError("");
           try {
+            // The PUT replaces the agent's whole grant set, so build it from
+            // a fresh read, never from the page's copy: that copy is empty
+            // while the permissions poll is loading or has failed, and a
+            // grant built from it would revoke every other grant. A failed
+            // read aborts here, before anything is written. ai_provider
+            // rows are legacy and rejected on PUT (WP2), as in the page.
+            const fresh = await apiGet<AgentPermission[]>(`/agents/${agentId}/permissions`, token);
+            if (!Array.isArray(fresh)) throw new Error("could not load this agent's current grants; nothing was changed");
+            const current = fresh.filter((p) => p.resource_type !== "ai_provider");
+            const newType = selectedCandidate?.grantType ?? selectedType.sources[0].type;
             const preserve = (p: AgentPermission) => ({
               resource_type: p.resource_type,
               resource_id: p.resource_id,
@@ -2235,12 +2277,13 @@ function GrantModal({
             const isEdited = (p: AgentPermission) =>
               isEdit &&
               p.resource_id === editing!.resource_id &&
-              (p.resource_type === selectedType.type || (selectedType.type === "api" && (p.resource_type as string) === "rest"));
+              canonicalGrantType(p.resource_type) === canonicalGrantType(editing!.resource_type);
             const next = isEdit
               ? // S-358: replace ONLY the edited grant's constraints; clearing
                 // every field resets the grant to full-ceiling inheritance.
-                existing.map((p) =>
-                  isEdited(p)
+                // Types without a constraints form here (Tools) keep theirs.
+                current.map((p) =>
+                  isEdited(p) && (isRest || isGit)
                     ? {
                         resource_type: p.resource_type,
                         resource_id: p.resource_id,
@@ -2251,8 +2294,17 @@ function GrantModal({
               : [
                   // Preserve existing grants' constraints (TG-2) — the PUT
                   // replaces the whole set, so drop nothing silently.
-                  ...existing.map(preserve),
-                  { resource_type: selectedType.type, resource_id: resourceId, ...(hasDraft ? { constraints: draftConstraints } : {}) },
+                  ...current
+                    .filter(
+                      (p) => !(p.resource_id === resourceId && canonicalGrantType(p.resource_type) === canonicalGrantType(newType)),
+                    )
+                    .map(preserve),
+                  // The picked row's own type: a Tools row is mcp / ssh / web / tool.
+                  {
+                    resource_type: newType,
+                    resource_id: resourceId,
+                    ...(hasDraft ? { constraints: draftConstraints } : {}),
+                  },
                 ];
             await apiPut(`/agents/${agentId}/permissions`, token, next);
             onGranted();
@@ -2272,8 +2324,8 @@ function GrantModal({
               setResourceId("");
             }}
           >
-            {GRANTABLE_TYPES.map((t, i) => (
-              <option key={t.type} value={String(i)}>
+            {GRANT_CATEGORIES.map((t, i) => (
+              <option key={t.key} value={String(i)}>
                 {t.label}
               </option>
             ))}
@@ -2283,21 +2335,56 @@ function GrantModal({
           <span>Resource</span>
           <select disabled={isEdit} value={resourceId} onChange={(e) => setResourceId(e.target.value)}>
             <option value="">— choose one —</option>
-            {(resources.data || [])
-              .filter((r) => !alreadyGranted(r.id))
-              .map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name}
-                </option>
-              ))}
+            {offered.map((c) => (
+              <option key={`${c.grantType}:${c.resource.id}`} value={c.resource.id}>
+                {c.label}
+              </option>
+            ))}
           </select>
-          {resources.error ? <span className="field-hint">{resources.error}</span> : null}
-          {(resources.data || []).length === 0 && !resources.loading ? (
+          {resourcesError ? <span className="field-hint">{resourcesError}</span> : null}
+          {showEmptyHint ? <span className="field-hint">{selectedType.emptyHint}</span> : null}
+          {showAllGrantedHint ? (
             <span className="field-hint">
-              No {selectedType.label.toLowerCase()} registered — add some in Settings → Resources.
+              This agent already has every registered {selectedType.label.toLowerCase()} — revoke one under Granted
+              resources to grant it again.
             </span>
           ) : null}
         </label>
+        {isBrowser ? (
+          <div className="notice">
+            Web Browser: the agent gets the browser tool within this resource&apos;s ceiling. Where the platform runs
+            per-agent browsers, granting starts a dedicated browser pod for this agent.
+          </div>
+        ) : null}
+        {isPlainMcp && selectedResource ? (
+          (() => {
+            const { approved, pending, allowEntries } = mcpApprovalSummary(selectedResource);
+            const pendingText = pending > 0 ? ` ${pending} pending review.` : "";
+            if (approved === 0 || (approved === null && allowEntries === 0)) {
+              return (
+                <div className="notice warn">
+                  No tools approved on this MCP server yet — the grant does nothing until an admin approves tools.
+                  {pendingText}
+                </div>
+              );
+            }
+            const approvedText =
+              approved === null
+                ? "An allowlist is set on this MCP server, but its tools have not been enumerated."
+                : `${approved} tool${approved === 1 ? "" : "s"} approved on this MCP server.`;
+            // Known gap: the runtime's mcp_list shows only the grant's own
+            // constraints.tools_allow (synthetic_tools.py), while the gateway
+            // falls back to the ceiling's. This dialog sends no constraints.
+            return (
+              <div className="notice warn">
+                {approvedText}
+                {pendingText} Known limitation: this grant carries no tool list of its own, so the agent&apos;s mcp_list
+                shows no tools for this server. The gateway still allows the approved tools, but the agent can only call
+                one it is told the name of.
+              </div>
+            );
+          })()
+        ) : null}
         {isRest && selectedResource ? (
           <>
             <div className="notice">Resource ceiling: {restCeilingSummary(ceiling)}</div>

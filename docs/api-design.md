@@ -80,6 +80,7 @@
 | `POST` | `/api/v1/admin/gateway/keys/reconcile` | Re-converge every agent's LLM gateway virtual key with current grants; idempotent (platform admin). |
 | `GET` | `/api/v1/agents/:id/permissions` | List the agent's resource permissions. |
 | `PUT` | `/api/v1/agents/:id/permissions` | Set the agent's resource permissions (owner). The agent's LLM gateway virtual key is synced before the commit: model allow-list updated, or key revoked when no active LLM models remain; a gateway failure returns 502 and the permissions are unchanged. |
+| `GET` | `/api/v1/agents/:id/tools` | Owner-only, read-only view of the tools the agent gets: every built-in with its platform flag and whether this agent can use it (browser needs a Web Browser grant, web_fetch a web grant when routed through the gateway, leader-only board verbs need the squad board policy), plus the grant-derived tools (`rest_call`, `mcp_list`/`mcp_call`, `ssh_exec`), with a note on `mcp_list`/`mcp_call` when an MCP grant has no `tools_allow` of its own (the runtime then lists no tools for it). Squad owners can read each built-in's platform-wide `enabled` flag here (until now only `GET /admin/tools` exposed it, ADR-0012), but never the policy bodies; platform admins who do not own the squad get 403, as on `/permissions`. |
 
 Identity responses expose credential and virtual-key references only. Raw agent
 credential and gateway virtual-key material is written to the configured Secret

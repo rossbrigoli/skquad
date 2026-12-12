@@ -264,7 +264,20 @@ export type AppNotification = {
   created_at: string;
 };
 
-export type ResourceType = "ai_provider" | "skill" | "tool" | "api" | "knowledge_base" | "project_workspace" | "git" | "ssh";
+// "api" is the legacy alias the CP folds onto "rest"; grants come back as
+// "rest". "web" and "mcp" are grantable too (mcp covers the Web Browser).
+export type ResourceType =
+  | "ai_provider"
+  | "skill"
+  | "tool"
+  | "api"
+  | "rest"
+  | "web"
+  | "mcp"
+  | "knowledge_base"
+  | "project_workspace"
+  | "git"
+  | "ssh";
 
 export type AIProvider = {
   id: string;
@@ -323,6 +336,36 @@ export type AgentPermission = {
   created_at?: string;
   // TG-2: grant-level constraints (subset of the resource ceiling).
   constraints?: unknown;
+};
+
+// GET /agents/{id}/tools (control-plane agent_tools_view.go): the tools
+// one agent's runtime gets per platform policy and its grants. Squad owner
+// only. Older control planes 404; callers hide the section then.
+export type AgentBuiltinToolView = {
+  name: string;
+  // Platform-wide flag (Settings > Tools).
+  enabled: boolean;
+  // enabled narrowed by this agent's grants and squad board policy.
+  available: boolean;
+  reason?: string;
+  note?: string;
+  requires_grant_type?: string;
+};
+
+export type AgentGrantToolView = {
+  name: string;
+  resource_type: string;
+  available: boolean;
+  reason?: string;
+  // Set when the tool is registered but limited (e.g. mcp_list shows no
+  // tools for a granted MCP server whose grant has no tools_allow).
+  note?: string;
+};
+
+export type AgentToolsView = {
+  agent_id: string;
+  builtin: AgentBuiltinToolView[];
+  grant_tools: AgentGrantToolView[];
 };
 
 export type AccessGrant = {

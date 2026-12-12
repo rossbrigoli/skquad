@@ -942,6 +942,10 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 			r.Post("/agents/{agentID}/identity/rotate", s.rotateAgentIdentity)
 			r.Get("/agents/{agentID}/permissions", s.listAgentPermissions)
 			r.Put("/agents/{agentID}/permissions", s.setAgentPermissions)
+			// Owner-facing effective tool view for the agent page
+			// (agent_tools_view.go; the runtime's own view stays
+			// GET /agents/me/tools).
+			r.Get("/agents/{agentID}/tools", s.listAgentEffectiveTools)
 
 			r.Get("/squads/{squadID}/board", s.getBoard)
 			// S-289 (ADR-0016 D8): squad board policy (owner-only, audited).
