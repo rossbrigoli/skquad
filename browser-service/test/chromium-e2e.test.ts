@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import type { AddressInfo } from 'node:net';
+import net, { type AddressInfo } from 'node:net';
 import { PlaywrightBrowserInstance } from '../src/browser';
 
 const exe = process.env.BROWSER_E2E_EXECUTABLE;
@@ -28,9 +28,13 @@ function listen(server: http.Server): Promise<number> {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve((server.address() as AddressInfo).port)));
 }
 
-/** Minimal HTTP forward proxy (absolute-form GET only), counting requests. */
-function forwardProxy(seen: string[]): http.Server {
-  return http.createServer((req, res) => {
+/**
+ * Minimal forward proxy, recording every request: absolute-form HTTP, and
+ * CONNECT tunnels for https.
+ */
+function forwardProxy(seen: string[]): { server: http.Server; tunnels: Set<net.Socket> } {
+  const tunnels = new Set<net.Socket>();
+  const server = http.createServer((req, res) => {
     seen.push(`${req.method} ${req.url}`);
     let target: URL;
     try {
@@ -49,6 +53,28 @@ function forwardProxy(seen: string[]): http.Server {
     up.on('error', () => res.writeHead(502).end());
     req.pipe(up);
   });
+  server.on('connect', (req: http.IncomingMessage, client: net.Socket, head: Buffer) => {
+    seen.push(`CONNECT ${req.url}`);
+    const [host, port] = (req.url ?? '').split(':');
+    tunnels.add(client);
+    const up = net.connect(Number(port), host, () => {
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length) up.write(head);
+      up.pipe(client);
+      client.pipe(up);
+    });
+    tunnels.add(up);
+    up.on('error', () => client.destroy());
+    client.on('error', () => up.destroy());
+  });
+  return { server, tunnels };
+}
+
+/** Close a server without waiting on keep-alive or tunnelled sockets. */
+function shutdown(server: http.Server, tunnels: Set<net.Socket> = new Set()): Promise<void> {
+  for (const sock of tunnels) sock.destroy();
+  server.closeAllConnections();
+  return new Promise((r) => server.close(() => r()));
 }
 
 /** The value of the last occurrence of `--name=` in a command line. */
@@ -57,13 +83,13 @@ function lastSwitch(argv: string[], name: string): string | undefined {
   return hits.length ? hits[hits.length - 1].slice(name.length + 3) : undefined;
 }
 
-test('S-375: a real Chromium loads a page through the proxy with the service launch options', { skip: !exe && 'BROWSER_E2E_EXECUTABLE not set' }, async () => {
+test('S-375: a real Chromium reaches the proxy (http, https CONNECT) and screenshots, with the service launch options', { skip: !exe && 'BROWSER_E2E_EXECUTABLE not set' }, async () => {
   const target = http.createServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'text/html' });
     res.end('<html><head><title>skquad-e2e-ok</title></head><body>ok</body></html>');
   });
   const seen: string[] = [];
-  const proxy = forwardProxy(seen);
+  const { server: proxy, tunnels } = forwardProxy(seen);
   const targetPort = await listen(target);
   const proxyPort = await listen(proxy);
 
@@ -84,6 +110,25 @@ test('S-375: a real Chromium loads a page through the proxy with the service lau
       `the request went through the proxy (proxy saw: ${JSON.stringify(seen)})`,
     );
 
+    // The screenshot path (Playwright's CDPScreenshotNewSurface feature).
+    const png = await page.screenshot({});
+    assert.ok(png.length > 100 && png.subarray(1, 4).toString() === 'PNG', 'screenshot is a PNG');
+
+    // https goes through the proxy as a CONNECT tunnel. The target is a plain
+    // TCP listener, so TLS fails after the tunnel opens; what matters is that
+    // Chromium reached the proxy (on the cluster, https never did).
+    const tls = net.createServer((sock) => sock.destroy());
+    const tlsPort = await new Promise<number>((r) => tls.listen(0, '127.0.0.1', () => r((tls.address() as AddressInfo).port)));
+    try {
+      await page.goto(`https://127.0.0.1:${tlsPort}/`).catch(() => undefined);
+      assert.ok(
+        seen.includes(`CONNECT 127.0.0.1:${tlsPort}`),
+        `https opened a CONNECT tunnel through the proxy (proxy saw: ${JSON.stringify(seen)})`,
+      );
+    } finally {
+      await new Promise((r) => tls.close(() => r(undefined)));
+    }
+
     // Chromium honours only the last --enable-features switch. Every feature
     // an earlier switch enables (Playwright's own) must survive in the last.
     const pid = findBrowserPid('--skquad-instance=' + path.basename(fs.readdirSync(root)[0] ?? ''));
@@ -97,8 +142,8 @@ test('S-375: a real Chromium loads a page through the proxy with the service lau
     }
   } finally {
     await instance.close();
-    await new Promise((r) => target.close(r));
-    await new Promise((r) => proxy.close(r));
+    await shutdown(target);
+    await shutdown(proxy, tunnels);
     fs.rmSync(root, { recursive: true, force: true });
     restore('BROWSER_PROXY', saved.proxy);
     restore('BROWSER_INSTANCE_ROOT', saved.root);

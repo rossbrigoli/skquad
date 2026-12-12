@@ -131,6 +131,11 @@ export const PLAYWRIGHT_ENABLED_FEATURES = ['CDPScreenshotNewSurface', 'SkipList
  * (browser-service 0.1.484). Chromium runs without its sandbox, so a
  * separate network-service process was never a boundary and nothing is
  * lost. (The feature without the "2" does not fix it on 159.)
+ *
+ * NetworkServiceInProcess2 is a Chromium feature flag, not a stable switch:
+ * Chromium can rename or remove it, as it did NetworkServiceInProcess. The
+ * real-Chromium test (test/chromium-e2e.test.ts) is the canary: on every
+ * Chromium or Playwright bump it fails if pages stop reaching the proxy.
  */
 export const CHROMIUM_FEATURES = `--enable-features=${[...PLAYWRIGHT_ENABLED_FEATURES, 'NetworkServiceInProcess2'].join(',')}`;
 
