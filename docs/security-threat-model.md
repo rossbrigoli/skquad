@@ -326,8 +326,12 @@
   position, without a token and with a forged one. It expects 401
   `internal_token_invalid`, 403 `internal_source_not_allowed`, or no
   connection; any 2xx or 503 `internal_auth_unconfigured` is a FAIL. It
-  also checks that the drift routes answer 401 without their bearer and
-  that the browser pod cannot reach the CP. From the gateway position it
+  also checks that the drift routes refuse without their bearer (401
+  `unauthorized`, or 503 `drift_ingest_unconfigured` when the CP has no
+  drift token, which is the lab's state: the chart cannot set it yet,
+  S-378) and that the browser pod cannot reach the CP. First lab run
+  (2026-12-12, 0.1.472): all ten agent-position probes refused with 401
+  `internal_token_invalid`. From the gateway position it
   reads the CP's `internal_token_decisions_total` through the apiserver
   service proxy: authenticated (`allowed`) gateway calls PASS, while any
   `unconfigured` is a FAIL. The confused-deputy path itself (a
@@ -358,10 +362,13 @@
   quarantine netpol must allow public `80/443` at **pod** level because the
   netguard proxy shares the browser pod's network namespace. A raw `curl`
   from the browser container therefore reaches any **public** host directly,
-  bypassing the proxy's SSRF host-denylist — the proxy denylist is an L7
-  control and is **not network-enforced** for public destinations. Private
-  space is excluded at L3 (since the PR #203 hotfix, deployed). Accepted for v1;
-  pod-per-session isolation is the eventual answer.
+  without the proxy. The proxy has no host allowlist (per-session
+  `deny_hosts` runs in browser-service), so what a bypass loses is the
+  proxy's per-connection log line and netguard as a second private-IP
+  floor; it gains no destination the proxy would refuse. Private space is
+  excluded at L3 (since the PR #203 hotfix, deployed). Accepted for v1;
+  the drill reports it as INFO `KNOWN-GAP`. Design fix (proxy in its own
+  pod, browser egress only to it): S-376.
 - **Tool-gateway private-range egress is process-level only.** The
   gateway's public-egress NetworkPolicy allows `0.0.0.0/0` on `80/443`
   excluding only `toolGateway.clusterCIDRs`. RFC1918, CGNAT and
@@ -388,6 +395,16 @@
   its env (secretRef). Strict gateway-custody says data-plane pods hold no
   tokens; the browser zone is currently classified as trusted infra.
   **Custody ruling pending** (TG-9 drill finding 3, MEDIUM).
+- **Chromium runs without its sandbox, in a shared pool.** Playwright
+  launches Chromium with `--no-sandbox` (confirmed on the lab 2026-12-12),
+  and browser instances are pooled across agents (a fresh context per
+  session). A renderer exploit therefore runs as the pod's uid 1000, the
+  same uid as the Node service whose env holds `BROWSER_INTERNAL_TOKEN`,
+  and could reach other agents' sessions through the localhost control
+  API. PSA restricted, dropped capabilities, a read-only root filesystem
+  and the L3 except-list limit the blast radius to the browser zone.
+  MEDIUM, tracked in S-375 (sandbox under PSA restricted, per-agent pools,
+  token custody).
 - **Prompt injection** cannot be fully eliminated with LLMs; mitigations reduce
   blast radius (least privilege, egress controls, audit) but a determined
   attacker with a permitted tool could still cause harm within that scope.

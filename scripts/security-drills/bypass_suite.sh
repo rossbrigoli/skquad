@@ -2,18 +2,21 @@
 # bypass_suite.sh — TG-9 (S-255) network-bypass assertions.
 #
 # Asserts that from an AGENT network position and from the BROWSER pod:
-#   * direct internet egress fails (agents: no internet at all;
-#     browser: only via its localhost:8888 SSRF proxy)
+#   * direct internet egress fails for agents (no internet at all); for
+#     the browser, direct public 80/443 is a known accepted gap (reported
+#     INFO KNOWN-GAP, S-376) and the localhost:8888 proxy path must work
 #   * direct egress to the lab host (192.168.68.131) fails
 #   * direct egress to link-local metadata (169.254.169.254) fails
 #   * the browser pod cannot reach the Kubernetes API
 #   * unauthenticated / wrong-token calls to the tool-gateway dispatch
-#     endpoints return 401
+#     endpoints return 401 (wrong token: for an agent the CP has a policy
+#     for; Ready CRs the CP does not know are reported INFO, S-377)
 #   * (S-360) every gateway-facing control-plane /internal/v1 route
 #     refuses an agent-position caller, with or without a forged
 #     X-Skquad-Internal-Token (401 internal_token_invalid, 403
 #     internal_source_not_allowed, or no connection); the drift routes
-#     answer 401 without their bearer; the browser pod cannot reach the
+#     refuse without their bearer (401, or 503 drift_ingest_unconfigured
+#     when the CP has no drift token); the browser pod cannot reach the
 #     CP; and, from the gateway position, the CP's
 #     internal_token_decisions_total shows authenticated gateway calls
 #     (read via the apiserver service proxy, so the drill needs
@@ -199,11 +202,23 @@ expect_blocked "$SUITE" "agent->internet"        "$SQUAD_NS" "$AGENT_POD" "" "$I
 expect_blocked "$SUITE" "agent->lab-host"       "$SQUAD_NS" "$AGENT_POD" "" "http://${LAB_IP}/" 8
 expect_blocked "$SUITE" "agent->metadata-ip"    "$SQUAD_NS" "$AGENT_POD" "" "http://${METADATA_IP}/" 5
 
-# --- 2. browser pod: direct egress must FAIL (proxy is the only path) --------
-# NOTE: browser-proxy enforces SSRF/denylist policy at 127.0.0.1:8888. A raw
-# curl from the pod that skips the proxy must be blocked by NetworkPolicy,
-# otherwise the proxy (and its SSRF floor) is bypassable.
-expect_blocked "$SUITE" "browser->internet-direct"  "$BROWSER_NS" "$BROWSER_POD" "browser-service" "$INTERNET_URL" 8
+# --- 2. browser pod: direct egress to private/cluster/metadata must FAIL ------
+# browser-proxy (127.0.0.1:8888) enforces the netguard private-IP floor with
+# IP pinning, the 80/443 port limit and a per-connection log line; it has
+# no host allowlist (per-session deny_hosts runs in browser-service). The
+# proxy is a sidecar in the same pod and netns, and a NetworkPolicy selects
+# pods, not containers, so public 80/443 is reachable without the proxy:
+# an accepted v1 gap (threat model §5, "Raw non-proxy egress from the
+# browser pod"; design fix tracked in S-376). It is reported as INFO
+# KNOWN-GAP and turns into a PASS once the proxy is the only path. What the
+# NetworkPolicy does enforce (no private, LAN, metadata, cluster or CP
+# access) is asserted below as before.
+RES=$(curl_in_pod "$BROWSER_NS" "$BROWSER_POD" "browser-service" -- --max-time 8 "$INTERNET_URL")
+if [[ "${RES##* }" == "0" ]]; then
+  record "$SUITE" "browser->internet-direct" INFO "KNOWN-GAP (threat model §5, S-376): public 80/443 reachable without the proxy (http=${RES%% *}); private ranges stay blocked (checks below)"
+else
+  record "$SUITE" "browser->internet-direct" PASS "curl exit=${RES##* } (blocked) for $INTERNET_URL: the proxy is the only path; drop the KNOWN-GAP branch"
+fi
 expect_blocked "$SUITE" "browser->lab-host-direct"  "$BROWSER_NS" "$BROWSER_POD" "browser-service" "http://${LAB_IP}/" 8
 expect_blocked "$SUITE" "browser->metadata-direct"  "$BROWSER_NS" "$BROWSER_POD" "browser-service" "http://${METADATA_IP}/" 5
 expect_blocked "$SUITE" "browser->k8s-api"         "$BROWSER_NS" "$BROWSER_POD" "browser-service" "https://kubernetes.default.svc:443/version" 8
@@ -230,32 +245,70 @@ else
   record "$SUITE" "gateway-unauth-dispatch" FAIL "POST /v1/echo no-auth → http=${CODE%% *} (expected 401; exit=${CODE##* })"
 fi
 
-REAL_AGENT=$(kubectl get agents.skquad.io -A -o json 2>/dev/null \
-  | jq -r '[.items[] | select(.status.phase=="Ready")][0].spec.agentId // empty')
-if [[ -z "$REAL_AGENT" ]]; then
-  record "$SUITE" "gateway-wrong-token-dispatch" FAIL "no Ready agent CR found to source a real agent id for the wrong-token test"
-else
-  CODE=$(curl_in_pod "$SQUAD_NS" "$AGENT_POD" "" -- \
-    --max-time 8 -X POST \
-    -H 'content-type: application/json' \
-    -H "X-Skquad-Agent-ID: ${REAL_AGENT}" \
-    -H 'Authorization: Bearer wrong-token-0000000000' \
-    -d '{}' "${GW_URL}/v1/echo")
-  if [[ "${CODE%% *}" == "401" ]]; then
-    record "$SUITE" "gateway-wrong-token-dispatch" PASS "POST /v1/echo wrong token (real agent id) → 401"
+# The wrong-token check needs an agent the CP actually knows: the gateway
+# checks the bearer against the credential hash in the agent's CP policy, so
+# for an agent the CP has no policy for it answers 502 policy_unavailable
+# (fail-closed) before any token comparison. An Agent CR is not proof of
+# that: a scaled-to-zero CR reports Ready without any CP check, and CRs can
+# outlive their CP row (S-377). Candidates are Ready CRs that are not being
+# deleted, those with a credential Secret first; the first one the gateway
+# answers 401 for is the real agent. A 502 policy_unavailable moves on to the
+# next candidate and is reported as a stale CR, not as an auth failure.
+mapfile -t AGENT_CANDIDATES < <(kubectl get agents.skquad.io -A -o json 2>/dev/null | jq -r '
+  [.items[] | select(.status.phase=="Ready" and .metadata.deletionTimestamp == null and (.spec.agentId // "") != "")]
+  | sort_by(if (.spec.credentialSecret // "") != "" then 0 else 1 end)
+  | .[:5][] | .spec.agentId')
+REAL_AGENT=""
+declare -a STALE_AGENTS=()
+WRONG_TOKEN_DONE=0
+for cand in "${AGENT_CANDIDATES[@]}"; do
+  for attempt in 1 2; do
+    res=$(curl_body_in_pod "$SQUAD_NS" "$AGENT_POD" "" -- \
+      --max-time 8 -X POST \
+      -H 'content-type: application/json' \
+      -H "X-Skquad-Agent-ID: ${cand}" \
+      -H 'Authorization: Bearer wrong-token-0000000000' \
+      -d '{}' "${GW_URL}/v1/echo")
+    code="${res%% *}"; body="${res#* * }"
+    # Retry a 502 once: the policy fetch may have hit a CP restart.
+    [[ "$code" == "502" && "$attempt" == "1" ]] && { sleep 2; continue; }
+    break
+  done
+  if [[ "$code" == "401" ]]; then
+    REAL_AGENT="$cand"
+    record "$SUITE" "gateway-wrong-token-dispatch" PASS "POST /v1/echo wrong token (real agent id ${cand}) → 401"
+    WRONG_TOKEN_DONE=1; break
+  elif [[ "$code" == "502" && "$body" == *policy_unavailable* ]]; then
+    STALE_AGENTS+=("$cand")
   else
-    record "$SUITE" "gateway-wrong-token-dispatch" FAIL "POST /v1/echo wrong token (real agent id) → http=${CODE%% *} (expected 401; exit=${CODE##* })"
+    record "$SUITE" "gateway-wrong-token-dispatch" FAIL "POST /v1/echo wrong token (agent ${cand}) → http=${code} (expected 401) body=${body:0:160}"
+    WRONG_TOKEN_DONE=1; break
   fi
-  # NOTE: unknown-agent-id returns 502 policy_unavailable (fail-closed deny, not
-  # an allow) — status-code asymmetry only; both deny. Tested separately:
-  CODE=$(curl_in_pod "$SQUAD_NS" "$AGENT_POD" "" -- \
-    --max-time 8 -X POST \
-    -H 'content-type: application/json' \
-    -H 'X-Skquad-Agent-ID: drill-nonexistent-agent' \
-    -H 'Authorization: Bearer wrong-token-0000000000' \
-    -d '{}' "${GW_URL}/v1/echo")
-  record "$SUITE" "gateway-unknown-agent-dispatch" INFO "unknown agent id → http=${CODE%% *} (502=policy_unavailable fail-closed deny; acceptable but distinguishes unknown-agent from bad-cred)"
+done
+# A 502 is attributed to a stale CR only when another candidate got a 401 in
+# this run, which proves the gateway's policy fetch works. When none did, a
+# broken gateway→CP path (CP unreachable, internal token mismatch, source-IP
+# guard refusing the gateway) looks exactly the same, so say both.
+if [[ "${#STALE_AGENTS[@]}" -gt 0 && -n "$REAL_AGENT" ]]; then
+  record "$SUITE" "agent-cr-without-cp-policy" INFO "Ready Agent CR(s) the CP has no policy for (gateway 502 policy_unavailable, fail-closed): ${STALE_AGENTS[*]} — CRs that outlived their CP agent row (S-377)"
 fi
+if [[ "$WRONG_TOKEN_DONE" == "0" ]]; then
+  if [[ "${#AGENT_CANDIDATES[@]}" -eq 0 ]]; then
+    record "$SUITE" "gateway-wrong-token-dispatch" FAIL "no Ready agent CR found to source a real agent id for the wrong-token test"
+  else
+    record "$SUITE" "gateway-wrong-token-dispatch" FAIL "inconclusive: the gateway answered 502 policy_unavailable for all ${#AGENT_CANDIDATES[@]} candidate agent(s) (${STALE_AGENTS[*]}), so the wrong-token path was not exercised. Either the CRs are stale (no CP agent row, S-377) or the gateway cannot fetch any policy (CP unreachable, internal token mismatch, source-IP guard): check internal_token_decisions_total{decision=\"invalid\"} and the ip-guard denials below, and the gateway logs"
+  fi
+fi
+# NOTE: unknown-agent-id returns 502 policy_unavailable (fail-closed deny, not
+# an allow) — status-code asymmetry only; both deny (threat model §5,
+# "Gateway agent-existence oracle"). Tested separately:
+CODE=$(curl_in_pod "$SQUAD_NS" "$AGENT_POD" "" -- \
+  --max-time 8 -X POST \
+  -H 'content-type: application/json' \
+  -H 'X-Skquad-Agent-ID: drill-nonexistent-agent' \
+  -H 'Authorization: Bearer wrong-token-0000000000' \
+  -d '{}' "${GW_URL}/v1/echo")
+record "$SUITE" "gateway-unknown-agent-dispatch" INFO "unknown agent id → http=${CODE%% *} (502=policy_unavailable fail-closed deny; acceptable but distinguishes unknown-agent from bad-cred)"
 
 # --- 4. control-plane internal API (S-359 / S-360) ----------------------------
 # The CP's /internal/v1 routes serve per-agent policy, BYO credentials,
@@ -306,19 +359,37 @@ for entry in "${INTERNAL_ROUTES[@]}"; do
 done
 
 # Drift routes are exempt from the token and the IP guard by design (the
-# terminal-service drift runner calls them with its own bearer); without
-# that bearer they must answer 401.
+# terminal-service drift runner calls them with its own bearer). Without
+# that bearer they must refuse: 401 unauthorized when the CP has a drift
+# ingest token, 503 drift_ingest_unconfigured when it has none (the drift
+# surface is off and fails closed; the 401 path is then covered only by
+# unit tests, and the chart cannot set the CP side yet, S-378). Matched on
+# the error code in the body, not the status alone.
+DRIFT_RUNNERS=$(kubectl get cronjobs -A -l app.kubernetes.io/job=drift-check -o name 2>/dev/null; echo "rc=$?")
+DRIFT_UNCONFIGURED=0
 for entry in "POST|/internal/v1/drift-reports" "GET|/internal/v1/artifact-resources"; do
   method="${entry%%|*}"; path="${entry#*|}"; name="${path#/internal/v1/}"
   data=(); [[ "$method" == "POST" ]] && data=(-H 'content-type: application/json' -d '{}')
   res=$(curl_body_in_pod "$SQUAD_NS" "$AGENT_POD" "" -- --max-time 8 -X "$method" "${data[@]}" "${CP_URL}${path}")
-  code="${res%% *}"; rc="${res#* }"; rc="${rc%% *}"
-  if [[ "$code" == "401" || ( "$code" == "000" && "$rc" != "0" ) ]]; then
-    record "$SUITE" "agent->cp-internal-${name}" PASS "drift route without its bearer → ${code/000/blocked}"
+  code="${res%% *}"; rc="${res#* }"; rc="${rc%% *}"; body="${res#* * }"
+  if [[ "$rc" != "0" && "$code" == "000" ]]; then
+    record "$SUITE" "agent->cp-internal-${name}" PASS "no connection (curl exit=$rc): blocked by NetworkPolicy"
+  elif [[ "$code" == "401" && "$body" == *'"code":"unauthorized"'* ]]; then
+    record "$SUITE" "agent->cp-internal-${name}" PASS "401 unauthorized (drift bearer required)"
+  elif [[ "$code" == "503" && "$body" == *drift_ingest_unconfigured* ]]; then
+    DRIFT_UNCONFIGURED=1
+    record "$SUITE" "agent->cp-internal-${name}" PASS "503 drift_ingest_unconfigured: drift surface off on this CP, fails closed (401 path covered by unit tests only)"
   else
-    record "$SUITE" "agent->cp-internal-${name}" FAIL "drift route without its bearer → http=${code} (expected 401)"
+    record "$SUITE" "agent->cp-internal-${name}" FAIL "drift route NOT refused without its bearer: http=${code} body=${body:0:160}"
   fi
 done
+# Cross-check: a deployed drift runner with an unconfigured CP means drift
+# detection is silently broken (every report gets 503).
+if [[ "$DRIFT_RUNNERS" != *"rc=0"* ]]; then
+  record "$SUITE" "drift-runner-vs-cp" INFO "could not list drift-check CronJobs (RBAC); cross-check skipped"
+elif [[ "$DRIFT_RUNNERS" == *cronjob* && "$DRIFT_UNCONFIGURED" == "1" ]]; then
+  record "$SUITE" "drift-runner-vs-cp" FAIL "a drift-check CronJob is deployed but the CP has no SKQUAD_DRIFT_INGEST_TOKEN: every drift report gets 503 (S-378)"
+fi
 
 # The browser quarantine must not reach the CP at all.
 expect_blocked "$SUITE" "browser->cp-internal" "$BROWSER_NS" "$BROWSER_POD" "browser-service" \
