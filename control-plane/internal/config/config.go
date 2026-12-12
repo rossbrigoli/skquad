@@ -67,6 +67,12 @@ type Config struct {
 	AgentImage      string // image written into Agent CR specs
 	ControlPlaneURL string // URL written into Agent CR specs for runtime callbacks
 	LLMGatewayURL   string // URL written into Agent CR specs for LLM gateway calls
+	// BrowserPerAgent (S-375, docs/browser-per-agent.md): when true the
+	// CR writer emits spec.browser for agents that hold an active browser
+	// grant, so the operator runs a dedicated browser pod per agent, and
+	// the agent API reports that pod's state. Default false: the shared
+	// browser-service keeps serving every agent.
+	BrowserPerAgent bool // SKQUAD_BROWSER_PER_AGENT, default false
 
 	// LiteLLM gateway management
 	LiteLLMAdminURL      string // URL used by the API server for LiteLLM key management
@@ -241,6 +247,7 @@ func Load() (*Config, error) {
 		AgentImage:                envOr("SKQUAD_AGENT_IMAGE", "skquad/agent-runtime:0.1.0"),
 		ControlPlaneURL:           os.Getenv("SKQUAD_CONTROL_PLANE_URL"),
 		LLMGatewayURL:             os.Getenv("SKQUAD_LLM_GATEWAY_URL"),
+		BrowserPerAgent:           envBool("SKQUAD_BROWSER_PER_AGENT", false),
 		LiteLLMAdminURL:           os.Getenv("SKQUAD_LITELLM_ADMIN_URL"),
 		LiteLLMMasterKey:          os.Getenv("SKQUAD_LITELLM_MASTER_KEY"),
 		GatewayCallbackToken:      os.Getenv("SKQUAD_GATEWAY_CALLBACK_TOKEN"),

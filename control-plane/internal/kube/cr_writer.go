@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/config"
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
@@ -264,6 +265,19 @@ func (w *CRWriter) applyOptionalAgentSpecFields(spec map[string]any, agent *doma
 			})
 		}
 		spec["workspaceSecrets"] = ws
+	}
+	// S-375: an empty object asks the operator for a dedicated browser
+	// pod. Absent means none (and the operator removes any it made). The
+	// outbox worker sets BrowserPod only in per-agent mode.
+	if agent.BrowserPod {
+		browser := map[string]any{}
+		// The epoch is the last chat reset: a new one makes the operator
+		// replace the browser pod, so nothing from earlier chats survives
+		// in it (docs/browser-per-agent.md §3.6).
+		if !agent.ChatResetAt.IsZero() {
+			browser["epoch"] = agent.ChatResetAt.UTC().Format(time.RFC3339Nano)
+		}
+		spec["browser"] = browser
 	}
 }
 
