@@ -282,7 +282,10 @@ func TestAdminPatchIsAuditLoggedWithActor(t *testing.T) {
 		if e.Action == "builtin_tools.update" {
 			actor = e.ActorID
 			require.Equal(t, "builtin_tools", e.ResourceType)
-			require.Equal(t, "web_search", e.ResourceID)
+			// resource_id is a uuid column: the tool name rides in
+			// metadata, exactly as on Postgres (S-370).
+			require.Empty(t, e.ResourceID)
+			require.Contains(t, string(e.Metadata), `"tool":"web_search"`)
 			require.Equal(t, "user", e.ActorType)
 		}
 	}

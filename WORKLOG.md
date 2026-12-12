@@ -1353,3 +1353,24 @@
   - `client_test.go`: the pinned "accepts mismatch" and "cancel flips unreachable" tests are inverted. Encoding tests now use echo servers. New tests: single-flight per agent (32×2 callers → 2 fetches), a shared failure that isn't cached, and one caller's cancel not failing the others or touching reachability.
   - `docs/tool-gateway.md`: the route-table bullet notes the as-built behaviour.
 - **Commands:** `go vet ./...` and `go test ./...` (tool-gateway) pass; `go test -race ./internal/policy -count=5` passes; policy coverage 98.9%.
+## 2026-12-12 13:56 ACST — S-370: audit rows can no longer be silently dropped (store-level guard) (Claude Code)
+- **Objective:** `audit_log.actor_id` is `uuid NOT NULL`, `resource_id` and `squad_id` are `uuid`, `actor_type` is CHECKed and `metadata` is jsonb. A non-uuid actor such as "budget-enforcement" failed the INSERT (22P02), and callers only logged it. The live DB (Sherlock, 2026-12-12) had 0 of 7,564 rows for credentials.access, confirmation.standing_match and budget.chat_expired. The memory store accepted anything, so unit tests never noticed.
+- **Files changed:**
+  - `control-plane/internal/storage/audit_normalize.go` (new): `normalizeAuditEntry`.
+    - A non-canonical-uuid actor becomes the nil uuid, with `metadata.actor_label`.
+    - A non-uuid resource or squad id is cleared, with `resource_ref` / `squad_ref`.
+    - An unknown actor type becomes `system`, with `actor_type_label`.
+    - Non-object metadata is wrapped as `original_metadata`.
+    - Existing metadata keys always win, labels are capped at 128 chars, and every rewrite logs a warning.
+  - Applied in `PostgresStore.RecordAudit`, `writePendingAuditsTx`, `MemoryStore.RecordAudit` and the memory pending drain.
+  - `storage/builtin_tools.go`: the memory store passes resource id "" like Postgres. It used to pass the tool name; the handler comment documents an earlier 22P02 incident from exactly this.
+  - `httpapi/budget_guard.go`: actor is `uuid.Nil` with `actor_label` metadata (call-site fix), plus gofmt (the file was already off).
+  - Tests:
+    - `audit_normalize_test.go` covers the normaliser, the memory store, Postgres `RecordAudit` (5 bad shapes stored) and a Postgres pending audit with a non-uuid resource that no longer rolls back.
+    - The memory fixtures with fake ids now use uuids; the builtin-tool audit assertions now match Postgres.
+    - The two rollback tests (S-86) now force the audit failure with a NUL byte in `action` (22021), because uuid problems are repaired.
+  - `docs/identity-security.md`: id and normalisation rules.
+- **Verification:**
+  - Against main, `RecordAudit(actor=budget-enforcement)` returns `22P02 invalid input syntax for type uuid`; with the fix the row is stored.
+  - The full control-plane suite passes against a local `pgvector/pgvector:pg16` (`SKQUAD_TEST_DATABASE_URL`, `-p 1`) and with the memory store. The container is stopped.
+- **Next:** PR, CI, review, deploy. After deploy, ask Groot for `SELECT count(*) FROM audit_log WHERE action IN ('credentials.access','budget.chat_expired', ...)` to rise above 0, and for api-server logs to show the normalisation warnings (expected only from call sites not yet fixed).

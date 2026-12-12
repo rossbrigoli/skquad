@@ -2061,6 +2061,7 @@ func (p *PostgresStore) SumMeteringByResource(ctx context.Context, since time.Ti
 }
 
 func (p *PostgresStore) RecordAudit(ctx context.Context, entry *domain.AuditEntry) error {
+	entry = normalizeAuditEntry(entry) // S-370
 	_, err := p.pool.Exec(ctx, `
 		INSERT INTO audit_log (
 			actor_type, actor_id, action, resource_type, resource_id, squad_id,
@@ -2088,6 +2089,7 @@ func (p *PostgresStore) writePendingAuditsTx(ctx context.Context, tx pgx.Tx, res
 		if entry.ResourceType == "squad" && entry.SquadID == "" && resourceID != "" {
 			entry.SquadID = resourceID
 		}
+		entry = normalizeAuditEntry(entry) // S-370
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO audit_log (
 				actor_type, actor_id, action, resource_type, resource_id, squad_id,

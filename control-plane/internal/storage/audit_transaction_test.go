@@ -99,7 +99,10 @@ func TestPostgresAuditFailureRollsBackMutation(t *testing.T) {
 	before, err := store.ListTasks(ctx, f.board.ID, "")
 	require.NoError(t, err)
 
-	badEntry := NewAuditEntry("user", f.user.ID, auditTaskCreate, "task", "not-a-uuid", f.squad.ID, nil)
+	// S-370 normalizes uuid/actor/metadata problems, so force the audit
+	// INSERT to fail with something Postgres still rejects in any text
+	// column: a NUL byte (SQLSTATE 22021).
+	badEntry := NewAuditEntry("user", f.user.ID, auditTaskCreate+"\x00", "task", "", f.squad.ID, nil)
 	_, err = store.CreateTask(WithPendingAudit(ctx, badEntry), &domain.Task{
 		BoardID:       f.board.ID,
 		SquadID:       f.squad.ID,
@@ -107,7 +110,7 @@ func TestPostgresAuditFailureRollsBackMutation(t *testing.T) {
 		CreatedByType: "user",
 		CreatedByID:   f.user.ID,
 	})
-	require.Error(t, err, "audit insert with invalid uuid must fail")
+	require.Error(t, err, "audit insert with a NUL byte must fail")
 
 	after, err := store.ListTasks(ctx, f.board.ID, "")
 	require.NoError(t, err)

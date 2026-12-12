@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
@@ -93,10 +94,11 @@ func TestMemoryDeleteAuditByActionBefore(t *testing.T) {
 	user, squad := retentionFixture(t, store)
 	cutoff := time.Now().UTC().Add(-90 * 24 * time.Hour)
 
+	freshDelID := uuid.NewString()
 	oldDel := &domain.AuditEntry{ActorType: "user", ActorID: user.ID, Action: "inbox.deleted",
-		ResourceType: "inbox_message", ResourceID: "old-del-res", SquadID: squad.ID, Timestamp: cutoff.Add(-5 * 24 * time.Hour)}
+		ResourceType: "inbox_message", ResourceID: uuid.NewString(), SquadID: squad.ID, Timestamp: cutoff.Add(-5 * 24 * time.Hour)}
 	freshDel := &domain.AuditEntry{ActorType: "user", ActorID: user.ID, Action: "inbox.deleted",
-		ResourceType: "inbox_message", ResourceID: "fresh-del-res", SquadID: squad.ID, Timestamp: time.Now().UTC()}
+		ResourceType: "inbox_message", ResourceID: freshDelID, SquadID: squad.ID, Timestamp: time.Now().UTC()}
 	oldOther := &domain.AuditEntry{ActorType: "user", ActorID: user.ID, Action: "builtin_tools.update",
 		ResourceType: "builtin_tool", SquadID: squad.ID, Timestamp: cutoff.Add(-5 * 24 * time.Hour)}
 	for _, e := range []*domain.AuditEntry{oldDel, freshDel, oldOther} {
@@ -113,7 +115,7 @@ func TestMemoryDeleteAuditByActionBefore(t *testing.T) {
 	require.ElementsMatch(t, []string{"inbox.deleted", "builtin_tools.update"}, auditActionNames(entries))
 	for _, e := range entries {
 		if e.Action == "inbox.deleted" {
-			require.Equal(t, "fresh-del-res", e.ResourceID, "only the fresh inbox.deleted row survives")
+			require.Equal(t, freshDelID, e.ResourceID, "only the fresh inbox.deleted row survives")
 		}
 	}
 	// Unrelated actions survive regardless of age.

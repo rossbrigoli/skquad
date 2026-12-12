@@ -49,6 +49,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
 	"github.com/rossbrigoli/skquad/control-plane/internal/metrics"
 	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
@@ -511,8 +513,8 @@ const budgetExpiredChatReason = "expired_budget"
 // unblock actions surfaced in the 402 rejection body (S-320 / WI-4):
 // the concrete thing the recipient must do to resume sends.
 const (
-	budgetUnblockRaiseBudget   = "raise_budget"
-	budgetUnblockContactAdmin  = "contact_platform_admin"
+	budgetUnblockRaiseBudget  = "raise_budget"
+	budgetUnblockContactAdmin = "contact_platform_admin"
 )
 
 // expirePendingChatForBlockedUser (S-320 / S-203 WP3-R2 WI-5) expires
@@ -542,10 +544,13 @@ func (s *Server) expirePendingChatForBlockedUser(ctx context.Context, userID str
 		metadata, _ := json.Marshal(map[string]any{
 			"reason":           budgetExpiredChatReason,
 			"expired_messages": expired,
+			// S-370: audit_log.actor_id is a uuid; the system actor is the
+			// nil uuid and the component is named here.
+			"actor_label": "budget-enforcement",
 		})
 		if err := s.store.RecordAudit(ctx, &domain.AuditEntry{
 			ActorType:    "system",
-			ActorID:      "budget-enforcement",
+			ActorID:      uuid.Nil.String(),
 			Action:       "budget.chat_expired",
 			ResourceType: "squad",
 			ResourceID:   squad.ID,
@@ -611,8 +616,8 @@ func (s *Server) checkBudgetForSend(ctx context.Context, agentID string) *budget
 			Period: period,
 			status: http.StatusPaymentRequired,
 			Message: "Your budget is exhausted for " + period + ", so this message was not sent. " +
-			budgetTurnCompletedNote +
-			"Raise or reset the budget (or contact your platform administrator if the block is platform-wide) to resume.",
+				budgetTurnCompletedNote +
+				"Raise or reset the budget (or contact your platform administrator if the block is platform-wide) to resume.",
 		}
 	}
 	// The block row flipped clear between the verdict read and the
@@ -665,8 +670,8 @@ func (s *Server) budgetBlockedSendDetails(ctx context.Context, agentID, period s
 			UnblockAction: budgetUnblockContactAdmin,
 			status:        http.StatusPaymentRequired,
 			Message: fmt.Sprintf(
-				"The platform-wide monthly spend limit of $%.2f is exhausted (platform spend: $%.2f, period %s), so this message was not sent. " +
-					budgetTurnCompletedNote +
+				"The platform-wide monthly spend limit of $%.2f is exhausted (platform spend: $%.2f, period %s), so this message was not sent. "+
+					budgetTurnCompletedNote+
 					"Your platform administrator can raise or reset the platform limit; your agents resume scheduling automatically once it clears.",
 				*platform.PlatformMonthlyLimitUSD, spent, period,
 			),
@@ -690,8 +695,8 @@ func (s *Server) budgetBlockedSendDetails(ctx context.Context, agentID, period s
 			UnblockAction: budgetUnblockRaiseBudget,
 			status:        http.StatusPaymentRequired,
 			Message: fmt.Sprintf(
-				"Your monthly budget is exhausted: $%.2f spent of $%.2f (period %s), so this message was not sent. " +
-					budgetTurnCompletedNote +
+				"Your monthly budget is exhausted: $%.2f spent of $%.2f (period %s), so this message was not sent. "+
+					budgetTurnCompletedNote+
 					"Raising or resetting your budget resumes scheduling automatically — no other action is needed.",
 				spent, *capUSD, period,
 			),
