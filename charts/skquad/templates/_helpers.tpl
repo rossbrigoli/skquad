@@ -104,6 +104,38 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- printf "%s:%s" .Values.image.toolGateway.repository .Values.image.toolGateway.tag -}}
 {{- end -}}
 
+{{- /* S-364 step 1: dedicated in-cluster fence canary (headless Service name). */ -}}
+{{- define "skquad.fenceCanaryName" -}}
+{{- printf "%s-fence-canary" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- /*
+S-364: the gateway's boundary-probe canary list (SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY).
+  1. toolGateway.fenceCanary.enabled -> the fence canary on :80 AND :443
+     (comma list: needs a gateway image with S-364 step 1). It REPLACES
+     the API Service canary. Setting toolGateway.boundaryCanary as well
+     fails the render rather than silently overriding the canary.
+  2. toolGateway.boundaryCanary non-empty -> used verbatim.
+  3. otherwise -> kubernetes.default.svc:443 (the pre-step-1 default;
+     single value, understood by every gateway image).
+The canary host is the short <svc>.<ns>.svc form, resolved through the
+pod's DNS search path (like kubernetes.default.svc), so it works whatever
+the cluster domain is.
+*/ -}}
+{{- define "skquad.toolGatewayBoundaryCanary" -}}
+{{- if .Values.toolGateway.fenceCanary.enabled -}}
+{{- if .Values.toolGateway.boundaryCanary -}}
+{{- fail "toolGateway.boundaryCanary overrides the fence canary; clear it, or disable fenceCanary (toolGateway.fenceCanary.enabled=false)" -}}
+{{- end -}}
+{{- $host := printf "%s.%s.svc" (include "skquad.fenceCanaryName" .) .Release.Namespace -}}
+{{- printf "%s:80,%s:443" $host $host -}}
+{{- else if .Values.toolGateway.boundaryCanary -}}
+{{- .Values.toolGateway.boundaryCanary -}}
+{{- else -}}
+kubernetes.default.svc:443
+{{- end -}}
+{{- end -}}
+
 {{- /* TG-6: browser service quarantine zone helpers */ -}}
 {{- define "skquad.browserServiceName" -}}
 {{- printf "%s-browser-service" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}

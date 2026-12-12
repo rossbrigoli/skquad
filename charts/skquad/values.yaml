@@ -599,21 +599,84 @@ toolGateway:
   #              3 intervals + timeout the fence reads as unconfirmed.
   #              On a cluster WITHOUT NetworkPolicy enforcement the gateway
   #              stays NotReady: that is the intended fail-closed signal.
-  #              It proves enforcement on the canary path only, not that
-  #              clusterCIDRs is correct.
+  #              It proves enforcement on the canary path only. With the
+  #              default API Service canary that says nothing about
+  #              clusterCIDRs; with fenceCanary enabled it proves the pod
+  #              CIDR is excluded (not the service CIDR).
   #   "static" = report the fence applied without checking (opt-in for
   #              clusters without NetworkPolicy enforcement; logs a warning).
   #   "none"   = never ready (proves the gate blocks).
   boundaryVerifier: "probe"
-  # Canary host:port. The Kubernetes API Service is always up and is never
-  # an allowed gateway destination (service CIDR on 443 pre-DNAT,
-  # node-ip:6443 post-DNAT). On managed clusters (GKE/AKS/EKS) the API
-  # endpoint may listen on 443 outside the cluster CIDRs, so the gateway's
-  # 0.0.0.0/0:443 rule admits it: set an in-cluster Service here instead
-  # (live endpoints, port 80/443, not an allowed peer) rather than "static".
+  # Canary host:port, or a comma-separated list of up to 4 host:port that
+  # must ALL be blocked. Precedence (S-364 step 1):
+  #   1. fenceCanary.enabled -> the dedicated fence canary on :80 AND :443
+  #      (see fenceCanary below). It REPLACES the API Service canary, and
+  #      a non-empty boundaryCanary with it FAILS the render.
+  #   2. non-empty here      -> used verbatim.
+  #   3. "" (default)        -> kubernetes.default.svc:443, the API Service,
+  #      which is never an allowed gateway destination (service CIDR on 443
+  #      pre-DNAT, node-ip:6443 post-DNAT). It proves only that port rule.
+  #      On managed clusters (GKE/AKS/EKS) the API endpoint may listen on
+  #      443 outside the cluster CIDRs, so the gateway's 0.0.0.0/0:443 rule
+  #      admits it and the gateway is never Ready: enable fenceCanary there
+  #      rather than switching to "static".
   # A custom canary Service must have live endpoints: one with none is
-  # REJECTed by kube-proxy and would falsely count as blocked.
-  boundaryCanary: "kubernetes.default.svc:443"
+  # REJECTed by kube-proxy and would falsely count as blocked. A comma list
+  # needs a gateway image with S-364 step 1; older images only accept a
+  # single host:port and fail startup on a list.
+  boundaryCanary: ""
+  # S-364 step 1: dedicated in-cluster fence canary. When enabled the chart
+  # renders a Deployment (skquad-fence-canary from the tool-gateway image,
+  # non-root, listening on 80 and 443), a HEADLESS Service, an ingress
+  # NetworkPolicy opening 80/443 to it and, with replicas > 1, a
+  # PodDisruptionBudget (maxUnavailable 1). The gateway's probe then dials
+  # <canary>.<namespace>.svc:80 and :443 (resolved through the pod's DNS
+  # search path, like kubernetes.default.svc) INSTEAD of the API Service.
+  # What it proves: the canary pod IPs are in the pod CIDR, so the gateway
+  # is blocked from them only if clusterCIDRs below really excludes the POD
+  # CIDR from the 0.0.0.0/0:80,443 rule. The service-CIDR entries of
+  # clusterCIDRs are not exercised (headless: no ClusterIP). On CNIs whose
+  # ipBlock never matches pod IPs (e.g. Cilium's default) it proves only
+  # that 0.0.0.0/0 does not admit pod IPs. It also works on managed
+  # clusters. The probe dials every resolved canary IP, so one live replica
+  # is enough to detect a missing fence.
+  # Availability: with no ready canary pod the probe is inconclusive (DNS),
+  # and after 3 intervals + the timeout (32s by default) the fence reads as
+  # unconfirmed: the gateway goes NotReady and every tool dispatch returns
+  # 503 boundary_unconfirmed. Keep replicas >= 2.
+  # Default false (CHART/IMAGE SKEW): the probe list and the canary binary
+  # need a tool-gateway image built from S-364 step 1 or later. Enable it
+  # only AFTER image.toolGateway.tag points at such an image; with an older
+  # image the gateway fails startup on the comma list and the canary pod
+  # cannot start (no skquad-fence-canary binary). A later release flips the
+  # default to true.
+  fenceCanary:
+    enabled: false
+    # 2 by default: one canary going away (node loss) leaves the other
+    # answering. Spread across nodes is preferred (soft anti-affinity).
+    replicas: 2
+    # Seconds the canary keeps accepting after SIGTERM before it closes its
+    # listeners (terminationGracePeriodSeconds is this + 10). A terminating
+    # pod leaves DNS at once, but the gateway may still dial its IP from a
+    # cached answer; a closed port would read as a false "blocked". Keep it
+    # at least the cluster DNS record TTL plus endpoint propagation
+    # (CoreDNS's kubernetes plugin defaults to a 5s TTL; kubeadm's
+    # default Corefile sets 30s, so raise this to ~35 there).
+    drainSeconds: 15
+    # Optional PriorityClass, so the canary is not the first pod evicted
+    # under node pressure. "" = none.
+    priorityClassName: ""
+    resources:
+      requests:
+        cpu: 5m
+        memory: 16Mi
+        ephemeral-storage: 16Mi
+      limits:
+        cpu: 50m
+        memory: 32Mi
+        ephemeral-storage: 16Mi
+    nodeSelector: {}
+    tolerations: []
   boundaryProbeInterval: "10s"
   boundaryProbeTimeout: "2s"
   boundaryProbeRequired: 3

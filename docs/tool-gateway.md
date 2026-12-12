@@ -260,8 +260,9 @@ explicitly granted object — never an implicit hole.
   > in particular that `toolGateway.clusterCIDRs` covers the cluster's
   > real pod and service ranges: the default canary is the API Service,
   > which can be blocked for reasons that have nothing to do with those
-  > CIDRs. Proving the CIDRs needs a canary inside them (a dedicated
-  > in-cluster canary is planned).
+  > CIDRs. Proving the CIDRs needs a canary inside them: the dedicated
+  > fence canary below (`toolGateway.fenceCanary`) proves the pod-CIDR
+  > exclusion; the service-CIDR entries stay unproven.
   >
   > **Custom canary (`toolGateway.boundaryCanary`).** It must be a
   > destination the gateway policy blocks (not CP, DNS, the browser
@@ -273,13 +274,108 @@ explicitly granted object — never an implicit hole.
   > **Managed clusters (GKE, AKS, EKS).** The API server endpoint behind
   > `kubernetes.default.svc` often listens on 443 at an address outside
   > the cluster CIDRs. The gateway's public `0.0.0.0/0:443` rule then
-  > legitimately admits it and the default canary reads `REACHABLE`. Set
-  > `boundaryCanary` to an in-cluster Service (live endpoints, port 80 or
-  > 443, not an allowed peer) instead of switching to `static`.
+  > legitimately admits it and the default canary reads `REACHABLE`.
+  > Enable the dedicated fence canary (`toolGateway.fenceCanary.enabled:
+  > true`, below; needs a step-1 gateway image) instead of switching to
+  > `static`.
   >
   > The `static` verifier reports the fence applied without checking. It is
   > an explicit opt-in for clusters without NetworkPolicy enforcement and
   > logs a warning. Unknown verifier names fail startup.
+  >
+  > **As built (S-364 step 1): dedicated fence canary.** The API Service
+  > canary has two gaps: it only proves that the port rule blocks 6443,
+  > never that `toolGateway.clusterCIDRs` (the except-list of the
+  > `0.0.0.0/0:80,443` rule) is right; and on managed clusters whose API
+  > server listens on 443 outside the cluster CIDRs it is legitimately
+  > reachable, so the gateway never becomes Ready. A refused dial to a
+  > ClusterIP Service with no endpoints (kube-proxy REJECT) would also read
+  > as "blocked". `toolGateway.fenceCanary.enabled: true` addresses these
+  > for the pod CIDR. It **replaces** the API Service canary
+  > (`kubernetes.default.svc:443` is no longer probed); it does not add to
+  > it.
+  > - **Workload:** a Deployment (2 replicas by default) in the release
+  >   namespace running `skquad-fence-canary` from the tool-gateway image
+  >   (built into `/usr/local/bin/skquad-fence-canary`; no new image
+  >   pipeline). It accepts TCP on 80 and 443 and closes at once, logging
+  >   nothing per connection. Non-root via the safe pod sysctl
+  >   `net.ipv4.ip_unprivileged_port_start=0`, read-only rootfs, all
+  >   capabilities dropped, no SA token, 5m CPU / 16Mi request, TCP
+  >   readiness on 80. Label `app.kubernetes.io/component: fence-canary`.
+  > - **Headless Service** (`clusterIP: None`, ready addresses only): DNS
+  >   returns the ready pod IPs, so there is no kube-proxy REJECT path, and
+  >   a canary with no ready pods is a DNS failure, i.e. *inconclusive*.
+  > - **Ingress NetworkPolicy** opening TCP 80/443 to the canary from any
+  >   source, so a namespace default-deny cannot be what blocks the gateway.
+  > - **What it proves:** the canary pod IPs are in the pod CIDR and no
+  >   explicit peer of the gateway egress policy selects the canary (CI
+  >   asserts this with `scripts/check_fence_canary_template.sh`), so only
+  >   the `clusterCIDRs` exclusion can block the gateway from it on 80/443.
+  >   Blocked = the **pod CIDR** is excluded from the `0.0.0.0/0:80,443`
+  >   rule, independent of where the API server is. The **service-CIDR**
+  >   entries of `clusterCIDRs` are **not** exercised: a headless Service
+  >   has no ClusterIP.
+  > - **Two targets:** the gateway env becomes
+  >   `<release>-fence-canary.<ns>.svc:80,...:443`. The short `.svc` form
+  >   resolves through the pod's DNS search path (`<ns>.svc.<domain>`,
+  >   `svc.<domain>`, `<domain>` with `ndots:5`), exactly like the
+  >   `kubernetes.default.svc` default, so it works with any cluster
+  >   domain; the gateway is built with `CGO_ENABLED=0`, and Go's own
+  >   resolver honours `search` and `ndots` from `/etc/resolv.conf`.
+  >   `SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY` accepts a comma-separated list
+  >   of up to 4 `host:port`; a single value behaves exactly as before.
+  >   Each target keeps its own blocked streak. The fence is applied only
+  >   when **every** target has reached 3 consecutive blocked dials and has
+  >   a conclusive result within the staleness window; **any** reachable
+  >   target revokes at once; an inconclusive result leaves that target
+  >   unchanged until it goes stale. Targets are dialled concurrently, so a
+  >   round takes at most one dial timeout. With 2 replicas the name
+  >   resolves to both pod IPs. The probe resolves the name itself and
+  >   dials **every** resolved IP concurrently (up to 8). A plain dial
+  >   would not do: with a 2s timeout Go gives the first address the whole
+  >   budget, so one blackholed dead IP could hide a live one. A target is
+  >   reachable if any IP connects and blocked only if every IP is blocked,
+  >   so one live replica is enough to detect a missing fence.
+  > - **CNI caveat:** "blocked" proves the pod CIDR is excluded only on
+  >   CNIs where `ipBlock` can match pod IPs (kube-router, Calico,
+  >   kube-proxy based). On CNIs whose `ipBlock` never matches pod IPs
+  >   (for example Cilium's default), a blocked result proves that the
+  >   0.0.0.0/0 rule does not admit pod IPs, not that `clusterCIDRs` is
+  >   correct.
+  > - **Precedence:** with `fenceCanary.enabled` the gateway probes the
+  >   fence canary, and a non-empty `toolGateway.boundaryCanary` **fails
+  >   the render** ("toolGateway.boundaryCanary overrides the fence canary;
+  >   clear it, or disable fenceCanary") rather than silently winning.
+  >   Otherwise a non-empty `boundaryCanary` is used verbatim, else
+  >   `kubernetes.default.svc:443`.
+  > - **Availability:** a canary with no ready pods makes the probe
+  >   inconclusive (`dns: ...`); after 3 intervals + the dial timeout (32s
+  >   by default) the fence reads as unconfirmed, the gateway goes
+  >   NotReady and every tool dispatch returns `503 boundary_unconfirmed`.
+  >   So the canary runs 2 replicas by default with a soft (preferred)
+  >   pod anti-affinity across nodes, a PodDisruptionBudget
+  >   (`maxUnavailable: 1`, rendered when `replicas > 1`), rolling updates
+  >   with `maxUnavailable: 0`, and an optional
+  >   `fenceCanary.priorityClassName`.
+  > - **Residual false "blocked":** a dial to a pod IP that the gateway
+  >   still holds from a cached DNS answer after that pod has gone is
+  >   refused or unreachable, which reads as blocked. *Planned*
+  >   terminations (rollouts, drains, scale-down) are covered by a drain:
+  >   on SIGTERM the canary keeps accepting for `fenceCanary.drainSeconds`
+  >   (default 15s; `-drain` / `SKQUAD_FENCE_CANARY_DRAIN` on the binary)
+  >   before it closes its listeners, with `terminationGracePeriodSeconds`
+  >   = drain + 10. Raise the drain to at least the cluster DNS record TTL
+  >   (CoreDNS's default is 5s; kubeadm's Corefile sets 30s). *Unplanned*
+  >   pod loss (node crash, OOM kill) leaves a window of up to the DNS TTL
+  >   in which that IP reads as blocked; with 2 replicas a dial still
+  >   reaches the live one, so the window only matters if every resolved
+  >   IP is dead at once.
+  > - **Chart/image skew:** `fenceCanary.enabled` defaults to `false`, and
+  >   with it false the chart renders exactly what it did before. Gateway
+  >   images older than step 1 accept only a single `host:port` (a list
+  >   fails startup) and do not contain the canary binary, so enable it only
+  >   after `image.toolGateway.tag` points at a step-1 image. Step 2 flips
+  >   the default and retires the API Service canary as the default.
 - **Generation-bound tokens (adopted from OpenShell):** each agent run is a
   *generation*; agent credentials/JWTs are bound to
   `(agent_id, generation)` and are minted fresh on every restart — old

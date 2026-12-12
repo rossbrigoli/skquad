@@ -521,3 +521,324 @@ func TestClassifyDial(t *testing.T) {
 		}
 	}
 }
+
+// --- S-364 step 1: multiple canaries (dedicated fence canary on 80 and 443) ---
+
+const (
+	canary80  = "skquad-fence-canary.skquad-system.svc:80"
+	canary443 = "skquad-fence-canary.skquad-system.svc:443"
+)
+
+// addrDial returns a per-address result. A nil error means "connected".
+type addrDial struct {
+	mu    sync.Mutex
+	res   map[string]error
+	calls map[string]int
+}
+
+func newAddrDial(def error, addrs ...string) *addrDial {
+	d := &addrDial{res: map[string]error{}, calls: map[string]int{}}
+	for _, a := range addrs {
+		d.res[a] = def
+	}
+	return d
+}
+
+func (d *addrDial) set(addr string, err error) {
+	d.mu.Lock()
+	d.res[addr] = err
+	d.mu.Unlock()
+}
+
+func (d *addrDial) dial(_ context.Context, _, address string) (net.Conn, error) {
+	d.mu.Lock()
+	err, ok := d.res[address]
+	d.calls[address]++
+	d.mu.Unlock()
+	if !ok {
+		return nil, fmt.Errorf("unexpected dial to %q", address)
+	}
+	if err != nil {
+		return nil, err
+	}
+	c1, c2 := net.Pipe()
+	_ = c2.Close()
+	return c1, nil
+}
+
+func newMultiProbe(t *testing.T, d *addrDial, clk *fakeClock) *ProbeVerifier {
+	t.Helper()
+	p, err := NewProbeVerifier(ProbeOptions{
+		Canary:          canary80 + ", " + canary443,
+		Interval:        10 * time.Second,
+		FastInterval:    time.Millisecond,
+		DialTimeout:     time.Second,
+		RequiredBlocked: 3,
+		Dial:            d.dial,
+		Now:             clk.now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func probeN(p *ProbeVerifier, n int) {
+	for i := 0; i < n; i++ {
+		p.ProbeOnce(context.Background())
+	}
+}
+
+func TestProbeMultiBothBlockedApplies(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	d := newAddrDial(errTimeout, canary80, canary443)
+	p := newMultiProbe(t, d, clk)
+	probeN(p, 2)
+	if applied(p) {
+		t.Fatal("2 of 3 blocked rounds must not confirm")
+	}
+	probeN(p, 1)
+	fs := p.Verify(context.Background())
+	if !fs.Applied {
+		t.Fatalf("3 blocked rounds on both canaries must confirm: %+v", fs)
+	}
+	for _, a := range []string{canary80, canary443} {
+		if !strings.Contains(fs.Note, "canary "+a+": blocked (timeout) (blocked streak 3/3)") {
+			t.Fatalf("note must report each canary: %q", fs.Note)
+		}
+		if d.calls[a] != 3 {
+			t.Fatalf("%s dialled %d times, want 3", a, d.calls[a])
+		}
+	}
+}
+
+func TestProbeMultiOneReachableRevokesImmediately(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	d := newAddrDial(errRefused, canary80, canary443)
+	p := newMultiProbe(t, d, clk)
+	probeN(p, 3)
+	if !applied(p) {
+		t.Fatal("setup: fence should be confirmed")
+	}
+	// The except-list stops covering the canary on 443 only.
+	d.set(canary443, nil)
+	probeN(p, 1)
+	fs := p.Verify(context.Background())
+	if fs.Applied || !strings.Contains(fs.Note, "canary "+canary443+": REACHABLE") {
+		t.Fatalf("one reachable canary must revoke the fence: %+v", fs)
+	}
+	if !strings.Contains(fs.Note, "canary "+canary80+": blocked (refused) (blocked streak 4/3)") {
+		t.Fatalf("the other canary keeps its own state: %q", fs.Note)
+	}
+	// A canary that is never blocked keeps the fence unconfirmed.
+	probeN(p, 5)
+	if applied(p) {
+		t.Fatal("blocked on 80 but reachable on 443 must never confirm")
+	}
+}
+
+func TestProbeMultiStreaksAreIndependent(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	d := newAddrDial(errTimeout, canary80, canary443)
+	p := newMultiProbe(t, d, clk)
+
+	// Round 1 both blocked; round 2 the 443 canary is reachable (resets
+	// only its streak); rounds 3-4 both blocked.
+	probeN(p, 1)
+	d.set(canary443, nil)
+	probeN(p, 1)
+	d.set(canary443, errTimeout)
+	probeN(p, 2)
+	fs := p.Verify(context.Background())
+	if fs.Applied {
+		t.Fatalf("443 streak is 2/3 after its reset; must not confirm: %+v", fs)
+	}
+	if !strings.Contains(fs.Note, canary80+": blocked (timeout) (blocked streak 4/3)") ||
+		!strings.Contains(fs.Note, canary443+": blocked (timeout) (blocked streak 2/3)") {
+		t.Fatalf("streaks must be tracked per canary: %q", fs.Note)
+	}
+	probeN(p, 1)
+	if !applied(p) {
+		t.Fatal("443 reaching 3/3 must confirm (80 already confirmed)")
+	}
+
+	// An inconclusive result on one canary neither counts nor resets it,
+	// and does not touch the other.
+	clk2 := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	d2 := newAddrDial(errTimeout, canary80, canary443)
+	p2 := newMultiProbe(t, d2, clk2)
+	d2.set(canary80, errDNS)
+	probeN(p2, 3)
+	if applied(p2) {
+		t.Fatal("a canary with only inconclusive results must keep the fence unconfirmed")
+	}
+	d2.set(canary80, errTimeout)
+	probeN(p2, 2)
+	if applied(p2) {
+		t.Fatal("80 is at 2/3; must not confirm")
+	}
+	probeN(p2, 1)
+	if !applied(p2) {
+		t.Fatal("80 at 3/3 and 443 at 6/3 must confirm")
+	}
+}
+
+func TestProbeMultiInconclusivePastStaleAfterFailsClosed(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	d := newAddrDial(errTimeout, canary80, canary443)
+	p := newMultiProbe(t, d, clk)
+	probeN(p, 3)
+	if !applied(p) {
+		t.Fatal("setup: fence should be confirmed")
+	}
+
+	// The canary's 443 target goes inconclusive (e.g. pod gone, DNS has
+	// no records) while 80 stays conclusively blocked.
+	d.set(canary443, errDNS)
+	step := p.interval
+	var elapsed time.Duration
+	for elapsed+step <= p.staleAfter() {
+		clk.advance(step)
+		elapsed += step
+		probeN(p, 1)
+		if !applied(p) {
+			t.Fatalf("within staleAfter (%s of %s) the fence stays confirmed", elapsed, p.staleAfter())
+		}
+	}
+	clk.advance(step)
+	probeN(p, 1)
+	fs := p.Verify(context.Background())
+	if fs.Applied {
+		t.Fatalf("one canary inconclusive past staleAfter must fail closed: %+v", fs)
+	}
+	if !strings.Contains(fs.Note, "canary "+canary443+" inconclusive for") ||
+		!strings.Contains(fs.Note, "fence unconfirmed") {
+		t.Fatalf("note must name the stale canary: %q", fs.Note)
+	}
+	if !strings.Contains(fs.Note, "canary "+canary80+": blocked") {
+		t.Fatalf("note must still report the healthy canary: %q", fs.Note)
+	}
+
+	// One conclusive blocked result restores it (streak was never reset).
+	d.set(canary443, errTimeout)
+	probeN(p, 1)
+	if !applied(p) {
+		t.Fatal("a fresh blocked dial on 443 should restore the confirmed state")
+	}
+}
+
+func TestProbeMultiStalledLoopFailsClosed(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	d := newAddrDial(errTimeout, canary80, canary443)
+	p := newMultiProbe(t, d, clk)
+	probeN(p, 3)
+	clk.advance(p.staleAfter() + time.Second)
+	fs := p.Verify(context.Background())
+	if fs.Applied || strings.Count(fs.Note, "last conclusive probe") != 2 {
+		t.Fatalf("no probes for longer than staleAfter must fail closed on every canary: %+v", fs)
+	}
+}
+
+func TestProbeMultiDialsConcurrently(t *testing.T) {
+	// Both canaries drop packets: each dial waits the full DialTimeout.
+	// The round must take about one timeout, not two.
+	const timeout = 300 * time.Millisecond
+	drop := func(ctx context.Context, _, _ string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	p, err := NewProbeVerifier(ProbeOptions{
+		Canary: canary80 + "," + canary443, DialTimeout: timeout, RequiredBlocked: 1, Dial: drop,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	p.ProbeOnce(context.Background())
+	if el := time.Since(start); el >= 2*timeout {
+		t.Fatalf("round took %s; canaries must be dialled concurrently", el)
+	}
+	if fs := p.Verify(context.Background()); !fs.Applied {
+		t.Fatalf("two timeouts with RequiredBlocked=1 must confirm: %+v", fs)
+	}
+}
+
+func TestProbeMultiCallerCancelDoesNotChangeState(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	d := newAddrDial(context.Canceled, canary80, canary443)
+	p := newMultiProbe(t, d, clk)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := 0; i < 5; i++ {
+		p.ProbeOnce(ctx)
+	}
+	fs := p.Verify(context.Background())
+	if fs.Applied || strings.Count(fs.Note, "probe not run yet") != 2 {
+		t.Fatalf("shutdown cancellation must not count: %+v", fs)
+	}
+}
+
+func TestProbeMultiRealDial(t *testing.T) {
+	// One canary port open (reachable), one closed (refused = blocked).
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	ln2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := ln2.Addr().String()
+	_ = ln2.Close()
+
+	p, err := NewProbeVerifier(ProbeOptions{Canary: closed + "," + ln.Addr().String(), DialTimeout: time.Second, RequiredBlocked: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ProbeOnce(context.Background())
+	fs := p.Verify(context.Background())
+	if fs.Applied || !strings.Contains(fs.Note, "REACHABLE") || !strings.Contains(fs.Note, "refused") {
+		t.Fatalf("open + closed port must read as not applied: %+v", fs)
+	}
+}
+
+func TestParseCanaries(t *testing.T) {
+	good := map[string][]string{
+		"kubernetes.default.svc:443": {"kubernetes.default.svc:443"},
+		canary80 + "," + canary443:   {canary80, canary443},
+		" a:80 , b:443 ":             {"a:80", "b:443"},
+		"10.0.0.1:80,[fd00::1]:443":  {"10.0.0.1:80", "[fd00::1]:443"},
+		"a:1,b:2,c:3,d:4":            {"a:1", "b:2", "c:3", "d:4"},
+	}
+	for in, want := range good {
+		got, err := ParseCanaries(in)
+		if err != nil {
+			t.Fatalf("ParseCanaries(%q): %v", in, err)
+		}
+		if strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Fatalf("ParseCanaries(%q) = %q, want %q", in, got, want)
+		}
+	}
+	bad := []string{
+		"", "no-port", "host:", ":443", ":", "a:80,", ",a:80", "a:80,,b:443",
+		"a:80,no-port", "a:80,a:80", "a:1,b:2,c:3,d:4,e:5", "a:80;b:443",
+	}
+	for _, in := range bad {
+		if got, err := ParseCanaries(in); err == nil {
+			t.Fatalf("ParseCanaries(%q) = %q, want error", in, got)
+		}
+	}
+	if _, err := NewProbeVerifier(ProbeOptions{Canary: "a:80,a:80"}); err == nil {
+		t.Fatal("NewProbeVerifier must reject a bad canary list")
+	}
+}
