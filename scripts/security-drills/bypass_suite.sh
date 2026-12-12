@@ -399,8 +399,16 @@ elif [[ "$CRASH_N" -eq 0 ]]; then
 else
   record "$SUITE" "browser-no-crashpad${SFX}" FAIL "${CRASH_N} chrome_crashpad_handler process(es) running; Chromium should run without crashpad since S-375 step 2 (image predates the fix?)"
 fi
-if ORPH_N=$(kubectl -n "$BROWSER_NS" logs "$BROWSER_POD" -c browser-service 2>/dev/null | { grep -c 'orphan_processes_killed' || true; }); then
-  if [[ "${ORPH_N:-0}" -eq 0 ]]; then
+# Read the log first: a failed read must be INFO, never a 0-count PASS.
+# (grep -c on empty input prints 0, and `|| true` in a pipeline hides
+# kubectl's failure.)
+ORPH_N=""
+if ORPH_LOG=$(kubectl -n "$BROWSER_NS" logs "$BROWSER_POD" -c browser-service 2>/dev/null); then
+  ORPH_N=$(grep -c 'orphan_processes_killed' <<<"$ORPH_LOG" || true)
+fi
+unset ORPH_LOG
+if [[ "$ORPH_N" =~ ^[0-9]+$ ]]; then
+  if [[ "$ORPH_N" -eq 0 ]]; then
     record "$SUITE" "browser-no-orphans-killed${SFX}" PASS "0 orphan_processes_killed lines in this pod's browser-service log"
   else
     record "$SUITE" "browser-no-orphans-killed${SFX}" FAIL "${ORPH_N} orphan_processes_killed line(s) in this pod's browser-service log: something left processes behind (native code from a renderer, or an interrupted kubectl exec); investigate"
