@@ -2,7 +2,9 @@ package kube
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
 	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
@@ -35,7 +37,7 @@ func TestSyncBrowserModeFansOutOnlyOnChange(t *testing.T) {
 		{"first start, flag off: record only", false, 0},
 		{"restart, flag off", false, 0},
 		{"flag turned on", true, 2},
-		{"restart, flag on", true, 0},
+		{"restart, flag on: re-sync (repairs a rollback below S-375)", true, 2},
 		{"flag turned off", false, 2},
 		{"restart, flag off again", false, 0},
 	}
@@ -111,5 +113,34 @@ func TestSyncBrowserModeFirstStartWithFlagOnFansOut(t *testing.T) {
 	}
 	if got != 1 {
 		t.Fatalf("enqueued %d, want 1", got)
+	}
+}
+
+type failingModeStore struct {
+	*storage.MemoryStore
+	failures int
+}
+
+func (f *failingModeStore) GetPlatformSetting(ctx context.Context, key string) (string, bool, error) {
+	if f.failures > 0 {
+		f.failures--
+		return "", false, errors.New("db down")
+	}
+	return f.MemoryStore.GetPlatformSetting(ctx, key)
+}
+
+// A failed startup sync is retried until the mode is stored.
+func TestRunBrowserModeSyncRetriesUntilStored(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	store := &failingModeStore{MemoryStore: storage.NewMemoryStore(), failures: 1}
+	RunBrowserModeSync(ctx, store, true)
+	if ctx.Err() != nil {
+		t.Fatal("RunBrowserModeSync did not finish")
+	}
+	if v, _, _ := store.MemoryStore.GetPlatformSetting(ctx, domain.PlatformSettingBrowserPerAgentApplied); v != "true" {
+		t.Fatalf("applied mode = %q, want true after a retry", v)
 	}
 }
