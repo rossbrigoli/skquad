@@ -87,9 +87,13 @@ find_browser_pod() {
 curl_in_pod() {
   local ns="$1" pod="$2" container="$3"; shift 3
   [[ "$1" == "--" ]] && shift
+  # browser-service holds BROWSER_INTERNAL_TOKEN in its env; exec processes
+  # inherit it and are dumpable, so run curl there with it unset (S-375).
+  local scrub=()
+  [[ "$container" == "browser-service" ]] && scrub=(env -u BROWSER_INTERNAL_TOKEN)
   local out rc
   out=$(kubectl -n "$ns" exec "$pod" ${container:+-c "$container"} -- \
-    curl -sS -o /dev/null -w '%{http_code}' "$@" 2>/dev/null)
+    ${scrub[@]+"${scrub[@]}"} curl -sS -o /dev/null -w '%{http_code}' "$@" 2>/dev/null)
   rc=$?
   echo "${out:-000} ${rc}"
 }
@@ -99,9 +103,13 @@ curl_in_pod() {
 curl_body_in_pod() {
   local ns="$1" pod="$2" container="$3"; shift 3
   [[ "$1" == "--" ]] && shift
+  # browser-service holds BROWSER_INTERNAL_TOKEN in its env; exec processes
+  # inherit it and are dumpable, so run curl there with it unset (S-375).
+  local scrub=()
+  [[ "$container" == "browser-service" ]] && scrub=(env -u BROWSER_INTERNAL_TOKEN)
   local out rc code body
   out=$(kubectl -n "$ns" exec "$pod" ${container:+-c "$container"} -- \
-    curl -sS -w '\n%{http_code}' "$@" 2>/dev/null)
+    ${scrub[@]+"${scrub[@]}"} curl -sS -w '\n%{http_code}' "$@" 2>/dev/null)
   rc=$?
   code=$(printf '%s' "$out" | tail -n 1)
   body=$(printf '%s' "$out" | sed '$d' | tr -d '\n' | cut -c1-300)

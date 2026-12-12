@@ -35,8 +35,10 @@ for the Skquad tool-gateway `browser` driver.
   env (no `BROWSER_INTERNAL_TOKEN`) and its own HOME/TMPDIR under
   `BROWSER_INSTANCE_ROOT`, wiped on close and on crash. Session policy is
   capped at the control plane's bounds (`idle_timeout_s` ≤ 86400,
-  `max_session_minutes` ≤ 240). The
-  image makes `node` execute-only, so the Node process is non-dumpable.
+  `max_session_minutes` ≤ 240). The image makes `node` execute-only (so
+  the Node process is non-dumpable) and starts it with
+  `env HOME=/nonexistent node --disable-sigusr1`, so same-uid processes
+  can't open its inspector or plant modules on its search path.
 - **Sweeper**: every 60 s (and on `POST /v1/sweeper/pass`) reaps idle,
   hard-capped, or crashed-instance sessions.
 
@@ -47,6 +49,9 @@ npm install
 npm run build
 BROWSER_INTERNAL_TOKEN=*** node dist/src/server.js
 ```
+
+Callers on the same host count as in-pod, so they get 403 on everything but
+`/healthz` (S-375). For manual testing, call from another container or host.
 
 ## Environment variables
 

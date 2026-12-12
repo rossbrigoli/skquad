@@ -368,9 +368,11 @@ export async function dispatchMcp(store: SessionStore, msg: any): Promise<{ resp
  * gateway, which always connects from another pod. A caller whose source
  * address is one of this pod's own addresses is code running inside the
  * pod, e.g. a compromised Chromium renderer, which must not be able to
- * use a stolen internal token or session token. TCP source addresses
- * cannot be spoofed without NET_RAW/NET_ADMIN (dropped). /healthz stays
- * open for probes and debugging.
+ * use a stolen internal token or session token. Without NET_RAW/NET_ADMIN
+ * (dropped) an in-pod process can only use a source address the pod's netns
+ * owns locally: its interface addresses, loopback, link-local and, with
+ * IPV6_FREEBIND, an IPv6 prefix's subnet-router anycast. All of those count
+ * as in-pod below. /healthz stays open for probes and debugging.
  */
 function normalizePeer(addr: string): string {
   let a = addr.trim().toLowerCase();
@@ -380,10 +382,80 @@ function normalizePeer(addr: string): string {
   return a;
 }
 
-function localInterfaceAddresses(): Set<string> {
+function ipv4ToInt(a: string): number | null {
+  if (!net.isIPv4(a)) return null;
+  return a.split('.').reduce((acc, o) => ((acc << 8) | Number(o)) >>> 0, 0);
+}
+
+function intToIpv4(n: number): string {
+  return [24, 16, 8, 0].map((sh) => (n >>> sh) & 0xff).join('.');
+}
+
+function ipv6ToBigInt(a: string): bigint | null {
+  if (!net.isIPv6(a)) return null;
+  let s = a;
+  const v4 = s.match(/(\d+\.\d+\.\d+\.\d+)$/);
+  if (v4) {
+    const n = ipv4ToInt(v4[1]);
+    if (n === null) return null;
+    s = s.slice(0, -v4[1].length) + `${(n >>> 16).toString(16)}:${(n & 0xffff).toString(16)}`;
+  }
+  const dbl = s.indexOf('::');
+  const head = (dbl >= 0 ? s.slice(0, dbl) : s).split(':').filter((g) => g !== '');
+  const tail = dbl >= 0 ? s.slice(dbl + 2).split(':').filter((g) => g !== '') : [];
+  const fill = dbl >= 0 ? 8 - head.length - tail.length : 0;
+  if (fill < 0) return null;
+  const groups = [...head, ...Array<string>(fill).fill('0'), ...tail];
+  if (groups.length !== 8) return null;
+  return groups.reduce((acc, g) => (acc << 16n) | BigInt(parseInt(g, 16)), 0n);
+}
+
+/**
+ * Canonical comparison key for an address: the dotted quad for IPv4
+ * (v4-mapped IPv6 folded in), the 128-bit value for IPv6, so every textual
+ * form of one address (case, zero runs, embedded IPv4) compares equal.
+ */
+function peerKey(addr: string): string | null {
+  const a = normalizePeer(addr);
+  if (net.isIPv4(a)) return a;
+  const n = ipv6ToBigInt(a);
+  if (n === null) return null;
+  // v4-mapped in any spelling (::ffff:7f00:1 as well as ::ffff:127.0.0.1).
+  if (n >> 32n === 0xffffn) return intToIpv4(Number(n & 0xffffffffn));
+  return `v6:${n.toString(16)}`;
+}
+
+/**
+ * Every address a connection from inside this pod can carry as its source:
+ * each interface address, plus each interface prefix's network address
+ * (IPv4 network and broadcast too). With IPv6 forwarding on in the pod's
+ * netns the kernel adds a local subnet-router anycast route per prefix
+ * (e.g. fd00:: for fd00::9/64), and an unprivileged process can bind it
+ * with IPV6_FREEBIND and connect to the pod's own address.
+ */
+export function localInterfaceAddresses(
+  ifaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces(),
+): Set<string> {
   const out = new Set<string>();
-  for (const list of Object.values(os.networkInterfaces())) {
-    for (const info of list ?? []) out.add(normalizePeer(info.address));
+  for (const list of Object.values(ifaces)) {
+    for (const info of list ?? []) {
+      out.add(normalizePeer(info.address));
+      if (info.family === 'IPv4') {
+        const a = ipv4ToInt(info.address);
+        const m = ipv4ToInt(info.netmask);
+        if (a === null || m === null) continue;
+        out.add(intToIpv4((a & m) >>> 0));
+        out.add(intToIpv4(((a & m) | (~m >>> 0)) >>> 0));
+      } else {
+        const a = ipv6ToBigInt(normalizePeer(info.address));
+        const m = ipv6ToBigInt(normalizePeer(info.netmask));
+        if (a === null || m === null) continue;
+        const netAddr = a & m;
+        const groups: string[] = [];
+        for (let i = 7; i >= 0; i--) groups.push(((netAddr >> BigInt(i * 16)) & 0xffffn).toString(16));
+        out.add(groups.join(':'));
+      }
+    }
   }
   return out;
 }
@@ -393,17 +465,20 @@ export function isInPodPeer(
   localAddrs: () => Set<string> = localInterfaceAddresses,
 ): boolean {
   if (!addr) return true; // no peer address: fail closed
-  const a = normalizePeer(addr);
-  if (net.isIPv4(a)) {
-    if (a.startsWith('127.')) return true;
-  } else if (net.isIPv6(a)) {
-    if (a === '::1' || a === '::') return true;
-    // fe80::/10 link-local is only reachable on-link, i.e. from this pod.
-    if (/^fe[89ab][0-9a-f]:/.test(a)) return true;
+  const key = peerKey(addr);
+  if (key === null) return true; // unparseable: fail closed
+  if (net.isIPv4(key)) {
+    if (key.startsWith('127.') || key.startsWith('0.')) return true;
   } else {
-    return true; // unparseable: fail closed
+    const n = BigInt(`0x${key.slice(3)}`);
+    if (n === 0n || n === 1n) return true; // :: and ::1
+    // fe80::/10 link-local is only reachable on-link, i.e. from this pod.
+    if (n >> 118n === 0x3fan) return true;
   }
-  return localAddrs().has(a);
+  for (const own of localAddrs()) {
+    if (peerKey(own) === key) return true;
+  }
+  return false;
 }
 
 // ---------- control API + routing ----------

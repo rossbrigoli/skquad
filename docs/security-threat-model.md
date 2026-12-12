@@ -417,16 +417,30 @@
     session tokens, so the API cannot read another session's pages; a
     token holder can open sessions under any agent binding and delete
     other agents' sessions.
-  - **Step 1 mitigations (S-375, shipped with this change):** Chromium
-    gets an allowlisted env (no `BROWSER_INTERNAL_TOKEN`) and a private
-    per-instance HOME/TMPDIR that is wiped on close and on crash; the
-    `node` binary is execute-only, so the Node service is non-dumpable
-    and its `/proc/<pid>/environ` and memory are closed to uid 1000; the
-    service answers 403 `local_caller_denied` to any in-pod caller
-    (loopback or the pod's own address) on every route but `/healthz`;
-    per-session policy is clamped to the CP's bounds
-    (`max_session_minutes` ≤ 240, `idle_timeout_s` ≤ 86400). The drill checks the first three
-    (§2b of `bypass_suite.sh`).
+  - **Step 1 mitigations (S-375):** Chromium gets an allowlisted env (no
+    `BROWSER_INTERNAL_TOKEN`) and a private per-instance HOME/TMPDIR that
+    is wiped on close and on crash. Node, which holds the token, is closed
+    to same-uid processes on three paths: the `node` binary is
+    execute-only, so the process is non-dumpable (its `/proc/<pid>/environ`,
+    memory and fds are unreadable, and it can't be ptraced); it runs with
+    `--disable-sigusr1`, because `kill()` needs only a matching uid and
+    SIGUSR1 would otherwise open an inspector on `127.0.0.1:9229`; and its
+    HOME is unwritable, so module resolution can't fall through to
+    `/tmp/.node_modules`, which Chromium can write (the chart's
+    `HOME=/tmp` is overridden in the image). The service answers 403
+    `local_caller_denied` to any in-pod caller (loopback, the pod's own
+    addresses, or a prefix's network address, i.e. the IPv6 subnet-router
+    anycast) on every route but `/healthz`. Per-session policy is clamped
+    to the CP's bounds (`max_session_minutes` ≤ 240, `idle_timeout_s` ≤
+    86400). The drill checks these in §2b of `bypass_suite.sh`.
+  - **Still open after step 1:** every `kubectl exec` into the
+    browser-service container starts dumpable processes that inherit the
+    token from the container env, readable by a same-uid process while
+    they run. Operators should exec with `env -u BROWSER_INTERNAL_TOKEN`;
+    the drill does. Node also trusts what the Chromium browser process
+    sends over the CDP pipe, so a renderer that takes over the browser
+    process can attack Playwright's protocol handling. Step 3 (the
+    sandbox) closes both, and token custody (step 4) removes the token.
 
   PSA restricted, dropped capabilities, a read-only root filesystem and
   the L3 except-list limit the blast radius to the browser zone. MEDIUM,

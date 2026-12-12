@@ -30,7 +30,12 @@ ENV NODE_ENV=production \
     # playwright-core treats executablePath as a literal path (NOT a PATH
     # lookup), so the app default 'chromium' only works when an absolute
     # path is supplied — point it at the bundled Chromium symlink below.
-    BROWSER_EXECUTABLE=/usr/local/bin/chromium
+    BROWSER_EXECUTABLE=/usr/local/bin/chromium \
+    # S-375: playwright-core's bundled ws tries require('bufferutil') and
+    # require('utf-8-validate') (not installed). Skip them so module
+    # resolution never falls through to a writable path.
+    WS_NO_BUFFER_UTIL=1 \
+    WS_NO_UTF_8_VALIDATE=1
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -54,11 +59,22 @@ RUN usermod -u 1000 pwuser && groupmod -g 1000 pwuser || true \
 # Chromium renderer) cannot read Node's /proc/1/environ (which holds
 # BROWSER_INTERNAL_TOKEN), memory or fds, nor ptrace it, even with
 # kernel.yama.ptrace_scope=0. Nothing at runtime reads the binary; npm is
-# only used above, as root, before this line.
+# only used above, as root, before this line. Non-dumpable alone is not
+# enough: see the ENTRYPOINT for the two other same-uid paths into Node.
 RUN node_bin="$(readlink -f "$(command -v node)")" \
     && chown root:root "$node_bin" && chmod 0111 "$node_bin" \
     && ls -l "$node_bin"
 USER pwuser
 
 EXPOSE 8090
-ENTRYPOINT ["node", "dist/src/server.js"]
+# S-375, two more same-uid paths into the token-holding Node process:
+# - SIGUSR1: kill() needs only a matching uid, not dumpability, and Node
+#   answers SIGUSR1 by opening an inspector on 127.0.0.1:9229 that can
+#   evaluate code in the process. --disable-sigusr1 turns that off.
+# - HOME: the chart sets HOME=/tmp (Chromium used to need it), which puts
+#   /tmp/.node_modules and /tmp/.node_libraries on Node's module path, and
+#   /tmp is writable by Chromium. Chromium now gets its own per-instance
+#   HOME (browser.ts), so Node runs with a HOME nobody can write. Set here,
+#   not in the chart, so it holds whichever chart version is deployed.
+# env execs node, so node is still PID 1 and still non-dumpable.
+ENTRYPOINT ["env", "HOME=/nonexistent", "node", "--disable-sigusr1", "dist/src/server.js"]

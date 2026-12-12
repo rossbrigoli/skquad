@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isInPodPeer, startServer } from '../src/server';
+import { isInPodPeer, localInterfaceAddresses, startServer } from '../src/server';
 import { FakeBrowserInstance } from '../src/browser';
 import { BrowserBusyError } from '../src/pool';
 
@@ -519,6 +519,29 @@ test('S-375: isInPodPeer classifies loopback, link-local and own addresses as in
     assert.equal(isInPodPeer(a, own), true, `expected in-pod: ${String(a)}`);
   }
   for (const a of ['10.42.1.5', '::ffff:10.42.1.5', 'fd00::10', '192.168.1.2']) {
+    assert.equal(isInPodPeer(a, own), false, `expected remote: ${a}`);
+  }
+  // Other textual forms of the same addresses.
+  for (const a of ['0:0:0:0:0:0:0:1', 'FD00:0:0:0:0:0:0:9', 'FE80::1', 'febf::1', '::FFFF:7F00:1']) {
+    assert.equal(isInPodPeer(a, own), true, `expected in-pod: ${a}`);
+  }
+  assert.equal(isInPodPeer('fec0::1', own), false, 'fec0::/10 is not link-local');
+});
+
+test('S-375: interface prefixes add the subnet-router anycast and IPv4 network/broadcast', () => {
+  const ifaces = {
+    eth0: [
+      { address: '10.42.0.9', netmask: '255.255.255.0', family: 'IPv4', mac: '', internal: false, cidr: '10.42.0.9/24' },
+      { address: 'fd00::9', netmask: 'ffff:ffff:ffff:ffff::', family: 'IPv6', mac: '', internal: false, cidr: 'fd00::9/64', scopeid: 0 },
+    ],
+  } as any;
+  const own = () => localInterfaceAddresses(ifaces);
+  // fd00:: is the anycast an unprivileged IPV6_FREEBIND socket can bind
+  // when forwarding is on (review finding on PR #425).
+  for (const a of ['fd00::', 'fd00:0::0', '10.42.0.0', '10.42.0.255', '10.42.0.9', 'fd00::9']) {
+    assert.equal(isInPodPeer(a, own), true, `expected in-pod: ${a}`);
+  }
+  for (const a of ['fd00::1', '10.42.0.1', '10.42.1.0']) {
     assert.equal(isInPodPeer(a, own), false, `expected remote: ${a}`);
   }
 });
