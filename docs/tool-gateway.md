@@ -110,7 +110,13 @@ explicitly granted object — never an implicit hole.
 - **Authn:** existing agent credentials (ADR-0007). Same verifier as CP.
   No anonymous access.
 - **Route table:** cached view of registry+grants (TTL 30 s, ETag). Cache miss
-  → fail-closed (deny), never fail-open.
+  → fail-closed (deny), never fail-open. As built (S-368):
+  - Concurrent misses for one agent share a single CP fetch (single-flight).
+  - The fetch is detached from any one caller's cancellation, so an
+    aborted request neither fails the other waiters nor marks the CP
+    unreachable.
+  - A snapshot whose `agent_id` differs from the requested agent is
+    rejected and never cached.
 - **Drivers** (§6) are the only code that performs I/O to external endpoints.
 - **Egress posture:** the *only* component with general internet egress.
   Hardened: minimal image, no shell/exec tools, read-only rootfs, its own
