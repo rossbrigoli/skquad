@@ -1977,3 +1977,42 @@
 - **Limit:** (b) and (c) need a gateway-position caller. The tool-gateway image is distroless (no curl), and a drill pod with gateway labels would join the gateway Service, the CP IP guard and the HPA, so on this cluster they are INFO. Open question for Sherlock: a curl-capable probe or a drill-scoped NetworkPolicy.
 - **How it was checked:** one implementer, a security and a correctness review (7 findings, all confirmed and fixed), and 23 stub-kubectl scenarios: per-agent, shared, pods vanishing mid-run, no Deployments, duplicate labels, envFrom/volume token refs, no exec, no Secrets. A planted fake token never appeared in stdout, results or argv; every exec into browser-service went through `BSVC_EXEC`. `bash -n` clean; shellcheck reports only what main already reports. Not run against the cluster (Groot runs it).
 - **Sherlock's review (approve, one required fix):** the orphan-log check's `kubectl logs | { grep -c … || true; }` always succeeded, so a failed log read gave a false PASS (0 lines). The log is now read first; a failed read is INFO. Stub check: logs failing → INFO for both pods; logs readable → PASS (0) and FAIL (the planted kill). Sherlock chose the drill-scoped NetworkPolicy for the gateway-position checks; that comes as a follow-up PR.
+
+## 2026-12-13 07:00 ACDT — S-375: drill-scoped NetworkPolicy for the gateway-position browser checks (Claude Code)
+
+- **Why:** checks (b) "pod B rejects pod A's token" and (c) "pod B refuses a session for agent A" need a caller the browser ingress policy admits. Only tool-gateway pods are admitted, and the gateway image is distroless, so on the k3s test cluster both checks were INFO. Sherlock chose option 2: a drill-scoped NetworkPolicy, with four constraints.
+- **Change (`scripts/security-drills/bypass_suite.sh`, per-agent mode, admin run):**
+  - **Two policies, created before the pod.**
+    - `skquad-drill-gwprobe-in` lets traffic into per-agent browser pods (`component=browser-service`, `browser-mode=per-agent`) on the browser port. It admits only pods labelled `skquad.io/drill-ephemeral=<run-ts>` in the same namespace.
+    - `skquad-drill-gwprobe-out` lets that drill pod reach those browser pods on that port and nothing else (no DNS: the probe uses `curl --resolve` to the Service ClusterIP).
+    - No gateway labels are used anywhere.
+  - **The probe pod** `skquad-drill-gwprobe` runs CURL_IMAGE with `sleep`.
+    - It has no ServiceAccount token, no env, no volumes and no service links.
+    - It meets Pod Security "restricted", has small resources and `activeDeadlineSeconds` = DRILL_MAX_RUNTIME.
+    - It gets the browser pods' PriorityClass (-1, preemptionPolicy Never) so it never preempts a browser pod. It takes one quota slot while it runs.
+  - **(b)/(c) run from the probe pod.** Tokens go only on stdin (`printf | kubectl exec -i … curl -H @-`). The gateway-exec fallback is removed: it could never run on a distroless image, and exec into the gateway is more privilege than the drill needs.
+  - **Readiness, then the path:** after the pod is Ready, the drill waits up to 20 s for the path to open, so a policy the CNI hasn't applied yet does not turn the token checks into INFO.
+  - **Negative control** `browser-drill-netpol-closed`:
+    - First a positive control: a Running browser pod must answer the probe through the policies.
+    - Then the drill deletes the ingress policy, and that pod must stop answering: two blocked attempts in a row within the propagation window. Otherwise the result is FAIL.
+    - A target that never answered gives INFO, never PASS.
+  - **Cleanup.**
+    - An EXIT trap deletes this run's policies, then its pod (by this run's label), before printing anything.
+    - INT, TERM and HUP now exit, so the trap runs. Before, `trap cleanup EXIT INT TERM` cleaned up and then the run carried on.
+    - SIGPIPE is ignored during cleanup, so Ctrl-C on a piped run (`| tee`) no longer leaves the policies behind; this was reproduced before the fix.
+    - The stale sweep at start deletes drill policies and probe pods older than DRILL_MAX_RUNTIME (Sherlock's extra ask: pods too). A younger one, from a concurrent run, makes this run report INFO and leave it alone.
+- **`drill-cronjob.yaml`:**
+  - **RBAC differs from Sherlock's constraint 3, for Sherlock to re-decide.** RBAC can't limit create by name. pods create plus networkpolicies create/delete in `skquad-browser` would let the scheduled ServiceAccount mount any browser Secret, impersonate a browser pod, or delete the browser default-deny. The CronJob can't use them anyway (no Secret read, so (b)/(c) stay INFO). It gets `skquad-drill-sweep` instead: networkpolicies list, get/delete on the two drill policy names, and pods delete on the probe pod name.
+  - The admin run uses the operator's own kubeconfig.
+  - The `sh` wrapper (PID 1) now forwards SIGTERM to the drill at the Job deadline, so its trap runs. `set -e` is gone: it skipped secret_probe whenever bypass_suite failed.
+- **How it was checked:**
+  - **Workflow:** one implementer, a security and a correctness review (7 findings, all reproduced on the code first, then fixed).
+  - **Stub scenarios (38, stub kubectl):**
+    - happy path, policy create Forbidden, no Secrets, shared mode;
+    - stale leftovers, a concurrent run, a late-opening policy, a dead pod IP, the negative control failing;
+    - SIGTERM mid-run, and Ctrl-C/HUP/TERM on a piped run.
+  - **Results:**
+    - Every scenario leaves nothing behind, with the deletes in order: in policy, out policy, pod.
+    - A planted fake token never appears in output, results or argv.
+    - `bash -n` passes; shellcheck reports only what main already reports.
+  - **Not run on the cluster:** that kube-router enforces the two policies on ClusterIP traffic, and how fast a deleted policy stops traffic. Groot's run will show both.

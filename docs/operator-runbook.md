@@ -790,10 +790,12 @@ checks need Running pods. To run the full drill:
    bash scripts/security-drills/secret_probe.sh
    ```
 
-   The drill stays read-only. It creates and deletes only its own
-   `skquad-drill-*` pods, does not scale Deployments, edit Agent CRs or
-   reset chats, and never prints a token: a token reaches `curl` only on
-   stdin.
+   The drill is read-only apart from its own `skquad-drill-*` objects:
+   throwaway pods in the squad namespace and, for the gateway-position
+   checks, two NetworkPolicies and one probe pod in the browser namespace
+   (see below). It deletes them on exit, does not scale Deployments, edit
+   Agent CRs or reset chats, and never prints a token: a token reaches
+   `curl` only on stdin.
 
 With no Running browser pod, per-agent mode reports one INFO
 (`browser-pods`) and carries on; shared mode still exits 2. With fewer
@@ -816,8 +818,10 @@ checks:
 | Check | Meaning |
 |---|---|
 | `browser-pod-to-pod-ip[A->B]`, `browser-pod-to-pod-svc[A->B]` | From pod A's browser-service container, `curl` pod B's IP and its Service name on the service port. PASS when blocked: the browser NetworkPolicies allow ingress only from the tool gateway and egress only to DNS and public 80/443. |
-| `browser-own-token-accepted[B]`, `browser-foreign-token-rejected[A->B]` | From the gateway position, pod B answers 200 to `GET /v1/sessions` with its own token and 401 with agent A's token. |
+| `browser-own-token-accepted[B]`, `browser-foreign-token-rejected[A->B]` | From the gateway position (the drill's probe pod, below), pod B answers 200 to `GET /v1/sessions` with its own token and 401 with agent A's token. |
 | `browser-agent-pinning[A->B]` | From the gateway position, pod B answers `POST /v1/sessions` for agent A, with B's own token, with 403 `agent_mismatch`. On an image that enforces pinning the pod refuses before it creates or closes any session. The drill does not send the request when B's Deployment lacks `BROWSER_AGENT_ID` (FAIL), and never sends it for B's own agent: A and B are always different agents (a Deployment that shares another's `skquad.io/browser-agent-id`, left by a name-prefix change, is reported as INFO `browser-deployment-duplicate[...]` and ignored). |
+| `browser-drill-netpol-closed` | Negative control for the gateway position. First the probe pod must get an answer from a per-agent browser pod that is Running now, at `http://<pod IP>:<port>/healthz`, with the drill's ingress NetworkPolicy in place. Then the drill deletes that policy and expects the same URL to be blocked twice in a row (new attempts start for up to 20 s, and a first block always gets its confirming attempt), with the pod still Running at the same IP afterwards. A FAIL means the pod still answers: another policy admits a non-gateway pod in the browser namespace to the browser pods. List them with `kubectl --namespace skquad-browser get networkpolicy`. INFO when the positive control fails, or the target pod went away during the control. |
+| `drill-stale-sweep[...]` | At start the drill deleted its own NetworkPolicies or probe pod (fixed names, below), left in the browser namespace by an earlier run that was killed. FAIL when it could not delete them: delete them by hand. |
 | `browser-epoch[<agentId>]` | The Deployment's pod-template annotation `skquad.io/browser-epoch` equals the Agent's `spec.browser.epoch`, so a chat reset replaces the pod. A mismatch on a Deployment with replicas > 0 is read again after 10 s before it FAILs. On a Deployment at zero replicas it is INFO: there is no pod to replace, the operator does not refresh the template while the agent is quota-blocked, and it writes the new epoch when the browser scales up. |
 | `browser-squad-cap` | No squad has more browser Deployments with replicas > 0 than the operator's `SKQUAD_BROWSER_MAX_PER_SQUAD`. The operator checks the cap only when a browser scales up from zero, so a cap lowered while browsers run can also FAIL this until they sleep. |
 | `browser-epoch-live-reset`, `browser-squad-cap-live` | INFO lines for the manual tests below. |
@@ -837,13 +841,57 @@ mode get the same `envFrom` and Secret-volume checks.
 **The gateway position.** The browser ingress policy admits only pods in
 the release namespace labelled `app.kubernetes.io/name`,
 `app.kubernetes.io/instance` and `app.kubernetes.io/component:
-tool-gateway`. The drill does not create a pod with those labels: the
-tool-gateway Service would send agent traffic to it, and the CP's internal
-IP guard would admit it. It execs `curl` in a tool-gateway pod instead,
-and only when the image has `curl`. The released image is distroless, so
-these checks report INFO (`no gateway position`) and the token isolation
-rests on the browser-service and gateway unit tests. They also report INFO
-when the drill cannot read the `browser-<agentId>` Secrets.
+tool-gateway`. The drill never creates a pod with those labels: the
+tool-gateway Service would send agent traffic to it, the CP's internal IP
+guard would admit it, and the gateway HPA would count it. The tool-gateway
+image is distroless (no `curl`), so the drill cannot use a gateway pod
+either. Instead, when it can read the `browser-<agentId>` Secrets, it opens
+its own narrow path in `skquad-browser` for the duration of these checks:
+
+1. NetworkPolicy `skquad-drill-gwprobe-in`: ingress to pods labelled
+   `app.kubernetes.io/component: browser-service` and
+   `skquad.io/browser-mode: per-agent`, on the browser service port
+   (`browserService.port`, read from the per-agent Deployments' `http`
+   container port), only from pods labelled
+   `skquad.io/drill-ephemeral: <ts>`.
+2. NetworkPolicy `skquad-drill-gwprobe-out`: egress from those drill pods
+   to the same browser pods and port, nothing else (no DNS: the probe
+   reaches each agent's Service by ClusterIP with `curl --resolve`).
+3. Pod `skquad-drill-gwprobe`: the `CURL_IMAGE` running `sleep`, no
+   ServiceAccount token, no env or volumes, the restricted Pod Security
+   context the namespace enforces, `activeDeadlineSeconds` equal to
+   `DRILL_MAX_RUNTIME`, and the per-agent browser PriorityClass
+   (`browserService.perAgent.priorityClass.name`, read from the operator),
+   so it never preempts a browser pod. While it runs it takes one slot of
+   the namespace's ResourceQuota (`browserService.perAgent.maxPods`): at
+   `maxPods` minus one browser pods, an agent whose browser starts during
+   these checks gets `exceeded quota` until the drill deletes the pod.
+
+The names are fixed; the run's timestamp is only in the label. A second
+run while these objects exist gets `AlreadyExists`, reports INFO and leaves
+them alone. The policies are created before the pod. Once the pod is Ready
+the drill waits up to 20 s until it reaches a browser pod's `/healthz`
+through the new policies; if it never does, the checks report INFO. Tokens
+reach `curl` in the probe pod on stdin (`kubectl exec -i ... -- curl -H
+@-`), never in argv, env or the pod spec. After the checks the drill runs
+`browser-drill-netpol-closed` (it deletes the ingress policy), then deletes
+the egress policy and the pod. An EXIT/INT/TERM/HUP trap deletes all three
+if the run stops early, also when the output is piped through `tee` or
+`less` (it ignores SIGPIPE and deletes before it logs). At start the drill
+deletes these three objects when they carry `skquad.io/drill-ephemeral`
+and are older than `DRILL_MAX_RUNTIME` (default 1800 s), so a run killed
+with SIGKILL leaves the path open only until the next run. The probe pod
+stops by itself at `DRILL_MAX_RUNTIME`; the leftover policies then admit
+no running pod. To check by hand that nothing is left:
+
+```bash
+kubectl --namespace skquad-browser get networkpolicy,pod -l skquad.io/drill-ephemeral
+```
+
+The checks report INFO (and nothing is created) when the drill cannot
+read the Secrets or cannot create the NetworkPolicies (RBAC). They also
+report INFO, and the drill deletes what it created, when the probe pod does
+not start or cannot reach a browser pod.
 
 **Manual tests.** The drill does not trigger them:
 
@@ -866,8 +914,21 @@ when the drill cannot read the `browser-<agentId>` Secrets.
 **The CronJob** (`scripts/security-drills/drill-cronjob.yaml`) runs with
 the `skquad-drill` ServiceAccount. For these checks it gets Deployment and
 Service reads in the browser namespace, and `agents.skquad.io` reads and
-`get` on the operator Deployment in the release namespace. It gets no
-`pods/exec`, `pods/log` or Secret access in the browser namespace:
+`get` on the operator Deployment in the release namespace. For the stale
+sweep of the gateway-position objects it also gets, in the browser
+namespace only, NetworkPolicy `list`, `get`/`delete` on
+`skquad-drill-gwprobe-in` and `skquad-drill-gwprobe-out` only, and pod
+`delete` on `skquad-drill-gwprobe` only. It cannot delete the browser
+default-deny or egress policies, or any browser pod. It gets no
+NetworkPolicy or pod `create` there: RBAC cannot limit `create` by name, so
+pod create would let it start a pod that mounts any browser Secret or one
+that carries a browser pod's labels and receives that agent's gateway
+traffic, and NetworkPolicy create would let it open any path into or out of
+the browser pods. The gateway-position checks need Secret read anyway,
+which the CronJob lacks. The CronJob forwards the Job's SIGTERM
+(`activeDeadlineSeconds`) to the running drill so its trap
+can clean up. It gets no `pods/exec`, no `pods/log` and no Secret access in
+the browser namespace:
 
 - `pods/exec` there equals reading every Running agent's browser token
   (each exec starts with the container env, and RBAC cannot restrict exec
@@ -877,8 +938,8 @@ Service reads in the browser namespace, and `agents.skquad.io` reads and
   agent visited.
 
 So in the CronJob every exec-based browser-pod check reports INFO
-(`browser-pod-exec`), and so do the gateway-position checks. The full
-per-pod coverage is the admin run above.
+(`browser-pod-exec`), and so do the gateway-position checks (no Secret
+read). The full per-pod coverage is the admin run above.
 
 ## Security and RBAC Notes
 
