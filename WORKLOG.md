@@ -1229,3 +1229,31 @@
   - `docs/security-threat-model.md`: new T14.
 - **Result:** docs only. This reverses the TG-1 / TG-8 C1 "topology-protected internal API" decision.
 - **Next:** PR-1 + PR-1b (CP grant checks and the source-IP guard) close the live hole in one deploy. Then PR-2 (listeners + TokenReview, additive), PR-3 (gateway SA identity), PR-4 (enforce, netpol, drills; the k3s-cluster changes are Sherlock's). Rotating possibly exposed BYO credentials is Ross's decision.
+
+## 2026-12-12 12:45 ACST — S-363 (part A): tool-gateway unit tests + CI jobs for untested modules (Claude Code)
+- **Objective:** S-363, item 0.6 of the 2026-12-12 review. The tool-gateway `auth`, `policy`, `boundary`, `config` and `usage` packages had no tests, and CI never ran the existing tests of `terminal-service`, `browser-proxy` and `browser-service` (only govulncheck covered them).
+- **Files changed:**
+  - New tests in `tool-gateway/internal/`: `auth/agent_test.go`, `policy/client_test.go`, `policy/confirmation_test.go`, `boundary/boundary_test.go`, `config/config_test.go`, `usage/client_test.go`. Package coverage went from 0% to 100% (usage 95.7%).
+  - `.github/workflows/ci.yml`: tool-gateway coverage gate 78% (total is 80.5%). New jobs: terminal-service (gate 68%, total 70.2%), browser-proxy (gate 74%, total 76.0%), browser-service (`npm test`, 59 tests).
+  - `docs/ci-cd.md`: the job table now lists all 21 jobs and their gates.
+- **Commands:**
+  - Mutation testing: 91 one-line mutations against the gateway packages. Everything is killed except 3 equivalent mutants. 4 surviving mutants were fixed by strengthening the tests.
+  - `go test ./... -count=3` in tool-gateway: green and not flaky. The terminal-service, browser-proxy and browser-service suites pass locally.
+  - `go-version-sync.py check`: OK. The YAML parses.
+- **Result:** every Go module and the browser service now has a CI test job. Sonar scope widening is deliberately split out (part B): `security-sonar` ends in a Critical/High gate that fails the job, so scanning never-scanned code could block every PR.
+- **Gateway behaviors found while testing.** Production code is unchanged; the current behavior is pinned by tests. These need follow-up cards:
+  - **`boundary.NewVerifier` fails open.** Any kind other than "none" returns `StaticVerifier` (`Applied=true`), and static is the default, so the fence readiness gate is a no-op until TG-2/TG-9.
+  - **Confirmation gate fails open on malformed layers.** In `policy/confirmation.go`, a type error in one field drops the whole layer, including a valid per-tool `require_confirmation:true`.
+  - **Kill-switch typos are ignored.** `config.envBool`/`envDuration` fall back silently on parse errors, so `SKQUAD_TOOL_GATEWAY_ENABLED=off` leaves the gateway enabled. Zero and negative durations are accepted.
+  - **`auth.MiddlewareHandler`:**
+    - it maps policy-unavailable to 401 (the doc says 502);
+    - it writes `err.Error()` to the agent, which can leak CP addresses;
+    - `Middleware` panics if a Lookup returns (nil, nil).
+  - **`policy.Client`:**
+    - accepts a snapshot whose `agent_id` differs from the one requested;
+    - has no singleflight on TTL expiry;
+    - marks the CP unreachable when the caller cancels.
+- **Next:**
+  - Part B: add the missing modules to Sonar in its own PR.
+  - File the follow-up cards above through Sherlock.
+  - The pre-existing gofmt drift (tool-gateway `drivers.go`, `git/staleremote.go`, `httpapi/webfetch_test.go`, plus the 7 control-plane files noted under S-362) needs a gofmt CI check.

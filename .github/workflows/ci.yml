@@ -156,8 +156,8 @@ jobs:
         working-directory: shared
         run: go test ./...
 
-  # TG-3: tool gateway (governed egress plane). Vet + test only; no
-  # coverage gate yet (module is young, mirrors TG-1 wiring).
+  # TG-3: tool gateway (governed egress plane). S-363 added unit tests for
+  # auth/policy/boundary/config/usage and a coverage gate.
   tool-gateway:
     name: Tool gateway
     needs: go-version-sync
@@ -175,7 +175,79 @@ jobs:
         run: go vet ./...
       - name: Go test
         working-directory: tool-gateway
-        run: go test ./...
+        run: go test ./... -coverpkg=./... -covermode=atomic -coverprofile=coverage.out
+      - name: Coverage report and gate
+        working-directory: tool-gateway
+        run: |
+          go tool cover -func=coverage.out | tail -n 25
+          python3 ../scripts/go-coverage-gate.py coverage.out --min 78
+
+  # S-363: terminal service (SSH exec/apply, drift runner). Its tests
+  # existed but no CI job ran them; only govulncheck covered the module.
+  terminal-service:
+    name: Terminal service
+    needs: go-version-sync
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12' # GO-2026-6859 + GO-2026-7051/7052 fix; modules also carry 'toolchain go1.26.12'
+          cache-dependency-path: terminal-service/go.sum
+      - name: Go vet
+        working-directory: terminal-service
+        run: go vet ./...
+      - name: Go test
+        working-directory: terminal-service
+        run: go test ./... -coverpkg=./... -covermode=atomic -coverprofile=coverage.out
+      - name: Coverage report and gate
+        working-directory: terminal-service
+        run: |
+          go tool cover -func=coverage.out | tail -n 25
+          python3 ../scripts/go-coverage-gate.py coverage.out --min 68
+
+  # S-363: browser egress proxy (netguard sidecar). Tests existed but no
+  # CI job ran them.
+  browser-proxy:
+    name: Browser proxy
+    needs: go-version-sync
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12' # GO-2026-6859 + GO-2026-7051/7052 fix; modules also carry 'toolchain go1.26.12'
+          cache-dependency-path: browser-proxy/go.sum
+      - name: Go vet
+        working-directory: browser-proxy
+        run: go vet ./...
+      - name: Go test
+        working-directory: browser-proxy
+        run: go test ./... -coverpkg=./... -covermode=atomic -coverprofile=coverage.out
+      - name: Coverage report and gate
+        working-directory: browser-proxy
+        run: |
+          go tool cover -func=coverage.out | tail -n 25
+          python3 ../scripts/go-coverage-gate.py coverage.out --min 74
+
+  # S-363: Playwright-MCP browser service (Node). Tests existed but no CI
+  # job ran them.
+  browser-service:
+    name: Browser service
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: browser-service/package-lock.json
+      - name: Install
+        working-directory: browser-service
+        run: npm ci --no-audit --no-fund
+      - name: Build and test
+        working-directory: browser-service
+        run: npm test
 
   # GP-1: gitops service. Self-contained module; policy/deny-path unit
   # tests are the gate.
