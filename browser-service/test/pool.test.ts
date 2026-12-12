@@ -156,3 +156,35 @@ test('pool: retire ignores instances it did not hand out, and is idempotent', as
   assert.equal(pool.stats.live, 0);
   await pool.drain();
 });
+
+test('S-375: a waiter that times out during its launch does not strand the instance', async () => {
+  const made: FakeBrowserInstance[] = [];
+  let delay = 0;
+  const pool = new BrowserPool(
+    1,
+    {
+      create: async (id) => {
+        await new Promise((r) => setTimeout(r, delay));
+        const i = new FakeBrowserInstance(id);
+        made.push(i);
+        await i.launch();
+        return i;
+      },
+    },
+    50,
+    0,
+  );
+  const a = await pool.acquire();
+  delay = 150; // the replacement launch outlasts the 50 ms wait
+  const p = pool.acquire();
+  setTimeout(() => pool.retire(a), 10);
+  await assert.rejects(p, BrowserBusyError);
+  await new Promise((r) => setTimeout(r, 250));
+  assert.equal(pool.stats.borrowed, 0, 'no instance borrowed without an owner');
+  assert.equal(pool.stats.idle, 1, 'the late instance is kept idle, unused');
+  assert.equal(pool.stats.live, 1);
+  delay = 0;
+  const b = await pool.acquire();
+  assert.equal(b, made[1], 'and serves the next session');
+  await pool.drain();
+});

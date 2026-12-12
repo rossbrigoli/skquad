@@ -31,6 +31,8 @@ interface Waiter {
   resolve: (i: BrowserInstance) => void;
   reject: (e: Error) => void;
   timer: NodeJS.Timeout;
+  /** Resolved, rejected or timed out: must not receive an instance. */
+  settled: boolean;
 }
 
 export class BrowserPool {
@@ -42,6 +44,8 @@ export class BrowserPool {
   private live = 0;
   /** Warm-up launches in flight (not yet idle). */
   private warming = 0;
+  /** Launches in flight on behalf of queued waiters. */
+  private serving = 0;
   private seq = 0;
   private closed = false;
   private readonly launching = new Set<Promise<unknown>>();
@@ -96,12 +100,14 @@ export class BrowserPool {
     }
 
     return new Promise<BrowserInstance>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.waiters = this.waiters.filter((w) => w.timer !== timer);
+      const w: Waiter = { resolve, reject, timer: undefined as unknown as NodeJS.Timeout, settled: false };
+      w.timer = setTimeout(() => {
+        w.settled = true;
+        this.waiters = this.waiters.filter((x) => x !== w);
         reject(new BrowserBusyError());
       }, timeoutMs);
       // NOTE: intentionally NOT unref'd — the timeout must fire to reject waiters.
-      this.waiters.push({ resolve, reject, timer });
+      this.waiters.push(w);
     });
   }
 
@@ -125,6 +131,7 @@ export class BrowserPool {
     this.waiters = [];
     for (const w of pending) {
       clearTimeout(w.timer);
+      w.settled = true;
       w.reject(new BrowserBusyError('pool_draining'));
     }
     await Promise.all(all.map((i) => i.close().catch(() => undefined)));
@@ -165,25 +172,46 @@ export class BrowserPool {
       });
   }
 
+  /**
+   * Give a freshly launched instance to the first queued waiter still
+   * waiting, else keep it idle (it is unused, so it can serve any session).
+   * A waiter can time out while "its" launch is in flight; matching on
+   * completion instead of at launch time means no instance is ever left
+   * borrowed with no owner.
+   */
+  private place(inst: BrowserInstance): void {
+    if (this.closed) return; // launch() closes it
+    while (this.waiters.length > 0) {
+      const w = this.waiters.shift()!;
+      if (w.settled) continue;
+      w.settled = true;
+      clearTimeout(w.timer);
+      this.borrowed.add(inst);
+      w.resolve(inst);
+      return;
+    }
+    this.idle.push(inst);
+  }
+
   /** Launch fresh instances for queued waiters while there is room. */
   private serveWaiters(): void {
-    while (!this.closed && this.waiters.length > 0 && this.live < this.size) {
-      const w = this.waiters.shift()!;
+    while (!this.closed && this.waiters.length > this.serving && this.live < this.size) {
+      this.serving += 1;
       this.launch().then(
         (inst) => {
-          // On `closed`, launch() closes the instance and drain() has
-          // already rejected every waiter that was still queued.
-          if (this.closed) {
-            w.reject(new BrowserBusyError('pool_draining'));
-            return;
-          }
-          clearTimeout(w.timer);
-          this.borrowed.add(inst);
-          w.resolve(inst);
+          this.serving -= 1;
+          this.place(inst);
         },
         (err) => {
-          clearTimeout(w.timer);
-          w.reject(err instanceof Error ? err : new Error(String(err)));
+          this.serving -= 1;
+          // Fail the first waiter fast rather than leave it to time out.
+          const w = this.waiters.find((x) => !x.settled);
+          if (w) {
+            w.settled = true;
+            clearTimeout(w.timer);
+            this.waiters = this.waiters.filter((x) => x !== w);
+            w.reject(err instanceof Error ? err : new Error(String(err)));
+          }
         },
       );
     }
@@ -202,15 +230,7 @@ export class BrowserPool {
       this.launch().then(
         (inst) => {
           this.warming -= 1;
-          if (this.closed) return; // launch() closes it
-          const w = this.waiters.shift();
-          if (w) {
-            clearTimeout(w.timer);
-            this.borrowed.add(inst);
-            w.resolve(inst);
-          } else {
-            this.idle.push(inst);
-          }
+          this.place(inst);
         },
         (err) => {
           this.warming -= 1;
