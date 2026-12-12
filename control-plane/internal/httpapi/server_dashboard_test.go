@@ -57,9 +57,10 @@ func TestDashboardAdminSeesAllWithAggregates(t *testing.T) {
 	deadURL := dead.URL
 	dead.Close()
 
-	previous := dashboardProbeTimeout
-	dashboardProbeTimeout = 500 * time.Millisecond
-	t.Cleanup(func() { dashboardProbeTimeout = previous })
+	// No probe-timeout override (S-373): the live server answers and the
+	// dead one refuses the connection immediately, so the default bound is
+	// never reached. Mutating a package global here raced with the probe
+	// goroutines of the other t.Parallel() dashboard tests.
 
 	store := storage.NewMemoryStore()
 	handler := New(testConfig(), store)

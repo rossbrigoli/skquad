@@ -1446,3 +1446,19 @@
   - Rendering with the lab values: only comment lines change, in the api-server and tool-gateway Deployments. The lab already sets `toolGateway.internalToken`.
   - `scripts/check_netpol_guard_template.sh` passes, and so do the helm smoke tests in `tests/integration`.
 - **Next:** PR, CI, Sherlock review, then deploy the gateway before #408 merges. After deploy, check that the gateway logs show no internal-token warning. #408 (CP side) then requires the header.
+## 2026-12-12 15:41 ACST — S-373: dashboard probe-timeout data race in control-plane tests fixed (Claude Code)
+
+- **Objective:** Fix the `-race` failure in `TestDashboardAdminSeesAllWithAggregates`. The race detector also failed the stuck-scanner tests that happened to run at the same time.
+- **Root cause:** `dashboardProbeTimeout` was a mutable package `var`. This `t.Parallel()` test set it to 500ms and restored it in `t.Cleanup`. Meanwhile the probe goroutines of other parallel dashboard tests (`probeProviders` → `probeEndpoint`) were reading it without synchronisation. This was not a lifecycle bug: `probeProviders` calls `wg.Wait()` before returning and each probe is bound to `r.Context()`, so no goroutine outlives the request. The other failing tests (stuck scanner, S-129) had no race of their own. The detector fails every test running when a race fires.
+- **Files changed:**
+  - `control-plane/internal/httpapi/dashboard.go`: `dashboardProbeTimeout` is now a `const` (2s, unchanged), so tests can no longer mutate it.
+  - `control-plane/internal/httpapi/server_dashboard_test.go`: removed the override. The live server answers and the dead one refuses the connection immediately, so the 2s bound is never reached.
+  - `docs/api-design.md`: states that probes are concurrent, bound to the request context, and finish before the response is written.
+- **Verification:**
+  - Before the fix, `go test -race -count=5 -run 'TestDashboard|Stuck|Scanner' ./internal/httpapi/` failed. A full-package `-race -count=3` found exactly one race site: `dashboard.go:825` read vs `server_dashboard_test.go:61/62` write.
+  - After the fix, all of these pass:
+    - the same filter with `-count=10`;
+    - `go test -race ./internal/httpapi/` three times;
+    - `go test ./...` and `go test -race ./...`;
+    - `go vet ./...`.
+- **Next:** PR and review. No chart or deploy impact.
