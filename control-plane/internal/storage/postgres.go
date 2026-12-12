@@ -3825,6 +3825,54 @@ func (p *PostgresStore) ListNotifications(ctx context.Context, userID string, un
 	return out, nil
 }
 
+// ListNotificationsPage returns one newest-first page plus the total
+// matching count via a window COUNT (same pattern as ListInboxPage) so
+// the notifications page pager renders without a second query.
+func (p *PostgresStore) ListNotificationsPage(ctx context.Context, userID string, unreadOnly bool, limit, offset int) ([]*domain.Notification, int, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	rows, err := p.pool.Query(ctx, `
+		SELECT id::text, user_id::text, coalesce(squad_id::text, ''), coalesce(task_id::text, ''),
+		       coalesce(agent_id::text, ''), type, severity, message, read_at, created_at,
+		       COUNT(*) OVER() AS total_count
+		FROM notifications
+		WHERE user_id = $1 AND (NOT $2::boolean OR read_at IS NULL)
+		ORDER BY created_at DESC
+		LIMIT $3 OFFSET $4
+	`, userID, unreadOnly, limit, offset)
+	if err != nil {
+		return nil, 0, mapPgErr(err)
+	}
+	defer rows.Close()
+	out := []*domain.Notification{}
+	total := 0
+	for rows.Next() {
+		var n domain.Notification
+		var readAt sql.NullTime
+		var count int64
+		if err := rows.Scan(
+			&n.ID, &n.UserID, &n.SquadID, &n.TaskID, &n.AgentID,
+			&n.Type, &n.Severity, &n.Message, &readAt, &n.CreatedAt, &count,
+		); err != nil {
+			return nil, 0, mapPgErr(err)
+		}
+		if readAt.Valid {
+			t := readAt.Time
+			n.ReadAt = &t
+		}
+		total = int(count)
+		out = append(out, &n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, mapPgErr(err)
+	}
+	return out, total, nil
+}
+
 // HasRecentNotificationForTask (S-197) backs the stuck-scanner dedupe:
 // one prior task_stuck row with created_at >= since suppresses re-filing.
 func (p *PostgresStore) HasRecentNotificationForTask(ctx context.Context, taskID string, typ domain.NotificationType, since time.Time) (bool, error) {
@@ -3899,6 +3947,29 @@ func (p *PostgresStore) MarkAllNotificationsRead(ctx context.Context, userID str
 		UPDATE notifications SET read_at = now()
 		WHERE user_id = $1 AND read_at IS NULL
 	`, userID)
+	if err != nil {
+		return 0, mapPgErr(err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+// DeleteNotification removes one notification owned by userID.
+func (p *PostgresStore) DeleteNotification(ctx context.Context, userID string, id string) error {
+	tag, err := p.pool.Exec(ctx, `DELETE FROM notifications WHERE id = $1 AND user_id = $2`, id, userID)
+	if err != nil {
+		return mapPgErr(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteAllNotifications permanently removes every notification owned
+// by userID (read and unread alike — explicit user action, distinct
+// from the S-198 retention sweep which only purges read rows).
+func (p *PostgresStore) DeleteAllNotifications(ctx context.Context, userID string) (int, error) {
+	tag, err := p.pool.Exec(ctx, `DELETE FROM notifications WHERE user_id = $1`, userID)
 	if err != nil {
 		return 0, mapPgErr(err)
 	}

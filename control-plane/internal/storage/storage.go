@@ -501,8 +501,19 @@ type InboxStore interface {
 type NotificationStore interface {
 	CreateNotification(ctx context.Context, n *domain.Notification) (*domain.Notification, error)
 	ListNotifications(ctx context.Context, userID string, unreadOnly bool, limit int) ([]*domain.Notification, error)
+	// ListNotificationsPage returns one newest-first page plus the total
+	// count of matching notifications (window COUNT, same pattern as
+	// ListInboxPage) so the notifications page pager renders without a
+	// second query.
+	ListNotificationsPage(ctx context.Context, userID string, unreadOnly bool, limit, offset int) ([]*domain.Notification, int, error)
 	MarkNotificationRead(ctx context.Context, userID string, id string) (*domain.Notification, error)
 	MarkAllNotificationsRead(ctx context.Context, userID string) (int, error)
+	// DeleteNotification removes one notification owned by userID
+	// (ErrNotFound when missing or owned by someone else).
+	DeleteNotification(ctx context.Context, userID string, id string) error
+	// DeleteAllNotifications permanently removes every notification
+	// owned by userID (read and unread) and returns the count removed.
+	DeleteAllNotifications(ctx context.Context, userID string) (int, error)
 	// GetNotificationPreferences returns the user's mute list (S-199).
 	// No stored row ⇒ empty MutedTypes (all types enabled by default).
 	GetNotificationPreferences(ctx context.Context, userID string) (*domain.NotificationPreferences, error)

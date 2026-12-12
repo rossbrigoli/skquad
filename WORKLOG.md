@@ -1,5 +1,20 @@
 # WORKLOG
 
+## 2026-12-09  T-53 — All Notifications page + bigger bell popover
+
+- objective: (1) the bell popover was too small to read notification text; (2) add an "All notifications" link in the popover to a full notifications page with mark-all-read, per-row/selected delete, and delete-all.
+- files changed:
+  - `web/src/app/globals.css` — `.notif-popover` widened 380px→520px, max-height 420px→min(70vh,640px); new `.notif-popover-footer` (link row) and `.notif-page-*` styles (controls bar, column header, list rows) for the new page.
+  - `web/src/components/NotificationBell.tsx` — popover footer with `<Link href="/notifications">All notifications →</Link>` (closes popover on click).
+  - `web/src/app/notifications/page.tsx` (new) — full notifications page: paged listing (Pager + X-Total-Count), unread filter, unread-count title, click-to-read rows deep-linking via notificationLink, Mark all as read, checkbox multi-select + confirm-gated Delete selected, confirm-gated Delete all.
+  - `control-plane/internal/storage/storage.go|memory.go|postgres.go` — NotificationStore gains `ListNotificationsPage` (window COUNT, mirrors ListInboxPage), `DeleteNotification` (recipient-scoped), `DeleteAllNotifications` (all rows of the user, read+unread — explicit user action, distinct from the S-198 read-only retention sweep).
+  - `control-plane/internal/httpapi/inbox_notifications.go|server.go` — GET /notifications now pages (limit/offset, X-Total-Count header; bare-array body unchanged so the bell is unaffected); new DELETE /notifications/{id} (204) and DELETE /notifications/all ({"deleted":N}); recipient-only scope, registered before the {id} wildcard.
+  - Tests: `control-plane/internal/httpapi/server_notifications_page_test.go` (new: paging + X-Total-Count, delete-one incl. re-delete 404, delete-all scoped to caller); `web/src/app/notifications/page.jsdom.test.tsx` (new jsdom behaviour suite); `NotificationBell.test.tsx` +popover-footer link lock; `vitest.config.ts` coverage include for the new page.
+- command/test run: `gofmt -l` clean on all touched Go files. Go build/tests NOT run in-pod (module proxy egress refused — connection refused to proxy.golang.org and goproxy.io); web vitest/tsc NOT run (npm registry egress blocked, no node_modules). CI is the verifying gate for both suites.
+- result: popover readable at 520px; full notifications surface at /notifications with the requested action set end-to-end (store → API → UI).
+
+# WORKLOG
+
 ## 2026-10-05 15:30 ACST
 
 - objective: S-231 — Rename the "LLM Provider" concept to "AI Provider" globally. The platform will later register non-language models (voice, image/video, decision models), so the provider entity loses the "LLM" prefix. Scope: UI text, code identifiers, REST routes, audit actions, DB constraint names. NOT the llm-gateway service/infra naming (separate ops follow-up), and not literal language-model wording (litellm `custom_llm_provider`, "LLM model" binding tab).

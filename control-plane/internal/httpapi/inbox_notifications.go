@@ -154,7 +154,10 @@ func (s *Server) deleteInboxMessage(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// listNotifications serves the bell dropdown listing.
+// listNotifications serves the bell dropdown listing and the full
+// notifications page. The response stays a bare array; the total
+// matching count rides the X-Total-Count header so the page pager can
+// render (same S-239 paging contract as the inbox listing).
 func (s *Server) listNotifications(w http.ResponseWriter, r *http.Request) {
 	userID, ok := s.inboxRecipient(w, r)
 	if !ok {
@@ -170,12 +173,46 @@ func (s *Server) listNotifications(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	items, err := s.store.ListNotifications(r.Context(), userID, unreadOnly, limit)
+	offset := 0
+	if raw := r.URL.Query().Get("offset"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 || n > 100000 {
+			writeError(w, http.StatusBadRequest, "bad_request", "offset must be between 0 and 100000")
+			return
+		}
+		offset = n
+	}
+	items, total, err := s.store.ListNotificationsPage(r.Context(), userID, unreadOnly, limit, offset)
 	if err != nil {
 		writeStorageError(w, err)
 		return
 	}
+	w.Header().Set("X-Total-Count", strconv.Itoa(total))
 	writeJSON(w, http.StatusOK, items)
+}
+
+// deleteNotification removes one notification. Recipient-only (same
+// scope rule as mark-read): a foreign or missing id is a 404.
+func (s *Server) deleteNotification(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r.Context())
+	if err := s.store.DeleteNotification(r.Context(), u.ID, chi.URLParam(r, "notificationID")); err != nil {
+		writeStorageError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteAllNotifications removes every notification owned by the
+// caller — read and unread alike. Explicit user action from the
+// notifications page; distinct from the S-198 retention sweep.
+func (s *Server) deleteAllNotifications(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r.Context())
+	count, err := s.store.DeleteAllNotifications(r.Context(), u.ID)
+	if err != nil {
+		writeStorageError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"deleted": count})
 }
 
 func (s *Server) markNotificationRead(w http.ResponseWriter, r *http.Request) {

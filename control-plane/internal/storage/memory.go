@@ -3609,6 +3609,47 @@ func (m *MemoryStore) ListNotifications(_ context.Context, userID string, unread
 	return out, nil
 }
 
+// ListNotificationsPage returns one newest-first page plus the total
+// matching count, mirroring ListInboxPage so the notifications page can
+// pager-render without a second query.
+func (m *MemoryStore) ListNotificationsPage(_ context.Context, userID string, unreadOnly bool, limit, offset int) ([]*domain.Notification, int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if limit <= 0 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	all := []*domain.Notification{}
+	for _, n := range m.notifications {
+		if n.UserID != userID {
+			continue
+		}
+		if unreadOnly && n.ReadAt != nil {
+			continue
+		}
+		all = append(all, n)
+	}
+	slices.SortFunc(all, func(a, b *domain.Notification) int {
+		return b.CreatedAt.Compare(a.CreatedAt)
+	})
+	total := len(all)
+	if offset > total {
+		offset = total
+	}
+	out := all[offset:]
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	copies := make([]*domain.Notification, 0, len(out))
+	for _, n := range out {
+		copyN := *n
+		copies = append(copies, &copyN)
+	}
+	return copies, total, nil
+}
+
 // HasRecentNotificationForTask (S-197) backs the stuck-scanner dedupe:
 // one prior task_stuck row created at or after since suppresses re-filing.
 func (m *MemoryStore) HasRecentNotificationForTask(_ context.Context, taskID string, typ domain.NotificationType, since time.Time) (bool, error) {
@@ -3705,6 +3746,34 @@ func (m *MemoryStore) MarkAllNotificationsRead(_ context.Context, userID string)
 		}
 	}
 	return count, nil
+}
+
+// DeleteNotification removes one notification owned by userID.
+func (m *MemoryStore) DeleteNotification(_ context.Context, userID string, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n, ok := m.notifications[id]
+	if !ok || n.UserID != userID {
+		return ErrNotFound
+	}
+	delete(m.notifications, id)
+	return nil
+}
+
+// DeleteAllNotifications permanently removes every notification owned
+// by userID (read and unread alike — this is the explicit user action,
+// distinct from the S-198 retention sweep which only purges read rows).
+func (m *MemoryStore) DeleteAllNotifications(_ context.Context, userID string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	removed := 0
+	for id, n := range m.notifications {
+		if n.UserID == userID {
+			delete(m.notifications, id)
+			removed++
+		}
+	}
+	return removed, nil
 }
 
 // DeleteReadNotificationsBefore (S-198) purges READ notifications created
