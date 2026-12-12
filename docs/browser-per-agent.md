@@ -310,7 +310,7 @@ Each PR is inert with the flag off.
    - connect timeout and `browser_starting` 503;
    - session pinning to the issuing pod;
    - `max_sessions_per_agent` clamp.
-5. **Agent runtime:** retry on `browser_starting`.
+5. **Agent runtime** (branch `claude/s375-runtime-browser-retry`): retry on `browser_starting` after `Retry-After` (clamped to 1–10 s), 20 s in total, then a readable "not ready yet" message that points at the Browser chip.
 6. **Chart:** landed with the operator and gateway PRs.
 7. **Web:** the indicator (PR #428).
 8. **Drills and docs:**
