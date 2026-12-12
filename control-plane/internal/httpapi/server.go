@@ -691,8 +691,10 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 	//     (401 otherwise; 503 when the CP has none). It closes the
 	//     confused-deputy path through the gateway's own drivers, which
 	//     the IP guard cannot see. It is NOT tied to the IP guard: the
-	//     guard's off switch never disables it. Interim — ADR-0021 PR-2
-	//     deletes it (no dual acceptance with the SA token).
+	//     guard's off switch never disables it. Interim: it stays required
+	//     on these legacy routes until they are deleted (ADR-0021 release
+	//     N+1); the PR-2 :8081 TokenReview listener never accepts it, so
+	//     no route accepts both.
 	//   - PR-1b source-IP guard (requireInternalSource): every gateway-
 	//     facing route answers only to Running tool-gateway pods in the
 	//     control plane's own namespace (TCP source IP, never

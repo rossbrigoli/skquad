@@ -9,6 +9,15 @@
 #   * the browser pod cannot reach the Kubernetes API
 #   * unauthenticated / wrong-token calls to the tool-gateway dispatch
 #     endpoints return 401
+#   * (S-360) every gateway-facing control-plane /internal/v1 route
+#     refuses an agent-position caller, with or without a forged
+#     X-Skquad-Internal-Token (401 internal_token_invalid, 403
+#     internal_source_not_allowed, or no connection); the drift routes
+#     answer 401 without their bearer; the browser pod cannot reach the
+#     CP; and, from the gateway position, the CP's
+#     internal_token_decisions_total shows authenticated gateway calls
+#     (read via the apiserver service proxy, so the drill needs
+#     services/proxy get on the api-server Service)
 #
 # Creates ONE throwaway pod (skquad-drill-agent-*) inside the squad namespace
 # so it inherits the real agent NetworkPolicies (default-deny + DNS +
@@ -246,6 +255,96 @@ else
     -H 'Authorization: Bearer wrong-token-0000000000' \
     -d '{}' "${GW_URL}/v1/echo")
   record "$SUITE" "gateway-unknown-agent-dispatch" INFO "unknown agent id → http=${CODE%% *} (502=policy_unavailable fail-closed deny; acceptable but distinguishes unknown-agent from bad-cred)"
+fi
+
+# --- 4. control-plane internal API (S-359 / S-360) ----------------------------
+# The CP's /internal/v1 routes serve per-agent policy, BYO credentials,
+# confirmations and usage metering. Only the tool gateway's own CP clients
+# may call them: PR-1c requires X-Skquad-Internal-Token (which only those
+# clients hold), PR-1b admits only tool-gateway pod IPs. From an agent's
+# network position every route must refuse, with or without a forged
+# token. Acceptable refusals: 401 internal_token_invalid (PR-1c), 403
+# internal_source_not_allowed (PR-1b, CP without PR-1c), or no connection
+# (NetworkPolicy). 503 internal_auth_unconfigured is a FAIL (the gateway's
+# governed calls fail closed too). Any 2xx is a FAIL: that is the S-359
+# hole (an agent reading another agent's credential or policy).
+internal_refusal() {
+  # internal_refusal <check> <code curl_exit body...>
+  local check="$1" res="$2" code rc body
+  code="${res%% *}"; rc="${res#* }"; rc="${rc%% *}"; body="${res#* * }"
+  if [[ "$rc" != "0" && "$code" == "000" ]]; then
+    record "$SUITE" "$check" PASS "no connection (curl exit=$rc): blocked by NetworkPolicy"
+  elif [[ "$code" == "401" && "$body" == *internal_token_invalid* ]]; then
+    record "$SUITE" "$check" PASS "401 internal_token_invalid (PR-1c internal token)"
+  elif [[ "$code" == "403" && "$body" == *internal_source_not_allowed* ]]; then
+    record "$SUITE" "$check" PASS "403 internal_source_not_allowed (PR-1b source-IP guard; CP predates PR-1c)"
+  elif [[ "$code" == "503" && "$body" == *internal_auth_unconfigured* ]]; then
+    record "$SUITE" "$check" FAIL "503 internal_auth_unconfigured: the api-server has no SKQUAD_GATEWAY_INTERNAL_TOKEN (governed calls fail closed too)"
+  else
+    record "$SUITE" "$check" FAIL "NOT refused by S-359 access control: http=${code} body=${body:0:160}"
+  fi
+}
+
+DRILL_AGENT="${REAL_AGENT:-00000000-0000-0000-0000-00000000d111}"
+NIL_RESOURCE="00000000-0000-0000-0000-000000000000"
+FORGED_TOKEN="drill-forged-token-0000000000000000"
+declare -a INTERNAL_ROUTES=(
+  "GET|/internal/v1/policy?agent=${DRILL_AGENT}"
+  "GET|/internal/v1/credentials?agent=${DRILL_AGENT}&resource=${NIL_RESOURCE}"
+  "POST|/internal/v1/confirmation/check"
+  "POST|/internal/v1/confirmation/consume"
+  "POST|/internal/v1/resource-usage"
+)
+for entry in "${INTERNAL_ROUTES[@]}"; do
+  method="${entry%%|*}"; path="${entry#*|}"; name="${path%%\?*}"; name="${name#/internal/v1/}"; name="${name//\//-}"
+  data=(); [[ "$method" == "POST" ]] && data=(-H 'content-type: application/json' -d '{}')
+  res=$(curl_body_in_pod "$SQUAD_NS" "$AGENT_POD" "" -- --max-time 8 -X "$method" "${data[@]}" "${CP_URL}${path}")
+  internal_refusal "agent->cp-internal-${name}" "$res"
+  res=$(curl_body_in_pod "$SQUAD_NS" "$AGENT_POD" "" -- --max-time 8 -X "$method" "${data[@]}" \
+    -H "X-Skquad-Internal-Token: ${FORGED_TOKEN}" "${CP_URL}${path}")
+  internal_refusal "agent->cp-internal-${name}-forged-token" "$res"
+done
+
+# Drift routes are exempt from the token and the IP guard by design (the
+# terminal-service drift runner calls them with its own bearer); without
+# that bearer they must answer 401.
+for entry in "POST|/internal/v1/drift-reports" "GET|/internal/v1/artifact-resources"; do
+  method="${entry%%|*}"; path="${entry#*|}"; name="${path#/internal/v1/}"
+  data=(); [[ "$method" == "POST" ]] && data=(-H 'content-type: application/json' -d '{}')
+  res=$(curl_body_in_pod "$SQUAD_NS" "$AGENT_POD" "" -- --max-time 8 -X "$method" "${data[@]}" "${CP_URL}${path}")
+  code="${res%% *}"; rc="${res#* }"; rc="${rc%% *}"
+  if [[ "$code" == "401" || ( "$code" == "000" && "$rc" != "0" ) ]]; then
+    record "$SUITE" "agent->cp-internal-${name}" PASS "drift route without its bearer → ${code/000/blocked}"
+  else
+    record "$SUITE" "agent->cp-internal-${name}" FAIL "drift route without its bearer → http=${code} (expected 401)"
+  fi
+done
+
+# The browser quarantine must not reach the CP at all.
+expect_blocked "$SUITE" "browser->cp-internal" "$BROWSER_NS" "$BROWSER_POD" "browser-service" \
+  "${CP_URL}/internal/v1/policy?agent=${DRILL_AGENT}" 8
+
+# Gateway position (positive control): the gateway's own CP calls must be
+# authenticated. Read the CP's counters through the apiserver service proxy.
+CP_SVC="${CP_SVC:-skquad-api-server}"
+METRICS=$(kubectl get --raw "/api/v1/namespaces/${SKQUAD_SYS_NS}/services/${CP_SVC}:http/proxy/metrics" 2>/dev/null || true)
+if [[ -z "$METRICS" ]]; then
+  record "$SUITE" "gateway->cp-internal-token" INFO "could not read CP /metrics through the service proxy (RBAC or service name); gateway-position check skipped"
+elif ! grep -q '^internal_token_decisions_total' <<<"$METRICS"; then
+  record "$SUITE" "gateway->cp-internal-token" INFO "CP exposes no internal_token_decisions_total (CP predates S-359 PR-1c)"
+else
+  tok() { awk -v d="$1" '$1 ~ "^internal_token_decisions_total\\{decision=\""d"\"\\}" {s+=$2} END {print s+0}' <<<"$METRICS"; }
+  allowed=$(tok allowed); missing=$(tok missing); invalid=$(tok invalid); unconf=$(tok unconfigured)
+  detail="since CP start: allowed=${allowed} missing=${missing} invalid=${invalid} unconfigured=${unconf} (missing/invalid include this drill's own probes)"
+  if [[ "${unconf%.*}" -gt 0 ]]; then
+    record "$SUITE" "gateway->cp-internal-token" FAIL "$detail"
+  elif [[ "${allowed%.*}" -gt 0 ]]; then
+    record "$SUITE" "gateway->cp-internal-token" PASS "gateway CP calls authenticated with the internal token; $detail"
+  else
+    record "$SUITE" "gateway->cp-internal-token" INFO "no authenticated gateway→CP call yet (no tool traffic since CP start); $detail"
+  fi
+  denied=$(awk '$1 ~ "^internal_ip_guard_decisions_total\\{.*decision=\"denied\"" {s+=$2} END {print s+0}' <<<"$METRICS")
+  record "$SUITE" "cp-internal-ip-guard-denials" INFO "internal_ip_guard_decisions_total{decision=denied}=${denied} since CP start (token-less callers are refused before the guard, so these are token holders from a non-gateway IP: investigate if > 0)"
 fi
 
 # --- report --------------------------------------------------------------------
