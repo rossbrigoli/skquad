@@ -164,8 +164,27 @@ func setupCRWriter(cfg *config.Config, store httpapi.Store) httpapi.CRWriter {
 		go kube.RunOutboxWorker(context.Background(), outboxStore, writer)
 		slog.Info("started kubernetes outbox worker")
 	}
+	syncBrowserMode(cfg, store)
 	slog.Info("using kubernetes CR writer", "namespace", cfg.K8sNamespace, "group_version", cfg.K8sGroupVersion)
 	return writer
+}
+
+// syncBrowserMode re-syncs the Agent CRs when SKQUAD_BROWSER_PER_AGENT
+// changed since they were last written (S-375). A failure is logged, not
+// fatal: the next agent change or restart converges the CRs.
+func syncBrowserMode(cfg *config.Config, store httpapi.Store) {
+	modeStore, ok := store.(interface {
+		storage.PlatformSettingsStore
+		storage.AgentMirrorQueue
+	})
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := kube.SyncBrowserMode(ctx, modeStore, cfg.BrowserPerAgent); err != nil {
+		slog.Error("sync browser mode", "error", err)
+	}
 }
 
 // setupProviderKeys builds the managed provider-key secret store when K8s
