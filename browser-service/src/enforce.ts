@@ -28,13 +28,32 @@ export const POLICY_DEFAULTS: RequiredPolicy = {
   max_session_minutes: 30,
 };
 
+/**
+ * S-375: hard ceilings on session lifetime. The pool is small (POOL_SIZE,
+ * default 4) and shared by every agent, so an unbounded policy value, from
+ * a misconfigured resource or a caller holding the internal token, could
+ * hold every slot indefinitely. Values above the ceiling are clamped. The
+ * ceilings equal the control plane's own bounds for these fields, so no
+ * value the CP accepts is changed; max_session_minutes is the real cap.
+ */
+export const POLICY_CEILINGS = {
+  idle_timeout_s: 86400,
+  max_session_minutes: 240,
+} as const;
+
 export function normalizePolicy(p?: BrowserPolicy | null): RequiredPolicy {
   return {
     deny_hosts: Array.isArray(p?.deny_hosts) ? [...p!.deny_hosts] : [],
     max_pages: positiveInt(p?.max_pages, POLICY_DEFAULTS.max_pages),
     max_screenshot_bytes: positiveInt(p?.max_screenshot_bytes, POLICY_DEFAULTS.max_screenshot_bytes),
-    idle_timeout_s: positiveInt(p?.idle_timeout_s, POLICY_DEFAULTS.idle_timeout_s),
-    max_session_minutes: positiveInt(p?.max_session_minutes, POLICY_DEFAULTS.max_session_minutes),
+    idle_timeout_s: Math.min(
+      positiveInt(p?.idle_timeout_s, POLICY_DEFAULTS.idle_timeout_s),
+      POLICY_CEILINGS.idle_timeout_s,
+    ),
+    max_session_minutes: Math.min(
+      positiveInt(p?.max_session_minutes, POLICY_DEFAULTS.max_session_minutes),
+      POLICY_CEILINGS.max_session_minutes,
+    ),
   };
 }
 

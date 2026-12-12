@@ -13,7 +13,8 @@
 
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { AddressInfo } from 'node:net';
+import net, { AddressInfo } from 'node:net';
+import os from 'node:os';
 import { BrowserInstance } from './browser';
 import { BrowserPool, BrowserBusyError } from './pool';
 import { Session, SessionStore } from './sessions';
@@ -360,11 +361,58 @@ export async function dispatchMcp(store: SessionStore, msg: any): Promise<{ resp
   }
 }
 
+// ---------- in-pod caller refusal (S-375) ----------
+
+/**
+ * The only legitimate caller of the control API and /mcp is the tool
+ * gateway, which always connects from another pod. A caller whose source
+ * address is one of this pod's own addresses is code running inside the
+ * pod, e.g. a compromised Chromium renderer, which must not be able to
+ * use a stolen internal token or session token. TCP source addresses
+ * cannot be spoofed without NET_RAW/NET_ADMIN (dropped). /healthz stays
+ * open for probes and debugging.
+ */
+function normalizePeer(addr: string): string {
+  let a = addr.trim().toLowerCase();
+  const zone = a.indexOf('%');
+  if (zone >= 0) a = a.slice(0, zone);
+  if (a.startsWith('::ffff:') && net.isIPv4(a.slice(7))) a = a.slice(7);
+  return a;
+}
+
+function localInterfaceAddresses(): Set<string> {
+  const out = new Set<string>();
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const info of list ?? []) out.add(normalizePeer(info.address));
+  }
+  return out;
+}
+
+export function isInPodPeer(
+  addr: string | undefined,
+  localAddrs: () => Set<string> = localInterfaceAddresses,
+): boolean {
+  if (!addr) return true; // no peer address: fail closed
+  const a = normalizePeer(addr);
+  if (net.isIPv4(a)) {
+    if (a.startsWith('127.')) return true;
+  } else if (net.isIPv6(a)) {
+    if (a === '::1' || a === '::') return true;
+    // fe80::/10 link-local is only reachable on-link, i.e. from this pod.
+    if (/^fe[89ab][0-9a-f]:/.test(a)) return true;
+  } else {
+    return true; // unparseable: fail closed
+  }
+  return localAddrs().has(a);
+}
+
 // ---------- control API + routing ----------
 
 export interface ServerDeps {
   store: SessionStore;
   internalToken: string;
+  /** Injectable for tests (which call over loopback). Default isInPodPeer. */
+  peerIsInPod?: (addr: string | undefined) => boolean;
 }
 
 export function createRequestHandler(deps: ServerDeps) {
@@ -373,6 +421,13 @@ export function createRequestHandler(deps: ServerDeps) {
       const url = new URL(req.url ?? '/', 'http://localhost');
       const path = url.pathname;
       const method = req.method ?? 'GET';
+
+      if (!(path === '/healthz' && method === 'GET')) {
+        const inPod = (deps.peerIsInPod ?? isInPodPeer)(req.socket.remoteAddress);
+        if (inPod) {
+          throw new HttpError(403, { error: 'local_caller_denied' });
+        }
+      }
 
       // ---- MCP (session-token auth inside; NOT internal-token) ----
       if (path === '/mcp' && method === 'POST') {
@@ -471,6 +526,8 @@ export interface StartOptions {
   acquireTimeoutMs?: number;
   internalToken?: string;
   instanceFactory?: { create(id: string): Promise<BrowserInstance> | BrowserInstance };
+  /** Tests only: override the in-pod caller check (default isInPodPeer). */
+  peerIsInPod?: (addr: string | undefined) => boolean;
 }
 
 export async function startServer(opts: StartOptions = {}): Promise<{ server: http.Server; store: SessionStore; pool: BrowserPool; port: number }> {
@@ -497,7 +554,7 @@ export async function startServer(opts: StartOptions = {}): Promise<{ server: ht
   const store = new SessionStore(pool);
   store.startSweeper(60_000);
 
-  const server = createServer({ store, internalToken });
+  const server = createServer({ store, internalToken, peerIsInPod: opts.peerIsInPod });
   await new Promise<void>((resolve) => server.listen(port, resolve));
   const actualPort = (server.address() as AddressInfo).port;
   return { server, store, pool, port: actualPort };

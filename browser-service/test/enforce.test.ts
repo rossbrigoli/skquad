@@ -111,3 +111,18 @@ test('normalizePolicy: defaults applied', () => {
   assert.equal(p.max_session_minutes, 30);
   assert.deepEqual(p.deny_hosts, []);
 });
+
+// ---------- S-375: session lifetime ceilings ----------
+
+test('S-375: normalizePolicy clamps session lifetime to the ceilings', () => {
+  const p = normalizePolicy({ max_session_minutes: 100000, idle_timeout_s: 10_000_000 });
+  assert.equal(p.max_session_minutes, 240);
+  assert.equal(p.idle_timeout_s, 86400);
+  // The CP's own upper bounds pass through unchanged.
+  const q = normalizePolicy({ max_session_minutes: 240, idle_timeout_s: 86400 });
+  assert.equal(q.max_session_minutes, 240);
+  assert.equal(q.idle_timeout_s, 86400);
+  const d = normalizePolicy({});
+  assert.equal(d.max_session_minutes, 30);
+  assert.equal(d.idle_timeout_s, 600);
+});

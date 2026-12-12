@@ -1626,3 +1626,25 @@
 - **Not done (proposed separately):**
   - An operator `Orphaned` status instead of endless reconcile errors. It needs a Squad watch to avoid delaying new agents.
   - A CP-side orphan sweep, report-only first. Both need Sherlock's input; the sweep is an architecture change.
+## 2026-12-12 18:47 ACST — S-375 step 1: keep the browser token away from Chromium (Claude Code)
+- **Objective:** Step 1 of the S-375 plan Sherlock approved today: cut the cheap paths from a compromised Chromium renderer (no sandbox, same uid 1000 as the Node service) to `BROWSER_INTERNAL_TOKEN` and to the control API. Steps 2 (a fresh Chromium per session, plus tini) and 3 (sandbox via a Localhost seccomp profile) follow in later PRs.
+- **Files changed:**
+  - `browser-service/src/browser.ts`: Chromium is launched with an allowlisted env (PATH, LANG, LANGUAGE, LC_ALL, TZ, FONTCONFIG_PATH, FONTCONFIG_FILE) plus its own HOME and TMPDIR. Each instance gets a fresh `inst-*` dir under `BROWSER_INSTANCE_ROOT` (default the OS tmp dir). The dir is wiped on close, on a launch error, and on `disconnected` (crash or kill), per Sherlock's review.
+  - `browser-service/src/server.ts`: every route except `GET /healthz` answers 403 `local_caller_denied` to an in-pod caller: loopback, `::`, link-local, v4-mapped forms, any of the pod's own interface addresses, or a missing or unparseable peer. Kubelet probes are TCP, and the tool-gateway calls from its own pod, so neither is affected.
+  - `browser-service/src/enforce.ts`: per-session policy ceilings, so a token holder can't open a session that lives forever. They equal the CP's own bounds (`max_session_minutes` ≤ 240, `idle_timeout_s` ≤ 86400), so no value the CP accepts is changed; an earlier draft capped idle at 3600, which would have shortened legitimate CP-configured timeouts.
+  - `browser-service/Dockerfile`: the base image is now `mcr.microsoft.com/playwright:v1.65.2-noble`, matching playwright-core; the comment is corrected (a mismatch silently runs an older Chromium rather than failing). The `node` binary is now root-owned mode 0111. The kernel marks a process non-dumpable when it execs a binary it can't read, so uid 1000 can no longer read Node's `/proc/<pid>/environ` or memory, or ptrace it.
+  - `scripts/security-drills/bypass_suite.sh`: new section 2b with three checks:
+    - `browser-chromium-env-token`: matches the variable name in every Chromium process's environ, never the value. Processes are picked by `/proc/<pid>/exe`, not cmdline: the drill's own exec shell has "chrome" in its cmdline and inherits the container env, so a cmdline match would flag itself.
+    - `browser-node-nondumpable`: `/proc/1/environ` must be owned by root.
+    - `browser-inpod-control-api`: an in-pod `GET :8090/v1/sessions` must return 403 (401 is a FAIL).
+  - `docs/security-threat-model.md` §5: the Chromium residual is rewritten. It now says what a renderer exploit reaches: other agents' sessions (a pool instance is reused by later sessions, and concurrent sessions' Chromium processes share the uid, with `ptrace_scope=0`); the egress controls, since `Context.route` and netguard are bypassed by native code (S-376); and the control API, which is create/list/delete with metadata only, not page content. It lists the step-1 mitigations.
+- **Verification:**
+  - `npm test` in browser-service: 64 pass, 0 fail.
+  - Local image (podman, run as uid 1000 with read-only root, all caps dropped and no-new-privileges):
+    - `/proc/1/environ` is `root 400` and `/usr/bin/node` is `---x--x--x` and unreadable.
+    - In-pod `GET /v1/sessions` returns 403 `local_caller_denied`; `/healthz` returns 200.
+    - A real `PlaywrightBrowserInstance` launch gives 8 Chromium processes with no token. The main process env is HOME, TMPDIR, PATH, LANG and LC_ALL, with HOME set to `/tmp/inst-*`, and the dir is gone after close.
+  - Drill snippet against the live container: no leak for the Playwright launch. A positive control (a Chromium started with the token in its env) is flagged.
+  - Stub harness: a fixed image gives 3 PASS; an old image gives 3 FAIL with "image predates the fix?"; a cold pool gives INFO; a failed exec gives INFO. The ten earlier scenarios are unchanged.
+  - Found along the way, already on main: the container ignores SIGTERM (Node is PID 1 with no handler), so pods sit out the full grace period. tini in step 2 fixes it.
+- **Next:** PR, adversarial review, CI, then Sherlock to review, merge and pin the browser image. After the deploy, Groot re-runs the drill and section 2b should be 3 PASS. Still to raise with Ross: `kernel.yama.ptrace_scope=1` on the nodes (Sherlock's suggestion, a node change) and SELinux being Permissive.

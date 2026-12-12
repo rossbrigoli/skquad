@@ -27,6 +27,16 @@ for the Skquad tool-gateway `browser` driver.
   private/loopback/link-local/CGNAT/ULA addresses (DNS-resolved, fail-closed).
   Top-level navigations count toward `max_pages`. Screenshots over
   `max_screenshot_bytes` are clipped to viewport; still over → `ceiling_exceeded`.
+- **In-pod callers refused** (S-375): every route except `GET /healthz`
+  answers `403 {"error":"local_caller_denied"}` to a caller inside the pod
+  (loopback or one of the pod's own addresses), so code running in a
+  compromised Chromium can't drive the API even with a token.
+- **Chromium isolation** (S-375): Chromium is launched with an allowlisted
+  env (no `BROWSER_INTERNAL_TOKEN`) and its own HOME/TMPDIR under
+  `BROWSER_INSTANCE_ROOT`, wiped on close and on crash. Session policy is
+  capped at the control plane's bounds (`idle_timeout_s` ≤ 86400,
+  `max_session_minutes` ≤ 240). The
+  image makes `node` execute-only, so the Node process is non-dumpable.
 - **Sweeper**: every 60 s (and on `POST /v1/sweeper/pass`) reaps idle,
   hard-capped, or crashed-instance sessions.
 
@@ -46,6 +56,7 @@ BROWSER_INTERNAL_TOKEN=*** node dist/src/server.js
 | `PORT` | `8090` | HTTP listen port. |
 | `POOL_SIZE` | `4` | Warm pool size (each Chromium instance ≈ 150–300 MB). |
 | `BROWSER_EXECUTABLE` | `chromium` | Chromium executable path for `playwright-core`. Browsers are NOT downloaded at build time. |
+| `BROWSER_INSTANCE_ROOT` | OS tmp dir | Parent of each Chromium instance's private `inst-*` HOME/TMPDIR. |
 | `BROWSER_ACQUIRE_TIMEOUT_MS` | `30000` | Queue timeout before `browser_busy`. |
 
 ## Test

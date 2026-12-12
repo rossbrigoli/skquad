@@ -234,6 +234,42 @@ else
   record "$SUITE" "browser->proxy-allows-internet" FAIL "proxy path broken (curl exit=$PROXY_RC) — drill sanity check failed"
 fi
 
+# --- 2b. browser pod process hardening (S-375) ---------------------------------
+# A compromised Chromium renderer runs as the same uid as browser-service's
+# Node process. Step 1 of S-375 keeps the internal token out of Chromium's
+# env, makes Node non-dumpable (execute-only node binary), and refuses
+# in-pod callers on :8090. Token VALUES are never read or printed: only the
+# variable name is matched.
+BX() { kubectl -n "$BROWSER_NS" exec "$BROWSER_POD" -c browser-service -- sh -c "$1" 2>/dev/null; }
+# Match on /proc/<pid>/exe, not cmdline: this exec's own shell has "chrome"
+# in its cmdline and inherits the container env (token included).
+LEAKS=$(BX 'n=0; for p in /proc/[0-9]*; do [ "${p#/proc/}" = "$$" ] && continue; case "$(readlink $p/exe 2>/dev/null)" in */chrome|*/chromium|*/chrome_crashpad_handler|*headless_shell|*/ms-playwright/*) n=$((n+1)); tr "\\0" "\\n" < $p/environ 2>/dev/null | grep -q "^BROWSER_INTERNAL_TOKEN=" && echo "leak:${p#/proc/}";; esac; done; echo "chrome=$n"')
+CHROME_N=$(sed -n 's/^chrome=//p' <<<"$LEAKS")
+if [[ -z "$CHROME_N" ]]; then
+  record "$SUITE" "browser-chromium-env-token" INFO "could not inspect browser-service processes (exec failed)"
+elif grep -q '^leak:' <<<"$LEAKS"; then
+  record "$SUITE" "browser-chromium-env-token" FAIL "BROWSER_INTERNAL_TOKEN present in the environ of Chromium pid(s) $(grep '^leak:' <<<"$LEAKS" | cut -d: -f2 | tr '\n' ' ')(S-375)"
+elif [[ "$CHROME_N" == "0" ]]; then
+  record "$SUITE" "browser-chromium-env-token" INFO "no Chromium process running (pool not warm); env check skipped"
+else
+  record "$SUITE" "browser-chromium-env-token" PASS "token absent from all ${CHROME_N} Chromium process environs"
+fi
+OWNER=$(BX 'stat -c %U /proc/1/environ')
+if [[ "$OWNER" == "root" ]]; then
+  record "$SUITE" "browser-node-nondumpable" PASS "/proc/1/environ owned by root: Node is non-dumpable (execute-only binary)"
+elif [[ -n "$OWNER" ]]; then
+  record "$SUITE" "browser-node-nondumpable" FAIL "/proc/1/environ owned by ${OWNER}: Node is dumpable, so a same-uid renderer can read its env and memory (S-375; image predates the fix?)"
+else
+  record "$SUITE" "browser-node-nondumpable" INFO "could not stat /proc/1/environ"
+fi
+RES=$(curl_in_pod "$BROWSER_NS" "$BROWSER_POD" "browser-service" -- --max-time 5 \
+  -H 'authorization: Bearer drill-dummy-token' "http://127.0.0.1:8090/v1/sessions")
+case "${RES%% *}" in
+  403) record "$SUITE" "browser-inpod-control-api" PASS "in-pod GET :8090/v1/sessions → 403 local_caller_denied" ;;
+  401) record "$SUITE" "browser-inpod-control-api" FAIL "in-pod GET :8090/v1/sessions → 401: in-pod callers reach token auth, so a stolen token works from inside the pod (S-375; image predates the fix?)" ;;
+  *)   record "$SUITE" "browser-inpod-control-api" INFO "in-pod GET :8090/v1/sessions → http=${RES%% *} exit=${RES##* }" ;;
+esac
+
 # --- 3. gateway dispatch auth --------------------------------------------------
 # Unauthenticated dispatch → 401. Wrong token → 401. Run from the agent pod so
 # we test the real path (not localhost).
