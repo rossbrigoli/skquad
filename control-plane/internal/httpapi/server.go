@@ -178,6 +178,9 @@ type Server struct {
 	// label through the K8s API. Built at startup when K8s connection
 	// config is present; nil elsewhere (dev). Restart while nil → 503.
 	podRestarter PodRestarter
+	// browserStates reads per-agent browser pod state (S-375); nil when
+	// per-agent browser pods are off, and Agent.browser is omitted.
+	browserStates AgentBrowserStates
 	// workspaceExec (S-332) runs file-management commands inside a
 	// running agent pod via the K8s exec subresource. Nil when K8s
 	// config is absent; workspace handlers answer 503 then.
@@ -410,6 +413,9 @@ type serverDeps struct {
 	agentResources     AgentResourcesConfigWriter
 	mcpEnumerate       MCPEnumerateClient
 	grantLinter        GrantLinter
+	// browserStates (S-375 test seam) replaces the Agent CR reader behind
+	// Agent.browser.
+	browserStates AgentBrowserStates
 	// internalSourceIPs (S-359 PR-1b test seam) replaces the Kubernetes
 	// pod lister behind the /internal/v1 source-IP guard. Non-nil
 	// always enables the guard, regardless of cfg.K8sEnabled.
@@ -606,6 +612,8 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 	// S-162: pod restarter for the Restart Agent button. Explicit
 	// argument wins (tests); otherwise build from in-cluster K8s config.
 	s.podRestarter = resolvePodRestarter(cfg, deps.restarter)
+	// S-375: Agent.browser from the Agent CRs (per-agent mode only).
+	s.browserStates = resolveBrowserStates(cfg, deps.browserStates)
 	// S-332: workspace file browser exec client. Same resolve pattern.
 	s.workspaceExec = resolveWorkspaceExec(cfg, deps.workspaceExec)
 	// WS-LEASE: the browse-lease patcher rides the same K8s client as
@@ -3267,6 +3275,7 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
+	s.attachBrowserStates(r.Context(), squad.ID, agents...)
 	writeJSON(w, http.StatusOK, agents)
 }
 
@@ -3275,6 +3284,7 @@ func (s *Server) getAgent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.attachBrowserStates(r.Context(), agent.SquadID, agent)
 	writeJSON(w, http.StatusOK, agent)
 }
 

@@ -1180,8 +1180,31 @@ func (m *MemoryStore) UpdateResource(ctx context.Context, r *domain.RegistryReso
 	updated.RegisteredBy = existing.RegisteredBy
 	updated.CreatedAt = existing.CreatedAt
 	m.resources[r.ID] = updated
+	if agentCRFieldsChanged(existing, updated) {
+		m.enqueueUpsertsForResourceGrantsLocked(updated.Type, updated.ID)
+	}
 	m.drainPendingAuditsLocked(ctx, updated.ID)
 	return cloneResource(updated), nil
+}
+
+// enqueueUpsertsForResourceGrantsLocked re-syncs the CR of every agent
+// granted the resource (S-375; see the Postgres twin).
+func (m *MemoryStore) enqueueUpsertsForResourceGrantsLocked(typ domain.ResourceType, id string) {
+	canon := domain.CanonicalResourceType(typ)
+	seen := map[string]bool{}
+	ids := []string{}
+	for _, perm := range m.permissions {
+		if perm.ResourceType == canon && perm.ResourceID == id && !seen[perm.AgentID] {
+			seen[perm.AgentID] = true
+			ids = append(ids, perm.AgentID)
+		}
+	}
+	slices.Sort(ids)
+	for _, agentID := range ids {
+		if agent, ok := m.agents[agentID]; ok {
+			m.enqueueAgentOutboxLocked(domain.KubernetesOpUpsertAgent, agent)
+		}
+	}
 }
 
 func (m *MemoryStore) DeprecateResource(ctx context.Context, typ domain.ResourceType, id string) error {
@@ -1192,6 +1215,7 @@ func (m *MemoryStore) DeprecateResource(ctx context.Context, typ domain.Resource
 		return ErrNotFound
 	}
 	resource.Status = domain.ResourceDeprecated
+	m.enqueueUpsertsForResourceGrantsLocked(typ, id)
 	m.drainPendingAuditsLocked(ctx, id)
 	return nil
 }
@@ -1205,6 +1229,7 @@ func (m *MemoryStore) DeleteResource(ctx context.Context, typ domain.ResourceTyp
 	if !ok || resource.Type != domain.CanonicalResourceType(typ) {
 		return ErrNotFound
 	}
+	m.enqueueUpsertsForResourceGrantsLocked(typ, id)
 	delete(m.resources, id)
 	canon := domain.CanonicalResourceType(typ)
 	for key, perm := range m.permissions {
@@ -1250,6 +1275,7 @@ func (m *MemoryStore) GrantAgentPermission(_ context.Context, p *domain.AgentPer
 	}
 	created.CreatedAt = time.Now().UTC()
 	m.permissions[key] = created
+	m.enqueueAgentOutboxLocked(domain.KubernetesOpUpsertAgent, m.agents[p.AgentID])
 	return nil
 }
 
@@ -1259,7 +1285,11 @@ func (m *MemoryStore) RevokeAgentPermission(_ context.Context, agentID string, t
 	if _, ok := m.agents[agentID]; !ok {
 		return ErrNotFound
 	}
-	delete(m.permissions, permissionKey(agentID, domain.CanonicalResourceType(typ), resourceID))
+	key := permissionKey(agentID, domain.CanonicalResourceType(typ), resourceID)
+	if _, ok := m.permissions[key]; ok {
+		delete(m.permissions, key)
+		m.enqueueAgentOutboxLocked(domain.KubernetesOpUpsertAgent, m.agents[agentID])
+	}
 	return nil
 }
 
@@ -2773,6 +2803,8 @@ func (m *MemoryStore) ResetAgentChat(_ context.Context, agentID, squadID, transc
 		m.agentMemory[mem.ID] = mem
 	}
 	agent.ChatResetAt = resetAt
+	// S-375: the reset time is the browser epoch on the Agent CR.
+	m.enqueueAgentOutboxLocked(domain.KubernetesOpUpsertAgent, agent)
 	return archived, resetAt, nil
 }
 
