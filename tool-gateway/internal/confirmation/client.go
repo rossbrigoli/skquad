@@ -55,7 +55,7 @@ func ArgsHash(resourceID, operation string, payload []byte) string {
 	h := sha256.New()
 	writeField := func(b []byte) {
 		var l [4]byte
-		binary.BigEndian.PutUint32(l[:], uint32(len(b)))
+		binary.BigEndian.PutUint32(l[:], uint32(len(b))) // #nosec G115 -- fields are bounded by the gateway's MaxBodyBytes request cap, far below 4 GiB
 		h.Write(l[:])
 		h.Write(b)
 	}
