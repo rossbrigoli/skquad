@@ -1334,3 +1334,12 @@
   - Tests: the handler table now expects 502 for policy, unexpected and mismatch errors and for a nil snapshot, and asserts no internals leak. New tests cover the nil-snapshot case, `Classify` and `writeAuthFailure`. Auth coverage is 100%.
 - **Behaviour change in the pipeline:** none for today's errors, which all wrap `ErrPolicyUnavailable` or are sentinels. A future unexpected error now becomes 502 with a fixed message instead of a 401 that echoes it.
 - **Commands:** `go vet ./...` and `go test ./...` (tool-gateway) pass.
+## 2026-12-12 13:45 ACST — S-365: confirmation gate fails closed on malformed gating config (Claude Code)
+- **Objective:** `policy.ConfirmationRequired` decoded each layer (config, ceiling) into a typed struct and skipped the whole layer on any decode error. One bad field (for example `"require_confirmation":"yes"`) therefore hid a valid `per_tool.<tool>.require_confirmation: true` in the same layer, and the call ran ungated.
+- **Files changed:**
+  - `tool-gateway/internal/policy/confirmation.go`: each gating field is decoded on its own (`layerGated`, `flagsGated`). A malformed layer, a non-boolean flag, a non-object `per_tool` or a non-object entry for the called tool all gate the call. A malformed entry for a different tool doesn't affect this one. `null` means absent. New `ConfirmationRequirement` also returns the problem. The unused typed-layer struct is removed.
+  - `internal/httpapi/confirmationgate.go`: uses `ConfirmationRequirement`; logs the problem and adds `config_problem` to the gate audit detail.
+  - Tests: the policy cases that pinned "malformed is ignored" now assert gated, plus new cases and reason tests (100% coverage). New HTTP tests: a malformed MCP ceiling with a per-tool true now returns 202 pending (old code: 200, executed); a non-object REST ceiling returns 202.
+  - `docs/resource-registry.md`: the gate paragraph notes the fail-closed parsing.
+- **Commands:** `go vet` and `go test ./...` (tool-gateway) pass. The new gate test fails on the old code (200, executed) and passes on the fix.
+- **Next:** PR, CI, review, then deploy with the next gateway release.

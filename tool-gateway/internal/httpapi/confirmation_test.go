@@ -489,3 +489,43 @@ func TestGateMissingClientFailsClosed(t *testing.T) {
 		t.Fatal("gated grant without client must not execute")
 	}
 }
+
+func TestGateMalformedConfigFailsClosed(t *testing.T) {
+	// S-365: a type error next to a valid per-tool true used to drop the
+	// whole layer and execute ungated. Now the call is gated (202) and
+	// the audit names the config problem.
+	gw, cp, drv, auditBuf := newConfServer(t,
+		`{"require_confirmation":"yes","per_tool":{"deploy":{"requires_confirmation":true}}}`, "mcp")
+	body := `{"tool":"deploy","arguments":{}}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/mcp/res-1/call", strings.NewReader(body))
+	req.Header.Set("X-Skquad-Agent-ID", "agent-1")
+	req.Header.Set("Authorization", "Bearer "+confTestToken)
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("malformed gating config: want 202, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if drv.calls.Load() != 0 {
+		t.Fatal("malformed gating config must not execute ungated")
+	}
+	auditHas(t, auditBuf, map[string]string{
+		"gate":           "pending",
+		"config_problem": "ceiling: require_confirmation is not a boolean",
+	})
+	if checks, _ := cp.counts(); checks != 1 {
+		t.Fatalf("checks = %d, want 1", checks)
+	}
+}
+
+func TestGateMalformedConfigRestNonObjectCeiling(t *testing.T) {
+	gw, _, drv, auditBuf := newConfServer(t, `[{"require_confirmation":true}]`, "rest")
+	rec := doRest(t, gw, `{"a":1}`, "")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("non-object ceiling: want 202, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if drv.calls.Load() != 0 {
+		t.Fatal("must not execute")
+	}
+	auditHas(t, auditBuf, map[string]string{"gate": "pending", "config_problem": "ceiling: layer is not a JSON object"})
+}
