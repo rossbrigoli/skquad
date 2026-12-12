@@ -63,7 +63,7 @@ import (
 )
 
 // InternalTokenHeader carries the CP→gateway shared internal token.
-const InternalTokenHeader = "X-Skquad-Internal-Token"
+const InternalTokenHeader = "X-Skquad-Internal-Token" // #nosec G101 -- HTTP header name, not a credential
 
 type mcpEnumerateRequest struct {
 	ResourceID string `json:"resource_id"`

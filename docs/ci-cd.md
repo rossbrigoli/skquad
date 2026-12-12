@@ -50,9 +50,9 @@ see [deploy verification](deploy-verification.md) and `scripts/deploycheck.sh`
 | Integration smoke | representative cross-component API, outbox, operator, runtime and Helm contract checks from `tests/integration` |
 | Helm chart | `helm lint`, default chart render, and provider-configured gateway render |
 | Web | deterministic `npm ci`, tests with coverage, and `next build` |
-| Security — SonarQube | SonarQube analysis and a Critical/High severity gate that **fails the job** (self-hosted runner; skipped for Dependabot) |
+| Security — SonarQube | SonarQube analysis of every component (Go, Python, TypeScript, chart) with Go coverage from each Go job, and a Critical/High severity gate that **fails the job** (self-hosted runner; skipped for Dependabot) |
 | Security — SCA | `govulncheck` (control-plane, operator, shared, tool-gateway, browser-proxy, terminal-service), `pip-audit` (agent-runtime, llm-gateway) and `npm audit` (web, high and above) on the self-hosted runner |
-| Security — SAST (gosec) | `gosec` static analysis on the self-hosted runner |
+| Security — SAST (gosec) | `gosec -severity high` on every production Go module (control-plane, operator, tool-gateway, terminal-service, browser-proxy, shared, k8s-mcp) on the self-hosted runner; triaged false positives carry an inline `#nosec <rule> -- <reason>` |
 
 Every Go module and the browser service has its own test job (S-363). Before
 S-363, `terminal-service`, `browser-proxy` and `browser-service` were only

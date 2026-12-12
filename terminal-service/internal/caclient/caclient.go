@@ -94,8 +94,8 @@ func BuildCertRequest(signer ssh.Signer, principals []string, validAfter, validB
 		PubKey:          signer.PublicKey(),
 		KeyID:           keyID,
 		Principals:      principals,
-		ValidAfter:      uint64(validAfter.Unix()),
-		ValidBefore:     uint64(validBefore.Unix()),
+		ValidAfter:      uint64(validAfter.Unix()),  // #nosec G115 -- certificate validity times are derived from time.Now and are always after the Unix epoch
+		ValidBefore:     uint64(validBefore.Unix()), // #nosec G115 -- certificate validity times are derived from time.Now and are always after the Unix epoch
 		CriticalOptions: map[string]string{},
 		Extensions:      defaultExtensions(),
 		Reserved:        nil,

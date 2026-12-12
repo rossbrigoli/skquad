@@ -1257,3 +1257,25 @@
   - Part B: add the missing modules to Sonar in its own PR.
   - File the follow-up cards above through Sherlock.
   - The pre-existing gofmt drift (tool-gateway `drivers.go`, `git/staleremote.go`, `httpapi/webfetch_test.go`, plus the 7 control-plane files noted under S-362) needs a gofmt CI check.
+
+## 2026-12-12 13:20 ACST — S-363 (part B): Sonar and gosec scope for every Go module (Claude Code)
+- **Objective:** finish S-363. SonarQube only scanned control-plane, operator, agent-runtime, llm-gateway, web, charts and scripts. gosec only scanned control-plane and operator. The tool gateway (credential custody), terminal-service (SSH exec), browser-proxy, browser-service, shared (netguard SSRF guard) and k8s-mcp were never statically analysed.
+- **Files changed:**
+  - `sonar-project.properties`: sources and tests now include the six modules; Go coverage comes from tool-gateway, terminal-service, browser-proxy and k8s-mcp.
+  - `.github/workflows/ci.yml`:
+    - those four Go jobs upload `coverage-<module>` artifacts;
+    - `security-sonar` needs them and downloads them;
+    - `security-sast` runs `gosec -severity high` on tool-gateway, terminal-service, browser-proxy, shared and k8s-mcp.
+  - 10 gosec HIGH findings were triaged as false positives and annotated inline with `#nosec <rule> -- <reason>`:
+    - 4× G101: constant names, a header name and a file path;
+    - 2× G704: the git driver and browser proxy egress through the netguard dial-time SSRF guard by design;
+    - G703: the token-file path comes from the deployment env;
+    - 3× G115: the ArgsHash length is bounded by MaxBodyBytes, and the SSH cert times are after the epoch.
+  - `docs/ci-cd.md`: SAST and Sonar rows.
+- **Commands:**
+  - `gosec -severity high ./...` (latest gosec) is clean on all five modules after annotation.
+  - `go vet` and `go test` pass for tool-gateway, terminal-service, browser-proxy and k8s-mcp.
+  - The YAML parses, and `go-version-sync.py check` is OK.
+- **Result:** every production module is now in SAST and Sonar.
+- **Risk:** the Sonar severity gate is project-wide. If the newly scanned code has CRITICAL or BLOCKER issues, this PR's security-sonar job fails and shows them. Triage them here rather than weakening the gate.
+- **Next:** read the security-sonar result on this PR. The CI runner's cached gosec (cache key dated 2026-09-26) may be older than the version used locally, so its rule set can differ.
