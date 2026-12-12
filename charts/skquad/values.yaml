@@ -830,14 +830,16 @@ browserService:
     idleCapMinutes: 15
     maxLifetimeHours: 4
     # PriorityClass rendered by the chart. Agent and CP pods carry no
-    # PriorityClass (priority 0), so a positive value would OUTRANK them.
-    # 0 with preemptionPolicy Never never preempts them and never outranks
-    # them; a negative value would rank browser pods below them (S-375
-    # open question for Sherlock, docs/browser-per-agent.md §9).
+    # PriorityClass (priority 0); -1 ranks browser pods just below them, so
+    # when the cluster is full a pending agent or CP pod can preempt a
+    # browser pod. preemptionPolicy Never: a browser pod never preempts
+    # anything. Kubernetes does not allow changing a PriorityClass value in
+    # place; to change it, delete the class first (docs/browser-per-agent.md
+    # §5, §9 decision 6).
     priorityClass:
       create: true
       name: skquad-browser-low
-      value: 0
+      value: -1
     nodeSelector: {}
     tolerations: []
     runtimeClassName: ""

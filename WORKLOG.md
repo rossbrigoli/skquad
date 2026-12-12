@@ -1842,3 +1842,9 @@
   - **Eviction text.** The doc's eviction paragraph was wrong (kubelet ranks by usage over requests, then priority) and is corrected.
   - **Shared proxy and the quota (plausible).** On a flag flip, the shared proxy without a memory limit is refused until the quota is gone. The ReplicaSet retries, so it heals itself; documented in §5.
 - **Tests:** 5 new or updated operator tests. Operator `go test ./...`, the chart check (6/6) and the default render (byte-identical) all pass.
+
+## 2026-12-12 23:29 ACST — S-375: browser PriorityClass at -1 (Claude Code)
+
+- **Decision (Ross, 2026-12-12):** the per-agent browser PriorityClass is **-1** (with `preemptionPolicy: Never`). §9 decision 6 asked for "below the agent and CP pods, and at least 0", but those pods carry no PriorityClass and run at 0, so both could not hold. At -1 a pending agent or CP pod can preempt a browser pod when the cluster is full; a browser pod never preempts anything. Memory-pressure eviction is unchanged (browser requests equal limits).
+- **Change (#430):** `browserService.perAgent.priorityClass.value: -1`; the CI template check now fails on any value ≥ 0 (confirmed it fails at 0); design doc §5 and §9 updated. A PriorityClass value cannot be changed in place, so the values comment says to delete the class first.
+- Also on the stack today: #434 (S-381) and #428 review fixes; #430–#433 rebased.
