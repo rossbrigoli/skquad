@@ -244,33 +244,58 @@ fi
 # BSVC_EXEC (lib.sh), so the drill itself never hands the token to a
 # same-uid process.
 BX() { kubectl -n "$BROWSER_NS" exec "$BROWSER_POD" -c browser-service -- "${BSVC_EXEC[@]}" sh -c "$1" 2>/dev/null; }
-# Processes are picked by /proc/<pid>/exe, not cmdline (this exec's shell
-# has "chrome" in its cmdline). Chromium's zygote, renderer, gpu and utility
-# children overwrite their environ area with the process title, so only the
-# browser process (no --type=) and crashpad are really inspectable; every
-# child inherits its env from the browser process.
-LEAKS=$(BX 'n=0; m=0; for p in /proc/[0-9]*; do [ "${p#/proc/}" = "$$" ] && continue; case "$(readlink $p/exe 2>/dev/null)" in */chrome|*/chromium|*/chrome_crashpad_handler|*headless_shell|*/ms-playwright/*) n=$((n+1)); case "$(tr "\\0" " " < $p/cmdline 2>/dev/null)" in *--type=*|*crashpad*) ;; *) m=$((m+1));; esac; tr "\\0" "\\n" < $p/environ 2>/dev/null | grep -q "^BROWSER_INTERNAL_TOKEN=" && echo "leak:${p#/proc/}";; esac; done; echo "chrome=$n"; echo "main=$m"')
+# Chromium processes are picked by the start of their command line
+# (/usr/local/bin/chromium or /ms-playwright/...). This exec's own shell
+# starts with "sh", so it can't match. /proc/<pid>/exe can't be used: it is
+# unreadable once Chromium is non-dumpable. For each Chromium process the
+# drill records whether its environ is root-owned (non-dumpable, so same-uid
+# processes can't read its memory or env) and, where it is readable,
+# whether the token is in it. Zygote, renderer, gpu and utility children
+# overwrite their environ area with the process title, so the token check
+# is only meaningful for the browser process (no --type=) and crashpad.
+LEAKS=$(BX 'n=0; m=0; d=0; for p in /proc/[0-9]*; do c=$(tr "\\0" " " < $p/cmdline 2>/dev/null); case "$c" in /usr/local/bin/chromium*|/ms-playwright/*) n=$((n+1)); case "$c" in *--type=*|*crashpad*) ;; *) m=$((m+1));; esac; if [ "$(stat -c %U $p/environ 2>/dev/null)" != root ]; then d=$((d+1)); tr "\\0" "\\n" < $p/environ 2>/dev/null | grep -q "^BROWSER_INTERNAL_TOKEN=" && echo "leak:${p#/proc/}"; fi;; esac; done; echo "chrome=$n"; echo "main=$m"; echo "dumpable=$d"')
 CHROME_N=$(sed -n 's/^chrome=//p' <<<"$LEAKS")
 MAIN_N=$(sed -n 's/^main=//p' <<<"$LEAKS")
+DUMP_N=$(sed -n 's/^dumpable=//p' <<<"$LEAKS")
+NO_CHROME="no Chromium browser process running: since S-375 step 2 one is launched per session (BROWSER_POOL_WARM=0), so run the drill while a browser session is open"
 if [[ -z "$CHROME_N" ]]; then
   record "$SUITE" "browser-chromium-env-token" INFO "could not inspect browser-service processes (exec failed)"
-elif grep -q '^leak:' <<<"$LEAKS"; then
-  record "$SUITE" "browser-chromium-env-token" FAIL "BROWSER_INTERNAL_TOKEN present in the environ of Chromium pid(s) $(grep '^leak:' <<<"$LEAKS" | cut -d: -f2 | tr '\n' ' ')(S-375)"
+  record "$SUITE" "browser-chromium-nondumpable" INFO "could not inspect browser-service processes (exec failed)"
 elif [[ "$CHROME_N" == "0" || "${MAIN_N:-0}" == "0" ]]; then
-  record "$SUITE" "browser-chromium-env-token" INFO "no Chromium browser process running (an image before S-375 step 2 launches lazily, so run one browser session first; on a newer image look for browser_prewarm_failed in the log); env check skipped"
+  record "$SUITE" "browser-chromium-env-token" INFO "$NO_CHROME"
+  record "$SUITE" "browser-chromium-nondumpable" INFO "$NO_CHROME"
 else
-  record "$SUITE" "browser-chromium-env-token" PASS "token absent from ${MAIN_N} Chromium browser process environ(s) and crashpad (children inherit the browser's env; ${CHROME_N} processes total)"
+  if grep -q '^leak:' <<<"$LEAKS"; then
+    record "$SUITE" "browser-chromium-env-token" FAIL "BROWSER_INTERNAL_TOKEN present in the environ of Chromium pid(s) $(grep '^leak:' <<<"$LEAKS" | cut -d: -f2 | tr '\n' ' ')(S-375)"
+  elif [[ "$DUMP_N" == "0" ]]; then
+    record "$SUITE" "browser-chromium-env-token" INFO "Chromium environs are unreadable (every Chromium process is non-dumpable), so neither this drill nor a same-uid process can read them; the env allowlist is covered by unit tests"
+  else
+    record "$SUITE" "browser-chromium-env-token" PASS "token absent from the readable Chromium environs (${MAIN_N} browser process(es); ${CHROME_N} processes total)"
+  fi
+  if [[ "$DUMP_N" == "0" ]]; then
+    record "$SUITE" "browser-chromium-nondumpable" PASS "all ${CHROME_N} Chromium processes are non-dumpable: no same-uid /proc/<pid>/mem or ptrace access between sessions"
+  else
+    record "$SUITE" "browser-chromium-nondumpable" FAIL "${DUMP_N} of ${CHROME_N} Chromium processes are dumpable: native code in one session's renderer can read or write another session's browser through /proc/<pid>/mem (S-375 step 2; image predates the fix?)"
+  fi
 fi
-# Node is PID 1 on images before S-375 step 2 and tini's child after it, so
-# find the server by its command line (the pattern is built from pieces so
-# this exec's own shell, whose cmdline holds the script, can't match). Both
-# PID 1 and Node hold the token in their environ.
-PROCS=$(BX 's=server; n=; for p in /proc/[0-9]*; do c=$(tr "\\0" " " < $p/cmdline 2>/dev/null); case "$c" in *" -e "*) ;; node*"dist/src/$s.js"*) n=${p#/proc/}; break;; esac; done; echo "node=$n"; echo "pid1owner=$(stat -c %U /proc/1/environ)"; if [ -n "$n" ]; then echo "nodeowner=$(stat -c %U /proc/$n/environ)"; echo "cmd=$(tr "\\0" " " < /proc/$n/cmdline)"; fi; cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk "\$2 ~ /:240D\$/ && \$4 == \"0A\" {print \"listen9229\"}"')
+# Node is PID 1 on images before S-375 step 2 and tini's child after it. It
+# is found by its command line (the pattern is built from pieces so this
+# exec's own shell, whose cmdline holds the script, can't match), and only
+# PID 1 or a child of PID 1 counts: any same-uid process can run the
+# execute-only node with a look-alike command line, so more than one match
+# is reported, never resolved by picking one. Both PID 1 and Node hold the
+# token in their environ.
+PROCS=$(BX 's=server; n=; k=0; for p in /proc/[0-9]*; do q=${p#/proc/}; pp=$(awk "/^PPid:/{print \$2}" $p/status 2>/dev/null); [ "$q" = 1 ] || [ "$pp" = 1 ] || continue; c=$(tr "\\0" " " < $p/cmdline 2>/dev/null); case "$c" in *" -e "*) ;; node*"dist/src/$s.js"*) n=$q; k=$((k+1));; esac; done; echo "node=$n"; echo "cands=$k"; echo "pid1owner=$(stat -c %U /proc/1/environ)"; if [ -n "$n" ]; then echo "nodeowner=$(stat -c %U /proc/$n/environ)"; echo "cmd=$(tr "\\0" " " < /proc/$n/cmdline)"; fi; cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk "\$2 ~ /:240D\$/ && \$4 == \"0A\" {print \"listen9229\"}"')
 NODE_PID=$(sed -n 's/^node=//p' <<<"$PROCS")
 PID1_OWNER=$(sed -n 's/^pid1owner=//p' <<<"$PROCS")
 NODE_OWNER=$(sed -n 's/^nodeowner=//p' <<<"$PROCS")
 INSP=$(sed -n 's/^cmd=//p' <<<"$PROCS"; grep '^listen9229$' <<<"$PROCS")
-if [[ -z "$NODE_PID" || -z "$NODE_OWNER" || -z "$PID1_OWNER" ]]; then
+NODE_CANDS=$(sed -n 's/^cands=//p' <<<"$PROCS")
+if [[ "${NODE_CANDS:-0}" -gt 1 ]]; then
+  record "$SUITE" "browser-node-nondumpable" FAIL "${NODE_CANDS} processes under PID 1 look like the browser-service server; only one should. A look-alike may be a decoy started by a compromised renderer; investigate (S-375)"
+  NODE_PID=""  # the inspector and module-path checks below can't trust the command line either
+  INSP=""
+elif [[ -z "$NODE_PID" || -z "$NODE_OWNER" || -z "$PID1_OWNER" ]]; then
   record "$SUITE" "browser-node-nondumpable" INFO "could not find the browser-service Node process or stat its environ"
 elif [[ "$NODE_OWNER" == "root" && "$PID1_OWNER" == "root" ]]; then
   record "$SUITE" "browser-node-nondumpable" PASS "environ of PID 1 and of Node (pid ${NODE_PID}) owned by root: both non-dumpable (execute-only binaries)"

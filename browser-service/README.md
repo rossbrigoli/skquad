@@ -15,14 +15,19 @@ for the Skquad tool-gateway `browser` driver.
 - **Pool** (`POOL_SIZE`, default 4): each Chromium instance serves exactly one
   session and is closed when it ends (S-375 step 2), so two sessions,
   concurrent or consecutive, never share a Chromium process. A crashed
-  instance frees its slot the same way. `BROWSER_POOL_WARM` (default 1)
-  fresh instances are launched ahead, from startup on, so a session doesn't
-  wait for a launch; that one idle Chromium costs ~150–300 MB. Exhausted
-  pool + 30 s queue timeout → `503 {"error":"browser_busy"}`.
-- **Process tree**: tini is PID 1. It reaps orphaned Chromium processes and
-  forwards SIGTERM to Node, which closes every Chromium and exits (hard exit
-  after 10 s). tini and node are both execute-only, so neither process is
-  dumpable while it holds the container env.
+  instance frees its slot the same way. `BROWSER_POOL_WARM` (default 0)
+  fresh instances can be launched ahead, from startup on, so a session
+  doesn't wait for a launch (~1 s). Keep it 0 until Chromium's sandbox is on
+  (S-375 step 3): a warm instance runs next to the session before it.
+  Exhausted pool + 30 s queue timeout → `503 {"error":"browser_busy"}`.
+- **Process tree**: tini is PID 1. It collects exited processes and forwards
+  SIGTERM to Node, which closes every Chromium and exits (hard exit after
+  10 s). tini, node and the Chromium binaries are all execute-only, so none
+  of these processes is dumpable: a same-uid process can't read their
+  memory or env, or ptrace them. After every instance closes, and once a
+  minute, Node kills any other process that has been re-parented to tini
+  (`src/reaper.ts`); anything but Chromium's crashpad handler is logged as
+  `orphan_processes_killed`.
 - **MCP surface** (`POST /mcp`, JSON-RPC 2.0): `initialize`, `tools/list`,
   `tools/call` for `browser.navigate`, `browser.click`, `browser.type`,
   `browser.screenshot`, `browser.extract`, `browser.close_session`. Every
@@ -71,7 +76,7 @@ Callers on the same host count as in-pod, so they get 403 on everything but
 | `BROWSER_INTERNAL_TOKEN` | — (required) | Bearer token for the control API (`/v1/*`). Service refuses to start without it. |
 | `PORT` | `8090` | HTTP listen port. |
 | `POOL_SIZE` | `4` | Most Chromium instances at once, warm ones included (each ≈ 150–300 MB). |
-| `BROWSER_POOL_WARM` | `1` | Fresh instances kept launched ahead of use (`0` = launch on demand). |
+| `BROWSER_POOL_WARM` | `0` | Fresh instances kept launched ahead of use. Keep `0` until S-375 step 3 (sandbox). |
 | `BROWSER_EXECUTABLE` | `chromium` | Chromium executable path for `playwright-core`. Browsers are NOT downloaded at build time. |
 | `BROWSER_INSTANCE_ROOT` | OS tmp dir | Parent of each Chromium instance's private `inst-*` HOME/TMPDIR. |
 | `BROWSER_ACQUIRE_TIMEOUT_MS` | `30000` | Queue timeout before `browser_busy`. |
@@ -87,7 +92,8 @@ npm test   # builds, then node --test on compiled output (FakeBrowserInstance �
 - `src/browser.ts` — `BrowserInstance` abstraction: `PlaywrightBrowserInstance`
   (playwright-core, headless) + `FakeBrowserInstance` (test double that fires
   route handlers on navigation).
-- `src/pool.ts` — single-use instance pool (retire on session end, warm-ahead), queue + `BrowserBusyError`.
+- `src/pool.ts` — single-use instance pool (retire on session end, optional warm-ahead), queue + `BrowserBusyError`.
+- `src/reaper.ts` — kills processes left behind under tini after an instance closes.
 - `src/sessions.ts` — session store, token generation, sweeper, route wiring.
 - `src/enforce.ts` — navigation ceiling: deny-hosts, scheme, private-IP
   (fail-closed), max-pages.

@@ -19,6 +19,7 @@ import { BrowserInstance } from './browser';
 import { BrowserPool, BrowserBusyError } from './pool';
 import { Session, SessionStore } from './sessions';
 import { checkRequest } from './enforce';
+import { reapAndLog } from './reaper';
 
 export const SERVER_NAME = 'skquad-browser-service';
 export const SERVER_VERSION = '0.1.0';
@@ -650,7 +651,7 @@ export interface StartOptions {
   instanceFactory?: { create(id: string): Promise<BrowserInstance> | BrowserInstance };
   /** Tests only: override the in-pod caller check (default isInPodPeer). */
   peerIsInPod?: (addr: string | undefined) => boolean;
-  /** Fresh instances kept launched ahead of use (env BROWSER_POOL_WARM, default 1). */
+  /** Fresh instances kept launched ahead of use (env BROWSER_POOL_WARM, default 0 until S-375 step 3). */
   warm?: number;
 }
 
@@ -674,8 +675,13 @@ export async function startServer(opts: StartOptions = {}): Promise<{ server: ht
       },
     };
 
-  const warm = opts.warm ?? Number(process.env.BROWSER_POOL_WARM ?? 1);
+  const warm = opts.warm ?? Number(process.env.BROWSER_POOL_WARM ?? 0);
   const pool = new BrowserPool(poolSize, factory, acquireTimeoutMs, warm);
+  // S-375: kill processes a closed instance left behind, after every close
+  // and once a minute (no-op unless Node runs under tini).
+  pool.onInstanceClosed = reapAndLog;
+  const reapTimer = setInterval(reapAndLog, 60_000);
+  reapTimer.unref?.();
   const store = new SessionStore(pool);
   store.startSweeper(60_000);
 

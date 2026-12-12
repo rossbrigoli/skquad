@@ -61,46 +61,50 @@ export class SessionStore {
   async create(binding: SessionBinding, policyIn?: BrowserPolicy | null): Promise<Session> {
     const policy = normalizePolicy(policyIn);
     const instance = await this.pool.acquire();
-    let context: BrowserContextHandle;
+    let context: BrowserContextHandle | null = null;
+    let session: Session;
     try {
       context = await instance.newContext();
+      const now = Date.now();
+      session = {
+        id: newSessionId(),
+        token: newSessionToken(),
+        agentId: binding.agent_id,
+        taskId: binding.task_id,
+        resourceId: binding.resource_id,
+        policy,
+        createdAt: now,
+        expiresAt: now + policy.max_session_minutes * 60_000,
+        lastActivityAt: now,
+        pagesUsed: 0,
+        instance,
+        context,
+        page: null,
+        closed: false,
+      };
+
+      // ---- SECURITY CORE: Context.route(doublestar-all) → enforce.ts for ALL traffic ----
+      await context.route('**/*', async (req, ctrl) => {
+        const topLevel = req.resourceType === 'document';
+        const decision = await checkRequest(req.url, policy, {
+          topLevel,
+          pagesUsed: session.pagesUsed,
+        });
+        if (!decision.allowed) {
+          await ctrl.abort();
+          return;
+        }
+        if (topLevel) session.pagesUsed += 1; // top-level navigations count toward max_pages
+        await ctrl.continue();
+      });
     } catch (err) {
+      // Any failure before the session is registered (newContext, or route
+      // when Chromium died in between) must give the slot back: nothing else
+      // can find this instance afterwards.
+      if (context) await context.close().catch(() => undefined);
       this.pool.retire(instance);
       throw err;
     }
-
-    const now = Date.now();
-    const session: Session = {
-      id: newSessionId(),
-      token: newSessionToken(),
-      agentId: binding.agent_id,
-      taskId: binding.task_id,
-      resourceId: binding.resource_id,
-      policy,
-      createdAt: now,
-      expiresAt: now + policy.max_session_minutes * 60_000,
-      lastActivityAt: now,
-      pagesUsed: 0,
-      instance,
-      context,
-      page: null,
-      closed: false,
-    };
-
-    // ---- SECURITY CORE: Context.route(doublestar-all) → enforce.ts for ALL traffic ----
-    await context.route('**/*', async (req, ctrl) => {
-      const topLevel = req.resourceType === 'document';
-      const decision = await checkRequest(req.url, policy, {
-        topLevel,
-        pagesUsed: session.pagesUsed,
-      });
-      if (!decision.allowed) {
-        await ctrl.abort();
-        return;
-      }
-      if (topLevel) session.pagesUsed += 1; // top-level navigations count toward max_pages
-      await ctrl.continue();
-    });
 
     this.byId.set(session.id, session);
     this.byToken.set(session.token, session);

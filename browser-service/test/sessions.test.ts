@@ -158,3 +158,36 @@ test('touch: resets idle clock', async () => {
   await store.closeSession(s);
   await pool.drain();
 });
+
+test('S-375: a failure in route() after newContext() gives the slot back', async () => {
+  const { store, pool } = makeStore(1);
+  const s0 = await store.create(BINDING, null);
+  const inst = s0.instance as FakeBrowserInstance;
+  await store.closeSession(s0);
+  for (let j = 0; j < 5; j++) await new Promise((r) => setImmediate(r));
+  // Next instance: its context's route() throws, as Playwright does when
+  // Chromium dies between newContext and route.
+  const origNew = FakeBrowserInstance.prototype.newContext;
+  let once = true;
+  FakeBrowserInstance.prototype.newContext = async function (this: FakeBrowserInstance) {
+    const ctx: any = await origNew.call(this);
+    if (once) {
+      once = false;
+      ctx.route = async () => {
+        throw new Error('Target page, context or browser has been closed');
+      };
+    }
+    return ctx;
+  };
+  try {
+    await assert.rejects(store.create(BINDING, null), /has been closed/);
+  } finally {
+    FakeBrowserInstance.prototype.newContext = origNew;
+  }
+  for (let j = 0; j < 5; j++) await new Promise((r) => setImmediate(r));
+  assert.equal(pool.stats.borrowed, 0, 'no instance left borrowed');
+  const ok = await store.create(BINDING, null);
+  assert.notEqual(ok.instance, inst);
+  await store.closeSession(ok);
+  await pool.drain();
+});

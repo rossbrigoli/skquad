@@ -181,10 +181,41 @@ test('S-375: a waiter that times out during its launch does not strand the insta
   await assert.rejects(p, BrowserBusyError);
   await new Promise((r) => setTimeout(r, 250));
   assert.equal(pool.stats.borrowed, 0, 'no instance borrowed without an owner');
-  assert.equal(pool.stats.idle, 1, 'the late instance is kept idle, unused');
-  assert.equal(pool.stats.live, 1);
+  assert.equal(pool.stats.idle, 0, 'warm 0: the late instance is closed, not kept');
+  assert.equal(pool.stats.live, 0);
   delay = 0;
   const b = await pool.acquire();
-  assert.equal(b, made[1], 'and serves the next session');
+  assert.ok(b.isAlive());
+  await pool.drain();
+});
+
+test('S-375: a late launch with no waiter left is closed, not kept beyond warm', async () => {
+  const made: FakeBrowserInstance[] = [];
+  let delay = 0;
+  const pool = new BrowserPool(
+    2,
+    {
+      create: async (id) => {
+        await new Promise((r) => setTimeout(r, delay));
+        const i = new FakeBrowserInstance(id);
+        made.push(i);
+        await i.launch();
+        return i;
+      },
+    },
+    50,
+    0, // warm 0: nothing may sit idle
+  );
+  const a = await pool.acquire();
+  const b = await pool.acquire();
+  delay = 150;
+  const p = pool.acquire();
+  setTimeout(() => pool.retire(a), 10);
+  await assert.rejects(p, BrowserBusyError);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(pool.stats.idle, 0, 'warm 0: the late instance is not kept');
+  assert.equal(made[2].closed, true, 'it was closed');
+  assert.equal(pool.stats.live, 1, 'only b remains');
+  pool.retire(b);
   await pool.drain();
 });

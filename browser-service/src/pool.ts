@@ -3,10 +3,17 @@
  *
  * Every instance serves exactly ONE session. It is handed out exclusively
  * and, when the session ends, it is retired (closed), never returned to the
- * pool: Chromium runs without its sandbox, so a renderer compromised in one
- * agent's session must not be waiting in the browser that serves the next
- * agent's session. A fresh replacement is launched for the next waiter, or
- * kept warm (`warm`, default 1) so a new session does not pay the launch.
+ * pool: Chromium runs without its sandbox, so a browser a renderer may have
+ * compromised in one agent's session must never serve another session. A
+ * fresh replacement is launched for the next waiter. `warm` (default 0)
+ * instances can be launched ahead so a new session doesn't pay the launch;
+ * it stays 0 until Chromium's sandbox is on (S-375 step 3), because a warm
+ * instance runs, unused, next to the session before it.
+ *
+ * This removes reuse of the instance itself. It does not on its own stop a
+ * compromised renderer from reaching the next session's browser through
+ * the shared uid; see reaper.ts and the execute-only Chromium binaries in
+ * the Dockerfile.
  *
  * At most `size` instances exist at once, counting ones still launching
  * and ones being closed. When the pool is exhausted, callers queue; after
@@ -54,7 +61,7 @@ export class BrowserPool {
     private readonly size: number,
     private readonly factory: InstanceFactory,
     private readonly acquireTimeoutMs: number = 30_000,
-    private readonly warm: number = 1,
+    private readonly warm: number = 0,
   ) {
     if (!Number.isFinite(size) || size < 1) throw new Error('pool size must be >= 1');
     if (!Number.isFinite(warm) || warm < 0) throw new Error('pool warm count must be >= 0');
@@ -69,6 +76,9 @@ export class BrowserPool {
       live: this.live,
     };
   }
+
+  /** Called after each instance has closed (e.g. to reap its leftovers). */
+  onInstanceClosed: (() => void) | null = null;
 
   /** Launch the warm instance(s) now instead of on first use. */
   prewarm(): void {
@@ -167,6 +177,11 @@ export class BrowserPool {
       .catch(() => undefined)
       .finally(() => {
         this.live -= 1;
+        try {
+          this.onInstanceClosed?.();
+        } catch {
+          /* best effort */
+        }
         this.serveWaiters();
         this.topUp();
       });
@@ -190,7 +205,13 @@ export class BrowserPool {
       w.resolve(inst);
       return;
     }
-    this.idle.push(inst);
+    // No one left to take it (its waiter timed out): keep it only as one of
+    // the `warm` instances, otherwise close it and free the slot.
+    if (this.idle.length < Math.min(this.warm, this.size)) {
+      this.idle.push(inst);
+    } else {
+      this.dispose(inst);
+    }
   }
 
   /** Launch fresh instances for queued waiters while there is room. */

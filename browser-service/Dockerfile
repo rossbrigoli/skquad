@@ -65,6 +65,18 @@ RUN node_bin="$(readlink -f "$(command -v node)")" \
     && chown root:root "$node_bin" && chmod 0111 "$node_bin" \
     && ls -l "$node_bin"
 
+# S-375 step 2: Chromium's binaries execute-only too. Chromium runs without
+# its sandbox, all as uid 1000; a readable binary makes every Chromium
+# process dumpable, so native code in one session's renderer could read or
+# write another session's browser through /proc/<pid>/mem or ptrace
+# (ptrace_scope=0 on the nodes). Non-dumpable is inherited by the zygote's
+# forked renderers. Tested: pages render and screenshot normally, and a
+# same-uid process gets EACCES on /proc/<pid>/maps and /mem of the browser
+# and of its renderers.
+RUN cd /ms-playwright/chromium-*/chrome-linux64 \
+    && for f in chrome chrome_crashpad_handler; do chown root:root "$f" && chmod 0111 "$f"; done \
+    && ls -l chrome chrome_crashpad_handler
+
 # S-375 step 2: tini as PID 1 reaps orphaned Chromium processes (Node is
 # not an init) and forwards SIGTERM to Node, which then closes every
 # Chromium and exits instead of sitting out the grace period. tini holds

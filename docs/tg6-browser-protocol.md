@@ -92,8 +92,12 @@ Errors (JSON-RPC level, not tool results):
   instance serves ONE session: when the session ends it is closed, never
   reused (S-375 step 2). Two sessions, concurrent or consecutive, never
   share a Chromium process. Pool size configurable (`POOL_SIZE`, default
-  4; each instance ≈ 150–300 MB); `BROWSER_POOL_WARM` (default 1) fresh
-  instances are launched ahead so a new session doesn't wait for a launch.
+  4; each instance ≈ 150–300 MB). `BROWSER_POOL_WARM` (default 0) fresh
+  instances can be launched ahead so a new session doesn't wait for a
+  launch; keep it 0 while Chromium runs without its sandbox, because a
+  warm instance runs next to the session before it. Same-uid isolation
+  between instances (execute-only Chromium, orphan reaping) is described
+  in security-threat-model.md §5.
 
 ## 5. Egress proxy (browser-proxy sidecar, Go)
 
