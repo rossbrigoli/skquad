@@ -99,5 +99,3 @@ operator's exec env overrides the image ENV); the flavor image now symlinks
 
 - `docs/ci-cd.md` — what CI runs and how images publish
 - `docs/execution-reaper.md`, ADR-0003 — lease/scale-to-zero semantics
-- `gitops-service/README.md` — reference integration: policy-holding tag
-  promotes (GP-1, superseded on the critical path by GP-1b)

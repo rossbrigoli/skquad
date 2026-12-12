@@ -183,15 +183,6 @@ kubernetes.default.svc:443
 {{- end -}}
 
 
-{{- /* GP-1: gitops service helpers */ -}}
-{{- define "skquad.gitopsServiceName" -}}
-{{- printf "%s-gitops-service" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}
-{{- end -}}
-
-{{- define "skquad.gitopsServiceImage" -}}
-{{- printf "%s:%s" .Values.image.gitopsService.repository .Values.image.gitopsService.tag -}}
-{{- end -}}
-
 {{- /* MIG-7: scoped k8s/gitops MCP server helpers */ -}}
 {{- define "skquad.k8sMcpName" -}}
 {{- printf "%s-k8s-mcp" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}
