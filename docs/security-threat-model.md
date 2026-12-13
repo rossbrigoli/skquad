@@ -86,6 +86,16 @@
   - **Rotation** without re-creating the agent; old keys revoked on rotation.
   - **Least privilege** — a key only grants the agent's permitted models.
   - **Audit** all credential use; alert on anomalies.
+  - **Policy documents carry no secrets.** The gateway's policy snapshot
+    and the runtime's resource view are built from schema-validated
+    config, ceilings and grant constraints, and the CP also strips
+    secret-looking keys on emit. The strip is schema-aware (S-386): tool
+    names in `per_tool`, ssh ceiling group names and MCP schema parameter
+    names are kept, because stripping a rule named `rotate_token` disabled
+    its confirmation gate. Under a secret-looking name only the structure
+    a reader needs survives (confirmation flags, host lists, schema
+    types); other values are redacted and malformed rules fail closed.
+    Details in [`tool-gateway.md`](tool-gateway.md) §5.1 item 5.
 
 ### T3. Prompt injection (via untrusted content)
 - **Threat:** Adversarial content in a **task description**, **knowledge base**,

@@ -167,6 +167,68 @@ explicitly granted object — never an implicit hole.
    >   `/resource-usage` accepts `count` 1..1000 and a timestamp within
    >   ±1h of server time. The api-server sets `ReadHeaderTimeout: 10s`.
 
+   > **Secret strip in the policy document (as built, S-386).** Registry
+   > schemas keep secrets out of `endpoint_config`, `policy_ceiling` and
+   > grant `constraints` (credentials live behind `auth_ref`). As defense in
+   > depth, the CP still strips secret-looking keys before it emits these
+   > documents, both in `/internal/v1/policy` (config, ceiling, constraints,
+   > `tools_snapshot`) and in the runtime view (`/agents/me/resources`, task
+   > context: endpoint config and constraints). A key is stripped when it
+   > contains `secret`, `password`, `passwd`, `token`, `apikey`,
+   > `credential`, `authorization`, `authref`, `privatekey` or `accesskey`,
+   > ignoring case, `-` and `_` (so `x-api-key` matches). The strip is
+   > schema-aware (`stripWithShape` in `control-plane/internal/httpapi/egress.go`).
+   > Keys that are names rather than fields are kept, because dropping them
+   > drops the rule or parameter itself:
+   >
+   > - `per_tool` at the top of an `mcp` ceiling or constraints (tool names;
+   >   before S-386 a rule for `rotate_token` or `get_credentials` was lost
+   >   in transit, so the TG-8 confirmation gate never saw it and the call
+   >   ran without owner approval);
+   > - `host_groups` at the top of an `ssh` ceiling (group names). Grant
+   >   constraints carry `host_groups_allow`, never `host_groups`, so ssh
+   >   constraints get the full strip;
+   > - JSON Schema name maps (`properties`, `patternProperties`, `$defs`,
+   >   `definitions`, `dependentSchemas`, `dependentRequired`,
+   >   `dependencies`) in each `inputSchema` of an `mcp` `tools_snapshot`,
+   >   found by grammar position, so a parameter named `properties` works.
+   >
+   > A name that does not look secret is handled as before. A
+   > secret-looking name is the new case, so only the structure a reader
+   > needs crosses the wire under it:
+   >
+   > - The name must fit its grammar: MCP tool and parameter names
+   >   `^[A-Za-z0-9_.-]{1,128}$`, ssh group names `^[a-z0-9_-]+$` (as the
+   >   ceiling validator requires). Otherwise (for example secret text in
+   >   the key, `token=sk-...`) a host group or parameter is dropped as
+   >   before, and a `per_tool` map becomes `"[redacted]"` as a whole,
+   >   because dropping the one rule would un-gate that tool.
+   > - The entry must be an object (`per_tool`, `host_groups`), an object or
+   >   boolean (schema maps), or a list of names (`dependentRequired`,
+   >   `dependencies`). Anything else becomes `"[redacted]"`.
+   > - Inside the entry, secret-looking keys are still stripped
+   >   (`per_tool.rotate_token.api_key`), and every string or number is
+   >   replaced by `"[redacted]"` except at structural positions: `hosts` and
+   >   `tier` of a host group, and `type`, `format`, `$ref`, `required` and
+   >   numeric bounds of a schema. Booleans pass, so the confirmation flags
+   >   still arrive.
+   >
+   > The confirmation gate and the mcp driver treat a `"[redacted]"` rule,
+   > flag or `per_tool` map as malformed and gate or deny (fail closed). The
+   > mcp driver decodes the whole layer at once, so one such entry denies
+   > every tool on that grant, not just the oddly named one. A redacted
+   > rule or flag can only come from the grant-request path, which stores
+   > `requested_scope` without `ValidateGrant`; a redacted `per_tool` map
+   > can also come from a validated ceiling whose secret-looking tool name
+   > falls outside the grammar. `endpoint_config`, every other position,
+   > every other resource type and any document that does not match the
+   > expected shape get the full strip. `tools_hash` covers the unstripped
+   > snapshot. The CP↔gateway contract is pinned by
+   > `tool-gateway/internal/policy/testdata/s386_cp_policy_grant.json`: a CP
+   > test checks its emitted bytes against it (regenerate with
+   > `SKQUAD_UPDATE_S386_FIXTURE=1`), and the gateway's confirmation-gate and
+   > mcp-fold tests run it.
+
 ### 5.2 Tool Gateway (new component)
 
 - **Deployment:** separate Deployment + Service in `skquad-system`; separate
@@ -1046,6 +1108,7 @@ different hats per resource.
 | SSRF via registered endpoint (metadata, internal admin) | Shared dial-time guard: resolve→pin→blocklist; per-redirect recheck; `internal` class opt-in only |
 | DNS rebinding | IP pinning at connect time (BT-6 pattern, reused) |
 | Credential exfil to agent | Secrets only in vault; gateway injects at call time; responses scrubbed of `authorization`/`set-cookie` headers before returning to agent |
+| Secret material leaking through the policy document or runtime resource view | Schemas forbid secrets in config/ceiling/constraints; the CP also strips secret-looking keys on emit, schema-aware so tool, group and parameter NAMES survive while only reader-needed structure passes under a secret-looking name (§5.1 item 5, S-386) |
 | Prompt injection via fetched/MCP/browser content | Existing untrusted-wrapping (WP3); browser extracts marked untrusted; no auto-execution of fetched content |
 | MCP upstream tool drift (new malicious tool) | Snapshot + deny-by-default + admin review event |
 | Browser exploit / drive-by | Quarantine namespace, ephemeral contexts, no internal routes, no persistent state, seccomp/read-only rootfs |

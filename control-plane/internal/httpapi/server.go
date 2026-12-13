@@ -5711,7 +5711,7 @@ func (s *Server) agentRuntimeResource(ctx context.Context, perm *domain.AgentPer
 	// what they may actually do with the resource.
 	if egresspolicy.IsTyped(string(resource.Type)) {
 		rt.EndpointConfig = safeConfigJSON(resource.EndpointConfig)
-		rt.Constraints = safeConfigJSON(perm.Constraints)
+		rt.Constraints = safeConstraintsJSON(resource.Type, perm.Constraints)
 		rt.RiskTier = resource.RiskTier
 		rt.EgressClass = resource.EgressClass
 	}
