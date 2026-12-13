@@ -55,6 +55,10 @@ var (
 	errGrantRequestNotFound   = errors.New("grant request not found")
 	errGrantRequestForbidden  = errors.New("grant request: caller lacks authority")
 	errGrantTransitionInvalid = errors.New("grant request: invalid state transition")
+	// errGrantSystemWeb (S-390, ADR-0023): the system-web grant follows
+	// the agent's web_fetch built-in grant and is never requested or
+	// approved on its own.
+	errGrantSystemWeb = errors.New("system-web follows the web_fetch built-in grant; grant web_fetch via PUT /agents/{id}/builtin-grants instead")
 )
 
 // lintGrant runs the injected linter on the proposed grant snapshot. A
@@ -140,6 +144,9 @@ func (s *Server) createGrantRequest(ctx context.Context, caller *domain.User, re
 		}
 		return nil, false, err
 	}
+	if resource.ID == storage.SystemWebResourceID {
+		return nil, false, errGrantSystemWeb
+	}
 	tier := resource.RiskTier
 	if tier == "" {
 		tier = "low"
@@ -189,6 +196,9 @@ func (s *Server) approveGrantOwner(ctx context.Context, caller *domain.User, req
 	if caller.ID != resource.OwnerUserID && caller.Role != domain.RolePlatformAdmin {
 		return nil, errGrantRequestForbidden
 	}
+	if resource.ID == storage.SystemWebResourceID {
+		return nil, errGrantSystemWeb // before any state change
+	}
 	if req.State != domain.GrantRequestPendingOwner {
 		return nil, errGrantTransitionInvalid
 	}
@@ -225,6 +235,9 @@ func (s *Server) approveGrantAdmin(ctx context.Context, caller *domain.User, req
 	req, resource, err := s.loadGrantRequestAndResource(ctx, requestID)
 	if err != nil {
 		return nil, err
+	}
+	if resource.ID == storage.SystemWebResourceID {
+		return nil, errGrantSystemWeb // before any state change
 	}
 	if req.State != domain.GrantRequestPendingAdmin {
 		return nil, errGrantTransitionInvalid
@@ -303,6 +316,10 @@ func (s *Server) loadGrantRequestAndResource(ctx context.Context, requestID stri
 // materializeGrant writes the effective grant row (agent_permissions)
 // with the request's scope as constraints.
 func (s *Server) materializeGrant(ctx context.Context, agentID string, resource *domain.RegistryResource, grantedBy string, scope json.RawMessage) error {
+	if resource.ID == storage.SystemWebResourceID {
+		// Defense in depth: the approve paths refuse earlier.
+		return errGrantSystemWeb
+	}
 	constraints := scope
 	if len(constraints) == 0 {
 		constraints = json.RawMessage(`{}`)
@@ -404,6 +421,8 @@ func writeGrantError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, "forbidden", err.Error())
 	case errors.Is(err, errGrantTransitionInvalid):
 		writeError(w, http.StatusConflict, "invalid_transition", err.Error())
+	case errors.Is(err, errGrantSystemWeb):
+		writeError(w, http.StatusConflict, codeSystemWebFollowsWebFetch, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, "internal", "grant request failed")
 	}

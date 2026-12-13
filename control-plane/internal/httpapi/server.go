@@ -118,6 +118,7 @@ type Store interface {
 	storage.RegistryStore
 	storage.AIModelStore
 	storage.PermissionStore
+	storage.BuiltinGrantStore
 	storage.MeteringStore
 	storage.WakeLatencyStore
 	storage.KubernetesOutboxStore
@@ -942,6 +943,10 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 			r.Post("/agents/{agentID}/identity/rotate", s.rotateAgentIdentity)
 			r.Get("/agents/{agentID}/permissions", s.listAgentPermissions)
 			r.Put("/agents/{agentID}/permissions", s.setAgentPermissions)
+			// S-390 (ADR-0023): per-agent built-in tool grants (owner only;
+			// PUT requires If-Match — builtin_grants_handlers.go).
+			r.Get("/agents/{agentID}/builtin-grants", s.getAgentBuiltinGrants)
+			r.Put("/agents/{agentID}/builtin-grants", s.setAgentBuiltinGrants)
 			// Owner-facing effective tool view for the agent page
 			// (agent_tools_view.go; the runtime's own view stays
 			// GET /agents/me/tools).
@@ -4504,11 +4509,23 @@ func (s *Server) setAgentPermissions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// S-390 (ADR-0023 D6): an explicit add/drop of system-web carries the
+	// web_fetch built-in grant with it (store, same transaction); record
+	// that in the audit entry.
+	webChange, err := s.systemWebPermissionsChange(r, agent.ID, perms)
+	if err != nil {
+		writeStorageError(w, err)
+		return
+	}
 	// ADR-0010 D5: agent permissions no longer decide the LLM allow-list —
 	// the agent's model binding does. This endpoint must NOT touch the virtual
 	// key; key convergence for binding changes happens in the agent PATCH
 	// handler and the admin reconcile endpoint.
-	metadata, _ := json.Marshal(map[string]any{"count": len(perms)})
+	meta := map[string]any{"count": len(perms)}
+	if webChange != "" {
+		meta["builtin_web_fetch"] = webChange
+	}
+	metadata, _ := json.Marshal(meta)
 	if err := s.recordUserAuditRequired(r, "agent_permissions.set", "agent", agent.ID, agent.SquadID, metadata); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "failed to audit agent permission update")
 		return

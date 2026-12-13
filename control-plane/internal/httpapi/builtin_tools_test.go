@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -299,7 +300,8 @@ func TestAgentToolsETagRound(t *testing.T) {
 	handler, fw := toolsHandler(t, nil)
 	agentID, token := agentWithCredential(t, handler, fw, "Tools ETag Squad", "Tools Agent")
 
-	// Fresh fetch: 200 + ETag, all tools disabled by default.
+	// Fresh fetch: 200 + ETag. S-390: enabled = platform flag AND the
+	// agent's grant (new agents hold every group but web and shell).
 	rec := doAgentRequest(t, handler, agentID, token, http.MethodGet, pathMyTools, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	etag := rec.Header().Get("ETag")
@@ -309,11 +311,12 @@ func TestAgentToolsETagRound(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 	require.Len(t, resp.Tools, 28)
+	defaults := domain.DefaultNewAgentBuiltinGrants()
+	granted := func(name string) bool {
+		return name == domain.BuiltinToolBrowser || slices.Contains(defaults, name)
+	}
 	for _, tool := range resp.Tools {
-		// S-164: send_message is enabled by default; notify_owner too
-		// (platform-prompt awareness); memory_search (S-212) as well;
-		// spawn_subagent (S-232) ships enabled like its migration seed.
-		require.Equal(t, domain.BuiltinToolDefaultEnabled(tool.Name), tool.Enabled, "tool %s enabled mismatch", tool.Name)
+		require.Equal(t, domain.BuiltinToolDefaultEnabled(tool.Name) && granted(tool.Name), tool.Enabled, "tool %s enabled mismatch", tool.Name)
 	}
 
 	// Same ETag → 304, empty body.
@@ -323,8 +326,15 @@ func TestAgentToolsETagRound(t *testing.T) {
 	require.Equal(t, http.StatusNotModified, rec2.Code)
 	require.Empty(t, rec2.Body.String())
 
-	// Admin enables web_search → ETag changes, fresh body served.
+	// Admin enables web_search: this agent does not hold it, so its view
+	// (and ETag) is unchanged.
 	doJSON(t, handler, http.MethodPatch, pathAdminTools+"/web_search", map[string]any{"enabled": true}, http.StatusOK, &builtinToolAdminView{})
+	req = newAgentRequest(agentID, token, http.MethodGet, pathMyTools, nil)
+	req.Header.Set("If-None-Match", etag)
+	require.Equal(t, http.StatusNotModified, serve(handler, req).Code)
+
+	// The owner grants web_search → ETag changes, fresh body served.
+	grantBuiltins(t, handler, agentID, domain.BuiltinToolWebSearch)
 	req3 := newAgentRequest(agentID, token, http.MethodGet, pathMyTools, nil)
 	req3.Header.Set("If-None-Match", etag)
 	rec3 := serve(handler, req3)
@@ -335,11 +345,7 @@ func TestAgentToolsETagRound(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(rec3.Body.Bytes(), &resp3))
 	for _, tool := range resp3.Tools {
-		// web_search was just enabled; send_message, send_inbox,
-		// notify_owner, memory_search and spawn_subagent are enabled by
-		// default (S-164 / S-193 / platform-prompt awareness / S-212 /
-		// S-232).
-		wantEnabled := tool.Name == domain.BuiltinToolWebSearch || domain.BuiltinToolDefaultEnabled(tool.Name)
+		wantEnabled := tool.Name == domain.BuiltinToolWebSearch || (domain.BuiltinToolDefaultEnabled(tool.Name) && granted(tool.Name))
 		require.Equal(t, wantEnabled, tool.Enabled, "tool %s enabled mismatch", tool.Name)
 	}
 }
@@ -384,6 +390,7 @@ func TestWebSearchProxyHappyPath(t *testing.T) {
 	}}
 	handler, fw := toolsHandler(t, map[string]search.Provider{"duckduckgo": stub})
 	agentID, token := agentWithCredential(t, handler, fw, "Search On Squad", "Search Agent")
+	grantBuiltins(t, handler, agentID, domain.BuiltinToolWebSearch) // S-390
 	doJSON(t, handler, http.MethodPatch, pathAdminTools+"/web_search", map[string]any{"enabled": true}, http.StatusOK, &builtinToolAdminView{})
 
 	var resp struct {
@@ -404,6 +411,7 @@ func TestWebSearchPolicyMaxResultsUsedWhenNoOverride(t *testing.T) {
 	stub := &stubSearchProvider{}
 	handler, fw := toolsHandler(t, map[string]search.Provider{"duckduckgo": stub})
 	agentID, token := agentWithCredential(t, handler, fw, "Search Policy Squad", "Search Policy Agent")
+	grantBuiltins(t, handler, agentID, domain.BuiltinToolWebSearch) // S-390
 	doJSON(t, handler, http.MethodPatch, pathAdminTools+"/web_search", map[string]any{
 		"enabled": true,
 		"policy":  map[string]any{"maxResults": 3},
@@ -421,6 +429,7 @@ func TestWebSearchSelectedProviderMissingKeyReturns502(t *testing.T) {
 		"duckduckgo": &stubSearchProvider{},
 	})
 	agentID, token := agentWithCredential(t, handler, fw, "Brave Missing Squad", "Brave Agent")
+	grantBuiltins(t, handler, agentID, domain.BuiltinToolWebSearch) // S-390
 	doJSON(t, handler, http.MethodPatch, pathAdminTools+"/web_search", map[string]any{
 		"enabled": true,
 		"policy":  map[string]any{"provider": "brave"},
@@ -437,6 +446,7 @@ func TestWebSearchProviderErrorReturns502(t *testing.T) {
 	stub := &stubSearchProvider{err: errors.New("provider exploded")}
 	handler, fw := toolsHandler(t, map[string]search.Provider{"duckduckgo": stub})
 	agentID, token := agentWithCredential(t, handler, fw, "Search Err Squad", "Search Err Agent")
+	grantBuiltins(t, handler, agentID, domain.BuiltinToolWebSearch) // S-390
 	doJSON(t, handler, http.MethodPatch, pathAdminTools+"/web_search", map[string]any{"enabled": true}, http.StatusOK, &builtinToolAdminView{})
 
 	var body map[string]map[string]string
@@ -449,6 +459,7 @@ func TestWebSearchRequestValidation(t *testing.T) {
 	stub := &stubSearchProvider{}
 	handler, fw := toolsHandler(t, map[string]search.Provider{"duckduckgo": stub})
 	agentID, token := agentWithCredential(t, handler, fw, "Search Valid Squad", "Valid Agent")
+	grantBuiltins(t, handler, agentID, domain.BuiltinToolWebSearch) // S-390
 	doJSON(t, handler, http.MethodPatch, pathAdminTools+"/web_search", map[string]any{"enabled": true}, http.StatusOK, &builtinToolAdminView{})
 
 	var body map[string]map[string]string

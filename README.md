@@ -97,6 +97,7 @@ Skquad ships three first-class platform tools (no external plugins required), av
 Key properties:
 
 - **Admin-only configuration.** Tools are enabled and policy-tuned exclusively by platform admins via the admin UI (backed by `GET/PATCH /api/v1/admin/tools`; every change is audit-logged). Agents read their effective config from `GET /api/v1/agents/me/tools` — never containing secrets.
+- **Per-agent grants.** On top of the platform switch, squad owners grant built-ins per agent, by group (Files, Memory, Scheduling, Sessions, Kanban Board, Messaging, Subagents, Web, Shell). New agents get every group except Web and Shell. See [ADR-0023](docs/adr/0023-per-agent-builtin-tool-grants.md).
 - **Kill switch.** The operator-level `SKQUAD_AGENT_BUILTIN_TOOLS_ENABLED` flag disables the whole built-in tools feature across the deployment, independent of per-tool config.
 - **Search keys are control-plane-only.** Brave/Perplexity API keys live in the control plane and are used server-side; they are never sent to agents.
 - All tools default to **disabled** until an admin turns them on.

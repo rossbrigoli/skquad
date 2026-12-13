@@ -101,6 +101,14 @@ type MemoryStore struct {
 	// Postgres builtin_tools_config table. Seeded disabled.
 	builtinTools map[string]*domain.BuiltinToolConfig
 
+	// S-390 (ADR-0023): per-agent built-in tool grants, mirroring the
+	// Postgres agent_builtin_grants table (migration 0076):
+	// agentID -> tool name -> row.
+	builtinGrants map[string]map[string]*memBuiltinGrant
+	// parkedSystemWeb mirrors agent_system_web_parked: the constraints
+	// of a system-web grant removed with web_fetch, restored on re-grant.
+	parkedSystemWeb map[string]json.RawMessage
+
 	// S-158: admin-managed prompt templates, mirroring the Postgres
 	// prompt_templates table.
 	promptTemplates map[string]*domain.PromptTemplate
@@ -159,6 +167,8 @@ func NewMemoryStore() *MemoryStore {
 		instanceSettings:    &domain.InstanceSettings{},
 		promptRevisions:     []*domain.PromptRevision{},
 		builtinTools:        map[string]*domain.BuiltinToolConfig{},
+		builtinGrants:       map[string]map[string]*memBuiltinGrant{},
+		parkedSystemWeb:     map[string]json.RawMessage{},
 		promptTemplates:     map[string]*domain.PromptTemplate{},
 		uploads:             map[string]*domain.Upload{},
 	}
@@ -474,6 +484,8 @@ func (m *MemoryStore) deleteSquadAgentsLocked(squadID string) {
 				delete(m.identityAgent, agentID)
 			}
 			delete(m.agents, agentID)
+			delete(m.builtinGrants, agentID)   // FK cascade
+			delete(m.parkedSystemWeb, agentID) // FK cascade
 		}
 	}
 }
@@ -541,6 +553,12 @@ func (m *MemoryStore) CreateAgent(ctx context.Context, a *domain.Agent) (*domain
 		m.appendPromptRevisionLocked(intent, created.SystemPrompt)
 	}
 	m.agents[created.ID] = created
+	// S-390: the new-agent default built-in grants (platform-applied, so
+	// no granted_by) and the system-web grant derived from them, under
+	// the same lock as the agent insert.
+	defaults := domain.DefaultNewAgentBuiltinGrants()
+	m.insertBuiltinGrantsLocked(created.ID, defaults, "")
+	m.syncSystemWebGrantLocked(created.ID, slices.Contains(defaults, domain.BuiltinToolWebFetch))
 	m.enqueueAgentOutboxLocked(domain.KubernetesOpUpsertAgent, created)
 	m.drainPendingAuditsLocked(ctx, created.ID)
 	return cloneAgent(created), nil
@@ -619,6 +637,8 @@ func (m *MemoryStore) DeleteAgent(ctx context.Context, id string) error {
 	}
 	m.enqueueAgentOutboxLocked(domain.KubernetesOpDeleteAgent, agent)
 	delete(m.agents, id)
+	delete(m.builtinGrants, id)   // FK cascade
+	delete(m.parkedSystemWeb, id) // FK cascade
 	if identityID, ok := m.identityAgent[id]; ok {
 		delete(m.identities, identityID)
 		delete(m.identityAgent, id)
@@ -1336,6 +1356,12 @@ func (m *MemoryStore) SetAgentPermissions(_ context.Context, agentID string, per
 	if _, ok := m.agents[agentID]; !ok {
 		return ErrNotFound
 	}
+	// S-390: the stored system-web row before the rewrite.
+	var oldWebConstraints json.RawMessage
+	oldWeb, oldWebPresent := m.permissions[permissionKey(agentID, domain.ResWeb, SystemWebResourceID)]
+	if oldWebPresent {
+		oldWebConstraints = oldWeb.Constraints
+	}
 	for key, perm := range m.permissions {
 		if perm.AgentID == agentID {
 			delete(m.permissions, key)
@@ -1352,6 +1378,20 @@ func (m *MemoryStore) SetAgentPermissions(_ context.Context, agentID string, per
 		}
 		created.CreatedAt = now
 		m.permissions[permissionKey(agentID, created.ResourceType, created.ResourceID)] = created
+	}
+	// S-390 (ADR-0023 D6): an explicit add or drop of system-web carries
+	// web_fetch with it; otherwise system-web is re-derived from web_fetch.
+	if req, requested := SystemWebRequested(perms); requested != oldWebPresent {
+		if requested {
+			m.setWebFetchGrantLocked(agentID, true, req.GrantedBy)
+			delete(m.parkedSystemWeb, agentID)
+		} else {
+			m.setWebFetchGrantLocked(agentID, false, "")
+			m.parkSystemWebConstraintsLocked(agentID, oldWebConstraints)
+		}
+	} else {
+		_, holdsWebFetch := m.builtinGrants[agentID][domain.BuiltinToolWebFetch]
+		m.syncSystemWebGrantLocked(agentID, holdsWebFetch)
 	}
 	// Grant changes (especially project_workspace) must re-sync the Agent CR so
 	// workspaceSecrets reflect the live grant set (ADR-0009).

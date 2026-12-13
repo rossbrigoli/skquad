@@ -250,6 +250,31 @@ CREATE TABLE agent_permissions (
 );
 CREATE INDEX idx_agent_permissions_agent ON agent_permissions(agent_id);
 
+-- Per-agent built-in tool grants (S-390, ADR-0023, migration 0076). One
+-- row per granted built-in; browser is never stored (its Web Browser
+-- resource grant governs it). No CHECK on tool_name: reads ignore unknown
+-- names, writes validate in Go. granted_by NULL = platform-applied
+-- (backfill / new-agent defaults). The system-web agent_permissions row
+-- exists iff the agent holds web_fetch here. An AFTER INSERT ON agents
+-- trigger (agents_builtin_grant_defaults) also inserts the new-agent
+-- defaults, for agents created by a pre-0076 control plane (skew shim).
+CREATE TABLE agent_builtin_grants (
+    agent_id   uuid NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    tool_name  text NOT NULL,
+    granted_by uuid NULL REFERENCES users(id) ON DELETE SET NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (agent_id, tool_name)
+);
+
+-- Constraints of a system-web grant removed together with web_fetch,
+-- restored on re-grant so an off/on toggle never widens the grant
+-- (S-390, migration 0076). At most one row per agent.
+CREATE TABLE agent_system_web_parked (
+    agent_id    uuid PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+    constraints jsonb NOT NULL,
+    parked_at   timestamptz NOT NULL DEFAULT now()
+);
+
 -- Cross-user / cross-squad access grants (owner-issued)
 CREATE TABLE access_grants (
     id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),

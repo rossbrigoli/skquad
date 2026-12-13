@@ -132,7 +132,7 @@ func TestAgentToolsViewAuth(t *testing.T) {
 
 	// No policy bodies leak into the owner view.
 	rec = rawCall(t, e.handler, http.MethodGet, path, "", authUser, "")
-	require.NotContains(t, rec.Body.String(), "policy")
+	require.NotContains(t, rec.Body.String(), `"policy"`)
 }
 
 func TestAgentToolsViewDefaults(t *testing.T) {
@@ -256,32 +256,6 @@ func TestAgentToolsViewWithoutGateway(t *testing.T) {
 		require.False(t, g.Available)
 		require.Equal(t, toolReasonGatewayNotConfigured, g.Reason)
 	}
-}
-
-func TestAgentToolsViewWebFetchNeedsWebGrant(t *testing.T) {
-	t.Parallel()
-	e := newToolsViewEnv(t, "http://gw")
-	enabled := true
-	_, err := e.store.UpdateBuiltinTool(context.Background(), domain.BuiltinToolWebFetch, &enabled, nil, "test")
-	require.NoError(t, err)
-
-	e.grant(t) // no system-web grant
-	wf := builtinByName(e.view(t), domain.BuiltinToolWebFetch)
-	require.True(t, wf.Enabled)
-	require.False(t, wf.Available)
-	require.Equal(t, toolReasonNeedsWebGrant, wf.Reason)
-	require.Equal(t, "web", wf.RequiresGrantType)
-
-	// MemoryStore.SeedSystemWeb self-deadlocks (Lock then GetBuiltinTool's
-	// RLock), so the system-web stand-in is registered directly.
-	web, err := e.store.CreateResource(context.Background(), &domain.RegistryResource{
-		Type: domain.ResWeb, Name: "system-web", Manifest: json.RawMessage(`{}`),
-	})
-	require.NoError(t, err)
-	e.grant(t, domain.AgentPermission{ResourceType: domain.ResWeb, ResourceID: web.ID})
-	wf = builtinByName(e.view(t), domain.BuiltinToolWebFetch)
-	require.True(t, wf.Available)
-	require.Empty(t, wf.Reason)
 }
 
 func TestAgentToolsViewLeaderGates(t *testing.T) {

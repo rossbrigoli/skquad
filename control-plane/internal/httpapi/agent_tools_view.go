@@ -5,19 +5,28 @@ package httpapi
 // without the admin-only GET /admin/tools.
 //
 // Source of truth (keep in step when any of these change):
-//   - Built-ins: the builtin_tools_config rows (store.ListBuiltinTools),
-//     the same rows the runtime fetches at wake through GET
-//     /agents/me/tools (builtin_tools_handlers.go) and builds every enabled
-//     one of (agent-runtime builtin_tools.py build_builtin_tools). Listed
-//     in domain.BuiltinToolNames order; a name with no row is disabled.
-//   - Per-agent gates on built-ins:
+//   - Built-ins: the builtin_tools_config rows (store.ListBuiltinTools)
+//     narrowed by the agent's built-in grants (agent_builtin_grants,
+//     S-390/ADR-0023) — the same pair GET /agents/me/tools
+//     (builtin_tools_handlers.go) folds into "enabled" for the runtime,
+//     which builds every enabled tool (agent-runtime builtin_tools.py
+//     build_builtin_tools). Listed in domain.BuiltinToolNames order; a
+//     name with no row is disabled.
+//   - Per-agent gates on built-ins, in precedence order:
+//     disabled_by_platform  the platform flag is off;
+//     not_granted           the agent does not hold the tool's built-in
+//                           grant (every tool but browser);
+//     then the tool's own gates:
 //     browser   needs an mcp grant on an ACTIVE resource whose
 //     endpoint_config.driver is "browser" plus a tool gateway
 //     (runtime.py browser_resource_id, builtin_tools.py preflight;
-//     same rule as kube.deriveHasBrowser).
+//     same rule as kube.deriveHasBrowser). browser is in no grant group.
 //     web_fetch needs an active `web` grant (system-web) when the CP
 //     routes web_fetch through the gateway (the gateway answers 403
-//     no_web_grant otherwise, tool-gateway httpapi/server.go).
+//     no_web_grant otherwise, tool-gateway httpapi/server.go). Since
+//     S-390 system-web follows the web_fetch grant, so an ungranted
+//     web_fetch reports not_granted; needs_web_grant remains only for a
+//     granted web_fetch whose system-web resource is missing or inactive.
 //     board.*   leader capabilities from the squad board policy, the
 //     same checks validateAssignOtherAgent / validateLeaderApproval /
 //     createMyTask run server-side.
@@ -46,15 +55,46 @@ import (
 	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
 )
 
-// Reasons a tool is not available to the agent.
+// Reasons a tool is not available to the agent. The codes are a public
+// contract (web AgentToolsSection renders them): add new ones, never
+// rename. reason_kind groups them coarsely for newer clients.
 const (
 	toolReasonDisabledByPlatform       = "disabled_by_platform"
+	toolReasonNotGranted               = "not_granted"
 	toolReasonNeedsBrowserGrant        = "needs_browser_grant"
 	toolReasonNeedsWebGrant            = "needs_web_grant"
 	toolReasonGatewayNotConfigured     = "gateway_not_configured"
 	toolReasonRequiresLeaderCapability = "requires_leader_capability"
 	toolReasonLeaderApprovalDisabled   = "leader_approval_disabled"
 )
+
+// Reason kinds (S-390): the coarse class of a reason.
+const (
+	toolReasonKindNotGranted         = "not_granted"
+	toolReasonKindDisabledByPlatform = "disabled_by_platform"
+	toolReasonKindGatedByOtherGrant  = "gated_by_other_grant"
+	toolReasonKindGatewayMissing     = "gateway_not_configured"
+	toolReasonKindSquadPolicy        = "squad_policy"
+)
+
+// reasonKindOf maps a reason code to its reason_kind ("" for none).
+func reasonKindOf(reason string) string {
+	switch reason {
+	case "":
+		return ""
+	case toolReasonDisabledByPlatform:
+		return toolReasonKindDisabledByPlatform
+	case toolReasonNotGranted:
+		return toolReasonKindNotGranted
+	case toolReasonNeedsBrowserGrant, toolReasonNeedsWebGrant:
+		return toolReasonKindGatedByOtherGrant
+	case toolReasonGatewayNotConfigured:
+		return toolReasonKindGatewayMissing
+	case toolReasonRequiresLeaderCapability, toolReasonLeaderApprovalDisabled:
+		return toolReasonKindSquadPolicy
+	}
+	return ""
+}
 
 // Notes on tools that are available but limited.
 const (
@@ -71,11 +111,21 @@ const (
 
 type agentBuiltinToolView struct {
 	Name string `json:"name"`
+	// Group is the tool's built-in grant group (domain.BuiltinToolGroups);
+	// empty for browser, which is in no group.
+	Group string `json:"group,omitempty"`
 	// Enabled is the platform-wide flag (builtin_tools_config.enabled).
 	Enabled bool `json:"enabled"`
+	// Granted is whether the agent holds the tool's built-in grant (S-390).
+	// Absent for browser: it has no built-in grant (its Web Browser
+	// resource grant gates it, reason needs_browser_grant).
+	Granted *bool `json:"granted,omitempty"`
 	// Available is Enabled narrowed by this agent's grants and squad policy.
-	Available         bool   `json:"available"`
-	Reason            string `json:"reason,omitempty"`
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
+	// ReasonKind classifies Reason: not_granted | disabled_by_platform |
+	// gated_by_other_grant | gateway_not_configured | squad_policy.
+	ReasonKind        string `json:"reason_kind,omitempty"`
 	Note              string `json:"note,omitempty"`
 	RequiresGrantType string `json:"requires_grant_type,omitempty"`
 }
@@ -85,6 +135,7 @@ type agentGrantToolView struct {
 	ResourceType string `json:"resource_type"`
 	Available    bool   `json:"available"`
 	Reason       string `json:"reason,omitempty"`
+	ReasonKind   string `json:"reason_kind,omitempty"`
 	Note         string `json:"note,omitempty"`
 }
 
@@ -129,6 +180,15 @@ func (s *Server) listAgentEffectiveTools(w http.ResponseWriter, r *http.Request)
 		writeStorageError(w, err)
 		return
 	}
+	grantedSet, err := s.agentCanonicalBuiltinGrants(r, agent.ID)
+	if err != nil {
+		writeStorageError(w, err)
+		return
+	}
+	granted := make(map[string]bool, len(grantedSet))
+	for _, n := range grantedSet {
+		granted[n] = true
+	}
 	enabled := make(map[string]bool, len(tools))
 	for _, t := range tools {
 		enabled[t.Name] = t.Enabled
@@ -140,6 +200,10 @@ func (s *Server) listAgentEffectiveTools(w http.ResponseWriter, r *http.Request)
 	builtin := make([]agentBuiltinToolView, 0, len(domain.BuiltinToolNames))
 	for _, name := range domain.BuiltinToolNames {
 		v := agentBuiltinToolView{Name: name, Enabled: enabled[name]}
+		if group, ok := domain.BuiltinToolGroupOf(name); ok {
+			held := granted[name]
+			v.Group, v.Granted = group, &held
+		}
 		v.Available = v.Enabled
 		switch name {
 		case domain.BuiltinToolBrowser:
@@ -150,7 +214,13 @@ func (s *Server) listAgentEffectiveTools(w http.ResponseWriter, r *http.Request)
 			}
 		}
 		if !v.Enabled {
-			v.Reason = toolReasonDisabledByPlatform
+			v.Reason, v.ReasonKind = toolReasonDisabledByPlatform, toolReasonKindDisabledByPlatform
+			builtin = append(builtin, v)
+			continue
+		}
+		if v.Granted != nil && !*v.Granted {
+			v.Available = false
+			v.Reason, v.ReasonKind = toolReasonNotGranted, toolReasonKindNotGranted
 			builtin = append(builtin, v)
 			continue
 		}
@@ -185,6 +255,7 @@ func (s *Server) listAgentEffectiveTools(w http.ResponseWriter, r *http.Request)
 				v.Note = toolNoteEmbeddingsDisabled
 			}
 		}
+		v.ReasonKind = reasonKindOf(v.Reason)
 		builtin = append(builtin, v)
 	}
 
@@ -203,7 +274,7 @@ func grantToolsFor(facts agentGrantFacts, gateway bool) []agentGrantToolView {
 	add := func(name string, typ domain.ResourceType) {
 		v := agentGrantToolView{Name: name, ResourceType: string(typ), Available: gateway}
 		if !gateway {
-			v.Reason = toolReasonGatewayNotConfigured
+			v.Reason, v.ReasonKind = toolReasonGatewayNotConfigured, toolReasonKindGatewayMissing
 		}
 		out = append(out, v)
 	}
