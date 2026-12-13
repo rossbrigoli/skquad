@@ -101,24 +101,6 @@ func New(apiURL, caPath, saTokenPath string, timeout time.Duration) (*Client, er
 // Anything whose resource segment is denied never reaches the network.
 func guardPath(path string) error {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
-	resource := ""
-	for i, p := range parts {
-		if p == "namespaces" && i+1 < len(parts) {
-			if i+2 < len(parts) {
-				resource = parts[i+2]
-			}
-			break
-		}
-	}
-	if resource == "" {
-		// Cluster-scoped shape: /api/v1/<resource> or /apis/g/v/<resource>.
-		switch {
-		case len(parts) >= 3 && parts[0] == "api":
-			resource = parts[2]
-		case len(parts) >= 4 && parts[0] == "apis":
-			resource = parts[3]
-		}
-	}
 	// Strip subresource suffix for the check target's sake, but also deny
 	// exec/attach/port-forward subresources outright wherever they appear.
 	for _, p := range parts {
@@ -127,10 +109,32 @@ func guardPath(path string) error {
 			return fmt.Errorf("k8s: denied subresource %q (no exec/attach/port-forward)", p)
 		}
 	}
-	if IsDeniedResource(resource) {
+	if resource := pathResource(parts); IsDeniedResource(resource) {
 		return fmt.Errorf("k8s: denied resource %q (secrets/configmaps/RBAC and other forbidden kinds are never fetched)", resource)
 	}
 	return nil
+}
+
+// pathResource is the resource kind an API path addresses: the segment
+// after namespaces/<ns>, or for cluster-scoped shapes the one after
+// /api/v1 or /apis/<group>/<version>.
+func pathResource(parts []string) string {
+	for i, p := range parts {
+		if p == "namespaces" && i+1 < len(parts) {
+			if i+2 < len(parts) && parts[i+2] != "" {
+				return parts[i+2]
+			}
+			break
+		}
+	}
+	switch {
+	case len(parts) >= 3 && parts[0] == "api":
+		return parts[2]
+	case len(parts) >= 4 && parts[0] == "apis":
+		return parts[3]
+	default:
+		return ""
+	}
 }
 
 // do performs one authenticated request against the API server.

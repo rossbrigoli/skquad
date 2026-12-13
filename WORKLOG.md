@@ -2675,3 +2675,34 @@ D
   - `gosec -severity high` is clean on tool-gateway, control-plane, operator and shared.
   - `podman build -f tool-gateway/Dockerfile .` succeeds.
 - **Next:** Sherlock reviews (security boundary). Then S-414.
+
+## 2026-12-14 02:52 ACDT — S-414 Sonar: browser-service, browser-proxy, terminal-service, k8s-mcp (Claude Code)
+
+- **What:** cleared all 37 Sonar findings in these four services. Behaviour is unchanged except for one bug fix (below).
+- **Bug fixed:** terminal-service `/v1/exec` wrote a 4xx error and then also the 200 body when host verification or the key failed. It now writes one error body. New test `TestExecBadKeyWritesOneErrorBody` fails on the old code.
+- **Go (terminal-service, k8s-mcp):** cognitive complexity split into helpers:
+  - apply engine and lint;
+  - drift runner;
+  - httpapi exec, ssh and session handlers;
+  - caclient sign;
+  - sshexec auth;
+  - k8s-mcp config, client path guard and pod list.
+  - k8s-mcp main: one constant for the fatal format.
+- **TypeScript (browser-service):**
+  - `executeTool` uses a tool table;
+  - tools/call error mapping moved into its own function;
+  - `localInterfaceAddresses` split per address family;
+  - the request handler uses a route table;
+  - `isPrivateIp` split into IPv4 and IPv6 checks;
+  - smaller fixes: RegExp.exec, `\w`, readonly members, Error rejection.
+- **Dockerfiles:**
+  - browser-service base image pinned by digest (playwright v1.65.2-noble), which closes the TODO;
+  - the hardening RUNs merged into one;
+  - browser-proxy uses WORKDIR.
+  - Existing quirk, unchanged: pwuser is uid 1001 in the noble base because `ubuntu` holds uid 1000.
+- **Commands:**
+  - `go vet` and `go test ./...` pass for terminal-service and k8s-mcp.
+  - browser-service: `tsc --noEmit` is clean; `npm test` passes (103 pass, 1 skipped, the Chromium e2e that needs BROWSER_E2E_EXECUTABLE).
+  - The sonarjs eslint rules report nothing.
+  - `podman build` succeeds for both browser images. node, chrome, crashpad and tini are still root-owned with mode 111.
+- **Next:** S-415 (chart RBAC and `$_`), after Sherlock agrees the RBAC design.

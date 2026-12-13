@@ -121,70 +121,74 @@ func (l *linter) checkCommand(task, module string, args any) {
 }
 
 func (l *linter) checkPackage(task, module string, args any) {
+	name := taskName(task, module)
 	am, ok := args.(map[string]any)
 	if !ok {
 		// `- apt: nginx` (string form) — single unpinned package.
-		if s, isStr := args.(string); isStr && s != "" {
-			if !hasVersionSpec(s) {
-				l.add("unpinned_package", taskName(task, module),
-					fmt.Sprintf("package %q has no explicit version pin", s), true)
-			}
+		if s, isStr := args.(string); isStr && s != "" && !hasVersionSpec(s) {
+			l.add("unpinned_package", name,
+				fmt.Sprintf("package %q has no explicit version pin", s), true)
 		}
 		return
 	}
-	// Task-level version parameter (zypper/package).
-	hasTaskVersion := false
-	if v, ok := am["version"]; ok {
-		if vs, isStr := v.(string); isStr && strings.TrimSpace(vs) != "" {
-			hasTaskVersion = true
-		} else if vl, isList := v.([]any); isList && len(vl) > 0 {
-			hasTaskVersion = true
-		}
-	}
-	names := []string{}
-	switch n := am["name"].(type) {
-	case string:
-		names = append(names, n)
-	case []any:
-		for _, x := range n {
-			if s, ok := x.(string); ok {
-				names = append(names, s)
-			}
-		}
-	}
-	if !hasTaskVersion {
-		for _, n := range names {
+	if !hasTaskVersion(am) {
+		for _, n := range stringOrList(am["name"]) {
 			if !hasVersionSpec(n) {
-				l.add("unpinned_package", taskName(task, module),
+				l.add("unpinned_package", name,
 					fmt.Sprintf("package %q has no explicit version pin (=X.Y.Z, :X.Y.Z, or version:)", n), true)
 			}
 		}
 	}
 	// Mirror overrides.
 	for _, key := range []string{"deb", "sources", "baseurl", "baseurls", "rpms", "reponame"} {
-		vals := []string{}
-		switch v := am[key].(type) {
-		case string:
-			vals = append(vals, v)
-		case []any:
-			for _, x := range v {
-				if s, ok := x.(string); ok {
-					vals = append(vals, s)
-				}
+		for _, v := range stringOrList(am[key]) {
+			l.checkMirror(name, key, v)
+		}
+	}
+}
+
+// hasTaskVersion reports a task-level version parameter (zypper/package):
+// a non-blank string or a non-empty list.
+func hasTaskVersion(am map[string]any) bool {
+	switch v := am["version"].(type) {
+	case string:
+		return strings.TrimSpace(v) != ""
+	case []any:
+		return len(v) > 0
+	default:
+		return false
+	}
+}
+
+// stringOrList reads a module argument given as one string or a list;
+// non-string list items are ignored.
+func stringOrList(v any) []string {
+	out := []string{}
+	switch v := v.(type) {
+	case string:
+		out = append(out, v)
+	case []any:
+		for _, x := range v {
+			if s, ok := x.(string); ok {
+				out = append(out, s)
 			}
 		}
-		for _, v := range vals {
-			host := mirrorHost(v)
-			if host == "" {
-				l.add("mirror_not_allowed", taskName(task, module),
-					fmt.Sprintf("unparseable repo override %q in %s", v, key), true)
-				continue
-			}
-			if !l.mirrors[host] {
-				l.add("mirror_not_allowed", taskName(task, module),
-					fmt.Sprintf("repo override %q (host %s) is not in mirrors_allow", v, host), true)
-			}
-		}
+	}
+	return out
+}
+
+// checkMirror flags a repo override whose host is unparseable or not in
+// mirrors_allow.
+func (l *linter) checkMirror(task, key, v string) {
+	host := mirrorHost(v)
+	if host == "" {
+		l.add("mirror_not_allowed", task,
+			fmt.Sprintf("unparseable repo override %q in %s", v, key), true)
+		return
+	}
+	if !l.mirrors[host] {
+		l.add("mirror_not_allowed", task,
+			fmt.Sprintf("repo override %q (host %s) is not in mirrors_allow", v, host), true)
 	}
 }
 

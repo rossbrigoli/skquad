@@ -8,15 +8,17 @@
 ARG GO_VERSION=1.26.12
 
 FROM golang:${GO_VERSION}-alpine AS build
-WORKDIR /src
+WORKDIR /src/browser-proxy
 
-COPY shared/go.mod shared/go.sum ./shared/
-COPY browser-proxy/go.mod browser-proxy/go.sum ./browser-proxy/
-RUN cd browser-proxy && go mod download
+COPY shared/go.mod shared/go.sum /src/shared/
+COPY browser-proxy/go.mod browser-proxy/go.sum ./
+RUN go mod download
 
-COPY shared ./shared
-COPY browser-proxy ./browser-proxy
-RUN cd browser-proxy && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/browser-proxy ./cmd/browser-proxy
+COPY shared /src/shared
+COPY browser-proxy ./
+ENV CGO_ENABLED=0 GOOS=linux
+RUN go build -trimpath -ldflags="-s -w" \
+      -o /out/browser-proxy ./cmd/browser-proxy
 
 # Hardened minimal runtime (same distroless pattern as the tool gateway:
 # no shell, read-only rootfs enforced at the pod securityContext).
