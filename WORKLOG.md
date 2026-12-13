@@ -2727,6 +2727,19 @@ D
   - `helm lint` passes, and the chart check scripts pass.
   - `gosec -severity high` is clean.
 
+## 2026-12-14 03:22 ACDT — S-419: optional RuntimeClass for agent pods (Claude Code)
+
+- **Card:** S-419 (remediation plan item 2.6). Agent pods are hardened but share the node kernel; a kernel exploit from the `exec` tool reaches the node.
+- **Change:**
+  - Chart value `agent.runtimeClassName` (default `""`). When set, the chart renders `SKQUAD_AGENT_RUNTIME_CLASS` on the operator, and the operator sets `runtimeClassName` on every agent pod (the netpol-guard init container runs under it too).
+  - The chart helper `skquad.runtimeClassName` trims the value and fails the render on a non-DNS-1123 name. The operator validates it again at startup and exits 1 on a bad value.
+  - `BrowserConfig.Validate` now also rejects an invalid `browserService.perAgent.runtimeClassName` (S-375 wiring unchanged).
+- **Skew:** the default render is byte-identical to origin/main. Older operator images ignore the env. The k3s values set neither RuntimeClass, so nothing changes live until a RuntimeClass is installed and the value is set.
+- **Docs:** chart README values table; installation.md "Sandboxed agent runtime (optional)"; deployment-operator.md §9.1; security-threat-model.md (T16 and the shared-kernel residual risk); implementation-status.md.
+- **Commands:**
+  - operator `gofmt`, `go vet` and `go test ./...` pass (new runtime_class_test.go and main_test.go cases).
+  - `helm lint` passes; every chart check script passes, including the new `scripts/check_runtimeclass_template.sh` (25 assertions, with `BASE_REF=origin/main` byte-identical renders). Wired into the CI helm job.
+  - Internal-names gate and its 26 tests pass; docs freshness passes.
 D
 ## 2026-12-14 02:13 ACDT — S-416 UI v3: agent Settings and chat to the design canvas (Claude Code)
 
