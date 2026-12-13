@@ -12,7 +12,21 @@
 // y-axis values are absolutely positioned over the plot. The SVG keeps a
 // fixed pixel height so vertical viewBox units map 1:1 to CSS pixels.
 
-import { formatDayLabel, type ChartModel } from "../lib/usage";
+//
+// S-399: fills are theme tokens (var(--series-n)), so they are set through
+// `style` (a presentation attribute does not resolve var()). A hairline of
+// the card surface separates stacked segments. The legend carries each
+// series' window total as a visible label, the "Other" tooltip names the
+// series folded into it, and series with no usage are listed under the
+// chart so every series in scope is accounted for.
+
+import { formatDayLabel, type ChartModel, type ChartSegment } from "../lib/usage";
+
+function segmentTitle(day: string, segment: ChartSegment, formatValue: (n: number) => string): string {
+  const head = `${day} · ${segment.name}: ${formatValue(segment.value)}`;
+  if (!segment.parts) return head;
+  return [head, ...segment.parts.map((part) => `  ${part.name}: ${formatValue(part.value)}`)].join("\n");
+}
 
 const WIDTH = 760;
 // PAD_TOP/PAD_BOTTOM leave room for the HTML y-axis labels that sit just
@@ -38,7 +52,12 @@ export function BarChart({
   const yFor = (value: number) => PAD_TOP + plotH - (value / max) * plotH;
 
   if (!model.hasData) {
-    return <div className="chart-empty">No usage recorded in this window.</div>;
+    return (
+      <div className="chart-empty">
+        No usage recorded in this window.
+        {model.idle.length > 0 ? <span className="chart-idle">{model.idle.join(", ")}</span> : null}
+      </div>
+    );
   }
 
   return (
@@ -67,9 +86,12 @@ export function BarChart({
                     y={yFor(segment.offset + segment.value)}
                     width={barW}
                     height={Math.max(1, (segment.value / max) * plotH)}
-                    fill={segment.color}
+                    style={{ fill: segment.color }}
+                    stroke="var(--surface)"
+                    strokeWidth={1}
+                    vectorEffect="non-scaling-stroke"
                   >
-                    <title>{`${column.day} · ${segment.name}: ${formatValue(segment.value)}`}</title>
+                    <title>{segmentTitle(column.day, segment, formatValue)}</title>
                   </rect>
                 ))}
               </g>
@@ -93,12 +115,22 @@ export function BarChart({
       </div>
       <div className="chart-legend">
         {model.legend.map((entry) => (
-          <span key={`${entry.name}-${entry.color}`} className="chart-legend-item">
+          <span
+            key={`${entry.name}-${entry.color}`}
+            className="chart-legend-item"
+            title={entry.members ? entry.members.join(", ") : undefined}
+          >
             <span className="chart-swatch" style={{ background: entry.color }} />
             {entry.name}
+            <span className="chart-legend-total">{formatValue(entry.total)}</span>
           </span>
         ))}
       </div>
+      {model.idle.length > 0 ? (
+        <div className="chart-idle">
+          No usage in this window: {model.idle.join(", ")}
+        </div>
+      ) : null}
     </div>
   );
 }

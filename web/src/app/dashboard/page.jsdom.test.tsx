@@ -1,7 +1,7 @@
 // S-189: jsdom behaviour tests for the Dashboard page. Covers the
 // loading empty state, admin vs member tiles, the two sliding chart
-// toggles (series + metric), squad/provider/resource sections with
-// their empty states, and error notices for both API calls.
+// toggles (series + metric), squad/provider sections with their empty
+// states, and error notices for both API calls.
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +12,7 @@ const env = vi.hoisted(() => ({
   error: "",
   usageError: "",
   refresh: vi.fn(),
+  usagePaths: [] as string[],
 }));
 
 vi.mock("next/link", () => ({
@@ -43,6 +44,7 @@ vi.mock("../../lib/useApi", () => ({
     if (path === "/dashboard") {
       return { data: env.dashboard, loading: !env.dashboard && !env.error, error: env.error, refresh: env.refresh };
     }
+    env.usagePaths.push(path);
     return { data: env.usage, loading: false, error: env.usageError, refresh: env.refresh };
   },
 }));
@@ -108,6 +110,7 @@ const usagePayload = {
     },
   ],
   platform: { total_cost: 100, mtd_cost: 20, users: 7, agents: 12 },
+  range: { from: "2026-12-01", to: "2026-12-31", cost: 12.5 },
 };
 
 beforeEach(() => {
@@ -116,6 +119,7 @@ beforeEach(() => {
   env.error = "";
   env.usageError = "";
   env.refresh = vi.fn();
+  env.usagePaths = [];
 });
 
 describe("DashboardPage top-level states", () => {
@@ -142,21 +146,52 @@ describe("DashboardPage top-level states", () => {
 });
 
 describe("DashboardPage metric tiles", () => {
-  it("member sees owned tiles without platform extras", () => {
+  const tile = (label: string) => screen.getByText(label, { selector: ".metric-label" }).closest(".metric") as HTMLElement;
+
+  it("S-399: a member sees Squads, Agents and Cost, no Users", () => {
     render(<DashboardPage />);
-    expect(screen.getByText("owned + granted")).toBeInTheDocument();
-    expect(screen.queryByText("Platform total cost")).not.toBeInTheDocument();
-    // 2 agents total, 1 running, 1 error.
-    expect(screen.getByText("2 agents total")).toBeInTheDocument();
-    expect(screen.getByText("check the squads below")).toBeInTheDocument();
+    expect(screen.queryByText("Users", { selector: ".metric-label" })).not.toBeInTheDocument();
+    expect(tile("Squads")).toHaveTextContent("owned and shared with you");
+    // 2 agents: 1 running, 1 in error, so the card asks for attention.
+    const agents = tile("Agents");
+    expect(agents).toHaveTextContent("2");
+    expect(agents).toHaveTextContent("1 running");
+    expect(agents).toHaveTextContent("1 in error");
+    expect(agents).toHaveClass("attention");
+    expect(tile("Cost")).toHaveTextContent("USD 12.50");
+    expect(tile("Cost")).toHaveTextContent("1–31 Dec 2026 · your squads");
   });
 
-  it("admin sees platform-wide tiles", () => {
+  it("S-399: an admin also sees Users, and Cost covers the whole platform", () => {
     env.dashboard = adminDashboard;
     render(<DashboardPage />);
-    expect(screen.getByText("all squads (platform admin)")).toBeInTheDocument();
-    expect(screen.getByText("Platform MTD cost")).toBeInTheDocument();
-    expect(screen.getByText("Users")).toBeInTheDocument();
+    expect(tile("Users")).toHaveTextContent("7");
+    expect(tile("Squads")).toHaveTextContent("all squads");
+    expect(tile("Cost")).toHaveTextContent("whole platform");
+    expect(screen.queryByText("Platform MTD cost")).not.toBeInTheDocument();
+    expect(screen.queryByText("Total cost")).not.toBeInTheDocument();
+  });
+
+  it("S-399: the Cost range defaults to this month and drives the usage query", async () => {
+    const user = userEvent.setup();
+    render(<DashboardPage />);
+    expect(screen.getByLabelText("Cost range")).toHaveValue("this-month");
+    expect(env.usagePaths.at(-1)).toMatch(/^\/dashboard\/usage\?days=30&from=\d{4}-\d{2}-01&to=\d{4}-\d{2}-\d{2}$/);
+
+    await user.selectOptions(screen.getByLabelText("Cost range"), "custom");
+    const from = screen.getByLabelText("From");
+    const to = screen.getByLabelText("To");
+    await user.clear(from);
+    await user.type(from, "2026-11-01");
+    await user.clear(to);
+    await user.type(to, "2026-11-15");
+    expect(env.usagePaths.at(-1)).toBe("/dashboard/usage?days=30&from=2026-11-01&to=2026-11-15");
+
+    // A reversed range is flagged and not sent.
+    await user.clear(from);
+    await user.type(from, "2026-11-20");
+    expect(screen.getByText("Pick a start on or before the end.")).toBeInTheDocument();
+    expect(env.usagePaths.at(-1)).toBe("/dashboard/usage?days=30");
   });
 });
 
@@ -190,6 +225,8 @@ describe("DashboardPage sections", () => {
     const squadLink = screen.getByRole("link", { name: "Alpha" });
     expect(squadLink).toHaveAttribute("href", "/squads/sq1");
     const block = squadLink.closest(".squad-block") as HTMLElement;
+    // S-399: the agent count sits next to the squad name.
+    expect(block.querySelector(".squad-block-header .page-count")).toHaveTextContent("2 agents");
     expect(block).toHaveTextContent("2 todo · 1 in progress");
     expect(block).toHaveTextContent("owner: Ross");
     // S-230 req 3: a running (busy) agent puts a running chip next to the name.
@@ -240,11 +277,10 @@ describe("DashboardPage sections", () => {
     expect(offlineTile).toHaveTextContent("no usage in the last 30 days");
   });
 
-  it("renders resource rows with type spacing", () => {
+  it("S-399: the Resources section is gone", () => {
     render(<DashboardPage />);
-    const row = screen.getByText("deploy-skill").closest(".entity-row") as HTMLElement;
-    expect(row).toHaveTextContent("deploy-skill");
-    expect(row.textContent).toContain("skill");
+    expect(screen.queryByText("deploy-skill")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Resources" })).not.toBeInTheDocument();
   });
 
   it("empty sections fall back to EmptyState", () => {
@@ -252,13 +288,20 @@ describe("DashboardPage sections", () => {
     render(<DashboardPage />);
     expect(screen.getByText("No squads yet")).toBeInTheDocument();
     expect(screen.getByText("No providers registered")).toBeInTheDocument();
-    expect(screen.getByText("No resources registered")).toBeInTheDocument();
   });
 
-  it("usage feed missing falls back to USD and zero MTD", () => {
+  it("S-399: an older control plane without range falls back to the month-to-date cost", () => {
+    env.usage = { ...usagePayload, range: undefined };
+    render(<DashboardPage />);
+    const cost = screen.getByText("Cost", { selector: ".metric-label" }).closest(".metric") as HTMLElement;
+    expect(cost.querySelector(".metric-value")).toHaveTextContent("USD 2.50");
+  });
+
+  it("usage feed missing shows a placeholder cost, never a wrong figure", () => {
     env.usage = null;
     render(<DashboardPage />);
-    expect(screen.getByText("MTD cost").closest(".metric")).toHaveTextContent("USD");
+    const cost = screen.getByText("Cost", { selector: ".metric-label" }).closest(".metric") as HTMLElement;
+    expect(cost.querySelector(".metric-value")).toHaveTextContent("—");
   });
 
   it("space key activates the sliding switch", async () => {
@@ -283,7 +326,10 @@ describe("DashboardPage sections", () => {
     expect(block).toHaveTextContent("0 todo");
     const tile = screen.getByText("Bare").closest(".provider-tile") as HTMLElement;
     expect(tile).toHaveTextContent("no usage in the last 30 days");
-    // No error agents → healthy sub-label.
-    expect(screen.getByText("all healthy")).toBeInTheDocument();
+    expect(block.querySelector(".page-count")).toHaveTextContent("0 agents");
+    // No error agents → the Agents card does not ask for attention.
+    const agents = screen.getByText("Agents", { selector: ".metric-label" }).closest(".metric") as HTMLElement;
+    expect(agents).not.toHaveClass("attention");
+    expect(agents).toHaveTextContent("0 in error");
   });
 });

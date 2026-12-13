@@ -14,6 +14,16 @@
 > Platform-admin surfaces live under **Settings** (AI Models / Resources /
 > Access); see §4.9 for the current shape.
 >
+> The dashboard (S-399) opens with four cards: Users (admins only), Squads,
+> Agents (with running and in-error counts) and Cost over a date range
+> (presets: this month, which is the default, last month, last 30 days, year
+> to date, or a custom range; the whole platform for admins). Daily usage
+> lists every squad or agent in scope: series with no usage in the window are
+> named under the chart, and past eight series the smallest fold into
+> "Other". Chart colours are the `--series-1..8` tokens, a palette checked for
+> colour-vision deficiency, muted in dark mode. Squad headings show the agent
+> count; the Resources section is gone (Settings → Resources lists them).
+>
 > The web app is a **SPA** (React / Next.js) — the primary interface for users.
 > It is optimised for **simplicity**: the onboarding path is a few clicks, and
 > the **Kanban board** is the centre of daily use.

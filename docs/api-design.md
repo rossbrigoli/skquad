@@ -225,6 +225,15 @@ never waterfalls per-squad calls.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/dashboard` | Squads (task counts, per-squad + per-agent cost, agent status), LLM provider liveness, resource overview |
+| `GET` | `/dashboard/usage?days=30&from=&to=` | Daily token and cost series per squad and per agent, provider/model rollup, admin `platform` block (users, agents, costs), and `range`: the cost over `from`–`to` (inclusive UTC days, at most 366; both absent = the current month) |
+| `GET` | `/costs/summary?days=30` | Cost Management: total, month-to-date and running cost, daily series by squad, agent, model and provider, the caller's budget |
+
+Usage series (S-399): both usage endpoints emit a series for **every** squad
+and agent in the caller's scope, and `/costs/summary` also for every model and
+provider in scope, zero-filled when there is no usage in the window. Models in
+scope are, for platform admins, every active registry model; for everyone else,
+the models (primary and fallback) bound to agents in scope. Providers are those
+models' providers.
 
 Scoping: platform admins get every squad (`"scope": "all"`); everyone else gets
 owned squads **plus** squads granted to them with the `read` action (same grant

@@ -548,6 +548,11 @@ func (s *Server) getCostSummary(w http.ResponseWriter, r *http.Request) {
 	for _, sq := range squads {
 		squadIDs = append(squadIDs, sq.ID)
 	}
+	scope, err := s.loadUsageScope(r.Context(), squads, isAdmin)
+	if err != nil {
+		writeStorageError(w, err)
+		return
+	}
 
 	payload := CostSummaryPayload{
 		Scope:      "personal",
@@ -565,6 +570,7 @@ func (s *Server) getCostSummary(w http.ResponseWriter, r *http.Request) {
 
 	// Empty allowlist for a non-admin means "nothing visible" — never
 	// fall through to the unfiltered query (mirrors getDashboardUsage).
+	var rows []domain.MeteringDailyRow
 	if len(squadIDs) > 0 || isAdmin {
 		var filter []string
 		if !isAdmin {
@@ -572,13 +578,13 @@ func (s *Server) getCostSummary(w http.ResponseWriter, r *http.Request) {
 		}
 		// All-time rows: total_cost needs the full history; the window
 		// and MTD cuts are taken client-side from the same aggregate.
-		rows, err := s.store.SumMeteringDaily(r.Context(), time.Time{}, filter)
+		rows, err = s.store.SumMeteringDaily(r.Context(), time.Time{}, filter)
 		if err != nil {
 			writeStorageError(w, err)
 			return
 		}
-		buildCostSummary(&payload, rows, windowStart, mtdDay)
 	}
+	buildCostSummary(&payload, rows, windowStart, mtdDay, scope)
 	payload.RunningCost = payload.MTDCost
 
 	budgetView, err := s.buildUserBudgetStatus(r, u, mtdStart)
@@ -595,11 +601,17 @@ func (s *Server) getCostSummary(w http.ResponseWriter, r *http.Request) {
 
 // buildCostSummary folds daily metering rows into the grouped daily
 // series and the total/MTD scalars.
-func buildCostSummary(payload *CostSummaryPayload, rows []domain.MeteringDailyRow, windowStart, mtdDay string) {
+func buildCostSummary(payload *CostSummaryPayload, rows []domain.MeteringDailyRow, windowStart, mtdDay string, scope usageScope) {
 	squadAcc := map[string]*usageSeriesAcc{}
 	agentAcc := map[string]*usageSeriesAcc{}
 	modelAcc := map[string]*usageSeriesAcc{}
 	provAcc := map[string]*usageSeriesAcc{}
+	// S-399: every squad, agent, model and provider in scope gets a
+	// series, zero-filled, so the charts and legends list all of them.
+	seedSquadSeries(squadAcc, scope)
+	seedAgentSeries(agentAcc, scope)
+	seedModelSeries(modelAcc, scope)
+	seedProviderSeries(provAcc, scope)
 
 	for _, row := range rows {
 		if row.Currency != "" {

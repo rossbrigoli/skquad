@@ -2398,3 +2398,26 @@
 - **Commands:** `go build ./...`; `go test ./internal/httpapi -run TestPromptRevisions`; `npx tsc --noEmit`; `npx vitest run` (136 files, 1925 tests). Local `next dev` against the k3s test cluster as admin: Sherlock's Settings in dark and light, anchor jumps, the dirty save bar.
 - **Result:** Settings reads as seven labelled sections; the GUIDs (model binding, revision saver, hash) are gone.
 - **Next:** S-399 dashboard.
+
+## 2026-12-14 04:20 ACDT — S-399 UI v3 dashboard and cost data (Claude Code)
+
+- **Objective:** dashboard metric cards (Users, Squads, Agents, Cost with a date range), every agent in Daily usage, squad agent counts, no Resources section, muted dark chart colours.
+- **Root cause of "5 of 12 agents":** `/dashboard/usage` and `/costs/summary` built series only from metering rows, so anything with no usage in the window had no series.
+- **Files changed:**
+  - Control plane:
+    - `internal/httpapi/usage_scope.go`, new: `loadUsageScope` lists the squads, agents, models and providers in the caller's scope and seeds a zero-filled series for each. It also holds the Cost range parsing (`?from=&to=`; both absent = this month; at most 366 days).
+    - `dashboard.go`: seeds squads and agents. `range` holds the cost over the range, from one metering query that covers both the window and the range.
+    - `budgets.go`: `/costs/summary` also seeds models and providers.
+  - Web:
+    - `lib/usage.ts`: the chart model takes colours from `--series-1..8` tokens. The legend carries totals; series with no usage are listed as idle; past 8 series the smallest fold into "Other", whose tooltip names each.
+    - `components/BarChart.tsx`: renders the above, with a surface hairline between segments.
+    - `MetricTile`: action and children slots.
+    - `lib/dashboard.ts`: range presets and formatting; `resourceChip` removed.
+    - `app/dashboard/page.tsx`: the new cards and the Cost range. Agent counts appear on squad headings; Resources is removed. Against an older control plane, "This month" falls back to the month-to-date figure.
+    - `globals.css`: validated palette for light, and for dark at 80% chroma on our dark surface. Every check of the dataviz palette validator passes, and both themes are covered.
+  - Docs: `api-design.md` (both usage endpoints, the seeding rule, the range); `web-app-ux.md` (dashboard).
+- **Commands:**
+  - `go build ./...`; `go vet`; `go test ./internal/httpapi` (new tests: idle squads and agents listed, cost range default, custom and invalid ranges, idle models and providers for admins, bound-model scope for members).
+  - `npx tsc --noEmit`; `npx vitest run` (136 files, 1933 tests).
+  - Local `next dev` against the k3s test cluster in dark and light. That cluster still runs the old control plane: the cards, colours and fallback are visible; the agent seeding takes effect once deployed.
+- **Next:** S-400 cost management.
