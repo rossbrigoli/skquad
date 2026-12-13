@@ -122,7 +122,6 @@ function tile(label: string): HTMLElement {
 describe("SquadCockpitPage metrics", () => {
   it("derives agent, WIP and done counts from the loaded data", () => {
     render(<SquadCockpitPage />);
-    expect(screen.getByRole("heading", { name: "Alpha Squad" })).toBeInTheDocument();
     // Agents tile: 3 total, 1 busy, 1 idle, 1 error suffix.
     const agentsTile = tile("Agents");
     expect(agentsTile).toHaveTextContent("3");
@@ -243,14 +242,10 @@ describe("SquadCockpitPage (S-304: no delete affordance on Overview)", () => {
 });
 
 describe("SquadCockpitPage layout (S-243)", () => {
-  it("has no delete button in the top header", () => {
+  it("has no delete button on the page (it lives in Settings)", () => {
+    // S-416: the squad name and tabs come from AppShell's squad header.
     const { container } = render(<SquadCockpitPage />);
-    const head = screen.getByRole("heading", { name: "Alpha Squad" }).closest(".section-head");
-    expect(head).toBeTruthy();
-    expect(head?.querySelector("button")).toBeNull();
-    // No danger button anywhere inside the header block.
-    expect(head?.querySelector(".btn-danger")).toBeNull();
-    expect(container.querySelector(".section-head .btn-danger")).toBeNull();
+    expect(container.querySelector(".btn-danger")).toBeNull();
   });
 
   it("+ New agent matches the larger list-page button size (no btn-sm)", () => {

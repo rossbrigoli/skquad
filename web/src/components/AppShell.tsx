@@ -11,7 +11,7 @@ import type { Agent, Squad, Task } from "../lib/api";
 import { ThemeToggle } from "./ThemeToggle";
 import { NotificationBell } from "./NotificationBell";
 import { UserMenu } from "./UserMenu";
-import { IconAbout, IconAgents, IconAudit, IconCosts, IconDashboard, IconInbox, IconSettings, IconSquads } from "./icons";
+import { IconAgents, IconAudit, IconCosts, IconDashboard, IconInbox, IconSettings, IconSquads } from "./icons";
 import { agentIdFromPath, breadcrumbsForPath, taskIdFromPath } from "../lib/breadcrumbs";
 import { formatTaskRef } from "../lib/taskRef";
 import { buildInfo, versionLabel } from "../lib/buildInfo";
@@ -30,15 +30,16 @@ const headNav = [
 ];
 const tailNav = [
   // S-224: "Costs" → "Cost Management" (tabbed cost + budget surface).
-  { href: "/costs", label: "Cost Management", Icon: IconCosts },
+  // S-416: sentence case, as the Sidebar board has it. About moved into
+  // the user menu (the board's rail ends at Settings).
+  { href: "/costs", label: "Cost management", Icon: IconCosts },
   { href: "/settings", label: "Settings", Icon: IconSettings },
-  { href: "/about", label: "About", Icon: IconAbout },
 ];
 
 // TG-9 slice C: platform admins get the Audit & Metering drill-down in
 // the rail (mirrors the backend: GET /audit is admin-only). Squad owners
 // reach the same page squad-scoped via direct link / squad pages.
-const AUDIT_NAV_ITEM = { href: "/audit", label: "Audit & Metering", Icon: IconAudit };
+const AUDIT_NAV_ITEM = { href: "/audit", label: "Audit & metering", Icon: IconAudit };
 
 export function tailNavForRole(role: string | undefined | null) {
   return role === "platform_admin"
@@ -115,8 +116,8 @@ function PrimaryRail({
           <Image src="/skquad-logo-64.png" width={42} height={42} alt="" className="rail-brand-logo" priority />
           skquad
         </Link>
-        {/* S-141: the UI's own release version, baked in at build time and
-            shown directly under the wordmark. */}
+        {/* S-141: the UI's own release version, baked in at build time.
+            S-416: on the wordmark's line, at its right end (Sidebar board). */}
         <span
           className="rail-brand-version"
           title={`Skquad UI ${buildInfo.version} \u00b7 commit ${buildInfo.shortCommit}`}
@@ -174,6 +175,7 @@ export function AppShell({ children }: { readonly children: ReactNode }) {
   // human names from data AppShell already loads; task pages fall back to
   // a generic "Task" label (task data lives deeper in the page).
   const squadHint = findNameById(squads.data, squadContextId);
+  const squadMission = (squads.data ?? []).find((x) => x.id === squadContextId)?.mission || undefined;
   const agentHint = findNameById(squadAgents.data, agentId);
   // S-184: on task detail routes, load the task so the crumb can show the
   // short "T-<n>" ref instead of the old 404-ing "Tasks" segment.
@@ -209,10 +211,15 @@ export function AppShell({ children }: { readonly children: ReactNode }) {
       <PrimaryRail pathname={pathname} user={user} logout={logout} inboxBadge={inboxBadge} />
       <div className="content-col">
         <TopBar crumbs={breadcrumbs} />
-        {/* S-167: squad section tabs replace the secondary rail. Hidden
-            on the agent detail screen, which owns its own tabs (S-169). */}
-        {squadContextId && !agentId ? <SquadTabs squadId={squadContextId} /> : null}
-        <main className="content">{children}</main>
+        <main className="content">
+          {/* S-167: squad section tabs replace the secondary rail. Hidden
+              on the agent detail screen, which owns its own tabs (S-169).
+              S-416: inside the content column, under the squad header. */}
+          {squadContextId && !agentId ? (
+            <SquadTabs squadId={squadContextId} name={squadHint} subtitle={squadMission} />
+          ) : null}
+          {children}
+        </main>
       </div>
     </div>
   );

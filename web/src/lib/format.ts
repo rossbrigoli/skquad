@@ -46,8 +46,12 @@ export function formatMoney(amount: number, currency = "USD"): string {
 // (S-218). Dashboard top stat tiles use this so wide values like
 // "USD 26.0276" stop wrapping their boxes; the four-decimal formatMoney
 // stays for screens where sub-cent precision matters.
+// S-416: dollars read as "$1,234.50", as on the design canvas; other
+// currencies keep their code ("EUR 1,234.50").
 export function formatMoneyCents(amount: number, currency = "USD"): string {
-  return `${currency} ${amount.toFixed(2)}`;
+  const digits = Math.abs(amount).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const sign = amount < 0 && digits !== "0.00" ? "-" : "";
+  return currency === "USD" ? `${sign}$${digits}` : `${sign}${currency} ${digits}`;
 }
 
 function normalizedCurrency(currency?: string): string {

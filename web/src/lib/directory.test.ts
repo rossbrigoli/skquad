@@ -85,8 +85,8 @@ describe("monthToDateCost and costCaption", () => {
   });
 
   it("captions the figure with the month", () => {
-    expect(costCaption("2026-12-01")).toBe("Cost, Dec");
-    expect(costCaption("2027-01-01")).toBe("Cost, Jan");
+    expect(costCaption("2026-12-01")).toBe("Dec");
+    expect(costCaption("2027-01-01")).toBe("Jan");
     expect(costCaption(undefined)).toBe("Cost");
     expect(costCaption("garbage")).toBe("Cost");
   });

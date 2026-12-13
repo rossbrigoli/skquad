@@ -11,6 +11,11 @@ const env = vi.hoisted(() => ({
   api: {} as Record<string, { data?: unknown; loading?: boolean; error?: string }>,
   paths: [] as string[],
   refreshed: [] as string[],
+  pushed: [] as string[],
+}));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: (href: string) => env.pushed.push(href) }),
 }));
 
 vi.mock("next/link", () => ({
@@ -43,6 +48,7 @@ vi.mock("../../../components/RestResourcePanel", () => ({ RestResourceModal: fak
 vi.mock("../../../components/GitResourcePanel", () => ({ GitResourceModal: fakeModal("git-modal") }));
 vi.mock("../../../components/SshResourcePanel", () => ({ SshResourceModal: fakeModal("ssh-modal") }));
 vi.mock("../../../components/ResourceRegistryPanel", () => ({ ResourceModal: fakeModal("generic-modal") }));
+vi.mock("../../../components/McpServerModal", () => ({ McpServerModal: fakeModal("mcp-modal") }));
 
 vi.mock("../../../lib/auth", () => ({
   useAuth: () => ({ token: "tok", mode: "dev", authed: true, user: { id: "u1", role: env.role } }),
@@ -64,6 +70,7 @@ vi.mock("../../../lib/useApi", () => ({
 import ResourcesPage from "./page";
 
 beforeEach(() => {
+  env.pushed = [];
   env.role = "platform_admin";
   env.paths = [];
   env.refreshed = [];
@@ -142,8 +149,8 @@ describe("Resources page (admin)", () => {
     const mcp = screen.getByRole("region", { name: /^MCP servers/ });
     expect(within(mcp).getByText("1 to review")).toBeInTheDocument();
     expect(within(mcp).getByRole("link", { name: "Review k8s-mcp tools" })).toHaveAttribute("href", "/settings/resources/mcp/m1");
-    // MCP servers are registered through the API: no Add, no Edit, no Delete.
-    expect(within(mcp).queryByRole("button")).not.toBeInTheDocument();
+    // MCP servers are added here and changed on their own page: no Edit, no Delete.
+    expect(within(mcp).getAllByRole("button").map((b) => b.textContent)).toEqual(["Add MCP server"]);
     const ssh = screen.getByRole("region", { name: "SSH hosts" });
     expect(ssh).toHaveTextContent("None yet. Governed shell access through the terminal service.");
   });
@@ -165,6 +172,28 @@ describe("Resources page (admin)", () => {
 
     await user.click(screen.getByRole("button", { name: "Add skill" }));
     expect(screen.getByTestId("generic-modal")).toHaveAttribute("data-type", "skills");
+  });
+
+  it("keeps the Settings tab bar, with Resources selected", async () => {
+    const user = userEvent.setup();
+    render(<ResourcesPage />);
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Resources" })).toHaveAttribute("aria-current", "page");
+    await user.click(screen.getByRole("button", { name: "Resources" }));
+    expect(env.pushed).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Access" }));
+    await user.click(screen.getByRole("button", { name: "Notifications" }));
+    expect(env.pushed).toEqual(["/settings?tab=access", "/settings?tab=notifications"]);
+  });
+
+  it("adds an MCP server with its own dialog, then refreshes the MCP list", async () => {
+    const user = userEvent.setup();
+    render(<ResourcesPage />);
+    await user.click(screen.getByRole("button", { name: "Add MCP server" }));
+    expect(screen.getByTestId("mcp-modal")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(env.refreshed).toContain("/registry/mcp");
+    expect(screen.queryByTestId("mcp-modal")).not.toBeInTheDocument();
   });
 });
 

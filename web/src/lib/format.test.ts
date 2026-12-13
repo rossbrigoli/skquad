@@ -115,23 +115,30 @@ describe("formatMoney", () => {
 
 describe("formatMoneyCents", () => {
   it("rounds to the nearest cent (S-218)", () => {
-    expect(formatMoneyCents(26.0276)).toBe("USD 26.03");
-    expect(formatMoneyCents(26.0274)).toBe("USD 26.03");
-    expect(formatMoneyCents(26.0234)).toBe("USD 26.02");
+    expect(formatMoneyCents(26.0276)).toBe("$26.03");
+    expect(formatMoneyCents(26.0274)).toBe("$26.03");
+    expect(formatMoneyCents(26.0234)).toBe("$26.02");
   });
 
   it("always shows exactly two decimals", () => {
-    expect(formatMoneyCents(0)).toBe("USD 0.00");
-    expect(formatMoneyCents(7)).toBe("USD 7.00");
-    expect(formatMoneyCents(0.5)).toBe("USD 0.50");
+    expect(formatMoneyCents(0)).toBe("$0.00");
+    expect(formatMoneyCents(7)).toBe("$7.00");
+    expect(formatMoneyCents(0.5)).toBe("$0.50");
+  });
+
+  it("S-416: dollars carry a $ sign and thousands separators", () => {
+    expect(formatMoneyCents(1234.5)).toBe("$1,234.50");
+    expect(formatMoneyCents(-3.2)).toBe("-$3.20");
+    expect(formatMoneyCents(-0.001)).toBe("$0.00");
   });
 
   it("honours an explicit currency", () => {
     expect(formatMoneyCents(1.239, "EUR")).toBe("EUR 1.24");
+    expect(formatMoneyCents(1234.5, "EUR")).toBe("EUR 1,234.50");
   });
 
   it("collapses tiny amounts to zero cents rather than significant digits", () => {
-    expect(formatMoneyCents(0.00000903)).toBe("USD 0.00");
+    expect(formatMoneyCents(0.00000903)).toBe("$0.00");
   });
 });
 

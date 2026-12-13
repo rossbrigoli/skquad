@@ -13,6 +13,8 @@ import { AppShell } from "../../../components/AppShell";
 import { AuthGate } from "../../../components/AuthGate";
 import { DeleteResourceButton } from "../../../components/DeleteResourceButton";
 import { GitResourceModal } from "../../../components/GitResourcePanel";
+import { McpServerModal } from "../../../components/McpServerModal";
+import { SettingsTabs } from "../../../components/SettingsTabs";
 import { ResourceModal } from "../../../components/ResourceRegistryPanel";
 import { RestResourceModal } from "../../../components/RestResourcePanel";
 import { SshResourceModal } from "../../../components/SshResourcePanel";
@@ -289,6 +291,9 @@ function EditorModal({
       return <GitResourceModal resource={resource} onClose={onClose} onSaved={onSaved} />;
     case "ssh":
       return <SshResourceModal resource={resource} onClose={onClose} onSaved={onSaved} />;
+    case "mcp":
+      // Add only: an MCP server is changed on its own page.
+      return <McpServerModal onClose={onClose} onSaved={onSaved} />;
     case "generic":
       return <ResourceModal resourceType={section.key} resource={resource} onClose={onClose} onSaved={onSaved} />;
     default:
@@ -362,8 +367,10 @@ export default function ResourcesPage() {
   return (
     <AuthGate>
       <AppShell>
-        <h1 className="page-title">Resources</h1>
-        <p className="page-subtitle">Everything agents can be granted access to.</p>
+        {/* S-416: the Settings title and tab bar stay on this page
+            (SettingsResources board), so the other tabs are one click away. */}
+        <h1 className="page-title">Settings</h1>
+        <SettingsTabs activeTab="resources" isAdmin={isAdmin} />
         {!isAdmin ? (
           <div className="notice" style={{ marginBottom: "var(--space-4)" }}>
             You are signed in as <strong>{user?.role ?? "user"}</strong>. Registering or changing resources requires the{" "}

@@ -3,6 +3,11 @@
 // full names. Cell shade is one hue from light to dark (a sequential scale,
 // square-root buckets) and every non-empty cell also prints its count, so
 // colour never carries the number alone.
+//
+// S-416 (Costs board): neutral ink shades, names only on both axes (the
+// squad and the resource type are in each name's tooltip and in the table
+// below), and the section's description explains the shading in place of a
+// scale strip.
 
 import { heatLevel, type ResourceHeatmap as HeatmapModel } from "../lib/resourceMetering";
 
@@ -18,9 +23,8 @@ export function ResourceHeatmap({ heat, windowLabel }: { readonly heat: HeatmapM
                 Agent
               </th>
               {heat.resources.map((r) => (
-                <th key={r.id} scope="col" className="heatmap-col">
-                  <span className="heatmap-name">{r.name}</span>
-                  <span className="heatmap-detail">{r.detail}</span>
+                <th key={r.id} scope="col" className="heatmap-col" title={r.detail ? `${r.name} · ${r.detail}` : undefined}>
+                  {r.name}
                 </th>
               ))}
             </tr>
@@ -28,9 +32,8 @@ export function ResourceHeatmap({ heat, windowLabel }: { readonly heat: HeatmapM
           <tbody>
             {heat.agents.map((a) => (
               <tr key={a.id || "none"}>
-                <th scope="row" className="heatmap-row">
-                  <span className="heatmap-name">{a.name}</span>
-                  {a.detail ? <span className="heatmap-detail">{a.detail}</span> : null}
+                <th scope="row" className="heatmap-row" title={a.detail ? `${a.name} · ${a.detail}` : undefined}>
+                  {a.name}
                 </th>
                 {heat.resources.map((r) => {
                   const value = heat.calls[a.id]?.[r.id] ?? 0;
@@ -49,13 +52,6 @@ export function ResourceHeatmap({ heat, windowLabel }: { readonly heat: HeatmapM
             ))}
           </tbody>
         </table>
-      </div>
-      <div className="heatmap-scale" aria-hidden="true">
-        <span>Fewer calls</span>
-        {[1, 2, 3, 4, 5].map((level) => (
-          <span key={level} className={`heatmap-swatch heat-${level}`} />
-        ))}
-        <span>More calls</span>
       </div>
     </div>
   );

@@ -151,11 +151,11 @@ export default function SquadBoardPage() {
   return (
     <AuthGate>
       <AppShell>
-        <div className="section-head">
-          <h1 className="page-title" style={{ margin: 0 }}>
-            Board
-          </h1>
-          <div style={{ display: "flex", gap: "var(--space-2)" }}>
+        {/* S-416: the squad header (name, tabs) comes from AppShell; the
+            board's own actions sit on the right above the columns. */}
+        <div className="section-head board-toolbar">
+          <h2 className="sr-only">Board</h2>
+          <div style={{ display: "flex", gap: "var(--space-2)", marginLeft: "auto" }}>
             <button type="button" className="btn btn-sm" onClick={() => setConfiguring(true)} disabled={!squad}>
               Configure columns
             </button>
