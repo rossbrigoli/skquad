@@ -10,7 +10,7 @@ function task(status: TaskStatus, id = "t"): Task {
 }
 
 describe("workInFlight (S-211)", () => {
-  it("Ross's example: 1 done + 2 blocked → 0 open, 2 blocked", () => {
+  it("reported case: 1 done + 2 blocked → 0 open, 2 blocked", () => {
     const tasks = [task("done", "d1"), task("blocked", "b1"), task("blocked", "b2")];
     expect(workInFlight(tasks)).toEqual({ open: 0, blocked: 2, done: 1 });
   });

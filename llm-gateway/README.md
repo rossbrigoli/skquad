@@ -10,15 +10,22 @@ permissions, and routes BYOM calls.
 ## Layout
 ```
 llm-gateway/
-├── config.yaml            # LiteLLM proxy bootstrap config
-├── skquad_litellm_callbacks.py
+├── config.yaml                  # LiteLLM proxy bootstrap config
+├── skquad_litellm_callbacks.py  # metering/failure callback + vision gate hook
+├── vision_gate.py               # S-200 image-part gate
+├── tests/
+├── Dockerfile
 └── pyproject.toml
 ```
 
 ## Current Implementation
 
-- Runs the LiteLLM proxy with a `model_list` supplied through Helm values or
-  this local bootstrap config.
+- Runs the LiteLLM proxy with `store_model_in_db: true`. The control plane
+  registers provider models at runtime through `/model/new` when an admin adds
+  them; a static `model_list` in Helm values or this bootstrap config is
+  optional.
+- Strips image content parts sent to models whose `supports_vision` is false
+  (`vision_gate.py`, S-200).
 - Enforces LiteLLM virtual-key authentication through `LITELLM_MASTER_KEY`.
 - Uses `DATABASE_URL` so LiteLLM can persist generated virtual keys and spend
   state. The Helm chart targets a separate `litellm` Postgres schema when it
@@ -33,8 +40,9 @@ llm-gateway/
   mounted Kubernetes Secrets referenced from `model_list` entries.
 
 The Skquad control plane provisions agent virtual keys by calling LiteLLM
-`/key/generate` with the active model aliases from the agent's granted
-`llm_provider` resources. The raw virtual key is written only to the generated
+`/key/generate` with the agent's bound models (primary plus optional fallback,
+ADR-0010) as the allow-list and the ADR-0010 D7 retry/fallback policy as
+per-key `router_settings`. The raw virtual key is written only to the generated
 agent Secret; Postgres stores the Secret ref, not the key value.
 
 The proxy loads `skquad_litellm_callbacks.proxy_handler_instance` as a LiteLLM
@@ -43,4 +51,7 @@ internal `/api/v1/gateway/metering` endpoint; failed calls post an audit-only
 event. The callback includes agent, squad, and task metadata supplied by the
 runtime and authenticates with `SKQUAD_GATEWAY_CALLBACK_TOKEN`.
 
-Automatic key updates when grants change are still a follow-up slice.
+The control plane keeps each virtual key in step with the agent's model
+binding (ADR-0010 D5). When the binding changes, a provider is deprecated or an
+admin runs reconcile, it rewrites the key's model allow-list and router
+settings with `/key/update`, or revokes or provisions the key.

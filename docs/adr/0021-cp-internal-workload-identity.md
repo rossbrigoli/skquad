@@ -1,11 +1,11 @@
 # ADR-0021: Internal Control-Plane API Uses Workload Identity, Not Network Topology
 
-- **Status:** Accepted (architecture review: Sherlock, 2026-12-12).
+- **Status:** Accepted (architecture review, 2026-12-12).
   Implemented: release N (N-a, N-b) and release N+1 (S-359). The N+1 gate
   was changed from a 7-day soak to a live check (Ross, 2026-12-13; see
   [Implementation notes: release N+1](#implementation-notes-release-n1-s-359)).
 - **Date:** 2026-12-12
-- **Deciders:** Ross, Sherlock, Claude Code
+- **Deciders:** Ross, the reviewer, Claude Code
 - **Implements:** card S-359 (finding 0.1 of the 2026-12-12 repository review)
 - **Reverses:** the TG-1 / TG-8 slice C1 decision that `/internal/v1` needs no
   app-layer authentication because "cluster NetworkPolicy enforces
@@ -347,7 +347,7 @@ check shows the gateway's calls succeed on `:8081` and
 `internal_legacy_requests_total` has not increased.** Chart/image skew
 still applies (see the N+1 notes).
 
-Suggested rule for k3s-cluster `prometheus-rules-skquad` (owned by the
+Suggested rule for the cluster's `prometheus-rules-skquad` (owned by the
 cluster side). The two legacy-route alerts proposed for the soak are
 obsolete: N+1 removed `internal_legacy_requests_total`.
 
@@ -441,8 +441,8 @@ N+1 removes everything that existed only for the cut-over.
 
 ## References
 
-- Design and evidence: card S-359; the full design note was reviewed by
-  Sherlock on 2026-12-12.
+- Design and evidence: card S-359; the full design note was reviewed on
+  2026-12-12.
 - [`docs/security-threat-model.md`](../security-threat-model.md) T14.
 - [`docs/tool-gateway.md`](../tool-gateway.md) §5 (internal policy API).
 - ADR-0013 (tool gateway), ADR-0015 (three-party grants), ADR-0019

@@ -3,7 +3,7 @@
 // Owner-authenticated bulk write into agent_memory. Until now the only
 // write path was agent task-completion (persist_memory, pending_review
 // trust); this lets an agent owner migrate curated memory (e.g. a
-// curated OpenClaw MEMORY.md) directly, as trusted_user / migrated /
+// curated MEMORY.md exported from another agent tool) directly, as trusted_user / migrated /
 // approved rows.
 //
 // Contract:

@@ -2,9 +2,10 @@ name: Go drift weekly (S-266)
 
 # Weekly proactive check that the skquad self-hosted runner's pre-seeded Go
 # still matches the app runtime (.go-version). On drift, ping the K-45 card
-# (k3s-cluster board) so Groot refreshes the runner image before it bites a
-# release. Reuses the existing KANBUNNY_TOKEN secret (same one the SonarQube
-# severity gate files cards with) — no new secrets.
+# (cluster task board) so the SRE refreshes the runner image before it bites a
+# release. Reuses the task-board token secret and URL variable the SonarQube
+# severity gate files cards with; the card id is the repository variable
+# REFRESH_CARD_ID. No new secrets.
 
 on:
   schedule:
@@ -22,15 +23,15 @@ jobs:
     runs-on: [self-hosted, skquad]
     timeout-minutes: 10
     env:
-      KANBUNNY_URL: http://kanbunny.kanbunny.svc.cluster.local:3500
+      KANBUNNY_URL: ${{ vars.KANBUNNY_URL }}
       KANBUNNY_TOKEN: ${{ secrets.KANBUNNY_TOKEN }}
-      GROOT_CARD_ID: 4a0735e9-effc-49b2-b58f-6ca2c60cadbd # K-45, k3s-cluster board
+      REFRESH_CARD_ID: ${{ vars.REFRESH_CARD_ID }} # runner-image refresh card (K-45)
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - uses: actions/checkout@v7
       - name: Drift check (runner pre-seeded Go vs .go-version)
         run: python3 scripts/go-version-sync.py runner-drift
-      - name: Ping Groot's K-45 card on drift
+      - name: Ping the runner-image refresh card (K-45) on drift
         if: failure() && env.KANBUNNY_TOKEN != ''
         run: |
           python3 - <<'PY'
@@ -45,7 +46,7 @@ jobs:
           }).encode()
           req = urllib.request.Request(
               f"{os.environ['KANBUNNY_URL'].rstrip('/')}/api/cards/"
-              f"{os.environ['GROOT_CARD_ID']}/comments",
+              f"{os.environ['REFRESH_CARD_ID']}/comments",
               data=body, method="POST",
               headers={
                   "Authorization": f"Bearer {os.environ['KANBUNNY_TOKEN']}",
@@ -53,5 +54,5 @@ jobs:
               },
           )
           with urllib.request.urlopen(req, timeout=15) as resp:
-              print(f"kanbunny ping status {resp.status}")
+              print(f"task board ping status {resp.status}")
           PY

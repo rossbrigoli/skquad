@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (v1 scope)
 - **Date:** 2026-09-22
-- **Deciders:** Ross, Sherlock
+- **Deciders:** Ross
 
 ## Context
 

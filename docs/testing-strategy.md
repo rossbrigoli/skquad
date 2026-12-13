@@ -41,7 +41,7 @@ Use component suites when editing one area:
 (cd operator && go vet ./... && go test ./...)
 (cd agent-runtime && python3 -m unittest discover -s tests)
 (cd web && npm run lint && NEXT_TELEMETRY_DISABLED=1 npm run build)
-# The chart requires the gateway<->CP internal token (any value renders) and
+# The chart requires the CP->gateway internal token (any value renders) and
 # an explicit apiServer.authMode (S-361).
 helm lint charts/skquad --set toolGateway.internalToken=dummy --set apiServer.authMode=oidc
 helm template skquad charts/skquad --namespace skquad-system --include-crds --set toolGateway.internalToken=dummy --set apiServer.authMode=oidc >/dev/null
@@ -62,7 +62,7 @@ fast PR gate:
 For lab verification, export the lab kubeconfig first:
 
 ```bash
-export KUBECONFIG=$HOME/projects/k3s-cluster/kubeconfig
+export KUBECONFIG=/path/to/your/cluster/kubeconfig
 helm template skquad charts/skquad --namespace skquad-system --include-crds \
   --set toolGateway.internalToken=dummy --set apiServer.authMode=oidc \
   | kubectl apply --dry-run=server -f -

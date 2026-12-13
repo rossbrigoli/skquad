@@ -287,9 +287,9 @@ toolGateway:
         app.kubernetes.io/component: api-server
       port: 8080
     - name: other-namespace
-      namespace: kanbunny
+      namespace: task-board
       podSelector:
-        app: kanbunny
+        app: task-board
       port: 3500
 k8sMcp:
   enabled: true
