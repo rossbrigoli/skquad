@@ -271,7 +271,10 @@ objects only:
   - Driver clients still never use `cpclient`.
 - **Chart (additive):**
   - A gateway ServiceAccount (`automountServiceAccountToken: false`, no
-    RBAC), and the gateway switches from `default` to it.
+    RBAC). The gateway Deployment's `serviceAccountName` changes from
+    `default` to it in N-a, so the gateway pods roll once. Nothing else
+    used the gateway's `default` token: it was never mounted and carries
+    no RBAC.
   - A projected `cp-token` volume (audience = the CP's, 600s) mounted
     read-only but not used yet.
   - Service `<api>-internal` (8081 → `internal`).
@@ -310,12 +313,17 @@ objects only:
   egress policy moves to 8081.
 - The legacy routes stay until N+1.
 - Gateway readiness: with workload identity, a CP answer that refuses the
-  gateway's identity (401 `workload_token_*`, 403
-  `workload_not_authorized`, 503 `internal_auth_unavailable` or
-  `internal_auth_unconfigured`) does not count as "CP reachable". A
-  misconfigured cut-over (TokenReview RBAC missing, audience mismatch, SA
-  not mapped, CP without TokenReview) therefore keeps the new gateway
-  pods NotReady, and the rollout stalls with the old pods serving.
+  gateway's identity for a configuration reason (401 `workload_token_*`,
+  403 `workload_not_authorized`, 503 `internal_auth_unconfigured`) does
+  not count as "CP reachable". A misconfigured cut-over (TokenReview RBAC
+  missing, audience mismatch, SA not mapped, CP without TokenReview)
+  therefore keeps the new gateway pods NotReady, and the rollout stalls
+  with the old pods serving. A transient refusal (503
+  `internal_auth_unavailable`: TokenReview failed, timed out or was rate
+  limited) leaves readiness as it was. A pod the CP has already accepted
+  stays in the Service, so a short kube-apiserver outage does not empty
+  it, and a new pod that was never accepted stays NotReady. The calls
+  themselves still fail closed.
 - Rollback during the soak: set `toolGateway.controlPlaneIdentity.enabled:
   false` (the legacy path is still fully served). That rolls back only
   the gateway. Rolling the **api-server image** back below release N

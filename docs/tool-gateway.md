@@ -271,12 +271,16 @@ explicitly granted object — never an implicit hole.
       only one of them, an invalid URL, or an empty or unreadable token
       file fails startup.
     - Readiness: with workload identity, a CP answer that refuses the
-      gateway's identity (401 `workload_token_missing` or
-      `workload_token_invalid`, 403 `workload_not_authorized`, 503
-      `internal_auth_unavailable` or `internal_auth_unconfigured`) does
+      gateway's identity for a configuration reason (401
+      `workload_token_missing` or `workload_token_invalid`, 403
+      `workload_not_authorized`, 503 `internal_auth_unconfigured`) does
       not count as "CP reachable", so `/readyz` stays 503. A broken
-      cut-over cannot replace working gateway pods. Every other HTTP
-      answer still counts as reachable.
+      cut-over cannot replace working gateway pods. A transient refusal
+      (503 `internal_auth_unavailable`) leaves readiness unchanged: an
+      accepted pod stays Ready through a short kube-apiserver outage, and
+      a new pod stays NotReady until the CP has accepted it once. The
+      call still fails closed. Every other HTTP answer still counts as
+      reachable.
     - The chart switches the gateway over in a second step (N-b), after
       images with release N are live. Rolling the gateway back is
       `controlPlaneIdentity.enabled: false`, because the legacy routes are

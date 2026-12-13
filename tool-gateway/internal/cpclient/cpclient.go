@@ -124,31 +124,47 @@ type Endpoint struct {
 	WorkloadIdentity bool
 }
 
+// IdentityRejection classifies a CP response from the internal listener
+// that refuses the caller's workload identity.
+type IdentityRejection int
+
+const (
+	// NotRejected: the CP accepted the identity (or this is the legacy
+	// listener), whatever the status.
+	NotRejected IdentityRejection = iota
+	// RejectedConfig: a configuration error that will not fix itself: no
+	// or an invalid projected token (401), a ServiceAccount without the
+	// gateway role (403), or TokenReview not configured on the CP (503
+	// internal_auth_unconfigured).
+	RejectedConfig
+	// RejectedTransient: the CP could not check the identity right now
+	// (503 internal_auth_unavailable: TokenReview failed, timed out or was
+	// rate limited). The identity may well be valid.
+	RejectedTransient
+)
+
 // identityRejectionCodes are the error codes the CP's internal listener
 // answers when it refuses the caller's workload identity
 // (control-plane internal/httpapi/workload_auth.go), by status.
-var identityRejectionCodes = map[int]map[string]bool{
-	http.StatusUnauthorized:       {"workload_token_missing": true, "workload_token_invalid": true},
-	http.StatusForbidden:          {"workload_not_authorized": true},
-	http.StatusServiceUnavailable: {"internal_auth_unavailable": true, "internal_auth_unconfigured": true},
+var identityRejectionCodes = map[int]map[string]IdentityRejection{
+	http.StatusUnauthorized:       {"workload_token_missing": RejectedConfig, "workload_token_invalid": RejectedConfig},
+	http.StatusForbidden:          {"workload_not_authorized": RejectedConfig},
+	http.StatusServiceUnavailable: {"internal_auth_unavailable": RejectedTransient, "internal_auth_unconfigured": RejectedConfig},
 }
 
 // maxErrorBodyBytes bounds how much of a non-200 CP body is read to find
 // its error code.
 const maxErrorBodyBytes = 4 << 10
 
-// IsIdentityRejection reports whether a CP response is the internal
-// listener refusing the gateway's workload identity: no or an invalid
-// projected token (401), a ServiceAccount without the gateway role
-// (403), or TokenReview unavailable or unconfigured on the CP (503).
-// Such a CP answered but cannot serve the gateway, so the readiness
-// gate must not count it as reachable. body is read up to 4 KiB; the
+// ClassifyIdentityRejection reports whether a CP response is the internal
+// listener refusing the gateway's workload identity, and whether that is
+// a configuration error or transient. body is read up to 4 KiB; the
 // caller still owns and closes it. The legacy listener never answers
 // these codes.
-func IsIdentityRejection(status int, body io.Reader) bool {
+func ClassifyIdentityRejection(status int, body io.Reader) IdentityRejection {
 	codes := identityRejectionCodes[status]
 	if codes == nil || body == nil {
-		return false
+		return NotRejected
 	}
 	var e struct {
 		Error struct {
@@ -156,9 +172,16 @@ func IsIdentityRejection(status int, body io.Reader) bool {
 		} `json:"error"`
 	}
 	if err := json.NewDecoder(io.LimitReader(body, maxErrorBodyBytes)).Decode(&e); err != nil {
-		return false
+		return NotRejected
 	}
 	return codes[e.Error.Code]
+}
+
+// IsIdentityRejection reports whether a CP response is the internal
+// listener refusing the gateway's workload identity, of either kind
+// (ClassifyIdentityRejection).
+func IsIdentityRejection(status int, body io.Reader) bool {
+	return ClassifyIdentityRejection(status, body) != NotRejected
 }
 
 // SelectEndpoint picks the CP endpoint from the gateway config: the

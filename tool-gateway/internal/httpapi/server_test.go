@@ -338,20 +338,27 @@ func TestReadyzFailClosedUntilCPReachable(t *testing.T) {
 }
 
 // S-359 (ADR-0021 release N-b): a CP internal listener that answers but
-// refuses the gateway's workload identity (here: TokenReview unavailable)
-// keeps the gateway NotReady, so a broken cut-over cannot roll out.
+// refuses the gateway's workload identity for a configuration reason
+// (here: token invalid) keeps the gateway NotReady, so a broken cut-over
+// cannot roll out. A transient refusal (TokenReview unavailable) leaves
+// readiness as it was: a new pod stays NotReady, an accepted pod stays
+// Ready.
 func TestReadyzNotReadyWhenCPRefusesWorkloadIdentity(t *testing.T) {
-	var refuse atomic.Bool
-	refuse.Store(true)
+	var mode atomic.Value
+	mode.Store("unavailable")
 	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if refuse.Load() {
+		switch mode.Load().(string) {
+		case "unavailable":
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"error":{"code":"internal_auth_unavailable","message":"token review is unavailable"}}`))
-			return
+		case "invalid":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"code":"workload_token_invalid","message":"workload token is invalid"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"agent not found"}}`))
 		}
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"agent not found"}}`))
 	}))
 	defer cp.Close()
 	tokenFile := filepath.Join(t.TempDir(), "token")
@@ -368,17 +375,22 @@ func TestReadyzNotReadyWhenCPRefusesWorkloadIdentity(t *testing.T) {
 		Drivers:      map[string]drivers.Driver{"echo": drivers.Echo{}},
 	})
 
-	pc.Probe(context.Background(), "nobody")
-	if rec := get(t, srv, "/readyz"); rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("readyz with the CP refusing the workload identity = %d, want 503 (body %s)", rec.Code, rec.Body.String())
-	}
-
-	// Once the CP accepts the identity, any answer (even 404 for the probe
-	// agent) makes the gateway ready.
-	refuse.Store(false)
-	pc.Probe(context.Background(), "nobody")
-	if rec := get(t, srv, "/readyz"); rec.Code != http.StatusOK {
-		t.Fatalf("readyz after the CP accepts the identity = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	for _, step := range []struct {
+		mode string
+		want int
+		why  string
+	}{
+		{"unavailable", http.StatusServiceUnavailable, "a new pod the CP has never accepted stays NotReady on a transient refusal"},
+		{"invalid", http.StatusServiceUnavailable, "a configuration refusal keeps the pod NotReady"},
+		{"ok", http.StatusOK, "once the CP accepts the identity, any answer (even 404 for the probe agent) makes the gateway ready"},
+		{"unavailable", http.StatusOK, "an accepted pod stays Ready through a transient refusal"},
+		{"invalid", http.StatusServiceUnavailable, "a configuration refusal takes an accepted pod out of the Service"},
+	} {
+		mode.Store(step.mode)
+		pc.Probe(context.Background(), "nobody")
+		if rec := get(t, srv, "/readyz"); rec.Code != step.want {
+			t.Fatalf("readyz after CP answer %q = %d, want %d: %s (body %s)", step.mode, rec.Code, step.want, step.why, rec.Body.String())
+		}
 	}
 }
 

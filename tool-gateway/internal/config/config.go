@@ -36,8 +36,9 @@ type Config struct {
 	// ProbeAgent is the agent id used by the background reachability probe
 	// against the CP policy API (SKQUAD_TOOL_GATEWAY_PROBE_AGENT). Any HTTP
 	// response (even 401/404) counts as "CP reachable", except the CP's
-	// internal listener refusing the gateway's workload identity (S-359:
-	// cpclient.IsIdentityRejection).
+	// internal listener refusing the gateway's workload identity for a
+	// configuration reason; a transient refusal leaves readiness as it was
+	// (S-359: cpclient.ClassifyIdentityRejection).
 	ProbeAgent string
 
 	// Policy cache

@@ -199,3 +199,27 @@ func TestIsIdentityRejection(t *testing.T) {
 		}
 	}
 }
+
+func TestClassifyIdentityRejection(t *testing.T) {
+	body := func(code string) io.Reader {
+		return strings.NewReader(`{"error":{"code":"` + code + `","message":"m"}}`)
+	}
+	for _, tc := range []struct {
+		status int
+		code   string
+		want   IdentityRejection
+	}{
+		{http.StatusUnauthorized, "workload_token_missing", RejectedConfig},
+		{http.StatusUnauthorized, "workload_token_invalid", RejectedConfig},
+		{http.StatusForbidden, "workload_not_authorized", RejectedConfig},
+		{http.StatusServiceUnavailable, "internal_auth_unconfigured", RejectedConfig},
+		{http.StatusServiceUnavailable, "internal_auth_unavailable", RejectedTransient},
+		{http.StatusServiceUnavailable, "database_unavailable", NotRejected},
+		{http.StatusForbidden, "internal_auth_unavailable", NotRejected},
+		{http.StatusUnauthorized, "unauthorized", NotRejected},
+	} {
+		if got := ClassifyIdentityRejection(tc.status, body(tc.code)); got != tc.want {
+			t.Errorf("ClassifyIdentityRejection(%d, %s) = %v, want %v", tc.status, tc.code, got, tc.want)
+		}
+	}
+}

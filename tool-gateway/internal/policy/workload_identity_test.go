@@ -36,10 +36,12 @@ func TestPolicyFetchWorkloadIdentity(t *testing.T) {
 }
 
 // S-359 (ADR-0021 release N-b): the CP's internal listener refusing the
-// gateway's identity is not "reachable" for readiness: a broken cut-over
-// (TokenReview RBAC missing, audience mismatch, SA not mapped, CP without
-// TokenReview) must keep new gateway pods NotReady. Any other HTTP answer
-// still counts as reachable, as before.
+// gateway's identity for a configuration reason is not "reachable" for
+// readiness: a broken cut-over (TokenReview RBAC missing, audience
+// mismatch, SA not mapped, CP without TokenReview) must keep new gateway
+// pods NotReady. A transient refusal (TokenReview unavailable) leaves the
+// previous value; the subtests start reachable, so it stays true. Any
+// other HTTP answer still counts as reachable, as before.
 func TestPolicyIdentityRejectionIsNotReachable(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -50,8 +52,9 @@ func TestPolicyIdentityRejectionIsNotReachable(t *testing.T) {
 		{"token missing", http.StatusUnauthorized, `{"error":{"code":"workload_token_missing","message":"m"}}`, false},
 		{"token invalid", http.StatusUnauthorized, `{"error":{"code":"workload_token_invalid","message":"m"}}`, false},
 		{"not authorized", http.StatusForbidden, `{"error":{"code":"workload_not_authorized","message":"m"}}`, false},
-		{"tokenreview unavailable", http.StatusServiceUnavailable, `{"error":{"code":"internal_auth_unavailable","message":"m"}}`, false},
 		{"tokenreview unconfigured", http.StatusServiceUnavailable, `{"error":{"code":"internal_auth_unconfigured","message":"m"}}`, false},
+		// Transient: readiness unchanged (here: still reachable).
+		{"tokenreview unavailable", http.StatusServiceUnavailable, `{"error":{"code":"internal_auth_unavailable","message":"m"}}`, true},
 		// Not identity rejections: the CP answered and the gateway's
 		// identity was accepted (or this is the legacy listener).
 		{"unknown agent", http.StatusNotFound, `{"error":{"code":"not_found","message":"m"}}`, true},
@@ -78,4 +81,24 @@ func TestPolicyIdentityRejectionIsNotReachable(t *testing.T) {
 			require.Equal(t, tc.reachable, c.Reachable())
 		})
 	}
+}
+
+// A transient refusal never makes a pod reachable that was not: a new
+// gateway pod stays NotReady until the CP has accepted its identity once.
+func TestPolicyTransientIdentityRejectionKeepsNotReachable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":{"code":"internal_auth_unavailable","message":"m"}}`))
+	}))
+	defer srv.Close()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("sa-FAKE"), 0o600))
+
+	c := NewEndpointClient(cpclient.SelectEndpoint("http://legacy.invalid", "tok-FAKE", srv.URL, tokenFile), time.Minute, 2*time.Second)
+	require.False(t, c.Reachable())
+	s, err := c.Get(context.Background(), "agent-1")
+	require.ErrorIs(t, err, ErrPolicyUnavailable)
+	require.Nil(t, s)
+	require.False(t, c.Reachable())
 }

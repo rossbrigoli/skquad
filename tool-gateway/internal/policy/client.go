@@ -173,15 +173,24 @@ func (c *Client) fetch(ctx context.Context, agentID string, cached *entry) (*Sna
 		return nil, fmt.Errorf("%w: control plane unreachable: %v", ErrPolicyUnavailable, err)
 	}
 	defer resp.Body.Close()
-	if cpclient.IsIdentityRejection(resp.StatusCode, resp.Body) {
-		// S-359 (ADR-0021 release N): the CP's internal listener answered
-		// but refuses the gateway's identity (token invalid, SA not mapped
-		// to the gateway role, TokenReview unavailable or unconfigured).
-		// Nothing will work until that is fixed, so this is not
-		// "reachable": a misconfigured cut-over keeps new pods NotReady
-		// instead of replacing working ones.
+	switch cpclient.ClassifyIdentityRejection(resp.StatusCode, resp.Body) {
+	case cpclient.RejectedConfig:
+		// S-359 (ADR-0021): the CP's internal listener answered but
+		// refuses the gateway's identity for a reason that will not fix
+		// itself (token missing or invalid, SA not mapped to the gateway
+		// role, TokenReview not configured). Nothing will work until that
+		// is fixed, so this is not "reachable": a misconfigured cut-over
+		// keeps new pods NotReady instead of replacing working ones.
 		c.setReachable(false)
 		return nil, fmt.Errorf("%w: control plane refused the gateway's workload identity (status %d)", ErrPolicyUnavailable, resp.StatusCode)
+	case cpclient.RejectedTransient:
+		// The CP could not check the identity right now (TokenReview
+		// failed or was rate limited). Leave readiness as it was: a pod
+		// the CP has already accepted stays in the Service, so a brief
+		// kube-apiserver hiccup does not empty it, and a new pod that has
+		// never been accepted stays NotReady. The call itself still fails
+		// closed (the caller serves a fresh cached entry or denies).
+		return nil, fmt.Errorf("%w: control plane could not verify the gateway's workload identity (status %d)", ErrPolicyUnavailable, resp.StatusCode)
 	}
 	c.setReachable(true)
 
@@ -223,8 +232,9 @@ func (c *Client) fetch(ctx context.Context, agentID string, cached *entry) (*Sna
 
 // Reachable reports whether the CP answered the last attempted call at all
 // (any HTTP status, except the internal listener refusing the gateway's
-// workload identity: cpclient.IsIdentityRejection). Used only for the
-// readiness gate; it never widens a policy decision.
+// workload identity: cpclient.ClassifyIdentityRejection; a transient
+// refusal leaves the previous value). Used only for the readiness gate;
+// it never widens a policy decision.
 func (c *Client) Reachable() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()

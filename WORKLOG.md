@@ -2230,3 +2230,17 @@
   - Mutations: authenticator 12/12, gateway 3/3, shutdown, config and chart guards all killed.
 - **Process:** the first workflow's agents stopped on an account identity-verification error after writing the code, tests and chart. I finished the docs and N-b by hand. Then two adversarial reviews (security, deploy/skew) found 7 issues; 6 were fixed, and the rollback case is documented.
 - **Next:** CI, Sherlock's review. Deploy N-a (api-server + tool-gateway images; the chart is safe with the old images). Then the N-b PR. Then Groot adds the soak alerts to prometheus-rules-skquad. N+1 follows once internal_legacy_requests_total stays at 0.
+
+## 2026-12-13 22:09 ACDT — S-359 N-a: transient TokenReview refusals no longer flip gateway readiness (Claude Code)
+
+- **Why:** Sherlock's first-pass review of #453 asked for three changes.
+- **Readiness:** `cpclient.ClassifyIdentityRejection` splits identity refusals into two kinds.
+  - Config errors keep or make the gateway NotReady, as before: 401 `workload_token_*`, 403 `workload_not_authorized`, 503 `internal_auth_unconfigured`.
+  - A transient 503 `internal_auth_unavailable` (TokenReview failed or rate limited) leaves readiness as it was. An accepted pod stays Ready through a short kube-apiserver outage. A new pod stays NotReady until the CP has accepted it once.
+  - Calls still fail closed either way.
+  - Tests: classification table, a policy-level transient case from both starting states, and a 5-step `/readyz` sequence.
+- **Docs:**
+  - ADR-0021 records that the gateway's `serviceAccountName` changes from `default` to its own ServiceAccount in N-a.
+  - The threat model records the accepted TokenReview validity-oracle consequence of the CP's cluster-scoped `tokenreviews: create`.
+  - The ADR and tool-gateway.md readiness text matches the new rule.
+- **Checks:** tool-gateway `go vet` and `go test ./...` pass.

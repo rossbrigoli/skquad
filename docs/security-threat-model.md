@@ -421,6 +421,20 @@ layers above stay. What changes with the flag on:
     gateway's next review (503, fail closed). The legacy-hit metric
     `internal_legacy_requests_total` shows when nothing uses `:8080` any
     more.
+  - **Accepted consequence: the CP is a token-validity oracle.** The
+    api-server's ServiceAccount gets cluster-scoped `tokenreviews:
+    create` (the standard auth-delegator scope). Anyone who takes over
+    the CP process or its token can ask kube-apiserver whether any
+    bearer token, for any audience, is valid and whose it is. This does
+    not grant the token's permissions, but it confirms stolen tokens.
+    TokenReview has no namespace or audience scoping in RBAC, so this
+    cannot be narrowed. The CP already reads Secrets in its namespace,
+    which is the larger exposure, so the added risk is small. Through
+    the `:8081` listener an outside caller learns less: only tokens
+    whose unverified `aud` contains the CP's audience reach a review,
+    the answer only tells invalid (401), valid without a gateway role
+    (403) or accepted, never whose token it is, and reviews are rate
+    limited.
   - **Metrics:** `/metrics` moves to its own port (`:9091`).
   - **Network layer:** the first ingress NetworkPolicy on the api-server.
 - **Residual until PR-4:**
