@@ -269,6 +269,30 @@ classic registry list at `/settings/resources/{type}`; unknown types
 404. The Settings "Resources" tab navigates to the index instead of
 rendering an in-page panel (deep links and breadcrumbs work everywhere).
 
+**One page (UI v3, S-401):** `/settings/resources` shows every type on one
+page, replacing the category cards. The order is Tools, APIs, MCP servers,
+Git repos, SSH hosts, Knowledge bases, Skills, Project workspaces.
+- A sticky in-page index lists each type with its count, under a filter box
+  that narrows every section by name, detail and summary.
+- Each section has a heading, a one-line hint, and an Add button that opens the
+  type's own form: REST, git or ssh, or the generic registry form.
+- Rows are tables: name, one detail column (Base URL for APIs, Repositories
+  for git, Hosts for ssh, Upstream for MCP, Description otherwise),
+  "Granted to" (agent count from `?include=grants`), Billing (APIs only:
+  "Not metered", "Free" or a per-call price), a status dot, and Edit and
+  Delete for admins.
+- Types with no entries are collected at the end as compact rows: the
+  name, "None yet." plus the hint, and an Add button.
+- Tools merges built-in and registered tools: name (a Configure link to
+  `/settings/resources/tools/{toolId}`), what it does, granted to, and
+  state. The list folds to six rows behind "Show all N tools".
+- MCP servers have no Add (they are registered through the API). They show
+  how many tools await review and link to the approval page.
+- The old per-type URLs (`/settings/resources/{type}`) redirect to that
+  type's section anchor (`#res-{type}`). `/settings/resources/tools` (the
+  tile grid) and the MCP detail pages remain.
+- Members see the same page read-only.
+
 ### 4.7 Audit (admin / owner)
 - Queryable log: filter by actor, squad, action, time range.
 - Shows who did what (user + agent actions).
@@ -292,7 +316,26 @@ Current implementation (v2 app): the admin **Settings** page carries the
 platform-admin surfaces as tabs:
 
 - **AI Models** — LLM providers and their models (register, deprecate,
-  pricing on models).
+  pricing on models). UI v3 (S-401) lays it out as:
+  - **Top row:** the model landscape card beside the provider cards.
+  - **Model landscape:** one dot per active model. Output price per 1M runs
+    across and context window up, both on log scales. Dot area is the
+    number of agents bound to the model, and colour is the provider. Free
+    models sit in a column left of the plot. Models without a context
+    window or an output price are listed as "Not plotted". Hover or focus a
+    dot for the details.
+  - **Provider cards:** colour swatch, name, health badge with latency, API
+    family and host, a summary ("3 models · 6 agents"), and Recheck, Edit,
+    Deprecate and Delete. Health is the S-180 connection probe
+    (`POST /registry/ai-providers/test` with `provider_id`: the provider's
+    model list with its stored key, no tokens spent). It runs once per
+    active provider when the tab opens, and again on Recheck.
+  - **Models card:** one sub-header and table per provider (orphans under
+    "Unassigned"): model, context window bar, "Price per 1M · in / out",
+    supports ("Tools · Vision" or "Text only"), and "Used by" (agent names,
+    fallback bindings marked). The data comes from
+    `GET /ai-models?include=usage`.
+  - Members see the provider cards read-only, with no probe.
 - **Resources** — the registry (skills, tools, APIs, knowledge bases,
   project workspaces).
 - **Access** — **Users & access**: every user appears after their first

@@ -17,6 +17,7 @@ const env = vi.hoisted(() => ({
   push: vi.fn(),
   apiGet: vi.fn(),
   apiPost: vi.fn(),
+  probe: vi.fn(),
   apiPatch: vi.fn(),
   apiPut: vi.fn(),
   apiDelete: vi.fn(),
@@ -82,7 +83,16 @@ vi.mock("../../lib/api", async (importOriginal) => {
   return {
     ...actual, // keep the real ApiError class for instanceof checks
     apiGet: (...args: unknown[]) => env.apiGet(...(args as [string, string])),
-    apiPost: (...args: unknown[]) => env.apiPost(...(args as [string, string, unknown])),
+    // S-401: the AI models tab probes each active provider on open
+    // (body is exactly {provider_id}); route those to their own mock so
+    // the per-test apiPost sequences stay about the flow under test.
+    apiPost: (...args: unknown[]) => {
+      const [path, , body] = args as [string, string, Record<string, unknown> | undefined];
+      if (path === "/registry/ai-providers/test" && body && Object.keys(body).join() === "provider_id") {
+        return env.probe(...(args as [string, string, unknown]));
+      }
+      return env.apiPost(...(args as [string, string, unknown]));
+    },
     apiPatch: (...args: unknown[]) => env.apiPatch(...(args as [string, string, unknown])),
     apiPut: (...args: unknown[]) => env.apiPut(...(args as [string, string, unknown])),
     apiDelete: (...args: unknown[]) => env.apiDelete(...(args as [string, string])),
@@ -90,6 +100,8 @@ vi.mock("../../lib/api", async (importOriginal) => {
 });
 
 import SettingsPage from "./page";
+
+const MODELS = "/ai-models?include=usage";
 
 const provider = {
   id: "p1",
@@ -134,11 +146,12 @@ beforeEach(() => {
   env.push = vi.fn();
   env.apiGet = vi.fn().mockResolvedValue({});
   env.apiPost = vi.fn().mockResolvedValue({});
+  env.probe = vi.fn().mockResolvedValue({ ok: true, reason: "connected", latency_ms: 120 });
   env.apiPatch = vi.fn().mockResolvedValue({});
   env.apiPut = vi.fn().mockResolvedValue({});
   env.apiDelete = vi.fn().mockResolvedValue(undefined);
   setApi("/registry/ai-providers", [provider]);
-  setApi("/ai-models", [model]);
+  setApi(MODELS, [model]);
   setApi("/users", [adminUser, memberUser]);
   setApi("/ai-models?status=active", [model]);
   setApi("/users/u2/models", [model]);
@@ -163,7 +176,12 @@ describe("SettingsPage member (non-admin) surface", () => {
     setApi("/registry/ai-providers", [provider, deprecatedProvider]);
     render(<SettingsPage />);
     expect(screen.getByText("openai-prod")).toBeInTheDocument();
-    expect(screen.getByText("openai · https://api.openai.com/v1")).toBeInTheDocument();
+    const row = screen.getByRole("article", { name: "openai-prod" });
+    expect(row).toHaveTextContent("api.openai.com");
+    expect(row).toHaveTextContent("OpenAI Completions");
+    // No health probe for members (the probe is admin-only).
+    expect(within(row).queryByText(/Not checked|Checking/)).not.toBeInTheDocument();
+    expect(env.probe).not.toHaveBeenCalled();
     expect(screen.getByText("old-ai")).toBeInTheDocument();
     // Member sees no Edit/Deprecate/Delete controls.
     expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
@@ -192,7 +210,8 @@ describe("SettingsPage admin tab dispatch", () => {
   it("maps the default providers tab to the merged AI Models view", () => {
     render(<SettingsPage />);
     expect(screen.getByRole("button", { name: "AI Models" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "AI Models" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Model landscape" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Providers" })).toBeInTheDocument();
   });
 
   it("switches between all admin tabs", async () => {
@@ -220,37 +239,82 @@ describe("SettingsPage admin tab dispatch", () => {
 
 describe("ModelHierarchyTab rendering", () => {
   it("groups models under their provider and shows orphans separately", () => {
-    setApi("/ai-models", [model, orphanModel]);
+    setApi(MODELS, [model, orphanModel]);
     render(<SettingsPage />);
-    expect(screen.getByText("Unassigned models")).toBeInTheDocument();
-    expect(screen.getByText("Orphan")).toBeInTheDocument();
-    // Model row shows name + capability meta + rates.
-    const row = screen.getByText("GPT-6 Sol").closest(".model-nested-row") as HTMLElement;
+    expect(screen.getByRole("region", { name: "Unassigned models" })).toHaveTextContent("Orphan");
+    // Model row: name, model id, context, input and output price, supports.
+    const group = screen.getByRole("region", { name: "openai-prod models" });
+    const row = within(group).getByRole("row", { name: /GPT-6 Sol/ });
     expect(row).toHaveTextContent("gpt-6-sol");
-    expect(row).toHaveTextContent("200,000 tokens");
-    expect(row).toHaveTextContent("tools ✓");
-    expect(row).toHaveTextContent("no vision");
+    expect(row).toHaveTextContent("200K");
+    expect(row).toHaveTextContent("$2.50");
+    expect(row).toHaveTextContent("$10.00");
+    expect(row).toHaveTextContent("Tools");
+    expect(row).not.toHaveTextContent("Vision");
   });
 
   it("provider with no models shows the empty hint", () => {
-    setApi("/ai-models", []);
+    setApi(MODELS, []);
     render(<SettingsPage />);
     expect(screen.getByText("No models registered under this provider yet.")).toBeInTheDocument();
   });
 
   it("empty hierarchy shows the onboarding EmptyState", () => {
     setApi("/registry/ai-providers", []);
-    setApi("/ai-models", []);
+    setApi(MODELS, []);
     render(<SettingsPage />);
     expect(screen.getByText("No AI models registered")).toBeInTheDocument();
   });
 
   it("surfaces provider and model fetch errors", () => {
     setApi("/registry/ai-providers", null, { error: "prov boom" });
-    setApi("/ai-models", null, { error: "model boom" });
+    setApi(MODELS, null, { error: "model boom" });
     render(<SettingsPage />);
     expect(screen.getByText("prov boom")).toBeInTheDocument();
     expect(screen.getByText("model boom")).toBeInTheDocument();
+  });
+});
+
+describe("AI models tab (S-401)", () => {
+  it("probes each active provider and shows health and latency", async () => {
+    setApi("/registry/ai-providers", [provider, deprecatedProvider]);
+    env.probe.mockResolvedValue({ ok: false, reason: "auth_failed", latency_ms: 1420, detail: "HTTP 401" });
+    render(<SettingsPage />);
+    const row = screen.getByRole("article", { name: "openai-prod" });
+    expect(await within(row).findByText(/Auth failed/)).toBeInTheDocument();
+    expect(row).toHaveTextContent("1.4 s");
+    expect(env.probe).toHaveBeenCalledTimes(1);
+    expect(env.probe).toHaveBeenCalledWith("/registry/ai-providers/test", "tok", { provider_id: "p1" }, expect.anything());
+    // Deprecated providers are not probed and have no Recheck.
+    const old = screen.getByRole("article", { name: "old-ai" });
+    expect(old).toHaveTextContent("Deprecated");
+    expect(old).not.toHaveTextContent("Auth failed");
+    expect(within(old).queryByRole("button", { name: "Recheck" })).not.toBeInTheDocument();
+  });
+
+  it("Recheck probes the provider again", async () => {
+    const user = userEvent.setup();
+    render(<SettingsPage />);
+    const row = screen.getByRole("article", { name: "openai-prod" });
+    expect(await within(row).findByText(/Healthy/)).toBeInTheDocument();
+    expect(row).toHaveTextContent("120 ms");
+    env.probe.mockResolvedValue({ ok: true, reason: "connected", latency_ms: 80 });
+    await user.click(within(row).getByRole("button", { name: "Recheck" }));
+    expect(await within(row).findByText("80 ms")).toBeInTheDocument();
+    expect(env.probe).toHaveBeenCalledTimes(2);
+  });
+
+  it("plots models on the landscape and lists who uses each", () => {
+    setApi(MODELS, [
+      { ...model, used_by: [{ agent_id: "a1", agent_name: "Sherlock", squad_id: "s1", slot: "primary" }] },
+      { ...model, id: "m3", display_name: "Mini", model_name: "mini-1", context_window: 0, used_by: [] },
+    ]);
+    render(<SettingsPage />);
+    expect(screen.getByRole("img", { name: "Model landscape" })).toBeInTheDocument();
+    expect(screen.getByLabelText(/GPT-6 Sol, openai-prod: 200K context, \$10\.00 output per 1M, 1 agents/)).toBeInTheDocument();
+    expect(screen.getByText(/Not plotted .*: Mini/)).toBeInTheDocument();
+    expect(screen.getByRole("row", { name: /GPT-6 Sol/ })).toHaveTextContent("Sherlock");
+    expect(screen.getByRole("row", { name: /Mini/ })).toHaveTextContent("No agents");
   });
 });
 
@@ -259,7 +323,7 @@ describe("Model deprecate + delete flows", () => {
     const user = userEvent.setup();
     env.apiPost.mockResolvedValue({ affected_users: 2, affected_agents: 1 });
     render(<SettingsPage />);
-    const row = screen.getByText("GPT-6 Sol").closest(".model-nested-row") as HTMLElement;
+    const row = screen.getByRole("row", { name: /GPT-6 Sol/ });
     await user.click(row.querySelector("button.btn-danger") as HTMLElement);
     const report = await screen.findByText(/agent\(s\) and .* user\(s\) affected/);
     expect(report).toBeInTheDocument();
@@ -271,7 +335,7 @@ describe("Model deprecate + delete flows", () => {
     const user = userEvent.setup();
     env.apiPost.mockRejectedValue(new Error("nope"));
     render(<SettingsPage />);
-    const row = screen.getByText("GPT-6 Sol").closest(".model-nested-row") as HTMLElement;
+    const row = screen.getByRole("row", { name: /GPT-6 Sol/ });
     await user.click(row.querySelector("button.btn-danger") as HTMLElement);
     expect(await screen.findByText("Deprecate failed: nope")).toBeInTheDocument();
   });
@@ -285,20 +349,20 @@ describe("Model deprecate + delete flows", () => {
       .mockRejectedValueOnce(new ApiError(409, "model in use", { error: "in_use", usage }))
       .mockResolvedValueOnce(undefined);
     render(<SettingsPage />);
-    const row = screen.getByText("GPT-6 Sol").closest(".model-nested-row") as HTMLElement;
+    const row = screen.getByRole("row", { name: /GPT-6 Sol/ });
     const deleteBtn = [...row.querySelectorAll("button")].find((b) => b.textContent === "Delete") as HTMLElement;
     await user.click(deleteBtn);
     const dialog = await screen.findByRole("button", { name: "Delete and revoke" });
     await user.click(dialog);
     expect(env.apiDelete).toHaveBeenLastCalledWith("/ai-models/m1?force=true", "tok");
-    expect(env.refreshed).toContain("/ai-models");
+    expect(env.refreshed).toContain(MODELS);
   });
 
   it("delete error that is not a conflict shows an inline alert", async () => {
     const user = userEvent.setup();
     env.apiDelete.mockRejectedValue(new Error("forbidden"));
     render(<SettingsPage />);
-    const row = screen.getByText("GPT-6 Sol").closest(".model-nested-row") as HTMLElement;
+    const row = screen.getByRole("row", { name: /GPT-6 Sol/ });
     const deleteBtn = [...row.querySelectorAll("button")].find((b) => b.textContent === "Delete") as HTMLElement;
     await user.click(deleteBtn);
     expect(await screen.findByRole("alert")).toHaveTextContent("forbidden");
@@ -307,8 +371,8 @@ describe("Model deprecate + delete flows", () => {
   it("deprecating a provider from the group header posts the deprecate route", async () => {
     const user = userEvent.setup();
     render(<SettingsPage />);
-    const header = screen.getByText("openai-prod").closest(".provider-header-row") as HTMLElement;
-    await user.click(header.querySelector("button.btn-danger") as HTMLElement);
+    const header = screen.getByRole("article", { name: "openai-prod" });
+    await user.click(within(header).getByRole("button", { name: "Deprecate" }));
     expect(env.apiPost).toHaveBeenCalledWith("/registry/ai-providers/p1/deprecate", "tok", {});
   });
 });
@@ -340,7 +404,7 @@ describe("ProviderModal (register + edit + connection test)", () => {
   it("edit flow sends the PATCH and includes a typed key only", async () => {
     const user = userEvent.setup();
     render(<SettingsPage />);
-    const header = screen.getByText("openai-prod").closest(".provider-header-row") as HTMLElement;
+    const header = screen.getByRole("article", { name: "openai-prod" });
     await user.click(within(header).getByRole("button", { name: "Edit" }));
     const dialog = await screen.findByRole("dialog", { name: /Edit provider/ });
     const nameInput = within(dialog).getByLabelText(/Name/) as HTMLInputElement;
@@ -429,7 +493,7 @@ describe("AIModelModal register flow", () => {
     // Second save succeeds and closes the modal.
     await user.click(screen.getByRole("button", { name: "Register" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Register AI model" })).not.toBeInTheDocument());
-    expect(env.refreshed).toContain("/ai-models");
+    expect(env.refreshed).toContain(MODELS);
   });
 
   it("fetch-from-provider prefills metadata and reports what was applied", async () => {
@@ -448,7 +512,7 @@ describe("AIModelModal register flow", () => {
     await user.click(screen.getByRole("button", { name: "Fetch from provider" }));
     const ctx = within(dialog).getByPlaceholderText("200000") as HTMLInputElement;
     await waitFor(() => expect(ctx.value).toBe("128000"));
-    expect(await screen.findByText(/Context window/)).toBeInTheDocument();
+    expect(within(dialog).getByText("Context window (tokens)")).toBeInTheDocument();
   });
 });
 
