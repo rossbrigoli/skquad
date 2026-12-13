@@ -1,9 +1,9 @@
 package domain
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -406,9 +406,10 @@ func hexEscape(doc []byte, i int) (rune, bool) {
 	if i+6 > len(doc) || doc[i] != '\\' || doc[i+1] != 'u' {
 		return 0, false
 	}
-	n, err := strconv.ParseUint(string(doc[i+2:i+6]), 16, 32)
-	if err != nil {
+	var b [2]byte
+	if _, err := hex.Decode(b[:], doc[i+2:i+6]); err != nil {
 		return 0, false
 	}
-	return rune(n), true
+	// Four hex digits are exactly 16 bits: widening, no overflow.
+	return rune(uint16(b[0])<<8 | uint16(b[1])), true
 }
