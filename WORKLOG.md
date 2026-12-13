@@ -2633,3 +2633,45 @@ D
   - operator: `applyBrowser` (`currentBrowserDeployment`, `enforceBrowserSquadCap`, `stampBrowserIdleSince`), `updateAgentStatus` (`setAgentReadyStatus`, `conditionStatusOf`, `browserRequeue`, plus a new unit test), `BrowserConfigFromEnv` (`readSizing`, `readScheduling`) and `OrphanBrowserGC.Sweep` (`agentIDSet`, `collectOrphan`).
 - **Commands:** `gocognit -over 13` reports none of the flagged functions in the three modules; `go vet ./...` and `go test ./... -count=1` pass for control-plane (with `SKQUAD_TEST_DATABASE_URL` on a pgvector/pg16 container), shared and operator.
 - **Next:** S-413 (tool-gateway), S-414 (browser-service, browser-proxy, terminal-service, k8s-mcp), S-415 (operator RBAC, after Sherlock's input).
+
+## 2026-12-14 02:44 ACDT — S-413 Sonar: tool-gateway (Claude Code)
+
+- **Objective:** clear the tool-gateway's open Sonar issues without changing behaviour:
+  - 24 go:S3776 (cognitive complexity);
+  - 11 go:S1192 (duplicated literals);
+  - 2 go:S107 (too many parameters);
+  - go:S1186 (empty function);
+  - Dockerfile docker:S6597, S7020 and S7031.
+- **Approach:** the tool-gateway is the security boundary, so the work is in six commits, one area each.
+- **Files changed:**
+  - `httpapi/pipeline.go` (new): the steps the web, rest, mcp, ssh, git, echo and mcp-enumerate handlers each copied:
+    - `callAudit`;
+    - `gatewayOpen` (kill switch, boundary fence);
+    - `authenticate`;
+    - `readCappedBody`;
+    - `findGrant`;
+    - `writeDenial` and `writeDriverFailure`;
+    - `writeDriverResponse`;
+    - constants for the shared wire strings.
+
+    `confirmationGate` takes the `callAudit` (6 parameters) and splits into `gatedCall` steps (consume, check, failClosed). The mcp detail JSON and the ssh 202 pending-confirmation path keep their own helpers.
+  - Drivers:
+    - rest: `parseCall`, `checkACL`, `resolveSecret`, `guardedClient`, `execute` (OAuth2 refresh-on-401), `readResponse`. All request errors still go through `classifyDoError`.
+    - ssh: `planApply`, `startApply` and `awaitApply`. `buildApplyBody` takes the plan instead of 11 arguments.
+    - ssh: `emergencyLane`, `openTerminalSession`, `sessionOpenPolicy`, and the consume and request steps of the emergency gate.
+    - ssh exec: `checkExecCommand` and `postExec`.
+    - web: `unionDenyDomains`, `unionDenyCIDRs`, `get`, `readResponse`.
+    - git: `authorizeStream`, `upstreamClient`, `upstreamRequest`, `relayResponse`, `gitService`, `relayPkt`, `nextPushCommand`, `grantListOr`.
+    - mcp: `parseCallRequest`, `checkCall`, `bearerToken`, `guardedClient`.
+    - browser: `configured`, `parseCall`, `callWithSession`.
+    - `drivers.Tightest` is shared by rest, web and git.
+  - policy `fetch`: `checkIdentityAccepted` and `storeSnapshot`.
+  - boundary `dialTarget`: `resolveTarget`, `dialAll`, `mergeDialErrors`.
+  - fence-canary `run`: `parseFlags` and `listenAll`.
+  - Dockerfile: WORKDIR instead of `cd`, and one wrapped RUN for both binaries.
+- **Commands:**
+  - `go vet ./...` and `go test ./... -count=1` pass. Coverage is 84.9% (84.7% before).
+  - `gocognit -over 13` reports none of the flagged functions.
+  - `gosec -severity high` is clean on tool-gateway, control-plane, operator and shared.
+  - `podman build -f tool-gateway/Dockerfile .` succeeds.
+- **Next:** Sherlock reviews (security boundary). Then S-414.

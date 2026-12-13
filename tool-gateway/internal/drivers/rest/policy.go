@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
 )
 
 // Default caps applied when no policy layer sets one (mirrors the
@@ -140,12 +142,18 @@ func EffectivePolicy(configRaw, ceilingRaw, constraintsRaw json.RawMessage, gran
 		return nil, fmt.Errorf("config: base_url is required")
 	}
 
+	foldLayers(p, ce, con, grantEgressClass)
+	return p, nil
+}
+
+// foldLayers folds the ceiling and grant-constraint layers into p: each
+// layer can only tighten what the one above it allows.
+func foldLayers(p *Policy, ce, con restPolicyShape, grantEgressClass string) {
 	// Methods: intersect every layer that sets one.
-	methods := nilSafeUpper(ce.Methods)
+	p.Methods = nilSafeUpper(ce.Methods)
 	if con.Methods != nil {
-		methods = intersectUpper(methods, nilSafeUpper(con.Methods))
+		p.Methods = intersectUpper(p.Methods, nilSafeUpper(con.Methods))
 	}
-	p.Methods = methods
 
 	// Path allow: the grant's list wins when present (already proven a
 	// subset of the ceiling by the CP); otherwise the ceiling's.
@@ -159,39 +167,24 @@ func EffectivePolicy(configRaw, ceilingRaw, constraintsRaw json.RawMessage, gran
 	p.PathDeny = append(append([]string{}, ce.PathDeny...), con.PathDeny...)
 
 	// Numeric bounds: tighten (min) across layers that set them.
-	for _, v := range []int{ce.MaxRequestBytes, con.MaxRequestBytes} {
-		if v > 0 && v < p.MaxRequestBytes {
-			p.MaxRequestBytes = v
-		}
-	}
-	for _, v := range []int{ce.MaxResponseBytes, con.MaxResponseBytes} {
-		if v > 0 && v < p.MaxResponseBytes {
-			p.MaxResponseBytes = v
-		}
-	}
-	rates := []int{}
-	for _, v := range []int{ce.RatePerMin, con.RatePerMin} {
-		if v > 0 {
-			rates = append(rates, v)
-		}
-	}
-	if len(rates) > 0 {
-		p.RatePerMin = rates[0]
-		for _, r := range rates[1:] {
-			if r < p.RatePerMin {
-				p.RatePerMin = r
-			}
-		}
-	}
+	p.MaxRequestBytes = drivers.Tightest(p.MaxRequestBytes, ce.MaxRequestBytes, con.MaxRequestBytes)
+	p.MaxResponseBytes = drivers.Tightest(p.MaxResponseBytes, ce.MaxResponseBytes, con.MaxResponseBytes)
+	p.RatePerMin = drivers.Tightest(0, ce.RatePerMin, con.RatePerMin)
 
-	baseEgress := strings.TrimSpace(ce.EgressClass)
+	p.AllowPrivate = allowsPrivate(ce.EgressClass, con.EgressClass, grantEgressClass)
+}
+
+// allowsPrivate reports whether the call may reach private addresses:
+// the ceiling (or, without one, the grant) must be "internal", and the
+// constraints may only keep it, never widen it.
+func allowsPrivate(ceilingEgress, constraintEgress, grantEgressClass string) bool {
+	baseEgress := strings.TrimSpace(ceilingEgress)
 	if baseEgress == "" {
 		baseEgress = strings.TrimSpace(grantEgressClass)
 	}
-	conEgress := strings.TrimSpace(con.EgressClass)
-	p.AllowPrivate = strings.EqualFold(baseEgress, "internal") &&
+	conEgress := strings.TrimSpace(constraintEgress)
+	return strings.EqualFold(baseEgress, "internal") &&
 		(conEgress == "" || strings.EqualFold(conEgress, "internal"))
-	return p, nil
 }
 
 func nilSafeUpper(p *[]string) []string {

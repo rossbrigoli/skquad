@@ -4,19 +4,22 @@
 ARG GO_VERSION=1.26.12
 
 FROM golang:${GO_VERSION}-alpine AS build
-WORKDIR /src
+WORKDIR /src/tool-gateway
 
-COPY shared/go.mod shared/go.sum ./shared/
-COPY tool-gateway/go.mod tool-gateway/go.sum ./tool-gateway/
-RUN cd tool-gateway && go mod download
+COPY shared/go.mod shared/go.sum /src/shared/
+COPY tool-gateway/go.mod tool-gateway/go.sum ./
+RUN go mod download
 
-COPY shared ./shared
-COPY tool-gateway ./tool-gateway
-RUN cd tool-gateway && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/skquad-tool-gateway ./cmd/gateway
+COPY shared /src/shared
+COPY tool-gateway ./
 # S-364 step 1: the dedicated fence canary ships in the SAME image (no extra
 # image pipeline). The chart's fence-canary Deployment runs it with
 # command ["skquad-fence-canary"]; the gateway entrypoint is unchanged.
-RUN cd tool-gateway && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/skquad-fence-canary ./cmd/fence-canary
+ENV CGO_ENABLED=0 GOOS=linux
+RUN go build -trimpath -ldflags="-s -w" \
+      -o /out/skquad-tool-gateway ./cmd/gateway \
+ && go build -trimpath -ldflags="-s -w" \
+      -o /out/skquad-fence-canary ./cmd/fence-canary
 
 # Hardened minimal runtime (design §5.2: minimal image, no shell/exec tools,
 # read-only rootfs enforced at the pod securityContext).

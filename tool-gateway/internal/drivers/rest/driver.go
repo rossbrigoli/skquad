@@ -115,18 +115,9 @@ func (d *Driver) Handle(ctx context.Context, req *drivers.Request) (*drivers.Res
 	if req.Grant == nil {
 		return nil, drivers.Denied("no_grant")
 	}
-	var in Request
-	if err := json.Unmarshal(req.Payload, &in); err != nil {
-		return nil, fmt.Errorf("bad_request: %w", err)
-	}
-
-	method := strings.ToUpper(strings.TrimSpace(in.Method))
-	if method == "" {
-		return nil, fmt.Errorf("bad_request: method is required")
-	}
-	path, query, err := normalizePath(in.Path)
+	call, err := parseCall(req.Payload)
 	if err != nil {
-		return nil, fmt.Errorf("bad_request: %v", err)
+		return nil, err
 	}
 
 	pol, err := EffectivePolicy(req.Grant.Config, req.Grant.Ceiling, req.Grant.Constraints, req.Grant.EgressClass)
@@ -134,21 +125,12 @@ func (d *Driver) Handle(ctx context.Context, req *drivers.Request) (*drivers.Res
 		// A malformed policy must never widen reach: deny.
 		return nil, drivers.Denied("invalid_policy")
 	}
+	call.pol = pol
 
 	// ACL checks happen strictly before any network activity.
-	if !pol.methodAllowed(method) {
-		return nil, drivers.Denied("method_denied")
-	}
-	if !pol.pathAllowed(path) {
-		return nil, drivers.Denied("path_denied")
-	}
-	if err := checkAgentHeaders(in.Headers); err != nil {
+	if err := call.checkACL(); err != nil {
 		return nil, err
 	}
-	if len(in.Body) > pol.MaxRequestBytes {
-		return nil, drivers.Denied("request_too_large")
-	}
-
 	agentID := ""
 	if req.Agent != nil {
 		agentID = req.Agent.AgentID
@@ -156,138 +138,204 @@ func (d *Driver) Handle(ctx context.Context, req *drivers.Request) (*drivers.Res
 	if pol.RatePerMin > 0 && !d.limits.allow(agentID+"\x00"+req.Resource, pol.RatePerMin, time.Now()) {
 		return nil, drivers.Denied("rate_limited")
 	}
-
-	// Per-call secret resolution (fail-closed). auth_kind=none needs
-	// no secret and skips the CP round-trip. TG-4c (S-259): the
-	// calling agent's identity is part of the resolution key — the CP
-	// injects that agent's OWN credential when it has one, else the
-	// resource default. A credentialed call without a resolved agent
-	// identity is denied: without it we could not honour the
-	// per-agent isolation guarantee.
-	var secret *credentials.Secret
-	if pol.AuthKind != AuthNone && pol.AuthKind != "" {
-		if d.creds == nil {
-			return nil, drivers.Denied("credentials_unavailable")
-		}
-		if agentID == "" {
-			return nil, drivers.Denied("agent_identity_missing")
-		}
-		s, err := d.creds.Resolve(ctx, req.Resource, agentID)
-		if err != nil {
-			return nil, drivers.Denied("credentials_unavailable")
-		}
-		if s.Kind != pol.AuthKind {
-			// Config/secret drift: refuse rather than inject the wrong
-			// credential shape.
-			return nil, drivers.Denied("credential_kind_mismatch")
-		}
-		secret = s
+	if call.secret, err = d.resolveSecret(ctx, pol, req.Resource, agentID); err != nil {
+		return nil, err
 	}
 
-	target, err := joinURL(pol.BaseURL, path, query)
-	if err != nil {
+	if call.target, err = joinURL(pol.BaseURL, call.path, call.query); err != nil {
 		return nil, fmt.Errorf("bad_request: invalid target url")
 	}
-
-	// Egress-guarded transport: dial-time SSRF pin + per-hop redirect
-	// re-check, identical posture to the web driver.
-	guard := &netguard.Guard{AllowPrivate: pol.AllowPrivate}
-	dialer := netguard.Dialer{Guard: guard, Timeout: Timeout, Resolver: d.Resolver}
-	transport := &http.Transport{
-		DialContext:           dialer.DialContext,
-		TLSHandshakeTimeout:   Timeout,
-		ResponseHeaderTimeout: Timeout,
-	}
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   Timeout,
-	}
-
-	originalHost := mustHost(target)
-	checkRedirect := netguard.RedirectCheck(MaxRedirects, nil)
-	if secret != nil {
-		// Credential-bearing call: refuse cross-host redirects (a custom
-		// api-key header would otherwise follow the redirect to a
-		// foreign host). Same-host hops remain allowed and re-guarded.
-		client.CheckRedirect = func(httpReq *http.Request, via []*http.Request) error {
-			if httpReq.URL.Host != originalHost {
-				return fmt.Errorf("denied redirect: cross-host redirect not allowed for credentialed calls")
-			}
-			return checkRedirect(httpReq, via)
-		}
-	} else {
-		client.CheckRedirect = checkRedirect
-	}
+	call.client = d.guardedClient(pol, call.target, call.secret != nil)
 
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
 
-	doCall := func(tokenOverride string) (*http.Response, error) {
-		var bodyReader io.Reader
-		if in.Body != "" {
-			bodyReader = strings.NewReader(in.Body)
-		}
-		httpReq, err := http.NewRequestWithContext(ctx, method, target, bodyReader)
-		if err != nil {
-			return nil, fmt.Errorf("bad_request: invalid request")
-		}
-		httpReq.Header.Set("User-Agent", UserAgent)
-		for k, v := range in.Headers {
-			lk := strings.ToLower(strings.TrimSpace(k))
-			if !allowedAgentHeaders[lk] {
-				// Re-checked defensively (already rejected earlier).
-				return nil, drivers.Denied("header_denied")
-			}
-			httpReq.Header.Set(k, v)
-		}
-		if err := injectAuth(httpReq, pol, secret, tokenOverride); err != nil {
-			return nil, err
-		}
-		return client.Do(httpReq)
-	}
-
-	var resp *http.Response
-	if secret != nil && secret.Kind == AuthOAuth2ClientCreds {
-		guardedFetch := newDefaultTokenFetcher(client)
-		token, err := d.oauth.token(ctx, req.Resource, secret, false, guardedFetch)
-		if err != nil {
-			return nil, drivers.Denied("credentials_unavailable")
-		}
-		resp, err = doCall(token)
-		if err != nil {
-			return classifyDoError(err)
-		}
-		if resp.StatusCode == http.StatusUnauthorized {
-			// Refresh-on-401: exactly one retry with a freshly minted
-			// token, then the upstream response stands.
-			resp.Body.Close()
-			d.oauth.invalidate(req.Resource)
-			token, err = d.oauth.token(ctx, req.Resource, secret, true, guardedFetch)
-			if err != nil {
-				return nil, drivers.Denied("credentials_unavailable")
-			}
-			resp, err = doCall(token)
-			if err != nil {
-				return classifyDoError(err)
-			}
-		}
-	} else {
-		resp, err = doCall("")
-		if err != nil {
-			return classifyDoError(err)
-		}
+	resp, err := d.execute(ctx, call, req.Resource)
+	if err != nil {
+		return nil, err
 	}
 	defer resp.Body.Close()
+	return readResponse(resp, pol.MaxResponseBytes)
+}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(pol.MaxResponseBytes)+1))
+// call is one parsed rest request on its way upstream.
+type call struct {
+	in          Request
+	method      string
+	path, query string
+	pol         *Policy
+	secret      *credentials.Secret
+	target      string
+	client      *http.Client
+}
+
+// parseCall validates the agent's request body; every failure is a
+// bad_request.
+func parseCall(payload []byte) (*call, error) {
+	c := &call{}
+	if err := json.Unmarshal(payload, &c.in); err != nil {
+		return nil, fmt.Errorf("bad_request: %w", err)
+	}
+	c.method = strings.ToUpper(strings.TrimSpace(c.in.Method))
+	if c.method == "" {
+		return nil, fmt.Errorf("bad_request: method is required")
+	}
+	var err error
+	if c.path, c.query, err = normalizePath(c.in.Path); err != nil {
+		return nil, fmt.Errorf("bad_request: %v", err)
+	}
+	return c, nil
+}
+
+// checkACL applies the method, path, header and request-size policy.
+func (c *call) checkACL() error {
+	if !c.pol.methodAllowed(c.method) {
+		return drivers.Denied("method_denied")
+	}
+	if !c.pol.pathAllowed(c.path) {
+		return drivers.Denied("path_denied")
+	}
+	if err := checkAgentHeaders(c.in.Headers); err != nil {
+		return err
+	}
+	if len(c.in.Body) > c.pol.MaxRequestBytes {
+		return drivers.Denied("request_too_large")
+	}
+	return nil
+}
+
+// resolveSecret resolves the call's credential per call (fail-closed).
+// auth_kind=none needs no secret and skips the CP round-trip. TG-4c
+// (S-259): the calling agent's identity is part of the resolution key —
+// the CP injects that agent's OWN credential when it has one, else the
+// resource default. A credentialed call without a resolved agent
+// identity is denied: without it we could not honour the per-agent
+// isolation guarantee.
+func (d *Driver) resolveSecret(ctx context.Context, pol *Policy, resource, agentID string) (*credentials.Secret, error) {
+	if pol.AuthKind == AuthNone || pol.AuthKind == "" {
+		return nil, nil
+	}
+	if d.creds == nil {
+		return nil, drivers.Denied("credentials_unavailable")
+	}
+	if agentID == "" {
+		return nil, drivers.Denied("agent_identity_missing")
+	}
+	s, err := d.creds.Resolve(ctx, resource, agentID)
+	if err != nil {
+		return nil, drivers.Denied("credentials_unavailable")
+	}
+	if s.Kind != pol.AuthKind {
+		// Config/secret drift: refuse rather than inject the wrong
+		// credential shape.
+		return nil, drivers.Denied("credential_kind_mismatch")
+	}
+	return s, nil
+}
+
+// guardedClient is the egress-guarded HTTP client for one call: dial-time
+// SSRF pin plus a per-hop redirect re-check, the same posture as the web
+// driver.
+func (d *Driver) guardedClient(pol *Policy, target string, credentialed bool) *http.Client {
+	guard := &netguard.Guard{AllowPrivate: pol.AllowPrivate}
+	dialer := netguard.Dialer{Guard: guard, Timeout: Timeout, Resolver: d.Resolver}
+	client := &http.Client{
+		Transport: &http.Transport{
+			DialContext:           dialer.DialContext,
+			TLSHandshakeTimeout:   Timeout,
+			ResponseHeaderTimeout: Timeout,
+		},
+		Timeout: Timeout,
+	}
+
+	checkRedirect := netguard.RedirectCheck(MaxRedirects, nil)
+	if !credentialed {
+		client.CheckRedirect = checkRedirect
+		return client
+	}
+	// Credential-bearing call: refuse cross-host redirects (a custom
+	// api-key header would otherwise follow the redirect to a foreign
+	// host). Same-host hops remain allowed and re-guarded.
+	originalHost := mustHost(target)
+	client.CheckRedirect = func(httpReq *http.Request, via []*http.Request) error {
+		if httpReq.URL.Host != originalHost {
+			return fmt.Errorf("denied redirect: cross-host redirect not allowed for credentialed calls")
+		}
+		return checkRedirect(httpReq, via)
+	}
+	return client
+}
+
+// do sends the call once, with tokenOverride as the bearer token when
+// set. Every failure is classified client-safe (classifyDoError).
+func (c *call) do(ctx context.Context, tokenOverride string) (*http.Response, error) {
+	resp, err := c.send(ctx, tokenOverride)
+	if err != nil {
+		_, err = classifyDoError(err)
+		return nil, err
+	}
+	return resp, nil
+}
+
+// send builds and sends the upstream request.
+func (c *call) send(ctx context.Context, tokenOverride string) (*http.Response, error) {
+	var bodyReader io.Reader
+	if c.in.Body != "" {
+		bodyReader = strings.NewReader(c.in.Body)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, c.method, c.target, bodyReader)
+	if err != nil {
+		return nil, fmt.Errorf("bad_request: invalid request")
+	}
+	httpReq.Header.Set("User-Agent", UserAgent)
+	for k, v := range c.in.Headers {
+		if !allowedAgentHeaders[strings.ToLower(strings.TrimSpace(k))] {
+			// Re-checked defensively (already rejected earlier).
+			return nil, drivers.Denied("header_denied")
+		}
+		httpReq.Header.Set(k, v)
+	}
+	if err := injectAuth(httpReq, c.pol, c.secret, tokenOverride); err != nil {
+		return nil, err
+	}
+	return c.client.Do(httpReq)
+}
+
+// execute sends the call. An OAuth2 client-credentials call mints (or
+// reuses) a token first and, on a 401, retries exactly once with a fresh
+// token; then the upstream response stands.
+func (d *Driver) execute(ctx context.Context, c *call, resource string) (*http.Response, error) {
+	if c.secret == nil || c.secret.Kind != AuthOAuth2ClientCreds {
+		return c.do(ctx, "")
+	}
+	guardedFetch := newDefaultTokenFetcher(c.client)
+	token, err := d.oauth.token(ctx, resource, c.secret, false, guardedFetch)
+	if err != nil {
+		return nil, drivers.Denied("credentials_unavailable")
+	}
+	resp, err := c.do(ctx, token)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		return resp, err
+	}
+	resp.Body.Close()
+	d.oauth.invalidate(resource)
+	if token, err = d.oauth.token(ctx, resource, c.secret, true, guardedFetch); err != nil {
+		return nil, drivers.Denied("credentials_unavailable")
+	}
+	return c.do(ctx, token)
+}
+
+// readResponse reads at most maxBytes of the upstream body and returns
+// it with the scrubbed headers.
+func readResponse(resp *http.Response, maxBytes int) (*drivers.Response, error) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
 	if err != nil {
 		return nil, fmt.Errorf("rest_failed: reading upstream")
 	}
-	truncated := len(body) > pol.MaxResponseBytes
+	truncated := len(body) > maxBytes
 	if truncated {
-		body = body[:pol.MaxResponseBytes]
+		body = body[:maxBytes]
 	}
-
 	out := &Response{
 		Status:    resp.StatusCode,
 		Headers:   scrubHeaders(resp.Header),

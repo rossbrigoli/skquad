@@ -68,4 +68,6 @@ func (e *StdoutEmitter) Emit(ev Event) {
 // NopEmitter discards events (tests that don't care about audit).
 type NopEmitter struct{}
 
-func (NopEmitter) Emit(Event) {}
+func (NopEmitter) Emit(Event) {
+	// Intentionally empty: a NopEmitter drops every event.
+}

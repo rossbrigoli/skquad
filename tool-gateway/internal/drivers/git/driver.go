@@ -102,46 +102,9 @@ func (d *Driver) ServeStream(w http.ResponseWriter, r *http.Request, req *driver
 		// A malformed policy must never widen reach: deny.
 		return nil, drivers.Denied("invalid_policy")
 	}
-
-	repo, service, err := ParseGitPath(req.Path, r.URL.RawQuery)
+	call, err := authorizeStream(r, req.Path, pol)
 	if err != nil {
-		return nil, fmt.Errorf("bad_request: %v", err)
-	}
-
-	// Egress class: public by default (no private ranges). The git
-	// ceiling shape has no egress option, so the resource's
-	// grant-level egress_class column is the only lever — an
-	// "internal" git resource (e.g. a self-hosted Gitea on RFC1918)
-	// needs it explicitly set by the admin. Deviation note vs the
-	// rest driver (which folds egress from ceiling ∧ constraints
-	// JSON): recorded in the WORKLOG.
-	allowPrivate := strings.EqualFold(strings.TrimSpace(req.Grant.EgressClass), "internal")
-
-	// Repo allowlist (default-deny) BEFORE any credential or network.
-	if !pol.repoAllowed(repo) {
-		return nil, drivers.Denied("repo_denied")
-	}
-	// Service gating: push requires an explicit push grant, enforced
-	// before any upstream connection (read-only grants are
-	// structurally incapable of pushing).
-	if service == ServiceReceivePack && !pol.AllowPush {
-		return nil, drivers.Denied("push_not_allowed")
-	}
-
-	// Push-ref gate (S-345): inspect the receive-pack command section
-	// BEFORE credential resolution or any upstream connection — a
-	// denied ref never leaves the gateway. The returned body replays
-	// the inspected prefix so upstream still receives the original
-	// bytes (packfile never buffered).
-	body := streamingBody(r)
-	var requestedRefs []string
-	if service == ServiceReceivePack && r.Method == http.MethodPost {
-		gated, refs, reason := gatePushBody(r.Body, r.Header.Get("Content-Encoding"), pol)
-		if reason != "" {
-			return nil, drivers.Denied(reason)
-		}
-		body = gated
-		requestedRefs = refs
+		return nil, err
 	}
 
 	agentID := ""
@@ -167,9 +130,86 @@ func (d *Driver) ServeStream(w http.ResponseWriter, r *http.Request, req *driver
 	if err != nil {
 		return nil, fmt.Errorf("bad_request: invalid target url")
 	}
+	// Egress class: public by default (no private ranges). The git
+	// ceiling shape has no egress option, so the resource's
+	// grant-level egress_class column is the only lever — an
+	// "internal" git resource (e.g. a self-hosted Gitea on RFC1918)
+	// needs it explicitly set by the admin. Deviation note vs the
+	// rest driver (which folds egress from ceiling ∧ constraints
+	// JSON): recorded in the WORKLOG.
+	allowPrivate := strings.EqualFold(strings.TrimSpace(req.Grant.EgressClass), "internal")
+	client := d.upstreamClient(target, allowPrivate)
 
-	// Egress-guarded transport: dial-time SSRF pin + per-hop redirect
-	// re-check, identical posture to the rest/web drivers.
+	ctx, cancel := context.WithTimeout(r.Context(), Timeout)
+	defer cancel()
+
+	outReq, err := upstreamRequest(ctx, r, target, call.body)
+	if err != nil {
+		return nil, err
+	}
+	if err := injectAuth(outReq, secret); err != nil {
+		return nil, err
+	}
+
+	resp, err := client.Do(outReq) // #nosec G704 -- governed egress by design: upstream comes from the grant-validated resource and every dial is pinned by the netguard SSRF guard
+	if err != nil {
+		return classifyDoError(err)
+	}
+	defer resp.Body.Close()
+
+	result := &drivers.StreamResult{Repo: call.repo, Service: call.service, StatusCode: resp.StatusCode}
+	result.RefsRequested = call.requestedRefs
+	return result, relayResponse(w, r, resp, result)
+}
+
+// streamCall is an authorized git request: the repo and service it
+// addresses and the body to send upstream.
+type streamCall struct {
+	repo, service string
+	body          io.Reader
+	requestedRefs []string
+}
+
+// authorizeStream parses the git path and applies the repo allowlist,
+// the push grant and the push-ref gate, all before any credential or
+// network activity.
+func authorizeStream(r *http.Request, path string, pol *Policy) (*streamCall, error) {
+	repo, service, err := ParseGitPath(path, r.URL.RawQuery)
+	if err != nil {
+		return nil, fmt.Errorf("bad_request: %v", err)
+	}
+	// Repo allowlist (default-deny) BEFORE any credential or network.
+	if !pol.repoAllowed(repo) {
+		return nil, drivers.Denied("repo_denied")
+	}
+	// Service gating: push requires an explicit push grant, enforced
+	// before any upstream connection (read-only grants are
+	// structurally incapable of pushing).
+	if service == ServiceReceivePack && !pol.AllowPush {
+		return nil, drivers.Denied("push_not_allowed")
+	}
+
+	// Push-ref gate (S-345): inspect the receive-pack command section
+	// BEFORE credential resolution or any upstream connection — a
+	// denied ref never leaves the gateway. The returned body replays
+	// the inspected prefix so upstream still receives the original
+	// bytes (packfile never buffered).
+	call := &streamCall{repo: repo, service: service, body: streamingBody(r)}
+	if service == ServiceReceivePack && r.Method == http.MethodPost {
+		gated, refs, reason := gatePushBody(r.Body, r.Header.Get("Content-Encoding"), pol)
+		if reason != "" {
+			return nil, drivers.Denied(reason)
+		}
+		call.body = gated
+		call.requestedRefs = refs
+	}
+	return call, nil
+}
+
+// upstreamClient is the egress-guarded client for one git call:
+// dial-time SSRF pin + per-hop redirect re-check, identical posture to
+// the rest/web drivers.
+func (d *Driver) upstreamClient(target string, allowPrivate bool) *http.Client {
 	guard := &netguard.Guard{AllowPrivate: allowPrivate}
 	dialer := netguard.Dialer{Guard: guard, Timeout: Timeout, Resolver: d.Resolver}
 	transport := &http.Transport{
@@ -191,10 +231,11 @@ func (d *Driver) ServeStream(w http.ResponseWriter, r *http.Request, req *driver
 		}
 		return nil
 	}
+	return client
+}
 
-	ctx, cancel := context.WithTimeout(r.Context(), Timeout)
-	defer cancel()
-
+// upstreamRequest builds the request to the upstream git host.
+func upstreamRequest(ctx context.Context, r *http.Request, target string, body io.Reader) (*http.Request, error) {
 	outReq, err := http.NewRequestWithContext(ctx, r.Method, target, body)
 	if err != nil {
 		return nil, fmt.Errorf("bad_request: invalid upstream request")
@@ -214,23 +255,16 @@ func (d *Driver) ServeStream(w http.ResponseWriter, r *http.Request, req *driver
 			outReq.Header.Set(h, v)
 		}
 	}
-	if err := injectAuth(outReq, secret); err != nil {
-		return nil, err
-	}
+	return outReq, nil
+}
 
-	resp, err := client.Do(outReq) // #nosec G704 -- governed egress by design: upstream comes from the grant-validated resource and every dial is pinned by the netguard SSRF guard
-	if err != nil {
-		return classifyDoError(err)
-	}
-	defer resp.Body.Close()
-
-	// Copy the upstream response through, header by header, minus
-	// credential-bearing headers.
+// relayResponse copies the upstream response through, header by header,
+// minus credential-bearing headers, and records a push's ref outcome in
+// result.
+func relayResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, result *drivers.StreamResult) error {
 	copyResponseHeaders(w, resp.Header)
 	w.WriteHeader(resp.StatusCode)
 
-	result := &drivers.StreamResult{Repo: repo, Service: service, StatusCode: resp.StatusCode}
-	result.RefsRequested = requestedRefs
 	flusher, _ := w.(http.Flusher)
 	// The report-status tee applies ONLY to the POST push response.
 	// The GET receive-pack advertisement
@@ -239,21 +273,21 @@ func (d *Driver) ServeStream(w http.ResponseWriter, r *http.Request, req *driver
 	// tee treats that flush as end-of-stream, which would truncate the
 	// advertisement to a zero-ref stub (the "push sees 0 refs" bug).
 	// Advertisements must ride the plain streaming passthrough path.
-	if service == ServiceReceivePack && resp.StatusCode == http.StatusOK && r.Method == http.MethodPost {
+	if result.Service == ServiceReceivePack && resp.StatusCode == http.StatusOK && r.Method == http.MethodPost {
 		rs, terr := teeReportStatus(resp.Body, w, flusher)
 		result.RefsAdvanced = rs.Advanced
 		result.RefsRejected = rs.Rejected
 		if terr != nil {
 			// Response bytes already streamed; report the truncation
 			// as an error AFTER the audit fields are captured.
-			return result, fmt.Errorf("git_stream: report-status parse: %w", terr)
+			return fmt.Errorf("git_stream: report-status parse: %w", terr)
 		}
-		return result, nil
+		return nil
 	}
 	if _, cerr := copyStream(w, resp.Body, flusher); cerr != nil {
-		return result, fmt.Errorf("git_stream: %w", cerr)
+		return fmt.Errorf("git_stream: %w", cerr)
 	}
-	return result, nil
+	return nil
 }
 
 // streamingBody adapts the inbound request body for the upstream
@@ -339,37 +373,13 @@ func injectAuth(outReq *http.Request, secret *credentials.Secret) error {
 // case-sensitive. Nested groups (gitlab-style org/sub/repo) are
 // supported: the repo is everything before the ".git" segment.
 func ParseGitPath(trailing, rawQuery string) (string, string, error) {
-	path := strings.Trim(trailing, "/")
-	if path == "" {
-		return "", "", fmt.Errorf("missing git path")
+	segs, err := gitPathSegments(trailing)
+	if err != nil {
+		return "", "", err
 	}
-	segs := strings.Split(path, "/")
-	for _, s := range segs {
-		if s == "" || s == "." || s == ".." {
-			return "", "", fmt.Errorf("invalid git path")
-		}
-	}
-
-	var repoPath, service string
-	switch {
-	case len(segs) >= 4 && segs[len(segs)-2] == "info" && segs[len(segs)-1] == "refs":
-		q, err := url.ParseQuery(rawQuery)
-		if err != nil {
-			return "", "", fmt.Errorf("invalid query")
-		}
-		service = q.Get("service")
-		if service != ServiceUploadPack && service != ServiceReceivePack {
-			return "", "", fmt.Errorf("info/refs requires service=git-upload-pack or git-receive-pack")
-		}
-		repoPath = strings.Join(segs[:len(segs)-2], "/")
-	case len(segs) >= 3:
-		service = segs[len(segs)-1]
-		if service != ServiceUploadPack && service != ServiceReceivePack {
-			return "", "", fmt.Errorf("unknown git service %q", service)
-		}
-		repoPath = strings.Join(segs[:len(segs)-1], "/")
-	default:
-		return "", "", fmt.Errorf("git path must be <org>/<repo>.git/<service>")
+	repoPath, service, err := gitService(segs, rawQuery)
+	if err != nil {
+		return "", "", err
 	}
 	if !strings.HasSuffix(repoPath, ".git") {
 		return "", "", fmt.Errorf("git path must carry the .git suffix")
@@ -379,6 +389,53 @@ func ParseGitPath(trailing, rawQuery string) (string, string, error) {
 		return "", "", fmt.Errorf("git path must include org and repo")
 	}
 	return repo, service, nil
+}
+
+// gitPathSegments splits the trailing path, refusing empty, "." and ".."
+// segments.
+func gitPathSegments(trailing string) ([]string, error) {
+	path := strings.Trim(trailing, "/")
+	if path == "" {
+		return nil, fmt.Errorf("missing git path")
+	}
+	segs := strings.Split(path, "/")
+	for _, s := range segs {
+		if s == "" || s == "." || s == ".." {
+			return nil, fmt.Errorf("invalid git path")
+		}
+	}
+	return segs, nil
+}
+
+// gitService finds the smart-HTTP service a path addresses (the info/refs
+// advertisement names it in the query) and the repo path before it.
+func gitService(segs []string, rawQuery string) (repoPath, service string, err error) {
+	n := len(segs)
+	switch {
+	case n >= 4 && segs[n-2] == "info" && segs[n-1] == "refs":
+		q, err := url.ParseQuery(rawQuery)
+		if err != nil {
+			return "", "", fmt.Errorf("invalid query")
+		}
+		service = q.Get("service")
+		if !knownService(service) {
+			return "", "", fmt.Errorf("info/refs requires service=git-upload-pack or git-receive-pack")
+		}
+		return strings.Join(segs[:n-2], "/"), service, nil
+	case n >= 3:
+		service = segs[n-1]
+		if !knownService(service) {
+			return "", "", fmt.Errorf("unknown git service %q", service)
+		}
+		return strings.Join(segs[:n-1], "/"), service, nil
+	default:
+		return "", "", fmt.Errorf("git path must be <org>/<repo>.git/<service>")
+	}
+}
+
+// knownService reports whether service is one the proxy serves.
+func knownService(service string) bool {
+	return service == ServiceUploadPack || service == ServiceReceivePack
 }
 
 // joinURL appends the validated git path/query to the registered

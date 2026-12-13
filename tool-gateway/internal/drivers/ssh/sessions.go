@@ -110,60 +110,120 @@ func (d *Driver) sessionOpen(ctx context.Context, req *drivers.Request) (*driver
 	if err := json.Unmarshal(req.Payload, &p); err != nil || p.Host == "" {
 		return nil, drivers.Denied("bad_request")
 	}
-	emergency := p.Emergency != nil && *p.Emergency
-	if code := validateEmergencyPair(emergency, p.IncidentID); code != "" {
+	lane := emergencyLane{on: p.Emergency != nil && *p.Emergency, incidentID: p.IncidentID}
+	if code := validateEmergencyPair(lane.on, p.IncidentID); code != "" {
 		d.emitAudit(req, "", "ssh_session_open_refused", map[string]any{"host": p.Host, "error": code})
 		return nil, drivers.Denied(code)
-	}
-	pol, err := EffectivePolicy(req.Grant.Ceiling, req.Grant.Constraints)
-	if err != nil {
-		return nil, drivers.Denied("ceiling_exceeded")
-	}
-	if !pol.HostAllowed(p.Host) {
-		return nil, drivers.Denied("host_denied")
 	}
 	agentID := ""
 	if req.Agent != nil {
 		agentID = req.Agent.AgentID
 	}
-	if d.sessions.countFor(agentID, req.Grant.ResourceID) >= pol.MaxConcurrentSessions {
-		return nil, drivers.Denied("session_limit")
+	pol, err := d.sessionOpenPolicy(req, agentID, p.Host)
+	if err != nil {
+		return nil, err
 	}
 	cfg, err := parseResourceConfig(req.Grant.Config)
 	if err != nil {
 		return nil, drivers.Denied("resource_config_invalid")
 	}
-	// Emergency lane: force the ephemeral-cert TTL down to ≤ 30 min
-	// regardless of what the ceiling/grant negotiated.
-	if emergency && pol.CertTTLMinutes > EmergencyMaxTTLMinutes {
-		clamped := *pol
-		clamped.CertTTLMinutes = EmergencyMaxTTLMinutes
-		pol = &clamped
-	}
-	body, err := d.buildExecBody(req, execPayload{Host: p.Host}, cfg, pol, agentID)
+	body, err := d.buildExecBody(req, execPayload{Host: p.Host}, cfg, lane.clamp(pol), agentID)
 	if err != nil {
 		return nil, err
 	}
-	if emergency {
-		var m map[string]any
-		if err := json.Unmarshal(body, &m); err != nil {
-			return nil, drivers.Denied("terminal_request_failed")
-		}
-		m["emergency"] = true
-		m["incident_id"] = p.IncidentID
-		if body, err = json.Marshal(m); err != nil {
-			return nil, drivers.Denied("terminal_request_failed")
-		}
+	if body, err = lane.markBody(body); err != nil {
+		return nil, err
 	}
-	auditDetail := func(extra map[string]any) map[string]any {
-		if emergency {
-			extra["emergency"] = true
-			extra["incident_id"] = p.IncidentID
-		}
-		return extra
-	}
-	d.emitAudit(req, agentID, "ssh_session_open_attempt", auditDetail(map[string]any{"host": p.Host, "user": cfg.SSHUser}))
+	d.emitAudit(req, agentID, "ssh_session_open_attempt", lane.detail(map[string]any{"host": p.Host, "user": cfg.SSHUser}))
 
+	out, err := d.openTerminalSession(ctx, req, agentID, p.Host, body, lane)
+	if err != nil {
+		return nil, err
+	}
+	d.sessions.bind(&sshSession{
+		agentID: agentID, resourceID: req.Grant.ResourceID,
+		sessionID: out.SessionID, recordingID: out.RecordingID, lastActive: time.Now(),
+		emergency: lane.on, incidentID: p.IncidentID, host: p.Host,
+	})
+	d.emitAudit(req, agentID, "ssh_session_open", lane.detail(map[string]any{
+		"host": p.Host, "session_id": out.SessionID, "recording_id": out.RecordingID,
+	}))
+	respBody := map[string]any{
+		"session_id": out.SessionID, "recording_id": out.RecordingID,
+	}
+	if lane.on {
+		respBody["max_ttl_minutes"] = EmergencyMaxTTLMinutes
+	}
+	return &drivers.Response{StatusCode: 200, Body: lane.detail(respBody)}, nil
+}
+
+// sessionOpenPolicy folds the grant's policy and checks the host and the
+// agent's concurrent-session limit on this resource.
+func (d *Driver) sessionOpenPolicy(req *drivers.Request, agentID, host string) (*Policy, error) {
+	pol, err := EffectivePolicy(req.Grant.Ceiling, req.Grant.Constraints)
+	if err != nil {
+		return nil, drivers.Denied("ceiling_exceeded")
+	}
+	if !pol.HostAllowed(host) {
+		return nil, drivers.Denied("host_denied")
+	}
+	if d.sessions.countFor(agentID, req.Grant.ResourceID) >= pol.MaxConcurrentSessions {
+		return nil, drivers.Denied("session_limit")
+	}
+	return pol, nil
+}
+
+// emergencyLane carries an emergency session's flag and incident id into
+// the terminal request, the audit and the response.
+type emergencyLane struct {
+	on         bool
+	incidentID string
+}
+
+// clamp forces the ephemeral-cert TTL of an emergency session down to
+// ≤ 30 min regardless of what the ceiling/grant negotiated.
+func (l emergencyLane) clamp(pol *Policy) *Policy {
+	if !l.on || pol.CertTTLMinutes <= EmergencyMaxTTLMinutes {
+		return pol
+	}
+	clamped := *pol
+	clamped.CertTTLMinutes = EmergencyMaxTTLMinutes
+	return &clamped
+}
+
+// markBody adds the emergency fields to the terminal request body.
+func (l emergencyLane) markBody(body []byte) ([]byte, error) {
+	if !l.on {
+		return body, nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		return nil, drivers.Denied("terminal_request_failed")
+	}
+	out, err := json.Marshal(l.detail(m))
+	if err != nil {
+		return nil, drivers.Denied("terminal_request_failed")
+	}
+	return out, nil
+}
+
+// detail adds the emergency fields to m (an audit detail or response).
+func (l emergencyLane) detail(m map[string]any) map[string]any {
+	if l.on {
+		m["emergency"] = true
+		m["incident_id"] = l.incidentID
+	}
+	return m
+}
+
+// terminalSession is the terminal service's answer to a session open.
+type terminalSession struct {
+	SessionID   string `json:"session_id"`
+	RecordingID string `json:"recording_id"`
+}
+
+// openTerminalSession asks the terminal service to open the session.
+func (d *Driver) openTerminalSession(ctx context.Context, req *drivers.Request, agentID, host string, body []byte, lane emergencyLane) (*terminalSession, error) {
 	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	status, raw, err := d.terminalPOST(callCtx, "/v1/sessions", body)
@@ -172,33 +232,14 @@ func (d *Driver) sessionOpen(ctx context.Context, req *drivers.Request) (*driver
 	}
 	if status < 200 || status >= 300 {
 		reason := safeTerminalError(raw)
-		d.emitAudit(req, agentID, "ssh_session_open_result", auditDetail(map[string]any{"host": p.Host, "error": reason}))
+		d.emitAudit(req, agentID, "ssh_session_open_result", lane.detail(map[string]any{"host": host, "error": reason}))
 		return nil, drivers.Denied(reason)
 	}
-	var out struct {
-		SessionID   string `json:"session_id"`
-		RecordingID string `json:"recording_id"`
-	}
+	var out terminalSession
 	if err := json.Unmarshal(raw, &out); err != nil || out.SessionID == "" {
 		return nil, drivers.Denied("terminal_response_invalid")
 	}
-	d.sessions.bind(&sshSession{
-		agentID: agentID, resourceID: req.Grant.ResourceID,
-		sessionID: out.SessionID, recordingID: out.RecordingID, lastActive: time.Now(),
-		emergency: emergency, incidentID: p.IncidentID, host: p.Host,
-	})
-	d.emitAudit(req, agentID, "ssh_session_open", auditDetail(map[string]any{
-		"host": p.Host, "session_id": out.SessionID, "recording_id": out.RecordingID,
-	}))
-	respBody := map[string]any{
-		"session_id": out.SessionID, "recording_id": out.RecordingID,
-	}
-	if emergency {
-		respBody["emergency"] = true
-		respBody["incident_id"] = p.IncidentID
-		respBody["max_ttl_minutes"] = EmergencyMaxTTLMinutes
-	}
-	return &drivers.Response{StatusCode: 200, Body: respBody}, nil
+	return &out, nil
 }
 
 func (d *Driver) sessionSend(ctx context.Context, req *drivers.Request) (*drivers.Response, error) {
@@ -231,7 +272,7 @@ func (d *Driver) sessionSend(ctx context.Context, req *drivers.Request) (*driver
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	status, raw, err := d.terminalPOST(callCtx, "/v1/sessions/"+sess.sessionID+"/send", body)
+	status, raw, err := d.terminalPOST(callCtx, sessionPath(sess.sessionID)+"/send", body)
 	if err != nil {
 		return nil, drivers.Denied("terminal_unreachable")
 	}
@@ -259,7 +300,7 @@ func (d *Driver) sessionEvents(ctx context.Context, req *drivers.Request) (*driv
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	url := "/v1/sessions/" + sess.sessionID + "/events?cursor=" + strconv.Itoa(p.Cursor)
+	url := sessionPath(sess.sessionID) + "/events?cursor=" + strconv.Itoa(p.Cursor)
 	status, raw, err := d.terminalGET(callCtx, url)
 	if err != nil {
 		return nil, drivers.Denied("terminal_unreachable")
@@ -303,7 +344,7 @@ func (d *Driver) sessionClose(ctx context.Context, req *drivers.Request) (*drive
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	status, raw, err := d.terminalPOST(callCtx, "/v1/sessions/"+sess.sessionID+"/kill", []byte(`{}`))
+	status, raw, err := d.terminalPOST(callCtx, sessionPath(sess.sessionID)+"/kill", []byte(`{}`))
 	if err != nil {
 		return nil, drivers.Denied("terminal_unreachable")
 	}
@@ -416,21 +457,12 @@ func (d *Driver) gateEmergencySend(ctx context.Context, req *drivers.Request, se
 	if err != nil {
 		return nil, drivers.Denied("bad_base64")
 	}
-	candidate := make([]byte, 0, len(sess.pendingStdin)+len(data))
-	// Approval-retry dedupe: the agent retries the byte-identical
-	// request after approval, but those bytes already sit in
-	// pendingStdin from the gated pass — don't append them twice.
-	if bytes.HasSuffix(sess.pendingStdin, data) {
-		candidate = append(candidate, sess.pendingStdin...)
-	} else {
-		candidate = append(candidate, sess.pendingStdin...)
-		candidate = append(candidate, data...)
-	}
+	candidate := pendingCandidate(sess.pendingStdin, data)
 
 	pattern, hit := firstDenyLine(pol, candidate)
 	if !hit {
 		sess.pendingStdin = nil
-		return json.Marshal(map[string]string{"stdin_b64": base64.StdEncoding.EncodeToString(candidate)})
+		return stdinBody(candidate)
 	}
 
 	canonical, err := json.Marshal(map[string]string{"session_id": sess.sessionID, "stdin_b64": stdinB64})
@@ -438,28 +470,56 @@ func (d *Driver) gateEmergencySend(ctx context.Context, req *drivers.Request, se
 		return nil, drivers.Denied("confirmation_failed")
 	}
 	argsHash := confirmation.ArgsHash(req.Grant.ResourceID, "ssh_session_send", canonical)
-	tool := "ssh_session#" + sess.sessionID + "#deny:" + pattern
-
 	if req.ConfirmationID != "" {
-		res, err := d.conf.Consume(ctx, req.ConfirmationID, argsHash)
-		if err != nil {
-			return nil, drivers.Denied("confirmation_unavailable")
-		}
-		if !res.Allowed {
-			return nil, drivers.Denied("confirmation_denied")
-		}
-		if res.Mode == "standing" {
-			// A standing approval must never unlock an emergency
-			// deny-pattern line. Fail closed.
-			return nil, drivers.Denied("standing_grant_not_allowed_in_emergency")
-		}
-		sess.pendingStdin = nil
-		d.emitAudit(req, sess.agentID, "ssh_session_send_approved", incidentDetail(sess, map[string]any{
-			"session_id": sess.sessionID, "deny_pattern": pattern,
-		}))
-		return json.Marshal(map[string]string{"stdin_b64": base64.StdEncoding.EncodeToString(candidate)})
+		return d.consumeEmergencyApproval(ctx, req, sess, pattern, argsHash, candidate)
 	}
+	return d.requestEmergencyApproval(ctx, req, sess, pattern, argsHash, candidate)
+}
 
+// pendingCandidate is the stdin to check: what an earlier gated pass
+// parked plus data. Approval-retry dedupe: the agent retries the
+// byte-identical request after approval, but those bytes already sit in
+// pending from the gated pass — don't append them twice.
+func pendingCandidate(pending, data []byte) []byte {
+	candidate := make([]byte, 0, len(pending)+len(data))
+	candidate = append(candidate, pending...)
+	if !bytes.HasSuffix(pending, data) {
+		candidate = append(candidate, data...)
+	}
+	return candidate
+}
+
+// stdinBody is the terminal send body for stdin.
+func stdinBody(stdin []byte) ([]byte, error) {
+	return json.Marshal(map[string]string{"stdin_b64": base64.StdEncoding.EncodeToString(stdin)})
+}
+
+// consumeEmergencyApproval redeems the owner's one-shot approval for a
+// deny-pattern line and releases the parked stdin.
+func (d *Driver) consumeEmergencyApproval(ctx context.Context, req *drivers.Request, sess *sshSession, pattern, argsHash string, candidate []byte) ([]byte, error) {
+	res, err := d.conf.Consume(ctx, req.ConfirmationID, argsHash)
+	if err != nil {
+		return nil, drivers.Denied("confirmation_unavailable")
+	}
+	if !res.Allowed {
+		return nil, drivers.Denied("confirmation_denied")
+	}
+	if res.Mode == "standing" {
+		// A standing approval must never unlock an emergency
+		// deny-pattern line. Fail closed.
+		return nil, drivers.Denied("standing_grant_not_allowed_in_emergency")
+	}
+	sess.pendingStdin = nil
+	d.emitAudit(req, sess.agentID, "ssh_session_send_approved", incidentDetail(sess, map[string]any{
+		"session_id": sess.sessionID, "deny_pattern": pattern,
+	}))
+	return stdinBody(candidate)
+}
+
+// requestEmergencyApproval parks the stdin and asks the owner to approve
+// the deny-pattern line.
+func (d *Driver) requestEmergencyApproval(ctx context.Context, req *drivers.Request, sess *sshSession, pattern, argsHash string, candidate []byte) ([]byte, error) {
+	tool := "ssh_session#" + sess.sessionID + "#deny:" + pattern
 	res, err := d.conf.Check(ctx, req.Grant.ResourceID, sess.agentID, tool, argsHash)
 	if err != nil {
 		return nil, drivers.Denied("confirmation_unavailable")
@@ -510,3 +570,8 @@ func (d *Driver) terminalGET(ctx context.Context, path string) (int, []byte, err
 }
 
 var _ = io.Discard
+
+// sessionPath is the terminal-service path of one session.
+func sessionPath(sessionID string) string {
+	return "/v1/sessions/" + sessionID
+}

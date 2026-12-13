@@ -112,46 +112,17 @@ func (d *Driver) Handle(ctx context.Context, req *drivers.Request) (*drivers.Res
 	if req.Grant == nil {
 		return nil, drivers.Denied("no_grant")
 	}
-	var in CallRequest
-	if err := json.Unmarshal(req.Payload, &in); err != nil {
-		return nil, fmt.Errorf("bad_request: %w", err)
+	in, err := parseCallRequest(req.Payload)
+	if err != nil {
+		return nil, err
 	}
-	in.Tool = strings.TrimSpace(in.Tool)
-	if in.Tool == "" {
-		return nil, fmt.Errorf("bad_request: tool is required")
-	}
-	if len(in.Arguments) > 0 {
-		var obj map[string]any
-		if err := json.Unmarshal(in.Arguments, &obj); err != nil {
-			return nil, fmt.Errorf("bad_request: arguments must be a JSON object")
-		}
-	}
-
 	pol, err := EffectivePolicy(req.Grant.Config, req.Grant.Ceiling, req.Grant.Constraints, req.Grant.EgressClass)
 	if err != nil {
 		// A malformed policy must never widen reach: deny.
 		return nil, drivers.Denied("invalid_policy")
 	}
-	if pol.AuthKind != AuthBearer {
-		return nil, drivers.Denied("unsupported_auth_kind")
-	}
-
-	// Tool ACL strictly BEFORE any network activity or secret fetch.
-	if !pol.toolAllowed(in.Tool) {
-		return nil, drivers.Denied("tool_denied")
-	}
-	if pol.requiresConfirmation(in.Tool) && !drivers.ConfirmationSatisfied(ctx) {
-		// TG-8 slice C: the gateway gate runs BEFORE dispatch; this
-		// fail-closed denial only fires if a confirmation-required tool
-		// somehow reaches the driver without a satisfied gate decision.
-		return nil, drivers.Denied("confirmation_required")
-	}
-
-	// Args size: measured on the serialized bytes as received
-	// (whitespace-trimmed), never on the parsed values.
-	argsBytes := len(strings.TrimSpace(string(in.Arguments)))
-	if argsBytes > pol.MaxArgsBytes {
-		return nil, drivers.Denied("args_too_large")
+	if err := checkCall(ctx, pol, in); err != nil {
+		return nil, err
 	}
 
 	agentID := ""
@@ -161,28 +132,9 @@ func (d *Driver) Handle(ctx context.Context, req *drivers.Request) (*drivers.Res
 	if pol.RatePerMin > 0 && !d.limits.allow(agentID+"\x00"+req.Resource, pol.RatePerMin, time.Now()) {
 		return nil, drivers.Denied("rate_limited")
 	}
-
-	// Per-call secret resolution (fail-closed). A credentialed call
-	// without a resolved agent identity is denied: without it we
-	// could not honour the per-agent isolation guarantee.
-	if d.creds == nil {
-		return nil, drivers.Denied("credentials_unavailable")
-	}
-	if agentID == "" {
-		return nil, drivers.Denied("agent_identity_missing")
-	}
-	secret, err := d.creds.Resolve(ctx, req.Resource, agentID)
+	token, err := d.bearerToken(ctx, req.Resource, agentID)
 	if err != nil {
-		return nil, drivers.Denied("credentials_unavailable")
-	}
-	if secret.Kind != AuthBearer {
-		// Config/secret drift: refuse rather than inject the wrong
-		// credential shape.
-		return nil, drivers.Denied("credential_kind_mismatch")
-	}
-	token := secret.Fields["token"]
-	if token == "" {
-		return nil, drivers.Denied("credential_unusable")
+		return nil, err
 	}
 
 	endpoint, err := mcpEndpoint(pol.BaseURL)
@@ -190,33 +142,10 @@ func (d *Driver) Handle(ctx context.Context, req *drivers.Request) (*drivers.Res
 		return nil, fmt.Errorf("bad_request: invalid mcp endpoint")
 	}
 
-	// Egress-guarded transport: dial-time SSRF pin + per-hop redirect
-	// re-check, identical posture to the rest driver.
-	guard := &netguard.Guard{AllowPrivate: pol.AllowPrivate}
-	dialer := netguard.Dialer{Guard: guard, Timeout: Timeout, Resolver: d.Resolver}
-	transport := &http.Transport{
-		DialContext:           dialer.DialContext,
-		TLSHandshakeTimeout:   Timeout,
-		ResponseHeaderTimeout: Timeout,
-	}
-	originalHost := mustHost(endpoint)
-	client := &http.Client{Transport: transport, Timeout: Timeout}
-	// Credential-bearing call: refuse cross-host redirects (the
-	// bearer would otherwise follow the hop to a foreign host).
-	client.CheckRedirect = func(httpReq *http.Request, via []*http.Request) error {
-		if httpReq.URL.Host != originalHost {
-			return fmt.Errorf("denied redirect: cross-host redirect not allowed for credentialed calls")
-		}
-		if len(via) >= MaxRedirects {
-			return fmt.Errorf("denied redirect: too many redirects")
-		}
-		return nil
-	}
-
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
 
-	c := newClient(ctx, endpoint, token, client)
+	c := newClient(ctx, endpoint, token, d.guardedClient(pol, endpoint))
 
 	// MCP requires the initialize handshake before other methods.
 	if _, err := c.initialize(); err != nil {
@@ -255,6 +184,102 @@ func (d *Driver) Handle(ctx context.Context, req *drivers.Request) (*drivers.Res
 			Content: wrapped,
 		},
 	}, nil
+}
+
+// parseCallRequest validates the agent's call body; every failure is a
+// bad_request.
+func parseCallRequest(payload []byte) (*CallRequest, error) {
+	var in CallRequest
+	if err := json.Unmarshal(payload, &in); err != nil {
+		return nil, fmt.Errorf("bad_request: %w", err)
+	}
+	in.Tool = strings.TrimSpace(in.Tool)
+	if in.Tool == "" {
+		return nil, fmt.Errorf("bad_request: tool is required")
+	}
+	if len(in.Arguments) > 0 {
+		var obj map[string]any
+		if err := json.Unmarshal(in.Arguments, &obj); err != nil {
+			return nil, fmt.Errorf("bad_request: arguments must be a JSON object")
+		}
+	}
+	return &in, nil
+}
+
+// checkCall applies the auth kind, tool ACL, confirmation and args-size
+// policy, strictly BEFORE any network activity or secret fetch.
+func checkCall(ctx context.Context, pol *Policy, in *CallRequest) error {
+	if pol.AuthKind != AuthBearer {
+		return drivers.Denied("unsupported_auth_kind")
+	}
+	if !pol.toolAllowed(in.Tool) {
+		return drivers.Denied("tool_denied")
+	}
+	if pol.requiresConfirmation(in.Tool) && !drivers.ConfirmationSatisfied(ctx) {
+		// TG-8 slice C: the gateway gate runs BEFORE dispatch; this
+		// fail-closed denial only fires if a confirmation-required tool
+		// somehow reaches the driver without a satisfied gate decision.
+		return drivers.Denied("confirmation_required")
+	}
+	// Args size: measured on the serialized bytes as received
+	// (whitespace-trimmed), never on the parsed values.
+	if len(strings.TrimSpace(string(in.Arguments))) > pol.MaxArgsBytes {
+		return drivers.Denied("args_too_large")
+	}
+	return nil
+}
+
+// bearerToken resolves the agent's bearer token for the resource per
+// call (fail-closed). A credentialed call without a resolved agent
+// identity is denied: without it we could not honour the per-agent
+// isolation guarantee.
+func (d *Driver) bearerToken(ctx context.Context, resource, agentID string) (string, error) {
+	if d.creds == nil {
+		return "", drivers.Denied("credentials_unavailable")
+	}
+	if agentID == "" {
+		return "", drivers.Denied("agent_identity_missing")
+	}
+	secret, err := d.creds.Resolve(ctx, resource, agentID)
+	if err != nil {
+		return "", drivers.Denied("credentials_unavailable")
+	}
+	if secret.Kind != AuthBearer {
+		// Config/secret drift: refuse rather than inject the wrong
+		// credential shape.
+		return "", drivers.Denied("credential_kind_mismatch")
+	}
+	token := secret.Fields["token"]
+	if token == "" {
+		return "", drivers.Denied("credential_unusable")
+	}
+	return token, nil
+}
+
+// guardedClient is the egress-guarded client for one call: dial-time
+// SSRF pin + per-hop redirect re-check, identical posture to the rest
+// driver. The call carries a bearer, so cross-host redirects are refused
+// (the bearer would otherwise follow the hop to a foreign host).
+func (d *Driver) guardedClient(pol *Policy, endpoint string) *http.Client {
+	guard := &netguard.Guard{AllowPrivate: pol.AllowPrivate}
+	dialer := netguard.Dialer{Guard: guard, Timeout: Timeout, Resolver: d.Resolver}
+	transport := &http.Transport{
+		DialContext:           dialer.DialContext,
+		TLSHandshakeTimeout:   Timeout,
+		ResponseHeaderTimeout: Timeout,
+	}
+	originalHost := mustHost(endpoint)
+	client := &http.Client{Transport: transport, Timeout: Timeout}
+	client.CheckRedirect = func(httpReq *http.Request, via []*http.Request) error {
+		if httpReq.URL.Host != originalHost {
+			return fmt.Errorf("denied redirect: cross-host redirect not allowed for credentialed calls")
+		}
+		if len(via) >= MaxRedirects {
+			return fmt.Errorf("denied redirect: too many redirects")
+		}
+		return nil
+	}
+	return client
 }
 
 // extractContent renders a tools/call result's content blocks into
