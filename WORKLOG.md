@@ -2784,3 +2784,15 @@ D
 - **Effect on working pushes:** none expected. Real git bodies (normal, delete, tag, push options, gzip, shallow, SHA-256) all parse and forward byte-identical. The runtime never clones shallow.
 - **Tests:** new pushgate cases (shallow, push-cert, SHA-256, encodings, ten unreadable bodies including the `0003` panic, flush-only probe). Existing tests now use the real wire order (commands, flush, raw pack). tool-gateway `go vet` and `go test ./...` pass.
 - **Docs:** tool-gateway.md (push-ref policy).
+
+## 2026-12-14 08:31 ACDT — S-415 PR B: the operator drops pods and pods/exec (Claude Code)
+
+- **Objective:** clear kubernetes:S6868 on the operator ClusterRole. Since S-415 PR A (#476) the operator binds the chart's workspace-exec ClusterRole and no longer stamps a Role that needs these rights.
+- **Change:** chart only. The operator ClusterRole loses pods get/list/delete and pods/exec create/get. Its own pod reads (browser pods) use the namespaced Role in the browser namespace. Docs updated: browser-per-agent.md and security-threat-model.md.
+- **Gate:** opened as a draft. It merges only after Sherlock confirms on the k3s test cluster that:
+  - the operator runs an image with #476;
+  - a squad's skquad-api-agent-workspace-exec RoleBinding refers to the ClusterRole;
+  - the legacy Role is gone;
+  - ArgoCD is Synced.
+- **Rollback:** this PR is chart-only, so reverting it restores the rights and is independent of any image.
+- **Commands:** `helm lint` passes; the rendered operator ClusterRole has no pods rules; the `scripts/check_*` scripts pass.
