@@ -344,6 +344,9 @@ Current read endpoints return aggregate totals. `?from=`, `?to=`, and
 |------|------|---------|
 | 400 | `bad_request` | Invalid input. |
 | 401 | `unauthorized` | Missing/invalid JWT. |
+| 401 | `dev_auth_loopback_only` | Dev auth mode, non-loopback caller, remote callers not allowed (S-361). |
+| 401 | `agent_credentials_not_accepted` | Dev auth mode, the request presents agent credentials (the `X-Skquad-Agent-ID` header or an agent's bearer credential) on a human route (S-361). |
+| 503 | `credentials_check_unavailable` | Dev auth mode, the API server could not check whether the bearer is an agent credential (S-361). |
 | 403 | `forbidden` | Authenticated but not allowed (RBAC / access grant). |
 | 404 | `not_found` | Resource does not exist. |
 | 409 | `conflict` | Version conflict / duplicate. |

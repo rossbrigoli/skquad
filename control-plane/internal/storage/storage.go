@@ -268,6 +268,11 @@ type AgentStore interface {
 
 	CreateAgentIdentity(ctx context.Context, i *domain.AgentIdentity) (*domain.AgentIdentity, error)
 	GetAgentIdentity(ctx context.Context, agentID string) (*domain.AgentIdentity, error)
+	// AgentCredentialHashExists reports whether any agent identity holds
+	// this credential hash. An empty hash never matches. S-361: dev auth
+	// mode uses it to refuse an agent bearer sent without its agent-id
+	// header.
+	AgentCredentialHashExists(ctx context.Context, credentialHash string) (bool, error)
 	RotateAgentIdentity(ctx context.Context, agentID string, credentialRef string, credentialHash string, virtualKeyRef string) (*domain.AgentIdentity, error)
 	// SetAgentIdentityGatewayKey records the gateway virtual-key token and
 	// lifecycle state for an agent's identity.

@@ -53,7 +53,7 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
 render() { # render <out> [helm args...]
   local out="$1"; shift
-  helm template skquad "$CHART" --namespace "$NS" --set toolGateway.internalToken=x "$@" > "$out" \
+  helm template skquad "$CHART" --namespace "$NS" --set toolGateway.internalToken=x --set apiServer.authMode=oidc "$@" > "$out" \
     || { echo "helm template $* failed" >&2; exit 2; }
 }
 
@@ -62,7 +62,7 @@ render() { # render <out> [helm args...]
 render_fails() {
   local label="$1" want="$2"; shift 2
   local out
-  if out="$(helm template skquad "$CHART" --namespace "$NS" --set toolGateway.internalToken=x "$@" 2>&1)"; then
+  if out="$(helm template skquad "$CHART" --namespace "$NS" --set toolGateway.internalToken=x --set apiServer.authMode=oidc "$@" 2>&1)"; then
     say "$label" "FAIL (render succeeded)"; FAILS=$((FAILS+1))
   elif grep -qF -- "$want" <<<"$out"; then
     say "$label" PASS
@@ -347,7 +347,7 @@ assert "self-test: a canary-selecting egress peer is detected" selftest "$TMP/ba
 if [[ -n "${EXTRA_VALUES:-}" ]]; then
   # A boundaryCanary in these values makes the enabled render fail (by
   # design); report that as a failed assertion rather than aborting.
-  if extra_err="$(helm template skquad "$CHART" --namespace "$NS" --set toolGateway.internalToken=x \
+  if extra_err="$(helm template skquad "$CHART" --namespace "$NS" --set toolGateway.internalToken=x --set apiServer.authMode=oidc \
       -f "$EXTRA_VALUES" --set toolGateway.fenceCanary.enabled=true 2>&1 >"$TMP/extra.yaml")"; then
     extra_replicas="$(python3 -c 'import sys,yaml
 for d in yaml.safe_load_all(open(sys.argv[1])):

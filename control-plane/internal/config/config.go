@@ -17,8 +17,12 @@ import (
 // AuthMode selects how the API authenticates human users.
 type AuthMode string
 
+// SKQUAD_AUTH_MODE has no default (S-361): an unset or unknown value is a
+// config error and the API server refuses to start.
 const (
-	// AuthDev disables authN and uses a fixed admin principal. Development only.
+	// AuthDev disables authN and uses a fixed platform-admin principal.
+	// Development only: by default it serves only loopback callers (see
+	// DevAuthAllowRemote) and never callers that present agent credentials.
 	AuthDev AuthMode = "dev"
 	// AuthOIDC validates Bearer JWTs against the configured OIDC issuer.
 	AuthOIDC AuthMode = "oidc"
@@ -52,6 +56,10 @@ type Config struct {
 	BreakGlassWindow       time.Duration // SKQUAD_BREAKGLASS_WINDOW (default 15m)
 	DevEmail               string        // fixed principal email (AuthMode=dev)
 	DevName                string        // fixed principal name (AuthMode=dev)
+	// DevAuthAllowRemote (S-361) lets AuthMode=dev serve the dev principal to
+	// non-loopback callers. Default false: dev mode answers only requests
+	// whose TCP peer is 127.0.0.0/8 or ::1. SKQUAD_DEV_AUTH_ALLOW_REMOTE.
+	DevAuthAllowRemote bool
 
 	// Storage
 	DatabaseURL string // Postgres DSN
@@ -206,8 +214,22 @@ type Config struct {
 	GitCommit string
 }
 
-// Load reads configuration from the environment, applying defaults.
+// Load reads configuration from the environment, applying defaults. It is
+// for the API server: SKQUAD_AUTH_MODE is required (S-361).
 func Load() (*Config, error) {
+	return load(true)
+}
+
+// LoadWithoutAuth is Load for binaries that serve no HTTP API and so
+// authenticate nobody (cmd/embed-backfill). It skips the auth-mode checks,
+// so a Job that does not carry SKQUAD_AUTH_MODE still starts. Every other
+// setting is read and validated exactly as in Load. Never use it for a
+// process that serves requests.
+func LoadWithoutAuth() (*Config, error) {
+	return load(false)
+}
+
+func load(checkAuth bool) (*Config, error) {
 	agentFlavors, err := parseAgentFlavors(os.Getenv("SKQUAD_AGENT_FLAVORS"))
 	if err != nil {
 		return nil, err
@@ -222,7 +244,7 @@ func Load() (*Config, error) {
 	}
 	c := &Config{
 		Addr:                      envOr("SKQUAD_ADDR", ":8080"),
-		AuthMode:                  AuthMode(envOr("SKQUAD_AUTH_MODE", string(AuthDev))),
+		AuthMode:                  AuthMode(strings.TrimSpace(os.Getenv("SKQUAD_AUTH_MODE"))),
 		IssuerURL:                 os.Getenv("SKQUAD_OIDC_ISSUER"),
 		Audience:                  os.Getenv("SKQUAD_OIDC_AUDIENCE"),
 		OIDCAdminGroups:           envList("SKQUAD_OIDC_ADMIN_GROUPS"),
@@ -236,6 +258,7 @@ func Load() (*Config, error) {
 		BreakGlassWindow:          envDuration("SKQUAD_BREAKGLASS_WINDOW", 15*time.Minute),
 		DevEmail:                  envOr("SKQUAD_DEV_EMAIL", "dev@skquad.local"),
 		DevName:                   envOr("SKQUAD_DEV_NAME", "Dev Admin"),
+		DevAuthAllowRemote:        envBool("SKQUAD_DEV_AUTH_ALLOW_REMOTE", false),
 		DatabaseURL:               os.Getenv("SKQUAD_DATABASE_URL"),
 		K8sEnabled:                envBool("SKQUAD_K8S_ENABLED", false),
 		K8sAPIBase:                envOr("SKQUAD_K8S_API_BASE", "https://kubernetes.default.svc"),
@@ -291,15 +314,25 @@ func Load() (*Config, error) {
 		c.LiteLLMAdminURL = c.LLMGatewayURL
 	}
 
+	if checkAuth {
+		if err := c.validateAuth(); err != nil {
+			return nil, err
+		}
+	}
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
 	return c, nil
 }
 
-func (c *Config) validate() error {
+func (c *Config) validateAuth() error {
 	switch c.AuthMode {
 	case AuthDev, AuthOIDC:
+	case "":
+		// S-361: no default. Falling back to dev made every unauthenticated
+		// caller a platform admin.
+		return fmt.Errorf("config: SKQUAD_AUTH_MODE is required: set %q (with SKQUAD_OIDC_ISSUER and SKQUAD_OIDC_AUDIENCE), or %q for local development only (every caller becomes a platform admin)",
+			AuthOIDC, AuthDev)
 	default:
 		return fmt.Errorf("config: unknown SKQUAD_AUTH_MODE %q (want %q or %q)",
 			c.AuthMode, AuthDev, AuthOIDC)
@@ -310,6 +343,10 @@ func (c *Config) validate() error {
 	if c.AuthMode == AuthOIDC && c.Audience == "" {
 		return fmt.Errorf("config: SKQUAD_OIDC_AUDIENCE is required when SKQUAD_AUTH_MODE=oidc")
 	}
+	return nil
+}
+
+func (c *Config) validate() error {
 	if err := c.validateInternalIPGuard(); err != nil {
 		return err
 	}
@@ -514,6 +551,19 @@ func envList(key string) []string {
 		}
 	}
 	return out
+}
+
+// DevAuthWarnings returns the startup warnings for the configured auth mode
+// (S-361). Dev mode always warns; dev mode with remote callers allowed warns
+// louder. OIDC returns none. cmd/api logs each at WARN.
+func (c *Config) DevAuthWarnings() []string {
+	if c.AuthMode != AuthDev {
+		return nil
+	}
+	if c.DevAuthAllowRemote {
+		return []string{"SKQUAD_AUTH_MODE=dev with SKQUAD_DEV_AUTH_ALLOW_REMOTE=true: ANY caller that can reach this API over the network is a platform admin with no login. Development only; never expose this API"}
+	}
+	return []string{"SKQUAD_AUTH_MODE=dev: callers on loopback (127.0.0.1, ::1) are a platform admin with no login; remote callers get 401. Development only"}
 }
 
 // AdminGroupMatched reports whether any of the caller's IdP groups is bound to

@@ -14,7 +14,9 @@ const (
 	testGatewayURL     = "https://gateway.skquad.test"
 )
 
-// clearEnv removes every SKQUAD_* variable so Load() starts from defaults.
+// clearEnv removes every SKQUAD_* variable so Load() starts from defaults,
+// then sets the one variable with no default, SKQUAD_AUTH_MODE (S-361), to
+// dev. Tests of the auth mode itself override or clear it.
 // t.Setenv is used for the overrides so each test restores the environment.
 func clearEnv(t *testing.T) {
 	t.Helper()
@@ -25,6 +27,7 @@ func clearEnv(t *testing.T) {
 			t.Setenv(key, "")
 		}
 	}
+	t.Setenv("SKQUAD_AUTH_MODE", "dev")
 }
 
 func TestLoadDefaults(t *testing.T) {
@@ -42,6 +45,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.DevEmail != "dev@skquad.local" || cfg.DevName != "Dev Admin" {
 		t.Fatalf("dev principal = %q/%q", cfg.DevEmail, cfg.DevName)
+	}
+	if cfg.DevAuthAllowRemote {
+		t.Fatal("DevAuthAllowRemote default = true, want false (dev mode is loopback-only)")
 	}
 	if cfg.DatabaseURL != "" {
 		t.Fatalf("DatabaseURL = %q, want empty", cfg.DatabaseURL)
@@ -160,6 +166,112 @@ func TestLoadLiteLLMAdminURLFallsBackToGateway(t *testing.T) {
 	}
 	if cfg.LiteLLMAdminURL != testGatewayURL {
 		t.Fatalf("LiteLLMAdminURL = %q, want gateway fallback", cfg.LiteLLMAdminURL)
+	}
+}
+
+// S-361: SKQUAD_AUTH_MODE has no default. Unset, blank, or unknown values
+// are a config error, so the API server refuses to start.
+func TestLoadRequiresAuthMode(t *testing.T) {
+	for _, tc := range []struct {
+		name, value, want string
+	}{
+		{"unset", "", "SKQUAD_AUTH_MODE is required"},
+		{"blank", "   ", "SKQUAD_AUTH_MODE is required"},
+		{"unknown", "magic", "unknown SKQUAD_AUTH_MODE"},
+		{"wrong case", "DEV", "unknown SKQUAD_AUTH_MODE"},
+		{"none", "none", "unknown SKQUAD_AUTH_MODE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("SKQUAD_AUTH_MODE", tc.value)
+			cfg, err := Load()
+			if err == nil {
+				t.Fatalf("Load succeeded with SKQUAD_AUTH_MODE=%q (auth_mode=%q), want an error", tc.value, cfg.AuthMode)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Load error = %v, want it to contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// LoadWithoutAuth (embed-backfill: no HTTP API) starts without an auth
+// mode but still validates everything else.
+func TestLoadWithoutAuthSkipsOnlyTheAuthChecks(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("SKQUAD_AUTH_MODE", "")
+	t.Setenv("SKQUAD_DATABASE_URL", "postgres://example/db")
+	cfg, err := LoadWithoutAuth()
+	if err != nil {
+		t.Fatalf("LoadWithoutAuth: %v", err)
+	}
+	if cfg.AuthMode != "" || cfg.DatabaseURL != "postgres://example/db" {
+		t.Fatalf("cfg = auth %q db %q", cfg.AuthMode, cfg.DatabaseURL)
+	}
+	if _, err := Load(); err == nil {
+		t.Fatal("Load without SKQUAD_AUTH_MODE succeeded, want an error")
+	}
+
+	t.Setenv("SKQUAD_MAX_AGENT_STORAGE", "lots")
+	if _, err := LoadWithoutAuth(); err == nil || !strings.Contains(err.Error(), "SKQUAD_MAX_AGENT_STORAGE") {
+		t.Fatalf("LoadWithoutAuth error = %v, want the storage-size rejection", err)
+	}
+}
+
+func TestLoadAcceptsExplicitAuthModes(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("SKQUAD_AUTH_MODE", "dev")
+	cfg, err := Load()
+	if err != nil || cfg.AuthMode != AuthDev {
+		t.Fatalf("dev: cfg=%v err=%v", cfg, err)
+	}
+
+	t.Setenv("SKQUAD_AUTH_MODE", "oidc")
+	t.Setenv("SKQUAD_OIDC_ISSUER", "https://idp.example.test")
+	t.Setenv("SKQUAD_OIDC_AUDIENCE", testAudience)
+	cfg, err = Load()
+	if err != nil || cfg.AuthMode != AuthOIDC {
+		t.Fatalf("oidc: cfg=%v err=%v", cfg, err)
+	}
+}
+
+func TestLoadDevAuthAllowRemote(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{"", false},
+		{"false", false},
+		{"not-a-bool", false}, // unparseable stays closed
+		{"true", true},
+		{"1", true},
+	} {
+		t.Run("value="+tc.value, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("SKQUAD_DEV_AUTH_ALLOW_REMOTE", tc.value)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf(loadErrFormat, err)
+			}
+			if cfg.DevAuthAllowRemote != tc.want {
+				t.Fatalf("DevAuthAllowRemote = %v, want %v", cfg.DevAuthAllowRemote, tc.want)
+			}
+		})
+	}
+}
+
+func TestDevAuthWarnings(t *testing.T) {
+	if got := (&Config{AuthMode: AuthOIDC, DevAuthAllowRemote: true}).DevAuthWarnings(); len(got) != 0 {
+		t.Fatalf("oidc warnings = %v, want none", got)
+	}
+	local := (&Config{AuthMode: AuthDev}).DevAuthWarnings()
+	if len(local) != 1 || !strings.Contains(local[0], "loopback") {
+		t.Fatalf("dev warnings = %v, want one loopback warning", local)
+	}
+	remote := (&Config{AuthMode: AuthDev, DevAuthAllowRemote: true}).DevAuthWarnings()
+	if len(remote) != 1 || !strings.Contains(remote[0], "SKQUAD_DEV_AUTH_ALLOW_REMOTE=true") ||
+		!strings.Contains(remote[0], "platform admin") {
+		t.Fatalf("dev remote warnings = %v, want the allow-remote warning", remote)
 	}
 }
 

@@ -570,26 +570,31 @@ jobs:
         with:
           python-version: "3.11"
       # The chart refuses to render without the shared gateway<->CP
-      # internal token (S-359); CI renders pass a dummy one.
+      # internal token (S-359) or an explicit apiServer.authMode (S-361);
+      # CI renders pass a dummy token and oidc.
       - name: Lint chart
-        run: helm lint charts/skquad --set toolGateway.internalToken=ci-dummy
+        run: helm lint charts/skquad --set toolGateway.internalToken=ci-dummy --set apiServer.authMode=oidc
       - name: Fence canary chart-shape check (S-364)
         run: |
           python3 -m pip install --quiet pyyaml
           bash scripts/check_fence_canary_template.sh
       - name: Per-agent browser chart-shape check (S-375)
         run: bash scripts/check_browser_per_agent_template.sh
+      - name: Auth mode chart-shape check (S-361)
+        run: bash scripts/check_auth_mode_template.sh
       - name: Render default chart
-        run: helm template skquad charts/skquad --namespace skquad-system --set toolGateway.internalToken=ci-dummy
+        run: helm template skquad charts/skquad --namespace skquad-system --set toolGateway.internalToken=ci-dummy --set apiServer.authMode=oidc
+      - name: Render acknowledged dev-auth chart
+        run: helm template skquad charts/skquad --namespace skquad-system --set toolGateway.internalToken=ci-dummy --set apiServer.authMode=dev --set apiServer.devAuth.acknowledgeInsecure=true
       - name: Default chart without the gateway internal token must fail
         run: |
-          if out=$(helm template skquad charts/skquad --namespace skquad-system 2>&1); then
+          if out=$(helm template skquad charts/skquad --namespace skquad-system --set apiServer.authMode=oidc 2>&1); then
             echo "expected the render to fail without toolGateway.internalToken" >&2; exit 1
           fi
           echo "$out" | grep -q "requires the shared gateway<->CP internal token"
       - name: Render provider-configured gateway chart
         run: |
-          helm template skquad charts/skquad --namespace skquad-system --set toolGateway.internalToken=ci-dummy -f - <<'EOF'
+          helm template skquad charts/skquad --namespace skquad-system --set toolGateway.internalToken=ci-dummy --set apiServer.authMode=oidc -f - <<'EOF'
           llmGateway:
             masterKeySecret:
               name: skquad-litellm-master
@@ -618,7 +623,7 @@ jobs:
           EOF
       - name: Render Traefik IngressRoute chart
         run: |
-          helm template skquad charts/skquad --namespace skquad-system --set toolGateway.internalToken=ci-dummy -f - <<'EOF'
+          helm template skquad charts/skquad --namespace skquad-system --set toolGateway.internalToken=ci-dummy --set apiServer.authMode=oidc -f - <<'EOF'
           ingressRoute:
             enabled: true
             entryPoints:

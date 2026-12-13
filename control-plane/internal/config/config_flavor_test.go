@@ -51,6 +51,7 @@ func TestParseAgentFlavorsRejectsBadInput(t *testing.T) {
 }
 
 func TestLoadAgentFlavorsFromEnv(t *testing.T) {
+	clearEnv(t)
 	t.Setenv("SKQUAD_AGENT_FLAVORS", `{"node-dev":"img@sha256:aa"}`)
 	cfg, err := Load()
 	require.NoError(t, err)
@@ -58,9 +59,10 @@ func TestLoadAgentFlavorsFromEnv(t *testing.T) {
 }
 
 func TestLoadAgentFlavorsBadEnvFailsBoot(t *testing.T) {
+	clearEnv(t)
 	t.Setenv("SKQUAD_AGENT_FLAVORS", `oops`)
 	_, err := Load()
-	require.Error(t, err)
+	require.ErrorContains(t, err, "SKQUAD_AGENT_FLAVORS")
 }
 
 // GP-0: flavor→resource-class parsing and default-flavor validation.

@@ -31,8 +31,13 @@ const readHeaderTimeout = 10 * time.Second
 func main() {
 	cfg, err := config.Load()
 	if err != nil {
-		slog.Error("load config", "error", err)
+		// Fail closed (S-361): an unset or unknown SKQUAD_AUTH_MODE lands
+		// here, and so does every other invalid setting.
+		slog.Error("load config: refusing to start", "error", err)
 		os.Exit(1)
+	}
+	for _, msg := range cfg.DevAuthWarnings() {
+		slog.Warn(msg, "auth_mode", cfg.AuthMode, "dev_auth_allow_remote", cfg.DevAuthAllowRemote)
 	}
 
 	store, closeStore := openStore(cfg)

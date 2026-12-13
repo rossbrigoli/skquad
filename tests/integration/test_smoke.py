@@ -18,8 +18,14 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 # The chart refuses to render without the shared gateway<->CP internal
-# token (S-359); smoke renders pass a dummy one.
-CHART_REQUIRED_SET = ["--set", "toolGateway.internalToken=smoke-dummy"]
+# token (S-359) or an explicit apiServer.authMode (S-361); smoke renders
+# pass a dummy token and oidc.
+CHART_REQUIRED_SET = [
+    "--set",
+    "toolGateway.internalToken=smoke-dummy",
+    "--set",
+    "apiServer.authMode=oidc",
+]
 
 class IntegrationSmokeTest(unittest.TestCase):
     maxDiff = 2000
@@ -99,6 +105,7 @@ class IntegrationSmokeTest(unittest.TestCase):
             "virtualKeySecret:",
             "desiredActive:",
             "name: skquad-api-server",
+            "name: SKQUAD_AUTH_MODE",
             "name: SKQUAD_K8S_ENABLED",
             "name: SKQUAD_AGENT_IMAGE",
             "name: SKQUAD_CONTROL_PLANE_URL",

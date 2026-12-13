@@ -203,3 +203,33 @@ S-375: "true" when per-agent browser pods are on (docs/browser-per-agent.md
 {{- define "skquad.k8sMcpImage" -}}
 {{- printf "%s:%s" .Values.image.k8sMcp.repository .Values.image.k8sMcp.tag -}}
 {{- end -}}
+
+{{- /*
+S-361 (SEC-0.4): apiServer.authMode has no default and fails closed.
+Returns the validated mode ("oidc" or "dev") for SKQUAD_AUTH_MODE.
+  - unset or anything else -> render fails;
+  - dev -> also needs apiServer.devAuth.acknowledgeInsecure=true, because
+    dev mode makes every caller a platform admin with no login.
+*/ -}}
+{{- define "skquad.apiServerAuthMode" -}}
+{{- $mode := .Values.apiServer.authMode | default "" | toString | trim -}}
+{{- if eq $mode "dev" -}}
+{{- if ne (dig "devAuth" "acknowledgeInsecure" false .Values.apiServer | toString) "true" -}}
+{{- fail "apiServer.authMode=dev makes every caller of the API a platform admin, with no login. For a development install, set apiServer.devAuth.acknowledgeInsecure=true to accept that; otherwise use apiServer.authMode=oidc. See charts/skquad/README.md, Authentication mode." -}}
+{{- end -}}
+dev
+{{- else if eq $mode "oidc" -}}
+oidc
+{{- else if eq $mode "" -}}
+{{- fail "apiServer.authMode is required: set it to \"oidc\" (with apiServer.oidc.issuer and apiServer.oidc.audience), or to \"dev\" for a development install only (no login; every caller is a platform admin; also needs apiServer.devAuth.acknowledgeInsecure=true). The chart no longer defaults to dev. See charts/skquad/README.md, Authentication mode." -}}
+{{- else -}}
+{{- fail (printf "apiServer.authMode %q is not supported: use \"oidc\", or \"dev\" for a development install only. See charts/skquad/README.md, Authentication mode." $mode) -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* S-361: true when dev mode may serve non-loopback callers. */ -}}
+{{- define "skquad.devAuthAllowRemote" -}}
+{{- if and (eq (include "skquad.apiServerAuthMode" .) "dev") (eq (dig "devAuth" "allowRemote" false .Values.apiServer | toString) "true") -}}
+true
+{{- end -}}
+{{- end -}}

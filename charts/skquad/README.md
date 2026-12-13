@@ -9,16 +9,89 @@ Packages and deploys the skquad control plane + operator on vanilla Kubernetes
 
 ## Install
 
-The shared gateway<->CP internal token is required whenever
-`toolGateway.enabled` (the default): set `toolGateway.internalTokenSecret.name`
-to a pre-created Secret (recommended) or `toolGateway.internalToken` inline,
-otherwise the render fails. See
-[`docs/installation.md`](../../docs/installation.md).
+Two values have no default, and the render fails without them:
+
+- the shared gateway<->CP internal token, whenever `toolGateway.enabled`
+  (the default): set `toolGateway.internalTokenSecret.name` to a pre-created
+  Secret (recommended) or `toolGateway.internalToken` inline;
+- `apiServer.authMode`: `oidc`, or `dev` for a development install only.
+  See [Authentication mode](#authentication-mode).
+
+See [`docs/installation.md`](../../docs/installation.md). A local development
+install with no login:
 
 ```
-printf 'toolGateway:\n  internalToken: "%s"\n' "$(openssl rand -hex 32)" > skquad-local-values.yaml
+cat > skquad-local-values.yaml <<EOF
+toolGateway:
+  internalToken: "$(openssl rand -hex 32)"
+apiServer:
+  authMode: dev
+  devAuth:
+    acknowledgeInsecure: true  # no login: every caller is a platform admin
+    allowRemote: true          # the web app and ingress reach the API from other pods
+EOF
 helm install skquad charts/skquad -n skquad-system --create-namespace -f skquad-local-values.yaml
 ```
+
+## Authentication mode
+
+`apiServer.authMode` decides how the API server authenticates people. It has
+no default (S-361): the render fails unless it is `oidc` or `dev`, and the
+chart always renders it as `SKQUAD_AUTH_MODE`.
+
+| Value | Behaviour |
+| --- | --- |
+| `oidc` | Validates bearer JWTs from `apiServer.oidc.issuer` for `apiServer.oidc.audience`; `apiServer.oidc.adminGroups` bootstraps `platform_admin`. Use it for every install that is not a throwaway local one. |
+| `dev` | No login. Every caller becomes the fixed dev principal, a `platform_admin`. The render also needs `apiServer.devAuth.acknowledgeInsecure: true`, or it fails with a message saying so. |
+
+Dev mode has two more limits, enforced by the API server:
+
+- **Loopback only by default.** It serves the dev principal only to callers
+  whose TCP peer is `127.0.0.1` or `::1`; forwarding headers are ignored. In a
+  cluster that means `kubectl port-forward` to the api-server. Anything that
+  arrives through a Service or ingress, the web app included, gets
+  `401 dev_auth_loopback_only`. Set `apiServer.devAuth.allowRemote: true`
+  (rendered as `SKQUAD_DEV_AUTH_ALLOW_REMOTE=true`) to serve remote callers
+  too; the API server then logs a WARN at startup. Only do that on a
+  development cluster that nothing untrusted can reach.
+- **Agent credentials are refused.** A request that presents agent
+  credentials gets `401 agent_credentials_not_accepted` on every human route,
+  whatever `allowRemote` says. Agent credentials are the `X-Skquad-Agent-ID`
+  header, or a bearer that is an agent's credential (with or without that
+  header). Agents keep using their own routes (`/api/v1/agents/me/*`,
+  `/api/v1/tools/*`) with their own credential.
+
+> [!WARNING]
+> The agent-credential rule only catches requests that present agent
+> credentials. With `allowRemote: true`, any pod that can reach the API,
+> **agent pods included**, can send a request with no credentials and gets
+> platform admin. Nothing restricts which pods reach the api-server until it
+> gets an ingress NetworkPolicy (ADR-0021, Release N+1). Agents have an
+> `exec` tool, so treat every agent on a dev install with `allowRemote` as a
+> platform admin. Do not run untrusted agents or prompts there.
+
+The break-glass login (`breakGlass.*`) is checked first and works the same in
+both modes.
+
+Values:
+
+- `apiServer.authMode` (default `""`, required): `oidc` or `dev`
+  (`SKQUAD_AUTH_MODE`). Case-sensitive.
+- `apiServer.devAuth.acknowledgeInsecure` (default `false`): must be `true`
+  when `authMode` is `dev`.
+- `apiServer.devAuth.allowRemote` (default `false`): with `authMode: dev`,
+  renders `SKQUAD_DEV_AUTH_ALLOW_REMOTE=true`. Ignored with `oidc`.
+
+> [!IMPORTANT]
+> **Upgrade note (breaking).** Before S-361 the chart defaulted to
+> `apiServer.authMode: dev`. An install that never set `authMode` now fails to
+> render on upgrade with `apiServer.authMode is required`. Set it explicitly:
+> `oidc` for real deployments, or `dev` with
+> `apiServer.devAuth.acknowledgeInsecure: true` to keep a development install
+> (add `allowRemote: true` if the web app or an ingress must reach the API,
+> as it did before). Installs that already set `authMode: oidc` need no
+> change. An api-server image older than S-361 ignores
+> `SKQUAD_DEV_AUTH_ALLOW_REMOTE` and serves every caller in dev mode, as before.
 
 ## Images
 

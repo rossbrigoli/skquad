@@ -27,7 +27,9 @@ func main() {
 	batchSize := flag.Int("batch", 32, "rows per fetch")
 	flag.Parse()
 
-	cfg, err := config.Load()
+	// No HTTP API here, so no auth mode: the chart's backfill Job does not
+	// set SKQUAD_AUTH_MODE, which Load requires since S-361.
+	cfg, err := config.LoadWithoutAuth()
 	if err != nil {
 		log.Fatalf("load config: %v", err)
 	}

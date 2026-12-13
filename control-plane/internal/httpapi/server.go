@@ -1157,6 +1157,18 @@ func (noopLLMGateway) FindKeyByAlias(context.Context, string) (string, bool, err
 type principalKey struct{}
 type agentPrincipalKey struct{}
 
+// agentIDHeader names the agent the runtime authenticates as; it travels
+// with the agent's bearer credential on every agent call.
+const agentIDHeader = "X-Skquad-Agent-ID"
+
+// isLoopbackPeer reports whether the TCP peer in r.RemoteAddr is a loopback
+// address (127.0.0.0/8 or ::1, IPv4-mapped forms included). Headers such as
+// X-Forwarded-For are never consulted.
+func isLoopbackPeer(remoteAddr string) bool {
+	a, ok := sourceAddr(remoteAddr)
+	return ok && a.IsLoopback()
+}
+
 type agentPrincipal struct {
 	Agent    *domain.Agent
 	Identity *domain.AgentIdentity
@@ -1207,7 +1219,40 @@ func (s *Server) tryBreakGlassAuth(w http.ResponseWriter, r *http.Request, next 
 }
 
 // serveDevAuth provisions the configured dev principal and serves the request.
+//
+// S-361: dev mode makes the caller a platform admin with no login, so it is
+// fenced twice before the principal is handed out:
+//   - a request that presents agent credentials is never upgraded to the
+//     dev principal, whatever SKQUAD_DEV_AUTH_ALLOW_REMOTE says. Agent
+//     credentials are the X-Skquad-Agent-ID header, or a bearer whose hash
+//     belongs to an agent identity (so the runtime's credential is caught
+//     even when sent without the header). Agents have their own routes
+//     (/agents/me/*, /tools/*) and authenticate there.
+//   - only loopback callers (TCP peer 127.0.0.0/8 or ::1; never
+//     X-Forwarded-For) get the principal unless DevAuthAllowRemote is set.
+//
+// This does not stop a caller that presents no credentials at all: with
+// DevAuthAllowRemote on, any peer that can reach the API (an agent pod
+// included) gets the dev principal. Dev mode is for development installs.
+//
+// Break-glass runs before this (authenticate), so it is unaffected.
 func (s *Server) serveDevAuth(w http.ResponseWriter, r *http.Request, next http.Handler) {
+	isAgent, err := s.presentsAgentCredentials(r)
+	if err != nil {
+		// Fail closed: an unanswered lookup never hands out the principal.
+		writeError(w, http.StatusServiceUnavailable, "credentials_check_unavailable", "could not check the request credentials")
+		return
+	}
+	if isAgent {
+		writeError(w, http.StatusUnauthorized, "agent_credentials_not_accepted",
+			"agent credentials are not accepted on this route; agents use /api/v1/agents/me")
+		return
+	}
+	if !s.cfg.DevAuthAllowRemote && !isLoopbackPeer(r.RemoteAddr) {
+		writeError(w, http.StatusUnauthorized, "dev_auth_loopback_only",
+			"dev auth mode serves loopback callers only; use OIDC, or set SKQUAD_DEV_AUTH_ALLOW_REMOTE=true on a development install")
+		return
+	}
 	u := &domain.User{
 		Email: s.cfg.DevEmail,
 		Name:  s.cfg.DevName,
@@ -1225,6 +1270,24 @@ func (s *Server) serveDevAuth(w http.ResponseWriter, r *http.Request, next http.
 	}
 	user.Role = domain.RolePlatformAdmin
 	next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, user)))
+}
+
+// presentsAgentCredentials reports whether r carries agent credentials: the
+// agent-id header, or a bearer whose hash is an agent identity's credential
+// hash. A break-glass token never gets here (authenticate handles it first).
+func (s *Server) presentsAgentCredentials(r *http.Request) (bool, error) {
+	if strings.TrimSpace(r.Header.Get(agentIDHeader)) != "" {
+		return true, nil
+	}
+	// The scheme is matched case-insensitively here (RFC 9110): dev mode
+	// ignores the bearer otherwise, so "bearer <agent credential>" must not
+	// slip past this check.
+	scheme, token, ok := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
+	token = strings.TrimSpace(token)
+	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
+		return false, nil
+	}
+	return s.store.AgentCredentialHashExists(r.Context(), hashCredential(token))
 }
 
 // serveOIDCAuth authenticates the bearer token against the OIDC provider,
@@ -1291,7 +1354,7 @@ func validAgentID(id string) bool {
 
 func (s *Server) authenticateAgent(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		agentID := strings.TrimSpace(r.Header.Get("X-Skquad-Agent-ID"))
+		agentID := strings.TrimSpace(r.Header.Get(agentIDHeader))
 		if agentID == "" {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing agent id")
 			return

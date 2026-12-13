@@ -23,7 +23,7 @@ CHART="${CHART:-$DIR/../charts/skquad}"
 FAILS=0
 # The chart refuses to render without the shared gateway<->CP internal
 # token (S-359); these renders pass a dummy one.
-REQ=(--set toolGateway.internalToken=drill-dummy)
+REQ=(--set toolGateway.internalToken=drill-dummy --set apiServer.authMode=oidc)
 
 say() { printf '%-70s %s\n' "$1" "$2"; }
 check() { # check <label> <needle> <rendered>
