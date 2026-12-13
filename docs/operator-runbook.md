@@ -40,7 +40,7 @@ export KUBECONFIG=$HOME/projects/k3s-cluster/kubeconfig
 Development install with chart-managed PostgreSQL and development auth:
 
 ```bash
-# One-time: the gateway<->CP internal token and the auth mode. The chart
+# One-time: the CP->gateway internal token and the auth mode. The chart
 # requires both (the render fails without them); keep this file and reuse
 # it on upgrades. dev = no login, every caller is a platform admin; it
 # needs the acknowledgement, and allowRemote so the web app can reach it.
@@ -1061,9 +1061,11 @@ stops after these checks (INFO `policy-polling`) and full mode exits 2.
   operator-created RoleBinding in each reconciled squad namespace.
 - Agent pods receive only mounted runtime credentials and LiteLLM virtual keys;
   they do not receive provider API keys directly.
-- NetworkPolicy permits DNS and egress to API server / LLM gateway pods in the
-  control-plane namespace by pod selector. Registry-derived external egress
-  policies are still future work.
+- NetworkPolicy permits DNS and egress to the API server, LLM gateway and tool
+  gateway pods in the control-plane namespace by pod selector. Registry
+  resources are reached through the tool gateway; extra direct CIDR egress
+  comes only from the squad's `operatingModel.egress.allow[]`
+  (`allow-granted-egress`).
 - The api-server pods have an ingress NetworkPolicy
   (`apiServer.networkPolicy.enabled`, default on, S-359 release N+1):
   `http` (8080) from anywhere, the internal listener (8081) only from the

@@ -51,6 +51,14 @@ jobs:
       # stubs kubectl with fixtures (needs only bash and jq).
       - name: Security drill probe tests (offline)
         run: bash scripts/security-drills/tests/secret_probe_test.sh
+      # S-408: docs/implementation-status.md must carry a well-formed
+      # 'Last reviewed: YYYY-MM-DD' line. PR mode checks the line is present,
+      # well-formed and not dated in the future; a stale date is only a
+      # warning annotation. The weekly docs-freshness workflow enforces the age.
+      - name: Docs freshness check tests (offline)
+        run: bash scripts/tests/check_docs_freshness_test.sh
+      - name: Docs freshness check (format; stale date warns)
+        run: bash scripts/check_docs_freshness.sh
       - uses: actions/upload-artifact@v7
         with:
           name: coverage-scripts

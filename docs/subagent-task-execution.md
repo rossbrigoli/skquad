@@ -1,6 +1,6 @@
 # Subagent Task Execution — Design Spec
 
-> **Status:** Draft v1 (for Ross's review)
+> **Status:** Implemented (ADR-0016 series, #250; follow-ups: turn budget S-298 #252, thread snapshot S-301 #256); on by default through the operator (`SKQUAD_TASK_SUBAGENT_ENABLED=true`, runtime's own default is false).
 > Companion to [ADR-0016](adr/0016-agent-driven-board-transitions.md).
 > Builds on the existing `spawn_subagent` machinery (S-160/S-163,
 > `agent-runtime/skquad_runtime/subagents.py`).

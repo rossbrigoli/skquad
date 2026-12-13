@@ -36,8 +36,8 @@ needing root, systemd, firewalld, mounts, or SSH — stays with OpenClaw
 - **Governed writes:** git resource write grant → agent branch+PR to the
   GitOps repo (repo-side policy: branch protection + required checks) →
   ArgoCD remains the only applier (invariant: no imperative apply, ever).
-  (Revised same-day per GP-1b; `gitops-service` remains an optional
-  reference integration.)
+  (Revised same-day per GP-1b. `gitops-service` was later retired by
+  [ADR-0019](0019-cd-tool-agnostic-deploy-path.md) and removed in #400.)
 - **Pod exec:** the `full` flavor container — disposable, egress-restricted
   to DNS + `skquad-system`, no host state, no secrets.
 
@@ -59,7 +59,7 @@ crippled translation of it.
 | `gh` CLI: PRs, checks, comments | `github-rest` resource (scoped PAT ceiling) | `rest_call`; ceiling-enforced, every call audited |
 | direct `git push` | git driver via gateway proxy | Already live |
 | full test suite locally | CI as test backend + check-runs polling | Push early; CI ground truth; pod = fast zero-dep loop only |
-| `docker build` + push (docker.token) | build-service kaniko, per-agent principals | Agent never holds registry creds |
+| `docker build` + push (docker.token) | none in the pod. Image builds run in the project's own CI, triggered by push/PR ([ADR-0020](0020-build-service-retired.md); build-service retired) | Agent never holds registry creds |
 | `kb` CLI (Kanbunny) | `kanbunny` rest resource | Same API, gateway-audited |
 | `sonarq` CLI | `sonarqube` rest resource | Same |
 | `session_send` to Groot/Pedro | `send_message` + board assignment (ADR-0016) | Sync pings → async, budgeted, auditable |
@@ -67,13 +67,19 @@ crippled translation of it.
 | cron + heartbeat | `cron` builtin + `notify_owner` | Equivalent |
 | web_search / web_fetch | same builtins | Equivalent |
 | MEMORY.md / daily files | `agent_memory` + `memory_search` | Files → structured store (see `docs/memory-semantic-search.md`) |
-| **SSH to strix/lab** | **none** — `ssh` resource type exists in the registry schema, **no gateway driver** | Out of scope; see below |
+| **SSH to strix/lab** | **none for host-shell work.** The gateway has a governed `ssh` driver (TG-10 #205) that brokers `ssh_exec` and PTY sessions through terminal-service, with short-lived CA certs, session recording and a deny-pattern confirmation gate, all within the resource ceiling and grant. Agents get only `ssh_exec` (MIG-6 #279); the session tools are routable at the gateway but not registered to agents. By this ADR, no `ssh` grant to the lab host or cluster nodes is issued for build work | Out of scope; see below |
 
 ### SSH stance
 
-The resource registry schema accepts an `ssh` type, but the gateway has no
-SSH driver and none is planned for build work. If a governed SSH path is
-ever genuinely needed, it ships as its own card with: command allowlist
+The gateway's `ssh` driver (TG-10 #205) brokers `ssh_exec` and PTY
+sessions through terminal-service. Agents get only `ssh_exec` (MIG-6
+#279); the session tools are routable at the gateway but not registered
+to agents. Hosts are default-deny (`hosts_allow`), a `command_allow`
+allowlist is optional (unset by default), and deny-pattern hits go to
+owner confirmation. This ADR's rule stands as a policy, not something the
+code enforces: the driver is not used to give agents a shell
+on the lab host or cluster nodes for build work, and no such grant is to be
+issued. Any widening of it ships as its own card with: command allowlist
 (no arbitrary shells), bastion-only routing, per-command grant + audit —
 never a passthrough `ssh user@host -- anything`.
 

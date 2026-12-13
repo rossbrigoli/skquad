@@ -1,6 +1,6 @@
 # ADR-0011: Layered Prompt System (Platform / Organization / Squad / Agent)
 
-- **Status:** Proposed
+- **Status:** Accepted — implemented (S-PROMPT WP1–WP5, PRs #36–#40, 2026-09-27; WP6/S-147 #59 made fetch-at-wake the only prompt path, 2026-09-28)
 - **Date:** 2026-09-27
 - **Deciders:** Ross, Sherlock
 - **Related:** ADR-0007 (agent identity), ADR-0009 (workspace-as-git), docs/security-threat-model.md, docs/plans/2026-09-27-layered-prompt-system.md

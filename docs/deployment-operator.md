@@ -75,8 +75,9 @@ spec:
   agentId: <uuid>
   squadId: <uuid>
   role: "coder"
-  defaultProviderId: <provider-uuid>
-  defaultModel: "openai/gpt-4o-mini"
+  defaultModel: "openai/gpt-4o-mini"   # bound AI model's name, set by the CP
+  aiModelId: <ai-model-uuid>
+  fallbackAiModelId: <ai-model-uuid>   # optional
   image: skquad/agent-runtime:<tag>
   credentialSecret: agent-<id>-credential
   virtualKeySecret: agent-<id>-virtual-key
@@ -107,8 +108,8 @@ When the operator sees a `Squad` CR:
      paths agents need: LLM gateway, message queue/Postgres, permitted
      resources).
      The reconciler creates default deny, DNS egress to `kube-system`,
-     and platform egress back to API server / LLM gateway pods in the
-     control-plane namespace by pod selector. Granted external resources
+     and platform egress back to the API server, LLM gateway and tool
+     gateway pods in the control-plane namespace by pod selector. Granted external resources
      are rendered from `spec.operatingModel.egress.allow[]` into the
      `allow-granted-egress` policy (see §9).
    - **ResourceQuota** — cap CPU/memory per squad (configurable).
@@ -226,9 +227,17 @@ charts/skquad/
     ├── web-deployment.yaml
     ├── web-service.yaml
     ├── ingress.yaml                 # optional public route
-    └── prometheus/                   # optional (observability feature)
-        └── ...
+    └── ...                          # many more; see charts/skquad/templates/
 ```
+
+The tree shows the original core only. The chart also renders the tool
+gateway (`tool-gateway-*`, including the fence canary), the api-server
+internal Service, ingress NetworkPolicy and TokenReview RBAC, the embedder
+and its `embed-backfill-job`, the optional `browser-*`, `terminal-*`,
+`step-ca`, `k8s-mcp-*`, `breakglass-*`, `ingressroute` and
+`cp-no-internet-networkpolicy` templates. It ships no Prometheus: the
+api-server carries scrape annotations for an existing cluster Prometheus on
+`:9091`.
 
 - **One chart** installs the whole control plane + operator.
 - **Squad/agent resources** are created via the **API** (not by hand) — the API
@@ -251,12 +260,12 @@ The lab cluster deploys Skquad through the `k3s-cluster` GitOps repo:
 - Source repo: `https://github.com/rossbrigoli/skquad`
 - Source path: `charts/skquad`
 - Destination namespace: `skquad-system`
-- Image tags: `latest` GHCR images from the Skquad Images workflow
+- Image tags: pinned, immutable image tags from the Skquad Images workflow, promoted by a GitOps commit (see [ci-cd.md](ci-cd.md) and [versioning.md](versioning.md))
 - Auth: `apiServer.authMode: oidc`, set explicitly (the chart has no default
   auth mode since S-361)
 
 This gives the project a deployable lab target without exposing a dev-auth API
-over `*.lab`. Immutable image promotion remains a CI/CD follow-up.
+over `*.lab`.
 
 ---
 
@@ -300,8 +309,8 @@ over `*.lab`. Immutable image promotion remains a CI/CD follow-up.
 
 - **Squad namespaces** are **default-deny**; egress allowed only to:
   - **DNS** (`kube-system`, UDP/TCP 53).
-  - The **API server** and **LLM gateway** pods in the control-plane namespace
-    (named port `http`).
+  - The **API server**, **LLM gateway** and **tool gateway** pods in the
+    control-plane namespace (named port `http`).
   - **Permitted resource endpoints** (git hosts, KBs) — as granted, via the
     `allow-granted-egress` policy rendered from the squad's
     `spec.operatingModel.egress.allow[]`:
@@ -336,8 +345,8 @@ over `*.lab`. Immutable image promotion remains a CI/CD follow-up.
 ## 10. Installation & Upgrades
 
 - **Install:** `helm install skquad charts/skquad -n skquad-system --create-namespace -f my-values.yaml`
-  (CRDs installed first). The values must provide the shared gateway<->CP
-  internal token (`toolGateway.internalTokenSecret.name` or
+  (CRDs installed first). The values must provide the shared CP->gateway
+  internal token (used only for MCP enumerate; the gateway authenticates to the CP with its ServiceAccount token, ADR-0021) (`toolGateway.internalTokenSecret.name` or
   `toolGateway.internalToken`) and `apiServer.authMode` (`oidc`, or `dev`
   with `apiServer.devAuth.acknowledgeInsecure: true`; S-361). The render
   fails without either. See
@@ -356,7 +365,7 @@ over `*.lab`. Immutable image promotion remains a CI/CD follow-up.
 
 ## 11. Observability (deployment-level)
 
-- **Prometheus** (optional, enabled via values) scrapes:
+- **Prometheus** (the cluster's own; the chart ships none) scrapes:
   - Control-plane metrics (API, gateway).
   - Operator metrics (reconcile rate, scale-up/down latency).
   - Agent metrics (when pods are up).
