@@ -86,3 +86,23 @@ export function browserIndicator(
   if (!chip || !browser) return null;
   return { state: browser.state, label: `Browser ${chip.label.toLowerCase()}`, title: chip.detail };
 }
+
+// S-398: the sub-agent thread panel beside the chat is resizable. The panel
+// keeps at least 320px, the chat at least 380px; the chosen width is
+// remembered per browser.
+export const SIDE_PANEL_MIN = 320;
+export const SIDE_PANEL_DEFAULT = 480;
+export const CHAT_MIN = 380;
+export const SIDE_PANEL_STORAGE_KEY = "skquad.agent.sidePanelWidth";
+
+export function clampSideWidth(width: number, containerWidth: number): number {
+  const max = Math.max(SIDE_PANEL_MIN, containerWidth - CHAT_MIN);
+  return Math.round(Math.min(max, Math.max(SIDE_PANEL_MIN, width)));
+}
+
+// storedSideWidth reads the remembered width; anything unusable falls back
+// to the default.
+export function storedSideWidth(raw: string | null | undefined): number {
+  const n = Number.parseInt(raw ?? "", 10);
+  return Number.isFinite(n) && n >= SIDE_PANEL_MIN ? n : SIDE_PANEL_DEFAULT;
+}
