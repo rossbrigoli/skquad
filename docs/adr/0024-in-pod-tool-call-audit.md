@@ -204,21 +204,23 @@ apply the same rules; a replaced value sets `fields.normalised = true`:
   `parent_seq` outside `[1, seq)` → null; unknown `fields` keys dropped
   (allowlist keyed by normalised tool); an event over 2 KiB has every
   string replaced by `"?"`.
-- **Redaction** (`path`, `tool`, `argv0`, `url_host`; the runtime's
-  `fields_for` must apply the same rule):
-  1. *Known credential shapes* (the runtime's patterns: `sk-`, Bearer,
-     `kb_`/`squ_`/`gh*_`/`xox*`, `github_pat_`, `AKIA`) are checked on
-     the whole field **with separators removed** (`/`, `.`, `:` and
-     U+FFFD), and this runs first. A match redacts the whole token run
-     (paths) or the whole value (`"?"` for the others), so a secret split
-     across path segments, DNS labels or name parts is caught.
-  2. *Unknown-format secrets:* a run of 32+ `[A-Za-z0-9+/=_-]`, per segment
-     and on the separator-stripped field, counts only if it contains both
-     a digit and a letter. Long descriptive names (`mcp:playwright:…`,
-     `skquad-api-server.skquad.svc.cluster.local`, long file names) stay
-     readable.
-  Residual: an unknown-format secret with no digit, or shorter than 32
-  characters, is stored (see Threat analysis).
+- **Redaction** (`path`, `tool`, `argv0`, `url_host`) is done by the
+  **CP on ingest, which is authoritative**; the runtime applies only its
+  existing credential patterns before sending. The exact rule lives in
+  `docs/agent-runtime.md` and the normaliser's table tests. In short:
+  1. *Known credential shapes* (`sk-`, Bearer, `kb_`/`squ_`/`gh*_`/`xox*`,
+     `github_pat_`, `AKIA`) are checked with separators (`/`, `.`, `:`,
+     invisible and look-alike characters, `%XX` escapes) skipped, before
+     any in-place replacement; a hit redacts the whole token run (paths)
+     or the whole value (`"?"` for the others).
+  2. *Unknown-format secrets:* a run of 32+ `[A-Za-z0-9+/=_-]` with both a
+     digit and a letter, within a segment or across separators. In paths,
+     only fragment-like segments are chained across `/`, so ordinary deep
+     paths stay readable (measured on ~73k real paths: none lose a
+     directory); a hit inside one segment replaces only that segment.
+  Residual, both ways: some unknown-format secrets (no digit, under 32
+  characters, split many times) are stored, and some long names with
+  digits become `"?"` (listed in `docs/agent-runtime.md`).
 
 ### D4. Runtime emission and delivery
 
