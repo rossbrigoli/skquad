@@ -653,6 +653,23 @@ describe("chat thread", () => {
     expect(within(notes[1]).getByText("T-7 done")).toBeInTheDocument();
   });
 
+  it("S-398: a finished task's marker keeps Details, which opens the thread beside a resize handle", async () => {
+    env.tasks = [{ id: "t1", title: "lifecycle task", task_number: 7, assignee_agent_id: "ag1", status: "done" }];
+    env.chat = [lifecycleMsg("s1", "t1", "started", 7), lifecycleMsg("d1", "t1", "done", 7)];
+    env.subagentThread = {
+      t1: { snapshot: { thread: [{ role: "assistant", content: "all done" }], turns: 3, steps: [] }, running: false },
+    };
+    render(<AgentProfilePage />);
+    const notes = await screen.findAllByRole("note");
+    expect(screen.queryByRole("separator")).not.toBeInTheDocument();
+    await userEvent.click(within(notes[1]).getByRole("button", { name: "Details of T-7: lifecycle task" }));
+    const panel = await screen.findByTestId("subagent-panel");
+    expect(within(panel).getByText("entry:all done")).toBeInTheDocument();
+    const handle = screen.getByRole("separator", { name: "Resize the sub-agent thread" });
+    expect(handle).toHaveAttribute("aria-valuenow", "480");
+    expect(document.querySelector(".chat-layout")).toHaveStyle({ "--side-width": "480px" });
+  });
+
   it("delegated marker renders a 🤖 chip whose Details opens the snapshot (S-301 follow-up)", async () => {
     env.tasks = [
       { id: "t1", title: "delegated task", task_number: 9, assignee_agent_id: "ag1" },
@@ -678,7 +695,7 @@ describe("chat thread", () => {
     expect(within(panel).queryByText("live")).not.toBeInTheDocument();
   });
 
-  it("delegated chip for an unknown task falls back to short-id and still opens Details (S-301 follow-up)", async () => {
+  it("delegated chip for an unknown task names it without an id and still opens Details (S-301, S-398)", async () => {
     env.tasks = [];
     env.chat = [lifecycleMsg("del", "deadbeef-0000-1111", "delegated")];
     env.subagentThread = {
@@ -686,7 +703,8 @@ describe("chat thread", () => {
     };
     render(<AgentProfilePage />);
     const chip = await screen.findByText("🤖 task subagent");
-    expect(within(chip.parentElement as HTMLElement).getByText("task deadbeef")).toBeInTheDocument();
+    expect(within(chip.parentElement as HTMLElement).getByText("a task no longer on the board")).toBeInTheDocument();
+    expect(chip.parentElement?.textContent).not.toContain("deadbeef");
     await userEvent.click(within(chip.parentElement as HTMLElement).getByRole("button", { name: "Details" }));
     expect(await screen.findByTestId("subagent-panel")).toBeInTheDocument();
   });

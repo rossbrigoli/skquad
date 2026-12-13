@@ -69,3 +69,22 @@ describe("browserIndicator", () => {
     expect(browserIndicator({ state: "none" })).toBeNull();
   });
 });
+
+describe("side panel width", () => {
+  it("keeps the panel at least 320px and the chat at least 380px", async () => {
+    const { clampSideWidth } = await import("./agentView");
+    expect(clampSideWidth(100, 1200)).toBe(320);
+    expect(clampSideWidth(500.4, 1200)).toBe(500);
+    expect(clampSideWidth(1000, 1200)).toBe(820);
+    // A container too narrow for both still gives the panel its minimum.
+    expect(clampSideWidth(600, 500)).toBe(320);
+  });
+
+  it("reads a remembered width, falling back to 480", async () => {
+    const { storedSideWidth } = await import("./agentView");
+    expect(storedSideWidth("560")).toBe(560);
+    expect(storedSideWidth(null)).toBe(480);
+    expect(storedSideWidth("junk")).toBe(480);
+    expect(storedSideWidth("100")).toBe(480);
+  });
+});

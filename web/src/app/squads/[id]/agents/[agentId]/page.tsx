@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ActivityFeed } from "../../../../../components/ActivityFeed";
 import { AuthGate } from "../../../../../components/AuthGate";
 import { AppShell } from "../../../../../components/AppShell";
@@ -17,7 +17,14 @@ import { Modal, ModalForm } from "../../../../../components/Modal";
 import { StatusChip } from "../../../../../components/StatusChip";
 import { DEFAULT_AGENT_STORAGE_SIZE, STORAGE_PRESETS, isValidStorageSize } from "../../../../../lib/agentStorage";
 import { chatSenderAttribution } from "../../../../../lib/actorDisplay";
-import { agentModelInfo, browserIndicator, contextUsage } from "../../../../../lib/agentView";
+import {
+  agentModelInfo,
+  browserIndicator,
+  contextUsage,
+  SIDE_PANEL_STORAGE_KEY,
+  storedSideWidth,
+} from "../../../../../lib/agentView";
+import { SplitHandle } from "../../../../../components/SplitHandle";
 import { agentInitials } from "../../../../../lib/directory";
 import { useApi } from "../../../../../lib/useApi";
 import { useAuth } from "../../../../../lib/auth";
@@ -217,17 +224,33 @@ function TaskLifecycleDivider({
   kind,
   task,
   taskId,
+  onShowDetails,
 }: Readonly<{
   kind: "started" | "done";
   task: Task | undefined;
   taskId: string;
+  // S-398: the run's retained sub-agent thread stays one click away, also
+  // after the task is done (the Working-on list drops finished tasks).
+  onShowDetails?: (taskId: string) => void;
 }>) {
-  const ref = formatTaskRef(task) || `task ${taskId.slice(0, 8)}`;
+  const ref = formatTaskRef(task) || "Task";
   const label = kind === "started" ? `${ref} started` : `${ref} done`;
   return (
     <div className={`chat-task-divider ${kind}`} role="note">
       <span className="chat-task-divider-line" aria-hidden="true" />
-      <span className="chat-task-divider-label">{label}</span>
+      <span className="chat-task-divider-label" title={task?.title}>
+        {label}
+      </span>
+      {onShowDetails && taskId ? (
+        <button
+          type="button"
+          className="chat-task-divider-action"
+          onClick={() => onShowDetails(taskId)}
+          aria-label={`Details of ${ref}${task?.title ? `: ${task.title}` : ""}`}
+        >
+          Details
+        </button>
+      ) : null}
       <span className="chat-task-divider-line" aria-hidden="true" />
     </div>
   );
@@ -247,7 +270,8 @@ function TaskDelegatedChip({
   onShowDetails: (taskId: string) => void;
 }>) {
   const ref = formatTaskRef(task);
-  const label = task?.title ? task.title : `task ${taskId.slice(0, 8)}`;
+  // S-398: no raw ids; a task that left the board is named as such.
+  const label = task?.title ? task.title : "a task no longer on the board";
   return (
     <div className="chat-tool subagent-chip delegated-chip">
       <div className="chat-tool-summary">
@@ -750,7 +774,7 @@ function AgentChatSection(props: {
         taskIndex={taskIndex}
         onShowTaskThread={(taskId) =>
           onOpenTaskThread(
-            taskIndex[taskId] ?? { id: taskId, title: `task ${taskId.slice(0, 8)}` } as Task,
+            taskIndex[taskId] ?? ({ id: taskId, title: "a task no longer on the board" } as Task),
           )
         }
         onSlashReset={onSlashReset}
@@ -1800,6 +1824,12 @@ function ChatThread({
   const [cancelBusy, setCancelBusy] = useState(false);
   // S-163: subagent transparency — the thread shown in the side panel.
   const [openSubagent, setOpenSubagent] = useState<SubagentInfo | null>(null);
+  // S-398: the side panel's width, dragged via SplitHandle and remembered
+  // per browser.
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const [sideWidth, setSideWidth] = useState<number>(() =>
+    storedSideWidth(typeof window === "undefined" ? null : window.localStorage?.getItem(SIDE_PANEL_STORAGE_KEY)),
+  );
   // S-194: image attachments staged in the composer (uploaded, not yet
   // sent) and the file picker input driven by the paperclip / paste.
   const [pendingAttachments, setPendingAttachments] = useState<UploadRef[]>([]);
@@ -1907,7 +1937,11 @@ function ChatThread({
 
   const sideOpen = openSubagent !== null || sidePanel != null;
   return (
-    <div className={sideOpen ? "chat-layout with-side" : "chat-layout"}>
+    <div
+      ref={layoutRef}
+      className={sideOpen ? "chat-layout with-side" : "chat-layout"}
+      style={sideOpen ? ({ "--side-width": `${sideWidth}px` } as CSSProperties) : undefined}
+    >
     <div className="chat">
       <div className="chat-scroll" ref={scrollRef} onScroll={trackStickToBottom}>
         {sorted.length === 0 ? (
@@ -1930,6 +1964,7 @@ function ChatThread({
                   kind={lifecycle}
                   task={taskIndex[tid]}
                   taskId={tid}
+                  onShowDetails={onShowTaskThread}
                 />
               );
             }
@@ -2166,6 +2201,21 @@ function ChatThread({
       </form>
       <div className="chat-hint">Enter to send · Shift+Enter for a new line</div>
     </div>
+    {sideOpen ? (
+      <SplitHandle
+        width={sideWidth}
+        containerRef={layoutRef}
+        onChange={setSideWidth}
+        onCommit={(w) => {
+          try {
+            window.localStorage?.setItem(SIDE_PANEL_STORAGE_KEY, String(w));
+          } catch {
+            // Storage can be unavailable (private mode); the width just isn't remembered.
+          }
+        }}
+        label="Resize the sub-agent thread"
+      />
+    ) : null}
     {openSubagent ? (
       <SubagentThreadPanel info={openSubagent} onClose={() => setOpenSubagent(null)} />
     ) : (

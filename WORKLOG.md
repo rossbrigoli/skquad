@@ -2365,3 +2365,18 @@
 - **Commands:** `npx tsc --noEmit`; `npx vitest run` (134 files, 1913 tests). Local `next dev` against the k3s test cluster as admin: Sherlock's page in dark and light at 1440 px and 1024 px.
 - **Result:** the header is one line plus a subline, and the chat gets the rest of the viewport. The composer shows the real model (halogen-qwen3.8-flash-next) and 16.4k of 262k context.
 - **Next:** S-398 part 2 (sub-agent split view with a drag handle, persistent Details), part 3 (sectioned Settings).
+## 2026-12-14 02:10 ACDT — S-398 UI v3 agent page, part 2: sub-agent split view (Claude Code)
+
+- **Objective:** the sub-agent thread stays on the right, a drag handle resizes it against the main thread, and Details stays available after the task is done.
+- **Files changed:**
+  - `web/src/components/SplitHandle.tsx`, new: a vertical separator. Pointer drag with capture; Left/Right ±24 px; Home/End jump to the limits.
+  - `web/src/lib/agentView.ts`: `clampSideWidth` (panel ≥ 320 px, chat ≥ 380 px) and `storedSideWidth`.
+  - Agent page:
+    - The chat layout is chat | handle | panel, with `--side-width` remembered in localStorage.
+    - The task started and done markers carry a Details button that opens the retained snapshot, live or finished.
+    - The delegated chip no longer shows a short id for tasks off the board.
+  - `globals.css`: three-column grid, handle and grip, marker action; the handle hides at 980 px and below, where the panel is an overlay.
+  - Tests: `SplitHandle.jsdom.test.tsx` and width helper tests are new; an agent page test covers Details on a done task opening the panel beside the handle.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (135 files, 1920 tests). Local `next dev` against the k3s test cluster: on Groot's page, Details on "T-7 done" opens the thread. A 200 px drag gave a 689 px panel, which was stored.
+- **Next:** S-398 part 3 (sectioned Settings with one save bar).
+
