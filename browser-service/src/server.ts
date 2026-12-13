@@ -180,89 +180,105 @@ export async function executeTool(store: SessionStore, name: string, args: any):
   if (!session) throw new McpError(-32001, 'session_invalid');
   store.touch(session);
 
-  switch (name) {
-    case 'browser.navigate': {
-      const url = String(args?.url ?? '');
-      // Fail-fast pre-check (defense-in-depth: route handler also enforces).
-      const decision = await checkRequest(url, session.policy, {
-        topLevel: true,
-        pagesUsed: session.pagesUsed,
-      });
-      if (!decision.allowed) throw new McpError(-32002, `ceiling_exceeded:${decision.reason}`);
-      const page = await ensurePage(session);
-      let title = '';
-      session.policyAborted = false;
-      try {
-        const nav = await page.goto(url);
-        title = nav?.title ?? '';
-      } catch (err: any) {
-        // S-383: only an abort recorded by the route handler is a policy
-        // denial. Every other failure (proxy down, DNS dead, Chromium
-        // network service broken) is infrastructure and must NOT masquerade
-        // as ceiling_exceeded — the gateway maps -32000 to a plain tool
-        // error, keeping policy denials and infra failures distinguishable.
-        if (session.policyAborted) {
-          throw new McpError(-32002, 'ceiling_exceeded:navigation_aborted');
-        }
-        const net = String(err?.message ?? err).match(/net::[A-Z_0-9]+/i);
-        throw new McpError(-32000, `navigation_failed:${net?.[0] ?? 'unknown'}`);
-      }
-      return JSON.stringify({ url, title, page_index: session.pagesUsed });
-    }
-    case 'browser.click': {
-      const selector = String(args?.selector ?? '');
-      if (!selector) throw new McpError(-32602, 'selector_required');
-      const page = session.page;
-      if (!page) throw toolError('no page in session; call browser.navigate first');
-      await page.click(selector);
-      return JSON.stringify({ clicked: selector });
-    }
-    case 'browser.type': {
-      const selector = String(args?.selector ?? '');
-      const text = String(args?.text ?? '');
-      const submit = !!args?.submit;
-      if (!selector) throw new McpError(-32602, 'selector_required');
-      const page = session.page;
-      if (!page) throw toolError('no page in session; call browser.navigate first');
-      await page.fill(selector, text, submit);
-      return JSON.stringify({ typed: selector });
-    }
-    case 'browser.screenshot': {
-      const page = session.page;
-      if (!page) throw toolError('no page in session; call browser.navigate first');
-      const cap = session.policy.max_screenshot_bytes;
-      let buf = await page.screenshot({ fullPage: !!args?.full_page });
-      // §4: over cap → clip to viewport (non-full-page); still over → ceiling.
-      if (buf.length > cap && args?.full_page) {
-        buf = await page.screenshot({ fullPage: false });
-      }
-      if (buf.length > cap) {
-        throw new McpError(-32002, `ceiling_exceeded:screenshot_${buf.length}_gt_${cap}`);
-      }
-      return JSON.stringify({
-        screenshot_b64: buf.toString('base64'),
-        bytes: buf.length,
-        mime: 'image/png',
-      });
-    }
-    case 'browser.extract': {
-      const page = session.page;
-      if (!page) throw toolError('no page in session; call browser.navigate first');
-      let text = await page.visibleText();
-      if (Buffer.byteLength(text, 'utf8') > EXTRACT_MAX_BYTES) {
-        text = Buffer.from(text, 'utf8').subarray(0, EXTRACT_MAX_BYTES).toString('utf8');
-      }
-      return JSON.stringify({ text });
-    }
-    case 'browser.close_session': {
-      const id = session.id;
-      await store.closeSession(session);
-      return JSON.stringify({ closed: id });
-    }
-    default:
-      throw new McpError(-32602, `unknown_tool:${name}`);
-  }
+  const tool = TOOL_HANDLERS.get(name);
+  if (!tool) throw new McpError(-32602, `unknown_tool:${name}`);
+  return tool(store, session, args);
 }
+
+type ToolHandler = (store: SessionStore, session: Session, args: any) => Promise<string>;
+
+/** The session's page, or a tool error when nothing was navigated yet. */
+function requirePage(session: Session) {
+  const page = session.page;
+  if (!page) throw toolError('no page in session; call browser.navigate first');
+  return page;
+}
+
+async function navigateTool(_store: SessionStore, session: Session, args: any): Promise<string> {
+  const url = String(args?.url ?? '');
+  // Fail-fast pre-check (defense-in-depth: route handler also enforces).
+  const decision = await checkRequest(url, session.policy, {
+    topLevel: true,
+    pagesUsed: session.pagesUsed,
+  });
+  if (!decision.allowed) throw new McpError(-32002, `ceiling_exceeded:${decision.reason}`);
+  const page = await ensurePage(session);
+  let title = '';
+  session.policyAborted = false;
+  try {
+    const nav = await page.goto(url);
+    title = nav?.title ?? '';
+  } catch (err: any) {
+    // S-383: only an abort recorded by the route handler is a policy
+    // denial. Every other failure (proxy down, DNS dead, Chromium
+    // network service broken) is infrastructure and must NOT masquerade
+    // as ceiling_exceeded — the gateway maps -32000 to a plain tool
+    // error, keeping policy denials and infra failures distinguishable.
+    if (session.policyAborted) {
+      throw new McpError(-32002, 'ceiling_exceeded:navigation_aborted');
+    }
+    const netErr = /net::[A-Z_0-9]+/i.exec(String(err?.message ?? err));
+    throw new McpError(-32000, `navigation_failed:${netErr?.[0] ?? 'unknown'}`);
+  }
+  return JSON.stringify({ url, title, page_index: session.pagesUsed });
+}
+
+async function clickTool(_store: SessionStore, session: Session, args: any): Promise<string> {
+  const selector = String(args?.selector ?? '');
+  if (!selector) throw new McpError(-32602, 'selector_required');
+  await requirePage(session).click(selector);
+  return JSON.stringify({ clicked: selector });
+}
+
+async function typeTool(_store: SessionStore, session: Session, args: any): Promise<string> {
+  const selector = String(args?.selector ?? '');
+  const text = String(args?.text ?? '');
+  const submit = !!args?.submit;
+  if (!selector) throw new McpError(-32602, 'selector_required');
+  await requirePage(session).fill(selector, text, submit);
+  return JSON.stringify({ typed: selector });
+}
+
+async function screenshotTool(_store: SessionStore, session: Session, args: any): Promise<string> {
+  const page = requirePage(session);
+  const cap = session.policy.max_screenshot_bytes;
+  let buf = await page.screenshot({ fullPage: !!args?.full_page });
+  // §4: over cap → clip to viewport (non-full-page); still over → ceiling.
+  if (buf.length > cap && args?.full_page) {
+    buf = await page.screenshot({ fullPage: false });
+  }
+  if (buf.length > cap) {
+    throw new McpError(-32002, `ceiling_exceeded:screenshot_${buf.length}_gt_${cap}`);
+  }
+  return JSON.stringify({
+    screenshot_b64: buf.toString('base64'),
+    bytes: buf.length,
+    mime: 'image/png',
+  });
+}
+
+async function extractTool(_store: SessionStore, session: Session): Promise<string> {
+  let text = await requirePage(session).visibleText();
+  if (Buffer.byteLength(text, 'utf8') > EXTRACT_MAX_BYTES) {
+    text = Buffer.from(text, 'utf8').subarray(0, EXTRACT_MAX_BYTES).toString('utf8');
+  }
+  return JSON.stringify({ text });
+}
+
+async function closeSessionTool(store: SessionStore, session: Session): Promise<string> {
+  const id = session.id;
+  await store.closeSession(session);
+  return JSON.stringify({ closed: id });
+}
+
+const TOOL_HANDLERS = new Map<string, ToolHandler>([
+  ['browser.navigate', navigateTool],
+  ['browser.click', clickTool],
+  ['browser.type', typeTool],
+  ['browser.screenshot', screenshotTool],
+  ['browser.extract', extractTool],
+  ['browser.close_session', closeSessionTool],
+]);
 
 /** A tool-level failure (isError:true), not a JSON-RPC protocol error. */
 class ToolError extends Error {}
@@ -306,55 +322,8 @@ export async function dispatchMcp(store: SessionStore, msg: any): Promise<{ resp
       case 'tools/list': {
         return { response: { jsonrpc: '2.0', id, result: { tools: TOOLS } }, status: 200 };
       }
-      case 'tools/call': {
-        const name = String(msg?.params?.name ?? '');
-        const args = msg?.params?.arguments ?? {};
-        try {
-          const text = await executeTool(store, name, args);
-          return {
-            response: {
-              jsonrpc: '2.0',
-              id,
-              result: { content: [{ type: 'text', text }], isError: false },
-            },
-            status: 200,
-          };
-        } catch (err) {
-          if (err instanceof McpError) {
-            return {
-              response: { jsonrpc: '2.0', id, error: { code: err.code, message: err.message } },
-              status: 200,
-            };
-          }
-          if (err instanceof BrowserBusyError) {
-            return {
-              response: { jsonrpc: '2.0', id, error: { code: -32003, message: 'browser_busy' } },
-              status: 200,
-            };
-          }
-          if (err instanceof ToolError) {
-            return {
-              response: {
-                jsonrpc: '2.0',
-                id,
-                result: { content: [{ type: 'text', text: err.message }], isError: true },
-              },
-              status: 200,
-            };
-          }
-          return {
-            response: {
-              jsonrpc: '2.0',
-              id,
-              result: {
-                content: [{ type: 'text', text: `tool_failed:${String((err as Error)?.message ?? err)}` }],
-                isError: true,
-              },
-            },
-            status: 200,
-          };
-        }
-      }
+      case 'tools/call':
+        return { response: await callTool(store, id, msg?.params), status: 200 };
       default:
         return {
           response: { jsonrpc: '2.0', id, error: { code: -32601, message: 'method_not_found' } },
@@ -367,6 +336,33 @@ export async function dispatchMcp(store: SessionStore, msg: any): Promise<{ resp
       status: 200,
     };
   }
+}
+
+/** The JSON-RPC response to one tools/call. */
+async function callTool(store: SessionStore, id: unknown, params: any): Promise<any> {
+  const name = String(params?.name ?? '');
+  const args = params?.arguments ?? {};
+  try {
+    const text = await executeTool(store, name, args);
+    return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], isError: false } };
+  } catch (err) {
+    return toolCallError(id, err);
+  }
+}
+
+/**
+ * Maps a tools/call failure: protocol errors stay JSON-RPC errors (a busy
+ * browser is -32003); tool failures are results with isError:true.
+ */
+function toolCallError(id: unknown, err: unknown): any {
+  if (err instanceof McpError) {
+    return { jsonrpc: '2.0', id, error: { code: err.code, message: err.message } };
+  }
+  if (err instanceof BrowserBusyError) {
+    return { jsonrpc: '2.0', id, error: { code: -32003, message: 'browser_busy' } };
+  }
+  const text = err instanceof ToolError ? err.message : `tool_failed:${String((err as Error)?.message ?? err)}`;
+  return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], isError: true } };
 }
 
 // ---------- in-pod caller refusal (S-375) ----------
@@ -402,7 +398,7 @@ function intToIpv4(n: number): string {
 function ipv6ToBigInt(a: string): bigint | null {
   if (!net.isIPv6(a)) return null;
   let s = a;
-  const v4 = s.match(/(\d+\.\d+\.\d+\.\d+)$/);
+  const v4 = /(\d+\.\d+\.\d+\.\d+)$/.exec(s);
   if (v4) {
     const n = ipv4ToInt(v4[1]);
     if (n === null) return null;
@@ -448,24 +444,30 @@ export function localInterfaceAddresses(
   for (const list of Object.values(ifaces)) {
     for (const info of list ?? []) {
       out.add(normalizePeer(info.address));
-      if (info.family === 'IPv4') {
-        const a = ipv4ToInt(info.address);
-        const m = ipv4ToInt(info.netmask);
-        if (a === null || m === null) continue;
-        out.add(intToIpv4((a & m) >>> 0));
-        out.add(intToIpv4(((a & m) | (~m >>> 0)) >>> 0));
-      } else {
-        const a = ipv6ToBigInt(normalizePeer(info.address));
-        const m = ipv6ToBigInt(normalizePeer(info.netmask));
-        if (a === null || m === null) continue;
-        const netAddr = a & m;
-        const groups: string[] = [];
-        for (let i = 7; i >= 0; i--) groups.push(((netAddr >> BigInt(i * 16)) & 0xffffn).toString(16));
-        out.add(groups.join(':'));
-      }
+      const prefixAddrs = info.family === 'IPv4' ? ipv4PrefixAddresses(info) : ipv6PrefixAddresses(info);
+      for (const a of prefixAddrs) out.add(a);
     }
   }
   return out;
+}
+
+/** An IPv4 interface's network and broadcast addresses. */
+function ipv4PrefixAddresses(info: os.NetworkInterfaceInfo): string[] {
+  const a = ipv4ToInt(info.address);
+  const m = ipv4ToInt(info.netmask);
+  if (a === null || m === null) return [];
+  return [intToIpv4((a & m) >>> 0), intToIpv4(((a & m) | (~m >>> 0)) >>> 0)];
+}
+
+/** An IPv6 interface's prefix network address (the subnet-router anycast). */
+function ipv6PrefixAddresses(info: os.NetworkInterfaceInfo): string[] {
+  const a = ipv6ToBigInt(normalizePeer(info.address));
+  const m = ipv6ToBigInt(normalizePeer(info.netmask));
+  if (a === null || m === null) return [];
+  const netAddr = a & m;
+  const groups: string[] = [];
+  for (let i = 7; i >= 0; i--) groups.push(((netAddr >> BigInt(i * 16)) & 0xffffn).toString(16));
+  return [groups.join(':')];
 }
 
 export function isInPodPeer(
@@ -544,6 +546,8 @@ export interface ServerDeps {
   peerIsInPod?: (addr: string | undefined) => boolean;
 }
 
+type Route = (deps: ServerDeps, req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>;
+
 export function createRequestHandler(deps: ServerDeps) {
   return async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     try {
@@ -551,90 +555,20 @@ export function createRequestHandler(deps: ServerDeps) {
       const path = url.pathname;
       const method = req.method ?? 'GET';
 
-      if (!(path === '/healthz' && method === 'GET')) {
-        const inPod = (deps.peerIsInPod ?? isInPodPeer)(req.socket.remoteAddress);
-        if (inPod) {
-          deniedLog.record(req.socket.remoteAddress, method, path);
-          throw new HttpError(403, { error: 'local_caller_denied' });
-        }
-      }
+      if (!(path === '/healthz' && method === 'GET')) refuseInPodCaller(deps, req, method, path);
 
-      // ---- MCP (session-token auth inside; NOT internal-token) ----
-      if (path === '/mcp' && method === 'POST') {
-        const body = await readJsonBody(req);
-        const { response, status } = await dispatchMcp(deps.store, body);
-        if (response === null) {
-          res.writeHead(status);
-          res.end();
-          return;
-        }
-        sendJson(res, status, response);
+      const route = ROUTES.get(`${method} ${path}`);
+      if (route) {
+        await route(deps, req, res);
         return;
       }
 
-      // ---- Control API (internal-token auth) ----
-      if (path === '/v1/sessions' && method === 'POST') {
-        requireInternal(req, deps.internalToken);
-        const body = await readJsonBody(req);
-        const { agent_id, task_id, resource_id, policy } = body ?? {};
-        if (!agent_id || !task_id || !resource_id) {
-          throw new HttpError(400, { error: 'binding_required' });
-        }
-        try {
-          const { session: s, reused } = await deps.store.open({ agent_id, task_id, resource_id }, policy);
-          // 201 also for a reused session: the gateway expects 201.
-          sendJson(res, 201, {
-            session_id: s.id,
-            token: s.token,
-            expires_at: new Date(s.expiresAt).toISOString(),
-            ...(reused ? { reused: true } : {}),
-          });
-        } catch (err) {
-          if (err instanceof BrowserBusyError) {
-            throw new HttpError(503, { error: 'browser_busy' });
-          }
-          if (err instanceof AgentMismatchError) {
-            throw new HttpError(403, { error: 'agent_mismatch' });
-          }
-          throw err;
-        }
-        return;
-      }
-
-      if (path === '/v1/sessions' && method === 'GET') {
-        requireInternal(req, deps.internalToken);
-        const now = Date.now();
-        const sessions = deps.store.list().map((s) => ({
-          id: s.id,
-          agent_id: s.agentId,
-          task_id: s.taskId,
-          resource_id: s.resourceId,
-          pages_used: s.pagesUsed,
-          idle_seconds: Math.floor((now - s.lastActivityAt) / 1000),
-          expires_at: new Date(s.expiresAt).toISOString(),
-        }));
-        sendJson(res, 200, { sessions });
-        return;
-      }
-
-      const delMatch = path.match(/^\/v1\/sessions\/([A-Za-z0-9_]+)$/);
+      const delMatch = /^\/v1\/sessions\/(\w+)$/.exec(path);
       if (delMatch && method === 'DELETE') {
         requireInternal(req, deps.internalToken);
         await deps.store.deleteById(delMatch[1]);
         res.writeHead(204); // always, idempotent
         res.end();
-        return;
-      }
-
-      if (path === '/v1/sweeper/pass' && method === 'POST') {
-        requireInternal(req, deps.internalToken);
-        const reaped = deps.store.sweep();
-        sendJson(res, 200, { reaped });
-        return;
-      }
-
-      if (path === '/healthz' && method === 'GET') {
-        sendJson(res, 200, { ok: true });
         return;
       }
 
@@ -648,6 +582,89 @@ export function createRequestHandler(deps: ServerDeps) {
     }
   };
 }
+
+/** S-375: a caller inside this pod (the browser itself) gets 403. */
+function refuseInPodCaller(deps: ServerDeps, req: http.IncomingMessage, method: string, path: string): void {
+  const inPod = (deps.peerIsInPod ?? isInPodPeer)(req.socket.remoteAddress);
+  if (inPod) {
+    deniedLog.record(req.socket.remoteAddress, method, path);
+    throw new HttpError(403, { error: 'local_caller_denied' });
+  }
+}
+
+// ---- MCP (session-token auth inside; NOT internal-token) ----
+async function mcpRoute(deps: ServerDeps, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  const body = await readJsonBody(req);
+  const { response, status } = await dispatchMcp(deps.store, body);
+  if (response === null) {
+    res.writeHead(status);
+    res.end();
+    return;
+  }
+  sendJson(res, status, response);
+}
+
+// ---- Control API (internal-token auth) ----
+async function openSessionRoute(deps: ServerDeps, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  requireInternal(req, deps.internalToken);
+  const body = await readJsonBody(req);
+  const { agent_id, task_id, resource_id, policy } = body ?? {};
+  if (!agent_id || !task_id || !resource_id) {
+    throw new HttpError(400, { error: 'binding_required' });
+  }
+  try {
+    const { session: s, reused } = await deps.store.open({ agent_id, task_id, resource_id }, policy);
+    // 201 also for a reused session: the gateway expects 201.
+    sendJson(res, 201, {
+      session_id: s.id,
+      token: s.token,
+      expires_at: new Date(s.expiresAt).toISOString(),
+      ...(reused ? { reused: true } : {}),
+    });
+  } catch (err) {
+    if (err instanceof BrowserBusyError) {
+      throw new HttpError(503, { error: 'browser_busy' });
+    }
+    if (err instanceof AgentMismatchError) {
+      throw new HttpError(403, { error: 'agent_mismatch' });
+    }
+    throw err;
+  }
+}
+
+async function listSessionsRoute(deps: ServerDeps, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  requireInternal(req, deps.internalToken);
+  const now = Date.now();
+  const sessions = deps.store.list().map((s) => ({
+    id: s.id,
+    agent_id: s.agentId,
+    task_id: s.taskId,
+    resource_id: s.resourceId,
+    pages_used: s.pagesUsed,
+    idle_seconds: Math.floor((now - s.lastActivityAt) / 1000),
+    expires_at: new Date(s.expiresAt).toISOString(),
+  }));
+  sendJson(res, 200, { sessions });
+}
+
+async function sweeperPassRoute(deps: ServerDeps, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  requireInternal(req, deps.internalToken);
+  const reaped = deps.store.sweep();
+  sendJson(res, 200, { reaped });
+}
+
+async function healthzRoute(_deps: ServerDeps, _req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  sendJson(res, 200, { ok: true });
+}
+
+/** Exact `METHOD path` routes; DELETE /v1/sessions/:id is matched separately. */
+const ROUTES = new Map<string, Route>([
+  ['POST /mcp', mcpRoute],
+  ['POST /v1/sessions', openSessionRoute],
+  ['GET /v1/sessions', listSessionsRoute],
+  ['POST /v1/sweeper/pass', sweeperPassRoute],
+  ['GET /healthz', healthzRoute],
+]);
 
 export function createServer(deps: ServerDeps): http.Server {
   return http.createServer(createRequestHandler(deps));

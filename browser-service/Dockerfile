@@ -8,9 +8,12 @@
 # expects. While Chromium runs without its sandbox (S-375), Chromium patch
 # cadence is a primary control, so bump both together.
 #
-# TODO(TG-6 follow-up): pin the base by digest (@sha256:...) for reproducible
-# builds; tracked in WORKLOG.md. Tag pin only for now.
-ARG BASE_IMAGE=mcr.microsoft.com/playwright:v1.65.2-noble
+# The base is pinned by digest for reproducible builds (S-414): the digest
+# of the tag's multi-arch index (amd64 + arm64). The tag stays for readers;
+# with a digest present it is not used to resolve. On a bump, take the new
+# index digest with:
+#   skopeo inspect --raw docker://mcr.microsoft.com/playwright:<tag> | sha256sum
+ARG BASE_IMAGE=mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
 
 # ---------- build: compile TypeScript (needs dev deps) ----------
 FROM ${BASE_IMAGE} AS build
@@ -43,46 +46,52 @@ RUN npm ci --omit=dev && npm cache clean --force
 
 COPY --from=build /app/dist ./dist
 
-# The code default is BROWSER_EXECUTABLE=chromium (PATH lookup); expose the
-# bundled Chromium that way.
-RUN ln -sf "$(ls -d /ms-playwright/chromium-*/chrome-linux64 | head -n 1)/chrome" /usr/local/bin/chromium \
-    && test -x /usr/local/bin/chromium
-
-# Non-root runtime user (base image ships pwuser; force uid/gid 1000 so the
-# chart's runAsUser: 1000 is deterministic).
-RUN usermod -u 1000 pwuser && groupmod -g 1000 pwuser || true \
-    && chown -R 1000:1000 /app
-
-# S-375: make the node binary execute-only (root-owned, mode 0111). A
-# process that execs a binary it cannot read is marked non-dumpable by the
-# kernel, so other uid-1000 processes in the pod (e.g. a compromised
-# Chromium renderer) cannot read Node's /proc/1/environ (which holds
-# BROWSER_INTERNAL_TOKEN), memory or fds, nor ptrace it, even with
-# kernel.yama.ptrace_scope=0. Nothing at runtime reads the binary; npm is
-# only used above, as root, before this line. Non-dumpable alone is not
-# enough: see the ENTRYPOINT for the two other same-uid paths into Node.
-RUN node_bin="$(readlink -f "$(command -v node)")" \
+# One RUN for the runtime hardening below (fewer layers); each step keeps
+# its reasoning.
+#
+# 1. The code default is BROWSER_EXECUTABLE=chromium (PATH lookup); expose
+#    the bundled Chromium that way.
+#
+# 2. Non-root runtime user (base image ships pwuser; force uid/gid 1000 so
+#    the chart's runAsUser: 1000 is deterministic).
+#
+# 3. S-375: make the node binary execute-only (root-owned, mode 0111). A
+#    process that execs a binary it cannot read is marked non-dumpable by
+#    the kernel, so other uid-1000 processes in the pod (e.g. a compromised
+#    Chromium renderer) cannot read Node's /proc/1/environ (which holds
+#    BROWSER_INTERNAL_TOKEN), memory or fds, nor ptrace it, even with
+#    kernel.yama.ptrace_scope=0. Nothing at runtime reads the binary; npm
+#    is only used above, as root, before this point. Non-dumpable alone is
+#    not enough: see the ENTRYPOINT for the two other same-uid paths into
+#    Node.
+#
+# 4. S-375 step 2: Chromium's binaries execute-only too. Chromium runs
+#    without its sandbox, all as uid 1000; a readable binary makes every
+#    Chromium process dumpable, so native code in one session's renderer
+#    could read or write another session's browser through /proc/<pid>/mem
+#    or ptrace (ptrace_scope=0 on the nodes). Non-dumpable is inherited by
+#    the zygote's forked renderers. Tested: pages render and screenshot
+#    normally, and a same-uid process gets EACCES on /proc/<pid>/maps and
+#    /mem of the browser and of its renderers.
+#
+# 5. S-375 step 2: tini as PID 1 reaps orphaned Chromium processes (Node is
+#    not an init) and forwards SIGTERM to Node, which then closes every
+#    Chromium and exits instead of sitting out the grace period. tini holds
+#    the container env (BROWSER_INTERNAL_TOKEN included) for the pod's
+#    lifetime, so it gets the same execute-only treatment as node.
+RUN chrome_dir="$(ls -d /ms-playwright/chromium-*/chrome-linux64 | head -n 1)" \
+    && ln -sf "$chrome_dir/chrome" /usr/local/bin/chromium \
+    && test -x /usr/local/bin/chromium \
+    && { usermod -u 1000 pwuser && groupmod -g 1000 pwuser || true; } \
+    && chown -R 1000:1000 /app \
+    && node_bin="$(readlink -f "$(command -v node)")" \
     && chown root:root "$node_bin" && chmod 0111 "$node_bin" \
-    && ls -l "$node_bin"
-
-# S-375 step 2: Chromium's binaries execute-only too. Chromium runs without
-# its sandbox, all as uid 1000; a readable binary makes every Chromium
-# process dumpable, so native code in one session's renderer could read or
-# write another session's browser through /proc/<pid>/mem or ptrace
-# (ptrace_scope=0 on the nodes). Non-dumpable is inherited by the zygote's
-# forked renderers. Tested: pages render and screenshot normally, and a
-# same-uid process gets EACCES on /proc/<pid>/maps and /mem of the browser
-# and of its renderers.
-RUN cd /ms-playwright/chromium-*/chrome-linux64 \
-    && for f in chrome chrome_crashpad_handler; do chown root:root "$f" && chmod 0111 "$f"; done \
-    && ls -l chrome chrome_crashpad_handler
-
-# S-375 step 2: tini as PID 1 reaps orphaned Chromium processes (Node is
-# not an init) and forwards SIGTERM to Node, which then closes every
-# Chromium and exits instead of sitting out the grace period. tini holds
-# the container env (BROWSER_INTERNAL_TOKEN included) for the pod's
-# lifetime, so it gets the same execute-only treatment as node.
-RUN apt-get update \
+    && ls -l "$node_bin" \
+    && for f in "$chrome_dir/chrome" "$chrome_dir/chrome_crashpad_handler"; do \
+         chown root:root "$f" && chmod 0111 "$f"; \
+       done \
+    && ls -l "$chrome_dir/chrome" "$chrome_dir/chrome_crashpad_handler" \
+    && apt-get update \
     && apt-get install -y --no-install-recommends tini \
     && rm -rf /var/lib/apt/lists/* \
     && chown root:root /usr/bin/tini && chmod 0111 /usr/bin/tini \

@@ -159,9 +159,9 @@ export function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
         clearTimeout(t);
         resolve(v);
       },
-      (e) => {
+      (e: unknown) => {
         clearTimeout(t);
-        reject(e);
+        reject(e instanceof Error ? e : new Error(String(e)));
       },
     );
   });
@@ -353,9 +353,8 @@ class PlaywrightPageHandle implements BrowserPageHandle {
   constructor(private readonly page: import('playwright-core').Page) {}
 
   async goto(url: string): Promise<{ title: string }> {
-    const resp = await this.page.goto(url, { waitUntil: 'domcontentloaded' });
+    await this.page.goto(url, { waitUntil: 'domcontentloaded' });
     const title = (await this.page.title().catch(() => '')) ?? '';
-    void resp;
     return { title };
   }
 
