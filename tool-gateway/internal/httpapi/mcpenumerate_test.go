@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/audit"
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/boundary"
 )
 
 const (
@@ -89,6 +90,7 @@ func newEnumerateServer(t *testing.T, internalToken string) (*Server, *bytes.Buf
 	buf := &bytes.Buffer{}
 	s := New(Deps{
 		InternalToken: internalToken,
+		Boundary:      boundary.StaticVerifier{},
 		Enabled:       &enabled,
 		Audit:         audit.NewStdoutEmitter(buf), // caplog
 	})

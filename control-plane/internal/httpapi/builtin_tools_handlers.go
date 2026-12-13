@@ -89,6 +89,19 @@ func (s *Server) listBuiltinToolsAdmin(w http.ResponseWriter, r *http.Request) {
 	for _, t := range tools {
 		views = append(views, builtinToolAdminViewOf(t))
 	}
+	if includeGrants(r) {
+		counts, err := s.builtinGrantCounts(r)
+		if err != nil {
+			writeStorageError(w, err)
+			return
+		}
+		counted := make([]builtinToolAdminViewWithGrants, 0, len(views))
+		for _, v := range views {
+			counted = append(counted, builtinToolAdminViewWithGrants{builtinToolAdminView: v, GrantedAgents: counts[v.Name]})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"tools": counted})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"tools": views})
 }
 
@@ -164,17 +177,40 @@ func (s *Server) deleteBuiltinTool(w http.ResponseWriter, r *http.Request) {
 // /agents/me middleware group). ETag = sha256 of the response body,
 // mirroring the composed-prompt pattern: the runtime fetches at wake
 // and gets cheap 304s when nothing changed.
+//
+// S-390 (ADR-0023): the view is per agent. enabled = platform flag AND
+// the calling agent's built-in grant; browser (in no group) keeps the
+// platform flag alone — its Web Browser resource grant gates it. The
+// runtime registers only enabled tools, so a revoked grant takes effect
+// at the agent's next wake. The body carries agent_id (the runtime reads
+// only "tools") so two agents with identical grants still get distinct
+// ETags, and the response is marked private: nothing between the agent
+// and the control plane may serve one agent's view to another.
 func (s *Server) getMyBuiltinTools(w http.ResponseWriter, r *http.Request) {
+	principal := currentAgent(r.Context())
 	tools, err := s.store.ListBuiltinTools(r.Context())
 	if err != nil {
 		writeStorageError(w, err)
 		return
 	}
+	raw, err := s.store.ListAgentBuiltinGrants(r.Context(), principal.Agent.ID)
+	if err != nil {
+		writeStorageError(w, err)
+		return
+	}
+	granted := map[string]bool{}
+	for _, name := range domain.CanonicalBuiltinGrants(raw) {
+		granted[name] = true
+	}
 	views := make([]builtinToolAgentView, 0, len(tools))
 	for _, t := range tools {
-		views = append(views, builtinToolAgentView{Name: t.Name, Enabled: t.Enabled, Policy: normalizePolicy(t.Policy)})
+		enabled := t.Enabled
+		if domain.IsGrantableBuiltinTool(t.Name) {
+			enabled = enabled && granted[t.Name]
+		}
+		views = append(views, builtinToolAgentView{Name: t.Name, Enabled: enabled, Policy: normalizePolicy(t.Policy)})
 	}
-	body, err := json.Marshal(map[string]any{"tools": views})
+	body, err := json.Marshal(map[string]any{"agent_id": principal.Agent.ID, "tools": views})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "failed to encode tools config")
 		return
@@ -182,6 +218,7 @@ func (s *Server) getMyBuiltinTools(w http.ResponseWriter, r *http.Request) {
 	sum := sha256.Sum256(body)
 	digest := hex.EncodeToString(sum[:])
 	w.Header().Set("ETag", `"`+digest+`"`)
+	w.Header().Set("Cache-Control", "private, no-cache")
 	if ifNoneMatchMatches(r.Header.Get("If-None-Match"), digest) {
 		w.WriteHeader(http.StatusNotModified)
 		return
@@ -205,6 +242,18 @@ func (s *Server) agentWebSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil || cfg == nil || !cfg.Enabled {
 		writeError(w, http.StatusForbidden, "tool_disabled", "web_search is disabled by platform policy")
+		return
+	}
+	// S-390: the platform flag alone is not enough — the agent must hold
+	// the web_search built-in grant (checked after the platform flag so a
+	// platform-disabled tool keeps answering tool_disabled).
+	held, err := s.store.AgentHoldsBuiltinGrant(r.Context(), principal.Agent.ID, domain.BuiltinToolWebSearch)
+	if err != nil {
+		writeStorageError(w, err)
+		return
+	}
+	if !held {
+		writeError(w, http.StatusForbidden, "tool_not_granted", "web_search is not granted to this agent")
 		return
 	}
 

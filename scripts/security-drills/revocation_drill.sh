@@ -25,6 +25,25 @@
 #     → verifies endpoint liveness, ETag/304 revalidation behaviour, reads the
 #       gateway's configured PolicyTTL, and reports the theoretical bound.
 #
+# S-359 (ADR-0021 release N+1): /internal/v1/* is no longer served on the
+# api-server's public listener; it lives only on the internal listener
+# (:8081, Service skquad-api-server-internal), where every gateway route
+# requires the tool gateway's projected ServiceAccount token (TokenReview)
+# and the shared X-Skquad-Internal-Token is accepted nowhere. This drill
+# has neither identity, so it records the access control instead of
+# polling:
+#   public listener (port-forward svc/skquad-api-server:80):
+#     /internal/v1/policy → router 404 PASS (route removed; a handler's
+#     JSON 404 is a FAIL: the route is served); 401/403 PASS (CP
+#     older than N+1, legacy route still served but refused); 503
+#     internal_auth_unconfigured FAIL; 200 FAIL (the S-359 hole).
+#   internal listener (port-forward svc/skquad-api-server-internal:8081,
+#   which bypasses the NetworkPolicy like the gateway's own position):
+#     without a token and with a forged shared token → 401 PASS; anything
+#     else FAIL; no port-forward (RBAC, or a CP older than release N) INFO.
+# Poll-only mode then reports the gateway's policy TTL and stops; full
+# mode exits 2: measuring revocation needs the gateway's identity (S-360).
+#
 # Read-only against the cluster (port-forward + GETs). Exit 0 on PASS.
 
 set -u -o pipefail
@@ -41,10 +60,13 @@ POLL_ONLY=0
 INTERVAL=2
 POLL_SECONDS=60
 LOCAL_PORT="${LOCAL_PORT:-18080}"
+LOCAL_INTERNAL_PORT="${LOCAL_INTERNAL_PORT:-18081}"
+CP_INTERNAL_SVC="${CP_INTERNAL_SVC:-skquad-api-server-internal}"
+CP_INTERNAL_PORT="${CP_INTERNAL_PORT:-8081}"
 TARGET_STALENESS=30
 
 usage() {
-  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^# Read-only/p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -62,11 +84,15 @@ while [[ $# -gt 0 ]]; do
 done
 
 PF_PID=""
+PF_INTERNAL_PID=""
 cleanup() {
-  if [[ -n "$PF_PID" ]] && kill -0 "$PF_PID" 2>/dev/null; then
-    kill "$PF_PID" 2>/dev/null || true
-    wait "$PF_PID" 2>/dev/null || true
-  fi
+  local pid
+  for pid in "$PF_PID" "$PF_INTERNAL_PID"; do
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
 }
 trap cleanup EXIT INT TERM
 
@@ -84,6 +110,78 @@ start_port_forward() {
   curl -s -o /dev/null --max-time 2 "http://127.0.0.1:${LOCAL_PORT}/healthz" && return 0
   err "port-forward never became ready"
   exit 2
+}
+
+# get_code_body <url> [header] → "<http_code_or_000> <body (300 bytes)>"
+get_code_body() {
+  local url="$1" hdr="${2:-}" out code
+  if [[ -n "$hdr" ]]; then
+    out=$(curl -s --max-time 5 -w '\n%{http_code}' -H "$hdr" "$url")
+  else
+    out=$(curl -s --max-time 5 -w '\n%{http_code}' "$url")
+  fi
+  code=$(printf '%s' "$out" | tail -n 1)
+  [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
+  printf '%s %s' "$code" "$(printf '%s' "$out" | sed '$d' | tr -d '\n' | cut -c1-300)"
+}
+
+# internal_access_check → records the S-359 access-control checks (see the
+# header) and sets INTERNAL_DENIAL to a short description of how the
+# public listener refused this caller. Returns 0 when it refused (polling
+# from here cannot work), 1 when it answered (a FAIL is recorded).
+INTERNAL_DENIAL=""
+internal_access_check() {
+  local res code body ok=1
+  INTERNAL_DENIAL=""
+  res=$(get_code_body "http://127.0.0.1:${LOCAL_PORT}/internal/v1/policy?agent=preflight")
+  code="${res%% *}"; body="${res#* }"
+  case "$code" in
+    404)
+      if [[ "$body" == "404 page not found"* ]]; then
+        INTERNAL_DENIAL="public listener 404"; ok=0
+        record "$SUITE" "internal-api-public-listener" PASS "port-forwarded caller → 404 on the public listener's /internal/v1/policy (route removed, ADR-0021 release N+1)"
+      else
+        record "$SUITE" "internal-api-public-listener" FAIL "public listener /internal/v1/policy → 404 from a route handler (the route is served and let this caller through): ${body:0:100}"
+      fi ;;
+    401|403)
+      INTERNAL_DENIAL="public listener ${code}"; ok=0
+      record "$SUITE" "internal-api-public-listener" PASS "port-forwarded caller → ${code} on the public listener (refused, but the CP predates release N+1 and still serves the legacy route): ${body:0:100}" ;;
+    503)
+      if [[ "$body" == *internal_auth_unconfigured* ]]; then
+        INTERNAL_DENIAL="public listener 503 internal_auth_unconfigured"; ok=0
+        record "$SUITE" "internal-api-public-listener" FAIL "public listener answers 503 internal_auth_unconfigured: the CP serves the legacy route without its access control configured"
+      else
+        record "$SUITE" "internal-api-public-listener" FAIL "public listener /internal/v1/policy → 503: ${body:0:100}"
+      fi ;;
+    *)
+      record "$SUITE" "internal-api-public-listener" FAIL "public listener /internal/v1/policy → http=${code}, NOT refused (expected 404)" ;;
+  esac
+
+  log "port-forwarding svc/${CP_INTERNAL_SVC} → 127.0.0.1:${LOCAL_INTERNAL_PORT}"
+  kubectl -n skquad-system port-forward "svc/${CP_INTERNAL_SVC}" "${LOCAL_INTERNAL_PORT}:${CP_INTERNAL_PORT}" >/dev/null 2>&1 &
+  PF_INTERNAL_PID=$!
+  local up=0
+  for _ in $(seq 1 20); do
+    kill -0 "$PF_INTERNAL_PID" 2>/dev/null || break
+    if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:${LOCAL_INTERNAL_PORT}/healthz"; then up=1; break; fi
+    sleep 0.5
+  done
+  if [[ "$up" != "1" ]]; then
+    record "$SUITE" "internal-api-internal-listener" INFO "could not port-forward to svc/${CP_INTERNAL_SVC}:${CP_INTERNAL_PORT} (RBAC, or a CP older than release N); internal-listener checks skipped"
+    return "$ok"
+  fi
+  local label hdr
+  for label in no-token forged-shared-token; do
+    hdr=""; [[ "$label" == forged-shared-token ]] && hdr="X-Skquad-Internal-Token: drill-forged-token-0000000000000000"
+    res=$(get_code_body "http://127.0.0.1:${LOCAL_INTERNAL_PORT}/internal/v1/policy?agent=preflight" "$hdr")
+    code="${res%% *}"; body="${res#* }"
+    if [[ "$code" == "401" && "$body" == *workload_token_missing* ]]; then
+      record "$SUITE" "internal-api-internal-listener-${label}" PASS "port-forwarded caller (${label}) → 401 workload_token_missing on the internal listener"
+    else
+      record "$SUITE" "internal-api-internal-listener-${label}" FAIL "internal listener /internal/v1/policy (${label}) → http=${code}, expected 401 workload_token_missing: ${body:0:100}"
+    fi
+  done
+  return "$ok"
 }
 
 # poll_once <agent> [etag] → prints: http_code|etag|sha256|body_len
@@ -116,6 +214,14 @@ if [[ "$POLL_ONLY" -eq 1 ]]; then
   [[ -n "$AGENT_ID" ]] || { err "no agent available to poll (no Ready agents.skquad.io found)"; exit 2; }
   log "POLL-ONLY mode: agent=${AGENT_ID} interval=${INTERVAL}s window=${POLL_SECONDS}s"
   start_port_forward
+
+  if internal_access_check; then
+    record "$SUITE" "gateway-policy-ttl" INFO "live SKQUAD_TOOL_GATEWAY_POLICY_TTL=${GW_TTL} → worst-case revocation staleness ≈ ${GW_TTL} (cache is TTL-bound and fail-closed)"
+    record "$SUITE" "policy-polling" INFO "skipped: the policy endpoint answers only the tool gateway's workload identity (internal listener, TokenReview); revocation timing must be measured from the gateway position (S-360)"
+    flush_results "$SUITE"
+    summary_exit
+    exit $?
+  fi
 
   FIRST=$(poll_once "$AGENT_ID")
   log "first poll: http|etag|sha|len = ${FIRST}"
@@ -164,6 +270,11 @@ fi
 DELETE_EPOCH=$(date -d "$DELETE_TS" +%s 2>/dev/null) || { err "bad --grant-delete-ts: $DELETE_TS"; exit 2; }
 
 start_port_forward
+if internal_access_check; then
+  flush_results "$SUITE"
+  err "the CP's /internal/v1 access control (S-359, ADR-0021: ${INTERNAL_DENIAL}) refuses port-forwarded callers; full-mode revocation timing needs the gateway position (S-360)"
+  exit 2
+fi
 BASE=$(poll_once "$AGENT_ID")
 BASE_SHA=$(echo "$BASE" | cut -d'|' -f3)
 BASE_HAS_RES="no"

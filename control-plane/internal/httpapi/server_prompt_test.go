@@ -297,6 +297,9 @@ func TestPromptRevisionsTierAppropriateAuth(t *testing.T) {
 	doJSONAuth(t, handler, authOwner, http.MethodGet, pathPromptRevisions+"?scope=squad&scope_id="+squad.ID, nil, http.StatusOK, &mine)
 	require.Len(t, mine.Revisions, 1)
 	require.Equal(t, "squad rules v1", mine.Revisions[0].Content)
+	// S-398: the saver resolves to a display name, never only the raw id.
+	require.NotEmpty(t, mine.Revisions[0].SavedBy)
+	require.Equal(t, "Owner", mine.Revisions[0].SavedByDisplay)
 
 	// Unrelated user cannot.
 	var denied map[string]map[string]string

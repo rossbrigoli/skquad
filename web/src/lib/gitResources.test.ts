@@ -6,10 +6,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  buildGitGrantConstraints,
   buildGitResourcePayload,
   emptyGitForm,
   GIT_AUTH_FIELDS,
   gitCeilingSummary,
+  gitGrantConstraintsLabel,
   validateGitForm,
   type GitResourceForm,
 } from "./gitResources";
@@ -133,5 +135,58 @@ describe("gitCeilingSummary", () => {
     expect(s).toContain("acme/*");
     expect(s).toContain("push: allowed");
     expect(s).toContain("≤ 60/min");
+  });
+});
+
+// S-356: grant-level git constraint helpers.
+describe("gitGrantConstraintsLabel", () => {
+  it("returns empty for missing or non-object constraints", () => {
+    expect(gitGrantConstraintsLabel(undefined)).toBe("");
+    expect(gitGrantConstraintsLabel(null)).toBe("");
+    expect(gitGrantConstraintsLabel({})).toBe("");
+    expect(gitGrantConstraintsLabel([1, 2])).toBe("");
+    expect(gitGrantConstraintsLabel("push")).toBe("");
+  });
+
+  it("renders push allowed with and without ref globs", () => {
+    expect(gitGrantConstraintsLabel({ allow_push: true })).toBe("push allowed");
+    expect(gitGrantConstraintsLabel({ allow_push: true, push_refs_allow: ["refs/heads/feat/**"] })).toBe(
+      "push allowed (refs: refs/heads/feat/**)",
+    );
+    expect(gitGrantConstraintsLabel({ allow_push: true, push_refs_allow: ["a", "b"] })).toBe(
+      "push allowed (refs: a, b)",
+    );
+  });
+
+  it("renders explicit push block", () => {
+    expect(gitGrantConstraintsLabel({ allow_push: false })).toBe("push blocked");
+  });
+
+  it("ignores unrelated constraint keys", () => {
+    expect(gitGrantConstraintsLabel({ rate_per_min: 5 })).toBe("");
+  });
+});
+
+describe("buildGitGrantConstraints", () => {
+  it("returns undefined when nothing is set (no narrowing)", () => {
+    expect(buildGitGrantConstraints(false, "")).toBeUndefined();
+    expect(buildGitGrantConstraints(false, "  ")).toBeUndefined();
+  });
+
+  it("sets allow_push only", () => {
+    expect(buildGitGrantConstraints(true, "")).toEqual({ allow_push: true });
+  });
+
+  it("sets push_refs_allow only when refs given", () => {
+    expect(buildGitGrantConstraints(false, "refs/heads/feat/**, refs/heads/fix/**")).toEqual({
+      push_refs_allow: ["refs/heads/feat/**", "refs/heads/fix/**"],
+    });
+  });
+
+  it("combines both", () => {
+    expect(buildGitGrantConstraints(true, "refs/heads/agent/**")).toEqual({
+      allow_push: true,
+      push_refs_allow: ["refs/heads/agent/**"],
+    });
   });
 });

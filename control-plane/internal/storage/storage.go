@@ -40,6 +40,11 @@ var ErrReopenCapExceeded = fmt.Errorf("%w: reopen cap exceeded", ErrConflict)
 // rolling 24h window. Maps to HTTP 429.
 var ErrUnblockCapExceeded = fmt.Errorf("%w: unblock cap exceeded", ErrConflict)
 
+// ErrPreconditionFailed (S-390) is returned by a compare-and-set write
+// whose expected version no longer matches the stored state. Maps to
+// HTTP 412.
+var ErrPreconditionFailed = errors.New("storage: precondition failed")
+
 // Store is the aggregate persistence interface used by the API server.
 type Store interface {
 	UserStore
@@ -53,6 +58,7 @@ type Store interface {
 	RegistryStore
 	AIModelStore
 	PermissionStore
+	BuiltinGrantStore
 	GrantStore
 	GrantRequestStore
 	ConfirmationStore
@@ -262,6 +268,11 @@ type AgentStore interface {
 
 	CreateAgentIdentity(ctx context.Context, i *domain.AgentIdentity) (*domain.AgentIdentity, error)
 	GetAgentIdentity(ctx context.Context, agentID string) (*domain.AgentIdentity, error)
+	// AgentCredentialHashExists reports whether any agent identity holds
+	// this credential hash. An empty hash never matches. S-361: dev auth
+	// mode uses it to refuse an agent bearer sent without its agent-id
+	// header.
+	AgentCredentialHashExists(ctx context.Context, credentialHash string) (bool, error)
 	RotateAgentIdentity(ctx context.Context, agentID string, credentialRef string, credentialHash string, virtualKeyRef string) (*domain.AgentIdentity, error)
 	// SetAgentIdentityGatewayKey records the gateway virtual-key token and
 	// lifecycle state for an agent's identity.
@@ -464,6 +475,14 @@ type MessageStore interface {
 	// UpdateMessagePayload replaces a message's payload and status (used to
 	// link a materialized delegated task back to its trigger message).
 	UpdateMessagePayload(ctx context.Context, messageID string, payload json.RawMessage, status domain.MessageStatus) (*domain.Message, error)
+	// ReleaseHeldTaskMessages (T-15) moves held thread messages of one
+	// task addressed to one agent back to pending, so the assignee
+	// receives them the moment it claims the task. Returns the number
+	// released. Held messages are created by the task-page composer while
+	// the task is unclaimed (Backlog/To-Do); releasing refreshes their
+	// expiry window. Scoping by agent means a mid-flight reassignment
+	// never delivers the previous assignee's held messages to the new one.
+	ReleaseHeldTaskMessages(ctx context.Context, taskID, agentID string) (int, error)
 }
 
 // InboxStore persists owner-facing notifications (task completions, action
@@ -501,8 +520,19 @@ type InboxStore interface {
 type NotificationStore interface {
 	CreateNotification(ctx context.Context, n *domain.Notification) (*domain.Notification, error)
 	ListNotifications(ctx context.Context, userID string, unreadOnly bool, limit int) ([]*domain.Notification, error)
+	// ListNotificationsPage returns one newest-first page plus the total
+	// count of matching notifications (window COUNT, same pattern as
+	// ListInboxPage) so the notifications page pager renders without a
+	// second query.
+	ListNotificationsPage(ctx context.Context, userID string, unreadOnly bool, limit, offset int) ([]*domain.Notification, int, error)
 	MarkNotificationRead(ctx context.Context, userID string, id string) (*domain.Notification, error)
 	MarkAllNotificationsRead(ctx context.Context, userID string) (int, error)
+	// DeleteNotification removes one notification owned by userID
+	// (ErrNotFound when missing or owned by someone else).
+	DeleteNotification(ctx context.Context, userID string, id string) error
+	// DeleteAllNotifications permanently removes every notification
+	// owned by userID (read and unread) and returns the count removed.
+	DeleteAllNotifications(ctx context.Context, userID string) (int, error)
 	// GetNotificationPreferences returns the user's mute list (S-199).
 	// No stored row ⇒ empty MutedTypes (all types enabled by default).
 	GetNotificationPreferences(ctx context.Context, userID string) (*domain.NotificationPreferences, error)
@@ -717,6 +747,9 @@ type MeteringStore interface {
 	// this is a read-time rollup over the retained raw events
 	// (S-203 retention alignment: no separate rollup table).
 	SumMeteringByResource(ctx context.Context, since time.Time, resourceID, resourceType string) ([]domain.ResourceMeteringRow, error)
+	// SumMeteringByResourceAgent splits the same per-resource usage by
+	// calling agent (S-400). Ordered by calls, most first.
+	SumMeteringByResourceAgent(ctx context.Context, since time.Time) ([]domain.ResourceAgentUsage, error)
 }
 
 // WakeLatencyStore persists wake-path latency events (S-87). Record is
@@ -732,6 +765,8 @@ type WakeLatencyStore interface {
 type AuditStore interface {
 	RecordAudit(ctx context.Context, a *domain.AuditEntry) error
 	ListAudit(ctx context.Context, squadID string, limit int) ([]*domain.AuditEntry, error)
+	// QueryAudit (S-402) runs a structured, cursor-paged audit query.
+	QueryAudit(ctx context.Context, q AuditQuery) ([]*domain.AuditEntry, error)
 	// DeleteAuditByActionBefore (S-198) purges audit rows with the given
 	// action recorded before cutoff and returns the number purged. It
 	// exists so the retention sweep can clean up the audit rows it writes

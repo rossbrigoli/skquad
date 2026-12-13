@@ -102,51 +102,62 @@ func ClientConfig(ctx context.Context, req Request) (*ssh.ClientConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	port := req.Port
-	if port == 0 {
-		port = 22
+	auth, err := authMethod(ctx, req)
+	if err != nil {
+		return nil, err
 	}
-	cfg := &ssh.ClientConfig{
+	return &ssh.ClientConfig{
 		User:            req.User,
 		HostKeyCallback: hostKeyCb,
 		Timeout:         15 * time.Second,
+		Auth:            []ssh.AuthMethod{auth},
 		// No ClientVersion override; standard algorithms only.
-	}
+	}, nil
+}
+
+// authMethod is the SSH auth for req's mode: a static key, or a cert
+// minted by the CA ("ca" or unset).
+func authMethod(ctx context.Context, req Request) (ssh.AuthMethod, error) {
 	switch req.Auth.Mode {
 	case "static_key":
 		signer, err := ssh.ParsePrivateKey([]byte(req.Auth.PrivateKeyPEM))
 		if err != nil {
 			return nil, ErrBadKey
 		}
-		cfg.Auth = []ssh.AuthMethod{ssh.PublicKeys(signer)}
+		return ssh.PublicKeys(signer), nil
 	case "ca", "":
-		if req.CAMint == nil {
-			return nil, errors.New("ca_unavailable")
-		}
-		cert, err := req.CAMint.Mint(ctx, req.User, req.Host, req.Auth.CertTTL)
-		if err != nil {
-			if strings.Contains(err.Error(), "ca_unavailable") {
-				return nil, errors.New("ca_unavailable")
-			}
-			return nil, fmt.Errorf("ca_mint_failed: %w", err)
-		}
-		parsedCert, _, _, _, err := ssh.ParseAuthorizedKey(cert.CertPEM)
-		if err != nil {
-			return nil, fmt.Errorf("ca_mint_failed: %w", err)
-		}
-		tlsSigner, err := ssh.NewSignerFromKey(cert.PrivateKey)
+		certSigner, err := caCertSigner(ctx, req)
 		if err != nil {
 			return nil, err
 		}
-		certSigner, err := ssh.NewCertSigner(parsedCert.(*ssh.Certificate), tlsSigner)
-		if err != nil {
-			return nil, err
-		}
-		cfg.Auth = []ssh.AuthMethod{ssh.PublicKeys(certSigner)}
+		return ssh.PublicKeys(certSigner), nil
 	default:
 		return nil, fmt.Errorf("unsupported auth mode %q", req.Auth.Mode)
 	}
-	return cfg, nil
+}
+
+// caCertSigner mints an ephemeral user cert for req and returns a signer
+// that presents it.
+func caCertSigner(ctx context.Context, req Request) (ssh.Signer, error) {
+	if req.CAMint == nil {
+		return nil, errors.New("ca_unavailable")
+	}
+	cert, err := req.CAMint.Mint(ctx, req.User, req.Host, req.Auth.CertTTL)
+	if err != nil {
+		if strings.Contains(err.Error(), "ca_unavailable") {
+			return nil, errors.New("ca_unavailable")
+		}
+		return nil, fmt.Errorf("ca_mint_failed: %w", err)
+	}
+	parsedCert, _, _, _, err := ssh.ParseAuthorizedKey(cert.CertPEM)
+	if err != nil {
+		return nil, fmt.Errorf("ca_mint_failed: %w", err)
+	}
+	tlsSigner, err := ssh.NewSignerFromKey(cert.PrivateKey)
+	if err != nil {
+		return nil, err
+	}
+	return ssh.NewCertSigner(parsedCert.(*ssh.Certificate), tlsSigner)
 }
 
 // Exec runs one command with a hard timeout. stdout/stderr are captured

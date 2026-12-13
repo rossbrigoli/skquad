@@ -170,7 +170,44 @@ type Agent struct {
 	// legacy free-text column (WP5, ADR-0010 D4).
 	AIModelName         string `json:"ai_model_name,omitempty"`
 	FallbackAIModelName string `json:"fallback_ai_model_name,omitempty"`
+	// BrowserPod is derived at CR-apply time (outbox worker): true when
+	// per-agent browser pods are on (PlatformSettingBrowserPerAgentApplied)
+	// and the agent holds an active mcp resource whose endpoint_config
+	// selects the browser driver. NOT persisted. The CR writer turns it
+	// into spec.browser (S-375, docs/browser-per-agent.md).
+	BrowserPod bool `json:"-"`
+	// Browser is the agent's browser pod state (S-375), read from the
+	// Agent CR status when per-agent browser pods are enabled. NOT
+	// persisted; nil (omitted) when the mode is off or the cluster could
+	// not be read.
+	Browser *AgentBrowser `json:"browser,omitempty"`
 }
+
+// AgentBrowser reports an agent's dedicated browser pod (S-375).
+type AgentBrowser struct {
+	// State is one of the AgentBrowserState* constants.
+	State string `json:"state"`
+	// Reason is a short cause for starting or error, when known.
+	Reason string `json:"reason,omitempty"`
+}
+
+// S-375 browser mode bookkeeping in platform_settings (not admin
+// settings). Applied is the mode the outbox worker writes Agent CRs in;
+// the CP sets it from SKQUAD_BROWSER_PER_AGENT at startup. Synced is the
+// mode the last all-agents re-sync ran for.
+const (
+	PlatformSettingBrowserPerAgentApplied = "browser_per_agent_applied"
+	PlatformSettingBrowserPerAgentSynced  = "browser_per_agent_synced"
+)
+
+// AgentBrowser states (S-375, docs/browser-per-agent.md §2).
+const (
+	AgentBrowserStateNone     = "none"
+	AgentBrowserStateOnline   = "online"
+	AgentBrowserStateStarting = "starting"
+	AgentBrowserStateAsleep   = "asleep"
+	AgentBrowserStateError    = "error"
+)
 
 // WorkspaceSecret links a granted git workspace (registry resource id) to the
 // name of a Kubernetes Secret in the agent namespace holding its HTTPS git
@@ -489,6 +526,14 @@ const (
 	// chat UI. The runtime polls for it and abandons the in-flight turn
 	// without posting a reply.
 	MessageCancelled MessageStatus = "cancelled"
+	// MessageHeld (T-15) parks a task-thread message created while the
+	// task is not yet claimed (Backlog or To-Do). ADR-0016 D6: a backlog
+	// task is invisible to the agent until a human prioritises it and the
+	// agent claims it — so its thread messages (e.g. an attached image)
+	// must not hit the agent's chat/inbox before then. Held messages stay
+	// visible on the task page thread and are released to pending when
+	// the assignee claims/starts the task.
+	MessageHeld MessageStatus = "held"
 )
 
 // Message is a durable queued message for an agent inbox.
@@ -1158,6 +1203,20 @@ type ResourceMeteringRow struct {
 	LastSeen     time.Time `json:"last_seen"`
 }
 
+// ResourceAgentUsage is one agent's calls to one resource over a window
+// (S-400: the Cost management resource heatmap). AgentID is empty for
+// calls without an agent attribution; names are empty once the agent or
+// squad is deleted.
+type ResourceAgentUsage struct {
+	ResourceID string  `json:"resource_id"`
+	AgentID    string  `json:"agent_id"`
+	AgentName  string  `json:"agent_name"`
+	SquadID    string  `json:"squad_id"`
+	SquadName  string  `json:"squad_name"`
+	Calls      int64   `json:"calls"`
+	Cost       float64 `json:"cost"`
+}
+
 // WakeLatencyEvent records one task-delivery wake path (S-87): from the
 // assignment that triggered the wake (upsert_agent outbox event creation)
 // through the CR write, the runtime's container start, and the claim that
@@ -1289,12 +1348,16 @@ type Upload struct {
 // PromptRevision is one append-only entry in the prompt revision history.
 // Retention is forever (ADR-0011 D5): rows are never updated or deleted.
 type PromptRevision struct {
-	ID      string    `json:"id"`
-	Scope   string    `json:"scope"`
-	ScopeID string    `json:"scope_id"`
-	Content string    `json:"content"`
-	Tokens  int       `json:"tokens"`
-	SHA256  string    `json:"sha256"`
-	SavedBy string    `json:"saved_by"`
-	SavedAt time.Time `json:"saved_at"`
+	ID      string `json:"id"`
+	Scope   string `json:"scope"`
+	ScopeID string `json:"scope_id"`
+	Content string `json:"content"`
+	Tokens  int    `json:"tokens"`
+	SHA256  string `json:"sha256"`
+	SavedBy string `json:"saved_by"`
+	// SavedByDisplay is the saver's display name, resolved at read time
+	// (S-398) so the web never renders the raw user id. Empty when the
+	// user cannot be resolved.
+	SavedByDisplay string    `json:"saved_by_display,omitempty"`
+	SavedAt        time.Time `json:"saved_at"`
 }

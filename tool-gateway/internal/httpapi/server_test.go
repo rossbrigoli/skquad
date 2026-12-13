@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +19,7 @@ import (
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/audit"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/auth"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/boundary"
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
 )
@@ -28,14 +33,22 @@ type cpStub struct {
 	fail      bool // when true => 503
 	calls     int
 	lastETag  string
+	// S-359: path, Authorization and X-Skquad-Internal-Token of every
+	// request received.
+	seen []cpSeen
 
 	srv *httptest.Server
 }
+
+type cpSeen struct{ path, auth, shared string }
 
 func newCPStub(t *testing.T) *cpStub {
 	t.Helper()
 	st := &cpStub{snapshots: map[string]policy.Snapshot{}}
 	st.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		st.mu.Lock()
+		st.seen = append(st.seen, cpSeen{r.URL.Path, r.Header.Get("Authorization"), r.Header.Get(InternalTokenHeader)})
+		st.mu.Unlock()
 		if r.URL.Path != "/internal/v1/policy" {
 			http.NotFound(w, r)
 			return
@@ -325,6 +338,63 @@ func TestReadyzFailClosedUntilCPReachable(t *testing.T) {
 	}
 }
 
+// S-359 (ADR-0021 release N-b): a CP internal listener that answers but
+// refuses the gateway's workload identity for a configuration reason
+// (here: token invalid) keeps the gateway NotReady, so a broken cut-over
+// cannot roll out. A transient refusal (TokenReview unavailable) leaves
+// readiness as it was: a new pod stays NotReady, an accepted pod stays
+// Ready.
+func TestReadyzNotReadyWhenCPRefusesWorkloadIdentity(t *testing.T) {
+	var mode atomic.Value
+	mode.Store("unavailable")
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch mode.Load().(string) {
+		case "unavailable":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":"internal_auth_unavailable","message":"token review is unavailable"}}`))
+		case "invalid":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"code":"workload_token_invalid","message":"workload token is invalid"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"agent not found"}}`))
+		}
+	}))
+	defer cp.Close()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("sa-FAKE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pc := policy.NewEndpointClient(cpclient.WorkloadEndpoint(cp.URL, tokenFile), time.Minute, 2*time.Second)
+	srv := New(Deps{
+		Policy:       pc,
+		PolicyClient: pc,
+		Boundary:     boundary.StaticVerifier{},
+		Audit:        audit.NopEmitter{},
+		Enabled:      func() *atomic.Bool { b := &atomic.Bool{}; b.Store(true); return b }(),
+		Drivers:      map[string]drivers.Driver{"echo": drivers.Echo{}},
+	})
+
+	for _, step := range []struct {
+		mode string
+		want int
+		why  string
+	}{
+		{"unavailable", http.StatusServiceUnavailable, "a new pod the CP has never accepted stays NotReady on a transient refusal"},
+		{"invalid", http.StatusServiceUnavailable, "a configuration refusal keeps the pod NotReady"},
+		{"ok", http.StatusOK, "once the CP accepts the identity, any answer (even 404 for the probe agent) makes the gateway ready"},
+		{"unavailable", http.StatusOK, "an accepted pod stays Ready through a transient refusal"},
+		{"invalid", http.StatusServiceUnavailable, "a configuration refusal takes an accepted pod out of the Service"},
+	} {
+		mode.Store(step.mode)
+		pc.Probe(context.Background(), "nobody")
+		if rec := get(t, srv, "/readyz"); rec.Code != step.want {
+			t.Fatalf("readyz after CP answer %q = %d, want %d: %s (body %s)", step.mode, rec.Code, step.want, step.why, rec.Body.String())
+		}
+	}
+}
+
 func TestReadyzBlockedByBoundaryVerifier(t *testing.T) {
 	st := newCPStub(t)
 	pc := policy.NewClient(st.srv.URL, time.Minute, 2*time.Second)
@@ -423,3 +493,47 @@ func lastAuditEvent(t *testing.T, buf *bytes.Buffer) audit.Event {
 }
 
 // Guard: fmt import used by helper error strings in future edits.
+
+func TestWriteAuthFailureNeverEchoesInternals(t *testing.T) {
+	// S-367: any non-auth error is a 502 with a fixed message; the audit
+	// detail is the code, not err.Error().
+	leaky := fmt.Errorf("%w: dial tcp 10.43.12.7:80: connect: refused (http://skquad-api-server:80)", policy.ErrPolicyUnavailable)
+	cases := []struct {
+		name        string
+		err         error
+		basic       bool
+		wantStatus  int
+		wantDetail  string
+		wantWWWAuth bool
+	}{
+		{"policy error", leaky, false, http.StatusBadGateway, "policy_unavailable", false},
+		{"unexpected error", errors.New("boom 10.0.0.9"), false, http.StatusBadGateway, "policy_unavailable", false},
+		{"bad credential", auth.ErrBadCredential, false, http.StatusUnauthorized, auth.ErrBadCredential.Error(), false},
+		{"git bad credential gets Basic", auth.ErrMissingAgentID, true, http.StatusUnauthorized, auth.ErrMissingAgentID.Error(), true},
+		{"git policy error no Basic", leaky, true, http.StatusBadGateway, "policy_unavailable", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			var gotDecision, gotDetail string
+			var gotCode int
+			writeAuthFailure(rec, tc.err, func(decision string, code int, detail string) {
+				gotDecision, gotCode, gotDetail = decision, code, detail
+			}, tc.basic)
+			if rec.Code != tc.wantStatus || gotCode != tc.wantStatus {
+				t.Fatalf("status: response %d audit %d, want %d", rec.Code, gotCode, tc.wantStatus)
+			}
+			if gotDecision != audit.DecisionDeny || gotDetail != tc.wantDetail {
+				t.Fatalf("audit: %q %q, want deny %q", gotDecision, gotDetail, tc.wantDetail)
+			}
+			if (rec.Header().Get("WWW-Authenticate") != "") != tc.wantWWWAuth {
+				t.Fatalf("WWW-Authenticate = %q", rec.Header().Get("WWW-Authenticate"))
+			}
+			for _, leak := range []string{"10.43.12.7", "skquad-api-server", "10.0.0.9", "boom"} {
+				if strings.Contains(rec.Body.String(), leak) || strings.Contains(gotDetail, leak) {
+					t.Fatalf("leaked %q: body=%s detail=%s", leak, rec.Body.String(), gotDetail)
+				}
+			}
+		})
+	}
+}

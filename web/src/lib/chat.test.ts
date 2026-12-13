@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { Message } from "./api";
 import {
   agentTurnPending,
+  subagentTask,
+  subagentTimeline,
+  taskMarkerLabel,
+  taskMarkerViews,
+  taskRunState,
   chatContextTokens,
   chatToolCalls,
   CHAT_TURN_LOCK_MS,
@@ -498,5 +503,65 @@ describe("chatTaskId + chatTaskLifecycle (S-301 follow-up)", () => {
     expect(chatTaskLifecycle(taskMsg("b", "t1", "2026-01-01T00:00:01Z"))).toBeNull();
     expect(chatTaskLifecycle(message({ id: "c", payload: { task_lifecycle: "bogus" } }))).toBeNull();
     expect(chatTaskLifecycle(message({ id: "d" }))).toBeNull();
+  });
+});
+
+describe("S-416 task runs in the chat", () => {
+  const marker = (id: string, task: string, kind: string, extra: Record<string, unknown> = {}) =>
+    ({ id, from_type: "agent", created_at: id, payload: { task_id: task, task_lifecycle: kind, ...extra } }) as unknown as Message;
+
+  it("draws one divider and one row per run, Done once the run finishes", () => {
+    const views = taskMarkerViews([marker("1", "t", "started"), marker("2", "t", "delegated"), marker("3", "t", "done")]);
+    expect(views.get("1")).toEqual({ divider: true, row: false, done: true });
+    expect(views.get("2")).toEqual({ divider: false, row: true, done: true });
+    expect(views.get("3")).toEqual({ divider: false, row: false, done: true });
+  });
+
+  it("puts the row at the start when no delegation follows, and keeps a re-claim separate", () => {
+    const views = taskMarkerViews([marker("1", "t", "started"), marker("2", "t", "done"), marker("3", "t", "started")]);
+    expect(views.get("1")).toEqual({ divider: true, row: true, done: true });
+    expect(views.get("3")).toEqual({ divider: true, row: true, done: false });
+  });
+
+  it("a lone done or delegation draws both divider and row", () => {
+    expect(taskMarkerViews([marker("1", "t", "done")]).get("1")).toEqual({ divider: true, row: true, done: true });
+    expect(taskMarkerViews([marker("1", "t", "delegated")]).get("1")).toEqual({ divider: true, row: true, done: false });
+  });
+
+  it("labels from the board first, else from the marker", () => {
+    const m = marker("1", "t", "started", { task_ref: "T-4", task_title: "old" });
+    expect(taskMarkerLabel(m, { task_number: 9, title: "new" })).toEqual({ ref: "T-9", title: "new" });
+    expect(taskMarkerLabel(m, undefined)).toEqual({ ref: "T-4", title: "old" });
+    expect(taskMarkerLabel(marker("2", "t", "started"), undefined).title).toBe("a task no longer on the board");
+  });
+
+  it("maps task states to row chips", () => {
+    expect(taskRunState("in-progress", false)).toMatchObject({ label: "Live", live: true });
+    expect(taskRunState("in-progress", true).label).toBe("Done");
+    expect(taskRunState("in-review", false).label).toBe("In review");
+    expect(taskRunState(undefined, false).label).toBe("Ended");
+  });
+});
+
+describe("S-416 subagentTimeline", () => {
+  it("turns assistant turns into steps and lands tool results on their tags", () => {
+    const items = subagentTimeline([
+      { role: "user", content: "the brief" },
+      { role: "notice", content: "[3 earlier thread entries dropped]" },
+      { role: "assistant", content: " Looking. ", tool_calls: [{ name: "web_search" }, { name: "web_fetch" }] },
+      { role: "tool", name: "web_search", ok: true, content: "hits" },
+      { role: "tool", name: "web_fetch", ok: false, content: "403" },
+      { role: "tool", name: "exec", ok: true, content: "orphan" },
+    ]);
+    expect(items[0]).toEqual({ kind: "notice", text: "[3 earlier thread entries dropped]" });
+    expect(items[1]).toMatchObject({ kind: "step", text: "Looking." });
+    const tools = items[1].kind === "step" ? items[1].tools : [];
+    expect(tools.map((t) => [t.name, t.ok, t.result])).toEqual([
+      ["web_search", true, "hits"],
+      ["web_fetch", false, "403"],
+    ]);
+    // A result with no open call becomes its own step.
+    expect(items[2]).toMatchObject({ kind: "step", text: "", tools: [{ name: "exec", ok: true }] });
+    expect(subagentTask([{ role: "user", content: "the brief" }])).toBe("the brief");
   });
 });

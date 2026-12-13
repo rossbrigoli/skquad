@@ -21,7 +21,9 @@ export function initialsFor(name?: string | null, email?: string | null): string
 
 // displayRole normalises the role string for the popover; unknown/empty
 // roles render as "member" so the field is never blank.
+// S-416: words, not the stored key ("platform_admin" → "Platform admin").
 export function displayRole(role?: string | null): string {
-  const r = (role ?? "").trim();
-  return r === "" ? "member" : r;
+  const r = (role ?? "").trim().replaceAll("_", " ");
+  if (r === "") return "Member";
+  return r.charAt(0).toUpperCase() + r.slice(1);
 }

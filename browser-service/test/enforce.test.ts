@@ -65,7 +65,7 @@ test('checkRequest: private literal IPs denied (no DNS needed)', async () => {
     'http://127.0.0.1/admin',
     'http://10.1.2.3/',
     'http://172.20.0.5/',
-    'http://192.168.68.131/',
+    'http://192.168.1.10/',
     'http://169.254.169.254/latest/meta-data/',
     'http://100.64.1.2/',
   ]) {
@@ -110,4 +110,19 @@ test('normalizePolicy: defaults applied', () => {
   assert.equal(p.idle_timeout_s, 600);
   assert.equal(p.max_session_minutes, 30);
   assert.deepEqual(p.deny_hosts, []);
+});
+
+// ---------- S-375: session lifetime ceilings ----------
+
+test('S-375: normalizePolicy clamps session lifetime to the ceilings', () => {
+  const p = normalizePolicy({ max_session_minutes: 100000, idle_timeout_s: 10_000_000 });
+  assert.equal(p.max_session_minutes, 240);
+  assert.equal(p.idle_timeout_s, 86400);
+  // The CP's own upper bounds pass through unchanged.
+  const q = normalizePolicy({ max_session_minutes: 240, idle_timeout_s: 86400 });
+  assert.equal(q.max_session_minutes, 240);
+  assert.equal(q.idle_timeout_s, 86400);
+  const d = normalizePolicy({});
+  assert.equal(d.max_session_minutes, 30);
+  assert.equal(d.idle_timeout_s, 600);
 });

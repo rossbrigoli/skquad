@@ -1,0 +1,24 @@
+# S-359 (ADR-0021): the api-server's internal listener, the only place
+# /internal/v1/* is served since release N+1. The tool gateway reaches it
+# with a projected ServiceAccount token (TokenReview); the drift runner
+# reaches the drift routes with its ingest token. Separate from the public
+# Service; api-server-networkpolicy.yaml opens this port only to those
+# callers.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "skquad.apiServerInternalName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api-server
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "skquad.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: api-server
+  ports:
+    - name: internal
+      port: {{ .Values.apiServer.internalApi.port }}
+      targetPort: internal
+      protocol: TCP

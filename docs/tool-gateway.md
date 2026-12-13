@@ -1,7 +1,7 @@
 # skquad — Tool Gateway & Governed Egress Design
 
-> **Status:** Draft v1 — FOR REVIEW (not built)
-> **Author:** Sherlock, 2026-10-06
+> **Status:** Implemented (TG-1…TG-10) and deployed; originally drafted 2026-10-06 as a design for review. Sections marked "As built" record where the shipped code differs from the original design.
+> **Author:** skquad maintainers, 2026-10-06
 > **Supersedes/extends:** [resource-registry.md](resource-registry.md) (connector semantics),
 > [ADR-0012](adr/0012-builtin-platform-tools.md) BT-6 (control-plane fetch proxy)
 > **ADRs:** [0013 Tool Gateway](adr/0013-tool-gateway.md),
@@ -102,6 +102,115 @@ explicitly granted object — never an implicit hole.
    ETag-cached. Gateway never reads the vault directly; it fetches
    *credential material* via a dedicated, mTLS/internal-only
    `POST /internal/v1/credentials/{ref}` with its own service identity.
+   (As built: `GET /internal/v1/credentials?resource=<id>&agent=<id>` on
+   the api-server's internal listener, authenticated with the gateway's
+   projected ServiceAccount token (TokenReview, ADR-0021); see §5.2
+   "CP↔gateway authentication".)
+
+   > **As built, S-359 (internal API hardening, ADR-0021).** The
+   > credential fetch shipped as `GET /internal/v1/credentials?resource=<id>&agent=<id>`
+   > with no mTLS and no caller identity; until S-359 the whole
+   > `/internal/v1` surface on the api-server's `:8080` relied on
+   > NetworkPolicy alone, which every squad pod could pass. Since release
+   > N+1:
+   >
+   > - **Internal listener only.** `/policy`, `/credentials`,
+   >   `/confirmation/check`, `/confirmation/consume`, `/resource-usage`
+   >   and the drift routes are served only on `:8081` (Service
+   >   `<api-server>-internal`). The public `:8080` answers 404 for every
+   >   one of them, and for `/metrics` (now only on `:9091`).
+   > - **Workload identity.** The gateway routes need
+   >   `Authorization: Bearer <projected ServiceAccount token>` for the
+   >   install's internal audience, checked with TokenReview and mapped to
+   >   the `gateway` role (`401 workload_token_missing` /
+   >   `workload_token_invalid`, `403 workload_not_authorized`, `503
+   >   internal_auth_unavailable` / `internal_auth_unconfigured`, fail
+   >   closed). The shared `X-Skquad-Internal-Token` is accepted on no CP
+   >   route. The drift routes carry the drift bearer token; their caller
+   >   is the terminal-service drift runner, and the gateway never calls
+   >   them.
+   > - **Network layer.** The api-server ingress NetworkPolicy opens `:8081`
+   >   only to the tool-gateway and drift-check pods.
+   > - **Confused deputy.** A URL an agent asks a gateway driver (web, REST,
+   >   MCP) to fetch, such as
+   >   `http://<api-server>-internal:8081/internal/v1/credentials?resource=R&agent=B`,
+   >   carries no ServiceAccount token: only the gateway's CP clients
+   >   attach it, never a driver. It gets 401.
+   > - The interim PR-1b source-IP guard and PR-1c shared-token check on the
+   >   legacy `:8080` routes were removed with those routes in N+1.
+   > - **PR-1 grant checks in the CP:** `/credentials` requires `agent=`
+   >   (UUID) and an active grant on the resource from the same source as
+   >   the `/policy` snapshot (`403 credential_not_granted`; uniform for
+   >   unknown resources). Every access, served or denied, is audited
+   >   with `remote_addr` and the authenticated ServiceAccount. `/confirmation/check` requires
+   >   the same grant before any standing-grant match, pending row or
+   >   owner inbox message (`403 resource_not_granted`), and
+   >   `/confirmation/consume` re-checks it before releasing an approval
+   >   (`{allowed:false, reason:"grant_revoked"}`, approval not claimed).
+   >   `/resource-usage` accepts `count` 1..1000 and a timestamp within
+   >   ±1h of server time. The api-server sets `ReadHeaderTimeout: 10s`.
+
+   > **Secret strip in the policy document (as built, S-386).** Registry
+   > schemas keep secrets out of `endpoint_config`, `policy_ceiling` and
+   > grant `constraints` (credentials live behind `auth_ref`). As defense in
+   > depth, the CP still strips secret-looking keys before it emits these
+   > documents, both in `/internal/v1/policy` (config, ceiling, constraints,
+   > `tools_snapshot`) and in the runtime view (`/agents/me/resources`, task
+   > context: endpoint config and constraints). A key is stripped when it
+   > contains `secret`, `password`, `passwd`, `token`, `apikey`,
+   > `credential`, `authorization`, `authref`, `privatekey` or `accesskey`,
+   > ignoring case, `-` and `_` (so `x-api-key` matches). The strip is
+   > schema-aware (`stripWithShape` in `control-plane/internal/httpapi/egress.go`).
+   > Keys that are names rather than fields are kept, because dropping them
+   > drops the rule or parameter itself:
+   >
+   > - `per_tool` at the top of an `mcp` ceiling or constraints (tool names;
+   >   before S-386 a rule for `rotate_token` or `get_credentials` was lost
+   >   in transit, so the TG-8 confirmation gate never saw it and the call
+   >   ran without owner approval);
+   > - `host_groups` at the top of an `ssh` ceiling (group names). Grant
+   >   constraints carry `host_groups_allow`, never `host_groups`, so ssh
+   >   constraints get the full strip;
+   > - JSON Schema name maps (`properties`, `patternProperties`, `$defs`,
+   >   `definitions`, `dependentSchemas`, `dependentRequired`,
+   >   `dependencies`) in each `inputSchema` of an `mcp` `tools_snapshot`,
+   >   found by grammar position, so a parameter named `properties` works.
+   >
+   > A name that does not look secret is handled as before. A
+   > secret-looking name is the new case, so only the structure a reader
+   > needs crosses the wire under it:
+   >
+   > - The name must fit its grammar: MCP tool and parameter names
+   >   `^[A-Za-z0-9_.-]{1,128}$`, ssh group names `^[a-z0-9_-]+$` (as the
+   >   ceiling validator requires). Otherwise (for example secret text in
+   >   the key, `token=sk-...`) a host group or parameter is dropped as
+   >   before, and a `per_tool` map becomes `"[redacted]"` as a whole,
+   >   because dropping the one rule would un-gate that tool.
+   > - The entry must be an object (`per_tool`, `host_groups`), an object or
+   >   boolean (schema maps), or a list of names (`dependentRequired`,
+   >   `dependencies`). Anything else becomes `"[redacted]"`.
+   > - Inside the entry, secret-looking keys are still stripped
+   >   (`per_tool.rotate_token.api_key`), and every string or number is
+   >   replaced by `"[redacted]"` except at structural positions: `hosts` and
+   >   `tier` of a host group, and `type`, `format`, `$ref`, `required` and
+   >   numeric bounds of a schema. Booleans pass, so the confirmation flags
+   >   still arrive.
+   >
+   > The confirmation gate and the mcp driver treat a `"[redacted]"` rule,
+   > flag or `per_tool` map as malformed and gate or deny (fail closed). The
+   > mcp driver decodes the whole layer at once, so one such entry denies
+   > every tool on that grant, not just the oddly named one. A redacted
+   > rule or flag can only come from the grant-request path, which stores
+   > `requested_scope` without `ValidateGrant`; a redacted `per_tool` map
+   > can also come from a validated ceiling whose secret-looking tool name
+   > falls outside the grammar. `endpoint_config`, every other position,
+   > every other resource type and any document that does not match the
+   > expected shape get the full strip. `tools_hash` covers the unstripped
+   > snapshot. The CP↔gateway contract is pinned by
+   > `tool-gateway/internal/policy/testdata/s386_cp_policy_grant.json`: a CP
+   > test checks its emitted bytes against it (regenerate with
+   > `SKQUAD_UPDATE_S386_FIXTURE=1`), and the gateway's confirmation-gate and
+   > mcp-fold tests run it.
 
 ### 5.2 Tool Gateway (new component)
 
@@ -109,8 +218,64 @@ explicitly granted object — never an implicit hole.
   binary in the skquad repo (`tool-gateway/`, Go). Stateless; HPA on RPS.
 - **Authn:** existing agent credentials (ADR-0007). Same verifier as CP.
   No anonymous access.
+- **CP↔gateway authentication (as built, S-359, ADR-0021 release N+1):**
+  - **Gateway → CP: workload identity.** The gateway runs as its own
+    ServiceAccount (chart `toolGateway.serviceAccount`, no RBAC, no
+    automounted API token). The chart mounts a projected token for the CP's
+    internal audience at `toolGateway.controlPlaneIdentity.tokenPath` and
+    always sets `SKQUAD_CP_INTERNAL_URL` (default
+    `http://<api-server>-internal.<ns>.svc.cluster.local:8081`) and
+    `SKQUAD_CP_TOKEN_FILE`. Both are required: without either the gateway
+    refuses to start and names the missing one; an invalid URL or an empty
+    or unreadable token file also fails startup. `SKQUAD_CP_BASE_URL` (the
+    legacy `:8080` path) is ignored.
+  - Every CP client (policy, credentials, confirmation check/consume,
+    resource-usage) builds its HTTP client with `internal/cpclient`, which
+    sends `Authorization: Bearer <token>` only to the configured CP
+    origin, re-reads the token file on each request (kubelet rotation
+    needs no restart), never follows redirects, and strips
+    `X-Skquad-Internal-Token` from every request, so the shared token never
+    reaches the CP (`TestSharedTokenNeverSentToCP`). Driver HTTP clients
+    are separate and never carry the bearer, so an agent that points the
+    web driver at the CP's `/internal/v1` API gets a request without it. A
+    guard test fails the build if a package that calls `/internal/v1/`
+    builds its own `http.Client`, or if a driver package imports
+    `cpclient`.
+  - **CP → gateway: shared token.** The CP presents the shared internal
+    token (`SKQUAD_GATEWAY_INTERNAL_TOKEN`, chart
+    `toolGateway.internalToken` / `toolGateway.internalTokenSecret`,
+    required when the gateway is enabled) as `X-Skquad-Internal-Token` on
+    `POST /internal/mcp/enumerate` (TG-5), and the gateway requires it
+    there. That is its only use. It is distinct from the LiteLLM callback
+    token. A gateway without it logs a startup warning and answers 503 on
+    enumerate (MCP registration and the MCP drift scanner stop working).
+  - Readiness: a CP answer that refuses the gateway's identity for a
+    configuration reason (401 `workload_token_missing` or
+    `workload_token_invalid`, 403 `workload_not_authorized`, 503
+    `internal_auth_unconfigured`) does not count as "CP reachable", so
+    `/readyz` stays 503 and a broken identity setup cannot replace working
+    gateway pods. A transient refusal (503 `internal_auth_unavailable`)
+    leaves readiness unchanged: an accepted pod stays Ready through a short
+    kube-apiserver outage, and a new pod stays NotReady until the CP has
+    accepted it once. The call still fails closed. Every other HTTP answer
+    still counts as reachable.
+  - Network: the gateway's egress policy reaches the api-server on the
+    `internal` port only, and the api-server's ingress policy admits the
+    gateway pods there.
+  - History: release N added the listener and identity, N-b switched the
+    gateway over behind `toolGateway.controlPlaneIdentity.enabled`, and
+    N+1 removed that switch, the legacy routes, the PR-1b source-IP guard
+    and the PR-1c shared token in the gateway → CP direction. A leftover
+    `controlPlaneIdentity.enabled` or `controlPlaneUrl` value is ignored.
+    Rolling back means reverting the N+1 chart and images together.
 - **Route table:** cached view of registry+grants (TTL 30 s, ETag). Cache miss
-  → fail-closed (deny), never fail-open.
+  → fail-closed (deny), never fail-open. As built (S-368):
+  - Concurrent misses for one agent share a single CP fetch (single-flight).
+  - The fetch is detached from any one caller's cancellation, so an
+    aborted request neither fails the other waiters nor marks the CP
+    unreachable.
+  - A snapshot whose `agent_id` differs from the requested agent is
+    rejected and never cached.
 - **Drivers** (§6) are the only code that performs I/O to external endpoints.
 - **Egress posture:** the *only* component with general internet egress.
   Hardened: minimal image, no shell/exec tools, read-only rootfs, its own
@@ -128,6 +293,192 @@ explicitly granted object — never an implicit hole.
   live before the agent container starts; the gateway refuses traffic for
   unconfirmed generations. (OpenShell holds launch until the supervisor
   confirms the boundary — same property, adapted to our netpol topology.)
+  > **As built (S-364):** the gateway's own `/readyz` requires a *proven*
+  > egress fence. The `probe` verifier (chart default) dials a canary the
+  > gateway NetworkPolicy must block: the dedicated fence canary below
+  > (chart default since S-364 step 2), or the API Service
+  > `kubernetes.default.svc:443` with `toolGateway.fenceCanary.enabled:
+  > false`.
+  > - **Confirm:** after 3 consecutive blocked dials (timeout, refused or
+  >   unreachable). Which one you see depends on the CNI: a policy that
+  >   drops gives `blocked (timeout)`, one that rejects gives
+  >   `blocked (refused)`. On the k3s test cluster (kube-router, which
+  >   REJECTs) with the API Service canary, `/internal/verify-boundary` read
+  >   `canary kubernetes.default.svc:443: blocked (refused) (blocked streak N/3)`.
+  > - **Revoke:** the moment the canary answers.
+  > - **Inconclusive:** DNS and unknown dial errors neither count nor reset
+  >   the streak, so a short blip changes nothing.
+  > - **Re-check:** every 10s. Freshness is measured from the last
+  >   *conclusive* (blocked or reachable) result: if none has been seen for
+  >   longer than 3 intervals + the dial timeout (32s by default), the fence
+  >   reads as unconfirmed. That covers a stalled probe loop and a long run
+  >   of inconclusive results, e.g. a DNS outage during which the fence
+  >   could have been removed. The note then says
+  >   `canary ... inconclusive for 40s (last error: ...), longer than 32s; fence unconfirmed`.
+  > - **Startup race:** at pod start the canary can be briefly reachable
+  >   before the CNI has programmed the gateway NetworkPolicy for the new
+  >   pod (observed on the lab: about 2s). The 3-consecutive-blocked rule
+  >   keeps the pod NotReady until the policy lands; a reachable dial in
+  >   that window just resets the streak.
+  > - **Dispatch gate (S-364 follow-up):** every tool dispatch route
+  >   (`/v1/echo`, `/v1/web/fetch`, `/v1/rest/*`, `/v1/mcp/*/call`,
+  >   `/v1/ssh/*`, `/git/*`, `/internal/mcp/enumerate`) also refuses with
+  >   `503 {"error":"boundary_unconfirmed"}` while the fence is
+  >   unconfirmed, right after the kill switch and before authn. Readiness
+  >   only takes the pod out of the Service; this also covers kept-alive
+  >   connections and clients dialling the pod IP. The gate reads the
+  >   cached result (no I/O per request). `/healthz`, `/readyz` and
+  >   `/internal/verify-boundary` are not gated.
+  >
+  > **What the probe proves, and what it does not.** It proves that
+  > NetworkPolicy is enforced for the gateway pod *on the canary path*.
+  > It does not by itself prove the rest of the gateway policy is right,
+  > in particular that `toolGateway.clusterCIDRs` covers the cluster's
+  > real pod and service ranges: the API Service canary can be blocked for
+  > reasons that have nothing to do with those CIDRs. Proving the CIDRs
+  > needs a canary inside them: the dedicated fence canary below
+  > (`toolGateway.fenceCanary`, on by default) proves the pod-CIDR
+  > exclusion; the service-CIDR entries stay unproven.
+  >
+  > **Custom canary (`toolGateway.boundaryCanary`).** It must be a
+  > destination the gateway policy blocks (not CP, DNS, the browser
+  > service or an `internalServiceEgress` peer), and if it is a Service it
+  > must have **live endpoints**. kube-proxy REJECTs traffic to a Service
+  > with no endpoints, so the dial is refused and would be counted as
+  > blocked even with no NetworkPolicy at all.
+  >
+  > **Managed clusters (GKE, AKS, EKS).** The API server endpoint behind
+  > `kubernetes.default.svc` often listens on 443 at an address outside
+  > the cluster CIDRs. The gateway's public `0.0.0.0/0:443` rule then
+  > legitimately admits it and the API Service canary reads `REACHABLE`.
+  > Keep the dedicated fence canary on (`toolGateway.fenceCanary.enabled:
+  > true`, the default; needs a step-1 gateway image) instead of switching
+  > to `static`.
+  >
+  > The `static` verifier reports the fence applied without checking. It is
+  > an explicit opt-in for clusters without NetworkPolicy enforcement and
+  > logs a warning. Unknown verifier names fail startup.
+  >
+  > **As built (S-364 step 1): dedicated fence canary.** The API Service
+  > canary has two gaps: it only proves that the port rule blocks 6443,
+  > never that `toolGateway.clusterCIDRs` (the except-list of the
+  > `0.0.0.0/0:80,443` rule) is right; and on managed clusters whose API
+  > server listens on 443 outside the cluster CIDRs it is legitimately
+  > reachable, so the gateway never becomes Ready. A refused dial to a
+  > ClusterIP Service with no endpoints (kube-proxy REJECT) would also read
+  > as "blocked". `toolGateway.fenceCanary.enabled: true` (the chart
+  > default since step 2) addresses these for the pod CIDR. It
+  > **replaces** the API Service canary (`kubernetes.default.svc:443` is
+  > no longer probed); it does not add to it.
+  > - **Workload:** a Deployment (2 replicas by default) in the release
+  >   namespace running `skquad-fence-canary` from the tool-gateway image
+  >   (built into `/usr/local/bin/skquad-fence-canary`; no new image
+  >   pipeline). It accepts TCP on 80 and 443 and closes at once, logging
+  >   nothing per connection. Non-root via the safe pod sysctl
+  >   `net.ipv4.ip_unprivileged_port_start=0`, read-only rootfs, all
+  >   capabilities dropped, no SA token, 5m CPU / 16Mi request, TCP
+  >   readiness on 80. Label `app.kubernetes.io/component: fence-canary`.
+  > - **Headless Service** (`clusterIP: None`, ready addresses only): DNS
+  >   returns the ready pod IPs, so there is no kube-proxy REJECT path, and
+  >   a canary with no ready pods is a DNS failure, i.e. *inconclusive*.
+  > - **Ingress NetworkPolicy** opening TCP 80/443 to the canary from any
+  >   source, so a namespace default-deny cannot be what blocks the gateway.
+  > - **What it proves:** the canary pod IPs are in the pod CIDR and no
+  >   explicit peer of the gateway egress policy selects the canary (CI
+  >   asserts this with `scripts/check_fence_canary_template.sh`), so only
+  >   the `clusterCIDRs` exclusion can block the gateway from it on 80/443.
+  >   Blocked = the **pod CIDR** is excluded from the `0.0.0.0/0:80,443`
+  >   rule, independent of where the API server is. The **service-CIDR**
+  >   entries of `clusterCIDRs` are **not** exercised: a headless Service
+  >   has no ClusterIP.
+  > - **Two targets:** the gateway env becomes
+  >   `<release>-fence-canary.<ns>.svc:80,...:443`. The short `.svc` form
+  >   resolves through the pod's DNS search path (`<ns>.svc.<domain>`,
+  >   `svc.<domain>`, `<domain>` with `ndots:5`), exactly like the
+  >   `kubernetes.default.svc` default, so it works with any cluster
+  >   domain; the gateway is built with `CGO_ENABLED=0`, and Go's own
+  >   resolver honours `search` and `ndots` from `/etc/resolv.conf`.
+  >   `SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY` accepts a comma-separated list
+  >   of up to 4 `host:port`; a single value behaves exactly as before.
+  >   Each target keeps its own blocked streak. The fence is applied only
+  >   when **every** target has reached 3 consecutive blocked dials and has
+  >   a conclusive result within the staleness window; **any** reachable
+  >   target revokes at once; an inconclusive result leaves that target
+  >   unchanged until it goes stale. Targets are dialled concurrently, so a
+  >   round takes at most one dial timeout. With 2 replicas the name
+  >   resolves to both pod IPs. The probe resolves the name itself and
+  >   dials **every** resolved IP concurrently (up to 8). A plain dial
+  >   would not do: with a 2s timeout Go gives the first address the whole
+  >   budget, so one blackholed dead IP could hide a live one. A target is
+  >   reachable if any IP connects and blocked only if every IP is blocked,
+  >   so one live replica is enough to detect a missing fence.
+  > - **CNI caveat:** "blocked" proves the pod CIDR is excluded only on
+  >   CNIs where `ipBlock` can match pod IPs (kube-router, Calico,
+  >   kube-proxy based). On CNIs whose `ipBlock` never matches pod IPs
+  >   (for example Cilium's default), a blocked result proves that the
+  >   0.0.0.0/0 rule does not admit pod IPs, not that `clusterCIDRs` is
+  >   correct.
+  > - **Precedence (step 2):** a non-empty `toolGateway.boundaryCanary` is
+  >   used verbatim, always; otherwise, with `fenceCanary.enabled` (the
+  >   default) and `boundaryVerifier: probe` (the default), the gateway
+  >   probes the fence canary; otherwise `kubernetes.default.svc:443`. The
+  >   fence-canary objects render only in the middle case, so a custom
+  >   canary or a `static` / `none` verifier never leaves two pods running
+  >   that nothing probes, and those installs render exactly what they did
+  >   before step 2. In step 1 a `boundaryCanary` together with
+  >   `fenceCanary.enabled` failed the render. Step 2 drops that check so
+  >   that values files which set `boundaryCanary` keep rendering after the
+  >   default flip; `/internal/verify-boundary` names the canary actually
+  >   probed.
+  > - **Availability:** a canary with no ready pods makes the probe
+  >   inconclusive (`dns: ...`); after 3 intervals + the dial timeout (32s
+  >   by default) the fence reads as unconfirmed, the gateway goes
+  >   NotReady and every tool dispatch returns `503 boundary_unconfirmed`.
+  >   So the canary runs 2 replicas by default with a soft (preferred)
+  >   pod anti-affinity across nodes, a PodDisruptionBudget
+  >   (`maxUnavailable: 1`, rendered when `replicas > 1`), rolling updates
+  >   with `maxUnavailable: 0`, and an optional
+  >   `fenceCanary.priorityClassName`.
+  > - **Residual false "blocked":** a dial to a pod IP that the gateway
+  >   still holds from a cached DNS answer after that pod has gone is
+  >   refused or unreachable, which reads as blocked. *Planned*
+  >   terminations (rollouts, drains, scale-down) are covered by a drain:
+  >   on SIGTERM the canary keeps accepting for `fenceCanary.drainSeconds`
+  >   (default 15s; `-drain` / `SKQUAD_FENCE_CANARY_DRAIN` on the binary)
+  >   before it closes its listeners, with `terminationGracePeriodSeconds`
+  >   = drain + 10. Raise the drain to at least the cluster DNS record TTL
+  >   (CoreDNS's default is 5s; kubeadm's Corefile sets 30s). *Unplanned*
+  >   pod loss (node crash, OOM kill) leaves a window of up to the DNS TTL
+  >   in which that IP reads as blocked; with 2 replicas a dial still
+  >   reaches the live one, so the window only matters if every resolved
+  >   IP is dead at once.
+  > - **Chart/image skew:** step 1 (#420) shipped the canary off by
+  >   default. Step 2 makes `fenceCanary.enabled: true` the default, so the
+  >   API Service canary is no longer the default. The canary runs
+  >   `image.toolGateway` (same repository and tag as the gateway), and
+  >   gateway images older than step 1 accept only a single `host:port` (a
+  >   list fails startup) and do not contain the canary binary. So the new
+  >   default needs `image.toolGateway.tag` at step 1 or later. With an
+  >   older image the new gateway pods crash-loop, so the rollout stalls
+  >   with the old pods still serving (the default rolling update removes
+  >   no old pod below 4 replicas), and the canary pods sit in
+  >   `StartError`; set `fenceCanary.enabled: false` until the image is
+  >   upgraded. Values that already set `fenceCanary.enabled: true` (the
+  >   k3s test cluster has since 2026-12-12) render the same Kubernetes
+  >   objects before and after step 2 (only a template comment changes);
+  >   values that set `false`, set `boundaryCanary`, or use the `static` or
+  >   `none` verifier still get the pre-step-1 render.
+  > - **When to turn it off** (`toolGateway.fenceCanary.enabled: false`,
+  >   back to the API Service canary): while the gateway image is older than
+  >   step 1, or on a self-managed cluster where you cannot run the two
+  >   extra pods and accept that `clusterCIDRs` is then unproven. Not on
+  >   managed clusters: there the API Service canary is reachable and the
+  >   gateway never becomes Ready. Nor because the gateway stays NotReady
+  >   with the canary `REACHABLE` on a fresh kind or minikube install: the
+  >   `clusterCIDRs` defaults are k3s's, so set them to the cluster's pod
+  >   and service CIDRs (kind: `10.244.0.0/16`, `10.96.0.0/16`). There is
+  >   no need to turn it off with a custom `boundaryCanary` or a `static` /
+  >   `none` verifier: the chart then does not render it.
 - **Generation-bound tokens (adopted from OpenShell):** each agent run is a
   *generation*; agent credentials/JWTs are bound to
   `(agent_id, generation)` and are minted fresh on every restart — old
@@ -163,12 +514,36 @@ Full rationale in ADR-0014. Summary:
 - **Multi-tenant concurrency (Ross Q1, 2026-10-06):** agents never share a
   browser *process*. The service maintains a **warm pool of browser
   instances**; each session binds one instance exclusively (one context per
-  instance) → process-level isolation between agents. A crash/exploit kills
+  instance) → process-level isolation between agents. Since S-375 step 2 an
+  instance is closed when its session ends, never handed to a later
+  session. Separate processes alone don't isolate agents while Chromium
+  runs without its sandbox (all uid 1000); see security-threat-model.md §5
+  for what step 2 adds and what stays open until step 3. A crash/exploit kills
   only that agent's session (retryable error), not co-residents. Capacity:
   headless Chromium ≈ 150–300 MB/instance → ~20 concurrent sessions per
   8 GB worker. Enforcement: `max_sessions_per_agent: 1`, global instance cap,
   queue-with-timeout ("browser busy") instead of OOM. Pod-per-session
   (gVisor-grade) isolation is a future option if the threat model escalates.
+- **Per-agent browser pods (S-375, `browserService.perAgent.enabled`, off
+  by default; design in [browser-per-agent.md](browser-per-agent.md)):**
+  every agent with a browser grant gets its own browser-service pod
+  `browser-<agentId>` in `skquad-browser`, created by the operator. In this
+  mode the gateway's `browser` driver:
+  - routes to `http://browser-<agentId>.skquad-browser.svc.cluster.local.:8090`
+    (trailing dot: no search-domain expansion), only for a lowercase-UUID
+    agent id, and ignores the grant's `url`. There is no fallback to the
+    shared Service;
+  - authenticates session control with `hex(HMAC-SHA256(K,
+    "skquad-browser-pod:v1:" + agentId))`, the token the operator puts in
+    the pod. During a K rotation a 401 is retried once with the previous K
+    (`SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS`). A missing or short K denies
+    browser calls with `browser_unconfigured`;
+  - dials with a 3 s connect timeout and answers `503 browser_starting`
+    with `Retry-After: 5` when the pod cannot be reached (starting, scaled
+    to zero after idle, or quota-blocked);
+  - clamps `max_sessions_per_agent` to 1, sends close and forwarded calls
+    to the pod that issued the session, and re-creates a session once when
+    a restarted pod answers `session_invalid`.
 
 ### 5.4 NetworkPolicy topology (enforcement of *topology*, not semantics)
 
@@ -200,6 +575,16 @@ Semantics = today's BT-6 `web_fetch`, relocated:
 - Registration: platform admin registers the system `web` endpoint with a
   ceiling (rate, maxBytes, allowPrivateNetwork=false). Granting it to an
   agent reproduces today's behavior — explicitly, with an audit trail.
+- Since S-390 ([ADR-0023](adr/0023-per-agent-builtin-tool-grants.md),
+  migration 0076) the system-web grant follows the agent's `web_fetch`
+  built-in grant: the control-plane store grants it with `web_fetch` and
+  revokes it with `web_fetch` (and an explicit add or drop through
+  `/permissions` grants or revokes `web_fetch`), and the 0071 creation
+  trigger is retired. Grant requests cannot change it (409
+  `system_web_follows_web_fetch`). The gateway still checks only for a
+  `web` grant; the platform `web_fetch` flag is applied by the control
+  plane, which leaves system-web out of `GET /internal/v1/policy` while
+  the flag is off.
 - **Denylist model (Ross Q2, 2026-10-06):** because `web_search` results can
   point at any URL, URL-level control inside the broad `web` resource is a
   **denylist** (domains + IPs), not a whitelist — the open internet cannot be
@@ -321,6 +706,18 @@ ceiling:
   without branch protection (GitHub free private). Where the git host
   offers branch protection/rulesets, use them as defense-in-depth for
   non-proxy traffic.
+  **The parser fails closed (S-421).** It reads optional leading
+  `shallow <oid>` lines (pushes from a shallow clone), then the commands
+  up to the flush-pkt; SHA-1 and SHA-256 object ids are both accepted.
+  Anything else before the flush is refused as `push_body_malformed`:
+  an unknown pkt-line, a special or bad length, a missing flush, or a
+  non-pkt body. A signed push (`push-cert`) is refused as
+  `push_cert_unsupported`. A `Content-Encoding` other than none,
+  `identity` or `gzip` is refused as `push_body_uninspectable`. A
+  flush-only body (git's auth probe) carries no commands and passes.
+  These checks apply to every push, whether or not `push_refs_allow` is
+  set. Before S-421, a shallow-clone or SHA-256 push read as zero refs
+  and passed `push_refs_allow`.
 - **Audit:** clone/fetch/push events with repo, refs requested (S-345 gate
   input), refs advanced (parsed from receive-pack report-status), agent/task
   identity. Commit-level attribution remains via the existing
@@ -416,8 +813,7 @@ browser: put the privileged protocol behind a service.
   `skquad-step-ca-passwords` (`ca-password.txt` /
   `provisioner-password.txt`), `skquad-terminal-service-recording`
   (`access-key` / `secret-key`). The recordings MinIO service account
-  is registered by a one-shot idempotent job
-  (`k3s-cluster/manifests/minio/09-terminal-recording-setup-job.yaml`)
+  is registered by a one-shot idempotent job in the cluster's GitOps repo
   with a bucket-scoped policy `skquad-terminal-rw`.
 - **Deferred (M2):** recording replay UI + CP read API, live step-ca
   provisioner (JWS/OTT) integration validation, bypass drill.
@@ -462,10 +858,10 @@ which is already shared).
 
 // ssh ceiling additions
 "host_groups": {
-  "staging": { "hosts": ["web1.staging.lab"], "tier": "medium" },
-  "prod":    { "hosts": ["web1.lab", "web2.lab"], "tier": "high" }
+  "staging": { "hosts": ["web1.staging.example.internal"], "tier": "medium" },
+  "prod":    { "hosts": ["web1.example.internal", "web2.example.internal"], "tier": "high" }
 },
-"mirrors_allow": ["pypi.internal.lab", "rpm.lab"],   // package source allowlist
+"mirrors_allow": ["pypi.example.internal", "rpm.example.internal"],   // package source allowlist
 "require_tip": { "high": true }                     // high-tier must apply default-branch tip
 ```
 
@@ -774,6 +1170,7 @@ different hats per resource.
 | SSRF via registered endpoint (metadata, internal admin) | Shared dial-time guard: resolve→pin→blocklist; per-redirect recheck; `internal` class opt-in only |
 | DNS rebinding | IP pinning at connect time (BT-6 pattern, reused) |
 | Credential exfil to agent | Secrets only in vault; gateway injects at call time; responses scrubbed of `authorization`/`set-cookie` headers before returning to agent |
+| Secret material leaking through the policy document or runtime resource view | Schemas forbid secrets in config/ceiling/constraints; the CP also strips secret-looking keys on emit, schema-aware so tool, group and parameter NAMES survive while only reader-needed structure passes under a secret-looking name (§5.1 item 5, S-386) |
 | Prompt injection via fetched/MCP/browser content | Existing untrusted-wrapping (WP3); browser extracts marked untrusted; no auto-execution of fetched content |
 | MCP upstream tool drift (new malicious tool) | Snapshot + deny-by-default + admin review event |
 | Browser exploit / drive-by | Quarantine namespace, ephemeral contexts, no internal routes, no persistent state, seccomp/read-only rootfs |

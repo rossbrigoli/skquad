@@ -69,7 +69,9 @@ Platform admin → "Register resource"
 - Granting is per-agent and per-resource.
 - Enforcement happens at the relevant point:
   - **LLM provider/model** → LLM gateway.
-  - **Skill / tool / API** → agent runtime plugin loader.
+  - **API (`rest`) / `web` / `mcp` / `git` / `ssh` / browser** → tool gateway (grants, ceilings, confirmation gates).
+  - **Built-in tools** → per-agent built-in grants (ADR-0023).
+  - **Plugin skills / tools** → agent runtime plugin loader.
   - **Knowledge base** → RAG connector.
   - **Project workspace** → workspace connector.
 
@@ -97,7 +99,10 @@ Grants carry two governance fields beyond "allow":
   `pending_confirmation`) until the owner decides **deny / approve-once /
   approve-standing**; the retry carries `X-Skquad-Confirmation-Id`. The
   gate is fail-closed: gateway cannot reach the control plane ⇒ 503, the
-  tool never runs.
+  tool never runs. Malformed gating config also gates the call (S-365):
+  a layer that isn't an object, a non-boolean flag, or a non-object
+  `per_tool` (or entry for the called tool) all count as "confirmation
+  required". The audit detail carries `config_problem`.
 - **Standing grants** — "Approve This and Future" materializes a
   `(resource, agent, tool)` row with expiry (default +90 d). Every
   auto-passing call logs `matched_standing_grant_id` (audit honesty —
@@ -115,15 +120,17 @@ Grants carry two governance fields beyond "allow":
 
 ### 5.1 LLM Provider
 ```
-llm_provider(
+provider(
   id, name,
-  type,            # openai | anthropic | ollama | ...
+  kind,            # openai | anthropic | ollama | ...
   base_url,
   api_key_ref,     # secret ref (credential)
-  default_model,   # LiteLLM/gateway model alias used by default
-  models,          # list of LiteLLM/gateway model aliases this provider serves
-  pricing,         # { input_per_token, output_per_token } (optional)
   status           # active | deprecated
+)
+ai_model(
+  id, provider_id, display_name,
+  model_name,      # LiteLLM/gateway model name
+  context_window, pricing, status
 )
 ```
 - Consumed by the **LLM gateway** for routing + metering + cost.
@@ -243,6 +250,15 @@ belongs to the runtime/plugin-loader slice.
 - The **control plane** resolves the ref when a resource is used; it never
   returns raw secrets to clients.
 - **Least privilege:** each resource's credential is scoped to that resource.
+- **CP-managed refs (S-381):** for `rest`, `git`, `mcp` and `ssh` the
+  control plane writes `auth_ref` itself when an admin sends a credential in
+  the `auth` payload. A client-supplied `auth_ref` is rejected on create
+  (400 `auth_ref_not_allowed`); on update only an empty or unchanged value is
+  accepted. The CP resolves only the managed ref for that resource; any other
+  value is treated as no credential and logged at startup, and clearing a
+  credential deletes only the managed Secret. For `ssh` the `auth` payload is
+  `{private_key_pem}` and is accepted only with `auth_mode=static_key`. See
+  threat model T15.
 
 ---
 

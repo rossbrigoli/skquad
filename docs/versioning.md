@@ -17,8 +17,15 @@ never commits back to git.
 `version.json` as it stands:
 
 ```json
-{ "major": 0, "minor": 1, "buildBase": 99, "runBase": 148 }
+{ "major": 0, "minor": 2, "buildBase": 99, "runBase": 148 }
 ```
+
+**0.1 → 0.2 (S-404, 2026-12-14).** The minor version moved to 2 when the
+UI v3 redesign landed. At Ross's request `buildBase` and `runBase` were kept,
+so the build number keeps counting across the bump: the first 0.2 release is
+`0.2.<last 0.1 build + 1>`, not `0.2.0` or `0.2.1`. Builds stay monotonic
+across the whole history and a build number alone still identifies one
+release.
 
 The baseline means: *Images run 148 is already accounted for* (it failed on an
 invalid tag and published nothing, so its run number was folded into `runBase`).
@@ -71,8 +78,14 @@ class of mistake fails in one 5-second job instead of five build jobs.
   build must not claim a release version.
 - **Other components** keep the existing S-130 path: the Helm chart maps the deployed
   image tag to `SKQUAD_*_VERSION`, and `GET /api/v1/versions` returns them.
-- **Commit hash** flows `git.commit` (chart values) → `SKQUAD_GIT_COMMIT` →
-  `GET /api/v1/versions` `commit` field.
+- **Commit hash** (api-server): the image bakes the `SKQUAD_COMMIT` build
+  arg into its env (control-plane/Dockerfile). `GET /api/v1/versions`
+  `commit` uses `git.commit` (chart values → `SKQUAD_GIT_COMMIT`) when it
+  is set to something other than "unknown", otherwise the baked commit.
+  `GET /api/v1/versionz` reports the baked `SKQUAD_COMMIT`, falling back to
+  the same value. Before this, the api-server image ignored the build arg
+  and the chart default rendered "unknown", so both endpoints said
+  "unknown" on every deploy.
 
 ### Displayed
 
@@ -83,9 +96,15 @@ class of mistake fails in one 5-second job instead of five build jobs.
 
 ## Bumping major/minor
 
-1. Edit `version.json`: set `major`/`minor`, set `buildBase` to `0` (or `1`), and
-   set `runBase` to the current latest Images run number.
-2. Commit and merge. The next release is `<major>.<minor>.1` (or `.0`).
+Pick one, and say which in the PR:
+
+- **Keep the build counter** (what 0.2 did): change only `major` / `minor`.
+  The next release is `<major>.<minor>.<previous build + 1>`.
+- **Restart the build counter:** set `buildBase` to `0` (or `1`) and `runBase`
+  to the current latest Images run number. The next release is
+  `<major>.<minor>.1` (or `.0`).
+
+Then commit and merge; the next Images run publishes the new version.
 
 Never lower a published version. The guard in `compute_version.py` will refuse a
 replay rather than silently go backwards.

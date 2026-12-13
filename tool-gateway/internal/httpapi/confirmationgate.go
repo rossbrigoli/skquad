@@ -23,6 +23,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -56,97 +57,127 @@ const pendingConfirmationHint = "owner approval required; retry with header " + 
 // (git: the trailing path — the packfile stream is never buffered).
 func (s *Server) confirmationGate(
 	w http.ResponseWriter, r *http.Request,
-	reqID, agentID string,
+	c *callAudit,
 	grant *policy.Grant,
-	operation, tool string,
+	tool string,
 	payload []byte,
 ) (context.Context, bool) {
-	if !policy.ConfirmationRequired(grant, tool) {
+	required, configProblem := policy.ConfirmationRequirement(grant, tool)
+	if !required {
 		return r.Context(), true
 	}
-	resourceID := grant.ResourceID
-	argsHash := confirmation.ArgsHash(resourceID, operation, payload)
-	confID := strings.TrimSpace(r.Header.Get(ConfirmationIDHeader))
-
-	gateAudit := func(outcome string, code int, confirmationID, standingID, reason string) {
-		detail := map[string]any{"gate": outcome}
-		if confirmationID != "" {
-			detail["confirmation_id"] = confirmationID
-		}
-		if standingID != "" {
-			detail["standing_grant_id"] = standingID
-		}
-		if reason != "" {
-			detail["reason"] = reason
-		}
-		b, err := json.Marshal(detail)
-		if err != nil {
-			b = []byte(`{"gate":"` + outcome + `"}`)
-		}
-		decision := audit.DecisionAllow
-		if outcome == "pending" || outcome == "denied" || outcome == "unavailable" {
-			decision = audit.DecisionDeny
-		}
-		s.deps.Audit.Emit(audit.Event{
-			Timestamp:  time.Now(),
-			RequestID:  reqID,
-			AgentID:    agentID,
-			Resource:   resourceID,
-			Operation:  operation,
-			Decision:   decision,
-			StatusCode: code,
-			Detail:     string(b),
-		})
+	if configProblem != "" {
+		// S-365: malformed gating config fails closed: the call is gated
+		// as if confirmation were required. Surface why.
+		log.Printf("confirmation gate: malformed gating config on resource %s (%s); requiring owner confirmation", grant.ResourceID, configProblem)
+	}
+	g := &gatedCall{
+		s: s, w: w, r: r,
+		reqID: c.reqID, agentID: c.agentID, operation: c.operation,
+		resourceID:    grant.ResourceID,
+		tool:          tool,
+		configProblem: configProblem,
+		argsHash:      confirmation.ArgsHash(grant.ResourceID, c.operation, payload),
 	}
 
 	if s.deps.Confirmation == nil {
 		// Gated grant but no confirmation client wired: fail closed.
-		gateAudit("unavailable", http.StatusServiceUnavailable, "", "", "confirmation client not configured")
-		writeError(w, http.StatusServiceUnavailable, "confirmation_unavailable", "confirmation service unreachable; failing closed")
-		return nil, false
+		return g.failClosed("", "confirmation client not configured")
 	}
-
-	if confID != "" {
-		res, err := s.deps.Confirmation.Consume(r.Context(), confID, argsHash)
-		if err != nil {
-			gateAudit("unavailable", http.StatusServiceUnavailable, confID, "", "consume: "+err.Error())
-			writeError(w, http.StatusServiceUnavailable, "confirmation_unavailable", "confirmation service unreachable; failing closed")
-			return nil, false
-		}
-		if !res.Allowed {
-			reason := res.Reason
-			if reason == "" {
-				reason = "denied_by_owner"
-			}
-			gateAudit("denied", http.StatusForbidden, confID, res.MatchedStandingGrantID, reason)
-			writeJSON(w, http.StatusForbidden, map[string]string{
-				"error":   "confirmation_denied",
-				"reason":  confirmationDenialCode(reason),
-				"message": reason,
-			})
-			return nil, false
-		}
-		mode := res.Mode
-		if mode == "" {
-			mode = "once"
-		}
-		gateAudit(mode, http.StatusOK, confID, res.MatchedStandingGrantID, "")
-		return drivers.WithConfirmationSatisfied(r.Context()), true
+	if confID := strings.TrimSpace(r.Header.Get(ConfirmationIDHeader)); confID != "" {
+		return g.consume(confID)
 	}
+	return g.check()
+}
 
-	res, err := s.deps.Confirmation.Check(r.Context(), resourceID, agentID, tool, argsHash)
+// msgConfirmationUnavailable answers every fail-closed gate outcome.
+const msgConfirmationUnavailable = "confirmation service unreachable; failing closed"
+
+// gatedCall is one dispatch going through the confirmation gate.
+type gatedCall struct {
+	s                                     *Server
+	w                                     http.ResponseWriter
+	r                                     *http.Request
+	reqID, agentID, operation, resourceID string
+	tool, configProblem, argsHash         string
+}
+
+// audit emits the gate's audit event for outcome (auto, once, standing,
+// pending, denied or unavailable) with the ids and reason that apply.
+func (g *gatedCall) audit(outcome string, code int, confirmationID, standingID, reason string) {
+	detail := map[string]any{"gate": outcome}
+	for k, v := range map[string]string{
+		"config_problem":    g.configProblem,
+		"confirmation_id":   confirmationID,
+		"standing_grant_id": standingID,
+		"reason":            reason,
+	} {
+		if v != "" {
+			detail[k] = v
+		}
+	}
+	b, err := json.Marshal(detail)
 	if err != nil {
-		gateAudit("unavailable", http.StatusServiceUnavailable, "", "", "check: "+err.Error())
-		writeError(w, http.StatusServiceUnavailable, "confirmation_unavailable", "confirmation service unreachable; failing closed")
+		b = []byte(`{"gate":"` + outcome + `"}`)
+	}
+	decision := audit.DecisionAllow
+	if outcome == "pending" || outcome == "denied" || outcome == "unavailable" {
+		decision = audit.DecisionDeny
+	}
+	g.s.deps.Audit.Emit(audit.Event{
+		Timestamp:  time.Now(),
+		RequestID:  g.reqID,
+		AgentID:    g.agentID,
+		Resource:   g.resourceID,
+		Operation:  g.operation,
+		Decision:   decision,
+		StatusCode: code,
+		Detail:     string(b),
+	})
+}
+
+// failClosed refuses the call with 503: a gated call never executes
+// without a positive CP answer.
+func (g *gatedCall) failClosed(confirmationID, reason string) (context.Context, bool) {
+	g.audit("unavailable", http.StatusServiceUnavailable, confirmationID, "", reason)
+	writeError(g.w, http.StatusServiceUnavailable, "confirmation_unavailable", msgConfirmationUnavailable)
+	return nil, false
+}
+
+// consume redeems the confirmation id the agent retried with.
+func (g *gatedCall) consume(confID string) (context.Context, bool) {
+	res, err := g.s.deps.Confirmation.Consume(g.r.Context(), confID, g.argsHash)
+	if err != nil {
+		return g.failClosed(confID, "consume: "+err.Error())
+	}
+	if !res.Allowed {
+		reason := orDefault(res.Reason, "denied_by_owner")
+		g.audit("denied", http.StatusForbidden, confID, res.MatchedStandingGrantID, reason)
+		writeJSON(g.w, http.StatusForbidden, map[string]string{
+			"error":   "confirmation_denied",
+			"reason":  confirmationDenialCode(reason),
+			"message": reason,
+		})
 		return nil, false
+	}
+	g.audit(orDefault(res.Mode, "once"), http.StatusOK, confID, res.MatchedStandingGrantID, "")
+	return drivers.WithConfirmationSatisfied(g.r.Context()), true
+}
+
+// check asks the CP whether a standing grant covers the call; otherwise
+// the call waits for the owner (202 pending_confirmation).
+func (g *gatedCall) check() (context.Context, bool) {
+	res, err := g.s.deps.Confirmation.Check(g.r.Context(), g.resourceID, g.agentID, g.tool, g.argsHash)
+	if err != nil {
+		return g.failClosed("", "check: "+err.Error())
 	}
 	switch res.Mode {
 	case "auto":
-		gateAudit("auto", http.StatusOK, "", res.MatchedStandingGrantID, "")
-		return drivers.WithConfirmationSatisfied(r.Context()), true
+		g.audit("auto", http.StatusOK, "", res.MatchedStandingGrantID, "")
+		return drivers.WithConfirmationSatisfied(g.r.Context()), true
 	case "pending":
-		gateAudit("pending", http.StatusAccepted, res.ConfirmationID, "", "")
-		writeJSON(w, http.StatusAccepted, map[string]string{
+		g.audit("pending", http.StatusAccepted, res.ConfirmationID, "", "")
+		writeJSON(g.w, http.StatusAccepted, map[string]string{
 			"error":           "pending_confirmation",
 			"confirmation_id": res.ConfirmationID,
 			"hint":            pendingConfirmationHint,
@@ -154,9 +185,7 @@ func (s *Server) confirmationGate(
 		return nil, false
 	default:
 		// Unreachable via the client's validation, but fail closed anyway.
-		gateAudit("unavailable", http.StatusServiceUnavailable, "", "", "unknown mode "+res.Mode)
-		writeError(w, http.StatusServiceUnavailable, "confirmation_unavailable", "confirmation service unreachable; failing closed")
-		return nil, false
+		return g.failClosed("", "unknown mode "+res.Mode)
 	}
 }
 

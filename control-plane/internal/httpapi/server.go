@@ -13,7 +13,9 @@ import (
 	"log"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"sort"
 	"strconv"
@@ -23,7 +25,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/auth"
 	"github.com/rossbrigoli/skquad/control-plane/internal/breakglass"
@@ -118,6 +119,7 @@ type Store interface {
 	storage.RegistryStore
 	storage.AIModelStore
 	storage.PermissionStore
+	storage.BuiltinGrantStore
 	storage.MeteringStore
 	storage.WakeLatencyStore
 	storage.KubernetesOutboxStore
@@ -178,6 +180,9 @@ type Server struct {
 	// label through the K8s API. Built at startup when K8s connection
 	// config is present; nil elsewhere (dev). Restart while nil → 503.
 	podRestarter PodRestarter
+	// browserStates reads per-agent browser pod state (S-375); nil when
+	// per-agent browser pods are off, and Agent.browser is omitted.
+	browserStates AgentBrowserStates
 	// workspaceExec (S-332) runs file-management commands inside a
 	// running agent pod via the K8s exec subresource. Nil when K8s
 	// config is absent; workspace handlers answer 503 then.
@@ -233,6 +238,13 @@ type Server struct {
 	// confirmation TTL / standing-grant expiry. nil ⇒ time.Now().UTC();
 	// tests drive it to age approvals past the 15-minute TTL.
 	confirmationNow func() time.Time
+	// workloadAuth (S-359 release N) authenticates projected
+	// ServiceAccount tokens on the internal listener via TokenReview.
+	// nil ⇒ unconfigured: every workload-guarded route answers 503.
+	workloadAuth *workloadAuthenticator
+	// workloadRoles is the exact ServiceAccount username → role map
+	// (cfg.InternalWorkloadRoles). Unknown username ⇒ 403.
+	workloadRoles map[string]string
 }
 
 // EmbedderConfigWriter persists the admin's embedder runtime choice to
@@ -402,6 +414,15 @@ type serverDeps struct {
 	agentResources     AgentResourcesConfigWriter
 	mcpEnumerate       MCPEnumerateClient
 	grantLinter        GrantLinter
+	// browserStates (S-375 test seam) replaces the Agent CR reader behind
+	// Agent.browser.
+	browserStates AgentBrowserStates
+	// tokenReviewer (S-359 release N test seam) replaces the Kubernetes
+	// TokenReview client behind the internal listener. Non-nil always
+	// enables workload authentication with cfg.InternalAudience.
+	tokenReviewer TokenReviewer
+	// workloadNow is the workload-auth cache clock (nil ⇒ time.Now).
+	workloadNow func() time.Time
 }
 
 // buildLLMGateway constructs the LiteLLM gateway provisioner and model
@@ -575,6 +596,13 @@ func buildBreakGlass(cfg *config.Config) *breakglass.Auth {
 }
 
 func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
+	return buildServer(cfg, store, deps).publicRouter()
+}
+
+// buildServer wires a Server and its optional integrations. One Server
+// backs every listener (public, internal, metrics) so caches and guards
+// are shared.
+func buildServer(cfg *config.Config, store Store, deps serverDeps) *Server {
 	crWriter := deps.crWriter
 	if crWriter == nil {
 		crWriter = noopCRWriter{}
@@ -592,6 +620,8 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 	// S-162: pod restarter for the Restart Agent button. Explicit
 	// argument wins (tests); otherwise build from in-cluster K8s config.
 	s.podRestarter = resolvePodRestarter(cfg, deps.restarter)
+	// S-375: Agent.browser from the Agent CRs (per-agent mode only).
+	s.browserStates = resolveBrowserStates(cfg, deps.browserStates)
 	// S-332: workspace file browser exec client. Same resolve pattern.
 	s.workspaceExec = resolveWorkspaceExec(cfg, deps.workspaceExec)
 	// WS-LEASE: the browse-lease patcher rides the same K8s client as
@@ -625,6 +655,9 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 			s.mcpEnumerate = client
 		}
 	}
+	// S-375: in per-agent browser mode, browser resources register and
+	// drift-check against the pinned tool set (browser_pinned_tools.go).
+	s.mcpEnumerate = withPinnedBrowserTools(s.mcpEnumerate, cfg != nil && cfg.BrowserPerAgent)
 	// S-212: embeddings client for memory RAG. Built only when the
 	// feature is enabled with a model and a reachable gateway config.
 	s.embeddings = buildMemoryEmbeddings(cfg)
@@ -653,42 +686,26 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 	// silent failure would only be discovered at 3am when it is actually needed.
 	s.breakGlass = buildBreakGlass(cfg)
 
+	// S-359 (ADR-0021): workload identity for the internal listener.
+	s.workloadAuth = resolveWorkloadAuth(cfg, deps)
+	if cfg != nil {
+		s.workloadRoles = cfg.InternalWorkloadRoles
+	}
+	return s
+}
+
+// publicRouter is the public listener (:8080): /healthz and /api/v1/*.
+//
+// S-359 (ADR-0021 release N+1): nothing internal is served here. The
+// tool gateway and drift routes (/internal/v1/*) live only on the
+// internal listener (internalRouter, :8081) and /metrics only on the
+// metrics listener (metricsRouter, :9091); here both answer 404. Agent
+// pods reach this listener (they need /api/v1/agents/me/*), so a route
+// added here is reachable by every agent: TestS359N1PublicRouterServes
+// NoInternalRoutes walks this router and fails on /internal or /metrics.
+func (s *Server) publicRouter() http.Handler {
 	r := chi.NewRouter()
 	r.Get("/healthz", s.health)
-	// S-321 / WI-9: Prometheus scrape endpoint (S-203 WP3-R3). Same
-	// internal trust class as /healthz — cluster-internal scrape only;
-	// never route this path through the public ingress.
-	r.Handle("/metrics", promhttp.HandlerFor(metrics.Registry, promhttp.HandlerOpts{}))
-
-	// TG-2: internal policy read API for the tool gateway (design §5.1.5).
-	// No app-layer auth by contract (the TG-1 gateway client sends none) —
-	// reachability is enforced by cluster NetworkPolicy (internal-only).
-	// Never expose this path outside the cluster. ETag/If-None-Match per
-	// the gateway cache contract.
-	r.Route("/internal/v1", func(r chi.Router) {
-		r.Get("/policy", s.internalPolicy)
-		// TG-4: per-call BYO credential resolution for the tool gateway.
-		// Same trust class as /policy: internal-only via NetworkPolicy,
-		// no app-layer auth. Never expose outside the cluster.
-		r.Get("/credentials", s.internalCredentials)
-		// TG-8 slice C: confirmation gates for the tool gateway (check
-		// standing-first, consume the owner's decision). Same internal
-		// trust class as /policy — the gateway sends no app-layer auth.
-		r.Post("/confirmation/check", s.confirmationCheckHandler)
-		r.Post("/confirmation/consume", s.confirmationConsumeHandler)
-		// S-269: per-resource usage reports from the tool gateway
-		// (governed resource calls). Same internal trust class as
-		// /policy — netpol-internal, no app-layer auth.
-		r.Post("/resource-usage", s.ingestResourceUsage)
-		// TG-11 slice D: artifact drift surface for the terminal-service
-		// drift runner. Unlike /policy, this IS token-authenticated
-		// (Bearer SKQUAD_DRIFT_INGEST_TOKEN): the runner is a scheduled
-		// batch job crossing the namespace boundary, so the ingest and
-		// the resource listing carry an explicit credential on top of
-		// the internal-only NetworkPolicy fence.
-		r.With(s.requireDriftIngestToken).Post("/drift-reports", s.handleDriftIngest)
-		r.With(s.requireDriftIngestToken).Get("/artifact-resources", s.listDriftArtifactResources)
-	})
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Post("/gateway/metering", s.ingestGatewayMetering)
@@ -697,7 +714,7 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 		// verifiable without registry access. No auth, no store access
 		// (same trust level as /healthz); the existing ingress
 		// PathPrefix(`/api`) exposes it at
-		// https://skquad.lab/api/v1/versionz with no chart changes.
+		// https://<skquad-host>/api/v1/versionz with no chart changes.
 		r.Get("/versionz", s.versionz)
 
 		// Break-glass login. Registered outside the human-auth middleware because
@@ -828,6 +845,11 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 			r.Put("/notifications/preferences", s.putNotificationPreferences)
 			r.Post("/notifications/{notificationID}/read", s.markNotificationRead)
 			r.Post("/notifications/read-all", s.markAllNotificationsRead)
+			// Notifications page: explicit delete of one alert, and of the
+			// caller's whole notification list (recipient-only, same scope
+			// rule as mark-read).
+			r.Delete("/notifications/all", s.deleteAllNotifications)
+			r.Delete("/notifications/{notificationID}", s.deleteNotification)
 
 			// S-194: image attachments (chat composer + task threads).
 			r.Post("/uploads", s.createUpload)
@@ -880,6 +902,14 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 			r.Post("/agents/{agentID}/identity/rotate", s.rotateAgentIdentity)
 			r.Get("/agents/{agentID}/permissions", s.listAgentPermissions)
 			r.Put("/agents/{agentID}/permissions", s.setAgentPermissions)
+			// S-390 (ADR-0023): per-agent built-in tool grants (owner only;
+			// PUT requires If-Match — builtin_grants_handlers.go).
+			r.Get("/agents/{agentID}/builtin-grants", s.getAgentBuiltinGrants)
+			r.Put("/agents/{agentID}/builtin-grants", s.setAgentBuiltinGrants)
+			// Owner-facing effective tool view for the agent page
+			// (agent_tools_view.go; the runtime's own view stays
+			// GET /agents/me/tools).
+			r.Get("/agents/{agentID}/tools", s.listAgentEffectiveTools)
 
 			r.Get("/squads/{squadID}/board", s.getBoard)
 			// S-289 (ADR-0016 D8): squad board policy (owner-only, audited).
@@ -1086,6 +1116,32 @@ func (noopLLMGateway) FindKeyByAlias(context.Context, string) (string, bool, err
 type principalKey struct{}
 type agentPrincipalKey struct{}
 
+// agentIDHeader names the agent the runtime authenticates as; it travels
+// with the agent's bearer credential on every agent call.
+const agentIDHeader = "X-Skquad-Agent-ID"
+
+// isLoopbackPeer reports whether the TCP peer in r.RemoteAddr is a loopback
+// address (127.0.0.0/8 or ::1, IPv4-mapped forms included). Headers such as
+// X-Forwarded-For are never consulted.
+func isLoopbackPeer(remoteAddr string) bool {
+	a, ok := sourceAddr(remoteAddr)
+	return ok && a.IsLoopback()
+}
+
+// sourceAddr extracts the TCP peer IP from r.RemoteAddr ("ip:port" or
+// a bare ip), normalising IPv4-mapped IPv6 and dropping any zone.
+func sourceAddr(remoteAddr string) (netip.Addr, bool) {
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	a, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return a.Unmap().WithZone(""), true
+}
+
 type agentPrincipal struct {
 	Agent    *domain.Agent
 	Identity *domain.AgentIdentity
@@ -1136,7 +1192,40 @@ func (s *Server) tryBreakGlassAuth(w http.ResponseWriter, r *http.Request, next 
 }
 
 // serveDevAuth provisions the configured dev principal and serves the request.
+//
+// S-361: dev mode makes the caller a platform admin with no login, so it is
+// fenced twice before the principal is handed out:
+//   - a request that presents agent credentials is never upgraded to the
+//     dev principal, whatever SKQUAD_DEV_AUTH_ALLOW_REMOTE says. Agent
+//     credentials are the X-Skquad-Agent-ID header, or a bearer whose hash
+//     belongs to an agent identity (so the runtime's credential is caught
+//     even when sent without the header). Agents have their own routes
+//     (/agents/me/*, /tools/*) and authenticate there.
+//   - only loopback callers (TCP peer 127.0.0.0/8 or ::1; never
+//     X-Forwarded-For) get the principal unless DevAuthAllowRemote is set.
+//
+// This does not stop a caller that presents no credentials at all: with
+// DevAuthAllowRemote on, any peer that can reach the API (an agent pod
+// included) gets the dev principal. Dev mode is for development installs.
+//
+// Break-glass runs before this (authenticate), so it is unaffected.
 func (s *Server) serveDevAuth(w http.ResponseWriter, r *http.Request, next http.Handler) {
+	isAgent, err := s.presentsAgentCredentials(r)
+	if err != nil {
+		// Fail closed: an unanswered lookup never hands out the principal.
+		writeError(w, http.StatusServiceUnavailable, "credentials_check_unavailable", "could not check the request credentials")
+		return
+	}
+	if isAgent {
+		writeError(w, http.StatusUnauthorized, "agent_credentials_not_accepted",
+			"agent credentials are not accepted on this route; agents use /api/v1/agents/me")
+		return
+	}
+	if !s.cfg.DevAuthAllowRemote && !isLoopbackPeer(r.RemoteAddr) {
+		writeError(w, http.StatusUnauthorized, "dev_auth_loopback_only",
+			"dev auth mode serves loopback callers only; use OIDC, or set SKQUAD_DEV_AUTH_ALLOW_REMOTE=true on a development install")
+		return
+	}
 	u := &domain.User{
 		Email: s.cfg.DevEmail,
 		Name:  s.cfg.DevName,
@@ -1154,6 +1243,24 @@ func (s *Server) serveDevAuth(w http.ResponseWriter, r *http.Request, next http.
 	}
 	user.Role = domain.RolePlatformAdmin
 	next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, user)))
+}
+
+// presentsAgentCredentials reports whether r carries agent credentials: the
+// agent-id header, or a bearer whose hash is an agent identity's credential
+// hash. A break-glass token never gets here (authenticate handles it first).
+func (s *Server) presentsAgentCredentials(r *http.Request) (bool, error) {
+	if strings.TrimSpace(r.Header.Get(agentIDHeader)) != "" {
+		return true, nil
+	}
+	// The scheme is matched case-insensitively here (RFC 9110): dev mode
+	// ignores the bearer otherwise, so "bearer <agent credential>" must not
+	// slip past this check.
+	scheme, token, ok := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
+	token = strings.TrimSpace(token)
+	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
+		return false, nil
+	}
+	return s.store.AgentCredentialHashExists(r.Context(), hashCredential(token))
 }
 
 // serveOIDCAuth authenticates the bearer token against the OIDC provider,
@@ -1220,7 +1327,7 @@ func validAgentID(id string) bool {
 
 func (s *Server) authenticateAgent(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		agentID := strings.TrimSpace(r.Header.Get("X-Skquad-Agent-ID"))
+		agentID := strings.TrimSpace(r.Header.Get(agentIDHeader))
 		if agentID == "" {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing agent id")
 			return
@@ -1245,6 +1352,10 @@ func (s *Server) authenticateAgent(next http.Handler) http.Handler {
 			return
 		}
 		if !matchesAgentCredential(token, identity) {
+			if identity.CredentialHash == "" {
+				slog.Warn("agent identity has no credential hash; rotate the agent identity",
+					"agent_id", agent.ID, "squad_id", agent.SquadID)
+			}
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid agent credential")
 			return
 		}
@@ -1389,6 +1500,9 @@ func (s *Server) versionz(w http.ResponseWriter, _ *http.Request) {
 		version = "dev"
 	}
 	commit := os.Getenv("SKQUAD_COMMIT")
+	if commit == "" {
+		commit = s.cfg.GitCommit
+	}
 	if commit == "" {
 		commit = "unknown"
 	}
@@ -1749,6 +1863,16 @@ type createRegistryResourceReq struct {
 	Currency     string   `json:"currency,omitempty"`
 }
 
+// validateCreateRegistryRequest checks a create body: the name, no
+// client-supplied auth_ref (S-381: the CP writes it for the types it
+// resolves), the typed shape and the metering fields. It writes the error.
+func validateCreateRegistryRequest(w http.ResponseWriter, typ domain.ResourceType, req *createRegistryResourceReq) bool {
+	return validateName(w, req.Name) &&
+		!rejectClientAuthRefOnCreate(w, typ, req.AuthRef) &&
+		validateCreateResourceShape(w, typ, req) &&
+		validateMeteringCreate(w, req)
+}
+
 func (s *Server) createRegistryResource(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePlatformAdmin(w, r) {
 		return
@@ -1758,16 +1882,7 @@ func (s *Server) createRegistryResource(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req createRegistryResourceReq
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	if !validateName(w, req.Name) {
-		return
-	}
-	if !validateCreateResourceShape(w, typ, &req) {
-		return
-	}
-	if !validateMeteringCreate(w, &req) {
+	if !decodeJSON(w, r, &req) || !validateCreateRegistryRequest(w, typ, &req) {
 		return
 	}
 	byoAuth, ok := s.resolveBYOAuthForCreate(w, typ, &req)
@@ -1854,8 +1969,10 @@ func (s *Server) resolveBYOAuthForCreate(w http.ResponseWriter, typ domain.Resou
 		return s.resolvePlainBYOAuthForCreate(w, typ, req)
 	case browserResource:
 		return s.resolveBrowserBYOAuthForCreate(w, req)
+	case typ == domain.ResSSH:
+		return s.resolveSSHBYOAuthForCreate(w, req)
 	case !isEmptyJSONObject(req.Auth):
-		writeError(w, http.StatusBadRequest, "bad_request", "auth payload is only valid for rest, git and mcp resources")
+		writeError(w, http.StatusBadRequest, "bad_request", authPayloadTypesMsg)
 		return nil, false
 	}
 	return nil, true
@@ -2021,6 +2138,15 @@ func (s *Server) listRegistryResources(w http.ResponseWriter, r *http.Request) {
 	for _, res := range resources {
 		attachMCPDrift(res)
 	}
+	if includeGrants(r) {
+		counted, err := s.withGrantCounts(r.Context(), typ, resources)
+		if err != nil {
+			writeStorageError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, counted)
+		return
+	}
 	writeJSON(w, http.StatusOK, resources)
 }
 
@@ -2085,6 +2211,15 @@ func (s *Server) applyBrowserCeilingUpdate(w http.ResponseWriter, browserResourc
 	return true
 }
 
+// applyUpdateRegistryRequest applies an update body's plain fields after
+// checking its auth_ref (S-381: it may be cleared or echoed, never
+// repointed). It writes the error.
+func applyUpdateRegistryRequest(w http.ResponseWriter, resource *domain.RegistryResource, req *updateRegistryResourceReq) bool {
+	return !rejectClientAuthRefOnUpdate(w, resource, req.AuthRef) &&
+		applyUpdateScalarFields(w, resource, req) &&
+		applyMeteringUpdate(w, resource, req)
+}
+
 func (s *Server) updateRegistryResource(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePlatformAdmin(w, r) {
 		return
@@ -2099,13 +2234,7 @@ func (s *Server) updateRegistryResource(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req updateRegistryResourceReq
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	if !applyUpdateScalarFields(w, resource, &req) {
-		return
-	}
-	if !applyMeteringUpdate(w, resource, &req) {
+	if !decodeJSON(w, r, &req) || !applyUpdateRegistryRequest(w, resource, &req) {
 		return
 	}
 	eff := resolveUpdateEffective(resource, &req)
@@ -2159,8 +2288,11 @@ func (s *Server) validateAndRotateUpdateAuth(
 	eff updateEffective,
 	req *updateRegistryResourceReq,
 ) bool {
-	if req.Auth != nil && resource.Type != domain.ResRest && resource.Type != domain.ResGit && resource.Type != domain.ResMCP {
-		writeError(w, http.StatusBadRequest, "bad_request", "auth payload is only valid for rest, git and mcp resources")
+	if req.Auth != nil && resource.Type != domain.ResRest && resource.Type != domain.ResGit && resource.Type != domain.ResMCP && resource.Type != domain.ResSSH {
+		writeError(w, http.StatusBadRequest, "bad_request", authPayloadTypesMsg)
+		return false
+	}
+	if resource.Type == domain.ResSSH && !s.rotateSSHCredential(w, r, resource, eff.config, req.Auth) {
 		return false
 	}
 	if resource.Type == domain.ResRest && req.Auth != nil && !s.rotateRestCredential(w, r, resource, eff.config, *req.Auth) {
@@ -2218,7 +2350,7 @@ func applyUpdateScalarFields(w http.ResponseWriter, resource *domain.RegistryRes
 		resource.Endpoint = *req.Endpoint
 	}
 	if req.AuthRef != nil {
-		resource.AuthRef = *req.AuthRef
+		resource.AuthRef = updatedAuthRef(resource, *req.AuthRef)
 	}
 	if req.Manifest != nil {
 		resource.Manifest = *req.Manifest
@@ -3209,6 +3341,7 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
+	s.attachBrowserStates(r.Context(), squad.ID, agents...)
 	writeJSON(w, http.StatusOK, agents)
 }
 
@@ -3217,6 +3350,7 @@ func (s *Server) getAgent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.attachBrowserStates(r.Context(), agent.SquadID, agent)
 	writeJSON(w, http.StatusOK, agent)
 }
 
@@ -4416,11 +4550,23 @@ func (s *Server) setAgentPermissions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// S-390 (ADR-0023 D6): an explicit add/drop of system-web carries the
+	// web_fetch built-in grant with it (store, same transaction); record
+	// that in the audit entry.
+	webChange, err := s.systemWebPermissionsChange(r, agent.ID, perms)
+	if err != nil {
+		writeStorageError(w, err)
+		return
+	}
 	// ADR-0010 D5: agent permissions no longer decide the LLM allow-list —
 	// the agent's model binding does. This endpoint must NOT touch the virtual
 	// key; key convergence for binding changes happens in the agent PATCH
 	// handler and the admin reconcile endpoint.
-	metadata, _ := json.Marshal(map[string]any{"count": len(perms)})
+	meta := map[string]any{"count": len(perms)}
+	if webChange != "" {
+		meta["builtin_web_fetch"] = webChange
+	}
+	metadata, _ := json.Marshal(meta)
 	if err := s.recordUserAuditRequired(r, "agent_permissions.set", "agent", agent.ID, agent.SquadID, metadata); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "failed to audit agent permission update")
 		return
@@ -4815,6 +4961,10 @@ func (s *Server) listSquadAudit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if auditPaged(r) {
+		s.writeAuditPage(w, r, squad.ID)
+		return
+	}
 	entries, err := s.store.ListAudit(r.Context(), squad.ID, auditLimit(r))
 	if err != nil {
 		writeStorageError(w, err)
@@ -4840,6 +4990,15 @@ func auditActorRefs(entries []*domain.AuditEntry) []actorRef {
 
 func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePlatformAdmin(w, r) {
+		return
+	}
+	if auditPaged(r) {
+		squadID := strings.TrimSpace(r.URL.Query().Get("squad_id"))
+		if squadID != "" && uuid.Validate(squadID) != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", "squad_id must be a UUID")
+			return
+		}
+		s.writeAuditPage(w, r, squadID)
 		return
 	}
 	entries, err := s.store.ListAudit(r.Context(), r.URL.Query().Get("squad_id"), auditLimit(r))
@@ -5053,7 +5212,9 @@ func (s *Server) listCurrentAgentMessageHistory(w http.ResponseWriter, r *http.R
 		writeStorageError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, messages)
+	// T-15: held task-thread messages (unclaimed task) are not part of
+	// the agent's context yet.
+	writeJSON(w, http.StatusOK, filterHeldMessages(messages))
 }
 
 type agentWorkWaitResponse struct {
@@ -5470,6 +5631,9 @@ func (s *Server) listAgentChatMessages(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
+	// T-15: held task-thread messages (unclaimed task) do not belong in
+	// the agent's chat window yet — they surface when the agent claims.
+	messages = filterHeldMessages(messages)
 	u := currentUser(r.Context())
 	squad, err := s.store.GetSquad(r.Context(), target.SquadID)
 	if err != nil {
@@ -5623,7 +5787,7 @@ func (s *Server) agentRuntimeResource(ctx context.Context, perm *domain.AgentPer
 	// what they may actually do with the resource.
 	if egresspolicy.IsTyped(string(resource.Type)) {
 		rt.EndpointConfig = safeConfigJSON(resource.EndpointConfig)
-		rt.Constraints = safeConfigJSON(perm.Constraints)
+		rt.Constraints = safeConstraintsJSON(resource.Type, perm.Constraints)
 		rt.RiskTier = resource.RiskTier
 		rt.EgressClass = resource.EgressClass
 	}
@@ -5733,6 +5897,16 @@ func (s *Server) claimCurrentAgentTask(w http.ResponseWriter, r *http.Request) {
 	if err := s.setAgentStatusAndMirror(r.Context(), principal.Agent.ID, domain.AgentBusy); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", msgUpdateAgentState)
 		return
+	}
+	// T-15: the claim is the moment the task becomes the agent's — release
+	// any thread messages (e.g. an image attached at creation time) that
+	// were held while the task sat unclaimed.
+	if n, err := s.store.ReleaseHeldTaskMessages(r.Context(), task.ID, principal.Agent.ID); err != nil {
+		slog.Warn("release held task messages failed", "task_id", task.ID, "error", err)
+	} else if n > 0 {
+		if err := s.syncAgentStatusFromPendingWork(r.Context(), principal.Agent.ID); err != nil {
+			slog.Warn("agent status sync after held release failed", "task_id", task.ID, "error", err)
+		}
 	}
 	s.recordWakeLatency(r.Context(), principal.Agent, task.ID, startedAt)
 	writeJSON(w, http.StatusOK, task)
@@ -5910,6 +6084,15 @@ func (s *Server) startCurrentAgentTask(w http.ResponseWriter, r *http.Request) {
 	updated, ok := s.updateCurrentAgentTaskStatus(w, r, domain.TaskInProgress, domain.AgentBusy, "task.start")
 	if !ok {
 		return
+	}
+	// T-15: releasing held thread messages on start covers the chat-path
+	// claim that rides this endpoint (S-292) without a prior claim call.
+	if n, err := s.store.ReleaseHeldTaskMessages(r.Context(), updated.ID, principal.Agent.ID); err != nil {
+		slog.Warn("release held task messages failed", "task_id", updated.ID, "error", err)
+	} else if n > 0 {
+		if err := s.syncAgentStatusFromPendingWork(r.Context(), principal.Agent.ID); err != nil {
+			slog.Warn("agent status sync after held release failed", "task_id", updated.ID, "error", err)
+		}
 	}
 	// S-301 follow-up: mark the claim in the chat thread with a thin
 	// "Task started" divider so the run has a clear beginning.
@@ -6441,7 +6624,7 @@ func (s *Server) reopenCurrentAgentTask(w http.ResponseWriter, r *http.Request) 
 // are designed to wait on a human, but a block raised by a platform
 // incident stays raised forever if nobody can clear it (task #11, 2026-12-08:
 // blocked by the prompt-fetch-500 incident, unrecoverable after the fix —
-// reopen is in-review-only, claim is todo-only). This is the guarded
+// reopen works only in review, claim only in TO DO). This is the guarded
 // recovery path: assignee-only, blocked-only, non-empty reason, rolling-24h
 // cap (unblock_cap_per_day, default 3 — beyond it the card needs human
 // intervention), audited as task.unblock, recorded in the task thread, and
@@ -7041,6 +7224,22 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, task)
 }
 
+// filterHeldMessages (T-15) drops held task-thread messages from views
+// the agent consumes (chat history, runtime context, chat-reset
+// transcript). Held messages belong to tasks the agent has not claimed
+// yet — ADR-0016 D6 — and are released to pending on claim. The task
+// page thread intentionally still shows them (humans see the full card).
+func filterHeldMessages(messages []*domain.Message) []*domain.Message {
+	out := make([]*domain.Message, 0, len(messages))
+	for _, msg := range messages {
+		if msg.Status == domain.MessageHeld {
+			continue
+		}
+		out = append(out, msg)
+	}
+	return out
+}
+
 func taskIDFromPayload(payload json.RawMessage) string {
 	var obj map[string]any
 	if err := json.Unmarshal(payload, &obj); err != nil || obj == nil {
@@ -7126,6 +7325,17 @@ func (s *Server) createTaskMessage(w http.ResponseWriter, r *http.Request) {
 		writeBudgetSendRejection(w, rej)
 		return
 	}
+	// T-15: while the task is unclaimed (Backlog or To-Do) its thread
+	// messages are HELD, not pending — ADR-0016 D6 says a task is
+	// invisible to the agent until it is claimed, so an image attached
+	// at creation time (or a composer note on a to-do card) must not
+	// appear in the agent's chat/inbox yet. The messages stay on the
+	// task page thread and are released to pending when the assignee
+	// claims/starts the task (releaseHeldTaskMessages).
+	msgStatus := domain.MessagePending
+	if task.Status == domain.TaskBacklog || task.Status == domain.TaskTodo {
+		msgStatus = domain.MessageHeld
+	}
 	created, err := s.store.CreateMessage(s.pendingUserAuditCtx(r, "task.message", "task", task.ID, task.SquadID, nil), &domain.Message{
 		FromType:      "user",
 		FromID:        u.ID,
@@ -7133,7 +7343,7 @@ func (s *Server) createTaskMessage(w http.ResponseWriter, r *http.Request) {
 		SquadID:       task.SquadID,
 		Type:          messageType,
 		Payload:       withAttachments(withTaskID(messagePayload(req), task.ID), attachments),
-		Status:        domain.MessagePending,
+		Status:        msgStatus,
 		CorrelationID: strings.TrimSpace(req.CorrelationID),
 		MaxAttempts:   req.MaxAttempts,
 		ExpiresAt:     messageExpiresAt(req),
@@ -7911,14 +8121,17 @@ func bearerToken(authorization string) string {
 	return strings.TrimSpace(strings.TrimPrefix(authorization, prefix))
 }
 
+// matchesAgentCredential verifies an agent bearer token against the stored
+// credential hash in constant time. An identity without a hash never
+// matches (S-362): legacy rows used to fall back to comparing the token
+// with CredentialRef, but that reference is a predictable string returned
+// in API responses, so the fallback let anyone who could read it
+// impersonate the agent. Such identities must be rotated.
 func matchesAgentCredential(token string, identity *domain.AgentIdentity) bool {
-	if token == "" || identity == nil {
+	if token == "" || identity == nil || identity.CredentialHash == "" {
 		return false
 	}
-	if identity.CredentialHash != "" {
-		return subtle.ConstantTimeCompare([]byte(hashCredential(token)), []byte(identity.CredentialHash)) == 1
-	}
-	return subtle.ConstantTimeCompare([]byte(token), []byte(identity.CredentialRef)) == 1
+	return subtle.ConstantTimeCompare([]byte(hashCredential(token)), []byte(identity.CredentialHash)) == 1
 }
 
 func generateCredential() (string, error) {

@@ -1,4 +1,4 @@
-{{- if .Values.browserService.enabled }}
+{{- if and .Values.browserService.enabled (not (include "skquad.browserPerAgent" .)) }}
 {{- /*
 TG-6: ClusterIP service for the browser-service control + MCP surface.
 Only tool-gateway pods can actually connect (browser-networkpolicy.yaml).

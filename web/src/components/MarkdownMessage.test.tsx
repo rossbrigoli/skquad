@@ -77,8 +77,8 @@ describe("MarkdownMessage", () => {
   });
 
   it("autolinks bare URLs via GFM", () => {
-    const html = render("see https://skquad.lab for more");
-    expect(html).toContain('href="https://skquad.lab"');
+    const html = render("see https://skquad.example.com for more");
+    expect(html).toContain('href="https://skquad.example.com"');
     expect(html).toContain('rel="noopener noreferrer"');
   });
 

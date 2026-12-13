@@ -138,3 +138,66 @@ func TestMemoryStoreResourceMeteringRoundTripsMeteringConfig(t *testing.T) {
 	require.Equal(t, 0.25, *updated.PricePerCall)
 	require.Equal(t, "EUR", updated.Currency)
 }
+
+// checkSumMeteringByResourceAgent is shared by the memory and Postgres
+// tests (S-400): usage splits by resource and calling agent, with names,
+// ordered by calls; non-resource events and events before since drop out.
+func checkSumMeteringByResourceAgent(t *testing.T, store Store, squad *domain.Squad, agent *domain.Agent, paid, free *domain.RegistryResource) {
+	t.Helper()
+	ctx := context.Background()
+	other, err := store.CreateAgent(ctx, &domain.Agent{SquadID: squad.ID, Name: "res-agent-two", Role: "tester", Permissions: []byte("[]"), IdleTimeoutSec: 300})
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	require.NoError(t, store.RecordMetering(ctx, &domain.MeteringEvent{
+		AgentID: agent.ID, SquadID: squad.ID, Model: "llm-only", Cost: 1, Currency: "USD", Timestamp: now,
+	}))
+	for range 3 {
+		recordResourceUsage(t, store, squad.ID, agent.ID, paid.ID, "rest", 0.05, now.Add(-time.Hour))
+	}
+	recordResourceUsage(t, store, squad.ID, other.ID, paid.ID, "rest", 0.05, now.Add(-time.Hour))
+	recordResourceUsage(t, store, squad.ID, other.ID, free.ID, "skill", 0, now.Add(-2*time.Hour))
+	recordResourceUsage(t, store, squad.ID, other.ID, free.ID, "skill", 0, now.Add(-48*time.Hour))
+
+	// Keep only this fixture's resources: a shared test database can hold
+	// other tests' rows.
+	mine := func(in []domain.ResourceAgentUsage) []domain.ResourceAgentUsage {
+		out := []domain.ResourceAgentUsage{}
+		for _, r := range in {
+			if r.ResourceID == paid.ID || r.ResourceID == free.ID {
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+	rows, err := store.SumMeteringByResourceAgent(ctx, now.Add(-24*time.Hour))
+	require.NoError(t, err)
+	rows = mine(rows)
+	require.Len(t, rows, 3)
+	require.Equal(t, domain.ResourceAgentUsage{
+		ResourceID: paid.ID, AgentID: agent.ID, AgentName: agent.Name, SquadID: squad.ID, SquadName: squad.Name,
+		Calls: 3, Cost: rows[0].Cost,
+	}, rows[0])
+	require.InDelta(t, 0.15, rows[0].Cost, 1e-9)
+	byKey := map[string]domain.ResourceAgentUsage{}
+	for _, r := range rows[1:] {
+		byKey[r.ResourceID+"/"+r.AgentID] = r
+	}
+	require.EqualValues(t, 1, byKey[paid.ID+"/"+other.ID].Calls)
+	require.EqualValues(t, 1, byKey[free.ID+"/"+other.ID].Calls, "the 48h-old call is before since")
+	require.Equal(t, "res-agent-two", byKey[free.ID+"/"+other.ID].AgentName)
+
+	all, err := store.SumMeteringByResourceAgent(ctx, time.Time{})
+	require.NoError(t, err)
+	total := int64(0)
+	for _, r := range mine(all) {
+		total += r.Calls
+	}
+	require.EqualValues(t, 6, total)
+}
+
+func TestMemoryStoreSumMeteringByResourceAgent(t *testing.T) {
+	store := NewMemoryStore()
+	squad, agent, paid, free := seedResourceMeteringFixture(t, store)
+	checkSumMeteringByResourceAgent(t, store, squad, agent, paid, free)
+}

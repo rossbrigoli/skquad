@@ -213,10 +213,12 @@ func (s *Server) snapshotMCPTools(ctx context.Context, resource *domain.Registry
 		bearerToken = browserEnumeratePlaceholder
 	}
 	upstream := mcpURLFromConfig(resource.EndpointConfig)
-	if upstream == "" {
+	// S-375: per-agent mode pins a browser resource's tools; it has no
+	// shared upstream to reach.
+	if upstream == "" && !usesPinnedBrowserTools(s.mcpEnumerate, resource) {
 		return &mcpRegFailure{status: http.StatusBadRequest, code: "bad_request", message: "mcp endpoint_config.url is required"}
 	}
-	res, err := s.mcpEnumerate.Enumerate(ctx, resource.ID, upstream, bearerToken, mcpAllowPrivateFor(resource.EgressClass, resource.PolicyCeiling))
+	res, err := enumerateResource(ctx, s.mcpEnumerate, resource, upstream, bearerToken, mcpAllowPrivateFor(resource.EgressClass, resource.PolicyCeiling))
 	if err != nil {
 		status := http.StatusBadRequest
 		code := "mcp_enumerate_failed"

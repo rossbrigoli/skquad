@@ -6,7 +6,7 @@
 //	POST {CP}/internal/v1/resource-usage {resource_id, resource_type, agent_id, count, timestamp}
 //
 // Same trust class as the confirmation client: the internal network
-// policy is the fence, no app-layer auth. Unlike confirmation — which
+// policy plus the shared internal token on every call (S-359). Unlike confirmation — which
 // is fail-CLOSED because it gates execution — usage reporting is
 // best-effort telemetry: a report failure must never block or fail
 // the governed request path. The server-side helper fires the POST on
@@ -24,6 +24,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
 )
 
 // Report is one per-resource usage report. Count defaults to 1 per
@@ -55,15 +57,25 @@ type Client struct {
 	http    *http.Client
 }
 
-// NewClient builds a usage client against the CP base URL with the
-// given per-request timeout.
+// NewClient builds a usage client for baseURL that attaches no
+// credential (tests against a fake CP), with the given per-request
+// timeout. The gateway uses NewEndpointClient with
+// cpclient.WorkloadEndpoint; the CP's internal listener refuses calls
+// without that token.
 func NewClient(baseURL string, timeout time.Duration) *Client {
+	return NewEndpointClient(cpclient.Endpoint{BaseURL: baseURL}, timeout)
+}
+
+// NewEndpointClient builds a usage client for a CP endpoint
+// (cpclient.WorkloadEndpoint in the gateway).
+func NewEndpointClient(ep cpclient.Endpoint, timeout time.Duration) *Client {
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
+	ep.BaseURL = strings.TrimRight(ep.BaseURL, "/")
 	return &Client{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		http:    &http.Client{Timeout: timeout},
+		baseURL: ep.BaseURL,
+		http:    cpclient.NewEndpointClient(ep, timeout),
 	}
 }
 

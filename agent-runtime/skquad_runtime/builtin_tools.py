@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import html.parser
 import base64
+import io
 import json
 import logging
 import os
@@ -2042,7 +2043,7 @@ def _find_all(haystack: str, needle: str) -> list[int]:
 
 
 class ApplyPatchTool:
-    """Apply an OpenClaw-style *** Begin Patch / End Patch changeset (S-279).
+    """Apply a *** Begin Patch / End Patch changeset (apply_patch format, S-279).
 
     Supports Add File / Update File (with @@ context hunks) / Delete
     File. Fully atomic: the whole patch is parsed and applied in memory
@@ -2766,8 +2767,8 @@ class CronTool:
 # S-282: session inspection builtins (sessions_list / sessions_history /
 # session_status).
 #
-# Read-only mirrors of OpenClaw's sessions_list / sessions_history /
-# session_status: an agent can inspect its own tasks, message history,
+# Read-only session inspection tools (sessions_list / sessions_history /
+# session_status): an agent can inspect its own tasks, message history,
 # task context, peer roster and current-run status beyond the intra-squad
 # send_message. Every call is a GET against an EXISTING agent-scoped
 # control-plane endpoint (/agents/me/*, or /agents/{id}/chat which the
@@ -3587,6 +3588,14 @@ BROWSER_UNTRUSTED_OPEN = "<skquad_untrusted"
 BROWSER_UNTRUSTED_CLOSE = "</skquad_untrusted>"
 BROWSER_SCREENSHOT_DIR = "browser/screenshots"
 BROWSER_DEFAULT_MAX_SNAPSHOT_CHARS = 12000
+# S-375: with per-agent browser pods the gateway answers 503
+# browser_starting (with Retry-After) while the agent's pod is starting,
+# scaled to zero after idle, or blocked by a capacity limit. The tool
+# waits up to this long in total before giving up with a readable message.
+BROWSER_STARTING_ERROR = "browser_starting"
+BROWSER_STARTING_BUDGET_S = 20.0
+BROWSER_STARTING_DEFAULT_WAIT_S = 5.0
+BROWSER_STARTING_MAX_WAIT_S = 10.0
 BROWSER_DEFAULT_MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024
 
 
@@ -3619,6 +3628,10 @@ class BrowserTool:
     name = "browser"
 
     ACTIONS = ("open", "snapshot", "screenshot", "click", "type", "close")
+
+    # Injection points for tests (S-375 browser_starting retry).
+    _sleep = staticmethod(time.sleep)
+    _monotonic = staticmethod(time.monotonic)
 
     def __init__(self, policy: dict, context: BuiltinToolContext) -> None:
         self.policy = policy or {}
@@ -3705,6 +3718,16 @@ class BrowserTool:
             )
         try:
             return self._dispatch(action, args)
+        except _BrowserNotReady:
+            return ToolResult(
+                content=(
+                    f"browser {action}: the agent's browser is not ready yet. It may "
+                    "still be starting, or a capacity limit may be holding it. Try "
+                    "again in a minute; the Browser chip on the agent page shows "
+                    "its state."
+                ),
+                ok=False,
+            )
         except error.HTTPError as exc:
             return ToolResult(content=f"browser {action}: {self._http_detail(exc)}", ok=False)
         except (error.URLError, OSError) as exc:
@@ -3850,8 +3873,7 @@ class BrowserTool:
             },
         )
         timeout = int(self.policy.get("timeoutSeconds", 30))
-        with request.urlopen(req, timeout=timeout) as response:
-            raw = response.read()
+        raw = self._urlopen_waiting_for_browser(req, timeout)
         try:
             envelope = json.loads(raw.decode("utf-8"))
         except ValueError:
@@ -3870,6 +3892,34 @@ class BrowserTool:
             )
         return ToolResult(content=content, ok=True)
 
+    def _urlopen_waiting_for_browser(self, req: request.Request, timeout: int) -> bytes:
+        """POST to the gateway. A 503 browser_starting is retried after
+        its Retry-After, up to BROWSER_STARTING_BUDGET_S in total; then
+        _BrowserNotReady. Every other HTTP error is raised unchanged."""
+        deadline = self._monotonic() + BROWSER_STARTING_BUDGET_S
+        while True:
+            try:
+                with request.urlopen(req, timeout=timeout) as response:
+                    return response.read()
+            except error.HTTPError as exc:
+                if exc.code != 503:
+                    raise
+                body = b""
+                try:
+                    body = exc.read()
+                except Exception:  # noqa: BLE001 — error body is best-effort
+                    pass
+                if not _is_browser_starting(body):
+                    # Re-raise with the body still readable for _http_detail.
+                    raise error.HTTPError(
+                        exc.url, exc.code, exc.msg, exc.headers, io.BytesIO(body)
+                    ) from None
+                wait = _retry_after_seconds(exc.headers)
+                remaining = deadline - self._monotonic()
+                if remaining <= 0:
+                    raise _BrowserNotReady() from None
+                self._sleep(min(wait, remaining))
+
     def _max_snapshot_chars(self) -> int:
         try:
             value = int(self.policy.get("maxSnapshotChars", BROWSER_DEFAULT_MAX_SNAPSHOT_CHARS))
@@ -3887,6 +3937,33 @@ class BrowserTool:
         except Exception:  # noqa: BLE001 — error body is best-effort
             pass
         return f"HTTP {exc.code}" + (f" — {detail}" if detail else "")
+
+
+class _BrowserNotReady(Exception):
+    """The gateway kept answering 503 browser_starting past the budget."""
+
+
+def _is_browser_starting(body: bytes) -> bool:
+    try:
+        parsed = json.loads(body.decode("utf-8"))
+    except Exception:  # noqa: BLE001 — not a JSON envelope
+        return False
+    return isinstance(parsed, dict) and parsed.get("error") == BROWSER_STARTING_ERROR
+
+
+def _retry_after_seconds(headers) -> float:  # noqa: ANN001
+    """Retry-After in seconds, clamped to [1, BROWSER_STARTING_MAX_WAIT_S].
+    The HTTP-date form and junk fall back to the default."""
+    raw = ""
+    try:
+        raw = str(headers.get("Retry-After", "") or "").strip() if headers is not None else ""
+    except Exception:  # noqa: BLE001
+        raw = ""
+    try:
+        value = float(int(raw))
+    except ValueError:
+        value = BROWSER_STARTING_DEFAULT_WAIT_S
+    return max(1.0, min(value, BROWSER_STARTING_MAX_WAIT_S))
 
 
 def _parse_browser_payload(content: str) -> object:
@@ -4853,7 +4930,10 @@ _BUILTIN_REGISTRY: dict[str, type] = {
 # Built-ins that are listed in the platform catalog (S-232) for admin
 # visibility but instantiated elsewhere — spawn_subagent is wired by
 # skquad_runtime.subagents, so build_builtin_tools must skip it silently
-# instead of warning "unknown tool name" on every wake.
+# instead of warning "unknown tool name" on every wake. S-390: its
+# ``enabled`` flag still matters — runtime.load_builtin_surface reads it
+# (subagents.subagent_granted) and the subagents module wires the tool
+# only when it is true for this agent.
 _BUILTIN_WIRED_ELSEWHERE: frozenset[str] = frozenset({"spawn_subagent"})
 
 
@@ -4865,10 +4945,26 @@ def compose_builtin_and_plugins(builtins: list, plugins: list) -> list:
     built-in — whose policy is centrally controlled — is the one the tool
     loop dispatches to. Built-ins are prepended so they lead the schema
     list.
+
+    S-390: a loaded plugin that claims a name in ``_BUILTIN_WIRED_ELSEWHERE``
+    (``spawn_subagent``) is dropped too, whether or not that built-in is
+    enabled. The name belongs to the runtime's own SubagentPlugin, which
+    is wired only behind the per-agent grant; a foreign plugin under that
+    name would bypass the grant when it is denied and duplicate the
+    schema when it is granted. Every chat and task wake composes through
+    here, so this covers both paths.
     """
     builtin_names = {tool.name for tool in builtins}
     kept: list = []
     for plugin in plugins:
+        if getattr(plugin, "name", None) in _BUILTIN_WIRED_ELSEWHERE:
+            logger.error(
+                "builtin_tools: loaded plugin %r claims the reserved built-in name %r "
+                "— dropped; that tool is wired only by the runtime behind its grant",
+                type(plugin).__name__,
+                plugin.name,
+            )
+            continue
         if plugin.name in builtin_names:
             logger.error(
                 "builtin_tools: name collision on %r — enabled built-in wins; "

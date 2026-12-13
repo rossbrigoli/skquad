@@ -50,6 +50,8 @@ export type DashboardUsagePayload = {
   by_agent: UsageSeries[];
   providers: ProviderUsage[];
   platform?: PlatformUsage | null;
+  /** S-399: cost over the requested from/to (default: this month), same scope as the series. */
+  range?: { from: string; to: string; cost: number };
 };
 
 export type ChartMode = "tokens" | "cost";
@@ -73,8 +75,8 @@ const MONTH_SHORT = [
   "Dec",
 ];
 
-// formatDayLabel renders an ISO "YYYY-MM-DD" axis day as "DD-MMM"
-// (e.g. "2026-10-01" → "01-Oct"). Anything unparseable falls back to
+// formatDayLabel renders an ISO "YYYY-MM-DD" axis day as "D MMM"
+// (e.g. "2026-10-01" → "1 Oct"). Anything unparseable falls back to
 // the raw string so the axis never shows garbage numbers.
 export function formatDayLabel(day: string): string {
   const parts = (day ?? "").split("-");
@@ -84,29 +86,20 @@ export function formatDayLabel(day: string): string {
   if (!Number.isInteger(monthIndex) || monthIndex < 0 || monthIndex > 11 || !dd) {
     return day;
   }
-  return `${dd}-${MONTH_SHORT[monthIndex]}`;
+  // S-416: "1 Dec", as on the boards (was "01-Dec").
+  return `${Number(dd)} ${MONTH_SHORT[monthIndex]}`;
 }
 
-// Deterministic palette: series index → color, so a squad/agent keeps the
-// same color across polls and between the two histograms' legends within a
-// chart.
-export const CHART_PALETTE = [
-  "#6366f1",
-  "#f59e0b",
-  "#10b981",
-  "#ef4444",
-  "#0ea5e9",
-  "#a855f7",
-  "#14b8a6",
-  "#f97316",
-  "#84cc16",
-  "#e11d48",
-  "#8b5cf6",
-  "#22c55e",
-];
+// S-399: categorical series colours are theme tokens (--series-1..8 in
+// globals.css), a palette validated for colour-vision deficiency on both
+// the light and the dark surface; the dark steps are muted. Slots are
+// assigned in a fixed order, never cycled: past SERIES_SLOTS series, the
+// smallest fold into one grey "Other" segment.
+export const SERIES_SLOTS = 8;
+export const OTHER_COLOR = "var(--series-other)";
 
-export function paletteColor(index: number): string {
-  return CHART_PALETTE[index % CHART_PALETTE.length];
+export function seriesColor(slot: number): string {
+  return `var(--series-${(slot % SERIES_SLOTS) + 1})`;
 }
 
 export function pointValue(point: UsagePoint | undefined, mode: ChartMode): number {
@@ -119,6 +112,8 @@ export type ChartSegment = {
   color: string;
   value: number;
   offset: number;
+  /** For the "Other" segment: the folded series and their values that day. */
+  parts?: { name: string; value: number }[];
 };
 
 export type ChartColumn = {
@@ -127,12 +122,43 @@ export type ChartColumn = {
   segments: ChartSegment[];
 };
 
+export type ChartLegendEntry = {
+  name: string;
+  color: string;
+  /** The series' total over the window, shown beside its name. */
+  total: number;
+  /** For "Other": the names folded into it. */
+  members?: string[];
+};
+
 export type ChartModel = {
   columns: ChartColumn[];
   maxTotal: number;
-  legend: { name: string; color: string }[];
+  legend: ChartLegendEntry[];
   hasData: boolean;
+  /** Series with nothing in the window, so every series is accounted for. */
+  idle: string[];
+  /**
+   * S-400: every series, largest total first, with the colour it is drawn
+   * in (its own slot, the "Other" grey, or none when idle). Powers the
+   * series list beside the Cost management chart.
+   */
+  all: ChartLegendEntry[];
 };
+
+type IndexedSeries = { name: string; byDay: Map<string, UsagePoint>; total: number };
+
+// splitSeries orders the series with usage into the ones drawn in their own
+// colour and the ones folded into "Other". Drawn series keep the server's
+// order (by name), so a series keeps its colour while the set is unchanged.
+function splitSeries(active: IndexedSeries[]): { shown: IndexedSeries[]; folded: IndexedSeries[] } {
+  if (active.length <= SERIES_SLOTS) return { shown: active, folded: [] };
+  const keep = new Set([...active].sort((a, b) => b.total - a.total).slice(0, SERIES_SLOTS - 1));
+  return {
+    shown: active.filter((s) => keep.has(s)),
+    folded: active.filter((s) => !keep.has(s)),
+  };
+}
 
 // buildStackedChart folds aligned series into per-day stacked columns.
 // `days` is the server-provided axis; each series' points are expected to
@@ -140,32 +166,57 @@ export type ChartModel = {
 // string defensively so a misaligned payload degrades to zeros, not
 // wrong bars.
 export function buildStackedChart(days: string[], series: UsageSeries[], mode: ChartMode): ChartModel {
-  const legend = series.map((s, i) => ({ name: s.name || s.id, color: paletteColor(i) }));
-  const columns: ChartColumn[] = [];
-  let maxTotal = 0;
-  let hasData = false;
-
-  const byDayPerSeries = series.map((s) => {
-    const map = new Map<string, UsagePoint>();
-    for (const p of s.points ?? []) map.set(p.day, p);
-    return map;
+  const indexed: IndexedSeries[] = series.map((s) => {
+    const byDay = new Map<string, UsagePoint>();
+    for (const p of s.points ?? []) byDay.set(p.day, p);
+    const total = days.reduce((acc, day) => acc + pointValue(byDay.get(day), mode), 0);
+    return { name: s.name || s.id, byDay, total };
   });
+  const active = indexed.filter((s) => s.total > 0);
+  const idle = indexed.filter((s) => s.total <= 0).map((s) => s.name);
+  const { shown, folded } = splitSeries(active);
 
-  for (const day of days) {
-    const segments: ChartSegment[] = [];
-    let total = 0;
-    series.forEach((s, i) => {
-      const value = pointValue(byDayPerSeries[i].get(day), mode);
-      if (value <= 0) return;
-      segments.push({ name: s.name || s.id, color: legend[i].color, value, offset: total });
-      total += value;
+  const legend: ChartLegendEntry[] = shown.map((s, i) => ({ name: s.name, color: seriesColor(i), total: s.total }));
+  const otherName = `Other (${folded.length})`;
+  if (folded.length > 0) {
+    legend.push({
+      name: otherName,
+      color: OTHER_COLOR,
+      total: folded.reduce((acc, s) => acc + s.total, 0),
+      members: folded.map((s) => s.name),
     });
-    if (total > 0) hasData = true;
-    maxTotal = Math.max(maxTotal, total);
-    columns.push({ day, total, segments });
   }
 
-  return { columns, maxTotal, legend, hasData };
+  let maxTotal = 0;
+  const columns: ChartColumn[] = days.map((day) => {
+    const segments: ChartSegment[] = [];
+    let total = 0;
+    shown.forEach((s, i) => {
+      const value = pointValue(s.byDay.get(day), mode);
+      if (value <= 0) return;
+      segments.push({ name: s.name, color: legend[i].color, value, offset: total });
+      total += value;
+    });
+    const parts = folded
+      .map((s) => ({ name: s.name, value: pointValue(s.byDay.get(day), mode) }))
+      .filter((part) => part.value > 0);
+    if (parts.length > 0) {
+      const value = parts.reduce((acc, part) => acc + part.value, 0);
+      segments.push({ name: otherName, color: OTHER_COLOR, value, offset: total, parts });
+      total += value;
+    }
+    maxTotal = Math.max(maxTotal, total);
+    return { day, total, segments };
+  });
+
+  const colorOf = new Map<IndexedSeries, string>();
+  shown.forEach((s, i) => colorOf.set(s, seriesColor(i)));
+  folded.forEach((s) => colorOf.set(s, OTHER_COLOR));
+  const all = [...indexed]
+    .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name))
+    .map((s) => ({ name: s.name, color: colorOf.get(s) ?? "", total: s.total }));
+
+  return { columns, maxTotal, legend, hasData: maxTotal > 0, idle, all };
 }
 
 // providerUsageByIndex maps provider_id → usage so the dashboard can
@@ -195,7 +246,3 @@ export function costBySquad(usage: DashboardUsagePayload | null | undefined): Ma
   return totalCostMap(usage?.by_squad);
 }
 
-// costByAgent maps agent_id → total cost over the usage window (30 days).
-export function costByAgent(usage: DashboardUsagePayload | null | undefined): Map<string, number> {
-  return totalCostMap(usage?.by_agent);
-}

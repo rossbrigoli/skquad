@@ -69,17 +69,6 @@ export function providerChip(provider: DashboardProvider): { label: string; clas
     : { label: "offline", className: "chip chip-error" };
 }
 
-export function resourceChip(status: string): { label: string; className: string } {
-  const normalized = (status ?? "").toLowerCase();
-  if (normalized === "active") {
-    return { label: "active", className: "chip chip-done" };
-  }
-  if (normalized === "deprecated") {
-    return { label: "deprecated", className: "chip chip-paused" };
-  }
-  return { label: normalized || "unknown", className: "chip chip-idle" };
-}
-
 export type DashboardTotals = {
   squads: number;
   agents: number;
@@ -118,4 +107,66 @@ export function dashboardTotals(payload: DashboardPayload | null): DashboardTota
     }
   }
   return totals;
+}
+
+// ---------------------------------------------------------------------------
+// S-399: the dashboard Cost card's date range. Days are UTC calendar days,
+// the same buckets the control plane meters in.
+// ---------------------------------------------------------------------------
+
+export type CostRangePreset = "this-month" | "last-month" | "last-30" | "year" | "custom";
+
+export const COST_RANGE_PRESETS: { id: CostRangePreset; label: string }[] = [
+  { id: "this-month", label: "This month" },
+  { id: "last-month", label: "Last month" },
+  { id: "last-30", label: "Last 30 days" },
+  { id: "year", label: "Year to date" },
+  { id: "custom", label: "Custom range" },
+];
+
+const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+const utcDay = (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d));
+
+// costRangeFor turns a preset into an inclusive from/to (YYYY-MM-DD). The
+// current month runs to its last day, matching the server's default.
+export function costRangeFor(preset: Exclude<CostRangePreset, "custom">, today: Date): { from: string; to: string } {
+  const y = today.getUTCFullYear();
+  const m = today.getUTCMonth();
+  const d = today.getUTCDate();
+  switch (preset) {
+    case "last-month":
+      return { from: isoDay(utcDay(y, m - 1, 1)), to: isoDay(utcDay(y, m, 0)) };
+    case "last-30":
+      return { from: isoDay(utcDay(y, m, d - 29)), to: isoDay(utcDay(y, m, d)) };
+    case "year":
+      return { from: isoDay(utcDay(y, 0, 1)), to: isoDay(utcDay(y, m, d)) };
+    default:
+      return { from: isoDay(utcDay(y, m, 1)), to: isoDay(utcDay(y, m + 1, 0)) };
+  }
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// formatCostRange: "1–31 Dec 2026", "1 Nov – 13 Dec 2026",
+// "1 Dec 2025 – 13 Jan 2026". Unparseable input comes back as given.
+export function formatCostRange(from: string, to: string): string {
+  const parse = (s: string) => {
+    const [y, m, d] = s.split("-").map(Number);
+    return Number.isInteger(y) && m >= 1 && m <= 12 && d >= 1 ? { y, m: MONTHS[m - 1], d } : null;
+  };
+  const a = parse(from);
+  const b = parse(to);
+  if (!a || !b) return `${from} – ${to}`;
+  if (a.y !== b.y) return `${a.d} ${a.m} ${a.y} – ${b.d} ${b.m} ${b.y}`;
+  if (a.m !== b.m) return `${a.d} ${a.m} – ${b.d} ${b.m} ${b.y}`;
+  if (a.d === b.d) return `${a.d} ${a.m} ${a.y}`;
+  return `${a.d} – ${b.d} ${a.m} ${a.y}`;
+}
+
+// formatCostRangeShort is the Cost card's corner label (S-416): the range
+// without its year when both ends fall in the same year, "1 – 31 Dec".
+export function formatCostRangeShort(from: string, to: string): string {
+  const full = formatCostRange(from, to);
+  const year = from.slice(0, 4);
+  return year.length === 4 && to.startsWith(year) && full.endsWith(` ${year}`) ? full.slice(0, -5) : full;
 }

@@ -28,13 +28,32 @@ export const POLICY_DEFAULTS: RequiredPolicy = {
   max_session_minutes: 30,
 };
 
+/**
+ * S-375: hard ceilings on session lifetime. The pool is small (POOL_SIZE,
+ * default 4) and shared by every agent, so an unbounded policy value, from
+ * a misconfigured resource or a caller holding the internal token, could
+ * hold every slot indefinitely. Values above the ceiling are clamped. The
+ * ceilings equal the control plane's own bounds for these fields, so no
+ * value the CP accepts is changed; max_session_minutes is the real cap.
+ */
+export const POLICY_CEILINGS = {
+  idle_timeout_s: 86400,
+  max_session_minutes: 240,
+} as const;
+
 export function normalizePolicy(p?: BrowserPolicy | null): RequiredPolicy {
   return {
-    deny_hosts: Array.isArray(p?.deny_hosts) ? [...p!.deny_hosts] : [],
+    deny_hosts: Array.isArray(p?.deny_hosts) ? [...p.deny_hosts] : [],
     max_pages: positiveInt(p?.max_pages, POLICY_DEFAULTS.max_pages),
     max_screenshot_bytes: positiveInt(p?.max_screenshot_bytes, POLICY_DEFAULTS.max_screenshot_bytes),
-    idle_timeout_s: positiveInt(p?.idle_timeout_s, POLICY_DEFAULTS.idle_timeout_s),
-    max_session_minutes: positiveInt(p?.max_session_minutes, POLICY_DEFAULTS.max_session_minutes),
+    idle_timeout_s: Math.min(
+      positiveInt(p?.idle_timeout_s, POLICY_DEFAULTS.idle_timeout_s),
+      POLICY_CEILINGS.idle_timeout_s,
+    ),
+    max_session_minutes: Math.min(
+      positiveInt(p?.max_session_minutes, POLICY_DEFAULTS.max_session_minutes),
+      POLICY_CEILINGS.max_session_minutes,
+    ),
   };
 }
 
@@ -85,27 +104,28 @@ export function matchDenyHost(host: string, denyHosts: string[]): boolean {
 
 /** Loopback / RFC1918 / link-local / CGNAT / IPv6 ULA / unspecified. */
 export function isPrivateIp(ip: string): boolean {
-  const v = ip.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (net.isIPv6(v)) {
-    if (v === '::' || v === '::1') return true;
-    if (/^f[cd][0-9a-f]{2}:/i.test(v)) return true; // fc00::/7 ULA
-    if (/^fe[89abc][0-9a-f]:/i.test(v)) return true; // fe80::/10 link-local
-    const m = v.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
-    if (m) return isPrivateIp(m[1]);
-    return false;
-  }
-  if (net.isIPv4(v)) {
-    const parts = v.split('.').map((x) => Number(x));
-    const [a, b] = parts;
-    if (a === 0 || a === 127) return true; // unspecified + loopback
-    if (a === 10) return true; // RFC1918
-    if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
-    if (a === 192 && b === 168) return true; // RFC1918
-    if (a === 169 && b === 254) return true; // link-local (incl. cloud metadata)
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64/10
-    return false;
-  }
+  const v = ip.trim().toLowerCase().replace(/(^\[)|(\]$)/g, '');
+  if (net.isIPv6(v)) return isPrivateIpv6(v);
+  if (net.isIPv4(v)) return isPrivateIpv4(v);
   return true; // unparseable → fail closed
+}
+
+function isPrivateIpv6(v: string): boolean {
+  if (v === '::' || v === '::1') return true;
+  if (/^f[cd][0-9a-f]{2}:/i.test(v)) return true; // fc00::/7 ULA
+  if (/^fe[89abc][0-9a-f]:/i.test(v)) return true; // fe80::/10 link-local
+  const m = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(v);
+  return m ? isPrivateIp(m[1]) : false;
+}
+
+function isPrivateIpv4(v: string): boolean {
+  const [a, b] = v.split('.').map((x) => Number(x));
+  if (a === 0 || a === 127) return true; // unspecified + loopback
+  if (a === 10) return true; // RFC1918
+  if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
+  if (a === 192 && b === 168) return true; // RFC1918
+  if (a === 169 && b === 254) return true; // link-local (incl. cloud metadata)
+  return a === 100 && b >= 64 && b <= 127; // CGNAT 100.64/10
 }
 
 /**

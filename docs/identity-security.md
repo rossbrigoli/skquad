@@ -32,9 +32,11 @@
   issuer + subject. Email, email verification, and display name are profile
   data and can change without changing the user's stable identity.
 - If the token includes `email_verified=false`, authentication is rejected.
-- The API server issues a short-lived **JWT** (or session) for subsequent
-  requests. The JWT carries the user's **id** and **role(s)**.
-- The API server validates the JWT on every request (authN) and then applies
+- The web app keeps the IdP-issued ID token in its HttpOnly session cookie
+  and forwards it as a bearer through its `/proxy`; the API server does not
+  issue its own user tokens (break-glass excepted, §2.1). The token carries
+  identity (issuer + subject, email, groups); the role is read from the user row.
+- The API server validates the token on every request (authN) and then applies
   **user RBAC** (authZ).
 
 ```
@@ -73,6 +75,44 @@ group bindings misconfigured, all admins accidentally demoted).
 - **Guard order:** disabled → 404 · via Cloudflare → 403 · non-allowlisted
   source → 403 · rate-limited → 429 · bad credentials → 401.
 
+### 2.2 Development auth mode (explicit opt-in, S-361)
+
+`SKQUAD_AUTH_MODE=dev` skips login: the API server serves every human route as
+a fixed dev principal and promotes it to `platform_admin`. It exists for local
+development only, so it is opt-in and fenced:
+
+- **No default.** `SKQUAD_AUTH_MODE` must be `oidc` or `dev`; unset or unknown
+  values stop the API server at startup. The Helm chart has no default either:
+  `apiServer.authMode` is required, and `dev` also needs
+  `apiServer.devAuth.acknowledgeInsecure: true`.
+- **Loopback only.** The dev principal goes only to callers whose TCP peer is
+  `127.0.0.0/8` or `::1` (forwarding headers are never read). Others get
+  `401 dev_auth_loopback_only`. `SKQUAD_DEV_AUTH_ALLOW_REMOTE=true` (chart:
+  `apiServer.devAuth.allowRemote`) serves remote callers too and logs a WARN
+  at startup.
+- **Agent credentials are refused.** A request that presents agent
+  credentials gets `401 agent_credentials_not_accepted` on human routes, with
+  or without the remote flag. Agent credentials are the `X-Skquad-Agent-ID`
+  header, or a bearer whose hash matches an agent identity's credential hash
+  (so the runtime's credential is caught even without the header). A failed
+  lookup gives `503 credentials_check_unavailable`, never the principal.
+  Before S-361 an agent could call any human route with its own credential
+  and act as a platform admin. Agent routes keep their own auth (§4).
+- **What this does not stop.** An agent that sends no credentials at all is
+  just another caller. The loopback limit keeps agent pods out of a default
+  dev install. With the remote flag on, any pod that can reach the API,
+  agent pods included, gets platform admin by sending nothing. The
+  api-server's ingress NetworkPolicy (ADR-0021 release N+1) does not close
+  this: it leaves port 8080 open to every pod, because agents call
+  `/api/v1/agents/me/*` there. Agents have an `exec` tool, so on a dev
+  install with the remote flag every agent is effectively a platform admin.
+- **Break-glass first.** The break-glass check (§2.1) runs before the auth-mode
+  switch, so it behaves the same in dev and OIDC mode.
+
+Guard order on a human route: break-glass token → agent credential present,
+by header or by bearer hash (401) → non-loopback peer without the remote flag
+(401) → dev principal.
+
 ---
 
 ## 3. User RBAC (Layer 1 — platform admin managed)
@@ -102,7 +142,7 @@ owned by the admin API/UI.
 - `SKQUAD_OIDC_ADMIN_GROUPS` (comma-separated) lists the IdP groups that map
   to **platform_admin**. Matching is case-insensitive on both sides. Helm
   value: `apiServer.oidc.adminGroups`. With Dex + GitHub, group names are
-  org/team slugs such as `ross-private-cloud:platform`.
+  org/team slugs such as `example-org:platform`.
 - **Bootstrap-only:** the group claim decides the role when the user row is
   **INSERTed** (first login). Once the row exists, group claims never change
   the stored role — the per-request group→role reconcile that used to
@@ -210,8 +250,23 @@ Squad owner → "Create agent identity" (one-click)
     access grants, task create/assign, registry changes, metering views.
   - **Agent actions:** task start/complete, LLM calls (via gateway), memory
     writes, messages sent, resource access.
-- Each audit row: `actor_type` (user/agent), `actor_id`, `action`,
+- Each audit row: `actor_type` (user/agent/system), `actor_id`, `action`,
   `resource_type`, `resource_id`, `squad_id`, `metadata` (JSON), `timestamp`.
+- **Ids are uuids; system actors use the nil uuid (S-370).** `actor_id`,
+  `resource_id` and `squad_id` are `uuid` columns. Both stores normalise an
+  entry that would not fit instead of losing it:
+  - a non-uuid actor becomes the nil uuid, with the original in
+    `metadata.actor_label` (e.g. `budget-enforcement`, `tool-gateway`);
+  - a non-uuid resource or squad id goes to `metadata.resource_ref` /
+    `squad_ref`;
+  - an unknown actor type becomes `system`, kept as
+    `metadata.actor_type_label`;
+  - non-object metadata is wrapped as `original_metadata`.
+
+  Each rewrite logs a warning so the call site gets fixed. Before S-370
+  these inserts failed and were only logged, which silently dropped every
+  `credentials.access`, `confirmation.standing_match` and
+  `budget.chat_expired` row.
 - The audit log is **retained** even after a squad/agent is deleted.
 - The **platform admin** can query the audit log (for compliance / forensics).
 
@@ -232,8 +287,9 @@ audit_log(
 | Human authN | API server | OIDC JWT validation |
 | User RBAC | API server | Role + ownership checks |
 | Agent → provider/model | LLM gateway | Agent permission set |
-| Agent → plugin (tool/skill) | Agent runtime | Plugin loader (permissions) |
-| Agent → KB / workspace | Resource connectors | Agent permission set |
+| Agent → registry tool (rest/web/mcp/git/ssh/browser) | Tool gateway | Agent grant + ceiling + confirmation gate ([ADR-0013, tool gateway](adr/0013-tool-gateway.md), ADR-0015) |
+| Agent → built-in tool | Control plane + runtime | Per-agent built-in grant (ADR-0023) |
+| Agent → plugin (skill/tool) | Agent runtime | Plugin loader (permissions) |
 | User → agent (chat) | API server | Access grant |
 | Agent → agent (cross-squad) | Control plane / message queue | Access grant |
 | Break-glass login | API server | argon2id + Cloudflare/CIDR guard + rate limit |
@@ -248,6 +304,15 @@ Kubernetes outbox, and the operator mounts both Secrets into the agent pod once
 the CR converges. This requires the API server service account to have Secret
 write/delete access for squad namespaces. Raw token material is not written to
 the outbox.
+
+Agent bearer tokens are verified only against the stored `credential_hash`
+(base64 SHA-256, constant-time compare), in both the API server and the tool
+gateway. Since S-362, an identity without a hash never authenticates. Earlier
+versions fell back to comparing the token with `credential_ref`, which is a
+Secret reference returned in API responses rather than a secret. Legacy
+identities created before hashing must be rotated
+(`POST /api/v1/agents/{agentID}/identity/rotate`); the API server logs
+`agent identity has no credential hash` when one is used.
 
 ---
 

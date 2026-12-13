@@ -1,9 +1,9 @@
 # Implementation Plan — Layered Prompt System (S-PROMPT)
 
 - **Date:** 2026-09-27
-- **Author:** Sherlock
+- **Author:** skquad maintainers
 - **ADR:** docs/adr/0011-layered-prompt-system.md
-- **Board epic:** S-PROMPT (Kanbunny cards to be created per WP)
+- **Board epic:** S-PROMPT (task-board cards to be created per WP)
 
 ## Objective
 
@@ -169,7 +169,7 @@ Content outline of the embedded platform prompt (WP1 delivers full text):
 | `PATCH /api/v1/agents/{id}` | agent owner/admin | `system_prompt` path gains sanitize + budget + revision |
 | `GET /api/v1/agents/me/prompt` | agent credential | Composed effective prompt; `ETag: sha256`; 304 support |
 | `GET /api/v1/prompt/effective?agent_id=` | owner/admin | Preview: per-tier blocks, token counts, warnings |
-| `GET /api/v1/prompt/revisions?scope=&scope_id=` | tier-appropriate | Revision history (content included) |
+| `GET /api/v1/prompt/revisions?scope=&scope_id=` | tier-appropriate | Revision history (content included; `saved_by_display` names the saver, S-398) |
 | `POST /api/v1/prompt/validate` | any editor tier | Dry-run sanitize+budget for the draft in UI |
 
 Notes:

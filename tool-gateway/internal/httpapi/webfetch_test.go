@@ -91,8 +91,8 @@ func TestWebFetchRouteHappyPath(t *testing.T) {
 		URL         string `json:"url"`
 		Status      int    `json:"status"`
 		ContentType string `json:"contentType"`
-		BodyB64   string `json:"bodyB64"`
-		Truncated bool   `json:"truncated"`
+		BodyB64     string `json:"bodyB64"`
+		Truncated   bool   `json:"truncated"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
 	require.Equal(t, 200, out.Status)

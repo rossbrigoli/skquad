@@ -22,7 +22,7 @@ func TestS355MemoryReadReturnsRowsNewestFirstWithoutEmbeddings(t *testing.T) {
 
 	// One imported row (trusted_user) plus one task-completion row.
 	doJSON(t, handler, http.MethodPost, pathAgentsPrefix+agentID+pathMemoryImport,
-		importBody("batch-read", "Ross prefers Adelaide timezones"), http.StatusOK, &map[string]any{})
+		importBody("batch-read", "The user prefers UTC timestamps"), http.StatusOK, &map[string]any{})
 	seedMemory(t, store, agentID, squadID, "Deploy runs through ArgoCD", []float64{0.5, 0.25}, "approved")
 
 	var res struct {
@@ -40,7 +40,7 @@ func TestS355MemoryReadReturnsRowsNewestFirstWithoutEmbeddings(t *testing.T) {
 	for _, row := range res.Memories {
 		byContent[row["content"].(string)] = row
 	}
-	imported := byContent["Ross prefers Adelaide timezones"]
+	imported := byContent["The user prefers UTC timestamps"]
 	require.Equal(t, "trusted_user", imported["trust_level"])
 	require.Equal(t, "migrated", imported["provenance"])
 	require.Equal(t, "approved", imported["review_status"])

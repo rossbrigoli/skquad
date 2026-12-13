@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
 )
 
 // ErrUnavailable means the secret for a resource could not be resolved
@@ -60,11 +62,20 @@ type Client struct {
 	http    *http.Client
 }
 
-// NewClient builds a credentials client. timeout bounds each CP call.
+// NewClient builds a credentials client for cpBaseURL that attaches no
+// credential (tests against a fake CP). The gateway uses
+// NewEndpointClient with cpclient.WorkloadEndpoint; the CP's internal
+// listener refuses calls without that token. timeout bounds each CP call.
 func NewClient(cpBaseURL string, timeout time.Duration) *Client {
+	return NewEndpointClient(cpclient.Endpoint{BaseURL: cpBaseURL}, timeout)
+}
+
+// NewEndpointClient builds a credentials client for a CP endpoint
+// (cpclient.WorkloadEndpoint in the gateway).
+func NewEndpointClient(ep cpclient.Endpoint, timeout time.Duration) *Client {
 	return &Client{
-		baseURL: cpBaseURL,
-		http:    &http.Client{Timeout: timeout},
+		baseURL: ep.BaseURL,
+		http:    cpclient.NewEndpointClient(ep, timeout),
 	}
 }
 

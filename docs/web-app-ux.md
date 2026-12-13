@@ -5,9 +5,33 @@
 > As of 2026-09-26 the only UI is the v2 app in `web/` — see
 > [`UI-V2-PLAN.md`](UI-V2-PLAN.md) and
 > [`UI-REDESIGN-PROPOSAL.md`](UI-REDESIGN-PROPOSAL.md) for the current IA
-> (Dashboard · Inbox · Squads · Costs · Settings, slim breadcrumb top bar).
+> (Dashboard · Inbox · Squads · Agents · Cost Management · Audit & Metering
+> (admins) · Settings · About, slim breadcrumb top bar). Since S-397 the menu
+> is flat: Squads opens the squad cards and Agents opens the Agents directory
+> (every visible agent, grouped by squad, with search and status and squad
+> filters). Both use one card grid (348 px columns, as many per row as fit),
+> and the dashboard, squad Overview and Agents directory share one agent card.
 > Platform-admin surfaces live under **Settings** (AI Models / Resources /
 > Access); see §4.9 for the current shape.
+>
+> The dashboard (S-399) opens with four cards: Users (admins only), Squads,
+> Agents (with running and in-error counts) and Cost over a date range
+> (presets: this month, which is the default, last month, last 30 days, year
+> to date, or a custom range; the whole platform for admins). Daily usage
+> lists every squad or agent in scope: series with no usage in the window are
+> named under the chart, and past eight series the smallest fold into
+> "Other". Chart colours are the `--series-1..8` tokens, a palette checked for
+> colour-vision deficiency, muted in dark mode. Squad headings show the agent
+> count; the Resources section is gone (Settings → Resources lists them).
+>
+> Cost management (S-400) shows money to 2 decimals. The daily cost chart
+> lists every squad, agent, model or provider beside it, idle ones included.
+> For platform admins, Resource usage is a heatmap of calls per agent (rows)
+> and resource (columns), both with full names and resource types spelled
+> out. A ranked table follows: calls, agents, billing and cost. The Budget
+> tab has `$` amount fields, a user table with each user's spend against their
+> budget, and one Save for the whole tab: platform limits are written first,
+> then user budgets.
 >
 > The web app is a **SPA** (React / Next.js) — the primary interface for users.
 > It is optimised for **simplicity**: the onboarding path is a few clicks, and
@@ -97,8 +121,25 @@
   agent chat composer stay inline. Deleting a squad, agent or task asks for
   confirmation in the same kind of dialog, with a red confirm button, rather
   than the browser's pop-up.
-- **Theme:** white / light-grey surfaces with an orange accent, an
-  enterprise-oriented light theme.
+- **Theme (UI v3, S-396):** one token set in `web/src/app/globals.css`
+  drives both themes.
+  - **Dark** follows skquad.ai: navy-slate surfaces, signal orange `#fb3a14`.
+    Primary buttons use `#d9310e`, so white text passes WCAG AA.
+  - **Light** is black and white. Primary buttons are black. Orange
+    (`--accent`) marks only the brand, the active menu item, the selected tab
+    and focus.
+  - **Roles:** `--primary` fills buttons. `--selected` is the neutral fill for
+    selected segments and menu items. Status colours are never orange.
+  - **Type:** Geist and Geist Mono, vendored as woff2 under `web/src/app/fonts`
+    (SIL OFL 1.1). Mono is for numbers, code and paths only.
+  - **Radius:** `--radius-sm` 2 px (chips), `--radius-md` 4 px (controls),
+    `--radius-lg` 6 px (cards, panels), `--radius-xl` 8 px (dialogs,
+    popovers). `--radius-round` is only for dots, avatars and toggle tracks.
+  - **Controls:** 32 px tall (28 px small). Selects stay native but draw the
+    same chevron. A destructive button is outlined with red text; only the
+    confirm step in a dialog is filled red.
+  - **Design reference:** the UI v3 design canvas is linked from cards S-396
+    to S-403.
 
 ---
 
@@ -125,8 +166,34 @@ drop, and live updates remain follow-up work.
   - **Identity** — status, "Create identity" / "Rotate" (owner).
   - **Permissions** — which resources the agent may use (grant/revoke). LLM
     access is not granted here: it comes from the squad's LLM.
-  - **Metering** — tokens + cost for this agent.
+  - **Browser** (S-375, per-agent browser mode only) — the agent's dedicated
+    browser pod: Online, Starting, Asleep (scaled to zero with the agent) or
+    Error, with a fixed reason such as "browser pod limit reached". Hidden
+    when the agent has no browser grant or the platform does not run
+    per-agent browser pods. See `docs/browser-per-agent.md`.
 - **Chat** — open a 1:1 chat with the agent.
+
+UI v3 layout (S-398):
+
+- **Header:** initials, name, status, "role · squad", a Browser pill and a
+  "Working on T-n" link. No metric tiles and no month-to-date spend (cost
+  lives in Cost management).
+- **Tabs:** Chat, Routines (scheduled jobs), Workspace, Memory, Settings.
+- **Chat** takes the rest of the viewport. The composer is one box: a thin
+  context bar (last turn's tokens against the bound model's window, amber
+  above 75 %, red above 90 %), then attach, model name, thinking level and
+  Send. A sub-agent thread opens to the right of the chat; a drag handle
+  resizes it (panel ≥ 320 px, chat ≥ 380 px, width remembered per browser).
+  Task markers keep a Details button after the task is done.
+- **Settings:** a section index (General, Model, Workspace, Agent prompt,
+  Tools and access, Messages and activity, Danger zone) beside framed
+  sections. General, Model, Workspace and the prompt save together through
+  one save bar, which pins to the bottom of the view only while there are
+  unsaved changes; tools, grants and identity act immediately. The message
+  queue and recent activity are collapsibles under Messages and activity.
+- **No raw ids:** a model the viewer cannot see is named from the admin
+  model lookup or the agent's model name; prompt revisions show the saver's
+  name (`saved_by_display`), not a user id or content hash.
 
 Current implementation: users can create agents (choosing a model from the
 squad's LLM provider), create/rotate their identities, select an agent, view
@@ -202,12 +269,51 @@ classic registry list at `/settings/resources/{type}`; unknown types
 404. The Settings "Resources" tab navigates to the index instead of
 rendering an in-page panel (deep links and breadcrumbs work everywhere).
 
+**One page (UI v3, S-401):** `/settings/resources` shows every type on one
+page, replacing the category cards. The order is Tools, APIs, MCP servers,
+Git repos, SSH hosts, Knowledge bases, Skills, Project workspaces.
+- A sticky in-page index lists each type with its count, under a filter box
+  that narrows every section by name, detail and summary.
+- Each section has a heading, a one-line hint, and an Add button that opens the
+  type's own form: REST, git or ssh, or the generic registry form.
+- Rows are tables: name, one detail column (Base URL for APIs, Repositories
+  for git, Hosts for ssh, Upstream for MCP, Description otherwise),
+  "Granted to" (agent count from `?include=grants`), Billing (APIs only:
+  "Not metered", "Free" or a per-call price), a status dot, and Edit and
+  Delete for admins.
+- Types with no entries are collected at the end as compact rows: the
+  name, "None yet." plus the hint, and an Add button.
+- Tools merges built-in and registered tools: name (a Configure link to
+  `/settings/resources/tools/{toolId}`), what it does, granted to, and
+  state. The list folds to six rows behind "Show all N tools".
+- MCP servers have no Add (they are registered through the API). They show
+  how many tools await review and link to the approval page.
+- The old per-type URLs (`/settings/resources/{type}`) redirect to that
+  type's section anchor (`#res-{type}`). `/settings/resources/tools` (the
+  tile grid) and the MCP detail pages remain.
+- Members see the same page read-only.
+
 ### 4.7 Audit (admin / owner)
 - Queryable log: filter by actor, squad, action, time range.
 - Shows who did what (user + agent actions).
 
-Current implementation: the admin screen loads platform audit and metering
-summary endpoints when the current user has access.
+Current implementation (UI v3, S-402): **Audit & metering** has two tabs.
+
+- **Audit log:**
+  - **Filter row:** a search box, Squad, Agent and Resource pickers, an All / Allowed / Denied / Pending toggle, and a time preset (Last hour, 24 hours (default), 7 days, 30 days, All time).
+  - **Summary line:** the number of events loaded ("100+" when more exist), a removable chip per active filter, and Clear filters.
+  - **Table columns:**
+    - Timestamp: date over time with the zone.
+    - Who: name over "agent · squad" or the user's role. System rows recorded for an agent show that agent.
+    - What happened: a plain-language sentence, with names in medium weight and tools in mono.
+    - On: the resource name over its kind.
+    - Decision: "Allowed · standing grant", "Denied · by owner", "Awaiting owner", or "—" for a plain change.
+  - **Deleted entities:** shown as "A deleted agent" (etc.) with a copy-ID action. No ids are printed.
+  - **Detail drawer:** a row opens it on the right (Escape closes it), with the sentence, names, decision code, risk tier, action and the raw metadata behind a disclosure.
+  - **Load older events:** fetches the next page by cursor and appends it.
+  - **Data:** filtering and paging run on the control plane (`GET /audit?paged=1`, `GET /squads/{id}/audit?paged=1`). Against an older control plane, the page filters the latest 100 events in the browser and says so.
+  - **Scope:** squad owners pick one of their squads first.
+- **Resource metering:** per-resource calls and cost (platform admins), for the selected time range. Deleted resources show a label and a copy-ID action.
 
 ### 4.8 Providers (platform admin)
 - **LLM providers** — register and deprecate the providers squads choose from:
@@ -225,7 +331,26 @@ Current implementation (v2 app): the admin **Settings** page carries the
 platform-admin surfaces as tabs:
 
 - **AI Models** — LLM providers and their models (register, deprecate,
-  pricing on models).
+  pricing on models). UI v3 (S-401) lays it out as:
+  - **Top row:** the model landscape card beside the provider cards.
+  - **Model landscape:** one dot per active model. Output price per 1M runs
+    across and context window up, both on log scales. Dot area is the
+    number of agents bound to the model, and colour is the provider. Free
+    models sit in a column left of the plot. Models without a context
+    window or an output price are listed as "Not plotted". Hover or focus a
+    dot for the details.
+  - **Provider cards:** colour swatch, name, health badge with latency, API
+    family and host, a summary ("3 models · 6 agents"), and Recheck, Edit,
+    Deprecate and Delete. Health is the S-180 connection probe
+    (`POST /registry/ai-providers/test` with `provider_id`: the provider's
+    model list with its stored key, no tokens spent). It runs once per
+    active provider when the tab opens, and again on Recheck.
+  - **Models card:** one sub-header and table per provider (orphans under
+    "Unassigned"): model, context window bar, "Price per 1M · in / out",
+    supports ("Tools · Vision" or "Text only"), and "Used by" (agent names,
+    fallback bindings marked). The data comes from
+    `GET /ai-models?include=usage`.
+  - Members see the provider cards read-only, with no probe.
 - **Resources** — the registry (skills, tools, APIs, knowledge bases,
   project workspaces).
 - **Access** — **Users & access**: every user appears after their first
@@ -286,6 +411,12 @@ per-user control. Platform config (OIDC, idle timeout) is operator-level
 - **Auth:** OIDC redirect flow; store the JWT securely; attach to API calls.
 - **Real-time:** WebSocket / SSE client for board + chat updates.
 - **Charts:** a charting lib (e.g. Recharts) for metering.
+- **Large artwork (S-403):** ship it pre-sized as static WebP at display
+  width, 1x and 2x (`<img srcSet>`), not through `next/image`. The runtime
+  optimiser converts the source on first request and caches per pod, so a
+  cold pod took about 3 s for the About banner. Theme-specific artwork
+  loads only the active theme's file (the About banner reads
+  `data-theme`). Sources stay in `docs/images/logo/`.
 
 ---
 

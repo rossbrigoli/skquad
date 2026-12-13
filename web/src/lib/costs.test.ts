@@ -1,8 +1,11 @@
 // S-224 (S-203 WP2): pure logic tests for the Cost Management helpers.
 import { describe, expect, it } from "vitest";
 import {
+  budgetKnobInputs,
   budgetKnobsChanged,
+  budgetSpendRatio,
   budgetStatusLabel,
+  planBudgetSave,
   buildBudgetModel,
   knobToInput,
   parseBudgetInput,
@@ -10,6 +13,7 @@ import {
   scopeLabel,
   seriesForSource,
   type CostSummaryPayload,
+  type AdminBudgetsPayload,
   type CostBudgetStatus,
   type PlatformBudget,
 } from "./costs";
@@ -172,5 +176,61 @@ describe("display helpers", () => {
     expect(scopeLabel("all")).toContain("platform admin");
     expect(scopeLabel("personal")).toBe("your squads");
     expect(scopeLabel(undefined)).toBe("your squads");
+  });
+});
+
+describe("S-400 planBudgetSave", () => {
+  const user = (id: string, budget: number | null, mtd = 0): CostBudgetStatus => ({
+    user_id: id,
+    name: id,
+    monthly_budget_usd: budget,
+    mtd_cost: mtd,
+    remaining_usd: budget == null ? null : budget - mtd,
+    over_budget: budget != null && mtd > budget,
+  });
+  const payload: AdminBudgetsPayload = {
+    platform: { default_monthly_usd: 50, max_usd: 200, platform_monthly_limit_usd: null, platform_mtd_cost: 10 },
+    users: [user("ann", 100), user("bob", null), user("cy", 20)],
+  };
+  const knobs = budgetKnobInputs(payload.platform);
+
+  it("plans nothing when nothing changed", () => {
+    expect(planBudgetSave(payload, knobs, { ann: "100", bob: "", cy: "20" })).toEqual({
+      platformBody: {},
+      userUpdates: [],
+      errors: {},
+    });
+  });
+
+  it("collects knob and user changes in one plan", () => {
+    const plan = planBudgetSave(payload, { ...knobs, platformLimit: "1000" }, { ann: "150", bob: "30" });
+    expect(plan.platformBody).toEqual({ platform_monthly_limit_usd: 1000 });
+    expect(plan.userUpdates).toEqual([
+      { userId: "ann", value: 150 },
+      { userId: "bob", value: 30 },
+    ]);
+    expect(plan.errors).toEqual({});
+  });
+
+  it("checks user budgets against the max being saved", () => {
+    expect(planBudgetSave(payload, { ...knobs, max: "500" }, { ann: "300" }).userUpdates).toEqual([
+      { userId: "ann", value: 300 },
+    ]);
+    const lowered = planBudgetSave(payload, { ...knobs, max: "120" }, { ann: "150" });
+    expect(lowered.errors).toEqual({ "user:ann": "Above the maximum of 120.00." });
+    expect(planBudgetSave(payload, { ...knobs, max: "" }, { ann: "5000" }).errors).toEqual({});
+  });
+
+  it("reports every invalid field at once", () => {
+    const plan = planBudgetSave(payload, { ...knobs, defaultMonthly: "abc" }, { ann: "", cy: "-1" });
+    expect(Object.keys(plan.errors).sort()).toEqual(["defaultMonthly", "user:ann", "user:cy"]);
+    expect(plan.platformBody).toEqual({});
+  });
+
+  it("budgetSpendRatio caps at the budget and is null without one", () => {
+    expect(budgetSpendRatio(user("a", 100, 25))).toBe(0.25);
+    expect(budgetSpendRatio(user("a", 100, 250))).toBe(1);
+    expect(budgetSpendRatio(user("a", null, 25))).toBeNull();
+    expect(budgetSpendRatio(user("a", 0, 1))).toBe(1);
   });
 });

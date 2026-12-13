@@ -3,8 +3,9 @@ package storage
 // TG-3 (S-249): MemoryStore counterpart of migration
 // 0046_web_seed.sql. Production seeding runs in SQL; this helper gives
 // MemoryStore-based tests/dev the same idempotent state: the system
-// `web` resource plus grants to every agent while the builtin
-// web_fetch is enabled platform-wide.
+// `web` resource plus the system-web grants. Since S-390 (migration
+// 0076) an agent holds system-web iff it holds the web_fetch built-in
+// grant.
 
 import (
 	"context"
@@ -28,8 +29,11 @@ const SystemWebResourceID = "736b7175-6164-4000-8000-000000000002"
 // 300) without grants exceeding it.
 const SystemWebCeiling = `{"deny_domains": [], "deny_cidrs": [], "max_bytes": 262144, "timeout_seconds": 30, "allow_private_network": false}`
 
-// SeedSystemWeb idempotently registers the system web resource and
-// grants it to all agents when the builtin web_fetch is enabled.
+// SeedSystemWeb idempotently registers the system web resource (the
+// fixed SystemWebResourceID: MemoryStore.CreateResource would assign a
+// random id) and re-derives every agent's system-web grant from its
+// web_fetch built-in grant (S-390, ADR-0023: system-web follows web_fetch,
+// independent of the platform flag — the same rule as migration 0076).
 func (m *MemoryStore) SeedSystemWeb(_ context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -51,25 +55,11 @@ func (m *MemoryStore) SeedSystemWeb(_ context.Context) error {
 			EgressClass:    "public",
 		}
 	}
-
-	wf, err := m.GetBuiltinTool(context.Background(), domain.BuiltinToolWebFetch)
-	if err != nil || wf == nil || !wf.Enabled {
-		// Builtin web_fetch disabled platform-wide: no grants seeded.
-		return nil
-	}
+	// Reads m.builtinGrants directly: calling a locking getter here would
+	// self-deadlock (the pre-S-390 version called GetBuiltinTool).
 	for agentID := range m.agents {
-		key := permissionKey(agentID, domain.ResWeb, SystemWebResourceID)
-		if _, ok := m.permissions[key]; ok {
-			continue
-		}
-		m.permissions[key] = &domain.AgentPermission{
-			AgentID:      agentID,
-			ResourceType: domain.ResWeb,
-			ResourceID:   SystemWebResourceID,
-			GrantedBy:    SystemWebUserID,
-			CreatedAt:    time.Now().UTC(),
-			Constraints:  json.RawMessage(`{}`),
-		}
+		_, holds := m.builtinGrants[agentID][domain.BuiltinToolWebFetch]
+		m.syncSystemWebGrantLocked(agentID, holds)
 	}
 	return nil
 }

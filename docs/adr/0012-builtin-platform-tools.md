@@ -2,7 +2,7 @@
 
 - Status: Accepted (v1 contract)
 - Date: 2026-09-27
-- Deciders: Ross, Sherlock
+- Deciders: Ross
 - Related: ADR-0011 (layered prompts, fetch-at-wake), S-122 (chat tool loop)
 
 > **Amended by S-164 (2026-09-28):** the builtin universe widened to four —
@@ -22,8 +22,8 @@ are configured, so live agents have an empty tool list. Ross wants three tools a
 **first-class platform built-ins**, configurable only by the platform admin:
 
 1. `exec` — run terminal commands
-2. `web_fetch` — fetch a URL (OpenClaw-style readable extract)
-3. `web_search` — web search (OpenClaw-style)
+2. `web_fetch` — fetch a URL (readable-text extract)
+3. `web_search` — web search
 
 ## Decision
 
@@ -66,6 +66,12 @@ pattern from ADR-0011 D4):
 GET /api/v1/agents/me/tools      If-None-Match supported
   -> { "tools": [ {"name","enabled","policy"} ] }   # NEVER contains secrets
 ```
+
+> **Amended by [ADR-0023](0023-per-agent-builtin-tool-grants.md) (S-390):**
+> the view is per agent. `enabled` is the platform flag AND the agent's
+> built-in grant (`browser`: platform flag only), the body also carries
+> `agent_id`, and `POST /tools/web_search` answers 403 `tool_not_granted`
+> to an agent without the `web_search` grant.
 
 Search proxy (agent-credential auth) — the search provider API key lives ONLY
 in the control plane and never crosses to the runtime:

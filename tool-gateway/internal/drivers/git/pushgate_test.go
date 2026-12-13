@@ -33,9 +33,10 @@ func pushCmd(old, new, ref string, caps string) string {
 	return pkt(s + "\n")
 }
 
-// pushBody assembles commands + fake pack data + flush.
+// pushBody assembles a receive-pack body in wire order: commands, the
+// flush-pkt that ends the command list, then raw (unframed) pack data.
 func pushBody(cmds ...string) string {
-	return strings.Join(cmds, "") + pkt("PACKfakepackdata") + "0000"
+	return strings.Join(cmds, "") + "0000" + "PACK\x00\x00\x00\x02fakepackdata"
 }
 
 func policyWith(t *testing.T, ceiling, constraints string) *Policy {
@@ -121,10 +122,10 @@ func TestGateMalformedAndUninspectable(t *testing.T) {
 	_, _, reason = gatePushBody(strings.NewReader("not-gzip-at-all"), "gzip", pol)
 	require.Equal(t, "push_body_uninspectable", reason)
 
-	// Non-pkt-line body (legacy/odd client): no commands found, no
-	// refs to gate — upstream decides.
+	// Non-pkt-line body: the gate cannot read a command list, so it
+	// cannot check refs. S-421: refused (was: forwarded, no refs).
 	_, refs, reason := gatePushBody(strings.NewReader("fake-pack-body"), "", pol)
-	require.Equal(t, "", reason)
+	require.Equal(t, "push_body_malformed", reason)
 	require.Empty(t, refs)
 }
 
@@ -208,4 +209,121 @@ func TestDriverPushRefAllowedProxiedAndAudited(t *testing.T) {
 	require.Equal(t, body, gotBody.String(), "upstream receives the full original body")
 	require.Equal(t, []string{"refs/heads/agent/x"}, res.RefsRequested)
 	require.Equal(t, []string{"refs/heads/agent/x"}, res.RefsAdvanced)
+}
+
+// ── S-421: the parser fails closed ───────────────────────────────────────
+
+const sha64 = "2222222222222222222222222222222222222222222222222222222222222222"
+const zero64 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+func mainOnly(t *testing.T) *Policy {
+	return policyWith(t, `{"push_refs_allow":["refs/heads/agent/*"]}`, `{}`)
+}
+
+// A push from a shallow clone sends "shallow <oid>" pkts before the
+// commands. They used to end the scan with zero refs, so main got
+// through push_refs_allow.
+func TestGateShallowPushStillGated(t *testing.T) {
+	pol := mainOnly(t)
+	shallow := pkt("shallow " + sha40 + "\n")
+	body := shallow + pkt("shallow "+strings.Repeat("3", 40)+"\n") + pushBody(
+		pushCmd(sha40, sha40, "refs/heads/main", "report-status"))
+	_, _, reason := gatePushBody(strings.NewReader(body), "", pol)
+	require.Equal(t, "push_ref_denied", reason)
+
+	ok := shallow + pushBody(pushCmd(sha40, sha40, "refs/heads/agent/x", "report-status"))
+	gated, refs, reason := gatePushBody(strings.NewReader(ok), "", pol)
+	require.Equal(t, "", reason)
+	require.Equal(t, []string{"refs/heads/agent/x"}, refs)
+	got, _ := io.ReadAll(gated)
+	require.Equal(t, ok, string(got), "shallow push forwarded byte-identical")
+
+	// shallow after a command is not in the grammar.
+	_, _, reason = gatePushBody(strings.NewReader(
+		pushCmd(sha40, sha40, "refs/heads/agent/x", "")+shallow+"0000"), "", pol)
+	require.Equal(t, "push_body_malformed", reason)
+}
+
+func TestGateSignedPushRefused(t *testing.T) {
+	pol := policyWith(t, `{}`, `{}`)
+	body := pkt("push-cert\x00report-status\n") +
+		pkt("certificate version 0.1\n") +
+		pkt("pusher x <x@example.invalid> 0 +0000\n") +
+		pkt("\n") +
+		pkt(sha40+" "+sha40+" refs/heads/main\n") +
+		pkt("push-cert-end\n") + "0000"
+	_, refs, reason := gatePushBody(strings.NewReader(body), "", pol)
+	require.Equal(t, "push_cert_unsupported", reason)
+	require.Empty(t, refs)
+}
+
+func TestGateSHA256ObjectIDs(t *testing.T) {
+	pol := mainOnly(t)
+	_, _, reason := gatePushBody(strings.NewReader(pushBody(
+		pushCmd(sha64, sha64, "refs/heads/main", "object-format=sha256"))), "", pol)
+	require.Equal(t, "push_ref_denied", reason)
+
+	_, refs, reason := gatePushBody(strings.NewReader(pkt("shallow "+sha64+"\n")+pushBody(
+		pushCmd(zero64, sha64, "refs/heads/agent/x", "object-format=sha256"))), "", pol)
+	require.Equal(t, "", reason)
+	require.Equal(t, []string{"refs/heads/agent/x"}, refs)
+
+	// Mixed id lengths are not a command.
+	_, _, reason = gatePushBody(strings.NewReader(pushBody(
+		pushCmd(sha40, sha64, "refs/heads/agent/x", ""))), "", pol)
+	require.Equal(t, "push_body_malformed", reason)
+}
+
+func TestGateContentEncodings(t *testing.T) {
+	pol := mainOnly(t)
+	body := pushBody(pushCmd(sha40, sha40, "refs/heads/main", ""))
+	for _, enc := range []string{"deflate", "br", "gzip, gzip", "x-gzip", "compress"} {
+		_, _, reason := gatePushBody(strings.NewReader(body), enc, pol)
+		require.Equal(t, "push_body_uninspectable", reason, enc)
+	}
+	for _, enc := range []string{"", "identity", " Identity "} {
+		_, _, reason := gatePushBody(strings.NewReader(body), enc, pol)
+		require.Equal(t, "push_ref_denied", reason, enc)
+	}
+	var comp bytes.Buffer
+	zw := gzip.NewWriter(&comp)
+	_, _ = zw.Write([]byte(body))
+	require.NoError(t, zw.Close())
+	_, _, reason := gatePushBody(bytes.NewReader(comp.Bytes()), "GZIP", pol)
+	require.Equal(t, "push_ref_denied", reason)
+}
+
+// Anything before the flush that is not a shallow or command pkt used to
+// read as "pack begins" and end the scan early, letting later refs past.
+func TestGateRefusesUnreadableCommandLists(t *testing.T) {
+	pol := mainOnly(t)
+	main := pushCmd(sha40, sha40, "refs/heads/main", "")
+	cases := map[string]string{
+		"pkt before commands":      pkt("hello\n") + main + "0000",
+		"empty pkt":                "0004" + main + "0000",
+		"delim pkt":                "0001" + main + "0000",
+		"response-end pkt":         "0002" + main + "0000",
+		"length 3 (used to panic)": "0003" + main + "0000",
+		"bad hex header":           "zzzz" + main + "0000",
+		"no flush (EOF)":           pushCmd(sha40, sha40, "refs/heads/agent/x", ""),
+		"truncated payload":        "00ff" + sha40,
+		"pack pkt mid-list":        pushCmd(sha40, sha40, "refs/heads/agent/x", "") + pkt("PACKxx") + main + "0000",
+		"empty body":               "",
+	}
+	for name, body := range cases {
+		_, refs, reason := gatePushBody(strings.NewReader(body), "", pol)
+		require.Equal(t, "push_body_malformed", reason, name)
+		require.Empty(t, refs, name)
+	}
+}
+
+// git's remote-curl sends a flush-only body to probe auth before a large
+// chunked push. No commands means no ref moves; it must still pass.
+func TestGateFlushOnlyProbePasses(t *testing.T) {
+	pol := mainOnly(t)
+	gated, refs, reason := gatePushBody(strings.NewReader("0000"), "", pol)
+	require.Equal(t, "", reason)
+	require.Empty(t, refs)
+	got, _ := io.ReadAll(gated)
+	require.Equal(t, "0000", string(got))
 }

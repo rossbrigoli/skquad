@@ -11,6 +11,7 @@ import { useState } from "react";
 import { ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useApi } from "../lib/useApi";
+import { orText } from "../lib/format";
 import {
   deleteScheduledJob,
   jobStatus,
@@ -59,7 +60,7 @@ function JobRow({
     <div className={`inbox-row inbox-${status === "active" ? "pending" : "dead"}`}>
       <div className="inbox-main">
         <div className="inbox-subject">
-          <span className="inbox-type">{job.title || "scheduled task"}</span>
+          <span className="inbox-type">{orText(job.title, "scheduled task")}</span>
           <span className="inbox-from">{scheduleLabel(job)}</span>
           <span className="inbox-id mono">{shortId(job.id)}</span>
         </div>
@@ -108,7 +109,7 @@ export function AgentScheduledJobsPanel({ agentId }: { readonly agentId: string 
     setNote("");
     try {
       await fn();
-      setNote(`${doneLabel} ${job.title || shortId(job.id)}.`);
+      setNote(`${doneLabel} ${orText(job.title, shortId(job.id))}.`);
       jobs.refresh();
     } catch (err) {
       setNote(errNote(err, errVerb));
@@ -126,12 +127,12 @@ export function AgentScheduledJobsPanel({ agentId }: { readonly agentId: string 
     void run(job, "Deleted", "Delete", () => deleteScheduledJob(authedToken, agentId, job.id));
 
   if (jobs.error) {
-    return <p className="field-hint">Scheduled jobs unavailable: {jobs.error}</p>;
+    return <p className="field-hint">Routines unavailable: {jobs.error}</p>;
   }
   if (!jobs.loading && scheduledJobsIsEmpty(jobs.data)) {
     return (
       <p className="field-hint">
-        No scheduled jobs — this agent has not scheduled any future work with its cron tool.
+        No routines yet. This agent has not scheduled any recurring or future work with its cron tool.
       </p>
     );
   }
@@ -141,7 +142,8 @@ export function AgentScheduledJobsPanel({ agentId }: { readonly agentId: string 
       {note ? <p className="field-hint">{note}</p> : null}
       <div className="section-head">
         <h3>
-          Scheduled jobs <span className="metric-chip-sub">({jobs.data?.jobs?.length ?? 0})</span>
+          {/* S-398: the tab and its jobs are called Routines in the UI. */}
+          Routines <span className="metric-chip-sub">({jobs.data?.jobs?.length ?? 0})</span>
         </h3>
       </div>
       <div className="inbox-list">
@@ -158,8 +160,8 @@ export function AgentScheduledJobsPanel({ agentId }: { readonly agentId: string 
       </div>
       {pendingDelete ? (
         <ConfirmDialog
-          title="Delete scheduled job"
-          body={`Delete "${pendingDelete.title || shortId(pendingDelete.id)}"? The job will stop firing and cannot be recovered.`}
+          title="Delete routine"
+          body={`Delete "${orText(pendingDelete.title, shortId(pendingDelete.id))}"? The routine will stop running and cannot be recovered.`}
           confirmLabel="Delete"
           onClose={() => setPendingDelete(null)}
           onConfirm={() => {

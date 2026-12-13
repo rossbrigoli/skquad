@@ -76,7 +76,7 @@ CREATE TABLE squads (
     owner_id      uuid NOT NULL REFERENCES users(id),
     k8s_namespace text NOT NULL UNIQUE, -- squad-<id>
     status        text NOT NULL DEFAULT 'active'
-                  CHECK (status IN ('active', 'archived', 'deleted')),
+                  CHECK (status IN ('active', 'archived')),
     created_at    timestamptz NOT NULL DEFAULT now(),
     updated_at    timestamptz NOT NULL DEFAULT now()
 );
@@ -89,10 +89,10 @@ CREATE TABLE agents (
     system_prompt text NOT NULL DEFAULT '', -- optional persona for chat/tasks
     identity_id   uuid REFERENCES agent_identities(id),
     credentials_ref text,               -- K8s secret ref
-    default_provider_id uuid REFERENCES llm_providers(id),
-    default_model text NOT NULL DEFAULT '', -- LiteLLM/gateway model alias
+    ai_model_id   uuid REFERENCES ai_models(id),          -- primary model binding (ADR-0010)
+    fallback_ai_model_id uuid REFERENCES ai_models(id),   -- optional; must differ from primary
     status        text NOT NULL DEFAULT 'idle'
-                  CHECK (status IN ('idle', 'busy', 'error', 'deleted')),
+                  CHECK (status IN ('idle', 'busy', 'error', 'blocked')), -- 0066
     idle_timeout  interval NOT NULL DEFAULT '300s',
     created_at    timestamptz NOT NULL DEFAULT now(),
     updated_at    timestamptz NOT NULL DEFAULT now(),
@@ -111,7 +111,7 @@ CREATE TABLE tasks (
     title         text NOT NULL,
     description   text NOT NULL DEFAULT '',
     status        text NOT NULL DEFAULT 'todo'
-                  CHECK (status IN ('todo','in-progress','in-review','done','blocked')),
+                  CHECK (status IN ('backlog','todo','in-progress','in-review','done','blocked')),
     assignee_agent_id uuid REFERENCES agents(id) ON DELETE SET NULL,
     created_by_type text NOT NULL CHECK (created_by_type IN ('user','agent')),
     created_by_id uuid NOT NULL,        -- user id or agent id (polymorphic)
@@ -157,77 +157,79 @@ the same database transaction that moves the task to `in-review`, `done`, or
 ## 4. Resource Registry
 
 ```sql
-CREATE TABLE llm_providers (
+-- Credential holder: one base_url + api_key_ref shared by N models
+-- (renamed from llm_providers in 0011; legacy model columns dropped in 0014).
+CREATE TABLE providers (
     id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     name          text NOT NULL UNIQUE,
-    type          text NOT NULL,        -- openai | anthropic | ollama | ...
+    kind          text NOT NULL,        -- openai | anthropic | gemini | ollama | ...
     base_url      text NOT NULL,
-    api_key_ref   text,                 -- secret ref
-    default_model text NOT NULL DEFAULT '', -- default LiteLLM/gateway model alias
-    models        jsonb NOT NULL DEFAULT '[]',  -- list of model ids
-    pricing       jsonb,                -- { input_per_token, output_per_token, currency }
+    api_key_ref   text NOT NULL,        -- secret ref
+    api_key_mask  text NOT NULL DEFAULT '', -- 0019
     status        text NOT NULL DEFAULT 'active'
                   CHECK (status IN ('active', 'deprecated')),
     registered_by uuid NOT NULL REFERENCES users(id),
     created_at    timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE skills (
-    id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    name          text NOT NULL UNIQUE,
-    description   text,
-    package_ref   text NOT NULL,        -- image / repo / path
-    version       text NOT NULL DEFAULT '1',
-    status        text NOT NULL DEFAULT 'active' CHECK (status IN ('active','deprecated')),
-    registered_by uuid NOT NULL REFERENCES users(id),
-    created_at    timestamptz NOT NULL DEFAULT now()
+-- The grantable unit (ADR-0010).
+CREATE TABLE ai_models (
+    id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    provider_id         uuid NOT NULL REFERENCES providers(id) ON DELETE RESTRICT,
+    display_name        text NOT NULL,
+    model_name          text NOT NULL,   -- LiteLLM/gateway model name
+    context_window      integer NOT NULL DEFAULT 0,
+    supports_tools      boolean NOT NULL DEFAULT false,
+    supports_vision     boolean NOT NULL DEFAULT false,   -- 0031
+    pricing             jsonb NOT NULL DEFAULT '{}',      -- per-1M rates + tiering
+    long_context_threshold_tokens integer NOT NULL DEFAULT 0,
+    gateway_key_fingerprint text NOT NULL DEFAULT '',     -- 0068
+    status              text NOT NULL DEFAULT 'active'
+                        CHECK (status IN ('active','deprecated')),
+    registered_by       text NOT NULL DEFAULT '',
+    created_at          timestamptz NOT NULL DEFAULT now(),
+    updated_at          timestamptz,
+    UNIQUE (provider_id, model_name)
 );
 
-CREATE TABLE tools (
-    id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    name          text NOT NULL UNIQUE,
-    description   text,
-    schema        jsonb NOT NULL DEFAULT '{}',  -- parameter JSON schema
-    endpoint_ref  text,
-    status        text NOT NULL DEFAULT 'active' CHECK (status IN ('active','deprecated')),
-    registered_by uuid NOT NULL REFERENCES users(id),
-    created_at    timestamptz NOT NULL DEFAULT now()
+-- User -> AI model grants (grants follow people, not squads).
+CREATE TABLE user_model_grants (
+    id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    grantee_user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    ai_model_id     uuid NOT NULL REFERENCES ai_models(id) ON DELETE CASCADE,
+    granted_by      uuid NOT NULL REFERENCES users(id),
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (grantee_user_id, ai_model_id)
 );
 
-CREATE TABLE apis (
+-- Every other registry type lives in one generic table.
+CREATE TABLE registry_resources (
     id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    name          text NOT NULL UNIQUE,
-    description   text,
-    base_url      text NOT NULL,
-    auth_ref      text,
-    spec_ref      text,                 -- OpenAPI spec ref
-    status        text NOT NULL DEFAULT 'active' CHECK (status IN ('active','deprecated')),
+    type          text NOT NULL
+                  CHECK (type IN ('skill','tool','api','rest','web','mcp','git','ssh',
+                                  'knowledge_base','project_workspace')),
+    name          text NOT NULL,
+    description   text NOT NULL DEFAULT '',
+    endpoint      text NOT NULL DEFAULT '',
+    auth_ref      text NOT NULL DEFAULT '',
+    manifest      jsonb NOT NULL DEFAULT '{}',
+    endpoint_config jsonb NOT NULL DEFAULT '{}',          -- tool gateway (0045)
+    policy_ceiling  jsonb NOT NULL DEFAULT '{}',          -- 0045
+    risk_tier     text NOT NULL DEFAULT 'low'
+                  CHECK (risk_tier IN ('low','medium','high')),
+    egress_class  text NOT NULL DEFAULT 'public'
+                  CHECK (egress_class IN ('public','internal')),
+    owner_user_id uuid REFERENCES users(id),               -- resource owner (0045)
+    tools_snapshot jsonb,                                 -- MCP tool snapshot (0047)
+    tools_hash    text NOT NULL DEFAULT '',
+    tools_enumerated_at timestamptz,
+    mcp_drift_pending jsonb,                              -- MCP drift (0048)
+    mcp_drift_checked_at timestamptz,
+    status        text NOT NULL DEFAULT 'active'
+                  CHECK (status IN ('active','deprecated')),
     registered_by uuid NOT NULL REFERENCES users(id),
-    created_at    timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE TABLE knowledge_bases (
-    id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    name          text NOT NULL UNIQUE,
-    description   text,
-    vector_db_ref text NOT NULL,        -- connection secret ref
-    collection    text NOT NULL,
-    embedding_model text,
-    status        text NOT NULL DEFAULT 'active' CHECK (status IN ('active','deprecated')),
-    registered_by uuid NOT NULL REFERENCES users(id),
-    created_at    timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE TABLE project_workspaces (
-    id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    name          text NOT NULL UNIQUE,
-    description   text,
-    type          text NOT NULL CHECK (type IN ('git','jira','confluence')),
-    endpoint      text NOT NULL,
-    auth_ref      text,
-    status        text NOT NULL DEFAULT 'active' CHECK (status IN ('active','deprecated')),
-    registered_by uuid NOT NULL REFERENCES users(id),
-    created_at    timestamptz NOT NULL DEFAULT now()
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (type, name)
 );
 ```
 
@@ -242,13 +244,39 @@ CREATE TABLE agent_permissions (
     agent_id      uuid NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
     resource_type text NOT NULL
                   CHECK (resource_type IN
-                    ('llm_provider','skill','tool','api','knowledge_base','project_workspace')),
+                    ('llm_provider','skill','tool','api','rest','web','mcp','git','ssh','knowledge_base','project_workspace')),
+    constraints   jsonb NOT NULL DEFAULT '{}',   -- per-grant constraints (TG, 0045)
     resource_id   uuid NOT NULL,
     granted_by    uuid NOT NULL REFERENCES users(id),
     created_at    timestamptz NOT NULL DEFAULT now(),
     UNIQUE (agent_id, resource_type, resource_id)
 );
 CREATE INDEX idx_agent_permissions_agent ON agent_permissions(agent_id);
+
+-- Per-agent built-in tool grants (S-390, ADR-0023, migration 0076). One
+-- row per granted built-in; browser is never stored (its Web Browser
+-- resource grant governs it). No CHECK on tool_name: reads ignore unknown
+-- names, writes validate in Go. granted_by NULL = platform-applied
+-- (backfill / new-agent defaults). The system-web agent_permissions row
+-- exists iff the agent holds web_fetch here. An AFTER INSERT ON agents
+-- trigger (agents_builtin_grant_defaults) also inserts the new-agent
+-- defaults, for agents created by a pre-0076 control plane (skew shim).
+CREATE TABLE agent_builtin_grants (
+    agent_id   uuid NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    tool_name  text NOT NULL,
+    granted_by uuid NULL REFERENCES users(id) ON DELETE SET NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (agent_id, tool_name)
+);
+
+-- Constraints of a system-web grant removed together with web_fetch,
+-- restored on re-grant so an off/on toggle never widens the grant
+-- (S-390, migration 0076). At most one row per agent.
+CREATE TABLE agent_system_web_parked (
+    agent_id    uuid PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+    constraints jsonb NOT NULL,
+    parked_at   timestamptz NOT NULL DEFAULT now()
+);
 
 -- Cross-user / cross-squad access grants (owner-issued)
 CREATE TABLE access_grants (
@@ -398,6 +426,25 @@ CREATE TABLE kubernetes_outbox (
   row is gone.
 - Workers lease rows with `FOR UPDATE SKIP LOCKED`, apply idempotent Kubernetes
   writes/deletes, and record applied or failed state with retry scheduling.
+- Enqueue coalesces: a new event for an aggregate marks its older
+  pending/failed events `applied` ("coalesced: superseded…"). A delete is
+  never superseded (S-377): ids are never reused, so anything enqueued
+  after a delete is a stale upsert.
+- An upsert is applied only while its squad/agent row exists (S-377). The
+  worker checks before and after the CR write; if the row is gone it
+  applies the delete instead (counter
+  `outbox_stale_upserts_converted_total{aggregate}`). Events for one
+  aggregate can be applied out of order (two API replicas, a batch, or a
+  backlog), and server-side apply would otherwise recreate a deleted CR.
+  Only "not found" counts as gone; a lookup error fails the event for
+  retry.
+- A failed apply revives an event coalesced while in flight only when
+  its aggregate was deleted (a `delete_*` event exists), so the retry
+  applies the delete. An event superseded by a newer upsert stays
+  applied, so a stale payload is never re-applied over a newer one.
+- `DeleteSquad` locks the squad row before listing its agents, so an agent
+  created concurrently is either listed (and gets its `delete_agent`) or
+  fails its FK check.
 - Raw credential and virtual-key token values are not stored in the outbox.
 
 ---
@@ -453,8 +500,9 @@ users 1—* squads (owner)
 squads 1—1 kanban_boards
 squads 1—* agents
 agents *—1 agent_identities
-agents *—1 llm_providers (default provider)
-agents default_model —> gateway model alias
+agents *—1 ai_models (primary binding; optional fallback)
+ai_models *—1 providers
+users *—* ai_models via user_model_grants
 agents *—* {registry resources} via agent_permissions
 squads 1—* access_grants
 kanban_boards 1—* tasks
@@ -509,6 +557,6 @@ squads 1—* metering
 `metering.model` is the model the client requested; `metering.model_used` is the
 model that actually served the turn. A fallback-served turn records
 `model_used = <fallback model_name>` (verified live: failover →
-`drill-fallback-model`, restored primary → `halogen-qwen3.8-flash-next`).
+`drill-fallback-model`, restored primary → `primary-model`).
 This is the ADR-0010 Risk-3 mitigation — fallback turns are distinguishable
 from primary turns in billing.

@@ -1,7 +1,7 @@
-// S-189: jsdom behaviour tests for the admin Budget tab. Covers panel
-// loading/error states, the platform knob form (no-op save, invalid
-// input, clamped-save notice) and the per-user row editor (dirty-gated
-// Set button, platform-max rejection, successful PUT).
+// S-189 / S-400: jsdom behaviour tests for the admin Budget tab. Covers
+// the loading and error states and the single Save: dirty gating, every
+// invalid field reported at once, platform-before-users write order, the
+// clamp notice, partial failures, and the user table (labels, spend).
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -73,13 +73,17 @@ describe("AdminBudgetPanel load states", () => {
     expect(screen.getByText("Loading budgets…")).toBeInTheDocument();
   });
 
-  it("renders the platform form and user rows once loaded", async () => {
+  it("renders the platform limits and the user table once loaded", async () => {
     render(<AdminBudgetPanel token="tok" />);
-    expect(await screen.findByLabelText(/Default monthly budget/)).toHaveValue("10");
-    expect(screen.getByLabelText(/Global maximum budget/)).toHaveValue("100");
-    expect(screen.getByLabelText(/Platform-wide monthly limit/)).toHaveValue("");
-    expect(screen.getByRole("heading", { name: /User budgets/ })).toHaveTextContent("platform MTD");
-    expect(screen.getByText("Ada")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Default monthly budget")).toHaveValue("10");
+    expect(screen.getByLabelText("Maximum per user")).toHaveValue("100");
+    expect(screen.getByLabelText("Platform monthly limit")).toHaveValue("");
+    expect(screen.getByText(/Spent this month across the platform: \$42\.50/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Monthly budget for Ada")).toHaveValue("20");
+    expect(screen.getByRole("button", { name: "Save budgets" })).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("All changes saved");
+    // One Save for the tab: no per-row Set buttons.
+    expect(screen.queryByRole("button", { name: "Set" })).not.toBeInTheDocument();
   });
 
   it("shows the error notice when loading fails with no data", async () => {
@@ -89,99 +93,105 @@ describe("AdminBudgetPanel load states", () => {
   });
 });
 
-describe("PlatformBudgetForm", () => {
-  it("reports a no-op save without calling the API", async () => {
+describe("AdminBudgetPanel user table", () => {
+  it("labels users by name, email or id and shows spend against budget", async () => {
     render(<AdminBudgetPanel token="tok" />);
-    const form = await screen.findByRole("region", { name: "Platform budget settings" });
-    await userEvent.click(within(form).getByRole("button", { name: "Save platform budgets" }));
-    expect(within(form).getByText("Nothing to save — no knob changed.")).toBeInTheDocument();
-    expect(env.apiPut).not.toHaveBeenCalled();
-  });
-
-  it("rejects invalid knob input client-side", async () => {
-    render(<AdminBudgetPanel token="tok" />);
-    const form = await screen.findByRole("region", { name: "Platform budget settings" });
-    await userEvent.clear(within(form).getByLabelText(/Default monthly budget/));
-    await userEvent.type(within(form).getByLabelText(/Default monthly budget/), "abc");
-    await userEvent.click(within(form).getByRole("button", { name: "Save platform budgets" }));
-    expect(within(form).getByText(/Invalid value: must be a number/)).toBeInTheDocument();
-    expect(env.apiPut).not.toHaveBeenCalled();
-  });
-
-  it("saves changed knobs and reports clamped user budgets", async () => {
-    env.apiPut = vi.fn().mockResolvedValue({ clamped_user_budgets: 3 });
-    render(<AdminBudgetPanel token="tok" />);
-    const form = await screen.findByRole("region", { name: "Platform budget settings" });
-    await userEvent.clear(within(form).getByLabelText(/Global maximum budget/));
-    await userEvent.type(within(form).getByLabelText(/Global maximum budget/), "50");
-    await userEvent.click(within(form).getByRole("button", { name: "Save platform budgets" }));
-    await vi.waitFor(() =>
-      expect(env.apiPut).toHaveBeenCalledWith("/admin/budgets/platform", "tok", { max_usd: 50 }),
-    );
-    expect(within(form).getByText("Saved. 3 user budgets were clamped down to the new max.")).toBeInTheDocument();
-  });
-
-  it("surfaces a save failure", async () => {
-    env.apiPut = vi.fn().mockRejectedValue(new Error("server exploded"));
-    render(<AdminBudgetPanel token="tok" />);
-    const form = await screen.findByRole("region", { name: "Platform budget settings" });
-    await userEvent.clear(within(form).getByLabelText(/Global maximum budget/));
-    await userEvent.type(within(form).getByLabelText(/Global maximum budget/), "50");
-    await userEvent.click(within(form).getByRole("button", { name: "Save platform budgets" }));
-    expect(await within(form).findByText("server exploded")).toBeInTheDocument();
+    await screen.findByText("Ada");
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(3);
+    expect(within(rows[0]).getByText("ada@example.com")).toBeInTheDocument();
+    expect(rows[0]).toHaveTextContent("$5.00");
+    expect(rows[0]).toHaveTextContent("$15.00 left");
+    expect(within(rows[0]).getByRole("meter", { name: "Spend for Ada" })).toHaveAttribute("value", "25");
+    expect(rows[1]).toHaveTextContent("bob@example.com");
+    expect(rows[1]).toHaveTextContent("Over by $4.00");
+    expect(within(rows[1]).getByRole("meter")).toHaveAttribute("value", "100");
+    expect(rows[1].querySelector(".budget-spend-bar")).toHaveClass("is-over");
+    expect(rows[1].querySelector(".budget-spend-bar")).toHaveAttribute("aria-hidden", "true");
+    expect(rows[2]).toHaveTextContent("u3");
+    expect(rows[2]).toHaveTextContent("No budget");
+    expect(within(rows[2]).queryByRole("meter")).not.toBeInTheDocument();
   });
 });
 
-describe("User budget rows", () => {
-  it("labels rows via name → email → id and shows limit state", async () => {
+describe("AdminBudgetPanel single save", () => {
+  it("saves knob and user changes together, platform first", async () => {
+    const user = userEvent.setup();
+    env.apiPut = vi.fn().mockResolvedValue({ clamped_user_budgets: 0 });
     render(<AdminBudgetPanel token="tok" />);
-    const list = await screen.findByRole("region", { name: "User budgets" });
-    expect(within(list).getByText("ada@example.com")).toBeInTheDocument();
-    // Over-budget user gets the "Over by" label.
-    expect(within(list).getByText(/Over by/)).toBeInTheDocument();
-    // No-limit user row.
-    expect(within(list).getAllByText("No limit").length).toBe(1);
-    // No name → email is the label.
-    expect(within(list).getByText("bob@example.com")).toBeInTheDocument();
+    await user.type(await screen.findByLabelText("Platform monthly limit"), "500");
+    const ada = screen.getByLabelText("Monthly budget for Ada");
+    await user.clear(ada);
+    await user.type(ada, "30");
+    expect(screen.getByRole("status")).toHaveTextContent("Unsaved changes");
+    await user.click(screen.getByRole("button", { name: "Save budgets" }));
+
+    expect(env.apiPut).toHaveBeenCalledTimes(2);
+    expect(env.apiPut.mock.calls[0]).toEqual(["/admin/budgets/platform", "tok", { platform_monthly_limit_usd: 500 }]);
+    expect(env.apiPut.mock.calls[1]).toEqual(["/admin/budgets/users/u1", "tok", { monthly_budget_usd: 30 }]);
+    expect(await screen.findByText("Saved 2 changes.")).toBeInTheDocument();
   });
 
-  it("Set stays disabled until the value is dirty, then PUTs the new budget", async () => {
+  it("reports the clamp when a lower maximum brings budgets down", async () => {
     const user = userEvent.setup();
+    env.apiPut = vi.fn().mockResolvedValue({ clamped_user_budgets: 2 });
     render(<AdminBudgetPanel token="tok" />);
-    const input = await screen.findByLabelText("Monthly budget for Ada");
-    const row = input.closest(".budget-user-row") as HTMLElement;
-    expect(within(row).getByRole("button", { name: "Set" })).toBeDisabled();
-    await user.clear(input);
-    await user.type(input, "33");
-    expect(within(row).getByRole("button", { name: "Set" })).toBeEnabled();
-    await user.click(within(row).getByRole("button", { name: "Set" }));
-    await vi.waitFor(() =>
-      expect(env.apiPut).toHaveBeenCalledWith("/admin/budgets/users/u1", "tok", {
-        monthly_budget_usd: 33,
-      }),
-    );
+    const max = await screen.findByLabelText("Maximum per user");
+    await user.clear(max);
+    await user.type(max, "15");
+    await user.click(screen.getByRole("button", { name: "Save budgets" }));
+    expect(await screen.findByText("Saved 1 change. 2 user budgets were brought down to the new maximum.")).toBeInTheDocument();
   });
 
-  it("rejects values above the platform max without a request", async () => {
+  it("reports every invalid field and sends nothing", async () => {
     const user = userEvent.setup();
     render(<AdminBudgetPanel token="tok" />);
-    const input = await screen.findByLabelText("Monthly budget for Ada");
-    const row = input.closest(".budget-user-row") as HTMLElement;
-    await user.clear(input);
-    await user.type(input, "500");
-    await user.click(within(row).getByRole("button", { name: "Set" }));
-    expect(within(row).getByText(/Exceeds the platform max/)).toBeInTheDocument();
+    await user.type(await screen.findByLabelText("Default monthly budget"), "x");
+    const ada = screen.getByLabelText("Monthly budget for Ada");
+    await user.clear(ada);
+    const bob = screen.getByLabelText("Monthly budget for bob@example.com");
+    await user.clear(bob);
+    await user.type(bob, "250");
+    await user.click(screen.getByRole("button", { name: "Save budgets" }));
+
     expect(env.apiPut).not.toHaveBeenCalled();
+    expect(screen.getByRole("status")).toHaveTextContent("3 fields need attention");
+    expect(screen.getByText("Amount must be a number or left empty for no limit.")).toBeInTheDocument();
+    expect(screen.getByText("Enter an amount. Users without one follow the default budget.")).toBeInTheDocument();
+    expect(screen.getByText("Above the maximum of 100.00.")).toBeInTheDocument();
+    expect(ada).toHaveAttribute("aria-invalid", "true");
   });
 
-  it("rejects clearing a per-user budget", async () => {
+  it("keeps a failed row as typed and marks it", async () => {
     const user = userEvent.setup();
+    env.apiPut = vi.fn(async (path: string) => {
+      if (path.endsWith("/u2")) throw new Error("budget_exceeds_max");
+      return {};
+    });
     render(<AdminBudgetPanel token="tok" />);
-    const input = await screen.findByLabelText("Monthly budget for Ada");
-    const row = input.closest(".budget-user-row") as HTMLElement;
-    await user.clear(input);
-    await user.click(within(row).getByRole("button", { name: "Set" }));
-    expect(within(row).getByText(/must be a number/)).toBeInTheDocument();
-    expect(env.apiPut).not.toHaveBeenCalled();
+    const ada = await screen.findByLabelText("Monthly budget for Ada");
+    await user.clear(ada);
+    await user.type(ada, "25");
+    const bob = screen.getByLabelText("Monthly budget for bob@example.com");
+    await user.clear(bob);
+    await user.type(bob, "40");
+    await user.click(screen.getByRole("button", { name: "Save budgets" }));
+
+    expect(await screen.findByText("budget_exceeds_max")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("1 field needs attention");
+    expect(screen.getByLabelText("Monthly budget for bob@example.com")).toHaveValue("40");
+  });
+
+  it("stops before user budgets when the platform write fails", async () => {
+    const user = userEvent.setup();
+    env.apiPut = vi.fn().mockRejectedValue(new Error("boom"));
+    render(<AdminBudgetPanel token="tok" />);
+    await user.type(await screen.findByLabelText("Platform monthly limit"), "500");
+    const ada = screen.getByLabelText("Monthly budget for Ada");
+    await user.clear(ada);
+    await user.type(ada, "30");
+    await user.click(screen.getByRole("button", { name: "Save budgets" }));
+    expect(await screen.findByText("boom")).toBeInTheDocument();
+    expect(env.apiPut).toHaveBeenCalledTimes(1);
   });
 });

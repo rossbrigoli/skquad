@@ -218,14 +218,16 @@ func TestPostgresPromptRevisionRollbackWithFailedAudit(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, before.Prompt)
 
-	badEntry := NewAuditEntry("user", f.user.ID, "squad.update", "squad", "not-a-uuid", f.squad.ID, nil)
+	// Postgres rejects a NUL byte in text (22021); S-370 normalization
+	// repairs uuid problems, so this is the reliable audit failure.
+	badEntry := NewAuditEntry("user", f.user.ID, "squad.update\x00", "squad", "", f.squad.ID, nil)
 	mutated := f.squad
 	mutated.Prompt = "must not survive a failed audit write"
 	ctxBad := WithPromptRevision(WithPendingAudit(ctx, badEntry), PromptRevisionIntent{
 		Scope: domain.PromptScopeSquad, ScopeID: f.squad.ID, SavedBy: f.user.ID,
 	})
 	_, err = store.UpdateSquad(ctxBad, mutated)
-	require.Error(t, err, "audit insert with invalid uuid must fail")
+	require.Error(t, err, "audit insert with a NUL byte must fail")
 
 	after, err := store.GetSquad(ctx, f.squad.ID)
 	require.NoError(t, err)

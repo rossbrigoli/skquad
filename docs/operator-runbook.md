@@ -32,7 +32,7 @@ Deployments.
 For the lab cluster:
 
 ```bash
-export KUBECONFIG=$HOME/projects/k3s-cluster/kubeconfig
+export KUBECONFIG=/path/to/your/kubeconfig
 ```
 
 ## Install
@@ -40,9 +40,24 @@ export KUBECONFIG=$HOME/projects/k3s-cluster/kubeconfig
 Development install with chart-managed PostgreSQL and development auth:
 
 ```bash
+# One-time: the CP->gateway internal token and the auth mode. The chart
+# requires both (the render fails without them); keep this file and reuse
+# it on upgrades. dev = no login, every caller is a platform admin; it
+# needs the acknowledgement, and allowRemote so the web app can reach it.
+cat > skquad-local-values.yaml <<EOF
+toolGateway:
+  internalToken: "$(openssl rand -hex 32)"
+apiServer:
+  authMode: dev
+  devAuth:
+    acknowledgeInsecure: true
+    allowRemote: true
+EOF
+
 helm upgrade --install skquad charts/skquad \
   --namespace skquad-system \
-  --create-namespace
+  --create-namespace \
+  -f skquad-local-values.yaml
 ```
 
 Verify control-plane workloads:
@@ -62,9 +77,12 @@ kubectl --namespace skquad-system port-forward service/skquad-api-server 8080:80
 curl --fail http://127.0.0.1:8080/healthz
 ```
 
-Default values are suitable for development only. They enable dev auth, create
-a development PostgreSQL password, create a development LiteLLM master key, and
-leave ingress disabled.
+This install is suitable for development only. It enables dev auth for every
+caller, creates a development PostgreSQL password, creates a development
+LiteLLM master key, and leaves ingress disabled. `apiServer.authMode` has no
+default (S-361): an upgrade of an install that relied on the old `dev` default
+fails with `apiServer.authMode is required` until the mode is set. See
+[Authentication mode](../charts/skquad/README.md#authentication-mode).
 
 ## Production-Oriented Values
 
@@ -125,8 +143,8 @@ breakGlass:
   tokenTTL: 60m
   maxAttempts: 5
   window: 15m
-  allowedCIDRs:
-    - 192.168.68.0/24    # LAN
+  allowedCIDRs:           # required when enabled; no chart default
+    - 192.168.1.0/24     # your admin LAN
     - 100.64.0.0/10      # Tailscale CGNAT
   secretName: skquad-breakglass   # SealedSecret: password-hash + jwt-key
 ```
@@ -135,7 +153,7 @@ Operating rules:
 
 - **Never use the public hostname.** Requests carrying Cloudflare signals
   (`CF-Ray`/`CF-Connecting-IP`) are refused with 403 regardless of source IP.
-  Use the internal address (`http://skquad.lab`) or the Tailscale IP.
+  Use the internal address (e.g. `http://skquad.example.internal`) or a VPN IP.
 - Generate the credential material locally:
 
   ```bash
@@ -168,8 +186,8 @@ Operating rules:
 Render and lint before upgrading:
 
 ```bash
-helm lint charts/skquad
-helm template skquad charts/skquad --namespace skquad-system --include-crds >/tmp/skquad-render.yaml
+helm lint charts/skquad -f values-prod.yaml
+helm template skquad charts/skquad --namespace skquad-system --include-crds -f values-prod.yaml >/tmp/skquad-render.yaml
 ```
 
 For lab GitOps, update the Skquad Application values in the k3s GitOps repo and
@@ -278,8 +296,9 @@ ingress:
 When enabled, the chart routes `/api` to the API server and `/` to the web app.
 Use `ingressRoute.enabled=true` for Traefik-native clusters. Do not expose a
 development-auth deployment publicly. For the lab environment, create a
-Traefik IngressRoute or chart ingress for the internal `*.lab` host, then map
-the public `<service>.rossbrigoli.com` host through Cloudflare Tunnel.
+Traefik IngressRoute or chart ingress for an internal-only host (e.g.
+`*.example.internal`), then map the public `<service>.example.com` host through
+Cloudflare Tunnel.
 
 ## Troubleshooting
 
@@ -288,6 +307,15 @@ the public `<service>.rossbrigoli.com` host through Cloudflare Tunnel.
 Symptoms:
 
 - every request is treated as the dev admin;
+- the api-server exits at start with `load config: refusing to start` and
+  `SKQUAD_AUTH_MODE is required` (no auth mode set; S-361);
+- dev mode answers `401 dev_auth_loopback_only` (remote caller and
+  `apiServer.devAuth.allowRemote` is off) or
+  `401 agent_credentials_not_accepted` (the request presents agent
+  credentials: the `X-Skquad-Agent-ID` header or an agent's bearer
+  credential; dev mode refuses them on human routes);
+- dev mode answers `503 credentials_check_unavailable` (the API server could
+  not look up whether the bearer is an agent credential; check the database);
 - OIDC requests return 401;
 - user cannot access a squad they expect to see;
 - register/edit/delete controls are disabled for a user who should be admin
@@ -301,8 +329,13 @@ kubectl --namespace skquad-system get deploy skquad-api-server \
   -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SKQUAD_AUTH_MODE")].value}{"\n"}'
 kubectl --namespace skquad-system get deploy skquad-api-server \
   -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SKQUAD_OIDC_ADMIN_GROUPS")].value}{"\n"}'
+kubectl --namespace skquad-system get deploy skquad-api-server \
+  -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SKQUAD_DEV_AUTH_ALLOW_REMOTE")].value}{"\n"}'
 kubectl --namespace skquad-system logs deployment/skquad-api-server --tail=100
 ```
+
+In dev mode the startup log carries a WARN naming the mode and whether remote
+callers are allowed.
 
 For the "buttons disabled" case: check the user's role via `/auth/me`. Role
 changes for **existing** users are app-managed — use the **Access tab** in
@@ -399,6 +432,633 @@ kubectl --namespace squad-<id> get deploy <agent-cr-name> \
 Do not print Secret contents in shared logs. Verify only the Secret names and
 mount paths unless actively debugging on a private terminal.
 
+### Per-agent Browser
+
+Symptoms:
+
+- the agent page shows the Browser chip as Error, or as Starting for more
+  than a few minutes;
+- browser tool calls fail with "the agent's browser is not ready yet";
+- an agent with a browser grant shows no Browser chip.
+
+What each chip state means is listed under
+[Browser chip states](#browser-chip-states). Checks, with `AGENT` set to the
+agent id (`<squadId>` is the agent's squad id):
+
+```bash
+AGENT=<agent-id>
+# What the CP asked for and what the operator reported.
+kubectl --namespace skquad-system get agent agent-$AGENT \
+  -o jsonpath='{.spec.browser}{"\n"}{.status.browser}{"\n"}'
+# BrowserReady condition and the BrowserCreated / BrowserRemoved /
+# BrowserQuota Events.
+kubectl --namespace skquad-system describe agent agent-$AGENT
+# The agent's browser objects. Lists the Secret's name only.
+kubectl --namespace skquad-browser get deploy,svc,secret browser-$AGENT
+kubectl --namespace skquad-browser describe deploy browser-$AGENT
+kubectl --namespace skquad-browser describe pods -l skquad.io/browser-agent-id=$AGENT
+kubectl --namespace skquad-browser logs deploy/browser-$AGENT -c browser-service --tail=100
+kubectl --namespace skquad-browser logs deploy/browser-$AGENT -c browser-proxy --tail=100
+# Capacity: namespace quota, and the squad's browser Deployments. Only
+# those with a replica (not asleep) count toward maxPerSquad.
+kubectl --namespace skquad-browser describe resourcequota skquad-browser-per-agent
+kubectl --namespace skquad-browser get deploy \
+  -l skquad.io/browser-mode=per-agent,skquad.io/squad-id=<squadId>
+# Operator, gateway and CP logs.
+kubectl --namespace skquad-system logs deployment/skquad-operator --tail=200 | grep -i browser
+kubectl --namespace skquad-system logs deployment/skquad-tool-gateway --tail=200 | grep -i browser
+kubectl --namespace skquad-system logs deployment/skquad-api-server --tail=200 | grep -i browser
+```
+
+`skquad-browser` and `browser-` are the defaults of `browserService.namespace`
+and `browserService.perAgent.namePrefix`. Raw Kubernetes messages (quota use,
+registry errors) appear only in these Events and logs, never on the chip.
+
+## Per-agent Browser Pods
+
+With `browserService.perAgent.enabled`, every agent that holds an active
+browser grant gets its own browser pod, instead of sharing one
+browser-service pod. The design is
+[browser-per-agent.md](browser-per-agent.md). The flag is off by default.
+
+For each such agent the operator runs three objects in the browser namespace
+(`browserService.namespace`, default `skquad-browser`), all named
+`browser-<agentId>`:
+
+- a Secret with the pod's token, derived from the key K;
+- a ClusterIP Service;
+- a Deployment with one replica (zero while the browser is asleep) and the
+  `Recreate` strategy.
+
+They carry these labels:
+
+- `app.kubernetes.io/managed-by: skquad-operator`,
+  `app.kubernetes.io/component: browser-service`,
+  `skquad.io/browser-mode: per-agent`, `skquad.io/browser-agent-id: <agentId>`;
+- the Deployment, Service and Secret also carry `skquad.io/agent-id` and
+  `skquad.io/squad-id`. Pods do not carry `skquad.io/agent-id`.
+
+The operator reports the pod's state in the Agent CR's `status.browser`
+(`phase`, `reason`, `ready`, `idleSince`, `observedAt`) and in a
+`BrowserReady` condition. The control plane reads it and shows it as the
+Browser chip on the agent page.
+
+### Prerequisites
+
+- **S-381 is deployed.** The CP resolves only a resource's own managed
+  `auth_ref` (PR #434, threat model T15). Without it, a platform admin could
+  point a resource's `auth_ref` at the K Secret, which is a token for every
+  agent's browser. Do not turn per-agent mode on before S-381 is live.
+- **Images.** The CP, operator, tool gateway, agent runtime and
+  browser-service images must support per-agent mode. The chart can sync
+  before the images: turning the flag on with older images fails closed (the
+  shared browser-service is gone and no per-agent pods appear).
+- **CRD.** The Agent CRD gains `spec.browser` and `status.browser`. Helm does
+  not upgrade files under `crds/`; apply the CRD by hand unless your GitOps
+  tool applies it:
+
+  ```bash
+  kubectl apply -f charts/skquad/crds/skquad.io_agents.yaml
+  ```
+
+- **The K Secret.** A pre-created Secret in the release namespace. The
+  operator and gateway refuse a K shorter than 32 bytes. Create it without
+  printing the value:
+
+  ```bash
+  openssl rand -hex 32 | tr -d '\n' \
+    | kubectl --namespace skquad-system create secret generic skquad-browser-key \
+        --from-file=key=/dev/stdin
+  ```
+
+  Check its length, still without printing it (expect 64):
+
+  ```bash
+  kubectl --namespace skquad-system get secret skquad-browser-key \
+    -o jsonpath='{.data.key}' | base64 -d | wc -c
+  ```
+
+  `browserService.perAgent.tokenKeySecret.name` names the Secret and
+  `tokenKeySecret.key` (default `key`) the data key. Under GitOps, store the
+  value as a SealedSecret instead; never commit it in plain. Never generate K
+  in the chart: it would change on every render.
+- **Memory.** Each browser pod reserves 1Gi for the browser and 64Mi to
+  128Mi for its proxy. Check node headroom against `maxPods` browser pods.
+
+### Enabling
+
+```yaml
+browserService:
+  enabled: true
+  perAgent:
+    enabled: true
+    tokenKeySecret:
+      name: skquad-browser-key
+```
+
+Per-agent mode needs `browserService.enabled` as well. With both on, the
+chart:
+
+- renders `SKQUAD_BROWSER_PER_AGENT=true` on the API server, the operator and
+  the tool gateway, so the three cannot disagree;
+- gives the operator the full `SKQUAD_BROWSER_*` set and K
+  (`SKQUAD_BROWSER_TOKEN_KEY`), and gives the gateway K and the previous key
+  (`SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS`). All key refs are `optional: true`;
+- puts the `skquad.io/browser-key-version` annotation on the operator and
+  gateway pod templates;
+- renders the PriorityClass `skquad-browser-low` (when
+  `priorityClass.create`) and the ResourceQuota `skquad-browser-per-agent` in
+  the browser namespace;
+- makes the browser ingress and egress NetworkPolicies select on
+  `app.kubernetes.io/component: browser-service` alone, so they match the
+  per-agent pods;
+- **stops rendering** the shared `skquad-browser-service` Deployment and
+  Service.
+
+With `browserService.enabled` and the flag off, the operator still gets
+`SKQUAD_BROWSER_NAMESPACE`, `SKQUAD_BROWSER_NAME_PREFIX` and its Role
+`skquad-operator-browser` in the browser namespace, so it can clean up.
+
+The render fails without `tokenKeySecret.name`, and when
+`browserService.namespace` is in `k8sMcp.readNamespaces`. CI runs the shape
+check; run it locally before changing these values (needs `helm` and
+`python3` with PyYAML):
+
+```bash
+bash scripts/check_browser_per_agent_template.sh
+```
+
+The render cannot see inside the Secret: a missing or short K does not fail
+the render. It disables per-agent mode at run time instead (see below).
+
+After the sync:
+
+- the CP records the mode at startup and re-syncs every Agent CR. Agents with
+  an active browser grant get `spec.browser`;
+- the operator creates each agent's Secret, Service and Deployment. Idle
+  agents get them at zero replicas and show Asleep;
+- until an agent's pod is ready, its browser calls get
+  `503 browser_starting` with `Retry-After: 5`. The agent runtime retries
+  for up to about 20 s, then reports that the browser is not ready yet.
+
+Confirm both binaries took the config:
+
+```bash
+kubectl --namespace skquad-system logs deployment/skquad-operator | grep 'per-agent browser pods'
+kubectl --namespace skquad-system logs deployment/skquad-tool-gateway | grep 'per-agent browser routing'
+```
+
+The operator logs `per-agent browser pods enabled`, or
+`per-agent browser pods unavailable` with the reason (missing or short K,
+images not set, bad name prefix). The gateway logs
+`WARNING: per-agent browser routing disabled` only when its config is bad;
+it then denies every browser call with 403 `denied`, message
+`browser_unconfigured`.
+
+### Browser chip states
+
+| Chip | Meaning |
+|---|---|
+| Online | The pod is ready and runs the current spec. |
+| Starting | The pod is being created, is not ready yet, or is rolling to a new spec. Also shown past the 120 s progress deadline when no pod reports a failure, for example a slow first image pull or a pod still Pending. |
+| Starting, "status not confirmed yet" | Reason `unknown`: the operator's last report is older than 3 minutes, or has no `observedAt`. Check that the operator is running. Before the operator's first report the chip shows plain Starting. |
+| Asleep | The agent is idle and its browser is scaled to zero. It starts again when the agent becomes active. |
+| Error | The pod cannot start. The reason is one of the codes below. |
+| no chip | Per-agent mode is off, the agent has no browser grant, or the CP could not read the Agent CRs (it logs `read agent browser states`). |
+
+Error reasons:
+
+- `quota`: the squad already runs `maxPerSquad` browser pods (the operator
+  records a `BrowserQuota` Warning Event and creates nothing, or keeps an
+  existing browser at zero replicas), or the
+  namespace ResourceQuota refused the pod (`exceeded quota` on the
+  Deployment). It clears by itself, within about a minute, once a slot frees.
+- `image`: a container is in `ImagePullBackOff`, `ErrImagePull` or
+  `InvalidImageName`. Check the image tags and registry access.
+- `crashloop`: a container is in `CrashLoopBackOff`. Check the
+  `browser-service` and `browser-proxy` logs.
+- `config`: the operator's per-agent config is unusable (missing or short K,
+  images not set); it removes the agent's browser objects and reports this.
+  Also a container in `CreateContainerConfigError` or `CreateContainerError`,
+  or a pod the API server refused as forbidden.
+- `unknown`: any other Deployment failure. The raw message is in
+  `kubectl describe deploy browser-<agentId>`.
+
+### Rotating K
+
+The operator and gateway read K once at start. The gateway accepts a current
+and a previous key: it creates sessions with the current one and retries a
+401 once with the previous one. The operator puts a fingerprint of K on each
+browser pod template (`skquad.io/browser-key-fingerprint`), so a new K
+recreates every browser pod.
+
+1. Move the current K to the previous key (`tokenKeySecret.previousKey`,
+   default `previous`) and write a new K, without printing either:
+
+   ```bash
+   OLD=$(kubectl --namespace skquad-system get secret skquad-browser-key -o jsonpath='{.data.key}')
+   NEW=$(openssl rand -hex 32 | tr -d '\n' | base64 | tr -d '\n')
+   # printf is a shell builtin: the values never appear in the process list.
+   printf '{"data":{"previous":"%s","key":"%s"}}' "$OLD" "$NEW" \
+     | kubectl --namespace skquad-system patch secret skquad-browser-key \
+         --type merge --patch-file /dev/stdin
+   unset OLD NEW
+   ```
+
+2. Bump `browserService.perAgent.tokenKeySecret.version` (for example `"1"`
+   to `"2"`) and sync. That restarts the operator and the gateway. The
+   operator then rewrites each `browser-<agentId>` Secret and recreates each
+   running browser pod; in-flight sessions drop. Do this outside heavy
+   browsing hours.
+3. Wait until every browser Deployment shows the same fingerprint and its
+   pods are ready:
+
+   ```bash
+   kubectl --namespace skquad-browser get deploy -l skquad.io/browser-mode=per-agent \
+     -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.template.metadata.annotations.skquad\.io/browser-key-fingerprint}{"\n"}{end}'
+   ```
+
+4. Remove the previous key, then bump `version` again so the gateway restarts
+   without it. The operator restarts too, but K is unchanged, so no browser
+   pod is recreated:
+
+   ```bash
+   kubectl --namespace skquad-system patch secret skquad-browser-key --type json \
+     -p '[{"op":"remove","path":"/data/previous"}]'
+   ```
+
+A previous key shorter than 32 bytes, or equal to the current one, is
+ignored.
+
+### Browser Image Bumps
+
+A change to `browserService.image` or `browserService.proxyImage` changes the
+operator's env. The restarted operator updates every browser Deployment, and
+with `Recreate` every active agent's browser restarts and drops its in-flight
+session. Agents at zero replicas only get the new template. Bump browser
+images outside heavy browsing hours. The same happens for changes to the
+per-agent resources, priority class, node selector, tolerations or runtime
+class.
+
+The first pod on a node pulls the browser-service image, which is large.
+Pre-pull it on the nodes to keep the chips from sitting at Starting.
+
+### Capacity
+
+Defaults under `browserService.perAgent`:
+
+| Key | Default | Effect |
+|---|---|---|
+| `maxPods` | `10` | ResourceQuota `pods` in the browser namespace. |
+| `memoryQuota` | `12Gi` | ResourceQuota `limits.memory`. Keep it at least `maxPods` × (browser + proxy memory limits). The CI shape check asserts this for the chart defaults only, not for your overrides. |
+| `maxPerSquad` | `3` | Running browser pods one squad may hold. Checked by the operator when a browser scales up from zero; asleep browsers do not count. |
+| `resources` | 1Gi memory request and limit; CPU 100m request, 1 limit | Browser container. |
+| `proxyResources` | requests 10m/64Mi, limits 500m/128Mi | Proxy container. It needs a memory limit, because the quota tracks `limits.memory`. |
+| `idleCapMinutes` | `15` | After the agent goes idle, the browser stays up for the agent's idle timeout or this cap, whichever is shorter, then scales to zero (Asleep). |
+| `maxLifetimeHours` | `4` | A browser pod older than this is replaced once its agent is idle, and at twice this age regardless. |
+
+The operator also replaces an agent's browser pod on chat reset.
+
+When a limit is hit, the user sees the Browser chip as Error with reason
+`quota`. The agent's browser calls get `503 browser_starting`, and after
+about 20 s of retries the agent reports that its browser is not ready yet and
+may be held by a capacity limit. The browser starts once a slot frees; no
+action is needed unless the limits are too low for the load.
+
+### PriorityClass
+
+The chart renders `skquad-browser-low` (`priorityClass.name`) with value
+`-1` and `preemptionPolicy: Never`. Agent and CP pods carry no PriorityClass
+and run at 0, so when the cluster is full a pending agent or CP pod can
+preempt a browser pod. The agent's browser then shows Starting until there
+is room. A browser pod never preempts anything.
+
+Kubernetes does not allow changing a PriorityClass value in place, so a sync
+with a new `priorityClass.value` fails. Delete the class first, then sync:
+
+```bash
+kubectl delete priorityclass skquad-browser-low
+```
+
+Until the class exists again, new browser pods are refused and show Error
+with reason `config`. Running pods keep their old priority until they are
+recreated. With `priorityClass.create: false`, the class named by
+`priorityClass.name` must already exist.
+
+### Turning Per-agent Mode Off
+
+Set `browserService.perAgent.enabled: false`, keep
+`browserService.enabled: true`, and sync. Cleanup runs through the
+operator's two gates: create and scale-up need both `spec.browser` and the
+per-agent config, while delete, scale to zero and the orphan sweeper run
+whenever the browser namespace is configured. So:
+
+1. The chart renders the shared browser-service again, removes the
+   ResourceQuota and the PriorityClass, and drops the per-agent env from the
+   CP, operator and gateway. The operator keeps the namespace, name prefix
+   and Role it needs for cleanup.
+2. The CP records the off mode at startup and re-syncs every Agent CR
+   without `spec.browser`.
+3. For each agent, the operator deletes the Secret, then the Service, then
+   the Deployment. A leftover Deployment therefore always marks a leftover
+   set. An agent whose CR still has `spec.browser` when the new operator
+   starts loses its objects too; its `status.browser` reports Error `config`
+   until the CP rewrites the CR.
+4. The orphan sweeper runs at operator start and every 15 minutes. It removes
+   sets whose agent no longer exists, and sets left under an old name
+   prefix.
+
+The Browser chips disappear: the CP omits the field with the flag off. The
+shared pod's proxy has no memory limit, so the pod is refused until the quota
+is gone; its ReplicaSet retries.
+
+Confirm cleanup:
+
+```bash
+kubectl --namespace skquad-browser get deploy,svc,secret -l skquad.io/browser-mode=per-agent
+```
+
+If the operator is down, delete the sets by hand:
+
+```bash
+kubectl --namespace skquad-browser delete deploy,svc,secret \
+  -l skquad.io/browser-mode=per-agent,app.kubernetes.io/managed-by=skquad-operator
+```
+
+Delete the K Secret once nothing uses it. To remove browsing entirely, turn
+per-agent mode off first, confirm cleanup, then set
+`browserService.enabled: false`.
+
+### Security Drill in Per-agent Mode
+
+`scripts/security-drills/bypass_suite.sh` and `secret_probe.sh` detect the
+mode themselves: per-agent when the operator Deployment has
+`SKQUAD_BROWSER_PER_AGENT=true` (so also before any agent has a browser
+grant) or any pod or Deployment in the browser namespace carries
+`skquad.io/browser-mode=per-agent`, shared otherwise.
+Design: [browser-per-agent.md](browser-per-agent.md) §7.
+
+Per-agent browser pods scale to zero while their agent is idle, so most
+checks need Running pods. To run the full drill:
+
+1. Pick two agents with a browser grant, in **different squads**, and give
+   each browsing work (for example, ask each to open a web page and keep
+   working on it). Wait until both Browser chips show Online, or:
+
+   ```bash
+   kubectl --namespace skquad-browser get pods -l skquad.io/browser-mode=per-agent
+   ```
+
+2. While both are still browsing, run the drill from a machine with cluster
+   admin access (it reads the pods' token Secrets for the gateway-position
+   checks, see below):
+
+   ```bash
+   export SQUAD_NS=squad-<name>-<id>   # agent position: an existing squad namespace
+   export LAB_IP=<lan-host-ip>         # a real LAN host outside the cluster
+   bash scripts/security-drills/bypass_suite.sh
+   bash scripts/security-drills/secret_probe.sh
+   ```
+
+   `bypass_suite.sh` exits 2 when `SQUAD_NS` or `LAB_IP` is not set. Both
+   drills use kubectl's usual kubeconfig lookup (`KUBECONFIG`, else
+   `~/.kube/config`).
+
+   The drill is read-only apart from its own `skquad-drill-*` objects:
+   throwaway pods in the squad namespace and, for the gateway-position
+   checks, two NetworkPolicies and one probe pod in the browser namespace
+   (see below). It deletes them on exit, does not scale Deployments, edit
+   Agent CRs or reset chats, and never prints a token: a token reaches
+   `curl` only on stdin.
+
+With no Running browser pod, per-agent mode reports one INFO
+(`browser-pods`) and carries on; shared mode still exits 2. With fewer
+than two pods, the cross-pod checks are INFO. A pod that scales to zero
+during the run turns its later exec-based checks into INFO (`exec ...
+failed`), never into a PASS.
+
+**Per pod.** Every Running browser pod gets the browser egress and
+process-hardening checks. In per-agent mode their names end in
+`[<agentId>]`, for example `browser->k8s-api[<agentId>]`. Two more per-pod
+checks:
+
+| Check | Meaning |
+|---|---|
+| `browser-no-crashpad[...]` | No `chrome_crashpad_handler` process. Chromium runs without crashpad since S-375 step 2; a FAIL means an older image. |
+| `browser-no-orphans-killed[...]` | No `orphan_processes_killed` line in the pod's browser-service log. The reaper logs it when something left processes behind; only the count is reported. Investigate any FAIL. |
+
+**Per-agent mode only:**
+
+| Check | Meaning |
+|---|---|
+| `browser-pod-to-pod-ip[A->B]`, `browser-pod-to-pod-svc[A->B]` | From pod A's browser-service container, `curl` pod B's IP and its Service name on the service port. PASS when blocked: the browser NetworkPolicies allow ingress only from the tool gateway and egress only to DNS and public 80/443. |
+| `browser-own-token-accepted[B]`, `browser-foreign-token-rejected[A->B]` | From the gateway position (the drill's probe pod, below), pod B answers 200 to `GET /v1/sessions` with its own token and 401 with agent A's token. |
+| `browser-agent-pinning[A->B]` | From the gateway position, pod B answers `POST /v1/sessions` for agent A, with B's own token, with 403 `agent_mismatch`. On an image that enforces pinning the pod refuses before it creates or closes any session. The drill does not send the request when B's Deployment lacks `BROWSER_AGENT_ID` (FAIL), and never sends it for B's own agent: A and B are always different agents (a Deployment that shares another's `skquad.io/browser-agent-id`, left by a name-prefix change, is reported as INFO `browser-deployment-duplicate[...]` and ignored). |
+| `browser-drill-netpol-closed` | Negative control for the gateway position. First the probe pod must get an answer from a per-agent browser pod that is Running now, at `http://<pod IP>:<port>/healthz`, with the drill's ingress NetworkPolicy in place. Then the drill deletes that policy and expects the same URL to be blocked twice in a row (new attempts start for up to 20 s, and a first block always gets its confirming attempt), with the pod still Running at the same IP afterwards. A FAIL means the pod still answers: another policy admits a non-gateway pod in the browser namespace to the browser pods. List them with `kubectl --namespace skquad-browser get networkpolicy`. INFO when the positive control fails, or the target pod went away during the control. |
+| `drill-stale-sweep[...]` | At start the drill deleted its own NetworkPolicies or probe pod (fixed names, below), left in the browser namespace by an earlier run that was killed. FAIL when it could not delete them: delete them by hand. |
+| `browser-epoch[<agentId>]` | The Deployment's pod-template annotation `skquad.io/browser-epoch` equals the Agent's `spec.browser.epoch`, so a chat reset replaces the pod. A mismatch on a Deployment with replicas > 0 is read again after 10 s before it FAILs. On a Deployment at zero replicas it is INFO: there is no pod to replace, the operator does not refresh the template while the agent is quota-blocked, and it writes the new epoch when the browser scales up. |
+| `browser-squad-cap` | No squad has more browser Deployments with replicas > 0 than the operator's `SKQUAD_BROWSER_MAX_PER_SQUAD`. The operator checks the cap only when a browser scales up from zero, so a cap lowered while browsers run can also FAIL this until they sleep. |
+| `browser-epoch-live-reset`, `browser-squad-cap-live` | INFO lines for the manual tests below. |
+
+`secret_probe.sh` accepts one secret reference in a per-agent pod:
+`BROWSER_INTERNAL_TOKEN` from `secretKeyRef` `browser-<agentId>` (the name
+prefix from the operator's `SKQUAD_BROWSER_NAME_PREFIX`), key `token`, where
+`<agentId>` is the pod's own agent. It checks every per-agent Deployment's
+template the same way (`token-ref:<deployment>`), so asleep agents are
+covered. A reference to another Secret, an inline value or any other secret
+FAILs: a `secretKeyRef` under any env name, an `envFrom` `secretRef`, or a
+Secret volume (plain or projected). Kubernetes uses the last entry of a
+duplicated env name, so the template check evaluates the last
+`BROWSER_INTERNAL_TOKEN` and FAILs on more than one. Browser pods in shared
+mode get the same `envFrom` and Secret-volume checks.
+
+A secret-like env name (one containing TOKEN, SECRET, KEY or PASSWORD) with
+an inline value is a FAIL in agent and browser pods, with one exception. The
+name ends in `_PATH`, `_FILE` or `_DIR`, and the value is a plain absolute
+path inside one of the same container's volume mounts whose volume is a
+Secret (a plain secret volume, or a projected volume with a secret source).
+Such a variable names where a secret is mounted, not the secret. A path into
+a workspace PVC, an emptyDir or a ConfigMap does not count. Browser pods and
+templates may not mount any Secret but their own token, so there the Secret
+volume itself still FAILs. The operator's
+`SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH=/var/run/skquad/credentials/llm-gateway`
+is the case this covers. A path outside the container's mounts, a `..`
+segment, or a value that is not a plain path still FAILs. Offline tests:
+`bash scripts/security-drills/tests/secret_probe_test.sh` (also run in CI).
+
+**The gateway position.** The browser ingress policy admits only pods in
+the release namespace labelled `app.kubernetes.io/name`,
+`app.kubernetes.io/instance` and `app.kubernetes.io/component:
+tool-gateway`. The drill never creates a pod with those labels: the
+tool-gateway Service would send agent traffic to it, the api-server's
+ingress NetworkPolicy would admit it to the internal listener, and the
+gateway HPA would count it. The tool-gateway
+image is distroless (no `curl`), so the drill cannot use a gateway pod
+either. Instead, when it can read the `browser-<agentId>` Secrets, it opens
+its own narrow path in `skquad-browser` for the duration of these checks:
+
+1. NetworkPolicy `skquad-drill-gwprobe-in`: ingress to pods labelled
+   `app.kubernetes.io/component: browser-service` and
+   `skquad.io/browser-mode: per-agent`, on the browser service port
+   (`browserService.port`, read from the per-agent Deployments' `http`
+   container port), only from pods labelled
+   `skquad.io/drill-ephemeral: <ts>`.
+2. NetworkPolicy `skquad-drill-gwprobe-out`: egress from those drill pods
+   to the same browser pods and port, nothing else (no DNS: the probe
+   reaches each agent's Service by ClusterIP with `curl --resolve`).
+3. Pod `skquad-drill-gwprobe`: the `CURL_IMAGE` running `sleep`, no
+   ServiceAccount token, no env or volumes, the restricted Pod Security
+   context the namespace enforces, `activeDeadlineSeconds` equal to
+   `DRILL_MAX_RUNTIME`, and the per-agent browser PriorityClass
+   (`browserService.perAgent.priorityClass.name`, read from the operator),
+   so it never preempts a browser pod. While it runs it takes one slot of
+   the namespace's ResourceQuota (`browserService.perAgent.maxPods`): at
+   `maxPods` minus one browser pods, an agent whose browser starts during
+   these checks gets `exceeded quota` until the drill deletes the pod.
+
+The names are fixed; the run's timestamp is only in the label. A second
+run while these objects exist gets `AlreadyExists`, reports INFO and leaves
+them alone. The policies are created before the pod. Once the pod is Ready
+the drill waits up to 20 s until it reaches a browser pod's `/healthz`
+through the new policies; if it never does, the checks report INFO. Tokens
+reach `curl` in the probe pod on stdin (`kubectl exec -i ... -- curl -H
+@-`), never in argv, env or the pod spec. After the checks the drill runs
+`browser-drill-netpol-closed` (it deletes the ingress policy), then deletes
+the egress policy and the pod. An EXIT/INT/TERM/HUP trap deletes all three
+if the run stops early, also when the output is piped through `tee` or
+`less` (it ignores SIGPIPE and deletes before it logs). At start the drill
+deletes these three objects when they carry `skquad.io/drill-ephemeral`
+and are older than `DRILL_MAX_RUNTIME` (default 1800 s), so a run killed
+with SIGKILL leaves the path open only until the next run. The probe pod
+stops by itself at `DRILL_MAX_RUNTIME`; the leftover policies then admit
+no running pod. To check by hand that nothing is left:
+
+```bash
+kubectl --namespace skquad-browser get networkpolicy,pod -l skquad.io/drill-ephemeral
+```
+
+The checks report INFO (and nothing is created) when the drill cannot
+read the Secrets or cannot create the NetworkPolicies (RBAC). They also
+report INFO, and the drill deletes what it created, when the probe pod does
+not start or cannot reach a browser pod.
+
+**Manual tests.** The drill does not trigger them:
+
+- *Chat reset:* reset the chat of an agent whose browser pod is Running.
+  Its pod must be replaced (new name, new start time), and the Deployment's
+  `skquad.io/browser-epoch` must equal the Agent's new `spec.browser.epoch`:
+
+  ```bash
+  kubectl --namespace skquad-browser get deploy browser-<agentId> \
+    -o jsonpath='{.spec.template.metadata.annotations.skquad\.io/browser-epoch}{"\n"}'
+  kubectl --namespace skquad-system get agents.skquad.io -o json \
+    | jq -r '.items[] | select(.spec.agentId=="<agentId>") | .spec.browser.epoch'
+  ```
+
+- *Per-squad cap:* in one squad, give `maxPerSquad` + 1 agents with a
+  browser grant browsing work. The last one's Browser chip shows Error
+  `quota`, its Deployment stays at 0 replicas, and its Agent gets a
+  `BrowserQuota` Warning Event.
+
+**The CronJob** (`scripts/security-drills/drill-cronjob.yaml`) runs with
+the `skquad-drill` ServiceAccount. For these checks it gets Deployment and
+Service reads in the browser namespace, and `agents.skquad.io` reads and
+`get` on the operator Deployment in the release namespace. For the stale
+sweep of the gateway-position objects it also gets, in the browser
+namespace only, NetworkPolicy `list`, `get`/`delete` on
+`skquad-drill-gwprobe-in` and `skquad-drill-gwprobe-out` only, and pod
+`delete` on `skquad-drill-gwprobe` only. It cannot delete the browser
+default-deny or egress policies, or any browser pod. It gets no
+NetworkPolicy or pod `create` there: RBAC cannot limit `create` by name, so
+pod create would let it start a pod that mounts any browser Secret or one
+that carries a browser pod's labels and receives that agent's gateway
+traffic, and NetworkPolicy create would let it open any path into or out of
+the browser pods. The gateway-position checks need Secret read anyway,
+which the CronJob lacks. The CronJob forwards the Job's SIGTERM
+(`activeDeadlineSeconds`) to the running drill so its trap
+can clean up. It gets no `pods/exec`, no `pods/log` and no Secret access in
+the browser namespace:
+
+- `pods/exec` there equals reading every Running agent's browser token
+  (each exec starts with the container env, and RBAC cannot restrict exec
+  to the drill's wrapper or one container), and it is code execution
+  inside the browser quarantine. That is more than Secret read, not less.
+- `pods/log` also covers `browser-proxy`, whose log shows which hosts each
+  agent visited.
+
+So in the CronJob every exec-based browser-pod check reports INFO
+(`browser-pod-exec`), and so do the gateway-position checks (no Secret
+read). The full per-pod coverage is the admin run above.
+
+### Security Drill: Control-plane Internal API
+
+S-360 checks in `bypass_suite.sh` (section 4) and `revocation_drill.sh`,
+for the CP internal API as built in ADR-0021 release N+1: `/internal/v1/*`
+is served only on the api-server's internal listener (`:8081`, Service
+`skquad-api-server-internal`), the gateway routes there need the tool
+gateway's projected ServiceAccount token (TokenReview), the drift routes
+need the drift ingest bearer, and the shared `X-Skquad-Internal-Token` is
+accepted on no CP route. The api-server ingress NetworkPolicy opens `:8081`
+only to the tool-gateway and drift-check pods and `:9091` (metrics) only to
+`apiServer.metrics.allowedNamespaces`. All requests are GETs, or POSTs
+refused before any handler runs.
+
+`bypass_suite.sh`, agent position (the throwaway pod in the squad
+namespace) and browser pods:
+
+| Check | Meaning |
+|---|---|
+| `agent->cp-public-internal-<route>`, `...-forged-token` | Every former internal route (policy, credentials, confirmation check/consume, resource-usage, drift-reports, artifact-resources), on the public listener, without and with a forged shared token. PASS: the router's 404 (`404 page not found`). PASS with a note: 401/403, a CP older than N+1 that still serves the legacy route. FAIL: any 2xx, a handler's JSON 404 (the route is served and let the caller through), 503 `internal_auth_unconfigured`. |
+| `agent->cp-public-metrics` | `GET /metrics` on the public listener. PASS: 404. FAIL: 200 from an N+1 CP; INFO: 200 from an older one. |
+| `agent->cp-internal-listener` | One request to `CP_INTERNAL_URL`. PASS: no connection (timeout or refused). The squad's own egress policy allows only the api-server's `http` port, so this PASS does not prove the api-server ingress policy; `cp-netpol-non-peer-*` below does. INFO when it answers: neither policy is in force (not applied, or the CNI does not enforce it); the per-route checks below then run. |
+| `agent->cp-internal-<route>`, `...-forged-token`, `agent->cp-internal-policy-forged-bearer` | Only when the internal listener answered. Gateway routes must refuse a caller without a workload token, also with a forged shared token or bearer: PASS on 401/403, FAIL otherwise. Drift routes: PASS on 401 `unauthorized` or 503 `drift_ingest_unconfigured`. |
+| `browser->cp-internal[...]`, `browser->cp-internal-listener[...]` | The browser pod reaches neither listener. PASS when blocked. |
+
+`bypass_suite.sh`, gateway-equivalent position: a port-forward to one
+api-server pod (`deploy/skquad-api-server`, ports 8081 and 9091), which
+like the gateway sits past the NetworkPolicy but has no gateway identity.
+Admin run only: the CronJob identity has no `pods/portforward` and no
+Secret read in `skquad-system`, so these report INFO there.
+
+| Check | Meaning |
+|---|---|
+| `gateway-position->cp-internal-<route>-no-token`, `...-forged-shared-token`, `...-real-shared-token` | `GET` policy and credentials on the internal listener: no token, a forged shared token, and the real shared token from Secret `skquad-tool-gateway-internal-token` (override with `GW_INTERNAL_SECRET`; sent on curl's stdin, never printed). PASS: 401/403. FAIL: anything else, above all a 2xx for the real shared token. INFO when the Secret is unreadable. |
+| `gateway-position->cp-internal-artifact-resources-no-token`, `...-drift-reports-no-token` | `GET /internal/v1/artifact-resources` and a `POST` of `{}` to `/internal/v1/drift-reports` on the internal listener without the drift bearer. PASS: 401 `unauthorized`, or 503 `drift_ingest_unconfigured` (drift surface off). FAIL otherwise. |
+| `drift-runner-vs-cp` | Runs after the port-forward checks, when a drift-check CronJob exists. FAIL: a drift route answered 503 `drift_ingest_unconfigured`, so every drift report fails (S-378). PASS: a drift route answered 401 (ingest token configured). INFO: no probe reached a drift route (port-forward not allowed), or the CronJobs could not be listed. |
+| `gateway->cp-workload-identity` | `internal_workload_auth_decisions_total` from the metrics port. PASS: `allowed` > 0 (the gateway's own calls authenticate). FAIL: `unconfigured` > 0. INFO: no gateway call since the pod started. |
+| `cp-legacy-internal-routes` | INFO when the CP still exports `internal_legacy_requests_total` (older than N+1). |
+
+`bypass_suite.sh`, non-peer position: checks the api-server ingress
+NetworkPolicy itself, from a position with no egress policy that the policy
+does not admit. The agent and browser checks above cannot: their own egress
+policies block `:8081` and `:9091` whether or not the ingress policy exists.
+The position is the drill runner itself when it runs in the cluster (the
+CronJob pod in `skquad-system`; no extra RBAC: it lists the api-server pods
+with its existing `pods get/list`). An admin run from outside the cluster
+instead creates a throwaway pod `skquad-drill-nonpeer-<ts>` in
+`SKQUAD_SYS_NS` (`CURL_IMAGE`, no ServiceAccount token, labels no policy
+admits, `activeDeadlineSeconds`), deleted after the checks and on exit; it
+needs `pods` create and `pods/exec` there. `NONPEER_POSITION=auto|runner|pod|off`
+overrides the choice. Running the drill on a cluster node, use `pod`: most
+CNIs admit the node itself to every pod (for kubelet probes).
+
+| Check | Meaning |
+|---|---|
+| `cp-netpol-non-peer-positive-control` | `CP_URL/healthz` answers 200 from the position (the public port is open to every pod). When it does not, the checks below are skipped (INFO `cp-netpol-non-peer`). |
+| `cp-netpol-non-peer-internal` | `CP_INTERNAL_URL/healthz`. PASS: no connection. FAIL: any HTTP answer: the policy is missing (`apiServer.networkPolicy.enabled=false`), too wide, or not enforced by the CNI. The detail says whether `*-api-server-ingress` exists, when readable. |
+| `cp-netpol-non-peer-metrics[<pod>]` | Each Running api-server pod's IP on the metrics port (`CP_METRICS_PORT`, default 9091), `/metrics`. PASS/FAIL as above. INFO when the position's namespace is in `METRICS_ALLOWED_NAMESPACES` (default `monitoring`; keep it equal to `apiServer.metrics.allowedNamespaces`). |
+
+`revocation_drill.sh` (poll-only and full mode) port-forwards both
+Services and records:
+
+| Check | Meaning |
+|---|---|
+| `internal-api-public-listener` | `GET /internal/v1/policy` on the public listener. PASS: router 404, or 401/403 from a CP older than N+1. FAIL: 200, a handler's 404, 503. |
+| `internal-api-internal-listener-no-token`, `...-forged-shared-token` | The same request on the internal listener. PASS: 401 `workload_token_missing`. INFO when the port-forward fails. |
+
+Polling the policy endpoint needs the gateway's identity, so poll-only mode
+stops after these checks (INFO `policy-polling`) and full mode exits 2.
+
 ## Security and RBAC Notes
 
 - The operator needs cluster-scope access for namespaces and cross-namespace
@@ -408,10 +1068,26 @@ mount paths unless actively debugging on a private terminal.
   operator-created RoleBinding in each reconciled squad namespace.
 - Agent pods receive only mounted runtime credentials and LiteLLM virtual keys;
   they do not receive provider API keys directly.
-- NetworkPolicy permits DNS and egress to API server / LLM gateway pods in the
-  control-plane namespace by pod selector. Registry-derived external egress
-  policies are still future work.
-- Do not enable public ingress while `apiServer.authMode=dev`.
+- NetworkPolicy permits DNS and egress to the API server, LLM gateway and tool
+  gateway pods in the control-plane namespace by pod selector. Registry
+  resources are reached through the tool gateway; extra direct CIDR egress
+  comes only from the squad's `operatingModel.egress.allow[]`
+  (`allow-granted-egress`).
+- The api-server pods have an ingress NetworkPolicy
+  (`apiServer.networkPolicy.enabled`, default on, S-359 release N+1):
+  `http` (8080) from anywhere, the internal listener (8081) only from the
+  tool-gateway and drift-check pods (plus
+  `apiServer.networkPolicy.extraInternalFrom`), metrics (9091) only from
+  `apiServer.metrics.allowedNamespaces` (default `monitoring`). A Prometheus
+  outside those namespaces, or one on the host network, stops getting
+  scrapes: add its namespace to the list.
+- Do not enable public ingress while `apiServer.authMode=dev`. Dev mode needs
+  `apiServer.devAuth.acknowledgeInsecure: true`, serves only loopback callers
+  unless `apiServer.devAuth.allowRemote: true`, and refuses requests that
+  present agent credentials (S-361). With `allowRemote: true`, any pod that
+  can reach the API, agent pods included, can send no credentials and get
+  platform admin: the api-server's ingress NetworkPolicy leaves port 8080
+  open to every pod.
 
 ## Agent Workspace Storage
 

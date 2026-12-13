@@ -40,6 +40,74 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- printf "%s-api-server" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
+{{- /* S-359 (ADR-0021 release N): ClusterIP Service fronting the api-server's
+     internal listener (:8081). */ -}}
+{{- define "skquad.apiServerInternalName" -}}
+{{- printf "%s-internal" (include "skquad.apiServerName" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- /* S-359: the audience internal callers' projected ServiceAccount tokens
+     carry and the CP passes to TokenReview. Unique per install; the
+     kube-apiserver does not accept it, so the token is useless against
+     the Kubernetes API. */ -}}
+{{- define "skquad.internalAudience" -}}
+{{- $aud := .Values.apiServer.internalApi.audience | default (printf "%s.%s.svc/internal" (include "skquad.apiServerName" .) .Release.Namespace) -}}
+{{- if has (lower (trimSuffix "/" $aud)) (list "https://kubernetes.default.svc" "https://kubernetes.default.svc.cluster.local" "kubernetes.default.svc" "kubernetes.default.svc.cluster.local" "k3s" "rke2") -}}
+{{- fail (printf "apiServer.internalApi.audience %q is a kube-apiserver audience: the gateway's projected token would then also work against the Kubernetes API. Use an audience unique to this install (default <api-server>.<namespace>.svc/internal)" $aud) -}}
+{{- end -}}
+{{- $aud -}}
+{{- end -}}
+
+{{- /* S-359: cluster-scoped name of the api-server's TokenReview ClusterRole
+     and ClusterRoleBinding. ':' cannot appear in a namespace name, so the
+     name is unique per (namespace, api-server name) pair. No trunc: RBAC
+     names may be up to 253 characters. */ -}}
+{{- define "skquad.apiServerTokenReviewName" -}}
+{{- printf "%s:%s-tokenreview" .Release.Namespace (include "skquad.apiServerName" .) -}}
+{{- end -}}
+
+{{- /* S-359: in-cluster URL of the api-server's internal listener. */ -}}
+{{- define "skquad.apiServerInternalUrl" -}}
+{{- printf "http://%s.%s.svc.cluster.local:%d" (include "skquad.apiServerInternalName" .) .Release.Namespace (int .Values.apiServer.internalApi.port) -}}
+{{- end -}}
+
+{{- /* S-359: the tool gateway's own ServiceAccount (no RBAC; it exists only
+     so the gateway can carry a projected token for the CP). */ -}}
+{{- define "skquad.toolGatewayServiceAccountName" -}}
+{{- $name := .Values.toolGateway.serviceAccount.name | default (include "skquad.toolGatewayName" .) -}}
+{{- /* The CP maps this ServiceAccount to the gateway role. A ServiceAccount
+     other pods run as would hand them that role: `default` (every pod that
+     names none) or another component's own account. */ -}}
+{{- if has $name (list "default" (include "skquad.apiServerName" .) (include "skquad.operatorName" .) (include "skquad.k8sMcpName" .)) -}}
+{{- fail (printf "toolGateway.serviceAccount.name %q is shared with other pods (default, or another component's ServiceAccount); it would grant them the CP gateway role. Use a ServiceAccount only the tool gateway runs as" $name) -}}
+{{- end -}}
+{{- $name -}}
+{{- end -}}
+
+{{- /* S-359: exact ServiceAccount username → role map for the CP's internal
+     listener (SKQUAD_INTERNAL_WORKLOAD_ROLES). Renders the gateway's SA
+     (when the gateway is enabled) plus apiServer.internalApi.extraWorkloadRoles.
+     No wildcards: the CP rejects them at startup, and so does this render. */ -}}
+{{- define "skquad.internalWorkloadRoles" -}}
+{{- $entries := list -}}
+{{- if .Values.toolGateway.enabled -}}
+{{- $entries = append $entries (printf "system:serviceaccount:%s:%s=gateway" .Release.Namespace (include "skquad.toolGatewayServiceAccountName" .)) -}}
+{{- end -}}
+{{- range .Values.apiServer.internalApi.extraWorkloadRoles -}}
+{{- if or (not .username) (contains "*" .username) (not (hasPrefix "system:serviceaccount:" .username)) -}}
+{{- fail (printf "apiServer.internalApi.extraWorkloadRoles: %q must be an exact system:serviceaccount:<namespace>:<name> username (no wildcards)" (.username | default "")) -}}
+{{- end -}}
+{{- if hasSuffix ":default" .username -}}
+{{- fail (printf "apiServer.internalApi.extraWorkloadRoles: %q is a namespace's default ServiceAccount, which every pod that names none runs as" .username) -}}
+{{- end -}}
+{{- if not (has .role (list "gateway" "drift")) -}}
+{{- fail (printf "apiServer.internalApi.extraWorkloadRoles: role %q for %s must be gateway or drift" (.role | default "") .username) -}}
+{{- end -}}
+{{- $entries = append $entries (printf "%s=%s" .username .role) -}}
+{{- end -}}
+{{- join "," $entries -}}
+{{- end -}}
+
 {{- define "skquad.apiServerImage" -}}
 {{- printf "%s:%s" .Values.image.apiServer.repository .Values.image.apiServer.tag -}}
 {{- end -}}
@@ -104,6 +172,54 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- printf "%s:%s" .Values.image.toolGateway.repository .Values.image.toolGateway.tag -}}
 {{- end -}}
 
+{{- /* S-364 step 1: dedicated in-cluster fence canary (headless Service name). */ -}}
+{{- define "skquad.fenceCanaryName" -}}
+{{- printf "%s-fence-canary" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- /*
+S-364: is the fence canary in use? "true" or "". The canary objects render
+and the gateway probes them only when ALL hold:
+  - toolGateway.fenceCanary.enabled (the default);
+  - toolGateway.boundaryCanary is empty (an explicit canary always wins, and
+    then the fence-canary pods would run with nothing probing them);
+  - toolGateway.boundaryVerifier is "probe" (static and none never dial a
+    canary, so they keep the pre-S-364 single-value env).
+toolGateway.enabled is checked by the callers.
+*/ -}}
+{{- define "skquad.fenceCanaryActive" -}}
+{{- if and .Values.toolGateway.fenceCanary.enabled (not .Values.toolGateway.boundaryCanary) (eq (trim (toString .Values.toolGateway.boundaryVerifier)) "probe") -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{- /*
+S-364: the gateway's boundary-probe canary list (SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY).
+  1. toolGateway.boundaryCanary non-empty -> used verbatim (explicit
+     override; it wins over the fence canary, so a values file that set it
+     keeps rendering now that the fence canary is on by default, and the
+     fence-canary objects are then not rendered).
+  2. the fence canary is in use (skquad.fenceCanaryActive: enabled, the
+     default, with the probe verifier) -> the fence canary on :80 AND :443
+     (comma list: needs a gateway image with S-364 step 1). It REPLACES the
+     API Service canary.
+  3. otherwise -> kubernetes.default.svc:443 (the API Service canary;
+     single value, understood by every gateway image).
+The canary host is the short <svc>.<ns>.svc form, resolved through the
+pod's DNS search path (like kubernetes.default.svc), so it works whatever
+the cluster domain is.
+*/ -}}
+{{- define "skquad.toolGatewayBoundaryCanary" -}}
+{{- if .Values.toolGateway.boundaryCanary -}}
+{{- .Values.toolGateway.boundaryCanary -}}
+{{- else if include "skquad.fenceCanaryActive" . -}}
+{{- $host := printf "%s.%s.svc" (include "skquad.fenceCanaryName" .) .Release.Namespace -}}
+{{- printf "%s:80,%s:443" $host $host -}}
+{{- else -}}
+kubernetes.default.svc:443
+{{- end -}}
+{{- end -}}
+
 {{- /* TG-6: browser service quarantine zone helpers */ -}}
 {{- define "skquad.browserServiceName" -}}
 {{- printf "%s-browser-service" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}
@@ -123,6 +239,18 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- else -}}
 {{- printf "%s-internal-token" (include "skquad.browserServiceName" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
+{{- end -}}
+
+{{- /*
+S-375: "true" when per-agent browser pods are on (docs/browser-per-agent.md
+§5). One value drives the CP, operator and gateway so they cannot disagree.
+*/ -}}
+{{- define "skquad.browserPerAgent" -}}
+{{- if and .Values.browserService.enabled .Values.browserService.perAgent.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{- define "skquad.browserTokenKeySecretName" -}}
+{{- required "browserService.perAgent.enabled requires browserService.perAgent.tokenKeySecret.name: a pre-created Secret in the release namespace holding K (at least 32 bytes, e.g. `openssl rand -hex 32`)" .Values.browserService.perAgent.tokenKeySecret.name -}}
 {{- end -}}
 
 {{- /* TG-10: terminal-service (Terminal-as-a-Service) helpers */ -}}
@@ -151,15 +279,6 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 
-{{- /* GP-1: gitops service helpers */ -}}
-{{- define "skquad.gitopsServiceName" -}}
-{{- printf "%s-gitops-service" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}
-{{- end -}}
-
-{{- define "skquad.gitopsServiceImage" -}}
-{{- printf "%s:%s" .Values.image.gitopsService.repository .Values.image.gitopsService.tag -}}
-{{- end -}}
-
 {{- /* MIG-7: scoped k8s/gitops MCP server helpers */ -}}
 {{- define "skquad.k8sMcpName" -}}
 {{- printf "%s-k8s-mcp" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}
@@ -167,4 +286,34 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 
 {{- define "skquad.k8sMcpImage" -}}
 {{- printf "%s:%s" .Values.image.k8sMcp.repository .Values.image.k8sMcp.tag -}}
+{{- end -}}
+
+{{- /*
+S-361 (SEC-0.4): apiServer.authMode has no default and fails closed.
+Returns the validated mode ("oidc" or "dev") for SKQUAD_AUTH_MODE.
+  - unset or anything else -> render fails;
+  - dev -> also needs apiServer.devAuth.acknowledgeInsecure=true, because
+    dev mode makes every caller a platform admin with no login.
+*/ -}}
+{{- define "skquad.apiServerAuthMode" -}}
+{{- $mode := .Values.apiServer.authMode | default "" | toString | trim -}}
+{{- if eq $mode "dev" -}}
+{{- if ne (dig "devAuth" "acknowledgeInsecure" false .Values.apiServer | toString) "true" -}}
+{{- fail "apiServer.authMode=dev makes every caller of the API a platform admin, with no login. For a development install, set apiServer.devAuth.acknowledgeInsecure=true to accept that; otherwise use apiServer.authMode=oidc. See charts/skquad/README.md, Authentication mode." -}}
+{{- end -}}
+dev
+{{- else if eq $mode "oidc" -}}
+oidc
+{{- else if eq $mode "" -}}
+{{- fail "apiServer.authMode is required: set it to \"oidc\" (with apiServer.oidc.issuer and apiServer.oidc.audience), or to \"dev\" for a development install only (no login; every caller is a platform admin; also needs apiServer.devAuth.acknowledgeInsecure=true). The chart no longer defaults to dev. See charts/skquad/README.md, Authentication mode." -}}
+{{- else -}}
+{{- fail (printf "apiServer.authMode %q is not supported: use \"oidc\", or \"dev\" for a development install only. See charts/skquad/README.md, Authentication mode." $mode) -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* S-361: true when dev mode may serve non-loopback callers. */ -}}
+{{- define "skquad.devAuthAllowRemote" -}}
+{{- if and (eq (include "skquad.apiServerAuthMode" .) "dev") (eq (dig "devAuth" "allowRemote" false .Values.apiServer | toString) "true") -}}
+true
+{{- end -}}
 {{- end -}}

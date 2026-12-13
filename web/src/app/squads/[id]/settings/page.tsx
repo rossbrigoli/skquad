@@ -13,9 +13,57 @@ import { ConfirmDialog } from "../../../../components/ConfirmDialog";
 import { EmptyState } from "../../../../components/EmptyState";
 import { SquadContextSection } from "../../../../components/SquadContextSection";
 import { SquadAccessGrantsPanel } from "../../../../components/SquadAccessGrantsPanel";
+import { SettingsNav, SettingsSaveBar, SettingsSection, UnitInput, type SettingsNavSection } from "../../../../components/SettingsLayout";
 import { useApi } from "../../../../lib/useApi";
 import { useAuth } from "../../../../lib/auth";
 import { apiDelete, apiGet, apiPut, type Agent, type BoardPolicyResponse, type LeaderGrant, type Squad } from "../../../../lib/api";
+
+// S-304: Danger zone — the squad's destructive delete, at the bottom of
+// Settings (moved from the Overview tab). S-416: drawn like the agent
+// page's (red heading over a bordered card).
+function SquadDangerZone({
+  squad,
+  token,
+  onDeleted,
+}: {
+  readonly squad: Squad | undefined;
+  readonly token: string;
+  readonly onDeleted: () => void;
+}) {
+  const [deleting, setDeleting] = useState(false);
+  return (
+    <>
+      <SettingsSection id="squad-danger" title="Danger zone" danger>
+        <div className="settings-card is-danger">
+          <div className="settings-row">
+            <div className="settings-row-text">
+              <span className="settings-row-title">Delete this squad</span>
+              <span className="settings-row-hint">
+                Removes the squad, its agents, board, tasks, grants and Kubernetes namespace. This cannot be undone.
+              </span>
+            </div>
+            <button type="button" className="btn btn-danger" onClick={() => setDeleting(true)} disabled={!squad}>
+              Delete squad
+            </button>
+          </div>
+        </div>
+      </SettingsSection>
+
+      {deleting && squad ? (
+        <ConfirmDialog
+          title={`Delete squad “${squad.name}”?`}
+          body="This removes the squad, its agents, board, tasks, grants and Kubernetes namespace. This cannot be undone."
+          confirmText={squad.name}
+          onConfirm={async () => {
+            await apiDelete(`/squads/${squad.id}`, token);
+            onDeleted();
+          }}
+          onClose={() => setDeleting(false)}
+        />
+      ) : null}
+    </>
+  );
+}
 
 export default function SquadSettingsPage() {
   const params = useParams<{ id: string }>();
@@ -29,10 +77,7 @@ export default function SquadSettingsPage() {
   // lists it. Match the rail/squads-page pattern: admins fetch ?all=true.
   const isAdmin = user?.role === "platform_admin";
   const squads = useApi<Squad[]>(isAdmin ? "/squads?all=true" : "/squads");
-  const squad = (squads.data || []).find((item) => item.id === squadId);
-  // S-304: the squad Danger zone moved here from the Overview tab —
-  // destructive squad actions belong under Settings.
-  const [deleting, setDeleting] = useState(false);
+  const squad = (squads.data ?? []).find((item) => item.id === squadId);
   // S-BUGFIX (2026-11-04): board policy is manageable by the squad owner
   // OR a platform admin. The old owner-only gate (loadOwnedSquad) left
   // platform admins unable to manage a squad they don't own, which is
@@ -48,89 +93,75 @@ export default function SquadSettingsPage() {
   return (
     <AuthGate>
       <AppShell>
-        <div className="section-head">
-          <h1 className="page-title" style={{ margin: 0 }}>
-            {squad?.name ?? "Squad"} settings
-          </h1>
-        </div>
-
+        {/* S-416: the squad header (name, tabs) comes from AppShell. The
+            page is laid out like agent Settings: an index on the left,
+            titled sections of cards on the right. */}
         {!squad && !squads.loading ? (
           <EmptyState title="Squad not found" hint="It may have been removed." />
         ) : null}
 
-        {squad && !canManage ? (
-          <output className="notice">
-            Only the squad owner can view and edit board policy.
-          </output>
-        ) : null}
-
-        {canManage && policy.error ? (
-          <div className="notice error" role="alert">
-            {policy.error}
-          </div>
-        ) : null}
-
-        {canManage && policy.data ? (
-          // Remount on fresh server state so the form re-initialises
-          // from the latest effective values *and* raw leader_grants
-          // after each save (S-297: raw carries the grants).
-          <BoardPolicyForm
-            key={JSON.stringify(policy.data)}
-            squadId={squadId}
-            policy={policy.data}
-            agents={agents.data ?? []}
-            agentsError={agents.error}
-            onSaved={policy.refresh}
-          />
-        ) : null}
-
-        {/* S-350: direct squad access grants (talk/add_task/ping to a
-            user or agent). Gated on isOwner, NOT canManage: the backend
-            endpoints are strictly owner-only (loadOwnedSquad rejects
-            even platform admins), unlike board policy (S-304). */}
-        {squad && isOwner ? (
-          <SquadAccessGrantsPanel squadId={squadId} agents={agents.data ?? []} />
-        ) : null}
-
-        {/* T-12: the Squad Context tab was merged into Settings. Its
-            content (mission + squad-context editor, effective-prompt
-            preview, revision history) renders here as a section,
-            gated exactly as the old /squads/<id>/prompt page was —
-            any squad viewer, no owner gate. */}
         {squad ? (
-          <SquadContextSection squad={squad} onSaved={squads.refresh} />
-        ) : null}
+          <div className="settings-layout">
+            <SettingsNav sections={squadSettingsSections(canManage, isOwner)} />
+            <div className="settings-body">
+              {canManage ? null : (
+                <output className="notice">Only the squad owner can view and edit board policy.</output>
+              )}
 
-        {/* S-304: Danger zone — destructive delete lives here at the
-            bottom of the Settings tab, reusing the agent page's S-178
-            pattern (.danger-zone / .danger-zone-row / .danger-zone-title). */}
-        <section className="danger-zone" aria-label="Danger zone">
-          <h2>Danger zone</h2>
-          <div className="danger-zone-row">
-            <div>
-              <div className="danger-zone-title">Delete this squad</div>
-              <p className="field-hint" style={{ margin: 0 }}>
-                Removes the squad, its agents, board, tasks, grants and Kubernetes namespace.
-                This cannot be undone.
-              </p>
+              {canManage && policy.error ? (
+                <div className="notice error" role="alert">
+                  {policy.error}
+                </div>
+              ) : null}
+
+              {canManage && policy.data ? (
+                // Remount on fresh server state so the form re-initialises
+                // from the latest effective values *and* raw leader_grants
+                // after each save (S-297: raw carries the grants).
+                <BoardPolicyForm
+                  key={JSON.stringify(policy.data)}
+                  squadId={squadId}
+                  policy={policy.data}
+                  agents={agents.data ?? []}
+                  agentsError={agents.error}
+                  onSaved={policy.refresh}
+                />
+              ) : null}
+
+              {/* S-350: direct squad access grants (talk/add_task/ping to a
+                  user or agent). Gated on isOwner, NOT canManage: the backend
+                  endpoints are strictly owner-only (loadOwnedSquad rejects
+                  even platform admins), unlike board policy (S-304). */}
+              {isOwner ? (
+                <SettingsSection
+                  id="squad-access"
+                  title="Access grants"
+                  hint="Who may talk to this squad's agents, add tasks or ping them."
+                >
+                  <div className="settings-card settings-card-pad settings-embedded">
+                    <SquadAccessGrantsPanel squadId={squadId} agents={agents.data ?? []} />
+                  </div>
+                </SettingsSection>
+              ) : null}
+
+              {/* T-12: the Squad Context tab was merged into Settings. Its
+                  content (mission + squad-context editor, effective-prompt
+                  preview, revision history) renders here as a section,
+                  gated exactly as the old /squads/<id>/prompt page was —
+                  any squad viewer, no owner gate. */}
+              <SettingsSection
+                id="squad-context"
+                title="Squad context"
+                hint="The mission and the squad's layer of every agent's prompt."
+              >
+                <div className="settings-card settings-card-pad settings-embedded">
+                  <SquadContextSection squad={squad} onSaved={squads.refresh} />
+                </div>
+              </SettingsSection>
+
+              <SquadDangerZone squad={squad} token={token} onDeleted={() => router.push("/squads")} />
             </div>
-            <button type="button" className="btn btn-danger" onClick={() => setDeleting(true)} disabled={!squad}>
-              Delete squad
-            </button>
           </div>
-        </section>
-
-        {deleting && squad ? (
-          <ConfirmDialog
-            title={`Delete squad “${squad.name}”?`}
-            body="This removes the squad, its agents, board, tasks, grants and Kubernetes namespace. This cannot be undone."
-            confirmText={squad.name}
-            onConfirm={async () => {
-              await apiDelete(`/squads/${squadId}`, token);
-              router.push("/squads");
-            }}
-            onClose={() => setDeleting(false)}
-          />
         ) : null}
       </AppShell>
     </AuthGate>
@@ -140,6 +171,20 @@ export default function SquadSettingsPage() {
 // Normalise a grants map: drop all-false/empty entries (equivalent to
 // no grant per ADR-0016 D5) and coerce booleans, so dirty-comparison
 // and PUT payloads are canonical regardless of server-side shape.
+function squadSettingsSections(canManage: boolean, isOwner: boolean): SettingsNavSection[] {
+  return [
+    ...(canManage
+      ? [
+          { id: "squad-policy", label: "Board policy" },
+          { id: "squad-leaders", label: "Leader capabilities" },
+        ]
+      : []),
+    ...(isOwner ? [{ id: "squad-access", label: "Access grants" }] : []),
+    { id: "squad-context", label: "Squad context" },
+    { id: "squad-danger", label: "Danger zone", danger: true },
+  ];
+}
+
 function normalizeGrants(grants: Record<string, LeaderGrant> | null | undefined): Record<string, LeaderGrant> {
   const out: Record<string, LeaderGrant> = {};
   for (const [agentId, grant] of Object.entries(grants ?? {})) {
@@ -201,12 +246,25 @@ function BoardPolicyForm({
   const unblockCapInvalid = unblockCap.trim() === "" || !Number.isInteger(Number(unblockCap)) || Number(unblockCap) < 0;
   const grantsDirty =
     JSON.stringify(grants) !== JSON.stringify(normalizeGrants(policy.raw.leader_grants));
-  const dirty =
-    Number(reopenCap) !== policy.effective.reopen_cap_per_day ||
-    Number(unblockCap) !== policy.effective.unblock_cap_per_day ||
-    selfApprove !== policy.effective.self_approve_default ||
-    leaderApproval !== policy.effective.leader_approval_allowed ||
-    grantsDirty;
+  // S-416: the save bar counts the changed fields.
+  const changes = [
+    Number(reopenCap) !== policy.effective.reopen_cap_per_day,
+    Number(unblockCap) !== policy.effective.unblock_cap_per_day,
+    selfApprove !== policy.effective.self_approve_default,
+    leaderApproval !== policy.effective.leader_approval_allowed,
+    grantsDirty,
+  ].filter(Boolean).length;
+  const dirty = changes > 0;
+
+  function discard() {
+    setReopenCap(String(policy.effective.reopen_cap_per_day));
+    setUnblockCap(String(policy.effective.unblock_cap_per_day));
+    setSelfApprove(policy.effective.self_approve_default);
+    setLeaderApproval(policy.effective.leader_approval_allowed);
+    setGrants(normalizeGrants(policy.raw.leader_grants));
+    setError("");
+    setSavedNote("");
+  }
 
   function setGrant(agentId: string, key: keyof LeaderGrant, value: boolean) {
     setGrants((prev) => {
@@ -253,175 +311,184 @@ function BoardPolicyForm({
   }
 
   return (
-    <section style={{ marginTop: "var(--space-5)" }}>
-      <div className="section-head">
-        <h2>Board Policy</h2>
-      </div>
-      <div className="field-row">
-        <label className="field">
-          <span>Reopen cap per day</span>
-          <input
-            value={reopenCap}
-            onChange={(e) => {
-              setReopenCap(e.target.value.replace(/\D/g, ""));
-              setSavedNote("");
-            }}
-            inputMode="numeric"
-            aria-label="Reopen cap per day"
-          />
-          <span className="field-hint">
-            Agent-initiated reopens per task per rolling 24h; 0 disables agent reopens.
-            Currently effective: {policy.effective.reopen_cap_per_day}.
-          </span>
-        </label>
-        <label className="field">
-          <span>Unblock cap per day</span>
-          <input
-            value={unblockCap}
-            onChange={(e) => {
-              setUnblockCap(e.target.value.replace(/\D/g, ""));
-              setSavedNote("");
-            }}
-            inputMode="numeric"
-            aria-label="Unblock cap per day"
-          />
-          <span className="field-hint">
-            Agent-initiated unblocks per task per rolling 24h; 0 disables agent unblocks.
-            Currently effective: {policy.effective.unblock_cap_per_day}.
-          </span>
-        </label>
-      </div>
-      {capInvalid || unblockCapInvalid ? (
-        <p className="field-hint" style={{ color: "var(--danger, #c0392b)" }}>
-          Must be a whole number of 0 or more.
-        </p>
-      ) : null}
-
-      <div className="field">
-        <label style={{ display: "flex", alignItems: "center", gap: "0.5rem", cursor: "pointer" }}>
-          <input
-            type="checkbox"
-            checked={selfApprove}
-            onChange={(e) => {
-              setSelfApprove(e.target.checked);
-              setSavedNote("");
-            }}
-          />
-          <span>Self-approve by default</span>
-        </label>
-        <p className="field-hint">
-          Agents may self-close straightforward, self-evident tasks to Done.
-          Currently effective: {policy.effective.self_approve_default ? "on" : "off"}. Per-agent overrides win on the
-          agent&apos;s Configuration tab.
-        </p>
-      </div>
-
-      <div className="field">
-        <label style={{ display: "flex", alignItems: "center", gap: "0.5rem", cursor: "pointer" }}>
-          <input
-            type="checkbox"
-            checked={leaderApproval}
-            onChange={(e) => {
-              setLeaderApproval(e.target.checked);
-              setSavedNote("");
-            }}
-          />
-          <span>Leader may approve others&apos; tasks</span>
-        </label>
-        <p className="field-hint">
-          Leader-assigned agents can move in-review &rarr; done for other agents&rsquo; tasks;
-          off = human approval only. Currently effective: {policy.effective.leader_approval_allowed ? "on" : "off"}.
-        </p>
-      </div>
+    <>
+      <SettingsSection
+        id="squad-policy"
+        title="Board policy"
+        hint="How far the squad's agents may move tasks on their own."
+      >
+        <div className="settings-card">
+          <div className="settings-grid cols-2">
+            <div className="field">
+              <span>Reopen cap</span>
+              <UnitInput
+                label="Reopen cap per day"
+                unit="per day"
+                value={reopenCap}
+                onChange={(v) => {
+                  setReopenCap(v.replace(/\D/g, ""));
+                  setSavedNote("");
+                }}
+                invalid={capInvalid}
+              />
+              <span className="field-hint">
+                Agent reopens per task in a rolling 24h; 0 turns them off. Effective now:{" "}
+                {policy.effective.reopen_cap_per_day}.
+              </span>
+            </div>
+            <div className="field">
+              <span>Unblock cap</span>
+              <UnitInput
+                label="Unblock cap per day"
+                unit="per day"
+                value={unblockCap}
+                onChange={(v) => {
+                  setUnblockCap(v.replace(/\D/g, ""));
+                  setSavedNote("");
+                }}
+                invalid={unblockCapInvalid}
+              />
+              <span className="field-hint">
+                Agent unblocks per task in a rolling 24h; 0 turns them off. Effective now:{" "}
+                {policy.effective.unblock_cap_per_day}.
+              </span>
+            </div>
+          </div>
+          <div className="settings-row">
+            <div className="settings-row-text">
+              <label htmlFor="squad-self-approve" className="settings-row-title">
+                Self-approve by default
+              </label>
+              <span className="settings-row-hint">
+                Agents may close straightforward, self-evident tasks to Done. An agent&apos;s own setting wins.
+              </span>
+            </div>
+            <input
+              id="squad-self-approve"
+              type="checkbox"
+              role="switch"
+              className="switch-input"
+              checked={selfApprove}
+              onChange={(e) => {
+                setSelfApprove(e.target.checked);
+                setSavedNote("");
+              }}
+            />
+          </div>
+          <div className="settings-row">
+            <div className="settings-row-text">
+              <label htmlFor="squad-leader-approval" className="settings-row-title">
+                Leader may approve others&apos; tasks
+              </label>
+              <span className="settings-row-hint">
+                Leader agents can move other agents&rsquo; tasks from In review to Done. Off means only people approve.
+              </span>
+            </div>
+            <input
+              id="squad-leader-approval"
+              type="checkbox"
+              role="switch"
+              className="switch-input"
+              checked={leaderApproval}
+              onChange={(e) => {
+                setLeaderApproval(e.target.checked);
+                setSavedNote("");
+              }}
+            />
+          </div>
+        </div>
+      </SettingsSection>
 
       {/* S-297 (ADR-0016 D5): per-agent leader capabilities. A "leader"
           is simply an agent holding at least one grant — the badges below
           reflect that; there is no separate leader designation. */}
-      <div className="field">
-        <span style={{ fontWeight: 600 }}>Leader capabilities per agent</span>
-        {agentsError ? (
-          <p className="field-hint" style={{ color: "var(--danger, #c0392b)" }}>
-            Could not load squad agents: {agentsError}
-          </p>
-        ) : null}
-        {agents.length === 0 && !agentsError ? (
-          <p className="field-hint">No agents in this squad yet.</p>
-        ) : null}
-        <table aria-label="Leader capabilities per agent" style={{ width: "100%", borderCollapse: "collapse", marginTop: "0.5rem" }}>
-          <thead>
-            <tr>
-              <th style={{ textAlign: "left" }}>Agent</th>
-              <th style={{ textAlign: "left" }}>Role</th>
-              <th style={{ textAlign: "left" }}>Can prioritize</th>
-              <th style={{ textAlign: "left" }}>Can assign others</th>
-            </tr>
-          </thead>
-          <tbody>
-            {agents.map((agent) => {
-              const grant = grants[agent.id] ?? { can_prioritize: false, can_assign_others: false };
-              const isLeaderCapable = grant.can_prioritize || grant.can_assign_others;
-              return (
-                <tr key={agent.id}>
-                  <td>
-                    {agent.name}
-                    {isLeaderCapable ? (
-                      <span className="entity-meta" aria-label={`${agent.name} is leader-capable`}> &bull; leader</span>
-                    ) : null}
-                  </td>
-                  <td className="entity-meta">{agent.role ? agent.role : "—"}</td>
-                  <td>
-                    <label style={{ display: "flex", alignItems: "center", gap: "0.4rem", cursor: "pointer" }}>
-                      <input
-                        type="checkbox"
-                        checked={grant.can_prioritize}
-                        onChange={(e) => setGrant(agent.id, "can_prioritize", e.target.checked)}
-                        aria-label={`${agent.name} can prioritize`}
-                      />
-                      <span className="field-hint">create tasks ready-to-do</span>
-                    </label>
-                  </td>
-                  <td>
-                    <label style={{ display: "flex", alignItems: "center", gap: "0.4rem", cursor: "pointer" }}>
-                      <input
-                        type="checkbox"
-                        checked={grant.can_assign_others}
-                        onChange={(e) => setGrant(agent.id, "can_assign_others", e.target.checked)}
-                        aria-label={`${agent.name} can assign others`}
-                      />
-                      <span className="field-hint">assign tasks to teammates</span>
-                    </label>
-                  </td>
+      <SettingsSection
+        id="squad-leaders"
+        title="Leader capabilities"
+        hint="Off by default. An agent with at least one capability is a leader."
+      >
+        <div className="settings-card">
+          {agentsError ? (
+            <div className="settings-card-notices">
+              <div className="notice error">Could not load squad agents: {agentsError}</div>
+            </div>
+          ) : null}
+          {agents.length === 0 && !agentsError ? (
+            <p className="settings-empty">No agents in this squad yet.</p>
+          ) : null}
+          {agents.length > 0 ? (
+            <table className="settings-table" aria-label="Leader capabilities per agent">
+              <thead>
+                <tr>
+                  <th scope="col">Agent</th>
+                  <th scope="col">Role</th>
+                  <th scope="col">
+                    Can prioritize
+                    <span className="settings-table-hint">Create tasks ready to do</span>
+                  </th>
+                  <th scope="col">
+                    Can assign others
+                    <span className="settings-table-hint">Assign tasks to teammates</span>
+                  </th>
                 </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        <p className="field-hint">
-          Grants are off by default. &ldquo;Leader&rdquo; here means leader-capable: an agent with at least one
-          capability. Toggling both off revokes that agent&rsquo;s leader capabilities on save.
-        </p>
-      </div>
-
-      <div className="config-save-bar">
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={!dirty || busy || capInvalid}
-          onClick={() => {
-            void save();
-          }}
-        >
-          {busy ? "Saving…" : "Save board policy"}
-        </button>
-        {dirty ? <span className="entity-meta">Unsaved changes.</span> : null}
-        {savedNote && !dirty ? <span className="field-hint">{savedNote}</span> : null}
-        {capInvalid ? <span className="entity-meta">Reopen cap is invalid.</span> : null}
-      </div>
-      {error ? (
-        <div className="notice error" role="alert">
-          {error}
+              </thead>
+              <tbody>
+                {agents.map((agent) => {
+                  const grant = grants[agent.id] ?? { can_prioritize: false, can_assign_others: false };
+                  const isLeaderCapable = grant.can_prioritize || grant.can_assign_others;
+                  return (
+                    <tr key={agent.id}>
+                      <td>
+                        <span className="settings-table-name">{agent.name}</span>
+                        {isLeaderCapable ? (
+                          <span className="chip chip-running" aria-label={`${agent.name} is leader-capable`}>
+                            leader
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className="entity-meta">{agent.role ? agent.role : "—"}</td>
+                      <td>
+                        <input
+                          type="checkbox"
+                          role="switch"
+                          className="switch-input"
+                          checked={grant.can_prioritize}
+                          onChange={(e) => setGrant(agent.id, "can_prioritize", e.target.checked)}
+                          aria-label={`${agent.name} can prioritize`}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="checkbox"
+                          role="switch"
+                          className="switch-input"
+                          checked={grant.can_assign_others}
+                          onChange={(e) => setGrant(agent.id, "can_assign_others", e.target.checked)}
+                          aria-label={`${agent.name} can assign others`}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          ) : null}
         </div>
-      ) : null}
-    </section>
+      </SettingsSection>
+
+      <SettingsSaveBar
+        changes={changes}
+        savedNote={savedNote}
+        blockers={capInvalid || unblockCapInvalid ? ["Caps must be whole numbers of 0 or more."] : []}
+        error={error}
+        busy={busy}
+        saveDisabled={!dirty || busy || capInvalid || unblockCapInvalid}
+        onDiscard={discard}
+        onSave={() => {
+          save().catch(() => undefined);
+        }}
+        saveLabel="Save board policy"
+      />
+    </>
   );
 }

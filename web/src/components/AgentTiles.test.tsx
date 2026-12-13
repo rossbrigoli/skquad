@@ -81,7 +81,7 @@ function tileClassFor(markup: string, agentId: string): string {
     expect(html).toContain('href="/squads/s1/agents/a5"');
   });
 
-  it("busy agent renders with the running halo class", () => {
+  it("busy agent renders with the running class", () => {
     expect(tileClassFor(html, "a1")).toContain("agent-tile--running");
   });
 
@@ -99,8 +99,8 @@ function tileClassFor(markup: string, agentId: string): string {
     const withCost = renderToStaticMarkup(
       createElement(AgentTile, { agent: agents[0], href: "/squads/s1/agents/a1", costLabel: "USD 1.2500" }),
     );
-    expect(withCost).toContain('class="agent-tile-cost mono"');
-    expect(withCost).toContain("USD 1.2500");
+    expect(withCost).toContain('class="agent-tile-cost"');
+    expect(withCost).toContain('<span class="agent-tile-value mono">USD 1.2500</span>');
     // S-242 req 2: the tile never says "last 30 days".
     expect(withCost).not.toContain("last 30 days");
     const withoutCost = renderToStaticMarkup(createElement(AgentTile, { agent: agents[0], href: "/squads/s1/agents/a1" }));
@@ -128,22 +128,43 @@ function tileClassFor(markup: string, agentId: string): string {
         href: "/squads/s1/agents/a1",
       }),
     );
-    expect(htmlTile).toContain('class="agent-tile-task mono"');
+    expect(htmlTile).toContain('class="agent-tile-task"');
     expect(htmlTile).toContain("S-102 · Fix the login bug");
     expect(htmlTile).not.toContain("Old work");
     const noTasks = renderToStaticMarkup(createElement(AgentTile, { agent: agents[0], href: "/squads/s1/agents/a1" }));
     expect(noTasks).not.toContain("agent-tile-task");
+    // S-397: the card says so instead of leaving a hole.
+    expect(noTasks).toContain('<span class="agent-tile-quiet">No tasks yet</span>');
   });
 
-  it("S-301 req 2: robot icon glyph is grown ~15% (28 → 32)", () => {
+  it("S-397: the avatar shows the agent's initials instead of an icon", () => {
     const tile = renderToStaticMarkup(
-      createElement(AgentTile, { agent: agents[0], href: "/squads/s1/agents/a1" }),
+      createElement(AgentTile, { agent: { ...agents[0], name: "release-manager" }, href: "/squads/s1/agents/a1" }),
     );
-    expect(tile).toMatch(/<svg[^>]*width="32"/);
-    expect(tile).toMatch(/<svg[^>]*height="32"/);
+    expect(tile).toContain('<span class="agent-tile-avatar" aria-hidden="true">RM</span>');
+    expect(tile).not.toContain("<svg");
   });
 
-  it("S-301 req 3: model/task/cost lines carry visible field labels", () => {
+  it("S-397: the activity sparkline renders one bar per day, quiet days flagged", () => {
+    const tile = renderToStaticMarkup(
+      createElement(AgentTile, {
+        agent: agents[0],
+        href: "/squads/s1/agents/a1",
+        activity: [
+          { day: "2026-12-11", value: 0 },
+          { day: "2026-12-12", value: 50 },
+          { day: "2026-12-13", value: 100 },
+        ],
+      }),
+    );
+    expect(tile).toContain('<span class="sr-only">Active on 2 of the last 3 days</span>');
+    expect((tile.match(/class="agent-tile-spark-bar/g) ?? []).length).toBe(3);
+    expect(tile).toContain('class="agent-tile-spark-bar is-quiet" style="height:2px"');
+    expect(tile).toContain('style="height:11px"');
+    expect(tile).toContain('style="height:22px"');
+  });
+
+  it("S-397: model and cost carry captions in the footer; the task line has none", () => {
     const tile = renderToStaticMarkup(
       createElement(AgentTile, {
         agent: {
@@ -152,16 +173,17 @@ function tileClassFor(markup: string, agentId: string): string {
           current_task: { id: "t2", ref: "S-102", title: "Fix it" },
         },
         href: "/squads/s1/agents/a1",
-        costLabel: "USD 1.2500",
+        costLabel: "USD 1.25",
+        costCaption: "Cost, Dec",
       }),
     );
-    expect(tile).toContain('<span class="agent-tile-label">Model:</span>');
-    expect(tile).toContain('<span class="agent-tile-label">Task:</span>');
-    expect(tile).toContain('<span class="agent-tile-label">Cost:</span>');
+    expect(tile).toContain('<span class="agent-tile-label">Model</span>');
+    expect(tile).toContain('<span class="agent-tile-label">Cost, Dec</span>');
+    expect((tile.match(/agent-tile-label/g) ?? []).length).toBe(2);
     // Values still render next to their labels.
     expect(tile).toContain("claude-sonnet-4.5");
     expect(tile).toContain("S-102 \u00b7 Fix it");
-    expect(tile).toContain("USD 1.2500");
+    expect(tile).toContain("USD 1.25");
   });
 
   it("S-301: no label elements when the field itself is absent", () => {
@@ -171,13 +193,13 @@ function tileClassFor(markup: string, agentId: string): string {
     expect(tile).not.toContain("agent-tile-label");
   });
 
-  it("each tile shows the robot icon, name, role and status chip", () => {
+  it("each tile shows the initials, name, role and status chip", () => {
     const tile = html.split('href="/squads/s1/agents/a1"')[1].split("</a>")[0];
-    expect(tile).toContain("<svg"); // robot icon
+    expect(tile).toContain("agent-tile-avatar");
     expect(tile).toContain("Ross");
     expect(tile).toContain("architect");
     expect(tile).toContain('class="chip chip-running"');
     const roleless = html.split('href="/squads/s1/agents/a3"')[1];
-    expect(roleless).toContain("no role set");
+    expect(roleless).toContain("No role set");
   });
 });

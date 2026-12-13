@@ -130,6 +130,20 @@ func (s *Server) agentWebFetch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "tool_disabled", "web_fetch is disabled by platform policy")
 		return
 	}
+	// S-390: the agent must hold the web_fetch built-in grant, on both
+	// paths. On the direct path (WebFetchViaGateway=false) this endpoint
+	// is the agent's only route to the internet, so it is checked here
+	// rather than left to the gateway's system-web grant. Checked after
+	// the platform flag, as for web_search.
+	held, err := s.store.AgentHoldsBuiltinGrant(r.Context(), currentAgent(r.Context()).Agent.ID, domain.BuiltinToolWebFetch)
+	if err != nil {
+		writeStorageError(w, err)
+		return
+	}
+	if !held {
+		writeError(w, http.StatusForbidden, "tool_not_granted", "web_fetch is not granted to this agent")
+		return
+	}
 
 	var req struct {
 		URL string `json:"url"`

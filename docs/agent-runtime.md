@@ -290,8 +290,10 @@ the task-context endpoint and sends non-empty task completion summaries back to
 the control plane for per-agent memory persistence. Runtime prompt assembly
 labels each memory row with trust, provenance, review status, and source task,
 and instructs the model to treat memory as contextual evidence rather than
-commands. Automatic embedding generation is explicitly disabled by default via
-`SKQUAD_MEMORY_EMBEDDINGS_ENABLED=false`; explicit "remember" commands,
+commands. Memory writes are embedded automatically (S-212): the chart sets
+`SKQUAD_MEMORY_EMBEDDINGS_ENABLED=true` by default
+(`apiServer.memoryEmbeddings.enabled`; the bare binary defaults to false), see
+[semantic agent memory](memory-semantic-search.md); explicit "remember" commands,
 approval UI, pruning, and artifact storage remain follow-up work.
 
 ---
@@ -316,8 +318,8 @@ variables:
 | `SKQUAD_AGENT_ID` | Agent identity in the control plane. |
 | `SKQUAD_SQUAD_ID` | Owning squad identity. |
 | `SKQUAD_AGENT_ROLE` | Role text from the Agent CR. |
-| `SKQUAD_DEFAULT_PROVIDER_ID` | Registry provider ID for metadata and compatibility. |
-| `SKQUAD_DEFAULT_MODEL` | Default LiteLLM/gateway model alias used for task execution. Falls back to `SKQUAD_DEFAULT_PROVIDER_ID` only for legacy deployments. |
+| `SKQUAD_DEFAULT_MODEL` | Model name of the agent's bound AI model (set by the control plane from the binding). Required when the task loop is enabled; an unbound agent gets an empty value and the runtime fails loudly. |
+| `SKQUAD_AI_MODEL_ID` / `SKQUAD_FALLBACK_MODEL_ID` | The agent's AI-model binding (ADR-0010), for in-pod visibility. |
 | `SKQUAD_IDLE_TIMEOUT` | Idle timeout string used for scale-to-zero behavior. |
 | `SKQUAD_CREDENTIALS_DIR` | Root directory for mounted agent credentials. |
 | `SKQUAD_AGENT_CREDENTIAL_PATH` | Mounted Secret directory or file for the agent credential. |
@@ -334,6 +336,9 @@ variables:
 | `SKQUAD_TASK_SUMMARY_MAX_CHARS` | Maximum task completion summary sent back to the control plane. Defaults to `4000`. |
 | `SKQUAD_PLUGIN_MODULES` | Comma-separated plugin import specs (`module`, `module:factory`, `module:plugin`, or `module:Plugin`). |
 | `SKQUAD_ENABLED_PLUGINS` | Optional comma-separated allowlist of loaded plugin names. Missing enabled names fail startup. |
+| `SKQUAD_BUILTIN_TOOLS_ENABLED` | Built-in tools kill switch (ADR-0012), default `true`. `false` skips the `GET /api/v1/agents/me/tools` fetch and runs the agent with no built-in tools, `spawn_subagent` included (S-390). |
+| `SKQUAD_SUBAGENT_ENABLED` | Deployment kill switch for `spawn_subagent` (S-160), default `true`. It is one of two gates: the tool is wired only when this is on AND the wake's `/agents/me/tools` response lists `spawn_subagent` with `enabled: true` (platform flag and the agent's Subagents grant, ADR-0023). A missing entry, a 404 from an old control plane, or the built-in tools kill switch all leave it unwired. A subagent never gets `spawn_subagent` itself, and a loaded plugin that claims the name is dropped at composition. |
+| `SKQUAD_SUBAGENT_MAX_TURNS` | LLM-turn cap for one `spawn_subagent` run. Defaults to `12`. |
 
 The runtime readiness check reports only booleans for secret presence; it never
 returns raw credential values. When the task loop is enabled, `/readyz` requires

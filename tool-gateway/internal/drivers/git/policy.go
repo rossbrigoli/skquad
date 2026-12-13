@@ -17,6 +17,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
 )
 
 // gitConfigShape is the resource endpoint_config for a git resource.
@@ -89,11 +91,7 @@ func EffectivePolicy(configRaw, ceilingRaw, constraintsRaw json.RawMessage) (*Po
 	// Repo allowlist: the grant's list wins when present (already
 	// proven a subset of the ceiling by the CP); otherwise the
 	// ceiling's. Empty = default-deny (no repo is reachable).
-	if con.ReposAllow != nil {
-		p.ReposAllow = trimList(*con.ReposAllow)
-	} else if ce.ReposAllow != nil {
-		p.ReposAllow = trimList(*ce.ReposAllow)
-	}
+	p.ReposAllow = grantListOr(con.ReposAllow, ce.ReposAllow)
 
 	// Push: both layers must allow. An unset layer does not grant push
 	// (default false), so push requires explicit ceiling AND grant
@@ -106,28 +104,24 @@ func EffectivePolicy(configRaw, ceilingRaw, constraintsRaw json.RawMessage) (*Po
 	// nil = no ref gating (backward compatible). A set-but-empty list
 	// denies every ref (push capability present but unusable — an
 	// explicit operator choice, never an accident of omission).
-	if con.PushRefsAllow != nil {
-		p.PushRefsAllow = trimList(*con.PushRefsAllow)
-	} else if ce.PushRefsAllow != nil {
-		p.PushRefsAllow = trimList(*ce.PushRefsAllow)
-	}
+	p.PushRefsAllow = grantListOr(con.PushRefsAllow, ce.PushRefsAllow)
 
 	// Rate: tightest (min) across layers that set one.
-	rates := []int{}
-	for _, v := range []int{ce.RatePerMin, con.RatePerMin} {
-		if v > 0 {
-			rates = append(rates, v)
-		}
-	}
-	if len(rates) > 0 {
-		p.RatePerMin = rates[0]
-		for _, r := range rates[1:] {
-			if r < p.RatePerMin {
-				p.RatePerMin = r
-			}
-		}
-	}
+	p.RatePerMin = drivers.Tightest(0, ce.RatePerMin, con.RatePerMin)
 	return p, nil
+}
+
+// grantListOr is the grant's (trimmed) list when the grant sets one,
+// else the ceiling's; nil when neither does.
+func grantListOr(grant, ceiling *[]string) []string {
+	switch {
+	case grant != nil:
+		return trimList(*grant)
+	case ceiling != nil:
+		return trimList(*ceiling)
+	default:
+		return nil
+	}
 }
 
 func trimList(in []string) []string {

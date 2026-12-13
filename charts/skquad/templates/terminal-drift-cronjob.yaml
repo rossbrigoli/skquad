@@ -74,7 +74,7 @@ spec:
               args: ["drift-check"]
               env:
                 - name: SKQUAD_CP_URL
-                  value: {{ default (printf "http://%s.%s.svc.cluster.local" (include "skquad.apiServerName" .) .Release.Namespace) $drift.controlPlaneURL | quote }}
+                  value: {{ default (include "skquad.apiServerInternalUrl" .) $drift.controlPlaneURL | quote }}
                 - name: SKQUAD_DRIFT_INGEST_TOKEN
                   valueFrom:
                     secretKeyRef:
@@ -184,8 +184,9 @@ spec:
               {{- include "skquad.selectorLabels" . | nindent 14 }}
               app.kubernetes.io/component: api-server
       ports:
+        # S-359 release N-b: the drift routes on the internal listener.
         - protocol: TCP
-          port: 8080
+          port: {{ .Values.apiServer.internalApi.port }}
     {{- range $drift.gitEgressNetworks }}
     # Registered git hosts (https clone / ls-remote only).
     - to:

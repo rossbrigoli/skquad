@@ -143,14 +143,72 @@ type execRequest struct {
 	// Emergency + IncidentID: TG-11 emergency interactive lane
 	// (docs/tool-gateway.md §6.7). Required pair: one without the
 	// other is refused fail-closed at open.
-	Emergency  bool   `json:"emergency"`
-	IncidentID string `json:"incident_id"`
-	Auth       struct {
-		Mode           string `json:"mode"`
-		PrivateKeyPEM  string `json:"private_key_pem"`
-		CertTTLMinutes int    `json:"cert_ttl_minutes"`
-		KnownHosts     string `json:"known_hosts"`
-	} `json:"auth"`
+	Emergency  bool     `json:"emergency"`
+	IncidentID string   `json:"incident_id"`
+	Auth       execAuth `json:"auth"`
+}
+
+// execAuth is how the terminal service authenticates to the host.
+type execAuth struct {
+	Mode           string `json:"mode"`
+	PrivateKeyPEM  string `json:"private_key_pem"`
+	CertTTLMinutes int    `json:"cert_ttl_minutes"`
+	KnownHosts     string `json:"known_hosts"`
+}
+
+// sshRequest is the sshexec request for req (no command: sessions).
+func (s *Server) sshRequest(req *execRequest) sshexec.Request {
+	return sshexec.Request{
+		Host: req.Host, User: req.User,
+		Auth: sshexec.Auth{
+			Mode:          req.Auth.Mode,
+			PrivateKeyPEM: req.Auth.PrivateKeyPEM,
+			CertTTL:       time.Duration(req.Auth.CertTTLMinutes) * time.Minute,
+			KnownHosts:    req.Auth.KnownHosts,
+		},
+		CAMint: s.cfg.CAMint,
+	}
+}
+
+// readJSON reads a capped JSON body into v. It writes the error and
+// returns false when the body is too large or not valid JSON.
+func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
+	if err != nil || len(body) > maxBodyBytes {
+		writeErr(w, http.StatusRequestEntityTooLarge, "body_too_large")
+		return false
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_request")
+		return false
+	}
+	return true
+}
+
+// writeSSHError maps an SSH exec or session-open failure.
+func (s *Server) writeSSHError(w http.ResponseWriter, err error, what, host string) {
+	switch {
+	case errors.Is(err, sshexec.ErrHostVerificationRequired):
+		writeErr(w, http.StatusBadRequest, "host_verification_required")
+	case errors.Is(err, sshexec.ErrHostVerificationFailed):
+		writeErr(w, http.StatusBadGateway, "host_verification_failed")
+	case errors.Is(err, sshexec.ErrBadKey):
+		writeErr(w, http.StatusBadRequest, "invalid_private_key")
+	case caUnavailable(err):
+		writeErr(w, http.StatusBadGateway, "ca_unavailable")
+	default:
+		s.logger.Warn(what+" failed", "host", host, "err", err)
+		writeErr(w, http.StatusBadGateway, "ssh_failed")
+	}
+}
+
+// execTimeout bounds a requested exec timeout to (0, 300s]; 60s by default.
+func execTimeout(seconds int) time.Duration {
+	timeout := time.Duration(seconds) * time.Second
+	if timeout <= 0 {
+		return 60 * time.Second
+	}
+	return min(timeout, 300*time.Second)
 }
 
 // EmergencyMaxSessionTTL is the hard cap on emergency-lane sessions
@@ -202,13 +260,7 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req execRequest
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
-	if err != nil || len(body) > maxBodyBytes {
-		writeErr(w, http.StatusRequestEntityTooLarge, "body_too_large")
-		return
-	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "bad_request")
+	if !readJSON(w, r, &req) {
 		return
 	}
 	if req.Host == "" || req.User == "" || req.Command == "" {
@@ -220,23 +272,9 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		ResourceID: req.ResourceID, AgentID: req.AgentID, TaskID: req.TaskID,
 		Host: req.Host, User: req.User, Command: req.Command,
 	})
-	timeout := time.Duration(req.TimeoutSeconds) * time.Second
-	if timeout <= 0 {
-		timeout = 60 * time.Second
-	}
-	if timeout > 300*time.Second {
-		timeout = 300 * time.Second
-	}
-	sshReq := sshexec.Request{
-		Host: req.Host, User: req.User, Command: req.Command, Timeout: timeout,
-		Auth: sshexec.Auth{
-			Mode:          req.Auth.Mode,
-			PrivateKeyPEM: req.Auth.PrivateKeyPEM,
-			CertTTL:       time.Duration(req.Auth.CertTTLMinutes) * time.Minute,
-			KnownHosts:    req.Auth.KnownHosts,
-		},
-		CAMint: s.cfg.CAMint,
-	}
+	sshReq := s.sshRequest(&req)
+	sshReq.Command = req.Command
+	sshReq.Timeout = execTimeout(req.TimeoutSeconds)
 	res, err := sshexec.Exec(r.Context(), sshReq)
 	if rec != nil {
 		if res != nil {
@@ -245,25 +283,10 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = rec.Close(context.Background())
 	}
-	if err != nil {
-		switch {
-		case errors.Is(err, sshexec.ErrHostVerificationRequired):
-			writeErr(w, http.StatusBadRequest, "host_verification_required")
-		case errors.Is(err, sshexec.ErrHostVerificationFailed):
-			writeErr(w, http.StatusBadGateway, "host_verification_failed")
-		case errors.Is(err, sshexec.ErrBadKey):
-			writeErr(w, http.StatusBadRequest, "invalid_private_key")
-		case errors.Is(err, sshexec.ErrTimeout):
-			// timeout still yields a structured 200 below
-		default:
-			if caUnavailable(err) {
-				writeErr(w, http.StatusBadGateway, "ca_unavailable")
-				return
-			}
-			s.logger.Warn("exec failed", "host", req.Host, "err", err)
-			writeErr(w, http.StatusBadGateway, "ssh_failed")
-			return
-		}
+	// A timeout still yields a structured 200 below.
+	if err != nil && !errors.Is(err, sshexec.ErrTimeout) {
+		s.writeSSHError(w, err, "exec", req.Host)
+		return
 	}
 	out := map[string]any{"exit_code": -1}
 	if res != nil {
@@ -284,13 +307,7 @@ func (s *Server) handleSessionOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req execRequest
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
-	if err != nil || len(body) > maxBodyBytes {
-		writeErr(w, http.StatusRequestEntityTooLarge, "body_too_large")
-		return
-	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "bad_request")
+	if !readJSON(w, r, &req) {
 		return
 	}
 	if req.Host == "" || req.User == "" {
@@ -313,32 +330,10 @@ func (s *Server) handleSessionOpen(w http.ResponseWriter, r *http.Request) {
 		Host: req.Host, User: req.User,
 		Emergency: req.Emergency, IncidentID: req.IncidentID,
 	})
-	sessID := newID()
-	sess := &session{
-		id:          sessID,
-		recordingID: recID,
-		events:      &eventLog{},
-		lastActive:  time.Now(),
-		rec:         rec,
-		emergency:   req.Emergency,
-		incidentID:  req.IncidentID,
-	}
-	if req.Emergency {
-		sess.deadline = time.Now().Add(EmergencyMaxSessionTTL)
-	}
+	sess := newSession(recID, rec, req.Emergency, req.IncidentID)
 	if err := s.sessions.add(sess); err != nil {
 		writeErr(w, http.StatusTooManyRequests, "session_limit")
 		return
-	}
-	sshReq := sshexec.Request{
-		Host: req.Host, User: req.User,
-		Auth: sshexec.Auth{
-			Mode:          req.Auth.Mode,
-			PrivateKeyPEM: req.Auth.PrivateKeyPEM,
-			CertTTL:       time.Duration(req.Auth.CertTTLMinutes) * time.Minute,
-			KnownHosts:    req.Auth.KnownHosts,
-		},
-		CAMint: s.cfg.CAMint,
 	}
 	onOut := func(chunk []byte) {
 		sess.appendEvent("out", chunk)
@@ -346,43 +341,52 @@ func (s *Server) handleSessionOpen(w http.ResponseWriter, r *http.Request) {
 			_ = rec.AppendOut(chunk)
 		}
 	}
-	sshSess, err := s.cfg.Sessions.Open(r.Context(), sshReq, onOut)
+	sshSess, err := s.cfg.Sessions.Open(r.Context(), s.sshRequest(&req), onOut)
 	if err != nil {
-		s.sessions.remove(sessID)
+		s.sessions.remove(sess.id)
 		if rec != nil {
 			_ = rec.Close(context.Background())
 		}
-		switch {
-		case errors.Is(err, sshexec.ErrHostVerificationRequired):
-			writeErr(w, http.StatusBadRequest, "host_verification_required")
-		case errors.Is(err, sshexec.ErrHostVerificationFailed):
-			writeErr(w, http.StatusBadGateway, "host_verification_failed")
-		case errors.Is(err, sshexec.ErrBadKey):
-			writeErr(w, http.StatusBadRequest, "invalid_private_key")
-		default:
-			if caUnavailable(err) {
-				writeErr(w, http.StatusBadGateway, "ca_unavailable")
-				return
-			}
-			s.logger.Warn("session open failed", "host", req.Host, "err", err)
-			writeErr(w, http.StatusBadGateway, "ssh_failed")
-		}
+		s.writeSSHError(w, err, "session open", req.Host)
 		return
 	}
 	sess.attach(sshSess)
+	writeJSON(w, http.StatusCreated, sessionOpened(sess, recErr))
+}
+
+// sessionOpened is the answer to a successful session open.
+func sessionOpened(sess *session, recErr error) map[string]string {
 	out := map[string]string{
-		"session_id":   sessID,
-		"recording_id": recID,
+		"session_id":   sess.id,
+		"recording_id": sess.recordingID,
 	}
-	if req.Emergency {
+	if sess.emergency {
 		out["emergency"] = "true"
-		out["incident_id"] = req.IncidentID
+		out["incident_id"] = sess.incidentID
 		out["expires_at"] = sess.deadline.UTC().Format(time.RFC3339)
 	}
 	if recErr != nil {
 		out["recording_error"] = recErr.Error()
 	}
-	writeJSON(w, http.StatusCreated, out)
+	return out
+}
+
+// newSession is a fresh session; an emergency session gets its hard
+// deadline from now.
+func newSession(recID string, rec *recorder.Recorder, emergency bool, incidentID string) *session {
+	sess := &session{
+		id:          newID(),
+		recordingID: recID,
+		events:      &eventLog{},
+		lastActive:  time.Now(),
+		rec:         rec,
+		emergency:   emergency,
+		incidentID:  incidentID,
+	}
+	if emergency {
+		sess.deadline = time.Now().Add(EmergencyMaxSessionTTL)
+	}
+	return sess
 }
 
 func (s *Server) handleSessionRoutes(w http.ResponseWriter, r *http.Request) {
@@ -401,57 +405,55 @@ func (s *Server) handleSessionRoutes(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case action == "send" && r.Method == http.MethodPost:
-		var body struct {
-			StdinB64 string `json:"stdin_b64"`
-		}
-		raw, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
-		if err != nil || len(raw) > maxBodyBytes {
-			writeErr(w, http.StatusRequestEntityTooLarge, "body_too_large")
-			return
-		}
-		if err := json.Unmarshal(raw, &body); err != nil {
-			writeErr(w, http.StatusBadRequest, "bad_request")
-			return
-		}
-		data, err := base64.StdEncoding.DecodeString(body.StdinB64)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, "bad_base64")
-			return
-		}
-		if sess.ssh == nil || sess.ssh.Closed() {
-			writeErr(w, http.StatusConflict, "session_closed")
-			return
-		}
-		if err := sess.ssh.Send(data); err != nil {
-			writeErr(w, http.StatusConflict, "session_closed")
-			return
-		}
-		sess.appendEvent("in", data)
-		if rec := s.recorderFor(sess); rec != nil {
-			_ = rec.AppendIn(data)
-		}
-		s.sessions.touch(sess)
-		writeJSON(w, http.StatusOK, map[string]any{})
+		s.sessionSend(w, r, sess)
 	case action == "events" && r.Method == http.MethodGet:
-		cursor := 0
-		if c := r.URL.Query().Get("cursor"); c != "" {
-			if n, err := strconv.Atoi(c); err == nil && n > 0 {
-				cursor = n
-			}
-		}
-		events, next := sess.events.since(cursor)
-		closed := sess.ssh == nil || sess.ssh.Closed()
-		writeJSON(w, http.StatusOK, map[string]any{
-			"cursor": next,
-			"events": events,
-			"closed": closed,
-		})
+		sessionEvents(w, r, sess)
 	case action == "kill" && r.Method == http.MethodPost:
 		s.closeSession(sess)
 		writeJSON(w, http.StatusOK, map[string]any{})
 	default:
 		writeErr(w, http.StatusNotFound, "not_found")
 	}
+}
+
+// sessionSend writes the agent's stdin to the session.
+func (s *Server) sessionSend(w http.ResponseWriter, r *http.Request, sess *session) {
+	var body struct {
+		StdinB64 string `json:"stdin_b64"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	data, err := base64.StdEncoding.DecodeString(body.StdinB64)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_base64")
+		return
+	}
+	if sess.ssh == nil || sess.ssh.Closed() || sess.ssh.Send(data) != nil {
+		writeErr(w, http.StatusConflict, "session_closed")
+		return
+	}
+	sess.appendEvent("in", data)
+	if rec := s.recorderFor(sess); rec != nil {
+		_ = rec.AppendIn(data)
+	}
+	s.sessions.touch(sess)
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+// sessionEvents returns the session's events after the cursor.
+func sessionEvents(w http.ResponseWriter, r *http.Request, sess *session) {
+	cursor := 0
+	if n, err := strconv.Atoi(r.URL.Query().Get("cursor")); err == nil && n > 0 {
+		cursor = n
+	}
+	events, next := sess.events.since(cursor)
+	closed := sess.ssh == nil || sess.ssh.Closed()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"cursor": next,
+		"events": events,
+		"closed": closed,
+	})
 }
 
 func (s *Server) recorderFor(sess *session) *recorder.Recorder {
@@ -576,25 +578,33 @@ func (r *registry) sweeper() {
 		case <-r.stop:
 			return
 		case now := <-t.C:
-			r.mu.Lock()
-			for id, s := range r.byID {
-				expired := r.expiredAt(s, now)
-				s.mu.Lock()
-				closed := s.ssh != nil && s.ssh.Closed()
-				s.mu.Unlock()
-				if expired || closed {
-					if s.ssh != nil {
-						s.ssh.Close()
-					}
-					if s.rec != nil {
-						_ = s.rec.Close(context.Background())
-					}
-					delete(r.byID, id)
-				}
-			}
-			r.mu.Unlock()
+			r.sweep(now)
 		}
 	}
+}
+
+// sweep closes and drops sessions that expired or whose SSH side closed.
+func (r *registry) sweep(now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, s := range r.byID {
+		if r.expiredAt(s, now) || s.sshClosed() {
+			if s.ssh != nil {
+				s.ssh.Close()
+			}
+			if s.rec != nil {
+				_ = s.rec.Close(context.Background())
+			}
+			delete(r.byID, id)
+		}
+	}
+}
+
+// sshClosed reports an attached SSH session that has closed.
+func (s *session) sshClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ssh != nil && s.ssh.Closed()
 }
 
 // Stop halts the sweeper (tests).

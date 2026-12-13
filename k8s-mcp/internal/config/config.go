@@ -21,7 +21,7 @@ const (
 	DefaultAddr          = ":8081"
 	DefaultAPIURL        = "https://kubernetes.default.svc:443"
 	DefaultCAPath        = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
-	DefaultSATokenPath   = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	DefaultSATokenPath   = "/var/run/secrets/kubernetes.io/serviceaccount/token" // #nosec G101 -- well-known file path, not a credential
 	DefaultArgoNamespace = "argocd"
 	DefaultMaxLogLines   = 500
 	DefaultTimeout       = 30 * time.Second
@@ -80,40 +80,59 @@ func Load() (*Config, error) {
 	}
 	c.AuthToken = token
 
-	if v := strings.TrimSpace(os.Getenv("K8SMCP_MAX_LOG_LINES")); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n <= 0 {
-			return nil, fmt.Errorf("config: K8SMCP_MAX_LOG_LINES must be a positive integer")
-		}
-		c.MaxLogLines = n
+	if c.MaxLogLines, err = positiveIntEnv("K8SMCP_MAX_LOG_LINES", c.MaxLogLines); err != nil {
+		return nil, err
 	}
-	if v := strings.TrimSpace(os.Getenv("K8SMCP_TIMEOUT_SECONDS")); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n <= 0 {
-			return nil, fmt.Errorf("config: K8SMCP_TIMEOUT_SECONDS must be a positive integer")
-		}
-		c.Timeout = time.Duration(n) * time.Second
+	timeoutSeconds, err := positiveIntEnv("K8SMCP_TIMEOUT_SECONDS", 0)
+	if err != nil {
+		return nil, err
+	}
+	if timeoutSeconds > 0 {
+		c.Timeout = time.Duration(timeoutSeconds) * time.Second
 	}
 
+	if err := c.validateNames(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// positiveIntEnv reads a positive integer from env var name; def when it
+// is unset or blank.
+func positiveIntEnv(name string, def int) (int, error) {
+	v := strings.TrimSpace(os.Getenv(name))
+	if v == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("config: %s must be a positive integer", name)
+	}
+	return n, nil
+}
+
+// validateNames checks the namespace allowlist, the Argo CD namespace and
+// the Argo app allowlist are RFC-1123 labels.
+func (c *Config) validateNames() error {
 	// Fail-closed: an empty namespace allowlist would mean "nothing is
 	// scoped", which is the opposite of the design. Refuse to start.
 	if len(c.AllowedNamespaces) == 0 {
-		return nil, fmt.Errorf("config: K8SMCP_ALLOWED_NAMESPACES must list at least one namespace (fail-closed)")
+		return fmt.Errorf("config: K8SMCP_ALLOWED_NAMESPACES must list at least one namespace (fail-closed)")
 	}
 	for _, ns := range c.AllowedNamespaces {
 		if !dnsLabel.MatchString(ns) {
-			return nil, fmt.Errorf("config: invalid namespace %q in K8SMCP_ALLOWED_NAMESPACES (must be a RFC-1123 label; wildcards not allowed)", ns)
+			return fmt.Errorf("config: invalid namespace %q in K8SMCP_ALLOWED_NAMESPACES (must be a RFC-1123 label; wildcards not allowed)", ns)
 		}
 	}
 	if !dnsLabel.MatchString(c.ArgoNamespace) {
-		return nil, fmt.Errorf("config: invalid K8SMCP_ARGOCD_NAMESPACE %q", c.ArgoNamespace)
+		return fmt.Errorf("config: invalid K8SMCP_ARGOCD_NAMESPACE %q", c.ArgoNamespace)
 	}
 	for _, app := range c.ArgoAllowedApps {
 		if !dnsLabel.MatchString(app) {
-			return nil, fmt.Errorf("config: invalid app %q in K8SMCP_ARGO_ALLOWED_APPS (must be a RFC-1123 label; wildcards not allowed)", app)
+			return fmt.Errorf("config: invalid app %q in K8SMCP_ARGO_ALLOWED_APPS (must be a RFC-1123 label; wildcards not allowed)", app)
 		}
 	}
-	return c, nil
+	return nil
 }
 
 // loadToken resolves the MCP bearer token from K8SMCP_AUTH_TOKEN_FILE
@@ -121,7 +140,7 @@ func Load() (*Config, error) {
 // required; the file wins when both are set. Empty is a fatal error.
 func loadToken() (string, error) {
 	if path := strings.TrimSpace(os.Getenv("K8SMCP_AUTH_TOKEN_FILE")); path != "" {
-		b, err := os.ReadFile(path)
+		b, err := os.ReadFile(path) // #nosec G703 -- path comes from the deployment's own env (operator-controlled), not from request input
 		if err != nil {
 			return "", fmt.Errorf("config: cannot read K8SMCP_AUTH_TOKEN_FILE: %w", err)
 		}

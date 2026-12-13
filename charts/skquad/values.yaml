@@ -23,11 +23,6 @@ image:
   web:
     repository: ghcr.io/rossbrigoli/skquad-web
     tag: "0.1.0"
-  # GP-1: gitops service image.
-  gitopsService:
-    repository: ghcr.io/rossbrigoli/skquad-gitops-service
-    tag: "0.1.0"
-
 replicas:
   apiServer: 2
   llmGateway: 2
@@ -81,7 +76,8 @@ version:
   webUi: ""
 
 # S-141: commit the release was built from, shown on the About page next to the
-# version. The Images workflow prints it per release; leave empty for "unknown".
+# version. Leave empty to use the commit baked into the api-server image at
+# build time (CI passes it); set it only to override that.
 git:
   commit: ""
 
@@ -173,7 +169,9 @@ agent:
   # S-152/BT-5a (ADR-0012): default for the agent-pod built-in tools kill
   # switch (SKQUAD_BUILTIN_TOOLS_ENABLED). "true" = enabled (runtime
   # default); set "false" to disable exec/web_fetch/web_search fleet-wide
-  # regardless of control-plane config. Flows to the operator as
+  # regardless of control-plane config. S-390 (ADR-0023): "false" also
+  # removes spawn_subagent, because the runtime then has no per-agent
+  # Subagents grant to read (fails closed). Flows to the operator as
   # SKQUAD_AGENT_BUILTIN_TOOLS_ENABLED, which injects it into every agent pod.
   builtinToolsEnabled: "true"
   # S-293: task-subagent switch for every agent pod
@@ -252,7 +250,26 @@ operator:
 
 apiServer:
   imagePullPolicy: IfNotPresent
-  authMode: dev
+  # REQUIRED (S-361): how the API authenticates people. No default; the
+  # render fails unless this is set.
+  #   oidc - validate bearer JWTs from apiServer.oidc.issuer. Use this for
+  #          anything other than a throwaway local install.
+  #   dev  - no login: every caller is a platform admin (the dev principal).
+  #          Also needs devAuth.acknowledgeInsecure=true.
+  authMode: ""
+  # Only read when authMode=dev.
+  devAuth:
+    # Must be true for authMode=dev, to confirm you accept that any caller
+    # becomes a platform admin with no login. Development installs only.
+    acknowledgeInsecure: false
+    # Dev mode serves only loopback callers by default, which inside a
+    # cluster means `kubectl port-forward` to the api-server. Callers that
+    # come through a Service or ingress (the web app, other pods, a
+    # browser) get 401 unless this is true (SKQUAD_DEV_AUTH_ALLOW_REMOTE).
+    # Requests that present agent credentials are refused either way, but
+    # with this on, any pod that reaches the API (agent pods included) can
+    # send no credentials and become platform admin.
+    allowRemote: false
   databaseUrl: ""
   runtimeControlPlaneUrl: ""
   runtimeLlmGatewayUrl: ""
@@ -276,6 +293,63 @@ apiServer:
   databaseUrlSecret:
     name: ""
     key: database-url
+  # S-359 (ADR-0021 release N): the api-server's second listener for
+  # internal callers. It serves /healthz and /internal/v1/* behind
+  # projected ServiceAccount tokens validated with TokenReview (never the
+  # shared internal token), fronted by the ClusterIP Service
+  # <api-server>-internal. The api-server gets the cluster-scoped
+  # `tokenreviews: create` (api-server-tokenreview-rbac.yaml).
+  internalApi:
+    port: 8081
+    # Audience of the callers' projected tokens. "" =>
+    # "<api-server fullname>.<namespace>.svc/internal". Must be unique to
+    # the install; kube-apiserver does not accept it. A well-known
+    # kube-apiserver audience (https://kubernetes.default.svc[.cluster.local],
+    # k3s, rke2) fails the render.
+    audience: ""
+    # Extra exact ServiceAccount username -> role entries for
+    # SKQUAD_INTERNAL_WORKLOAD_ROLES (the gateway's own ServiceAccount is
+    # always rendered when toolGateway.enabled). Roles: gateway, drift.
+    # No wildcards, no namespace `default` ServiceAccount. Example:
+    #   - username: system:serviceaccount:skquad-terminal:skquad-drift
+    #     role: drift
+    extraWorkloadRoles: []
+  # S-359 (ADR-0021): dedicated Prometheus listener (/metrics). Since
+  # release N+1 it is the ONLY place /metrics is served (8080 answers 404).
+  metrics:
+    port: 9091
+    # Namespaces whose pods may scrape the metrics port (ingress
+    # NetworkPolicy below, matched on kubernetes.io/metadata.name). The
+    # platform Prometheus runs in `monitoring`. [] closes the port to
+    # every pod (only the node, e.g. a hostNetwork scraper, may still
+    # reach it depending on the CNI).
+    allowedNamespaces: ["monitoring"]
+  # S-359 (ADR-0021 §4, release N+1): ingress NetworkPolicy for the
+  # api-server pods (templates/api-server-networkpolicy.yaml):
+  #   http (8080)      from anywhere: web UI, ingress controller, agent
+  #                    runtimes, kubelet probes. Serves no /internal/v1
+  #                    and no /metrics since N+1.
+  #   internal (8081)  only from the tool-gateway pods (release namespace)
+  #                    and, when terminalService.enabled and
+  #                    terminalService.drift.enabled, the drift-check pods
+  #                    (terminalService.namespace), plus extraInternalFrom.
+  #   metrics (9091)   only from apiServer.metrics.allowedNamespaces.
+  # Any other ingress to the api-server pods is dropped. Workload identity
+  # (TokenReview) still guards every internal route; this policy is the
+  # network layer on top. Set enabled=false only on a cluster whose CNI
+  # does not enforce NetworkPolicy and you need the object gone; it does
+  # not weaken the application checks.
+  networkPolicy:
+    enabled: true
+    # Extra NetworkPolicyPeer entries allowed to reach the internal port,
+    # for callers added through internalApi.extraWorkloadRoles. Example:
+    #   - namespaceSelector:
+    #       matchLabels:
+    #         kubernetes.io/metadata.name: skquad-terminal
+    #     podSelector:
+    #       matchLabels:
+    #         app.kubernetes.io/name: my-drift-runner
+    extraInternalFrom: []
   # S-152/BT-5a (ADR-0012): web search provider keys for the control-plane
   # search proxy. CONTROL-PLANE ONLY — these never reach agent pods (the runtime
   # calls POST /api/v1/tools/web_search and never sees the keys). The default
@@ -291,7 +365,7 @@ apiServer:
     issuer: ""
     audience: ""
     # IdP groups bound to platform_admin (rendered as SKQUAD_OIDC_ADMIN_GROUPS).
-    # With Dex + GitHub these are org/team slugs, e.g. ross-private-cloud:platform.
+    # With Dex + GitHub these are org/team slugs, e.g. my-org:platform.
     adminGroups: []
   # S6864: explicit memory limit. S6892/S6897: explicit CPU request+limit
   # and ephemeral-storage request+limit for a complete scheduler profile.
@@ -322,10 +396,11 @@ apiServer:
 # feature can be flipped on/off without re-sealing anything. The credentials
 # come from a SealedSecret named `secretName`.
 #
-# REACHABILITY: LAN + Tailscale only. Requests that arrive through Cloudflare
-# are refused regardless of source IP, because Cloudflare always stamps CF-Ray
-# on what it proxies. Use the internal address (http://skquad.lab), never
-# the public hostname, when using break-glass.
+# REACHABILITY: private network (LAN/VPN) only. Requests that arrive through
+# Cloudflare are refused regardless of source IP, because Cloudflare always
+# stamps CF-Ray on what it proxies. Use an internal (non-Cloudflare) address,
+# e.g. http://skquad.example.internal, never the public hostname, when using
+# break-glass.
 #
 # Generate credentials with:
 #   go run ./control-plane/cmd/breakglass-hash
@@ -337,10 +412,10 @@ breakGlass:
   tokenTTL: 60m
   maxAttempts: 5
   window: 15m
-  # RFC1918 LAN + Tailscale CGNAT range.
-  allowedCIDRs:
-    - 192.168.68.0/24
-    - 100.64.0.0/10
+  # Source networks allowed to use break-glass, e.g. your admin LAN and
+  # the Tailscale CGNAT range (100.64.0.0/10). Empty by default (S-372);
+  # enabling break-glass with no CIDRs fails the chart render.
+  allowedCIDRs: []
   # SealedSecret name holding `password-hash` and `jwt-key`.
   secretName: skquad-breakglass
   # Only for local/dev. Leave empty under GitOps — put the values in the
@@ -409,7 +484,7 @@ web:
   port: 3000
   apiBaseUrl: /api/v1
   # Externally visible origin used for all app redirects, e.g.
-  # https://skquad.rossbrigoli.com. Empty = derive from x-forwarded-*
+  # https://skquad.example.com. Empty = derive from x-forwarded-*
   # headers, then the OIDC redirect URL's origin.
   publicBaseUrl: ""
   # S6864: explicit memory limit. S6870: the web container mounts the
@@ -559,27 +634,164 @@ toolGateway:
   port: 8080
   # Runtime kill switch (SKQUAD_TOOL_GATEWAY_ENABLED). Flip to false to make
   # the gateway refuse ALL non-health traffic without removing the Deployment.
+  # Accepted: true/false, 1/0, yes/no, on/off. Any other value fails gateway
+  # startup (S-366) rather than silently leaving the gateway enabled.
   enabledRuntime: true
-  # TG-5: shared secret for the CP→gateway MCP enumerate direction
-  # (X-Skquad-Internal-Token on POST /internal/mcp/enumerate). The
-  # control-plane sends it; the gateway requires it; the MCP drift scanner
-  # is gated on it. Separate from the gateway callback token (direction-
-  # scoped). Inline dev value below; for a hardened deployment set
-  # internalTokenSecret.name to a SealedSecret and leave internalToken "".
+  # REQUIRED when enabled (the render fails without it): the shared
+  # CP->gateway internal token, sent as X-Skquad-Internal-Token by the
+  # control plane on POST /internal/mcp/enumerate (TG-5; the MCP drift
+  # scanner is gated on it), which the gateway checks. It is used in that
+  # direction only: since S-359 release N+1 the gateway never sends it to
+  # the CP and the CP accepts it nowhere (gateway -> CP calls use the
+  # projected ServiceAccount token, controlPlaneIdentity below).
+  # Separate from the LiteLLM callback token. Set internalTokenSecret.name
+  # to a pre-created (Sealed)Secret (recommended) and leave internalToken
+  # "", or set internalToken inline (e.g. `openssl rand -hex 32`) for dev.
   internalToken: ""
   internalTokenSecret:
     name: ""
     key: token
-  # Control plane base URL for the internal policy API. Empty => derived
-  # in-cluster from the api-server Service.
-  controlPlaneUrl: ""
+  # REMOVED in S-359 release N+1: toolGateway.controlPlaneUrl (the legacy
+  # SKQUAD_CP_BASE_URL). The gateway reaches the CP only on its internal
+  # listener; a leftover value is ignored.
+  # S-359 (ADR-0021 release N): the gateway's own ServiceAccount (it ran
+  # as `default` before). It has no RBAC and no automounted API token; it
+  # exists so the pod carries a projected token for the CP.
+  serviceAccount:
+    # "" => the gateway's fullname (skquad-tool-gateway). `default` or
+    # another component's ServiceAccount fails the render (its pods would
+    # get the CP gateway role).
+    name: ""
+  # S-359 (ADR-0021): workload identity towards the CP, always on since
+  # release N+1. The gateway sends the projected ServiceAccount token
+  # (audience apiServer.internalApi.audience, mounted at tokenPath) as a
+  # bearer to the api-server's internal listener (internalUrl) and never
+  # sends the shared internal token to the CP. The gateway refuses to
+  # start without SKQUAD_CP_INTERNAL_URL and SKQUAD_CP_TOKEN_FILE, which
+  # the chart always renders.
+  # The former `enabled` switch is gone (no legacy mode left to fall back
+  # to); a leftover `controlPlaneIdentity.enabled: false` in an override
+  # file is ignored. Rolling back means reverting the N+1 chart change
+  # together with the images.
+  controlPlaneIdentity:
+    # "" => http://<api-server>-internal.<namespace>.svc.cluster.local:<apiServer.internalApi.port>
+    internalUrl: ""
+    tokenPath: /var/run/secrets/skquad/cp/token
+    # Kubelet rotates the token at 80% of its lifetime; 600 is the
+    # Kubernetes minimum.
+    tokenExpirationSeconds: 600
+  # Go durations ("30s", "250ms"). An unparseable, zero or negative value
+  # fails gateway startup (S-369).
   policyTtl: "30s"
   policyTimeout: "5s"
   probeGap: "10s"
-  # Boundary verifier: "static" = TG-1 placeholder (reports fence applied);
-  # "none" = never ready (used to prove the fail-closed gate). Real
-  # operator-verified hook replaces this in TG-2/TG-9.
-  boundaryVerifier: "static"
+  # Boundary verifier (S-364), gating /readyz AND every tool dispatch
+  # (503 boundary_unconfirmed while unconfirmed):
+  #   "probe"  = dial boundaryCanary, which the gateway NetworkPolicy must
+  #              block; ready only after boundaryProbeRequired consecutive
+  #              blocked dials (timeout/refused/unreachable, depending on
+  #              the CNI), not ready the moment the canary answers. DNS
+  #              failures are inconclusive; with no conclusive result for
+  #              3 intervals + timeout the fence reads as unconfirmed.
+  #              On a cluster WITHOUT NetworkPolicy enforcement the gateway
+  #              stays NotReady: that is the intended fail-closed signal.
+  #              It proves enforcement on the canary path only. With the
+  #              fence canary (the default) it proves the pod CIDR is
+  #              excluded (not the service CIDR); the API Service canary
+  #              says nothing about clusterCIDRs.
+  #   "static" = report the fence applied without checking (opt-in for
+  #              clusters without NetworkPolicy enforcement; logs a warning).
+  #   "none"   = never ready (proves the gate blocks).
+  boundaryVerifier: "probe"
+  # Canary host:port, or a comma-separated list of up to 4 host:port that
+  # must ALL be blocked. Precedence (S-364):
+  #   1. non-empty here      -> used verbatim, even with fenceCanary
+  #      enabled (an explicit override always wins). The fence canary
+  #      objects are then NOT rendered, since nothing would probe them.
+  #   2. fenceCanary.enabled (the default) and boundaryVerifier "probe" ->
+  #      the dedicated fence canary on :80 AND :443 (see fenceCanary below).
+  #   3. otherwise -> kubernetes.default.svc:443, the API
+  #      Service, which is never an allowed gateway destination (service
+  #      CIDR on 443 pre-DNAT, node-ip:6443 post-DNAT). It proves only that
+  #      port rule. On managed clusters (GKE/AKS/EKS) the API endpoint may
+  #      listen on 443 outside the cluster CIDRs, so the gateway's
+  #      0.0.0.0/0:443 rule admits it and the gateway is never Ready: keep
+  #      fenceCanary on there rather than switching to "static".
+  # A custom canary Service must have live endpoints: one with none is
+  # REJECTed by kube-proxy and would falsely count as blocked. A comma list
+  # needs a gateway image with S-364 step 1; older images only accept a
+  # single host:port and fail startup on a list.
+  boundaryCanary: ""
+  # S-364: dedicated in-cluster fence canary, on by default. When enabled
+  # (and toolGateway.enabled, boundaryVerifier "probe" and boundaryCanary
+  # empty; otherwise nothing canary-related renders) the chart renders a
+  # Deployment
+  # (skquad-fence-canary from the tool-gateway image, non-root, listening
+  # on 80 and 443), a HEADLESS Service, an ingress
+  # NetworkPolicy opening 80/443 to it and, with replicas > 1, a
+  # PodDisruptionBudget (maxUnavailable 1). The gateway's probe then dials
+  # <canary>.<namespace>.svc:80 and :443 (resolved through the pod's DNS
+  # search path, like kubernetes.default.svc) INSTEAD of the API Service.
+  # What it proves: the canary pod IPs are in the pod CIDR, so the gateway
+  # is blocked from them only if clusterCIDRs below really excludes the POD
+  # CIDR from the 0.0.0.0/0:80,443 rule. The service-CIDR entries of
+  # clusterCIDRs are not exercised (headless: no ClusterIP). On CNIs whose
+  # ipBlock never matches pod IPs (e.g. Cilium's default) it proves only
+  # that 0.0.0.0/0 does not admit pod IPs. It also works on managed
+  # clusters. The probe dials every resolved canary IP, so one live replica
+  # is enough to detect a missing fence.
+  # Availability: with no ready canary pod the probe is inconclusive (DNS),
+  # and after 3 intervals + the timeout (32s by default) the fence reads as
+  # unconfirmed: the gateway goes NotReady and every tool dispatch returns
+  # 503 boundary_unconfirmed. Keep replicas >= 2.
+  # clusterCIDRs must list THIS cluster's pod and service CIDRs: the
+  # defaults are k3s's. On kind (10.244.0.0/16, 10.96.0.0/12), minikube or
+  # any other cluster with other ranges, the canary reads REACHABLE and the
+  # gateway stays NotReady until clusterCIDRs is set. That is the fence
+  # canary doing its job, not a reason to turn it off.
+  # Image: the canary runs image.toolGateway (same repository and tag as
+  # the gateway). That image must be built from S-364 step 1 (PR #420) or
+  # later: older gateway images reject the comma list at startup and have
+  # no skquad-fence-canary binary.
+  # Turn it off (enabled: false, back to the API Service canary) only:
+  #   - while image.toolGateway.tag is still older than step 1 (upgrade the
+  #     image, then turn it back on);
+  #   - if you must not run the two extra pods and accept that clusterCIDRs
+  #     is then unproven (not on managed clusters: there the API Service
+  #     canary is reachable and the gateway never becomes Ready).
+  # No need to turn it off with boundaryVerifier "static" or "none", or
+  # with a custom boundaryCanary: those never probe the fence canary, so
+  # the chart does not render it.
+  fenceCanary:
+    enabled: true
+    # 2 by default: one canary going away (node loss) leaves the other
+    # answering. Spread across nodes is preferred (soft anti-affinity).
+    replicas: 2
+    # Seconds the canary keeps accepting after SIGTERM before it closes its
+    # listeners (terminationGracePeriodSeconds is this + 10). A terminating
+    # pod leaves DNS at once, but the gateway may still dial its IP from a
+    # cached answer; a closed port would read as a false "blocked". Keep it
+    # at least the cluster DNS record TTL plus endpoint propagation
+    # (CoreDNS's kubernetes plugin defaults to a 5s TTL; kubeadm's
+    # default Corefile sets 30s, so raise this to ~35 there).
+    drainSeconds: 15
+    # Optional PriorityClass, so the canary is not the first pod evicted
+    # under node pressure. "" = none.
+    priorityClassName: ""
+    resources:
+      requests:
+        cpu: 5m
+        memory: 16Mi
+        ephemeral-storage: 16Mi
+      limits:
+        cpu: 50m
+        memory: 32Mi
+        ephemeral-storage: 16Mi
+    nodeSelector: {}
+    tolerations: []
+  boundaryProbeInterval: "10s"
+  boundaryProbeTimeout: "2s"
+  boundaryProbeRequired: 3
   # Pod/service CIDRs of the cluster. The gateway's public-egress rule
   # allows 0.0.0.0/0 on 80,443 EXCEPT these ranges, so cluster-internal
   # addresses are unreachable from the gateway except via the explicit
@@ -595,25 +807,23 @@ toolGateway:
   # Internal-class REST/MCP resources the gateway must reach as
   # in-cluster pods. Under Flannel + kube-router netpol, pod→node
   # (host-IP) traffic is NOT covered by the blanket ipBlock allow —
-  # live incident 2026-11-04: kanbunny.lab resolved to node IPs and
-  # every gateway→node:80 dial was REFUSED even with 0.0.0.0/0 minus
+  # live incident 2026-11-04: an internal resource's ingress hostname
+  # resolved to node IPs and every gateway→node:80 dial was REFUSED
+  # even with 0.0.0.0/0 minus
   # pod/service CIDRs. Such resources therefore register against
   # their in-cluster service DNS (ClusterIP → kube-proxy DNAT → pod),
   # and the gateway gets a pod-selector egress rule per entry here
   # (matches post-DNAT podIP:targetPort, bypassing the service-CIDR
   # except). Same mechanism as the api-server / k8s-mcp peers above.
-  internalServiceEgress:
-    - name: kanbunny
-      namespace: kanbunny
-      podSelector:
-        app: kanbunny
-      port: 3500
-    - name: sonarqube
-      namespace: sonarqube
-      podSelector:
-        app: sonarqube
-        release: sonarqube
-      port: 9000
+  # Empty by default: these peers are specific to each installation (S-372).
+  # Example:
+  #   internalServiceEgress:
+  #     - name: task-board
+  #       namespace: task-board
+  #       podSelector:
+  #         app: task-board
+  #       port: 3500
+  internalServiceEgress: []
   resources:
     requests:
       cpu: "100m"
@@ -696,6 +906,71 @@ browserService:
     - 169.254.0.0/16    # link-local
   nodeSelector: {}
   tolerations: []
+  # S-375 (docs/browser-per-agent.md): one browser pod per agent that holds
+  # a browser grant, created by the operator in browserService.namespace.
+  # OFF by default. With it on, the shared Deployment/Service above are not
+  # rendered and the CP, operator and gateway all switch mode together.
+  # Turn it on only once the CP, operator, gateway, runtime and
+  # browser-service images that support it are pinned (chart/image skew).
+  perAgent:
+    enabled: false
+    # Object names are <namePrefix><agentId>.
+    namePrefix: browser-
+    # Memory requests equal limits so the namespace quota counts real use.
+    resources:
+      requests:
+        cpu: 100m
+        memory: 1Gi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+    # The quota below tracks limits.memory, so the API server rejects any
+    # container without a memory limit: the proxy needs one too. Eviction
+    # order under memory pressure: docs/browser-per-agent.md §5.
+    proxyResources:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+      limits:
+        cpu: 500m
+        memory: 128Mi
+    # Namespace-wide ResourceQuota. Keep memoryQuota >= maxPods × (browser +
+    # proxy memory limits); a pod past either cap shows `error: quota`.
+    maxPods: 10
+    memoryQuota: 12Gi
+    # Browser Deployments one squad may hold (checked by the operator).
+    maxPerSquad: 3
+    idleCapMinutes: 15
+    maxLifetimeHours: 4
+    # PriorityClass rendered by the chart. Agent and CP pods carry no
+    # PriorityClass (priority 0); -1 ranks browser pods just below them, so
+    # when the cluster is full a pending agent or CP pod can preempt a
+    # browser pod. preemptionPolicy Never: a browser pod never preempts
+    # anything. Kubernetes does not allow changing a PriorityClass value in
+    # place; to change it, delete the class first (docs/browser-per-agent.md
+    # §5, §9 decision 6).
+    priorityClass:
+      create: true
+      name: skquad-browser-low
+      value: -1
+    nodeSelector: {}
+    tolerations: []
+    runtimeClassName: ""
+    # K: the HMAC key the operator and gateway derive each pod's token from
+    # (§4). A pre-created Secret, at least 32 bytes (`openssl rand -hex 32`),
+    # in the release namespace. Required with perAgent.enabled. The
+    # operator and gateway read K once at start, and the chart cannot see
+    # inside a pre-created Secret: after rotating K, bump `version`. That
+    # restarts both, and the operator then rolls every browser pod (it
+    # stamps a fingerprint of K on each pod template).
+    tokenKeySecret:
+      name: ""
+      key: key
+      version: "1"
+      # Rotation: put the old K under this key while the operator rolls
+      # the browser pods; the gateway retries a 401 with it. Remove it
+      # once every pod carries the new fingerprint (runbook).
+      previousKey: previous
 
 # TG-1: explicit no-internet-egress assertion for the control plane
 # (design §5.4). DISABLED by default: enabling requires enumerating every
@@ -774,8 +1049,12 @@ terminalService:
     playbook: "site.yml"
     checkTimeoutSeconds: 600
     certTTLSeconds: 900
-    # Control-plane URL for the drift surface. Empty = in-cluster
-    # api-server service in the release namespace.
+    # Control-plane URL for the drift surface. Empty = the api-server's
+    # internal Service (<api-server>-internal:<apiServer.internalApi.port>).
+    # An override must point at the internal listener too: since S-359
+    # release N+1 the public port answers 404 for the drift routes, and
+    # the api-server ingress policy admits the drift pods on the internal
+    # port only.
     controlPlaneURL: ""
     # Bearer token for POST /internal/v1/drift-reports (must match the
     # CP's SKQUAD_DRIFT_INGEST_TOKEN). SECRET: prefer the SealedSecret.
@@ -790,60 +1069,3 @@ terminalService:
     # Coarse L4 fence for the registered git hosts (https only —
     # ls-remote/clone). MUST cover every artifact git_url host.
     gitEgressNetworks: []
-
-
-# GP-1 (S-333 follow-up): agent-facing gitops service. Governed
-# promote→PR→ArgoCD path for image-tag bumps in the k3s-cluster GitOps
-# repo. Agents submit through the tool-gateway `rest` driver with
-# per-agent credentials; the service holds the repo PAT and enforces
-# component→file→key policy. Opt-in: disabled by default.
-# See gitops-service/README.md for the governance model and provisioning.
-gitopsService:
-  enabled: false
-  port: 8080
-  # Dedicated namespace (isolated from skquad-system).
-  namespace: skquad-gitops
-  # Secret with key principals.json (per-agent token hashes + component
-  # allowlists). Provisioned out-of-band by the platform admin; never committed.
-  principalsSecret: gitops-service-principals
-  # Secret with key token = fine-grained PAT, k3s-cluster contents:write
-  # ONLY. Provisioned out-of-band; never committed.
-  githubTokenSecret: gitops-service-github-token
-  githubOwner: rossbrigoli
-  githubRepo: k3s-cluster
-  baseBranch: main
-  limits:
-    maxPerHourPerPrincipal: 20
-  # The component allowlist IS the policy (fail-closed: empty = boot
-  # failure). file = repo-relative GitOps file; key = image key whose
-  # single `tag:` line may be rewritten; autoMerge = service may
-  # squash-merge its own PR (else owner review).
-  components:
-    tool-gateway:
-      file: apps/app-skquad.yaml
-      key: toolGateway
-      autoMerge: true
-    api-server:
-      file: apps/app-skquad.yaml
-      key: apiServer
-      autoMerge: true
-    operator:
-      file: apps/app-skquad.yaml
-      key: operator
-      autoMerge: true
-    llm-gateway:
-      file: apps/app-skquad.yaml
-      key: llmGateway
-      autoMerge: true
-    agent-runtime:
-      file: apps/app-skquad.yaml
-      key: agentRuntime
-      autoMerge: true
-    web:
-      file: apps/app-skquad.yaml
-      key: web
-      autoMerge: true
-    k8s-mcp:
-      file: apps/app-skquad.yaml
-      key: k8sMcp
-      autoMerge: true

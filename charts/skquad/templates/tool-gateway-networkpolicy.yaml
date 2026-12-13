@@ -3,7 +3,8 @@
 #
 # Egress posture: the gateway is the ONLY component with general internet
 # egress, but cluster-internal ranges are excluded from that blanket allow
-# and re-opened only for CP, kube DNS, and the (future) Browser Service.
+# and re-opened only for CP (internal listener), kube DNS, and the
+# Browser Service.
 # NetworkPolicy is allow-only, so "deny all cluster-internal except X" is
 # expressed as: public 0.0.0.0/0 minus cluster CIDRs, plus explicit peers.
 apiVersion: networking.k8s.io/v1
@@ -32,7 +33,11 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
-    # Control plane internal API (policy reads)
+    # Control plane internal API (policy, credentials, confirmation,
+    # resource usage). S-359 (ADR-0021 release N+1): the api-server's
+    # internal listener only (workload identity). The gateway has no
+    # business on the public http port: it serves no /internal/v1 routes
+    # any more, and the gateway calls nothing else on the CP.
     - to:
         - namespaceSelector:
             matchLabels:
@@ -43,7 +48,7 @@ spec:
               app.kubernetes.io/component: api-server
       ports:
         - protocol: TCP
-          port: http
+          port: internal
     # Browser Service (TG-6, quarantine namespace). Gateway → browser pods
     # on the service port (control + MCP). Matches the live pod labels from
     # browser-service-deployment.yaml (component browser-service, container
@@ -83,8 +88,9 @@ spec:
     {{- range .Values.toolGateway.internalServiceEgress }}
     # Internal-class resource "{{ .name }}" (namespace {{ .namespace }}).
     # Pod-selector so the gateway reaches the pod post-DNAT; node-IP
-    # targets (e.g. *.lab via Traefik) are unreachable from a netpol-
-    # selected pod under Flannel+kube-router. See values.yaml note.
+    # targets (e.g. an ingress hostname that resolves to node IPs) are
+    # unreachable from a netpol-selected pod under Flannel+kube-router.
+    # See values.yaml note.
     - to:
         - namespaceSelector:
             matchLabels:

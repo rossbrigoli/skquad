@@ -10,6 +10,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -223,4 +224,35 @@ func TestResourceUsageIngestMath(t *testing.T) {
 	doJSONAuth(t, handler, "", http.MethodPost, "/internal/v1/resource-usage",
 		map[string]any{"resource_id": metered.ID, "agent_id": agent.ID, "count": -2},
 		http.StatusBadRequest, &map[string]any{})
+}
+
+// S-400: ?include=agents adds the per-agent split; without it the body
+// keeps its old shape.
+func TestResourceMeteringListIncludesAgents(t *testing.T) {
+	handler, store := newCostFixture(t)
+	now := time.Now().UTC()
+	squad, agent := createSquadWithAgent(t, handler, authAlice, "Heat Squad", "heat-agent")
+	res := createMeteredResource(t, handler, "heat-api", true, f64(0.05))
+	seedResourceUsage(t, store, agent.ID, squad.ID, res.ID, "rest", 4, 0.05, now.Add(-time.Hour))
+
+	var plain map[string]json.RawMessage
+	doJSONAuth(t, handler, authAdmin, http.MethodGet, "/api/v1/metering/resources", nil, http.StatusOK, &plain)
+	require.NotContains(t, plain, "agents")
+
+	var withAgents struct {
+		Rows   []domain.ResourceMeteringRow `json:"rows"`
+		Agents []domain.ResourceAgentUsage  `json:"agents"`
+	}
+	doJSONAuth(t, handler, authAdmin, http.MethodGet, "/api/v1/metering/resources?include=agents", nil, http.StatusOK, &withAgents)
+	require.Len(t, withAgents.Rows, 1)
+	require.Len(t, withAgents.Agents, 1)
+	got := withAgents.Agents[0]
+	require.Equal(t, res.ID, got.ResourceID)
+	require.Equal(t, agent.ID, got.AgentID)
+	require.Equal(t, "heat-agent", got.AgentName)
+	require.Equal(t, "Heat Squad", got.SquadName)
+	require.EqualValues(t, 4, got.Calls)
+	require.InDelta(t, 0.2, got.Cost, 1e-9)
+
+	doJSONAuth(t, handler, authAlice, http.MethodGet, "/api/v1/metering/resources?include=agents", nil, http.StatusForbidden, &map[string]any{})
 }

@@ -527,7 +527,7 @@ func TestGatewayMeteringCallbackStampsProviderFromServedModel(t *testing.T) {
 	doGatewayCallback(t, handler, callbackToken, map[string]any{
 		"agent_id": agent.ID, "squad_id": squad.ID,
 		"provider_id": provB.ID,
-		"model": "client-alias", "model_used": "stamp-served",
+		"model":       "client-alias", "model_used": "stamp-served",
 		"input_tokens": 3, "output_tokens": 1, "cost": 0.04, "currency": "USD",
 	}, http.StatusAccepted)
 
@@ -543,7 +543,8 @@ func TestGatewayMeteringCallbackStampsProviderFromServedModel(t *testing.T) {
 	require.Contains(t, byProv, provB.ID, "reporter-supplied provider_id wins")
 }
 
-func TestGatewayMeteringCallbackRejectsBadToken(t *testing.T) {	t.Parallel()
+func TestGatewayMeteringCallbackRejectsBadToken(t *testing.T) {
+	t.Parallel()
 
 	cfg := testConfig()
 	cfg.GatewayCallbackToken = callbackToken
@@ -1956,13 +1957,24 @@ func TestUserChatCreatesAgentMessage(t *testing.T) {
 
 func testConfig() *config.Config {
 	return &config.Config{
-		Addr:                 ":0",
-		AuthMode:             config.AuthDev,
-		DevEmail:             "dev@skquad.local",
-		DevName:              "Dev Admin",
+		Addr:     ":0",
+		AuthMode: config.AuthDev,
+		DevEmail: "dev@skquad.local",
+		DevName:  "Dev Admin",
+		// S-361: httptest.NewRequest uses RemoteAddr 192.0.2.1, which dev
+		// mode refuses without this. dev_auth_test.go covers the default.
+		DevAuthAllowRemote:   true,
 		DefaultIdleTimeout:   5 * time.Minute,
 		ConsultTimeout:       15 * time.Minute,
 		ConsultSweepInterval: 60 * time.Second,
+		// TG-5: the CP→gateway shared token (MCP enumerate). S-359: the
+		// CP's own internal listener must never accept it.
+		GatewayInternalToken: testInternalToken,
+		// S-359 (ADR-0021): the internal listener's audience and role
+		// map. newTestServer injects a reviewer that knows the test
+		// gateway's token (internal_test_harness_test.go).
+		InternalAudience:      testAudience,
+		InternalWorkloadRoles: testWorkloadRoles(),
 	}
 }
 
@@ -2019,6 +2031,7 @@ func doJSONAuth(t *testing.T, handler http.Handler, authorization, method, path 
 	if authorization != "" {
 		req.Header.Set("Authorization", authorization)
 	}
+	setTestGatewayToken(req)
 	rec := httptest.NewRecorder()
 
 	handler.ServeHTTP(rec, req)
@@ -2175,7 +2188,7 @@ func TestOIDCGroupRoleBindingGrantsAdmin(t *testing.T) {
 			Email:         "rb@example.com",
 			EmailVerified: true,
 			Name:          "RB User",
-			Groups:        []string{"ross-private-cloud:limited", platformAdminGroup},
+			Groups:        []string{"example-org:limited", platformAdminGroup},
 		},
 	})
 
@@ -2198,7 +2211,7 @@ func TestOIDCGroupRoleBindingKeepsPlainUsersPlain(t *testing.T) {
 			Email:         "plain@example.com",
 			EmailVerified: true,
 			Name:          "Plain User",
-			Groups:        []string{"ross-private-cloud:limited"},
+			Groups:        []string{"example-org:limited"},
 		},
 	})
 

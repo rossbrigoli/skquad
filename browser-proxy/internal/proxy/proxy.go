@@ -172,7 +172,7 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), p.dialTimeout+p.copyIdle)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, r.Method, r.URL.String(), r.Body)
+	req, err := http.NewRequestWithContext(ctx, r.Method, r.URL.String(), r.Body) // #nosec G704 -- forward proxy by design; every dial goes through the netguard SSRF guard with dial-time IP pinning
 	if err != nil {
 		p.audit(r.URL.Host, "", port, false, "request_build_failed")
 		http.Error(w, "bad request", http.StatusBadRequest)

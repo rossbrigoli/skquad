@@ -53,10 +53,12 @@ end-to-end incl. query embedding + ranked query, limit 5):
 
 | Query | Latency | Top score |
 |-------|---------|-----------|
-| "gitops service promote governance" (cold) | **300 ms** | 0.582 |
+| "gitops service promote governance" (cold)¹ | **300 ms** | 0.582 |
 | "tool gateway rest call credentials" | **85 ms** | 0.628 |
 | "embedder image tag deploy failed" | **87 ms** | 0.539 |
 | repeat of first query (warm) | **51 ms** | 0.582 |
+
+¹ Sample query recorded pre-retirement; gitops-service was retired per ADR-0019.
 
 Cold path ≈ 300 ms (first embedder call), warm ≈ 50–90 ms per search.
 Scores are cosine distance (lower = closer); ranking was semantically

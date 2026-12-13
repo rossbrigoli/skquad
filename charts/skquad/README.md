@@ -8,9 +8,174 @@ Packages and deploys the skquad control plane + operator on vanilla Kubernetes
   [`docs/operator-runbook.md`](../../docs/operator-runbook.md)
 
 ## Install
+
+Two values have no default, and the render fails without them:
+
+- the shared CP->gateway internal token, whenever `toolGateway.enabled`
+  (the default): set `toolGateway.internalTokenSecret.name` to a pre-created
+  Secret (recommended) or `toolGateway.internalToken` inline. The control
+  plane presents it to the gateway's MCP enumerate endpoint; it is never used
+  towards the control plane;
+- `apiServer.authMode`: `oidc`, or `dev` for a development install only.
+  See [Authentication mode](#authentication-mode).
+
+See [`docs/installation.md`](../../docs/installation.md). A local development
+install with no login:
+
 ```
-helm install skquad charts/skquad -n skquad-system --create-namespace
+cat > skquad-local-values.yaml <<EOF
+toolGateway:
+  internalToken: "$(openssl rand -hex 32)"
+apiServer:
+  authMode: dev
+  devAuth:
+    acknowledgeInsecure: true  # no login: every caller is a platform admin
+    allowRemote: true          # the web app and ingress reach the API from other pods
+EOF
+helm install skquad charts/skquad -n skquad-system --create-namespace -f skquad-local-values.yaml
 ```
+
+## Authentication mode
+
+`apiServer.authMode` decides how the API server authenticates people. It has
+no default (S-361): the render fails unless it is `oidc` or `dev`, and the
+chart always renders it as `SKQUAD_AUTH_MODE`.
+
+| Value | Behaviour |
+| --- | --- |
+| `oidc` | Validates bearer JWTs from `apiServer.oidc.issuer` for `apiServer.oidc.audience`; `apiServer.oidc.adminGroups` bootstraps `platform_admin`. Use it for every install that is not a throwaway local one. |
+| `dev` | No login. Every caller becomes the fixed dev principal, a `platform_admin`. The render also needs `apiServer.devAuth.acknowledgeInsecure: true`, or it fails with a message saying so. |
+
+Dev mode has two more limits, enforced by the API server:
+
+- **Loopback only by default.** It serves the dev principal only to callers
+  whose TCP peer is `127.0.0.1` or `::1`; forwarding headers are ignored. In a
+  cluster that means `kubectl port-forward` to the api-server. Anything that
+  arrives through a Service or ingress, the web app included, gets
+  `401 dev_auth_loopback_only`. Set `apiServer.devAuth.allowRemote: true`
+  (rendered as `SKQUAD_DEV_AUTH_ALLOW_REMOTE=true`) to serve remote callers
+  too; the API server then logs a WARN at startup. Only do that on a
+  development cluster that nothing untrusted can reach.
+- **Agent credentials are refused.** A request that presents agent
+  credentials gets `401 agent_credentials_not_accepted` on every human route,
+  whatever `allowRemote` says. Agent credentials are the `X-Skquad-Agent-ID`
+  header, or a bearer that is an agent's credential (with or without that
+  header). Agents keep using their own routes (`/api/v1/agents/me/*`,
+  `/api/v1/tools/*`) with their own credential.
+
+> [!WARNING]
+> The agent-credential rule only catches requests that present agent
+> credentials. With `allowRemote: true`, any pod that can reach the API,
+> **agent pods included**, can send a request with no credentials and gets
+> platform admin. The api-server's ingress NetworkPolicy (ADR-0021 release
+> N+1) leaves port 8080 open to every pod, so it does not help here. Agents
+> have an `exec` tool, so treat every agent on a dev install with
+> `allowRemote` as a platform admin. Do not run untrusted agents or prompts there.
+
+The break-glass login (`breakGlass.*`) is checked first and works the same in
+both modes.
+
+Values:
+
+- `apiServer.authMode` (default `""`, required): `oidc` or `dev`
+  (`SKQUAD_AUTH_MODE`). Case-sensitive.
+- `apiServer.devAuth.acknowledgeInsecure` (default `false`): must be `true`
+  when `authMode` is `dev`.
+- `apiServer.devAuth.allowRemote` (default `false`): with `authMode: dev`,
+  renders `SKQUAD_DEV_AUTH_ALLOW_REMOTE=true`. Ignored with `oidc`.
+
+> [!IMPORTANT]
+> **Upgrade note (breaking).** Before S-361 the chart defaulted to
+> `apiServer.authMode: dev`. An install that never set `authMode` now fails to
+> render on upgrade with `apiServer.authMode is required`. Set it explicitly:
+> `oidc` for real deployments, or `dev` with
+> `apiServer.devAuth.acknowledgeInsecure: true` to keep a development install
+> (add `allowRemote: true` if the web app or an ingress must reach the API,
+> as it did before). Installs that already set `authMode: oidc` need no
+> change. An api-server image older than S-361 ignores
+> `SKQUAD_DEV_AUTH_ALLOW_REMOTE` and serves every caller in dev mode, as before.
+
+### Tool gateway fence canary (S-364)
+
+The tool gateway reports Ready, and serves tool calls, only after it has
+proven that its egress NetworkPolicy blocks a canary. By default
+(`toolGateway.fenceCanary.enabled: true`) the chart runs a dedicated fence
+canary for this: a two-replica Deployment of `skquad-fence-canary` from the
+tool-gateway image (`image.toolGateway`, same tag as the gateway), a
+headless Service, a PodDisruptionBudget and an ingress NetworkPolicy. The
+gateway then probes `<release>-fence-canary.<namespace>.svc` on 80 and 443.
+On CNIs where an `ipBlock` matches pod IPs (kube-router, Calico) a blocked
+result proves that `toolGateway.clusterCIDRs` excludes the pod CIDR; on
+Cilium's default it proves only that the `0.0.0.0/0` rule does not admit
+pod IPs. Nothing canary-related renders with `toolGateway.enabled: false`.
+
+- The gateway image must be built from S-364 step 1 (PR #420) or later.
+  Older images fail startup on the two-target canary list and have no
+  canary binary.
+- The `clusterCIDRs` defaults are k3s's. On kind (`10.244.0.0/16`,
+  `10.96.0.0/16`), minikube or any other cluster, set them to the cluster's
+  pod and service CIDRs, or the canary reads `REACHABLE` and the gateway
+  stays NotReady.
+- A non-empty `toolGateway.boundaryCanary` always wins over the fence
+  canary, and then the canary objects are not rendered. Neither are they
+  with `toolGateway.boundaryVerifier` `static` or `none`, which never dial
+  a canary.
+- Set `toolGateway.fenceCanary.enabled: false` to go back to the API Service
+  canary (`kubernetes.default.svc:443`) only while the gateway image is
+  older than step 1, or if you cannot run the two extra pods and accept that
+  `clusterCIDRs` is then unproven. Do not turn it off on managed clusters
+  (EKS, GKE, AKS): there the API Service is reachable on 443 and the gateway
+  never becomes Ready.
+
+See [`docs/tool-gateway.md`](../../docs/tool-gateway.md) (S-364 as built).
+
+## Internal API (ADR-0021)
+
+Since release N+1 the api-server serves `/internal/v1/*` only on its
+internal listener and `/metrics` only on its metrics listener; the public
+port 8080 answers 404 for both.
+
+- `apiServer.internalApi.port` (default `8081`): the api-server's internal
+  listener, behind the ClusterIP Service `<api-server>-internal`. Gateway
+  routes accept only projected ServiceAccount tokens, checked with
+  TokenReview; the drift routes keep the drift ingest bearer. The chart
+  gives the api-server's ServiceAccount the cluster-scoped
+  `tokenreviews: create` (ClusterRole `<namespace>:<api-server>-tokenreview`).
+- `apiServer.internalApi.audience` (default
+  `<api-server>.<namespace>.svc/internal`): the token audience. It must be
+  unique to the install. A well-known kube-apiserver audience
+  (`https://kubernetes.default.svc[.cluster.local]`, `k3s`, `rke2`) fails
+  the render, because the gateway's token would then also work against the
+  Kubernetes API. Do not use a custom `--api-audiences` value either.
+- `apiServer.internalApi.extraWorkloadRoles`: extra exact ServiceAccount
+  username → role entries (`gateway`, `drift`). The gateway's own
+  ServiceAccount is always added. A namespace's `default` ServiceAccount
+  fails the render.
+- `apiServer.metrics.port` (default `9091`): `/metrics`, the only place it
+  is served. The pod's `prometheus.io/port` annotation points at it.
+- `apiServer.metrics.allowedNamespaces` (default `["monitoring"]`):
+  namespaces whose pods may reach the metrics port. Add the namespace your
+  Prometheus runs in; `[]` opens it to no pod.
+- `apiServer.networkPolicy.enabled` (default `true`): the api-server
+  ingress NetworkPolicy. `http` (8080) from anywhere; `internal` (8081)
+  only from the tool-gateway pods and, when `terminalService.enabled` and
+  `terminalService.drift.enabled`, the drift-check pods; `metrics` (9091)
+  only from `allowedNamespaces`. Every other ingress to the api-server pods
+  is dropped. `apiServer.networkPolicy.extraInternalFrom` adds
+  NetworkPolicyPeer entries for callers added via `extraWorkloadRoles`.
+- `toolGateway.serviceAccount.name`: the gateway's own ServiceAccount (no
+  RBAC, no automounted API token). `default` or the api-server's,
+  operator's or k8s-mcp's ServiceAccount fails the render: every pod
+  running as it would get the gateway role.
+- `toolGateway.controlPlaneIdentity`: the projected token is mounted at
+  `tokenPath` (rotated by the kubelet, `tokenExpirationSeconds`), and the
+  gateway always calls the internal listener (`internalUrl`, default the
+  `<api-server>-internal` Service) with it. The gateway refuses to start
+  without it.
+- Removed in release N+1: `toolGateway.controlPlaneIdentity.enabled` and
+  `toolGateway.controlPlaneUrl`. A leftover value in an override file is
+  ignored; delete it when convenient. The N+1 chart works with release N
+  (N-a/N-b) images but not with older ones, which do not serve 8081.
 
 ## Images
 
@@ -19,8 +184,12 @@ The chart defaults to GHCR images published by the repository workflows:
 - `ghcr.io/rossbrigoli/skquad-api-server`
 - `ghcr.io/rossbrigoli/skquad-operator`
 - `ghcr.io/rossbrigoli/skquad-llm-gateway`
+- `ghcr.io/rossbrigoli/skquad-tool-gateway` (also runs the fence canary)
 - `ghcr.io/rossbrigoli/skquad-agent-runtime`
 - `ghcr.io/rossbrigoli/skquad-web`
+- `ghcr.io/rossbrigoli/skquad-embedder`
+- optional: `skquad-browser-service`, `skquad-browser-proxy`,
+  `skquad-terminal-service` (with `smallstep/step-ca`), `skquad-k8s-mcp`
 
 Override `image.*.repository` and `image.*.tag` for local builds, private
 registries, or a specific `sha-<short-sha>` image.
@@ -49,6 +218,15 @@ The current chart installs:
   server and LLM gateway services
 - Agent runtime defaults for idle timeout, task/inbox fallback poll intervals,
   work-wait timeout, and inbox batch size.
+- Tool gateway Deployment, Service, ServiceAccount, HPA, egress and ingress
+  NetworkPolicies, internal-token Secret (when the token is set inline), and
+  the fence canary Deployment/Service/PDB/NetworkPolicy
+- API server internal Service (8081), ingress NetworkPolicy and TokenReview
+  ClusterRole/ClusterRoleBinding (ADR-0021)
+- Embedder Deployment and the memory embed-backfill Job
+- Optional: break-glass login, browser service (quarantine namespace, shared or
+  per-agent), terminal service with step-ca, k8s-mcp, and the CP no-internet
+  egress policy
 
 For production installs, set `postgres.existingSecret` and
 `apiServer.databaseUrlSecret.name` so database credentials and the API database
@@ -97,8 +275,13 @@ pods.
 - `agent.builtinToolsEnabled` (default `"true"`): default for the agent-pod
   kill switch `SKQUAD_BUILTIN_TOOLS_ENABLED`, passed to the operator as
   `SKQUAD_AGENT_BUILTIN_TOOLS_ENABLED` and injected into every agent pod.
-  Set `"false"` to disable exec/web_fetch/web_search fleet-wide regardless of
+  Set `"false"` to disable every built-in tool fleet-wide (files, memory,
+  scheduling, sessions, board, messaging, web, shell, browser) regardless of
   control-plane config (runtime treats `false`/`0`/`no` as disabled).
+  Since S-390 (ADR-0023) `"false"` also removes `spawn_subagent`: the runtime
+  then skips the `/agents/me/tools` fetch, so it has no per-agent Subagents
+  grant to read and fails closed. `SKQUAD_SUBAGENT_ENABLED` remains a separate
+  deployment kill switch for subagents alone.
 - `apiServer.search.secretName` (default `skquad-search-keys`),
   `apiServer.search.braveApiKey`, `apiServer.search.perplexityApiKey`
   (default `""`): web search provider keys for the control-plane search

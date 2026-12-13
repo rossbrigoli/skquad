@@ -3,7 +3,7 @@
 The subagent loop is exercised with fake completions and a fake granted
 plugin — no live gateway. Coverage: inheritance (system prompt, model,
 kwargs/metadata), recursion guard, turn cap, kill switch, and the
-task-path wiring.
+task-path wiring. The S-390 grant gate is in test_subagent_grant_s390.py.
 """
 
 import os
@@ -195,7 +195,8 @@ class KillSwitchTest(unittest.TestCase):
             completion=lambda **kw: content_response("ok"),
             kwargs_factory=lambda m, t: {"messages": m},
             origin="task:t",
-            environ={ "SKQUAD_SUBAGENT_ENABLED": "false"},
+            granted=True,
+            environ={"SKQUAD_SUBAGENT_ENABLED": "false"},
         )
         self.assertEqual(out_plugins, [])
         self.assertEqual(out_tools, [])
@@ -210,6 +211,7 @@ class KillSwitchTest(unittest.TestCase):
             completion=lambda **kw: content_response("ok"),
             kwargs_factory=lambda m, t: {"messages": m},
             origin="task:t",
+            granted=True,
             environ={},
         )
         self.assertEqual(len(out_plugins), 1)
@@ -223,11 +225,19 @@ class KillSwitchTest(unittest.TestCase):
 
 class TaskPathWiringTest(unittest.TestCase):
     def test_task_handler_exposes_spawn_subagent(self):
-        """handle_task must offer spawn_subagent and route it to the sub loop."""
-        os.environ["SKQUAD_BUILTIN_TOOLS_ENABLED"] = "false"
+        """handle_task must offer spawn_subagent and route it to the sub loop.
+
+        S-390: only when the control plane grants it to the agent; the
+        built-in surface is stubbed as granted here (the grant matrix is
+        in test_subagent_grant_s390.py)."""
         os.environ.pop("SKQUAD_SUBAGENT_ENABLED", None)
+        from skquad_runtime.runtime import BuiltinSurface
+
         with mock.patch(
             "skquad_runtime.runtime.PromptedRuntime.system_prompt", return_value=PARENT_PROMPT
+        ), mock.patch(
+            "skquad_runtime.runtime.load_builtin_surface",
+            return_value=BuiltinSurface(tools=[], subagent_granted=True),
         ):
             from skquad_runtime.runtime import LiteLLMTaskHandler, RuntimeTask
 

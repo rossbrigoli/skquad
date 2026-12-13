@@ -12,6 +12,7 @@ import (
 )
 
 func TestNotificationRetentionDefaults(t *testing.T) {
+	clearEnv(t)
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)

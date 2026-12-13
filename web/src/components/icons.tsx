@@ -189,3 +189,37 @@ export function IconCloud({ size }: IconProps) {
     </svg>
   );
 }
+
+// S-397: squad card glyph: three agents (one lead, two members), the
+// "team of non-human members" mark on the Squads cards.
+export function IconSquadTeam({ size = 26 }: IconProps) {
+  return (
+    <svg {...base(size)} viewBox="0 0 26 26" strokeWidth={1.6}>
+      <rect x="8" y="3" width="10" height="8" rx="2" />
+      <path d="M11 7h.01M15 7h.01M13 11v2" />
+      <rect x="2" y="14" width="9" height="7" rx="2" />
+      <path d="M5 17.5h.01M8 17.5h.01" />
+      <rect x="15" y="14" width="9" height="7" rx="2" />
+      <path d="M18 17.5h.01M21 17.5h.01M6.5 14l3-1M19.5 14l-3-1" />
+    </svg>
+  );
+}
+
+// S-416: the dashboard date-range button (calendar) and its disclosure
+// chevron, drawn as on the Dashboard board.
+export function IconCalendar({ size = 14 }: IconProps) {
+  return (
+    <svg {...base(size)} strokeWidth={1.75}>
+      <rect x="3" y="5" width="18" height="16" rx="2" />
+      <path d="M3 10h18M8 3v4M16 3v4" />
+    </svg>
+  );
+}
+
+export function IconChevronDown({ size = 12 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}

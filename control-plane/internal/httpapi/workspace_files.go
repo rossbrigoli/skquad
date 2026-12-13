@@ -188,8 +188,12 @@ func (s *Server) listWorkspace(w http.ResponseWriter, r *http.Request) {
 	}
 	var out strings.Builder
 	// %y: d/f/l; %s size; %T@ mtime epoch; %f name; NUL-terminated so
-	// names with newlines survive.
-	cmd := []string{"find", abs, "-maxdepth", "1", "-printf", "%y|%s|%T@|%f\x00"}
+	// names with newlines survive. The terminator is the two-character
+	// escape \0 that find itself renders as a NUL byte in its OUTPUT —
+	// a real NUL byte inside an argv element cannot be execve'd and the
+	// runtime fails the exec with exit 255 (workspace listing was dead
+	// in the water from S-332 until this comment was written).
+	cmd := []string{"find", abs, "-maxdepth", "1", "-printf", "%y|%s|%T@|%f\\0"}
 	if err := s.runWorkspace(r.Context(), agent.ID, cmd, nil, &out); err != nil {
 		s.writeWorkspaceError(w, agent.ID, err)
 		return

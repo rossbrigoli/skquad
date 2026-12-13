@@ -277,3 +277,136 @@ export function agentTurnPending(
   if (!Number.isFinite(sentAt)) return false;
   return nowMs - sentAt < lockWindowMs;
 }
+
+// S-416 (AgentSubagent board): a task run shows in the chat as one divider
+// ("Task T-29 · 2 hours ago") and one task row (state chip, ref · title,
+// Details), instead of a "started" divider, a delegation chip and a "done"
+// divider. taskMarkerViews decides, per lifecycle message, which of the two
+// it draws: the divider sits at the run's first marker, the row at the
+// delegation (or at "started" when no delegation follows), and "done" only
+// flips the row to Done. A "done" with no earlier marker draws both.
+export type TaskMarkerView = { readonly divider: boolean; readonly row: boolean; readonly done: boolean };
+
+function laterLifecycle(sorted: readonly Message[], from: number, taskId: string): TaskLifecycle[] {
+  const kinds: TaskLifecycle[] = [];
+  for (let j = from + 1; j < sorted.length; j++) {
+    const kind = chatTaskLifecycle(sorted[j]);
+    if (kind && (chatTaskId(sorted[j]) ?? "") === taskId) kinds.push(kind);
+  }
+  return kinds;
+}
+
+// runEndsDone: the run that this marker belongs to reaches "done" before
+// the task is claimed again.
+function runEndsDone(later: readonly TaskLifecycle[]): boolean {
+  for (const kind of later) {
+    if (kind === "done") return true;
+    if (kind === "started") return false;
+  }
+  return false;
+}
+
+export function taskMarkerViews(sorted: readonly Message[]): Map<string, TaskMarkerView> {
+  const views = new Map<string, TaskMarkerView>();
+  const openRuns = new Set<string>();
+  sorted.forEach((msg, i) => {
+    const kind = chatTaskLifecycle(msg);
+    if (!kind) return;
+    const taskId = chatTaskId(msg) ?? "";
+    const later = laterLifecycle(sorted, i, taskId);
+    if (kind === "started") {
+      views.set(msg.id, { divider: true, row: later[0] !== "delegated", done: runEndsDone(later) });
+      openRuns.add(taskId);
+    } else if (kind === "delegated") {
+      views.set(msg.id, { divider: !openRuns.has(taskId), row: true, done: runEndsDone(later) });
+      openRuns.add(taskId);
+    } else {
+      const open = openRuns.has(taskId);
+      views.set(msg.id, { divider: !open, row: !open, done: true });
+      openRuns.delete(taskId);
+    }
+  });
+  return views;
+}
+
+// taskMarkerLabel: the ref and title a lifecycle message names, from the
+// board when the task is still there, else from the marker's own payload.
+export function taskMarkerLabel(
+  msg: Message,
+  task: { task_number?: number; title?: string } | undefined,
+): { ref: string; title: string } {
+  const payloadRef = typeof msg.payload?.task_ref === "string" ? msg.payload.task_ref : "";
+  const payloadTitle = typeof msg.payload?.task_title === "string" ? msg.payload.task_title : "";
+  const ref = task?.task_number ? `T-${task.task_number}` : payloadRef;
+  const title = task?.title || payloadTitle || "a task no longer on the board";
+  return { ref, title };
+}
+
+// taskRunState: the chip on a task row. A run whose "done" marker is in
+// the chat reads Done whatever the board says now.
+export function taskRunState(status: string | undefined, done: boolean): { label: string; chipClass: string; live: boolean } {
+  if (done || status === "done") return { label: "Done", chipClass: "chip-done", live: false };
+  switch (status) {
+    case "in-progress":
+      return { label: "Live", chipClass: "chip-running", live: true };
+    case "in-review":
+      return { label: "In review", chipClass: "chip-pending", live: false };
+    case "blocked":
+      return { label: "Blocked", chipClass: "chip-error", live: false };
+    case "todo":
+    case "backlog":
+      return { label: "Queued", chipClass: "chip-idle", live: false };
+    default:
+      return { label: "Ended", chipClass: "chip-idle", live: false };
+  }
+}
+
+// S-416: the sub-agent thread as a timeline (AgentSubagent board): each
+// assistant turn is a step (its text, then a tag per tool it called), and
+// each tool result lands on the tag that asked for it. The first user
+// entry is the task; it shows in the panel's Task box, not as a step.
+export type TimelineTool = { name: string; args: unknown; ok?: boolean; result?: string };
+export type TimelineItem =
+  | { kind: "step"; text: string; tools: TimelineTool[] }
+  | { kind: "notice"; text: string };
+
+export function subagentTask(thread: readonly SubagentThreadEntry[]): string {
+  return thread.find((e) => e.role === "user")?.content ?? "";
+}
+
+function attachResult(items: TimelineItem[], entry: SubagentThreadEntry): void {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.kind !== "step") continue;
+    const open = item.tools.find((t) => t.result === undefined && t.ok === undefined && t.name === (entry.name ?? t.name));
+    if (open) {
+      open.ok = entry.ok ?? true;
+      open.result = entry.content;
+      return;
+    }
+    break;
+  }
+  items.push({ kind: "step", text: "", tools: [{ name: entry.name ?? "tool", args: undefined, ok: entry.ok ?? true, result: entry.content }] });
+}
+
+export function subagentTimeline(thread: readonly SubagentThreadEntry[]): TimelineItem[] {
+  const items: TimelineItem[] = [];
+  let taskSeen = false;
+  for (const entry of thread) {
+    if (entry.role === "notice") {
+      items.push({ kind: "notice", text: entry.content });
+    } else if (entry.role === "user") {
+      if (taskSeen) items.push({ kind: "step", text: entry.content, tools: [] });
+      taskSeen = true;
+    } else if (entry.role === "assistant") {
+      items.push({
+        kind: "step",
+        text: entry.content.trim(),
+        tools: (entry.tool_calls ?? []).map((c) => ({ name: c.name, args: c.arguments })),
+      });
+    } else {
+      attachResult(items, entry);
+    }
+  }
+  return items;
+}

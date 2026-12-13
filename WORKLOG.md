@@ -1,5 +1,20 @@
 # WORKLOG
 
+## 2026-12-09  T-53 — All Notifications page + bigger bell popover
+
+- objective: (1) the bell popover was too small to read notification text; (2) add an "All notifications" link in the popover to a full notifications page with mark-all-read, per-row/selected delete, and delete-all.
+- files changed:
+  - `web/src/app/globals.css` — `.notif-popover` widened 380px→520px, max-height 420px→min(70vh,640px); new `.notif-popover-footer` (link row) and `.notif-page-*` styles (controls bar, column header, list rows) for the new page.
+  - `web/src/components/NotificationBell.tsx` — popover footer with `<Link href="/notifications">All notifications →</Link>` (closes popover on click).
+  - `web/src/app/notifications/page.tsx` (new) — full notifications page: paged listing (Pager + X-Total-Count), unread filter, unread-count title, click-to-read rows deep-linking via notificationLink, Mark all as read, checkbox multi-select + confirm-gated Delete selected, confirm-gated Delete all.
+  - `control-plane/internal/storage/storage.go|memory.go|postgres.go` — NotificationStore gains `ListNotificationsPage` (window COUNT, mirrors ListInboxPage), `DeleteNotification` (recipient-scoped), `DeleteAllNotifications` (all rows of the user, read+unread — explicit user action, distinct from the S-198 read-only retention sweep).
+  - `control-plane/internal/httpapi/inbox_notifications.go|server.go` — GET /notifications now pages (limit/offset, X-Total-Count header; bare-array body unchanged so the bell is unaffected); new DELETE /notifications/{id} (204) and DELETE /notifications/all ({"deleted":N}); recipient-only scope, registered before the {id} wildcard.
+  - Tests: `control-plane/internal/httpapi/server_notifications_page_test.go` (new: paging + X-Total-Count, delete-one incl. re-delete 404, delete-all scoped to caller); `web/src/app/notifications/page.jsdom.test.tsx` (new jsdom behaviour suite); `NotificationBell.test.tsx` +popover-footer link lock; `vitest.config.ts` coverage include for the new page.
+- command/test run: `gofmt -l` clean on all touched Go files. Go build/tests NOT run in-pod (module proxy egress refused — connection refused to proxy.golang.org and goproxy.io); web vitest/tsc NOT run (npm registry egress blocked, no node_modules). CI is the verifying gate for both suites.
+- result: popover readable at 520px; full notifications surface at /notifications with the requested action set end-to-end (store → API → UI).
+
+# WORKLOG
+
 ## 2026-10-05 15:30 ACST
 
 - objective: S-231 — Rename the "LLM Provider" concept to "AI Provider" globally. The platform will later register non-language models (voice, image/video, decision models), so the provider entity loses the "LLM" prefix. Scope: UI text, code identifiers, REST routes, audit actions, DB constraint names. NOT the llm-gateway service/infra naming (separate ops follow-up), and not literal language-model wording (litellm `custom_llm_provider`, "LLM model" binding tab).
@@ -1205,3 +1220,1567 @@
 - **Files changed:** tool-gateway git driver (policy.go fold, pushgate.go new, driver.go gate wiring, drivers.go StreamResult.RefsRequested, httpapi audit refs_requested), control-plane egresspolicy (validate.go ceiling key+validation, subset.go grant-narrowing check), docs/tool-gateway.md §6.5, tests (pushgate_test.go new, CP validate/subset tests appended).
 - **Commands:** `go build ./... && go vet` both modules; `go test ./...` both modules — all green.
 - **Result:** unset = unrestricted (backward compatible); set = default-deny per ref; denial precedes credential resolution and upstream connection; gzip'd push bodies parsed via tee/replay byte-identical.
+
+## 2026-12-12 11:50 ACST — S-362 drop plaintext credential_ref fallback in agent auth (Claude Code)
+- **Objective:** close the S-362 finding from the 2026-12-12 repo review. `matchesAgentCredential` fell back to comparing the bearer token with `credential_ref` when `credential_hash` was empty. `credential_ref` is a predictable Secret reference (`k8s://<ns>/agent-<id>-credential-<8 hex>`) returned in API responses, so any legacy unhashed identity could be impersonated by anyone who could read it.
+- **Files changed:**
+  - `control-plane/internal/httpapi/server.go`: an unhashed identity never matches. `authenticateAgent` logs `agent identity has no credential hash; rotate the agent identity`.
+  - `control-plane/internal/httpapi/agent_credential_s362_test.go` (new): a unit test plus an HTTP test showing a legacy row rejects both its credential_ref and its old token.
+  - `tool-gateway/internal/auth/agent.go`: comment now says the CP and the gateway behave the same.
+  - `docs/identity-security.md`: verification contract and rotation note.
+- **Commands:**
+  - Ran the new tests against the old server.go: both FAIL on the impersonation path. Against the fix: PASS.
+  - `go vet ./... && go test ./... -count=1` in control-plane and tool-gateway: green.
+- **Result:** fallback removed. Test env (Groot, read-only SQL): 12 identities, 0 without a hash, so no rotations needed there.
+- **Next:**
+  - Other deployments: run `SELECT count(*) FROM agent_identities WHERE credential_hash = ''` before upgrading, and rotate any rows it finds.
+  - Side finding: 7 pre-existing files under control-plane/internal/httpapi are not gofmt-clean and CI has no gofmt check. Track separately.
+
+## 2026-12-12 12:00 ACST — S-359 PR-0: ADR-0021 internal CP API identity (Claude Code)
+- **Objective:** record the architecture decision for S-359. The CP's `/internal/v1/*` routes are reachable from agent pods because they share the `:8080` listener that agents use for `/api/v1/agents/me/*`, and they have no app-layer auth. Sherlock reviewed and agreed to the design on 2026-12-12 (Q1–Q6).
+- **Files changed:**
+  - `docs/adr/0021-cp-internal-workload-identity.md` (new): separate listeners (8080/8081/9091), projected SA token plus TokenReview, per-route roles, CP grant checks, first api-server ingress netpol, interim source-IP guard, two-release cutover.
+  - `docs/adr/README.md`: index row.
+  - `docs/security-threat-model.md`: new T14.
+- **Result:** docs only. This reverses the TG-1 / TG-8 C1 "topology-protected internal API" decision.
+- **Next:** PR-1 + PR-1b (CP grant checks and the source-IP guard) close the live hole in one deploy. Then PR-2 (listeners + TokenReview, additive), PR-3 (gateway SA identity), PR-4 (enforce, netpol, drills; the k3s-cluster changes are Sherlock's). Rotating possibly exposed BYO credentials is Ross's decision.
+
+## 2026-12-12 12:02 ACST — S-363 (part A): tool-gateway unit tests + CI jobs for untested modules (Claude Code)
+- **Objective:** S-363, item 0.6 of the 2026-12-12 review. The tool-gateway `auth`, `policy`, `boundary`, `config` and `usage` packages had no tests, and CI never ran the existing tests of `terminal-service`, `browser-proxy` and `browser-service` (only govulncheck covered them).
+- **Files changed:**
+  - New tests in `tool-gateway/internal/`: `auth/agent_test.go`, `policy/client_test.go`, `policy/confirmation_test.go`, `boundary/boundary_test.go`, `config/config_test.go`, `usage/client_test.go`. Package coverage went from 0% to 100% (usage 95.7%).
+  - `.github/workflows/ci.yml`: tool-gateway coverage gate 78% (total is 80.5%). New jobs: terminal-service (gate 68%, total 70.2%), browser-proxy (gate 74%, total 76.0%), browser-service (`npm test`, 59 tests).
+  - `docs/ci-cd.md`: the job table now lists all 21 jobs and their gates.
+- **Commands:**
+  - Mutation testing: 91 one-line mutations against the gateway packages. Everything is killed except 3 equivalent mutants. 4 surviving mutants were fixed by strengthening the tests.
+  - `go test ./... -count=3` in tool-gateway: green and not flaky. The terminal-service, browser-proxy and browser-service suites pass locally.
+  - `go-version-sync.py check`: OK. The YAML parses.
+- **Result:** every Go module and the browser service now has a CI test job. Sonar scope widening is deliberately split out (part B): `security-sonar` ends in a Critical/High gate that fails the job, so scanning never-scanned code could block every PR.
+- **Gateway behaviors found while testing.** Production code is unchanged; the current behavior is pinned by tests. These need follow-up cards:
+  - **`boundary.NewVerifier` fails open.** Any kind other than "none" returns `StaticVerifier` (`Applied=true`), and static is the default, so the fence readiness gate is a no-op until TG-2/TG-9.
+  - **Confirmation gate fails open on malformed layers.** In `policy/confirmation.go`, a type error in one field drops the whole layer, including a valid per-tool `require_confirmation:true`.
+  - **Kill-switch typos are ignored.** `config.envBool`/`envDuration` fall back silently on parse errors, so `SKQUAD_TOOL_GATEWAY_ENABLED=off` leaves the gateway enabled. Zero and negative durations are accepted.
+  - **`auth.MiddlewareHandler`:**
+    - it maps policy-unavailable to 401 (the doc says 502);
+    - it writes `err.Error()` to the agent, which can leak CP addresses;
+    - `Middleware` panics if a Lookup returns (nil, nil).
+  - **`policy.Client`:**
+    - accepts a snapshot whose `agent_id` differs from the one requested;
+    - has no singleflight on TTL expiry;
+    - marks the CP unreachable when the caller cancels.
+- **Next:**
+  - Part B: add the missing modules to Sonar in its own PR.
+  - File the follow-up cards above through Sherlock.
+  - The pre-existing gofmt drift (tool-gateway `drivers.go`, `git/staleremote.go`, `httpapi/webfetch_test.go`, plus the 7 control-plane files noted under S-362) needs a gofmt CI check.
+
+## 2026-12-12 12:06 ACST — S-363 (part B): Sonar and gosec scope for every Go module (Claude Code)
+- **Objective:** finish S-363. SonarQube only scanned control-plane, operator, agent-runtime, llm-gateway, web, charts and scripts. gosec only scanned control-plane and operator. The tool gateway (credential custody), terminal-service (SSH exec), browser-proxy, browser-service, shared (netguard SSRF guard) and k8s-mcp were never statically analysed.
+- **Files changed:**
+  - `sonar-project.properties`: sources and tests now include the six modules; Go coverage comes from tool-gateway, terminal-service, browser-proxy and k8s-mcp.
+  - `.github/workflows/ci.yml`:
+    - those four Go jobs upload `coverage-<module>` artifacts;
+    - `security-sonar` needs them and downloads them;
+    - `security-sast` runs `gosec -severity high` on tool-gateway, terminal-service, browser-proxy, shared and k8s-mcp.
+  - 10 gosec HIGH findings were triaged as false positives and annotated inline with `#nosec <rule> -- <reason>`:
+    - 4× G101: constant names, a header name and a file path;
+    - 2× G704: the git driver and browser proxy egress through the netguard dial-time SSRF guard by design;
+    - G703: the token-file path comes from the deployment env;
+    - 3× G115: the ArgsHash length is bounded by MaxBodyBytes, and the SSH cert times are after the epoch.
+  - `docs/ci-cd.md`: SAST and Sonar rows.
+- **Commands:**
+  - `gosec -severity high ./...` (latest gosec) is clean on all five modules after annotation.
+  - `go vet` and `go test` pass for tool-gateway, terminal-service, browser-proxy and k8s-mcp.
+  - The YAML parses, and `go-version-sync.py check` is OK.
+- **Result:** every production module is now in SAST and Sonar.
+- **Risk:** the Sonar severity gate is project-wide. If the newly scanned code has CRITICAL or BLOCKER issues, this PR's security-sonar job fails and shows them. Triage them here rather than weakening the gate.
+- **Next:** read the security-sonar result on this PR. The CI runner's cached gosec (cache key dated 2026-09-26) may be older than the version used locally, so its rule set can differ.
+
+## 2026-12-12 13:35 ACST — S-366 + S-369: strict tool-gateway config parsing (Claude Code)
+- **Objective:** two fail-open config bugs found in S-363. `SKQUAD_TOOL_GATEWAY_ENABLED=off` left the gateway enabled, because `strconv.ParseBool` rejects "off" and the default (true) won. Durations that were unparseable, zero or negative were accepted or silently defaulted. The "CP base URL is required" check could never fire, because the default is non-empty.
+- **Files changed:**
+  - `tool-gateway/internal/config/config.go`: `envBool` accepts true/false, 1/0, t/f, yes/no, y/n and on/off (case-insensitive) and errors on anything else. `envDuration` errors on unparseable or non-positive values. New `validateBaseURL` requires an absolute http(s) URL with a host. `Load` reports every problem at once (`errors.Join`), and the gateway exits via `log.Fatalf`.
+  - `config_test.go`: the tests that pinned the old lenient behaviour now assert the strict behaviour; the package is at 100% coverage.
+  - `charts/skquad/values.yaml`: accepted values documented for `enabledRuntime`, `controlPlaneUrl`, `policyTtl`, `policyTimeout` and `probeGap`.
+- **Deploy safety:** the chart renders "true", "30s", "5s" and "10s", and the lab (`apps/app-skquad.yaml`) overrides only `controlPlaneUrl` (`http://skquad-api-server.skquad-system.svc.cluster.local:80`, valid). The current deploy keeps starting.
+- **Commands:** `go vet ./internal/config`, `go test ./... -count=1` (tool-gateway) and `helm lint charts/skquad` all pass.
+- **Next:** PR, CI, Sherlock review. S-364 (the boundary verifier) needs a design decision first: the real verifier would give the gateway Kubernetes API access and RBAC, so I'm consulting Sherlock.
+
+## 2026-12-12 13:43 ACST — S-364: tool-gateway proves its egress fence (probe verifier) (Claude Code)
+- **Objective:** the gateway's `/readyz` fence gate was a no-op. The chart default `static` verifier reported the fence applied without checking. Sherlock approved design A (probe, mirroring the agent netpol-guard) over B (a Kubernetes API read of the NetworkPolicy object, which proves only that it exists) and C (operator status in a ConfigMap).
+- **Files changed:**
+  - `tool-gateway/internal/boundary/probe.go` (new): `ProbeVerifier`.
+    - Dials the canary (default `kubernetes.default.svc:443`).
+    - Applied after 3 consecutive blocked dials (timeout, refused, host/net unreachable); revoked the moment the canary answers.
+    - DNS and unknown errors are inconclusive: no state change.
+    - Fast probing until confirmed, then every 10s. A result older than 3× the interval reads as unconfirmed. Shutdown cancellation is ignored.
+  - `boundary.go`: `NewVerifier(Options)` returns an error for an unknown kind. `static` logs a warning at most every 10 minutes. New `Runner` interface.
+  - `config.go`: default verifier `probe`; new `_BOUNDARY_CANARY`, `_PROBE_INTERVAL`, `_PROBE_TIMEOUT` and `_PROBE_REQUIRED`, strictly parsed.
+  - `cmd/gateway/main.go`: builds the verifier (fatal on error) and runs the probe loop. Also gofmt'd; its import order was already off.
+  - Chart: `values.yaml` (probe default plus the knobs) and `tool-gateway-deployment.yaml` (env).
+  - Docs: `docs/tool-gateway.md` "As built (S-364)" and two troubleshooting rows in `docs/installation.md`.
+- **Fence check (rendered chart):** gateway egress allows `0.0.0.0/0` only on 80/443, excluding `10.42.0.0/16` and `10.43.0.0/16`. The canary `10.43.0.1:443` is therefore blocked before DNAT, and `node-ip:6443` after it. Sherlock confirmed live enforcement (TG-9 drills).
+- **Rollout safety:** if the probe finds the canary reachable, the new pod stays NotReady and the RollingUpdate stalls with the old pod still serving. A fence lost later flips that pod NotReady (fail closed, intended).
+- **Commands:** `go vet ./...`, `go test ./...` (tool-gateway) and `go test -race ./internal/boundary -count=3` all pass. Coverage is 98.9% for boundary and 100% for config. `helm lint` passes, and `helm template` renders the env.
+- **Next:** PR, CI, adversarial review after 15:10, Sherlock review and deploy. After deploy, `/internal/verify-boundary` on the gateway pod should show "blocked (timeout)" with streak 3/3, and the pod should be Ready.
+## 2026-12-12 13:48 ACST — S-367: gateway auth error mapping, no internals echoed, nil snapshot (Claude Code)
+- **Objective:** three auth-middleware weaknesses found in S-363.
+  - (a) `MiddlewareHandler` mapped policy failures to 401; the docs and the main pipeline say 502.
+  - (b) It echoed `err.Error()`, which can carry CP addresses.
+  - (c) `Middleware` panicked when the lookup returned `(nil, nil)`.
+  - Also: the pipeline's six call sites echoed `err.Error()` on their 401 path for any error that wasn't `ErrPolicyUnavailable`.
+- **Files changed:**
+  - `tool-gateway/internal/auth/agent.go`: a nil snapshot becomes `ErrPolicyUnavailable`. New `Classify(err)`: only the auth sentinels give 401 (with the sentinel's fixed text, never a wrapper's); everything else gives 502 `policy_unavailable` with a fixed message. `MiddlewareHandler` uses it and writes the JSON error envelope.
+  - `internal/httpapi/server.go` and `sshroute.go`: the six duplicated switch blocks are replaced by `writeAuthFailure`. The audit detail is the fixed message or the code, and the git route keeps its Basic challenge on 401 only.
+  - Tests: the handler table now expects 502 for policy, unexpected and mismatch errors and for a nil snapshot, and asserts no internals leak. New tests cover the nil-snapshot case, `Classify` and `writeAuthFailure`. Auth coverage is 100%.
+- **Behaviour change in the pipeline:** none for today's errors, which all wrap `ErrPolicyUnavailable` or are sentinels. A future unexpected error now becomes 502 with a fixed message instead of a 401 that echoes it.
+- **Commands:** `go vet ./...` and `go test ./...` (tool-gateway) pass.
+## 2026-12-12 13:45 ACST — S-365: confirmation gate fails closed on malformed gating config (Claude Code)
+- **Objective:** `policy.ConfirmationRequired` decoded each layer (config, ceiling) into a typed struct and skipped the whole layer on any decode error. One bad field (for example `"require_confirmation":"yes"`) therefore hid a valid `per_tool.<tool>.require_confirmation: true` in the same layer, and the call ran ungated.
+- **Files changed:**
+  - `tool-gateway/internal/policy/confirmation.go`: each gating field is decoded on its own (`layerGated`, `flagsGated`). A malformed layer, a non-boolean flag, a non-object `per_tool` or a non-object entry for the called tool all gate the call. A malformed entry for a different tool doesn't affect this one. `null` means absent. New `ConfirmationRequirement` also returns the problem. The unused typed-layer struct is removed.
+  - `internal/httpapi/confirmationgate.go`: uses `ConfirmationRequirement`; logs the problem and adds `config_problem` to the gate audit detail.
+  - Tests: the policy cases that pinned "malformed is ignored" now assert gated, plus new cases and reason tests (100% coverage). New HTTP tests: a malformed MCP ceiling with a per-tool true now returns 202 pending (old code: 200, executed); a non-object REST ceiling returns 202.
+  - `docs/resource-registry.md`: the gate paragraph notes the fail-closed parsing.
+- **Commands:** `go vet` and `go test ./...` (tool-gateway) pass. The new gate test fails on the old code (200, executed) and passes on the fix.
+- **Next:** PR, CI, review, then deploy with the next gateway release.
+## 2026-12-12 13:50 ACST — S-368: policy client single-flight, cancel isolation, agent check (Claude Code)
+- **Objective:** three `policy.Client` weaknesses found in S-363.
+  - (a) It accepted and cached a snapshot whose `agent_id` differed from the requested agent.
+  - (b) No single-flight: on TTL expiry every concurrent caller fetched from the CP.
+  - (c) A caller's context cancellation surfaced as a transport error and flipped `Reachable()` to false, failing readiness for every agent.
+- **Files changed:**
+  - `tool-gateway/internal/policy/client.go`: per-agent in-flight map. The leader runs the fetch in a goroutine on `context.WithoutCancel(ctx)`, still bounded by the HTTP client timeout. Each waiter returns on its own `ctx.Done()` with `ErrPolicyUnavailable`. A failure is shared with the current waiters but not cached. A mismatched `agent_id` gives `ErrPolicyUnavailable` and is not cached. A nil ctx gives an explicit error.
+  - `client_test.go`: the pinned "accepts mismatch" and "cancel flips unreachable" tests are inverted. Encoding tests now use echo servers. New tests: single-flight per agent (32×2 callers → 2 fetches), a shared failure that isn't cached, and one caller's cancel not failing the others or touching reachability.
+  - `docs/tool-gateway.md`: the route-table bullet notes the as-built behaviour.
+- **Commands:** `go vet ./...` and `go test ./...` (tool-gateway) pass; `go test -race ./internal/policy -count=5` passes; policy coverage 98.9%.
+## 2026-12-12 13:56 ACST — S-370: audit rows can no longer be silently dropped (store-level guard) (Claude Code)
+- **Objective:** `audit_log.actor_id` is `uuid NOT NULL`, `resource_id` and `squad_id` are `uuid`, `actor_type` is CHECKed and `metadata` is jsonb. A non-uuid actor such as "budget-enforcement" failed the INSERT (22P02), and callers only logged it. The live DB (Sherlock, 2026-12-12) had 0 of 7,564 rows for credentials.access, confirmation.standing_match and budget.chat_expired. The memory store accepted anything, so unit tests never noticed.
+- **Files changed:**
+  - `control-plane/internal/storage/audit_normalize.go` (new): `normalizeAuditEntry`.
+    - A non-canonical-uuid actor becomes the nil uuid, with `metadata.actor_label`.
+    - A non-uuid resource or squad id is cleared, with `resource_ref` / `squad_ref`.
+    - An unknown actor type becomes `system`, with `actor_type_label`.
+    - Non-object metadata is wrapped as `original_metadata`.
+    - Existing metadata keys always win, labels are capped at 128 chars, and every rewrite logs a warning.
+  - Applied in `PostgresStore.RecordAudit`, `writePendingAuditsTx`, `MemoryStore.RecordAudit` and the memory pending drain.
+  - `storage/builtin_tools.go`: the memory store passes resource id "" like Postgres. It used to pass the tool name; the handler comment documents an earlier 22P02 incident from exactly this.
+  - `httpapi/budget_guard.go`: actor is `uuid.Nil` with `actor_label` metadata (call-site fix), plus gofmt (the file was already off).
+  - Tests:
+    - `audit_normalize_test.go` covers the normaliser, the memory store, Postgres `RecordAudit` (5 bad shapes stored) and a Postgres pending audit with a non-uuid resource that no longer rolls back.
+    - The memory fixtures with fake ids now use uuids; the builtin-tool audit assertions now match Postgres.
+    - The two rollback tests (S-86) now force the audit failure with a NUL byte in `action` (22021), because uuid problems are repaired.
+  - `docs/identity-security.md`: id and normalisation rules.
+- **Verification:**
+  - Against main, `RecordAudit(actor=budget-enforcement)` returns `22P02 invalid input syntax for type uuid`; with the fix the row is stored.
+  - The full control-plane suite passes against a local `pgvector/pgvector:pg16` (`SKQUAD_TEST_DATABASE_URL`, `-p 1`) and with the memory store. The container is stopped.
+- **Next:** PR, CI, review, deploy. After deploy, ask Groot for `SELECT count(*) FROM audit_log WHERE action IN ('credentials.access','budget.chat_expired', ...)` to rise above 0, and for api-server logs to show the normalisation warnings (expected only from call sites not yet fixed).
+
+## 2026-12-12 14:02 ACST — S-371: TG-9 rows in implementation-status were stale (Claude Code)
+- **Objective:** `docs/implementation-status.md` still listed TG-9 as "In review on feat/tg9-audit-drills (not yet deployed)", PR #203 as open, and the netpol-guard as "not yet effective".
+- **Verified:**
+  - #204 (S-255) and #203 were both merged on 2026-10-07.
+  - Groot's read-only lab check on 2026-12-12:
+    - all 12 agent Deployments carry the `netpol-guard` init container (operator 0.1.447);
+    - the `skquad-browser-egress` except list holds 10/8, 172.16/12, 192.168/16, 100.64/10, 169.254/16, 10.42/16 and 10.43/16;
+    - api-server is on 0.1.456.
+- **Files changed:**
+  - `docs/implementation-status.md`: the TG-9 row now says Deployed, with the evidence; the residual-findings row is updated (finding 2 fixed); the "netpol-guard not yet effective" row is removed.
+  - `docs/security-threat-model.md` §5:
+    - the "hotfix pending merge" bullet is replaced by a new residual: the tool-gateway's 80/443 rule excludes only `clusterCIDRs`, so private and LAN reach is refused only by the in-process netguard guard (by design, for internal-class resources; the template says so, but the threat model did not);
+    - it explains how to tighten it.
+  - The 502-vs-401 oracle and the BROWSER_INTERNAL_TOKEN custody items are still open. #412 (S-367) keeps unknown-agent → 502.
+- **Next:** PR. This is docs only.
+
+## 2026-12-12 14:04 ACST — S-372: chart defaults no longer carry lab-specific peers; gateway CP URL default fixed (Claude Code)
+- **Objective:** shipped chart defaults included lab-only values. Also, the gateway's derived control-plane URL pointed at api-server `:8080`, but the Service exposes only `:80`, so on a fresh install the gateway could not reach the CP. The lab overrides `controlPlaneUrl` with an explicit ":8080 chart bug" comment.
+- **Files changed:**
+  - `charts/skquad/values.yaml`:
+    - `toolGateway.internalServiceEgress` defaults to `[]` (the kanbunny example is kept in a comment);
+    - `breakGlass.allowedCIDRs` defaults to `[]`;
+    - `gitopsService.githubOwner` and `githubRepo` default to `""`.
+  - Templates:
+    - the derived `SKQUAD_CP_BASE_URL` now has no port, so it uses the Service's port 80;
+    - `breakglass-configmap.yaml` fails the render when break-glass is enabled with no CIDRs (the CP would otherwise panic at startup) and no longer falls back to the lab CIDRs;
+    - the gitops configmap uses `required` for owner and repo.
+  - `tool-gateway/internal/config`: the `SKQUAD_CP_BASE_URL` default no longer has `:8080`; the test is updated.
+  - `docs/installation.md` and `docs/operator-runbook.md` updated.
+- **Verification:**
+  - `helm lint` passes. A default render has no kanbunny/sonarqube peers and the CP URL is `http://<release>-skquad-api-server.<ns>.svc.cluster.local`.
+  - `breakGlass.enabled=true` without CIDRs and `gitopsService.enabled=true` without owner both fail with clear messages.
+  - Rendering with the **lab values** (from k3s-cluster `apps/app-skquad.yaml`, read-only) is byte-identical before and after, so the lab does not change and k3s-cluster needs no edit.
+  - `go test ./internal/config` passes.
+- **Next:** PR and review. The lab's redundant overrides (controlPlaneUrl, internalServiceEgress) can stay.
+
+## 2026-12-12 15:25 ACST — S-364 follow-up: probe staleness counts only conclusive results; tool dispatch gated on the fence (Claude Code)
+- **Objective:** fix the confirmed adversarial-review findings on the boundary probe verifier merged in cd75e3e. (1) Fail-open: inconclusive probes (DNS or unknown errors) refreshed the timestamp the staleness check used, so once applied, a long inconclusive run kept the fence "applied" forever even if the policy was removed meanwhile. (2) The fence only gated `/readyz`, so a kept-alive connection or a client dialling the pod IP was still served with the fence unconfirmed or lost. (3) Doc errors and gaps. The canary target is unchanged (`kubernetes.default.svc:443`); a dedicated in-cluster canary is a separate, later change.
+- **Files changed:**
+  - `tool-gateway/internal/boundary/probe.go`: new `lastConclusive` timestamp (blocked or reachable only). `Verify` applies `staleAfter` (3× interval + dial timeout, 32s by default) to it, so an inconclusive run longer than that reads as not applied, with the note `canary ... inconclusive for 40s (last error: ...), longer than 32s; fence unconfirmed`. A stalled loop says `last conclusive probe ... ago`. One log line per inconclusive run when it crosses `staleAfter`. A conclusive result clears it: reachable revokes, blocked restores (streak intact). `Verify` still never dials.
+  - `boundary.go`: package doc says `Verify` runs per request and must not do I/O.
+  - `tool-gateway/internal/httpapi/server.go`, `sshroute.go`, `mcpenumerate.go`: a boundary gate right after the kill switch (before authn) in every dispatch handler: echo, web fetch, rest, mcp call, ssh, git proxy (GET and POST) and `/internal/mcp/enumerate` (it opens upstream connections). When the cached result is not applied: 503 `{"error":"boundary_unconfirmed","message":"network boundary fence not confirmed; tool dispatch refused"}`, audited as deny. `/healthz`, `/readyz` and `/internal/verify-boundary` are ungated. A nil `Deps.Boundary` now defaults to `NoneVerifier` (fail closed; it used to panic in `/readyz`). `static` reports applied, so its behaviour is unchanged.
+  - Tests: `probe_test.go` adds a long inconclusive run failing closed (DNS and unknown errors), reachable after the outage revoking, a blocked dial restoring, the stalled-loop note and `Verify` never dialling. New `httpapi/boundarygate_test.go` covers all 8 dispatch routes refused (none, nil and unproven verifiers) with no CP call, the gate following the verifier state (lost then restored), the kill switch winning, static passing, and a real `ProbeVerifier` behind the gate: 40 requests, only the 3 background dials. `mcpenumerate_test.go` sets `StaticVerifier` explicitly.
+  - Docs: `docs/tool-gateway.md` "As built (S-364)" covers refused vs timeout by CNI (kube-router REJECTs: `blocked (refused) (blocked streak N/3)`), conclusive-only staleness, the observed ~2s startup race held NotReady by the 3-blocked rule, the dispatch gate, that the probe proves enforcement on the canary path only (not `clusterCIDRs`), the live-endpoints rule for a custom canary, and managed clusters (GKE/AKS/EKS) where the default canary is legitimately reachable via `0.0.0.0/0:443`. `docs/installation.md` troubleshooting: the REACHABLE row now tells managed-cluster operators to set `toolGateway.boundaryCanary` to an in-cluster Service (live endpoints, 80/443, not an allowed peer) rather than `static`, and notes that a dedicated canary is planned. New rows: refused vs timeout, the startup race, a Service with no endpoints, inconclusive staleness and `503 boundary_unconfirmed`. The `clusterCIDRs` row says the probe does not catch wrong CIDRs. `docs/security-threat-model.md` wording is aligned. `charts/skquad/values.yaml`: comments only.
+  - Correction to the S-364 entry's "Next": on the lab, expect `blocked (refused)` (kube-router), not `blocked (timeout)`. In general it is `blocked (refused)` or `blocked (timeout)`, depending on the CNI.
+- **Verification:**
+  - `gofmt` is clean on the touched files. `go vet ./...` passes, and `go test -race -count=1 ./...` (tool-gateway) passes. Boundary coverage is 99.0%.
+  - Mutation check: with the gate forced open, all 3 new gate tests fail.
+  - `helm lint charts/skquad` and `helm template t charts/skquad` pass; breakGlass without CIDRs and gitops without an owner still fail as before.
+  - The lab render (`-f lab-values.yaml`) is byte-identical before and after (values comments only).
+  - No env var, config or chart default changed, so there is no chart/image skew. While the fence is confirmed (the lab today), the gate is a no-op.
+- **Next:** PR, CI, review (Sherlock), deploy. Later card: a dedicated in-cluster canary (proves `clusterCIDRs`, fixes managed clusters).
+## 2026-12-12 15:28 ACST — S-359 PR-1c (gateway side): the gateway sends the internal token on every CP /internal/v1 call (Claude Code)
+- **Objective:** a confirmed review finding: an agent can make the gateway's own web driver fetch `http://<api-server>/internal/v1/credentials?agent=<other>`, and the CP's source-IP guard (#408, not merged) admits it because it comes from a gateway pod. Agreed fix with Sherlock: the gateway's CP clients send `X-Skquad-Internal-Token: <SKQUAD_GATEWAY_INTERNAL_TOKEN>` on every `/internal/v1` call, and #408 then makes the CP require it. This PR deploys first; the current CP ignores the extra header.
+- **Files changed:**
+  - `tool-gateway/internal/cpclient` (new):
+    - `NewHTTPClient(cpBaseURL, token, timeout)`: a RoundTripper adds the header only when the request's scheme+host equal the CP base URL's, and redirects are never followed;
+    - a guard test fails if a package that uses an `/internal/v1/` path builds its own `http.Client` or does not use cpclient, or if a driver package imports cpclient.
+  - The policy, credentials, confirmation and usage clients take the token as a new `NewClient` argument and build their client with cpclient. `cmd/gateway/main.go` passes `cfg.InternalToken` and logs a startup warning (never the token) when it is empty; it does not crash.
+  - Tests: one header test per client; httpapi tests that a web upstream and a rest upstream never get the token, and that a web fetch aimed at the CP's `/internal/v1/credentials` reaches it without the token. Existing tests pass `""`.
+  - Chart:
+    - `tool-gateway-internal-secret.yaml` fails the render when `toolGateway.enabled` and neither `internalToken` nor `internalTokenSecret.name` is set (S-372 pattern; the default render now fails on purpose);
+    - template and values comments no longer call the token "direction-scoped CP→gateway": it is used both ways between exactly these two components, which both already hold it, and it is distinct from the LiteLLM callback token.
+  - CI and scripts: the `helm` job lints and renders with `--set toolGateway.internalToken=ci-dummy` and checks the tokenless render fails; `tests/integration/test_smoke.py` and `scripts/check_netpol_guard_template.sh` pass a dummy token.
+  - Docs: `docs/tool-gateway.md` §5.2 (CP↔gateway authentication), ADR-0021 rollout (PR-1c), `docs/security-threat-model.md`, `docs/installation.md` (token required), README, chart README, `docs/operator-runbook.md`, `docs/testing-strategy.md`, `docs/deployment-operator.md`, `docs/ci-cd.md`.
+- **Verification:**
+  - In `tool-gateway/`: `gofmt -l` is clean for touched files, `go vet ./...` passes, and `go test -race ./...` passes.
+  - `helm lint charts/skquad` passes (Helm treats `fail` as INFO when linting). `helm template t charts/skquad` fails with the new message. It renders with `internalToken`, with `internalTokenSecret.name`, and with `toolGateway.enabled=false`.
+  - Rendering with the lab values: only comment lines change, in the api-server and tool-gateway Deployments. The lab already sets `toolGateway.internalToken`.
+  - `scripts/check_netpol_guard_template.sh` passes, and so do the helm smoke tests in `tests/integration`.
+- **Next:** PR, CI, Sherlock review, then deploy the gateway before #408 merges. After deploy, check that the gateway logs show no internal-token warning. #408 (CP side) then requires the header.
+## 2026-12-12 15:41 ACST — S-373: dashboard probe-timeout data race in control-plane tests fixed (Claude Code)
+
+- **Objective:** Fix the `-race` failure in `TestDashboardAdminSeesAllWithAggregates`. The race detector also failed the stuck-scanner tests that happened to run at the same time.
+- **Root cause:** `dashboardProbeTimeout` was a mutable package `var`. This `t.Parallel()` test set it to 500ms and restored it in `t.Cleanup`. Meanwhile the probe goroutines of other parallel dashboard tests (`probeProviders` → `probeEndpoint`) were reading it without synchronisation. This was not a lifecycle bug: `probeProviders` calls `wg.Wait()` before returning and each probe is bound to `r.Context()`, so no goroutine outlives the request. The other failing tests (stuck scanner, S-129) had no race of their own. The detector fails every test running when a race fires.
+- **Files changed:**
+  - `control-plane/internal/httpapi/dashboard.go`: `dashboardProbeTimeout` is now a `const` (2s, unchanged), so tests can no longer mutate it.
+  - `control-plane/internal/httpapi/server_dashboard_test.go`: removed the override. The live server answers and the dead one refuses the connection immediately, so the 2s bound is never reached.
+  - `docs/api-design.md`: states that probes are concurrent, bound to the request context, and finish before the response is written.
+- **Verification:**
+  - Before the fix, `go test -race -count=5 -run 'TestDashboard|Stuck|Scanner' ./internal/httpapi/` failed. A full-package `-race -count=3` found exactly one race site: `dashboard.go:825` read vs `server_dashboard_test.go:61/62` write.
+  - After the fix, all of these pass:
+    - the same filter with `-count=10`;
+    - `go test -race ./internal/httpapi/` three times;
+    - `go test ./...` and `go test -race ./...`;
+    - `go vet ./...`.
+- **Next:** PR and review. No chart or deploy impact.
+## 2026-12-12 13:25 ACST — S-359 PR-1 + PR-1b: grant checks and source-IP guard on /internal/v1 (Claude Code)
+- **Objective:** ADR-0021 interim fix. `/internal/v1/*` has no app-layer auth and shares `:8080` with the public API, which every squad pod can reach. Close that in one deploy, ahead of the authenticated internal listener (PR-2..PR-4).
+- **Files changed:**
+  - `control-plane/internal/httpapi/internal_ip_guard.go` (new): the guard.
+    - Admits only Running tool-gateway pods in the CP namespace, by TCP source IP; X-Forwarded-For is never read.
+    - 5s cache, single-flight refresh, a forced refresh for an unknown IP at most once per second.
+    - Fail closed on a list error or an empty set.
+  - `control-plane/internal/kube/pod_ips.go` (new): the pod lister.
+  - `server.go`: the gateway routes sit in a guarded chi group. The drift routes stay exempt (bearer token).
+  - `config.go`: `SKQUAD_INTERNAL_IP_GUARD` (auto/enabled/disabled), `_TTL_SECONDS`, `_SELECTOR`.
+  - `metrics.go`: `internal_ip_guard_decisions_total`.
+  - `egress.go`: `activeGrantFor`, with the same rules as the policy snapshot.
+  - `rest_credentials.go`: `agent=` required (UUID), grant checked before any lookup (403 `credential_not_granted`), every outcome audited.
+  - `confirmations.go`: grant checked before any pending row, inbox message or standing match.
+  - `resource_metering.go`: count 1..1000, timestamp within ±1h.
+  - `cmd/api/main.go`: `ReadHeaderTimeout` 10s.
+  - Tests: `internal_api_s359_test.go`, `pod_ips_test.go`, `config_internal_guard_test.go`, plus updates to the existing internal-API tests.
+  - `scripts/security-drills/revocation_drill.sh`: a guard 403 on the port-forwarded preflight is recorded as a PASS; full mode exits 2 with an explanation (gateway-position probing is S-360).
+  - Docs: `docs/security-threat-model.md` T14 is merged with the ADR's version and now reads "partly mitigated"; `docs/tool-gateway.md` §5.1; chart comment in `browser-mcp-managed-secret.yaml`.
+- **Found and fixed:** on Postgres, `credentials.access` and `confirmation.standing_match` audit rows were never written. The actor ids "tool-gateway" and "" fail the `uuid` cast on `audit_log.actor_id`, and the error was only logged. Both now use the nil UUID, with the caller details in metadata. The same bug is still in `budget.chat_expired` (actor "budget-enforcement", `budget_guard.go`); it needs its own card.
+- **Pre-deploy checks:**
+  - The tool-gateway is the only non-drift caller of `/internal/v1` in the repo, and every driver sends `agent=`.
+  - The lab `toolGateway.controlPlaneUrl` is the in-cluster Service (`skquad-api-server.skquad-system.svc:80`), so the pod source IP is preserved.
+  - The api-server Role already has `pods: list`.
+  - The policy snapshot has no implicit grants, so `activeGrantFor` matches what the gateway sees.
+  - Escape hatch: `SKQUAD_INTERNAL_IP_GUARD=disabled`.
+- **Commands:** `go vet ./...` and `go test ./... -count=1` pass in control-plane and tool-gateway; `go test -race -run S359 -count=3` passes; gofmt is clean on the touched files.
+- **Correction:** the timestamps of the three entries above were wrong when written (12:30, 12:45, 13:20). They are now the commit author times (12:00, 12:02, 12:06).
+- **Next:** open the PR, watch CI and get Sherlock's review. Adversarial review once the subagent limit resets (15:10). After deploy: check `internal_ip_guard_decisions_total{decision="denied"}` and gateway governed calls (no 403 `internal_source_not_allowed` from gateway pods), and ask Groot to confirm no audit-insert errors.
+
+## 2026-12-12 15:28 ACST — S-359 PR-1c (CP side, #408): interim internal token on /internal/v1, consume grant re-check, guard TTL cap (Claude Code)
+- **Objective:** close the confused-deputy finding from the adversarial review of #408 (medium). The IP guard admits anything from a gateway pod IP, including a URL an agent makes a gateway driver fetch (`http://<api-server>/internal/v1/credentials?resource=R&agent=B`), and `agent=` is not bound to the caller, so an agent with a private-network web grant could read another agent's BYO secret. Fix agreed with Sherlock: an interim app-layer token until ADR-0021 PR-2, which deletes it (no dual acceptance).
+- **Files changed:**
+  - `control-plane/internal/httpapi/internal_token.go` (new): `requireInternalToken`.
+    - `X-Skquad-Internal-Token` vs `SKQUAD_GATEWAY_INTERNAL_TOKEN`, sha256 + `crypto/subtle`.
+    - Missing/wrong ⇒ 401 `internal_token_invalid`. No token on the CP ⇒ 503 `internal_auth_unconfigured`, one startup ERROR.
+    - Outermost on the gateway-facing group, never reads the guard: `SKQUAD_INTERNAL_IP_GUARD=disabled` and dev mode leave it on. A tokenless caller never triggers a pod list.
+  - `server.go`: token middleware before `requireInternalSource`. The drift routes stay as they are: their only caller is the terminal-service drift runner (`terminal-service/internal/drift/cpclient.go`), the gateway never calls them, and they carry the drift bearer.
+  - `confirmations.go`: `/confirmation/consume` re-checks `activeGrantFor` for approved rows before claiming. No grant ⇒ `{allowed:false, reason:"grant_revoked"}`, approval not claimed, `confirmation.denied` audit row.
+  - `config.go`: `SKQUAD_INTERNAL_IP_GUARD_TTL_SECONDS` max 60 ⇒ 10 (pod-IP reuse window).
+  - `metrics.go`: `internal_token_decisions_total{decision}` (allowed, missing, invalid, unconfigured), pre-initialised.
+  - `internal_ip_guard.go`, `egress.go`, `rest_credentials.go`, `resource_metering.go`: comments; audit actor strings now say "internal token".
+  - Tests: `internal_api_s359_test.go` (confused deputy, token before guard, unconfigured 503, guard off + no token still 401, route walk for the token, consume `grant_revoked`). `testConfig()` sets a test token and the shared request helpers send it on `/internal/v1` paths. `metrics_test.go`, `config_internal_guard_test.go` (11 and 60 rejected). gofmt also fixed two pre-existing hunks in `server_test.go`.
+  - `scripts/security-drills/revocation_drill.sh`: a 401 `internal_token_invalid` (or 403 from an older CP) is the PASS; 503 `internal_auth_unconfigured` is a FAIL.
+  - Docs: `docs/security-threat-model.md` T14, `docs/tool-gateway.md` §5.1, ADR-0021 phase list (short "Interim (PR-1c)" bullet). Chart comments only: `values.yaml`, `api-server-deployment.yaml`, `tool-gateway-internal-secret.yaml`.
+- **Verification:**
+  - `go vet ./...` clean; `go test -count=1 ./...` passes in control-plane.
+  - `go test -race -count=1 ./internal/httpapi/ ./internal/config/ ./internal/kube/ ./internal/metrics/` passes (the S-373 race did not trigger this run).
+  - Mutation check: with the token middleware commented out, all five PR-1c tests fail.
+  - `helm lint charts/skquad` OK. Lab render (lab values) before vs after: only the 4 rendered comment lines in the api-server Deployment change. The lab already sets `toolGateway.internalToken`.
+- **Next:**
+  - **Deploy order:** the gateway change that sends the header (branch `claude/s359-gw-internal-token`) must be live before #408 deploys, or every governed call gets 401.
+  - After deploy: `internal_token_decisions_total{decision="allowed"}` rises, `missing`/`invalid`/`unconfigured` stay at 0 for gateway traffic.
+  - PR-2 deletes this token path. The legacy `:8080` routes must not fall back to the IP guard alone when it does.
+
+## 2026-12-12 16:30 ACST — versionz/About commit always "unknown" (Claude Code)
+- **Objective:** `/api/v1/versionz` and the About page showed `commit: "unknown"` on every lab deploy (Sherlock traced it, 2026-12-12). versionz read `SKQUAD_COMMIT`, which nothing set at runtime: CI passes it as a Docker build arg, but control-plane/Dockerfile never declared it. The About page read `SKQUAD_GIT_COMMIT` from the chart's `git.commit`, which defaults to "" and renders "unknown".
+- **Files changed:**
+  - `control-plane/Dockerfile`: `ARG SKQUAD_COMMIT` plus `ENV SKQUAD_COMMIT` in the runtime stage.
+  - `internal/config`: `gitCommit()` uses SKQUAD_GIT_COMMIT unless it is empty or "unknown", then SKQUAD_COMMIT, then "unknown".
+  - `versionz` falls back to the config commit.
+  - Tests: `gitcommit_test.go` and a versionz fallback test.
+  - `docs/versioning.md` and the values.yaml comment.
+- **Verification:**
+  - Control-plane tests pass.
+  - The image was not built locally (no registry access); CI's image build covers the Dockerfile.
+  - The chart is unchanged apart from a comment, so the lab render is unaffected.
+- **Next:** after the next deploy, versionz and About should show the commit SHA.
+## 2026-12-12 15:46 ACST — S-364 fence canary (step 1): dedicated in-cluster canary that proves the pod-CIDR exclusion; probe takes a canary list (Claude Code)
+- **Objective:** the boundary probe's API Service canary only proves that the port rule blocks 6443. It never proves `toolGateway.clusterCIDRs` (the except-list of the `0.0.0.0/0:80,443` rule). On managed clusters it is legitimately reachable, so the gateway is never Ready. A "refused" from a ClusterIP Service with no endpoints is a false "blocked". Step 1 (design agreed with Sherlock) adds an opt-in dedicated canary and multi-target probing. The default stays off because of chart/image skew; step 2 flips it. Rebased onto #417/#418/#419, then reworked for the review findings (drain, availability, doc accuracy, override, cluster domain).
+- **Files changed:**
+  - `tool-gateway/internal/boundary/probe.go`: per-target state. `SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY` takes a comma list of up to 4 `host:port` (new `ParseCanaries`); a single value works as before. Applied only when every target has its own streak at RequiredBlocked and a conclusive result within staleAfter. Any reachable target revokes at once. Inconclusive leaves a target unchanged until it goes stale. #418's rules (conclusive-only staleness, one UNCONFIRMED log per episode, one "re-confirmed" log at its end) now apply per target, and #418's tests pass unchanged. Targets are dialled concurrently. Per-target notes are formatted when a result is recorded, so `Verify` (run on every dispatch) only joins cached strings unless a target is stale.
+  - `internal/config`: list validation via `boundary.ParseCanaries`, normalised to `a:80,b:443`. Tests in `probe_test.go` and `config_test.go`; `boundary_test.go` adjusted.
+  - New `tool-gateway/cmd/fence-canary` (`skquad-fence-canary`): listens on `:80,:443` (flag `-listen` / env `SKQUAD_FENCE_CANARY_LISTEN`), accepts and closes, no per-connection logging, exits 1 if it cannot bind. On SIGTERM it keeps accepting for a drain period (`-drain` / `SKQUAD_FENCE_CANARY_DRAIN`, default 15s) before it closes its listeners; a second signal exits at once. Without the drain, a gateway still holding the terminating pod's IP from cached DNS would get "refused", which counts as blocked. Has tests, including one that dials during the drain. `tool-gateway/Dockerfile` builds it into the existing image at `/usr/local/bin/skquad-fence-canary`.
+  - Chart: `toolGateway.fenceCanary` (default `enabled: false`). New `templates/tool-gateway-fence-canary.yaml`:
+    - Deployment: `replicas` (default 2; the render fails below 1), maxUnavailable 0, soft pod anti-affinity on `kubernetes.io/hostname`, optional `priorityClassName` (default ""), `SKQUAD_FENCE_CANARY_DRAIN` from `drainSeconds` (default 15) and `terminationGracePeriodSeconds` = drain + 10 (25). Non-root through the `net.ipv4.ip_unprivileged_port_start=0` sysctl, read-only rootfs, drops ALL capabilities, no SA token, TCP readiness on 80;
+    - PodDisruptionBudget (`maxUnavailable: 1`), rendered only when replicas > 1;
+    - headless Service (`clusterIP: None`, ready addresses only);
+    - ingress NetworkPolicy allowing 80/443 from any source.
+  - Chart precedence, in a new `skquad.toolGatewayBoundaryCanary` helper: with `fenceCanary.enabled` the gateway probes `<svc>.<ns>.svc:80,<svc>.<ns>.svc:443`. This short form resolves through the pod's DNS search path like `kubernetes.default.svc` (the gateway is `CGO_ENABLED=0`; Go's resolver applies `search` and `ndots:5`), so no cluster domain is hard-coded. It REPLACES the API Service canary. A non-empty `toolGateway.boundaryCanary` alongside it fails the render: "toolGateway.boundaryCanary overrides the fence canary; clear it, or disable fenceCanary". Otherwise a non-empty `boundaryCanary` (default is now `""`) is used verbatim, else `kubernetes.default.svc:443`.
+  - New `scripts/check_fence_canary_template.sh` (python + PyYAML). It asserts:
+    - no gateway egress peer selects the canary;
+    - the Service is headless;
+    - the env lists both ports in the `.svc` short form;
+    - the pod is hardened;
+    - availability: 2 replicas, a PDB selecting the pods, soft (never required) anti-affinity, rollout maxUnavailable 0; replicas=1 renders no PDB; replicas=0 fails;
+    - drain: env set, grace period above it; `priorityClassName` only when set;
+    - the ingress policy is open;
+    - `boundaryCanary` + `fenceCanary` fails the render with the message; `boundaryCanary` alone is honoured;
+    - the disabled render has no canary;
+    - self-test: a canary-selecting peer is caught.
+    `EXTRA_VALUES=` checks an installation's own values and reports a `boundaryCanary` in them as a failed assertion; only assertion results are printed. Wired into the CI `helm` job (setup-python + pyyaml, alongside #417's dummy internal token).
+  - Docs: `docs/tool-gateway.md` (As built S-364 step 1) and `charts/skquad/values.yaml` comments now say precisely what the canary proves: the POD CIDR is excluded from the `0.0.0.0/0:80,443` rule; the service-CIDR entries of `clusterCIDRs` are not exercised (headless); it replaces the API Service canary. The old "never a false blocked" claim is gone; the residual window is documented: planned terminations are covered by the drain (raise it to at least the cluster DNS TTL, e.g. kubeadm's 30s); unplanned pod loss reads as blocked for up to the DNS TTL; 2 replicas narrow this, because Go dials the resolved addresses in order and succeeds if any accepts. Availability: no ready canary → DNS inconclusive → after 32s the fence is unconfirmed → NotReady and `503 boundary_unconfirmed`. #418's "a dedicated canary is planned" statements now point at `fenceCanary`. `docs/installation.md` troubleshooting: #418's rows kept and updated; new rows for no Ready fence-canary pods (`503 boundary_unconfirmed` / `inconclusive (dns: ...)` → check the pods), the override render failure, managed clusters, wrong pod CIDR, and an old image.
+- **Verification:**
+  - `gofmt` and `go vet ./...` clean. `go test -race -count=1 ./...` passes for tool-gateway, including #418's `TestProbeLongInconclusiveRunFailsClosed`, `TestProbeInconclusiveThenBlockedRestores` (one UNCONFIRMED and one re-confirmed log), `TestProbeStalledLoopNote`, `TestProbeVerifyNeverDials` and the httpapi boundary-gate tests. Boundary coverage 99.3%; local coverage gate 82.04% (floor 78).
+  - `helm lint` passes with and without `fenceCanary.enabled` (with the dummy internal token).
+  - `check_fence_canary_template.sh` passes every check; with EXTRA_VALUES=lab values it also passes (the lab values set no `boundaryCanary`). A mutated chart (required anti-affinity, no PDB, grace period equal to the drain) fails it as expected. `check_netpol_guard_template.sh` still passes.
+  - The **lab-values render is byte-identical** to origin/main's (rendered from a detached origin/main worktree), and so is the default render.
+- **Next:** step 1 of 2. Review and PR. Once a step-1 gateway image is deployed, enable `fenceCanary` in the lab (2 canary pods). Step 2 flips the default and retires the API Service canary as the default.
+## 2026-12-12 16:32 ACST — S-360: security drills probe the CP internal API (Claude Code)
+- **Objective:** the drills never exercised the S-359 threat path (an agent pod calling the CP's `/internal/v1` to read other agents' credentials and policy). #408 (PR-1/1b/1c) is merged; the drills now assert that the fix holds on the live cluster.
+- **Files changed:**
+  - `scripts/security-drills/bypass_suite.sh`, new section 4:
+    - From the throwaway agent pod, every gateway-facing route (policy, credentials, confirmation check/consume, resource-usage) is called without a token and with a forged `X-Skquad-Internal-Token`.
+      - PASS on 401 `internal_token_invalid`, 403 `internal_source_not_allowed` or no connection.
+      - FAIL on 2xx, on 503 `internal_auth_unconfigured`, or anything else.
+    - The drift routes must answer 401 without their bearer.
+    - Browser pod → CP must be blocked.
+    - Gateway position: the CP's `internal_token_decisions_total` is read via `kubectl get --raw .../services/skquad-api-server:http/proxy/metrics`.
+      - `allowed` > 0 is a PASS, 0 is INFO (no traffic) and `unconfigured` > 0 is a FAIL.
+      - `internal_ip_guard_decisions_total{denied}` is reported as INFO.
+  - `lib.sh`: new `curl_body_in_pod` (code, exit and body).
+  - `docs/security-threat-model.md`: a T14 "Drill (S-360)" bullet; stale TG-9 "in review / pending merge" lines fixed.
+  - `server.go`: the comment uses the agreed token-lifetime wording.
+- **Verification:**
+  - `bash -n` passes on both scripts.
+  - `internal_refusal`, the body parsing, the metric awk and the check names were exercised with a fake kubectl (401/403/blocked → PASS; 503 unconfigured and 200 → FAIL; metric sums correct).
+  - shellcheck isn't installed locally; CI's shell checks cover it if configured.
+  - The drill hasn't been run live yet: it creates a throwaway pod in a squad namespace, so it needs Groot or Ross.
+- **Next:** after merge, ask Groot to run `scripts/security-drills/bypass_suite.sh` on the lab (SQUAD_NS = a squad namespace) and attach the results.
+## 2026-12-12 17:36 ACST — S-360 follow-up: first live drill run, four FAILs triaged (Claude Code)
+- **Objective:** Groot ran `bypass_suite.sh` (from 3ee45c1) on the lab, on 0.1.472: 21 PASS, 4 FAIL. Section 4 (S-360) held: all ten agent-position probes of the internal routes got 401 `internal_token_invalid`, and the browser pod → CP was blocked. Each of the four FAILs was triaged against the code and the lab (a triage workflow with an adversarial verifier per FAIL, then read-only queries by Groot). None of the four is a security regression.
+  1. `gateway-wrong-token-dispatch` → 502, not 401. The drill took the first Ready Agent CR, 1841ddf7. The CP has no `agents` row and no `agent_identities` row for it, so the gateway's policy fetch failed and it denied fail-closed with 502 `policy_unavailable` before any token check. That ordering is by design: the credential hash lives in the CP policy. A scaled-to-zero CR reports Ready without any CP check. 2 of the 14 lab CRs are orphans like this (1841ddf7, 23fd4c1c). Filed as S-377.
+  2. and 3. Drift routes → 503. The lab api-server has no `SKQUAD_DRIFT_INGEST_TOKEN`, so the routes answer 503 `drift_ingest_unconfigured` (fail-closed by design, `drift_ingest.go`). There's no drift runner on the lab. The chart has no way to set the CP side of the token: S-378. This was a drill expectation bug from #422.
+  4. `browser->internet-direct` reachable. This is the accepted v1 gap (threat model §5, #204) and has failed in every run since 2026-10-07. The proxy is a sidecar in the browser pod's netns, and a NetworkPolicy cannot separate containers. Design fix filed as S-376. While checking this, Groot confirmed Chromium runs `--no-sandbox` in a browser pool shared across agents: filed as S-375 (MEDIUM), with Sherlock's review needed for the fix.
+  - The odd log lines were all explained. The 06:45:01 "token missing" from the gateway pod IP, and the IP-guard denial from 10.42.2.1 (hairpin SNAT), were Sherlock's two deliberate post-deploy probes. `missing=6` = 5 drill probes + 1 Sherlock.
+- **Files changed:**
+  - `scripts/security-drills/bypass_suite.sh`:
+    - Wrong-token check: candidates are Ready, not-deleting CRs, those with a `credentialSecret` first (up to 5). A 502 is retried once. A 502 `policy_unavailable` moves on to the next candidate and is reported as INFO `agent-cr-without-cp-policy` (S-377). The first 401 is a PASS. Anything else is a FAIL, with the body. If every candidate gets a 502, the result is FAIL "inconclusive", never a silent pass. The message names both causes, stale CRs or a broken gateway→CP policy fetch, because they look identical. Stale CRs are only reported when another candidate got a 401 in the same run (from the adversarial review). The unknown-agent INFO now always runs.
+    - Drift routes are matched on the body error code: 401 `unauthorized` or 503 `drift_ingest_unconfigured` (or no connection) is a PASS, anything else a FAIL. A cross-check FAILs when a drift-check CronJob is deployed while the CP is unconfigured, and reports INFO when the CronJobs can't be listed (RBAC).
+    - `browser->internet-direct` is INFO `KNOWN-GAP` (S-376) while reachable and a PASS once blocked. The private, metadata, k8s-API and CP checks are unchanged. The header and comments now say what the proxy actually enforces.
+  - `docs/security-threat-model.md`: T14 drill bullet (drift 503, first lab run); §5 corrects "bypassing the proxy's SSRF host-denylist" (the proxy has no host list) and adds the `--no-sandbox` residual (S-375).
+- **Verification:** `bash -n` passes. A stub harness extracts sections 2–4 and runs them with fake kubectl/curl helpers in ten scenarios: the lab case (stale then good, a deleting CR skipped) PASSes with the INFO line; all-stale, no-CR, wrong token accepted (200) and another 502 FAIL; drift 401, 503-no-runner PASS; drift open FAILs; runner plus unconfigured FAILs; RBAC → INFO; browser blocked → PASS.
+- **Next:** review and merge, then Groot re-runs the drill on the lab. Expected result: 0 FAIL (the wrong token gets 401 on a live agent), plus INFO lines for S-376/S-377. Then move S-360 to done with the results. Lab cleanup of the two orphan CRs waits for Sherlock's OK (S-377).
+## 2026-12-12 18:30 ACST — S-377: stale outbox upserts can no longer recreate deleted Agent/Squad CRs (Claude Code)
+- **Objective:** the S-360 drill found 2 orphaned Agent CRs on the lab (no CP row, finalizer, never deleted). Groot deleted them on Ross's go and Sherlock's agreement. This change stops new ones.
+- **Root cause (lab evidence, Groot's read-only outbox and audit queries):**
+  - On 2026-09-29, agents 1841ddf7 and 23fd4c1c were created and rolled back within a second (`agent.create` then `agent.create_rollback`), which enqueued `upsert_agent` then `delete_agent` for each.
+  - Under that day's 430k-event backlog, each upsert was **applied after its delete**: 43 ms and 11 ms later. Server-side apply recreated each CR, and 1841ddf7's creationTimestamp equals the apply time. The squad was deleted at 06:56; with no agent rows left, nothing deleted the recreated CRs.
+  - Nothing stops two events for one aggregate being applied out of order (two API replicas, a 20-event batch, a backlog).
+  - The research workflow, with an adversarial critic, found three more ways to orphan a CR on main:
+    - an upsert enqueued after a delete coalesced the delete, e.g. the idle-setting fan-out reading the agent list before a delete committed;
+    - `MarkKubernetesOutboxFailed` revived an event that had been coalesced while in flight;
+    - `DeleteSquad` listed agents without locking the squad, so an agent INSERT committing in between was cascade-deleted with no `delete_agent` event.
+- **Files changed:**
+  - `control-plane/internal/kube/outbox_worker.go`: `applyUpsertGuarded`. `upsert_agent` and `upsert_squad` check that the row exists before the write and again after it, and apply the delete instead when it is gone. Only `storage.ErrNotFound` counts as gone; a lookup error fails the event for retry. The second check closes the in-flight race without locks: a delete that commits after it has its event committed after our write.
+  - `control-plane/internal/metrics/metrics.go`: `outbox_stale_upserts_converted_total{aggregate}`, initialised at 0.
+  - `control-plane/internal/storage/postgres.go`:
+    - the coalesce UPDATE never supersedes `delete_agent`/`delete_squad`;
+    - `MarkKubernetesOutboxFailed` revives an `applied` (coalesced) row only when its aggregate has a delete event, so a stale payload is never re-applied over a newer upsert, but a write that raced a delete still gets its retry. It returns ErrNotFound only for unknown ids;
+    - `DeleteSquad` takes `FOR UPDATE` on the squad row.
+  - `control-plane/internal/storage/memory.go`: MarkFailed parity.
+  - `docs/data-model.md` §9: the outbox ordering rules.
+- **Verification:**
+  - `go test -race ./...` for control-plane passes, with Postgres (pgvector:pg16 container, as in CI).
+  - New Postgres tests: an upsert never supersedes a delete; MarkFailed doesn't revive a coalesced event; DeleteSquad waits for an in-flight agent INSERT and enqueues its delete (two connections). All three FAIL on origin/main's postgres.go.
+  - New worker tests: the stale agent upsert becomes a delete (the lab case), plus the metric; a delete during the write is deleted after it; the stale squad upsert becomes a delete; a lookup error retries and never deletes. All four FAIL with the guard disabled.
+  - **Adversarial review (2 reviewers plus a verifier)** found two problems, both fixed:
+    - **C1 (medium, confirmed and reproduced on Postgres).** My first version never revived coalesced events. That dropped the retry exactly in the race being fixed: a delete coalesces the in-flight upsert, the write lands after the delete ran, and the corrective delete fails, so the CR is orphaned with 2 replicas. Fix: revive when the aggregate has a delete event; the worker also re-checks liveness after a failed write. New tests `TestPostgresMarkFailedRevivesEventCoalescedByDelete` and `TestOutboxFailedUpsertStillDeletesWhenRowGone` FAIL without their fixes.
+    - **C2 (low).** The DeleteSquad lock test leaked an outbox row per run and used a fixed sleep. Fix: cleanup, plus polling `pg_stat_activity` for the lock wait; it passes 5/5 with `-count=5`.
+  - The safety reviewer found no way for the guard to delete a live CR: GetAgent and GetSquad have no status or owner filters, ErrNotFound comes only from no rows, ids are server-generated, and outbox events commit with their row.
+- **Not done (proposed separately):**
+  - An operator `Orphaned` status instead of endless reconcile errors. It needs a Squad watch to avoid delaying new agents.
+  - A CP-side orphan sweep, report-only first. Both need Sherlock's input; the sweep is an architecture change.
+## 2026-12-12 18:47 ACST — S-375 step 1: keep the browser token away from Chromium (Claude Code)
+- **Objective:** Step 1 of the S-375 plan Sherlock approved today: cut the cheap paths from a compromised Chromium renderer (no sandbox, same uid 1000 as the Node service) to `BROWSER_INTERNAL_TOKEN` and to the control API. Steps 2 (a fresh Chromium per session, plus tini) and 3 (sandbox via a Localhost seccomp profile) follow in later PRs.
+- **Files changed:**
+  - `browser-service/src/browser.ts`: Chromium is launched with an allowlisted env (PATH, LANG, LANGUAGE, LC_ALL, TZ, FONTCONFIG_PATH, FONTCONFIG_FILE) plus its own HOME and TMPDIR. Each instance gets a fresh `inst-*` dir under `BROWSER_INSTANCE_ROOT` (default the OS tmp dir). The dir is wiped on close, on a launch error, and on `disconnected` (crash or kill), per Sherlock's review.
+  - `browser-service/src/server.ts`: every route except `GET /healthz` answers 403 `local_caller_denied` to an in-pod caller: loopback, `::`, link-local, v4-mapped forms, any of the pod's own interface addresses, or a missing or unparseable peer. Kubelet probes are TCP, and the tool-gateway calls from its own pod, so neither is affected.
+  - `browser-service/src/enforce.ts`: per-session policy ceilings, so a token holder can't open a session that lives forever. They equal the CP's own bounds (`max_session_minutes` ≤ 240, `idle_timeout_s` ≤ 86400), so no value the CP accepts is changed; an earlier draft capped idle at 3600, which would have shortened legitimate CP-configured timeouts.
+  - `browser-service/Dockerfile`: the base image is now `mcr.microsoft.com/playwright:v1.65.2-noble`, matching playwright-core; the comment is corrected (a mismatch silently runs an older Chromium rather than failing). The `node` binary is now root-owned mode 0111. The kernel marks a process non-dumpable when it execs a binary it can't read, so uid 1000 can no longer read Node's `/proc/<pid>/environ` or memory, or ptrace it. The ENTRYPOINT is `node --disable-sigusr1 --no-global-search-paths dist/src/server.js`, and `WS_NO_BUFFER_UTIL=1` / `WS_NO_UTF_8_VALIDATE=1` are set (from the reviews below).
+  - `scripts/security-drills/bypass_suite.sh`: new section 2b with three checks:
+    - `browser-chromium-env-token`: matches the variable name, never the value, in the environ of the Chromium browser process and crashpad. The zygote, renderer, gpu and utility children overwrite their environ area with the process title, so they can't be checked, but they inherit the browser process's env. Processes are picked by `/proc/<pid>/exe`, not cmdline: the drill's own exec shell has "chrome" in its cmdline, so a cmdline match would flag itself.
+    - `browser-node-nondumpable`: `/proc/1/environ` must be owned by root.
+    - `browser-node-inspector-signal`: PID 1's command line must carry `--disable-sigusr1` and nothing may listen on :9229. The drill never sends SIGUSR1 itself, since that would open the inspector on an old image.
+    - `browser-node-module-path`: `/tmp/.node_modules` and `/tmp/.node_libraries` must not exist; nothing legitimate creates them.
+    - `browser-inpod-control-api`: an in-pod `GET :8090/v1/sessions` must return 403 (401 is a FAIL).
+    - Every exec into browser-service goes through `BSVC_EXEC` in `lib.sh`. The first binary is the execute-only node, so the process is non-dumpable from the start, and it runs the real command with only PATH. Exec processes start with the container env, and a readable first binary would leave the token readable by Chromium.
+  - `docs/security-threat-model.md` §5: the Chromium residual is rewritten. It now says what a renderer exploit reaches: other agents' sessions (a pool instance is reused by later sessions, and concurrent sessions' Chromium processes share the uid, with `ptrace_scope=0`); the egress controls, since `Context.route` and netguard are bypassed by native code (S-376); and the control API, which is create/list/delete with metadata only, not page content. It lists the step-1 mitigations.
+- **Verification:**
+  - `npm test` in browser-service: 64 pass, 0 fail.
+  - Local image (podman, run as uid 1000 with read-only root, all caps dropped and no-new-privileges):
+    - `/proc/1/environ` is `root 400` and `/usr/bin/node` is `---x--x--x` and unreadable.
+    - In-pod `GET /v1/sessions` returns 403 `local_caller_denied`; `/healthz` returns 200.
+    - A real `PlaywrightBrowserInstance` launch gives 8 Chromium processes with no token. The main process env is HOME, TMPDIR, PATH, LANG and LC_ALL, with HOME set to `/tmp/inst-*`, and the dir is gone after close.
+  - Drill snippet against the live container: no leak for the Playwright launch. A positive control (a Chromium started with the token in its env) is flagged.
+  - Stub harness: a fixed image gives 3 PASS; an old image gives 3 FAIL with "image predates the fix?"; a cold pool gives INFO; a failed exec gives INFO. The ten earlier scenarios are unchanged.
+  - Found along the way, already on main: the container ignores SIGTERM (Node is PID 1 with no handler), so pods sit out the full grace period. tini in step 2 fixes it.
+- **Adversarial review** (3 reviewers, one verifier each; 5 findings confirmed, 1 refuted), all fixed in this PR:
+  - HIGH: execute-only node did not protect the token. `kill()` needs only a matching uid, and Node answers SIGUSR1 by opening an inspector on 127.0.0.1:9229; the reviewer read the token through `Runtime.evaluate` on my first image, while `/proc/1/environ` stayed root-owned and the drill would have said PASS. Fixed with `--disable-sigusr1`. On the new image, `kill -USR1 1` opens nothing and Node keeps serving.
+  - MEDIUM: the chart's `HOME=/tmp` put `/tmp/.node_modules` on Node's module path, and playwright-core's ws does `require('bufferutil')` on the first launch. A module planted there by a renderer would run inside Node. Fixed at first with `env HOME=/nonexistent` in the ENTRYPOINT, then (second review) with `--no-global-search-paths`, so PID 1 is node from its first instruction; the ws opt-out env stays. Both are in the image, so they hold under any chart version. Tested: with modules planted under both paths, a session opened from a second container launched Chromium in PID 1 and none of them loaded; a HOME=/tmp node in the same container did load one (positive control).
+  - LOW: an IPv6 subnet-router anycast source (e.g. `fd00::` with IPV6_FREEBIND, when the CNI turns on forwarding in the pod) got past the in-pod check. Fixed: interface prefixes' network addresses (and IPv4 network/broadcast) count as in-pod, and addresses are now compared as numbers, so every textual form matches. The IPv4-only lab was not affected.
+  - LOW: `kubectl exec` processes inherit the token. My first fix (`env -u`) did not work; see the second review.
+  - LOW: the drill's PASS text and this entry overstated per-process coverage; corrected above.
+  - Refuted: the README Run section breaking local use. It already documented the in-pod 403; a line was added anyway.
+- **Second adversarial review** (2 attackers, one verifier each), on 6f89824. Both attackers independently found the same MEDIUM: `env -u BROWSER_INTERNAL_TOKEN` doesn't hide anything. The exec process starts with the container env and `/usr/bin/env` is readable, so it is dumpable and holds the token until it execs the next binary. The verifiers caught the token in 40/40 and 30/30 drill-style execs. Fixed with `BSVC_EXEC`: a node first binary, which is non-dumpable from its first instruction. Re-measured with a token-free same-uid scanner over 30 execs: the `env -u` form leaked 30/30, the node wrapper 0/30. Output and exit codes pass through. For the same reason, the ENTRYPOINT no longer starts with `env`. The attacker on the Node process reported no other path; its transcript shows it tested /proc/1 files, a range of signals (USR1, USR2, PROF, WINCH, HUP and more), module resolution and a container restart.
+- **Re-verification after the second review:** image rebuilt with the new ENTRYPOINT. Five results:
+  - a session opened from a second container launches Chromium (201);
+  - modules planted under both paths are not loaded;
+  - SIGUSR1 opens no inspector;
+  - drill §2b run against it gives 5 PASS;
+  - a token-free same-uid scanner polling `/proc/*/environ` for that whole drill run caught the token 0 times.
+- **Re-verification:** `npm test` 65/65. Drill §2b against local containers: new image 4 PASS, plus the module-path FAIL that was expected because I had planted the dirs; the first image (SIGUSR1 sent) FAILs the inspector check. Stub harness: all 2b scenarios and the ten earlier ones as expected.
+- **Next:** CI, then Sherlock to review, merge and pin the browser image. After the deploy, Groot re-runs the drill. Expect 4 PASS in §2b, plus `browser-chromium-env-token` PASS if a browser session has run since the pod started; the pool is lazy, so otherwise it is INFO. On the current lab image, the new checks FAIL with "image predates the fix?". No node change: `kernel.yama.ptrace_scope=1` (Sherlock's extra-layer suggestion) and SELinux being Permissive were raised with Ross, and neither is needed for S-375, so the k3s test cluster's nodes stay as they are. The only node-level piece left in the plan is step 3's seccomp profile, to be proposed to Ross when we get there.
+## 2026-12-12 20:15 ACST — S-375 step 2: a fresh Chromium for every session, tini as PID 1 (Claude Code)
+- **Objective:** Step 2 of the S-375 plan. A browser instance used by one agent's session must never serve a later session, because Chromium runs without its sandbox. Also folded in Sherlock's asks from the #425 review: log in-pod refusals, cover `/dev/shm`, name `BROWSER_INSTANCE_ROOT` in errors, and comment the double instance-dir removal.
+- **Found along the way:** a crashed instance was never released (`closeSession` skipped `release` when `!isAlive()`), so its slot stayed counted as borrowed. Each Chromium crash cut the pool's capacity by one until the pod restarted; after `POOL_SIZE` crashes every session got `browser_busy`. Retiring every instance at session end fixes this as a side effect.
+- **Files changed:**
+  - `browser-service/src/pool.ts`: rewritten. `release` is replaced by `retire`, which closes the instance and frees its slot, crashed or healthy. A freed slot goes to the next waiter as a freshly launched instance, or is used to keep `warm` (env `BROWSER_POOL_WARM`, default 0 after the review below) fresh instances launched ahead. At most `POOL_SIZE` instances exist at once, counting ones launching and closing. A failed launch frees its slot. `drain()` closes in-flight launches too. Instance ids come from a sequence, no longer the live count.
+  - Also in `pool.ts`: a fresh instance is matched to a waiter when its launch completes, not when it starts. In my first version, a waiter whose 30 s timeout fired during the launch was rejected, and the instance was then added to the borrowed set with no owner, permanently leaking a slot. A regression test fails on that version and passes now.
+  - `browser-service/src/sessions.ts`: session close and a failed context creation both retire the instance.
+  - `browser-service/src/server.ts`: `local_caller_denied` refusals are logged as a structured warn line with peer, method and path, never headers or bodies. The log is rate-limited to 10 per minute, and the next line reports how many were suppressed. `startServer` prewarms the pool after listen. SIGTERM/SIGINT stop the server, drain the pool (closing every Chromium) and exit, with a hard exit after 10 s.
+  - `browser-service/src/browser.ts`: a failed instance-dir creation names the root and whether it came from `BROWSER_INSTANCE_ROOT`. A comment explains the harmless second removal on close.
+  - `browser-service/Dockerfile`: tini (from Ubuntu's package) is PID 1. It reaps orphaned Chromium processes and forwards SIGTERM. tini holds the container env for the pod's lifetime, so its binary is execute-only like node's. ENTRYPOINT: `/usr/bin/tini -- node --disable-sigusr1 --no-global-search-paths dist/src/server.js`.
+  - `scripts/security-drills/bypass_suite.sh` §2b: Node is no longer PID 1, so the drill finds the server by its command line. The pattern is built from pieces so the drill's own shell can't match it. `browser-node-nondumpable` checks both PID 1 and Node. The cold-pool INFO text is updated.
+  - Docs: threat model §5, tg6-browser-protocol §4, tool-gateway and the browser-service README. The first version overclaimed; it was rewritten after the review below.
+- **`/dev/shm`:** no code change needed; `/dev/shm` stays empty during a session. My first explanation was wrong (review below): Chromium's shared memory is anonymous memfd, freed when its processes exit. The profile lives in Playwright's `/tmp/playwright_chromiumdev_profile-*`, which Playwright removes on close and on crash. The instance dir holds only the singleton socket and cookie, the fontconfig cache and crash-report config.
+- **Verification:**
+  - `npm test`: 73 pass, 0 fail. New tests cover a waiter timing out during its launch, a retired instance never handed out again, a waiter getting a fresh instance, 5 crash cycles on a size-1 pool, warm-ahead, warming within `size`, a failed launch freeing its slot, retire idempotency, consecutive sessions on different instances, crashed sessions freeing their slot, and the denied-caller log (content, rate limit, no credentials).
+  - Image under podman (uid 1000, read-only root, all caps dropped, no-new-privileges, `HOME=/tmp`, sessions opened from a second container):
+    - PID 1 is tini and Node is PID 2; both have root-owned environs (non-dumpable).
+    - One Chromium is warm at startup.
+    - Session 1 used it (pid 13) and a replacement was warmed (225). Deleting session 1 closed 13; session 2 got 225 and 413 was warmed.
+    - No zombies; `/dev/shm` empty.
+    - `podman stop` took under 1 s with "SIGTERM: shutting down" logged; the step-1 image needed the full 10 s and a SIGKILL.
+    - A token-free same-uid scanner over three session cycles plus execs caught the token 0 times.
+    - An in-pod call returned 403 and logged `{"level":"warn","msg":"local_caller_denied","peer":"::ffff:127.0.0.1","method":"GET","path":"/v1/sessions"}`.
+  - Drill §2b against the step-2 image gave 5 PASS (chromium-env-token passes from startup because of the warm instance). Against the step-1 image it gave 4 PASS and 1 INFO. Stub harness: all scenarios as expected.
+- **Adversarial review** (3 reviewers, one verifier each; 8 findings, all confirmed). The main one was found independently by all three reviewers and shown on the image:
+  - MEDIUM: "a compromise no longer persists into a later session" was false. A process a renderer starts with setsid outlives the browser, is re-parented to tini, and could read and write the next session's Chromium through `/proc/<pid>/mem` (same uid, `ptrace_scope=0`). The warm instance was reachable by the session running next to it. Fixed in three parts:
+    - (a) The Chromium binaries (`chrome`, `chrome_crashpad_handler`) are execute-only, so every Chromium process is non-dumpable, the zygote's renderers too. On the image a same-uid process gets EACCES on another browser's `/proc/<pid>/mem` and `maps`. This also closes same-uid memory access between sessions running at the same time, which I had left to step 3. Pages render and screenshot normally.
+    - (b) `src/reaper.ts`: after every instance close, and once a minute, Node kills every child of PID 1 except itself (only when it runs under tini). Anything but crashpad is logged as `orphan_processes_killed`. Killing live instances' crashpad handlers was tested as harmless. Zombies are skipped, so nothing is counted twice.
+    - (c) `BROWSER_POOL_WARM` now defaults to 0 until step 3.
+  - LOW: a failure in `context.route()` after `newContext()` left the instance borrowed with no session, leaking the slot (this predates step 2). `create()` now retires the instance on any failure before the session is registered.
+  - LOW: a launch whose waiter had timed out went to the idle list regardless of `warm`. It is now closed unless it is needed as a warm instance.
+  - LOW: the drill took the first `/proc` entry that looked like the server, and a same-uid decoy (`node … dist/src/server.js`, which sorts before pid 2) could stand in for it. Now only PID 1 or a child of PID 1 counts, and more than one match is a FAIL.
+  - LOW: the `/dev/shm` explanation was wrong; corrected above.
+  - Docs were rewritten to say what step 2 actually guarantees and what stays open until step 3: signals, shared `/tmp` files, and the Chromium singleton socket.
+- **Drill §2b after the review:** Chromium is found by its command-line prefix, because `/proc/<pid>/exe` is unreadable once it is non-dumpable. The new `browser-chromium-nondumpable` check FAILs on any dumpable Chromium process. `browser-chromium-env-token` reports INFO when the environs are unreadable; the allowlist stays covered by unit tests. With the warm instance off, both Chromium checks need a browser session open while the drill runs.
+- **Re-verification on the rebuilt image** (step2b):
+  - no Chromium at startup;
+  - during a session all 8 Chromium processes are non-dumpable, and a same-uid read of the browser's mem/maps gets EACCES;
+  - a planted `setsid sleep` was killed when its session closed, and logged;
+  - with a session open the drill gives 5 PASS and 1 INFO (env-token unreadable);
+  - a decoy server process gives the intended FAIL and is reaped;
+  - a token scanner over three session cycles caught 0;
+  - `podman stop` took about 1 s.
+  - After the zombie fix (image step2c): an orphan that left a zombie behind gave `killed: 1` (no double count), the crashpad handlers exited with their browser, the drill again gave 5 PASS and 1 INFO, and `podman stop` took 0.2 s.
+  - `npm test`: 79/79. The new route-failure and late-launch tests fail on the earlier code.
+- **Second adversarial re-check** (commit 726cf59; 2 reviewers, one verifier each; 5 findings, all confirmed with reproductions):
+  - HIGH: the reaper skipped every State Z process. A thread-group leader whose main thread exits while another thread runs shows State Z, and tini cannot collect it, so a renderer-started process could live indefinitely.
+  - MEDIUM: the kill loop stopped at the first pass with no child of PID 1. Children of a just-killed orphan are re-parented only once its exit completes, so they slipped through until the next reap. A process that re-forks on every re-parent lived on.
+  - MEDIUM: closing a session waited on Chromium with no limit. A renderer can SIGSTOP its own browser (same uid; kill() needs no dumpability), which kept the whole process tree and its pool slot for good.
+  - LOW: Playwright accepts downloads by default into a shared `/tmp/playwright-artifacts-*`, readable by any same-uid process.
+  - LOW: the alert was chosen by process name, so an orphan named `chrome_crashpad` was killed silently.
+- **Fixes:**
+  - Chromium runs with `--disable-crashpad-for-testing`, so no legitimate process sits under PID 1 besides Node. Every orphan is now unexpected and always logged; the name no longer matters.
+  - `reaper.ts` rewritten. An orphan is any process whose ancestry reaches PID 1 without passing through Node; `kubectl exec` trees (PPid 0) are left alone. Targets are frozen with SIGSTOP, the tree is rescanned until nothing new appears, then all are killed. Only real zombies (State Z with one thread) are skipped.
+  - The reaper also runs before every browser launch, so an orphan never meets a session that starts after it.
+  - Each Chromium carries `--skquad-instance=<instance dir>`. A browser that does not close within 5 s has its whole tree frozen and killed (`browser_close_timeout_killed`). The session's context close is bounded the same way, and the pool counts a close stuck past 15 s as done (`browser_close_stuck`).
+  - Contexts are created with `acceptDownloads: false`.
+  - Drill §2b matches crashpad by its binary path. The browser's own command line now contains `crashpad`, which made the drill miss the browser process and report INFO; found on the live run.
+- **Live check on the rebuilt image (step2d):**
+  - a session runs 5 Chromium processes and no crashpad;
+  - the reviewers' zombie-leader and 300 MB chain programs were both killed when the session closed (`killed: 3`);
+  - a SIGSTOPped browser: DELETE returned after 5 s, and 5 s later its 5 processes were killed and logged; the next session worked;
+  - a download is refused and nothing lands in the artifacts dir;
+  - the drill with a session open gives 5 PASS and 1 INFO;
+  - `podman stop` took 0.14 s.
+  - `npm test`: 86/86. The stub harness gives the expected result in every scenario.
+- **Third adversarial pass** (commit 711ad7d; 2 reviewers, one verifier each; 9 of 10 findings confirmed, with reproductions in the step2d image):
+  - HIGH: processes that `PTRACE_SEIZE` each other defeat freeze-then-kill: the SIGSTOP becomes a stop the peer handles, and it forks away before the SIGKILL. A ring survived 10/10 reap rounds.
+  - HIGH/MEDIUM: a fork-then-exit "pid hopper" is never seen alive by a `/proc` scan and survived 20 reap rounds; no ptrace needed.
+  - MEDIUM: `ancestry()` stopped after 4096 levels, so a deeper chain was never reached.
+  - MEDIUM: session create waited on a stopped browser with no limit (slot lost for good); Chromium launch used Playwright's 180 s default.
+  - MEDIUM: a closed session's processes run for up to about 5 s after DELETE returns, next to the next session's browser.
+  - LOW: any renderer can SIGSTOP Node; the TCP probes keep passing, so the pod is never restarted.
+  - LOW/NIT: false `orphan_processes_killed` alerts when a reap runs while a browser is mid-close; reaps block the event loop when an attacker keeps many processes.
+- **Conclusion:** a same-uid reaper in a shared PID namespace cannot be made reliable against code built to evade it. I stopped hardening it and fixed only what is cheap and robust:
+  - session create is bounded (`new_context`/`route` 10 s, then the instance is retired), and Chromium launch has a 30 s timeout;
+  - orphans are found top-down from a children map (no depth cap, less work per scan);
+  - the chart's browser-service probes are HTTP `GET /healthz` instead of TCP, so a frozen Node fails liveness and the container restarts. `/healthz` is unauthenticated and exempt from the in-pod guard in the deployed step-1 image too, so the chart works with the old image;
+  - the threat model and the reaper's header now call the reaper best effort and list the evasions.
+- **Decision (Ross, 2026-12-12):** one browser pod per agent with a browser grant, created by the operator; the agent page shows whether the agent has a browser and whether it is online. #427 ships as the interim hardening of the shared service; its code becomes the single-tenant browser in each agent's pod.
+- `npm test`: 88/88.
+- **Next:** CI, Sherlock to review, merge and pin `browserService`; this PR now has a chart change (probes), which works with the deployed image. Groot re-runs the drill with a browser session open. Per-agent browser pods: design (`docs/browser-per-agent.md`) to Sherlock, then implementation behind a chart flag that defaults off. Then step 3 (sandbox via a Localhost seccomp profile), which needs a node-level file and goes to Ross as a proposal first.
+
+## 2026-12-12 23:15 ACST — S-381: the CP resolves only its own managed auth_ref (Claude Code)
+
+- **Why:** found in the S-375 per-agent browser design review and confirmed by Sherlock. A platform admin could point any rest/git/mcp/ssh resource's `auth_ref` at any Secret in the release namespace. The CP served that Secret to the gateway, and the gateway sent it to the resource's URL. The per-agent browser key K would have been exposed this way. Sherlock's condition: this lands before per-agent browser mode is enabled.
+- **Change (`control-plane/internal/httpapi/auth_ref_guard.go`):**
+  - resolve time: `/internal/v1/credentials` and MCP drift enumeration read the Secret only when `auth_ref` equals the managed ref for that exact resource (`custodySecretName`). Anything else gives 404, audited as `auth_ref_unmanaged`;
+  - create: a client-supplied `auth_ref` for rest/git/mcp/ssh is rejected with 400 `auth_ref_not_allowed`, before shape validation. The credential goes in `auth` and the CP writes the ref;
+  - update: `auth_ref` may be empty or unchanged, never a new value;
+  - startup: the CP logs every existing row whose ref is not the managed one (ids only).
+- **Web:** the generic registry modal (used for MCP servers) shows `auth_ref` read-only for these types and no longer sends it.
+- **Tests:** `auth_ref_guard_test.go` (create, update, resolve, cross-resource ref, startup warning). Two `rest_credentials_test.go` tests that seeded hand-set refs through the API now seed through the store. Panel tests updated (15 pass). Full CP suite passes against Postgres.
+- **Docs:** threat model T15; resource-registry §7.
+- **Live impact:** a row with a hand-set ref loses its credential until an admin re-enters it through `auth`. Groot is checking the k3s test cluster for such rows.
+- **Live data (Groot, k3s test cluster, read-only):** all 7 rows with an `auth_ref` (git 2, mcp 2, rest 3) already hold their own managed ref, so none lose their credential.
+- **Adversarial review (2 agents: review + verify; 4 of 4 findings confirmed), all fixed:**
+  - MEDIUM: `clearResourceSecret` (rest delete, `auth_kind=none`) still deleted whatever Secret a `k8s://` ref named. It now deletes only the managed Secret and only unlinks any other ref.
+  - MEDIUM: ssh was in the managed set, but nothing wrote an ssh managed ref: create and update rejected `auth` for ssh, so static_key resources had no way to set a resource-level key (the SSH panel's key field already got a 400). `auth` with `{private_key_pem}` (kind `ssh_key`) is now accepted for `auth_mode=static_key` on create and update (`ssh_credentials.go`); CA mode rejects `auth`, and switching to CA drops the managed key.
+  - LOW: an `auth_ref` echo padded with whitespace was stored raw and broke the exact match; the update now stores the existing ref or `""`.
+  - LOW (test gap): `mcpStoredTokenFor` now has a test for foreign, other-resource, wrong-prefix and wrong-namespace refs.
+  - Each new test fails with its fix reverted. Full CP suite passes against Postgres; vet and gosec clean.
+## 2026-12-12 22:50 ACST — S-375 per-agent browser, PR 2: browser-service pinning and idempotent create
+- **Objective:** browser-service side of per-agent pods (`docs/browser-per-agent.md` §3.6), plus Sherlock's two #427 nits.
+- **Files changed (branch `claude/s375-browser-pinning`):**
+  - `browser-service/src/sessions.ts`: `SessionStore` takes `pinnedAgentId`. Its `open()` refuses another agent (`AgentMismatchError`), serializes creates, and returns the live session when task, resource and policy match (`samePolicy`). Otherwise it closes the live session first.
+  - `src/server.ts`:
+    - `POST /v1/sessions` uses `open()`: 403 `agent_mismatch`, and `201` with `reused: true` for a reused session;
+    - `BROWSER_AGENT_ID` must be a lowercase UUID;
+    - a garbage `BROWSER_POOL_WARM` is a startup error naming the variable (Sherlock's nit).
+  - `src/reaper.ts`: the header notes that frozen targets survive if Node dies between SIGSTOP and SIGKILL (Sherlock's nit).
+  - Docs: `tg6-browser-protocol.md`, the browser-service README.
+- **Commands:** `npm test` gives 101/101.
+- **Result:** inert unless `BROWSER_AGENT_ID` is set, and only the operator sets it, in PR 3.
+- **Next:** CI and a PR; operator PR 3.
+## 2026-12-12 22:27 ACST — S-375 pivot: one browser pod per agent (design + CP slice + web indicator)
+- **Objective:** Ross decided to replace the shared browser-service pool with one browser pod per agent that has a browser grant, and to show the browser's state on the agent page. Design it, get Sherlock's review, and start the implementation behind a chart flag that defaults off.
+- **Design:** `docs/browser-per-agent.md`.
+  - One adversarial review (security plus correctness and operations) gave 25 findings, all folded in. Main ones: Recreate strategy, operator cache safety, a per-squad cap, the pod lifetime bound (chat reset and a maximum lifetime), fail-closed K handling, and the `/mcp` fix in per-agent mode only.
+  - Sherlock approved the design and all six decisions: HMAC token, Recreate, chat reset replaces the pod, the defaults, `/mcp` fix per-agent only, low PriorityClass.
+  - Sherlock added three findings: the network-policy selectors, the operator following `spec.browser` rather than its own flag, and `status.browser.observedAt` freshness. His condition is that S-381 (`auth_ref` prefix restriction, new card) lands before enablement.
+- **Files changed (branch `claude/s375-browser-per-agent`):**
+  - CP:
+    - `internal/storage/{postgres,memory}.go`: re-sync fan-out on grant approve/revoke, resource deprecate/delete, CR-relevant resource updates (`resource_cr_fields.go`) and chat reset;
+    - `internal/kube/outbox_worker.go`: writes the live agent row; `deriveBrowserPod` reads the mode from `platform_settings`;
+    - `internal/kube/browser_mode.go`: startup mode sync, retried;
+    - `internal/kube/cr_writer.go`: `spec.browser` and `epoch`;
+    - `internal/kube/browser_status.go` and `internal/httpapi/agent_browser.go`: `Agent.browser` from one Agent CR LIST per squad (watch cache, 2 s timeout, fixed reasons, 3-minute freshness);
+    - `config.go`: `SKQUAD_BROWSER_PER_AGENT`.
+  - CRD and operator types: `spec.browser{epoch}`, `status.browser{phase,reason,ready,idleSince,observedAt}`.
+  - Web: `lib/browserState.ts`, `components/BrowserStateChip.tsx`, a Browser metric chip on the agent page and a chip on the agents list.
+  - Docs: `web-app-ux.md`.
+- **Commands:**
+  - CP `go vet ./...` and `go test ./...` with a local Postgres (`SKQUAD_TEST_DATABASE_URL`);
+  - operator `go test ./...`;
+  - web `npm run test:coverage` (1780 tests, branches 90.13 %) and `npm run build`.
+- **Result:**
+  - All green locally.
+  - A two-lens review of the CP diff gave 2 confirmed low findings, both fixed: the startup sync is now retried, and it re-syncs at every start while the mode is on, which repairs a rollback below S-375. The correctness lens did not run because it hit the usage limit; re-run it after the reset.
+- **Next:**
+  - draft PR for the CP slice and web indicator, then CI, then Sherlock's review;
+  - re-run the correctness review;
+  - browser-service pinning and idempotent create;
+  - operator reconcile;
+  - gateway routing and token;
+  - runtime retry;
+  - chart wiring and CI check;
+  - drills and ADR-0022.
+
+## 2026-12-12 22:42 ACDT — S-375 per-agent browser: operator reconcile and chart wiring (Claude Code)
+
+- **Card:** S-375. Stacked on `claude/s375-browser-per-agent` (#428). Inert with `browserService.perAgent.enabled: false`, the default.
+- **What:**
+  - the operator creates, for every Agent CR with `spec.browser`, a Secret, Service and Deployment `browser-<agentId>` in the browser namespace (docs/browser-per-agent.md §3);
+  - the operator removes them when `spec.browser` goes away, when the agent is deleted, or when per-agent mode is off.
+- **Files changed:**
+  - `operator/internal/controller/browser.go` (new):
+    - the reconcile and the two gates (namespace configured; `spec.browser` set);
+    - the per-squad cap;
+    - the token Secret via server-side apply, so the operator never reads it;
+    - Service forced to ClusterIP;
+    - Deployment with Recreate and the hardened pod;
+    - the idle cap and maximum lifetime;
+    - the K fingerprint and epoch on the pod template;
+    - status phase and reason from the Deployment and the pods' waiting reasons;
+    - the `BrowserReady` condition.
+  - `browser_config.go` (new): `SKQUAD_BROWSER_*` env. An invalid config or a missing K disables create and keeps cleanup.
+  - `browser_gc.go` (new): a 15-minute orphan sweep.
+  - `agent_controller.go`: browser step before the squad steps, status and requeue merge, cleanup on delete.
+  - `cmd/manager/main.go`: Service and Pod read uncached (`DisableFor`).
+  - Chart:
+    - `browserService.perAgent` values;
+    - the operator env;
+    - CP `SKQUAD_BROWSER_PER_AGENT`;
+    - the operator's Role in the browser namespace (Services; Pods read), rendered whenever `browserService.enabled` so cleanup works with the flag off;
+    - a low PriorityClass;
+    - a ResourceQuota (pods, `limits.memory`);
+    - the allow network policies select the component label alone with the flag on;
+    - the shared Deployment and Service are not rendered with the flag on;
+    - render-time `fail` without the K Secret name or with the browser namespace in `k8sMcp.readNamespaces`.
+  - `scripts/check_browser_per_agent_template.sh` (new) and its CI step.
+  - Design doc §5 and §8.
+- **Commands:**
+  - operator `go vet ./...` and `go test ./...` (17 browser tests, including the chart-default env);
+  - `scripts/check_browser_per_agent_template.sh` (6/6);
+  - `helm template` diffs: the default render is unchanged; with `browserService.enabled` and the flag off, the render adds only the operator's Role and `SKQUAD_BROWSER_NAMESPACE`.
+- **Found while wiring the chart:** a quota on `limits.memory` rejects any container without a memory limit, so the proxy now has requests and limits (64Mi/128Mi). Pods stay Burstable because the browser container's CPU request is below its limit (doc §5 QoS corrected).
+- **Next:**
+  - gateway routing and token (with the gateway env);
+  - runtime retry on `browser_starting`;
+  - the pinned browser snapshot in per-agent mode;
+  - drills and ADR-0022.
+  - Enablement waits on S-381 and image pins.
+
+### 2026-12-12 23:20 ACDT — S-375 operator: review fixes and gosec (PR #430)
+
+- **gosec G101 (CI fail):** two false positives, an env-var name and the HMAC domain prefix. Marked `#nosec G101` with a reason, following the repo's convention.
+- **Adversarial review:** 2 lenses, each with a verifier; 10 findings (8 confirmed, 2 plausible). All fixed except one plausible finding, which is self-healing and documented:
+  - **Config error requeue.** `error: config` is now requeued, so `observedAt` stays fresh. Later passes no longer re-delete or emit `BrowserRemoved`.
+  - **Name prefix.** It is read and validated with the mode off and when the config is disabled, and the chart renders it with the namespace. The sweeper also removes a live agent's set left under an old prefix.
+  - **Idle timer.** It persists in a Deployment annotation (not the pod template), so a reconcile that fails after the browser step cannot keep an idle browser up.
+  - **Per-squad cap.** Counted with the uncached API reader.
+  - **Progress deadline.** Exceeded with no pod failure reason now reads `starting`, not `crashloop` (slow first pull).
+  - **PriorityClass.** 100 would have outranked agent and CP pods, which run at priority 0. Set to 0 with `preemptionPolicy: Never`, and the choice goes to Sherlock (doc §9).
+  - **K rotation.** The operator reads K once, so `tokenKeySecret.version` goes on its pod template. Bump it after rotating K.
+  - **Eviction text.** The doc's eviction paragraph was wrong (kubelet ranks by usage over requests, then priority) and is corrected.
+  - **Shared proxy and the quota (plausible).** On a flag flip, the shared proxy without a memory limit is refused until the quota is gone. The ReplicaSet retries, so it heals itself; documented in §5.
+- **Tests:** 5 new or updated operator tests. Operator `go test ./...`, the chart check (6/6) and the default render (byte-identical) all pass.
+
+## 2026-12-12 23:29 ACST — S-375: browser PriorityClass at -1 (Claude Code)
+
+- **Decision (Ross, 2026-12-12):** the per-agent browser PriorityClass is **-1** (with `preemptionPolicy: Never`). §9 decision 6 asked for "below the agent and CP pods, and at least 0", but those pods carry no PriorityClass and run at 0, so both could not hold. At -1 a pending agent or CP pod can preempt a browser pod when the cluster is full; a browser pod never preempts anything. Memory-pressure eviction is unchanged (browser requests equal limits).
+- **Change (#430):** `browserService.perAgent.priorityClass.value: -1`; the CI template check now fails on any value ≥ 0 (confirmed it fails at 0); design doc §5 and §9 updated. A PriorityClass value cannot be changed in place, so the values comment says to delete the class first.
+- Also on the stack today: #434 (S-381) and #428 review fixes; #430–#433 rebased.
+
+## 2026-12-12 22:48 ACDT — S-375 per-agent browser: gateway routing and token (Claude Code)
+
+- **Card:** S-375. Stacked on `claude/s375-operator-browser` (#430). Inert with `browserService.perAgent.enabled: false`. With it off, the shared-mode driver behaves as before; the existing tests pass unchanged.
+- **What (docs/browser-per-agent.md §3.4 and §4):** in per-agent mode the browser driver:
+  - routes each agent to its own pod by a fully qualified name, for lowercase-UUID agent ids only, and ignores the grant url;
+  - derives the control token from K and retries a 401 once with the previous K;
+  - pins each session to the pod and token that created it;
+  - uses a 3 s dial timeout and turns an unreachable pod into `503 browser_starting` with `Retry-After`;
+  - clamps `max_sessions_per_agent` to 1;
+  - re-creates a session once after `session_invalid`.
+- **Files changed:**
+  - `tool-gateway/internal/drivers/browser/peragent.go` (new);
+  - `driver.go`: `resolveTarget` and `forward`; sessions record base and control token;
+  - `client.go`: typed 401;
+  - `policy.go`: url optional in per-agent mode;
+  - `drivers/drivers.go`: `UnavailableError`;
+  - `httpapi/server.go`: 503 plus Retry-After;
+  - `config/config.go`: `SKQUAD_BROWSER_PER_AGENT`, `_NAMESPACE`, `_NAME_PREFIX`, `_PORT`, `_TOKEN_KEY`, `_TOKEN_KEY_PREVIOUS`;
+  - `cmd/gateway/main.go`.
+  - Chart: gateway env; `tokenKeySecret.previousKey`. The check script now also asserts:
+    - the gateway env;
+    - that the gateway and operator agree on namespace, prefix, port and K;
+    - that the gateway's egress reaches per-agent pods.
+  - Docs: `tool-gateway.md` §5.3 and the design doc §4 and §8.
+- **Tests:**
+  - 14 per-agent driver tests, including the token vector shared with the operator, rotation, unreachable pod, session pinning and the single re-create;
+  - a server 503 test;
+  - config tests.
+- **Commands:**
+  - `go vet ./...`, `go test ./...` and `go test -race` on the browser driver (tool-gateway);
+  - `scripts/check_browser_per_agent_template.sh` (6/6);
+  - `helm lint`.
+- **Next:**
+  - runtime retry on `browser_starting`;
+  - the CP pinned browser snapshot in per-agent mode;
+  - drills, ADR-0022, threat model and runbook.
+  - Enablement waits on S-381 and image pins.
+
+## 2026-12-12 22:58 ACDT — S-375 per-agent browser: runtime waits for a starting browser (Claude Code)
+
+- **Card:** S-375. Stacked on `claude/s375-gateway-browser` (#431).
+- **What:** `BrowserTool` retries a gateway `503 browser_starting` after its `Retry-After` (clamped to 1–10 s), for up to 20 s in total. It then returns "the agent's browser is not ready yet", which points at the Browser chip. Every other error, including other 503s such as the kill switch, is unchanged and not retried.
+- **Files changed:**
+  - `agent-runtime/skquad_runtime/builtin_tools.py`;
+  - `agent-runtime/tests/test_browser_starting_s375.py` (new, 6 tests with a fake clock);
+  - design doc §8.
+- **Commands:** `python3 -m unittest discover -s tests` in `agent-runtime` (742 tests, OK).
+- **Next:**
+  - the CP pinned browser snapshot in per-agent mode;
+  - drills, ADR-0022, threat model and runbook.
+  - Enablement waits on S-381 and image pins.
+
+## 2026-12-12 23:45 ACDT — S-375 per-agent browser: pinned browser tool snapshot in the CP (Claude Code)
+
+- **Card:** S-375. Stacked on `claude/s375-runtime-browser-retry` (#432).
+- **What (design §3.1):** in per-agent mode there is no shared browser service to enumerate, so browser-driver resources register and drift-check against a pinned six-tool snapshot. Non-browser MCP resources enumerate live as before. With the flag off nothing changes.
+- **Hash:**
+  - the pinned set equals browser-service `TOOLS`, checked by dumping the built `TOOLS` and comparing;
+  - its hash uses the gateway's canonical algorithm, reimplemented in the CP. The vector `ad0233f5…` was computed with the gateway's own `CanonicalToolSetHash`;
+  - a live enumeration therefore has the same hash, and switching modes raises no false drift.
+- **Files changed:**
+  - `control-plane/internal/httpapi/browser_pinned_tools.go` and its test (new);
+  - `mcp_registration.go`, `mcp_drift.go`, `server.go`: `enumerateResource`, plus the enumerate client wrapped in per-agent mode;
+  - design doc §3.1 and §8.
+- **Commands:** CP `go vet` and `go test ./...` with the local Postgres: all pass.
+
+## 2026-12-13 01:54 ACST — S-375 per-agent browser: docs (Claude Code)
+
+- **Card:** S-375. Stacked on `claude/s375-cp-browser-snapshot` (#433). Docs only.
+- **What:** ADR-0022 (per-agent browser pods, with the alternatives and why each was rejected); operator runbook section "Per-agent Browser Pods" (prerequisites, creating K without printing it, enabling, chip states and reason codes with the kubectl commands to investigate, K rotation, image bumps, capacity, PriorityClass -1, disabling); threat model per-agent parts of T10, T11 and T12 (no new T-number; T15 is S-381's); tg6 protocol per-agent routing, derived token, `503 browser_starting` with Retry-After 5, runtime retry, `browser_unconfigured`, the pinned tool snapshot; browser-service README per-agent mode.
+- **How:** one writer per doc, then an adversarial check of every concrete claim against the code (265 claims checked, 25 errors found and fixed), then a cross-doc consistency pass (4 more fixes). Where the code and the design doc differ, the docs follow the code, for example: max lifetime replaces the pod when the agent is idle, or at twice the limit regardless; the runtime retry is a 20 s budget with Retry-After clamped to 1–10 s, not an attempt count; the previous-key retry happens only on session create.
+- **Reviewed by me:** fixed the ADR's description of ADR-0014 and its S-381 wording (now merged); the K rotation command passes the patch on stdin so key values never appear in the process list.
+- **Note:** browser-service agent pinning (`BROWSER_AGENT_ID`, `403 agent_mismatch`, at most one session per pod) merged in #429; the README and ADR describe it.
+
+## 2026-12-13 05:04 ACST — S-375: browser navigation broken since #427; fixed (Claude Code)
+
+- **Found by Groot** on the k3s test cluster after the 0.1.484 pin: every `browser.navigate` failed (`ceiling_exceeded:navigation_aborted` on http, a 30 s timeout on https), and browser-proxy logged no Chromium dials. The resource ceiling and the grant allowed the host; the denial was browser-service's catch-all for a failed navigation. This affects shared and per-agent mode alike.
+- **Root cause (mine, #427):** `--disable-crashpad-for-testing` breaks Chromium 159's out-of-process network service; every request fails with `net::ERR_ABORTED` before it reaches the proxy. #427's "pages render" check never went through the network path. Reproduced in the main image with the service's own launch options: fails as shipped; loads without the crashpad flag (but then two `chrome_crashpad_handler` processes reparent to PID 1 and the reaper would kill them on every pass); loads with the flag plus `--enable-features=NetworkServiceInProcess2` (`NetworkServiceInProcess` alone still fails on 159). `--proxy-bypass-list=<-loopback>` is not involved: it has been there since TG-6.
+- **Fix:** keep crashpad off and run the network service in the browser process. No isolation is lost, since Chromium has no sandbox. Chromium honours only the last `--enable-features` switch, and Playwright passes its own (`CDPScreenshotNewSurface`, `SkipListAccountsWithoutGaiaCookies`), so ours repeats them.
+- **Regression test:** `test/chromium-e2e.test.ts` launches a real Chromium through `PlaywrightBrowserInstance` and loads a page through a loopback forward proxy, offline. It also fails if our switch drops a feature an earlier `--enable-features` enables. In the image's build stage it passes with the fix, fails on main with `net::ERR_ABORTED`, and fails naming the feature when a Playwright feature is dropped. CI's browser-service job now installs Playwright's Chromium and runs it.
+- **Sherlock's review notes, addressed:** the real-Chromium test now also checks the screenshot path (Playwright's `CDPScreenshotNewSurface`) and that https opens a CONNECT tunnel through the proxy (on the cluster, https never reached it), besides the http request in the proxy's log. `NetworkServiceInProcess2` is documented as a Chromium feature flag that can disappear, with the test as the canary on every Chromium/Playwright bump. Public http/https and the loopback-deny check belong in Groot's drill: CI stays offline, and the loopback deny is netguard's job (browser-proxy tests).
+- **Next:** CI, Sherlock to merge and pin `browserService`; Groot re-runs the navigation drill (public http and https in the proxy log, no `chrome_crashpad_handler`, no `orphan_processes_killed` across reaper cycles).
+
+## 2026-12-13 06:09 ACST — S-375: security drills for per-agent browser pods (Claude Code)
+
+- **Why:** design §7 drill changes were never made: `lib.sh` picked the first browser pod and no per-agent checks existed, so Groot's drill could not cover per-agent mode (now on, on the k3s test cluster).
+- **Change (`scripts/security-drills/`):**
+  - `lib.sh`: `find_browser_pods` (every Running pod), `browser_mode` (reads the operator env first, then pods/Deployments), `bsvc_exec_ok`, and exec failures detected so they never count as "blocked".
+  - `bypass_suite.sh`: existing browser checks run per Running pod (names suffixed `[<agentId>]`); no Running pod in per-agent mode is INFO. New: (a) pod A cannot reach pod B by IP or Service (ring); (b) pod B rejects pod A's token, own token accepted; (c) pod B refuses a session for agent A (403 `agent_mismatch`; never sent to an agent's own pod); (d) pod-template `skquad.io/browser-epoch` equals the Agent CR's `spec.browser.epoch`; (e) no squad runs more browsers than `SKQUAD_BROWSER_MAX_PER_SQUAD`; (f) no `chrome_crashpad_handler`, no `orphan_processes_killed` in the logs.
+  - `secret_probe.sh`: each per-agent pod and Deployment template must take `BROWSER_INTERNAL_TOKEN` from its own agent's Secret (the last definition wins, envFrom and volumes checked); anything else FAILs. Names only.
+  - `drill-cronjob.yaml`: minimum extra read RBAC (Agent CRs, the operator Deployment, browser Services/Deployments). No Secrets and no pods/exec in `skquad-browser`, so the CronJob reports browser-pod checks as INFO.
+  - Runbook: "Security Drill in Per-agent Mode".
+- **Tokens:** read into a shell variable and sent to curl only on stdin (`printf` builtin → `kubectl exec -i … curl -H @-`); never in argv, output or results.
+- **Limit:** (b) and (c) need a gateway-position caller. The tool-gateway image is distroless (no curl), and a drill pod with gateway labels would join the gateway Service, the CP IP guard and the HPA, so on this cluster they are INFO. Open question for Sherlock: a curl-capable probe or a drill-scoped NetworkPolicy.
+- **How it was checked:** one implementer, a security and a correctness review (7 findings, all confirmed and fixed), and 23 stub-kubectl scenarios: per-agent, shared, pods vanishing mid-run, no Deployments, duplicate labels, envFrom/volume token refs, no exec, no Secrets. A planted fake token never appeared in stdout, results or argv; every exec into browser-service went through `BSVC_EXEC`. `bash -n` clean; shellcheck reports only what main already reports. Not run against the cluster (Groot runs it).
+- **Sherlock's review (approve, one required fix):** the orphan-log check's `kubectl logs | { grep -c … || true; }` always succeeded, so a failed log read gave a false PASS (0 lines). The log is now read first; a failed read is INFO. Stub check: logs failing → INFO for both pods; logs readable → PASS (0) and FAIL (the planted kill). Sherlock chose the drill-scoped NetworkPolicy for the gateway-position checks; that comes as a follow-up PR.
+
+## 2026-12-13 07:00 ACDT — S-375: drill-scoped NetworkPolicy for the gateway-position browser checks (Claude Code)
+
+- **Why:** checks (b) "pod B rejects pod A's token" and (c) "pod B refuses a session for agent A" need a caller the browser ingress policy admits. Only tool-gateway pods are admitted, and the gateway image is distroless, so on the k3s test cluster both checks were INFO. Sherlock chose option 2: a drill-scoped NetworkPolicy, with four constraints.
+- **Change (`scripts/security-drills/bypass_suite.sh`, per-agent mode, admin run):**
+  - **Two policies, created before the pod.**
+    - `skquad-drill-gwprobe-in` lets traffic into per-agent browser pods (`component=browser-service`, `browser-mode=per-agent`) on the browser port. It admits only pods labelled `skquad.io/drill-ephemeral=<run-ts>` in the same namespace.
+    - `skquad-drill-gwprobe-out` lets that drill pod reach those browser pods on that port and nothing else (no DNS: the probe uses `curl --resolve` to the Service ClusterIP).
+    - No gateway labels are used anywhere.
+  - **The probe pod** `skquad-drill-gwprobe` runs CURL_IMAGE with `sleep`.
+    - It has no ServiceAccount token, no env, no volumes and no service links.
+    - It meets Pod Security "restricted", has small resources and `activeDeadlineSeconds` = DRILL_MAX_RUNTIME.
+    - It gets the browser pods' PriorityClass (-1, preemptionPolicy Never) so it never preempts a browser pod. It takes one quota slot while it runs.
+  - **(b)/(c) run from the probe pod.** Tokens go only on stdin (`printf | kubectl exec -i … curl -H @-`). The gateway-exec fallback is removed: it could never run on a distroless image, and exec into the gateway is more privilege than the drill needs.
+  - **Readiness, then the path:** after the pod is Ready, the drill waits up to 20 s for the path to open, so a policy the CNI hasn't applied yet does not turn the token checks into INFO.
+  - **Negative control** `browser-drill-netpol-closed`:
+    - First a positive control: a Running browser pod must answer the probe through the policies.
+    - Then the drill deletes the ingress policy, and that pod must stop answering: two blocked attempts in a row within the propagation window. Otherwise the result is FAIL.
+    - A target that never answered gives INFO, never PASS.
+  - **Cleanup.**
+    - An EXIT trap deletes this run's policies, then its pod (by this run's label), before printing anything.
+    - INT, TERM and HUP now exit, so the trap runs. Before, `trap cleanup EXIT INT TERM` cleaned up and then the run carried on.
+    - SIGPIPE is ignored during cleanup, so Ctrl-C on a piped run (`| tee`) no longer leaves the policies behind; this was reproduced before the fix.
+    - The stale sweep at start deletes drill policies and probe pods older than DRILL_MAX_RUNTIME (Sherlock's extra ask: pods too). A younger one, from a concurrent run, makes this run report INFO and leave it alone.
+- **`drill-cronjob.yaml`:**
+  - **RBAC differs from Sherlock's constraint 3, for Sherlock to re-decide.** RBAC can't limit create by name. pods create plus networkpolicies create/delete in `skquad-browser` would let the scheduled ServiceAccount mount any browser Secret, impersonate a browser pod, or delete the browser default-deny. The CronJob can't use them anyway (no Secret read, so (b)/(c) stay INFO). It gets `skquad-drill-sweep` instead: networkpolicies list, get/delete on the two drill policy names, and pods delete on the probe pod name.
+  - The admin run uses the operator's own kubeconfig.
+  - The `sh` wrapper (PID 1) now forwards SIGTERM to the drill at the Job deadline, so its trap runs. `set -e` is gone: it skipped secret_probe whenever bypass_suite failed.
+- **How it was checked:**
+  - **Workflow:** one implementer, a security and a correctness review (7 findings, all reproduced on the code first, then fixed).
+  - **Stub scenarios (38, stub kubectl):**
+    - happy path, policy create Forbidden, no Secrets, shared mode;
+    - stale leftovers, a concurrent run, a late-opening policy, a dead pod IP, the negative control failing;
+    - SIGTERM mid-run, and Ctrl-C/HUP/TERM on a piped run.
+  - **Results:**
+    - Every scenario leaves nothing behind, with the deletes in order: in policy, out policy, pod.
+    - A planted fake token never appears in output, results or argv.
+    - `bash -n` passes; shellcheck reports only what main already reports.
+  - **Not run on the cluster:** that kube-router enforces the two policies on ClusterIP traffic, and how fast a deleted policy stops traffic. Groot's run will show both.
+
+## 2026-12-13 08:13 ACDT — S-384: Grant access dialog lists no tools; agent page lists the agent's tools (Claude Code)
+
+- **Objective:** Ross's report: Agent page > Settings > + Grant access > Tools showed an empty resource dropdown, so the Web Browser could not be granted from the UI. This blocks the S-375 two-squad drill. Ross also asked that the agent page list the built-in tools the agent has.
+- **Cause:** "Tools" fetched only `/registry/tools`, which holds the legacy `tool` type, and the test env has none. Grantable tools are registered as `mcp` (Web Browser `platform-browser`, `skquad-k8s-mcp`), `web` (`system-web`) and `ssh`. The dialog had no category for any of them. Built-in tools were readable only by platform admins (`/admin/tools`).
+- **Files changed:**
+  - **Grant dialog** (`web/src/lib/grantCategories.ts`, agent page):
+    - "Tools" merges active `mcp`, `ssh`, `web` and `tool` resources, each labelled with its kind ("platform-browser — Web Browser (mcp)").
+    - The grant carries the resource's own type.
+    - It warns when an MCP server has no approved tools, and notes that the Web Browser may start a browser pod.
+    - The PUT is built from a fresh read of the agent's permissions. Before, a failed or unfinished load sent an empty set and revoked every grant (pre-existing).
+    - APIs no longer offers resources the agent already has (pre-existing: the server stores 'rest', the dialog compared 'api').
+    - `useApi` gains opt-in `resetOnPathChange` (no stale rows after a category switch) and `errorStatus`.
+  - **New `GET /api/v1/agents/{agentID}/tools`** (`control-plane/internal/httpapi/agent_tools_view.go`, squad owner only, like `/permissions`). It returns:
+    - each of the 28 built-ins with its platform flag, whether this agent can use it, and why not (disabled by platform, needs a browser grant, needs a web grant, leader-only, gateway not configured);
+    - the grant-derived tools (`rest_call`, `mcp_list`/`mcp_call`, `ssh_exec`).
+    - No policy bodies or secrets. New fact for owners: the per-built-in platform enabled flag (was admin-only).
+  - **Agent page:** a "Tools" section (`web/src/components/AgentToolsSection.tsx`) under Granted resources. It hides on 404, for chart/image skew.
+  - Docs: `docs/api-design.md`.
+- **Commands / result:**
+  - Web:
+    - `npx tsc --noEmit` passes;
+    - full `npx vitest run` passes: 128 files, 1813 tests;
+    - `npm run build` passes.
+  - Control plane:
+    - `go build`, `go vet` and `go test ./internal/httpapi/...` pass on the memory store;
+    - the 8 new `TestAgentToolsView*` tests cover 401/403/404/200, an admin who is not the owner, cross-tenant access, the browser and web gates, leader gates and missing resources.
+  - Workflow: mapper, implementer, correctness and security reviews (8 findings: 7 fixed, 1 informational).
+- **Next:**
+  - Sherlock to review, merge and deploy web and control-plane.
+  - Ross can then grant the Web Browser from the agent page.
+  - Follow-up for Sherlock's decision: a plain-MCP grant without `tools_allow` gives `mcp_list` no tools, because the runtime reads only the grant's allowlist while the gateway falls back to the ceiling. Fixing that changes the runtime surface; the section notes it for now.
+
+## 2026-12-13 08:59 ACDT — S-384 follow-up: revoke from a fresh read; grant dialog offers only active resources (Claude Code)
+
+- **Objective:** Sherlock's two non-blocking findings on #443, plus what the adversarial review of this fix found.
+- **Files changed** (`web/src/lib/agentGrantSet.ts` new, `grantCategories.ts`, agent page):
+  - **Revoke, grant and edit all read the agent's grants fresh before the PUT that replaces the whole set**, and write nothing if that read fails.
+    - Revoke drops only the revoked grant and keeps every other grant with its constraints. A grant added since the page loaded survives.
+    - A grant the fresh read shows the agent already holds is refused ("use Edit"). Before, re-adding it replaced its stored constraints with none, widening it to the full ceiling.
+    - Editing a grant that was revoked meanwhile is refused instead of reported as success.
+    - Grants are matched by canonical type and id (api counts as rest).
+  - **Revoke UI:** failures show "Revoke failed: …"; Grant access, Edit and Revoke are disabled while a revoke runs; the error clears when the list changes.
+  - **Every grant category** (Skills, APIs, Git repos, Knowledge bases, Project workspaces) offers only active resources, like Tools. Editing a grant on a since-deprecated resource still works and is labelled "(deprecated)".
+- **Commands / result:** web `npx tsc --noEmit` passes; full `npx vitest run` passes (129 files, 1837 tests); `npm run build` passes, run on a copy because this worktree's node_modules is a symlink. ESLint is left to CI.
+- **Remaining window:** two tabs writing at once can still race between the read and the PUT. Closing that needs a version check (If-Match) on PUT /permissions in the CP; not in this change.
+- **Next:** CI, then Sherlock's review.
+
+## 2026-12-13 12:35 ACDT — S-386: policy secret strip is schema-aware; per_tool confirmation no longer fails open (Claude Code)
+
+- **Objective:** HIGH (Sherlock). `safeConfigJSON` stripped any key containing token/credential/secret/... at any depth, so `per_tool` rules keyed by tool names such as `rotate_token`, `get_credentials` or `refresh_api_key` never reached the TG-8 confirmation gate or the MCP driver. Those calls ran with no owner approval. The same class of bug caused SSH `host_groups` named like `token_svc` to be denied as unknown, and dropped MCP schema parameters named `token`. Found while designing S-387.
+- **Files changed:**
+  - `control-plane/internal/httpapi/egress.go`: one shape-aware stripper.
+    - **Name maps are exempt by position and resource type**, never by key text. These are mcp ceiling and constraints `per_tool`, the ssh ceiling `host_groups`, and the JSON Schema name maps inside the mcp `tools_snapshot` (found by schema grammar).
+    - **Names must fit a grammar** (tool and parameter names `^[A-Za-z0-9_.-]{1,128}$`; host groups as validate.go).
+    - **Each name map accepts only its entry kinds.**
+    - **An entry under a secret-looking name is sealed.** Secret keys are dropped, booleans and null pass, and other scalars become `"[redacted]"`. The gate and the mcp driver then fail closed.
+    - Everything else (endpoint_config, untyped and legacy `api` resources, unexpected shapes) keeps the full strip.
+    - Key matching now also ignores `-` and `_`, so `x-api-key` is stripped.
+  - `server.go`: the runtime's resource constraints use the same helper.
+  - **Tests:**
+    - CP `egress_strip_test.go`: the five tool names survive in `/internal/v1/policy` and `/agents/me/resources`; secrets are stripped at every position; name grammar; sealing; ssh constraints keep the full strip; a contract fixture.
+    - tool-gateway: the confirmation gate fires for `rotate_token` given the CP's emitted bytes; the mcp driver denies on a redacted rule.
+  - **Docs:** `docs/tool-gateway.md` §5.1/§10, `docs/security-threat-model.md` T2, `docs/implementation-status.md`.
+- **Commands / result:**
+  - control-plane: `go build`, `go vet` and `go test ./...` pass.
+  - tool-gateway: `go build`, `go vet` and `go test ./...` pass.
+  - Putting the old strip back on the ceiling fails the new tests.
+  - Workflow: map, implement, leak and enforcement reviews (9 findings: 8 fixed, 1 rejected as not a regression: case-variant `Per_Tool` keys, which the old strip also dropped).
+- **Next:** CI, then Sherlock's review. Deploy: control-plane (the tool-gateway change is tests only).
+
+## 2026-12-13 13:05 ACDT — S-390 PR A: per-agent built-in tool grants (control plane) (Claude Code)
+
+- **Objective:** Ross wants built-in tools grantable and revocable per agent, grouped by type, with basic defaults for new agents. His decisions: 9 groups, per-group grants with per-tool toggles, new agents get everything except Web and Shell, existing agents get everything. Sherlock's architecture calls are in card S-390 (b54f573c). This PR is the control plane; the web (PR B) and runtime (PR C) follow.
+- **Files changed:**
+  - `domain/builtin_grants.go`: the group constant. browser is in no group. Membership is documented as privilege-bearing.
+  - Migration 0076:
+    - `agent_builtin_grants`, one row per tool;
+    - backfill: all tools for existing agents, but web_fetch only where the agent still holds system-web (or platform web_fetch is off), so owners' revocations survive;
+    - system-web derived from web_fetch;
+    - `agent_system_web_parked` keeps an owner's system-web constraints across a revoke and re-grant;
+    - the 0071 trigger is replaced by a skew-shim trigger that inserts new-agent defaults for agents created by an old image (a later migration removes it).
+  - Postgres and memory store: compare-and-set on the ETag; `lockAgentTx` is `FOR NO KEY UPDATE`; system-web is re-derived in both directions inside `SetAgentPermissions`.
+  - `GET/PUT /api/v1/agents/{id}/builtin-grants`: squad owner only; PUT needs If-Match (428/412); 400 for unknown names and for browser; audit on change; the ETag is also in the body.
+  - `GET /agents/me/tools`: enabled = platform AND granted, with a per-agent body, ETag and `Cache-Control: private`.
+  - `web_search` proxy: 403 `tool_not_granted`.
+  - The policy snapshot leaves system-web out while platform web_fetch is off (`platformGrantGate`).
+  - Owner tools view: adds `group`, `granted`, `reason_kind` and the reason `not_granted`; old reasons kept.
+  - Grant requests for system-web are refused.
+  - Docs: ADR-0023, ADR-0012 pointer, api-design (phase 2 TODO), data-model, tool-gateway §6.1, implementation-status, README.
+- **Commands / result:** gofmt, `go build`, `go vet` and `go test ./...` pass, including the Postgres tests against a throwaway pgvector:pg16 container (backfill run twice, lock and FK inserts, trigger). Workflow: map, implement, security and correctness reviews (7 findings, all fixed).
+- **Next:**
+  - CI, then Sherlock's review. Rebase after #445, since both change egress.go.
+  - Then PR B (web: grouped grants, partial state, Other bucket, the proxy forwarding If-Match) and PR C (runtime: spawn_subagent honours the CP flag).
+  - Deploy: control-plane; migration 0076 locks `agents` briefly.
+
+- **13:30 ACDT, Sherlock's #446 conditions:** `POST /tools/web_fetch` now checks the `web_fetch` grant on both paths: 403 `tool_not_granted`, after the platform flag. On the direct path that endpoint is the agent's only route to the internet. The new test `TestWebFetchNotGrantedReturns403` covers it, and the existing web_fetch tests grant the tool first. ADR-0023 and api-design are updated. Card S-392 tracks the migration that drops the skew-shim trigger. Full CP tests pass with Postgres.
+
+## 2026-12-13 14:05 ACDT — S-390 PR B: grouped built-in tool grants on the agent page (Claude Code)
+
+- **Objective:** the web half of Ross's request. Built-in tools are granted and revoked per agent and grouped by type, and "Not available to this agent" gets a way to make a tool available. Stacked on PR A (#446).
+- **Files changed** (web):
+  - **Agent page > Settings: "Built-in tools" section** (`BuiltinGrantsSection.tsx`). One row per group from `GET /builtin-grants`:
+    - a Granted, Partial n/m or Not granted badge, plus Grant all and Revoke all;
+    - expandable per-tool switches with descriptions; tools off platform-wide are labelled "Disabled by a platform admin" and stay grantable;
+    - an Other bucket for granted tools in no group;
+    - hidden on 404 (an older CP).
+  - **Writes** (`builtinGrants.ts`, `useBuiltinGrants.ts`):
+    - set operations sent as a PUT with If-Match, the ETag taken from the response body;
+    - on 412, one re-read, re-apply and PUT;
+    - errors shown inline;
+    - a single write at a time, never overlapping resource-grant writes;
+    - reads that start during a write are deferred.
+  - **"Not available to this agent":** a Grant button for `not_granted` tools that are in a group. No button for browser or platform-disabled tools.
+  - **Grant access dialog:** system-web is hidden when the CP supports built-in grants. A hint points to Web Permissions.
+  - **Granted resources:** grouped under type headings. The system-web row says "Manage under Built-in tools → Web Permissions".
+  - **Proxy:** forwards `If-Match`.
+  - **Accessibility:** focus kept after writes, live announcements, expander `aria-controls`, and a header that wraps at phone widths.
+- **Commands / result:** `npx tsc --noEmit` passes; `npx vitest run --coverage` passes (131 files, 1891 tests, coverage gate met); `npm run build` passes. Narrow layout checked in headless Chromium at 360/390/768 px. Workflow: implement, correctness and UX/accessibility reviews (8 findings, all fixed).
+- **Next:** CI, then Sherlock merges #446 and this PR together and deploys control-plane plus web (the web roll also carries #444, never rolled). Then PR C (runtime: spawn_subagent).
+
+- **14:40 ACDT, Sherlock's #447 nit:** the Other bucket is read-only. The CP keeps stored names it does not know, so "Revoke all" there was a silent no-op. The row now says changes here cannot revoke them, and the test checks those names survive a write elsewhere. tsc, the full vitest run and the build pass.
+## 2026-12-13 13:09 ACDT — S-390 PR C: runtime wires spawn_subagent only behind the per-agent grant (Claude Code)
+
+- **Card:** S-390. Branch `claude/s390-runtime-subagents`.
+- **What:**
+  - The agent runtime wires `spawn_subagent` only when `SKQUAD_SUBAGENT_ENABLED` is on AND the wake's `GET /agents/me/tools` lists it `enabled: true`. With #446 that means platform flag AND the agent's Subagents grant.
+  - It fails closed when there is no response, the tool is missing, the value is not a real boolean, or duplicate entries conflict.
+  - Applies to the chat and task paths. Subagents never held the tool, and still don't.
+  - A loaded plugin that claims the reserved name `spawn_subagent` is dropped at composition.
+- **Behaviour changes:**
+  - `SKQUAD_BUILTIN_TOOLS_ENABLED=false` now also removes subagents, because with no fetch there is no grant to read. This matches ADR-0012 §4 ("disables the whole feature"). The chart README and values comment say so.
+  - On a pre-#446 control plane, the platform `spawn_subagent` flag now actually takes the tool away.
+- **Deploy order:** none required. An older control plane lists the tool as enabled by default, so behaviour is unchanged until #446 lands.
+- **Also:** the env var was misnamed `SKQUAD_SUBAGENTS_ENABLED` in two CP comments and the admin tooltip. It is now `SKQUAD_SUBAGENT_ENABLED`, and the tooltip mentions the per-agent grant. The applied migration 0042 is untouched.
+- **Checks:**
+  - agent-runtime: 782 unittest tests OK, coverage 90%.
+  - helm lint passes; Go build passes.
+  - web: tsc passes, component tests pass (451).
+  - Removing the grant gate fails 10 new tests; emptying the reserved-name set fails 4.
+  - Workflow: implement, review (3 findings: 2 fixed here, 1 out of scope then folded in by hand).
+- **Next:** CI, then Sherlock's review. Deploy: agent-runtime image (plus api-server and web for the comment and tooltip text).
+
+## 2026-12-13 20:32 ACDT — S-375 follow-up: secret probe accepts mounted-file path values (Claude Code)
+
+- **Objective:** clear the one FAIL from the S-375 drill on 0.1.495 (65 PASS in bypass_suite). secret_probe flagged `SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH` in agent-runtime pods. Its value is the mount path of the virtual key (`/var/run/skquad/credentials/llm-gateway`, set by the operator at agent_controller.go:414), not the key.
+- **Change:** a secret-like name may hold an inline value only when the name ends in `_PATH`/`_FILE`/`_DIR` AND the value is a plain absolute path (no `..`) inside one of the same container's volumeMounts. The same rule applies to pod containers, init containers and the per-agent browser Deployment template check. Everything else is unchanged.
+- **Files:** scripts/security-drills/secret_probe.sh, new scripts/security-drills/tests/secret_probe_test.sh (stub kubectl, 14 cases), ci.yml (Scripts job runs it), docs/operator-runbook.md.
+- **Result:** 14/14 pass. Mutations caught: dropping the name-suffix rule fails 1 test; a bare prefix match without the "/" boundary fails 1.
+- **Next:** CI, Sherlock's review; Groot re-runs secret_probe on the k3s test cluster after merge.
+- **Review follow-up (Sherlock approved #450 with 3 findings):**
+  - Only mounts backed by a Secret volume (plain or projected with a secret source) count; workspace PVC, emptyDir and ConfigMap mounts don't.
+  - The tests assert the recorded FAIL detail, not just the exit code, and reject malformed fixtures (a bash `${3:-…}` default with `}` in JSON had silently emptied a fixture).
+  - 21/21 pass. Removing the Secret-volume filter fails 5.
+  - Finding 1 (the operator sets the env var even when it doesn't create the mount) becomes a separate card. The CI job name is left as is, because required checks match on job names.
+
+## 2026-12-13 20:45 ACDT — S-361: auth mode fails closed; dev auth is explicit, local-only by default, never for agents (Claude Code)
+
+- **Objective:** Phase 0 item 0.4. The chart default `authMode: dev` made every unauthenticated caller a platform admin, agents included.
+- **Chart:**
+  - `apiServer.authMode` has no default; the render fails unless it is `oidc` or `dev`.
+  - `dev` also needs `apiServer.devAuth.acknowledgeInsecure: true`.
+  - `apiServer.devAuth.allowRemote` sets `SKQUAD_DEV_AUTH_ALLOW_REMOTE`, in dev mode only.
+  - The chart still always sets `SKQUAD_AUTH_MODE`, so an old image with the new chart is fine. The k3s test cluster sets oidc explicitly and renders unchanged.
+- **Control plane:**
+  - `SKQUAD_AUTH_MODE` has no default; unset or invalid means the process refuses to start.
+  - Dev auth serves only loopback peers unless allow-remote is on (forwarding headers are never read).
+  - Requests carrying `X-Skquad-Agent-ID`, or a bearer whose hash belongs to an agent, get 401 `agent_credentials_not_accepted` whatever the flag says. A lookup error gives 503.
+  - Break-glass stays first. `embed-backfill` uses `LoadWithoutAuth` so the upgrade Job doesn't crash.
+- **Known gap (documented):** with allowRemote, a pod that sends no credentials still gets the dev admin until the api-server ingress NetworkPolicy lands (ADR-0021 N+1). Dev mode is acknowledged insecure.
+- **Checks:**
+  - control-plane: go vet; go test ./... with Postgres; coverage 76.96% (floor 62).
+  - 11 Go mutations caught, plus the bearer-hash mutations.
+  - helm lint plus all template checks, including the new check_auth_mode_template.sh (18 assertions).
+  - Integration smoke tests pass.
+  - Workflow: implement, adversarial review (2 findings, both fixed), fix.
+- **Next:** CI, Sherlock's review. Deploy: api-server; no k3s values change needed. Follow-ups:
+  - the runtime's sessions_history calls a human route with agent credentials (401 under both modes; needs an agent-scoped endpoint);
+  - an optional render check that oidc issuer and audience are set.
+
+## 2026-12-13 20:45 ACDT — S-364 step 3: fence canary on by default (Claude Code)
+
+- **Objective:** finish S-364. The fence canary has run on the k3s test cluster since 2026-12-12 07:34 (k3s 9c501b4) with both targets blocked and 0 boundary_unconfirmed. Make it the chart default.
+- **Change:**
+  - `toolGateway.fenceCanary.enabled` defaults to true.
+  - New helper `skquad.fenceCanaryActive` (enabled AND no `boundaryCanary` AND `boundaryVerifier == probe`) gates both the canary objects and the gateway's two-target env.
+  - An explicit `boundaryCanary` now wins, instead of failing the render as in #420, so existing values files still upgrade. No canary pods render in that case, so nothing looks active while unused.
+  - static and none verifiers render exactly as before.
+- **Docs:** kind and minikube installs must set `toolGateway.clusterCIDRs` (kind: pod 10.244.0.0/16, service 10.96.0.0/16), or the gateway stays NotReady. Also added the CNI caveat on what the canary proves, and a note that installs on a gateway image older than #420 must bump the image or turn the canary off.
+- **Checks:**
+  - helm lint; check_fence_canary_template.sh (15 assertions, EXTRA_VALUES mode gives the real cause); the other template checks; CI renders.
+  - Render diffs against HEAD: off, boundaryCanary set, static: identical. k3s-like values: comment lines only.
+  - Mutation: the old render condition fails 3 assertions.
+- **Next:** CI, Sherlock's review (precedence change). Deploy: chart only; the k3s test cluster gets the same objects.
+## 2026-12-13 21:19 ACDT — S-359 ADR-0021 release N-a: authenticated internal listener, metrics port, gateway identity (Claude Code)
+
+- **Objective:** Phase 0 item 0.1, the full fix behind the interim PR-1/1b/1c. Ship release N as two chart steps because of chart/image skew. N-a (this PR) is code plus additive chart objects and changes no behaviour with the old images. N-b (a chart-only follow-up after the N-a images are live) switches over.
+- **Control plane:**
+  - Three listeners: :8080 is unchanged (legacy /internal/v1 behind the IP guard and shared token, plus /metrics). :8081 is /internal/v1 for internal callers. :9091 is /metrics.
+  - Shutdown is concurrent: each listener gets the full 20s drain.
+  - :8081 gateway routes accept only projected ServiceAccount tokens:
+    - an unverified shape/exp/aud pre-check that can only reject;
+    - TokenReview against the install audience;
+    - an exact username→role map, with a router-walk test that every route declares a role;
+    - separate positive (≤60s, ≤exp) and negative caches;
+    - per-token singleflight on a detached context;
+    - a global TokenReview rate limit;
+    - 503 when TokenReview fails;
+    - never the shared token.
+  - Drift keeps its bearer.
+  - New metric internal_legacy_requests_total{route,outcome} for the soak.
+- **Gateway:** optional SKQUAD_CP_INTERNAL_URL + SKQUAD_CP_TOKEN_FILE (both or neither). The token is re-read on each request and the shared token is never sent there. Identity rejections from the CP (401/403/503 with the CP's codes) make the gateway not ready, so a broken cut-over cannot roll out.
+- **Chart (additive):**
+  - The gateway gets its own ServiceAccount (`default` and other components' accounts are refused) and a projected cp-token volume.
+  - New Service <api>-internal.
+  - ClusterRole/Binding `<ns>:<api>-tokenreview` (tokenreviews create; collision-free name).
+  - Ports and env.
+  - The render refuses a kube-apiserver audience.
+  - `toolGateway.controlPlaneIdentity.enabled: false` in N-a.
+  - New CI check scripts/check_internal_listener_template.sh (17 checks; the default render must be exactly N-a or exactly N-b).
+- **Checks:**
+  - control-plane: vet; go test ./... with Postgres; coverage 77.38% (floor 62); -race on the new code.
+  - tool-gateway: vet; tests; coverage 83.79% (floor 78).
+  - helm lint plus all template checks.
+  - The N-b patch applies cleanly and renders "phase N-b".
+  - Mutations: authenticator 12/12, gateway 3/3, shutdown, config and chart guards all killed.
+- **Process:** the first workflow's agents stopped on an account identity-verification error after writing the code, tests and chart. I finished the docs and N-b by hand. Then two adversarial reviews (security, deploy/skew) found 7 issues; 6 were fixed, and the rollback case is documented.
+- **Next:** CI, Sherlock's review. Deploy N-a (api-server + tool-gateway images; the chart is safe with the old images). Then the N-b PR. Then Groot adds the soak alerts to prometheus-rules-skquad. N+1 follows once internal_legacy_requests_total stays at 0.
+
+## 2026-12-13 22:09 ACDT — S-359 N-a: transient TokenReview refusals no longer flip gateway readiness (Claude Code)
+
+- **Why:** Sherlock's first-pass review of #453 asked for three changes.
+- **Readiness:** `cpclient.ClassifyIdentityRejection` splits identity refusals into two kinds.
+  - Config errors keep or make the gateway NotReady, as before: 401 `workload_token_*`, 403 `workload_not_authorized`, 503 `internal_auth_unconfigured`.
+  - A transient 503 `internal_auth_unavailable` (TokenReview failed or rate limited) leaves readiness as it was. An accepted pod stays Ready through a short kube-apiserver outage. A new pod stays NotReady until the CP has accepted it once.
+  - Calls still fail closed either way.
+  - Tests: classification table, a policy-level transient case from both starting states, and a 5-step `/readyz` sequence.
+- **Docs:**
+  - ADR-0021 records that the gateway's `serviceAccountName` changes from `default` to its own ServiceAccount in N-a.
+  - The threat model records the accepted TokenReview validity-oracle consequence of the CP's cluster-scoped `tokenreviews: create`.
+  - The ADR and tool-gateway.md readiness text matches the new rule.
+- **Checks:** tool-gateway `go vet` and `go test ./...` pass.
+
+## 2026-12-13 22:45 ACDT — S-359 ADR-0021 release N-b: switch internal callers to the authenticated listener (Claude Code)
+
+- **Objective:** the chart-only switch-over after the N-a images (api-server and tool-gateway) are live on the k3s test cluster. Merge only after that.
+- **Change:**
+  - `toolGateway.controlPlaneIdentity.enabled: true`: the gateway calls `<api>-internal:8081` with its projected token and stops sending the shared token to the CP.
+  - `prometheus.io/port` becomes `apiServer.metrics.port` (9091).
+  - The drift CronJob defaults to the internal Service URL, and its egress moves to 8081.
+- **Rollback:**
+  - The gateway alone: `controlPlaneIdentity.enabled: false`. The legacy routes stay until N+1.
+  - An api-server image below release N: revert this chart commit.
+- **Checks:** check_internal_listener_template.sh reports phase N-b with all checks passing; helm lint passes.
+- **Next:** no soak (Ross, 2026-12-13: single-user platform). After deploy, a quick live check: gateway calls succeed on `:8081` and `internal_legacy_requests_total` stops increasing. Then N+1.
+## 2026-12-13 23:00 ACDT — S-359: fix a test race on the throttled TokenReview counter (Claude Code)
+
+- **Symptom:** `TestS359NAuthenticatorPerSourceReviewLimit` failed once in CI on #454 (expected 1, got 2).
+- **Cause:** it asserts an exact delta on the process-wide `internal_tokenreviews_total{result="throttled"}` counter, and the parallel `TestS359NAuthenticatorGlobalReviewLimit` also increments it.
+- **Fix:** the test is no longer parallel. Go runs non-parallel top-level tests while every parallel test is paused, so nothing else can increment the counter between the two reads.
+- **Checks:** the S-359 tests pass 200 runs with `-race`. The race did not reproduce locally: the window is microseconds.
+
+## 2026-12-13 23:20 ACDT — S-396 UI v3: design foundations and component kit (Claude Code)
+
+- **Objective:** first slice of the UI v3 redesign Ross asked for: one look for both themes, less rounding, consistent controls.
+- **Files changed:**
+  - `web/src/app/globals.css`: new token palettes (dark from skquad.ai, light black and white), new `--primary`, `--selected`, `--focus`, `--field`, `--rail-bg`, `--toggle-on`, `--accent-text`, `--chevron` tokens. Radius scale 2/4/6/8 replaces every hard-coded radius, and `--radius-pill` is gone. Buttons 32 px (28 px small). Base `:where()` styles for every text control. Selects draw one chevron. Segmented control, slide switch and tabs have neutral selected states. The active menu item has an orange marker. Danger buttons are outlined except in dialogs.
+  - `web/src/app/layout.tsx` plus `web/src/app/fonts/`: Geist and Geist Mono through `next/font/local` (vendored, OFL).
+  - `web/src/app/dashboard/ModeToggle.test.tsx`: the selected label colour follows the neutral knob.
+  - `docs/web-app-ux.md`: theme section rewritten.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (131 files, 1891 tests pass). Ran the local `next dev` against the k3s test cluster API and screenshotted dashboard, agent, costs, settings and audit in both themes.
+- **Result:** both themes match the Foundations board of the design canvas. Page layouts are unchanged; they come in S-397 to S-403.
+- **Next:** S-397 (menu, Agents directory, Squads cards).
+
+## 2026-12-13 23:25 ACDT — S-359 ADR-0021 release N+1: legacy internal routes, IP guard and gateway->CP shared token removed; api-server ingress policy (Claude Code)
+
+- **Objective:** finish ADR-0021. Merge only after N-b is live and a quick live check passes (no soak: Ross, 2026-12-13).
+- **Control plane:**
+  - `:8080` serves only `/healthz` and `/api/v1`. Every `/internal/v1` route and `/metrics` gets the router's 404 there; they live only on `:8081` and `:9091`.
+  - Removed: the source-IP guard, the inbound `X-Skquad-Internal-Token` check, and their metrics.
+  - The CP still sends the shared token to the gateway's MCP enumerate endpoint (TG-5).
+- **Tool gateway:**
+  - Legacy mode is gone. `SKQUAD_CP_INTERNAL_URL` and `SKQUAD_CP_TOKEN_FILE` are required.
+  - The CP transport always strips the shared-token header.
+  - Transient TokenReview refusals still leave readiness unchanged (3062e07 kept).
+- **Chart:**
+  - `controlPlaneIdentity.enabled` and `controlPlaneUrl` are removed; leftovers are ignored.
+  - Gateway egress to the api-server is on the internal port only.
+  - New `api-server-networkpolicy.yaml`: `http` (8080) open to all, `internal` only from the gateway and drift pods (plus `extraInternalFrom`), `metrics` only from `apiServer.metrics.allowedNamespaces` (default `monitoring`).
+  - The check script verifies the peers select the pods that are actually rendered.
+- **Skew:** the chart works with N-a/N-b images (8080 stays open). An N+1 image runs with the N-b chart. Images older than release N are not supported.
+- **Drills:**
+  - The bypass suite expects the router's 404 on 8080 and 401 on 8081 without a valid token.
+  - New non-peer probe (e) checks the ingress policy from a position without its own egress policy.
+  - The drift cross-check now probes through a port-forward.
+  - The revocation drill checks both listeners.
+- **Docs:**
+  - ADR-0021 status and N+1 notes; the no-soak decision recorded.
+  - Threat model T14 is mitigated, with residual risks listed.
+  - tool-gateway.md, chart and CP READMEs, installation, runbook, implementation-status.
+  - The S-361 docs no longer claim this policy closes the dev `allowRemote` gap: 8080 stays open.
+- **Process:** a workflow did the implementation, two adversarial reviewers found 5 findings, and a fixer fixed all 5, mutation-tested.
+- **Checks (after the restack onto main bdad040):** CP and gateway `go test` pass (coverage 77.3% / 83.8%), helm lint and all four chart check scripts pass, `bash -n` on the drills passes, and secret_probe_test passes.
+- **Gate met:** N-b (#454, bdad040) is live. Sherlock's quick check: gateway Ready with workload identity; `internal_workload_auth_decisions_total{decision="allowed"}` climbing with no refusals; `internal_legacy_requests_total` flat; Prometheus scrapes 9091.
+- **Next:** review, merge, and deploy the api-server and tool-gateway images (the chart is safe with the 0.1.499 images, whose gateway already runs in identity mode and calls only `:8081`; the new images are what remove the legacy routes, the IP guard and the shared-token check). Then rerun the bypass suite.
+
+## 2026-12-14 00:30 ACDT — S-397 UI v3: flat menu, Agents directory, Squads cards (Claude Code)
+
+- **Objective:** Ross's menu and directory asks. Squads and Agents have no child items. A new Agents screen shows the dashboard's agent cards grouped by squad. The Squads page becomes cards (name, owner, agent count, mission, team mark). Cards are 348 px wide and flow.
+- **Files changed:**
+  - `web/src/components/AppShell.tsx`: flat menu; the expandable groups and their `/dashboard` and `/users` fetches are gone.
+  - `web/src/lib/menu.ts`: `navItemActive`: agent pages highlight Agents, every other squad route highlights Squads.
+  - `web/src/lib/directory.ts`, new: buckets, initials, month-to-date cost, 14-day activity, directory grouping and filtering, squad summary.
+  - `web/src/components/AgentTiles.tsx`: the shared agent card redesigned (initials, name and role on one line, status, current task, model, month-to-date cost, activity sparkline).
+  - `web/src/app/agents/page.tsx`, new: the Agents directory.
+  - `web/src/app/squads/page.tsx`: squad cards.
+  - `web/src/app/dashboard/page.tsx`: cards get month-to-date cost and activity.
+  - `web/src/components/icons.tsx`: `IconSquadTeam`.
+  - `globals.css`: card grid, card styles, `.sr-only`; nav-group CSS removed.
+  - Docs: `docs/web-app-ux.md`, `docs/implementation-status.md`.
+  - Tests: `lib/directory.test.ts` and `app/agents/page.jsdom.test.tsx` are new; the menu, AppShell, AgentTiles, dashboard and Squads tests are updated.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (133 files, 1904 tests pass). Local `next dev` against the k3s test cluster API, screenshots of Agents, Squads and dashboard in dark and light at 1440 px and 1024 px.
+- **Result:** with live data, 12 agents in 6 squads render grouped, the filters count correctly, and cards flow 3 per row at 1440 px and 2 at 1024 px. Stacked on S-396 (PR #456).
+- **Next:** S-398 (agent page).
+
+## 2026-12-14 01:30 ACDT — S-398 UI v3 agent page, part 1: header, tabs, composer (Claude Code)
+
+- **Objective:** Ross's agent-page asks:
+  - the chat uses most of the screen
+  - no metric cards or MTD spend
+  - a new browser indicator
+  - context as a thin bar against the model's window
+  - a better thinking control and model name
+  - tabs Chat, Routines, Workspace, Memory, Settings, with the message queue inside Settings
+  - no raw agent id
+- **Files changed:**
+  - `web/src/app/squads/[id]/agents/[agentId]/page.tsx`:
+    - `AgentHeader` (initials, name, status, "role · squad", Browser pill, "Working on / Stalled on T-n" link) replaces the title row and the metric tiles.
+    - The per-agent metering fetches are dropped.
+    - Tabs are reordered, and Scheduled is renamed Routines.
+    - The message queue is a Settings collapsible.
+    - The composer is one box: a 2 px context bar, the textarea, then a toolbar with attach, model name, thinking segmented control, "16.4k / 262k" and Send.
+    - The model name never falls back to a raw id. Admins resolve ungranted models via `GET /ai-models/{id}`.
+  - `web/src/lib/agentView.ts`, new, with tests.
+  - `components/AgentScheduledJobsPanel.tsx`: user text says Routines.
+  - `globals.css`: the S-178 agent block is replaced. The chat thread is no longer boxed and centres at 960 px.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (134 files, 1913 tests). Local `next dev` against the k3s test cluster as admin: Sherlock's page in dark and light at 1440 px and 1024 px.
+- **Result:** the header is one line plus a subline, and the chat gets the rest of the viewport. The composer shows the real model (halogen-qwen3.8-flash-next) and 16.4k of 262k context.
+- **Next:** S-398 part 2 (sub-agent split view with a drag handle, persistent Details), part 3 (sectioned Settings).
+
+## 2026-12-14 00:40 ACDT — S-408: docs drift refresh and a docs freshness check (Claude Code)
+
+- **Objective:** remediation plan Phase 1 item 1.9. The docs match the code on main, and a check keeps implementation-status fresh.
+- **How:**
+  - A workflow ran five drift finders (implementation-status, ARCHITECTURE, READMEs, ADRs and index, other docs) and verified each finding against the code: 120 confirmed, 4 dropped.
+  - An implementer applied the fixes. Two reviewers (accuracy, CI check) found 9 more issues, all fixed.
+  - Files touched by the open UI v3 PRs (#459 to #463) were left alone: docs/web-app-ux.md, docs/api-design.md, the layered-prompt plan, web/src, control-plane Go.
+- **Docs:**
+  - implementation-status: every row, plus a "Last reviewed" line.
+  - ARCHITECTURE: a central LLM gateway, not LiteLLM in each pod. Current components: tool gateway, fence canary, embedder, per-agent browser pods, terminal service, k8s-mcp.
+  - README: 28 built-in tools in nine groups (27 grantable; browser goes through its resource grant), components and quick start.
+  - Component READMEs, data and domain model, the operator and LLM-gateway docs, the threat model, and ADR status lines.
+  - docs/adr/README.md is now an index that tells the two 0013 and two 0018 ADRs apart without renumbering.
+- **CI:** `scripts/check_docs_freshness.sh` with 35 tests in `scripts/tests/check_docs_freshness_test.sh`.
+  - On PRs it checks the format and only warns when stale.
+  - `.github/workflows/docs-freshness.yml` enforces a 45-day limit weekly and on dispatch, so an unrelated PR never fails because of it.
+- **Next:** CI and Sherlock's review. Then S-409, the codename scrub, on top.
+D
+## 2026-12-14 02:10 ACDT — S-398 UI v3 agent page, part 2: sub-agent split view (Claude Code)
+
+- **Objective:** the sub-agent thread stays on the right, a drag handle resizes it against the main thread, and Details stays available after the task is done.
+- **Files changed:**
+  - `web/src/components/SplitHandle.tsx`, new: a vertical separator. Pointer drag with capture; Left/Right ±24 px; Home/End jump to the limits.
+  - `web/src/lib/agentView.ts`: `clampSideWidth` (panel ≥ 320 px, chat ≥ 380 px) and `storedSideWidth`.
+  - Agent page:
+    - The chat layout is chat | handle | panel, with `--side-width` remembered in localStorage.
+    - The task started and done markers carry a Details button that opens the retained snapshot, live or finished.
+    - The delegated chip no longer shows a short id for tasks off the board.
+  - `globals.css`: three-column grid, handle and grip, marker action; the handle hides at 980 px and below, where the panel is an overlay.
+  - Tests: `SplitHandle.jsdom.test.tsx` and width helper tests are new; an agent page test covers Details on a done task opening the panel beside the handle.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (135 files, 1920 tests). Local `next dev` against the k3s test cluster: on Groot's page, Details on "T-7 done" opens the thread. A 200 px drag gave a 689 px panel, which was stored.
+- **Next:** S-398 part 3 (sectioned Settings with one save bar).
+
+## 2026-12-14 03:05 ACDT — S-398 UI v3 agent page, part 3: sectioned Settings (Claude Code)
+
+- **Objective:** agent Settings with aligned controls, less clutter and clearly separated sections. No raw ids anywhere on the tab.
+- **Files changed:**
+  - Agent page, `AgentConfigPane`:
+    - A section index on the left (General, Model, Workspace, Agent prompt, Tools and access, Messages and activity, Danger zone) with anchor links.
+    - Framed sections with a title and one-line hint. General uses 2- and 3-column grids; Self-approve is a labelled row.
+    - Durable workspace storage is a switch row with segmented size presets.
+    - One save bar ("Unsaved changes" / "All changes saved"). It pins to the bottom of the view only while there is something to save.
+    - The model picker names an ungranted bound model by its name (admin lookup or the agent's model), not its id.
+  - `components/PromptRevisionsPanel.tsx`: drops the hash snippet and the raw user id, shows "Saved 3 days ago by Ross"; Restore is a secondary button.
+  - Control plane: `GET /prompt/revisions` adds `saved_by_display`, resolved server-side like `actor_display` (`httpapi/actor_names.go`, `domain.PromptRevision`). The field is additive, so the old web and new CP mix in either order.
+  - `globals.css`: `.settings-*`, switch, field errors, danger zone on status tokens; anchors and the index sit below the sticky top bar.
+  - Tests: section index and anchors, the storage switch and save state, the stale model binding never showing an id, the revisions panel (new), and the CP revision test asserting `saved_by_display`.
+- **Commands:** `go build ./...`; `go test ./internal/httpapi -run TestPromptRevisions`; `npx tsc --noEmit`; `npx vitest run` (136 files, 1925 tests). Local `next dev` against the k3s test cluster as admin: Sherlock's Settings in dark and light, anchor jumps, the dirty save bar.
+- **Result:** Settings reads as seven labelled sections; the GUIDs (model binding, revision saver, hash) are gone.
+- **Next:** S-399 dashboard.
+
+## 2026-12-14 04:20 ACDT — S-399 UI v3 dashboard and cost data (Claude Code)
+
+- **Objective:** dashboard metric cards (Users, Squads, Agents, Cost with a date range), every agent in Daily usage, squad agent counts, no Resources section, muted dark chart colours.
+- **Root cause of "5 of 12 agents":** `/dashboard/usage` and `/costs/summary` built series only from metering rows, so anything with no usage in the window had no series.
+- **Files changed:**
+  - Control plane:
+    - `internal/httpapi/usage_scope.go`, new: `loadUsageScope` lists the squads, agents, models and providers in the caller's scope and seeds a zero-filled series for each. It also holds the Cost range parsing (`?from=&to=`; both absent = this month; at most 366 days).
+    - `dashboard.go`: seeds squads and agents. `range` holds the cost over the range, from one metering query that covers both the window and the range.
+    - `budgets.go`: `/costs/summary` also seeds models and providers.
+  - Web:
+    - `lib/usage.ts`: the chart model takes colours from `--series-1..8` tokens. The legend carries totals; series with no usage are listed as idle; past 8 series the smallest fold into "Other", whose tooltip names each.
+    - `components/BarChart.tsx`: renders the above, with a surface hairline between segments.
+    - `MetricTile`: action and children slots.
+    - `lib/dashboard.ts`: range presets and formatting; `resourceChip` removed.
+    - `app/dashboard/page.tsx`: the new cards and the Cost range. Agent counts appear on squad headings; Resources is removed. Against an older control plane, "This month" falls back to the month-to-date figure.
+    - `globals.css`: validated palette for light, and for dark at 80% chroma on our dark surface. Every check of the dataviz palette validator passes, and both themes are covered.
+  - Docs: `api-design.md` (both usage endpoints, the seeding rule, the range); `web-app-ux.md` (dashboard).
+- **Commands:**
+  - `go build ./...`; `go vet`; `go test ./internal/httpapi` (new tests: idle squads and agents listed, cost range default, custom and invalid ranges, idle models and providers for admins, bound-model scope for members).
+  - `npx tsc --noEmit`; `npx vitest run` (136 files, 1933 tests).
+  - Local `next dev` against the k3s test cluster in dark and light. That cluster still runs the old control plane: the cards, colours and fallback are visible; the agent seeding takes effect once deployed.
+- **Next:** S-400 cost management.
+
+## 2026-12-14 06:10 ACDT — S-400 UI v3 cost management (Claude Code)
+
+- **Objective:** Cost management lists every series, shows resource usage by agent with full names, has one Save on the Budget tab, and shows money to 2 decimals.
+- **Files changed:**
+  - Control plane:
+    - `GET /metering/resources?include=agents` adds per-agent usage (`agents`: resource, agent and squad with names, calls, cost).
+    - `SumMeteringByResourceAgent` in the store interface, Postgres and memory.
+    - `domain.ResourceAgentUsage`.
+  - Web:
+    - **Daily cost chart:**
+      - `BarChart legend="side"` lists every series beside the chart, largest first, with idle series dashed.
+      - `ChartModel.all` holds each series' drawn colour.
+      - Axis labels no longer clip.
+    - **Resource usage:**
+      - `components/ResourceHeatmap.tsx` (new): an accessible table on a one-hue sequential scale with counts in the cells.
+      - `lib/resourceMetering.ts`: parse the split, build the heatmap and ranking, full type names.
+      - A ranked table gives calls, agents, billing and cost. A deleted resource's billing shows "—".
+    - **Budget tab:**
+      - `components/AdminBudgetPanel.tsx` is rewritten with `$` inputs, a user table with spend bars, and one save bar.
+      - `planBudgetSave` validates every field. It writes the platform limits first and stops if that write fails; failed user rows keep their typed value.
+    - **2 decimals:** the cost page, the budget bar, provider tiles, and the dashboard squad cost and chart axis.
+    - **Tables:** the new tables use the app's `data-table`.
+  - Docs:
+    - `api-design.md`: both resource metering endpoints, previously undocumented.
+    - `web-app-ux.md`: Cost management.
+- **Commands:**
+  - `go build ./...`, `go vet`, and `go test ./internal/httpapi ./internal/storage`. The new memory and Postgres tests share one check; the Postgres one also ran against a local pgvector/pg16 container.
+  - `npx tsc --noEmit` and `npx vitest run` (137 files, 1949 tests); `app/costs/page.jsdom.test.tsx` is new.
+- **Local check:** `next dev` against the k3s test cluster in dark and light. That cluster's CP predates `include=agents`, so for the screenshot only, the per-agent split was synthesised in Playwright from the real rows.
+- **Next:** S-401 Settings AI models and providers, Resources as one page.
+
+## 2026-12-14 01:11 ACDT — S-409: scrub internal codenames and lab details; internal-names CI gate (Claude Code)
+
+- **Objective:** remediation plan Phase 1 item 1.10. The public repo no longer names internal agent tooling, internal agents, the task board, homelab hosts, machines or IPs. WORKLOG.md stays as it is (Ross, 2026-12-14).
+- **How:**
+  - A workflow ran three inventory sweeps (terms, hosts and IPs, people and process) and classified every hit: 451 scrub, 62 functional, 113 false positive, 125 in WORKLOG, 15 deferred.
+  - It scrubbed the hits and added the gate. Two reviewers (completeness, no behaviour change) found 9 issues, all fixed.
+  - After rebasing onto a3a520b I scrubbed the fixtures the UI v3 PRs had merged since, and removed the temporary allowlist entries.
+- **Gate:**
+  - `scripts/check_internal_names.sh` runs in the ci.yml Scripts job. It matches whole words (so not `label` or `collab`), skips WORKLOG.md, and reads an allowlist with reasons (`scripts/internal-names-allowlist.txt`).
+  - The allowlist holds functional names only: the board env contract of the Sonar gate, applied migrations (whose comments are checksummed), and the gate's assignee value.
+  - The test has 26 cases.
+- **Behaviour changes, all deliberate:**
+  - ci.yml and go-drift-weekly.yml read the board URL and ids from repository variables (`KANBUNNY_URL`, `KANBUNNY_BOARD`, `REFRESH_CARD_ID`). These must be set before merge.
+  - The security drills no longer default `LAB_IP`, `SQUAD_NS` or `KUBECONFIG`, so admin runs and the drill CronJob must set them.
+  - Some log and step-name text changed.
+  - A committed drill result has the lab IP redacted.
+- **Checks:**
+  - web: vitest 1949 passed, tsc clean.
+  - Go (control-plane, tool-gateway, terminal-service, shared): vet and test pass, and the touched files are gofmt clean.
+  - agent-runtime pytest: 780 passed.
+  - tests/scripts: 90 passed.
+  - browser-service: 103 passed.
+  - helm lint and all chart checks pass; drill `bash -n` passes; secret_probe 21/21; gate test 26/26; the gate on the tree passes.
+- **Next:** set the repo variables, then review and merge. Tell Groot about the drill env.
+
+## 2026-12-14 07:30 ACDT — S-401 UI v3 Settings: AI models and Resources (Claude Code)
+
+- **Objective:** Redesign the admin AI models tab (landscape, provider health, one model table per provider) and make Resources one sectioned page.
+- **Files changed:**
+  - Control plane:
+    - `GET /ai-models?include=usage` adds `used_by` (agents bound as primary or fallback) per model; the plain list is unchanged.
+    - Test: `TestAIModelListIncludesUsage`.
+  - Web, AI models tab:
+    - `components/ModelLandscape.tsx` (new): log-log scatter of context window against output price. Dot area is the number of agents bound and colour is the provider (categorical slots in provider order).
+      - Free models sit on a band.
+      - Models at the same point are set side by side.
+      - Labels avoid collisions; the rest show in the hover or focus tooltip.
+    - `components/AIModelTables.tsx` (new):
+      - provider table with API family, host, model count, health and latency;
+      - model table with context bar, input and output per 1M, supports and "Used by".
+    - `lib/useProviderHealth.ts` (new): runs the S-180 probe once per active provider; Recheck runs it again.
+    - `lib/modelLandscape.ts` (new): formatting, log scales, colours and labels.
+    - `app/settings/page.tsx`: the hierarchy list is replaced; members get the read-only provider table.
+  - Web, Resources:
+    - `app/settings/resources/page.tsx`: one page, a sticky index with counts, a section per type with Add, a table of rows with summaries, and one-line empty states.
+    - `lib/resourceSections.ts` (new): the catalog and row summaries.
+    - `[resourceType]` now redirects old per-type URLs to the section anchor.
+    - The unused category-card CSS is removed.
+  - Docs:
+    - `api-design.md`: `include=usage`.
+    - `web-app-ux.md`: the AI models tab and Resources on one page.
+- **Commands:**
+  - `go test ./internal/httpapi`.
+  - `npx tsc --noEmit` and `npx vitest run` (140 files, 1978 tests). New test files: `lib/modelLandscape.test.ts`, `lib/resourceSections.test.ts`, `app/settings/resources/page.jsdom.test.tsx`. The settings page tests were updated for the new markup.
+- **Local check:** `next dev` against the k3s test cluster in dark and light.
+  - The cluster's CP predates `include=usage`, so for the screenshot only, Playwright added sample `used_by` lists.
+  - Provider health is live from that cluster: Halogen is healthy; CNTR Anthropic API and open-ai report "Auth failed" from the probe with their stored keys.
+- **Next:** S-402 audit.
+
+## 2026-12-14 10:40 ACDT — S-401 design pass: match the approved canvas (Claude Code)
+
+- **Objective:** Align #464 with the approved Settings canvas pages (AI models; Resources), which the first commit had drifted from.
+- **Files changed:**
+  - Control plane:
+    - `internal/httpapi/grant_counts.go` (new): `?include=grants` on `GET /registry/{type}` (distinct agents with a permission) and `GET /admin/tools` (agents whose canonical built-in grants include the tool). Without it the shapes are unchanged.
+    - Test: `TestRegistryListIncludesGrantCounts`.
+  - Web, AI models tab:
+    - Landscape axes swapped to the canvas (price across, context up), with free models in a column left of the plot.
+    - Provider cards replace the provider table and sit beside the landscape.
+    - One Models card with a sub-header per provider replaces the per-provider tables; prices read "$in / $out".
+  - Web, Resources:
+    - Filter box over the index.
+    - Columns per type: detail, Granted to, Billing (APIs), status dot.
+    - Tools fold to six rows.
+    - Empty types become compact rows at the end.
+  - Tests: both settings jsdom suites and the lib tests are updated for the new markup.
+  - Docs: `api-design.md` (`include=grants`), `web-app-ux.md` (both layouts).
+- **Commands:** `go test ./internal/httpapi`, `npx tsc --noEmit`, `npx vitest run`.
+- **Local check:** `next dev` against the k3s test cluster, dark and light. The cluster's CP predates `include=grants`, so "Granted to" shows "—" there.
+- **Next:** S-402 audit.
+
+## 2026-12-14 12:10 ACDT — S-402 UI v3 Audit: server-side filters, plain-language events (Claude Code)
+
+- **Objective:** Make the audit log readable and queryable. Server-side filters and paging, names instead of ids, plain-language events, the canvas filter controls and Timestamp column; remove the Window dropdown.
+- **Files changed:**
+  - Control plane:
+    - `internal/storage/audit_query.go` (new): `AuditQuery` and `QueryAudit` (memory and Postgres, the same rules). Filters: squad, agent (by, about, on behalf), resource, task, time, and text (action, type, metadata or resolved name ids). Cursor on `(timestamp DESC, id DESC)`.
+    - `internal/httpapi/audit_query.go` (new): `paged=1` on `/audit` and `/squads/{id}/audit` → `{entries, next_cursor}`.
+      - Entries carry actor, subject agent, squad and resource names, deleted flags and `decision`.
+      - The decision filter scans in batches, capped at 5000 rows per request.
+      - Free text also matches agent, user, squad and registry resource names.
+    - The plain array responses are unchanged.
+    - Tests: `TestMemoryQueryAudit` and `TestPostgresQueryAudit` (one contract for both stores; run locally against pgvector pg16), and `TestAuditPagedQuery`.
+  - Web:
+    - `lib/auditView.ts` (new): query paths, envelope parsing, Who / On cells, event sentences, decision chips, timestamps.
+    - `app/audit/page.tsx` rewritten: the filter row, chips and Clear filters, five columns, Load older events, a detail drawer, and a fallback to browser-side filtering for an older control plane.
+    - The metering tab shows type labels instead of ids.
+    - `lib/audit.ts`: the unused path and limit helpers are removed.
+    - Tests: `lib/auditView.test.ts` (new), `app/audit/page.jsdom.test.tsx` (rewritten), `lib/audit.test.ts` (trimmed).
+  - Docs:
+    - `api-design.md`: the paged audit query.
+    - `web-app-ux.md`: the Audit page.
+- **Commands:**
+  - `go test ./internal/...`.
+  - The storage contract against a local pgvector container (`SKQUAD_TEST_DATABASE_URL`).
+  - `npx tsc --noEmit` and `npx vitest run` (141 files, 2000 tests).
+- **Local check:** `next dev` against the k3s test cluster, dark and light.
+  - The cluster CP predates S-402: live data showed the browser-side fallback.
+  - The paged view was checked with a sample from the cluster, enriched with names by Playwright.
+- **Index:** migration `0077_audit_timestamp_index.sql` adds `idx_audit_time_id` on `("timestamp" DESC, id DESC)`.
+  - Groot measured the test cluster's `audit_log` (read-only) at 7,979 rows / 4.6 MB, growing 100-600 rows a day, so a plain `CREATE INDEX` inside the runner's transaction blocks inserts for well under a second.
+  - EXPLAIN on a 200k-row copy shows index-only scans for both the first page and the cursor page.
+- **Next:** S-403 About logo.
+
+## 2026-12-14 12:50 ACDT — S-403 UI v3: About logo loads instantly (Claude Code)
+
+- **Objective:** The About banner took about 3 s on a cold pod. Both theme images loaded every time, and each was optimised by next/image from a 240-420 KB, 1448-2048 px PNG on first request.
+- **Files changed:**
+  - `web/public/about/skquad-{light,dark}-{340,680}.webp` (new): display-width 1x and 2x WebP, 7-23 KB each, made from `docs/images/logo/`.
+  - `web/src/components/AboutBanner.tsx` (new): a plain `<img srcSet>` for the active theme only. The theme is read from the `data-theme` attribute with `useSyncExternalStore`, so the first request is the right file and a theme switch swaps it.
+  - `app/about/page.tsx`: uses it; `next/image` is gone from the page.
+  - The `web/public` copies of the PNGs are removed (unused; the sources are in `docs/images/logo/`).
+  - The theme-hiding CSS is removed.
+  - `docs/web-app-ux.md`: a tech note on large artwork.
+  - Test: `components/AboutBanner.jsdom.test.tsx`.
+- **Local check:** `next dev` at 2x DPR. One request per theme (`skquad-dark-680.webp` 15.7 KB, `skquad-light-680.webp` 23.5 KB), no `_next/image` request for the banner; dark and light look as before.
+- **Next:** S-404, the 0.2.x version bump (after the stack merges).
+
+## 2026-12-14 13:20 ACDT — S-404 Release: platform version 0.2.x (Claude Code)
+
+- **Objective:** Ross asked for the platform version to move to 0.2.x once the UI v3 changes are done, keeping the build numbers as they are.
+- **Files changed:**
+  - `version.json`: `minor` 1 → 2. `buildBase` and `runBase` are unchanged, so the build keeps counting (`build = 99 + run - 148`). Images run 560, for example, would publish 0.2.511. The comment records why.
+  - `docs/versioning.md`: the current baseline, a note on the 0.1 → 0.2 bump, and the two ways to bump (keep or restart the counter).
+- **Commands:** `python3 -m unittest discover -s .github/actions/skquad-version -p 'test_*.py'`, and `compute_version.py --run-number 560` → `0.2.511`.
+- **Order:** stacked last, after S-401 to S-403, so the first 0.2 release contains the whole UI v3 redesign.
+
+## 2026-12-14 01:47 ACDT — S-411 Sonar: web UI issues and the UI v3 code (Claude Code)
+
+- **Objective:** Ross asked for all open SonarQube issues to be reviewed and addressed. This first slice covers the web app (41 issues on main) plus the issues the UI v3 PRs #464-#468 add (29 more, read from the scan of the S-404 head), including five Go cognitive-complexity issues in the S-402 audit code. Cards S-412 to S-415 cover the rest.
+- **Files changed:**
+  - Native elements instead of ARIA roles (S6819): the audit Decision filter and the composer Thinking control are label-wrapped native radios (the ThemeToggle pattern, with a `:has(input:focus-visible)` focus ring, which the theme toggle now gets too); the budget and context bars carry a visually hidden `<meter>` with the drawn bar `aria-hidden`; save states and the landscape tooltip are `<output>`; grouped controls are `<fieldset>`; model groups are `<section>`; the model landscape is a labelled `<figure>` (role `img` had hidden its focusable dots); the sparkline and squad dots carry sr-only text instead of role `img`.
+  - `SplitHandle`: kept as a focusable `separator` (the WAI-ARIA window-splitter pattern) with `NOSONAR` and the reason; `<hr>` cannot take focus or report a value.
+  - Complexity (S3776) and nested ternaries (S3358): `GrantModal` (41) split into `McpGrantNotice`, `RestGrantFields`, `GitGrantFields` and pure helpers; `AuditPage` into `LogFilters`, `FilterSummary`, `AuditLog` and `auditFilterChips`; `describeAudit` into a table of per-action describers; `whoParty`, `decisionChip`, `validateSshForm`, `buildSshResourcePayload`, `McpToolsPanel`, `AgentMemoryPanel` and the squad settings page into smaller parts.
+  - `lib/format.ts`: `orText`, `firstText` and `plural`. `||` fallbacks that must also treat `""` as missing use them instead of `??` (S6606).
+  - Audit segment keys come from content, not the index (`keyedSegments`, S6479); duplicate CSS selectors merged (S4666); `void` dropped where `load()` never rejects (S3735); explicit regex grouping (S5850).
+  - Go: `storage.matchesAuditQuery` split into per-rule predicates; `collectAuditPage`, `auditNameMatches`, `auditNames.resource` (now a resolver table) and `auditViews` split.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (142 files, 2004 tests); `go vet` and `go test ./internal/...` in control-plane with `SKQUAD_TEST_DATABASE_URL` set (Postgres store tests included).
+- **Visual check:** `next dev` against the k3s API, both themes: audit filters (and arrow keys moving between Decision radios), composer, budget table, landscape, squad cards, Resources nav look as before.
+- **Next:** CI's Sonar scan confirms the web issues are gone; then S-412 (control-plane, shared, operator).
+
+## 2026-12-14 02:40 ACDT — S-412 Sonar: control-plane, shared and operator Go complexity (Claude Code)
+
+- **Objective:** clear the open go:S3776 (cognitive complexity) and go:S107 issues in control-plane, shared and operator without changing behaviour. The audit-code issues were already handled in S-411; the TODO (go:S1135) flagged in `httpapi/server.go` no longer exists on main.
+- **Files changed:**
+  - control-plane `httpapi`: `agent_tools_view`, `builtin_grants_handlers`, `confirmations`, `dashboard`, `egress`, `resource_metering`, `server` (two handlers), `usage_scope` and `workload_auth` split into named helpers.
+  - control-plane `kube`: `agentCRWorkloadNamespace` (8 parameters) is now a method on an `agentCRAPI` value; `cr_writer` and `pods` adjusted.
+  - control-plane `storage`: `SetAgentPermissions` (Postgres) delegates to `replaceAgentPermissionsTx` and `reconcileSystemWebTx`; `normalizeAuditEntry` to `normalizeAuditIdentifiers`, `moveNonUUIDToLabel` and `normalizedAuditFields`; the in-memory `SumMeteringByResourceAgent` to `newResourceAgentUsageLocked`.
+  - shared `htmltext.Extract`: the scan state is an `extractor` struct with `markup`, `tag` and `title` steps.
+  - operator: `applyBrowser` (`currentBrowserDeployment`, `enforceBrowserSquadCap`, `stampBrowserIdleSince`), `updateAgentStatus` (`setAgentReadyStatus`, `conditionStatusOf`, `browserRequeue`, plus a new unit test), `BrowserConfigFromEnv` (`readSizing`, `readScheduling`) and `OrphanBrowserGC.Sweep` (`agentIDSet`, `collectOrphan`).
+- **Commands:** `gocognit -over 13` reports none of the flagged functions in the three modules; `go vet ./...` and `go test ./... -count=1` pass for control-plane (with `SKQUAD_TEST_DATABASE_URL` on a pgvector/pg16 container), shared and operator.
+- **Next:** S-413 (tool-gateway), S-414 (browser-service, browser-proxy, terminal-service, k8s-mcp), S-415 (operator RBAC, after Sherlock's input).
+
+## 2026-12-14 02:44 ACDT — S-413 Sonar: tool-gateway (Claude Code)
+
+- **Objective:** clear the tool-gateway's open Sonar issues without changing behaviour:
+  - 24 go:S3776 (cognitive complexity);
+  - 11 go:S1192 (duplicated literals);
+  - 2 go:S107 (too many parameters);
+  - go:S1186 (empty function);
+  - Dockerfile docker:S6597, S7020 and S7031.
+- **Approach:** the tool-gateway is the security boundary, so the work is in six commits, one area each.
+- **Files changed:**
+  - `httpapi/pipeline.go` (new): the steps the web, rest, mcp, ssh, git, echo and mcp-enumerate handlers each copied:
+    - `callAudit`;
+    - `gatewayOpen` (kill switch, boundary fence);
+    - `authenticate`;
+    - `readCappedBody`;
+    - `findGrant`;
+    - `writeDenial` and `writeDriverFailure`;
+    - `writeDriverResponse`;
+    - constants for the shared wire strings.
+
+    `confirmationGate` takes the `callAudit` (6 parameters) and splits into `gatedCall` steps (consume, check, failClosed). The mcp detail JSON and the ssh 202 pending-confirmation path keep their own helpers.
+  - Drivers:
+    - rest: `parseCall`, `checkACL`, `resolveSecret`, `guardedClient`, `execute` (OAuth2 refresh-on-401), `readResponse`. All request errors still go through `classifyDoError`.
+    - ssh: `planApply`, `startApply` and `awaitApply`. `buildApplyBody` takes the plan instead of 11 arguments.
+    - ssh: `emergencyLane`, `openTerminalSession`, `sessionOpenPolicy`, and the consume and request steps of the emergency gate.
+    - ssh exec: `checkExecCommand` and `postExec`.
+    - web: `unionDenyDomains`, `unionDenyCIDRs`, `get`, `readResponse`.
+    - git: `authorizeStream`, `upstreamClient`, `upstreamRequest`, `relayResponse`, `gitService`, `relayPkt`, `nextPushCommand`, `grantListOr`.
+    - mcp: `parseCallRequest`, `checkCall`, `bearerToken`, `guardedClient`.
+    - browser: `configured`, `parseCall`, `callWithSession`.
+    - `drivers.Tightest` is shared by rest, web and git.
+  - policy `fetch`: `checkIdentityAccepted` and `storeSnapshot`.
+  - boundary `dialTarget`: `resolveTarget`, `dialAll`, `mergeDialErrors`.
+  - fence-canary `run`: `parseFlags` and `listenAll`.
+  - Dockerfile: WORKDIR instead of `cd`, and one wrapped RUN for both binaries.
+- **Commands:**
+  - `go vet ./...` and `go test ./... -count=1` pass. Coverage is 84.9% (84.7% before).
+  - `gocognit -over 13` reports none of the flagged functions.
+  - `gosec -severity high` is clean on tool-gateway, control-plane, operator and shared.
+  - `podman build -f tool-gateway/Dockerfile .` succeeds.
+- **Next:** Sherlock reviews (security boundary). Then S-414.
+
+## 2026-12-14 02:52 ACDT — S-414 Sonar: browser-service, browser-proxy, terminal-service, k8s-mcp (Claude Code)
+
+- **What:** cleared all 37 Sonar findings in these four services. Behaviour is unchanged except for one bug fix (below).
+- **Bug fixed:** terminal-service `/v1/exec` wrote a 4xx error and then also the 200 body when host verification or the key failed. It now writes one error body. New test `TestExecBadKeyWritesOneErrorBody` fails on the old code.
+- **Go (terminal-service, k8s-mcp):** cognitive complexity split into helpers:
+  - apply engine and lint;
+  - drift runner;
+  - httpapi exec, ssh and session handlers;
+  - caclient sign;
+  - sshexec auth;
+  - k8s-mcp config, client path guard and pod list.
+  - k8s-mcp main: one constant for the fatal format.
+- **TypeScript (browser-service):**
+  - `executeTool` uses a tool table;
+  - tools/call error mapping moved into its own function;
+  - `localInterfaceAddresses` split per address family;
+  - the request handler uses a route table;
+  - `isPrivateIp` split into IPv4 and IPv6 checks;
+  - smaller fixes: RegExp.exec, `\w`, readonly members, Error rejection.
+- **Dockerfiles:**
+  - browser-service base image pinned by digest (playwright v1.65.2-noble), which closes the TODO;
+  - the hardening RUNs merged into one;
+  - browser-proxy uses WORKDIR.
+  - Existing quirk, unchanged: pwuser is uid 1001 in the noble base because `ubuntu` holds uid 1000.
+- **Commands:**
+  - `go vet` and `go test ./...` pass for terminal-service and k8s-mcp.
+  - browser-service: `tsc --noEmit` is clean; `npm test` passes (103 pass, 1 skipped, the Chromium e2e that needs BROWSER_E2E_EXECUTABLE).
+  - The sonarjs eslint rules report nothing.
+  - `podman build` succeeds for both browser images. node, chrome, crashpad and tini are still root-owned with mode 111.
+- **Next:** S-415 (chart RBAC and `$_`), after Sherlock agrees the RBAC design.
+
+## 2026-12-14 03:03 ACDT — S-415 Sonar: chart RBAC (PR A) and template variable names (Claude Code)
+
+- **What:** the api-server's workspace-exec rights move into a chart ClusterRole `skquad-api-agent-workspace-exec`. Nothing binds it cluster-wide. The operator binds it in each squad namespace, holding only `get` and `bind` on it, scoped by resourceNames. Sherlock approved the design before any code was written.
+- **Operator:** the squad reconciler checks that the ClusterRole exists, then creates RoleBinding `skquad-api-agent-workspace-exec` with a roleRef to the ClusterRole.
+  - roleRef cannot change in place. A binding left by an older operator, which points to the per-namespace Role, is deleted and recreated in the same reconcile pass and logged at Info. An error requeues.
+  - The legacy Role is then deleted.
+  - ClusterRole reads bypass the cache, so the name-scoped `get` is enough.
+- **Chart/image skew:** the operator ClusterRole keeps `pods/exec` and pods get/list/delete in this PR, so the old operator image still works with the new chart.
+  - PR B is a chart-only change that removes them, which clears kubernetes:S6868.
+  - PR B waits until Sherlock confirms on the k3s test cluster that the new operator image is live, that a squad binding refers to the ClusterRole, and that the legacy Role is gone.
+- **Rollback (after the binding has migrated):** an older operator image fails on the immutable roleRef. Recovery: in each squad namespace, `kubectl -n <squad-ns> delete rolebinding skquad-api-agent-workspace-exec`. The old operator then recreates its Role and binding.
+- **kubernetes:S117:** `$_` was renamed in api-server-deployment.yaml and browser-per-agent.yaml. `helm template` output is identical before and after.
+- **Sonar:** the new ClusterRole may itself be flagged as S6868. If it is, it is accepted with the reason "inert until bound per namespace; it is the api-server's actual requirement" (Sherlock agreed).
+- **Docs:** deployment-operator.md (operator RBAC) and security-threat-model.md §5 (the residual risk from the operator's `bind`).
+- **Commands:**
+  - operator `go vet` and `go test ./...` pass.
+  - New tests: the migration test, where the fake client rejects in-place roleRef changes and the test fails without the delete step; and the missing-ClusterRole test.
+  - `helm lint` passes, and the chart check scripts pass.
+  - `gosec -severity high` is clean.
+
+D
+## 2026-12-14 02:13 ACDT — S-416 UI v3: agent Settings and chat to the design canvas (Claude Code)
+
+- **Objective:** Ross reported that the live UI does not look like the design canvas. Two causes: the cluster still serves web 0.1.505 (the S-398 to S-401 work is merged but not deployed; deploy asked of Sherlock), and real gaps between the boards and the code. This first slice brings the agent Settings and chat tabs to the AgentSettings and AgentChat boards.
+- **Files changed:**
+  - Agent Settings (`app/squads/[id]/agents/[agentId]/page.tsx`):
+    - The index highlights the section in view (`lib/settingsNav.ts`), with the board's labels.
+    - General: Name shown disabled; "sec" and "turns" unit inputs.
+    - Model: primary model beside a Default thinking control (saved with the form); fallback on its own row.
+    - Workspace & browser: the workspace size in GiB beside the switch (`lib/agentStorage.ts` maps "10" ↔ "10Gi" and keeps other units as typed); a Browser row that shows the browser state and leads to the Web Browser grant.
+    - Prompt, tools & grants: one card of rows that open in place (`components/SettingsDisclosure.tsx`), each with a summary line: Agent prompt (words), Built-in tools (N of M granted), Resources (names), Effective tools, Runtime identity, Message queue (waiting and dead letters), Recent activity.
+    - One save bar pinned to the bottom: "N unsaved changes", Discard, Save changes. Form state is one object; `agentConfigChanges` and `agentConfigPatch` are pure helpers.
+    - Danger zone: red heading over a bordered card.
+  - Agent header: the robot mark instead of initials.
+  - Chat: agent replies are plain text under a name line; your own messages are a bubble on the right. A turn's tool calls fold into one "Ran N tools · names" line placed before the reply text. No emoji labels, and "delivered" is no longer shown on every reply.
+  - `components/AgentInboxPanel.tsx`: no thread or message ids on screen (the thread id is the row tooltip).
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (143 files, 2014 tests).
+- **Visual check:** `next dev` against the k3s API, both themes. Settings and chat compared side by side with the boards; the save bar sticks to the bottom; the index follows the scroll.
+- **Squad pages (second commit):**
+  - `components/SquadTabs.tsx` is now the squad header: the same mark, name and one-line mission as the agent page, then text-only underline tabs. It renders inside the content column and carries the h1, so the Overview, Board, Cost and Settings pages drop their own titles.
+  - `components/SettingsLayout.tsx`: the settings index, sections, unit input and save bar, shared by the agent and squad Settings pages.
+  - Squad Settings rebuilt on it: Board policy (caps as "per day" unit inputs, two switch rows in place of the oversized checkboxes), Leader capabilities (a table of switches), Access grants, Squad context, Danger zone; the board policy save bar counts changes and has Discard.
+  - Squad Cost drops the stale "lands in UIv2-6" note and links to Cost Management.
+- **Sidebar (third commit):** sentence-case labels ("Cost management", "Audit & metering", in breadcrumbs and page titles too); the version on the wordmark's line; the user footer shows initials, name and role ("Platform admin", not "platform_admin"); About moved into the user menu, since the board's rail ends at Settings.
+- **Other boards:** Agents, Squads, Costs, Budget, Audit, Settings AI and Resources already match their boards (S-397 to S-402, now on main); what Ross saw live is web 0.1.515, built before #466 to #468 merged.
+- **Dashboard and type (fourth commit, 2026-12-14 ACDT):** Ross pointed out the dashboard header, layout, providers and font.
+  - The font family was already right: Geist and Geist Mono load on the live site, and a side-by-side render of Google's Geist and the vendored files is identical. What differed was the type settings, now taken from the boards: 24px/600 page titles with -0.01em tracking, 12px metric labels, 28px mono figures, 500-weight 34px menu rows, an 18px wordmark.
+  - `components/DateRangePicker.tsx`: the header range button ("1 – 31 Dec 2026") with a presets popover and custom dates; it replaces the Cost card's select and the Refresh button.
+  - Cost card: the range in the corner; for admins, month-to-date spend against the platform monthly limit (`/admin/budgets`) when one is set.
+  - `components/ChartToggles.tsx`: small segmented controls for Squads | Agents and Tokens | Cost, in place of the sliding switches.
+  - Each squad is its own section (name, agent count, "Open squad →"); AI providers are one-line cards (dot, name, latency · cost; per-model usage in the hover text).
+  - Money reads "$1,234.50" (`formatMoneyCents`; other currencies keep their code); the agent card cost caption is the month ("Dec").
+- **Rebase:** #466 to #468 were squash-merged, so the S-411 and S-416 commits were replayed onto main (one comment conflict in `audit_query.go` from the S-409 scrub) and two tool-name examples renamed for the internal-names gate.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (143 files, 2016 tests); `scripts/check_internal_names.sh`; `go build ./... && go test ./internal/httpapi/`.
+- **Agent chat (fifth commit):** task runs as one divider plus a row with a state chip and a Details button (`taskMarkerViews` in `lib/chat.ts`); the sub-agent panel rebuilt to the AgentSubagent board (task box, a timeline of steps, tool tags that open their arguments and result); the Browser pill is a green or grey dot with "Browser".
+- **Audit (2026-12-14):** Ross saw the old audit page because the cluster was still on 0.1.515. Sherlock deployed main 51f7e4f (images run 568, 0.2.519) about 02:56; the live page now shows names and sentences ("skquad-e2e · platform admin · Was denied access to Minions"). The denials at the top of the log come from the test login opening squads it is not a member of.
+- **Add MCP server (sixth commit):** `components/McpServerModal.tsx` with `lib/mcpResources.ts`: name, description, server URL, access token (write-only bearer), network, and an optional fold for allowed and blocked tools, calls per minute and per-call billing. It posts the existing `/registry/mcp` shape; the control plane lists the tools while registering and saves nothing if that fails. Reachable from the Resources page (MCP section and its empty row) and `/settings/resources/mcp`.
+- **Settings tab bar (fix):** the Resources tab opened a page with no tab bar. `components/SettingsTabs.tsx` now renders on both pages under the "Settings" title (SettingsResources board); from Resources a tab opens `/settings?tab=<id>`, which the Settings page reads on load.
+- **Cost management (seventh commit):** to the Costs board.
+  - Control plane: `/costs/summary` takes optional `from`/`to` (same parsing as `/dashboard/usage`); the daily series then cover that range, ending at today at the latest, and the payload gains `range` and `last7_cost`. Without them the axis is still `days`. `docs/api-design.md` updated; Go tests for the range, a past range, bad input and the default.
+  - Web: the range button beside the title (Cost tab), tabs under it; three cards, "<Month> to date" (or the picked range with its dates in the corner), "Projected for <Month>" at the last 7 days' rate, and the platform limit with a bar (admins) or the caller's budget; the separate budget bar and the "Showing the last…" note are gone. "Daily cost" with a Squads/Agents/Models/Providers segmented control; plot and series list in one framed box, the list with an "All N squads · N days" head and a share column. Resource usage: a description, a heatmap in neutral ink shades with names only (squad and type in the tooltips), and a framed table with a calls bar, "N agents", "Not metered" or "$0.05 / call", and cost.
+  - Day labels read "14 Nov" (mono 11px) on every chart.
+  - An older control plane ignores `from`/`to`; the page then shows its 30-day series and month to date, and projects at this month's rate.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (146 files, 2045 tests); `scripts/check_internal_names.sh`; `go vet ./internal/httpapi/ && go test ./internal/httpapi/`.
+- **Next:** deploy of #472 once Sherlock has reviewed it; live check in both themes.
+## 2026-12-14 03:27 ACDT — S-421: git push-ref gate parser fails closed (Claude Code)
+
+- **Finding** (while designing S-420): the S-345 gate stopped at the first pkt-line that was not a ref command and returned zero refs, which `push_refs_allow` let through. Reproduced with real git 2.56 request bodies against main: a push to `refs/heads/main` from a **shallow clone** (`shallow <oid>` lines first) or a **SHA-256 repo** (64-hex ids) passed a `push_refs_allow` of `refs/heads/agent/*`. The same applied to a signed push (`push-cert`), a `Content-Encoding` other than gzip, and a non-pkt body. A pkt length of `0003` panicked (`make([]byte, -1)`).
+- **Fix** (tool-gateway `drivers/git/pushgate.go`, gateway image only, no chart or CP change):
+  - Leading `shallow` lines are skipped and SHA-1 and SHA-256 ids are both accepted.
+  - The command list must end in a flush-pkt. Anything else before it is `push_body_malformed`.
+  - `push-cert` is refused as `push_cert_unsupported`; an unknown encoding as `push_body_uninspectable`.
+  - A flush-only body (git's auth probe) still passes.
+  - The stale-remote renderer keeps its best-effort ref list.
+- **Effect on working pushes:** none expected. Real git bodies (normal, delete, tag, push options, gzip, shallow, SHA-256) all parse and forward byte-identical. The runtime never clones shallow.
+- **Tests:** new pushgate cases (shallow, push-cert, SHA-256, encodings, ten unreadable bodies including the `0003` panic, flush-only probe). Existing tests now use the real wire order (commands, flush, raw pack). tool-gateway `go vet` and `go test ./...` pass.
+- **Docs:** tool-gateway.md (push-ref policy).

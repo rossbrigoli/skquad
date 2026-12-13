@@ -104,6 +104,12 @@ func TestWorkspaceListParsesAndSorts(t *testing.T) {
 	require.Len(t, fake.calls, 1)
 	require.Equal(t, "find", fake.calls[0].cmd[0])
 	require.Equal(t, "/workspace", fake.calls[0].cmd[1])
+	// The -printf format must carry find's own \0 escape (backslash +
+	// zero), never a raw NUL byte: argv elements cannot contain NUL, and
+	// a raw one makes the runtime exec fail with exit 255 (live bug: the
+	// UI's first call — the listing — failed for every agent).
+	require.NotContains(t, fake.calls[0].cmd[5], "\x00")
+	require.Contains(t, fake.calls[0].cmd[5], "\\0")
 	// dirs first, then name order; self record dropped
 	require.Equal(t, []string{"notes", "beta.txt"}, []string{res.Entries[0].Name, res.Entries[1].Name})
 	require.Equal(t, "dir", res.Entries[0].Type)

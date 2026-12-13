@@ -15,6 +15,11 @@ Guarantees:
 - No recursion: the subagent's tool list excludes ``spawn_subagent``.
 - Bounded: ``SKQUAD_SUBAGENT_MAX_TURNS`` (default 12) LLM turns.
 - Kill switch: ``SKQUAD_SUBAGENT_ENABLED=false`` removes the tool.
+- S-390 (ADR-0023): the tool is wired only when the kill switch is on
+  AND the wake's ``GET /api/v1/agents/me/tools`` response lists
+  ``spawn_subagent`` with ``enabled: true`` (platform flag AND the
+  agent's Subagents grant). Anything else fails closed — see
+  :func:`subagent_granted`.
 """
 
 from __future__ import annotations
@@ -43,6 +48,35 @@ def subagents_enabled(environ: Mapping[str, str] | None = None) -> bool:
     env = os.environ if environ is None else environ
     raw = env.get(ENV_SUBAGENT_ENABLED, "true").strip().lower()
     return raw not in {"0", "false", "no", "off"}
+
+
+def subagent_granted(fetched_tools: Sequence[object] | None) -> bool:
+    """S-390: does the control plane grant ``spawn_subagent`` this wake?
+
+    ``fetched_tools`` is the ``tools`` list of a successful
+    ``GET /api/v1/agents/me/tools`` fetch, or ``None`` when there is no
+    such response (builtin-tools kill switch off, or a control plane
+    without the endpoint).
+
+    Fail closed: True only when at least one entry is named
+    ``spawn_subagent`` and every such entry says ``enabled: true`` (a JSON
+    boolean, not a truthy string). No response, a response that does not
+    mention the tool, a malformed entry or a conflicting duplicate all
+    mean "not granted". Every control plane since S-232 (migration 0042)
+    lists ``spawn_subagent`` — enabled by default — so a pre-S-390 control
+    plane keeps today's behaviour; only one that does not know the tool
+    at all loses it, and the runtime then must not guess.
+    """
+    if not fetched_tools:
+        return False
+    seen = False
+    for entry in fetched_tools:
+        if not isinstance(entry, Mapping) or entry.get("name") != SUBAGENT_TOOL_NAME:
+            continue
+        if entry.get("enabled") is not True:
+            return False
+        seen = True
+    return seen
 
 
 def subagent_max_turns(environ: Mapping[str, str] | None = None) -> int:
@@ -294,12 +328,20 @@ def maybe_add_subagent_plugin(
     completion: Callable[..., object],
     kwargs_factory: KwargsFactory,
     origin: str,
+    granted: bool,
     environ: Mapping[str, str] | None = None,
 ) -> tuple[list, list]:
     """Return (plugins, tools) with the spawn_subagent capability added
     when enabled. The plugin is appended LAST so it never displaces a
-    granted tool of the same iteration order."""
-    if not subagents_enabled(environ):
+    granted tool of the same iteration order.
+
+    S-390: two gates, both must hold — the deployment kill switch
+    (``SKQUAD_SUBAGENT_ENABLED``, unchanged semantics) and ``granted``,
+    the control plane's per-agent answer for this wake (see
+    :func:`subagent_granted`). ``granted`` is keyword-only and has no
+    default on purpose: a new call site must decide, never inherit a
+    fail-open default."""
+    if not granted or not subagents_enabled(environ):
         return plugins, tools
     plugin = SubagentPlugin(
         system_prompt=system_prompt,

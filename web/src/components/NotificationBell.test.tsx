@@ -51,6 +51,15 @@ describe("NotificationBell clear-all (S-209 req 3)", () => {
   });
 });
 
+describe("NotificationBell all-notifications link (T-53)", () => {
+  it("popover footer links to the full notifications page", () => {
+    expect(source).toMatch(
+      /notif-popover-footer[\s\S]*?<Link href="\/notifications"/,
+    );
+    expect(source).toContain("All notifications");
+  });
+});
+
 describe("NotificationBell unread/read distinction (S-209 req 4)", () => {
   it("unread items carry notif-unread, read items carry notif-read", () => {
     expect(source).toMatch(/isUnread\(n\.read_at\) \? "notif-unread" : "notif-read"/);

@@ -63,7 +63,7 @@ system:
    fix, push, repeat.
 3. Merge per repo policy (squash, all checks green). Tag bumps in the
    GitOps repo go through the agent **git resource write grant** branch+PR
-   flow (GP-1b), never a hand-edit of k3s-cluster.
+   flow (GP-1b), never a hand-edit of the GitOps repo.
 
 ## One-time load test (full-flavor pod, 2026-12-07)
 
@@ -99,5 +99,3 @@ operator's exec env overrides the image ENV); the flavor image now symlinks
 
 - `docs/ci-cd.md` — what CI runs and how images publish
 - `docs/execution-reaper.md`, ADR-0003 — lease/scale-to-zero semantics
-- `gitops-service/README.md` — reference integration: policy-holding tag
-  promotes (GP-1, superseded on the critical path by GP-1b)

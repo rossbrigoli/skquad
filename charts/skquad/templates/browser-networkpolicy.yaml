@@ -9,6 +9,12 @@ in-service navigation ceiling (§4). This policy's job is to make the
 quarantine namespace default-deny and keep the blast radius off private
 space — netguard remains the fail-closed floor at L7.
 
+S-375 per-agent mode: operator-created browser pods carry the component
+label but not the chart's selectorLabels, so with perAgent.enabled the two
+allow policies select on the component label alone (the namespace holds
+nothing else). Every per-agent pod gets the shared pod's rules, so pod A
+cannot reach pod B at L3; the per-pod token is a second barrier.
+
 Key subtlety: the proxy shares the browser pod's network namespace, so
 pod-level egress rules govern BOTH containers. Chromium → proxy is a
 localhost hop (not policy-filtered); proxy → internet must therefore be
@@ -43,7 +49,9 @@ metadata:
 spec:
   podSelector:
     matchLabels:
+      {{- if not (include "skquad.browserPerAgent" .) }}
       {{- include "skquad.selectorLabels" . | nindent 6 }}
+      {{- end }}
       app.kubernetes.io/component: browser-service
   policyTypes:
     - Ingress
@@ -79,7 +87,9 @@ metadata:
 spec:
   podSelector:
     matchLabels:
+      {{- if not (include "skquad.browserPerAgent" .) }}
       {{- include "skquad.selectorLabels" . | nindent 6 }}
+      {{- end }}
       app.kubernetes.io/component: browser-service
   policyTypes:
     - Egress

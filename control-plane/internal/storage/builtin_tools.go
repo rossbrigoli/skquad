@@ -158,7 +158,9 @@ func (m *MemoryStore) UpdateBuiltinTool(ctx context.Context, name string, enable
 	}
 	t.UpdatedAt = time.Now().UTC()
 	t.UpdatedBy = updatedBy
-	m.drainPendingAuditsLocked(ctx, t.Name)
+	// Built-in tool names are not uuids; mirror Postgres (resource id ""),
+	// the tool name rides in the handler's audit metadata (S-370).
+	m.drainPendingAuditsLocked(ctx, "")
 	return cloneBuiltinTool(t), nil
 }
 

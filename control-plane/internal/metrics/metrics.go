@@ -77,6 +77,39 @@ var (
 	})
 )
 
+// S-359 (ADR-0021 release N): workload-identity decisions on the
+// internal listener (:8081).
+//
+// decision: "allowed"; "missing" (no bearer); "invalid" (TokenReview
+// says unauthenticated, wrong audience, or the token is malformed);
+// "forbidden" (authenticated but the ServiceAccount has no role, or not
+// the route's role); "unavailable" (TokenReview failed: fail closed,
+// 503); "unconfigured" (no audience or no TokenReview client: 503).
+//
+// Sustained "unavailable" means kube-apiserver is unreachable from the
+// CP for longer than the cache TTL: governed tool calls are failing.
+var InternalWorkloadAuthDecisions = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "internal_workload_auth_decisions_total",
+	Help: "Workload-identity decisions on the internal listener (S-359 release N), by decision (allowed|missing|invalid|forbidden|unavailable|unconfigured).",
+}, []string{"decision"})
+
+// InternalWorkloadAuthDecisionValues is the finite decision vocabulary.
+var InternalWorkloadAuthDecisionValues = []string{"allowed", "missing", "invalid", "forbidden", "unavailable", "unconfigured"}
+
+// InternalTokenReviews counts TokenReview calls by result (cache misses
+// only; cache hits never reach kube-apiserver).
+//
+// result: "authenticated" | "unauthenticated" | "error" | "throttled"
+// (the per-source or global TokenReview rate limit refused the review:
+// no apiserver call was made and the caller got 503).
+var InternalTokenReviews = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "internal_tokenreviews_total",
+	Help: "TokenReview requests made by the control plane for the internal listener (S-359 release N), by result (authenticated|unauthenticated|error|throttled; throttled = refused by the rate limit, no apiserver call).",
+}, []string{"result"})
+
+// InternalTokenReviewResults is the finite result vocabulary.
+var InternalTokenReviewResults = []string{"authenticated", "unauthenticated", "error", "throttled"}
+
 // InitBudgetSeries pre-initializes every known label combination of
 // the four budget counters/histograms at zero (S-323).
 //
@@ -111,8 +144,18 @@ func InitBudgetSeries() {
 	}
 }
 
+// OutboxStaleUpsertsConverted counts Kubernetes outbox upserts whose
+// squad or agent row was already gone, which the worker applied as a
+// delete instead (S-377). Each one is an Agent or Squad CR that would
+// otherwise have been left orphaned.
+var OutboxStaleUpsertsConverted = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "outbox_stale_upserts_converted_total",
+	Help: "Kubernetes outbox upserts applied as deletes because the squad/agent row was gone, by aggregate (squad|agent).",
+}, []string{"aggregate"})
+
 func init() {
 	Registry.MustRegister(
+		OutboxStaleUpsertsConverted,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		BudgetBlocksCreated,
@@ -120,6 +163,17 @@ func init() {
 		BudgetCheckErrors,
 		BudgetOverrunDollars,
 		BudgetFanoutRemirrorDuration,
+		InternalWorkloadAuthDecisions,
+		InternalTokenReviews,
 	)
 	InitBudgetSeries()
+	for _, aggregate := range []string{"squad", "agent"} {
+		OutboxStaleUpsertsConverted.WithLabelValues(aggregate).Add(0)
+	}
+	for _, decision := range InternalWorkloadAuthDecisionValues {
+		InternalWorkloadAuthDecisions.WithLabelValues(decision).Add(0)
+	}
+	for _, result := range InternalTokenReviewResults {
+		InternalTokenReviews.WithLabelValues(result).Add(0)
+	}
 }

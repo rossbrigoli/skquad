@@ -186,7 +186,8 @@ func buildModelTestRequest(kind, baseURL, apiKey, model string) (*http.Request, 
 		// `max_tokens` with HTTP 400 "Use 'max_completion_tokens'
 		// instead" (verified live). max_completion_tokens is the
 		// current spec and is also accepted by Ollama-compatible
-		// servers (verified against Halogen).
+		// servers (verified against a self-hosted Ollama-compatible
+		// inference host).
 		body["max_completion_tokens"] = 16
 	}
 	payload, err := json.Marshal(body)

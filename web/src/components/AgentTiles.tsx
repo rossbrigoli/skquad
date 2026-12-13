@@ -1,32 +1,26 @@
 "use client";
 
-// S-211: agent tiles for the squad Overview screen. Replaces the old
-// entity-row list: each agent is a tile with a robot icon on the left,
-// then Name, Role and status. Running agents get a pulsing blue halo
-// (2s loop, disabled under prefers-reduced-motion); failed/error agents
-// get a static red outline.
+// THE reusable agent card (S-211, S-242): the dashboard, the squad Overview
+// and the Agents directory all render AgentTile/AgentTilesGrid, so the
+// surfaces can never drift.
 //
-// S-242: this is THE reusable agent tile — the dashboard's Squads
-// section and the squad Overview page both render AgentTile/AgentTilesGrid
-// so the two surfaces can never drift. Tiles are bigger and taller
-// (~4:3, see globals.css .agent-tile) and now carry:
-//   * the AI model the agent uses (muted, single-line truncated), and
-//   * the task the agent is working on — current_task preferred over
-//     last_task — as `REF · title…` on one nowrap/ellipsis line.
-// The cost line (S-230) stays but callers no longer prefix "last 30 days".
-//
-// S-301: the dashboard/squad Overview cards are 20% smaller (see
-// .agent-tile-grid in globals.css — 280px → 224px min column, height
-// follows the 4:3 ratio). The robot icon grows ~15% instead (28 → 32px
-// glyph, 52 → 60px box), and the model/task/cost lines now carry
-// visible field labels ("Model:", "Task:", "Cost:") before their
-// values. Provider tiles are deliberately unaffected (own grid class).
+// S-397 (UI v3) anatomy, top to bottom:
+//   * initials avatar, name and role on one line each (never wrapping), and
+//     the status chip on the right;
+//   * what the agent is doing: the current task, else the last one, as
+//     `REF · title`, clamped to two lines;
+//   * a footer with the model, the month-to-date cost and, when the caller
+//     has usage, a 14-day activity sparkline.
+// Cards sit in a 348px auto-fill grid (.agent-tile-grid), wide enough for
+// typical agent names on one line. The S-242 running halo is gone: the
+// status chip says "Running"; failed agents keep a red border.
 
 import Link from "next/link";
-import { IconRobot } from "./icons";
 import { StatusChip } from "./StatusChip";
+import { agentInitials, type ActivityBar } from "../lib/directory";
 import { agentStatus, type StatusKey } from "../lib/status";
 import type { Agent, AgentTaskBrief } from "../lib/api";
+import { orText } from "../lib/format";
 
 // agentTileClass maps a status to the tile modifier class. Kept exported
 // so the class contract is unit-testable without rendering.
@@ -43,11 +37,11 @@ export function agentTileClass(status: StatusKey, variant?: string): string {
 // agentTaskLine picks the task to display (running/current beats last) and
 // formats it as `REF · title`. The ref falls back to a short id prefix
 // when the backend hasn't assigned a human ref. Returns null when the
-// agent has no task at all — the tile then omits the line entirely.
+// agent has no task at all; the card then says so in muted text.
 export function agentTaskLine(agent: Pick<Agent, "current_task" | "last_task">): string | null {
   const task: AgentTaskBrief | null | undefined = agent.current_task ?? agent.last_task;
   if (!task?.id) return null;
-  // S6606: explicit ternary — an empty ref must fall back to the id
+  // S6606: explicit ternary: an empty ref must fall back to the id
   // prefix just like a missing one, so plain `??` would change behavior.
   const ref = task.ref ? task.ref : task.id.slice(0, 8);
   const title = (task.title ?? "").trim();
@@ -55,55 +49,91 @@ export function agentTaskLine(agent: Pick<Agent, "current_task" | "last_task">):
   return `${ref} · ${title}`;
 }
 
+// ActivityBars: a 14-bar sparkline of daily token volume. Bars scale to the
+// busiest day; quiet days keep a 2px stub so the baseline stays visible.
+export function ActivityBars({ bars }: { readonly bars: readonly ActivityBar[] }) {
+  const max = Math.max(0, ...bars.map((b) => b.value));
+  const active = bars.filter((b) => b.value > 0).length;
+  return (
+    <span className="agent-tile-spark">
+      <span className="sr-only">{`Active on ${active} of the last ${bars.length} days`}</span>
+      {bars.map((bar) => (
+        <span
+          key={bar.day}
+          className={bar.value > 0 ? "agent-tile-spark-bar" : "agent-tile-spark-bar is-quiet"}
+          style={{ height: `${max > 0 && bar.value > 0 ? Math.max(4, Math.round((bar.value / max) * 22)) : 2}px` }}
+        />
+      ))}
+    </span>
+  );
+}
+
 export function AgentTile({
   agent,
   href,
   costLabel,
+  costCaption = "Cost",
+  activity,
   variant,
 }: {
   readonly agent: Agent;
   readonly href: string;
-  // S-230: optional cost line (e.g. the agent's rolling cost on the
-  // dashboard's squad tiles). S-242: plain amount only — no "last 30
-  // days" wording. Omitted on the squad Overview screen.
+  // S-230: optional cost figure, shown in the footer under costCaption
+  // (e.g. "Cost, Dec"). Omitted on the squad Overview screen.
   readonly costLabel?: string;
+  readonly costCaption?: string;
+  // S-397: daily activity for the sparkline (see lib/directory activityBars).
+  readonly activity?: readonly ActivityBar[];
   // S-242: optional styling hook (see agentTileClass).
   readonly variant?: string;
 }) {
   const status = agentStatus(agent);
   const taskLine = agentTaskLine(agent);
+  const hasFoot = Boolean(agent.model) || Boolean(costLabel) || Boolean(activity);
   return (
-    <Link href={href} className={agentTileClass(status, variant)} aria-label={`${agent.name} — ${status}`}>
+    <Link href={href} className={agentTileClass(status, variant)} aria-label={`${agent.name}, ${status}`}>
       <span className="agent-tile-head">
-        <span className="agent-tile-icon" aria-hidden="true">
-          <IconRobot size={32} />
+        <span className="agent-tile-avatar" aria-hidden="true">
+          {agentInitials(agent.name)}
+        </span>
+        <span className="agent-tile-id">
+          <span className="agent-tile-name" title={agent.name}>
+            {agent.name}
+          </span>
+          <span className="agent-tile-role" title={orText(agent.role, undefined)}>
+            {agent.role ? agent.role : "No role set"}
+          </span>
         </span>
         <span className="agent-tile-status">
           <StatusChip status={status} />
         </span>
       </span>
-      <span className="agent-tile-body">
-        <span className="agent-tile-name">{agent.name}</span>
-        <span className="agent-tile-role">{agent.role ? agent.role : "no role set"}</span>
-        {agent.model ? (
-          <span className="agent-tile-model" title={agent.model}>
-            <span className="agent-tile-label">Model:</span>
-            <span className="agent-tile-value">{agent.model}</span>
-          </span>
-        ) : null}
+      <span className="agent-tile-now">
         {taskLine ? (
-          <span className="agent-tile-task mono" title={taskLine}>
-            <span className="agent-tile-label">Task:</span>
-            <span className="agent-tile-value">{taskLine}</span>
+          <span className="agent-tile-task" title={taskLine}>
+            {taskLine}
           </span>
-        ) : null}
-        {costLabel ? (
-          <span className="agent-tile-cost mono">
-            <span className="agent-tile-label">Cost:</span>
-            <span className="agent-tile-value">{costLabel}</span>
-          </span>
-        ) : null}
+        ) : (
+          <span className="agent-tile-quiet">No tasks yet</span>
+        )}
       </span>
+      {hasFoot ? (
+        <span className="agent-tile-foot">
+          {agent.model ? (
+            <span className="agent-tile-model" title={agent.model}>
+              <span className="agent-tile-label">Model</span>
+              <span className="agent-tile-value">{agent.model}</span>
+            </span>
+          ) : null}
+          {costLabel ? (
+            <span className="agent-tile-cost">
+              <span className="agent-tile-label">{costCaption}</span>
+              <span className="agent-tile-value mono">{costLabel}</span>
+            </span>
+          ) : null}
+          {activity ? <ActivityBars bars={activity} /> : null}
+        </span>
+      ) : null}
     </Link>
   );
 }

@@ -6,7 +6,7 @@
 // line. No budget → the bar is replaced by a "no limit" note so the
 // empty state never looks like a broken chart.
 
-import { formatMoney } from "../lib/format";
+import { formatMoneyCents } from "../lib/format";
 import { buildBudgetModel } from "../lib/costs";
 
 export function BudgetBar({
@@ -30,7 +30,7 @@ export function BudgetBar({
         <div className="budget-bar-note">
           No monthly budget set — spend is unlimited (subject to platform limits).
         </div>
-        <div className="budget-bar-meta">MTD spend: {formatMoney(model.spend, currency)}</div>
+        <div className="budget-bar-meta">MTD spend: {formatMoneyCents(model.spend, currency)}</div>
       </div>
     );
   }
@@ -45,12 +45,12 @@ export function BudgetBar({
       </div>
       <div className="budget-bar-meta">
         <span>
-          MTD {formatMoney(model.spend, currency)} / budget {formatMoney(model.budget, currency)} ({pct}%)
+          MTD {formatMoneyCents(model.spend, currency)} / budget {formatMoneyCents(model.budget, currency)} ({pct}%)
         </span>
         <span className={model.over ? "budget-bar-over-label" : undefined}>
           {model.over
-            ? `Over by ${formatMoney(overrunUsd ?? model.spend - model.budget, currency)}`
-            : `${formatMoney(model.remaining, currency)} remaining`}
+            ? `Over by ${formatMoneyCents(overrunUsd ?? model.spend - model.budget, currency)}`
+            : `${formatMoneyCents(model.remaining, currency)} remaining`}
         </span>
       </div>
     </div>

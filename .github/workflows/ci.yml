@@ -47,6 +47,26 @@ jobs:
         run: |
           python -m pytest tests/scripts -q --cov=scripts --cov-report=xml:scripts/coverage.xml --cov-fail-under=90
           python3 scripts/testreport-to-sonar.py cobertura-prefix scripts/coverage.xml --prefix scripts
+      # The drill probes run against a live cluster; this offline test
+      # stubs kubectl with fixtures (needs only bash and jq).
+      - name: Security drill probe tests (offline)
+        run: bash scripts/security-drills/tests/secret_probe_test.sh
+      # S-408: docs/implementation-status.md must carry a well-formed
+      # 'Last reviewed: YYYY-MM-DD' line. PR mode checks the line is present,
+      # well-formed and not dated in the future; a stale date is only a
+      # warning annotation. The weekly docs-freshness workflow enforces the age.
+      - name: Docs freshness check tests (offline)
+        run: bash scripts/tests/check_docs_freshness_test.sh
+      - name: Docs freshness check (format; stale date warns)
+        run: bash scripts/check_docs_freshness.sh
+      # S-409: this repo is public. Tracked files must not name internal
+      # agent tooling, internal agents, the owner's task board, homelab
+      # hostnames or machines; known functional hits are listed with a reason
+      # in scripts/internal-names-allowlist.txt.
+      - name: Internal names check tests (offline)
+        run: bash scripts/tests/check_internal_names_test.sh
+      - name: Internal names check
+        run: bash scripts/check_internal_names.sh
       - uses: actions/upload-artifact@v7
         with:
           name: coverage-scripts
@@ -72,7 +92,7 @@ jobs:
   # .go-version. K-37 pre-seeded 1.26.8; the runtime moved to 1.26.9 (#216)
   # and nothing noticed until the SCA job went red. Now drift fails fast with:
   #   runner Go cache X != app runtime Y — refresh skquad runner image pre-seed
-  # The refresh runbook is Kanbunny K-45 (k3s-cluster board, owner: Groot).
+  # The refresh runbook is card K-45 on the cluster task board (owner: the SRE).
   # Heavy Go jobs stay green via setup-go (cache:false) — this guard signals
   # the runner-image staleness, it does not block the app-build fix path.
   runner-go-drift:
@@ -156,8 +176,8 @@ jobs:
         working-directory: shared
         run: go test ./...
 
-  # TG-3: tool gateway (governed egress plane). Vet + test only; no
-  # coverage gate yet (module is young, mirrors TG-1 wiring).
+  # TG-3: tool gateway (governed egress plane). S-363 added unit tests for
+  # auth/policy/boundary/config/usage and a coverage gate.
   tool-gateway:
     name: Tool gateway
     needs: go-version-sync
@@ -175,26 +195,102 @@ jobs:
         run: go vet ./...
       - name: Go test
         working-directory: tool-gateway
-        run: go test ./...
+        run: go test ./... -coverpkg=./... -covermode=atomic -coverprofile=coverage.out
+      - name: Coverage report and gate
+        working-directory: tool-gateway
+        run: |
+          go tool cover -func=coverage.out | tail -n 25
+          python3 ../scripts/go-coverage-gate.py coverage.out --min 78
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-tool-gateway
+          path: tool-gateway/coverage.out
 
-  # GP-1: gitops service. Self-contained module; policy/deny-path unit
-  # tests are the gate.
-  gitops-service:
-    name: Gitops service
+  # S-363: terminal service (SSH exec/apply, drift runner). Its tests
+  # existed but no CI job ran them; only govulncheck covered the module.
+  terminal-service:
+    name: Terminal service
     needs: go-version-sync
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: gitops-service/go.mod
-          cache-dependency-path: gitops-service/go.sum
+          go-version: '1.26.12' # GO-2026-6859 + GO-2026-7051/7052 fix; modules also carry 'toolchain go1.26.12'
+          cache-dependency-path: terminal-service/go.sum
       - name: Go vet
-        working-directory: gitops-service
+        working-directory: terminal-service
         run: go vet ./...
       - name: Go test
-        working-directory: gitops-service
-        run: go test ./...
+        working-directory: terminal-service
+        run: go test ./... -coverpkg=./... -covermode=atomic -coverprofile=coverage.out
+      - name: Coverage report and gate
+        working-directory: terminal-service
+        run: |
+          go tool cover -func=coverage.out | tail -n 25
+          python3 ../scripts/go-coverage-gate.py coverage.out --min 68
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-terminal-service
+          path: terminal-service/coverage.out
+
+  # S-363: browser egress proxy (netguard sidecar). Tests existed but no
+  # CI job ran them.
+  browser-proxy:
+    name: Browser proxy
+    needs: go-version-sync
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12' # GO-2026-6859 + GO-2026-7051/7052 fix; modules also carry 'toolchain go1.26.12'
+          cache-dependency-path: browser-proxy/go.sum
+      - name: Go vet
+        working-directory: browser-proxy
+        run: go vet ./...
+      - name: Go test
+        working-directory: browser-proxy
+        run: go test ./... -coverpkg=./... -covermode=atomic -coverprofile=coverage.out
+      - name: Coverage report and gate
+        working-directory: browser-proxy
+        run: |
+          go tool cover -func=coverage.out | tail -n 25
+          python3 ../scripts/go-coverage-gate.py coverage.out --min 74
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-browser-proxy
+          path: browser-proxy/coverage.out
+
+  # S-363: Playwright-MCP browser service (Node). Tests existed but no CI
+  # job ran them.
+  browser-service:
+    name: Browser service
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: browser-service/package-lock.json
+      - name: Install
+        working-directory: browser-service
+        run: npm ci --no-audit --no-fund
+      # S-375: test/chromium-e2e.test.ts launches a real Chromium with the
+      # service's launch options and loads a page through a loopback proxy.
+      # Unit tests only pin the arguments; a flag that breaks Chromium's
+      # network stack (#427's crashpad flag did) passes them.
+      - name: Install Chromium (Playwright's build, matching playwright-core)
+        working-directory: browser-service
+        run: npx --no-install playwright-core install --with-deps chromium
+      - name: Build and test
+        working-directory: browser-service
+        run: |
+          BROWSER_E2E_EXECUTABLE="$(node -e "process.stdout.write(require('playwright-core').chromium.executablePath())")"
+          export BROWSER_E2E_EXECUTABLE
+          test -x "$BROWSER_E2E_EXECUTABLE"
+          npm test
 
   # MIG-7: scoped Kubernetes/gitops MCP server. Self-contained module
   # (no shared replace); scoping/deny-path unit tests are the gate.
@@ -221,6 +317,10 @@ jobs:
         run: |
           go tool cover -func=coverage.out | tail -n 25
           python3 ../scripts/go-coverage-gate.py coverage.out --min 70
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-k8s-mcp
+          path: k8s-mcp/coverage.out
       - name: Build image
         run: docker build -t skquad-k8s-mcp-ci ./k8s-mcp
 
@@ -482,13 +582,39 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: azure/setup-helm@v5
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      # The chart refuses to render without the shared CP->gateway
+      # internal token (S-359) or an explicit apiServer.authMode (S-361);
+      # CI renders pass a dummy token and oidc.
       - name: Lint chart
-        run: helm lint charts/skquad
+        run: helm lint charts/skquad --set toolGateway.internalToken=ci-dummy --set apiServer.authMode=oidc
+      - name: Fence canary chart-shape check (S-364)
+        run: |
+          python3 -m pip install --quiet pyyaml
+          bash scripts/check_fence_canary_template.sh
+      - name: Per-agent browser chart-shape check (S-375)
+        run: bash scripts/check_browser_per_agent_template.sh
+      - name: Auth mode chart-shape check (S-361)
+        run: bash scripts/check_auth_mode_template.sh
+      # S-359 (ADR-0021): internal listener, TokenReview RBAC, gateway
+      # ServiceAccount + projected token, api-server ingress policy (N+1).
+      - name: Internal listener chart-shape check (S-359)
+        run: bash scripts/check_internal_listener_template.sh
       - name: Render default chart
-        run: helm template skquad charts/skquad --namespace skquad-system
+        run: helm template skquad charts/skquad --namespace skquad-system --set toolGateway.internalToken=ci-dummy --set apiServer.authMode=oidc
+      - name: Render acknowledged dev-auth chart
+        run: helm template skquad charts/skquad --namespace skquad-system --set toolGateway.internalToken=ci-dummy --set apiServer.authMode=dev --set apiServer.devAuth.acknowledgeInsecure=true
+      - name: Default chart without the gateway internal token must fail
+        run: |
+          if out=$(helm template skquad charts/skquad --namespace skquad-system --set apiServer.authMode=oidc 2>&1); then
+            echo "expected the render to fail without toolGateway.internalToken" >&2; exit 1
+          fi
+          echo "$out" | grep -q "requires the shared gateway<->CP internal token"
       - name: Render provider-configured gateway chart
         run: |
-          helm template skquad charts/skquad --namespace skquad-system -f - <<'EOF'
+          helm template skquad charts/skquad --namespace skquad-system --set toolGateway.internalToken=ci-dummy --set apiServer.authMode=oidc -f - <<'EOF'
           llmGateway:
             masterKeySecret:
               name: skquad-litellm-master
@@ -517,14 +643,14 @@ jobs:
           EOF
       - name: Render Traefik IngressRoute chart
         run: |
-          helm template skquad charts/skquad --namespace skquad-system -f - <<'EOF'
+          helm template skquad charts/skquad --namespace skquad-system --set toolGateway.internalToken=ci-dummy --set apiServer.authMode=oidc -f - <<'EOF'
           ingressRoute:
             enabled: true
             entryPoints:
               - web
           ingress:
             hosts:
-              - host: skquad.lab
+              - host: skquad.example.internal
                 paths:
                   - path: /api
                     pathType: Prefix
@@ -568,7 +694,7 @@ jobs:
         run: npm run build
 
   # ---------------------------------------------------------------------------
-  # Security jobs (Kanbunny S-102). Self-hosted on the in-cluster skquad runner:
+  # Security jobs (S-102). Self-hosted on the in-cluster skquad runner:
   # SonarQube is unreachable from GitHub-hosted runners (Cloudflare Access gate),
   # so scans run where the server lives. Any Critical/High finding fails CI, and
   # images.yml only publishes after CI (including these) is green.
@@ -586,14 +712,19 @@ jobs:
       - llm-gateway
       - web
       - scripts
+      - tool-gateway
+      - terminal-service
+      - browser-proxy
+      - k8s-mcp
     runs-on: [self-hosted, skquad]
     timeout-minutes: 45
     env:
       SONAR_URL: http://sonarqube-sonarqube.sonarqube.svc.cluster.local:9000
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-      KANBUNNY_URL: http://kanbunny.kanbunny.svc.cluster.local:3500
+      # Task-board location: repository variables, kept out of the public repo.
+      KANBUNNY_URL: ${{ vars.KANBUNNY_URL }}
       KANBUNNY_TOKEN: ${{ secrets.KANBUNNY_TOKEN }}
-      KANBUNNY_BOARD: e5b3865d-1d64-482c-b153-411b84a9b132
+      KANBUNNY_BOARD: ${{ vars.KANBUNNY_BOARD }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -638,6 +769,22 @@ jobs:
           path: scripts
       - uses: actions/download-artifact@v8
         with:
+          name: coverage-tool-gateway
+          path: tool-gateway
+      - uses: actions/download-artifact@v8
+        with:
+          name: coverage-terminal-service
+          path: terminal-service
+      - uses: actions/download-artifact@v8
+        with:
+          name: coverage-browser-proxy
+          path: browser-proxy
+      - uses: actions/download-artifact@v8
+        with:
+          name: coverage-k8s-mcp
+          path: k8s-mcp
+      - uses: actions/download-artifact@v8
+        with:
           name: tests-control-plane
           path: test-results
       - uses: actions/download-artifact@v8
@@ -660,7 +807,7 @@ jobs:
         env:
           SONAR_SCANNER_OPTS: "-Xmx1g"
         run: .sonar-scanner/sonar-scanner-*/bin/sonar-scanner -Dsonar.host.url="$SONAR_URL"
-      - name: Critical/High severity gate (+ Kanbunny card)
+      - name: Critical/High severity gate (+ task-board card)
         run: python3 scripts/sonar-severity-gate.py
 
   security-sca:
@@ -722,7 +869,7 @@ jobs:
         run: $(go env GOPATH)/bin/govulncheck ./...
       - name: pip-audit agent-runtime
         # Per-connection throughput to PyPI's Fastly edge intermittently stalls
-        # from this egress (Groot, 2026-12-04): a 1.9MB wheel measured 0.4s/3.7s/
+        # from this egress (measured 2026-12-04): a 1.9MB wheel measured 0.4s/3.7s/
         # 18.2s on three pulls. pip's default 15s socket read-timeout with 0
         # retries then fails the step mid-download. Raise timeout + retries so a
         # transient stall is retried instead of failing; bound the step to 10 min
@@ -787,7 +934,7 @@ jobs:
         #    on untrusted input, and picomatch never ships in the runtime image.
         #    REMOVE this exclusion as soon as a patched picomatch lands upstream.
         run: |
-          # Same Fastly-edge stall as pip-audit (Groot 2026-12-04): raise npm's
+          # Same Fastly-edge stall as pip-audit (2026-12-04): raise npm's
           # fetch timeout + retries so a stalled advisory/registry call is retried
           # rather than failing the step.
           npm config set fetch-timeout 60000
@@ -830,6 +977,11 @@ jobs:
           cache-dependency-path: |
             control-plane/go.sum
             operator/go.sum
+            tool-gateway/go.sum
+            terminal-service/go.sum
+            browser-proxy/go.sum
+            shared/go.sum
+            k8s-mcp/go.sum
           # GO-2026-66xx (net/http HPACK race, crypto/tls) fixed in go1.26.9 —
           # toolchain directive in go.mod now selects 1.26.9 (runner cache has
           # 1.26.8 pre-seeded per K-37; setup-go downloads 1.26.9, ~1 min).
@@ -850,4 +1002,21 @@ jobs:
         run: $(go env GOPATH)/bin/gosec -severity high -sort severity ./...
       - name: gosec operator (fail on HIGH/CRITICAL)
         working-directory: operator
+        run: $(go env GOPATH)/bin/gosec -severity high -sort severity ./...
+      # S-363: the remaining production Go modules. Findings triaged on
+      # 2026-12-12 are annotated inline with #nosec and a reason.
+      - name: gosec tool-gateway (fail on HIGH/CRITICAL)
+        working-directory: tool-gateway
+        run: $(go env GOPATH)/bin/gosec -severity high -sort severity ./...
+      - name: gosec terminal-service (fail on HIGH/CRITICAL)
+        working-directory: terminal-service
+        run: $(go env GOPATH)/bin/gosec -severity high -sort severity ./...
+      - name: gosec browser-proxy (fail on HIGH/CRITICAL)
+        working-directory: browser-proxy
+        run: $(go env GOPATH)/bin/gosec -severity high -sort severity ./...
+      - name: gosec shared (fail on HIGH/CRITICAL)
+        working-directory: shared
+        run: $(go env GOPATH)/bin/gosec -severity high -sort severity ./...
+      - name: gosec k8s-mcp (fail on HIGH/CRITICAL)
+        working-directory: k8s-mcp
         run: $(go env GOPATH)/bin/gosec -severity high -sort severity ./...

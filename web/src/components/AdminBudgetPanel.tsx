@@ -5,15 +5,23 @@
 // plus a per-user budget editor with current-month spend. Talks to the
 // WP1 endpoints only; the server enforces platform_admin, the page also
 // hides the whole tab from non-admins (defence in depth).
+//
+// S-400 (UI v3): one Save for the whole tab instead of a button per row.
+// Every field is validated first (planBudgetSave); the platform knobs are
+// written before the user budgets, so a new maximum applies to them. Money
+// shows to 2 decimals and every amount input carries a $ prefix. Users
+// read as a table with this month's spend against their budget.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiPut } from "../lib/api";
-import { formatMoney } from "../lib/format";
+import { formatMoneyCents } from "../lib/format";
 import {
-  budgetKnobsChanged,
+  budgetKnobInputs,
+  budgetSpendRatio,
   knobToInput,
-  parseBudgetInput,
+  planBudgetSave,
   type AdminBudgetsPayload,
+  type BudgetKnobInputs,
   type CostBudgetStatus,
   type PlatformBudgetPutResponse,
 } from "../lib/costs";
@@ -34,219 +42,272 @@ function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
 
-// ---------------------------------------------------------------------------
-// Platform knobs
-// ---------------------------------------------------------------------------
+function initialUserInputs(payload: AdminBudgetsPayload): Record<string, string> {
+  return Object.fromEntries(payload.users.map((u) => [u.user_id, knobToInput(u.monthly_budget_usd)]));
+}
 
-export function PlatformBudgetForm({
+// MoneyInput: an amount field with a $ prefix, aligned in its column.
+function MoneyInput({
+  id,
+  label,
+  value,
+  placeholder,
+  error,
+  onChange,
+}: {
+  readonly id: string;
+  readonly label: string;
+  readonly value: string;
+  readonly placeholder?: string;
+  readonly error?: string;
+  readonly onChange: (value: string) => void;
+}) {
+  return (
+    <span className={error ? "money-input is-invalid" : "money-input"}>
+      <span className="money-input-prefix" aria-hidden="true">
+        $
+      </span>
+      <input
+        id={id}
+        type="text"
+        inputMode="decimal"
+        aria-label={label}
+        aria-invalid={error ? true : undefined}
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </span>
+  );
+}
+
+const KNOBS: { key: keyof BudgetKnobInputs; label: string; placeholder: string; hint: string }[] = [
+  {
+    key: "defaultMonthly",
+    label: "Default monthly budget",
+    placeholder: "No default",
+    hint: "For users without their own budget.",
+  },
+  {
+    key: "max",
+    label: "Maximum per user",
+    placeholder: "No maximum",
+    hint: "Lowering it brings higher user budgets down to it.",
+  },
+  {
+    key: "platformLimit",
+    label: "Platform monthly limit",
+    placeholder: "No limit",
+    hint: "Stops new turns platform-wide once reached.",
+  },
+];
+
+function PlatformLimits({
   payload,
-  token,
-  onSaved,
+  knobs,
+  errors,
+  onChange,
 }: {
   readonly payload: AdminBudgetsPayload;
-  readonly token: string;
-  readonly onSaved: (resp: PlatformBudgetPutResponse) => void;
+  readonly knobs: BudgetKnobInputs;
+  readonly errors: Record<string, string>;
+  readonly onChange: (knobs: BudgetKnobInputs) => void;
 }) {
-  const [defaultMonthly, setDefaultMonthly] = useState(knobToInput(payload.platform.default_monthly_usd));
-  const [max, setMax] = useState(knobToInput(payload.platform.max_usd));
-  const [platformLimit, setPlatformLimit] = useState(knobToInput(payload.platform.platform_monthly_limit_usd));
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [saving, setSaving] = useState(false);
-
-  const save = async () => {
-    const parsed = {
-      defaultMonthly: parseBudgetInput(defaultMonthly),
-      max: parseBudgetInput(max),
-      platformLimit: parseBudgetInput(platformLimit),
-    };
-    for (const res of [parsed.defaultMonthly, parsed.max, parsed.platformLimit]) {
-      if (res.kind === "error") {
-        setError(`Invalid value: ${res.message}`);
-        return;
-      }
-    }
-    const body = budgetKnobsChanged(payload.platform, parsed);
-    if (Object.keys(body).length === 0) {
-      setNotice("Nothing to save — no knob changed.");
-      return;
-    }
-    setSaving(true);
-    setError("");
-    setNotice("");
-    try {
-      const resp = await apiPut<PlatformBudgetPutResponse>("/admin/budgets/platform", token, body);
-      const clamped = resp.clamped_user_budgets ?? 0;
-      const clampedNoun = clamped === 1 ? "budget was" : "budgets were";
-      setNotice(
-        clamped > 0 ? `Saved. ${clamped} user ${clampedNoun} clamped down to the new max.` : "Saved.",
-      );
-      onSaved(resp);
-    } catch (err) {
-      setError(errorMessage(err, "Failed to save platform budgets"));
-    } finally {
-      setSaving(false);
-    }
-  };
-
   return (
-    <section className="card" aria-label="Platform budget settings">
-      <h2 className="section-title">Platform budgets</h2>
-      <div className="field-row">
-        <label className="field">
-          <span>Default monthly budget (USD)</span>
-          <input
-            className="form-control"
-            type="text"
-            inputMode="decimal"
-            placeholder="empty = no default"
-            value={defaultMonthly}
-            onChange={(e) => setDefaultMonthly(e.target.value)}
-          />
-          <span className="field-hint">Applied to users with no individual budget.</span>
-        </label>
-        <label className="field">
-          <span>Global maximum budget (USD)</span>
-          <input
-            className="form-control"
-            type="text"
-            inputMode="decimal"
-            placeholder="empty = no cap"
-            value={max}
-            onChange={(e) => setMax(e.target.value)}
-          />
-          <span className="field-hint">Lowering this clamps every user budget above the new max.</span>
-        </label>
-        <label className="field">
-          <span>Platform-wide monthly limit (USD)</span>
-          <input
-            className="form-control"
-            type="text"
-            inputMode="decimal"
-            placeholder="empty = no limit"
-            value={platformLimit}
-            onChange={(e) => setPlatformLimit(e.target.value)}
-          />
-          <span className="field-hint">Optional hard cap for the whole platform; clear for unlimited.</span>
-        </label>
+    <section className="settings-section" aria-labelledby="budget-platform-title">
+      <header className="settings-section-head">
+        <div>
+          <h2 id="budget-platform-title">Platform limits</h2>
+          <p>Spent this month across the platform: {formatMoneyCents(payload.platform.platform_mtd_cost)}</p>
+        </div>
+      </header>
+      <div className="settings-card">
+        <div className="settings-grid cols-3">
+          {KNOBS.map((knob) => (
+            <label key={knob.key} className="field" htmlFor={`budget-${knob.key}`}>
+              <span>{knob.label}</span>
+              <MoneyInput
+                id={`budget-${knob.key}`}
+                label={knob.label}
+                value={knobs[knob.key]}
+                placeholder={knob.placeholder}
+                error={errors[knob.key]}
+                onChange={(value) => onChange({ ...knobs, [knob.key]: value })}
+              />
+              {errors[knob.key] ? (
+                <span className="field-error">{errors[knob.key]}</span>
+              ) : (
+                <span className="field-hint">{knob.hint}</span>
+              )}
+            </label>
+          ))}
+        </div>
         {payload.platform.platform_overrun_usd != null ? (
-          <div className="notice error" role="alert">
-            Platform is over its monthly limit by{" "}
-            {formatMoney(payload.platform.platform_overrun_usd)} — new turns are
-            blocked platform-wide until the limit is raised or the period resets.
+          <div className="notice error" role="alert" style={{ margin: "var(--space-4)" }}>
+            The platform is over its monthly limit by {formatMoneyCents(payload.platform.platform_overrun_usd)}. New
+            turns are blocked platform-wide until the limit is raised or the month ends.
           </div>
         ) : null}
       </div>
-      <div style={{ display: "flex", gap: "var(--space-3)", alignItems: "center", marginTop: "var(--space-2)" }}>
-        <button type="button" className="btn btn-primary" onClick={save} disabled={saving}>
-          {saving ? "Saving…" : "Save platform budgets"}
-        </button>
-        {notice ? <span className="field-hint">{notice}</span> : null}
-      </div>
-      {error ? <div className="notice error">{error}</div> : null}
     </section>
   );
 }
 
-// ---------------------------------------------------------------------------
-// Per-user editor row
-// ---------------------------------------------------------------------------
-
-function UserBudgetRow({
-  user,
-  maxUsd,
-  token,
-  onSaved,
-}: {
-  readonly user: CostBudgetStatus;
-  readonly maxUsd: number | null;
-  readonly token: string;
-  readonly onSaved: (userId: string, budget: number) => void;
-}) {
-  const [value, setValue] = useState(knobToInput(user.monthly_budget_usd));
-  const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const dirty = value !== knobToInput(user.monthly_budget_usd);
-
-  const save = async () => {
-    const parsed = parseBudgetInput(value);
-    if (parsed.kind !== "value") {
-      setError(parsed.kind === "clear" ? "A per-user budget must be a number (set the platform default for “no limit”)." : parsed.message);
-      return;
-    }
-    if (maxUsd != null && parsed.value > maxUsd) {
-      setError(`Exceeds the platform max (${formatMoney(maxUsd)}). Lower the max first — it clamps budgets instead.`);
-      return;
-    }
-    setSaving(true);
-    setError("");
-    try {
-      await apiPut(`/admin/budgets/users/${encodeURIComponent(user.user_id)}`, token, {
-        monthly_budget_usd: parsed.value,
-      });
-      onSaved(user.user_id, parsed.value);
-    } catch (err) {
-      setError(errorMessage(err, "Failed to save budget"));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const overClass = user.over_budget ? "chip chip-over-budget" : undefined;
+// SpendBar: the drawn bar is decoration; a visually hidden native <meter>
+// carries the value for assistive tech (budgetSpendRatio caps it at 100%).
+function SpendBar({ percent, level, label }: { readonly percent: number; readonly level: string; readonly label: string }) {
   return (
-    <div className="entity-row budget-user-row">
-      <div className="budget-user-id">
-        <span className="entity-title">{userLabel(user)}</span>
-        {user.name && user.email ? <span className="entity-meta">{user.email}</span> : null}
+    <>
+      <span className={`budget-spend-bar is-${level}`} aria-hidden="true">
+        <span style={{ width: `${percent}%` }} />
+      </span>
+      <meter className="sr-only" aria-label={label} min={0} max={100} value={percent} />
+    </>
+  );
+}
+
+function SpendCell({ user }: { readonly user: CostBudgetStatus }) {
+  const ratio = budgetSpendRatio(user);
+  let level = "ok";
+  if (user.over_budget) level = "over";
+  else if (ratio != null && ratio >= 0.8) level = "warn";
+  let note = "No budget";
+  if (user.over_budget) {
+    note = `Over by ${formatMoneyCents(user.overrun_usd ?? user.mtd_cost - (user.monthly_budget_usd ?? 0))}`;
+  } else if (user.remaining_usd != null) {
+    note = `${formatMoneyCents(user.remaining_usd)} left`;
+  }
+  return (
+    <div className="budget-spend">
+      <div className="budget-spend-figures">
+        <span className="mono">{formatMoneyCents(user.mtd_cost)}</span>
+        <span className={user.over_budget ? "budget-spend-note is-over" : "budget-spend-note"}>{note}</span>
       </div>
-      <div className="budget-user-spend">
-        <span className="entity-meta">MTD spend</span>
-        <strong>{formatMoney(user.mtd_cost)}</strong>
-      </div>
-      <div className="budget-user-state">
-        {user.remaining_usd != null ? (
-          <span className={overClass ?? "entity-meta"}>
-            {user.over_budget
-              ? `Over by ${formatMoney(user.overrun_usd ?? user.mtd_cost - (user.monthly_budget_usd ?? 0))}`
-              : `${formatMoney(user.remaining_usd)} left`}
-          </span>
-        ) : (
-          <span className="entity-meta">No limit</span>
-        )}
-      </div>
-      <div className="budget-user-edit">
-        <input
-          className="form-control"
-          type="text"
-          inputMode="decimal"
-          aria-label={`Monthly budget for ${userLabel(user)}`}
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-        />
-        <button type="button" className="btn btn-sm btn-primary" onClick={save} disabled={!dirty || saving}>
-          {saving ? "Saving…" : "Set"}
-        </button>
-      </div>
-      {error ? <div className="notice error budget-user-error">{error}</div> : null}
+      {ratio == null ? null : <SpendBar percent={Math.round(ratio * 100)} level={level} label={`Spend for ${userLabel(user)}`} />}
     </div>
   );
 }
 
-// ---------------------------------------------------------------------------
-// Panel
-// ---------------------------------------------------------------------------
+function UserBudgets({
+  users,
+  values,
+  errors,
+  onChange,
+}: {
+  readonly users: CostBudgetStatus[];
+  readonly values: Record<string, string>;
+  readonly errors: Record<string, string>;
+  readonly onChange: (userId: string, value: string) => void;
+}) {
+  return (
+    <section className="settings-section" aria-labelledby="budget-users-title">
+      <header className="settings-section-head">
+        <div>
+          <h2 id="budget-users-title">User budgets</h2>
+          <p>Each user&apos;s monthly budget and what they have spent this month.</p>
+        </div>
+      </header>
+      <div className="settings-card">
+        <table className="data-table budget-table">
+          <thead>
+            <tr>
+              <th>User</th>
+              <th>Spent this month</th>
+              <th className="budget-col-input">Monthly budget</th>
+            </tr>
+          </thead>
+          <tbody>
+            {users.map((u) => {
+              const error = errors[`user:${u.user_id}`];
+              return (
+                <tr key={u.user_id}>
+                  <td>
+                    <span className="entity-title">{userLabel(u)}</span>
+                    {u.name && u.email ? <span className="entity-meta budget-user-email">{u.email}</span> : null}
+                  </td>
+                  <td>
+                    <SpendCell user={u} />
+                  </td>
+                  <td className="budget-col-input">
+                    <MoneyInput
+                      id={`budget-user-${u.user_id}`}
+                      label={`Monthly budget for ${userLabel(u)}`}
+                      value={values[u.user_id] ?? ""}
+                      placeholder="Default"
+                      error={error}
+                      onChange={(value) => onChange(u.user_id, value)}
+                    />
+                    {error ? <span className="field-error">{error}</span> : null}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+// saveBudgets performs the planned writes: platform first, then users.
+// Returns the number of writes that succeeded and the per-field failures.
+async function saveBudgets(
+  token: string,
+  plan: ReturnType<typeof planBudgetSave>,
+): Promise<{ saved: number; clamped: number; failures: Record<string, string> }> {
+  const failures: Record<string, string> = {};
+  let saved = 0;
+  let clamped = 0;
+  if (Object.keys(plan.platformBody).length > 0) {
+    try {
+      const resp = await apiPut<PlatformBudgetPutResponse>("/admin/budgets/platform", token, plan.platformBody);
+      clamped = resp.clamped_user_budgets ?? 0;
+      saved++;
+    } catch (err) {
+      // Users are checked against the new max: without it, stop here.
+      failures.platform = errorMessage(err, "Could not save the platform limits.");
+      return { saved, clamped, failures };
+    }
+  }
+  for (const update of plan.userUpdates) {
+    try {
+      await apiPut(`/admin/budgets/users/${encodeURIComponent(update.userId)}`, token, {
+        monthly_budget_usd: update.value,
+      });
+      saved++;
+    } catch (err) {
+      failures[`user:${update.userId}`] = errorMessage(err, "Could not save this budget.");
+    }
+  }
+  return { saved, clamped, failures };
+}
+
+function savedNote(saved: number, clamped: number): string {
+  const changes = saved === 1 ? "1 change" : `${saved} changes`;
+  if (clamped === 0) return `Saved ${changes}.`;
+  const users = clamped === 1 ? "1 user budget was" : `${clamped} user budgets were`;
+  return `Saved ${changes}. ${users} brought down to the new maximum.`;
+}
 
 export function AdminBudgetPanel({ token }: { readonly token: string }) {
   const [data, setData] = useState<AdminBudgetsPayload | null>(null);
-  const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [knobs, setKnobs] = useState<BudgetKnobInputs>({ defaultMonthly: "", max: "", platformLimit: "" });
+  const [userValues, setUserValues] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+  const [note, setNote] = useState("");
 
   const load = useCallback(async () => {
     try {
-      setData(await apiGet<AdminBudgetsPayload>("/admin/budgets", token));
-      setError("");
+      const payload = await apiGet<AdminBudgetsPayload>("/admin/budgets", token);
+      setData(payload);
+      setKnobs(budgetKnobInputs(payload.platform));
+      setUserValues(initialUserInputs(payload));
+      setLoadError("");
     } catch (err) {
-      setError(errorMessage(err, "Failed to load budgets"));
+      setLoadError(errorMessage(err, "Failed to load budgets"));
     } finally {
       setLoading(false);
     }
@@ -258,38 +319,98 @@ export function AdminBudgetPanel({ token }: { readonly token: string }) {
     load().catch(() => undefined);
   }, [token, load]);
 
-  const refreshAfterPlatformSave = useCallback(() => {
-    load().catch(() => undefined);
-  }, [load]);
-
-  const refreshAfterUserSave = useCallback(() => {
-    load().catch(() => undefined);
-  }, [load]);
+  const plan = useMemo(() => (data ? planBudgetSave(data, knobs, userValues) : null), [data, knobs, userValues]);
+  const dirty = useMemo(() => {
+    if (!data) return false;
+    const original = budgetKnobInputs(data.platform);
+    const knobsChanged = (Object.keys(original) as (keyof BudgetKnobInputs)[]).some((k) => original[k] !== knobs[k]);
+    const usersChanged = data.users.some((u) => (userValues[u.user_id] ?? "") !== knobToInput(u.monthly_budget_usd));
+    return knobsChanged || usersChanged;
+  }, [data, knobs, userValues]);
 
   if (loading && !data) {
     return <div className="entity-meta">Loading budgets…</div>;
   }
-  if (!data) {
-    return <div className="notice error">{error || "Budgets unavailable"}</div>;
+  if (!data || !plan) {
+    return <div className="notice error">{loadError || "Budgets unavailable"}</div>;
   }
 
+  const edit = () => {
+    setNote("");
+    setErrors({});
+  };
+
+  const save = async () => {
+    if (Object.keys(plan.errors).length > 0) {
+      setErrors(plan.errors);
+      setNote("");
+      return;
+    }
+    setSaving(true);
+    const result = await saveBudgets(token, plan);
+    setSaving(false);
+    setErrors(result.failures);
+    if (Object.keys(result.failures).length === 0) {
+      setNote(savedNote(result.saved, result.clamped));
+      await load();
+      return;
+    }
+    setNote("");
+    if (result.saved > 0) {
+      // Reload the saved rows but keep the failed inputs as typed.
+      const typed = userValues;
+      await load();
+      setUserValues((fresh) => {
+        const next = { ...fresh };
+        for (const key of Object.keys(result.failures)) {
+          if (key.startsWith("user:")) next[key.slice(5)] = typed[key.slice(5)] ?? "";
+        }
+        return next;
+      });
+    }
+  };
+
+  const failedCount = Object.keys(errors).length;
+  let state = note || "All changes saved";
+  if (failedCount > 0) state = failedCount === 1 ? "1 field needs attention" : `${failedCount} fields need attention`;
+  else if (dirty) state = "Unsaved changes";
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-4)" }}>
-      {error ? <div className="notice error">{error}</div> : null}
-      <PlatformBudgetForm payload={data} token={token} onSaved={refreshAfterPlatformSave} />
-      <section aria-label="User budgets">
-        <h2 className="section-title">
-          User budgets{" "}
-          <span className="entity-meta">
-            (platform MTD: {formatMoney(data.platform.platform_mtd_cost)})
-          </span>
-        </h2>
-        <div className="entity-list">
-          {data.users.map((u) => (
-            <UserBudgetRow key={u.user_id} user={u} maxUsd={data.platform.max_usd} token={token} onSaved={refreshAfterUserSave} />
-          ))}
-        </div>
-      </section>
+    <div className="budget-panel">
+      {loadError ? <div className="notice error">{loadError}</div> : null}
+      {errors.platform ? <div className="notice error">{errors.platform}</div> : null}
+      <PlatformLimits
+        payload={data}
+        knobs={knobs}
+        errors={errors}
+        onChange={(next) => {
+          setKnobs(next);
+          edit();
+        }}
+      />
+      <UserBudgets
+        users={data.users}
+        values={userValues}
+        errors={errors}
+        onChange={(userId, value) => {
+          setUserValues((prev) => ({ ...prev, [userId]: value }));
+          edit();
+        }}
+      />
+      <div className={dirty ? "config-save-bar is-dirty" : "config-save-bar"}>
+        <output className="config-save-state">{state}</output>
+        <button
+          type="button"
+          className="btn btn-primary"
+          style={{ marginLeft: "auto" }}
+          disabled={!dirty || saving}
+          onClick={() => {
+            save().catch(() => undefined);
+          }}
+        >
+          {saving ? "Saving…" : "Save budgets"}
+        </button>
+      </div>
     </div>
   );
 }

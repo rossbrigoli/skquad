@@ -1,6 +1,6 @@
 """Unit tests for scripts/sonar-severity-gate.py (S-189, test-only).
 
-All HTTP is mocked — no real SonarQube/Kanbunny traffic, no sleeps.
+All HTTP is mocked — no real SonarQube/task-board traffic, no sleeps.
 """
 
 import sys

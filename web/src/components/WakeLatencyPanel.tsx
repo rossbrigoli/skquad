@@ -17,6 +17,23 @@ import {
   type WakeLatencyResponse,
 } from "../lib/wakeLatency";
 
+// What the panel shows instead of the list: loading, no access, or no data.
+function WakePlaceholder({ loading, failed }: { readonly loading: boolean; readonly failed: boolean }) {
+  if (loading || failed) {
+    return (
+      <p className="entity-meta" style={{ margin: 0 }}>
+        {loading ? "Loading…" : "Wake latency unavailable — owner and platform admins only."}
+      </p>
+    );
+  }
+  return (
+    <EmptyState
+      title="No wakes recorded yet"
+      hint="Wake samples appear here after an agent container starts for a task or chat turn."
+    />
+  );
+}
+
 export function WakeLatencyPanel({
   squadId,
   agentName,
@@ -42,19 +59,8 @@ export function WakeLatencyPanel({
           Refresh
         </button>
       </div>
-      {wake.loading ? (
-        <p className="entity-meta" style={{ margin: 0 }}>
-          Loading…
-        </p>
-      ) : wake.error ? (
-        <p className="entity-meta" style={{ margin: 0 }}>
-          Wake latency unavailable — owner and platform admins only.
-        </p>
-      ) : rows.length === 0 ? (
-        <EmptyState
-          title="No wakes recorded yet"
-          hint="Wake samples appear here after an agent container starts for a task or chat turn."
-        />
+      {wake.loading || Boolean(wake.error) || rows.length === 0 ? (
+        <WakePlaceholder loading={wake.loading} failed={Boolean(wake.error)} />
       ) : (
         <>
           <div className="entity-list">

@@ -19,6 +19,7 @@
 import { useState } from "react";
 import { apiPost, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { orText, plural } from "../lib/format";
 import { useApi } from "../lib/useApi";
 import {
   buildMemoryListPath,
@@ -62,6 +63,23 @@ function MemoryEntryRow({ entry }: { readonly entry: AgentMemoryEntry }) {
   );
 }
 
+// The import outcome: an alert when it failed, a polite status otherwise.
+function ImportMessage({ message, isError }: { readonly message: string; readonly isError: boolean }) {
+  if (!message) return null;
+  if (isError) {
+    return (
+      <p className="memory-message error" role="alert">
+        {message}
+      </p>
+    );
+  }
+  return (
+    <p className="memory-message">
+      <output>{message}</output>
+    </p>
+  );
+}
+
 export function AgentMemoryPanel({ agentId }: { readonly agentId: string }) {
   const { token, mode } = useAuth();
   const list = useApi<MemoryListResponse>(buildMemoryListPath(agentId));
@@ -79,7 +97,7 @@ export function AgentMemoryPanel({ agentId }: { readonly agentId: string }) {
     : splitMemoryText(draft).map((content) => ({ content, tags: ["migrated"] }));
 
   const validationError = validateImportBatch(effectiveItems);
-  const batchId = makeBatchId(sourceName || "manual");
+  const batchId = makeBatchId(orText(sourceName, "manual"));
 
   async function onFile(file: File) {
     setIsError(false);
@@ -94,7 +112,7 @@ export function AgentMemoryPanel({ agentId }: { readonly agentId: string }) {
       setItems(parsed.items);
       setSourceName(file.name.replace(/\.[a-z0-9]+$/i, ""));
       setDraft("");
-      setMessage(`Loaded ${parsed.items.length} item${parsed.items.length === 1 ? "" : "s"} from ${file.name}.`);
+      setMessage(`Loaded ${plural(parsed.items.length, "item")} from ${file.name}.`);
     } catch {
       setIsError(true);
       setMessage(`Could not read ${file.name}.`);
@@ -142,7 +160,7 @@ export function AgentMemoryPanel({ agentId }: { readonly agentId: string }) {
             aria-label="Memory entries to import"
             rows={6}
             value={draft}
-            placeholder={"Ross prefers Adelaide timezones\n\nProject deploys via ArgoCD, never kubectl apply"}
+            placeholder={"The user prefers UTC timestamps\n\nProject deploys via ArgoCD, never kubectl apply"}
             onChange={(e) => {
               setDraft(e.target.value);
               setItems([]);
@@ -150,7 +168,7 @@ export function AgentMemoryPanel({ agentId }: { readonly agentId: string }) {
             }}
           />
           <label className="btn btn-sm memory-import-file">
-            Upload file
+            {"Upload file"}
             <input
               type="file"
               accept=".txt,.md,.json,text/plain,application/json"
@@ -168,17 +186,13 @@ export function AgentMemoryPanel({ agentId }: { readonly agentId: string }) {
             disabled={busy || validationError !== ""}
             onClick={() => void importBatch()}
           >
-            {busy ? "Importing…" : `Import ${effectiveItems.length} item${effectiveItems.length === 1 ? "" : "s"}`}
+            {busy ? "Importing…" : `Import ${plural(effectiveItems.length, "item")}`}
           </button>
         </div>
         {validationError !== "" && items.length === 0 && draft.trim() !== "" ? (
           <p className="field-hint memory-import-hint">{validationError}</p>
         ) : null}
-        {message ? (
-          <p className={isError ? "memory-message error" : "memory-message"} role={isError ? "alert" : "status"}>
-            {message}
-          </p>
-        ) : null}
+        <ImportMessage message={message} isError={isError} />
       </section>
 
       <section className="memory-section" aria-label="Stored memory">

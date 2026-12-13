@@ -18,13 +18,12 @@ import { apiPost } from "../../../lib/api";
 import { formatCost, formatRelativeTime, leaseState } from "../../../lib/format";
 import { workInFlight } from "../../../lib/squadStats";
 import type { AIModel } from "../../../lib/aimodels";
-import type { Agent, BoardPayload, MeteringSummary, Squad, AuditEntry } from "../../../lib/api";
+import type { Agent, BoardPayload, MeteringSummary, AuditEntry } from "../../../lib/api";
 
 export default function SquadCockpitPage() {
   const params = useParams<{ id: string }>();
   const squadId = String(params?.id ?? "");
   const { token } = useAuth();
-  const squads = useApi<Squad[]>("/squads");
   // S-211: the new-agent dialog now lives on Overview (the Agents tab is gone).
   const [creating, setCreating] = useState(false);
   const myModels = useApi<AIModel[]>("/models/me", 60000);
@@ -33,7 +32,6 @@ export default function SquadCockpitPage() {
   const metering = useApi<MeteringSummary>(`/squads/${squadId}/metering`, 30000);
   const audit = useApi<AuditEntry[]>(`/squads/${squadId}/audit?limit=15`, 30000);
 
-  const squad = (squads.data || []).find((item) => item.id === squadId);
   const agentItems = agents.data || [];
   const tasks = board.data?.tasks || [];
   const running = tasks.filter((task) => leaseState(task) === "running");
@@ -65,15 +63,7 @@ export default function SquadCockpitPage() {
   return (
     <AuthGate>
       <AppShell>
-        <div className="section-head">
-          <h1 className="page-title" style={{ margin: 0 }}>
-            {squad?.name ?? "Squad"}
-          </h1>
-          {/* S-243: the Delete button moved out of the header into the
-              "Danger zone" section at the bottom of the page, matching
-              the agent page's S-178 pattern. */}
-        </div>
-
+        {/* S-416: the squad header (name, tabs) comes from AppShell. */}
         <div className="metric-grid">
           <MetricTile
             label="Agents"

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/rossbrigoli/skquad/control-plane/internal/egresspolicy"
 	"github.com/rossbrigoli/skquad/control-plane/internal/metrics"
 	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
 )
@@ -133,6 +134,55 @@ func workspaceSecretForGrant(ctx context.Context, reader workspaceGrantReader, a
 	return &domain.WorkspaceSecret{ResourceID: res.ID, SecretName: secretName}, nil
 }
 
+// deriveHasBrowser reports whether the agent holds a grant on an active mcp
+// resource whose endpoint_config selects the browser driver (S-375,
+// docs/browser-per-agent.md). A grant pointing at a missing resource is
+// skipped like a stale workspace grant; any other read error fails the
+// CR sync so a transient store error cannot delete the agent's browser
+// pod.
+func deriveHasBrowser(ctx context.Context, reader workspaceGrantReader, agentID string) (bool, error) {
+	perms, err := reader.ListAgentPermissions(ctx, agentID)
+	if err != nil {
+		return false, fmt.Errorf("derive browser: list grants: %w", err)
+	}
+	for _, perm := range perms {
+		if perm.ResourceType != domain.ResMCP {
+			continue
+		}
+		res, err := reader.GetResource(ctx, domain.ResMCP, perm.ResourceID)
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				continue
+			}
+			return false, fmt.Errorf("derive browser: resource %s: %w", perm.ResourceID, err)
+		}
+		if res.Status == domain.ResourceActive && egresspolicy.IsBrowserConfig(res.EndpointConfig) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// deriveBrowserPod reports whether the agent's CR asks for a browser pod:
+// per-agent mode is on and the agent has a browser. The mode is read from
+// platform_settings at apply time, never from this replica's env, so every
+// replica writes the same answer during a CP rollout that flips the flag
+// (S-375 review). A failed read retries the event rather than flip the pod.
+func deriveBrowserPod(ctx context.Context, store storage.KubernetesOutboxStore, reader workspaceGrantReader, agentID string) (bool, error) {
+	settings, ok := store.(platformSettingReader)
+	if !ok {
+		return false, nil
+	}
+	raw, found, err := settings.GetPlatformSetting(ctx, domain.PlatformSettingBrowserPerAgentApplied)
+	if err != nil {
+		return false, fmt.Errorf("derive browser: read mode: %w", err)
+	}
+	if !found || strings.TrimSpace(raw) != "true" {
+		return false, nil
+	}
+	return deriveHasBrowser(ctx, reader, agentID)
+}
+
 // aiModelResolver resolves bound AI Model ids to their registry rows.
 // Both the memory and Postgres stores satisfy this; the outbox worker uses
 // it to derive the gateway-routable model names for the Agent CR (WP5).
@@ -224,7 +274,9 @@ func applyOutboxEvent(ctx context.Context, store storage.KubernetesOutboxStore, 
 		if payload.Squad == nil {
 			return fmt.Errorf("outbox event %s missing squad payload", event.ID)
 		}
-		return writer.UpsertSquad(ctx, payload.Squad)
+		return applyUpsertGuarded(ctx, store, domain.KubernetesAggregateSquad, payload.Squad.ID,
+			func() error { return writer.UpsertSquad(ctx, payload.Squad) },
+			func() error { return writer.DeleteSquad(ctx, payload.Squad) })
 	case domain.KubernetesOpDeleteSquad:
 		if payload.Squad == nil {
 			return fmt.Errorf("outbox event %s missing squad payload", event.ID)
@@ -234,7 +286,9 @@ func applyOutboxEvent(ctx context.Context, store storage.KubernetesOutboxStore, 
 		if payload.Agent == nil {
 			return fmt.Errorf("outbox event %s missing agent payload", event.ID)
 		}
-		return upsertAgentFromOutbox(ctx, store, writer, &payload)
+		return applyUpsertGuarded(ctx, store, domain.KubernetesAggregateAgent, payload.Agent.ID,
+			func() error { return upsertAgentFromOutbox(ctx, store, writer, &payload) },
+			func() error { return writer.DeleteAgent(ctx, payload.Agent) })
 	case domain.KubernetesOpDeleteAgent:
 		if payload.Agent == nil {
 			return fmt.Errorf("outbox event %s missing agent payload", event.ID)
@@ -245,16 +299,117 @@ func applyOutboxEvent(ctx context.Context, store storage.KubernetesOutboxStore, 
 	}
 }
 
+// aggregateLiveness reports whether a squad or agent row still exists.
+// Both the memory and Postgres stores satisfy it.
+type aggregateLiveness interface {
+	GetSquad(ctx context.Context, id string) (*domain.Squad, error)
+	GetAgent(ctx context.Context, id string) (*domain.Agent, error)
+}
+
+// aggregateGone reports whether the squad or agent row is gone. Only
+// storage.ErrNotFound counts as gone: any other error is returned so the
+// event is retried, never turned into a delete. A store without lookups
+// (none today) is treated as live, which is the old behaviour.
+func aggregateGone(ctx context.Context, store storage.KubernetesOutboxStore, aggregate, id string) (bool, error) {
+	live, ok := store.(aggregateLiveness)
+	if !ok {
+		return false, nil
+	}
+	var err error
+	switch aggregate {
+	case domain.KubernetesAggregateSquad:
+		_, err = live.GetSquad(ctx, id)
+	case domain.KubernetesAggregateAgent:
+		_, err = live.GetAgent(ctx, id)
+	default:
+		return false, fmt.Errorf("unknown outbox aggregate %q", aggregate)
+	}
+	if err == nil {
+		return false, nil
+	}
+	if errors.Is(err, storage.ErrNotFound) {
+		return true, nil
+	}
+	return false, fmt.Errorf("check %s %s still exists: %w", aggregate, id, err)
+}
+
+// applyUpsertGuarded applies an upsert only while its row exists (S-377).
+//
+// Squad and agent ids are never reused, so an upsert for a row that is
+// gone is stale: it was enqueued before (or raced) the delete. Applying it
+// would server-side-apply the CR back into existence after its delete ran
+// and leave an orphan the operator reconciles forever. So:
+//   - before the write: row gone → apply the delete instead;
+//   - after the write: row gone → the delete committed while we wrote,
+//     and its delete_* event may already have run, so delete again.
+//
+// The second check closes the race without locks: if the delete commits
+// after it, its delete_* event was committed after our write landed and
+// the worker applies it later. Deletes treat a missing CR as success.
+//
+// Any error after the first check is returned so the event is retried.
+// If a delete coalesced this event while it was in flight, the store
+// still revives it on failure (MarkKubernetesOutboxFailed), because the
+// aggregate has a delete event; the retry's first check then applies the
+// delete.
+func applyUpsertGuarded(ctx context.Context, store storage.KubernetesOutboxStore, aggregate, id string, upsert, del func() error) error {
+	gone, err := aggregateGone(ctx, store, aggregate, id)
+	if err != nil {
+		return err
+	}
+	if !gone {
+		upsertErr := upsert()
+		// Check again even when the write failed: a write can land and
+		// still report an error (e.g. a timeout after the apiserver
+		// committed it).
+		gone, err = aggregateGone(ctx, store, aggregate, id)
+		if err != nil {
+			if upsertErr != nil {
+				return upsertErr
+			}
+			return err
+		}
+		if !gone {
+			return upsertErr
+		}
+	}
+	slog.Warn("outbox upsert for a deleted aggregate; applying delete instead",
+		"aggregate", aggregate, "id", id)
+	metrics.OutboxStaleUpsertsConverted.WithLabelValues(aggregate).Inc()
+	return del()
+}
+
 // upsertAgentFromOutbox enriches the agent payload with workspace grant
 // secrets and bound model names before writing the CR. Extracted from
 // applyOutboxEvent for cognitive complexity (S-126 / S3776).
 func upsertAgentFromOutbox(ctx context.Context, store storage.KubernetesOutboxStore, writer outboxWriter, payload *domain.KubernetesOutboxPayload) error {
+	// S-375: write the live agent row, not the enqueue-time snapshot. A
+	// fan-out (grant, resource or mode change) that read the agent before
+	// a newer status change committed would otherwise supersede that
+	// event with stale state (desiredActive=false mid-turn). A row deleted
+	// meanwhile keeps the snapshot: applyUpsertGuarded turns it into a
+	// delete.
+	if live, ok := store.(aggregateLiveness); ok {
+		current, err := live.GetAgent(ctx, payload.Agent.ID)
+		switch {
+		case err == nil:
+			payload.Agent = current
+		case errors.Is(err, storage.ErrNotFound):
+		default:
+			return fmt.Errorf("read live agent %s: %w", payload.Agent.ID, err)
+		}
+	}
 	if reader, ok := store.(workspaceGrantReader); ok {
 		secrets, err := deriveWorkspaceSecrets(ctx, reader, payload.Agent)
 		if err != nil {
 			return err
 		}
 		payload.Agent.WorkspaceSecrets = secrets
+		browserPod, err := deriveBrowserPod(ctx, store, reader, payload.Agent.ID)
+		if err != nil {
+			return err
+		}
+		payload.Agent.BrowserPod = browserPod
 	}
 	if resolver, ok := store.(aiModelResolver); ok {
 		deriveBindingModelNames(ctx, resolver, payload.Agent)

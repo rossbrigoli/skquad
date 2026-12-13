@@ -17,8 +17,12 @@ import (
 // AuthMode selects how the API authenticates human users.
 type AuthMode string
 
+// SKQUAD_AUTH_MODE has no default (S-361): an unset or unknown value is a
+// config error and the API server refuses to start.
 const (
-	// AuthDev disables authN and uses a fixed admin principal. Development only.
+	// AuthDev disables authN and uses a fixed platform-admin principal.
+	// Development only: by default it serves only loopback callers (see
+	// DevAuthAllowRemote) and never callers that present agent credentials.
 	AuthDev AuthMode = "dev"
 	// AuthOIDC validates Bearer JWTs against the configured OIDC issuer.
 	AuthOIDC AuthMode = "oidc"
@@ -28,6 +32,12 @@ const (
 type Config struct {
 	// HTTP
 	Addr string // listen address, e.g. ":8080"
+	// InternalAddr / MetricsAddr are the S-359 (ADR-0021 release N)
+	// second and third listeners: the internal API for workload callers
+	// (projected ServiceAccount token + TokenReview) and the Prometheus
+	// scrape endpoint. See internal_api.go.
+	InternalAddr string // SKQUAD_INTERNAL_ADDR, default ":8081"
+	MetricsAddr  string // SKQUAD_METRICS_ADDR, default ":9091"
 
 	// AuthN
 	AuthMode  AuthMode
@@ -52,6 +62,10 @@ type Config struct {
 	BreakGlassWindow       time.Duration // SKQUAD_BREAKGLASS_WINDOW (default 15m)
 	DevEmail               string        // fixed principal email (AuthMode=dev)
 	DevName                string        // fixed principal name (AuthMode=dev)
+	// DevAuthAllowRemote (S-361) lets AuthMode=dev serve the dev principal to
+	// non-loopback callers. Default false: dev mode answers only requests
+	// whose TCP peer is 127.0.0.0/8 or ::1. SKQUAD_DEV_AUTH_ALLOW_REMOTE.
+	DevAuthAllowRemote bool
 
 	// Storage
 	DatabaseURL string // Postgres DSN
@@ -67,6 +81,12 @@ type Config struct {
 	AgentImage      string // image written into Agent CR specs
 	ControlPlaneURL string // URL written into Agent CR specs for runtime callbacks
 	LLMGatewayURL   string // URL written into Agent CR specs for LLM gateway calls
+	// BrowserPerAgent (S-375, docs/browser-per-agent.md): when true the
+	// CR writer emits spec.browser for agents that hold an active browser
+	// grant, so the operator runs a dedicated browser pod per agent, and
+	// the agent API reports that pod's state. Default false: the shared
+	// browser-service keeps serving every agent.
+	BrowserPerAgent bool // SKQUAD_BROWSER_PER_AGENT, default false
 
 	// LiteLLM gateway management
 	LiteLLMAdminURL      string // URL used by the API server for LiteLLM key management
@@ -92,6 +112,11 @@ type Config struct {
 	// enumeration at registration (POST /internal/mcp/enumerate with
 	// X-Skquad-Internal-Token). Mirrors the gateway's env var of the
 	// same name. SECRET: never logged, never echoed.
+	//
+	// S-359 (ADR-0021 release N+1): this is the ONLY direction the shared
+	// token is used in. The CP never accepts it on its own /internal/v1
+	// routes: the gateway authenticates there with its projected
+	// ServiceAccount token (InternalAudience, TokenReview).
 	GatewayInternalToken string // SKQUAD_GATEWAY_INTERNAL_TOKEN - SECRET
 
 	// TG-11 slice D: bearer token accepted on the CP internal drift
@@ -101,6 +126,15 @@ type Config struct {
 	// gateway/browser/terminal tokens. Empty = surface unconfigured (503).
 	// SECRET: never logged, never echoed.
 	DriftIngestToken string // SKQUAD_DRIFT_INGEST_TOKEN - SECRET
+
+	// S-359 (ADR-0021 release N): workload identity on the internal
+	// listener (InternalAddr). InternalAudience is the audience the
+	// callers' projected ServiceAccount tokens carry and the CP passes
+	// to TokenReview; empty ⇒ the internal listener's workload-guarded
+	// routes answer 503 (fail closed). InternalWorkloadRoles maps an
+	// exact ServiceAccount username to its role (no wildcards).
+	InternalAudience      string            // SKQUAD_INTERNAL_AUDIENCE
+	InternalWorkloadRoles map[string]string // SKQUAD_INTERNAL_WORKLOAD_ROLES ("username=role,...")
 
 	// Built-in web_search providers (BT-2, ADR-0012 §3). SECRETS: they
 	// must come from a SealedSecret on the control-plane deployment and
@@ -171,11 +205,28 @@ type Config struct {
 	WebUIVersion        string // SKQUAD_WEB_UI_VERSION
 	// GitCommit (S-141) is the commit the release was built from, shown next to
 	// the semantic version on the About page.
-	GitCommit string // SKQUAD_GIT_COMMIT
+	// SKQUAD_GIT_COMMIT (chart git.commit) wins when set to something other
+	// than "unknown"; otherwise SKQUAD_COMMIT, which the image bakes in at
+	// build time from the CI build arg; otherwise "unknown".
+	GitCommit string
 }
 
-// Load reads configuration from the environment, applying defaults.
+// Load reads configuration from the environment, applying defaults. It is
+// for the API server: SKQUAD_AUTH_MODE is required (S-361).
 func Load() (*Config, error) {
+	return load(true)
+}
+
+// LoadWithoutAuth is Load for binaries that serve no HTTP API and so
+// authenticate nobody (cmd/embed-backfill). It skips the auth-mode checks,
+// so a Job that does not carry SKQUAD_AUTH_MODE still starts. Every other
+// setting is read and validated exactly as in Load. Never use it for a
+// process that serves requests.
+func LoadWithoutAuth() (*Config, error) {
+	return load(false)
+}
+
+func load(checkAuth bool) (*Config, error) {
 	agentFlavors, err := parseAgentFlavors(os.Getenv("SKQUAD_AGENT_FLAVORS"))
 	if err != nil {
 		return nil, err
@@ -188,9 +239,17 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	workloadRoles, err := ParseWorkloadRoles(os.Getenv("SKQUAD_INTERNAL_WORKLOAD_ROLES"))
+	if err != nil {
+		return nil, err
+	}
 	c := &Config{
 		Addr:                      envOr("SKQUAD_ADDR", ":8080"),
-		AuthMode:                  AuthMode(envOr("SKQUAD_AUTH_MODE", string(AuthDev))),
+		InternalAddr:              envOr("SKQUAD_INTERNAL_ADDR", DefaultInternalAddr),
+		MetricsAddr:               envOr("SKQUAD_METRICS_ADDR", DefaultMetricsAddr),
+		InternalAudience:          strings.TrimSpace(os.Getenv("SKQUAD_INTERNAL_AUDIENCE")),
+		InternalWorkloadRoles:     workloadRoles,
+		AuthMode:                  AuthMode(strings.TrimSpace(os.Getenv("SKQUAD_AUTH_MODE"))),
 		IssuerURL:                 os.Getenv("SKQUAD_OIDC_ISSUER"),
 		Audience:                  os.Getenv("SKQUAD_OIDC_AUDIENCE"),
 		OIDCAdminGroups:           envList("SKQUAD_OIDC_ADMIN_GROUPS"),
@@ -204,6 +263,7 @@ func Load() (*Config, error) {
 		BreakGlassWindow:          envDuration("SKQUAD_BREAKGLASS_WINDOW", 15*time.Minute),
 		DevEmail:                  envOr("SKQUAD_DEV_EMAIL", "dev@skquad.local"),
 		DevName:                   envOr("SKQUAD_DEV_NAME", "Dev Admin"),
+		DevAuthAllowRemote:        envBool("SKQUAD_DEV_AUTH_ALLOW_REMOTE", false),
 		DatabaseURL:               os.Getenv("SKQUAD_DATABASE_URL"),
 		K8sEnabled:                envBool("SKQUAD_K8S_ENABLED", false),
 		K8sAPIBase:                envOr("SKQUAD_K8S_API_BASE", "https://kubernetes.default.svc"),
@@ -215,6 +275,7 @@ func Load() (*Config, error) {
 		AgentImage:                envOr("SKQUAD_AGENT_IMAGE", "skquad/agent-runtime:0.1.0"),
 		ControlPlaneURL:           os.Getenv("SKQUAD_CONTROL_PLANE_URL"),
 		LLMGatewayURL:             os.Getenv("SKQUAD_LLM_GATEWAY_URL"),
+		BrowserPerAgent:           envBool("SKQUAD_BROWSER_PER_AGENT", false),
 		LiteLLMAdminURL:           os.Getenv("SKQUAD_LITELLM_ADMIN_URL"),
 		LiteLLMMasterKey:          os.Getenv("SKQUAD_LITELLM_MASTER_KEY"),
 		GatewayCallbackToken:      os.Getenv("SKQUAD_GATEWAY_CALLBACK_TOKEN"),
@@ -249,21 +310,31 @@ func Load() (*Config, error) {
 		AgentRuntimeVersion:       envOr("SKQUAD_AGENT_RUNTIME_VERSION", "unknown"),
 		LLMGatewayVersion:         envOr("SKQUAD_LLM_GATEWAY_VERSION", "unknown"),
 		WebUIVersion:              envOr("SKQUAD_WEB_UI_VERSION", "unknown"),
-		GitCommit:                 envOr("SKQUAD_GIT_COMMIT", "unknown"),
+		GitCommit:                 gitCommit(),
 	}
 	if c.LiteLLMAdminURL == "" {
 		c.LiteLLMAdminURL = c.LLMGatewayURL
 	}
 
+	if checkAuth {
+		if err := c.validateAuth(); err != nil {
+			return nil, err
+		}
+	}
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
 	return c, nil
 }
 
-func (c *Config) validate() error {
+func (c *Config) validateAuth() error {
 	switch c.AuthMode {
 	case AuthDev, AuthOIDC:
+	case "":
+		// S-361: no default. Falling back to dev made every unauthenticated
+		// caller a platform admin.
+		return fmt.Errorf("config: SKQUAD_AUTH_MODE is required: set %q (with SKQUAD_OIDC_ISSUER and SKQUAD_OIDC_AUDIENCE), or %q for local development only (every caller becomes a platform admin)",
+			AuthOIDC, AuthDev)
 	default:
 		return fmt.Errorf("config: unknown SKQUAD_AUTH_MODE %q (want %q or %q)",
 			c.AuthMode, AuthDev, AuthOIDC)
@@ -273,6 +344,16 @@ func (c *Config) validate() error {
 	}
 	if c.AuthMode == AuthOIDC && c.Audience == "" {
 		return fmt.Errorf("config: SKQUAD_OIDC_AUDIENCE is required when SKQUAD_AUTH_MODE=oidc")
+	}
+	return nil
+}
+
+func (c *Config) validate() error {
+	if err := c.validateListeners(); err != nil {
+		return err
+	}
+	if err := c.validateInternalAudience(); err != nil {
+		return err
 	}
 	if _, err := domain.ParseStorageSize(c.DefaultAgentStorageSize); err != nil {
 		return fmt.Errorf("config: SKQUAD_DEFAULT_AGENT_STORAGE_SIZE: %w", err)
@@ -376,6 +457,19 @@ func parseAgentDefaultFlavor(raw string, flavors map[string]string) (string, err
 	return f, nil
 }
 
+// gitCommit resolves the build commit: an explicit chart value
+// (SKQUAD_GIT_COMMIT), else the one baked into the image (SKQUAD_COMMIT),
+// else "unknown". The chart renders SKQUAD_GIT_COMMIT="unknown" when
+// git.commit is empty, so "unknown" there means "not set".
+func gitCommit() string {
+	for _, key := range []string{"SKQUAD_GIT_COMMIT", "SKQUAD_COMMIT"} {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" && v != "unknown" {
+			return v
+		}
+	}
+	return "unknown"
+}
+
 func envOr(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -397,6 +491,19 @@ func envList(key string) []string {
 		}
 	}
 	return out
+}
+
+// DevAuthWarnings returns the startup warnings for the configured auth mode
+// (S-361). Dev mode always warns; dev mode with remote callers allowed warns
+// louder. OIDC returns none. cmd/api logs each at WARN.
+func (c *Config) DevAuthWarnings() []string {
+	if c.AuthMode != AuthDev {
+		return nil
+	}
+	if c.DevAuthAllowRemote {
+		return []string{"SKQUAD_AUTH_MODE=dev with SKQUAD_DEV_AUTH_ALLOW_REMOTE=true: ANY caller that can reach this API over the network is a platform admin with no login. Development only; never expose this API"}
+	}
+	return []string{"SKQUAD_AUTH_MODE=dev: callers on loopback (127.0.0.1, ::1) are a platform admin with no login; remote callers get 401. Development only"}
 }
 
 // AdminGroupMatched reports whether any of the caller's IdP groups is bound to

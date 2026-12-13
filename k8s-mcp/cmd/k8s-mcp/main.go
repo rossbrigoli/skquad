@@ -24,10 +24,13 @@ import (
 	"github.com/rossbrigoli/skquad/k8s-mcp/internal/tools"
 )
 
+// fatalFormat prefixes a fatal startup or serve error.
+const fatalFormat = "k8s-mcp: %v"
+
 func main() {
 	cfg, err := config.Load()
 	if err != nil {
-		log.Fatalf("k8s-mcp: %v", err)
+		log.Fatalf(fatalFormat, err)
 	}
 	// Fail fast on unreadable cluster credentials rather than serving a
 	// server whose every tool call would fail.
@@ -36,7 +39,7 @@ func main() {
 	}
 	client, err := k8s.New(cfg.APIURL, cfg.CAPath, cfg.SATokenPath, cfg.Timeout)
 	if err != nil {
-		log.Fatalf("k8s-mcp: %v", err)
+		log.Fatalf(fatalFormat, err)
 	}
 
 	reg := tools.NewRegistry(cfg, client)
@@ -59,7 +62,7 @@ func main() {
 
 	select {
 	case err := <-errCh:
-		log.Fatalf("k8s-mcp: %v", err)
+		log.Fatalf(fatalFormat, err)
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

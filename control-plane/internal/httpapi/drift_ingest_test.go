@@ -36,7 +36,7 @@ func driftSeed(t *testing.T, driftToken string) (http.Handler, *storage.MemorySt
 	store := storage.NewMemoryStore()
 	cfg := testConfig()
 	cfg.DriftIngestToken = driftToken
-	handler := New(cfg, store)
+	handler := newTestServer(cfg, store, serverDeps{})
 	ctx := context.Background()
 
 	owner, err := store.UpsertUser(ctx, &domain.User{Email: "drift-owner@example.com", Name: "Drift Owner"})
@@ -90,7 +90,7 @@ func TestDriftIngestAuthRequired(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
 
 	// Unconfigured surface fails closed with 503, not open.
-	unconfigured := New(testConfig(), storage.NewMemoryStore())
+	unconfigured := newTestServer(testConfig(), storage.NewMemoryStore(), serverDeps{})
 	rec = doRaw(t, unconfigured, http.MethodPost, "/internal/v1/drift-reports",
 		string(driftJSON(driftBody(resID, nil))), driftBearer(driftTestToken))
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code)

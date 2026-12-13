@@ -177,7 +177,8 @@ func TestMetricsFanoutDurationObserved(t *testing.T) {
 // be non-zero because earlier tests in this binary emitted events; we
 // assert series presence, not the value.)
 func TestMetricsEndpointServesBudgetSeries(t *testing.T) {
-	handler, _ := newBudgetFixture(t)
+	// S-359 release N+1: /metrics is served only on the metrics listener.
+	handler := newHandlers(testConfig(), storage.NewMemoryStore(), serverDeps{}).Metrics
 
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
 	rec := httptest.NewRecorder()

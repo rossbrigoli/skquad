@@ -233,6 +233,12 @@ func (p *PostgresStore) enqueueKubernetesOutboxTx(ctx context.Context, tx pgx.Tx
 	// retry loop) grows the backlog unboundedly and delays the one wake that
 	// matters. Same-tx UPDATE keeps ordering-safe: the INSERT below is the
 	// only live event for this aggregate when the worker leases it.
+	//
+	// S-377: a delete is never superseded. Aggregate ids are never reused,
+	// so an event enqueued after a delete is a stale upsert (e.g. a fan-out
+	// that read the agent before the delete committed); letting it
+	// supersede the delete left the CR in place forever. The worker turns
+	// such a stale upsert into a delete (kube.applyOutboxEvent).
 	if _, err := tx.Exec(ctx, `
 		UPDATE kubernetes_outbox
 		SET status = 'applied',
@@ -240,6 +246,7 @@ func (p *PostgresStore) enqueueKubernetesOutboxTx(ctx context.Context, tx pgx.Tx
 		    updated_at = now()
 		WHERE aggregate_type = $1 AND aggregate_id = $2
 		  AND status IN ('pending', 'failed')
+		  AND operation NOT IN ('delete_agent', 'delete_squad')
 	`, aggregateType, aggregateID); err != nil {
 		return mapPgErr(err)
 	}
@@ -581,10 +588,18 @@ func (p *PostgresStore) DeleteSquad(ctx context.Context, id string) error {
 	}
 	defer tx.Rollback(ctx)
 
+	// S-377: lock the squad row before listing its agents. Without the
+	// lock, an agent INSERT that commits after the list below but before
+	// DELETE FROM squads is removed by the FK cascade with no delete_agent
+	// event, and its committed upsert_agent then creates an orphaned Agent
+	// CR. With FOR UPDATE, a concurrent CreateAgent (which takes a KEY
+	// SHARE lock on the squad row through the FK) either committed first,
+	// so the list sees it, or waits and then fails the FK check.
 	row := tx.QueryRow(ctx, `
 		SELECT id::text, name, mission, prompt, operating_model, owner_id::text, namespace, status, created_at, updated_at, board_policy
 		FROM squads
 		WHERE id = $1
+		FOR UPDATE
 	`, id)
 	squad, err := scanSquad(row)
 	if err != nil {
@@ -702,6 +717,17 @@ func (p *PostgresStore) CreateAgent(ctx context.Context, a *domain.Agent) (*doma
 	// operator's legacy agent-<cr-name>-workspace fallback — live volumes
 	// are never renamed. Done in-tx so the outbox payload always carries it.
 	if err := stampWorkspacePVCName(ctx, tx, created, info); err != nil {
+		return nil, err
+	}
+	// S-390 (ADR-0023): the new-agent default built-in grants
+	// (platform-applied: granted_by NULL) and the system-web grant derived
+	// from them, in the same transaction as the agent row. Migration 0076
+	// dropped the 0071 trigger, so this is the only creation-time grant.
+	defaults := domain.DefaultNewAgentBuiltinGrants()
+	if err := insertBuiltinGrantsTx(ctx, tx, created.ID, defaults, ""); err != nil {
+		return nil, err
+	}
+	if _, err := syncSystemWebGrantTx(ctx, tx, created.ID, slices.Contains(defaults, domain.BuiltinToolWebFetch)); err != nil {
 		return nil, err
 	}
 	// S-PROMPT WP2: an agent born with a prompt records its first revision
@@ -977,6 +1003,19 @@ func (p *PostgresStore) GetAgentIdentity(ctx context.Context, agentID string) (*
 		WHERE agent_id = $1
 	`, agentID)
 	return scanAgentIdentity(row)
+}
+
+func (p *PostgresStore) AgentCredentialHashExists(ctx context.Context, credentialHash string) (bool, error) {
+	if credentialHash == "" {
+		return false, nil
+	}
+	var exists bool
+	if err := p.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM agent_identities WHERE credential_hash = $1)
+	`, credentialHash).Scan(&exists); err != nil {
+		return false, mapPgErr(err)
+	}
+	return exists, nil
 }
 
 func (p *PostgresStore) RotateAgentIdentity(ctx context.Context, agentID string, credentialRef string, credentialHash string, virtualKeyRef string) (*domain.AgentIdentity, error) {
@@ -1640,6 +1679,20 @@ func (p *PostgresStore) UpdateResource(ctx context.Context, resource *domain.Reg
 	}
 	defer tx.Rollback(ctx)
 
+	// S-375: read the CR-relevant fields before the update so only a real
+	// change re-syncs the grantees (the hourly MCP drift scan rewrites
+	// every mcp row without changing them).
+	var before domain.RegistryResource
+	err = tx.QueryRow(ctx, `
+		SELECT status, auth_ref, manifest, endpoint_config
+		FROM registry_resources
+		WHERE type = $1 AND id = $2
+		FOR UPDATE
+	`, domain.CanonicalResourceType(resource.Type), resource.ID).Scan(&before.Status, &before.AuthRef, &before.Manifest, &before.EndpointConfig)
+	if err != nil {
+		return nil, mapPgErr(err)
+	}
+
 	txRow := tx.QueryRow(ctx, `
 		UPDATE registry_resources
 		SET name = $3,
@@ -1672,6 +1725,11 @@ func (p *PostgresStore) UpdateResource(ctx context.Context, resource *domain.Reg
 	if err != nil {
 		return nil, err
 	}
+	if agentCRFieldsChanged(&before, created) {
+		if err := p.enqueueUpsertsForResourceGrantsTx(ctx, tx, created.Type, created.ID); err != nil {
+			return nil, err
+		}
+	}
 	if err := p.writePendingAuditsTx(ctx, tx, created.ID); err != nil {
 		return nil, err
 	}
@@ -1679,6 +1737,54 @@ func (p *PostgresStore) UpdateResource(ctx context.Context, resource *domain.Reg
 		return nil, mapPgErr(err)
 	}
 	return created, nil
+}
+
+// enqueueUpsertsForResourceGrantsTx re-syncs the Agent CR of every agent
+// granted the resource: grant-derived CR fields (workspaceSecrets, the
+// per-agent browser) depend on the resource's status and config, not only
+// on the grant row (S-375).
+func (p *PostgresStore) enqueueUpsertsForResourceGrantsTx(ctx context.Context, tx pgx.Tx, typ domain.ResourceType, id string) error {
+	rows, err := tx.Query(ctx, `
+		SELECT DISTINCT agent_id::text
+		FROM agent_permissions
+		WHERE resource_type = $1 AND resource_id = $2
+		ORDER BY 1
+	`, domain.CanonicalResourceType(typ), id)
+	if err != nil {
+		return mapPgErr(err)
+	}
+	var agentIDs []string
+	for rows.Next() {
+		var agentID string
+		if err := rows.Scan(&agentID); err != nil {
+			rows.Close()
+			return mapPgErr(err)
+		}
+		agentIDs = append(agentIDs, agentID)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return mapPgErr(err)
+	}
+	for _, agentID := range agentIDs {
+		if err := p.enqueueAgentUpsertByIDTx(ctx, tx, agentID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// enqueueAgentUpsertByIDTx enqueues upsert_agent for one agent, skipping an
+// agent that no longer exists.
+func (p *PostgresStore) enqueueAgentUpsertByIDTx(ctx context.Context, tx pgx.Tx, agentID string) error {
+	agent, err := getAgentTx(ctx, tx, agentID)
+	if err != nil {
+		if errors.Is(mapPgErr(err), ErrNotFound) {
+			return nil
+		}
+		return mapPgErr(err)
+	}
+	return p.enqueueAgentOutboxTx(ctx, tx, domain.KubernetesOpUpsertAgent, agent)
 }
 
 func (p *PostgresStore) DeprecateResource(ctx context.Context, typ domain.ResourceType, id string) error {
@@ -1699,6 +1805,9 @@ func (p *PostgresStore) DeprecateResource(ctx context.Context, typ domain.Resour
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	if err := p.enqueueUpsertsForResourceGrantsTx(ctx, tx, typ, id); err != nil {
+		return err
+	}
 	if err := p.writePendingAuditsTx(ctx, tx, id); err != nil {
 		return err
 	}
@@ -1714,6 +1823,12 @@ func (p *PostgresStore) DeleteResource(ctx context.Context, typ domain.ResourceT
 	}
 	defer tx.Rollback(ctx)
 
+	// Re-sync the affected agents' CRs. The outbox payload's grant-derived
+	// fields are computed when the worker runs, after this transaction, so
+	// they see the grants gone.
+	if err := p.enqueueUpsertsForResourceGrantsTx(ctx, tx, typ, id); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx,
 		`DELETE FROM agent_permissions WHERE resource_type = $1 AND resource_id = $2`,
 		domain.CanonicalResourceType(typ), id,
@@ -1756,21 +1871,51 @@ func (p *PostgresStore) ListResources(ctx context.Context, typ domain.ResourceTy
 	return resources, mapPgErr(rows.Err())
 }
 
+// GrantAgentPermission adds one grant (grant-request approval) and re-syncs
+// the agent's CR, like SetAgentPermissions, so grant-derived CR fields
+// (workspaceSecrets, the per-agent browser) follow (S-375).
 func (p *PostgresStore) GrantAgentPermission(ctx context.Context, perm *domain.AgentPermission) error {
-	_, err := p.pool.Exec(ctx, `
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return mapPgErr(err)
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
 		INSERT INTO agent_permissions (agent_id, resource_type, resource_id, granted_by, constraints)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (agent_id, resource_type, resource_id) DO NOTHING
 	`, perm.AgentID, domain.CanonicalResourceType(perm.ResourceType), perm.ResourceID, perm.GrantedBy, defaultJSON(perm.Constraints, "{}"))
-	return mapPgErr(err)
+	if err != nil {
+		return mapPgErr(err)
+	}
+	if tag.RowsAffected() > 0 {
+		if err := p.enqueueAgentUpsertByIDTx(ctx, tx, perm.AgentID); err != nil {
+			return err
+		}
+	}
+	return mapPgErr(tx.Commit(ctx))
 }
 
+// RevokeAgentPermission removes one grant and re-syncs the agent's CR.
 func (p *PostgresStore) RevokeAgentPermission(ctx context.Context, agentID string, typ domain.ResourceType, resourceID string) error {
-	_, err := p.pool.Exec(ctx, `
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return mapPgErr(err)
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
 		DELETE FROM agent_permissions
 		WHERE agent_id = $1 AND resource_type = $2 AND resource_id = $3
 	`, agentID, domain.CanonicalResourceType(typ), resourceID)
-	return mapPgErr(err)
+	if err != nil {
+		return mapPgErr(err)
+	}
+	if tag.RowsAffected() > 0 {
+		if err := p.enqueueAgentUpsertByIDTx(ctx, tx, agentID); err != nil {
+			return err
+		}
+	}
+	return mapPgErr(tx.Commit(ctx))
 }
 
 func (p *PostgresStore) ListAgentPermissions(ctx context.Context, agentID string) ([]*domain.AgentPermission, error) {
@@ -1828,10 +1973,35 @@ func (p *PostgresStore) SetAgentPermissions(ctx context.Context, agentID string,
 	}
 	defer tx.Rollback(ctx)
 
+	// S-390: same agent row lock as SetAgentBuiltinGrants, so the
+	// system-web derivation below sees a stable web_fetch grant.
+	if err := lockAgentTx(ctx, tx, agentID); err != nil {
+		return err
+	}
 	agent, err := getAgentTx(ctx, tx, agentID)
 	if err != nil {
 		return mapPgErr(err)
 	}
+	oldWebConstraints, oldWebPresent, err := storedSystemWebTx(ctx, tx, agentID)
+	if err != nil {
+		return err
+	}
+	if err := replaceAgentPermissionsTx(ctx, tx, agentID, perms); err != nil {
+		return err
+	}
+	if err := reconcileSystemWebTx(ctx, tx, agentID, perms, oldWebConstraints, oldWebPresent); err != nil {
+		return err
+	}
+	// Grant changes (especially project_workspace) must re-sync the Agent CR so
+	// workspaceSecrets reflect the live grant set (ADR-0009).
+	if err := p.enqueueAgentOutboxTx(ctx, tx, domain.KubernetesOpUpsertAgent, agent); err != nil {
+		return err
+	}
+	return mapPgErr(tx.Commit(ctx))
+}
+
+// replaceAgentPermissionsTx swaps the agent's grant rows for perms.
+func replaceAgentPermissionsTx(ctx context.Context, tx pgx.Tx, agentID string, perms []domain.AgentPermission) error {
 	if _, err := tx.Exec(ctx, `DELETE FROM agent_permissions WHERE agent_id = $1`, agentID); err != nil {
 		return mapPgErr(err)
 	}
@@ -1844,12 +2014,30 @@ func (p *PostgresStore) SetAgentPermissions(ctx context.Context, agentID string,
 			return mapPgErr(err)
 		}
 	}
-	// Grant changes (especially project_workspace) must re-sync the Agent CR so
-	// workspaceSecrets reflect the live grant set (ADR-0009).
-	if err := p.enqueueAgentOutboxTx(ctx, tx, domain.KubernetesOpUpsertAgent, agent); err != nil {
+	return nil
+}
+
+// reconcileSystemWebTx keeps system-web and web_fetch in step after a
+// grant replace. S-390 (ADR-0023 D6): an explicit add or drop of system-web
+// carries web_fetch with it (the request's constraints win over any parked
+// ones); otherwise system-web is re-derived from web_fetch.
+func reconcileSystemWebTx(ctx context.Context, tx pgx.Tx, agentID string, perms []domain.AgentPermission, oldWebConstraints []byte, oldWebPresent bool) error {
+	req, requested := SystemWebRequested(perms)
+	if requested == oldWebPresent {
+		holdsWebFetch, err := holdsBuiltinGrantTx(ctx, tx, agentID, domain.BuiltinToolWebFetch)
+		if err != nil {
+			return err
+		}
+		_, err = syncSystemWebGrantTx(ctx, tx, agentID, holdsWebFetch)
 		return err
 	}
-	return mapPgErr(tx.Commit(ctx))
+	if err := setWebFetchGrantTx(ctx, tx, agentID, requested, grantedByOf(req)); err != nil {
+		return err
+	}
+	if requested {
+		return clearParkedSystemWebTx(ctx, tx, agentID)
+	}
+	return parkSystemWebConstraintsTx(ctx, tx, agentID, oldWebConstraints)
 }
 
 func (p *PostgresStore) AgentHasPermission(ctx context.Context, agentID string, typ domain.ResourceType, resourceID string) (bool, error) {
@@ -2009,6 +2197,45 @@ func (p *PostgresStore) SumMeteringDaily(ctx context.Context, since time.Time, s
 // event-time billed values — non-metered resources sum to an explicit
 // zero, not missing data. Read-time rollup over the retained raw events
 // (S-203 retention alignment: no separate rollup table).
+// SumMeteringByResourceAgent groups resource-attributed metering by
+// resource and calling agent (S-400). Names come from LEFT JOINs so a
+// deleted agent or squad keeps its history with an empty label.
+func (p *PostgresStore) SumMeteringByResourceAgent(ctx context.Context, since time.Time) ([]domain.ResourceAgentUsage, error) {
+	var sinceArg any
+	if !since.IsZero() {
+		sinceArg = since.UTC()
+	}
+	rows, err := p.pool.Query(ctx, `
+		SELECT m.resource_id::text,
+		       coalesce(m.agent_id::text, ''), coalesce(a.name, ''),
+		       coalesce(m.squad_id::text, ''), coalesce(s.name, ''),
+		       count(*)::bigint,
+		       coalesce(sum(m.cost), 0)::double precision
+		FROM metering m
+		LEFT JOIN agents a ON a.id = m.agent_id
+		LEFT JOIN squads s ON s.id = m.squad_id
+		WHERE m.resource_id IS NOT NULL
+		  AND ($1::timestamptz IS NULL OR m.timestamp >= $1::timestamptz)
+		GROUP BY 1, 2, 3, 4, 5
+		ORDER BY 6 DESC, 1, 2
+	`, sinceArg)
+	if err != nil {
+		return nil, mapPgErr(err)
+	}
+	defer rows.Close()
+
+	out := []domain.ResourceAgentUsage{}
+	for rows.Next() {
+		var row domain.ResourceAgentUsage
+		if err := rows.Scan(&row.ResourceID, &row.AgentID, &row.AgentName, &row.SquadID, &row.SquadName,
+			&row.Calls, &row.Cost); err != nil {
+			return nil, mapPgErr(err)
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
 func (p *PostgresStore) SumMeteringByResource(ctx context.Context, since time.Time, resourceID, resourceType string) ([]domain.ResourceMeteringRow, error) {
 	var sinceArg any
 	if !since.IsZero() {
@@ -2061,6 +2288,7 @@ func (p *PostgresStore) SumMeteringByResource(ctx context.Context, since time.Ti
 }
 
 func (p *PostgresStore) RecordAudit(ctx context.Context, entry *domain.AuditEntry) error {
+	entry = normalizeAuditEntry(entry) // S-370
 	_, err := p.pool.Exec(ctx, `
 		INSERT INTO audit_log (
 			actor_type, actor_id, action, resource_type, resource_id, squad_id,
@@ -2088,6 +2316,7 @@ func (p *PostgresStore) writePendingAuditsTx(ctx context.Context, tx pgx.Tx, res
 		if entry.ResourceType == "squad" && entry.SquadID == "" && resourceID != "" {
 			entry.SquadID = resourceID
 		}
+		entry = normalizeAuditEntry(entry) // S-370
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO audit_log (
 				actor_type, actor_id, action, resource_type, resource_id, squad_id,
@@ -3186,21 +3415,40 @@ func (p *PostgresStore) MarkKubernetesOutboxApplied(ctx context.Context, id stri
 }
 
 func (p *PostgresStore) MarkKubernetesOutboxFailed(ctx context.Context, id string, lastError string, retryAfter time.Duration) error {
+	// S-377: an event coalesced while it was in flight is already
+	// 'applied'. If a newer upsert superseded it, reviving it would
+	// re-apply a stale payload after the newer one, so it stays applied.
+	// If the aggregate was deleted (a delete_* event exists; ids are never
+	// reused and deletes are never coalesced), it IS revived: the worker's
+	// liveness guard turns the retry into a delete. Without that retry, a
+	// write that landed after the delete ran, followed by a failed
+	// corrective delete, would leave the CR orphaned.
 	tag, err := p.pool.Exec(ctx, `
-		UPDATE kubernetes_outbox
+		UPDATE kubernetes_outbox k
 		SET status = 'failed',
 		    attempts = attempts + 1,
 		    last_error = $2,
 		    next_attempt_at = now() + $3::interval,
 		    locked_until = NULL,
 		    updated_at = now()
-		WHERE id = $1
+		WHERE k.id = $1
+		  AND (k.status <> 'applied'
+		       OR EXISTS (SELECT 1 FROM kubernetes_outbox d
+		                  WHERE d.aggregate_type = k.aggregate_type
+		                    AND d.aggregate_id = k.aggregate_id
+		                    AND d.operation IN ('delete_agent', 'delete_squad')))
 	`, id, lastError, fmt.Sprintf(secondsFormat, int(retryAfter/time.Second)))
 	if err != nil {
 		return mapPgErr(err)
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		var exists bool
+		if err := p.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM kubernetes_outbox WHERE id = $1)`, id).Scan(&exists); err != nil {
+			return mapPgErr(err)
+		}
+		if !exists {
+			return ErrNotFound
+		}
 	}
 	return nil
 }
@@ -3331,6 +3579,25 @@ func (p *PostgresStore) CreateMessage(ctx context.Context, m *domain.Message) (*
 	return created, nil
 }
 
+// ReleaseHeldTaskMessages (T-15) releases held task-thread messages of
+// one task to the pending inbox (see the storage interface). Expiry is
+// refreshed from release time so a message parked in Backlog for days is
+// not born expired.
+func (p *PostgresStore) ReleaseHeldTaskMessages(ctx context.Context, taskID, agentID string) (int, error) {
+	if strings.TrimSpace(taskID) == "" || strings.TrimSpace(agentID) == "" {
+		return 0, ErrInvalidInput
+	}
+	tag, err := p.pool.Exec(ctx, `
+		UPDATE messages
+		SET status = $3, next_retry_at = now(), expires_at = now() + $4::interval
+		WHERE status = $5 AND to_agent_id = $2::uuid AND payload->>'task_id' = $1
+	`, taskID, agentID, domain.MessagePending, defaultMessageTTL.String(), domain.MessageHeld)
+	if err != nil {
+		return 0, mapPgErr(err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
 func (p *PostgresStore) ListPendingMessages(ctx context.Context, agentID string) ([]*domain.Message, error) {
 	if err := p.expireMessagesForAgent(ctx, agentID); err != nil {
 		return nil, err
@@ -3447,6 +3714,11 @@ func (p *PostgresStore) ResetAgentChat(ctx context.Context, agentID, squadID, tr
 
 	if _, err := tx.Exec(ctx, `UPDATE agents SET chat_reset_at = $2, updated_at = now() WHERE id = $1`, agentID, resetAt); err != nil {
 		return 0, time.Time{}, mapPgErr(err)
+	}
+	// S-375: the reset time is the browser epoch on the Agent CR; a new
+	// epoch replaces the agent's browser pod.
+	if err := p.enqueueAgentUpsertByIDTx(ctx, tx, agentID); err != nil {
+		return 0, time.Time{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, time.Time{}, mapPgErr(err)
@@ -3825,6 +4097,54 @@ func (p *PostgresStore) ListNotifications(ctx context.Context, userID string, un
 	return out, nil
 }
 
+// ListNotificationsPage returns one newest-first page plus the total
+// matching count via a window COUNT (same pattern as ListInboxPage) so
+// the notifications page pager renders without a second query.
+func (p *PostgresStore) ListNotificationsPage(ctx context.Context, userID string, unreadOnly bool, limit, offset int) ([]*domain.Notification, int, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	rows, err := p.pool.Query(ctx, `
+		SELECT id::text, user_id::text, coalesce(squad_id::text, ''), coalesce(task_id::text, ''),
+		       coalesce(agent_id::text, ''), type, severity, message, read_at, created_at,
+		       COUNT(*) OVER() AS total_count
+		FROM notifications
+		WHERE user_id = $1 AND (NOT $2::boolean OR read_at IS NULL)
+		ORDER BY created_at DESC
+		LIMIT $3 OFFSET $4
+	`, userID, unreadOnly, limit, offset)
+	if err != nil {
+		return nil, 0, mapPgErr(err)
+	}
+	defer rows.Close()
+	out := []*domain.Notification{}
+	total := 0
+	for rows.Next() {
+		var n domain.Notification
+		var readAt sql.NullTime
+		var count int64
+		if err := rows.Scan(
+			&n.ID, &n.UserID, &n.SquadID, &n.TaskID, &n.AgentID,
+			&n.Type, &n.Severity, &n.Message, &readAt, &n.CreatedAt, &count,
+		); err != nil {
+			return nil, 0, mapPgErr(err)
+		}
+		if readAt.Valid {
+			t := readAt.Time
+			n.ReadAt = &t
+		}
+		total = int(count)
+		out = append(out, &n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, mapPgErr(err)
+	}
+	return out, total, nil
+}
+
 // HasRecentNotificationForTask (S-197) backs the stuck-scanner dedupe:
 // one prior task_stuck row with created_at >= since suppresses re-filing.
 func (p *PostgresStore) HasRecentNotificationForTask(ctx context.Context, taskID string, typ domain.NotificationType, since time.Time) (bool, error) {
@@ -3899,6 +4219,29 @@ func (p *PostgresStore) MarkAllNotificationsRead(ctx context.Context, userID str
 		UPDATE notifications SET read_at = now()
 		WHERE user_id = $1 AND read_at IS NULL
 	`, userID)
+	if err != nil {
+		return 0, mapPgErr(err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+// DeleteNotification removes one notification owned by userID.
+func (p *PostgresStore) DeleteNotification(ctx context.Context, userID string, id string) error {
+	tag, err := p.pool.Exec(ctx, `DELETE FROM notifications WHERE id = $1 AND user_id = $2`, id, userID)
+	if err != nil {
+		return mapPgErr(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteAllNotifications permanently removes every notification owned
+// by userID (read and unread alike — explicit user action, distinct
+// from the S-198 retention sweep which only purges read rows).
+func (p *PostgresStore) DeleteAllNotifications(ctx context.Context, userID string) (int, error) {
+	tag, err := p.pool.Exec(ctx, `DELETE FROM notifications WHERE user_id = $1`, userID)
 	if err != nil {
 		return 0, mapPgErr(err)
 	}

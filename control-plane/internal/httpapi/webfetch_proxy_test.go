@@ -26,7 +26,7 @@ func TestBlockedDestAddrTable(t *testing.T) {
 		"127.0.0.53:53",
 		"10.0.0.5:443",
 		"172.16.9.9:80",
-		"192.168.68.131:22",
+		"192.168.1.10:22",
 		"169.254.169.254:80", // cloud metadata
 		"100.64.0.1:443",     // CGNAT
 		"100.127.255.255:80", // CGNAT upper edge
@@ -67,6 +67,10 @@ func enableWebFetch(t *testing.T, handler http.Handler, fw *fakeCRWriter, policy
 	}
 	var view builtinToolAdminView
 	doJSON(t, handler, http.MethodPatch, pathAdminTools+"/web_fetch", body, http.StatusOK, &view)
+	// S-390: new agents do not hold web_fetch by default; grant it so these
+	// tests exercise the fetch paths (TestWebFetchNotGrantedReturns403
+	// covers the ungranted case).
+	grantBuiltins(t, handler, agentID, "web_fetch")
 	return agentID, token
 }
 

@@ -101,6 +101,14 @@ type MemoryStore struct {
 	// Postgres builtin_tools_config table. Seeded disabled.
 	builtinTools map[string]*domain.BuiltinToolConfig
 
+	// S-390 (ADR-0023): per-agent built-in tool grants, mirroring the
+	// Postgres agent_builtin_grants table (migration 0076):
+	// agentID -> tool name -> row.
+	builtinGrants map[string]map[string]*memBuiltinGrant
+	// parkedSystemWeb mirrors agent_system_web_parked: the constraints
+	// of a system-web grant removed with web_fetch, restored on re-grant.
+	parkedSystemWeb map[string]json.RawMessage
+
 	// S-158: admin-managed prompt templates, mirroring the Postgres
 	// prompt_templates table.
 	promptTemplates map[string]*domain.PromptTemplate
@@ -159,6 +167,8 @@ func NewMemoryStore() *MemoryStore {
 		instanceSettings:    &domain.InstanceSettings{},
 		promptRevisions:     []*domain.PromptRevision{},
 		builtinTools:        map[string]*domain.BuiltinToolConfig{},
+		builtinGrants:       map[string]map[string]*memBuiltinGrant{},
+		parkedSystemWeb:     map[string]json.RawMessage{},
 		promptTemplates:     map[string]*domain.PromptTemplate{},
 		uploads:             map[string]*domain.Upload{},
 	}
@@ -474,6 +484,8 @@ func (m *MemoryStore) deleteSquadAgentsLocked(squadID string) {
 				delete(m.identityAgent, agentID)
 			}
 			delete(m.agents, agentID)
+			delete(m.builtinGrants, agentID)   // FK cascade
+			delete(m.parkedSystemWeb, agentID) // FK cascade
 		}
 	}
 }
@@ -541,6 +553,12 @@ func (m *MemoryStore) CreateAgent(ctx context.Context, a *domain.Agent) (*domain
 		m.appendPromptRevisionLocked(intent, created.SystemPrompt)
 	}
 	m.agents[created.ID] = created
+	// S-390: the new-agent default built-in grants (platform-applied, so
+	// no granted_by) and the system-web grant derived from them, under
+	// the same lock as the agent insert.
+	defaults := domain.DefaultNewAgentBuiltinGrants()
+	m.insertBuiltinGrantsLocked(created.ID, defaults, "")
+	m.syncSystemWebGrantLocked(created.ID, slices.Contains(defaults, domain.BuiltinToolWebFetch))
 	m.enqueueAgentOutboxLocked(domain.KubernetesOpUpsertAgent, created)
 	m.drainPendingAuditsLocked(ctx, created.ID)
 	return cloneAgent(created), nil
@@ -619,6 +637,8 @@ func (m *MemoryStore) DeleteAgent(ctx context.Context, id string) error {
 	}
 	m.enqueueAgentOutboxLocked(domain.KubernetesOpDeleteAgent, agent)
 	delete(m.agents, id)
+	delete(m.builtinGrants, id)   // FK cascade
+	delete(m.parkedSystemWeb, id) // FK cascade
 	if identityID, ok := m.identityAgent[id]; ok {
 		delete(m.identities, identityID)
 		delete(m.identityAgent, id)
@@ -694,6 +714,20 @@ func (m *MemoryStore) GetAgentIdentity(_ context.Context, agentID string) (*doma
 		return nil, ErrNotFound
 	}
 	return cloneAgentIdentity(m.identities[identityID]), nil
+}
+
+func (m *MemoryStore) AgentCredentialHashExists(_ context.Context, credentialHash string) (bool, error) {
+	if credentialHash == "" {
+		return false, nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, identity := range m.identities {
+		if identity.CredentialHash == credentialHash {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (m *MemoryStore) RotateAgentIdentity(ctx context.Context, agentID string, credentialRef string, credentialHash string, virtualKeyRef string) (*domain.AgentIdentity, error) {
@@ -1180,8 +1214,31 @@ func (m *MemoryStore) UpdateResource(ctx context.Context, r *domain.RegistryReso
 	updated.RegisteredBy = existing.RegisteredBy
 	updated.CreatedAt = existing.CreatedAt
 	m.resources[r.ID] = updated
+	if agentCRFieldsChanged(existing, updated) {
+		m.enqueueUpsertsForResourceGrantsLocked(updated.Type, updated.ID)
+	}
 	m.drainPendingAuditsLocked(ctx, updated.ID)
 	return cloneResource(updated), nil
+}
+
+// enqueueUpsertsForResourceGrantsLocked re-syncs the CR of every agent
+// granted the resource (S-375; see the Postgres twin).
+func (m *MemoryStore) enqueueUpsertsForResourceGrantsLocked(typ domain.ResourceType, id string) {
+	canon := domain.CanonicalResourceType(typ)
+	seen := map[string]bool{}
+	ids := []string{}
+	for _, perm := range m.permissions {
+		if perm.ResourceType == canon && perm.ResourceID == id && !seen[perm.AgentID] {
+			seen[perm.AgentID] = true
+			ids = append(ids, perm.AgentID)
+		}
+	}
+	slices.Sort(ids)
+	for _, agentID := range ids {
+		if agent, ok := m.agents[agentID]; ok {
+			m.enqueueAgentOutboxLocked(domain.KubernetesOpUpsertAgent, agent)
+		}
+	}
 }
 
 func (m *MemoryStore) DeprecateResource(ctx context.Context, typ domain.ResourceType, id string) error {
@@ -1192,6 +1249,7 @@ func (m *MemoryStore) DeprecateResource(ctx context.Context, typ domain.Resource
 		return ErrNotFound
 	}
 	resource.Status = domain.ResourceDeprecated
+	m.enqueueUpsertsForResourceGrantsLocked(typ, id)
 	m.drainPendingAuditsLocked(ctx, id)
 	return nil
 }
@@ -1205,6 +1263,7 @@ func (m *MemoryStore) DeleteResource(ctx context.Context, typ domain.ResourceTyp
 	if !ok || resource.Type != domain.CanonicalResourceType(typ) {
 		return ErrNotFound
 	}
+	m.enqueueUpsertsForResourceGrantsLocked(typ, id)
 	delete(m.resources, id)
 	canon := domain.CanonicalResourceType(typ)
 	for key, perm := range m.permissions {
@@ -1250,6 +1309,7 @@ func (m *MemoryStore) GrantAgentPermission(_ context.Context, p *domain.AgentPer
 	}
 	created.CreatedAt = time.Now().UTC()
 	m.permissions[key] = created
+	m.enqueueAgentOutboxLocked(domain.KubernetesOpUpsertAgent, m.agents[p.AgentID])
 	return nil
 }
 
@@ -1259,7 +1319,11 @@ func (m *MemoryStore) RevokeAgentPermission(_ context.Context, agentID string, t
 	if _, ok := m.agents[agentID]; !ok {
 		return ErrNotFound
 	}
-	delete(m.permissions, permissionKey(agentID, domain.CanonicalResourceType(typ), resourceID))
+	key := permissionKey(agentID, domain.CanonicalResourceType(typ), resourceID)
+	if _, ok := m.permissions[key]; ok {
+		delete(m.permissions, key)
+		m.enqueueAgentOutboxLocked(domain.KubernetesOpUpsertAgent, m.agents[agentID])
+	}
 	return nil
 }
 
@@ -1306,6 +1370,12 @@ func (m *MemoryStore) SetAgentPermissions(_ context.Context, agentID string, per
 	if _, ok := m.agents[agentID]; !ok {
 		return ErrNotFound
 	}
+	// S-390: the stored system-web row before the rewrite.
+	var oldWebConstraints json.RawMessage
+	oldWeb, oldWebPresent := m.permissions[permissionKey(agentID, domain.ResWeb, SystemWebResourceID)]
+	if oldWebPresent {
+		oldWebConstraints = oldWeb.Constraints
+	}
 	for key, perm := range m.permissions {
 		if perm.AgentID == agentID {
 			delete(m.permissions, key)
@@ -1322,6 +1392,20 @@ func (m *MemoryStore) SetAgentPermissions(_ context.Context, agentID string, per
 		}
 		created.CreatedAt = now
 		m.permissions[permissionKey(agentID, created.ResourceType, created.ResourceID)] = created
+	}
+	// S-390 (ADR-0023 D6): an explicit add or drop of system-web carries
+	// web_fetch with it; otherwise system-web is re-derived from web_fetch.
+	if req, requested := SystemWebRequested(perms); requested != oldWebPresent {
+		if requested {
+			m.setWebFetchGrantLocked(agentID, true, req.GrantedBy)
+			delete(m.parkedSystemWeb, agentID)
+		} else {
+			m.setWebFetchGrantLocked(agentID, false, "")
+			m.parkSystemWebConstraintsLocked(agentID, oldWebConstraints)
+		}
+	} else {
+		_, holdsWebFetch := m.builtinGrants[agentID][domain.BuiltinToolWebFetch]
+		m.syncSystemWebGrantLocked(agentID, holdsWebFetch)
 	}
 	// Grant changes (especially project_workspace) must re-sync the Agent CR so
 	// workspaceSecrets reflect the live grant set (ADR-0009).
@@ -1476,6 +1560,56 @@ func (m *MemoryStore) SumMeteringByResource(_ context.Context, since time.Time, 
 	return out, nil
 }
 
+// SumMeteringByResourceAgent mirrors the Postgres grouping by resource and
+// calling agent (S-400).
+func (m *MemoryStore) SumMeteringByResourceAgent(_ context.Context, since time.Time) ([]domain.ResourceAgentUsage, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	agg := map[[2]string]*domain.ResourceAgentUsage{}
+	for _, event := range m.metering {
+		if _, ok := m.resourceMeteringMatchLocked(event, since, "", ""); !ok {
+			continue
+		}
+		key := [2]string{event.ResourceID, event.AgentID}
+		row := agg[key]
+		if row == nil {
+			row = m.newResourceAgentUsageLocked(event)
+			agg[key] = row
+		}
+		row.Calls++
+		row.Cost += event.Cost
+	}
+
+	out := make([]domain.ResourceAgentUsage, 0, len(agg))
+	for _, row := range agg {
+		out = append(out, *row)
+	}
+	slices.SortFunc(out, func(a, b domain.ResourceAgentUsage) int {
+		if a.Calls != b.Calls {
+			return int(b.Calls - a.Calls)
+		}
+		if c := strings.Compare(a.ResourceID, b.ResourceID); c != 0 {
+			return c
+		}
+		return strings.Compare(a.AgentID, b.AgentID)
+	})
+	return out, nil
+}
+
+// newResourceAgentUsageLocked starts an aggregation row for event's
+// resource and agent, named from the stored agent and squad.
+func (m *MemoryStore) newResourceAgentUsageLocked(event *domain.MeteringEvent) *domain.ResourceAgentUsage {
+	row := &domain.ResourceAgentUsage{ResourceID: event.ResourceID, AgentID: event.AgentID, SquadID: event.SquadID}
+	if a := m.agents[event.AgentID]; a != nil {
+		row.AgentName = a.Name
+	}
+	if sq := m.squads[event.SquadID]; sq != nil {
+		row.SquadName = sq.Name
+	}
+	return row
+}
+
 // resourceMeteringMatchLocked applies the since-window, resource-id and
 // resource-type filters to one metering event (S-269). Returns the
 // effective resource type (canonicalised when a filter was given) and
@@ -1618,7 +1752,7 @@ func sortMeteringRows(out []domain.MeteringDailyRow) {
 func (m *MemoryStore) RecordAudit(_ context.Context, entry *domain.AuditEntry) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	created := cloneAuditEntry(entry)
+	created := cloneAuditEntry(normalizeAuditEntry(entry)) // S-370: same shape as Postgres
 	created.ID = uuid.NewString()
 	if len(created.Metadata) == 0 {
 		created.Metadata = []byte(`{}`)
@@ -2532,6 +2666,11 @@ func (m *MemoryStore) MarkKubernetesOutboxFailed(_ context.Context, id string, l
 	if !ok {
 		return ErrNotFound
 	}
+	if event.Status == domain.KubernetesOutboxApplied && !m.outboxHasDeleteLocked(event.AggregateType, event.AggregateID) {
+		// S-377: parity with Postgres — a superseded event is revived only
+		// when its aggregate was deleted (the worker then applies the delete).
+		return nil
+	}
 	event.Status = domain.KubernetesOutboxFailed
 	event.Attempts++
 	event.LastError = lastError
@@ -2539,6 +2678,18 @@ func (m *MemoryStore) MarkKubernetesOutboxFailed(_ context.Context, id string, l
 	event.LockedUntil = time.Time{}
 	event.UpdatedAt = time.Now().UTC()
 	return nil
+}
+
+// outboxHasDeleteLocked reports whether a delete event exists for the
+// aggregate. Callers hold m.mu.
+func (m *MemoryStore) outboxHasDeleteLocked(aggregateType, aggregateID string) bool {
+	for _, e := range m.k8sOutbox {
+		if e.AggregateType == aggregateType && e.AggregateID == aggregateID &&
+			(e.Operation == domain.KubernetesOpDeleteAgent || e.Operation == domain.KubernetesOpDeleteSquad) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *MemoryStore) ListKubernetesOutbox(_ context.Context, status domain.KubernetesOutboxStatus, limit int) ([]*domain.KubernetesOutboxEvent, error) {
@@ -2595,6 +2746,41 @@ func (m *MemoryStore) CreateMessage(ctx context.Context, msg *domain.Message) (*
 	m.messages[created.ID] = created
 	m.drainPendingAuditsLocked(ctx, created.ID)
 	return cloneMessage(created), nil
+}
+
+// ReleaseHeldTaskMessages (T-15) releases held task-thread messages of
+// one task to the pending inbox. Expiry is refreshed from release time so
+// a message parked in Backlog for days is not born expired.
+func (m *MemoryStore) ReleaseHeldTaskMessages(_ context.Context, taskID, agentID string) (int, error) {
+	if strings.TrimSpace(taskID) == "" || strings.TrimSpace(agentID) == "" {
+		return 0, ErrInvalidInput
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	released := 0
+	for _, msg := range m.messages {
+		if msg.Status != domain.MessageHeld || msg.ToAgentID != agentID || payloadTaskID(msg.Payload) != taskID {
+			continue
+		}
+		msg.Status = domain.MessagePending
+		msg.NextRetryAt = now
+		msg.ExpiresAt = now.Add(defaultMessageTTL)
+		released++
+	}
+	return released, nil
+}
+
+// payloadTaskID extracts task_id from a message payload (” when absent).
+func payloadTaskID(payload []byte) string {
+	var obj map[string]any
+	if err := json.Unmarshal(payload, &obj); err != nil || obj == nil {
+		return ""
+	}
+	if id, ok := obj["task_id"].(string); ok {
+		return id
+	}
+	return ""
 }
 
 func (m *MemoryStore) ListPendingMessages(_ context.Context, agentID string) ([]*domain.Message, error) {
@@ -2756,6 +2942,8 @@ func (m *MemoryStore) ResetAgentChat(_ context.Context, agentID, squadID, transc
 		m.agentMemory[mem.ID] = mem
 	}
 	agent.ChatResetAt = resetAt
+	// S-375: the reset time is the browser epoch on the Agent CR.
+	m.enqueueAgentOutboxLocked(domain.KubernetesOpUpsertAgent, agent)
 	return archived, resetAt, nil
 }
 
@@ -3609,6 +3797,47 @@ func (m *MemoryStore) ListNotifications(_ context.Context, userID string, unread
 	return out, nil
 }
 
+// ListNotificationsPage returns one newest-first page plus the total
+// matching count, mirroring ListInboxPage so the notifications page can
+// pager-render without a second query.
+func (m *MemoryStore) ListNotificationsPage(_ context.Context, userID string, unreadOnly bool, limit, offset int) ([]*domain.Notification, int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if limit <= 0 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	all := []*domain.Notification{}
+	for _, n := range m.notifications {
+		if n.UserID != userID {
+			continue
+		}
+		if unreadOnly && n.ReadAt != nil {
+			continue
+		}
+		all = append(all, n)
+	}
+	slices.SortFunc(all, func(a, b *domain.Notification) int {
+		return b.CreatedAt.Compare(a.CreatedAt)
+	})
+	total := len(all)
+	if offset > total {
+		offset = total
+	}
+	out := all[offset:]
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	copies := make([]*domain.Notification, 0, len(out))
+	for _, n := range out {
+		copyN := *n
+		copies = append(copies, &copyN)
+	}
+	return copies, total, nil
+}
+
 // HasRecentNotificationForTask (S-197) backs the stuck-scanner dedupe:
 // one prior task_stuck row created at or after since suppresses re-filing.
 func (m *MemoryStore) HasRecentNotificationForTask(_ context.Context, taskID string, typ domain.NotificationType, since time.Time) (bool, error) {
@@ -3705,6 +3934,34 @@ func (m *MemoryStore) MarkAllNotificationsRead(_ context.Context, userID string)
 		}
 	}
 	return count, nil
+}
+
+// DeleteNotification removes one notification owned by userID.
+func (m *MemoryStore) DeleteNotification(_ context.Context, userID string, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n, ok := m.notifications[id]
+	if !ok || n.UserID != userID {
+		return ErrNotFound
+	}
+	delete(m.notifications, id)
+	return nil
+}
+
+// DeleteAllNotifications permanently removes every notification owned
+// by userID (read and unread alike — this is the explicit user action,
+// distinct from the S-198 retention sweep which only purges read rows).
+func (m *MemoryStore) DeleteAllNotifications(_ context.Context, userID string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	removed := 0
+	for id, n := range m.notifications {
+		if n.UserID == userID {
+			delete(m.notifications, id)
+			removed++
+		}
+	}
+	return removed, nil
 }
 
 // DeleteReadNotificationsBefore (S-198) purges READ notifications created
@@ -3931,7 +4188,7 @@ func (m *MemoryStore) drainPendingAuditsLocked(ctx context.Context, resourceID s
 		if entry.ResourceType == "squad" && entry.SquadID == "" && resourceID != "" {
 			entry.SquadID = resourceID
 		}
-		created := cloneAuditEntry(entry)
+		created := cloneAuditEntry(normalizeAuditEntry(entry)) // S-370
 		created.ID = uuid.NewString()
 		if len(created.Metadata) == 0 {
 			created.Metadata = []byte(`{}`)

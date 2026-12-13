@@ -4,8 +4,8 @@
 //	POST {CP}/internal/v1/confirmation/check   {resource_id, agent_id, tool, args_hash}
 //	POST {CP}/internal/v1/confirmation/consume {id, args_hash}
 //
-// Same trust class as /internal/v1/policy (netpol-internal, no app-layer
-// auth). The client is FAIL-CLOSED: any transport error or unexpected
+// Same trust class as /internal/v1/policy (netpol-internal, plus the
+// shared internal token on every call, S-359). The client is FAIL-CLOSED: any transport error or unexpected
 // status is ErrUnavailable and the caller must not execute the gated
 // call. Only a well-formed 200 answer drives a decision.
 package confirmation
@@ -22,6 +22,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
 )
 
 // ErrUnavailable means the CP could not deliver a usable confirmation
@@ -55,7 +57,7 @@ func ArgsHash(resourceID, operation string, payload []byte) string {
 	h := sha256.New()
 	writeField := func(b []byte) {
 		var l [4]byte
-		binary.BigEndian.PutUint32(l[:], uint32(len(b)))
+		binary.BigEndian.PutUint32(l[:], uint32(len(b))) // #nosec G115 -- fields are bounded by the gateway's MaxBodyBytes request cap, far below 4 GiB
 		h.Write(l[:])
 		h.Write(b)
 	}
@@ -71,9 +73,18 @@ type Client struct {
 	http    *http.Client
 }
 
-// NewClient builds a confirmation client. timeout bounds each CP call.
+// NewClient builds a confirmation client for cpBaseURL that attaches no
+// credential (tests against a fake CP). The gateway uses
+// NewEndpointClient with cpclient.WorkloadEndpoint; the CP's internal
+// listener refuses calls without that token. timeout bounds each CP call.
 func NewClient(cpBaseURL string, timeout time.Duration) *Client {
-	return &Client{baseURL: cpBaseURL, http: &http.Client{Timeout: timeout}}
+	return NewEndpointClient(cpclient.Endpoint{BaseURL: cpBaseURL}, timeout)
+}
+
+// NewEndpointClient builds a confirmation client for a CP endpoint
+// (cpclient.WorkloadEndpoint in the gateway).
+func NewEndpointClient(ep cpclient.Endpoint, timeout time.Duration) *Client {
+	return &Client{baseURL: ep.BaseURL, http: cpclient.NewEndpointClient(ep, timeout)}
 }
 
 // Check asks the CP whether the call needs owner confirmation.

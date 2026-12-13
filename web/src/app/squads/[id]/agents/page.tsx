@@ -8,6 +8,7 @@ import { AppShell } from "../../../../components/AppShell";
 import { EmptyState } from "../../../../components/EmptyState";
 import { EntityRow } from "../../../../components/EntityRow";
 import { StatusChip } from "../../../../components/StatusChip";
+import { BrowserStateChip } from "../../../../components/BrowserStateChip";
 import { useApi } from "../../../../lib/useApi";
 import { useAuth } from "../../../../lib/auth";
 import { apiPost } from "../../../../lib/api";
@@ -67,6 +68,7 @@ export default function SquadAgentsPage() {
                 title={agent.name}
                 meta={`${agent.role ?? "no role"} · ${boundModelName(myModels.data, agent.ai_model_id)}`}
                 side={<StatusChip status={agentStatus(agent)} />}
+                trailing={<BrowserStateChip browser={agent.browser} prefix="Browser" />}
               />
             ))}
           </div>

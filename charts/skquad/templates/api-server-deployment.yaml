@@ -5,11 +5,11 @@
 {{- $flavorRes := dict -}}
 {{- range $name, $v := .Values.agentFlavors | default dict -}}
   {{- if kindIs "string" $v -}}
-    {{- $_ := set $flavors $name $v -}}
+    {{- $flavors = set $flavors $name $v -}}
   {{- else -}}
-    {{- $_ := set $flavors $name (get $v "image") -}}
+    {{- $flavors = set $flavors $name (get $v "image") -}}
     {{- $res := omit $v "image" -}}
-    {{- if $res }}{{- $_ := set $flavorRes $name $res -}}{{- end -}}
+    {{- if $res }}{{- $flavorRes = set $flavorRes $name $res -}}{{- end -}}
   {{- end -}}
 {{- end }}
 apiVersion: apps/v1
@@ -37,10 +37,14 @@ spec:
         # S-152/BT-5a: roll the api-server when the search provider keys change.
         checksum/search-secret: {{ include (print $.Template.BasePath "/search-secret.yaml") . | sha256sum | quote }}
         # S-321 (WP3R-3): /metrics is served by the api-server (ADR-0017).
-        # Scrape annotations let the platform prometheus (k3s-cluster monitoring,
-        # kubernetes-pods job) pick up the budget series without extra config.
+        # Scrape annotations let a cluster Prometheus (standard kubernetes-pods
+        # scrape job) pick up the budget series without extra config.
+        # S-359: scrape the dedicated metrics port (apiServer.metrics.port,
+        # 9091), the only listener serving /metrics since release N+1. The
+        # api-server ingress NetworkPolicy opens it to
+        # apiServer.metrics.allowedNamespaces only.
         prometheus.io/scrape: "true"
-        prometheus.io/port: "8080"
+        prometheus.io/port: {{ .Values.apiServer.metrics.port | quote }}
         prometheus.io/path: "/metrics"
       labels:
         {{- include "skquad.selectorLabels" . | nindent 8 }}
@@ -57,6 +61,14 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
+            # S-359 (ADR-0021 release N): internal listener (projected
+            # ServiceAccount tokens via TokenReview) and metrics listener.
+            - name: internal
+              containerPort: {{ .Values.apiServer.internalApi.port }}
+              protocol: TCP
+            - name: metrics
+              containerPort: {{ .Values.apiServer.metrics.port }}
+              protocol: TCP
           envFrom:
             # Break-glass toggles (including the enabled switch) live in a
             # ConfigMap so they can be flipped without touching any secret.
@@ -65,6 +77,17 @@ spec:
           env:
             - name: SKQUAD_ADDR
               value: ":8080"
+            # S-359 (ADR-0021 release N): internal + metrics listeners, the
+            # internal audience and the exact ServiceAccount -> role map.
+            # Images older than release N ignore these.
+            - name: SKQUAD_INTERNAL_ADDR
+              value: {{ printf ":%d" (int .Values.apiServer.internalApi.port) | quote }}
+            - name: SKQUAD_METRICS_ADDR
+              value: {{ printf ":%d" (int .Values.apiServer.metrics.port) | quote }}
+            - name: SKQUAD_INTERNAL_AUDIENCE
+              value: {{ include "skquad.internalAudience" . | quote }}
+            - name: SKQUAD_INTERNAL_WORKLOAD_ROLES
+              value: {{ include "skquad.internalWorkloadRoles" . | quote }}
             # S-130: component versions for the About page. Defaults track the
             # image tags this release deploys, so the UI shows what is running.
             - name: SKQUAD_VERSION
@@ -96,8 +119,16 @@ spec:
                   name: {{ .Values.breakGlass.secretName | default "skquad-breakglass" | quote }}
                   key: jwt-key
                   optional: true
+            # S-361: always rendered, and only ever "oidc" or "dev" (the
+            # helper fails the render otherwise). Older images read it too.
             - name: SKQUAD_AUTH_MODE
-              value: {{ .Values.apiServer.authMode | quote }}
+              value: {{ include "skquad.apiServerAuthMode" . | quote }}
+            {{- if include "skquad.devAuthAllowRemote" . }}
+            # S-361: dev mode serves non-loopback callers. Older images
+            # ignore this variable (they serve everyone in dev mode).
+            - name: SKQUAD_DEV_AUTH_ALLOW_REMOTE
+              value: "true"
+            {{- end }}
             - name: SKQUAD_K8S_ENABLED
               value: "true"
             - name: SKQUAD_K8S_NAMESPACE
@@ -144,10 +175,13 @@ spec:
                 secretKeyRef:
                   name: {{ include "skquad.llmGatewayMasterKeySecretName" . }}
                   key: {{ .Values.llmGateway.masterKeySecret.key }}
-            # TG-5: shared internal token the CP sends to the gateway's
-            # MCP enumerate endpoint (and which gates the drift scanner).
-            # Same secret the tool-gateway reads; direction-scoped, distinct
-            # from the callback token above.
+            # Shared CP->gateway internal token, same Secret the
+            # tool-gateway reads. The CP sends it to the gateway's MCP
+            # enumerate endpoint only (TG-5; unset disables the MCP drift
+            # scanner). The CP never accepts it: since S-359 release N+1
+            # every /internal/v1 route authenticates the caller's projected
+            # ServiceAccount token (TokenReview). Distinct from the LiteLLM
+            # callback token above.
             - name: SKQUAD_GATEWAY_INTERNAL_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -194,7 +228,7 @@ spec:
                   name: {{ include "skquad.postgresSecretName" . }}
                   key: {{ .Values.postgres.secretKeys.databaseUrl }}
             {{- end }}
-            {{- if eq .Values.apiServer.authMode "oidc" }}
+            {{- if eq (include "skquad.apiServerAuthMode" .) "oidc" }}
             - name: SKQUAD_OIDC_ISSUER
               value: {{ .Values.apiServer.oidc.issuer | quote }}
             - name: SKQUAD_OIDC_AUDIENCE
@@ -208,6 +242,12 @@ spec:
             # with apiServer.runtimeToolGatewayUrl for an external gateway.
             - name: SKQUAD_TOOL_GATEWAY_URL
               value: {{ default (printf "http://%s.%s.svc.cluster.local:%v" (include "skquad.toolGatewayName" .) .Release.Namespace .Values.toolGateway.port) .Values.apiServer.runtimeToolGatewayUrl | quote }}
+            {{- end }}
+            {{- if include "skquad.browserPerAgent" . }}
+            # S-375: the CP writes spec.browser on Agent CRs of agents with
+            # a browser grant and reports browser status (browser-per-agent.md §3).
+            - name: SKQUAD_BROWSER_PER_AGENT
+              value: "true"
             {{- end }}
             {{- with .Values.apiServer.extraEnv }}
             {{- toYaml . | nindent 12 }}

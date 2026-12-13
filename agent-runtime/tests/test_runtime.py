@@ -1069,11 +1069,13 @@ class RuntimeBootstrapTest(unittest.TestCase):
                 ControlPlaneClient.from_bootstrap = original
 
             self.assertEqual(result.status, "blocked")
-            # S-160: ungranted plugins stay hidden; the subagent capability
-            # is a platform feature and is always offered.
+            # S-160: ungranted plugins stay hidden. S-390: spawn_subagent
+            # follows the agent's built-in grant from /agents/me/tools;
+            # with the builtin-tools fetch off (suite default) there is no
+            # grant to read, so it is not offered either (fail closed).
             tool_names = [t["function"]["name"] for t in calls[0].get("tools", [])]
             self.assertNotIn("echo", tool_names)
-            self.assertIn("spawn_subagent", tool_names)
+            self.assertNotIn("spawn_subagent", tool_names)
             self.assertEqual(plugin.calls, [])
 
     def test_litellm_handler_invokes_plugin_tool_calls(self):
@@ -2129,10 +2131,10 @@ class LLMMessageHandlerTest(unittest.TestCase):
             result = handler.handle_message(user_msg("m-1", "hi"), config)
 
             self.assertTrue(result.ok)
-            # S-160: with no plugins, the only tool offered is the
-            # subagent capability (it inherits whatever the parent has).
-            tool_names = [t["function"]["name"] for t in seen.get("tools", [])]
-            self.assertEqual(tool_names, ["spawn_subagent"])
+            # S-390: with no plugins and no built-in grant to read (the
+            # builtin-tools fetch is off in this suite), not even
+            # spawn_subagent is offered, so no tools kwarg is sent.
+            self.assertNotIn("tools", seen)
             # No tool calls -> no tool_calls key; no usage -> no context_tokens.
             self.assertIsNone(client.replies[-1][3])
 
@@ -2873,7 +2875,7 @@ class ProgressNoteHeuristicS195Test(unittest.TestCase):
 
 
 class SystemRoleInvariantS195cTest(unittest.TestCase):
-    # S-195c: strict chat templates (Qwen3.8 via halogen) reject any
+    # S-195c: strict chat templates (Qwen3.8 via llama.cpp) reject any
     # system message that is not at index 0 — the live failure was
     # "message 43 has role 'system' after a non-system turn" killing a
     # chat turn when the tool budget was exhausted.

@@ -52,18 +52,20 @@ package httpapi
 import (
 	"crypto/subtle"
 	"encoding/json"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/audit"
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
 	mcpdriver "github.com/rossbrigoli/skquad/tool-gateway/internal/drivers/mcp"
 )
 
-// InternalTokenHeader carries the CP→gateway shared internal token.
-const InternalTokenHeader = "X-Skquad-Internal-Token"
+// InternalTokenHeader carries the gateway<->CP shared internal token
+// (CP→gateway here; the gateway's CP clients send the same header,
+// internal/cpclient).
+const InternalTokenHeader = cpclient.InternalTokenHeader
 
 type mcpEnumerateRequest struct {
 	ResourceID string `json:"resource_id"`
@@ -95,11 +97,11 @@ func (s *Server) handleMCPEnumerate(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	// 0. Kill switch: enumeration opens upstream connections, so a
-	//    disabled gateway refuses it too (health-only).
-	if s.deps.Enabled != nil && !s.deps.Enabled.Load() {
-		emit("mcp", audit.DecisionDeny, http.StatusServiceUnavailable, "kill_switch")
-		writeError(w, http.StatusServiceUnavailable, "gateway_disabled", "tool gateway is disabled by kill switch")
+	emitMCP := func(decision string, code int, detail string) { emit("mcp", decision, code, detail) }
+
+	// 0. Kill switch and boundary fence: enumeration opens upstream
+	//    connections, so a disabled gateway refuses it too (health-only).
+	if !s.gatewayOpen(w, r, emitMCP) {
 		return
 	}
 
@@ -124,15 +126,8 @@ func (s *Server) handleMCPEnumerate(w http.ResponseWriter, r *http.Request) {
 	// 2. Validate request shape (strictly AFTER auth — no validation
 	//    detail leaks to unauthenticated callers).
 	var in mcpEnumerateRequest
-	body, err := io.ReadAll(io.LimitReader(r.Body, s.deps.MaxBodyBytes+1))
-	if err != nil {
-		emit("mcp", audit.DecisionError, http.StatusBadRequest, "body read error")
-		writeError(w, http.StatusBadRequest, "bad_request", "failed reading request body")
-		return
-	}
-	if int64(len(body)) > s.deps.MaxBodyBytes {
-		emit("mcp", audit.DecisionDeny, http.StatusRequestEntityTooLarge, "payload too large")
-		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds limit")
+	body, ok := s.readCappedBody(w, r, emitMCP)
+	if !ok {
 		return
 	}
 	if err := json.Unmarshal(body, &in); err != nil {
@@ -141,9 +136,9 @@ func (s *Server) handleMCPEnumerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.ResourceID = strings.TrimSpace(in.ResourceID)
-	if in.ResourceID == "" || strings.ContainsAny(in.ResourceID, "/\\") || in.ResourceID == "." || in.ResourceID == ".." {
+	if !validResourceID(in.ResourceID) {
 		emit("mcp:"+in.ResourceID, audit.DecisionDeny, http.StatusBadRequest, "bad_resource_id")
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid resource id")
+		writeError(w, http.StatusBadRequest, "bad_request", msgInvalidResourceID)
 		return
 	}
 	if !strings.EqualFold(strings.TrimSpace(in.Auth.Kind), "bearer") {

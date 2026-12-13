@@ -42,7 +42,7 @@ func errorCode(t *testing.T, rec *httptest.ResponseRecorder) string {
 
 func TestMalformedAgentIDRejectedBeforeStore(t *testing.T) {
 	spy := getAgentSpyStore{Store: storage.NewMemoryStore(), t: t}
-	handler := newServer(testConfig(), spy, serverDeps{})
+	handler := newTestServer(testConfig(), spy, serverDeps{})
 
 	// 1. Gateway policy snapshot endpoint (probe path): ?agent=probe
 	rec := doRawNoAuth(t, handler, http.MethodGet, "/internal/v1/policy?agent=probe", "")
@@ -57,7 +57,7 @@ func TestMalformedAgentIDRejectedBeforeStore(t *testing.T) {
 	// 3. A valid-but-unknown uuid must keep its existing behavior (404,
 	// store consulted) — the guard only rejects malformed ids.
 	// (Fresh spy not used here: 404 requires a store lookup.)
-	plain := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{})
+	plain := newTestServer(testConfig(), storage.NewMemoryStore(), serverDeps{})
 	rec = doRawNoAuth(t, plain, http.MethodGet, "/internal/v1/policy?agent=00000000-0000-0000-0000-000000000000", "")
 	require.Equal(t, http.StatusNotFound, rec.Code)
 }

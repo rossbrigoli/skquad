@@ -102,10 +102,13 @@ rules:
   # operator never reads volume contents; it only manages claim
   # lifecycle in squad namespaces.
   #
-  # WS-NS: the squad reconciler stamps skquad-api-agent-workspace-exec
+  # WS-NS: operator images before S-415 stamp skquad-api-agent-workspace-exec
   # Roles granting the api-server pods get/list/delete + pods/exec
   # create. Kubernetes' escalation guard requires the operator itself to
-  # hold what it stamps — hence these pod rights on the operator.
+  # hold what it stamps — hence these pod rights on the operator. From
+  # S-415 the operator binds the chart's ClusterRole of the same name
+  # instead (bind rule below). These rights stay until that operator image
+  # is live (chart/image skew), then a chart-only change removes them.
   - apiGroups:
       - ""
     resources:
@@ -120,6 +123,9 @@ rules:
       - pods/exec
     verbs:
       - create
+      # websocket upgrade (the CP exec client GETs the subresource;
+      # the API server authorizes that as verb get on pods/exec).
+      - get
   - apiGroups:
       - ""
     resources:
@@ -170,6 +176,21 @@ rules:
       - delete
     resourceNames:
       - skquad-api-agent-secret-writer
+      - skquad-api-agent-workspace-exec
+  # S-415: the squad reconciler binds the api-server to the
+  # skquad-api-agent-workspace-exec ClusterRole (api-server-rbac.yaml) in
+  # each squad namespace. bind lets the operator do that without holding
+  # the rights itself; get is its existence check. Both stay
+  # resourceNames-scoped: unscoped bind on clusterroles would let the
+  # operator grant any ClusterRole, cluster-admin included.
+  - apiGroups:
+      - rbac.authorization.k8s.io
+    resources:
+      - clusterroles
+    verbs:
+      - get
+      - bind
+    resourceNames:
       - skquad-api-agent-workspace-exec
   - apiGroups:
       - apps
@@ -294,3 +315,56 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "skquad.operatorName" . }}
     namespace: {{ .Release.Namespace }}
+{{- if .Values.browserService.enabled }}
+---
+# S-375 (docs/browser-per-agent.md §5): per-agent browser Services in the
+# browser namespace. The ClusterRole carries no Services rights, so this
+# Role confines them to the quarantine namespace. Pods get/list here too
+# (the operator reads waiting reasons for status). Rendered whenever the
+# namespace exists, so the operator can clean up with perAgent off. The
+# manager reads Services and Pods uncached (DisableFor), so no watch.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "skquad.operatorName" . }}-browser
+  namespace: {{ .Values.browserService.namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: operator
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - services
+    verbs:
+      - get
+      - list
+      - create
+      - update
+      - patch
+      - delete
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "skquad.operatorName" . }}-browser
+  namespace: {{ .Values.browserService.namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: operator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "skquad.operatorName" . }}-browser
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "skquad.operatorName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

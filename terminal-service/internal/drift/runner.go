@@ -91,42 +91,56 @@ func (r *Runner) Run(ctx context.Context) (Summary, error) {
 	}
 	sum.Resources = len(resources)
 	for _, res := range resources {
-		if ctx.Err() != nil {
-			return sum, ctx.Err()
-		}
-		tip, err := r.Tips.TipRev(ctx, res.GitURL, res.DefaultBranch)
-		if err != nil {
-			r.log().Warn("drift: tip resolution failed; skipping resource",
-				"resource_id", res.ResourceID, "git_url", res.GitURL, "err", err)
-			sum.Skipped++
-			continue
-		}
-		playbook := res.DriftPlaybook
-		if playbook == "" {
-			playbook = r.DefaultPlaybook
-		}
-		for _, group := range res.HostGroups {
-			if ctx.Err() != nil {
-				return sum, ctx.Err()
-			}
-			report, ok := r.checkGroup(ctx, res, group, playbook, tip)
-			if !ok {
-				sum.Skipped++
-				continue
-			}
-			if _, err := r.Poster.PostDriftReport(ctx, report); err != nil {
-				r.log().Warn("drift: report post failed; skipping group",
-					"resource_id", res.ResourceID, "host_group", group.Name, "err", err)
-				sum.Skipped++
-				continue
-			}
-			sum.Checks++
-			if !report.InSync {
-				sum.Drifted++
-			}
+		if err := r.checkResource(ctx, res, &sum); err != nil {
+			return sum, err
 		}
 	}
 	return sum, nil
+}
+
+// checkResource checks and reports every host group of one resource,
+// counting into sum. It fails only when ctx is done.
+func (r *Runner) checkResource(ctx context.Context, res ArtifactResource, sum *Summary) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	tip, err := r.Tips.TipRev(ctx, res.GitURL, res.DefaultBranch)
+	if err != nil {
+		r.log().Warn("drift: tip resolution failed; skipping resource",
+			"resource_id", res.ResourceID, "git_url", res.GitURL, "err", err)
+		sum.Skipped++
+		return nil
+	}
+	playbook := res.DriftPlaybook
+	if playbook == "" {
+		playbook = r.DefaultPlaybook
+	}
+	for _, group := range res.HostGroups {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		r.checkAndReport(ctx, res, group, playbook, tip, sum)
+	}
+	return nil
+}
+
+// checkAndReport checks one host group and posts the report.
+func (r *Runner) checkAndReport(ctx context.Context, res ArtifactResource, group HostGroup, playbook, tip string, sum *Summary) {
+	report, ok := r.checkGroup(ctx, res, group, playbook, tip)
+	if !ok {
+		sum.Skipped++
+		return
+	}
+	if _, err := r.Poster.PostDriftReport(ctx, report); err != nil {
+		r.log().Warn("drift: report post failed; skipping group",
+			"resource_id", res.ResourceID, "host_group", group.Name, "err", err)
+		sum.Skipped++
+		return
+	}
+	sum.Checks++
+	if !report.InSync {
+		sum.Drifted++
+	}
 }
 
 // checkGroup runs one check-only apply and classifies the per-host

@@ -1,13 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useState } from "react";
 import { AuthGate } from "../../components/AuthGate";
 import { AppShell } from "../../components/AppShell";
+import { SettingsTabs, settingsTabFromQuery, type SettingsTab } from "../../components/SettingsTabs";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { EmptyState } from "../../components/EmptyState";
 import { Modal, ModalForm } from "../../components/Modal";
-import { StatusChip } from "../../components/StatusChip";
 import { useAuth } from "../../lib/auth";
 import { useApi } from "../../lib/useApi";
 import {
@@ -34,7 +33,6 @@ import {
   isDuplicateModel,
   isPlatformAdmin,
   modelFieldMode,
-  modelRowFields,
   PLATFORM_ADMIN_ROLE,
   parseProviderModels,
   parseProviderModelMetadata,
@@ -68,6 +66,15 @@ import { PlatformSettingsTab } from "../../components/PlatformSettingsTab";
 import { NotificationPreferencesPanel } from "../../components/NotificationPreferencesPanel";
 import { DeleteResourceButton } from "../../components/DeleteResourceButton";
 import { PromptTemplatesPanel } from "../../components/PromptTemplatesPanel";
+import { ModelLandscape } from "../../components/ModelLandscape";
+import { ModelsCard, ProviderCard, type ModelGroup } from "../../components/AIModelTables";
+import {
+  AI_MODELS_USAGE_PATH,
+  buildLandscape,
+  providerColors,
+  type AIModelWithUsage,
+} from "../../lib/modelLandscape";
+import { useProviderHealth } from "../../lib/useProviderHealth";
 import type { PromptTemplate } from "../../lib/promptTemplates";
 
 
@@ -104,24 +111,6 @@ function resolveSettingsTab(tab: Tab, isAdmin: boolean): Tab {
   return tab === "ai-models" || tab === "access" || tab === "prompt" || tab === "templates" || tab === "dead-letters" || tab === "platform" ? "providers" : tab;
 }
 
-// TabButton: one settings tab button (S-126 / S3358: keeps the ternary
-// class logic out of the JSX tree).
-function TabButton({ active, label, onClick }: { readonly active: boolean; readonly label: string; readonly onClick: () => void }) {
-  return (
-    <button type="button" className={active ? "active" : ""} onClick={onClick}>
-      {label}
-    </button>
-  );
-}
-
-// statusChipFor maps a lifecycle status to the StatusChip variant.
-// Extracted from the settings rows (S-126 / S3358).
-function statusChipFor(status: string): "idle" | "paused" | "error" {
-  if (status === "active") return "idle";
-  if (status === "deprecated") return "paused";
-  return "error";
-}
-
 function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
@@ -134,10 +123,9 @@ function duplicateModelMessage(err: unknown): string {
 // S-103: DeleteResourceButton moved to components/DeleteResourceButton.tsx
 // (shared with the S-204 tool configuration page).
 
-// S-117: "appearance" and "session" tabs removed — theme switching lives
-// in the top-right ThemeToggle and session details/sign-out in the
-// bottom-left UserMenu popover, both available on every page.
-type Tab = "providers" | "ai-models" | "access" | "prompt" | "templates" | "dead-letters" | "platform" | "notifications" | "grant-requests" | "standing-grants";
+// S-416: the tab list and bar live in components/SettingsTabs (shared with
+// /settings/resources).
+type Tab = SettingsTab;
 
 // S-204 follow-up: Resources is no longer an in-page tab — it lives on
 // real routes (/settings/resources + /settings/resources/<type>) so
@@ -145,8 +133,18 @@ type Tab = "providers" | "ai-models" | "access" | "prompt" | "templates" | "dead
 
 export default function SettingsPage() {
   const { user } = useAuth();
-  const router = useRouter();
   const [tab, setTab] = useState<Tab>("providers");
+  // S-416: /settings?tab=<id> opens that tab (the Resources page links
+  // back this way); switching tabs keeps the address in step.
+  useEffect(() => {
+    const fromQuery = settingsTabFromQuery(window.location.search);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (fromQuery) setTab(fromQuery);
+  }, []);
+  const selectTab = (next: Tab) => {
+    setTab(next);
+    window.history.replaceState(window.history.state, "", `/settings?tab=${next}`);
+  };
   const isAdmin = isPlatformAdmin(user?.role);
   // WP6 (S-111): AI Models + Access are admin-only surfaces. The tab
   // buttons are not rendered for non-admins at all (not just disabled),
@@ -161,7 +159,7 @@ export default function SettingsPage() {
     <AuthGate>
       <AppShell>
         <h1 className="page-title">Settings</h1>
-        <SettingsTabs activeTab={activeTab} isAdmin={isAdmin} onSelect={setTab} onOpenResources={() => router.push("/settings/resources")} />
+        <SettingsTabs activeTab={activeTab} isAdmin={isAdmin} onSelect={selectTab} />
 
         {!isAdmin ? (
           <div className="notice" style={{ marginBottom: "var(--space-4)" }}>
@@ -189,160 +187,65 @@ function PromptTemplatesTab() {
   );
 }
 
-function ProvidersTab({ isAdmin }: { readonly isAdmin: boolean }) {
-  const { token } = useAuth();
+// ProvidersTab is the member view of the provider registry (admins get
+// the AI models tab instead): read-only cards, no health probe (the
+// probe is admin-only).
+function ProvidersTab() {
   const providers = useApi<AIProvider[]>("/registry/ai-providers", 60000);
-  const [editing, setEditing] = useState<AIProvider | null>(null);
-  const [creating, setCreating] = useState(false);
   const items = providers.data || [];
-
-  async function deprecateProvider(providerID: string) {
-    await apiPost(`/registry/ai-providers/${providerID}/deprecate`, token, {});
-    providers.refresh();
-  }
 
   return (
     <section>
       <div className="section-head">
         <h2>AI providers</h2>
-        {isAdmin ? (
-          <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
-            + Register provider
-          </button>
-        ) : null}
       </div>
       {providers.error ? <div className="notice error">{providers.error}</div> : null}
       {items.length === 0 && !providers.loading ? (
         <EmptyState title="No AI providers registered" hint="Agents fall back to the platform default until a provider exists." />
       ) : (
-        <div className="entity-list">
+        <div className="provider-cards provider-cards-grid">
           {items.map((p) => (
-            <div key={p.id} className="entity-row">
-              <div className="entity-main">
-                <span className="entity-title">{p.name}</span>
-                <span className="entity-meta">{p.kind} · {p.base_url}</span>
-              </div>
-              <div className="entity-side">
-                <StatusChip status={statusChipFor(p.status)} />
-                {isAdmin ? (
-                  <button type="button" className="btn btn-sm" onClick={() => setEditing(p)}>
-                    Edit
-                  </button>
-                ) : null}
-                {isAdmin && p.status === "active" ? (
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-danger"
-                    onClick={() => {
-                      deprecateProvider(p.id);
-                    }}
-                  >
-                    Deprecate
-                  </button>
-                ) : null}
-                {isAdmin ? (
-                  <DeleteResourceButton
-                    path={`/registry/ai-providers/${p.id}`}
-                    name={p.name}
-                    onDeleted={() => {
-                      providers.refresh();
-                    }}
-                  />
-                ) : null}
-              </div>
-            </div>
+            <ProviderCard key={p.id} provider={p} models={[]} />
           ))}
         </div>
-      )}
-      {(creating || editing) && (
-        <ProviderModal
-          provider={editing}
-          onClose={() => {
-            setCreating(false);
-            setEditing(null);
-          }}
-          onSaved={() => {
-            setCreating(false);
-            setEditing(null);
-            providers.refresh();
-          }}
-        />
       )}
     </section>
   );
 }
 
-// S-128 — merged admin tab: the AI Providers > AI Models hierarchy on
-// one screen. Providers render as credential-holder group headers (name,
-// kind, base_url, default model) with their registered models nested
-// underneath. All pricing lives on the model rows only — provider rows
-// and the provider form carry no pricing (ADR-0010 D8 made the model the
-// pricing + grant unit; the UI now matches). Create/edit/deprecate/delete
-// flows for both levels are preserved from the former ProvidersTab and
-// AIModelsTab (S-111).
-// ProviderGroupHeader renders the credential-holder header row in the
-// merged AI Models hierarchy (S-126 / S3776: extracted from
-// ModelHierarchyTab).
-function ProviderGroupHeader({
-  provider,
-  onEdit,
-  onDeleted,
-}: {
-  readonly provider: AIProvider;
-  readonly onEdit: () => void;
-  readonly onDeleted: () => void;
-}) {
-  const { token } = useAuth();
-
-  async function deprecateProvider() {
-    await apiPost(`/registry/ai-providers/${provider.id}/deprecate`, token, {});
-    onDeleted();
-  }
-
-  return (
-    <div className="entity-row provider-header-row">
-      <div className="entity-main">
-        <span className="entity-title">{provider.name}</span>
-        <span className="entity-meta">{provider.kind} · {provider.base_url}</span>
-      </div>
-      <div className="entity-side">
-        <StatusChip status={statusChipFor(provider.status)} />
-        <button type="button" className="btn btn-sm" onClick={onEdit}>
-          Edit
-        </button>
-        {provider.status === "active" ? (
-          <button
-            type="button"
-            className="btn btn-sm btn-danger"
-            onClick={() => {
-              deprecateProvider();
-            }}
-          >
-            Deprecate
-          </button>
-        ) : null}
-        <DeleteResourceButton
-          path={`/registry/ai-providers/${provider.id}`}
-          name={provider.name}
-          onDeleted={onDeleted}
-        />
-      </div>
-    </div>
-  );
-}
-
+// S-401 — the admin AI models tab (design canvas "Settings, AI providers
+// and models"): the model landscape beside the provider cards (health
+// and probe latency), then one Models card with a table per provider.
+// Pricing stays on the models (ADR-0010 D8); providers hold credentials.
 function ModelHierarchyTab() {
   const { token } = useAuth();
   const providers = useApi<AIProvider[]>("/registry/ai-providers", 60000);
-  const models = useApi<AIModel[]>("/ai-models", 60000);
+  const models = useApi<AIModelWithUsage[]>(AI_MODELS_USAGE_PATH, 60000);
   const [editingProvider, setEditingProvider] = useState<AIProvider | null>(null);
   const [creatingProvider, setCreatingProvider] = useState(false);
   const [editingModel, setEditingModel] = useState<AIModel | null>(null);
   const [creatingModel, setCreatingModel] = useState(false);
   const [report, setReport] = useState("");
+  const { health, recheck } = useProviderHealth(providers.data ?? undefined, true);
 
-  const { groups, orphans } = groupModelsByProvider(providers.data || [], models.data || []);
+  const providerList = providers.data || [];
+  const modelList = models.data || [];
+  const { groups, orphans } = groupModelsByProvider(providerList, modelList);
   const loading = providers.loading || models.loading;
+  const landscape = useMemo(() => buildLandscape(providerList, modelList), [providerList, modelList]);
+  const colors = useMemo(() => providerColors(providerList, modelList), [providerList, modelList]);
+  const maxContext = Math.max(0, ...modelList.map((m) => m.context_window || 0));
+  const modelGroups: ModelGroup[] = [
+    ...groups.map((g) => ({
+      id: g.provider.id,
+      name: g.provider.name,
+      color: colors.get(g.provider.id),
+      models: g.models as AIModelWithUsage[],
+    })),
+    ...(orphans.length > 0
+      ? [{ id: "unassigned", name: "Unassigned", models: orphans as AIModelWithUsage[] }]
+      : []),
+  ];
 
   async function deprecate(model: AIModel) {
     try {
@@ -354,56 +257,80 @@ function ModelHierarchyTab() {
     }
   }
 
-  // modelRow renders one nested model row under its provider group. The
-  // provider name is the group header, so the row subtitle omits it; the
-  // four per-1M rates stay visible (pricing lives here, not on the
-  // provider).
-  function modelRow(m: AIModel) {
-    const row = modelRowFields(m);
+  async function deprecateProvider(p: AIProvider) {
+    await apiPost(`/registry/ai-providers/${p.id}/deprecate`, token, {});
+    providers.refresh();
+  }
+
+  function modelActions(m: AIModel) {
     return (
-      <div key={m.id} className="entity-row model-nested-row">
-        <div className="entity-main">
-          <span className="entity-title">{row.title}</span>
-          <span className="entity-meta">
-            {m.model_name} · {row.contextWindow} · {row.tools} · {row.vision} · {row.longContextThreshold}
-          </span>
-          <span className="entity-meta">
-            {row.rates.map((r) => `${r.label}: ${r.value}`).join(" · ")}
-          </span>
-        </div>
-        <div className="entity-side">
-          <StatusChip status={statusChipFor(m.status)} />
-          <button type="button" className="btn btn-sm" onClick={() => setEditingModel(m)}>
-            Edit
-          </button>
-          {m.status === "active" ? (
-            <button type="button" className="btn btn-sm btn-danger" onClick={() => {
+      <>
+        <button type="button" className="btn btn-sm" onClick={() => setEditingModel(m)}>
+          Edit
+        </button>
+        {m.status === "active" ? (
+          <button
+            type="button"
+            className="btn btn-sm btn-danger"
+            onClick={() => {
               deprecate(m);
-            }}>
-              Deprecate
-            </button>
-          ) : null}
-          <DeleteAIModelButton model={m} onDeleted={() => {
-              models.refresh();
-            }} />
-        </div>
-      </div>
+            }}
+          >
+            Deprecate
+          </button>
+        ) : null}
+        <DeleteAIModelButton
+          model={m}
+          onDeleted={() => {
+            models.refresh();
+          }}
+        />
+      </>
     );
   }
 
+  function providerActions(p: AIProvider) {
+    return (
+      <>
+        {p.status === "active" ? (
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => recheck(p.id)}
+            disabled={health[p.id]?.state === "checking"}
+          >
+            Recheck
+          </button>
+        ) : null}
+        <button type="button" className="btn btn-sm" onClick={() => setEditingProvider(p)}>
+          Edit
+        </button>
+        {p.status === "active" ? (
+          <button
+            type="button"
+            className="btn btn-sm btn-danger"
+            onClick={() => {
+              deprecateProvider(p);
+            }}
+          >
+            Deprecate
+          </button>
+        ) : null}
+        <DeleteResourceButton
+          path={`/registry/ai-providers/${p.id}`}
+          name={p.name}
+          onDeleted={() => {
+            providers.refresh();
+          }}
+        />
+      </>
+    );
+  }
+
+  const empty = groups.length === 0 && orphans.length === 0 && !loading;
+
   return (
-    <section>
-      <div className="section-head">
-        <h2>AI Models</h2>
-        <div style={{ display: "flex", gap: 8 }}>
-          <button type="button" className="btn btn-primary" onClick={() => setCreatingModel(true)}>
-            + Register model
-          </button>
-          <button type="button" className="btn" onClick={() => setCreatingProvider(true)}>
-            + Register provider
-          </button>
-        </div>
-      </div>
+    <section className="ai-models">
       {report ? (
         <output className="notice" aria-live="polite" style={{ display: "block", marginBottom: "var(--space-4)" }}>
           {report}
@@ -414,49 +341,65 @@ function ModelHierarchyTab() {
       ) : null}
       {providers.error ? <div className="notice error">{providers.error}</div> : null}
       {models.error ? <div className="notice error">{models.error}</div> : null}
-      {groups.length === 0 && orphans.length === 0 && !loading ? (
+      {empty ? (
         <EmptyState
           title="No AI models registered"
           hint="Register a provider (credential holder), then add its models. Models are the unit granted to users under Access."
+          action={
+            <button type="button" className="btn" onClick={() => setCreatingProvider(true)}>
+              + Register provider
+            </button>
+          }
         />
       ) : null}
-      {groups.length > 0 || orphans.length > 0 ? (
-        <div className="entity-list">
-          {groups.map(({ provider, models: providerModels }) => (
-            <div key={provider.id} className="provider-group">
-              <ProviderGroupHeader
-                provider={provider}
-                onEdit={() => setEditingProvider(provider)}
-                onDeleted={() => {
-                  providers.refresh();
-                }}
+      {empty ? null : (
+        <div className="ai-models-top">
+          <section className="panel-card landscape-card" aria-labelledby="landscape-title">
+            <div className="panel-card-head">
+              <h2 id="landscape-title">Model landscape</h2>
+              <span className="panel-card-sub">Hover or focus a dot for details.</span>
+            </div>
+            <div className="panel-card-body">
+              <ModelLandscape landscape={landscape} />
+            </div>
+          </section>
+          <section className="provider-cards" aria-labelledby="providers-title">
+            <div className="provider-cards-head">
+              <h2 id="providers-title">Providers</h2>
+              <button type="button" className="btn btn-sm" onClick={() => setCreatingProvider(true)}>
+                + Register provider
+              </button>
+            </div>
+            {providerList.map((p) => (
+              <ProviderCard
+                key={p.id}
+                provider={p}
+                models={(groups.find((g) => g.provider.id === p.id)?.models ?? []) as AIModelWithUsage[]}
+                health={health[p.id]}
+                color={colors.get(p.id)}
+                actions={providerActions(p)}
               />
-              <div className="provider-models">
-                {providerModels.length === 0 ? (
-                  <div className="provider-empty">No models registered under this provider yet.</div>
-                ) : (
-                  providerModels.map((m) => modelRow(m))
-                )}
-              </div>
-            </div>
-          ))}
-          {orphans.length > 0 ? (
-            <div className="provider-group orphan-group">
-              <div className="entity-row provider-header-row">
-                <div className="entity-main">
-                  <span className="entity-title">Unassigned models</span>
-                  <span className="entity-meta">No matching provider found — re-register the provider or delete these models.</span>
-                </div>
-              </div>
-              <div className="provider-models">{orphans.map((m) => modelRow(m))}</div>
-            </div>
-          ) : null}
+            ))}
+          </section>
         </div>
-      ) : null}
+      )}
+      <section className="models-section" aria-labelledby="models-title">
+        <div className="section-head">
+          <h2 id="models-title">
+            Models <span className="section-count">{modelList.length}</span>
+          </h2>
+          <button type="button" className="btn btn-primary" onClick={() => setCreatingModel(true)}>
+            + Register model
+          </button>
+        </div>
+        {modelGroups.length > 0 ? (
+          <ModelsCard groups={modelGroups} maxContext={maxContext} actions={modelActions} />
+        ) : null}
+      </section>
       {(creatingModel || editingModel) && (
         <AIModelModal
           model={editingModel}
-          providers={providers.data || []}
+          providers={providerList}
           onClose={() => {
             setCreatingModel(false);
             setEditingModel(null);
@@ -1292,57 +1235,7 @@ function ProviderModal({
   );
 }
 
-// S-189/S3776: tab bar and content dispatch extracted from
-// SettingsPage; render output identical to the previous inline JSX.
-function SettingsTabs({
-  activeTab,
-  isAdmin,
-  onSelect,
-  onOpenResources,
-}: {
-  readonly activeTab: Tab;
-  readonly isAdmin: boolean;
-  readonly onSelect: (tab: Tab) => void;
-  readonly onOpenResources: () => void;
-}) {
-  return (
-    <div className="tabs">
-      {isAdmin ? (
-        <TabButton active={activeTab === "ai-models"} label="AI Models" onClick={() => onSelect("ai-models")} />
-      ) : (
-        <TabButton active={activeTab === "providers"} label="AI providers" onClick={() => onSelect("providers")} />
-      )}
-      {/* S-204 follow-up: navigates to the real Resources index. */}
-      <TabButton active={false} label="Resources" onClick={onOpenResources} />
-      {isAdmin ? <TabButton active={activeTab === "access"} label="Access" onClick={() => onSelect("access")} /> : null}
-      {isAdmin ? <TabButton active={activeTab === "prompt"} label="Prompt" onClick={() => onSelect("prompt")} /> : null}
-      {isAdmin ? (
-        <TabButton active={activeTab === "templates"} label="Prompt Templates" onClick={() => onSelect("templates")} />
-      ) : null}
-      {isAdmin ? (
-        <TabButton active={activeTab === "dead-letters"} label="Dead letters" onClick={() => onSelect("dead-letters")} />
-      ) : null}
-      {isAdmin ? <TabButton active={activeTab === "platform"} label="Platform" onClick={() => onSelect("platform")} /> : null}
-      {/* TG-8 slice D: approval-workflow surfaces. Owners decide on their own
-          resources and standing grants, so every signed-in human sees these
-          tabs (the server scopes each list to the caller). */}
-      <TabButton
-        active={activeTab === "grant-requests"}
-        label="Grant Requests"
-        onClick={() => onSelect("grant-requests")}
-      />
-      <TabButton
-        active={activeTab === "standing-grants"}
-        label="Standing Grants"
-        onClick={() => onSelect("standing-grants")}
-      />
-      {/* S-199: notification mute preferences are per-user, so every
-          signed-in human sees this tab (not admin-only). */}
-      <TabButton active={activeTab === "notifications"} label="Notifications" onClick={() => onSelect("notifications")} />
-    </div>
-  );
-}
-
+// S-189/S3776: content dispatch extracted from SettingsPage.
 function renderTabContent(activeTab: Tab, isAdmin: boolean) {
   if (isAdmin) {
     switch (activeTab) {
@@ -1369,7 +1262,7 @@ function renderTabContent(activeTab: Tab, isAdmin: boolean) {
     }
   }
   if (activeTab === "providers") {
-    return <ProvidersTab isAdmin={false} />;
+    return <ProvidersTab />;
   }
   if (activeTab === "notifications") {
     return <NotificationPreferencesPanel />;

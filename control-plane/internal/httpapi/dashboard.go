@@ -31,9 +31,13 @@ import (
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
 )
 
-// dashboardProbeTimeout bounds each provider liveness probe. Package-level so
-// tests can shrink it.
-var dashboardProbeTimeout = 2 * time.Second
+// dashboardProbeTimeout bounds each provider liveness probe. It is a
+// constant on purpose (S-373): it used to be a mutable package var that a
+// t.Parallel() test overwrote and restored, which raced with probe
+// goroutines of other parallel dashboard tests reading it. The probes
+// themselves never outlive the request (probeProviders waits for all of
+// them and each is bound to r.Context()), so nothing needs to shrink it.
+const dashboardProbeTimeout = 2 * time.Second
 
 // dashboardResourceTypes are the generic registry types surfaced in the
 // resources overview. ai_provider is excluded — it has its own section.
@@ -526,6 +530,9 @@ type DashboardUsagePayload struct {
 	Providers    []ProviderUsage `json:"providers"`
 	// Platform is present only for platform admins.
 	Platform *PlatformUsage `json:"platform,omitempty"`
+	// Range is the cost over ?from=&to= (default: the current calendar
+	// month), scoped like the series (S-399, dashboard Cost card).
+	Range UsageRangeCost `json:"range"`
 }
 
 // usageDaysParam parses ?days= with a sane clamp so nobody asks for a year
@@ -543,6 +550,20 @@ func usageDaysParam(r *http.Request) int {
 		return maxUsageDays
 	}
 	return n
+}
+
+// usageDailyRows sums metering per day since from: every squad for an
+// admin, else the visible squads. A non-admin with no visible squads has
+// nothing to aggregate; the query is skipped so the empty allowlist is
+// never mistaken for "all".
+func (s *Server) usageDailyRows(ctx context.Context, from time.Time, squadIDs []string, isAdmin bool) ([]domain.MeteringDailyRow, error) {
+	if isAdmin {
+		return s.store.SumMeteringDaily(ctx, from, nil)
+	}
+	if len(squadIDs) == 0 {
+		return nil, nil
+	}
+	return s.store.SumMeteringDaily(ctx, from, squadIDs)
 }
 
 func (s *Server) getDashboardUsage(w http.ResponseWriter, r *http.Request) {
@@ -566,6 +587,10 @@ func (s *Server) getDashboardUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	mtdStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	mtdDay := mtdStart.Format(usageDayLayout)
+	rangeFrom, rangeTo, ok := costRangeParams(w, r, now)
+	if !ok {
+		return
+	}
 
 	squads, err := s.dashboardSquads(r, u.ID, isAdmin)
 	if err != nil {
@@ -576,6 +601,11 @@ func (s *Server) getDashboardUsage(w http.ResponseWriter, r *http.Request) {
 	for _, sq := range squads {
 		squadIDs = append(squadIDs, sq.ID)
 	}
+	scope, err := s.loadUsageScope(r.Context(), squads, isAdmin)
+	if err != nil {
+		writeStorageError(w, err)
+		return
+	}
 
 	payload := DashboardUsagePayload{
 		Scope:     "personal",
@@ -585,25 +615,23 @@ func (s *Server) getDashboardUsage(w http.ResponseWriter, r *http.Request) {
 		BySquad:   []UsageSeries{},
 		ByAgent:   []UsageSeries{},
 		Providers: []ProviderUsage{},
+		Range: UsageRangeCost{
+			From: rangeFrom.Format(usageDayLayout),
+			To:   rangeTo.Format(usageDayLayout),
+		},
 	}
 	if isAdmin {
 		payload.Scope = "all"
 	}
 
-	// A non-admin with no visible squads has nothing to aggregate; skip
-	// the query so the empty allowlist is never mistaken for "all".
-	if len(squadIDs) > 0 || isAdmin {
-		var filter []string
-		if !isAdmin {
-			filter = squadIDs
-		}
-		rows, err := s.store.SumMeteringDaily(r.Context(), since, filter)
-		if err != nil {
-			writeStorageError(w, err)
-			return
-		}
-		buildUsageSeries(&payload, rows)
+	// One query covers both the series window and the Cost range.
+	rows, err := s.usageDailyRows(r.Context(), earliest(since, rangeFrom), squadIDs, isAdmin)
+	if err != nil {
+		writeStorageError(w, err)
+		return
 	}
+	payload.Range.Cost = sumRangeCost(rows, payload.Range.From, payload.Range.To)
+	buildUsageSeries(&payload, rowsFrom(rows, axis[0]), scope)
 
 	if isAdmin {
 		platform, err := s.platformUsage(r.Context(), mtdStart)
@@ -664,14 +692,36 @@ type usageSeriesAcc struct {
 	byDay map[string]*UsagePoint
 }
 
+// earliest returns the earlier of two times.
+func earliest(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
+// rowsFrom keeps the rows on or after day (YYYY-MM-DD).
+func rowsFrom(rows []domain.MeteringDailyRow, day string) []domain.MeteringDailyRow {
+	out := make([]domain.MeteringDailyRow, 0, len(rows))
+	for _, row := range rows {
+		if row.Day >= day {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
 // buildUsageSeries folds daily rows into squad series, agent series and
 // the provider/model rolling-30-day rollup. Series are sorted by name so
 // chart colors stay stable between polls.
-func buildUsageSeries(payload *DashboardUsagePayload, rows []domain.MeteringDailyRow) {
+func buildUsageSeries(payload *DashboardUsagePayload, rows []domain.MeteringDailyRow, scope usageScope) {
 	squadAcc := map[string]*usageSeriesAcc{}
 	agentAcc := map[string]*usageSeriesAcc{}
 	provAcc := map[string]*ProviderUsage{}
 	modelAcc := map[string]map[string]*ProviderModelUsage{}
+	// S-399: every squad and agent in scope gets a series, zero-filled.
+	seedSquadSeries(squadAcc, scope)
+	seedAgentSeries(agentAcc, scope)
 
 	for _, row := range rows {
 		if row.Currency != "" {

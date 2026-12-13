@@ -32,6 +32,7 @@ One Helm release installs the **control plane** into a single namespace
 | Tool gateway | 2 (HPA 2–8) | `skquad-tool-gateway` | Governed egress plane (web/rest/mcp/git) |
 | Web UI | 1 | `skquad-web` | Next.js single-page app |
 | Embedder | 1 | `skquad-embedder` | llama.cpp embeddings for memory RAG (GPU auto-detect, CPU fallback) |
+| Fence canary | 2 | `skquad-tool-gateway` (`skquad-fence-canary` binary) | In-cluster target the tool gateway's egress-fence probe must find blocked (`toolGateway.fenceCanary`) |
 | PostgreSQL | 1 | `pgvector/pgvector:pg16` | Bundled dev database (replace for production) |
 
 Optional components (disabled by default):
@@ -111,7 +112,7 @@ for private mirrors or `sha-<digest>` pinning.
 git clone https://github.com/rossbrigoli/skquad && cd skquad
 
 # Review first:
-helm lint charts/skquad
+helm lint charts/skquad -f my-values.yaml
 
 # Dev-grade install (NOT for exposed environments):
 helm upgrade --install skquad charts/skquad \
@@ -129,9 +130,42 @@ kubectl -n skquad-system port-forward service/skquad-api-server 8080:80
 curl --fail http://127.0.0.1:8080/healthz
 ```
 
-The chart's defaults are **development defaults**: `apiServer.authMode: dev`
-(no human authentication; a fixed admin principal), a bundled Postgres with
-a well-known password, and a development LiteLLM master key. For any
+`my-values.yaml` must at least provide two values that have no default, or the
+render fails:
+
+- the shared CP->gateway internal token, whenever `toolGateway.enabled` (the
+  default): `toolGateway.internalToken` or `toolGateway.internalTokenSecret.name`;
+- `apiServer.authMode`: `oidc`, or `dev` for a development install only. `dev`
+  means no login, so every caller is a platform admin; the chart also requires
+  `apiServer.devAuth.acknowledgeInsecure: true` for it. Dev mode serves only
+  loopback callers (a `kubectl port-forward` to the api-server) unless
+  `apiServer.devAuth.allowRemote: true`, which the web app and any ingress
+  need. With `allowRemote: true`, any pod that can reach the API, agent pods
+  included, can send no credentials and get platform admin, so do not run
+  untrusted agents or prompts on such an install. See
+  [Authentication mode](../charts/skquad/README.md#authentication-mode).
+
+For a dev install, inline values are enough:
+
+```yaml
+toolGateway:
+  internalToken: "<output of: openssl rand -hex 32>"
+apiServer:
+  authMode: dev
+  devAuth:
+    acknowledgeInsecure: true
+    allowRemote: true
+```
+
+Generate the token once and keep it: the control plane and the tool gateway
+read the same Secret at startup, so changing it needs a restart of both.
+
+Upgrading an install that relied on the old `authMode: dev` default: the
+upgrade now fails with `apiServer.authMode is required` until you set the mode
+explicitly, as above or as `oidc`.
+
+The chart's other defaults are **development defaults**: a bundled Postgres
+with a well-known password and a development LiteLLM master key. For any
 non-local deployment you must at minimum:
 
 - `apiServer.authMode: oidc` + `apiServer.oidc.{issuer,audience,adminGroups}`
@@ -142,7 +176,19 @@ non-local deployment you must at minimum:
   PostgreSQL and set `postgres.enabled: false` with
   `apiServer.databaseUrlSecret`;
 - `llmGateway.masterKeySecret.name` (don't ship the default master key);
-- `toolGateway.internalTokenSecret.name` for the CP↔gateway internal token;
+- `toolGateway.internalTokenSecret.name` for the CP↔gateway internal token
+  (required: the render fails if neither it nor `toolGateway.internalToken`
+  is set). The CP sends it to the gateway's MCP enumerate endpoint, its
+  only use; the gateway authenticates to the CP with its projected
+  ServiceAccount token instead (ADR-0021). The Secret must exist before the
+  pods start, and both must be restarted after it changes;
+- `apiServer.metrics.allowedNamespaces` (default `["monitoring"]`) if your
+  Prometheus runs in another namespace: the api-server ingress
+  NetworkPolicy opens the metrics port only to these namespaces;
+- `toolGateway.internalServiceEgress` for any in-cluster REST/MCP resources
+  the gateway must reach (empty by default);
+- `breakGlass.allowedCIDRs` if you enable break-glass. There is no default,
+  and enabling break-glass without it fails the render.
 - ingress with TLS.
 
 Without `apiServer.oidc.adminGroups` every OIDC user lands as a plain user
@@ -191,8 +237,24 @@ embedder:
 ```
 
 **kind (laptop):** default kindnet enforces NetworkPolicy, and the
-`standard` StorageClass works out of the box. Create the cluster with a
-port mapping if you want ingress instead of port-forward:
+`standard` StorageClass works out of the box. The chart's CIDR defaults
+are k3s's, not kind's, so set `toolGateway.clusterCIDRs` to kind's ranges
+(pod `10.244.0.0/16`, service `10.96.0.0/16`, unless your kind config sets
+`networking.podSubnet` / `serviceSubnet`). Otherwise the fence canary,
+which is on by default, reads `REACHABLE` and the tool gateway stays
+`NotReady` (every tool call returns `503 boundary_unconfirmed`). The same
+applies to minikube and any other cluster whose ranges differ from k3s.
+
+```yaml
+# my-values.yaml (kind), next to the internal token from §3
+toolGateway:
+  clusterCIDRs:
+    - 10.244.0.0/16
+    - 10.96.0.0/16
+```
+
+Create the cluster with a port mapping if you want ingress instead of
+port-forward:
 
 ```yaml
 # kind-config.yaml
@@ -206,7 +268,7 @@ nodes:
 ```
 
 Then `helm upgrade --install skquad charts/skquad -n skquad-system
---create-namespace` and open `http://localhost:8080` through an Ingress
+--create-namespace -f my-values.yaml` (with the internal token and auth mode from §3; dev mode needs `apiServer.devAuth.allowRemote: true` behind an ingress) and open `http://localhost:8080` through an Ingress
 with `ingress.className: kind`.
 
 ## 5. Vanilla Kubernetes (kubeadm)
@@ -385,7 +447,22 @@ OpenShift works, but its security model needs explicit attention:
 | Admin UI unreachable after OIDC install | `apiServer.oidc.adminGroups` not set — everyone lands as plain user | Bind your IdP admin group(s) |
 | Login redirect mismatch | `web.oidc.redirectUrl` / `web.publicBaseUrl` don't match IdP registration | Align both with the public origin |
 | Embedder `Pending` with `gpu: force` | No node advertises the GPU resource | `mode: auto` (CPU fallback) or add a GPU node |
-| Tool gateway 502s / wrong fence | `toolGateway.clusterCIDRs` don't match the cluster's real pod/service CIDRs | Set them to your cluster's ranges |
+| Tool gateway 502s / wrong fence | `toolGateway.clusterCIDRs` don't match the cluster's real pod/service CIDRs | Set them to your cluster's ranges. The default fence canary (`toolGateway.fenceCanary.enabled`) catches a missing **pod**-CIDR exclusion (the canary reads `REACHABLE`); the service-CIDR entries are still not exercised. With the fence canary off, the API Service canary does not catch this: it proves NetworkPolicy enforcement on the canary path only |
+| Tool gateway stays `NotReady`; `/readyz` says "network boundary fence not confirmed" and `/internal/verify-boundary` shows `canary ... REACHABLE` | (1) The CNI doesn't enforce NetworkPolicy. (2) On a managed cluster (GKE, AKS, EKS) the API server endpoint behind `kubernetes.default.svc` listens on 443 at an address outside the cluster CIDRs, so the gateway's `0.0.0.0/0:443` rule legitimately admits the API Service canary (used when `toolGateway.fenceCanary.enabled: false`). (3) The gateway egress policy admits the canary for another reason (S-364 probe verifier) | (1) Use a policy-enforcing CNI. (2) Do **not** switch to `static`: with a gateway image from S-364 step 1 or later, keep `toolGateway.fenceCanary.enabled: true` (the default) and leave `toolGateway.boundaryCanary` empty (a non-empty value overrides the fence canary). On an older image, set `toolGateway.boundaryCanary` to an in-cluster Service that has live endpoints, listens on 80 or 443 and is not an allowed gateway peer (not CP, DNS, the browser service or an `internalServiceEgress` entry). (3) Check `toolGateway.clusterCIDRs`. Only if NetworkPolicy truly isn't available, set `toolGateway.boundaryVerifier: static` and accept that the fence is unverified |
+| `/internal/verify-boundary` shows `blocked (refused)` rather than `blocked (timeout)` | Normal: CNIs that REJECT (kube-router, e.g. k3s) give `refused`, CNIs that DROP give `timeout` | Nothing to fix. Expect `blocked (refused)` or `blocked (timeout)`, depending on the CNI, with `blocked streak 3/3` once ready |
+| Tool gateway briefly `NotReady` at pod start, the note shows `REACHABLE` then `blocked` | Startup race: the canary can be reachable for a moment before the CNI programs the gateway NetworkPolicy for the new pod (observed on the lab: about 2s) | Nothing to fix. The pod needs 3 consecutive blocked dials, so it stays NotReady until the policy lands |
+| Custom `toolGateway.boundaryCanary` reads `blocked (refused)` even on a cluster without NetworkPolicy enforcement | The canary is a Service with **no endpoints**: kube-proxy REJECTs it, which the probe counts as blocked | Point the canary at a Service with live endpoints that the gateway policy blocks, or use `toolGateway.fenceCanary` (headless: no REJECT path) |
+| Tool gateway `NotReady`, note says `inconclusive (dns: ...)` or `inconclusive for 40s (last error: ...), longer than 32s; fence unconfirmed` | The canary name doesn't resolve from the gateway pod, or another dial error keeps the probe from reaching a conclusion. A confirmed fence is trusted for at most 3 intervals + the dial timeout (32s by default) without a conclusive result | With `toolGateway.fenceCanary.enabled`: check the fence-canary pods (next row). Otherwise fix DNS from the gateway pod, or point `toolGateway.boundaryCanary` at a resolvable host:port that the gateway policy blocks, e.g. the API Service ClusterIP `10.43.0.1:443` |
+| With `toolGateway.fenceCanary.enabled`: tool calls fail with `503 boundary_unconfirmed`, gateway `NotReady`, and `/internal/verify-boundary` says `canary <release>-fence-canary.<ns>.svc:80: inconclusive (dns: ...)` (or `... inconclusive for 40s ...; fence unconfirmed`) | No fence-canary pod is Ready: its headless Service has DNS records only for Ready pods, so the probe cannot conclude and, after 32s, the fence reads as unconfirmed | `kubectl -n <ns> get pods -l app.kubernetes.io/component=fence-canary` and fix why they are not Ready (scheduling, image, eviction). Keep `toolGateway.fenceCanary.replicas` at 2 or more; consider `toolGateway.fenceCanary.priorityClassName` |
+| Tool calls fail with `503 boundary_unconfirmed` | The gateway's egress fence is not confirmed (same cause as the `NotReady` rows above). Every tool dispatch route is gated, including kept-alive and direct-to-pod connections | See `/internal/verify-boundary` for the reason and fix the fence or canary as above |
+| Managed cluster (EKS/GKE/AKS…): tool gateway never Ready, `canary kubernetes.default.svc:443: REACHABLE` | The API server listens on 443 outside the cluster CIDRs, which the gateway's public 80/443 rule legitimately admits; the API Service is the wrong canary there. The gateway probes it only when `toolGateway.fenceCanary.enabled: false` or `toolGateway.boundaryCanary` names it | With a gateway image from S-364 step 1 or later, set `toolGateway.fenceCanary.enabled: true` (the default) and leave `toolGateway.boundaryCanary` empty |
+| With `toolGateway.fenceCanary.enabled`: gateway `NotReady`, `canary <release>-fence-canary.<ns>.svc:80` (or `:443`) `REACHABLE` | `toolGateway.clusterCIDRs` doesn't cover the real pod CIDR, so the `0.0.0.0/0:80,443` rule reaches in-cluster pods (or the CNI doesn't enforce NetworkPolicy). The fence canary detects this; the API Service canary could not | Set `toolGateway.clusterCIDRs` to the cluster's real pod and service CIDRs. To check your values before upgrading: `EXTRA_VALUES=my-values.yaml scripts/check_fence_canary_template.sh` |
+| `/internal/verify-boundary` names a canary other than `<release>-fence-canary.<ns>.svc`, and no fence-canary pods run, although `toolGateway.fenceCanary.enabled` is on | A non-empty `toolGateway.boundaryCanary` always wins over the fence canary (e.g. an old values file that pinned `kubernetes.default.svc:443`), and the chart then does not render the canary | Remove `toolGateway.boundaryCanary` to use the fence canary, or keep the custom canary. (Chart versions from S-364 step 1 failed the render with `toolGateway.boundaryCanary overrides the fence canary` instead) |
+| Gateway CrashLoop after a chart upgrade (the fence canary is on by default) or after enabling `fenceCanary`: `SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY must be host:port`; or fence-canary pod `StartError` (`skquad-fence-canary` not found) | The gateway image predates S-364 step 1 (no list support, no canary binary); the canary runs the same `image.toolGateway` | Upgrade `image.toolGateway.tag`. Until then set `toolGateway.fenceCanary.enabled: false` (API Service canary) |
+| `helm template`/`upgrade` fails: `apiServer.authMode is required` | The chart has no default auth mode since S-361 (it used to default to `dev`) | Set `apiServer.authMode: oidc` (with `apiServer.oidc.*`), or `dev` with `apiServer.devAuth.acknowledgeInsecure: true` on a development install |
+| `helm template`/`upgrade` fails: `apiServer.authMode=dev makes every caller of the API a platform admin` | `authMode: dev` without the acknowledgement | Add `apiServer.devAuth.acknowledgeInsecure: true` (development only), or use `oidc` |
+| api-server exits at start: `load config: refusing to start ... SKQUAD_AUTH_MODE is required` | `SKQUAD_AUTH_MODE` unset or invalid (for example set through `apiServer.extraEnv`) | Set `apiServer.authMode` in the chart values; do not override `SKQUAD_AUTH_MODE` by hand |
+| Dev install: the UI or API answers `401 dev_auth_loopback_only` | Dev mode serves only loopback callers; the web app and ingress are remote | Set `apiServer.devAuth.allowRemote: true` on the development install, or use `kubectl port-forward` to the api-server |
 | Web image optimizer EACCES | `fsGroup` override removed | Keep `web.podSecurityContext.fsGroup: 65532` |
 
 ---

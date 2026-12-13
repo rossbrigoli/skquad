@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { startServer } from '../src/server';
+import {
+  DeniedCallerLog,
+  isInPodPeer,
+  localInterfaceAddresses,
+  nonNegativeIntEnv,
+  pinnedAgentIdFromEnv,
+  startServer,
+} from '../src/server';
 import { FakeBrowserInstance } from '../src/browser';
 import { BrowserBusyError } from '../src/pool';
 
@@ -12,13 +19,17 @@ interface Stack {
   close: () => Promise<void>;
 }
 
-async function stack(poolSize = 4, acquireTimeoutMs = 250): Promise<Stack> {
+async function stack(poolSize = 4, acquireTimeoutMs = 250, realPeerCheck = false, agentId?: string): Promise<Stack> {
   const made: FakeBrowserInstance[] = [];
   const { server, store, pool, port } = await startServer({
     port: 0,
     poolSize,
     acquireTimeoutMs,
     internalToken: TOKEN,
+    // Tests call over loopback, which the real check refuses (S-375).
+    peerIsInPod: realPeerCheck ? undefined : () => false,
+    warm: 0, // tests count launches; prewarming is covered in pool.test.ts
+    agentId,
     instanceFactory: {
       create: async (id) => {
         const f = new FakeBrowserInstance(id);
@@ -295,6 +306,36 @@ test('ceiling: deny_hosts blocks navigate with -32002', async () => {
   }
 });
 
+test('S-383: infra navigation failure → -32000 navigation_failed, not a ceiling', async () => {
+  const s = await stack(1);
+  try {
+    const { token } = await createSession(s.port);
+    const sess: any = s.store.getByToken(token);
+    sess.instance.contexts[0].gotoError = 'net::ERR_PROXY_CONNECTION_FAILED';
+    const r = await toolCall(s.port, 'browser.navigate', { session: token, url: 'http://93.184.216.34/' });
+    assert.equal(r.json.error.code, -32000, JSON.stringify(r.json));
+    assert.match(r.json.error.message, /navigation_failed:net::ERR_PROXY_CONNECTION_FAILED/);
+  } finally {
+    await s.close();
+  }
+});
+
+test('S-383: redirect into a denied host → -32002 ceiling (route abort mid-goto)', async () => {
+  const s = await stack(1);
+  try {
+    const { token } = await createSession(s.port, { deny_hosts: ['*.internal'] });
+    const sess: any = s.store.getByToken(token);
+    // Pre-check passes (93.184.216.34 allowed); the page redirects into a
+    // denied host, the route callback aborts mid-goto → policy ceiling.
+    sess.instance.contexts[0].gotoVia = 'http://db.internal/steal';
+    const r = await toolCall(s.port, 'browser.navigate', { session: token, url: 'http://93.184.216.34/' });
+    assert.equal(r.json.error.code, -32002, JSON.stringify(r.json));
+    assert.match(r.json.error.message, /ceiling_exceeded:navigation_aborted/);
+  } finally {
+    await s.close();
+  }
+});
+
 test('ceiling: deny_hosts blocks SUBRESOURCE via route callback', async () => {
   const s = await stack(1);
   try {
@@ -324,7 +365,7 @@ test('ceiling: private/loopback/CGNAT host denial via navigate', async () => {
       'http://127.0.0.1:8090/admin',
       'http://169.254.169.254/latest/meta-data/',
       'http://100.64.0.1/',
-      'http://192.168.68.131/',
+      'http://192.168.1.10/',
     ]) {
       const r = await toolCall(s.port, 'browser.navigate', { session: token, url });
       assert.equal(r.json.error.code, -32002, `${url} must be denied`);
@@ -485,5 +526,152 @@ test('session isolation: two sessions get different instances', async () => {
     assert.notEqual(sa.instance, sb.instance, 'two sessions never share a Chromium instance');
   } finally {
     await s.close();
+  }
+});
+
+
+// ---------- S-375: in-pod callers are refused ----------
+
+test('S-375: control API and /mcp refuse in-pod (loopback) callers even with valid tokens; /healthz stays open', async () => {
+  const st = await stack(4, 250, true);
+  try {
+    let r = await api(st.port, 'POST', '/v1/sessions', {
+      token: TOKEN,
+      body: { agent_id: 'a', task_id: 't', resource_id: 'r' },
+    });
+    assert.equal(r.status, 403);
+    assert.equal(r.json.error, 'local_caller_denied');
+    r = await api(st.port, 'GET', '/v1/sessions', { token: TOKEN });
+    assert.equal(r.status, 403);
+    r = await mcp(st.port, 'tools/list');
+    assert.equal(r.status, 403);
+    r = await api(st.port, 'GET', '/healthz');
+    assert.equal(r.status, 200);
+  } finally {
+    await st.close();
+  }
+});
+
+test('S-375: isInPodPeer classifies loopback, link-local and own addresses as in-pod', () => {
+  const own = () => new Set(['10.42.0.9', 'fd00::9']);
+  for (const a of ['127.0.0.1', '127.9.9.9', '::1', '::ffff:127.0.0.1', 'fe80::1', 'fe80::abcd%eth0', '10.42.0.9', '::ffff:10.42.0.9', 'fd00::9', undefined, '', 'garbage']) {
+    assert.equal(isInPodPeer(a, own), true, `expected in-pod: ${String(a)}`);
+  }
+  for (const a of ['10.42.1.5', '::ffff:10.42.1.5', 'fd00::10', '192.168.1.2']) {
+    assert.equal(isInPodPeer(a, own), false, `expected remote: ${a}`);
+  }
+  // Other textual forms of the same addresses.
+  for (const a of ['0:0:0:0:0:0:0:1', 'FD00:0:0:0:0:0:0:9', 'FE80::1', 'febf::1', '::FFFF:7F00:1']) {
+    assert.equal(isInPodPeer(a, own), true, `expected in-pod: ${a}`);
+  }
+  assert.equal(isInPodPeer('fec0::1', own), false, 'fec0::/10 is not link-local');
+});
+
+test('S-375: interface prefixes add the subnet-router anycast and IPv4 network/broadcast', () => {
+  const ifaces = {
+    eth0: [
+      { address: '10.42.0.9', netmask: '255.255.255.0', family: 'IPv4', mac: '', internal: false, cidr: '10.42.0.9/24' },
+      { address: 'fd00::9', netmask: 'ffff:ffff:ffff:ffff::', family: 'IPv6', mac: '', internal: false, cidr: 'fd00::9/64', scopeid: 0 },
+    ],
+  } as any;
+  const own = () => localInterfaceAddresses(ifaces);
+  // fd00:: is the anycast an unprivileged IPV6_FREEBIND socket can bind
+  // when forwarding is on (review finding on PR #425).
+  for (const a of ['fd00::', 'fd00:0::0', '10.42.0.0', '10.42.0.255', '10.42.0.9', 'fd00::9']) {
+    assert.equal(isInPodPeer(a, own), true, `expected in-pod: ${a}`);
+  }
+  for (const a of ['fd00::1', '10.42.0.1', '10.42.1.0']) {
+    assert.equal(isInPodPeer(a, own), false, `expected remote: ${a}`);
+  }
+});
+
+test('S-375: local_caller_denied is logged as structured JSON, rate-limited', () => {
+  const lines: string[] = [];
+  let t = 1_000_000;
+  const log = new DeniedCallerLog(2, 60_000, (l) => lines.push(l), () => t);
+  log.record('127.0.0.1', 'GET', '/v1/sessions');
+  log.record('::1', 'POST', '/mcp');
+  log.record('127.0.0.1', 'GET', '/v1/sessions'); // over the limit
+  log.record('127.0.0.1', 'GET', '/v1/sessions'); // over the limit
+  assert.equal(lines.length, 2);
+  const first = JSON.parse(lines[0]);
+  assert.deepEqual(first, { level: 'warn', msg: 'local_caller_denied', peer: '127.0.0.1', method: 'GET', path: '/v1/sessions' });
+  t += 60_000; // next window
+  log.record('10.42.0.9', 'DELETE', '/v1/sessions/bs_x');
+  assert.equal(lines.length, 3);
+  const third = JSON.parse(lines[2]);
+  assert.equal(third.suppressed_since_last, 2, 'suppressed refusals are reported');
+  assert.equal(third.peer, '10.42.0.9');
+  for (const l of lines) {
+    assert.ok(!/authorization|bearer|token/i.test(l), 'no credentials in the log line');
+  }
+});
+
+// ---------------- S-375 per-agent mode ----------------
+
+const PIN = '0b3f5f3e-7a51-4c55-9a0e-2f7b1d6c9a10';
+
+test('S-375: a pinned pod refuses a session for another agent with 403', async () => {
+  const s = await stack(1, 250, false, PIN);
+  try {
+    const r = await api(s.port, 'POST', '/v1/sessions', {
+      token: TOKEN,
+      body: { agent_id: 'someone-else', task_id: 't1', resource_id: 'r1', policy: {} },
+    });
+    assert.equal(r.status, 403);
+    assert.deepEqual(r.json, { error: 'agent_mismatch' });
+  } finally {
+    await s.close();
+  }
+});
+
+test('S-375: a pinned pod returns the live session again, marked reused, with 201', async () => {
+  const s = await stack(1, 250, false, PIN);
+  try {
+    const binding = { agent_id: PIN, task_id: 't1', resource_id: 'r1' };
+    const first = await api(s.port, 'POST', '/v1/sessions', { token: TOKEN, body: { ...binding, policy: {} } });
+    const again = await api(s.port, 'POST', '/v1/sessions', { token: TOKEN, body: { ...binding, policy: {} } });
+    assert.equal(first.status, 201);
+    assert.equal(first.json.reused, undefined);
+    assert.equal(again.status, 201);
+    assert.equal(again.json.reused, true);
+    assert.equal(again.json.session_id, first.json.session_id);
+    const other = await api(s.port, 'POST', '/v1/sessions', {
+      token: TOKEN,
+      body: { ...binding, task_id: 't2', policy: {} },
+    });
+    assert.equal(other.status, 201, 'another task replaces the session instead of browser_busy');
+    assert.notEqual(other.json.session_id, first.json.session_id);
+    const list = await api(s.port, 'GET', '/v1/sessions', { token: TOKEN });
+    assert.equal(list.json.sessions.length, 1);
+  } finally {
+    await s.close();
+  }
+});
+
+test('S-375: BROWSER_AGENT_ID must be a lowercase UUID', () => {
+  assert.equal(pinnedAgentIdFromEnv({}), undefined);
+  assert.equal(pinnedAgentIdFromEnv({ BROWSER_AGENT_ID: '  ' }), undefined);
+  assert.equal(pinnedAgentIdFromEnv({ BROWSER_AGENT_ID: ` ${PIN} ` }), PIN);
+  assert.throws(() => pinnedAgentIdFromEnv({ BROWSER_AGENT_ID: PIN.toUpperCase() }), /BROWSER_AGENT_ID/);
+  assert.throws(() => pinnedAgentIdFromEnv({ BROWSER_AGENT_ID: 'agent-1' }), /BROWSER_AGENT_ID/);
+});
+
+test('S-375: a bad integer env var is a startup error that names it', () => {
+  assert.equal(nonNegativeIntEnv('BROWSER_POOL_WARM', 0, {}), 0);
+  assert.equal(nonNegativeIntEnv('BROWSER_POOL_WARM', 0, { BROWSER_POOL_WARM: ' 2 ' }), 2);
+  for (const bad of ['abc', '-1', '1.5', 'NaN']) {
+    assert.throws(() => nonNegativeIntEnv('BROWSER_POOL_WARM', 0, { BROWSER_POOL_WARM: bad }), /BROWSER_POOL_WARM must be a non-negative integer/);
+  }
+});
+
+test('S-375: startServer refuses a garbage BROWSER_POOL_WARM', async () => {
+  const before = process.env.BROWSER_POOL_WARM;
+  process.env.BROWSER_POOL_WARM = 'two';
+  try {
+    await assert.rejects(startServer({ port: 0, internalToken: TOKEN }), /BROWSER_POOL_WARM/);
+  } finally {
+    if (before === undefined) delete process.env.BROWSER_POOL_WARM;
+    else process.env.BROWSER_POOL_WARM = before;
   }
 });

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useParams } from "next/navigation";
 import { AuthGate } from "../../../../components/AuthGate";
 import { AppShell } from "../../../../components/AppShell";
@@ -16,7 +17,8 @@ export default function SquadCostPage() {
   return (
     <AuthGate>
       <AppShell>
-        <h1 className="page-title">Cost</h1>
+        {/* S-416: the squad header (name, tabs) comes from AppShell. */}
+        <h2 className="sr-only">Cost</h2>
         {metering.error ? (
           <div className="notice error">{metering.error}</div>
         ) : (
@@ -25,8 +27,9 @@ export default function SquadCostPage() {
             <MetricTile label="Tokens" value={metering.loading ? "…" : formatTokens(metering.data)} sub="input · output" />
           </div>
         )}
-        <p style={{ color: "var(--ink-faint)", fontSize: "var(--text-sm)" }}>
-          Per-agent breakdown and budget thresholds land in UIv2-6.
+        <p className="field-hint">
+          Per-agent spend, the daily breakdown and budgets are in{" "}
+          <Link href="/costs">Cost management</Link>.
         </p>
       </AppShell>
     </AuthGate>

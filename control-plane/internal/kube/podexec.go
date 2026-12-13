@@ -104,21 +104,32 @@ type podList struct {
 	} `json:"items"`
 }
 
-// agentCRWorkloadNamespace reads status.workloadNamespace (stamped by the
+// agentCRAPI addresses Agent CRs in one namespace of the API server.
+type agentCRAPI struct {
+	client       *http.Client
+	baseURL      string
+	token        string
+	groupVersion string
+	namespace    string
+}
+
+// workloadNamespace reads status.workloadNamespace (stamped by the
 // operator) off the Agent CR, so pod lookups happen in the squad
 // namespace where the agent actually runs instead of the control-plane
 // namespace. Agents managed by an operator that predates the field fall
 // back to fallback (the historical behaviour). Shared by AgentPodExec
 // and PodRestarter — both address agent pods by label and were broken
 // the same way: a squad-namespaced pod is invisible in skquad-system.
-func agentCRWorkloadNamespace(ctx context.Context, client *http.Client, baseURL, token, groupVersion, crNamespace, agentID string, fallback string) string {
-	apiURL := fmt.Sprintf("%s/apis/%s/namespaces/%s/agents/agent-%s", baseURL, groupVersion, crNamespace, url.PathEscape(agentID))
+// The fallback is the CR namespace itself.
+func (api agentCRAPI) workloadNamespace(ctx context.Context, agentID string) string {
+	fallback := api.namespace
+	apiURL := fmt.Sprintf("%s/apis/%s/namespaces/%s/agents/agent-%s", api.baseURL, api.groupVersion, api.namespace, url.PathEscape(agentID))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		return fallback
 	}
-	req.Header.Set("Authorization", bearerPrefix+token)
-	resp, err := client.Do(req)
+	req.Header.Set("Authorization", bearerPrefix+api.token)
+	resp, err := api.client.Do(req)
 	if err != nil {
 		return fallback
 	}
@@ -144,7 +155,7 @@ func agentCRWorkloadNamespace(ctx context.Context, client *http.Client, baseURL,
 // labeled with the agent id, or ErrNoRunningPod. The pod namespace is
 // resolved from the Agent CR (agents run in their squad namespace).
 func (p *AgentPodExec) RunningPodForAgent(ctx context.Context, agentID string) (string, string, error) {
-	namespace := agentCRWorkloadNamespace(ctx, p.client, p.baseURL, p.token, p.groupVersion, p.namespace, agentID, p.namespace)
+	namespace := agentCRAPI{client: p.client, baseURL: p.baseURL, token: p.token, groupVersion: p.groupVersion, namespace: p.namespace}.workloadNamespace(ctx, agentID)
 	apiURL := fmt.Sprintf("%s/api/v1/namespaces/%s/pods?labelSelector=%s%%3D%s",
 		p.baseURL, namespace, LabelAgentID, url.QueryEscape(agentID))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
