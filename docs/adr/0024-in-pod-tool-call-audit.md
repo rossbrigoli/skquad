@@ -1,9 +1,8 @@
 # ADR-0024: In-Pod Tool Calls Reach the Audit Trail (Task Executions)
 
-- **Status:** Proposed (2026-12-14), v3. The architecture was signed off
-  by the reviewer on v2; v3 adds Ross's fail-closed decision for `exec`
-  and `process` (D4a), which needs the reviewer's sign-off. Decisions are
-  recorded under [Decisions taken](#decisions-taken).
+- **Status:** Accepted (2026-12-14), v3. Architecture signed off by the
+  reviewer (v2 and D4a); policy decided by Ross. See
+  [Decisions taken](#decisions-taken).
 - **Date:** 2026-12-14
 - **Deciders:** Ross, the reviewer, Claude Code
 - **Implements:** remediation plan item 2.1 ("In-pod tool calls (exec,
@@ -284,11 +283,12 @@ the close's `last_seq` still exposes the dropped seqs as `missing_seq`.
 `exec` and `process` (every action) run only after the CP has stored a
 `start` event for the call. Everything else stays fail-open.
 
-- **Mode comes from the CP.** The `open` response carries
+- **Mode comes from the CP, once per execution.** Every 200 carries
   `{"exec_mode":"fail_closed"|"fail_open"}`, from chart
-  `apiServer.toolEvents.execFailClosed` (default `true`). A response
-  without the field (none exists today, but this keeps the contract
-  explicit) means `fail_open`.
+  `apiServer.toolEvents.execFailClosed` (default `true`). The first
+  successful response of an execution pins its mode; later values are
+  ignored, so a mid-task config change or a mixed-version rollout cannot
+  flip it. A response without the field means `fail_open`.
 - **Before the tool runs**, `begin` assigns the seq and the runtime sends
   every queued event plus the `start` synchronously (one POST, 5 s
   timeout, no retry inside the call). The tool runs only when the
@@ -297,9 +297,20 @@ the close's `last_seq` still exposes the dropped seqs as `missing_seq`.
   `ToolResult(ok=False, content="exec refused: the audit trail is
   unreachable (fail-closed); retry later")`, and its `call` event
   (`error_class = audit_unavailable`) is queued as usual.
+- **Racing the flusher is safe.** The synchronous POST and the background
+  flusher may send overlapping seqs; `ON CONFLICT DO NOTHING` keeps the
+  first write and reports the rest as `duplicates`, which D4a accepts. No
+  extra lock is added.
+- **A large backlog blocks exec.** The synchronous POST carries every
+  queued event and is not split; with more than 200 queued, the CP answers
+  413 and the call is refused until the flusher drains the queue. That is
+  fail-closed working as intended.
 - **Recording off is not a failure.** A plain-text 404 (CP below PR 1),
   `tool_events_disabled` (kill switch) or `exec_mode = fail_open` lets
-  the tool run. So does an `open` that never got an answer *because the
+  the tool run. This includes `tool_events_disabled` arriving after
+  earlier batches were acknowledged: D4 treats it as transient for
+  delivery, but D4a deliberately lets the tool run, so the kill switch is
+  an escape hatch for a misbehaving trail. So does an `open` that never got an answer *because the
   recorder turned itself off* (D4). An `open` that failed for any other
   reason is retried with the first `start`; if that also fails, the call
   is refused.
@@ -575,8 +586,9 @@ today) and the rows already stored.
 **Architecture (the reviewer, on v2, 2026-12-14):** a dedicated table
 plus one `audit_log` row per gap; the check as a reaper step with
 `FOR UPDATE SKIP LOCKED` and ingest under `FOR KEY SHARE`, 410 once
-checked; a lenient decoder on this route only. D4a is new in v3 and
-awaits the reviewer's sign-off.
+checked; a lenient decoder on this route only. D4a signed off on v3,
+with the four clarifications above (mode pinned per execution, flusher
+race, 413 backlog, kill switch after acknowledgement).
 
 **Policy (Ross, 2026-12-14):**
 
