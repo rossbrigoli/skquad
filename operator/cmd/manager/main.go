@@ -91,6 +91,8 @@ func managerOptions(cfg config) ctrl.Options {
 					&corev1.ServiceAccount{},
 					&rbacv1.Role{},
 					&rbacv1.RoleBinding{},
+					// S-415: get on one ClusterRole by name only.
+					&rbacv1.ClusterRole{},
 					&networkingv1.NetworkPolicy{},
 					&corev1.ResourceQuota{},
 					// ADR-0013: the embedder runtime override ConfigMap is

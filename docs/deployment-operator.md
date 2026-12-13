@@ -287,6 +287,12 @@ over an internal-only hostname (e.g. `*.example.internal`).
   delete verbs it must itself possess to create the API server's secret-writer
   Roles — RBAC escalation prevention forbids granting permissions the grantor
   does not hold — and it never reads Secret contents; see ADR-0009). The
+  api-server's pod rights in squad namespaces (pods get/list/delete and
+  `pods/exec` for the workspace explorer and Restart Agent) live in the
+  chart's ClusterRole `skquad-api-agent-workspace-exec`, which nothing binds
+  cluster-wide: the operator attaches it per squad namespace with a
+  RoleBinding, holding only `get` and `bind` on that one ClusterRole by
+  `resourceNames` (S-415). The
   operator also has **no list/watch** on the fixed-name resources it
   manages (`skquad-agent` SA, `skquad-api-agent-secret-writer` Role/RoleBinding,
   `default-deny` / `allow-dns-egress` / `allow-skquad-platform-egress` /

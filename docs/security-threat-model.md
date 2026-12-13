@@ -684,6 +684,19 @@ layers above stay. What changes with the flag on:
   attacker with a permitted tool could still cause harm within that scope.
   **Mitigation:** keep scopes narrow; confirmation gates + owner Inbox
   approvals shipped in TG-8 (0.1.270).
+- **The operator can grant the workspace-exec ClusterRole (S-415).** The
+  operator holds `bind` on ClusterRole `skquad-api-agent-workspace-exec`
+  (pods get/list/delete and `pods/exec`) so that it can attach it to the
+  api-server in each squad namespace. A compromised operator could bind that
+  fixed role to any ServiceAccount in a namespace where it may create
+  RoleBindings. This moves the risk rather than removing it, but it is
+  smaller than before:
+  - once its own `pods/exec` is removed, the operator cannot exec into pods;
+  - what it can grant is one fixed, auditable rule set;
+  - each grant is a visible RoleBinding write, not a silent exec.
+
+  `bind` must stay `resourceNames`-scoped: unscoped `bind` on clusterroles
+  would let the operator grant cluster-admin.
 - **Compromised control plane** — if the API server is compromised, enforcement
   is bypassed. **Mitigation:** harden the control plane, least-privilege DB
   roles, audit, and (later) external secrets manager + mTLS.

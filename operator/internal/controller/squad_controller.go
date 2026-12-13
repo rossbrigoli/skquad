@@ -28,7 +28,7 @@ const (
 	agentServiceAccountName   = "skquad-agent"
 	apiSecretWriterRoleName   = "skquad-api-agent-secret-writer"  // #nosec G101 -- K8s Role name, not a credential
 	apiSecretWriterBinding    = "skquad-api-agent-secret-writer"  // #nosec G101 -- K8s RoleBinding name, not a credential
-	apiWorkspaceExecRoleName  = "skquad-api-agent-workspace-exec" // #nosec G101 -- K8s Role name, not a credential
+	apiWorkspaceExecRoleName  = "skquad-api-agent-workspace-exec" // #nosec G101 -- legacy per-namespace Role name (S-415 deletes it), not a credential
 	apiWorkspaceExecBinding   = "skquad-api-agent-workspace-exec" // #nosec G101 -- K8s RoleBinding name, not a credential
 	defaultDenyPolicyName     = "default-deny"
 	dnsEgressPolicyName       = "allow-dns-egress"
@@ -41,6 +41,10 @@ const (
 	defaultSquadCPULimits     = "8"
 	defaultSquadMemoryLimits  = "16Gi"
 )
+
+// S-415: the chart-installed ClusterRole the workspace-exec binding refers
+// to. The operator holds only get+bind on it.
+const apiWorkspaceExecClusterRole = "skquad-api-agent-workspace-exec" // #nosec G101 -- K8s ClusterRole name, not a credential
 
 // SquadReconciler reconciles Squad resources into isolated Kubernetes
 // namespaces.
@@ -230,53 +234,69 @@ func (r *SquadReconciler) ensureAPISecretWriterRBAC(ctx context.Context, squad *
 // namespace-scoped on purpose — the control-plane resolves the pod's
 // namespace from the Agent CR's status.workloadNamespace, so it never
 // needs cluster-wide pod rights.
+//
+// S-415: the rules live in a ClusterRole the chart installs, and this
+// RoleBinding attaches it here only. The operator holds bind on that one
+// ClusterRole instead of holding pods/exec itself, which Kubernetes'
+// escalation check required while it stamped a Role per namespace.
 func (r *SquadReconciler) ensureAPIWorkspaceExecRBAC(ctx context.Context, squad *skquadv1.Squad, namespace string) error {
-	role := &rbacv1.Role{
-		ObjectMeta: metav1.ObjectMeta{Name: apiWorkspaceExecRoleName, Namespace: namespace},
+	if err := r.Get(ctx, client.ObjectKey{Name: apiWorkspaceExecClusterRole}, &rbacv1.ClusterRole{}); err != nil {
+		return fmt.Errorf("ClusterRole %s (installed by the chart): %w", apiWorkspaceExecClusterRole, err)
 	}
-	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, role, func() error {
-		ensureSquadLabels(&role.Labels, squad)
-		role.Rules = []rbacv1.PolicyRule{
-			{
-				APIGroups: []string{""},
-				Resources: []string{"pods"},
-				Verbs:     []string{"get", "list", "delete"},
-			},
-			{
-				APIGroups: []string{""},
-				Resources: []string{"pods/exec"},
-				// "create" covers POST exec (kubectl-style); "get" is
-				// required because the control-plane's exec client
-				// upgrades the exec subresource over a GET websocket
-				// handshake, which the API server authorizes as verb
-				// "get" on pods/exec. Without it the workspace
-				// explorer 403s on every listing.
-				Verbs: []string{"create", "get"},
-			},
-		}
-		return nil
-	}); err != nil {
+	if err := r.dropLegacyWorkspaceExecBinding(ctx, namespace); err != nil {
 		return err
 	}
 
 	binding := &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: apiWorkspaceExecBinding, Namespace: namespace},
 	}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, binding, func() error {
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, binding, func() error {
 		ensureSquadLabels(&binding.Labels, squad)
-		binding.RoleRef = rbacv1.RoleRef{
-			APIGroup: rbacv1.GroupName,
-			Kind:     "Role",
-			Name:     apiWorkspaceExecRoleName,
-		}
+		binding.RoleRef = workspaceExecRoleRef()
 		binding.Subjects = []rbacv1.Subject{{
 			Kind:      rbacv1.ServiceAccountKind,
 			Name:      r.apiServerServiceAccountName(),
 			Namespace: squad.Namespace,
 		}}
 		return nil
+	}); err != nil {
+		return err
+	}
+	// Nothing refers to the per-namespace Role any more.
+	return deleteIfExists(ctx, r.Client, &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: apiWorkspaceExecRoleName, Namespace: namespace},
 	})
-	return err
+}
+
+func workspaceExecRoleRef() rbacv1.RoleRef {
+	return rbacv1.RoleRef{
+		APIGroup: rbacv1.GroupName,
+		Kind:     "ClusterRole",
+		Name:     apiWorkspaceExecClusterRole,
+	}
+}
+
+// dropLegacyWorkspaceExecBinding deletes a workspace-exec RoleBinding
+// that still refers to the old per-namespace Role. roleRef is immutable,
+// so the binding is recreated in the same reconcile pass; the api-server
+// loses exec in this namespace for that moment only. An error requeues.
+func (r *SquadReconciler) dropLegacyWorkspaceExecBinding(ctx context.Context, namespace string) error {
+	var existing rbacv1.RoleBinding
+	err := r.Get(ctx, client.ObjectKey{Name: apiWorkspaceExecBinding, Namespace: namespace}, &existing)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if existing.RoleRef == workspaceExecRoleRef() {
+		return nil
+	}
+	ctrl.LoggerFrom(ctx).Info("replacing workspace-exec RoleBinding to refer to the ClusterRole",
+		"namespace", namespace,
+		"fromKind", existing.RoleRef.Kind, "fromName", existing.RoleRef.Name,
+		"toClusterRole", apiWorkspaceExecClusterRole)
+	return deleteIfExists(ctx, r.Client, &existing)
 }
 
 func (r *SquadReconciler) ensureDefaultDenyNetworkPolicy(ctx context.Context, squad *skquadv1.Squad, namespace string) error {
