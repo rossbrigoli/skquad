@@ -89,6 +89,19 @@ func (s *Server) listBuiltinToolsAdmin(w http.ResponseWriter, r *http.Request) {
 	for _, t := range tools {
 		views = append(views, builtinToolAdminViewOf(t))
 	}
+	if includeGrants(r) {
+		counts, err := s.builtinGrantCounts(r)
+		if err != nil {
+			writeStorageError(w, err)
+			return
+		}
+		counted := make([]builtinToolAdminViewWithGrants, 0, len(views))
+		for _, v := range views {
+			counted = append(counted, builtinToolAdminViewWithGrants{builtinToolAdminView: v, GrantedAgents: counts[v.Name]})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"tools": counted})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"tools": views})
 }
 

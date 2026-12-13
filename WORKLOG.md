@@ -2495,3 +2495,60 @@ D
   - browser-service: 103 passed.
   - helm lint and all chart checks pass; drill `bash -n` passes; secret_probe 21/21; gate test 26/26; the gate on the tree passes.
 - **Next:** set the repo variables, then review and merge. Tell Groot about the drill env.
+
+## 2026-12-14 07:30 ACDT — S-401 UI v3 Settings: AI models and Resources (Claude Code)
+
+- **Objective:** Redesign the admin AI models tab (landscape, provider health, one model table per provider) and make Resources one sectioned page.
+- **Files changed:**
+  - Control plane:
+    - `GET /ai-models?include=usage` adds `used_by` (agents bound as primary or fallback) per model; the plain list is unchanged.
+    - Test: `TestAIModelListIncludesUsage`.
+  - Web, AI models tab:
+    - `components/ModelLandscape.tsx` (new): log-log scatter of context window against output price. Dot area is the number of agents bound and colour is the provider (categorical slots in provider order).
+      - Free models sit on a band.
+      - Models at the same point are set side by side.
+      - Labels avoid collisions; the rest show in the hover or focus tooltip.
+    - `components/AIModelTables.tsx` (new):
+      - provider table with API family, host, model count, health and latency;
+      - model table with context bar, input and output per 1M, supports and "Used by".
+    - `lib/useProviderHealth.ts` (new): runs the S-180 probe once per active provider; Recheck runs it again.
+    - `lib/modelLandscape.ts` (new): formatting, log scales, colours and labels.
+    - `app/settings/page.tsx`: the hierarchy list is replaced; members get the read-only provider table.
+  - Web, Resources:
+    - `app/settings/resources/page.tsx`: one page, a sticky index with counts, a section per type with Add, a table of rows with summaries, and one-line empty states.
+    - `lib/resourceSections.ts` (new): the catalog and row summaries.
+    - `[resourceType]` now redirects old per-type URLs to the section anchor.
+    - The unused category-card CSS is removed.
+  - Docs:
+    - `api-design.md`: `include=usage`.
+    - `web-app-ux.md`: the AI models tab and Resources on one page.
+- **Commands:**
+  - `go test ./internal/httpapi`.
+  - `npx tsc --noEmit` and `npx vitest run` (140 files, 1978 tests). New test files: `lib/modelLandscape.test.ts`, `lib/resourceSections.test.ts`, `app/settings/resources/page.jsdom.test.tsx`. The settings page tests were updated for the new markup.
+- **Local check:** `next dev` against the k3s test cluster in dark and light.
+  - The cluster's CP predates `include=usage`, so for the screenshot only, Playwright added sample `used_by` lists.
+  - Provider health is live from that cluster: Halogen is healthy; CNTR Anthropic API and open-ai report "Auth failed" from the probe with their stored keys.
+- **Next:** S-402 audit.
+
+## 2026-12-14 10:40 ACDT — S-401 design pass: match the approved canvas (Claude Code)
+
+- **Objective:** Align #464 with the approved Settings canvas pages (AI models; Resources), which the first commit had drifted from.
+- **Files changed:**
+  - Control plane:
+    - `internal/httpapi/grant_counts.go` (new): `?include=grants` on `GET /registry/{type}` (distinct agents with a permission) and `GET /admin/tools` (agents whose canonical built-in grants include the tool). Without it the shapes are unchanged.
+    - Test: `TestRegistryListIncludesGrantCounts`.
+  - Web, AI models tab:
+    - Landscape axes swapped to the canvas (price across, context up), with free models in a column left of the plot.
+    - Provider cards replace the provider table and sit beside the landscape.
+    - One Models card with a sub-header per provider replaces the per-provider tables; prices read "$in / $out".
+  - Web, Resources:
+    - Filter box over the index.
+    - Columns per type: detail, Granted to, Billing (APIs), status dot.
+    - Tools fold to six rows.
+    - Empty types become compact rows at the end.
+  - Tests: both settings jsdom suites and the lib tests are updated for the new markup.
+  - Docs: `api-design.md` (`include=grants`), `web-app-ux.md` (both layouts).
+- **Commands:** `go test ./internal/httpapi`, `npx tsc --noEmit`, `npx vitest run`.
+- **Local check:** `next dev` against the k3s test cluster, dark and light. The cluster's CP predates `include=grants`, so "Granted to" shows "—" there.
+- **Next:** S-402 audit.
+

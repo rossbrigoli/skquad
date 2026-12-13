@@ -287,7 +287,61 @@ func (s *Server) listAIModels(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, models)
+	if r.URL.Query().Get("include") != "usage" {
+		writeJSON(w, http.StatusOK, models)
+		return
+	}
+	agents, err := s.store.ListAllAgents(r.Context())
+	if err != nil {
+		writeStorageError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, modelsWithUsage(models, agents))
+}
+
+// aiModelBinding is one agent bound to a model, as listed by
+// GET /ai-models?include=usage (S-401: the AI models tab shows who uses
+// each model and sizes the landscape dots by it).
+type aiModelBinding struct {
+	AgentID   string `json:"agent_id"`
+	AgentName string `json:"agent_name"`
+	SquadID   string `json:"squad_id"`
+	Slot      string `json:"slot"`
+}
+
+// aiModelWithUsage is a model plus the agents bound to it. used_by is
+// always present (an empty list means no agent binds the model).
+type aiModelWithUsage struct {
+	*domain.AIModel
+	UsedBy []aiModelBinding `json:"used_by"`
+}
+
+// modelsWithUsage pairs every model with the agents that bind it as
+// primary or fallback, in agent list order.
+func modelsWithUsage(models []*domain.AIModel, agents []*domain.Agent) []aiModelWithUsage {
+	byModel := make(map[string][]aiModelBinding, len(models))
+	for _, agent := range agents {
+		for _, id := range []string{agent.AIModelID, agent.FallbackAIModelID} {
+			if id == "" {
+				continue
+			}
+			byModel[id] = append(byModel[id], aiModelBinding{
+				AgentID:   agent.ID,
+				AgentName: agent.Name,
+				SquadID:   agent.SquadID,
+				Slot:      agentBoundSlot(agent, id),
+			})
+		}
+	}
+	out := make([]aiModelWithUsage, 0, len(models))
+	for _, m := range models {
+		used := byModel[m.ID]
+		if used == nil {
+			used = []aiModelBinding{}
+		}
+		out = append(out, aiModelWithUsage{AIModel: m, UsedBy: used})
+	}
+	return out
 }
 
 func (s *Server) getAIModel(w http.ResponseWriter, r *http.Request) {

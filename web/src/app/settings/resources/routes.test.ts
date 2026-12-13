@@ -24,10 +24,9 @@ const mcpDetailSource = readFileSync(
   "utf8",
 );
 
-describe("Resources index page (S-204 follow-up)", () => {
-  it("links the category routes via the shared catalog", () => {
-    expect(indexSource).toContain("RESOURCE_CATEGORIES");
-    expect(indexSource).toContain("resourceCategoryHref");
+describe("Resources page (S-401: one page)", () => {
+  it("renders every type as a section from the shared catalog", () => {
+    expect(indexSource).toContain("RESOURCE_SECTIONS");
     expect(indexSource).toContain("<AppShell>");
   });
 });
@@ -51,19 +50,11 @@ describe("Tool config page back-link (S-204 follow-up)", () => {
   });
 });
 
-describe("Resource category page (S-349 follow-up)", () => {
-  it("routes the ssh category to the purpose-built SshResourcePanel", () => {
-    expect(categorySource).toContain("SshResourcePanel");
-    expect(categorySource).toContain('category.key === "ssh"');
-    expect(categorySource).toContain("<SshResourcePanel isAdmin={isAdmin} />");
-  });
-});
-
-describe("Resource category page (S-204 follow-up)", () => {
-  it("validates the type against the catalog and 404s unknown types", () => {
-    expect(categorySource).toContain("findResourceCategory");
+describe("Resource category routes (S-401)", () => {
+  it("send old per-type links to the type's section and 404 unknown types", () => {
+    expect(categorySource).toContain("findResourceSection");
+    expect(categorySource).toContain("router.replace(resourceSectionHref(section.key))");
     expect(categorySource).toContain("notFound()");
-    expect(categorySource).toContain("<ResourceRegistryPanel");
   });
 });
 
