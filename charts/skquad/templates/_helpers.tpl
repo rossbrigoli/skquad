@@ -110,27 +110,43 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- /*
+S-364: is the fence canary in use? "true" or "". The canary objects render
+and the gateway probes them only when ALL hold:
+  - toolGateway.fenceCanary.enabled (the default);
+  - toolGateway.boundaryCanary is empty (an explicit canary always wins, and
+    then the fence-canary pods would run with nothing probing them);
+  - toolGateway.boundaryVerifier is "probe" (static and none never dial a
+    canary, so they keep the pre-S-364 single-value env).
+toolGateway.enabled is checked by the callers.
+*/ -}}
+{{- define "skquad.fenceCanaryActive" -}}
+{{- if and .Values.toolGateway.fenceCanary.enabled (not .Values.toolGateway.boundaryCanary) (eq (trim (toString .Values.toolGateway.boundaryVerifier)) "probe") -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{- /*
 S-364: the gateway's boundary-probe canary list (SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY).
-  1. toolGateway.fenceCanary.enabled -> the fence canary on :80 AND :443
-     (comma list: needs a gateway image with S-364 step 1). It REPLACES
-     the API Service canary. Setting toolGateway.boundaryCanary as well
-     fails the render rather than silently overriding the canary.
-  2. toolGateway.boundaryCanary non-empty -> used verbatim.
-  3. otherwise -> kubernetes.default.svc:443 (the pre-step-1 default;
+  1. toolGateway.boundaryCanary non-empty -> used verbatim (explicit
+     override; it wins over the fence canary, so a values file that set it
+     keeps rendering now that the fence canary is on by default, and the
+     fence-canary objects are then not rendered).
+  2. the fence canary is in use (skquad.fenceCanaryActive: enabled, the
+     default, with the probe verifier) -> the fence canary on :80 AND :443
+     (comma list: needs a gateway image with S-364 step 1). It REPLACES the
+     API Service canary.
+  3. otherwise -> kubernetes.default.svc:443 (the API Service canary;
      single value, understood by every gateway image).
 The canary host is the short <svc>.<ns>.svc form, resolved through the
 pod's DNS search path (like kubernetes.default.svc), so it works whatever
 the cluster domain is.
 */ -}}
 {{- define "skquad.toolGatewayBoundaryCanary" -}}
-{{- if .Values.toolGateway.fenceCanary.enabled -}}
 {{- if .Values.toolGateway.boundaryCanary -}}
-{{- fail "toolGateway.boundaryCanary overrides the fence canary; clear it, or disable fenceCanary (toolGateway.fenceCanary.enabled=false)" -}}
-{{- end -}}
+{{- .Values.toolGateway.boundaryCanary -}}
+{{- else if include "skquad.fenceCanaryActive" . -}}
 {{- $host := printf "%s.%s.svc" (include "skquad.fenceCanaryName" .) .Release.Namespace -}}
 {{- printf "%s:80,%s:443" $host $host -}}
-{{- else if .Values.toolGateway.boundaryCanary -}}
-{{- .Values.toolGateway.boundaryCanary -}}
 {{- else -}}
 kubernetes.default.svc:443
 {{- end -}}

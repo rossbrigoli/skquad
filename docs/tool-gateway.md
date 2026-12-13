@@ -284,12 +284,15 @@ explicitly granted object — never an implicit hole.
   confirms the boundary — same property, adapted to our netpol topology.)
   > **As built (S-364):** the gateway's own `/readyz` requires a *proven*
   > egress fence. The `probe` verifier (chart default) dials a canary the
-  > gateway NetworkPolicy must block (`kubernetes.default.svc:443`).
+  > gateway NetworkPolicy must block: the dedicated fence canary below
+  > (chart default since S-364 step 2), or the API Service
+  > `kubernetes.default.svc:443` with `toolGateway.fenceCanary.enabled:
+  > false`.
   > - **Confirm:** after 3 consecutive blocked dials (timeout, refused or
   >   unreachable). Which one you see depends on the CNI: a policy that
   >   drops gives `blocked (timeout)`, one that rejects gives
-  >   `blocked (refused)`. On the lab (kube-router, which REJECTs)
-  >   `/internal/verify-boundary` reads
+  >   `blocked (refused)`. On the k3s test cluster (kube-router, which
+  >   REJECTs) with the API Service canary, `/internal/verify-boundary` read
   >   `canary kubernetes.default.svc:443: blocked (refused) (blocked streak N/3)`.
   > - **Revoke:** the moment the canary answers.
   > - **Inconclusive:** DNS and unknown dial errors neither count nor reset
@@ -320,10 +323,10 @@ explicitly granted object — never an implicit hole.
   > NetworkPolicy is enforced for the gateway pod *on the canary path*.
   > It does not by itself prove the rest of the gateway policy is right,
   > in particular that `toolGateway.clusterCIDRs` covers the cluster's
-  > real pod and service ranges: the default canary is the API Service,
-  > which can be blocked for reasons that have nothing to do with those
-  > CIDRs. Proving the CIDRs needs a canary inside them: the dedicated
-  > fence canary below (`toolGateway.fenceCanary`) proves the pod-CIDR
+  > real pod and service ranges: the API Service canary can be blocked for
+  > reasons that have nothing to do with those CIDRs. Proving the CIDRs
+  > needs a canary inside them: the dedicated fence canary below
+  > (`toolGateway.fenceCanary`, on by default) proves the pod-CIDR
   > exclusion; the service-CIDR entries stay unproven.
   >
   > **Custom canary (`toolGateway.boundaryCanary`).** It must be a
@@ -336,10 +339,10 @@ explicitly granted object — never an implicit hole.
   > **Managed clusters (GKE, AKS, EKS).** The API server endpoint behind
   > `kubernetes.default.svc` often listens on 443 at an address outside
   > the cluster CIDRs. The gateway's public `0.0.0.0/0:443` rule then
-  > legitimately admits it and the default canary reads `REACHABLE`.
-  > Enable the dedicated fence canary (`toolGateway.fenceCanary.enabled:
-  > true`, below; needs a step-1 gateway image) instead of switching to
-  > `static`.
+  > legitimately admits it and the API Service canary reads `REACHABLE`.
+  > Keep the dedicated fence canary on (`toolGateway.fenceCanary.enabled:
+  > true`, the default; needs a step-1 gateway image) instead of switching
+  > to `static`.
   >
   > The `static` verifier reports the fence applied without checking. It is
   > an explicit opt-in for clusters without NetworkPolicy enforcement and
@@ -352,10 +355,10 @@ explicitly granted object — never an implicit hole.
   > server listens on 443 outside the cluster CIDRs it is legitimately
   > reachable, so the gateway never becomes Ready. A refused dial to a
   > ClusterIP Service with no endpoints (kube-proxy REJECT) would also read
-  > as "blocked". `toolGateway.fenceCanary.enabled: true` addresses these
-  > for the pod CIDR. It **replaces** the API Service canary
-  > (`kubernetes.default.svc:443` is no longer probed); it does not add to
-  > it.
+  > as "blocked". `toolGateway.fenceCanary.enabled: true` (the chart
+  > default since step 2) addresses these for the pod CIDR. It
+  > **replaces** the API Service canary (`kubernetes.default.svc:443` is
+  > no longer probed); it does not add to it.
   > - **Workload:** a Deployment (2 replicas by default) in the release
   >   namespace running `skquad-fence-canary` from the tool-gateway image
   >   (built into `/usr/local/bin/skquad-fence-canary`; no new image
@@ -404,12 +407,18 @@ explicitly granted object — never an implicit hole.
   >   (for example Cilium's default), a blocked result proves that the
   >   0.0.0.0/0 rule does not admit pod IPs, not that `clusterCIDRs` is
   >   correct.
-  > - **Precedence:** with `fenceCanary.enabled` the gateway probes the
-  >   fence canary, and a non-empty `toolGateway.boundaryCanary` **fails
-  >   the render** ("toolGateway.boundaryCanary overrides the fence canary;
-  >   clear it, or disable fenceCanary") rather than silently winning.
-  >   Otherwise a non-empty `boundaryCanary` is used verbatim, else
-  >   `kubernetes.default.svc:443`.
+  > - **Precedence (step 2):** a non-empty `toolGateway.boundaryCanary` is
+  >   used verbatim, always; otherwise, with `fenceCanary.enabled` (the
+  >   default) and `boundaryVerifier: probe` (the default), the gateway
+  >   probes the fence canary; otherwise `kubernetes.default.svc:443`. The
+  >   fence-canary objects render only in the middle case, so a custom
+  >   canary or a `static` / `none` verifier never leaves two pods running
+  >   that nothing probes, and those installs render exactly what they did
+  >   before step 2. In step 1 a `boundaryCanary` together with
+  >   `fenceCanary.enabled` failed the render. Step 2 drops that check so
+  >   that values files which set `boundaryCanary` keep rendering after the
+  >   default flip; `/internal/verify-boundary` names the canary actually
+  >   probed.
   > - **Availability:** a canary with no ready pods makes the probe
   >   inconclusive (`dns: ...`); after 3 intervals + the dial timeout (32s
   >   by default) the fence reads as unconfirmed, the gateway goes
@@ -432,12 +441,33 @@ explicitly granted object — never an implicit hole.
   >   in which that IP reads as blocked; with 2 replicas a dial still
   >   reaches the live one, so the window only matters if every resolved
   >   IP is dead at once.
-  > - **Chart/image skew:** `fenceCanary.enabled` defaults to `false`, and
-  >   with it false the chart renders exactly what it did before. Gateway
-  >   images older than step 1 accept only a single `host:port` (a list
-  >   fails startup) and do not contain the canary binary, so enable it only
-  >   after `image.toolGateway.tag` points at a step-1 image. Step 2 flips
-  >   the default and retires the API Service canary as the default.
+  > - **Chart/image skew:** step 1 (#420) shipped the canary off by
+  >   default. Step 2 makes `fenceCanary.enabled: true` the default, so the
+  >   API Service canary is no longer the default. The canary runs
+  >   `image.toolGateway` (same repository and tag as the gateway), and
+  >   gateway images older than step 1 accept only a single `host:port` (a
+  >   list fails startup) and do not contain the canary binary. So the new
+  >   default needs `image.toolGateway.tag` at step 1 or later. With an
+  >   older image the new gateway pods crash-loop, so the rollout stalls
+  >   with the old pods still serving (the default rolling update removes
+  >   no old pod below 4 replicas), and the canary pods sit in
+  >   `StartError`; set `fenceCanary.enabled: false` until the image is
+  >   upgraded. Values that already set `fenceCanary.enabled: true` (the
+  >   k3s test cluster has since 2026-12-12) render the same Kubernetes
+  >   objects before and after step 2 (only a template comment changes);
+  >   values that set `false`, set `boundaryCanary`, or use the `static` or
+  >   `none` verifier still get the pre-step-1 render.
+  > - **When to turn it off** (`toolGateway.fenceCanary.enabled: false`,
+  >   back to the API Service canary): while the gateway image is older than
+  >   step 1, or on a self-managed cluster where you cannot run the two
+  >   extra pods and accept that `clusterCIDRs` is then unproven. Not on
+  >   managed clusters: there the API Service canary is reachable and the
+  >   gateway never becomes Ready. Nor because the gateway stays NotReady
+  >   with the canary `REACHABLE` on a fresh kind or minikube install: the
+  >   `clusterCIDRs` defaults are k3s's, so set them to the cluster's pod
+  >   and service CIDRs (kind: `10.244.0.0/16`, `10.96.0.0/16`). There is
+  >   no need to turn it off with a custom `boundaryCanary` or a `static` /
+  >   `none` verifier: the chart then does not render it.
 - **Generation-bound tokens (adopted from OpenShell):** each agent run is a
   *generation*; agent credentials/JWTs are bound to
   `(agent_id, generation)` and are minted fresh on every restart — old
