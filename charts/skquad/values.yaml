@@ -647,7 +647,7 @@ toolGateway:
   # rolling the api-server image back below release N needs the whole N-b
   # chart change reverted (scrape port, drift URL and egress, and this).
   controlPlaneIdentity:
-    enabled: false
+    enabled: true
     # "" => http://<api-server>-internal.<namespace>.svc.cluster.local:<apiServer.internalApi.port>
     internalUrl: ""
     tokenPath: /var/run/secrets/skquad/cp/token
