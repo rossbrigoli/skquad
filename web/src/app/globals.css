@@ -6101,8 +6101,6 @@ a.agent-pill:hover {
   padding: 0 18px 0 0;
   margin-right: -18px;
   height: 100%;
-  field-sizing: content;
-  min-width: 3ch;
   max-width: 180px;
   text-overflow: ellipsis;
   cursor: pointer;
