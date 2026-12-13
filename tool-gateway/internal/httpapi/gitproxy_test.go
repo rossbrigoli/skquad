@@ -224,7 +224,11 @@ func TestGitRoutePushAuditsRefs(t *testing.T) {
 	defer up.Close()
 
 	srv, auditBuf := newGitRouteServer(t, up.URL, true)
-	body := strings.NewReader("fake-pack-body")
+	// A real update-requests section (S-421: the push gate refuses a
+	// body without a flush-terminated command list).
+	oid := strings.Repeat("1", 40)
+	body := strings.NewReader(pktLine(strings.Repeat("0", 40)+" "+oid+" refs/heads/main\x00report-status\n") +
+		pktLine(strings.Repeat("0", 40)+" "+oid+" refs/tags/v1\n") + "0000PACKfake")
 	rec := doGit(t, srv, http.MethodPost, "/git/git-hub-1/acme/widgets.git/git-receive-pack", "agent-1", testToken, body)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body.String())
@@ -252,9 +256,13 @@ func TestGitRoutePushAuditsRefs(t *testing.T) {
 func TestGitRouteLargeBodyNotCapped(t *testing.T) {
 	// MaxBodyBytes is 1 MiB in this server; a 4 MiB push must still
 	// stream through (the git route never reads/caps the body).
-	const size = 4 << 20
-	big := make([]byte, size)
-	_, _ = rand.Read(big)
+	// A real command list (the push gate reads it, S-421), then 4 MiB
+	// of pack bytes.
+	cmds := []byte(pktLine(strings.Repeat("0", 40)+" "+strings.Repeat("1", 40)+" refs/heads/main\n") + "0000")
+	pack := make([]byte, 4<<20)
+	_, _ = rand.Read(pack)
+	big := append(cmds, pack...)
+	size := int64(len(big))
 	var got int64
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n, err := io.Copy(io.Discard, r.Body)

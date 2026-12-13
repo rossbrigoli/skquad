@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
 import { AuthGate } from "../../components/AuthGate";
 import { AppShell } from "../../components/AppShell";
+import { SettingsTabs, settingsTabFromQuery, type SettingsTab } from "../../components/SettingsTabs";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { EmptyState } from "../../components/EmptyState";
 import { Modal, ModalForm } from "../../components/Modal";
@@ -111,16 +111,6 @@ function resolveSettingsTab(tab: Tab, isAdmin: boolean): Tab {
   return tab === "ai-models" || tab === "access" || tab === "prompt" || tab === "templates" || tab === "dead-letters" || tab === "platform" ? "providers" : tab;
 }
 
-// TabButton: one settings tab button (S-126 / S3358: keeps the ternary
-// class logic out of the JSX tree).
-function TabButton({ active, label, onClick }: { readonly active: boolean; readonly label: string; readonly onClick: () => void }) {
-  return (
-    <button type="button" className={active ? "active" : ""} onClick={onClick}>
-      {label}
-    </button>
-  );
-}
-
 function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
@@ -133,10 +123,9 @@ function duplicateModelMessage(err: unknown): string {
 // S-103: DeleteResourceButton moved to components/DeleteResourceButton.tsx
 // (shared with the S-204 tool configuration page).
 
-// S-117: "appearance" and "session" tabs removed — theme switching lives
-// in the top-right ThemeToggle and session details/sign-out in the
-// bottom-left UserMenu popover, both available on every page.
-type Tab = "providers" | "ai-models" | "access" | "prompt" | "templates" | "dead-letters" | "platform" | "notifications" | "grant-requests" | "standing-grants";
+// S-416: the tab list and bar live in components/SettingsTabs (shared with
+// /settings/resources).
+type Tab = SettingsTab;
 
 // S-204 follow-up: Resources is no longer an in-page tab — it lives on
 // real routes (/settings/resources + /settings/resources/<type>) so
@@ -144,8 +133,18 @@ type Tab = "providers" | "ai-models" | "access" | "prompt" | "templates" | "dead
 
 export default function SettingsPage() {
   const { user } = useAuth();
-  const router = useRouter();
   const [tab, setTab] = useState<Tab>("providers");
+  // S-416: /settings?tab=<id> opens that tab (the Resources page links
+  // back this way); switching tabs keeps the address in step.
+  useEffect(() => {
+    const fromQuery = settingsTabFromQuery(window.location.search);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (fromQuery) setTab(fromQuery);
+  }, []);
+  const selectTab = (next: Tab) => {
+    setTab(next);
+    window.history.replaceState(window.history.state, "", `/settings?tab=${next}`);
+  };
   const isAdmin = isPlatformAdmin(user?.role);
   // WP6 (S-111): AI Models + Access are admin-only surfaces. The tab
   // buttons are not rendered for non-admins at all (not just disabled),
@@ -160,7 +159,7 @@ export default function SettingsPage() {
     <AuthGate>
       <AppShell>
         <h1 className="page-title">Settings</h1>
-        <SettingsTabs activeTab={activeTab} isAdmin={isAdmin} onSelect={setTab} onOpenResources={() => router.push("/settings/resources")} />
+        <SettingsTabs activeTab={activeTab} isAdmin={isAdmin} onSelect={selectTab} />
 
         {!isAdmin ? (
           <div className="notice" style={{ marginBottom: "var(--space-4)" }}>
@@ -1236,57 +1235,7 @@ function ProviderModal({
   );
 }
 
-// S-189/S3776: tab bar and content dispatch extracted from
-// SettingsPage; render output identical to the previous inline JSX.
-function SettingsTabs({
-  activeTab,
-  isAdmin,
-  onSelect,
-  onOpenResources,
-}: {
-  readonly activeTab: Tab;
-  readonly isAdmin: boolean;
-  readonly onSelect: (tab: Tab) => void;
-  readonly onOpenResources: () => void;
-}) {
-  return (
-    <div className="tabs">
-      {isAdmin ? (
-        <TabButton active={activeTab === "ai-models"} label="AI Models" onClick={() => onSelect("ai-models")} />
-      ) : (
-        <TabButton active={activeTab === "providers"} label="AI providers" onClick={() => onSelect("providers")} />
-      )}
-      {/* S-204 follow-up: navigates to the real Resources index. */}
-      <TabButton active={false} label="Resources" onClick={onOpenResources} />
-      {isAdmin ? <TabButton active={activeTab === "access"} label="Access" onClick={() => onSelect("access")} /> : null}
-      {isAdmin ? <TabButton active={activeTab === "prompt"} label="Prompt" onClick={() => onSelect("prompt")} /> : null}
-      {isAdmin ? (
-        <TabButton active={activeTab === "templates"} label="Prompt Templates" onClick={() => onSelect("templates")} />
-      ) : null}
-      {isAdmin ? (
-        <TabButton active={activeTab === "dead-letters"} label="Dead letters" onClick={() => onSelect("dead-letters")} />
-      ) : null}
-      {isAdmin ? <TabButton active={activeTab === "platform"} label="Platform" onClick={() => onSelect("platform")} /> : null}
-      {/* TG-8 slice D: approval-workflow surfaces. Owners decide on their own
-          resources and standing grants, so every signed-in human sees these
-          tabs (the server scopes each list to the caller). */}
-      <TabButton
-        active={activeTab === "grant-requests"}
-        label="Grant Requests"
-        onClick={() => onSelect("grant-requests")}
-      />
-      <TabButton
-        active={activeTab === "standing-grants"}
-        label="Standing Grants"
-        onClick={() => onSelect("standing-grants")}
-      />
-      {/* S-199: notification mute preferences are per-user, so every
-          signed-in human sees this tab (not admin-only). */}
-      <TabButton active={activeTab === "notifications"} label="Notifications" onClick={() => onSelect("notifications")} />
-    </div>
-  );
-}
-
+// S-189/S3776: content dispatch extracted from SettingsPage.
 function renderTabContent(activeTab: Tab, isAdmin: boolean) {
   if (isAdmin) {
     switch (activeTab) {

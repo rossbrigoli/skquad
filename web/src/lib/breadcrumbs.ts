@@ -21,8 +21,8 @@ export type BreadcrumbHints = {
 const STATIC_LABELS: Record<string, string> = {
   dashboard: "Dashboard",
   inbox: "Inbox",
-  costs: "Cost Management",
-  audit: "Audit & Metering",
+  costs: "Cost management",
+  audit: "Audit & metering",
   settings: "Settings",
   squads: "Squads",
   agents: "Agents",

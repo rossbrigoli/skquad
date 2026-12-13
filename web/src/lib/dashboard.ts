@@ -160,5 +160,13 @@ export function formatCostRange(from: string, to: string): string {
   if (a.y !== b.y) return `${a.d} ${a.m} ${a.y} – ${b.d} ${b.m} ${b.y}`;
   if (a.m !== b.m) return `${a.d} ${a.m} – ${b.d} ${b.m} ${b.y}`;
   if (a.d === b.d) return `${a.d} ${a.m} ${a.y}`;
-  return `${a.d}–${b.d} ${a.m} ${a.y}`;
+  return `${a.d} – ${b.d} ${a.m} ${a.y}`;
+}
+
+// formatCostRangeShort is the Cost card's corner label (S-416): the range
+// without its year when both ends fall in the same year, "1 – 31 Dec".
+export function formatCostRangeShort(from: string, to: string): string {
+  const full = formatCostRange(from, to);
+  const year = from.slice(0, 4);
+  return year.length === 4 && to.startsWith(year) && full.endsWith(` ${year}`) ? full.slice(0, -5) : full;
 }

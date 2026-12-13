@@ -31,10 +31,6 @@ function formatTime(value?: string): string {
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
 }
 
-function shortId(id: string): string {
-  return id.length > 8 ? `${id.slice(0, 8)}…` : id;
-}
-
 function messageExcerpt(message: InboxMessageRow): string {
   const raw = message.payload?.message;
   if (typeof raw === "string" && raw.trim() !== "") {
@@ -64,18 +60,16 @@ function MessageRow({
 }) {
   const timeout = isConsultTimeout(message);
   return (
-    <div className={`inbox-row inbox-${message.status}`}>
+    // S-416: no ids on screen; the thread id stays in the row's tooltip.
+    <div
+      className={`inbox-row inbox-${message.status}`}
+      title={message.correlation_id ? `thread ${message.correlation_id}` : undefined}
+    >
       <div className="inbox-main">
         <div className="inbox-subject">
           <span className="inbox-type">{message.type}</span>
           <span className="inbox-from">from {message.from_type}</span>
-          {message.correlation_id ? (
-            <span className="inbox-thread mono" title={message.correlation_id}>
-              thread {shortId(message.correlation_id)}
-            </span>
-          ) : null}
           {timeout ? <span className="inbox-flag">consult timeout</span> : null}
-          <span className="inbox-id mono">{shortId(message.id)}</span>
         </div>
         <div className="inbox-excerpt">{messageExcerpt(message)}</div>
         <div className="inbox-status">
@@ -128,7 +122,7 @@ export function AgentInboxPanel({ agentId }: { readonly agentId: string }) {
     setNote("");
     try {
       await apiPost<InboxMessageRow>(`/agents/${agentId}/messages/${message.id}/replay`, authedToken, {});
-      setNote(`Replayed ${shortId(message.id)} — it is pending again.`);
+      setNote(`Replayed the ${message.type} message — it is pending again.`);
       snapshot.refresh();
     } catch (err) {
       setNote(err instanceof ApiError ? `Replay failed: ${err.message}` : "Replay failed.");

@@ -52,7 +52,7 @@ describe("BarChart", () => {
     const html = renderToStaticMarkup(createElement(BarChart, { model, formatValue: identity }));
     // Axis labels are HTML now (fixed page-text size), formatted DD-MMM.
     expect(html).toContain("chart-xlabel");
-    expect(html).toContain("01-Oct");
+    expect(html).toContain("1 Oct");
     expect(html).toContain("2026-10-01 · Alpha: 30");
   });
 
@@ -95,8 +95,20 @@ describe("BarChart", () => {
     expect(html).not.toContain("No usage in this window");
     const list = html.slice(html.indexOf("chart-series-list"));
     expect(list.indexOf("Beta")).toBeLessThan(list.indexOf("Alpha"));
-    expect(list).toMatch(/Quiet<\/span><span class="chart-series-total">—/);
+    expect(list).toMatch(/Quiet<\/span><span class="chart-series-share"><\/span><span class="chart-series-total">—/);
     expect(list).toContain('class="is-idle"');
+    // S-416: each row carries its share of the window total.
+    expect(list).toMatch(/Beta<\/span><span class="chart-series-share">63%/);
+    expect(list).toMatch(/Alpha<\/span><span class="chart-series-share">38%/);
+  });
+
+  it("S-416: the side list can carry a head row", () => {
+    const model = buildStackedChart(days, [series("a", "Alpha", { "2026-10-01": 30 })], "tokens");
+    const html = renderToStaticMarkup(
+      createElement(BarChart, { model, formatValue: identity, legend: "side", listHead: { title: "All 1 model", note: "30 days" } }),
+    );
+    expect(html).toContain('<div class="chart-series-head"><span>All 1 model</span><span>30 days</span></div>');
+    expect(html).toContain("chart-with-list-side");
   });
 });
 

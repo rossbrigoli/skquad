@@ -175,3 +175,63 @@ func TestCostSummaryGrantedSquadVisible(t *testing.T) {
 	doJSONAuth(t, handler, authAlice, http.MethodGet, "/api/v1/costs/summary", nil, http.StatusOK, &view)
 	require.InDelta(t, 2.5, view.TotalCost, 1e-9, "granted squad costs are visible")
 }
+
+// S-416: ?from=&to= drives the chart axis and the range cost; the axis
+// stops at today; last7_cost covers the last 7 days up to today.
+func TestCostSummaryDateRange(t *testing.T) {
+	handler, store := newCostFixture(t)
+	now := time.Now().UTC()
+	squad, agent := createSquadWithAgent(t, handler, authOwner, "Range Squad", "RA")
+	day := func(offset int) string { return now.AddDate(0, 0, offset).Format(usageDayLayout) }
+
+	recordCost(t, store, squad.ID, agent.ID, "p", "m", 4, now)
+	recordCost(t, store, squad.ID, agent.ID, "p", "m", 2, now.AddDate(0, 0, -3))
+	recordCost(t, store, squad.ID, agent.ID, "p", "m", 5, now.AddDate(0, 0, -10))
+	recordCost(t, store, squad.ID, agent.ID, "p", "m", 9, now.AddDate(0, 0, -40))
+
+	// A range reaching past today: the axis stops at today.
+	var view CostSummaryPayload
+	doJSONAuth(t, handler, authOwner, http.MethodGet,
+		"/api/v1/costs/summary?from="+day(-10)+"&to="+day(5), nil, http.StatusOK, &view)
+	require.Len(t, view.Days, 11)
+	require.Equal(t, day(-10), view.Days[0])
+	require.Equal(t, day(0), view.Days[10])
+	require.NotNil(t, view.Range)
+	require.Equal(t, day(-10), view.Range.From)
+	require.Equal(t, day(5), view.Range.To)
+	require.InDelta(t, 11.0, view.Range.Cost, 1e-9)
+	require.InDelta(t, 11.0, seriesCost(view.BySquad, squad.ID), 1e-9)
+	require.InDelta(t, 6.0, view.Last7Cost, 1e-9)
+	require.InDelta(t, 20.0, view.TotalCost, 1e-9, "total stays all-time")
+
+	// A range in the past: only its own days and cost.
+	var past CostSummaryPayload
+	doJSONAuth(t, handler, authOwner, http.MethodGet,
+		"/api/v1/costs/summary?from="+day(-12)+"&to="+day(-8), nil, http.StatusOK, &past)
+	require.Equal(t, []string{day(-12), day(-11), day(-10), day(-9), day(-8)}, past.Days)
+	require.InDelta(t, 5.0, past.Range.Cost, 1e-9)
+	require.InDelta(t, 5.0, seriesCost(past.BySquad, squad.ID), 1e-9)
+
+	// Bad ranges are refused.
+	var refused map[string]any
+	doJSONAuth(t, handler, authOwner, http.MethodGet, "/api/v1/costs/summary?from="+day(0), nil, http.StatusBadRequest, &refused)
+	doJSONAuth(t, handler, authOwner, http.MethodGet,
+		"/api/v1/costs/summary?from="+day(0)+"&to="+day(-1), nil, http.StatusBadRequest, &refused)
+}
+
+// Without from/to the axis is still ?days=, and the range is this month.
+func TestCostSummaryDefaultRangeIsThisMonth(t *testing.T) {
+	handler, store := newCostFixture(t)
+	now := time.Now().UTC()
+	squad, agent := createSquadWithAgent(t, handler, authOwner, "Month Squad", "MA")
+	recordCost(t, store, squad.ID, agent.ID, "p", "m", 4, now)
+
+	var view CostSummaryPayload
+	doJSONAuth(t, handler, authOwner, http.MethodGet, "/api/v1/costs/summary?days=30", nil, http.StatusOK, &view)
+	require.Len(t, view.Days, 30)
+	monthStart := mtdStartUTC(now)
+	require.Equal(t, monthStart.Format(usageDayLayout), view.Range.From)
+	require.Equal(t, monthStart.AddDate(0, 1, -1).Format(usageDayLayout), view.Range.To)
+	require.InDelta(t, 4.0, view.Range.Cost, 1e-9)
+	require.InDelta(t, 4.0, view.Last7Cost, 1e-9)
+}

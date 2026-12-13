@@ -75,8 +75,8 @@ const MONTH_SHORT = [
   "Dec",
 ];
 
-// formatDayLabel renders an ISO "YYYY-MM-DD" axis day as "DD-MMM"
-// (e.g. "2026-10-01" → "01-Oct"). Anything unparseable falls back to
+// formatDayLabel renders an ISO "YYYY-MM-DD" axis day as "D MMM"
+// (e.g. "2026-10-01" → "1 Oct"). Anything unparseable falls back to
 // the raw string so the axis never shows garbage numbers.
 export function formatDayLabel(day: string): string {
   const parts = (day ?? "").split("-");
@@ -86,7 +86,8 @@ export function formatDayLabel(day: string): string {
   if (!Number.isInteger(monthIndex) || monthIndex < 0 || monthIndex > 11 || !dd) {
     return day;
   }
-  return `${dd}-${MONTH_SHORT[monthIndex]}`;
+  // S-416: "1 Dec", as on the boards (was "01-Dec").
+  return `${Number(dd)} ${MONTH_SHORT[monthIndex]}`;
 }
 
 // S-399: categorical series colours are theme tokens (--series-1..8 in

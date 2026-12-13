@@ -2740,3 +2740,60 @@ D
   - operator `gofmt`, `go vet` and `go test ./...` pass (new runtime_class_test.go and main_test.go cases).
   - `helm lint` passes; every chart check script passes, including the new `scripts/check_runtimeclass_template.sh` (25 assertions, with `BASE_REF=origin/main` byte-identical renders). Wired into the CI helm job.
   - Internal-names gate and its 26 tests pass; docs freshness passes.
+D
+## 2026-12-14 02:13 ACDT — S-416 UI v3: agent Settings and chat to the design canvas (Claude Code)
+
+- **Objective:** Ross reported that the live UI does not look like the design canvas. Two causes: the cluster still serves web 0.1.505 (the S-398 to S-401 work is merged but not deployed; deploy asked of Sherlock), and real gaps between the boards and the code. This first slice brings the agent Settings and chat tabs to the AgentSettings and AgentChat boards.
+- **Files changed:**
+  - Agent Settings (`app/squads/[id]/agents/[agentId]/page.tsx`):
+    - The index highlights the section in view (`lib/settingsNav.ts`), with the board's labels.
+    - General: Name shown disabled; "sec" and "turns" unit inputs.
+    - Model: primary model beside a Default thinking control (saved with the form); fallback on its own row.
+    - Workspace & browser: the workspace size in GiB beside the switch (`lib/agentStorage.ts` maps "10" ↔ "10Gi" and keeps other units as typed); a Browser row that shows the browser state and leads to the Web Browser grant.
+    - Prompt, tools & grants: one card of rows that open in place (`components/SettingsDisclosure.tsx`), each with a summary line: Agent prompt (words), Built-in tools (N of M granted), Resources (names), Effective tools, Runtime identity, Message queue (waiting and dead letters), Recent activity.
+    - One save bar pinned to the bottom: "N unsaved changes", Discard, Save changes. Form state is one object; `agentConfigChanges` and `agentConfigPatch` are pure helpers.
+    - Danger zone: red heading over a bordered card.
+  - Agent header: the robot mark instead of initials.
+  - Chat: agent replies are plain text under a name line; your own messages are a bubble on the right. A turn's tool calls fold into one "Ran N tools · names" line placed before the reply text. No emoji labels, and "delivered" is no longer shown on every reply.
+  - `components/AgentInboxPanel.tsx`: no thread or message ids on screen (the thread id is the row tooltip).
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (143 files, 2014 tests).
+- **Visual check:** `next dev` against the k3s API, both themes. Settings and chat compared side by side with the boards; the save bar sticks to the bottom; the index follows the scroll.
+- **Squad pages (second commit):**
+  - `components/SquadTabs.tsx` is now the squad header: the same mark, name and one-line mission as the agent page, then text-only underline tabs. It renders inside the content column and carries the h1, so the Overview, Board, Cost and Settings pages drop their own titles.
+  - `components/SettingsLayout.tsx`: the settings index, sections, unit input and save bar, shared by the agent and squad Settings pages.
+  - Squad Settings rebuilt on it: Board policy (caps as "per day" unit inputs, two switch rows in place of the oversized checkboxes), Leader capabilities (a table of switches), Access grants, Squad context, Danger zone; the board policy save bar counts changes and has Discard.
+  - Squad Cost drops the stale "lands in UIv2-6" note and links to Cost Management.
+- **Sidebar (third commit):** sentence-case labels ("Cost management", "Audit & metering", in breadcrumbs and page titles too); the version on the wordmark's line; the user footer shows initials, name and role ("Platform admin", not "platform_admin"); About moved into the user menu, since the board's rail ends at Settings.
+- **Other boards:** Agents, Squads, Costs, Budget, Audit, Settings AI and Resources already match their boards (S-397 to S-402, now on main); what Ross saw live is web 0.1.515, built before #466 to #468 merged.
+- **Dashboard and type (fourth commit, 2026-12-14 ACDT):** Ross pointed out the dashboard header, layout, providers and font.
+  - The font family was already right: Geist and Geist Mono load on the live site, and a side-by-side render of Google's Geist and the vendored files is identical. What differed was the type settings, now taken from the boards: 24px/600 page titles with -0.01em tracking, 12px metric labels, 28px mono figures, 500-weight 34px menu rows, an 18px wordmark.
+  - `components/DateRangePicker.tsx`: the header range button ("1 – 31 Dec 2026") with a presets popover and custom dates; it replaces the Cost card's select and the Refresh button.
+  - Cost card: the range in the corner; for admins, month-to-date spend against the platform monthly limit (`/admin/budgets`) when one is set.
+  - `components/ChartToggles.tsx`: small segmented controls for Squads | Agents and Tokens | Cost, in place of the sliding switches.
+  - Each squad is its own section (name, agent count, "Open squad →"); AI providers are one-line cards (dot, name, latency · cost; per-model usage in the hover text).
+  - Money reads "$1,234.50" (`formatMoneyCents`; other currencies keep their code); the agent card cost caption is the month ("Dec").
+- **Rebase:** #466 to #468 were squash-merged, so the S-411 and S-416 commits were replayed onto main (one comment conflict in `audit_query.go` from the S-409 scrub) and two tool-name examples renamed for the internal-names gate.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (143 files, 2016 tests); `scripts/check_internal_names.sh`; `go build ./... && go test ./internal/httpapi/`.
+- **Agent chat (fifth commit):** task runs as one divider plus a row with a state chip and a Details button (`taskMarkerViews` in `lib/chat.ts`); the sub-agent panel rebuilt to the AgentSubagent board (task box, a timeline of steps, tool tags that open their arguments and result); the Browser pill is a green or grey dot with "Browser".
+- **Audit (2026-12-14):** Ross saw the old audit page because the cluster was still on 0.1.515. Sherlock deployed main 51f7e4f (images run 568, 0.2.519) about 02:56; the live page now shows names and sentences ("skquad-e2e · platform admin · Was denied access to Minions"). The denials at the top of the log come from the test login opening squads it is not a member of.
+- **Add MCP server (sixth commit):** `components/McpServerModal.tsx` with `lib/mcpResources.ts`: name, description, server URL, access token (write-only bearer), network, and an optional fold for allowed and blocked tools, calls per minute and per-call billing. It posts the existing `/registry/mcp` shape; the control plane lists the tools while registering and saves nothing if that fails. Reachable from the Resources page (MCP section and its empty row) and `/settings/resources/mcp`.
+- **Settings tab bar (fix):** the Resources tab opened a page with no tab bar. `components/SettingsTabs.tsx` now renders on both pages under the "Settings" title (SettingsResources board); from Resources a tab opens `/settings?tab=<id>`, which the Settings page reads on load.
+- **Cost management (seventh commit):** to the Costs board.
+  - Control plane: `/costs/summary` takes optional `from`/`to` (same parsing as `/dashboard/usage`); the daily series then cover that range, ending at today at the latest, and the payload gains `range` and `last7_cost`. Without them the axis is still `days`. `docs/api-design.md` updated; Go tests for the range, a past range, bad input and the default.
+  - Web: the range button beside the title (Cost tab), tabs under it; three cards, "<Month> to date" (or the picked range with its dates in the corner), "Projected for <Month>" at the last 7 days' rate, and the platform limit with a bar (admins) or the caller's budget; the separate budget bar and the "Showing the last…" note are gone. "Daily cost" with a Squads/Agents/Models/Providers segmented control; plot and series list in one framed box, the list with an "All N squads · N days" head and a share column. Resource usage: a description, a heatmap in neutral ink shades with names only (squad and type in the tooltips), and a framed table with a calls bar, "N agents", "Not metered" or "$0.05 / call", and cost.
+  - Day labels read "14 Nov" (mono 11px) on every chart.
+  - An older control plane ignores `from`/`to`; the page then shows its 30-day series and month to date, and projects at this month's rate.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (146 files, 2045 tests); `scripts/check_internal_names.sh`; `go vet ./internal/httpapi/ && go test ./internal/httpapi/`.
+- **Next:** deploy of #472 once Sherlock has reviewed it; live check in both themes.
+## 2026-12-14 03:27 ACDT — S-421: git push-ref gate parser fails closed (Claude Code)
+
+- **Finding** (while designing S-420): the S-345 gate stopped at the first pkt-line that was not a ref command and returned zero refs, which `push_refs_allow` let through. Reproduced with real git 2.56 request bodies against main: a push to `refs/heads/main` from a **shallow clone** (`shallow <oid>` lines first) or a **SHA-256 repo** (64-hex ids) passed a `push_refs_allow` of `refs/heads/agent/*`. The same applied to a signed push (`push-cert`), a `Content-Encoding` other than gzip, and a non-pkt body. A pkt length of `0003` panicked (`make([]byte, -1)`).
+- **Fix** (tool-gateway `drivers/git/pushgate.go`, gateway image only, no chart or CP change):
+  - Leading `shallow` lines are skipped and SHA-1 and SHA-256 ids are both accepted.
+  - The command list must end in a flush-pkt. Anything else before it is `push_body_malformed`.
+  - `push-cert` is refused as `push_cert_unsupported`; an unknown encoding as `push_body_uninspectable`.
+  - A flush-only body (git's auth probe) still passes.
+  - The stale-remote renderer keeps its best-effort ref list.
+- **Effect on working pushes:** none expected. Real git bodies (normal, delete, tag, push options, gzip, shallow, SHA-256) all parse and forward byte-identical. The runtime never clones shallow.
+- **Tests:** new pushgate cases (shallow, push-cert, SHA-256, encodings, ten unreadable bodies including the `0003` panic, flush-only probe). Existing tests now use the real wire order (commands, flush, raw pack). tool-gateway `go vet` and `go test ./...` pass.
+- **Docs:** tool-gateway.md (push-ref policy).

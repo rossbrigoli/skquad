@@ -102,7 +102,7 @@ describe("AgentsPage", () => {
     const builder = platform.getByRole("link", { name: /^builder/ });
     expect(builder).toHaveAttribute("href", "/squads/s1/agents/a1");
     expect(builder).toHaveClass("agent-tile");
-    expect(builder.querySelector(".agent-tile-cost")).toHaveTextContent("Cost, DecUSD 1.23");
+    expect(builder.querySelector(".agent-tile-cost")).toHaveTextContent("Dec$1.23");
     expect(builder.querySelector(".agent-tile-spark")).not.toBeNull();
   });
 
