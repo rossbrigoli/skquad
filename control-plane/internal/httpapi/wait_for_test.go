@@ -281,7 +281,7 @@ func TestWaitAPIValidation(t *testing.T) {
 	}
 	// http:// not allowed.
 	require.Equal(t, http.StatusBadRequest, post(waitBody(map[string]any{"url": "http://checks.example/x"})))
-	// Interval below the 10-minute floor (Ross policy: short waits stay agent-side).
+	// Interval below the 10-minute floor (short waits stay agent-side by design).
 	require.Equal(t, http.StatusBadRequest, post(waitBody(map[string]any{"interval_seconds": 300})))
 	// Deadline beyond 30 days.
 	require.Equal(t, http.StatusBadRequest, post(waitBody(map[string]any{

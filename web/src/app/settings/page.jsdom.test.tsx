@@ -306,14 +306,14 @@ describe("AI models tab (S-401)", () => {
 
   it("plots models on the landscape and lists who uses each", () => {
     setApi(MODELS, [
-      { ...model, used_by: [{ agent_id: "a1", agent_name: "Sherlock", squad_id: "s1", slot: "primary" }] },
+      { ...model, used_by: [{ agent_id: "a1", agent_name: "Alpha", squad_id: "s1", slot: "primary" }] },
       { ...model, id: "m3", display_name: "Mini", model_name: "mini-1", context_window: 0, used_by: [] },
     ]);
     render(<SettingsPage />);
     expect(screen.getByRole("figure", { name: "Model landscape" })).toBeInTheDocument();
     expect(screen.getByLabelText(/GPT-6 Sol, openai-prod: 200K context, \$10\.00 output per 1M, 1 agents/)).toBeInTheDocument();
     expect(screen.getByText(/Not plotted .*: Mini/)).toBeInTheDocument();
-    expect(screen.getByRole("row", { name: /GPT-6 Sol/ })).toHaveTextContent("Sherlock");
+    expect(screen.getByRole("row", { name: /GPT-6 Sol/ })).toHaveTextContent("Alpha");
     expect(screen.getByRole("row", { name: /Mini/ })).toHaveTextContent("No agents");
   });
 });

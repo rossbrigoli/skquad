@@ -52,7 +52,7 @@ describe("parseAuditPage", () => {
 describe("buildAuditQueryPath", () => {
   it("sends every filter to the platform route for admins", () => {
     const path = buildAuditQueryPath(
-      { q: "  kanbunny ", squadId: "s1", agentId: "a1", resourceId: "r1", decision: "deny", range: "24h" },
+      { q: "  ticketboard ", squadId: "s1", agentId: "a1", resourceId: "r1", decision: "deny", range: "24h" },
       true,
       ANCHOR,
       "cur",
@@ -66,7 +66,7 @@ describe("buildAuditQueryPath", () => {
       resource_id: "r1",
       decision: "deny",
       since: "2026-12-12T12:00:00Z",
-      q: "kanbunny",
+      q: "ticketboard",
       cursor: "cur",
       squad_id: "s1",
     });
@@ -102,15 +102,15 @@ describe("whoParty", () => {
   });
 
   it("shows the agent a system row was recorded for", () => {
-    const who = whoParty(view({ actor_type: "system", agent_id: "a2", agent_name: "Sherlock", squad_name: "Eng" }));
-    expect(who).toEqual({ name: "Sherlock", sub: "agent · Eng" });
+    const who = whoParty(view({ actor_type: "system", agent_id: "a2", agent_name: "Alpha", squad_name: "Eng" }));
+    expect(who).toEqual({ name: "Alpha", sub: "agent · Eng" });
     expect(whoParty(view({ actor_type: "system" }))).toEqual({ name: "skquad", sub: "system" });
   });
 });
 
 describe("onParty", () => {
   it("names the resource and its kind", () => {
-    expect(onParty(view({ resource_type: "rest", resource_name: "kanbunny" }))).toEqual({ name: "kanbunny", sub: "REST resource" });
+    expect(onParty(view({ resource_type: "rest", resource_name: "ticketboard" }))).toEqual({ name: "ticketboard", sub: "REST resource" });
   });
 
   it("shows the model for metering rows", () => {
@@ -156,9 +156,9 @@ describe("describeAudit", () => {
   it("describes metering, credentials, roles and drift", () => {
     const metering = view({
       action: "llm.metering.ingest",
-      metadata: { model: "halogen", input_tokens: 16350, output_tokens: 313 },
+      metadata: { model: "test-model", input_tokens: 16350, output_tokens: 313 },
     });
-    expect(describeAuditText(metering)).toBe("Used halogen · 16.4K in / 313 out tokens");
+    expect(describeAuditText(metering)).toBe("Used test-model · 16.4K in / 313 out tokens");
     expect(describeAuditText(view({ action: "llm.metering.ingest", metadata: { model: "m", error: "boom" } }))).toBe("Model call to m failed");
     const cred = view({ action: "credentials.access", resource_type: "git", resource_name: "Repo", metadata: { outcome: "served" } });
     expect(describeAuditText(cred)).toBe("Used the stored credential for Repo");
@@ -215,8 +215,8 @@ describe("auditStamp and legacy text search", () => {
   });
 
   it("matches names, actions and metadata", () => {
-    const row = view({ agent_name: "Sherlock", metadata: { tool: "git push" } });
-    expect(matchesAuditText(row, "sherl")).toBe(true);
+    const row = view({ agent_name: "Alpha", metadata: { tool: "git push" } });
+    expect(matchesAuditText(row, "alph")).toBe(true);
     expect(matchesAuditText(row, "GIT PUSH")).toBe(true);
     expect(matchesAuditText(row, "nothing")).toBe(false);
     expect(matchesAuditText(row, " ")).toBe(true);

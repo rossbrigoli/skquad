@@ -37,8 +37,8 @@ spec:
         # S-152/BT-5a: roll the api-server when the search provider keys change.
         checksum/search-secret: {{ include (print $.Template.BasePath "/search-secret.yaml") . | sha256sum | quote }}
         # S-321 (WP3R-3): /metrics is served by the api-server (ADR-0017).
-        # Scrape annotations let the platform prometheus (k3s-cluster monitoring,
-        # kubernetes-pods job) pick up the budget series without extra config.
+        # Scrape annotations let a cluster Prometheus (standard kubernetes-pods
+        # scrape job) pick up the budget series without extra config.
         # S-359: scrape the dedicated metrics port (apiServer.metrics.port,
         # 9091), the only listener serving /metrics since release N+1. The
         # api-server ingress NetworkPolicy opens it to

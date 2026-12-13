@@ -272,7 +272,7 @@ function tokens(n: unknown): string {
 const ROLE_NAMES: Record<string, string> = { platform_admin: "Platform admin", user: "Member" };
 
 // Verbs: action -> [verb, noun]. The noun is dropped before a resolved
-// name only when empty ("Registered kanbunny").
+// name only when empty ("Registered ticketboard").
 const VERBS: Record<string, readonly [string, string]> = {
   "task.create": ["Created", "task"],
   "task.update": ["Updated", "task"],

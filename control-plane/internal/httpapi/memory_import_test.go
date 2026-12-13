@@ -54,7 +54,7 @@ func TestMemoryImportStoresTrustedApprovedRows(t *testing.T) {
 
 	var res map[string]any
 	doJSON(t, handler, http.MethodPost, pathAgentsPrefix+agentID+pathMemoryImport,
-		importBody("batch-1", "Ross prefers Adelaide timezones", "Project uses k3s v1.35"),
+		importBody("batch-1", "The user prefers UTC timestamps", "Project uses k3s v1.35"),
 		http.StatusOK, &res)
 	require.Equal(t, "batch-1", res["batch_id"])
 	require.Equal(t, float64(2), res["imported"])
@@ -68,7 +68,7 @@ func TestMemoryImportStoresTrustedApprovedRows(t *testing.T) {
 	for _, m := range mem {
 		byContent[m.Content] = m
 	}
-	item := byContent["Ross prefers Adelaide timezones"]
+	item := byContent["The user prefers UTC timestamps"]
 	require.NotNil(t, item)
 	require.Equal(t, "trusted_user", item.TrustLevel)
 	require.Equal(t, "migrated", item.Provenance)
@@ -79,7 +79,7 @@ func TestMemoryImportStoresTrustedApprovedRows(t *testing.T) {
 	require.NoError(t, json.Unmarshal(item.Metadata, &meta))
 	require.Equal(t, "memory_import", meta["kind"])
 	require.Equal(t, "batch-1", meta["batch_id"])
-	require.Equal(t, shaOf("Ross prefers Adelaide timezones"), meta["content_sha256"])
+	require.Equal(t, shaOf("The user prefers UTC timestamps"), meta["content_sha256"])
 	require.Equal(t, []any{"migrated"}, meta["tags"])
 }
 

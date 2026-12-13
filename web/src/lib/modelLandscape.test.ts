@@ -83,8 +83,8 @@ describe("usedByLabel and agentCount", () => {
   });
 
   it("names up to two agents, marks fallbacks and counts the rest", () => {
-    expect(usedByLabel([bind("Sherlock")])).toBe("Sherlock");
-    expect(usedByLabel([bind("Sherlock"), bind("Groot", "fallback")])).toBe("Sherlock, Groot (fallback)");
+    expect(usedByLabel([bind("Alpha")])).toBe("Alpha");
+    expect(usedByLabel([bind("Alpha"), bind("Beta", "fallback")])).toBe("Alpha, Beta (fallback)");
     expect(usedByLabel([bind("A"), bind("B"), bind("C"), bind("D")])).toBe("A, B +2");
   });
 

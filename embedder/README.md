@@ -58,7 +58,7 @@ Chart values (`charts/skquad/values.yaml`, `embedder.*`):
    while the gateway boots) so all embedding traffic flows through the
    unified gateway path (§4).
 
-Required gitops pairing (k3s-cluster `apps/app-skquad.yaml`):
+Required GitOps pairing (the ArgoCD Application for skquad in your GitOps repo):
 `ignoreDifferences` on the embedder Deployment's
 `/spec/template/spec/containers/0/image` (and the GPU-shape paths) —
 otherwise ArgoCD self-heal fights the operator's live runtime switch

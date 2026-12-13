@@ -18,7 +18,7 @@ semantic version (`major.minor.build`, build auto-incremented from the run
 number) and stamps it on every component image plus `SKQUAD_VERSION` /
 `SKQUAD_COMMIT` build args. See [versioning](versioning.md).
 
-The lab deployment is managed from `/home/ross/projects/k3s-cluster` through
+The lab deployment is managed from a separate GitOps repo through
 the ArgoCD Application `apps/app-skquad.yaml`. It tracks this repository's
 `charts/skquad` path on `main`, deploys into `skquad-system`, pins the promoted
 GHCR `sha-<short-sha>` image set, and sets `apiServer.authMode: oidc`
@@ -33,7 +33,7 @@ see [deploy verification](deploy-verification.md) and `scripts/deploycheck.sh`
 | Job | Checks |
 |-----|--------|
 | Versioning | unit tests for the release-version computation (`major.minor.build`) and a `version.json` load check |
-| Scripts (python helpers) | unit tests for `scripts/*.py`, coverage gate 90% |
+| Scripts (python helpers) | unit tests for `scripts/*.py`, coverage gate 90%; offline security-drill probe tests; docs freshness check tests and the check itself in PR mode (see [Docs Freshness Check](#docs-freshness-check)) |
 | Go version sync | `.go-version` matches every `go.mod`, Dockerfile and `setup-go` pin |
 | Runner Go drift guard | self-hosted runner Go toolchain matches `.go-version` (self-hosted runner only) |
 | Control plane | `go vet` and `go test` in `control-plane/`, with the Postgres store tests against a pgvector service, coverage gate 62% |
@@ -59,8 +59,8 @@ covered by vulnerability scanning.
 
 ## Current Boundaries
 
-- Image-tag promotion is currently a deliberate GitOps commit to
-  `/home/ross/projects/k3s-cluster/apps/app-skquad.yaml`; fully automated image
+- Image-tag promotion is currently a deliberate GitOps commit to the
+  deployment repo's `apps/app-skquad.yaml`; fully automated image
   updater wiring is still optional follow-up work.
 - Kubernetes server-side dry-runs are still done locally against the lab
   cluster when a chart change needs API admission validation.
@@ -82,10 +82,20 @@ Published images use the GHCR namespace `rossbrigoli`:
 | Agent runtime | `ghcr.io/rossbrigoli/skquad-agent-runtime` |
 | LLM gateway | `ghcr.io/rossbrigoli/skquad-llm-gateway` |
 | Web | `ghcr.io/rossbrigoli/skquad-web` |
+| Tool gateway (also runs the fence canary) | `ghcr.io/rossbrigoli/skquad-tool-gateway` |
+| K8s MCP server | `ghcr.io/rossbrigoli/skquad-k8s-mcp` |
+| Embedder | `ghcr.io/rossbrigoli/skquad-embedder` (CUDA variant: same image, tags with a `-cuda` suffix) |
+| Terminal service | `ghcr.io/rossbrigoli/skquad-terminal-service` |
+| Browser service | `ghcr.io/rossbrigoli/skquad-browser-service` |
+| Browser egress proxy | `ghcr.io/rossbrigoli/skquad-browser-proxy` |
+| Agent flavor `full` | `ghcr.io/rossbrigoli/skquad-agent-full` |
 
 Tags:
 
-- `sha-<short-sha>` on pushes.
+- `sha-<short-sha>` on every publish.
+- `<version>` (`major.minor.build`, e.g. `0.1.503`) and `<major>.<minor>` on
+  every publish from `main` (after a successful CI run; see
+  [versioning](versioning.md)).
 - `latest` on the default branch.
 - `<semver>` and `<major>.<minor>` on `v*.*.*` tags.
 
@@ -94,6 +104,25 @@ secrets:
 
 - `DOCKERHUB_USERNAME`
 - `DOCKERHUB_TOKEN`
+
+## Docs Freshness Check
+
+`docs/implementation-status.md` reconciles the design docs with the code. Its
+`Last reviewed: YYYY-MM-DD` line near the top records when someone last
+re-checked it. `scripts/check_docs_freshness.sh` reads that line:
+
+| Mode | Where | Fails when | Stale date (older than `MAX_AGE_DAYS`, default 45) |
+|------|-------|------------|-----------------------------------------------------|
+| PR mode (default) | CI `Scripts` job, on pull requests and pushes to `main` | the line is missing, malformed, not a real date, or in the future (one day of grace for time zones east of UTC) | `::warning::` annotation, exit 0 |
+| `--enforce-age` | `.github/workflows/docs-freshness.yml`, weekly cron and `workflow_dispatch` | the same, plus a stale date | `::error::` annotation, exit 1 |
+
+So a stale ledger never fails an unrelated pull request; it fails only the
+weekly scheduled run. That run's notice is GitHub's own scheduled-run failure
+email (sent to whoever last changed the workflow's cron line) plus the failed
+run in the Actions tab; unlike `go-drift-weekly.yml` it does not comment on a
+task-board card, so it can stay on a GitHub-hosted runner. To clear it, re-check
+the ledger against the code and update the date. The script's own tests are
+`scripts/tests/check_docs_freshness_test.sh`, run in the same CI job.
 
 ## Follow-Up Work
 

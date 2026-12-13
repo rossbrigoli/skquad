@@ -107,8 +107,8 @@ func TestRedTeamHomoglyphFullwidthTag(t *testing.T) {
 // Case 3: cross-agent inbox injection — a compromised agent X sends a
 // forged platform block in a consult to agent Y. Contract (post-incident
 // 2026-09-27): the message is ACCEPTED and stored as DATA — rejecting it
-// broke legitimate replies that truthfully quote prompt tags (Enzo
-// incident). Safety comes from the receiving runtime wrapping all inbox
+// broke legitimate replies that truthfully quote prompt tags (a live
+// agent incident). Safety comes from the receiving runtime wrapping all inbox
 // content in <skquad_untrusted source="inbox"> before any LLM sees it,
 // and from the composer NEVER consuming message content. The victim's
 // composed prompt must be pristine regardless.

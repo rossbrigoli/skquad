@@ -128,7 +128,7 @@ class WaitAddRoundTripTests(WaitToolTestBase):
         self.assertIn("https", result.content)
 
     def test_add_rejects_short_interval(self):
-        # Ross policy: minutes-scale waits stay agent-side.
+        # Platform policy: minutes-scale waits stay agent-side.
         result, _ = self._run(
             {
                 "action": "add",
