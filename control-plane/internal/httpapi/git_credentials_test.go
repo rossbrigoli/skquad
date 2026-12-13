@@ -37,7 +37,7 @@ func gitResourceBody(name string) map[string]any {
 
 func TestGitResourceRegistrationCustody(t *testing.T) {
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
+	handler := newTestServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
 
 	res := createTypedResource(t, handler, "git", gitResourceBody("gh-main"))
 	require.Equal(t, domain.ResGit, res.Type)
@@ -53,7 +53,7 @@ func TestGitResourceRegistrationCustody(t *testing.T) {
 }
 
 func TestGitRegistrationRequiresReposAllow(t *testing.T) {
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: newFakeResourceSecretStore()})
+	handler := newTestServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: newFakeResourceSecretStore()})
 	body := gitResourceBody("no-ceiling")
 	delete(body, "policy_ceiling")
 	rec := doRawJSON(t, handler, http.MethodPost, registryBase+"git", mustJSONString(t, body))
@@ -70,7 +70,7 @@ func TestGitRegistrationRequiresReposAllow(t *testing.T) {
 }
 
 func TestGitAuthPayloadValidation(t *testing.T) {
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: newFakeResourceSecretStore()})
+	handler := newTestServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: newFakeResourceSecretStore()})
 	body := gitResourceBody("bad-auth")
 	body["auth"] = map[string]string{"token": "", "extra": "x"}
 	rec := doRawJSON(t, handler, http.MethodPost, registryBase+"git", mustJSONString(t, body))
@@ -90,7 +90,7 @@ func mustJSONString(t *testing.T, v any) string {
 func TestGitInternalCredentialsResourceDefault(t *testing.T) {
 	secrets := newFakeResourceSecretStore()
 	store := storage.NewMemoryStore()
-	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
+	handler := newTestServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	res := createTypedResource(t, handler, "git", gitResourceBody("gh-default"))
 	agent := seedGrantedAgent(t, store, "git-default-agent", res)
 
@@ -107,7 +107,7 @@ func TestGitPerAgentCredentialIsolation(t *testing.T) {
 	cfg.OIDCAdminGroups = []string{platformAdminGroup}
 	secrets := newFakeResourceSecretStore()
 	store := storage.NewMemoryStore()
-	handler := newServer(cfg, store, serverDeps{
+	handler := newTestServer(cfg, store, serverDeps{
 		oidcAuth: headerOIDC{
 			authOwner: {Email: "git-owner@example.com", Name: "Owner"},
 			authAdmin: {Email: "git-admin@example.com", Name: "Admin", Groups: []string{platformAdminGroup}},
@@ -178,7 +178,7 @@ func TestGitDiscoveryEndpointDerivation(t *testing.T) {
 	cfg := testConfig()
 	cfg.ToolGatewayURL = "http://skquad-tool-gateway.skquad-system.svc.cluster.local:8080"
 	crWriter := &fakeCRWriter{}
-	handler := newServer(cfg, storage.NewMemoryStore(), serverDeps{crWriter: crWriter, resourceSecrets: newFakeResourceSecretStore()})
+	handler := newTestServer(cfg, storage.NewMemoryStore(), serverDeps{crWriter: crWriter, resourceSecrets: newFakeResourceSecretStore()})
 
 	res := createTypedResource(t, handler, "git", gitResourceBody("gh-discovery"))
 
@@ -207,7 +207,7 @@ func TestGitDiscoveryEndpointDerivation(t *testing.T) {
 
 func TestGitDiscoveryEndpointWithoutGatewayURL(t *testing.T) {
 	cfg := testConfig() // ToolGatewayURL empty
-	handler := newServer(cfg, storage.NewMemoryStore(), serverDeps{resourceSecrets: newFakeResourceSecretStore()})
+	handler := newTestServer(cfg, storage.NewMemoryStore(), serverDeps{resourceSecrets: newFakeResourceSecretStore()})
 	res := createTypedResource(t, handler, "git", gitResourceBody("gh-nogw"))
 	require.NotEmpty(t, res.ID)
 	// Registration still works; endpoint derivation is skipped (no
@@ -232,7 +232,7 @@ func createTypedResourceAuthed(t *testing.T, handler http.Handler, name string) 
 
 func TestGitResourceUpdateRotatesCredential(t *testing.T) {
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
+	handler := newTestServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
 	res := createTypedResource(t, handler, "git", gitResourceBody("gh-rotate"))
 
 	rotated := "FAKE-GIT-TOKEN-rotated-DO-NOT-USE"
@@ -248,7 +248,7 @@ func TestGitResourceUpdateRotatesCredential(t *testing.T) {
 
 func TestGitResourceUpdateWithoutAuthLeavesSecret(t *testing.T) {
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
+	handler := newTestServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
 	res := createTypedResource(t, handler, "git", gitResourceBody("gh-noauth"))
 
 	var out domain.RegistryResource
@@ -262,7 +262,7 @@ func TestGitResourceUpdateWithoutAuthLeavesSecret(t *testing.T) {
 }
 
 func TestGitResourceUpdateEmptyTokenRejected(t *testing.T) {
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: newFakeResourceSecretStore()})
+	handler := newTestServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: newFakeResourceSecretStore()})
 	res := createTypedResource(t, handler, "git", gitResourceBody("gh-badauth"))
 
 	rec := doRawJSON(t, handler, http.MethodPatch, registryBase+"git/"+res.ID,

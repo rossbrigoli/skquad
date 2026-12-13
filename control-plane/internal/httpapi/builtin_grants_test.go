@@ -98,7 +98,7 @@ func newGrantsEnv(t *testing.T, providers map[string]search.Provider) grantsEnv 
 	store := storage.NewMemoryStore()
 	require.NoError(t, store.SeedSystemWeb(context.Background()))
 	return grantsEnv{
-		handler: newServer(testConfig(), store, serverDeps{crWriter: fw, searchProviders: providers}),
+		handler: newTestServer(testConfig(), store, serverDeps{crWriter: fw, searchProviders: providers}),
 		fw:      fw,
 		store:   store,
 	}

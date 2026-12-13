@@ -129,7 +129,7 @@ func newS386Fixture(t *testing.T) s386Fixture {
 	t.Helper()
 	crWriter := &fakeCRWriter{}
 	store := storage.NewMemoryStore()
-	handler := NewWithCRWriter(testConfig(), store, crWriter)
+	handler := newTestServer(testConfig(), store, serverDeps{crWriter: crWriter})
 	var squad domain.Squad
 	doJSON(t, handler, http.MethodPost, pathSquads, map[string]any{"name": "s386-squad"}, http.StatusCreated, &squad)
 	var agent domain.Agent

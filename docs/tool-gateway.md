@@ -102,64 +102,47 @@ explicitly granted object — never an implicit hole.
    ETag-cached. Gateway never reads the vault directly; it fetches
    *credential material* via a dedicated, mTLS/internal-only
    `POST /internal/v1/credentials/{ref}` with its own service identity.
-   (As built: `GET /internal/v1/credentials?resource=<id>&agent=<id>`,
-   authenticated by the shared internal token until ADR-0021 PR-2; see
-   §5.2 "CP↔gateway authentication".)
+   (As built: `GET /internal/v1/credentials?resource=<id>&agent=<id>` on
+   the api-server's internal listener, authenticated with the gateway's
+   projected ServiceAccount token (TokenReview, ADR-0021); see §5.2
+   "CP↔gateway authentication".)
 
-   > **As built + S-359 PR-1/PR-1b/PR-1c (internal API hardening).** The
+   > **As built, S-359 (internal API hardening, ADR-0021).** The
    > credential fetch shipped as `GET /internal/v1/credentials?resource=<id>&agent=<id>`
    > with no mTLS and no caller identity; until S-359 the whole
    > `/internal/v1` surface on the api-server's `:8080` relied on
-   > NetworkPolicy alone, which every squad pod could pass. Three layers now
-   > apply until the authenticated internal listener lands (S-359 PR-2..PR-4):
+   > NetworkPolicy alone, which every squad pod could pass. Since release
+   > N+1:
    >
-   > - **PR-1c internal token (interim)** on `/policy`, `/credentials`,
-   >   `/confirmation/check`, `/confirmation/consume`, `/resource-usage`:
-   >   the request must carry `X-Skquad-Internal-Token` equal to
-   >   `SKQUAD_GATEWAY_INTERNAL_TOKEN` (the same Secret the CP already
-   >   sends to the gateway's MCP enumerate endpoint), compared in constant
-   >   time. Missing or wrong ⇒ `401 internal_token_invalid`; a CP without
-   >   the token ⇒ `503 internal_auth_unconfigured` on every one of these
-   >   routes (fail closed, logged at startup). The check runs before the
-   >   IP guard and is **independent of it**: `SKQUAD_INTERNAL_IP_GUARD=disabled`
-   >   or dev/memory mode never turn it off. Why it exists: the IP guard
-   >   admits anything from a gateway pod IP, including a URL that an agent
-   >   asks a gateway driver (web, REST, MCP; browser navigation leaves from the browser-service pod, which the guard does not admit) to fetch, such as
-   >   `http://<api-server>/internal/v1/credentials?resource=R&agent=B`.
-   >   The gateway sends the header only from its CP clients, never through
-   >   a driver, so that confused-deputy request has no token. Counted in
-   >   `internal_token_decisions_total{decision}` (allowed, missing,
-   >   invalid, unconfigured). **Rollout order:** the gateway release that
-   >   sends the header must be deployed before the CP release that
-   >   requires it, or every governed call fails with 401. The token stays
-   >   required on the legacy `:8080` routes until they are deleted
-   >   (ADR-0021 release N+1); the PR-2 `:8081` TokenReview listener never
-   >   accepts it, so no route accepts both.
-   > - **PR-1b source-IP guard** on `/policy`, `/credentials`,
-   >   `/confirmation/check`, `/confirmation/consume`, `/resource-usage`:
-   >   the TCP source IP (`RemoteAddr`, never `X-Forwarded-For`) must be a
-   >   Running pod in the control plane's own namespace matching
-   >   `app.kubernetes.io/component=tool-gateway`, listed with the CP's
-   >   existing namespaced `pods: list` RBAC and cached 5s
-   >   (`SKQUAD_INTERNAL_IP_GUARD_TTL_SECONDS`, 1..10; capped because a
-   >   deleted gateway pod's IP stays admitted for up to the TTL plus
-   >   kube-apiserver status lag; selector override
-   >   `SKQUAD_INTERNAL_IP_GUARD_SELECTOR`). Anything else gets
-   >   `403 internal_source_not_allowed`; a pod-list failure or an empty
-   >   gateway set denies everything (fail closed). On by default whenever
-   >   `SKQUAD_K8S_ENABLED=true`; off (loud startup WARN) in dev/memory
-   >   mode or with `SKQUAD_INTERNAL_IP_GUARD=disabled`. Decisions are
-   >   counted in `internal_ip_guard_decisions_total{decision,reason}`.
-   >   The drift routes (`/drift-reports`, `/artifact-resources`) are
-   >   exempt from the guard and the internal token — they carry the
-   >   drift bearer token, their caller is the terminal-service drift
-   >   runner in the terminal namespace, and the gateway never calls them.
+   > - **Internal listener only.** `/policy`, `/credentials`,
+   >   `/confirmation/check`, `/confirmation/consume`, `/resource-usage`
+   >   and the drift routes are served only on `:8081` (Service
+   >   `<api-server>-internal`). The public `:8080` answers 404 for every
+   >   one of them, and for `/metrics` (now only on `:9091`).
+   > - **Workload identity.** The gateway routes need
+   >   `Authorization: Bearer <projected ServiceAccount token>` for the
+   >   install's internal audience, checked with TokenReview and mapped to
+   >   the `gateway` role (`401 workload_token_missing` /
+   >   `workload_token_invalid`, `403 workload_not_authorized`, `503
+   >   internal_auth_unavailable` / `internal_auth_unconfigured`, fail
+   >   closed). The shared `X-Skquad-Internal-Token` is accepted on no CP
+   >   route. The drift routes carry the drift bearer token; their caller
+   >   is the terminal-service drift runner, and the gateway never calls
+   >   them.
+   > - **Network layer.** The api-server ingress NetworkPolicy opens `:8081`
+   >   only to the tool-gateway and drift-check pods.
+   > - **Confused deputy.** A URL an agent asks a gateway driver (web, REST,
+   >   MCP) to fetch, such as
+   >   `http://<api-server>-internal:8081/internal/v1/credentials?resource=R&agent=B`,
+   >   carries no ServiceAccount token: only the gateway's CP clients
+   >   attach it, never a driver. It gets 401.
+   > - The interim PR-1b source-IP guard and PR-1c shared-token check on the
+   >   legacy `:8080` routes were removed with those routes in N+1.
    > - **PR-1 grant checks in the CP:** `/credentials` requires `agent=`
    >   (UUID) and an active grant on the resource from the same source as
    >   the `/policy` snapshot (`403 credential_not_granted`; uniform for
    >   unknown resources). Every access, served or denied, is audited
-   >   with `remote_addr` and how the caller was admitted (no
-   >   authenticated identity is claimed). `/confirmation/check` requires
+   >   with `remote_addr` and the authenticated ServiceAccount. `/confirmation/check` requires
    >   the same grant before any standing-grant match, pending row or
    >   owner inbox message (`403 resource_not_granted`), and
    >   `/confirmation/consume` re-checks it before releasing an approval
@@ -235,60 +218,56 @@ explicitly granted object — never an implicit hole.
   binary in the skquad repo (`tool-gateway/`, Go). Stateless; HPA on RPS.
 - **Authn:** existing agent credentials (ADR-0007). Same verifier as CP.
   No anonymous access.
-- **CP↔gateway authentication (as built, S-359 PR-1c; interim):** the two
-  components share one internal token (`SKQUAD_GATEWAY_INTERNAL_TOKEN`, chart
-  `toolGateway.internalToken` / `toolGateway.internalTokenSecret`, required
-  when the gateway is enabled). It is sent as `X-Skquad-Internal-Token` in
-  both directions and is distinct from the LiteLLM callback token.
-  - **CP → gateway:** required on `POST /internal/mcp/enumerate` (TG-5).
-  - **Gateway → CP:** sent on every call to the CP's `/internal/v1` API
-    (policy, credentials, confirmation check/consume, resource-usage). All
-    CP clients build their HTTP client with `internal/cpclient`, which adds
-    the header only for the configured CP origin and never follows
-    redirects. Driver HTTP clients are separate and never carry it, so an
-    agent that points the web driver at the CP's `/internal/v1` API gets a
-    request without the token. A guard test fails the build if a package
-    that calls `/internal/v1/` builds its own `http.Client`, or if a driver
-    package imports `cpclient`.
-  - **Missing token:** the gateway logs a startup warning and calls the CP
-    without the header (it does not crash, so installs keep working during
-    the transition); the CP refuses those calls once it enforces the token.
-  - **Replacement (ADR-0021 release N, S-359):**
-    - The api-server serves `/internal/v1` on a second listener, `:8081`,
-      behind the Service `<api-server>-internal`. It accepts only projected
-      ServiceAccount tokens, checked with TokenReview, and never the shared
-      token.
-    - The gateway runs as its own ServiceAccount (chart
-      `toolGateway.serviceAccount`, no RBAC). The chart mounts a projected
-      token for the CP's audience at
-      `toolGateway.controlPlaneIdentity.tokenPath`.
-    - With `SKQUAD_CP_INTERNAL_URL` and `SKQUAD_CP_TOKEN_FILE` both set
-      (chart `toolGateway.controlPlaneIdentity.enabled: true`), every CP
-      client sends `Authorization: Bearer <token>` to the internal URL. The
-      token is read from the file on each request, so kubelet rotation is
-      picked up. The shared token is never sent there. With neither set,
-      the gateway uses the legacy URL and shared token as before. Setting
-      only one of them, an invalid URL, or an empty or unreadable token
-      file fails startup.
-    - Readiness: with workload identity, a CP answer that refuses the
-      gateway's identity for a configuration reason (401
-      `workload_token_missing` or `workload_token_invalid`, 403
-      `workload_not_authorized`, 503 `internal_auth_unconfigured`) does
-      not count as "CP reachable", so `/readyz` stays 503. A broken
-      cut-over cannot replace working gateway pods. A transient refusal
-      (503 `internal_auth_unavailable`) leaves readiness unchanged: an
-      accepted pod stays Ready through a short kube-apiserver outage, and
-      a new pod stays NotReady until the CP has accepted it once. The
-      call still fails closed. Every other HTTP answer still counts as
-      reachable.
-    - The chart switches the gateway over in a second step (N-b), after
-      images with release N are live. Rolling the gateway back is
-      `controlPlaneIdentity.enabled: false`, because the legacy routes are
-      still served until N+1. Rolling the api-server image back below
-      release N needs the whole N-b chart change reverted (scrape port,
-      drift URL and egress too).
-    - The shared token is deleted together with the legacy routes in
-      release N+1.
+- **CP↔gateway authentication (as built, S-359, ADR-0021 release N+1):**
+  - **Gateway → CP: workload identity.** The gateway runs as its own
+    ServiceAccount (chart `toolGateway.serviceAccount`, no RBAC, no
+    automounted API token). The chart mounts a projected token for the CP's
+    internal audience at `toolGateway.controlPlaneIdentity.tokenPath` and
+    always sets `SKQUAD_CP_INTERNAL_URL` (default
+    `http://<api-server>-internal.<ns>.svc.cluster.local:8081`) and
+    `SKQUAD_CP_TOKEN_FILE`. Both are required: without either the gateway
+    refuses to start and names the missing one; an invalid URL or an empty
+    or unreadable token file also fails startup. `SKQUAD_CP_BASE_URL` (the
+    legacy `:8080` path) is ignored.
+  - Every CP client (policy, credentials, confirmation check/consume,
+    resource-usage) builds its HTTP client with `internal/cpclient`, which
+    sends `Authorization: Bearer <token>` only to the configured CP
+    origin, re-reads the token file on each request (kubelet rotation
+    needs no restart), never follows redirects, and strips
+    `X-Skquad-Internal-Token` from every request, so the shared token never
+    reaches the CP (`TestSharedTokenNeverSentToCP`). Driver HTTP clients
+    are separate and never carry the bearer, so an agent that points the
+    web driver at the CP's `/internal/v1` API gets a request without it. A
+    guard test fails the build if a package that calls `/internal/v1/`
+    builds its own `http.Client`, or if a driver package imports
+    `cpclient`.
+  - **CP → gateway: shared token.** The CP presents the shared internal
+    token (`SKQUAD_GATEWAY_INTERNAL_TOKEN`, chart
+    `toolGateway.internalToken` / `toolGateway.internalTokenSecret`,
+    required when the gateway is enabled) as `X-Skquad-Internal-Token` on
+    `POST /internal/mcp/enumerate` (TG-5), and the gateway requires it
+    there. That is its only use. It is distinct from the LiteLLM callback
+    token. A gateway without it logs a startup warning and answers 503 on
+    enumerate (MCP registration and the MCP drift scanner stop working).
+  - Readiness: a CP answer that refuses the gateway's identity for a
+    configuration reason (401 `workload_token_missing` or
+    `workload_token_invalid`, 403 `workload_not_authorized`, 503
+    `internal_auth_unconfigured`) does not count as "CP reachable", so
+    `/readyz` stays 503 and a broken identity setup cannot replace working
+    gateway pods. A transient refusal (503 `internal_auth_unavailable`)
+    leaves readiness unchanged: an accepted pod stays Ready through a short
+    kube-apiserver outage, and a new pod stays NotReady until the CP has
+    accepted it once. The call still fails closed. Every other HTTP answer
+    still counts as reachable.
+  - Network: the gateway's egress policy reaches the api-server on the
+    `internal` port only, and the api-server's ingress policy admits the
+    gateway pods there.
+  - History: release N added the listener and identity, N-b switched the
+    gateway over behind `toolGateway.controlPlaneIdentity.enabled`, and
+    N+1 removed that switch, the legacy routes, the PR-1b source-IP guard
+    and the PR-1c shared token in the gateway → CP direction. A leftover
+    `controlPlaneIdentity.enabled` or `controlPlaneUrl` value is ignored.
+    Rolling back means reverting the N+1 chart and images together.
 - **Route table:** cached view of registry+grants (TTL 30 s, ETag). Cache miss
   → fail-closed (deny), never fail-open. As built (S-368):
   - Concurrent misses for one agent share a single CP fetch (single-flight).

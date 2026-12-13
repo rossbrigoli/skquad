@@ -57,15 +57,17 @@ type Client struct {
 	http    *http.Client
 }
 
-// NewClient builds a usage client against the CP base URL with the
-// given per-request timeout. internalToken is sent on every CP call
-// (cpclient, S-359).
-func NewClient(baseURL string, timeout time.Duration, internalToken string) *Client {
-	return NewEndpointClient(cpclient.Endpoint{BaseURL: baseURL, Credential: cpclient.SharedToken(internalToken)}, timeout)
+// NewClient builds a usage client for baseURL that attaches no
+// credential (tests against a fake CP), with the given per-request
+// timeout. The gateway uses NewEndpointClient with
+// cpclient.WorkloadEndpoint; the CP's internal listener refuses calls
+// without that token.
+func NewClient(baseURL string, timeout time.Duration) *Client {
+	return NewEndpointClient(cpclient.Endpoint{BaseURL: baseURL}, timeout)
 }
 
-// NewEndpointClient builds a usage client for a CP endpoint (legacy or
-// workload identity, cpclient.SelectEndpoint).
+// NewEndpointClient builds a usage client for a CP endpoint
+// (cpclient.WorkloadEndpoint in the gateway).
 func NewEndpointClient(ep cpclient.Endpoint, timeout time.Duration) *Client {
 	if timeout <= 0 {
 		timeout = 3 * time.Second

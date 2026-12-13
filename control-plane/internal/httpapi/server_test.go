@@ -1967,9 +1967,14 @@ func testConfig() *config.Config {
 		DefaultIdleTimeout:   5 * time.Minute,
 		ConsultTimeout:       15 * time.Minute,
 		ConsultSweepInterval: 60 * time.Second,
-		// S-359 PR-1c: the gateway-facing /internal/v1 routes require
-		// this token; the request helpers send it (setTestInternalToken).
+		// TG-5: the CP→gateway shared token (MCP enumerate). S-359: the
+		// CP's own internal listener must never accept it.
 		GatewayInternalToken: testInternalToken,
+		// S-359 (ADR-0021): the internal listener's audience and role
+		// map. newTestServer injects a reviewer that knows the test
+		// gateway's token (internal_test_harness_test.go).
+		InternalAudience:      testAudience,
+		InternalWorkloadRoles: testWorkloadRoles(),
 	}
 }
 
@@ -2026,7 +2031,7 @@ func doJSONAuth(t *testing.T, handler http.Handler, authorization, method, path 
 	if authorization != "" {
 		req.Header.Set("Authorization", authorization)
 	}
-	setTestInternalToken(req)
+	setTestGatewayToken(req)
 	rec := httptest.NewRecorder()
 
 	handler.ServeHTTP(rec, req)

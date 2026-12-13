@@ -26,11 +26,11 @@ func confHarness(t *testing.T) (http.Handler, *storage.MemoryStore) {
 	cfg := testConfig()
 	cfg.AuthMode = config.AuthOIDC
 	store := storage.NewMemoryStore()
-	handler := NewWithGrantLinter(cfg, store, headerOIDC{
+	handler := newTestServer(cfg, store, serverDeps{oidcAuth: headerOIDC{
 		authAdmin: {Email: "admin@example.com", Name: "Admin"},
 		authAlice: {Email: aliceEmail, Name: "Alice"},
 		authBob:   {Email: "bob@example.com", Name: "Bob"},
-	}, nil)
+	}})
 	promoteAdmin(t, store, handler, authAdmin)
 	return handler, store
 }

@@ -18,9 +18,9 @@
 // effective (invariant 2).
 //
 // Authz: the resource owner attribute (registry_resources.owner_user_id)
-// or platform_admin decides. The internal endpoints sit behind the
-// S-359 PR-1b source-IP guard (tool-gateway pods only; see
-// internal_ip_guard.go), and /confirmation/check additionally requires
+// or platform_admin decides. The internal endpoints are served only on
+// the internal listener behind the gateway workload identity (S-359,
+// workload_auth.go), and /confirmation/check additionally requires
 // the agent to hold an active grant on the resource (S-359 PR-1) before
 // any standing-grant match, pending row or owner inbox message.
 package httpapi
@@ -299,7 +299,7 @@ func (s *Server) denyConfirmation(ctx context.Context, caller *domain.User, conf
 // hash the confirmation was bound to — approvals never leak across
 // argument sets.
 //
-// S-359 PR-1c (defense in depth): an approved confirmation is released
+// S-359 (defense in depth): an approved confirmation is released
 // only while the agent still holds an active grant on the resource
 // (same source as the /policy snapshot). A grant revoked between check
 // and consume yields {allowed:false, reason:"grant_revoked"} and the
@@ -476,9 +476,6 @@ func (s *Server) auditConfirmationDenied(ctx context.Context, resourceID, agentI
 	if caller, ok := ctx.Value(internalCallerKey{}).(internalCaller); ok {
 		md["actor"] = caller.actor
 		md["remote_addr"] = caller.remoteAddr
-		if caller.pod != "" {
-			md["caller_pod"] = caller.pod
-		}
 	}
 	if _, err := uuid.Parse(resourceID); err != nil || len(resourceID) != 36 {
 		md["resource"] = truncateAuditField(resourceID)
@@ -507,8 +504,8 @@ func writeConfirmationError(w http.ResponseWriter, err error) {
 }
 
 // confirmationCheckHandler handles POST /internal/v1/confirmation/check
-// (gateway trust class — behind the S-359 internal token and source-IP
-// guard, same as /policy and /credentials).
+// (gateway trust class: internal listener, gateway workload identity,
+// same as /policy and /credentials).
 // agent_id must be a UUID (400 invalid_agent_id) holding an active
 // grant on resource_id (403 resource_not_granted, no side effects).
 // Request:  {resource_id, agent_id, tool, args_hash}

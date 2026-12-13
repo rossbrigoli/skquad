@@ -106,12 +106,11 @@ func isEmptyJSONObject(raw json.RawMessage) bool {
 // names) are exempt as keys; under a secret-looking name only the
 // structure a reader needs survives (S-386, see nameMap).
 //
-// Caller posture (S-359): the route requires the PR-1c interim
-// internal token (requireInternalToken, X-Skquad-Internal-Token) and
-// sits behind the PR-1b source-IP guard (requireInternalSource: only
-// Running tool-gateway pods in the control plane's namespace; fail
-// closed). Both run before this handler, so a 304 is never served to
-// another caller. Do not expose this route outside the cluster.
+// Caller posture (S-359, ADR-0021): the route is served only on the
+// internal listener (:8081) behind requireWorkloadRole(gateway): the
+// caller's projected ServiceAccount token is checked with a TokenReview
+// before this handler runs, so a 304 is never served to another caller.
+// Do not expose this route outside the cluster.
 
 // policyGrant is one effective grant in the policy snapshot.
 type policyGrant struct {

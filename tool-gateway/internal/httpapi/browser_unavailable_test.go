@@ -42,10 +42,10 @@ func TestBrowserStartingIs503WithRetryAfter(t *testing.T) {
 	t.Cleanup(srv.Close)
 	auditBuf := &bytes.Buffer{}
 	gw := New(Deps{
-		Policy:       policy.NewClient(srv.URL, time.Hour, 2*time.Second, ""),
+		Policy:       policy.NewClient(srv.URL, time.Hour, 2*time.Second),
 		Boundary:     boundary.StaticVerifier{},
 		Audit:        audit.NewStdoutEmitter(auditBuf),
-		Confirmation: confirmation.NewClient(srv.URL, 2*time.Second, ""),
+		Confirmation: confirmation.NewClient(srv.URL, 2*time.Second),
 		Drivers:      map[string]drivers.Driver{"browser": unavailableDriver{}},
 	})
 

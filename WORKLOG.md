@@ -2289,3 +2289,35 @@
 - **Commands:** `npx tsc --noEmit`; `npx vitest run` (131 files, 1891 tests pass). Ran the local `next dev` against the k3s test cluster API and screenshotted dashboard, agent, costs, settings and audit in both themes.
 - **Result:** both themes match the Foundations board of the design canvas. Page layouts are unchanged; they come in S-397 to S-403.
 - **Next:** S-397 (menu, Agents directory, Squads cards).
+
+## 2026-12-13 23:25 ACDT — S-359 ADR-0021 release N+1: legacy internal routes, IP guard and gateway->CP shared token removed; api-server ingress policy (Claude Code)
+
+- **Objective:** finish ADR-0021. Merge only after N-b is live and a quick live check passes (no soak: Ross, 2026-12-13).
+- **Control plane:**
+  - `:8080` serves only `/healthz` and `/api/v1`. Every `/internal/v1` route and `/metrics` gets the router's 404 there; they live only on `:8081` and `:9091`.
+  - Removed: the source-IP guard, the inbound `X-Skquad-Internal-Token` check, and their metrics.
+  - The CP still sends the shared token to the gateway's MCP enumerate endpoint (TG-5).
+- **Tool gateway:**
+  - Legacy mode is gone. `SKQUAD_CP_INTERNAL_URL` and `SKQUAD_CP_TOKEN_FILE` are required.
+  - The CP transport always strips the shared-token header.
+  - Transient TokenReview refusals still leave readiness unchanged (3062e07 kept).
+- **Chart:**
+  - `controlPlaneIdentity.enabled` and `controlPlaneUrl` are removed; leftovers are ignored.
+  - Gateway egress to the api-server is on the internal port only.
+  - New `api-server-networkpolicy.yaml`: `http` (8080) open to all, `internal` only from the gateway and drift pods (plus `extraInternalFrom`), `metrics` only from `apiServer.metrics.allowedNamespaces` (default `monitoring`).
+  - The check script verifies the peers select the pods that are actually rendered.
+- **Skew:** the chart works with N-a/N-b images (8080 stays open). An N+1 image runs with the N-b chart. Images older than release N are not supported.
+- **Drills:**
+  - The bypass suite expects the router's 404 on 8080 and 401 on 8081 without a valid token.
+  - New non-peer probe (e) checks the ingress policy from a position without its own egress policy.
+  - The drift cross-check now probes through a port-forward.
+  - The revocation drill checks both listeners.
+- **Docs:**
+  - ADR-0021 status and N+1 notes; the no-soak decision recorded.
+  - Threat model T14 is mitigated, with residual risks listed.
+  - tool-gateway.md, chart and CP READMEs, installation, runbook, implementation-status.
+  - The S-361 docs no longer claim this policy closes the dev `allowRemote` gap: 8080 stays open.
+- **Process:** a workflow did the implementation, two adversarial reviewers found 5 findings, and a fixer fixed all 5, mutation-tested.
+- **Checks (after the restack onto main bdad040):** CP and gateway `go test` pass (coverage 77.3% / 83.8%), helm lint and all four chart check scripts pass, `bash -n` on the drills passes, and secret_probe_test passes.
+- **Gate met:** N-b (#454, bdad040) is live. Sherlock's quick check: gateway Ready with workload identity; `internal_workload_auth_decisions_total{decision="allowed"}` climbing with no refusals; `internal_legacy_requests_total` flat; Prometheus scrapes 9091.
+- **Next:** review, merge, and deploy the api-server and tool-gateway images (the chart is safe with the 0.1.499 images, whose gateway already runs in identity mode and calls only `:8081`; the new images are what remove the legacy routes, the IP guard and the shared-token check). Then rerun the bypass suite.

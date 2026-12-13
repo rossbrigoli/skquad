@@ -1,9 +1,9 @@
 package cpclient
 
-// S-359 (ADR-0021 release N): workload-identity mode. The projected
-// ServiceAccount token is sent as Authorization: Bearer, read fresh from
-// the file on every request, and the shared internal token is never sent
-// in that mode.
+// S-359 (ADR-0021): workload identity, the only CP mode since release
+// N+1. The projected ServiceAccount token is sent as Authorization:
+// Bearer, read fresh from the file on every request, and the shared
+// internal token is never sent.
 
 import (
 	"io"
@@ -59,27 +59,16 @@ func writeToken(t *testing.T, dir, content string) string {
 	return p
 }
 
-func TestSelectEndpoint(t *testing.T) {
-	legacy := SelectEndpoint("http://cp", "shared", "", "")
-	require.False(t, legacy.WorkloadIdentity)
-	require.Equal(t, "http://cp", legacy.BaseURL)
-	require.Equal(t, SharedToken("shared"), legacy.Credential)
-
-	wi := SelectEndpoint("http://cp", "shared", "http://cp-internal:8081", "/run/token")
-	require.True(t, wi.WorkloadIdentity)
-	require.Equal(t, "http://cp-internal:8081", wi.BaseURL)
-	require.Equal(t, ServiceAccountTokenFile("/run/token"), wi.Credential)
-
-	// Half configurations select the legacy path (config.Load rejects
-	// them before this is reached).
-	require.False(t, SelectEndpoint("http://cp", "s", "http://cp-internal:8081", "").WorkloadIdentity)
-	require.False(t, SelectEndpoint("http://cp", "s", "", "/run/token").WorkloadIdentity)
+func TestWorkloadEndpoint(t *testing.T) {
+	ep := WorkloadEndpoint("http://cp-internal:8081", "/run/token")
+	require.Equal(t, "http://cp-internal:8081", ep.BaseURL)
+	require.Equal(t, ServiceAccountTokenFile("/run/token"), ep.Credential)
 }
 
 func TestWorkloadIdentitySendsBearerAndNeverSharedToken(t *testing.T) {
 	cp := newAuthRecorder(t, nil)
 	tokenFile := writeToken(t, t.TempDir(), "sa-token-1\n")
-	c := NewEndpointClient(SelectEndpoint("http://legacy", testToken, cp.srv.URL, tokenFile), 2*time.Second)
+	c := NewEndpointClient(WorkloadEndpoint(cp.srv.URL, tokenFile), 2*time.Second)
 
 	get(t, c, cp.srv.URL+"/internal/v1/policy?agent=a")
 	// Even a caller that set the shared header itself must not leak it.
@@ -99,7 +88,7 @@ func TestWorkloadIdentityRereadsRotatedToken(t *testing.T) {
 	cp := newAuthRecorder(t, nil)
 	dir := t.TempDir()
 	tokenFile := writeToken(t, dir, "sa-token-1")
-	c := NewEndpointClient(SelectEndpoint("", "", cp.srv.URL, tokenFile), time.Second)
+	c := NewEndpointClient(WorkloadEndpoint(cp.srv.URL, tokenFile), time.Second)
 
 	get(t, c, cp.srv.URL+"/internal/v1/policy")
 	// Kubelet-style rotation: atomic replace of the file.
@@ -114,12 +103,12 @@ func TestWorkloadIdentityRereadsRotatedToken(t *testing.T) {
 func TestWorkloadIdentityFailsClosedWithoutToken(t *testing.T) {
 	cp := newAuthRecorder(t, nil)
 	dir := t.TempDir()
-	c := NewEndpointClient(SelectEndpoint("", "", cp.srv.URL, filepath.Join(dir, "missing")), time.Second)
+	c := NewEndpointClient(WorkloadEndpoint(cp.srv.URL, filepath.Join(dir, "missing")), time.Second)
 	_, err := c.Get(cp.srv.URL + "/internal/v1/policy") //nolint:noctx // local test server
 	require.Error(t, err)
 
 	empty := writeToken(t, dir, "  \n")
-	c = NewEndpointClient(SelectEndpoint("", "", cp.srv.URL, empty), time.Second)
+	c = NewEndpointClient(WorkloadEndpoint(cp.srv.URL, empty), time.Second)
 	_, err = c.Post(cp.srv.URL+"/internal/v1/resource-usage", "application/json", strings.NewReader(`{}`)) //nolint:noctx // local test server
 	require.Error(t, err)
 	require.Empty(t, cp.all(), "no request reaches the CP without its credential")
@@ -129,7 +118,7 @@ func TestWorkloadIdentityTokenNotSentToOtherOrigin(t *testing.T) {
 	cp := newAuthRecorder(t, nil)
 	other := newAuthRecorder(t, nil)
 	tokenFile := writeToken(t, t.TempDir(), "sa-token-1")
-	c := NewEndpointClient(SelectEndpoint("", testToken, cp.srv.URL, tokenFile), time.Second)
+	c := NewEndpointClient(WorkloadEndpoint(cp.srv.URL, tokenFile), time.Second)
 	get(t, c, other.srv.URL+"/internal/v1/policy")
 	require.Equal(t, []seenHeaders{{}}, other.all())
 	require.Empty(t, cp.all())
@@ -141,22 +130,17 @@ func TestWorkloadIdentityRedirectNotFollowed(t *testing.T) {
 		http.Redirect(w, r, elsewhere.srv.URL+"/steal", http.StatusFound)
 	})
 	tokenFile := writeToken(t, t.TempDir(), "sa-token-1")
-	c := NewEndpointClient(SelectEndpoint("", "", cp.srv.URL, tokenFile), time.Second)
+	c := NewEndpointClient(WorkloadEndpoint(cp.srv.URL, tokenFile), time.Second)
 	resp := get(t, c, cp.srv.URL+"/internal/v1/policy")
 	require.Equal(t, http.StatusFound, resp.StatusCode)
 	require.Empty(t, elsewhere.all())
 }
 
-func TestLegacyModeUnchanged(t *testing.T) {
+func TestNilCredentialAttachesNothing(t *testing.T) {
 	cp := newAuthRecorder(t, nil)
-	c := NewEndpointClient(SelectEndpoint(cp.srv.URL, testToken, "", ""), time.Second)
+	c := NewEndpointClient(Endpoint{BaseURL: cp.srv.URL}, time.Second)
 	get(t, c, cp.srv.URL+"/internal/v1/policy")
-	require.Equal(t, []seenHeaders{{shared: testToken}}, cp.all(), "legacy: shared token, no bearer")
-
-	// A zero Endpoint sends nothing.
-	c = NewEndpointClient(Endpoint{BaseURL: cp.srv.URL}, time.Second)
-	get(t, c, cp.srv.URL+"/internal/v1/policy")
-	require.Equal(t, seenHeaders{}, cp.all()[1])
+	require.Equal(t, []seenHeaders{{}}, cp.all())
 }
 
 func TestReadTokenFile(t *testing.T) {
