@@ -2868,3 +2868,12 @@ D
   - operator: `go vet` and `go test` pass.
   - eslint-plugin-sonarjs (recommended rules) is clean on the changed files.
   - `podman build` succeeds for k8s-mcp, terminal-service and browser-service, and the binaries start.
+
+## 2026-12-14 10:22 ACDT — S-423 (follow-up): web dev deps from #488; hold all of eslint-config-next 16.5.x (Claude Code)
+
+- **Objective:** Dependabot #488 failed the Web job the same way #394 did: it moved eslint-config-next to 16.5.0, which also caps its typescript peer at `<6.1.0`. The #482 ignore only covered 16.5.1.
+- **Files changed:** `web/package.json`, `web/package-lock.json` (@testing-library/user-event 14.6.15, @types/node 26.6.12, jsdom ^31.1.0 locked 31.3.0); `.github/dependabot.yml` (ignore eslint-config-next 16.5.x).
+- **Commands:** lockfile with npm 11; `npm ci`; `npx tsc --noEmit`; `npx vitest run` (146 files, 2067 tests); `npm run build`.
+- **Result:** all pass.
+- **Same session:** merged Dependabot #489 (agent-runtime litellm 1.113.1); #485, #486, #487 brought up to date with main for a fresh CI run.
+- **Next:** close #488 after merge.
