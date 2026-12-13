@@ -2784,3 +2784,12 @@ D
 - **Effect on working pushes:** none expected. Real git bodies (normal, delete, tag, push options, gzip, shallow, SHA-256) all parse and forward byte-identical. The runtime never clones shallow.
 - **Tests:** new pushgate cases (shallow, push-cert, SHA-256, encodings, ten unreadable bodies including the `0003` panic, flush-only probe). Existing tests now use the real wire order (commands, flush, raw pack). tool-gateway `go vet` and `go test ./...` pass.
 - **Docs:** tool-gateway.md (push-ref policy).
+
+## 2026-12-14 08:25 ACDT — S-423: web jose 6.3 and next 16.5.1; hold eslint-config-next (Claude Code)
+
+- **Objective:** take the safe half of Dependabot #394. Its Web job failed at `npm ci`: eslint-config-next 16.5.1 caps its typescript peer at `<6.1.0`, and web is on TypeScript 7.0.2.
+- **Files changed:** `web/package.json`, `web/package-lock.json` (jose ^6.3.0, locked 6.3.1; next 16.5.1; eslint-config-next stays 16.4.6); `.github/dependabot.yml` (ignore eslint-config-next 16.5.1 only).
+- **Commands:** lockfile written with npm 11 (npm 10 drops the `libc` fields); `npm ci`; `npx tsc --noEmit`; `npx vitest run` (146 files, 2045 tests); `npm run build`.
+- **Result:** all pass. `npm run lint` fails on main and on this branch alike ("typescript-eslint does not support TS 7.0"); CI does not run lint.
+- **Same session:** merged Dependabot #377 (alpine 3.25, control-plane), #477 (control-plane Go group, replaces #378) and #379 (agent-runtime litellm 1.112.3) with CI green on current main. #380 (llm-gateway litellm 1.112.3) fails the gateway smoke test; it moves to S-424.
+- **Next:** close #394 after merge; web image at the next deploy.
