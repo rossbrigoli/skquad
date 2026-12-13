@@ -584,8 +584,12 @@ func TestS359NAuthenticatorSingleflightSurvivesLeaderCancel(t *testing.T) {
 // TokenReviews for cache misses are rate limited per source: a noisy
 // source is throttled (503, no review) while another source (the
 // gateway pod) still gets its review.
+// Not parallel: it asserts an exact delta on the process-wide
+// internal_tokenreviews_total{result="throttled"} counter, which the
+// parallel rate-limit tests also increment. Go runs a non-parallel
+// top-level test while every parallel test is paused, so nothing else
+// can bump the counter between the two reads.
 func TestS359NAuthenticatorPerSourceReviewLimit(t *testing.T) {
-	t.Parallel()
 	a, rev, clock := newTestAuthenticator()
 	exp := clock.Now().Add(10 * time.Minute)
 	const noisy = "10.42.9.9"
