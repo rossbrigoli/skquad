@@ -183,12 +183,7 @@ func MintCertWithRequest(ctx context.Context, endpoint, token string, client *ht
 	if endpoint == "" {
 		return nil, fmt.Errorf("ca_unavailable")
 	}
-	if ttl < MinTTL {
-		ttl = MinTTL
-	}
-	if ttl > MaxTTL {
-		ttl = MaxTTL
-	}
+	ttl = min(max(ttl, MinTTL), MaxTTL)
 	priv, signer, err := NewEphemeralKeypair()
 	if err != nil {
 		return nil, err
@@ -207,6 +202,20 @@ func MintCertWithRequest(ctx context.Context, endpoint, token string, client *ht
 	if err != nil {
 		return nil, err
 	}
+	body, err := postSignRequest(ctx, client, endpoint, payload)
+	if err != nil {
+		return nil, err
+	}
+	certBytes, err := parseUserCert(body)
+	if err != nil {
+		return nil, err
+	}
+	return &Cert{PrivateKey: priv, CertPEM: certBytes, Principal: principal}, nil
+}
+
+// postSignRequest sends the sign request to the CA and returns its 200
+// answer.
+func postSignRequest(ctx context.Context, client *http.Client, endpoint string, payload []byte) ([]byte, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
@@ -227,6 +236,12 @@ func MintCertWithRequest(ctx context.Context, endpoint, token string, client *ht
 	if httpResp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("ca_error: status %d", httpResp.StatusCode)
 	}
+	return body, nil
+}
+
+// parseUserCert decodes the CA's answer and checks it carries an SSH user
+// certificate.
+func parseUserCert(body []byte) ([]byte, error) {
 	var out struct {
 		CRT string `json:"crt"`
 	}
@@ -245,5 +260,5 @@ func MintCertWithRequest(ctx context.Context, endpoint, token string, client *ht
 	if !ok || c.CertType != ssh.UserCert {
 		return nil, fmt.Errorf("ca_error: not a user certificate")
 	}
-	return &Cert{PrivateKey: priv, CertPEM: certBytes, Principal: principal}, nil
+	return certBytes, nil
 }
