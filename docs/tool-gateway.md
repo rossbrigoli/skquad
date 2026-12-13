@@ -706,6 +706,18 @@ ceiling:
   without branch protection (GitHub free private). Where the git host
   offers branch protection/rulesets, use them as defense-in-depth for
   non-proxy traffic.
+  **The parser fails closed (S-421).** It reads optional leading
+  `shallow <oid>` lines (pushes from a shallow clone), then the commands
+  up to the flush-pkt; SHA-1 and SHA-256 object ids are both accepted.
+  Anything else before the flush is refused as `push_body_malformed`:
+  an unknown pkt-line, a special or bad length, a missing flush, or a
+  non-pkt body. A signed push (`push-cert`) is refused as
+  `push_cert_unsupported`. A `Content-Encoding` other than none,
+  `identity` or `gzip` is refused as `push_body_uninspectable`. A
+  flush-only body (git's auth probe) carries no commands and passes.
+  These checks apply to every push, whether or not `push_refs_allow` is
+  set. Before S-421, a shallow-clone or SHA-256 push read as zero refs
+  and passed `push_refs_allow`.
 - **Audit:** clone/fetch/push events with repo, refs requested (S-345 gate
   input), refs advanced (parsed from receive-pack report-status), agent/task
   identity. Commit-level attribution remains via the existing

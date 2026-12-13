@@ -315,7 +315,9 @@ func TestReceivePackProxiedAndReportStatusParsed(t *testing.T) {
 	d := New(bearerCreds())
 	g := openGrant(up.URL)
 	req := streamReq("pusher", g, "acme/widgets.git/git-receive-pack")
-	req.Payload = []byte("fake-pack-body")
+	req.Payload = []byte(pushBody(
+		pushCmd(sha40, sha40, "refs/heads/main", "report-status"),
+		pushCmd(sha40, sha40, "refs/heads/bad", "")))
 	rec, res, err := serve(t, d, req, http.MethodPost, "http://g/x")
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, rec.Code)
