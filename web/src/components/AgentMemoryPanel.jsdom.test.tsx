@@ -50,7 +50,7 @@ function entry(overrides: Partial<AgentMemoryEntry> = {}): AgentMemoryEntry {
   return {
     id: "mem-1",
     agent_id: "ag-1",
-    content: "Ross prefers Adelaide timezones",
+    content: "The user prefers UTC timestamps",
     trust_level: "trusted_user",
     provenance: "migrated",
     review_status: "approved",
@@ -101,7 +101,7 @@ describe("stored memory list", () => {
     expect(screen.getByText("chat reset archive")).toBeInTheDocument();
     expect(screen.getByText("trust: raw_model_output")).toBeInTheDocument();
     expect(screen.getByText("review: pending_review")).toBeInTheDocument();
-    expect(screen.getByText("Ross prefers Adelaide timezones")).toBeInTheDocument();
+    expect(screen.getByText("The user prefers UTC timestamps")).toBeInTheDocument();
   });
 });
 

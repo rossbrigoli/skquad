@@ -81,7 +81,7 @@ type crBrowserStatus struct {
 
 // browserStatusMaxAge is how old status.browser may be before the CP stops
 // trusting it: a stopped operator must not leave a confident "online"
-// (S-375, Sherlock's review). Twice the operator's refresh plus slack.
+// (S-375 review). Twice the operator's refresh plus slack.
 const browserStatusMaxAge = 3 * time.Minute
 
 // agentBrowserList is the slice of an AgentList the reader needs.

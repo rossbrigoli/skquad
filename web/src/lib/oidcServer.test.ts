@@ -20,7 +20,7 @@ const OIDC_ENV = {
   SKQUAD_OIDC_ISSUER: "https://idp.example.com/auth",
   SKQUAD_OIDC_CLIENT_ID: "skquad",
   SKQUAD_OIDC_CLIENT_SECRET: "***",
-  SKQUAD_OIDC_REDIRECT_URL: "https://skquad.rossbrigoli.com/auth/callback",
+  SKQUAD_OIDC_REDIRECT_URL: "https://skquad.example.com/auth/callback",
 };
 
 function clearEnv() {
@@ -143,7 +143,7 @@ describe("OIDC configuration helpers", () => {
       issuer: "https://idp.example.com/auth",
       clientId: "skquad",
       clientSecret: "***",
-      redirectUrl: "https://skquad.rossbrigoli.com/auth/callback",
+      redirectUrl: "https://skquad.example.com/auth/callback",
       scopes: "openid profile email offline_access",
     });
   });
@@ -156,7 +156,7 @@ describe("OIDC configuration helpers", () => {
     Object.assign(process.env, OIDC_ENV);
     expect(sessionCookieOpts()).toMatchObject({ httpOnly: true, sameSite: "lax", secure: true, path: "/" });
 
-    process.env.SKQUAD_OIDC_REDIRECT_URL = "http://skquad.lab/auth/callback";
+    process.env.SKQUAD_OIDC_REDIRECT_URL = "http://skquad.example.internal/auth/callback";
     expect(sessionCookieOpts().secure).toBe(false);
   });
 });
@@ -248,47 +248,47 @@ describe("publicOrigin (redirect-origin leak fix)", () => {
     new Request("http://127.0.0.1:3000/auth/callback", { headers });
 
   it("explicit SKQUAD_PUBLIC_BASE_URL wins over everything", () => {
-    process.env.SKQUAD_PUBLIC_BASE_URL = "https://skquad.rossbrigoli.com/";
+    process.env.SKQUAD_PUBLIC_BASE_URL = "https://skquad.example.com/";
     const o = publicOrigin(req({ "x-forwarded-host": "elsewhere.example.com" }));
-    expect(o).toBe("https://skquad.rossbrigoli.com");
+    expect(o).toBe("https://skquad.example.com");
   });
 
   it("uses x-forwarded-host + x-forwarded-proto when no env is set", () => {
     const o = publicOrigin(
-      req({ "x-forwarded-host": "skquad.rossbrigoli.com", "x-forwarded-proto": "https" }),
+      req({ "x-forwarded-host": "skquad.example.com", "x-forwarded-proto": "https" }),
     );
-    expect(o).toBe("https://skquad.rossbrigoli.com");
+    expect(o).toBe("https://skquad.example.com");
   });
 
   it("takes the first value of a comma-separated forwarded host chain", () => {
     const o = publicOrigin(
-      req({ "x-forwarded-host": "skquad.rossbrigoli.com, internal.corp", "x-forwarded-proto": "https,http" }),
+      req({ "x-forwarded-host": "skquad.example.com, internal.corp", "x-forwarded-proto": "https,http" }),
     );
-    expect(o).toBe("https://skquad.rossbrigoli.com");
+    expect(o).toBe("https://skquad.example.com");
   });
 
   it("falls back to the Host header when there is no forwarded header", () => {
-    const o = publicOrigin(req({ host: "skquad.rossbrigoli.com" }));
-    expect(o).toBe("https://skquad.rossbrigoli.com");
+    const o = publicOrigin(req({ host: "skquad.example.com" }));
+    expect(o).toBe("https://skquad.example.com");
   });
 
   it("refuses to echo a localhost Host (the exact bug we hit)", () => {
-    process.env.SKQUAD_OIDC_REDIRECT_URL = "https://skquad.rossbrigoli.com/auth/callback";
+    process.env.SKQUAD_OIDC_REDIRECT_URL = "https://skquad.example.com/auth/callback";
     process.env.SKQUAD_OIDC_ISSUER = "https://idp.example.com/auth";
     process.env.SKQUAD_OIDC_CLIENT_ID = "c";
     process.env.SKQUAD_OIDC_CLIENT_SECRET = "s";
     const o = publicOrigin(req({ host: "localhost:3000" }));
     expect(o).not.toContain("localhost");
-    expect(o).toBe("https://skquad.rossbrigoli.com");
+    expect(o).toBe("https://skquad.example.com");
   });
 
   it("refuses a 127.0.0.1 forwarded host too", () => {
-    process.env.SKQUAD_OIDC_REDIRECT_URL = "https://skquad.rossbrigoli.com/auth/callback";
+    process.env.SKQUAD_OIDC_REDIRECT_URL = "https://skquad.example.com/auth/callback";
     process.env.SKQUAD_OIDC_ISSUER = "https://idp.example.com/auth";
     process.env.SKQUAD_OIDC_CLIENT_ID = "c";
     process.env.SKQUAD_OIDC_CLIENT_SECRET = "s";
     const o = publicOrigin(req({ "x-forwarded-host": "127.0.0.1:3000" }));
-    expect(o).toBe("https://skquad.rossbrigoli.com");
+    expect(o).toBe("https://skquad.example.com");
   });
 
   it("returns empty string when nothing usable is configured", () => {
@@ -301,12 +301,12 @@ describe("appRedirect", () => {
   it("redirects through the public origin when available", () => {
     const res = appRedirect(
       new Request("http://127.0.0.1:3000", {
-        headers: { "x-forwarded-host": "skquad.rossbrigoli.com", "x-forwarded-proto": "https" },
+        headers: { "x-forwarded-host": "skquad.example.com", "x-forwarded-proto": "https" },
       }),
       "/squads/1",
     );
     expect(res.status).toBe(307);
-    expect(res.headers.get("location")).toBe("https://skquad.rossbrigoli.com/squads/1");
+    expect(res.headers.get("location")).toBe("https://skquad.example.com/squads/1");
   });
 
   it("falls back to a relative redirect when no origin is known", () => {

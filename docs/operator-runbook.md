@@ -32,7 +32,7 @@ Deployments.
 For the lab cluster:
 
 ```bash
-export KUBECONFIG=$HOME/projects/k3s-cluster/kubeconfig
+export KUBECONFIG=/path/to/your/kubeconfig
 ```
 
 ## Install
@@ -153,7 +153,7 @@ Operating rules:
 
 - **Never use the public hostname.** Requests carrying Cloudflare signals
   (`CF-Ray`/`CF-Connecting-IP`) are refused with 403 regardless of source IP.
-  Use the internal address (`http://skquad.lab`) or the Tailscale IP.
+  Use the internal address (e.g. `http://skquad.example.internal`) or a VPN IP.
 - Generate the credential material locally:
 
   ```bash
@@ -296,8 +296,9 @@ ingress:
 When enabled, the chart routes `/api` to the API server and `/` to the web app.
 Use `ingressRoute.enabled=true` for Traefik-native clusters. Do not expose a
 development-auth deployment publicly. For the lab environment, create a
-Traefik IngressRoute or chart ingress for the internal `*.lab` host, then map
-the public `<service>.rossbrigoli.com` host through Cloudflare Tunnel.
+Traefik IngressRoute or chart ingress for an internal-only host (e.g.
+`*.example.internal`), then map the public `<service>.example.com` host through
+Cloudflare Tunnel.
 
 ## Troubleshooting
 
@@ -813,9 +814,15 @@ checks need Running pods. To run the full drill:
    checks, see below):
 
    ```bash
+   export SQUAD_NS=squad-<name>-<id>   # agent position: an existing squad namespace
+   export LAB_IP=<lan-host-ip>         # a real LAN host outside the cluster
    bash scripts/security-drills/bypass_suite.sh
    bash scripts/security-drills/secret_probe.sh
    ```
+
+   `bypass_suite.sh` exits 2 when `SQUAD_NS` or `LAB_IP` is not set. Both
+   drills use kubectl's usual kubeconfig lookup (`KUBECONFIG`, else
+   `~/.kube/config`).
 
    The drill is read-only apart from its own `skquad-drill-*` objects:
    throwaway pods in the squad namespace and, for the gateway-position

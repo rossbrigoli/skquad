@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-08
-- **Deciders:** Ross, Sherlock
+- **Deciders:** Ross, the reviewer
 - **Implements:** GOVERNED-PARITY-PLAN §GP-1b follow-through (cards S-344/S-345/S-346).
 - **Supersedes:** nothing; **completes** the GP-1b pivot ([ADR-0018, host shell](0018-host-shell-not-a-capability.md) sibling doc set).
 
@@ -45,8 +45,8 @@ module, chart templates, CI job and image build). Its policy-allowlist and
 tag-validation ideas belong in repo-side CI checks on the GitOps repo. At the
 time of this decision:
 
-- reference deployment sets `gitopsService.enabled=false` (k3s-cluster
-  `4cf7957`),
+- reference deployment sets `gitopsService.enabled=false` (in its GitOps
+  repo),
 - the three owner steps are void — never provision the PAT or register the
   REST resource,
 - no new features.

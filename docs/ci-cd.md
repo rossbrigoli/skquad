@@ -18,7 +18,7 @@ semantic version (`major.minor.build`, build auto-incremented from the run
 number) and stamps it on every component image plus `SKQUAD_VERSION` /
 `SKQUAD_COMMIT` build args. See [versioning](versioning.md).
 
-The lab deployment is managed from `/home/ross/projects/k3s-cluster` through
+The lab deployment is managed from a separate GitOps repo through
 the ArgoCD Application `apps/app-skquad.yaml`. It tracks this repository's
 `charts/skquad` path on `main`, deploys into `skquad-system`, pins the promoted
 GHCR `sha-<short-sha>` image set, and sets `apiServer.authMode: oidc`
@@ -59,8 +59,8 @@ covered by vulnerability scanning.
 
 ## Current Boundaries
 
-- Image-tag promotion is currently a deliberate GitOps commit to
-  `/home/ross/projects/k3s-cluster/apps/app-skquad.yaml`; fully automated image
+- Image-tag promotion is currently a deliberate GitOps commit to the
+  deployment repo's `apps/app-skquad.yaml`; fully automated image
   updater wiring is still optional follow-up work.
 - Kubernetes server-side dry-runs are still done locally against the lab
   cluster when a chart change needs API admission validation.
@@ -120,7 +120,7 @@ So a stale ledger never fails an unrelated pull request; it fails only the
 weekly scheduled run. That run's notice is GitHub's own scheduled-run failure
 email (sent to whoever last changed the workflow's cron line) plus the failed
 run in the Actions tab; unlike `go-drift-weekly.yml` it does not comment on a
-Kanbunny card, so it can stay on a GitHub-hosted runner. To clear it, re-check
+task-board card, so it can stay on a GitHub-hosted runner. To clear it, re-check
 the ledger against the code and update the date. The script's own tests are
 `scripts/tests/check_docs_freshness_test.sh`, run in the same CI job.
 

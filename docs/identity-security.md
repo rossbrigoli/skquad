@@ -142,7 +142,7 @@ owned by the admin API/UI.
 - `SKQUAD_OIDC_ADMIN_GROUPS` (comma-separated) lists the IdP groups that map
   to **platform_admin**. Matching is case-insensitive on both sides. Helm
   value: `apiServer.oidc.adminGroups`. With Dex + GitHub, group names are
-  org/team slugs such as `ross-private-cloud:platform`.
+  org/team slugs such as `example-org:platform`.
 - **Bootstrap-only:** the group claim decides the role when the user row is
   **INSERTed** (first login). Once the row exists, group claims never change
   the stored role — the per-request group→role reconcile that used to

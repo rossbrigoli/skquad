@@ -254,9 +254,9 @@ api-server carries scrape annotations for an existing cluster Prometheus on
 
 ## 7. Lab GitOps Deployment
 
-The lab cluster deploys Skquad through the `k3s-cluster` GitOps repo:
+The lab cluster deploys Skquad through a separate GitOps repo:
 
-- Application: `/home/ross/projects/k3s-cluster/apps/app-skquad.yaml`
+- Application: `apps/app-skquad.yaml` in the GitOps repo
 - Source repo: `https://github.com/rossbrigoli/skquad`
 - Source path: `charts/skquad`
 - Destination namespace: `skquad-system`
@@ -265,7 +265,7 @@ The lab cluster deploys Skquad through the `k3s-cluster` GitOps repo:
   auth mode since S-361)
 
 This gives the project a deployable lab target without exposing a dev-auth API
-over `*.lab`.
+over an internal-only hostname (e.g. `*.example.internal`).
 
 ---
 

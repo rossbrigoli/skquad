@@ -1,7 +1,7 @@
 // Package breakglass implements an authentication path that is fully independent
 // of the OIDC provider (Dex) and of GitHub.
 //
-// Rationale: the 2026-09-23 incident that locked Ross out of skquad was an
+// Rationale: the 2026-09-23 incident that locked the platform admin out of skquad was an
 // AUTHORIZATION failure (missing group->role mapping), not an authentication
 // failure. Dex and GitHub were both healthy. A break-glass routed through the
 // IdP would therefore not have recovered us, because it still traverses the same

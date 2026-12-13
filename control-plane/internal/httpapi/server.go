@@ -714,7 +714,7 @@ func (s *Server) publicRouter() http.Handler {
 		// verifiable without registry access. No auth, no store access
 		// (same trust level as /healthz); the existing ingress
 		// PathPrefix(`/api`) exposes it at
-		// https://skquad.lab/api/v1/versionz with no chart changes.
+		// https://<skquad-host>/api/v1/versionz with no chart changes.
 		r.Get("/versionz", s.versionz)
 
 		// Break-glass login. Registered outside the human-auth middleware because

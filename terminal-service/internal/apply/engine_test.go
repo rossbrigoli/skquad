@@ -85,9 +85,9 @@ func baseRequest(t *testing.T, url, rev string) Request {
 	return Request{
 		ApplyID: "app-1", ResourceID: "res-1", AgentID: "agent-1",
 		Playbook: "web.yml", GitRev: rev, HostGroup: "staging",
-		Hosts:  []string{"staging-1.lab"},
+		Hosts:  []string{"staging-1.example.internal"},
 		GitURL: url, DefaultBranch: "main", PlaybooksPath: "playbooks",
-		SSHUser: "ops", KnownHosts: "staging-1.lab ssh-ed25519 AAAA",
+		SSHUser: "ops", KnownHosts: "staging-1.example.internal ssh-ed25519 AAAA",
 		CertTTL: 15 * time.Minute,
 	}
 }
@@ -97,7 +97,7 @@ func TestEngineApplySuccess(t *testing.T) {
 	rec := &fakeRec{id: "app-1"}
 	ca := &fakeCA{}
 	e := &Engine{
-		AnsibleBin:  fakeAnsible(t, `[{"stats":{"staging-1.lab":{"ok":3,"changed":1,"failures":0,"unreachable":0,"skipped":0}}}]`, 0),
+		AnsibleBin:  fakeAnsible(t, `[{"stats":{"staging-1.example.internal":{"ok":3,"changed":1,"failures":0,"unreachable":0,"skipped":0}}}]`, 0),
 		NewRecorder: func(id string, _ map[string]any) (Recorder, error) { return rec, nil },
 	}
 	req := baseRequest(t, url, mergedRev)
@@ -109,10 +109,10 @@ func TestEngineApplySuccess(t *testing.T) {
 	if res.Status != StatusSucceeded {
 		t.Fatalf("want succeeded, got %+v", res)
 	}
-	if res.PerHost["staging-1.lab"].Changed != 1 {
+	if res.PerHost["staging-1.example.internal"].Changed != 1 {
 		t.Errorf("per-host missing: %+v", res.PerHost)
 	}
-	if len(ca.minted) != 1 || ca.minted[0] != "ops@staging-1.lab" {
+	if len(ca.minted) != 1 || ca.minted[0] != "ops@staging-1.example.internal" {
 		t.Errorf("CA mint wrong: %v", ca.minted)
 	}
 	if rec.chunks == 0 || !rec.closed {
@@ -299,7 +299,7 @@ func TestEngineApplyGatesNeverRunAnsible(t *testing.T) {
 // supplied known_hosts material inside the ephemeral workdir.
 func TestEngineApplySuccessHardenedInventory(t *testing.T) {
 	url, _, mergedRev, _, _ := gitFixture(t)
-	bin, marker, invCopy := fakeAnsibleCapture(t, `[{"stats":{"staging-1.lab":{"ok":2,"changed":1,"failures":0,"unreachable":0,"skipped":0}}}]`, 0)
+	bin, marker, invCopy := fakeAnsibleCapture(t, `[{"stats":{"staging-1.example.internal":{"ok":2,"changed":1,"failures":0,"unreachable":0,"skipped":0}}}]`, 0)
 	ca := &fakeCA{}
 	e := &Engine{AnsibleBin: bin}
 	req := baseRequest(t, url, mergedRev)
@@ -365,7 +365,7 @@ func (failingRecorder) RecordingID() string         { return "rec-fail" }
 
 func TestEngineApplyRecorderFailureBestEffort(t *testing.T) {
 	url, _, mergedRev, _, _ := gitFixture(t)
-	stdout := `[{"stats":{"staging-1.lab":{"ok":1,"changed":1,"failures":0,"unreachable":0,"skipped":0}}}]`
+	stdout := `[{"stats":{"staging-1.example.internal":{"ok":1,"changed":1,"failures":0,"unreachable":0,"skipped":0}}}]`
 
 	t.Run("recorder_methods_error", func(t *testing.T) {
 		e := &Engine{
@@ -447,7 +447,7 @@ func TestEngineApplyTimeoutBoundsRun(t *testing.T) {
 
 func TestEngineApplyFailureExitCode(t *testing.T) {
 	url, _, mergedRev, _, _ := gitFixture(t)
-	e := &Engine{AnsibleBin: fakeAnsible(t, `[{"stats":{"staging-1.lab":{"ok":1,"changed":0,"failures":1,"unreachable":0,"skipped":0}}}]`, 2)}
+	e := &Engine{AnsibleBin: fakeAnsible(t, `[{"stats":{"staging-1.example.internal":{"ok":1,"changed":0,"failures":1,"unreachable":0,"skipped":0}}}]`, 2)}
 	req := baseRequest(t, url, mergedRev)
 	req.StaticKeyPEM = "FAKEKEY" // static key path
 	res, err := e.Apply(context.Background(), req)
@@ -457,7 +457,7 @@ func TestEngineApplyFailureExitCode(t *testing.T) {
 	if res.Status != StatusFailed || res.ExitCode != 2 {
 		t.Fatalf("want failed/exit 2, got %+v", res)
 	}
-	if res.PerHost["staging-1.lab"].Failed != 1 {
+	if res.PerHost["staging-1.example.internal"].Failed != 1 {
 		t.Errorf("per-host failure not parsed: %+v", res.PerHost)
 	}
 }
