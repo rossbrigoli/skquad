@@ -173,7 +173,7 @@ install depends on it.
    browser pods). Every running agent pod restarts once. See the
    [chart README](../charts/skquad/README.md#sandboxed-agent-runtime-s-419)
    for the values and
-   [deployment-operator.md](deployment-operator.md#sandboxed-runtimeclass-s-419)
+   [deployment-operator.md](deployment-operator.md#91-sandboxed-runtimeclass-s-419)
    for what behaves differently inside the sandbox.
 
 If the RuntimeClass does not exist, or its `scheduling.nodeSelector`

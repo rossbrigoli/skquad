@@ -532,7 +532,7 @@ layers above stay. What changes with the flag on:
     per-agent browser pods (T12). The chart rejects an invalid name, and
     the operator refuses to start with one, so a typo cannot silently
     leave agents unsandboxed. See
-    [deployment-operator.md](deployment-operator.md#sandboxed-runtimeclass-s-419)
+    [deployment-operator.md](deployment-operator.md#91-sandboxed-runtimeclass-s-419)
     for its caveats.
 - **Residual:**
   - With the setting off (the default), the node kernel is the boundary.

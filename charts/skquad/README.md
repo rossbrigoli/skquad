@@ -333,7 +333,7 @@ then name it here:
   and that `kubectl -n <squad-ns> get events --field-selector reason=FailedCreate`
   is empty.
 - Known limits under gVisor and Kata are listed in
-  [`docs/deployment-operator.md`](../../docs/deployment-operator.md#sandboxed-runtimeclass-s-419).
+  [`docs/deployment-operator.md`](../../docs/deployment-operator.md#91-sandboxed-runtimeclass-s-419).
 
 `web.apiBaseUrl` configures `NEXT_PUBLIC_SKQUAD_API_BASE_URL` for browser API
 calls. The default `/api/v1` matches the chart ingress routing where `/api`
