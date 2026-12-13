@@ -432,3 +432,47 @@ func TestListUsersAdminDirectory(t *testing.T) {
 	require.Equal(t, "user", rolesByEmail[aliceEmail])
 	require.Equal(t, "user", rolesByEmail["bob@example.com"])
 }
+
+// S-401: GET /ai-models?include=usage lists the agents bound to each
+// model (primary or fallback); the plain list keeps its old shape.
+func TestAIModelListIncludesUsage(t *testing.T) {
+	t.Parallel()
+	handler, store := newAIModelHarness(t)
+	provider := createTestProvider(t, handler, "usage-prov")
+	primary := createTestAIModel(t, handler, provider.ID, "usage-primary")
+	fallback := createTestAIModel(t, handler, provider.ID, "usage-fallback")
+	idle := createTestAIModel(t, handler, provider.ID, "usage-idle")
+
+	var squad domain.Squad
+	doJSONAuth(t, handler, authAlice, http.MethodPost, "/api/v1/squads", map[string]any{"name": "Usage Squad"}, http.StatusCreated, &squad)
+	var agent domain.Agent
+	doJSONAuth(t, handler, authAlice, http.MethodPost, pathSquadsPrefix+squad.ID+"/agents", map[string]any{"name": "Usage Agent"}, http.StatusCreated, &agent)
+	agent.AIModelID = primary.ID
+	agent.FallbackAIModelID = fallback.ID
+	_, err := store.UpdateAgent(context.Background(), &agent)
+	require.NoError(t, err)
+
+	var listed []struct {
+		ID     string           `json:"id"`
+		UsedBy []aiModelBinding `json:"used_by"`
+	}
+	doJSONAuth(t, handler, authAdmin, http.MethodGet, pathAIModels+"?include=usage", nil, http.StatusOK, &listed)
+	byID := map[string][]aiModelBinding{}
+	for _, m := range listed {
+		require.NotNil(t, m.UsedBy, "used_by is always present")
+		byID[m.ID] = m.UsedBy
+	}
+	require.Equal(t, []aiModelBinding{{AgentID: agent.ID, AgentName: "Usage Agent", SquadID: squad.ID, Slot: "primary"}}, byID[primary.ID])
+	require.Equal(t, []aiModelBinding{{AgentID: agent.ID, AgentName: "Usage Agent", SquadID: squad.ID, Slot: "fallback"}}, byID[fallback.ID])
+	require.Empty(t, byID[idle.ID])
+
+	var plain []map[string]any
+	doJSONAuth(t, handler, authAdmin, http.MethodGet, pathAIModels, nil, http.StatusOK, &plain)
+	require.NotEmpty(t, plain)
+	for _, m := range plain {
+		require.NotContains(t, m, "used_by")
+	}
+
+	// Members cannot list the registry with or without usage.
+	doJSONAuth(t, handler, authAlice, http.MethodGet, pathAIModels+"?include=usage", nil, http.StatusForbidden, &map[string]any{})
+}

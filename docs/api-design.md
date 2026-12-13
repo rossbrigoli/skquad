@@ -245,6 +245,27 @@ transport failure = offline; deprecated providers are reported inactive without 
 probe). Probes run concurrently, are bound to the request context, and all
 finish before the response is written, so none outlive the request.
 
+
+### AI model list with usage (S-401)
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/ai-models?status=&include=usage` | Platform admin. The AI model registry. With `include=usage`, each model also carries `used_by`: the agents bound to it as `{agent_id, agent_name, squad_id, slot}`, where `slot` is `primary` or `fallback`. `used_by` is always present then, an empty list when no agent binds the model. Without `include` the response shape is unchanged |
+
+The Settings → AI models tab uses it for the "Used by" column and the
+landscape dot sizes. Provider health on that tab is the existing S-180
+probe, `POST /registry/ai-providers/test` with `{provider_id}`.
+
+### Resource lists with grant counts (S-401)
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/registry/{type}?include=grants` | Any authenticated user. The registry list for one type. With `include=grants`, each resource also carries `granted_agents`: the number of distinct agents holding a permission on it. Without `include` the response shape is unchanged |
+| `GET` | `/admin/tools?include=grants` | Platform admin. The built-in tool configs. With `include=grants`, each tool also carries `granted_agents`: the number of agents whose canonical built-in grants include it |
+
+Settings → Resources uses them for the "Granted to" column. Against an older
+control plane the field is absent and the column shows "—".
+
 ---
 
 ## 9. Resource Registry
