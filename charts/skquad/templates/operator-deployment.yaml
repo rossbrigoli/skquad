@@ -88,6 +88,13 @@ spec:
               value: {{ include "skquad.apiServerName" . | quote }}
             - name: SKQUAD_MAX_AGENT_STORAGE
               value: {{ .Values.operator.maxAgentStorage | quote }}
+            {{- with include "skquad.runtimeClassName" (list "agent.runtimeClassName" (.Values.agent | default dict).runtimeClassName) }}
+            # S-419: every agent pod runs under this RuntimeClass (gVisor or
+            # Kata). Rendered only when set; an operator image without S-419
+            # ignores it (see charts/skquad/README.md).
+            - name: SKQUAD_AGENT_RUNTIME_CLASS
+              value: {{ . | quote }}
+            {{- end }}
             # TG-9 slice B: netpol startup-race mitigation. The operator
             # injects a blocking netpol-guard init-container into every
             # agent pod (see agent_controller.go) so the agent workload
@@ -175,7 +182,7 @@ spec:
             - name: SKQUAD_BROWSER_PRIORITY_CLASS
               value: {{ $pa.priorityClass.name | quote }}
             - name: SKQUAD_BROWSER_RUNTIME_CLASS
-              value: {{ $pa.runtimeClassName | quote }}
+              value: {{ include "skquad.runtimeClassName" (list "browserService.perAgent.runtimeClassName" $pa.runtimeClassName) | quote }}
             - name: SKQUAD_BROWSER_MAX_PER_SQUAD
               value: {{ $pa.maxPerSquad | quote }}
             - name: SKQUAD_BROWSER_IDLE_CAP_MINUTES
