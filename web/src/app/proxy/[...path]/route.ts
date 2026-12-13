@@ -75,6 +75,14 @@ async function forward(request: NextRequest, method: string, path: string[]): Pr
   if (body !== undefined) {
     headers["Content-Type"] = request.headers.get("Content-Type") || "application/json";
   }
+  // S-390 (ADR-0023 D4): explicit request-header allowlist, as for the
+  // response side below. If-Match carries the version a compare-and-set
+  // write was built from (PUT /agents/{id}/builtin-grants answers 428
+  // without it). Nothing else from the browser is forwarded upstream.
+  const ifMatch = request.headers.get("If-Match");
+  if (ifMatch !== null && ifMatch.trim() !== "") {
+    headers["If-Match"] = ifMatch;
+  }
 
   try {
     const upstream = await fetch(target, { method, headers, body, cache: "no-store" });

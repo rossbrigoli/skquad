@@ -50,6 +50,17 @@ const env = vi.hoisted(() => ({
   permsGetThrow: null as unknown,
   // When set, that fresh read waits on it (an in-flight revoke or grant).
   permsGetGate: null as Promise<void> | null,
+  // S-390 GET /agents/ag1/builtin-grants (through apiGet): null = 404 (a
+  // control plane without the endpoint); builtinGetQueue answers the next
+  // reads first (a view, or an error to throw).
+  builtinGrants: null as unknown,
+  builtinGetQueue: [] as unknown[],
+  builtinGets: 0,
+  // PUT /agents/ag1/builtin-grants: recorded apart from `puts`; each answer
+  // comes from builtinPutQueue (a view, an error to throw, or a gate to
+  // wait on first), else the server echoes the sent set.
+  builtinPuts: [] as { body: { tools: string[] }; headers?: Record<string, string> }[],
+  builtinPutQueue: [] as unknown[],
   restartPods: { pods: 2 } as Record<string, number> | null,
   posts: [] as { path: string; body: unknown }[],
   patches: [] as { path: string; body: unknown }[],
@@ -237,6 +248,13 @@ vi.mock("../../../../../lib/api", () => ({
       if (env.permsGetThrow) throw env.permsGetThrow;
       return env.permsFresh ?? env.perms;
     }
+    if (path === "/agents/ag1/builtin-grants") {
+      env.builtinGets++;
+      const next = env.builtinGetQueue.length > 0 ? env.builtinGetQueue.shift() : env.builtinGrants;
+      if (next instanceof Error) throw next;
+      if (next === null) throw Object.assign(new Error("Not Found"), { status: 404 });
+      return next;
+    }
     return {};
   },
   apiPost: async (path: string, _token: string, body: unknown) => {
@@ -251,7 +269,22 @@ vi.mock("../../../../../lib/api", () => ({
     if (env.patchThrow) throw env.patchThrow;
     return {};
   },
-  apiPut: async (path: string, _token: string, body: unknown) => {
+  apiPut: async (path: string, _token: string, body: unknown, opts?: { headers?: Record<string, string> }) => {
+    if (path === "/agents/ag1/builtin-grants") {
+      const sent = body as { tools: string[] };
+      env.builtinPuts.push({ body: sent, headers: opts?.headers });
+      let next = env.builtinPutQueue.shift();
+      if (next instanceof Promise) {
+        await next;
+        next = env.builtinPutQueue.shift();
+      }
+      if (next instanceof Error) throw next;
+      // Like the control plane (setAgentBuiltinGrants): only names a group
+      // lists are accepted; anything else is 400 unknown_builtin_tool.
+      const unknown = sent.tools.find((n) => !BG_GROUPS.some((g) => g.tools.includes(n)));
+      if (unknown !== undefined) throw apiErr(400, `unknown built-in tool: ${unknown}`);
+      return next ?? bgView(sent.tools, `e${env.builtinPuts.length + 1}`);
+    }
     env.puts.push({ path, body });
     if (env.putError) throw env.putError;
     return {};
@@ -270,6 +303,30 @@ vi.mock("../../../../../lib/api", () => ({
 }));
 
 import AgentProfilePage from "./page";
+
+// S-390: a GET /builtin-grants view over three groups. exec is disabled
+// platform-wide; `granted` may hold names in no group (the Other bucket).
+const BG_GROUPS = [
+  { key: "files", label: "File Permissions", tools: ["read", "write", "edit", "apply_patch"] },
+  { key: "web", label: "Web Permissions", tools: ["web_fetch", "web_search"] },
+  { key: "shell", label: "Shell", tools: ["exec", "process"] },
+];
+
+function bgView(granted: string[], etag = "e1") {
+  return {
+    agent_id: "ag1",
+    groups: BG_GROUPS.map((g) => ({
+      ...g,
+      tools: g.tools.map((name) => ({ name, granted: granted.includes(name), enabled: name !== "exec" })),
+    })),
+    granted,
+    etag,
+  };
+}
+
+function apiErr(status: number, message: string) {
+  return Object.assign(new Error(message), { status });
+}
 
 // jsdom lacks usable object-URL APIs that AttachmentThumbs relies on —
 // override unconditionally (jsdom's stub throws "Not implemented").
@@ -364,6 +421,11 @@ beforeEach(() => {
   env.permsFresh = null;
   env.permsGetThrow = null;
   env.permsGetGate = null;
+  env.builtinGrants = null;
+  env.builtinGetQueue = [];
+  env.builtinGets = 0;
+  env.builtinPuts = [];
+  env.builtinPutQueue = [];
   env.posts = [];
   env.patches = [];
   env.puts = [];
@@ -957,11 +1019,11 @@ describe("configuration tab", () => {
     await openConfigTab();
     const rows = screen.getAllByText("skill");
     expect(rows.length).toBeGreaterThan(0);
-    const revokeButtons = screen.getAllByRole("button", { name: "Revoke" });
-    await userEvent.click(revokeButtons[0]);
+    // S-390: rows are grouped by type; revoke the one under Skills.
+    await userEvent.click(within(screen.getByTestId("grant-group-skill")).getByRole("button", { name: "Revoke" }));
     await vi.waitFor(() => expect(env.puts).toHaveLength(1));
     expect(env.puts[0].path).toBe("/agents/ag1/permissions");
-    // First revoke removes the skill grant, leaving the tool grant.
+    // The revoke removes the skill grant, leaving the tool grant.
     expect(env.puts[0].body).toEqual([{ resource_type: "tool", resource_id: "tl1" }]);
     expect(env.refreshes).toContain("/agents/ag1/permissions");
   });
@@ -992,12 +1054,12 @@ describe("configuration tab", () => {
     expect(screen.getByTestId("rest-agent-cred")).toHaveTextContent("cred:r-gh:ag1");
 
     // Revoke the rest grant → tool grant remains without constraints key.
-    await userEvent.click(screen.getAllByRole("button", { name: "Revoke" })[0]);
+    await userEvent.click(within(screen.getByTestId("grant-group-api")).getByRole("button", { name: "Revoke" }));
     await vi.waitFor(() => expect(env.puts).toHaveLength(1));
     expect(env.puts[0].body).toEqual([{ resource_type: "tool", resource_id: "tl1" }]);
 
     // Revoke the tool grant → rest grant keeps its constraints through the PUT.
-    await userEvent.click(screen.getAllByRole("button", { name: "Revoke" })[1]);
+    await userEvent.click(within(screen.getByTestId("grant-group-tools")).getByRole("button", { name: "Revoke" }));
     await vi.waitFor(() => expect(env.puts).toHaveLength(2));
     expect(env.puts[1].body).toEqual([
       { resource_type: "rest", resource_id: "r-gh", constraints: { methods: ["GET"], rate_per_min: 10 } },
@@ -1772,7 +1834,7 @@ describe("grant modal: Tools category", () => {
         { id: "old1", type: "mcp", name: "retired-mcp", status: "deprecated" },
       ],
       "/registry/ssh": [{ id: "ssh1", type: "ssh", name: "lab-host", status: "active" }],
-      "/registry/web": [{ id: "web1", type: "web", name: "system-web", status: "active" }],
+      "/registry/web": [{ id: "web1", type: "web", name: "team-web", status: "active" }],
       "/registry/tools": [{ id: "tl1", type: "tool", name: "legacy-tool", status: "active" }],
     };
   }
@@ -1805,7 +1867,7 @@ describe("grant modal: Tools category", () => {
       "legacy-tool (tool)",
       "platform-browser — Web Browser (mcp)",
       "skquad-k8s-mcp — MCP server (mcp)",
-      "system-web — web fetch (web)",
+      "team-web — web fetch (web)",
     ]);
     expect(within(resSel).queryByRole("option", { name: /retired-mcp/ })).not.toBeInTheDocument();
   });
@@ -1831,8 +1893,8 @@ describe("grant modal: Tools category", () => {
       },
     ];
     const { dialog, resSel } = await openTools();
-    // Already-granted system-web is not offered again.
-    expect(within(resSel).queryByRole("option", { name: /system-web/ })).not.toBeInTheDocument();
+    // Already-granted team-web is not offered again.
+    expect(within(resSel).queryByRole("option", { name: /team-web/ })).not.toBeInTheDocument();
     await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "platform-browser — Web Browser (mcp)" }));
     expect(within(dialog).getByText(/Web Browser: the agent gets the browser tool/)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
@@ -1890,7 +1952,7 @@ describe("grant modal: Tools category", () => {
     render(<AgentProfilePage />);
     await openConfigTab();
     expect(await screen.findByText("platform-browser")).toBeInTheDocument();
-    expect(screen.getByText("system-web")).toBeInTheDocument();
+    expect(screen.getByText("team-web")).toBeInTheDocument();
     expect(screen.getByText("Web Browser")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Revoke" })).toHaveLength(2);
@@ -1964,7 +2026,7 @@ describe("grant modal: Tools category", () => {
     env.registryByPath = {
       "/registry/mcp": [{ id: "br1", type: "mcp", name: "platform-browser", status: "active", endpoint_config: { driver: "browser" } }],
       "/registry/ssh": [],
-      "/registry/web": [{ id: "web1", type: "web", name: "system-web", status: "active" }],
+      "/registry/web": [{ id: "web1", type: "web", name: "team-web", status: "active" }],
       "/registry/tools": [],
     };
     env.perms = [
@@ -2040,7 +2102,7 @@ describe("built-in tools section", () => {
     render(<AgentProfilePage />);
     await openConfigTab();
     const section = screen.getByTestId("agent-tools-section");
-    expect(within(section).getByRole("heading", { name: "Built-in tools" })).toBeInTheDocument();
+    expect(within(section).getByRole("heading", { name: "Effective tools" })).toBeInTheDocument();
     expect(within(section).getByText("4 available")).toBeInTheDocument();
     expect(within(section).getByTestId("agent-tool-read")).toHaveTextContent("Read text files");
     // Names the Settings > Tools catalog lacks still render, with a description.
@@ -2050,9 +2112,11 @@ describe("built-in tools section", () => {
 
     await userEvent.click(within(section).getByRole("button", { name: /Not available to this agent \(4\)/ }));
     expect(within(section).getByTestId("agent-tool-browser")).toHaveTextContent("needs a Web Browser grant");
+    // A control plane before S-390 (no reason_kind): web_fetch still
+    // needs the agent's own system-web grant.
     expect(within(section).getByTestId("agent-tool-web_fetch")).toHaveTextContent("needs a web grant (system-web)");
     expect(within(section).getByTestId("agent-tool-board.approve")).toHaveTextContent("needs a leader capability");
-    expect(within(section).getByTestId("agent-tool-exec")).toHaveTextContent("disabled platform-wide");
+    expect(within(section).getByTestId("agent-tool-exec")).toHaveTextContent("Disabled by a platform admin");
   });
 
   it("shows a non-404 failure with a retry instead of hiding", async () => {
@@ -2108,8 +2172,8 @@ describe("grants: revoke from a fresh read, active resources only", () => {
     ];
     render(<AgentProfilePage />);
     await openConfigTab();
-    // Row order follows env.perms: skill first.
-    await userEvent.click(screen.getAllByRole("button", { name: "Revoke" })[0]);
+    // Rows are grouped by type (S-390): revoke the one under Skills.
+    await userEvent.click(within(screen.getByTestId("grant-group-skill")).getByRole("button", { name: "Revoke" }));
     await vi.waitFor(() => expect(env.puts).toHaveLength(1));
     expect(env.puts[0]).toEqual({
       path: "/agents/ag1/permissions",
@@ -2163,13 +2227,15 @@ describe("grants: revoke from a fresh read, active resources only", () => {
     });
     render(<AgentProfilePage />);
     await openConfigTab();
-    const revokes = screen.getAllByRole("button", { name: "Revoke" });
-    await userEvent.click(revokes[0]);
-    await vi.waitFor(() => expect(revokes[0]).toBeDisabled());
+    // Rows are grouped by type (S-390): Git repos, then Skills.
+    const skillRevoke = within(screen.getByTestId("grant-group-skill")).getByRole("button", { name: "Revoke" });
+    const gitRevoke = within(screen.getByTestId("grant-group-git")).getByRole("button", { name: "Revoke" });
+    await userEvent.click(skillRevoke);
+    await vi.waitFor(() => expect(skillRevoke).toBeDisabled());
     for (const b of screen.getAllByRole("button", { name: "Revoke" })) expect(b).toBeDisabled();
     expect(screen.getByRole("button", { name: "Edit" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "+ Grant access" })).toBeDisabled();
-    await userEvent.click(revokes[1]);
+    await userEvent.click(gitRevoke);
     release();
     await vi.waitFor(() => expect(env.puts).toHaveLength(1));
     expect(env.puts[0].body).toEqual([{ resource_type: "git", resource_id: "git1" }]);
@@ -2289,5 +2355,484 @@ describe("grants: revoke from a fresh read, active resources only", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(env.puts).toHaveLength(1));
     expect(env.puts[0].body).toEqual([{ resource_type: "git", resource_id: "git2", constraints: { allow_push: true } }]);
+  });
+});
+
+// S-390 (ADR-0023): built-in tool grants on the Settings tab. Writes are set
+// operations on the last view read, sent with its etag (If-Match); a 412 is
+// re-read once and the same operation re-applied to the fresh set.
+describe("built-in tool grants (S-390)", () => {
+  const now = () => new Date().toISOString();
+  // The "Not available" Collapsible keeps its open state in sessionStorage.
+  beforeEach(() => window.sessionStorage.clear());
+
+  function section() {
+    return screen.getByTestId("builtin-grants-section");
+  }
+  function group(key: string) {
+    return within(screen.getByTestId(`builtin-grant-group-${key}`));
+  }
+  async function openSection() {
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    return await screen.findByTestId("builtin-grants-section");
+  }
+
+  it("is hidden when the control plane has no /builtin-grants (404), with no Grant actions in the tools view", async () => {
+    env.agentTools = {
+      agent_id: "ag1",
+      builtin: [{ name: "web_fetch", enabled: true, available: false, reason: "not_granted", reason_kind: "not_granted" }],
+      grant_tools: [],
+    };
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    await vi.waitFor(() => expect(env.builtinGets).toBeGreaterThan(0));
+    expect(screen.queryByTestId("builtin-grants-section")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Not available to this agent \(1\)/ }));
+    expect(screen.getByTestId("agent-tool-web_fetch")).toHaveTextContent("not granted to this agent");
+    expect(screen.queryByRole("button", { name: "Grant web_fetch" })).not.toBeInTheDocument();
+  });
+
+  it("on a control plane without /builtin-grants (404), system-web stays grantable and revocable as a resource", async () => {
+    env.registryByPath = {
+      "/registry/mcp": [],
+      "/registry/ssh": [],
+      "/registry/web": [{ id: "736b7175-6164-4000-8000-000000000002", type: "web", name: "system-web", status: "active" }],
+      "/registry/tools": [],
+    };
+    env.perms = [
+      { id: "g1", agent_id: "ag1", resource_type: "web", resource_id: "736b7175-6164-4000-8000-000000000002", created_at: now() },
+    ];
+    // The older control plane: no reason_kind, needs_web_grant = no system-web grant.
+    env.agentTools = {
+      agent_id: "ag1",
+      builtin: [{ name: "web_fetch", enabled: true, available: false, reason: "needs_web_grant", requires_grant_type: "web" }],
+      grant_tools: [],
+    };
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    await vi.waitFor(() => expect(env.builtinGets).toBeGreaterThan(0));
+    // The held row keeps its Revoke and makes no claim about web_fetch.
+    const tools = within(await screen.findByTestId("grant-group-tools"));
+    expect(tools.getByRole("button", { name: "Revoke" })).toBeInTheDocument();
+    expect(screen.queryByText(/Follows the web_fetch grant/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Not available to this agent \(1\)/ }));
+    expect(screen.getByTestId("agent-tool-web_fetch")).toHaveTextContent("needs a web grant (system-web)");
+    // The dialog still offers system-web (here the only way to web fetch), with no Built-in tools hint.
+    env.perms = [];
+    await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
+    const dialog = screen.getByRole("dialog");
+    const typeSel = within(dialog).getByLabelText("Resource type");
+    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "Tools" }));
+    const resSel = within(dialog).getByLabelText("Resource");
+    expect(within(resSel).getAllByRole("option").map((o) => o.textContent)).toContain("system-web — web fetch (web)");
+    expect(within(dialog).queryByText(/Built-in tools → Web/)).not.toBeInTheDocument();
+  });
+
+  it("shows a non-404 read failure with a retry", async () => {
+    env.builtinGetQueue = [apiErr(500, "boom")];
+    env.builtinGrants = bgView(["read"]);
+    await openSection();
+    expect(within(section()).getByRole("alert")).toHaveTextContent("Could not load this agent's built-in tool grants: boom");
+    await userEvent.click(within(section()).getByRole("button", { name: "Retry" }));
+    expect(await within(section()).findByText("File Permissions")).toBeInTheDocument();
+  });
+
+  it("derives each group's state: Granted, Partial n/m, Not granted, with the matching buttons", async () => {
+    env.builtinGrants = bgView(["read", "write", "edit", "apply_patch", "web_fetch"]);
+    await openSection();
+    // A button that would do nothing stays mounted (it keeps focus once the
+    // state flips) but is off.
+    const off = (el: HTMLElement) => expect(el).toHaveAttribute("aria-disabled", "true");
+    const on = (el: HTMLElement) => expect(el).not.toHaveAttribute("aria-disabled");
+    expect(group("files").getByText("Granted")).toBeInTheDocument();
+    off(group("files").getByRole("button", { name: "Grant all File Permissions" }));
+    on(group("files").getByRole("button", { name: "Revoke all File Permissions" }));
+    expect(group("web").getByText("Partial 1/2")).toBeInTheDocument();
+    on(group("web").getByRole("button", { name: "Grant all Web Permissions" }));
+    on(group("web").getByRole("button", { name: "Revoke all Web Permissions" }));
+    expect(group("shell").getByText("Not granted")).toBeInTheDocument();
+    on(group("shell").getByRole("button", { name: "Grant all Shell" }));
+    off(group("shell").getByRole("button", { name: "Revoke all Shell" }));
+    // An off button does nothing.
+    await userEvent.click(group("files").getByRole("button", { name: "Grant all File Permissions" }));
+    expect(env.builtinPuts).toHaveLength(0);
+    // A platform-disabled member is labelled, and the group stays grantable.
+    expect(group("shell").getByText("1 of 2 disabled by a platform admin")).toBeInTheDocument();
+    expect(screen.queryByTestId("builtin-grant-group-other")).not.toBeInTheDocument();
+  });
+
+  it("Grant all adds the group's current members with If-Match, leaving other groups alone; ungrouped names are never sent", async () => {
+    env.builtinGrants = bgView(["read", "web_fetch", "future_tool"]);
+    await openSection();
+    await userEvent.click(group("shell").getByRole("button", { name: "Grant all Shell" }));
+    await vi.waitFor(() => expect(env.builtinPuts).toHaveLength(1));
+    expect(env.builtinPuts[0].headers).toEqual({ "If-Match": '"e1"' });
+    // future_tool (Other) is not sent: the control plane would refuse the
+    // whole PUT with 400 unknown_builtin_tool.
+    expect(env.builtinPuts[0].body).toEqual({ tools: ["read", "web_fetch", "exec", "process"] });
+    // The PUT's answer is the new state.
+    expect(await group("shell").findByText("Granted")).toBeInTheDocument();
+    // The resource grant list and the tools view are re-read (web_fetch
+    // can carry system-web with it).
+    expect(env.refreshes).toContain("/agents/ag1/permissions");
+    expect(env.refreshes).toContain("/agents/ag1/tools");
+  });
+
+  it("Revoke all removes only the group's members", async () => {
+    env.builtinGrants = bgView(["read", "write", "web_fetch", "web_search", "future_tool"]);
+    await openSection();
+    await userEvent.click(group("web").getByRole("button", { name: "Revoke all Web Permissions" }));
+    await vi.waitFor(() => expect(env.builtinPuts).toHaveLength(1));
+    expect(env.builtinPuts[0].body).toEqual({ tools: ["read", "write"] });
+    expect(await group("web").findByText("Not granted")).toBeInTheDocument();
+    expect(within(section()).queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("per-tool switches grant and revoke one tool; descriptions and the platform label show", async () => {
+    env.builtinGrants = bgView(["read", "write"]);
+    await openSection();
+    expect(screen.queryByRole("switch", { name: "write granted" })).not.toBeInTheDocument();
+    const expander = group("files").getByRole("button", { name: "File Permissions tools" });
+    expect(expander).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(expander);
+    // Same pattern as Collapsible: a fixed label, aria-expanded carries the
+    // state, aria-controls names the list it reveals.
+    expect(expander).toHaveAttribute("aria-expanded", "true");
+    expect(expander).toHaveAccessibleName("File Permissions tools");
+    expect(document.getElementById(expander.getAttribute("aria-controls") ?? "")).toContainElement(
+      screen.getByTestId("builtin-grant-tool-write"),
+    );
+    expect(screen.getByTestId("builtin-grant-tool-write")).toHaveTextContent("Create or overwrite files");
+    const write = screen.getByRole("switch", { name: "write granted" });
+    expect(write).toHaveAttribute("aria-checked", "true");
+    await userEvent.click(write);
+    await vi.waitFor(() => expect(env.builtinPuts).toHaveLength(1));
+    expect(env.builtinPuts[0].body).toEqual({ tools: ["read"] });
+    await vi.waitFor(() => expect(screen.getByRole("switch", { name: "write granted" })).toHaveAttribute("aria-checked", "false"));
+
+    await userEvent.click(group("shell").getByRole("button", { name: "Shell tools" }));
+    expect(screen.getByTestId("builtin-grant-tool-exec")).toHaveTextContent("Disabled by a platform admin");
+    await userEvent.click(screen.getByRole("switch", { name: "exec granted" }));
+    await vi.waitFor(() => expect(env.builtinPuts).toHaveLength(2));
+    expect(env.builtinPuts[1].headers).toEqual({ "If-Match": '"e2"' });
+    expect(env.builtinPuts[1].body).toEqual({ tools: ["read", "exec"] });
+  });
+
+  it("on 412 re-reads once, re-applies the same change to the fresh set and PUTs once more", async () => {
+    env.builtinGrants = bgView(["read"]);
+    env.builtinPutQueue = [apiErr(412, "precondition_failed")];
+    await openSection();
+    const getsBefore = env.builtinGets;
+    // Meanwhile another owner revoked read and granted web_search.
+    env.builtinGetQueue = [bgView(["web_search"], "e-fresh")];
+    await userEvent.click(group("shell").getByRole("button", { name: "Grant all Shell" }));
+    await vi.waitFor(() => expect(env.builtinPuts).toHaveLength(2));
+    expect(env.builtinPuts[0]).toEqual({ body: { tools: ["read", "exec", "process"] }, headers: { "If-Match": '"e1"' } });
+    // Not a resend: the operation applied to the fresh set, with its etag.
+    expect(env.builtinPuts[1]).toEqual({ body: { tools: ["web_search", "exec", "process"] }, headers: { "If-Match": '"e-fresh"' } });
+    expect(env.builtinGets).toBe(getsBefore + 1);
+    expect(await group("shell").findByText("Granted")).toBeInTheDocument();
+    expect(group("files").getByText("Not granted")).toBeInTheDocument();
+    expect(within(section()).queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("a second 412 stops, says so, and re-reads; nothing more is written", async () => {
+    env.builtinGrants = bgView(["read"]);
+    env.builtinPutQueue = [apiErr(412, "precondition_failed"), apiErr(412, "precondition_failed")];
+    await openSection();
+    await userEvent.click(group("files").getByRole("button", { name: "Revoke all File Permissions" }));
+    expect(await within(section()).findByRole("alert")).toHaveTextContent("changed again while saving");
+    expect(env.builtinPuts).toHaveLength(2);
+  });
+
+  it("a fresh set that already matches writes nothing more after a 412", async () => {
+    env.builtinGrants = bgView(["read"]);
+    env.builtinPutQueue = [apiErr(412, "precondition_failed")];
+    await openSection();
+    env.builtinGetQueue = [bgView(["read", "exec", "process"], "e-fresh")];
+    await userEvent.click(group("shell").getByRole("button", { name: "Grant all Shell" }));
+    expect(await group("shell").findByText("Granted")).toBeInTheDocument();
+    expect(env.builtinPuts).toHaveLength(1);
+  });
+
+  it.each([
+    [403, "forbidden", "Only the squad owner can change this agent's built-in tools"],
+    [428, "If-Match with the grant set's etag is required", "refused the change without the grant set's version"],
+    [400, "unknown built-in tool: nope", "The control plane refused the change: unknown built-in tool: nope"],
+  ])("shows a %i inline and keeps the state", async (status, message, shown) => {
+    env.builtinGrants = bgView(["read"]);
+    env.builtinPutQueue = [apiErr(status, message)];
+    await openSection();
+    await userEvent.click(group("shell").getByRole("button", { name: "Grant all Shell" }));
+    expect(await within(section()).findByRole("alert")).toHaveTextContent(shown);
+    expect(env.builtinPuts).toHaveLength(1);
+    expect(group("shell").getByText("Not granted")).toBeInTheDocument();
+    await userEvent.click(within(section()).getByRole("button", { name: "Dismiss" }));
+    expect(within(section()).queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("disables every control while a write is in flight", async () => {
+    env.builtinGrants = bgView(["read", "web_fetch"]);
+    env.agentTools = {
+      agent_id: "ag1",
+      builtin: [{ name: "exec", group: "shell", granted: false, enabled: true, available: false, reason: "not_granted", reason_kind: "not_granted" }],
+      grant_tools: [],
+    };
+    let release!: () => void;
+    env.builtinPutQueue = [new Promise<void>((r) => (release = r))];
+    await openSection();
+    await userEvent.click(group("files").getByRole("button", { name: "File Permissions tools" }));
+    await userEvent.click(screen.getByRole("button", { name: /Not available to this agent/ }));
+    // Controls are off with aria-disabled, so the one pressed keeps focus.
+    const off = (el: HTMLElement) => expect(el).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(group("web").getByRole("button", { name: "Grant all Web Permissions" }));
+    await vi.waitFor(() => off(group("web").getByRole("button", { name: "Grant all Web Permissions" })));
+    off(group("web").getByRole("button", { name: "Revoke all Web Permissions" }));
+    off(group("shell").getByRole("button", { name: "Grant all Shell" }));
+    off(screen.getByRole("switch", { name: "read granted" }));
+    off(screen.getByRole("button", { name: "Grant exec" }));
+    expect(within(section()).getByText("Saving…")).toBeInTheDocument();
+    // A click while off is not a second write.
+    await userEvent.click(group("shell").getByRole("button", { name: "Grant all Shell" }));
+    await userEvent.click(screen.getByRole("switch", { name: "read granted" }));
+    await userEvent.click(screen.getByRole("button", { name: "Grant exec" }));
+    release();
+    await vi.waitFor(() => expect(group("shell").getByRole("button", { name: "Grant all Shell" })).not.toHaveAttribute("aria-disabled"));
+    expect(env.builtinPuts).toHaveLength(1);
+  });
+
+  it("granted tools in no group show under Other and stay revocable; focus moves to the heading once they go", async () => {
+    env.builtinGrants = bgView(["read", "future_tool", "old_tool"]);
+    await openSection();
+    const other = within(screen.getByTestId("builtin-grant-group-other"));
+    expect(other.getByText("Granted 2")).toBeInTheDocument();
+    expect(other.getByText("future_tool")).toBeInTheDocument();
+    expect(other.getByText("old_tool")).toBeInTheDocument();
+    // The PUT takes grouped names only, so there is no per-name revoke
+    // that could keep the rest; the row says the next change drops them.
+    expect(other.queryByRole("button", { name: "Revoke old_tool" })).not.toBeInTheDocument();
+    expect(other.getByText(/the next change here drops these/)).toBeInTheDocument();
+    const revokeAll = other.getByRole("button", { name: "Revoke all Other" });
+    revokeAll.focus();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(env.builtinPuts).toHaveLength(1));
+    expect(env.builtinPuts[0].body).toEqual({ tools: ["read"] });
+    await vi.waitFor(() => expect(screen.queryByTestId("builtin-grant-group-other")).not.toBeInTheDocument());
+    // The button left with its row: focus lands on the heading, not <body>.
+    await vi.waitFor(() => expect(document.activeElement).toBe(within(section()).getByRole("heading", { name: "Built-in tools" })));
+    expect(within(section()).queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keyboard Grant all keeps focus on the button and announces the outcome", async () => {
+    env.builtinGrants = bgView(["read"]);
+    await openSection();
+    const grantAll = group("files").getByRole("button", { name: "Grant all File Permissions" });
+    grantAll.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(await group("files").findByText("Granted")).toBeInTheDocument();
+    expect(document.activeElement).toBe(grantAll);
+    expect(grantAll).toHaveAttribute("aria-disabled", "true");
+    const note = screen.getByTestId("builtin-grants-note");
+    expect(note).toHaveAttribute("aria-live", "polite");
+    await vi.waitFor(() => expect(note).toHaveTextContent("File Permissions: all granted"));
+  });
+
+  it("a switch keeps focus while its write runs", async () => {
+    env.builtinGrants = bgView(["read"]);
+    let release!: () => void;
+    env.builtinPutQueue = [new Promise<void>((r) => (release = r))];
+    await openSection();
+    await userEvent.click(group("files").getByRole("button", { name: "File Permissions tools" }));
+    const write = screen.getByRole("switch", { name: "write granted" });
+    write.focus();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(write).toHaveAttribute("aria-disabled", "true"));
+    expect(write).not.toBeDisabled();
+    expect(document.activeElement).toBe(write);
+    release();
+    await vi.waitFor(() => expect(write).toHaveAttribute("aria-checked", "true"));
+    expect(document.activeElement).toBe(write);
+    expect(screen.getByTestId("builtin-grants-note")).toHaveTextContent("write granted");
+  });
+
+  it("built-in and resource grant writes never overlap", async () => {
+    env.builtinGrants = bgView(["read"]);
+    env.perms = [{ id: "g1", agent_id: "ag1", resource_type: "skill", resource_id: "sk1", created_at: now() }];
+    let release!: () => void;
+    env.builtinPutQueue = [new Promise<void>((r) => (release = r))];
+    await openSection();
+    // A built-in write in flight: Revoke and + Grant access wait for it
+    // (a revoke built from a pre-write read would drop the system-web a
+    // web_fetch grant adds, and with it web_fetch).
+    await userEvent.click(group("web").getByRole("button", { name: "Grant all Web Permissions" }));
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "+ Grant access" })).toBeDisabled());
+    expect(within(screen.getByTestId("grant-group-skill")).getByRole("button", { name: "Revoke" })).toBeDisabled();
+    release();
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "+ Grant access" })).toBeEnabled());
+
+    // A resource revoke in flight: the built-in controls wait for it.
+    env.permsGetGate = new Promise<void>(() => {});
+    await userEvent.click(within(screen.getByTestId("grant-group-skill")).getByRole("button", { name: "Revoke" }));
+    await vi.waitFor(() =>
+      expect(group("shell").getByRole("button", { name: "Grant all Shell" })).toHaveAttribute("aria-disabled", "true"),
+    );
+    await userEvent.click(group("shell").getByRole("button", { name: "Grant all Shell" }));
+    expect(env.builtinPuts).toHaveLength(1);
+  });
+
+  it("Not available: grants a not_granted tool, labels a platform-disabled one, and points browser to the Web Browser grant", async () => {
+    env.builtinGrants = bgView(["read"]);
+    env.agentTools = {
+      agent_id: "ag1",
+      builtin: [
+        { name: "read", group: "files", granted: true, enabled: true, available: true },
+        { name: "web_fetch", group: "web", granted: false, enabled: true, available: false, reason: "not_granted", reason_kind: "not_granted" },
+        { name: "exec", group: "shell", granted: false, enabled: false, available: false, reason: "disabled_by_platform", reason_kind: "disabled_by_platform" },
+        {
+          name: "web_search",
+          group: "web",
+          granted: true,
+          enabled: true,
+          available: false,
+          reason: "needs_web_grant",
+          reason_kind: "gated_by_other_grant",
+        },
+        {
+          name: "browser",
+          enabled: true,
+          available: false,
+          reason: "needs_browser_grant",
+          reason_kind: "gated_by_other_grant",
+          requires_grant_type: "mcp",
+        },
+      ],
+      grant_tools: [],
+    };
+    await openSection();
+    const tools = screen.getByTestId("agent-tools-section");
+    await userEvent.click(within(tools).getByRole("button", { name: /Not available to this agent \(4\)/ }));
+    const browser = within(tools).getByTestId("agent-tool-browser");
+    expect(browser).toHaveTextContent("needs a Web Browser grant (+ Grant access → Tools)");
+    expect(within(browser).queryByRole("button")).not.toBeInTheDocument();
+    const exec = within(tools).getByTestId("agent-tool-exec");
+    expect(exec).toHaveTextContent("Disabled by a platform admin");
+    expect(within(exec).queryByRole("button")).not.toBeInTheDocument();
+    // A control plane with reason_kind: needs_web_grant now means system-web
+    // is missing or inactive, which only a platform admin fixes.
+    const webSearch = within(tools).getByTestId("agent-tool-web_search");
+    expect(webSearch).toHaveTextContent("ask a platform admin: web_fetch is granted, but the system-web resource is missing or inactive");
+    expect(within(webSearch).queryByRole("button")).not.toBeInTheDocument();
+    const webFetch = within(tools).getByTestId("agent-tool-web_fetch");
+    expect(webFetch).toHaveTextContent("not granted to this agent");
+    await userEvent.click(within(webFetch).getByRole("button", { name: "Grant web_fetch" }));
+    await vi.waitFor(() => expect(env.builtinPuts).toHaveLength(1));
+    expect(env.builtinPuts[0]).toEqual({ body: { tools: ["read", "web_fetch"] }, headers: { "If-Match": '"e1"' } });
+    // The Built-in tools section shows the new state; the tools view is re-read.
+    expect(await group("web").findByText("Partial 1/2")).toBeInTheDocument();
+    expect(env.refreshes).toContain("/agents/ag1/tools");
+    // Announced, and focus goes to the heading (the row leaves the list).
+    await vi.waitFor(() => expect(screen.getByTestId("agent-tools-note")).toHaveTextContent("web_fetch granted"));
+    expect(document.activeElement).toBe(within(tools).getByRole("heading", { name: "Effective tools" }));
+  });
+
+  it("Not available: a failed Grant shows its error next to the list", async () => {
+    env.builtinGrants = bgView([]);
+    env.builtinPutQueue = [apiErr(403, "forbidden")];
+    env.agentTools = {
+      agent_id: "ag1",
+      builtin: [{ name: "web_search", group: "web", granted: false, enabled: true, available: false, reason: "not_granted", reason_kind: "not_granted" }],
+      grant_tools: [],
+    };
+    await openSection();
+    const tools = screen.getByTestId("agent-tools-section");
+    await userEvent.click(within(tools).getByRole("button", { name: /Not available to this agent/ }));
+    await userEvent.click(within(tools).getByRole("button", { name: "Grant web_search" }));
+    expect(await within(tools).findByRole("alert")).toHaveTextContent("Grant failed: Only the squad owner");
+    await userEvent.click(within(tools).getByRole("button", { name: "Dismiss" }));
+    expect(within(tools).queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("the Grant access dialog does not offer system-web; other web resources stay", async () => {
+    env.registryByPath = {
+      "/registry/mcp": [],
+      "/registry/ssh": [],
+      "/registry/web": [
+        { id: "736b7175-6164-4000-8000-000000000002", type: "web", name: "system-web", status: "active" },
+        { id: "w2", type: "web", name: "team-web", status: "active" },
+      ],
+      "/registry/tools": [],
+    };
+    env.builtinGrants = bgView([]);
+    await openSection();
+    await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
+    const dialog = screen.getByRole("dialog");
+    const typeSel = within(dialog).getByLabelText("Resource type");
+    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "Tools" }));
+    const resSel = within(dialog).getByLabelText("Resource");
+    expect(within(resSel).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "— choose one —",
+      "team-web — web fetch (web)",
+    ]);
+    expect(within(dialog).getByText(/it follows the web_fetch built-in, under Built-in tools → Web/)).toBeInTheDocument();
+  });
+
+  it("a held system-web grant row says it follows web_fetch and has no side-door Revoke", async () => {
+    env.registryByPath = {
+      "/registry/web": [{ id: "736b7175-6164-4000-8000-000000000002", type: "web", name: "system-web", status: "active" }],
+    };
+    env.perms = [
+      { id: "g1", agent_id: "ag1", resource_type: "web", resource_id: "736b7175-6164-4000-8000-000000000002", created_at: now() },
+      { id: "g2", agent_id: "ag1", resource_type: "mcp", resource_id: "m1", created_at: now() },
+    ];
+    env.builtinGrants = bgView(["web_fetch"]);
+    await openSection();
+    expect(await screen.findByText("Follows the web_fetch grant (Built-in tools → Web Permissions)")).toBeInTheDocument();
+    // Revoking system-web here would also revoke web_fetch (ADR-0023 D6):
+    // the row points to Built-in tools instead; the mcp row keeps Revoke.
+    const tools = within(screen.getByTestId("grant-group-tools"));
+    expect(tools.getAllByRole("button", { name: "Revoke" })).toHaveLength(1);
+    expect(tools.getByText("Manage under Built-in tools → Web Permissions")).toBeInTheDocument();
+  });
+
+  it("re-reads the built-in grants when the resource grants change", async () => {
+    env.builtinGrants = bgView(["read"]);
+    const { rerender } = render(<AgentProfilePage />);
+    await openConfigTab();
+    await screen.findByTestId("builtin-grants-section");
+    const before = env.builtinGets;
+    env.perms = [{ id: "g1", agent_id: "ag1", resource_type: "skill", resource_id: "sk1", created_at: now() }];
+    rerender(<AgentProfilePage />);
+    await vi.waitFor(() => expect(env.builtinGets).toBe(before + 1));
+  });
+
+  it("groups resource grants by type, keeping each row's actions", async () => {
+    env.perms = [
+      { id: "g1", agent_id: "ag1", resource_type: "skill", resource_id: "sk1", created_at: now() },
+      { id: "g2", agent_id: "ag1", resource_type: "git", resource_id: "git1", created_at: now() },
+      { id: "g3", agent_id: "ag1", resource_type: "mcp", resource_id: "m1", created_at: now() },
+      { id: "g4", agent_id: "ag1", resource_type: "rest", resource_id: "r1", created_at: now() },
+      { id: "g5", agent_id: "ag1", resource_type: "knowledge_base", resource_id: "kb1", created_at: now() },
+      { id: "g6", agent_id: "ag1", resource_type: "project_workspace", resource_id: "pw1", created_at: now() },
+      { id: "g7", agent_id: "ag1", resource_type: "ssh", resource_id: "s1", created_at: now() },
+    ];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+    expect(headings).toEqual([
+      "Tools (2)",
+      "APIs (1)",
+      "Git repos (1)",
+      "Knowledge bases (1)",
+      "Project workspaces (1)",
+      "Skills (1)",
+    ]);
+    const tools = within(screen.getByTestId("grant-group-tools"));
+    expect(tools.getAllByRole("button", { name: "Revoke" })).toHaveLength(2);
+    expect(within(screen.getByTestId("grant-group-api")).getByRole("button", { name: "Edit" })).toBeInTheDocument();
+    expect(within(screen.getByTestId("grant-group-api")).getByTestId("rest-agent-cred")).toHaveTextContent("cred:r1:ag1");
+    expect(within(screen.getByTestId("grant-group-git")).getByRole("button", { name: "Edit" })).toBeInTheDocument();
+    expect(within(screen.getByTestId("grant-group-skill")).queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
   });
 });

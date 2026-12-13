@@ -343,11 +343,19 @@ export type AgentPermission = {
 // only. Older control planes 404; callers hide the section then.
 export type AgentBuiltinToolView = {
   name: string;
+  // S-390: the built-in grant group key; absent for browser (no group).
+  group?: string;
   // Platform-wide flag (Settings > Tools).
   enabled: boolean;
+  // S-390: whether the agent holds the tool's built-in grant; absent for
+  // browser (its Web Browser resource grant gates it).
+  granted?: boolean;
   // enabled narrowed by this agent's grants and squad board policy.
   available: boolean;
   reason?: string;
+  // S-390: not_granted | disabled_by_platform | gated_by_other_grant |
+  // gateway_not_configured | squad_policy.
+  reason_kind?: string;
   note?: string;
   requires_grant_type?: string;
 };
@@ -357,6 +365,7 @@ export type AgentGrantToolView = {
   resource_type: string;
   available: boolean;
   reason?: string;
+  reason_kind?: string;
   // Set when the tool is registered but limited (e.g. mcp_list shows no
   // tools for a granted MCP server whose grant has no tools_allow).
   note?: string;
@@ -480,8 +489,15 @@ export async function apiPatch<T>(path: string, token: string, body: unknown): P
   return apiRequest<T>(path, token, { method: "PATCH", body });
 }
 
-export async function apiPut<T>(path: string, token: string, body: unknown): Promise<T> {
-  return apiRequest<T>(path, token, { method: "PUT", body });
+// opts.headers adds request headers, e.g. If-Match for a compare-and-set
+// PUT (S-390 /builtin-grants). The OIDC proxy forwards If-Match upstream.
+export async function apiPut<T>(
+  path: string,
+  token: string,
+  body: unknown,
+  opts?: { headers?: Record<string, string> },
+): Promise<T> {
+  return apiRequest<T>(path, token, { method: "PUT", body, headers: opts?.headers });
 }
 
 export async function apiDelete(path: string, token: string): Promise<void> {
@@ -563,8 +579,13 @@ function extractErrorMessage(
   return "";
 }
 
-async function apiRequest<T>(path: string, token: string, options: { method: string; body?: unknown; timeoutMs?: number }): Promise<T> {
+async function apiRequest<T>(
+  path: string,
+  token: string,
+  options: { method: string; body?: unknown; timeoutMs?: number; headers?: Record<string, string> },
+): Promise<T> {
   const headers: Record<string, string> = {
+    ...options.headers,
     Accept: "application/json",
   };
   if (options.body !== undefined) {
