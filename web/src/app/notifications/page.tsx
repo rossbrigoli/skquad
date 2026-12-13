@@ -45,6 +45,18 @@ function buildQuery(unreadOnly: boolean, limit: number, offset: number): string 
   return `?${params.toString()}`;
 }
 
+function NoNotifications({ loading }: { readonly loading: boolean }) {
+  if (loading) {
+    return <EmptyState title="Loading your notifications…" hint="Task failures, stuck tasks, agent alerts and budget events." />;
+  }
+  return (
+    <EmptyState
+      title="No notifications"
+      hint="Task failures, stuck tasks, agent alerts and budget events land here. Nothing needs you right now."
+    />
+  );
+}
+
 export default function NotificationsPage() {
   const { token, authed } = useAuth();
 
@@ -242,13 +254,8 @@ export default function NotificationsPage() {
           </div>
         </div>
         {error ? <div className="notice error">{error}</div> : null}
-        {loading && items.length === 0 ? (
-          <EmptyState title="Loading your notifications…" hint="Task failures, stuck tasks, agent alerts and budget events." />
-        ) : items.length === 0 ? (
-          <EmptyState
-            title="No notifications"
-            hint="Task failures, stuck tasks, agent alerts and budget events land here. Nothing needs you right now."
-          />
+        {items.length === 0 ? (
+          <NoNotifications loading={loading} />
         ) : (
           <>
             <div className="notif-page-columns">

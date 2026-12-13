@@ -168,16 +168,26 @@ func (s *Server) writeAuditPage(w http.ResponseWriter, r *http.Request, squadID 
 // has enough, the log ends, or auditDecisionScanCap rows were read.
 func (s *Server) collectAuditPage(ctx context.Context, q storage.AuditQuery, decision string, limit int) ([]*domain.AuditEntry, string, error) {
 	if decision == "" {
-		q.Limit = limit + 1
-		rows, err := s.store.QueryAudit(ctx, q)
-		if err != nil {
-			return nil, "", err
-		}
-		if len(rows) > limit {
-			return rows[:limit], encodeAuditCursor(rows[limit-1]), nil
-		}
-		return rows, "", nil
+		return s.plainAuditPage(ctx, q, limit)
 	}
+	return s.scanAuditByDecision(ctx, q, decision, limit)
+}
+
+// plainAuditPage reads one page plus one row to learn whether more follow.
+func (s *Server) plainAuditPage(ctx context.Context, q storage.AuditQuery, limit int) ([]*domain.AuditEntry, string, error) {
+	q.Limit = limit + 1
+	rows, err := s.store.QueryAudit(ctx, q)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(rows) > limit {
+		return rows[:limit], encodeAuditCursor(rows[limit-1]), nil
+	}
+	return rows, "", nil
+}
+
+// scanAuditByDecision keeps the rows whose derived decision matches.
+func (s *Server) scanAuditByDecision(ctx context.Context, q storage.AuditQuery, decision string, limit int) ([]*domain.AuditEntry, string, error) {
 	out := make([]*domain.AuditEntry, 0, limit)
 	q.Limit = storage.AuditQueryMaxLimit
 	scanned := 0
@@ -186,15 +196,12 @@ func (s *Server) collectAuditPage(ctx context.Context, q storage.AuditQuery, dec
 		if err != nil {
 			return nil, "", err
 		}
-		for _, row := range rows {
-			scanned++
-			if auditDecision(row) != decision {
-				continue
-			}
-			out = append(out, row)
-			if len(out) == limit {
-				return out, encodeAuditCursor(row), nil
-			}
+		var filledBy *domain.AuditEntry
+		var read int
+		out, filledBy, read = appendByDecision(out, rows, decision, limit)
+		scanned += read
+		if filledBy != nil {
+			return out, encodeAuditCursor(filledBy), nil
 		}
 		if len(rows) < q.Limit {
 			return out, "", nil
@@ -205,6 +212,22 @@ func (s *Server) collectAuditPage(ctx context.Context, q storage.AuditQuery, dec
 		}
 		q.Before = &storage.AuditCursor{Timestamp: last.Timestamp, ID: last.ID}
 	}
+}
+
+// appendByDecision appends the rows with the decision until out holds
+// limit. It returns the row that filled the page (nil when it is not full)
+// and how many rows it read.
+func appendByDecision(out, rows []*domain.AuditEntry, decision string, limit int) ([]*domain.AuditEntry, *domain.AuditEntry, int) {
+	for i, row := range rows {
+		if auditDecision(row) != decision {
+			continue
+		}
+		out = append(out, row)
+		if len(out) == limit {
+			return out, row, i + 1
+		}
+	}
+	return out, nil, len(rows)
 }
 
 // Stable decision codes (mirrors web/src/lib/audit.ts STABLE_DECISION_CODES).
@@ -265,46 +288,78 @@ var registryAuditTypes = []domain.ResourceType{
 	domain.ResGit, domain.ResSSH, domain.ResKnowledgeBase, domain.ResProjectWorkspace,
 }
 
-// auditNameMatches resolves free text to the ids of agents, users, squads
-// and registry resources whose name contains it, so a search for "Ross"
-// or "kanbunny" finds the rows that only store ids.
-func (s *Server) auditNameMatches(ctx context.Context, text string) []string {
-	needle := strings.ToLower(text)
-	ids := []string{}
-	add := func(id string, names ...string) {
-		if len(ids) >= auditMatchIDsMax {
+// auditNameMatcher collects the ids of named things whose name contains
+// the needle, up to auditMatchIDsMax.
+type auditNameMatcher struct {
+	needle string
+	ids    []string
+}
+
+func (m *auditNameMatcher) add(id string, names ...string) {
+	if len(m.ids) >= auditMatchIDsMax {
+		return
+	}
+	for _, n := range names {
+		if n != "" && strings.Contains(strings.ToLower(n), m.needle) {
+			m.ids = append(m.ids, id)
 			return
 		}
-		for _, n := range names {
-			if n != "" && strings.Contains(strings.ToLower(n), needle) {
-				ids = append(ids, id)
-				return
-			}
-		}
 	}
-	if agents, err := s.store.ListAllAgents(ctx); err == nil {
-		for _, a := range agents {
-			add(a.ID, a.Name)
-		}
+}
+
+// auditNameMatches resolves free text to the ids of agents, users, squads
+// and registry resources whose name contains it, so a search for "Ross"
+// or "kanbunny" finds the rows that only store ids. A source that fails
+// to list is skipped.
+func (s *Server) auditNameMatches(ctx context.Context, text string) []string {
+	m := &auditNameMatcher{needle: strings.ToLower(text), ids: []string{}}
+	s.matchAgentNames(ctx, m)
+	s.matchUserNames(ctx, m)
+	s.matchSquadNames(ctx, m)
+	s.matchResourceNames(ctx, m)
+	return m.ids
+}
+
+func (s *Server) matchAgentNames(ctx context.Context, m *auditNameMatcher) {
+	agents, err := s.store.ListAllAgents(ctx)
+	if err != nil {
+		return
 	}
-	if users, err := s.store.ListUsers(ctx); err == nil {
-		for _, u := range users {
-			add(u.ID, u.Name, u.Email)
-		}
+	for _, a := range agents {
+		m.add(a.ID, a.Name)
 	}
-	if squads, err := s.store.ListSquads(ctx, ""); err == nil {
-		for _, sq := range squads {
-			add(sq.ID, sq.Name)
-		}
+}
+
+func (s *Server) matchUserNames(ctx context.Context, m *auditNameMatcher) {
+	users, err := s.store.ListUsers(ctx)
+	if err != nil {
+		return
 	}
+	for _, u := range users {
+		m.add(u.ID, u.Name, u.Email)
+	}
+}
+
+func (s *Server) matchSquadNames(ctx context.Context, m *auditNameMatcher) {
+	squads, err := s.store.ListSquads(ctx, "")
+	if err != nil {
+		return
+	}
+	for _, sq := range squads {
+		m.add(sq.ID, sq.Name)
+	}
+}
+
+func (s *Server) matchResourceNames(ctx context.Context, m *auditNameMatcher) {
 	for _, typ := range registryAuditTypes {
-		if resources, err := s.store.ListResources(ctx, typ); err == nil {
-			for _, res := range resources {
-				add(res.ID, res.Name)
-			}
+		resources, err := s.store.ListResources(ctx, typ)
+		if err != nil {
+			continue
+		}
+		for _, res := range resources {
+			m.add(res.ID, res.Name)
 		}
 	}
-	return ids
 }
 
 // auditNames caches the lookups for one response.
@@ -358,6 +413,89 @@ type auditResourceName struct {
 	deleted bool
 }
 
+// auditNameResolver looks one resource up by id: its name, and whether it
+// still exists.
+type auditNameResolver func(n *auditNames, id string) (string, bool)
+
+func resolveAuditAgent(n *auditNames, id string) (string, bool) {
+	if a := n.agent(id); a != nil {
+		return a.Name, true
+	}
+	return "", false
+}
+
+func resolveAuditSquad(n *auditNames, id string) (string, bool) {
+	if sq := n.squad(id); sq != nil {
+		return sq.Name, true
+	}
+	return "", false
+}
+
+func resolveAuditUser(n *auditNames, id string) (string, bool) {
+	if u := n.user(id); u != nil {
+		return userFullName(u), true
+	}
+	return "", false
+}
+
+func resolveAuditTask(n *auditNames, id string) (string, bool) {
+	if t, err := n.s.store.GetTask(n.ctx, id); err == nil && t != nil {
+		return t.Title, true
+	}
+	return "", false
+}
+
+func resolveAuditAIModel(n *auditNames, id string) (string, bool) {
+	if m, err := n.s.store.GetAIModel(n.ctx, id); err == nil && m != nil {
+		return firstNonEmpty(m.DisplayName, m.ModelName), true
+	}
+	return "", false
+}
+
+func resolveAuditAIProvider(n *auditNames, id string) (string, bool) {
+	if p, err := n.s.store.GetAIProvider(n.ctx, id); err == nil && p != nil {
+		return p.Name, true
+	}
+	return "", false
+}
+
+func resolveAuditScheduledJob(n *auditNames, id string) (string, bool) {
+	if j, err := n.s.store.GetScheduledJob(n.ctx, id); err == nil && j != nil {
+		return j.Title, true
+	}
+	return "", false
+}
+
+func resolveAuditToolResource(n *auditNames, id string) (string, bool) {
+	if res, err := n.s.store.GetResourceByID(n.ctx, id); err == nil && res != nil {
+		return res.Name, true
+	}
+	return "", false
+}
+
+// resolveAuditRegistry looks a registry resource of one type up.
+func resolveAuditRegistry(typ string) auditNameResolver {
+	return func(n *auditNames, id string) (string, bool) {
+		if res, err := n.s.store.GetResource(n.ctx, domain.ResourceType(typ), id); err == nil && res != nil {
+			return res.Name, true
+		}
+		return "", false
+	}
+}
+
+var auditNameResolvers = map[string]auditNameResolver{
+	"agent":                      resolveAuditAgent,
+	"agent_identity":             resolveAuditAgent,
+	"squad":                      resolveAuditSquad,
+	"user":                       resolveAuditUser,
+	"task":                       resolveAuditTask,
+	"ai_model":                   resolveAuditAIModel,
+	string(domain.ResAIProvider): resolveAuditAIProvider,
+	"scheduled_job":              resolveAuditScheduledJob,
+	"tool_resource":              resolveAuditToolResource,
+	"resource":                   resolveAuditToolResource,
+}
+
 // resource resolves the entry's resource to a name. Types with no name
 // (messages, uploads, ...) resolve to the zero value; deleted is set only
 // when a nameable resource no longer exists.
@@ -369,52 +507,15 @@ func (n *auditNames) resource(typ, id string) auditResourceName {
 	if cached, ok := n.names[key]; ok {
 		return cached
 	}
-	var (
-		resolved string
-		found    bool
-	)
-	switch typ {
-	case "agent", "agent_identity":
-		if a := n.agent(id); a != nil {
-			resolved, found = a.Name, true
-		}
-	case "squad":
-		if sq := n.squad(id); sq != nil {
-			resolved, found = sq.Name, true
-		}
-	case "user":
-		if u := n.user(id); u != nil {
-			resolved, found = userFullName(u), true
-		}
-	case "task":
-		if t, err := n.s.store.GetTask(n.ctx, id); err == nil && t != nil {
-			resolved, found = t.Title, true
-		}
-	case "ai_model":
-		if m, err := n.s.store.GetAIModel(n.ctx, id); err == nil && m != nil {
-			resolved, found = firstNonEmpty(m.DisplayName, m.ModelName), true
-		}
-	case string(domain.ResAIProvider):
-		if p, err := n.s.store.GetAIProvider(n.ctx, id); err == nil && p != nil {
-			resolved, found = p.Name, true
-		}
-	case "scheduled_job":
-		if j, err := n.s.store.GetScheduledJob(n.ctx, id); err == nil && j != nil {
-			resolved, found = j.Title, true
-		}
-	case "tool_resource", "resource":
-		if res, err := n.s.store.GetResourceByID(n.ctx, id); err == nil && res != nil {
-			resolved, found = res.Name, true
-		}
-	default:
+	resolve, ok := auditNameResolvers[typ]
+	if !ok {
 		if !isRegistryAuditType(typ) {
 			return auditResourceName{}
 		}
-		if res, err := n.s.store.GetResource(n.ctx, domain.ResourceType(typ), id); err == nil && res != nil {
-			resolved, found = res.Name, true
-		}
+		resolve = resolveAuditRegistry(typ)
 	}
-	out := auditResourceName{name: resolved, deleted: !found}
+	name, found := resolve(n, id)
+	out := auditResourceName{name: name, deleted: !found}
 	n.names[key] = out
 	return out
 }
@@ -464,43 +565,23 @@ func auditSubjectAgent(e *domain.AuditEntry) string {
 	return ""
 }
 
-// auditViews decorates entries with names, deleted flags and decisions.
-func (s *Server) auditViews(ctx context.Context, entries []*domain.AuditEntry) []auditEntryView {
-	n := &auditNames{
+// newAuditNames starts an empty lookup cache for one response.
+func newAuditNames(ctx context.Context, s *Server) *auditNames {
+	return &auditNames{
 		s: s, ctx: ctx,
 		agents: map[string]*domain.Agent{}, users: map[string]*domain.User{},
 		squads: map[string]*domain.Squad{}, names: map[string]auditResourceName{},
 	}
+}
+
+// auditViews decorates entries with names, deleted flags and decisions.
+func (s *Server) auditViews(ctx context.Context, entries []*domain.AuditEntry) []auditEntryView {
+	n := newAuditNames(ctx, s)
 	out := make([]auditEntryView, 0, len(entries))
 	for _, e := range entries {
 		v := auditEntryView{AuditEntry: e, Decision: auditDecision(e)}
-		switch e.ActorType {
-		case "agent":
-			if a := n.agent(e.ActorID); a != nil {
-				e.ActorDisplay = actorDisplayName("agent", a.Name, "")
-			} else {
-				e.ActorDisplay, v.ActorDeleted = "", true
-			}
-		case "user":
-			if u := n.user(e.ActorID); u != nil {
-				e.ActorDisplay = actorDisplayName("user", u.Name, u.Email)
-				v.ActorRole = string(u.Role)
-			} else {
-				e.ActorDisplay, v.ActorDeleted = "", true
-			}
-		}
-		squadID := e.SquadID
-		if id := auditSubjectAgent(e); id != "" {
-			v.AgentID = id
-			if a := n.agent(id); a != nil {
-				v.AgentName = a.Name
-				if squadID == "" {
-					squadID = a.SquadID
-				}
-			} else {
-				v.AgentDeleted = true
-			}
-		}
+		n.decorateActor(e, &v)
+		squadID := n.decorateSubjectAgent(e, &v)
 		if squadID != "" {
 			if sq := n.squad(squadID); sq != nil {
 				v.SquadName = sq.Name
@@ -511,4 +592,45 @@ func (s *Server) auditViews(ctx context.Context, entries []*domain.AuditEntry) [
 		out = append(out, v)
 	}
 	return out
+}
+
+// decorateActor sets the actor's display name and role, or marks the
+// actor deleted.
+func (n *auditNames) decorateActor(e *domain.AuditEntry, v *auditEntryView) {
+	switch e.ActorType {
+	case "agent":
+		if a := n.agent(e.ActorID); a != nil {
+			e.ActorDisplay = actorDisplayName("agent", a.Name, "")
+			return
+		}
+	case "user":
+		if u := n.user(e.ActorID); u != nil {
+			e.ActorDisplay = actorDisplayName("user", u.Name, u.Email)
+			v.ActorRole = string(u.Role)
+			return
+		}
+	default:
+		return
+	}
+	e.ActorDisplay, v.ActorDeleted = "", true
+}
+
+// decorateSubjectAgent names the agent the entry is by or on behalf of and
+// returns the squad to name: the entry's own, else that agent's.
+func (n *auditNames) decorateSubjectAgent(e *domain.AuditEntry, v *auditEntryView) string {
+	id := auditSubjectAgent(e)
+	if id == "" {
+		return e.SquadID
+	}
+	v.AgentID = id
+	a := n.agent(id)
+	if a == nil {
+		v.AgentDeleted = true
+		return e.SquadID
+	}
+	v.AgentName = a.Name
+	if e.SquadID == "" {
+		return a.SquadID
+	}
+	return e.SquadID
 }

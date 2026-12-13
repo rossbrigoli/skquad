@@ -386,6 +386,8 @@ button {
   cursor: pointer;
   text-align: left;
   transition: background var(--motion-fast) var(--ease-out);
+  /* UI v3 (S-396): anchors the orange active marker (::before below). */
+  position: relative;
 }
 
 /* S-140: icon + label stay glued together inside space-between nav items
@@ -416,10 +418,6 @@ button {
 }
 
 /* UI v3 (S-396): the orange marker is the only accent in the menu. */
-.nav-item {
-  position: relative;
-}
-
 .nav-item.active::before {
   content: "";
   position: absolute;
@@ -1159,10 +1157,24 @@ dialog.modal-backdrop::backdrop {
   margin-bottom: var(--space-4);
 }
 
-.field > span {
+.field > span,
+.field > legend {
   font-size: var(--text-sm);
   font-weight: 600;
   color: var(--ink-muted);
+}
+
+/* S-411: grouped controls (fieldset + legend) keep the .field layout. */
+fieldset.field {
+  min-width: 0;
+  margin-inline: 0;
+  padding: 0;
+  border: 0;
+}
+
+.field > legend {
+  padding: 0;
+  margin-bottom: var(--space-1);
 }
 
 .field input,
@@ -1574,6 +1586,7 @@ button.squad-tab.active {
 .config-save-bar.is-dirty {
   position: sticky;
   bottom: 0;
+  border-color: var(--ink-faint);
 }
 
 /* S-163: subagent transparency — chat + side-by-side thread panel. */
@@ -2428,6 +2441,8 @@ button.squad-tab.active {
 .segmented {
   display: inline-flex;
   gap: 2px;
+  margin: 0;
+  min-width: 0;
   padding: 2px;
   height: 32px;
   border: 1px solid var(--line-strong);
@@ -2436,7 +2451,12 @@ button.squad-tab.active {
   width: fit-content;
 }
 
+/* S-411: a segment is a <button> or a <label> around a visually hidden
+   native radio (single-choice groups: native semantics, no ARIA roles). */
 .segmented-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -2465,6 +2485,13 @@ button.squad-tab.active {
 
 .segmented-btn.active:hover {
   background: var(--selected);
+}
+
+.segmented-btn:has(> input:focus-visible),
+.composer-thinking-option:has(> input:focus-visible),
+.theme-toggle-btn:has(> input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 /* ============================================================
@@ -2554,14 +2581,16 @@ button.squad-tab.active {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
 }
 
-.theme-toggle-btn input[type="radio"] {
+.theme-toggle-btn input[type="radio"],
+.segmented-btn > input[type="radio"],
+.composer-thinking-option > input[type="radio"] {
   position: absolute;
   width: 1px;
   height: 1px;
   margin: -1px;
   padding: 0;
   overflow: hidden;
-  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
   white-space: nowrap;
   border: 0;
 }
@@ -2589,11 +2618,6 @@ button.squad-tab.active {
 .theme-toggle-btn.active {
   background: var(--selected);
   color: var(--ink);
-}
-
-.theme-toggle-btn:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
 }
 
 .user-menu {
@@ -3349,7 +3373,10 @@ a.agent-pill:hover {
   margin: 0 4px 0 2px;
 }
 
-.composer-thinking button {
+.composer-thinking-option {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
   height: 22px;
   padding: 0 8px;
   border: none;
@@ -3361,17 +3388,17 @@ a.agent-pill:hover {
   cursor: pointer;
 }
 
-.composer-thinking button:hover:not(:disabled) {
+.composer-thinking-option:hover:not(:has(> input:disabled)) {
   color: var(--ink);
 }
 
-.composer-thinking button.active {
+.composer-thinking-option.active {
   background: var(--selected);
   color: var(--ink);
   font-weight: 600;
 }
 
-.composer-thinking button:disabled {
+.composer-thinking-option:has(> input:disabled) {
   cursor: progress;
 }
 
@@ -3458,6 +3485,10 @@ a.agent-pill:hover {
 }
 
 .settings-nav a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
   padding: 6px 10px;
   border-radius: var(--radius-md);
   color: var(--ink-muted);
@@ -3664,10 +3695,6 @@ a.agent-pill:hover {
 .switch-input:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
-}
-
-.config-save-bar.is-dirty {
-  border-color: var(--ink-faint);
 }
 
 .config-save-state {
@@ -6490,6 +6517,11 @@ a.agent-pill:hover {
 
 /* Landscape scatter. Marks: 2px surface ring so overlapping dots stay
    distinct; grid recessive; text in text inks. */
+/* The landscape is a <figure>: drop the browser's default figure margins. */
+.landscape {
+  margin: 0;
+}
+
 .landscape-frame {
   position: relative;
   width: 100%;
@@ -6539,6 +6571,7 @@ a.agent-pill:hover {
 
 .landscape-tooltip {
   position: absolute;
+  display: block;
   z-index: 2;
   width: 224px;
   padding: 10px 12px;
@@ -6644,13 +6677,6 @@ a.agent-pill:hover {
 /* S-401 — Settings → Resources on one page. */
 .resources-layout {
   grid-template-columns: 200px minmax(0, 1fr);
-}
-
-.settings-nav a {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
 }
 
 .nav-count {

@@ -35,15 +35,19 @@ export function SplitHandle({
     return clamped;
   };
 
+  // Sonar S6819/S6845/S6847 are false positives here: this is the WAI-ARIA
+  // APG "window splitter" pattern, where a focusable separator carrying
+  // aria-valuenow is an interactive widget. <hr> (the rule's suggestion)
+  // cannot take focus or report a value, so the role stays.
   return (
-    <div
+    <div // NOSONAR: focusable separator (APG window splitter), see above
       role="separator"
       aria-orientation="vertical"
       aria-label={label}
       aria-valuemin={SIDE_PANEL_MIN}
       aria-valuemax={Math.max(SIDE_PANEL_MIN, clampSideWidth(Number.MAX_SAFE_INTEGER, containerWidth()))}
       aria-valuenow={width}
-      tabIndex={0}
+      tabIndex={0} // NOSONAR: the splitter is keyboard-operable (arrows, Home, End)
       className={dragging ? "split-handle is-dragging" : "split-handle"}
       onPointerDown={(e) => {
         if (e.button !== 0) return;

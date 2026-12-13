@@ -116,7 +116,7 @@ export function validateImportBatch(items: MemoryImportItem[]): string {
 // panel session yields the same id, so re-sending a failed import is
 // idempotent server-side (rows key on agent+batch+content hash).
 export function makeBatchId(seed: string): string {
-  const clean = seed.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+  const clean = seed.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/(^-+)|(-+$)/g, "");
   return clean === "" ? `memory-${Date.now()}` : `memory-${clean}`;
 }
 

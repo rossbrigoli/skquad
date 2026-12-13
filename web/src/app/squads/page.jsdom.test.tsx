@@ -123,7 +123,7 @@ describe("SquadsPage list states", () => {
     expect(alpha.textContent).toContain("ship it");
     expect(alpha.textContent).toContain("Owned by you");
     expect(alpha.querySelector(".squad-card-count")).toHaveTextContent("3 agents");
-    expect(alpha.querySelector(".squad-card-dots")).toHaveAttribute("aria-label", "1 running, 1 idle, 1 in error");
+    expect(alpha.querySelector(".squad-card-dots .sr-only")).toHaveTextContent("1 running, 1 idle, 1 in error");
     // Only December counts towards the month-to-date cost.
     expect(alpha.querySelector(".squad-card-cost")).toHaveTextContent("Cost, DecUSD 1.50");
     // The namespace is no longer shown.

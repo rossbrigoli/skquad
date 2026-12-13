@@ -246,7 +246,7 @@ function TaskLifecycleDivider({
           type="button"
           className="chat-task-divider-action"
           onClick={() => onShowDetails(taskId)}
-          aria-label={`Details of ${ref}${task?.title ? `: ${task.title}` : ""}`}
+          aria-label={task?.title ? `Details of ${ref}: ${task.title}` : `Details of ${ref}`}
         >
           Details
         </button>
@@ -1745,17 +1745,13 @@ function ChatMessageRow({
 function ContextMeter({ tokens, window }: { readonly tokens: number | null; readonly window: number | null }) {
   const usage = contextUsage(tokens, window);
   if (usage.ratio === null) return null;
+  const used = tokens ?? 0;
+  // The drawn bar is decoration; the visually hidden native <meter> carries
+  // the value for assistive tech.
   return (
-    <div
-      className={`composer-context-bar is-${usage.level}`}
-      role="meter"
-      aria-label="Context used"
-      aria-valuemin={0}
-      aria-valuemax={window ?? 0}
-      aria-valuenow={tokens ?? 0}
-      title={usage.title}
-    >
-      <span style={{ width: `${(usage.ratio * 100).toFixed(1)}%` }} />
+    <div className={`composer-context-bar is-${usage.level}`} title={usage.title}>
+      <span aria-hidden="true" style={{ width: `${(usage.ratio * 100).toFixed(1)}%` }} />
+      <meter className="sr-only" aria-label="Context used" min={0} max={Math.max(window ?? 0, used)} value={used} />
     </div>
   );
 }
@@ -1786,19 +1782,17 @@ function ThinkingControl({
         <path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2" />
       </svg>
       {THINKING_LEVELS.map((l) => (
-        <button
-          key={l}
-          type="button"
-          role="radio"
-          aria-checked={level === l}
-          disabled={busy}
-          className={level === l ? "active" : ""}
-          onClick={() => {
-            if (level !== l) onChange(l);
-          }}
-        >
+        <label key={l} className={level === l ? "composer-thinking-option active" : "composer-thinking-option"}>
+          <input
+            type="radio"
+            name="thinking-level"
+            value={l}
+            checked={level === l}
+            disabled={busy}
+            onChange={() => onChange(l)}
+          />
           {thinkingLevelLabel(l)}
-        </button>
+        </label>
       ))}
     </div>
   );
@@ -2494,6 +2488,176 @@ function withoutAttachment(list: UploadRef[], id: string): UploadRef[] {
   return list.filter((a) => a.id !== id);
 }
 
+// Initial constraint fields when editing a grant (S-358).
+function listOf(v: unknown): string[] {
+  return Array.isArray(v) ? (v as string[]) : [];
+}
+
+function joinedList(v: unknown): string {
+  return listOf(v).join(", ");
+}
+
+// The grant-level constraints the dialog's fields describe (TG-4 for rest,
+// S-356 for git). Empty when nothing narrows the ceiling.
+function draftGrantConstraints(
+  kind: { readonly isRest: boolean; readonly isGit: boolean },
+  fields: { readonly methods: string[]; readonly pathAllow: string; readonly ratePerMin: string; readonly gitAllowPush: boolean; readonly gitPushRefs: string },
+): RestCeiling & GitGrantConstraints {
+  const draft: RestCeiling & GitGrantConstraints = {};
+  if (kind.isRest) {
+    if (fields.methods.length > 0) draft.methods = fields.methods;
+    const paths = splitList(fields.pathAllow);
+    if (paths.length > 0) draft.path_allow = paths;
+    if (fields.ratePerMin.trim() !== "" && Number(fields.ratePerMin) > 0) draft.rate_per_min = Number(fields.ratePerMin);
+  }
+  if (kind.isGit) Object.assign(draft, buildGitGrantConstraints(fields.gitAllowPush, fields.gitPushRefs) ?? {});
+  return draft;
+}
+
+// A grant entry carrying the draft constraints, or none when the draft is
+// empty (full-ceiling inheritance).
+function grantWithDraft(type: string, id: string, draft: RestCeiling & GitGrantConstraints): GrantEntry {
+  return Object.keys(draft).length > 0
+    ? { resource_type: type, resource_id: id, constraints: draft }
+    : { resource_type: type, resource_id: id };
+}
+
+// S-358/TG-2 notice for a plain MCP server: what the grant gives the agent.
+function McpGrantNotice({ resource }: { readonly resource: RegistryResource }) {
+  const { approved, pending, allowEntries } = mcpApprovalSummary(resource);
+  const pendingText = pending > 0 ? ` ${pending} pending review.` : "";
+  if (approved === 0 || (approved === null && allowEntries === 0)) {
+    return (
+      <div className="notice warn">
+        No tools approved on this MCP server yet — the grant does nothing until an admin approves tools.
+        {pendingText}
+      </div>
+    );
+  }
+  let approvedText = "An allowlist is set on this MCP server, but its tools have not been enumerated.";
+  if (approved !== null) approvedText = `${approved} tool${approved === 1 ? "" : "s"} approved on this MCP server.`;
+  // Known gap: the runtime's mcp_list shows only the grant's own
+  // constraints.tools_allow (synthetic_tools.py), while the gateway
+  // falls back to the ceiling's. This dialog sends no constraints.
+  return (
+    <div className="notice warn">
+      {approvedText}
+      {pendingText} Known limitation: this grant carries no tool list of its own, so the agent&apos;s mcp_list
+      shows no tools for this server. The gateway still allows the approved tools, but the agent can only call
+      one it is told the name of.
+    </div>
+  );
+}
+
+// TG-4: optional grant-level narrowing for rest (BYO) resources.
+function RestGrantFields({
+  ceiling,
+  methods,
+  onToggleMethod,
+  pathAllow,
+  onPathAllow,
+  ratePerMin,
+  onRatePerMin,
+  draft,
+}: {
+  readonly ceiling: RestCeiling | undefined;
+  readonly methods: string[];
+  readonly onToggleMethod: (m: string) => void;
+  readonly pathAllow: string;
+  readonly onPathAllow: (v: string) => void;
+  readonly ratePerMin: string;
+  readonly onRatePerMin: (v: string) => void;
+  readonly draft: RestCeiling & GitGrantConstraints;
+}) {
+  const ceilingMethods = ceiling?.methods ?? [];
+  return (
+    <>
+      <div className="notice">Resource ceiling: {restCeilingSummary(ceiling)}</div>
+      <div className="field">
+        <span>Narrow methods (optional — must stay within the ceiling)</span>
+        <div className="field-row">
+          {ceilingMethods.map((m) => (
+            <label key={m} className="field-checkbox">
+              <input type="checkbox" checked={methods.includes(m)} onChange={() => onToggleMethod(m)} />
+              {m}
+            </label>
+          ))}
+        </div>
+        {ceilingMethods.length === 0 ? (
+          <span className="field-hint">Ceiling allows no methods — this resource cannot be usefully granted.</span>
+        ) : null}
+      </div>
+      <div className="field-row">
+        <label className="field">
+          <span>Narrow path allow (optional)</span>
+          <input value={pathAllow} onChange={(e) => onPathAllow(e.target.value)} placeholder="/issues/**" />
+        </label>
+        <label className="field">
+          <span>Rate / min (optional)</span>
+          <input value={ratePerMin} onChange={(e) => onRatePerMin(e.target.value)} placeholder="30" />
+        </label>
+      </div>
+      {Object.keys(draft).length > 0 ? (
+        <div className="notice">Effective for this agent: {restCeilingSummary(foldRestConstraints(ceiling, draft))}</div>
+      ) : (
+        <div className="notice">No grant narrowing — agent gets the full resource ceiling.</div>
+      )}
+    </>
+  );
+}
+
+// S-356: grant-level push opt-in and ref allow-list for git resources.
+function GitGrantFields({
+  ceiling,
+  allowPush,
+  onAllowPush,
+  pushRefs,
+  onPushRefs,
+  draft,
+}: {
+  readonly ceiling: GitCeiling | undefined;
+  readonly allowPush: boolean;
+  readonly onAllowPush: (v: boolean) => void;
+  readonly pushRefs: string;
+  readonly onPushRefs: (v: string) => void;
+  readonly draft: RestCeiling & GitGrantConstraints;
+}) {
+  const ceilingAllowsPush = ceiling?.allow_push === true;
+  return (
+    <>
+      <div className="notice">Resource ceiling: {gitCeilingSummary(ceiling)}</div>
+      <div className="field">
+        <label className="field-checkbox">
+          <input
+            type="checkbox"
+            checked={allowPush}
+            disabled={!ceilingAllowsPush}
+            onChange={(e) => onAllowPush(e.target.checked)}
+          />{" "}
+          Allow push
+        </label>
+        {ceilingAllowsPush ? (
+          <span className="field-hint">Push is an explicit opt-in: without this box the agent can fetch but never push.</span>
+        ) : (
+          <span className="field-hint">This resource&apos;s ceiling blocks push — the agent stays read-only.</span>
+        )}
+      </div>
+      {allowPush ? (
+        <label className="field">
+          <span>Push refs allow-list (optional, comma-separated globs)</span>
+          <input value={pushRefs} onChange={(e) => onPushRefs(e.target.value)} placeholder="refs/heads/feat/**, refs/heads/fix/**" />
+          <span className="field-hint">Empty inherits the ceiling&apos;s ref policy; entries must stay within it.</span>
+        </label>
+      ) : null}
+      {Object.keys(draft).length > 0 ? (
+        <div className="notice">Effective for this agent: {gitGrantConstraintsLabel(draft) || "no narrowing"}</div>
+      ) : (
+        <div className="notice">No grant narrowing — agent gets the full ceiling, but push stays blocked until this grant allows it.</div>
+      )}
+    </>
+  );
+}
+
 function GrantModal({
   existing,
   agentId,
@@ -2523,16 +2687,14 @@ function GrantModal({
   const [typeIdx, setTypeIdx] = useState(editTypeIdx >= 0 ? editTypeIdx : 0);
   const [resourceId, setResourceId] = useState(editing?.resource_id ?? "");
   // TG-4: optional grant-level constraints for rest (BYO) resources.
-  const [methods, setMethods] = useState<string[]>(Array.isArray(ec.methods) ? (ec.methods as string[]) : []);
-  const [pathAllow, setPathAllow] = useState(Array.isArray(ec.path_allow) ? (ec.path_allow as string[]).join(", ") : "");
+  const [methods, setMethods] = useState<string[]>(listOf(ec.methods));
+  const [pathAllow, setPathAllow] = useState(joinedList(ec.path_allow));
   const [ratePerMin, setRatePerMin] = useState(typeof ec.rate_per_min === "number" ? String(ec.rate_per_min) : "");
   // S-356: grant-level constraints for git resources (allow_push is an
   // explicit opt-in — policy blocks push unless BOTH ceiling and grant
   // allow it; push_refs_allow narrows the ceiling's ref globs).
   const [gitAllowPush, setGitAllowPush] = useState(ec.allow_push === true);
-  const [gitPushRefs, setGitPushRefs] = useState(
-    Array.isArray(ec.push_refs_allow) ? (ec.push_refs_allow as string[]).join(", ") : "",
-  );
+  const [gitPushRefs, setGitPushRefs] = useState(joinedList(ec.push_refs_allow));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // The last fresh read that showed the page's grant list was stale.
@@ -2579,12 +2741,7 @@ function GrantModal({
     setMethods((prev) => (prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m]));
   }
 
-  const draftConstraints: RestCeiling & GitGrantConstraints = {};
-  if (isRest && methods.length > 0) draftConstraints.methods = methods;
-  if (isRest && splitList(pathAllow).length > 0) draftConstraints.path_allow = splitList(pathAllow);
-  if (isRest && ratePerMin.trim() !== "" && Number(ratePerMin) > 0) draftConstraints.rate_per_min = Number(ratePerMin);
-  if (isGit) Object.assign(draftConstraints, buildGitGrantConstraints(gitAllowPush, gitPushRefs) ?? {});
-  const hasDraft = Object.keys(draftConstraints).length > 0;
+  const draftConstraints = draftGrantConstraints({ isRest, isGit }, { methods, pathAllow, ratePerMin, gitAllowPush, gitPushRefs });
 
   return (
     <Modal title={isEdit ? "Edit grant" : "Grant resource access"} onClose={onClose}>
@@ -2605,29 +2762,20 @@ function GrantModal({
             const current = await readCurrentGrants(agentId, token);
             const newType = selectedCandidate?.grantType ?? selectedType.sources[0].type;
             let next: GrantEntry[];
-            if (isEdit) {
+            if (editing) {
               // S-358: replace ONLY the edited grant's constraints; clearing
               // every field resets the grant to full-ceiling inheritance.
               // Types without a constraints form here (Tools) keep theirs.
               // Throws if the grant was revoked meanwhile.
-              next = withEditedGrant(current, editing!, (p) =>
-                isRest || isGit
-                  ? {
-                      resource_type: p.resource_type,
-                      resource_id: p.resource_id,
-                      ...(hasDraft ? { constraints: draftConstraints } : {}),
-                    }
-                  : grantEntry(p),
+              const hasForm = isRest || isGit;
+              next = withEditedGrant(current, editing, (p) =>
+                hasForm ? grantWithDraft(p.resource_type, p.resource_id, draftConstraints) : grantEntry(p),
               );
             } else {
               // Every other grant keeps its constraints (TG-2); the picked
               // row's own type (a Tools row is mcp / ssh / web / tool).
               try {
-                next = withAddedGrant(current, {
-                  resource_type: newType,
-                  resource_id: resourceId,
-                  ...(hasDraft ? { constraints: draftConstraints } : {}),
-                });
+                next = withAddedGrant(current, grantWithDraft(newType, resourceId, draftConstraints));
               } catch (err) {
                 // The page's copy was stale and offered a grant the agent
                 // holds: stop offering it (its stored constraints stay).
@@ -2695,101 +2843,28 @@ function GrantModal({
             per-agent browsers, granting starts a dedicated browser pod for this agent.
           </div>
         ) : null}
-        {isPlainMcp && selectedResource ? (
-          (() => {
-            const { approved, pending, allowEntries } = mcpApprovalSummary(selectedResource);
-            const pendingText = pending > 0 ? ` ${pending} pending review.` : "";
-            if (approved === 0 || (approved === null && allowEntries === 0)) {
-              return (
-                <div className="notice warn">
-                  No tools approved on this MCP server yet — the grant does nothing until an admin approves tools.
-                  {pendingText}
-                </div>
-              );
-            }
-            const approvedText =
-              approved === null
-                ? "An allowlist is set on this MCP server, but its tools have not been enumerated."
-                : `${approved} tool${approved === 1 ? "" : "s"} approved on this MCP server.`;
-            // Known gap: the runtime's mcp_list shows only the grant's own
-            // constraints.tools_allow (synthetic_tools.py), while the gateway
-            // falls back to the ceiling's. This dialog sends no constraints.
-            return (
-              <div className="notice warn">
-                {approvedText}
-                {pendingText} Known limitation: this grant carries no tool list of its own, so the agent&apos;s mcp_list
-                shows no tools for this server. The gateway still allows the approved tools, but the agent can only call
-                one it is told the name of.
-              </div>
-            );
-          })()
-        ) : null}
+        {isPlainMcp && selectedResource ? <McpGrantNotice resource={selectedResource} /> : null}
         {isRest && selectedResource ? (
-          <>
-            <div className="notice">Resource ceiling: {restCeilingSummary(ceiling)}</div>
-            <div className="field">
-              <span>Narrow methods (optional — must stay within the ceiling)</span>
-              <div className="field-row">
-                {(ceiling?.methods ?? []).map((m) => (
-                  <label key={m} className="field-checkbox">
-                    <input type="checkbox" checked={methods.includes(m)} onChange={() => toggleGrantMethod(m)} />
-                    {m}
-                  </label>
-                ))}
-              </div>
-              {(ceiling?.methods ?? []).length === 0 ? (
-                <span className="field-hint">Ceiling allows no methods — this resource cannot be usefully granted.</span>
-              ) : null}
-            </div>
-            <div className="field-row">
-              <label className="field">
-                <span>Narrow path allow (optional)</span>
-                <input value={pathAllow} onChange={(e) => setPathAllow(e.target.value)} placeholder="/issues/**" />
-              </label>
-              <label className="field">
-                <span>Rate / min (optional)</span>
-                <input value={ratePerMin} onChange={(e) => setRatePerMin(e.target.value)} placeholder="30" />
-              </label>
-            </div>
-            {hasDraft ? (
-              <div className="notice">Effective for this agent: {restCeilingSummary(foldRestConstraints(ceiling, draftConstraints))}</div>
-            ) : (
-              <div className="notice">No grant narrowing — agent gets the full resource ceiling.</div>
-            )}
-          </>
+          <RestGrantFields
+            ceiling={ceiling}
+            methods={methods}
+            onToggleMethod={toggleGrantMethod}
+            pathAllow={pathAllow}
+            onPathAllow={setPathAllow}
+            ratePerMin={ratePerMin}
+            onRatePerMin={setRatePerMin}
+            draft={draftConstraints}
+          />
         ) : null}
         {isGit && selectedResource ? (
-          <>
-            <div className="notice">Resource ceiling: {gitCeilingSummary(gitCeiling)}</div>
-            <div className="field">
-              <label className="field-checkbox">
-                <input
-                  type="checkbox"
-                  checked={gitAllowPush}
-                  disabled={gitCeiling?.allow_push !== true}
-                  onChange={(e) => setGitAllowPush(e.target.checked)}
-                />{" "}
-                Allow push
-              </label>
-              {gitCeiling?.allow_push !== true ? (
-                <span className="field-hint">This resource&apos;s ceiling blocks push — the agent stays read-only.</span>
-              ) : (
-                <span className="field-hint">Push is an explicit opt-in: without this box the agent can fetch but never push.</span>
-              )}
-            </div>
-            {gitAllowPush ? (
-              <label className="field">
-                <span>Push refs allow-list (optional, comma-separated globs)</span>
-                <input value={gitPushRefs} onChange={(e) => setGitPushRefs(e.target.value)} placeholder="refs/heads/feat/**, refs/heads/fix/**" />
-                <span className="field-hint">Empty inherits the ceiling&apos;s ref policy; entries must stay within it.</span>
-              </label>
-            ) : null}
-            {hasDraft ? (
-              <div className="notice">Effective for this agent: {gitGrantConstraintsLabel(draftConstraints) || "no narrowing"}</div>
-            ) : (
-              <div className="notice">No grant narrowing — agent gets the full ceiling, but push stays blocked until this grant allows it.</div>
-            )}
-          </>
+          <GitGrantFields
+            ceiling={gitCeiling}
+            allowPush={gitAllowPush}
+            onAllowPush={setGitAllowPush}
+            pushRefs={gitPushRefs}
+            onPushRefs={setGitPushRefs}
+            draft={draftConstraints}
+          />
         ) : null}
       </ModalForm>
     </Modal>
@@ -2858,7 +2933,7 @@ function StorageWorkspaceField({
       />
       {storageEnabled ? (
         <div className="settings-row-extra">
-          <div className="segmented" role="group" aria-label="Storage presets">
+          <fieldset className="segmented" aria-label="Storage presets">
             {STORAGE_PRESETS.map((preset) => (
               <button
                 key={preset}
@@ -2870,7 +2945,7 @@ function StorageWorkspaceField({
                 {preset}
               </button>
             ))}
-          </div>
+          </fieldset>
           <input
             value={storageSize}
             onChange={(e) => onChangeSize(e.target.value)}

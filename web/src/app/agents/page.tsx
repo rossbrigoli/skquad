@@ -86,7 +86,7 @@ export default function AgentsPage() {
                 placeholder="Search by name, role or model"
               />
             </label>
-            <fieldset className="segmented" aria-label="Status" style={{ margin: 0, minWidth: 0 }}>
+            <fieldset className="segmented" aria-label="Status">
               {BUCKETS.map((b) => (
                 <button
                   key={b.id}

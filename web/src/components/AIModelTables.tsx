@@ -21,6 +21,7 @@ import {
   type ProviderHealth,
 } from "../lib/modelLandscape";
 import { TEST_REASON_LABELS } from "../lib/providerTest";
+import { orText } from "../lib/format";
 
 function HealthBadge({ health }: { readonly health: ProviderHealth | undefined }) {
   if (!health || health.state === "skipped") return <span className="health health-unknown">Not checked</span>;
@@ -35,7 +36,7 @@ function HealthBadge({ health }: { readonly health: ProviderHealth | undefined }
     );
   }
   return (
-    <span className="health health-bad" title={health.detail || undefined}>
+    <span className="health health-bad" title={orText(health.detail, undefined)}>
       <span className="health-dot" aria-hidden="true" />
       {TEST_REASON_LABELS[health.reason] ?? "Unhealthy"} · {latencyLabel(health.latencyMs)}
     </span>
@@ -158,7 +159,7 @@ export function ModelsCard({
     <div className="panel-card models-card">
       <div className="table-scroll">
         {groups.map((g) => (
-          <div key={g.id} className="model-group" role="region" aria-label={`${g.name} models`}>
+          <section key={g.id} className="model-group" aria-label={`${g.name} models`}>
             <div className="model-group-head">
               <span className="provider-swatch" style={g.color ? { background: g.color } : undefined} aria-hidden="true" />
               {g.name}
@@ -168,7 +169,7 @@ export function ModelsCard({
             ) : (
               <ModelRows models={g.models} maxContext={maxContext} actions={actions} />
             )}
-          </div>
+          </section>
         ))}
       </div>
     </div>

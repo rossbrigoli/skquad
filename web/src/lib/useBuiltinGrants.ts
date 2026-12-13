@@ -99,12 +99,14 @@ export function useBuiltinGrants(
   useEffect(() => {
     // Fetch on mount and whenever the resource grants change; setState
     // lands async.
+    // load() settles its own errors (it never rejects), so the calls below
+    // need no catch.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    void load();
+    load();
   }, [load, reloadKey]);
 
   const reload = useCallback(() => {
-    void load();
+    load();
   }, [load]);
 
   const apply = useCallback(
@@ -130,7 +132,7 @@ export function useBuiltinGrants(
         setBusy(false);
         if (reloadAfterWrite.current) {
           reloadAfterWrite.current = false;
-          void load();
+          load();
         }
       }
     },

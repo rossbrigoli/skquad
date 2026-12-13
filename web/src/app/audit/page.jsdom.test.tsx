@@ -170,7 +170,7 @@ describe("audit log (admin)", () => {
     expect(lastParams().get("resource_id")).toBe("res-1");
     const denied = screen.getByRole("radio", { name: "Denied" });
     await user.click(denied);
-    expect(denied).toHaveAttribute("aria-checked", "true");
+    expect(denied).toBeChecked();
     expect(lastParams().get("decision")).toBe("deny");
     await user.type(screen.getByRole("searchbox", { name: "Search events" }), "merge");
     expect(lastParams().get("q")).toBe("merge");

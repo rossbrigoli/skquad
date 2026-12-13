@@ -112,9 +112,9 @@ export function ModelLandscape({ landscape }: { readonly landscape: Landscape })
   }
 
   return (
-    <div className="landscape">
+    <figure className="landscape" aria-label="Model landscape">
       <div className="landscape-frame" ref={frameRef} style={{ height: HEIGHT }}>
-        <svg width={width} height={HEIGHT} className="landscape-svg" role="img" aria-label="Model landscape">
+        <svg width={width} height={HEIGHT} className="landscape-svg">
           <title>Context window against output price per million tokens, one dot per model</title>
           <text x={0} y={6} className="landscape-tick" dominantBaseline="middle">
             Context window
@@ -172,9 +172,8 @@ export function ModelLandscape({ landscape }: { readonly landscape: Landscape })
           ))}
         </svg>
         {hover ? (
-          <div
+          <output
             className="landscape-tooltip"
-            role="status"
             style={{
               left: Math.min(Math.max(8, hover.cx + 14), width - 232),
               top: Math.min(Math.max(4, hover.cy - 12), HEIGHT - 150),
@@ -195,7 +194,7 @@ export function ModelLandscape({ landscape }: { readonly landscape: Landscape })
               <dt>Used by</dt>
               <dd>{hover.usedBy}</dd>
             </dl>
-          </div>
+          </output>
         ) : null}
       </div>
       <div className="landscape-foot">
@@ -220,6 +219,6 @@ export function ModelLandscape({ landscape }: { readonly landscape: Landscape })
       {unplotted.length > 0 ? (
         <div className="chart-idle">Not plotted (no context window or output price): {unplotted.join(", ")}</div>
       ) : null}
-    </div>
+    </figure>
   );
 }

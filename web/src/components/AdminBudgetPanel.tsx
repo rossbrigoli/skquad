@@ -153,6 +153,19 @@ function PlatformLimits({
   );
 }
 
+// SpendBar: the drawn bar is decoration; a visually hidden native <meter>
+// carries the value for assistive tech (budgetSpendRatio caps it at 100%).
+function SpendBar({ percent, level, label }: { readonly percent: number; readonly level: string; readonly label: string }) {
+  return (
+    <>
+      <span className={`budget-spend-bar is-${level}`} aria-hidden="true">
+        <span style={{ width: `${percent}%` }} />
+      </span>
+      <meter className="sr-only" aria-label={label} min={0} max={100} value={percent} />
+    </>
+  );
+}
+
 function SpendCell({ user }: { readonly user: CostBudgetStatus }) {
   const ratio = budgetSpendRatio(user);
   let level = "ok";
@@ -170,18 +183,7 @@ function SpendCell({ user }: { readonly user: CostBudgetStatus }) {
         <span className="mono">{formatMoneyCents(user.mtd_cost)}</span>
         <span className={user.over_budget ? "budget-spend-note is-over" : "budget-spend-note"}>{note}</span>
       </div>
-      {ratio == null ? null : (
-        <span
-          className={`budget-spend-bar is-${level}`}
-          role="meter"
-          aria-label={`Spend for ${userLabel(user)}`}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={Math.round(ratio * 100)}
-        >
-          <span style={{ width: `${Math.round(ratio * 100)}%` }} />
-        </span>
-      )}
+      {ratio == null ? null : <SpendBar percent={Math.round(ratio * 100)} level={level} label={`Spend for ${userLabel(user)}`} />}
     </div>
   );
 }
@@ -396,9 +398,7 @@ export function AdminBudgetPanel({ token }: { readonly token: string }) {
         }}
       />
       <div className={dirty ? "config-save-bar is-dirty" : "config-save-bar"}>
-        <span className="config-save-state" role="status">
-          {state}
-        </span>
+        <output className="config-save-state">{state}</output>
         <button
           type="button"
           className="btn btn-primary"

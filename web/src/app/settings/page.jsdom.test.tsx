@@ -310,7 +310,7 @@ describe("AI models tab (S-401)", () => {
       { ...model, id: "m3", display_name: "Mini", model_name: "mini-1", context_window: 0, used_by: [] },
     ]);
     render(<SettingsPage />);
-    expect(screen.getByRole("img", { name: "Model landscape" })).toBeInTheDocument();
+    expect(screen.getByRole("figure", { name: "Model landscape" })).toBeInTheDocument();
     expect(screen.getByLabelText(/GPT-6 Sol, openai-prod: 200K context, \$10\.00 output per 1M, 1 agents/)).toBeInTheDocument();
     expect(screen.getByText(/Not plotted .*: Mini/)).toBeInTheDocument();
     expect(screen.getByRole("row", { name: /GPT-6 Sol/ })).toHaveTextContent("Sherlock");

@@ -20,6 +20,7 @@ import { StatusChip } from "./StatusChip";
 import { agentInitials, type ActivityBar } from "../lib/directory";
 import { agentStatus, type StatusKey } from "../lib/status";
 import type { Agent, AgentTaskBrief } from "../lib/api";
+import { orText } from "../lib/format";
 
 // agentTileClass maps a status to the tile modifier class. Kept exported
 // so the class contract is unit-testable without rendering.
@@ -54,7 +55,8 @@ export function ActivityBars({ bars }: { readonly bars: readonly ActivityBar[] }
   const max = Math.max(0, ...bars.map((b) => b.value));
   const active = bars.filter((b) => b.value > 0).length;
   return (
-    <span className="agent-tile-spark" role="img" aria-label={`Active on ${active} of the last ${bars.length} days`}>
+    <span className="agent-tile-spark">
+      <span className="sr-only">{`Active on ${active} of the last ${bars.length} days`}</span>
       {bars.map((bar) => (
         <span
           key={bar.day}
@@ -87,7 +89,7 @@ export function AgentTile({
 }) {
   const status = agentStatus(agent);
   const taskLine = agentTaskLine(agent);
-  const hasFoot = Boolean(agent.model || costLabel || activity);
+  const hasFoot = Boolean(agent.model) || Boolean(costLabel) || Boolean(activity);
   return (
     <Link href={href} className={agentTileClass(status, variant)} aria-label={`${agent.name}, ${status}`}>
       <span className="agent-tile-head">
@@ -98,7 +100,7 @@ export function AgentTile({
           <span className="agent-tile-name" title={agent.name}>
             {agent.name}
           </span>
-          <span className="agent-tile-role" title={agent.role || undefined}>
+          <span className="agent-tile-role" title={orText(agent.role, undefined)}>
             {agent.role ? agent.role : "No role set"}
           </span>
         </span>

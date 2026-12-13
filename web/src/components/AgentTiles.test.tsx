@@ -157,7 +157,7 @@ function tileClassFor(markup: string, agentId: string): string {
         ],
       }),
     );
-    expect(tile).toContain('aria-label="Active on 2 of the last 3 days"');
+    expect(tile).toContain('<span class="sr-only">Active on 2 of the last 3 days</span>');
     expect((tile.match(/class="agent-tile-spark-bar/g) ?? []).length).toBe(3);
     expect(tile).toContain('class="agent-tile-spark-bar is-quiet" style="height:2px"');
     expect(tile).toContain('style="height:11px"');

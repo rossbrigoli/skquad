@@ -136,9 +136,25 @@ export function parseHostGroupsJson(raw: string): Record<string, SshHostGroup> |
 // only for auth_mode=static_key (CA mode carries no secret) and only
 // when `requireKey` is true (create, or edit with rotation).
 export function validateSshForm(form: SshResourceForm, requireKey = true): string | null {
+  return (
+    sshRequiredFieldsError(form) ??
+    sshBoundsError(form) ??
+    sshHostsError(form) ??
+    sshStaticKeyError(form, requireKey) ??
+    validateMeteringFields({ metered: form.metered, pricePerCall: form.pricePerCall })
+  );
+}
+
+function sshRequiredFieldsError(form: SshResourceForm): string | null {
   if (form.name.trim() === "") return "Name is required";
   if (form.sshUser.trim() === "") return "SSH user is required";
   if (form.knownHosts.trim() === "") return "known_hosts is required (host-key verification is mandatory)";
+  return null;
+}
+
+// The numeric bounds; optionalInt throws on a value that is not a
+// positive integer.
+function sshBoundsError(form: SshResourceForm): string | null {
   try {
     const port = optionalInt(form.port, "Port");
     if (port !== undefined && port > 65535) return "Port must be <= 65535";
@@ -151,21 +167,25 @@ export function validateSshForm(form: SshResourceForm, requireKey = true): strin
   } catch (err) {
     return err instanceof Error ? err.message : "invalid numeric bound";
   }
-  if (splitList(form.hostsAllow).length === 0)
+  return null;
+}
+
+function sshHostsError(form: SshResourceForm): string | null {
+  if (splitList(form.hostsAllow).length === 0) {
     return "At least one host pattern is required (e.g. prod-web-*) — default-deny";
+  }
   try {
     parseHostGroupsJson(form.hostGroupsJson);
   } catch (err) {
     return err instanceof Error ? err.message : "host groups must be valid JSON";
   }
-  if (form.authMode === "static_key" && requireKey) {
-    for (const f of SSH_AUTH_FIELDS) {
-      if ((form.secrets[f.field] ?? "").trim() === "") return `${f.label} is required for static-key auth`;
-    }
-  }
-  const meteringError = validateMeteringFields({ metered: form.metered, pricePerCall: form.pricePerCall });
-  if (meteringError) return meteringError;
   return null;
+}
+
+function sshStaticKeyError(form: SshResourceForm, requireKey: boolean): string | null {
+  if (form.authMode !== "static_key" || !requireKey) return null;
+  const missing = SSH_AUTH_FIELDS.find((f) => (form.secrets[f.field] ?? "").trim() === "");
+  return missing ? `${missing.label} is required for static-key auth` : null;
 }
 
 // buildSshResourcePayload builds the CP create/patch body for an ssh
@@ -180,7 +200,28 @@ export function buildSshResourcePayload(form: SshResourceForm, includeAuth: bool
   };
   const port = optionalInt(form.port, "Port");
   if (port !== undefined) endpointConfig.port = port;
+  const ceiling = buildSshCeiling(form);
 
+  const payload: Record<string, unknown> = {
+    name: form.name.trim(),
+    description: form.description.trim(),
+    endpoint_config: endpointConfig,
+    policy_ceiling: ceiling,
+    // §6.6: ssh is a high-risk resource — grant = prod owner approval
+    // + admin co-sign. Terminal targets are on the internal network.
+    risk_tier: "high",
+    egress_class: "internal",
+    ...meteringPayload({ metered: form.metered, pricePerCall: form.pricePerCall }),
+  };
+  if (includeAuth && form.authMode === "static_key") {
+    const auth = sshAuthPayload(form);
+    if (Object.keys(auth).length > 0) payload.auth = auth;
+  }
+  return payload;
+}
+
+// The ssh policy ceiling: hosts_allow always; the rest only when set.
+function buildSshCeiling(form: SshResourceForm): SshCeiling {
   const ceiling: SshCeiling = { hosts_allow: splitList(form.hostsAllow) };
   const hostsDeny = splitList(form.hostsDeny);
   if (hostsDeny.length > 0) ceiling.hosts_deny = hostsDeny;
@@ -196,27 +237,17 @@ export function buildSshResourcePayload(form: SshResourceForm, includeAuth: bool
   if (timeout !== undefined) ceiling.exec_timeout_seconds = timeout;
   const groups = parseHostGroupsJson(form.hostGroupsJson);
   if (groups !== undefined) ceiling.host_groups = groups;
+  return ceiling;
+}
 
-  const payload: Record<string, unknown> = {
-    name: form.name.trim(),
-    description: form.description.trim(),
-    endpoint_config: endpointConfig,
-    policy_ceiling: ceiling,
-    // §6.6: ssh is a high-risk resource — grant = prod owner approval
-    // + admin co-sign. Terminal targets are on the internal network.
-    risk_tier: "high",
-    egress_class: "internal",
-    ...meteringPayload({ metered: form.metered, pricePerCall: form.pricePerCall }),
-  };
-  if (includeAuth && form.authMode === "static_key") {
-    const auth: Record<string, string> = {};
-    for (const f of SSH_AUTH_FIELDS) {
-      const v = (form.secrets[f.field] ?? "").trim();
-      if (v !== "") auth[f.field] = v;
-    }
-    if (Object.keys(auth).length > 0) payload.auth = auth;
+// The static-key secret fields that were filled in.
+function sshAuthPayload(form: SshResourceForm): Record<string, string> {
+  const auth: Record<string, string> = {};
+  for (const f of SSH_AUTH_FIELDS) {
+    const v = (form.secrets[f.field] ?? "").trim();
+    if (v !== "") auth[f.field] = v;
   }
-  return payload;
+  return auth;
 }
 
 // sshCeilingSummary renders a one-line human summary of an ssh ceiling

@@ -7,6 +7,7 @@ import {
   decisionChip,
   describeAuditText,
   describeAudit,
+  keyedSegments,
   matchesAuditText,
   onParty,
   parseAuditPage,
@@ -219,5 +220,18 @@ describe("auditStamp and legacy text search", () => {
     expect(matchesAuditText(row, "GIT PUSH")).toBe(true);
     expect(matchesAuditText(row, "nothing")).toBe(false);
     expect(matchesAuditText(row, " ")).toBe(true);
+  });
+});
+
+describe("keyedSegments", () => {
+  it("keys segments by content, numbering repeats", () => {
+    const keyed = keyedSegments([
+      { text: "Called " },
+      { text: "merge", kind: "code" },
+      { text: " and " },
+      { text: "merge", kind: "code" },
+    ]);
+    expect(keyed.map((k) => k.key)).toEqual(["text:Called ", "code:merge", "text: and ", "code:merge#2"]);
+    expect(keyed[1].segment).toEqual({ text: "merge", kind: "code" });
   });
 });
