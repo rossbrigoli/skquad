@@ -1,8 +1,9 @@
 # ADR-0024: In-Pod Tool Calls Reach the Audit Trail (Task Executions)
 
-- **Status:** Proposed (2026-12-14), v2, replacing an over-grown first
-  draft (cuts under [Follow-ups](#follow-ups)). Needs the reviewer's
-  sign-off and Ross's answers in [Open questions](#open-questions).
+- **Status:** Proposed (2026-12-14), v3. The architecture was signed off
+  by the reviewer on v2; v3 adds Ross's fail-closed decision for `exec`
+  and `process` (D4a), which needs the reviewer's sign-off. Decisions are
+  recorded under [Decisions taken](#decisions-taken).
 - **Date:** 2026-12-14
 - **Deciders:** Ross, the reviewer, Claude Code
 - **Implements:** remediation plan item 2.1 ("In-pod tool calls (exec,
@@ -70,6 +71,9 @@ built-ins, gateway tools, plugins and unknown names alike.
 `not_reported`; cron runs outside tasks; the runtime's own git (plan
 2.3); what a command does after its call returns.
 
+Fail-closed (D4a) applies to the same scope: `exec` and `process` in a
+chat turn are neither recorded nor gated until the chat follow-up.
+
 Every event is a **claim by the agent pod**. The trail exposes crashes,
 loss and clumsy tampering, not an agent that consistently omits calls (see
 Threat analysis). No screen calls a trail "verified".
@@ -88,12 +92,13 @@ statuses stay on the execution, as a row per task would crowd the views.
 CREATE TABLE task_tool_events (
     execution_id uuid        NOT NULL REFERENCES task_executions(id) ON DELETE CASCADE,
     seq          integer     NOT NULL CHECK (seq >= 0),
-    kind         text        NOT NULL CHECK (kind IN ('open','call','close')),
+    kind         text        NOT NULL CHECK (kind IN ('open','start','call','close')),
     tool         text        NOT NULL DEFAULT '',  -- normalised (D3)
     call_id      text        NOT NULL DEFAULT '',  -- runtime-assigned, 32 hex
     origin       text        NOT NULL DEFAULT 'task'
                  CHECK (origin IN ('task','task_subagent','spawn_subagent')),
     parent_seq   integer,
+    start_seq    integer,                           -- call: its start event (D4a)
     started_at   timestamptz,                       -- runtime clock, display only
     duration_ms  integer,
     ok           boolean,
@@ -142,17 +147,31 @@ CREATE INDEX idx_task_exec_tool_events_pending ON task_executions (completed_at)
   {"seq":2,"kind":"close","fields":{"last_seq":1,"reason":"complete"}}]}
 ```
 
-One `call` event per call, emitted when it returns. `call_id` is a fresh
+One `call` event per call, emitted when it returns. `exec` and `process`
+calls are preceded by a `start` event (D4a); their `call` carries
+`start_seq`. `call_id` is a fresh
 `uuid4().hex` (the model's id is neither unique nor trusted), logged by
 the runtime for correlation. `error_class` ∈ `""`, `tool_error`,
-`exception`, `unknown_tool`, `denied`, `abandoned`; anything else → `other`.
+`exception`, `unknown_tool`, `denied`, `abandoned`, `audit_unavailable`;
+anything else → `other`.
 
 **Never stored:** command text, stdout/stderr, file contents, patch text,
 `old_string`/`new_string`, process stdin, search queries, URL paths and
 queries, browser typed text and selectors, request bodies, `wait_for`'s
 `bearer`, the model's call id, any digest of arguments.
 
-| Tool | Allowed `fields` |
+The allowlist is keyed by `kind` first, then by tool:
+
+- `open`: `runtime_version` (≤ 32 bytes, `^[0-9A-Za-z.+-]+$` or `"?"`).
+- `close`: `last_seq` (integer, validated before any key is dropped)
+  and `reason` (enum `complete`, `blocked`, `error`, `timeout`,
+  `disk_full`; anything else → `error`).
+- `start`: the tool's pre-call fields (`exec`: `argv0`, `background`,
+  `cmd_bytes`; `process`: `action`, `data_bytes`).
+- `call`: the table below. `tool` is normalised only for `start` and
+  `call`.
+
+| Tool | Allowed `fields` on `call` |
 |---|---|
 | `exec` | `argv0` (basename of the first shell word), `background`, `cmd_bytes`, `exit_code`, `timed_out`, `denied` |
 | `process` | `action` (enum), `data_bytes` |
@@ -163,7 +182,10 @@ queries, browser typed text and selectors, request bodies, `wait_for`'s
 | all others | none |
 
 `exec`/`process` return them in `ToolResult.details["audit"]` (chat forwards
-only `details["subagent"]`, `runtime.py:2401`). Deny hit → `denied`.
+only `details["subagent"]`). Deny hit → `denied`. `error_class` is set
+explicitly: `invoke_plugin_tool`'s existing `except Exception` branch
+passes `exception` to `events.end`; a `ToolResult(ok=False)` from the tool
+is `tool_error`; a refusal under D4a is `audit_unavailable`.
 
 **Normalise per event, never reject a batch** for model-influenced values.
 Runtime (`tool_events.fields_for`) and CP (which never trusts the runtime)
@@ -174,7 +196,10 @@ apply the same rules; a replaced value sets `fields.normalised = true`:
 - `path`: control characters → U+FFFD, workspace-relative; absolute or
   `..`-escaping → `"<outside-workspace>"`; ≤ 256 bytes; redacted.
 - `url_host`: redacted before lowercasing, parsed as a host; userinfo, a
-  path or a label of 32+ characters → `"?"`.
+  path or a label of 32+ characters → `"?"`. The redactor and the 32+ run
+  check also run on the host **with its dots removed**, so a secret split
+  across DNS labels (`ghp_abcd.efgh….attacker.example`) becomes `"?"`.
+  The same dot-stripped pass applies to `tool` and `argv0`.
 - Integers non-negative, `duration_ms` ≤ 24 h; bad `origin` → `task`;
   `parent_seq` outside `[1, seq)` → null; unknown `fields` keys dropped
   (allowlist keyed by normalised tool); an event over 2 KiB has every
@@ -237,7 +262,9 @@ recorder, never the next task's.
 **strictly in emission order with one batch in flight**. It sends at 50
 queued events or every 2 s, batches ≤ 200 events and ≤ 256 KiB, through a
 new raw helper returning `(status, headers, body)` with a 5 s timeout.
-Queue cap 5,000 events; overflow is dropped, logged, and shows as a gap.
+Queue cap 5,000 events; overflow drops `call` events only (logged, shown
+as a gap). `open`, `start`, `close` and `abandoned` are always queued, so
+the close's `last_seq` still exposes the dropped seqs as `missing_seq`.
 
 - **Bounded retry:** 5xx, 408, 401, other 404 codes (e.g. `not_found`
   from `authenticateAgent`), timeouts and network errors back off
@@ -248,8 +275,45 @@ Queue cap 5,000 events; overflow is dropped, logged, and shows as a gap.
   recorder off for the whole execution, silently. After an acknowledgement
   it is transient, so a rolling update does not fake a gap.
 - **Final** (drop, log): 404 `execution_not_found`, 409, 410, 422, 400;
-  413 halves the batch. **Fail-open is the MVP policy**; no PVC outbox, so
-  events in memory when the pod dies are lost and reported as a gap.
+  413 halves the batch. Apart from D4a, delivery is fail-open: no PVC
+  outbox, so events in memory when the pod dies are lost and reported as
+  a gap.
+
+### D4a. Fail-closed `exec` and `process` (Ross, 2026-12-14)
+
+`exec` and `process` (every action) run only after the CP has stored a
+`start` event for the call. Everything else stays fail-open.
+
+- **Mode comes from the CP.** The `open` response carries
+  `{"exec_mode":"fail_closed"|"fail_open"}`, from chart
+  `apiServer.toolEvents.execFailClosed` (default `true`). A response
+  without the field (none exists today, but this keeps the contract
+  explicit) means `fail_open`.
+- **Before the tool runs**, `begin` assigns the seq and the runtime sends
+  every queued event plus the `start` synchronously (one POST, 5 s
+  timeout, no retry inside the call). The tool runs only when the
+  response's `stored` or `duplicates` covers the `start`. On a timeout,
+  network error, 5xx, 408 or 413 the call is refused:
+  `ToolResult(ok=False, content="exec refused: the audit trail is
+  unreachable (fail-closed); retry later")`, and its `call` event
+  (`error_class = audit_unavailable`) is queued as usual.
+- **Recording off is not a failure.** A plain-text 404 (CP below PR 1),
+  `tool_events_disabled` (kill switch) or `exec_mode = fail_open` lets
+  the tool run. So does an `open` that never got an answer *because the
+  recorder turned itself off* (D4). An `open` that failed for any other
+  reason is retried with the first `start`; if that also fails, the call
+  is refused.
+- **Classifier:** a `start` without a `call` naming it is an
+  `abandoned` call, which the close already reports; it adds no new gap
+  reason. A `call` naming a seq that is not a `start` is `invalid`.
+- **Cost:** one in-cluster round trip per `exec`/`process` call and two
+  rows per such call.
+- **Accepted:** while the CP is down or mid-rollout, `exec` and `process`
+  are refused for up to the length of the outage; tasks see a tool error
+  and can retry. Chat turns are out of scope (D1) and stay ungated.
+
+This also closes the gap the threat table names for a call that kills
+the runtime: its `start` is already stored.
 
 ### D5. Ingest endpoint
 
@@ -271,24 +335,32 @@ new `control-plane/internal/httpapi/tool_events.go`.
    410 `tool_events_closed`. `FOR KEY SHARE` does not block heartbeats but
    conflicts with the check's `FOR UPDATE`, so nothing lands under a
    verdict.
-5. Per event: normalise (D3). Missing `seq`/`kind` → skipped as
-   `invalid`; a call with seq > 20,000 → skipped, `capped`; a close whose
-   `last_seq` ≠ `seq - 1` → `invalid`. `INSERT … ON CONFLICT DO NOTHING`
+5. Per event: validate, then normalise (D3). Skipped as `invalid`: a
+   missing or negative `seq`; an unknown `kind`; `open` with seq ≠ 0;
+   any other kind with seq 0; a close whose `last_seq` ≠ `seq - 1`; a
+   `call` whose `start_seq` is not below its seq. Integers are clamped to
+   int32 (`seq` and `parent_seq` above it → `invalid`). With these checks
+   no table CHECK can fail a batch. A call or start with seq > 20,000 →
+   skipped, `capped`. `INSERT … ON CONFLICT DO NOTHING`
    (no target: PK and the one-close index apply), so resends are
    idempotent and the first write wins.
-6. `200 {"stored","duplicates","invalid","capped"}`; a store error is
-   503, never swallowed. No per-request `audit_log` row. The caps bound an
+6. `200 {"stored","duplicates","invalid","capped","exec_mode"}`
+   (`stored` and `duplicates` list seqs, so D4a can see its `start`); a
+   store error is 503, never swallowed. No per-request `audit_log` row. The caps bound an
    execution to 20,002 rows and a request to 200.
 
 ### D6. Gap check in the reaper tick
 
-`RunExecutionReaper` gains a step after `ReapExpiredTaskExecutions`:
-`CheckEndedToolEvents(ctx, now - 2 min, 50, enabled)`; no new loop, no
-lease. Each execution gets one short transaction: `… WHERE status <>
+`RunExecutionReaper` gains a step that runs every tick, **whether or not
+`ReapExpiredTaskExecutions` succeeded** (today the loop `continue`s on a
+reap error): `CheckEndedToolEvents(ctx, now - 2 min, 50, enabled)`; no
+new loop, no lease. Each execution gets one short transaction: `… WHERE status <>
 'active' AND tool_events_status = '' AND completed_at < $cutoff ORDER BY
 completed_at LIMIT 1 FOR UPDATE OF e SKIP LOCKED` (joined to `tasks`),
 read `seq, kind, received_at`, classify, write the three columns and, for
-a gap, the audit row via `WithPendingAudit` + `writePendingAuditsTx`. The
+a gap, insert the audit row itself in the same transaction (the store
+method learns which execution it locked only inside the transaction, so
+the caller cannot attach a pending audit entry in advance). The
 grace applies after complete, block and expiry alike.
 
 **`domain.ClassifyToolEvents`** (pure; the read route uses it too):
@@ -303,12 +375,15 @@ grace applies after complete, block and expiry alike.
    - `missing_close`: the execution ended without a close; metadata
      carries `execution_status` (`expired` reads "runtime stopped");
    - `post_close_activity`: a call above the close's seq or received
-     after the close (the flusher ships in order).
+     after the close (the flusher ships in order);
+   - `seq_cap`: L > 20,000 or any capped event ("Gap: N calls past the
+     cap not recorded").
 4. Otherwise `complete`; `tool_events_last_seq` = L.
 
 **Audit row** (gap only): `task.tool_events_gap` (the `task.<verb>`
-style, like `task.memory_persist_failed`), actor `system`, resource the
-task, `squad_id`, metadata `{execution_id, agent_id, execution_status,
+style, like `task.memory_persist_failed`), actor type `system` with
+`ActorID = uuid.Nil` and `actor_label: "tool-events-check"` in metadata
+(as `budget_guard` does), resource the task, `squad_id`, metadata `{execution_id, agent_id, execution_status,
 reasons[], last_seq, received, missing_ranges[]}`. No `gate`, `reason` or
 `outcome` key and no `denied` suffix, so `auditDecision`
 (`audit_query.go:223`) treats it as a plain change.
@@ -321,20 +396,25 @@ reasons[], last_seq, received, missing_ranges[]}`. No `gate`, `reason` or
   (an expired first attempt stays visible after a re-queue), `status`
   (`pending` while `''`), `reasons`, `missing_ranges`, `events[]` by seq
   (`limit` ≤ 500). No agent read route; `getTask` is unchanged.
+  Shared-read users can open the task page but get 403 here; the page
+  then hides the badge (jsdom test).
 - **PR 3 web:** on the task view, a badge with the worst status across
   executions ("37 tool calls recorded", "Gap: 3 missing", "Gap: runtime
   stopped before the close", "Gap: activity after the close", "Not
   recorded (older runtime or recording off)") and a collapsed read-only
   list. Copy says "reported by the agent". UI v3 (S-416) does not touch
   `web/src/app/squads/[id]/tasks/[tid]/page.tsx` but rewrites
-  `globals.css`, so PR 3 adds no CSS and starts after S-416 merges; if a
+  `globals.css` and `web/src/lib/auditView.ts`, so PR 3 adds no CSS and
+  starts after S-416 merges; if a
   later UI card reworks the task page first, PR 3 becomes a follow-up.
 - Metrics: `tool_events_ingested_total`, `tool_events_checks_total{status}`.
 
 ### D8. Configuration
 
-`SKQUAD_TOOL_EVENTS_ENABLED` (`envBool`, `config.go:578`, default `true`)
-from chart `apiServer.toolEvents.enabled: true`, rendered `| quote` like
+`SKQUAD_TOOL_EVENTS_ENABLED` (`envBool`, default `true`) from chart
+`apiServer.toolEvents.enabled: true`, and `SKQUAD_TOOL_EVENTS_EXEC_FAIL_CLOSED`
+(default `true`) from `apiServer.toolEvents.execFailClosed: true` (D4a),
+both rendered `| quote` like
 `memoryEmbeddings.enabled` (`api-server-deployment.yaml:192`), never via
 `default` (it turns `false` into `true`). `envBool` falls back to the
 default on a bad value; the chart only renders booleans. Older CP images
@@ -351,7 +431,8 @@ ignore it. Grace and caps are code constants; the runtime has none (D4).
 | Forged event above or after the close (stolen credential and fence) | `gap`: `post_close_activity` |
 | Second close, or a differing resend | ignored (first write wins) |
 | Timed-out handler thread | tools refused in-process; its LLM calls go on until its loop ends |
-| Prompt-injected model, honest runtime | every call recorded by code it does not control; crafted names and paths are normalised and cannot wipe a batch |
+| Prompt-injected model, honest runtime | every call that returns is recorded by code it does not control; `exec`/`process` are recorded before they run (D4a), so one that kills the runtime still leaves its `start`; crafted names and paths are normalised and cannot wipe a batch |
+| CP down or mid-rollout during a task | other tools run and their events retry; `exec`/`process` are refused until the CP answers (D4a) |
 | Older runtime, chat-path execution, ingest off | `not_reported`, no audit row |
 
 **Not caught:** a subverted pod holds credential and fence: it can send a
@@ -364,7 +445,8 @@ is deleted.
 
 ### Behaviour and cost
 
-- Tools wait only on the open and close flushes. Per call one row
+- Tools other than `exec`/`process` wait only on the open and close
+  flushes; `exec`/`process` wait one round trip each (D4a). Per call one row
   (~300 B, ≈ 1.2 MB on a 4k-call day) and a share of a batched POST; per
   execution one check and at most one `audit_log` row.
 - **Accepted:** a pod restarted mid-task (rollout, node drain) is
@@ -382,7 +464,10 @@ is deleted.
   statuses** (first draft): the 410 after the check removes rechecks,
   `SKIP LOCKED` replaces the lease, and the CP cannot tell a crash from
   withholding anyway.
-- **Fail-closed `exec`/`process`:** the CP becomes a hard dependency.
+- **Fail-open `exec`/`process`** (v2): no CP dependency, but a call that
+  kills the runtime leaves no record. Ross chose fail-closed.
+- **A circuit breaker** (refuse `exec` only after a failed flush): cheaper,
+  but a call can still run unrecorded before the breaker trips.
 - **Fields on heartbeat/complete, status on `getTask`:** an older CP's
   `DisallowUnknownFields` would fail tasks; `getTask` would touch
   `scanTaskExecution` and show the status to shared-read users.
@@ -422,13 +507,17 @@ cluster before images. After each step a quick live check, then the next.
 1. The reviewer signs off this ADR before PR 1 merges.
 2. Chart: renders `SKQUAD_TOOL_EVENTS_ENABLED="true"`; the old CP ignores it.
 3. CP image: 0078 runs. Check via `/proxy` (e2e credentials, no secrets
-   printed): the read route shows `not_reported`; a wrong fence gets 409.
+   printed): the read route shows `not_reported`, and a POST to the
+   ingest route returns 401 (route exists, agent auth required) rather
+   than a plain 404. The wrong-fence 409 is covered by Go tests and the
+   local drill, not the live check (it needs an agent credential).
 4. Runtime image: a task using `exec`, `write`, `web_fetch` ends
    `complete` with the right count and no command text in the rows.
 5. Web image.
 
 **Skew:** new CP + old runtime → `not_reported`; old CP + new runtime →
-plain 404 on `open`, recorder off for that execution, tasks unaffected.
+plain 404 on `open`, recorder off for that execution, tasks unaffected
+(`exec` runs: recording off is not a D4a failure).
 **Rollback:** a CP below PR 1 ignores the table and columns; executions
 started meanwhile end `not_reported`, ones running across it may show a
 gap. A runtime below PR 2 yields `not_reported`, never a false gap.
@@ -438,7 +527,9 @@ gap. A runtime below PR 2 yields `not_reported`, never a false gap.
 **Go:** every ingest answer in D5 (401, 404 for a foreign or unknown
 execution, 408 drip-fed body, 409, 410 after the check, 413, 422, 400 only
 for envelope errors, 503 on a store error, unknown fields accepted).
-Normalisation: empty tool names, `ghp_…`/`AKIA…` in tool and path,
+Honest `open` and `close` round-trip with `last_seq` intact and classify
+`complete`. One bad event (each D5 step 5 rule) among good ones → 200,
+`invalid: 1`, the good ones stored. Normalisation: empty tool names, `ghp_…`/`AKIA…` in tool and path,
 control characters, `..` paths, a secret split over DNS labels, one bad
 event among good ones. Store parity: idempotent resend, second close
 ignored, seq cap, cascade, ingest blocked by a running check then 410.
@@ -451,12 +542,16 @@ picked. Read route: cross-squad task or foreign `execution_id` → 404.
 fetch, disk full, `start_task` raising, timeout, handler error, complete,
 self-approval retry) emits `open` and one close; `begin` racing `close`
 never gets a seq above it; the orphan's tools are refused; recorder errors
-never change a `ToolResult`; secret-bearing arguments never reach a POST
+never change a `ToolResult`; D4a: `exec` refused on a start timeout,
+5xx and network error, allowed on plain 404, `tool_events_disabled` and
+`fail_open`, never run before its `start` is acknowledged; secret-bearing arguments never reach a POST
 body (property test); the response matrix. **Web:** badges, list, sentence.
 
 **Drills** (`scripts/security-drills/tool_events_drill.sh`, settings from
 env): on a local machine, CP stopped 30 s mid-task → `complete`;
-a forged POST after the close → `gap/post_close_activity`; a timeout during
+a forged POST after the close → `gap/post_close_activity`; a wrong
+fence → 409; CP stopped while the model calls `exec` → refused with
+`audit_unavailable`, then runs once the CP is back; a timeout during
 `exec sleep` → orphan refused, one `abandoned` event. On the k3s test
 cluster (cluster actions by the SRE agent): **delete the agent pod
 mid-task → `gap/missing_close`** with one `task.tool_events_gap` row;
@@ -472,29 +567,24 @@ decoder ships first); chat turns and chat-path executions; a "sticky"
 check for an agent that reported before and now sends no `open`; CP sink
 for the tool-gateway's stdout audit; admin scrub, prune and retention;
 append-only trigger; conflicts table for differing resends; per-agent
-request and daily caps; owner notification on a gap; fail-closed mode for
-`exec`/`process`; redacting chat `extra.tool_calls` (raw arguments
+request and daily caps; owner notification on a gap; redacting chat `extra.tool_calls` (raw arguments
 today) and the rows already stored.
 
-## Open questions
+## Decisions taken
 
-**For the reviewer (architecture):**
+**Architecture (the reviewer, on v2, 2026-12-14):** a dedicated table
+plus one `audit_log` row per gap; the check as a reaper step with
+`FOR UPDATE SKIP LOCKED` and ingest under `FOR KEY SHARE`, 410 once
+checked; a lenient decoder on this route only. D4a is new in v3 and
+awaits the reviewer's sign-off.
 
-1. A dedicated table plus one `audit_log` row per gap: an acceptable
-   reading of "writes as audit events"? *Recommended: yes.*
-2. The check as a reaper step, one `FOR UPDATE SKIP LOCKED` transaction per
-   execution, with ingest under `FOR KEY SHARE` and closed (410) once
-   checked? *Recommended: yes; no loop, no lease, no rechecks.*
-3. A lenient decoder on an agent-facing route? *Recommended: yes, this
-   route only (precedent `drift_ingest.go`).*
+**Policy (Ross, 2026-12-14):**
 
-**For Ross (policy):**
-
-1. Fail-open: tool calls never wait on the trail beyond the open/close
-   flushes. *Recommended: yes; revisit fail-closed for `exec` after 2.6.*
-2. A pod restarted mid-task (even by a rollout) is a gap, shown on the
-   task and in the audit log, no notification. *Recommended: accept.*
-3. Detail lives as long as its task, gap rows forever. *Recommended: yes.*
+1. `exec` and `process` fail closed (D4a); everything else fails open.
+2. A gap shows as a badge on the task and one `task.tool_events_gap`
+   audit row, no inbox message.
+3. Retention: detail lives as long as its task, gap rows are kept
+   (the recommended default; no prune in the MVP).
 
 ## References
 
