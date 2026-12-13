@@ -2590,7 +2590,7 @@
 - **Commands:** `gocognit -over 13` reports none of the flagged functions in the three modules; `go vet ./...` and `go test ./... -count=1` pass for control-plane (with `SKQUAD_TEST_DATABASE_URL` on a pgvector/pg16 container), shared and operator.
 - **Next:** S-413 (tool-gateway), S-414 (browser-service, browser-proxy, terminal-service, k8s-mcp), S-415 (operator RBAC, after Sherlock's input).
 
-## 2026-12-14 03:35 ACDT — S-413 Sonar: tool-gateway (Claude Code)
+## 2026-12-14 02:44 ACDT — S-413 Sonar: tool-gateway (Claude Code)
 
 - **Objective:** clear the tool-gateway's open Sonar issues without changing behaviour:
   - 24 go:S3776 (cognitive complexity);
