@@ -2727,6 +2727,7 @@ D
   - `helm lint` passes, and the chart check scripts pass.
   - `gosec -severity high` is clean.
 
+D
 ## 2026-12-14 02:13 ACDT — S-416 UI v3: agent Settings and chat to the design canvas (Claude Code)
 
 - **Objective:** Ross reported that the live UI does not look like the design canvas. Two causes: the cluster still serves web 0.1.505 (the S-398 to S-401 work is merged but not deployed; deploy asked of Sherlock), and real gaps between the boards and the code. This first slice brings the agent Settings and chat tabs to the AgentSettings and AgentChat boards.
@@ -2771,3 +2772,15 @@ D
   - An older control plane ignores `from`/`to`; the page then shows its 30-day series and month to date, and projects at this month's rate.
 - **Commands:** `npx tsc --noEmit`; `npx vitest run` (146 files, 2045 tests); `scripts/check_internal_names.sh`; `go vet ./internal/httpapi/ && go test ./internal/httpapi/`.
 - **Next:** deploy of #472 once Sherlock has reviewed it; live check in both themes.
+## 2026-12-14 03:27 ACDT — S-421: git push-ref gate parser fails closed (Claude Code)
+
+- **Finding** (while designing S-420): the S-345 gate stopped at the first pkt-line that was not a ref command and returned zero refs, which `push_refs_allow` let through. Reproduced with real git 2.56 request bodies against main: a push to `refs/heads/main` from a **shallow clone** (`shallow <oid>` lines first) or a **SHA-256 repo** (64-hex ids) passed a `push_refs_allow` of `refs/heads/agent/*`. The same applied to a signed push (`push-cert`), a `Content-Encoding` other than gzip, and a non-pkt body. A pkt length of `0003` panicked (`make([]byte, -1)`).
+- **Fix** (tool-gateway `drivers/git/pushgate.go`, gateway image only, no chart or CP change):
+  - Leading `shallow` lines are skipped and SHA-1 and SHA-256 ids are both accepted.
+  - The command list must end in a flush-pkt. Anything else before it is `push_body_malformed`.
+  - `push-cert` is refused as `push_cert_unsupported`; an unknown encoding as `push_body_uninspectable`.
+  - A flush-only body (git's auth probe) still passes.
+  - The stale-remote renderer keeps its best-effort ref list.
+- **Effect on working pushes:** none expected. Real git bodies (normal, delete, tag, push options, gzip, shallow, SHA-256) all parse and forward byte-identical. The runtime never clones shallow.
+- **Tests:** new pushgate cases (shallow, push-cert, SHA-256, encodings, ten unreadable bodies including the `0003` panic, flush-only probe). Existing tests now use the real wire order (commands, flush, raw pack). tool-gateway `go vet` and `go test ./...` pass.
+- **Docs:** tool-gateway.md (push-ref policy).
