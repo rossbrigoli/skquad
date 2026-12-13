@@ -253,6 +253,21 @@ S-375: "true" when per-agent browser pods are on (docs/browser-per-agent.md
 {{- required "browserService.perAgent.enabled requires browserService.perAgent.tokenKeySecret.name: a pre-created Secret in the release namespace holding K (at least 32 bytes, e.g. `openssl rand -hex 32`)" .Values.browserService.perAgent.tokenKeySecret.name -}}
 {{- end -}}
 
+{{- /*
+S-419: a RuntimeClass name for operator-built pods, trimmed, or "" when
+unset. A value the API server would reject (not a DNS-1123 subdomain) fails
+the render, so a typo never reaches the operator.
+Usage: include "skquad.runtimeClassName" (list "<values path>" <value>)
+*/ -}}
+{{- define "skquad.runtimeClassName" -}}
+{{- $field := index . 0 -}}
+{{- $name := index . 1 | default "" | toString | trim -}}
+{{- if and $name (or (gt (len $name) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $name))) -}}
+{{- fail (printf "%s %q is not a valid RuntimeClass name: use the metadata.name of a RuntimeClass on the cluster (lowercase letters, digits, '-' and '.'; at most 253 characters), e.g. gvisor or kata" $field $name) -}}
+{{- end -}}
+{{- $name -}}
+{{- end -}}
+
 {{- /* TG-10: terminal-service (Terminal-as-a-Service) helpers */ -}}
 {{- define "skquad.terminalServiceName" -}}
 {{- printf "%s-terminal-service" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}

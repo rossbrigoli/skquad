@@ -207,3 +207,37 @@ func TestAPIServerServiceAccountEnvName(t *testing.T) {
 		t.Errorf("env var name = %q; the chart and operator must agree", envAPIServerServiceAccount)
 	}
 }
+
+// TestAgentReconcilerFromEnvRuntimeClass pins the last link of the S-419
+// wiring: SKQUAD_AGENT_RUNTIME_CLASS must reach the AgentReconciler main
+// registers, unset must leave it empty, and an invalid name must fail.
+func TestAgentReconcilerFromEnvRuntimeClass(t *testing.T) {
+	env := func(value string) func(string) string {
+		return func(name string) string {
+			if name == "SKQUAD_AGENT_RUNTIME_CLASS" {
+				return value
+			}
+			return ""
+		}
+	}
+
+	r, err := agentReconcilerFromEnv(env("gvisor"))
+	if err != nil {
+		t.Fatalf("agentReconcilerFromEnv(gvisor) error: %v", err)
+	}
+	if r.RuntimeClassName != "gvisor" {
+		t.Errorf("RuntimeClassName = %q, want gvisor", r.RuntimeClassName)
+	}
+
+	r, err = agentReconcilerFromEnv(env(""))
+	if err != nil {
+		t.Fatalf("agentReconcilerFromEnv(unset) error: %v", err)
+	}
+	if r.RuntimeClassName != "" {
+		t.Errorf("RuntimeClassName = %q with the env unset, want empty", r.RuntimeClassName)
+	}
+
+	if _, err := agentReconcilerFromEnv(env("Not_Valid")); err == nil {
+		t.Error("agentReconcilerFromEnv(Not_Valid) = nil error, want a DNS-1123 error")
+	}
+}
