@@ -123,7 +123,7 @@ export function McpServerModal({
             <span className="modal-disclosure-chevron" aria-hidden="true">
               <IconChevronDown />
             </span>
-            Limits and billing
+            <span>Limits and billing</span>
             <span className="modal-disclosure-note">optional</span>
           </button>
           {limitsOpen ? (
