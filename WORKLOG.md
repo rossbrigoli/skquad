@@ -2086,3 +2086,30 @@
   - Putting the old strip back on the ceiling fails the new tests.
   - Workflow: map, implement, leak and enforcement reviews (9 findings: 8 fixed, 1 rejected as not a regression: case-variant `Per_Tool` keys, which the old strip also dropped).
 - **Next:** CI, then Sherlock's review. Deploy: control-plane (the tool-gateway change is tests only).
+
+## 2026-12-13 13:05 ACDT — S-390 PR A: per-agent built-in tool grants (control plane) (Claude Code)
+
+- **Objective:** Ross wants built-in tools grantable and revocable per agent, grouped by type, with basic defaults for new agents. His decisions: 9 groups, per-group grants with per-tool toggles, new agents get everything except Web and Shell, existing agents get everything. Sherlock's architecture calls are in card S-390 (b54f573c). This PR is the control plane; the web (PR B) and runtime (PR C) follow.
+- **Files changed:**
+  - `domain/builtin_grants.go`: the group constant. browser is in no group. Membership is documented as privilege-bearing.
+  - Migration 0076:
+    - `agent_builtin_grants`, one row per tool;
+    - backfill: all tools for existing agents, but web_fetch only where the agent still holds system-web (or platform web_fetch is off), so owners' revocations survive;
+    - system-web derived from web_fetch;
+    - `agent_system_web_parked` keeps an owner's system-web constraints across a revoke and re-grant;
+    - the 0071 trigger is replaced by a skew-shim trigger that inserts new-agent defaults for agents created by an old image (a later migration removes it).
+  - Postgres and memory store: compare-and-set on the ETag; `lockAgentTx` is `FOR NO KEY UPDATE`; system-web is re-derived in both directions inside `SetAgentPermissions`.
+  - `GET/PUT /api/v1/agents/{id}/builtin-grants`: squad owner only; PUT needs If-Match (428/412); 400 for unknown names and for browser; audit on change; the ETag is also in the body.
+  - `GET /agents/me/tools`: enabled = platform AND granted, with a per-agent body, ETag and `Cache-Control: private`.
+  - `web_search` proxy: 403 `tool_not_granted`.
+  - The policy snapshot leaves system-web out while platform web_fetch is off (`platformGrantGate`).
+  - Owner tools view: adds `group`, `granted`, `reason_kind` and the reason `not_granted`; old reasons kept.
+  - Grant requests for system-web are refused.
+  - Docs: ADR-0023, ADR-0012 pointer, api-design (phase 2 TODO), data-model, tool-gateway §6.1, implementation-status, README.
+- **Commands / result:** gofmt, `go build`, `go vet` and `go test ./...` pass, including the Postgres tests against a throwaway pgvector:pg16 container (backfill run twice, lock and FK inserts, trigger). Workflow: map, implement, security and correctness reviews (7 findings, all fixed).
+- **Next:**
+  - CI, then Sherlock's review. Rebase after #445, since both change egress.go.
+  - Then PR B (web: grouped grants, partial state, Other bucket, the proxy forwarding If-Match) and PR C (runtime: spawn_subagent honours the CP flag).
+  - Deploy: control-plane; migration 0076 locks `agents` briefly.
+
+- **13:30 ACDT, Sherlock's #446 conditions:** `POST /tools/web_fetch` now checks the `web_fetch` grant on both paths: 403 `tool_not_granted`, after the platform flag. On the direct path that endpoint is the agent's only route to the internet. The new test `TestWebFetchNotGrantedReturns403` covers it, and the existing web_fetch tests grant the tool first. ADR-0023 and api-design are updated. Card S-392 tracks the migration that drops the skew-shim trigger. Full CP tests pass with Postgres.

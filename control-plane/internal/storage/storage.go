@@ -40,6 +40,11 @@ var ErrReopenCapExceeded = fmt.Errorf("%w: reopen cap exceeded", ErrConflict)
 // rolling 24h window. Maps to HTTP 429.
 var ErrUnblockCapExceeded = fmt.Errorf("%w: unblock cap exceeded", ErrConflict)
 
+// ErrPreconditionFailed (S-390) is returned by a compare-and-set write
+// whose expected version no longer matches the stored state. Maps to
+// HTTP 412.
+var ErrPreconditionFailed = errors.New("storage: precondition failed")
+
 // Store is the aggregate persistence interface used by the API server.
 type Store interface {
 	UserStore
@@ -53,6 +58,7 @@ type Store interface {
 	RegistryStore
 	AIModelStore
 	PermissionStore
+	BuiltinGrantStore
 	GrantStore
 	GrantRequestStore
 	ConfirmationStore

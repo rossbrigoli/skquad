@@ -642,7 +642,15 @@ func (s *Server) buildPolicySnapshot(ctx context.Context, agentID string) (*poli
 	if err != nil {
 		return nil, err
 	}
+	gate := platformGrantGate{s: s}
 	for _, perm := range perms {
+		inert, err := gate.inert(ctx, perm)
+		if err != nil {
+			return nil, err
+		}
+		if inert {
+			continue
+		}
 		resource, err := s.store.GetResource(ctx, perm.ResourceType, perm.ResourceID)
 		if err != nil {
 			if isNotFound(err) {
@@ -668,6 +676,43 @@ func (s *Server) buildPolicySnapshot(ctx context.Context, agentID string) (*poli
 	return snap, nil
 }
 
+// platformGrantGate (S-390, ADR-0023 D6) leaves the system-web grant out
+// of the policy snapshot (and activeGrantFor) while the platform web_fetch
+// built-in is disabled. The tool gateway's /v1/web/fetch checks only for a
+// `web` grant, not the built-in flag, so without this an agent holding
+// system-web could fetch through the gateway with its own credential
+// while a platform admin has web_fetch turned off. Since S-390 owners can
+// grant web_fetch (and so system-web) whatever the flag says, so the flag
+// is applied here, at read time: toggling it needs no re-derivation of
+// stored grants, and reaches the gateway within its policy TTL. A missing
+// flag row counts as disabled (fail closed). Owner-registered `web`
+// resources are explicit resource grants and are not affected. The flag
+// is read at most once per snapshot.
+type platformGrantGate struct {
+	s       *Server
+	loaded  bool
+	enabled bool
+}
+
+func (g *platformGrantGate) inert(ctx context.Context, perm *domain.AgentPermission) (bool, error) {
+	if !isSystemWebGrant(perm.ResourceType, perm.ResourceID) {
+		return false, nil
+	}
+	if !g.loaded {
+		tool, err := g.s.store.GetBuiltinTool(ctx, domain.BuiltinToolWebFetch)
+		switch {
+		case err == nil:
+			g.enabled = tool.Enabled
+		case isNotFound(err):
+			g.enabled = false
+		default:
+			return false, err
+		}
+		g.loaded = true
+	}
+	return !g.enabled, nil
+}
+
 // errGrantNotHeld: the agent holds no active grant on the resource.
 var errGrantNotHeld = errors.New("agent holds no active grant on resource")
 
@@ -689,8 +734,16 @@ func (s *Server) activeGrantFor(ctx context.Context, agentID, resourceID string)
 		}
 		return nil, nil, err
 	}
+	gate := platformGrantGate{s: s}
 	for _, perm := range perms {
 		if perm.ResourceID != resourceID {
+			continue
+		}
+		inert, err := gate.inert(ctx, perm)
+		if err != nil {
+			return nil, nil, err
+		}
+		if inert {
 			continue
 		}
 		resource, err := s.store.GetResource(ctx, perm.ResourceType, perm.ResourceID)

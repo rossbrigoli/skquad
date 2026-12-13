@@ -534,6 +534,16 @@ Semantics = today's BT-6 `web_fetch`, relocated:
 - Registration: platform admin registers the system `web` endpoint with a
   ceiling (rate, maxBytes, allowPrivateNetwork=false). Granting it to an
   agent reproduces today's behavior — explicitly, with an audit trail.
+- Since S-390 ([ADR-0023](adr/0023-per-agent-builtin-tool-grants.md),
+  migration 0076) the system-web grant follows the agent's `web_fetch`
+  built-in grant: the control-plane store grants it with `web_fetch` and
+  revokes it with `web_fetch` (and an explicit add or drop through
+  `/permissions` grants or revokes `web_fetch`), and the 0071 creation
+  trigger is retired. Grant requests cannot change it (409
+  `system_web_follows_web_fetch`). The gateway still checks only for a
+  `web` grant; the platform `web_fetch` flag is applied by the control
+  plane, which leaves system-web out of `GET /internal/v1/policy` while
+  the flag is off.
 - **Denylist model (Ross Q2, 2026-10-06):** because `web_search` results can
   point at any URL, URL-level control inside the broad `web` resource is a
   **denylist** (domains + IPs), not a whitelist — the open internet cannot be

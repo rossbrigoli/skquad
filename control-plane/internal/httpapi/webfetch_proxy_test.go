@@ -67,6 +67,10 @@ func enableWebFetch(t *testing.T, handler http.Handler, fw *fakeCRWriter, policy
 	}
 	var view builtinToolAdminView
 	doJSON(t, handler, http.MethodPatch, pathAdminTools+"/web_fetch", body, http.StatusOK, &view)
+	// S-390: new agents do not hold web_fetch by default; grant it so these
+	// tests exercise the fetch paths (TestWebFetchNotGrantedReturns403
+	// covers the ungranted case).
+	grantBuiltins(t, handler, agentID, "web_fetch")
 	return agentID, token
 }
 

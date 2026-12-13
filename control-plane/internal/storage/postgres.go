@@ -719,6 +719,17 @@ func (p *PostgresStore) CreateAgent(ctx context.Context, a *domain.Agent) (*doma
 	if err := stampWorkspacePVCName(ctx, tx, created, info); err != nil {
 		return nil, err
 	}
+	// S-390 (ADR-0023): the new-agent default built-in grants
+	// (platform-applied: granted_by NULL) and the system-web grant derived
+	// from them, in the same transaction as the agent row. Migration 0076
+	// dropped the 0071 trigger, so this is the only creation-time grant.
+	defaults := domain.DefaultNewAgentBuiltinGrants()
+	if err := insertBuiltinGrantsTx(ctx, tx, created.ID, defaults, ""); err != nil {
+		return nil, err
+	}
+	if _, err := syncSystemWebGrantTx(ctx, tx, created.ID, slices.Contains(defaults, domain.BuiltinToolWebFetch)); err != nil {
+		return nil, err
+	}
 	// S-PROMPT WP2: an agent born with a prompt records its first revision
 	// in the same transaction as the row insert.
 	if intent := DrainPromptRevision(ctx); intent != nil && created.SystemPrompt != "" {
@@ -1949,9 +1960,18 @@ func (p *PostgresStore) SetAgentPermissions(ctx context.Context, agentID string,
 	}
 	defer tx.Rollback(ctx)
 
+	// S-390: same agent row lock as SetAgentBuiltinGrants, so the
+	// system-web derivation below sees a stable web_fetch grant.
+	if err := lockAgentTx(ctx, tx, agentID); err != nil {
+		return err
+	}
 	agent, err := getAgentTx(ctx, tx, agentID)
 	if err != nil {
 		return mapPgErr(err)
+	}
+	oldWebConstraints, oldWebPresent, err := storedSystemWebTx(ctx, tx, agentID)
+	if err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM agent_permissions WHERE agent_id = $1`, agentID); err != nil {
 		return mapPgErr(err)
@@ -1963,6 +1983,30 @@ func (p *PostgresStore) SetAgentPermissions(ctx context.Context, agentID string,
 			ON CONFLICT (agent_id, resource_type, resource_id) DO NOTHING
 		`, agentID, domain.CanonicalResourceType(perm.ResourceType), perm.ResourceID, perm.GrantedBy, defaultJSON(perm.Constraints, "{}")); err != nil {
 			return mapPgErr(err)
+		}
+	}
+	// S-390 (ADR-0023 D6): an explicit add or drop of system-web carries
+	// web_fetch with it (the request's constraints win over any parked
+	// ones); otherwise system-web is re-derived from web_fetch.
+	if req, requested := SystemWebRequested(perms); requested != oldWebPresent {
+		if err := setWebFetchGrantTx(ctx, tx, agentID, requested, grantedByOf(req)); err != nil {
+			return err
+		}
+		if requested {
+			err = clearParkedSystemWebTx(ctx, tx, agentID)
+		} else {
+			err = parkSystemWebConstraintsTx(ctx, tx, agentID, oldWebConstraints)
+		}
+		if err != nil {
+			return err
+		}
+	} else {
+		holdsWebFetch, err := holdsBuiltinGrantTx(ctx, tx, agentID, domain.BuiltinToolWebFetch)
+		if err != nil {
+			return err
+		}
+		if _, err := syncSystemWebGrantTx(ctx, tx, agentID, holdsWebFetch); err != nil {
+			return err
 		}
 	}
 	// Grant changes (especially project_workspace) must re-sync the Agent CR so
