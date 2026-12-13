@@ -739,9 +739,32 @@ ceiling:
   whose `base_url` cannot be read (unless its `repos` is readable and it
   lists no pattern), and an entry on the repo's host and path whose
   `repos` is missing, not a list of strings or holds an empty glob all
-  gate every ref. The gateway
-  reads the list now; the control plane does not send it yet, so until
-  it does **every git resource for a gated repo must carry the key**. A
+  gate every ref. The control plane accepts the key on the ceiling and
+  in grant constraints and validates every pattern to exactly what the
+  gateway matcher expresses (starts with `refs/`; at most one `*` per
+  segment; `**` only as the whole last segment and then no other `*`;
+  none of the characters git forbids below; at most 256 bytes; at most
+  32 patterns; a bare `main` is refused with the hint `refs/heads/main`).
+  A grant may add patterns; a list a grant sets must keep the ceiling's
+  (`confirm_dropped`), since the gateway unions them anyway. Keeping
+  follows the pattern grammar: a ceiling `refs/heads/**` is kept only by
+  itself or a shorter `**` such as `refs/**`, never by `refs/heads/*`,
+  which misses `refs/heads/release/1`. The control
+  plane publishes `git_gated_repos` in the snapshot of every agent that
+  holds a live git grant: one entry per active git resource whose
+  ceiling sets a non-empty `push_refs_confirm`, with that resource's
+  ceiling `repos_allow` as `repos`, its `base_url` without user info,
+  query or fragment, and no resource name or id; deprecated and deleted
+  resources are left out, entries are sorted and deduplicated so the
+  ETag is stable, and the field is omitted when empty. A ceiling value
+  the control plane cannot read is passed through so the gateway gates
+  on it. A resource whose `base_url` is not an http(s) URL with a host is
+  left out: the gateway refuses such a `base_url` for every git call, so
+  the resource carries no push, and an entry the gateway cannot place
+  would hold every push of every agent with a git grant (the API refuses
+  such a `base_url` on write). Until a control plane
+  with `git_gated_repos` is live, every git resource for a gated repo
+  must carry the key itself. A
   gated grant whose `base_url` cannot be read gates every push. A pattern the gateway cannot parse
   matches every ref; that includes characters git forbids in ref names
   (`?`, `[`, `\`, `^`, `~`, `:`, `..`, `@{`, a segment starting with `.`
@@ -755,7 +778,10 @@ ceiling:
   `git_push#<repo>#<sorted matched patterns joined by |>`, an args hash over
   `{agent_id, repo, commands sorted by ref, push options when sent}`
   (approve-once releases exactly those SHAs, with exactly those `-o`
-  options, for that agent) and a `display`: one line per matched pattern
+  options, for that agent) and a `display` (the control plane stores it,
+  shows it on the owner's card, and answers a retry without the header
+  for the same push with the same confirmation id instead of a second
+  inbox message): one line per matched pattern
   with counts by kind, the push options, then the gated refs riskiest
   first (refs under an exact pattern, then deletes, updates, creates), so
   the agent's push order cannot bury a risky ref under the 2 KiB cap.
@@ -768,7 +794,10 @@ ceiling:
   more than 1 KiB of option lines is refused (`push_options_undisplayable`)
   before any approval is asked for. The
   answer
-  is in-band: `200 application/x-git-receive-pack-result` with `unpack ng`,
+  is in-band (when the owner decides, the control plane also sends the
+  agent a message with the decision, the id and the retry command, which
+  wakes an agent scaled to zero; it never echoes the `display`, see
+  `tg8-grant-approvals-spec.md` §C): `200 application/x-git-receive-pack-result` with `unpack ng`,
   an `ng <ref> skquad: …` line per command and the instructions on
   side-band channel 2 (`remote:` lines; the report is wrapped in channel 1
   when the client asked for side-band). The whole held body is read first
@@ -797,8 +826,17 @@ ceiling:
   `refs/heads/master` as a symref to `refs/heads/main` (common during a
   rename), a push to `master` moves `main` with no approval. Patterns
   must cover every upstream symref alias of a gated ref (gate `main` and
-  `master` together), or the forge must have none. Unset keeps today's
-  behaviour exactly.
+  `master` together), or the forge must have none. Nor is the approver
+  the owner who set the gate: the confirmation is raised on the resource
+  the push went through (ADR-0025 D2), so its owner decides it. When a
+  gate comes from another owner's resource through `git_gated_repos`
+  (alice gates `acme/api` main on her resource, bob registers his own
+  ungated resource for the same repo with his own credential), the push
+  is held, but bob approves it and alice is not asked. That gate
+  protects against the agent acting alone, not against the other
+  owner: bob's credential can push to the repo outside the platform
+  anyway, so only forge branch protection stops him. Unset keeps
+  today's behaviour exactly.
 - **Audit:** clone/fetch/push events with repo, refs requested (S-345 gate
   input), refs advanced (parsed from receive-pack report-status), agent/task
   identity. When `push_refs_confirm` applies, the `git_push` event also

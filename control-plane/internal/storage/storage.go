@@ -652,12 +652,40 @@ type GrantRequestUpdate struct {
 	DeniedReason      string
 }
 
+// ConfirmationDedup is what CreateOrReusePendingConfirmation did. The
+// caller sends the owner's inbox message for ConfirmationCreated and
+// ConfirmationReclaimed, and for nothing else.
+type ConfirmationDedup int
+
+const (
+	// ConfirmationCreated: a new pending row was inserted.
+	ConfirmationCreated ConfirmationDedup = iota + 1
+	// ConfirmationReused: a fresh pending row for the call was returned.
+	ConfirmationReused
+	// ConfirmationReclaimed: as Reused, and the row's inbox message never
+	// went out; this caller holds the claim to send it.
+	ConfirmationReclaimed
+)
+
 // ConfirmationStore persists the TG-8 slice C confirmation gates and
 // standing grants (docs/tg8-grant-approvals-spec.md §C). Same
 // guarded-transition contract as GrantRequestStore: expectedFrom
 // mismatch ⇒ ErrConflict, nothing written (race-safe double-decision).
 type ConfirmationStore interface {
 	CreatePendingConfirmation(ctx context.Context, c *domain.PendingConfirmation) (*domain.PendingConfirmation, error)
+	// CreateOrReusePendingConfirmation is the deduplicating create behind
+	// /confirmation/check (ADR-0025 D4.2), atomic per call key
+	// (resource, agent, tool, args_hash). Pending rows for the key
+	// created before freshSince are moved to expired first. Then, when a
+	// pending row for the key with the same requested_by remains, the
+	// newest one is returned (ConfirmationReused); otherwise c is
+	// inserted as a new pending row, display included
+	// (ConfirmationCreated). A reused row with no inbox message whose
+	// updated_at is before renotifyBefore is claimed in the same atomic
+	// step: updated_at is set to now and ConfirmationReclaimed returned,
+	// so of any number of concurrent checks exactly one re-sends a lost
+	// owner message, and none while the first send may still be running.
+	CreateOrReusePendingConfirmation(ctx context.Context, c *domain.PendingConfirmation, freshSince, renotifyBefore time.Time) (*domain.PendingConfirmation, ConfirmationDedup, error)
 	GetPendingConfirmation(ctx context.Context, id string) (*domain.PendingConfirmation, error)
 	// ListPendingConfirmations filters by any combination of state,
 	// requesting owner, and resource. Empty filter fields mean "no
