@@ -5,7 +5,12 @@
 > As of 2026-09-26 the only UI is the v2 app in `web/` — see
 > [`UI-V2-PLAN.md`](UI-V2-PLAN.md) and
 > [`UI-REDESIGN-PROPOSAL.md`](UI-REDESIGN-PROPOSAL.md) for the current IA
-> (Dashboard · Inbox · Squads · Costs · Settings, slim breadcrumb top bar).
+> (Dashboard · Inbox · Squads · Agents · Cost Management · Audit & Metering
+> (admins) · Settings · About, slim breadcrumb top bar). Since S-397 the menu
+> is flat: Squads opens the squad cards and Agents opens the Agents directory
+> (every visible agent, grouped by squad, with search and status and squad
+> filters). Both use one card grid (348 px columns, as many per row as fit),
+> and the dashboard, squad Overview and Agents directory share one agent card.
 > Platform-admin surfaces live under **Settings** (AI Models / Resources /
 > Access); see §4.9 for the current shape.
 >

@@ -8,7 +8,6 @@ import { useAuth } from "../lib/auth";
 import { useAttention } from "../lib/useAttention";
 import { useApi } from "../lib/useApi";
 import type { Agent, Squad, Task } from "../lib/api";
-import type { DashboardPayload } from "../lib/dashboard";
 import { ThemeToggle } from "./ThemeToggle";
 import { NotificationBell } from "./NotificationBell";
 import { UserMenu } from "./UserMenu";
@@ -17,26 +16,17 @@ import { agentIdFromPath, breadcrumbsForPath, taskIdFromPath } from "../lib/brea
 import { formatTaskRef } from "../lib/taskRef";
 import { buildInfo, versionLabel } from "../lib/buildInfo";
 import { SquadTabs } from "./SquadTabs";
-import {
-  agentsSectionActive,
-  buildGlobalAgentGroups,
-  buildSquadSubitems,
-  effectiveExpanded,
-  isSubitemActive,
-  squadIdFromPath,
-} from "../lib/menu";
+import { navItemActive, squadIdFromPath } from "../lib/menu";
 
-// S-119: Squads and Agents are expandable menu groups. Squads sub-items are
-// the accessible squads (GET /squads, same scoping as the Squads page).
-// Agents sub-items follow the same pattern: inside a squad context they are
-// that squad's agents (GET /squads/<id>/agents, same source as the squad's
-// Agents tab); globally they are every accessible agent grouped by squad,
-// sourced from GET /dashboard (the only scoped all-agents endpoint).
+// S-397 (UI v3): a flat menu. Squads and Agents no longer expand into
+// child items; they open the Squads cards and the Agents directory.
 // S-140: every top-level menu item carries a 16px icon so the rail reads
 // less bare. Icons live in components/icons.tsx and inherit currentColor.
-const simpleNav = [
+const headNav = [
   { href: "/dashboard", label: "Dashboard", Icon: IconDashboard },
   { href: "/inbox", label: "Inbox", Icon: IconInbox },
+  { href: "/squads", label: "Squads", Icon: IconSquads },
+  { href: "/agents", label: "Agents", Icon: IconAgents },
 ];
 const tailNav = [
   // S-224: "Costs" → "Cost Management" (tabbed cost + budget surface).
@@ -55,8 +45,6 @@ export function tailNavForRole(role: string | undefined | null) {
     ? [tailNav[0], AUDIT_NAV_ITEM, ...tailNav.slice(1)]
     : tailNav;
 }
-
-type NavItem = { href: string; label: string };
 
 // S-127: slim top nav bar spanning the content area. Breadcrumbs on the
 // left (derived from the route), theme selector pinned to the right end,
@@ -89,143 +77,23 @@ function TopBar({ crumbs }: { readonly crumbs: ReturnType<typeof breadcrumbsForP
   );
 }
 
-// S-172: nav sub-items carry icons like their parents. The icon is a
-// presentation concern, so it is passed here (by nav context) rather
-// than baked into the pure menu builders in lib/menu.ts.
-function NavSubLink({
+function NavLink({
   pathname,
-  link,
-  Icon,
+  item,
+  badge = 0,
 }: {
   readonly pathname: string;
-  readonly link: NavItem;
-  readonly Icon?: ComponentType<{ size?: number }>;
+  readonly item: { href: string; label: string; Icon: ComponentType<{ size?: number }> };
+  readonly badge?: number;
 }) {
   return (
-    <Link
-      href={link.href}
-      className={isSubitemActive(pathname, link.href) ? "nav-item nav-subitem active" : "nav-item nav-subitem"}
-    >
+    <Link href={item.href} className={navItemActive(pathname, item.href) ? "nav-item active" : "nav-item"}>
       <span className="nav-item-main">
-        {Icon ? <Icon size={13} /> : null}
-        {link.label}
+        <item.Icon />
+        {item.label}
       </span>
+      {badge > 0 ? <span className="nav-badge">{badge}</span> : null}
     </Link>
-  );
-}
-
-function SquadsNavGroup({
-  pathname,
-  active,
-  expanded,
-  items,
-  loading,
-  onToggle,
-}: {
-  readonly pathname: string;
-  readonly active: boolean;
-  readonly expanded: boolean;
-  readonly items: NavItem[];
-  readonly loading: boolean;
-  readonly onToggle: () => void;
-}) {
-  return (
-    <div className="nav-group">
-      <div className={active ? "nav-item nav-group-parent active" : "nav-item nav-group-parent"}>
-        <Link href="/squads" className="nav-group-link">
-          <span className="nav-item-main">
-            <IconSquads />
-            Squads
-          </span>
-        </Link>
-        <button
-          type="button"
-          className="nav-group-chevron"
-          aria-label={expanded ? "Collapse squads" : "Expand squads"}
-          aria-expanded={expanded}
-          onClick={onToggle}
-        >
-          {expanded ? "▾" : "▸"}
-        </button>
-      </div>
-      {expanded ? (
-        <div className="nav-sub" aria-label="Squads">
-          {items.map((link) => (
-            <NavSubLink key={link.href} pathname={pathname} link={link} Icon={IconSquads} />
-          ))}
-          {items.length === 0 ? (
-            <div className="nav-sub-empty">{loading ? "loading…" : "no squads yet"}</div>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function AgentNavItems({
-  pathname,
-  agentGroups,
-}: {
-  readonly pathname: string;
-  readonly agentGroups: ReturnType<typeof buildGlobalAgentGroups>;
-}) {
-  // S-167: the Agents menu is no longer contextual — it always shows
-  // every agent the user can see, grouped by squad.
-  return agentGroups.map((group) => (
-    <div key={group.squadId} className="nav-subgroup">
-      <div className="nav-subgroup-label">
-        <IconSquads size={12} /> {group.squadName}
-      </div>
-      {group.items.map((link) => (
-        <NavSubLink key={link.href} pathname={pathname} link={link} Icon={IconAgents} />
-      ))}
-    </div>
-  ));
-}
-
-function AgentsNavGroup({
-  pathname,
-  active,
-  expanded,
-  agentGroups,
-  loading,
-  onToggle,
-}: {
-  readonly pathname: string;
-  readonly active: boolean;
-  readonly expanded: boolean;
-  readonly agentGroups: ReturnType<typeof buildGlobalAgentGroups>;
-  readonly loading: boolean;
-  readonly onToggle: () => void;
-}) {
-  return (
-    <div className="nav-group">
-      <button
-        type="button"
-        className={active ? "nav-item nav-group-parent active" : "nav-item nav-group-parent"}
-        aria-label={expanded ? "Collapse agents" : "Expand agents"}
-        aria-expanded={expanded}
-        onClick={onToggle}
-      >
-        <span className="nav-group-link">
-          <span className="nav-item-main">
-            <IconAgents />
-            Agents
-          </span>
-        </span>
-        <span className="nav-group-chevron" aria-hidden="true">
-          {expanded ? "▾" : "▸"}
-        </span>
-      </button>
-      {expanded ? (
-        <div className="nav-sub" aria-label="Agents">
-          <AgentNavItems pathname={pathname} agentGroups={agentGroups} />
-          {agentGroups.length === 0 ? (
-            <div className="nav-sub-empty">{loading ? "loading…" : "no agents yet"}</div>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
   );
 }
 
@@ -234,29 +102,11 @@ function PrimaryRail({
   user,
   logout,
   inboxBadge,
-  squadsActive,
-  squadsExpanded,
-  squadSubitems,
-  squadsLoading,
-  agentsActive,
-  agentsExpanded,
-  agentGroups,
-  agentsLoading,
-  onToggleGroup,
 }: {
   readonly pathname: string;
   readonly user: ReturnType<typeof useAuth>["user"];
   readonly logout: ReturnType<typeof useAuth>["logout"];
   readonly inboxBadge: number;
-  readonly squadsActive: boolean;
-  readonly squadsExpanded: boolean;
-  readonly squadSubitems: NavItem[];
-  readonly squadsLoading: boolean;
-  readonly agentsActive: boolean;
-  readonly agentsExpanded: boolean;
-  readonly agentGroups: ReturnType<typeof buildGlobalAgentGroups>;
-  readonly agentsLoading: boolean;
-  readonly onToggleGroup: (key: string, currentlyExpanded: boolean) => void;
 }) {
   return (
     <nav className="rail rail-primary" aria-label="Primary navigation">
@@ -274,46 +124,11 @@ function PrimaryRail({
           {versionLabel}
         </span>
       </div>
-      {simpleNav.map((item) => (
-        <Link
-          key={item.href}
-          href={item.href}
-          className={pathname.startsWith(item.href) ? "nav-item active" : "nav-item"}
-        >
-          <span className="nav-item-main">
-            <item.Icon />
-            {item.label}
-          </span>
-          {item.href === "/inbox" && inboxBadge > 0 ? <span className="nav-badge">{inboxBadge}</span> : null}
-        </Link>
+      {headNav.map((item) => (
+        <NavLink key={item.href} pathname={pathname} item={item} badge={item.href === "/inbox" ? inboxBadge : 0} />
       ))}
-      <SquadsNavGroup
-        pathname={pathname}
-        active={squadsActive}
-        expanded={squadsExpanded}
-        items={squadSubitems}
-        loading={squadsLoading}
-        onToggle={() => onToggleGroup("squads", squadsExpanded)}
-      />
-      <AgentsNavGroup
-        pathname={pathname}
-        active={agentsActive}
-        expanded={agentsExpanded}
-        agentGroups={agentGroups}
-        loading={agentsLoading}
-        onToggle={() => onToggleGroup("agents", agentsExpanded)}
-      />
       {tailNavForRole(user?.role).map((item) => (
-        <Link
-          key={item.href}
-          href={item.href}
-          className={pathname.startsWith(item.href) ? "nav-item active" : "nav-item"}
-        >
-          <span className="nav-item-main">
-            <item.Icon />
-            {item.label}
-          </span>
-        </Link>
+        <NavLink key={item.href} pathname={pathname} item={item} />
       ))}
       <div className="rail-footer">
         <UserMenu user={user} onSignOut={logout} />
@@ -345,47 +160,16 @@ export function AppShell({ children }: { readonly children: ReactNode }) {
   const inboxBadge = inboxUnread;
   const [menuOpen, setMenuOpen] = useState(false);
   const [lastPath, setLastPath] = useState(pathname);
-  // Explicit user toggles; absent = follow the route (auto-expand when active).
-  const [groupToggles, setGroupToggles] = useState<Record<string, boolean>>({});
 
   const squadContextId = squadIdFromPath(pathname);
-  // S-166: platform admins see ALL squads (backend ?all=true), each
-  // labelled with its owner; regular users keep the owner-scoped list.
+  // Squad names for the breadcrumbs. S-166: platform admins see all squads.
   const isAdmin = user?.role === "platform_admin";
   const squads = useApi<Squad[]>(isAdmin ? "/squads?all=true" : "/squads");
-  const allUsers = useApi<{ id: string; name?: string; email?: string }[]>(isAdmin ? "/users" : "");
-  const ownerLabels = isAdmin
-    ? {
-        meId: user?.id,
-        nameFor: (ownerId: string) => {
-          const u = (allUsers.data ?? []).find((x) => x.id === ownerId);
-          const name = u?.name;
-          const emailPrefix = u?.email?.split("@")[0];
-          if (name) {
-            return name;
-          }
-          return emailPrefix?.length ? emailPrefix : undefined;
-        },
-      }
-    : undefined;
   // Agent-name hint for breadcrumbs on agent pages.
   const agentId = agentIdFromPath(pathname);
   const squadAgents = useApi<Agent[]>(
     squadContextId && agentId ? `/squads/${squadContextId}/agents` : "",
   );
-  // S-167: the Agents menu is always global (dashboard scoping), even
-  // inside a squad context.
-  const globalDashboard = useApi<DashboardPayload>("/dashboard");
-
-  const squadsActive = (pathname ?? "").startsWith("/squads");
-  const agentsActive = agentsSectionActive(pathname);
-  const squadsExpanded = effectiveExpanded(groupToggles.squads, squadsActive);
-  const agentsExpanded = effectiveExpanded(groupToggles.agents, agentsActive);
-
-  const toggleGroup = (key: string, currentlyExpanded: boolean) => {
-    setGroupToggles((prev) => ({ ...prev, [key]: !currentlyExpanded }));
-  };
-
   // S-127 breadcrumb hints: resolve dynamic [id]/[agentId] segments to
   // human names from data AppShell already loads; task pages fall back to
   // a generic "Task" label (task data lives deeper in the page).
@@ -401,9 +185,6 @@ export function AppShell({ children }: { readonly children: ReactNode }) {
     agentName: agentHint,
     taskName: taskHint || undefined,
   });
-
-  const squadSubitems = buildSquadSubitems(squads.data, ownerLabels);
-  const agentGroups = buildGlobalAgentGroups(globalDashboard.data);
 
   // Navigating closes the drawer so you never land on a covered page.
   // Render-time adjustment (React's recommended pattern) avoids a cascading
@@ -425,21 +206,7 @@ export function AppShell({ children }: { readonly children: ReactNode }) {
         {menuOpen ? "✕" : "☰"}
       </button>
       <div className="drawer-backdrop" aria-hidden="true" onClick={() => setMenuOpen(false)} />
-      <PrimaryRail
-        pathname={pathname}
-        user={user}
-        logout={logout}
-        inboxBadge={inboxBadge}
-        squadsActive={squadsActive}
-        squadsExpanded={squadsExpanded}
-        squadSubitems={squadSubitems}
-        squadsLoading={squads.loading}
-        agentsActive={agentsActive}
-        agentsExpanded={agentsExpanded}
-        agentGroups={agentGroups}
-        agentsLoading={globalDashboard.loading}
-        onToggleGroup={toggleGroup}
-      />
+      <PrimaryRail pathname={pathname} user={user} logout={logout} inboxBadge={inboxBadge} />
       <div className="content-col">
         <TopBar crumbs={breadcrumbs} />
         {/* S-167: squad section tabs replace the secondary rail. Hidden

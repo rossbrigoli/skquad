@@ -25,13 +25,14 @@ import { formatCompact, formatMoney, formatMoneyCents } from "../../lib/format";
 import { agentStatus } from "../../lib/status";
 import {
   buildStackedChart,
-  costByAgent,
   costBySquad,
   providerUsageMap,
   type ChartMode,
   type ChartSource,
   type DashboardUsagePayload,
+  type UsageSeries,
 } from "../../lib/usage";
+import { agentCardFigures, costCaption, seriesById } from "../../lib/directory";
 import {
   dashboardTotals,
   resourceChip,
@@ -137,7 +138,7 @@ function SquadsSection({
   readonly currency: string;
 }) {
   const squadCost = costBySquad(usage);
-  const agentCost = costByAgent(usage);
+  const agentSeries = seriesById(usage?.by_agent);
   return (
     <>
       <h2 className="section-title">Squads</h2>
@@ -145,7 +146,14 @@ function SquadsSection({
         <EmptyState title="No squads yet" hint="Create a squad to see it here with its task counts and costs." />
       ) : (
         squads!.map((squad) => (
-          <SquadBlock key={squad.id} squad={squad} squadCost30d={squadCost.get(squad.id) ?? 0} agentCost={agentCost} currency={currency} />
+          <SquadBlock
+            key={squad.id}
+            squad={squad}
+            squadCost30d={squadCost.get(squad.id) ?? 0}
+            usage={usage}
+            agentSeries={agentSeries}
+            currency={currency}
+          />
         ))
       )}
     </>
@@ -155,14 +163,17 @@ function SquadsSection({
 function SquadBlock({
   squad,
   squadCost30d,
-  agentCost,
+  usage,
+  agentSeries,
   currency,
 }: {
   readonly squad: DashboardSquad;
   readonly squadCost30d: number;
-  readonly agentCost: ReadonlyMap<string, number>;
+  readonly usage: DashboardUsagePayload | null;
+  readonly agentSeries: ReadonlyMap<string, UsageSeries>;
   readonly currency: string;
 }) {
+  const caption = costCaption(usage?.mtd_start);
   const anyRunning = (squad.agents ?? []).some((agent) => agentStatusOf(agent) === "running");
   return (
     <section className="squad-block">
@@ -179,15 +190,20 @@ function SquadBlock({
       </div>
       {(squad.agents?.length ?? 0) > 0 ? (
         <div className="agent-tile-grid" style={{ marginTop: "var(--space-2)" }}>
-          {squad.agents!.map((agent) => (
-            <AgentTile
-              key={agent.id}
-              agent={agent}
-              href={`/squads/${squad.id}/agents/${agent.id}`}
-              costLabel={formatMoney(agentCost.get(agent.id) ?? 0, currency)}
-              variant="dashboard"
-            />
-          ))}
+          {squad.agents!.map((agent) => {
+            const figures = agentCardFigures(agent.id, usage, agentSeries);
+            return (
+              <AgentTile
+                key={agent.id}
+                agent={agent}
+                href={`/squads/${squad.id}/agents/${agent.id}`}
+                costLabel={usage ? formatMoneyCents(figures.cost, currency) : undefined}
+                costCaption={caption}
+                activity={usage ? figures.bars : undefined}
+                variant="dashboard"
+              />
+            );
+          })}
         </div>
       ) : (
         <div className="entity-meta" style={{ marginTop: "var(--space-2)" }}>

@@ -2289,3 +2289,22 @@
 - **Commands:** `npx tsc --noEmit`; `npx vitest run` (131 files, 1891 tests pass). Ran the local `next dev` against the k3s test cluster API and screenshotted dashboard, agent, costs, settings and audit in both themes.
 - **Result:** both themes match the Foundations board of the design canvas. Page layouts are unchanged; they come in S-397 to S-403.
 - **Next:** S-397 (menu, Agents directory, Squads cards).
+
+## 2026-12-14 00:30 ACDT — S-397 UI v3: flat menu, Agents directory, Squads cards (Claude Code)
+
+- **Objective:** Ross's menu and directory asks. Squads and Agents have no child items. A new Agents screen shows the dashboard's agent cards grouped by squad. The Squads page becomes cards (name, owner, agent count, mission, team mark). Cards are 348 px wide and flow.
+- **Files changed:**
+  - `web/src/components/AppShell.tsx`: flat menu; the expandable groups and their `/dashboard` and `/users` fetches are gone.
+  - `web/src/lib/menu.ts`: `navItemActive`: agent pages highlight Agents, every other squad route highlights Squads.
+  - `web/src/lib/directory.ts`, new: buckets, initials, month-to-date cost, 14-day activity, directory grouping and filtering, squad summary.
+  - `web/src/components/AgentTiles.tsx`: the shared agent card redesigned (initials, name and role on one line, status, current task, model, month-to-date cost, activity sparkline).
+  - `web/src/app/agents/page.tsx`, new: the Agents directory.
+  - `web/src/app/squads/page.tsx`: squad cards.
+  - `web/src/app/dashboard/page.tsx`: cards get month-to-date cost and activity.
+  - `web/src/components/icons.tsx`: `IconSquadTeam`.
+  - `globals.css`: card grid, card styles, `.sr-only`; nav-group CSS removed.
+  - Docs: `docs/web-app-ux.md`, `docs/implementation-status.md`.
+  - Tests: `lib/directory.test.ts` and `app/agents/page.jsdom.test.tsx` are new; the menu, AppShell, AgentTiles, dashboard and Squads tests are updated.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (133 files, 1904 tests pass). Local `next dev` against the k3s test cluster API, screenshots of Agents, Squads and dashboard in dark and light at 1440 px and 1024 px.
+- **Result:** with live data, 12 agents in 6 squads render grouped, the filters count correctly, and cards flow 3 per row at 1440 px and 2 at 1024 px. Stacked on S-396 (PR #456).
+- **Next:** S-398 (agent page).

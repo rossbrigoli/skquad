@@ -1,47 +1,52 @@
 "use client";
 
-import { useState } from "react";
+// S-397 (UI v3): squads as cards in the same 348px grid as the agent cards.
+// Each card shows the team mark, name, owner, mission, agent count with
+// one status dot per agent, and the month-to-date cost.
+// The list is GET /squads (admins: ?all=true), joined by id to GET
+// /dashboard for agents and owner names and to GET /dashboard/usage for
+// cost; all three share the same scope.
+
+import Link from "next/link";
+import { useMemo, useState } from "react";
 import { AuthGate } from "../../components/AuthGate";
 import { AppShell } from "../../components/AppShell";
 import { EmptyState } from "../../components/EmptyState";
-import { EntityRow } from "../../components/EntityRow";
+import { IconSquadTeam } from "../../components/icons";
 import { Modal, ModalForm } from "../../components/Modal";
 import { PromptTemplatePicker } from "../../components/PromptTemplatePicker";
 import { apiPost } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
 import { useApi } from "../../lib/useApi";
 import type { Squad } from "../../lib/api";
-import { squadDisplayLabel } from "../../lib/menu";
+import type { DashboardPayload, DashboardSquad } from "../../lib/dashboard";
+import { agentInitials, costCaption, monthToDateCost, seriesById, squadSummary } from "../../lib/directory";
+import { formatMoneyCents } from "../../lib/format";
+import type { DashboardUsagePayload } from "../../lib/usage";
 
 export default function SquadsPage() {
   const { token, user } = useAuth();
-  // S-166: platform admins see every squad, labelled with its owner.
+  // S-166: platform admins see every squad.
   const isAdmin = user?.role === "platform_admin";
   const squads = useApi<Squad[]>(isAdmin ? "/squads?all=true" : "/squads");
-  const allUsers = useApi<{ id: string; name?: string; email?: string }[]>(isAdmin ? "/users" : "");
-  const ownerLabels = isAdmin
-    ? {
-        meId: user?.id,
-        nameFor: (ownerId: string) => {
-          const u = (allUsers.data ?? []).find((x) => x.id === ownerId);
-          const name = u?.name;
-          const emailPrefix = u?.email?.split("@")[0];
-          if (name) {
-            return name;
-          }
-          return emailPrefix?.length ? emailPrefix : undefined;
-        },
-      }
-    : undefined;
-  const items = squads.data || [];
+  const dashboard = useApi<DashboardPayload>("/dashboard");
+  const usage = useApi<DashboardUsagePayload>("/dashboard/usage?days=30");
+  const items = [...(squads.data ?? [])].sort((a, b) => a.name.localeCompare(b.name));
   const [creating, setCreating] = useState(false);
+  const dashSquads = useMemo(
+    () => new Map((dashboard.data?.squads ?? []).map((sq) => [sq.id, sq])),
+    [dashboard.data],
+  );
+  const squadSeries = useMemo(() => seriesById(usage.data?.by_squad), [usage.data]);
+  const currency = usage.data?.currency ?? "USD";
+  const caption = costCaption(usage.data?.mtd_start);
 
   return (
     <AuthGate>
       <AppShell>
         <div className="section-head">
           <h1 className="page-title" style={{ margin: 0 }}>
-            Squads
+            Squads <span className="page-count">{squads.data ? items.length : ""}</span>
           </h1>
           <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
             + New squad
@@ -59,14 +64,19 @@ export default function SquadsPage() {
             }
           />
         ) : (
-          <div className="entity-list">
+          <div className="squad-card-grid">
             {items.map((squad) => (
-              <EntityRow
+              <SquadCard
                 key={squad.id}
-                href={`/squads/${squad.id}`}
-                title={squadDisplayLabel(squad, ownerLabels)}
-                meta={squad.mission ? squad.mission : "no mission set"}
-                side={squad.namespace ? <span className="mono">{squad.namespace}</span> : undefined}
+                squad={squad}
+                dash={dashSquads.get(squad.id)}
+                ownerName={ownerNameFor(squad, dashSquads.get(squad.id), user?.id)}
+                costLabel={
+                  usage.data
+                    ? formatMoneyCents(monthToDateCost(squadSeries.get(squad.id), usage.data.mtd_start), currency)
+                    : undefined
+                }
+                costCaption={caption}
               />
             ))}
           </div>
@@ -83,6 +93,72 @@ export default function SquadsPage() {
         ) : null}
       </AppShell>
     </AuthGate>
+  );
+}
+
+// ownerNameFor: "you" for the signed-in user's own squads, else the name
+// the dashboard resolved for the owner.
+export function ownerNameFor(squad: Squad, dash: DashboardSquad | undefined, meId: string | undefined): string {
+  if (meId && squad.owner_id === meId) return "you";
+  return dash?.owner_name || "another user";
+}
+
+export function SquadCard({
+  squad,
+  dash,
+  ownerName,
+  costLabel,
+  costCaption,
+}: {
+  readonly squad: Squad;
+  readonly dash: DashboardSquad | undefined;
+  readonly ownerName: string;
+  readonly costLabel?: string;
+  readonly costCaption: string;
+}) {
+  const summary = squadSummary(dash);
+  const mission = (squad.mission ?? "").trim();
+  return (
+    <Link href={`/squads/${squad.id}`} className="squad-card">
+      <span className="squad-card-head">
+        <span className="squad-card-mark" aria-hidden="true">
+          <IconSquadTeam size={26} />
+        </span>
+        <span className="squad-card-id">
+          <span className="squad-card-name" title={squad.name}>
+            {squad.name}
+          </span>
+          <span className="squad-card-owner">
+            <span className="squad-card-owner-avatar" aria-hidden="true">
+              {ownerName === "you" ? "Y" : agentInitials(ownerName)}
+            </span>
+            Owned by {ownerName}
+          </span>
+        </span>
+      </span>
+      <p className={mission ? "squad-card-mission" : "squad-card-mission is-empty"}>
+        {mission || "No mission set"}
+      </p>
+      <span className="squad-card-foot">
+        <span className="squad-card-count">
+          <span className="mono">{summary.agents}</span> {summary.agents === 1 ? "agent" : "agents"}
+        </span>
+        {summary.agents > 0 ? (
+          <span className="squad-card-dots" role="img" aria-label={summary.label} title={summary.label}>
+            {summary.dots.map((bucket, i) => (
+              // Dots are positional (sorted by bucket); index keys are stable.
+              <span key={`${bucket}-${i}`} className={`squad-card-dot is-${bucket}`} />
+            ))}
+          </span>
+        ) : null}
+        {costLabel ? (
+          <span className="squad-card-cost">
+            <span className="agent-tile-label">{costCaption}</span>
+            <span className="mono">{costLabel}</span>
+          </span>
+        ) : null}
+      </span>
+    </Link>
   );
 }
 

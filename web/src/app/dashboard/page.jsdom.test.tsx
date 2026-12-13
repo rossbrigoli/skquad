@@ -198,17 +198,19 @@ describe("DashboardPage sections", () => {
     // plain amount — the "last 30 days" wording is gone from the block.
     expect(block.querySelector(".squad-block-cost")).toHaveTextContent("USD 2.0000");
     expect(block.textContent).not.toContain("last 30 days");
-    // Agents render as the shared overview tiles with per-agent cost.
+    // Agents render as the shared cards with the month-to-date cost (S-397:
+    // cents, captioned; the fixture has no mtd_start, so every day counts).
     const agentTile = screen.getByRole("link", { name: /coder/ });
     expect(agentTile).toHaveAttribute("href", "/squads/sq1/agents/ag1");
     expect(agentTile).toHaveClass("agent-tile", "agent-tile--running", "agent-tile--dashboard");
-    expect(agentTile.querySelector(".agent-tile-cost")).toHaveTextContent("USD 1.0000");
+    expect(agentTile.querySelector(".agent-tile-cost")).toHaveTextContent("CostUSD 1.00");
+    // S-397: 14-day activity sparkline from the agent's daily tokens.
+    expect(agentTile.querySelector(".agent-tile-spark")).toHaveAttribute("aria-label", "Active on 2 of the last 14 days");
     // S-242 req 3: model line on the dashboard tile.
     expect(agentTile.querySelector(".agent-tile-model")).toHaveTextContent("claude-sonnet-4.5");
     // S-242 req 4: current task preferred over last, truncation class present.
     const taskLine = agentTile.querySelector(".agent-tile-task");
     expect(taskLine).toHaveTextContent("S-102 · Fix the login bug");
-    expect(taskLine).toHaveClass("mono");
     expect(agentTile.textContent).not.toContain("Old work");
     // S-230 req 2: failed agent tile carries the red-outline modifier.
     expect(screen.getByRole("link", { name: /broken/ })).toHaveClass("agent-tile--failed");

@@ -1,7 +1,7 @@
 // S-189: jsdom behaviour tests for AppShell (previously 0%). Covers:
-// primary rail + active route, inbox badge, squads/agents expandable
-// groups (auto-expand on route + manual toggle), breadcrumbs, the mobile
-// drawer toggle, and SquadTabs visibility per route.
+// primary rail + active route, inbox badge, the flat Squads and Agents
+// items (S-397), breadcrumbs, the mobile drawer toggle, and SquadTabs
+// visibility per route.
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -125,48 +125,33 @@ describe("AppShell primary rail", () => {
     expect(document.querySelector(".nav-badge")).toHaveTextContent("4");
   });
 
-  it("auto-expands the Squads group inside a squad route and lists sub-items", () => {
+  it("shows Squads and Agents as plain links with no child items (S-397)", () => {
     env.pathname = "/squads/sq1/board";
     render(
       <AppShell>
         <p>x</p>
       </AppShell>,
     );
-    const chevron = screen.getByRole("button", { name: "Collapse squads" });
-    expect(chevron).toHaveAttribute("aria-expanded", "true");
     const rail = within(screen.getByRole("navigation", { name: "Primary navigation" }));
-    expect(rail.getByRole("link", { name: "Alpha Squad" })).toHaveAttribute(
-      "href",
-      "/squads/sq1",
-    );
-  });
-
-  it("collapses the Squads group when the chevron is clicked", async () => {
-    env.pathname = "/squads/sq1/board";
-    render(
-      <AppShell>
-        <p>x</p>
-      </AppShell>,
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Collapse squads" }));
-    expect(screen.getByRole("button", { name: "Expand squads" })).toHaveAttribute(
-      "aria-expanded", "false",
-    );
-    const rail = within(screen.getByRole("navigation", { name: "Primary navigation" }));
+    const squads = rail.getByRole("link", { name: "Squads" });
+    expect(squads).toHaveAttribute("href", "/squads");
+    expect(squads.className).toContain("active");
+    expect(rail.getByRole("link", { name: "Agents" })).toHaveAttribute("href", "/agents");
     expect(rail.queryByRole("link", { name: "Alpha Squad" })).not.toBeInTheDocument();
+    expect(rail.queryByRole("link", { name: "coder-1" })).not.toBeInTheDocument();
+    expect(rail.queryByRole("button", { name: /expand|collapse/i })).not.toBeInTheDocument();
   });
 
-  it("expands the Agents group and lists agents grouped by squad", async () => {
+  it("marks Agents active on an agent page and Squads inactive (S-397)", () => {
+    env.pathname = "/squads/sq1/agents/ag1";
     render(
       <AppShell>
         <p>x</p>
       </AppShell>,
     );
-    await userEvent.click(screen.getByRole("button", { name: "Expand agents" }));
-    expect(document.querySelectorAll(".nav-subgroup")).toHaveLength(1);
-    expect(document.querySelector(".nav-subgroup-label")).toHaveTextContent("Alpha Squad");
-    expect(screen.getByRole("link", { name: "coder-1" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "review-2" })).toBeInTheDocument();
+    const rail = within(screen.getByRole("navigation", { name: "Primary navigation" }));
+    expect(rail.getByRole("link", { name: "Agents" }).className).toContain("active");
+    expect(rail.getByRole("link", { name: "Squads" }).className).not.toContain("active");
   });
 
   it("toggles the mobile drawer open and closed", async () => {
@@ -213,21 +198,16 @@ describe("AppShell primary rail", () => {
     expect(screen.queryByTestId("squad-tabs")).not.toBeInTheDocument();
   });
 
-  it("as a platform admin lists all squads with owner labels", () => {
+  it("as a platform admin resolves any squad's name in the breadcrumbs", () => {
     env.user = { id: "u1", name: "Ross", role: "platform_admin" };
-    env.pathname = "/squads/sq1/board";
+    env.pathname = "/squads/sq2/board";
     render(
       <AppShell>
         <p>x</p>
       </AppShell>,
     );
-    const rail = within(screen.getByRole("navigation", { name: "Primary navigation" }));
-    const link = rail.getByRole("link", { name: /Alpha Squad/ });
-    expect(link).toHaveAttribute("href", "/squads/sq1");
-    // Owner label resolved from /users (name preferred over email prefix).
-    expect(link.textContent).toContain("Ada");
-    // Owner without a name falls back to the email prefix.
-    expect(rail.getByRole("link", { name: /Beta Squad/ }).textContent).toContain("bob");
+    const crumbs = within(screen.getByRole("navigation", { name: "Breadcrumb" }));
+    expect(crumbs.getByRole("link", { name: "Beta Squad" })).toHaveAttribute("href", "/squads/sq2");
   });
 
   it("closes the open drawer when the route changes", async () => {
