@@ -5,7 +5,7 @@
 - **Deciders:** Ross, the reviewer, Claude Code
 - **Implements:** plan item 2.3 ("git push has no approval gate"). Card: S-420.
 - **Code references** are to commit 90b091b; implementation re-checks them.
-- **Migration number:** 0078 if this lands before ADR-0024's PR 1, else 0079.
+- **Migration number:** 0079 (ADR-0024 PR 1 takes 0078).
 - **Extends:** [ADR-0009](0009-workspace-as-git.md) (git through the
   gateway), [ADR-0013](0013-tool-gateway.md) and the TG-8 confirmation
   spec (`docs/tg8-grant-approvals-spec.md`), S-345 (`push_refs_allow`).
@@ -74,7 +74,11 @@ existing resources.
   sent for approval.
 - **CP validation, fail closed at write time.** Each pattern starts with
   `refs/`, has at most one `*` per segment, `**` only as the last segment,
-  at most 256 bytes; at most 32 patterns. `main` is rejected with the hint
+  at most 256 bytes; at most 32 patterns. A `*` may not share a segment
+  with other text when the pattern also ends in `**` (`refs/heads/a*/**`
+  is rejected). Characters git forbids in ref names are rejected
+  (`? [ \ ^ ~ :`, `..`, `@{`, a trailing `.`, a segment starting with `.`
+  or ending in `.lock`). `main` is rejected with the hint
   `refs/heads/main`. This is exactly what the gateway matcher
   (`policy.go:180-219`) expresses, so no stored pattern matches nothing.
   A pattern the gateway still cannot parse is treated as match-all.
@@ -109,9 +113,17 @@ never reaches the forge and never fetches the token.
   resource in the URL. This closes "push `main` through a second,
   ungated resource for the same repo" with data already in the policy
   snapshot. The confirmation is raised on the resource the push used.
-  Host and repo are normalised identically on both sides, exactly as the
-  `push_refs_allow` path does: hostname case, default port, trailing
-  slash and `.git` suffix. A spelling difference must not reopen the
+- **Gated repos across all resources (PR 2).** The agent's snapshot holds
+  only its own grants, so an agent granted *only* an ungated resource
+  for a gated repo is not covered by the gateway alone. PR 2 has the CP
+  add, to each agent's policy snapshot, the confirm patterns of every git
+  resource (granted to that agent or not) serving the same (host, repo),
+  and the gateway folds them into the union. Until PR 2 is live, every
+  git resource for a gated repo must carry the key itself.
+  Host and repo are normalised identically on both sides: hostname case
+  and trailing dot, default ports compared as numbers (`0443` is 443),
+  empty and `.`/`..` path segments resolved, trailing slash, `.git`
+  suffix, and repo paths compared case-insensitively. A spelling difference must not reopen the
   bypass; PR 1 tests two resources whose `base_url`s differ only by
   `.git` or a trailing slash.
 - The legacy `project_workspace` path is not intercepted. See D8.
@@ -156,7 +168,7 @@ non-atomic push. One confirmation covers the whole command list:
    sends no second inbox message. Today every retry without the header
    makes a new row and a new message.
 3. **What the owner sees.** `display` goes into a new nullable column
-   `pending_confirmations.display` (migration `0078`, capped at 2 KiB).
+   `pending_confirmations.display` (migration `0079`, capped at 2 KiB).
    The gateway builds it from the parsed commands only, one line per
    gated ref plus a count of the rest: `acme/api via "github-acme":
    update refs/heads/main 3f2a9c1..8b07d44 (matched refs/heads/main)`.
@@ -192,7 +204,7 @@ text on side-band channel 2 so that git prints it as `remote: ...` lines:
 remote: skquad: push to refs/heads/main on acme/api needs owner approval.
 remote: Confirmation 7c1e... was sent to the owner's inbox. Do not retry in a loop;
 remote: you will get a message when it is decided. Then run:
-remote:   git -c http.extraHeader="X-Skquad-Confirmation-Id: 7c1e..." push origin main
+remote:   git -c http.extraHeader="X-Skquad-Confirmation-Id: 7c1e..." push origin +8b07d44...:refs/heads/main
  ! [remote rejected] main -> main (skquad: approval_pending 7c1e...)
 ```
 
@@ -238,7 +250,11 @@ A refusal never resolves credentials or opens an upstream connection.
 - A direct push, tag push, delete or force push to a gated ref through any
   gateway git resource. This includes `exec` with the gateway credential
   file and hand-built requests, because they still pass the driver.
-- A second git resource for the same repo (D2, (host, repo) scope).
+- A second git resource for the same repo (D2): closed by the gateway
+  while the agent also holds a grant on the gated resource, and in all
+  cases once PR 2 publishes gated repos across all resources.
+- Push options on a gated push: they are bound into the approval hash
+  and shown on the card.
 - A grant dropping the ceiling's gate (D1, sticky union).
 - Parser fail-open on shallow, SHA-256, signed and odd-encoding pushes
   (fixed by S-421, which this ADR depends on).
@@ -273,6 +289,9 @@ A refusal never resolves credentials or opens an upstream connection.
   workflows on an allowed branch that push `main` with the CI token. Only
   forge branch protection defends these.
 - **F5** `argocd_app_sync` deploying an unmerged revision.
+- **F2b** Forge-interpreted push options on an *ungated* ref (for example
+  GitLab `merge_request.merge_when_pipeline_succeeds` targeting `main`):
+  a forge-side merge, like F2.
 - **F6** Fast-forward versus force, a default-branch token, commit
   subjects in the card.
 
@@ -297,7 +316,7 @@ accepts is **silently unenforced** by an old gateway. Order:
    resource can hold the key, so the gate never fires. Live check:
    gateway pods run the PR 1 image.
 3. **PR 2 (CP image), merged only after that check:** key validation
-   (pattern rules, union subset), migration `0078`, dedup, agent message,
+   (pattern rules, union subset), migration `0079`, gated repos in the policy snapshot, dedup, agent message,
    inbox body. During the CP's own rolling update, an old replica answers
    `display` with 400 (`decodeJSON` disallows unknown fields); the gateway
    refuses the push as `confirmation_unavailable`. Fail closed, brief.
@@ -352,7 +371,7 @@ refs/tags/**]`:
 |----|-------|------------|
 | 0 | web: keep ceiling keys on git resource edit | none |
 | 1 | gateway: confirm gate, in-band renderer, `display` | S-421 (#479) |
-| 2 | CP: key validation, `0078`, dedup, agent message, inbox body, docs | PR 1 live |
+| 2 | CP: key validation, `0079`, gated repos in the snapshot, dedup, agent message, inbox body, docs | PR 1 live |
 | 3 | web: confirm-patterns field and preset, card `display` | PR 2 |
 | 4 | drill, runbook, ADR to Accepted | PR 3 |
 
