@@ -2136,3 +2136,5 @@
   - **Accessibility:** focus kept after writes, live announcements, expander `aria-controls`, and a header that wraps at phone widths.
 - **Commands / result:** `npx tsc --noEmit` passes; `npx vitest run --coverage` passes (131 files, 1891 tests, coverage gate met); `npm run build` passes. Narrow layout checked in headless Chromium at 360/390/768 px. Workflow: implement, correctness and UX/accessibility reviews (8 findings, all fixed).
 - **Next:** CI, then Sherlock merges #446 and this PR together and deploys control-plane plus web (the web roll also carries #444, never rolled). Then PR C (runtime: spawn_subagent).
+
+- **14:40 ACDT, Sherlock's #447 nit:** the Other bucket is read-only. The CP keeps stored names it does not know, so "Revoke all" there was a silent no-op. The row now says changes here cannot revoke them, and the test checks those names survive a write elsewhere. tsc, the full vitest run and the build pass.
