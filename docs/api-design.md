@@ -245,6 +245,17 @@ transport failure = offline; deprecated providers are reported inactive without 
 probe). Probes run concurrently, are bound to the request context, and all
 finish before the response is written, so none outlive the request.
 
+
+### AI model list with usage (S-401)
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/ai-models?status=&include=usage` | Platform admin. The AI model registry. With `include=usage`, each model also carries `used_by`: the agents bound to it as `{agent_id, agent_name, squad_id, slot}`, where `slot` is `primary` or `fallback`. `used_by` is always present then, an empty list when no agent binds the model. Without `include` the response shape is unchanged |
+
+The Settings → AI models tab uses it for the "Used by" column and the
+landscape dot sizes. Provider health on that tab is the existing S-180
+probe, `POST /registry/ai-providers/test` with `{provider_id}`.
+
 ---
 
 ## 9. Resource Registry

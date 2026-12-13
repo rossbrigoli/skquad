@@ -269,6 +269,24 @@ classic registry list at `/settings/resources/{type}`; unknown types
 404. The Settings "Resources" tab navigates to the index instead of
 rendering an in-page panel (deep links and breadcrumbs work everywhere).
 
+**One page (UI v3, S-401):** `/settings/resources` shows every type on one
+page, replacing the category cards. The order is Tools, APIs, MCP servers,
+Git repos, SSH hosts, Knowledge bases, Skills, Project workspaces.
+- A sticky in-page index lists each type with its count.
+- Each section has a heading, a one-line hint, and an Add button that opens the
+  type's own form: REST, git or ssh, or the generic registry form.
+- Rows are tables: name, a one-line summary (host and policy ceiling for
+  APIs, git and ssh; upstream for MCP), status, and Edit and Delete.
+- An empty type is one line of text, not a card.
+- Tools merges built-in and registered tools, each with its state and a
+  Configure link to `/settings/resources/tools/{toolId}`.
+- MCP servers have no Add (they are registered through the API). They show
+  how many tools await review and link to the approval page.
+- The old per-type URLs (`/settings/resources/{type}`) redirect to that
+  type's section anchor (`#res-{type}`). `/settings/resources/tools` (the
+  tile grid) and the MCP detail pages remain.
+- Members see the same page read-only.
+
 ### 4.7 Audit (admin / owner)
 - Queryable log: filter by actor, squad, action, time range.
 - Shows who did what (user + agent actions).
@@ -292,7 +310,23 @@ Current implementation (v2 app): the admin **Settings** page carries the
 platform-admin surfaces as tabs:
 
 - **AI Models** — LLM providers and their models (register, deprecate,
-  pricing on models).
+  pricing on models). UI v3 (S-401) lays it out as:
+  - **Model landscape:** one dot per active model. Context window runs
+    across and output price per 1M up, both on log scales. Dot area is the
+    number of agents bound to the model, and colour is the provider. Free
+    models sit on a band under the price axis. Models without a context
+    window or an output price are listed as "Not plotted". Hover or focus a
+    dot for the details.
+  - **Providers:** a table with API family, host, model count, health and
+    latency. Health is the S-180 connection probe
+    (`POST /registry/ai-providers/test` with `provider_id`: the provider's
+    model list with its stored key, no tokens spent). It runs once per
+    active provider when the tab opens, and again on Recheck.
+  - **One model table per provider:** context window bar, input and output
+    price per 1M, supports (Tools, Vision), and "Used by" (agent names,
+    fallback bindings marked). The data comes from
+    `GET /ai-models?include=usage`.
+  - Members keep a read-only provider table with no probe.
 - **Resources** — the registry (skills, tools, APIs, knowledge bases,
   project workspaces).
 - **Access** — **Users & access**: every user appears after their first

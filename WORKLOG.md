@@ -2452,3 +2452,37 @@
   - `npx tsc --noEmit` and `npx vitest run` (137 files, 1949 tests); `app/costs/page.jsdom.test.tsx` is new.
 - **Local check:** `next dev` against the k3s test cluster in dark and light. That cluster's CP predates `include=agents`, so for the screenshot only, the per-agent split was synthesised in Playwright from the real rows.
 - **Next:** S-401 Settings AI models and providers, Resources as one page.
+
+## 2026-12-14 07:30 ACDT — S-401 UI v3 Settings: AI models and Resources (Claude Code)
+
+- **Objective:** Redesign the admin AI models tab (landscape, provider health, one model table per provider) and make Resources one sectioned page.
+- **Files changed:**
+  - Control plane:
+    - `GET /ai-models?include=usage` adds `used_by` (agents bound as primary or fallback) per model; the plain list is unchanged.
+    - Test: `TestAIModelListIncludesUsage`.
+  - Web, AI models tab:
+    - `components/ModelLandscape.tsx` (new): log-log scatter of context window against output price. Dot area is the number of agents bound and colour is the provider (categorical slots in provider order).
+      - Free models sit on a band.
+      - Models at the same point are set side by side.
+      - Labels avoid collisions; the rest show in the hover or focus tooltip.
+    - `components/AIModelTables.tsx` (new):
+      - provider table with API family, host, model count, health and latency;
+      - model table with context bar, input and output per 1M, supports and "Used by".
+    - `lib/useProviderHealth.ts` (new): runs the S-180 probe once per active provider; Recheck runs it again.
+    - `lib/modelLandscape.ts` (new): formatting, log scales, colours and labels.
+    - `app/settings/page.tsx`: the hierarchy list is replaced; members get the read-only provider table.
+  - Web, Resources:
+    - `app/settings/resources/page.tsx`: one page, a sticky index with counts, a section per type with Add, a table of rows with summaries, and one-line empty states.
+    - `lib/resourceSections.ts` (new): the catalog and row summaries.
+    - `[resourceType]` now redirects old per-type URLs to the section anchor.
+    - The unused category-card CSS is removed.
+  - Docs:
+    - `api-design.md`: `include=usage`.
+    - `web-app-ux.md`: the AI models tab and Resources on one page.
+- **Commands:**
+  - `go test ./internal/httpapi`.
+  - `npx tsc --noEmit` and `npx vitest run` (140 files, 1978 tests). New test files: `lib/modelLandscape.test.ts`, `lib/resourceSections.test.ts`, `app/settings/resources/page.jsdom.test.tsx`. The settings page tests were updated for the new markup.
+- **Local check:** `next dev` against the k3s test cluster in dark and light.
+  - The cluster's CP predates `include=usage`, so for the screenshot only, Playwright added sample `used_by` lists.
+  - Provider health is live from that cluster: Halogen is healthy; CNTR Anthropic API and open-ai report "Auth failed" from the probe with their stored keys.
+- **Next:** S-402 audit.
