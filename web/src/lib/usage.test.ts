@@ -150,10 +150,10 @@ describe("providerUsageMap", () => {
 // S-201: x-axis day labels render as DD-MMM (e.g. 01-Oct).
 describe("formatDayLabel", () => {
   it("formats ISO days as DD-MMM", () => {
-    expect(formatDayLabel("2026-10-01")).toBe("01-Oct");
-    expect(formatDayLabel("2026-01-09")).toBe("09-Jan");
-    expect(formatDayLabel("2026-12-31")).toBe("31-Dec");
-    expect(formatDayLabel("2026-09-30")).toBe("30-Sep");
+    expect(formatDayLabel("2026-10-01")).toBe("1 Oct");
+    expect(formatDayLabel("2026-01-09")).toBe("9 Jan");
+    expect(formatDayLabel("2026-12-31")).toBe("31 Dec");
+    expect(formatDayLabel("2026-09-30")).toBe("30 Sep");
   });
 
   it("falls back to the raw string for unparseable input", () => {

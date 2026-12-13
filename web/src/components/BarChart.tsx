@@ -35,8 +35,10 @@ const PAD_TOP = 14;
 const PAD_BOTTOM = 18;
 
 // SeriesList (S-400): every series beside the chart, largest first. Idle
-// series keep their row with a hollow swatch and a dash.
+// series keep their row with a hollow swatch and a dash. S-416: each row
+// also shows its share of the window total (Costs board).
 function SeriesList({ model, formatValue }: { readonly model: ChartModel; readonly formatValue: (n: number) => string }) {
+  const sum = model.all.reduce((acc, entry) => acc + Math.max(0, entry.total), 0);
   return (
     <ol className="chart-series-list" aria-label="Series totals">
       {model.all.map((entry) => (
@@ -49,6 +51,7 @@ function SeriesList({ model, formatValue }: { readonly model: ChartModel; readon
           <span className="chart-series-name" title={entry.name}>
             {entry.name}
           </span>
+          <span className="chart-series-share">{seriesShare(entry.total, sum)}</span>
           <span className="chart-series-total">{entry.total > 0 ? formatValue(entry.total) : "—"}</span>
         </li>
       ))}
@@ -56,23 +59,44 @@ function SeriesList({ model, formatValue }: { readonly model: ChartModel; readon
   );
 }
 
+// seriesShare: "60%", "<1%" for a sliver, "" for an idle series.
+function seriesShare(value: number, total: number): string {
+  if (total <= 0 || value <= 0) return "";
+  const pct = (value / total) * 100;
+  return pct < 0.5 ? "<1%" : `${Math.round(pct)}%`;
+}
+
 export function BarChart({
   model,
   formatValue,
   height = 240,
   legend = "below",
+  listHead,
 }: {
   readonly model: ChartModel;
   readonly formatValue: (n: number) => string;
   readonly height?: number;
   /** "side": list every series beside the chart instead of a legend below it. */
   readonly legend?: "below" | "side";
+  /** S-416: the side list's head row, e.g. "All 7 models" and "30 days". */
+  readonly listHead?: { readonly title: string; readonly note?: string };
 }) {
   if (legend === "side") {
+    // One framed box: the plot, then the list behind a divider (Costs board).
     return (
       <div className="chart-with-list">
-        <BarChart model={{ ...model, legend: [], idle: [] }} formatValue={formatValue} height={height} />
-        <SeriesList model={model} formatValue={formatValue} />
+        <div className="chart-with-list-plot">
+          <BarChart model={{ ...model, legend: [], idle: [] }} formatValue={formatValue} height={height} />
+        </div>
+        <div className="chart-with-list-side">
+          {listHead ? (
+            <div className="chart-series-head">
+              <span>{listHead.title}</span>
+              {listHead.note ? <span>{listHead.note}</span> : null}
+            </div>
+          ) : null}
+          <SeriesList model={model} formatValue={formatValue} />
+        </div>
       </div>
     );
   }
