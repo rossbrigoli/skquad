@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -16,6 +17,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	skquadv1 "github.com/rossbrigoli/skquad/operator/internal/api/v1"
@@ -36,7 +38,7 @@ func newSquadTestEnv(t *testing.T, objects ...client.Object) (client.Client, *Sq
 	}
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithObjects(objects...).
+		WithObjects(append([]client.Object{workspaceExecClusterRole()}, objects...)...).
 		Build()
 	reconciler := &SquadReconciler{
 		Client:                      k8sClient,
@@ -136,36 +138,100 @@ func verifySquadSecretWriterRBAC(t *testing.T, k8sClient client.Client, squad *s
 	}
 }
 
-// verifySquadWorkspaceExecRBAC asserts the namespace-scoped Role that
-// lets the api-server find and exec into agent pods (workspace explorer
-// S-332, restart S-162) inside this squad namespace only.
+// workspaceExecClusterRole is the ClusterRole the chart installs (S-415).
+func workspaceExecClusterRole() *rbacv1.ClusterRole {
+	return &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: apiWorkspaceExecClusterRole}}
+}
+
+// verifySquadWorkspaceExecRBAC asserts the RoleBinding that lets the
+// api-server find and exec into agent pods (workspace explorer S-332,
+// restart S-162) inside this squad namespace only. Since S-415 it refers
+// to the chart's ClusterRole, and no per-namespace Role is stamped.
 func verifySquadWorkspaceExecRBAC(t *testing.T, k8sClient client.Client, squad *skquadv1.Squad) {
 	t.Helper()
-	var role rbacv1.Role
-	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: apiWorkspaceExecRoleName, Namespace: squad.Spec.Namespace}, &role); err != nil {
-		t.Fatal(err)
-	}
-	var podRule, execRule *rbacv1.PolicyRule
-	for i := range role.Rules {
-		switch {
-		case containsString(role.Rules[i].Resources, "pods"):
-			podRule = &role.Rules[i]
-		case containsString(role.Rules[i].Resources, "pods/exec"):
-			execRule = &role.Rules[i]
-		}
-	}
-	if podRule == nil || !containsString(podRule.Verbs, "get") || !containsString(podRule.Verbs, "list") || !containsString(podRule.Verbs, "delete") {
-		t.Fatalf("workspace exec pod rule = %#v, want pods get/list/delete", podRule)
-	}
-	if execRule == nil || !containsString(execRule.Verbs, "create") || !containsString(execRule.Verbs, "get") {
-		t.Fatalf("workspace exec exec rule = %#v, want pods/exec create+get", execRule)
-	}
 	var binding rbacv1.RoleBinding
 	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: apiWorkspaceExecBinding, Namespace: squad.Spec.Namespace}, &binding); err != nil {
 		t.Fatal(err)
 	}
-	if got := binding.Subjects[0]; got.Name != apiServerName || got.Namespace != squad.Namespace {
+	if binding.RoleRef != workspaceExecRoleRef() {
+		t.Fatalf("workspace exec roleRef = %#v, want ClusterRole %s", binding.RoleRef, apiWorkspaceExecClusterRole)
+	}
+	if len(binding.Subjects) != 1 {
+		t.Fatalf("workspace exec subjects = %#v, want exactly the api-server", binding.Subjects)
+	}
+	if got := binding.Subjects[0]; got.Kind != rbacv1.ServiceAccountKind || got.Name != apiServerName || got.Namespace != squad.Namespace {
 		t.Fatalf("workspace exec subject = %#v, want skquad-system/skquad-api-server", got)
+	}
+	var role rbacv1.Role
+	err := k8sClient.Get(context.Background(), client.ObjectKey{Name: apiWorkspaceExecRoleName, Namespace: squad.Spec.Namespace}, &role)
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("per-namespace workspace exec Role present (err=%v), want none", err)
+	}
+}
+
+// S-415: a squad reconciled by an older operator has the per-namespace
+// Role and a binding to it. roleRef is immutable, so the binding is
+// replaced, and the Role is removed, in one reconcile pass.
+func TestSquadReconcilerMigratesWorkspaceExecToClusterRole(t *testing.T) {
+	t.Parallel()
+
+	squad := squadWithEgress(t, "")
+	ns := squad.Spec.Namespace
+	legacyRole := &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: apiWorkspaceExecRoleName, Namespace: ns},
+		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods/exec"}, Verbs: []string{"create", "get"}}},
+	}
+	legacyBinding := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: apiWorkspaceExecBinding, Namespace: ns},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: apiWorkspaceExecRoleName},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: apiServerName, Namespace: squad.Namespace}},
+	}
+	k8sClient, reconciler := newSquadTestEnv(t, squad, legacyRole, legacyBinding)
+	// The fake client lets roleRef change in place; the API server does not.
+	reconciler.Client = interceptor.NewClient(k8sClient.(client.WithWatch), interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if rb, ok := obj.(*rbacv1.RoleBinding); ok {
+				var stored rbacv1.RoleBinding
+				if err := c.Get(ctx, client.ObjectKeyFromObject(rb), &stored); err == nil && stored.RoleRef != rb.RoleRef {
+					return apierrors.NewInvalid(rbacv1.SchemeGroupVersion.WithKind("RoleBinding").GroupKind(), rb.Name, nil)
+				}
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	})
+	reconcileSquadTwice(t, reconciler, squad)
+
+	verifySquadWorkspaceExecRBAC(t, k8sClient, squad)
+}
+
+// S-415: without the chart's ClusterRole the reconcile fails and binds
+// nothing, rather than stamping rights the operator no longer holds.
+func TestSquadReconcilerRequiresWorkspaceExecClusterRole(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := skquadv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	squad := squadWithEgress(t, "")
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(squad).Build()
+	reconciler := &SquadReconciler{Client: k8sClient, Scheme: scheme, APIServerServiceAccountName: apiServerName}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: squad.Name, Namespace: squad.Namespace}}
+	var err error
+	for range 2 { // the first reconcile only adds the finalizer
+		if _, err = reconciler.Reconcile(context.Background(), req); err != nil {
+			break
+		}
+	}
+	if err == nil || !strings.Contains(err.Error(), apiWorkspaceExecClusterRole) {
+		t.Fatalf("reconcile err = %v, want missing ClusterRole %s", err, apiWorkspaceExecClusterRole)
+	}
+	var binding rbacv1.RoleBinding
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: apiWorkspaceExecBinding, Namespace: squad.Spec.Namespace}, &binding); !apierrors.IsNotFound(err) {
+		t.Fatalf("workspace exec binding created without the ClusterRole (err=%v)", err)
 	}
 }
 
@@ -362,7 +428,7 @@ func TestSquadReconcilerGrantedEgressPolicy(t *testing.T) {
 	squad := squadWithEgress(t, `{"mission":"x","egress":{"allow":[`+
 		`{"cidr":"93.184.215.208/29","except":["93.184.215.216/31"],"ports":[443],"description":"git host"},`+
 		`{"cidr":"140.82.112.0/20"}]}}`)
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(squad).Build()
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(squad, workspaceExecClusterRole()).Build()
 	reconciler := &SquadReconciler{Client: k8sClient, Scheme: scheme, APIServerServiceAccountName: apiServerName}
 	reconcileSquadTwice(t, reconciler, squad)
 
@@ -420,7 +486,7 @@ func TestSquadReconcilerRemovesStaleGrantedEgress(t *testing.T) {
 			}},
 		},
 	}
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(squad, stale).Build()
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(squad, stale, workspaceExecClusterRole()).Build()
 	reconciler := &SquadReconciler{Client: k8sClient, Scheme: scheme, APIServerServiceAccountName: apiServerName}
 	reconcileSquadTwice(t, reconciler, squad)
 
@@ -451,7 +517,7 @@ func TestSquadReconcilerInvalidGrantedEgressFailsClosed(t *testing.T) {
 		squad := squadWithEgress(t, model)
 		squad.Name = "squad-egress-bad-" + name
 		squad.Spec.Namespace = "squad-egress-bad-ns"
-		k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(squad).Build()
+		k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(squad, workspaceExecClusterRole()).Build()
 		reconciler := &SquadReconciler{Client: k8sClient, Scheme: scheme, APIServerServiceAccountName: apiServerName}
 		req := ctrl.Request{NamespacedName: types.NamespacedName{Name: squad.Name, Namespace: squad.Namespace}}
 		if _, err := reconciler.Reconcile(context.Background(), req); err == nil {

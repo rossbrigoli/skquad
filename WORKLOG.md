@@ -2706,3 +2706,23 @@ D
   - The sonarjs eslint rules report nothing.
   - `podman build` succeeds for both browser images. node, chrome, crashpad and tini are still root-owned with mode 111.
 - **Next:** S-415 (chart RBAC and `$_`), after Sherlock agrees the RBAC design.
+
+## 2026-12-14 03:03 ACDT — S-415 Sonar: chart RBAC (PR A) and template variable names (Claude Code)
+
+- **What:** the api-server's workspace-exec rights move into a chart ClusterRole `skquad-api-agent-workspace-exec`. Nothing binds it cluster-wide. The operator binds it in each squad namespace, holding only `get` and `bind` on it, scoped by resourceNames. Sherlock approved the design before any code was written.
+- **Operator:** the squad reconciler checks that the ClusterRole exists, then creates RoleBinding `skquad-api-agent-workspace-exec` with a roleRef to the ClusterRole.
+  - roleRef cannot change in place. A binding left by an older operator, which points to the per-namespace Role, is deleted and recreated in the same reconcile pass and logged at Info. An error requeues.
+  - The legacy Role is then deleted.
+  - ClusterRole reads bypass the cache, so the name-scoped `get` is enough.
+- **Chart/image skew:** the operator ClusterRole keeps `pods/exec` and pods get/list/delete in this PR, so the old operator image still works with the new chart.
+  - PR B is a chart-only change that removes them, which clears kubernetes:S6868.
+  - PR B waits until Sherlock confirms on the k3s test cluster that the new operator image is live, that a squad binding refers to the ClusterRole, and that the legacy Role is gone.
+- **Rollback (after the binding has migrated):** an older operator image fails on the immutable roleRef. Recovery: in each squad namespace, `kubectl -n <squad-ns> delete rolebinding skquad-api-agent-workspace-exec`. The old operator then recreates its Role and binding.
+- **kubernetes:S117:** `$_` was renamed in api-server-deployment.yaml and browser-per-agent.yaml. `helm template` output is identical before and after.
+- **Sonar:** the new ClusterRole may itself be flagged as S6868. If it is, it is accepted with the reason "inert until bound per namespace; it is the api-server's actual requirement" (Sherlock agreed).
+- **Docs:** deployment-operator.md (operator RBAC) and security-threat-model.md §5 (the residual risk from the operator's `bind`).
+- **Commands:**
+  - operator `go vet` and `go test ./...` pass.
+  - New tests: the migration test, where the fake client rejects in-place roleRef changes and the test fails without the delete step; and the missing-ClusterRole test.
+  - `helm lint` passes, and the chart check scripts pass.
+  - `gosec -severity high` is clean.

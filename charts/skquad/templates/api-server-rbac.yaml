@@ -103,3 +103,35 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "skquad.apiServerName" . }}
     namespace: {{ .Release.Namespace }}
+---
+# S-415: the api-server's rights inside each squad namespace: find the
+# agent pods by label, exec into them (workspace explorer, S-332) and
+# delete them (Restart Agent, S-162). Nothing binds this cluster-wide. The
+# operator binds it per squad namespace with RoleBinding
+# skquad-api-agent-workspace-exec, holding only get+bind on it by name.
+# Fixed name: the operator binary refers to it by that name.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: skquad-api-agent-workspace-exec
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api-server
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+      - delete
+  - apiGroups:
+      - ""
+    resources:
+      - pods/exec
+    verbs:
+      - create
+      # websocket upgrade (the CP exec client GETs the subresource;
+      # the API server authorizes that as verb get on pods/exec).
+      - get
