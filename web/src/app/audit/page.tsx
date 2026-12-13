@@ -104,11 +104,20 @@ function FilterSelect({
   readonly onChange: (id: string) => void;
   readonly icon?: React.ReactNode;
 }) {
+  // Size the select to the shown value (a native select sizes to its
+  // longest option); the chevron sits in the 18px right padding.
+  const shown = options.find((o) => o.id === value)?.name ?? anyLabel ?? "";
+  const width = `calc(${Math.min(Math.max(shown.length, 3), 22)}ch + 18px)`;
   return (
     <label className="filter-select">
       {icon}
       {label ? <span className="filter-select-label">{label}</span> : null}
-      <select value={value} onChange={(e) => onChange(e.target.value)} aria-label={`${label || "Time range"} filter`}>
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        aria-label={`${label || "Time range"} filter`}
+        style={{ width }}
+      >
         {anyLabel !== undefined ? <option value="">{anyLabel}</option> : null}
         {options.map((o) => (
           <option key={o.id} value={o.id}>
