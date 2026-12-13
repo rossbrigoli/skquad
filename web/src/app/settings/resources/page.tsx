@@ -13,6 +13,7 @@ import { AppShell } from "../../../components/AppShell";
 import { AuthGate } from "../../../components/AuthGate";
 import { DeleteResourceButton } from "../../../components/DeleteResourceButton";
 import { GitResourceModal } from "../../../components/GitResourcePanel";
+import { McpServerModal } from "../../../components/McpServerModal";
 import { ResourceModal } from "../../../components/ResourceRegistryPanel";
 import { RestResourceModal } from "../../../components/RestResourcePanel";
 import { SshResourceModal } from "../../../components/SshResourcePanel";
@@ -289,6 +290,9 @@ function EditorModal({
       return <GitResourceModal resource={resource} onClose={onClose} onSaved={onSaved} />;
     case "ssh":
       return <SshResourceModal resource={resource} onClose={onClose} onSaved={onSaved} />;
+    case "mcp":
+      // Add only: an MCP server is changed on its own page.
+      return <McpServerModal onClose={onClose} onSaved={onSaved} />;
     case "generic":
       return <ResourceModal resourceType={section.key} resource={resource} onClose={onClose} onSaved={onSaved} />;
     default:
