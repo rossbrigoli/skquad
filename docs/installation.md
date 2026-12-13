@@ -106,6 +106,84 @@ tagged `major.minor.build` (e.g. `0.1.299`) — see
 [versioning.md](versioning.md). Override `image.*.repository`/`image.*.tag`
 for private mirrors or `sha-<digest>` pinning.
 
+### Sandboxed agent runtime (optional)
+
+Agent pods run hardened, but they share the node's kernel: a kernel exploit
+from an agent's shell reaches the node. If you want a second boundary, run
+agent pods under a sandboxed container runtime: [gVisor](https://gvisor.dev)
+(a user-space kernel, `runsc`) or [Kata Containers](https://katacontainers.io)
+(a lightweight VM per pod). This is off by default and nothing else in the
+install depends on it.
+
+1. **Install the runtime on the nodes that will run agent pods**, following
+   the project's own containerd guide. Kata needs hardware virtualization
+   (KVM) on those nodes; on cloud VMs that means nested virtualization.
+   gVisor does not.
+2. **Register it with containerd.** On k3s, do not edit `config.toml`
+   (k3s rewrites it): add a template next to it,
+   `/var/lib/rancher/k3s/agent/etc/containerd/config.toml.tmpl` (k3s
+   releases with containerd 2.x read `config-v3.toml.tmpl`), that starts
+   with `{{ template "base" . }}` and appends the runtime. For gVisor on
+   containerd 1.x:
+
+   ```toml
+   {{ template "base" . }}
+
+   [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc]
+     runtime_type = "io.containerd.runsc.v1"
+   ```
+
+   On containerd 2.x the table is
+   `[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc]`.
+   Restart k3s (`k3s` or `k3s-agent`) after. See the k3s docs, "Configuring
+   containerd". Kata's `kata-deploy` sets up containerd and its
+   RuntimeClasses for you; check that it supports your k3s version. On
+   other distributions use the containerd config path they document.
+3. **Create the RuntimeClass.** The `handler` must match the runtime name in
+   the containerd config:
+
+   ```yaml
+   apiVersion: node.k8s.io/v1
+   kind: RuntimeClass
+   metadata:
+     name: gvisor
+   handler: runsc
+   # Count the sandbox's own memory and CPU against quotas and scheduling.
+   # Measure your own; gVisor needs tens of MiB, Kata more (its VM).
+   overhead:
+     podFixed:
+       memory: 64Mi
+       cpu: 50m
+   # Only if the runtime is not on every node:
+   # scheduling:
+   #   nodeSelector:
+   #     sandbox-runtime: gvisor
+   ```
+
+4. **Check it** with a throwaway pod before pointing agents at it:
+
+   ```bash
+   kubectl run rc-test --rm -it --restart=Never --image=busybox \
+     --overrides='{"spec":{"runtimeClassName":"gvisor"}}' -- dmesg
+   ```
+
+   Under gVisor `dmesg` prints gVisor's own boot lines, not the host's.
+5. **Turn it on:** `agent.runtimeClassName: gvisor` in your values
+   (and optionally `browserService.perAgent.runtimeClassName` for per-agent
+   browser pods). Every running agent pod restarts once. See the
+   [chart README](../charts/skquad/README.md#sandboxed-agent-runtime-s-419)
+   for the values and
+   [deployment-operator.md](deployment-operator.md#sandboxed-runtimeclass-s-419)
+   for what behaves differently inside the sandbox.
+
+If the RuntimeClass does not exist, or its `scheduling.nodeSelector`
+matches no node, agent pods cannot start and the ReplicaSet (or pod) shows
+why. Running agents stop at once and do not come back. Idle agents
+(scaled to zero) keep showing Ready (`ScaledToZero`) until they are woken,
+so after turning it on, give one agent a task and check
+`kubectl -n <squad-ns> get pods -l skquad.io/agent-id` reaches `Running`.
+Clearing the value puts agents back on the default runtime.
+
 ## 3. Generic install (any flavor)
 
 ```bash

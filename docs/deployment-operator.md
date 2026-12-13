@@ -157,6 +157,9 @@ When the operator sees an `Agent` CR:
      wake-ups before using the fallback interval.
    - **Probes:** `/healthz`, `/readyz`.
    - **Resources:** requests/limits (configurable).
+   - **RuntimeClass (optional, S-419):** `spec.runtimeClassName` from
+     `SKQUAD_AGENT_RUNTIME_CLASS` (chart `agent.runtimeClassName`),
+     left unset when empty. See §9.1.
 2. **React to the control plane's desired activity signal.**
 3. **Scale-to-zero logic** (ADR-0003):
    - **Scale up (0 → 1):** when the control plane sets `desiredActive: true`
@@ -345,6 +348,77 @@ over an internal-only hostname (e.g. `*.example.internal`).
   the **control plane / message queue** (which enforces access grants).
 - The **control plane** is reachable by squad agents (for API + gateway +
   queue) but squad namespaces cannot reach each other.
+
+### 9.1 Sandboxed RuntimeClass (S-419)
+
+The hardening above does not change one fact: agent pods share the node
+kernel. An admin who installs gVisor or Kata (see
+[installation.md](installation.md#sandboxed-agent-runtime-optional)) can run
+agent pods under it.
+
+- **Config.** The operator reads `SKQUAD_AGENT_RUNTIME_CLASS` once at start.
+  The chart renders it only when `agent.runtimeClassName` is set, so
+  the default install is unchanged. An invalid name (not a DNS-1123
+  subdomain) stops the operator with
+  `invalid agent RuntimeClass setting`, like the other startup errors in
+  `cmd/manager/main.go`; the chart refuses to render one first. Per-agent
+  browser pods (S-375) take `SKQUAD_BROWSER_RUNTIME_CLASS`
+  (`browserService.perAgent.runtimeClassName`) through the browser config,
+  where an invalid name disables per-agent create (fail closed) instead.
+  The two settings are independent.
+- **Reconcile.** The operator sets `runtimeClassName` on the agent pod
+  template, or clears it when unset, on every reconcile. Changing the value
+  rolls every agent Deployment (Recreate: the old pod stops first). The
+  whole pod runs under the class, the `netpol-guard` init container
+  included. Chart-built pods (control plane, gateways, fence canary,
+  embedder) are not affected; the embedder keeps its own `nvidia` class for
+  CUDA.
+- **Skew.** An operator image without S-419 ignores the env var: it reads
+  its config by fixed names. Agent pods keep the default runtime until the
+  new operator runs.
+- **Missing RuntimeClass.** The API server rejects the pods and the
+  agent's ReplicaSet shows `FailedCreate`. Running agents stop at once
+  (Recreate) and do not come back. Idle agents stay Ready with reason
+  `ScaledToZero` (readiness is not checked at zero replicas), so the
+  problem only shows when one is woken. The operator does not look the
+  RuntimeClass up (it has no RBAC for `node.k8s.io`). After turning it on,
+  wake one agent and check its pod reaches `Running`; reading
+  `runtimeClassName` off the Deployment only confirms the template.
+
+Known caveats. Agent pods need none of the features gVisor and Kata
+handle worst: no `hostPath`, `privileged`, host namespaces, sysctls,
+devices or extra capabilities, on the agent container or on `netpol-guard`.
+Check these before turning it on:
+
+- **netpol-guard still works the same way.** NetworkPolicy is enforced on
+  the host side of the pod's interface, so the guard's canary probe sees
+  the same blocked/reached result. Under Kata the VM boot adds to pod start,
+  before the guard's `maxWaitSeconds` window begins.
+- **Workspace PVC and node placement.** An agent whose workspace PVC is
+  bound to one node (k3s `local-path`) always starts on that node, so that
+  node needs the runtime. Without it the pod fails to start (no runtime
+  handler), or stays Pending if the RuntimeClass `scheduling.nodeSelector`
+  excludes the node. Install the runtime on every node that holds
+  workspaces.
+- **Quota.** The RuntimeClass `overhead` counts against the squad
+  ResourceQuota (`limits.memory`, `limits.cpu`), so fewer agents fit per
+  squad.
+- **gVisor: syscalls and I/O.** gVisor implements most of Linux, but not
+  all of it. What an agent's `exec` tool runs is open-ended: test the
+  toolchains your agents use (the `full` flavor's node/go builds, git over
+  the workspace PVC). Filesystem-heavy work (clones, package installs) is
+  slower, `io_uring` is off by default, and some `/proc` and `/sys` entries
+  are absent. Process groups and `killpg`, which the `process` tool uses,
+  work.
+- **Kata: start time and memory.** Every agent pod is a VM: scale from zero
+  takes longer and each pod uses more memory. Volumes go through
+  virtio-fs.
+- **Secret updates.** Credential and virtual-key Secrets are mounted as
+  volumes. Check that a rotated Secret still reaches a running agent under
+  your runtime before relying on in-place rotation.
+- **Browser pods.** Chromium under gVisor costs noticeably more CPU and
+  memory; size `browserService.perAgent.resources` and the browser quota
+  for it.
 
 ---
 

@@ -292,6 +292,49 @@ pods.
   keys `brave-api-key` and/or `perplexity-api-key`. The default provider
   (duckduckgo) needs no key, so both refs are `optional: true`.
 
+### Sandboxed agent runtime (S-419)
+
+Agent pods are hardened (non-root, all capabilities dropped,
+`RuntimeDefault` seccomp, no ServiceAccount token) but share the node
+kernel. To put a second boundary around them, install gVisor or Kata on the
+nodes with a RuntimeClass (see
+[`docs/installation.md`](../../docs/installation.md#sandboxed-agent-runtime-optional)),
+then name it here:
+
+| Value | Default | Effect |
+| --- | --- | --- |
+| `agent.runtimeClassName` | `""` | RuntimeClass for every agent pod, netpol-guard init container included. Rendered as `SKQUAD_AGENT_RUNTIME_CLASS` on the operator only when set. |
+| `browserService.perAgent.runtimeClassName` | `""` | RuntimeClass for per-agent browser pods (S-375), rendered as `SKQUAD_BROWSER_RUNTIME_CLASS` with per-agent mode on. Independent of the agent setting. |
+
+- Empty (the default) changes nothing: the rendered manifests are the same
+  as before the setting existed, and agent pods keep the node's default
+  runtime.
+- The name must be a DNS-1123 subdomain (lowercase letters, digits, `-` and
+  `.`); anything else fails the render. The operator checks it again at
+  start: an invalid agent value stops the operator with a clear error, and
+  an invalid browser value disables per-agent browser create, like any
+  other bad browser setting.
+- The RuntimeClass must exist before you set the value. If it does not, the
+  API server rejects every new agent pod and the agent's ReplicaSet shows a
+  `FailedCreate` event. Running agents stop at once (the agent Deployment
+  uses Recreate) and do not come back. Idle agents (scaled to zero) keep
+  showing Ready with reason `ScaledToZero` until they are woken, and only
+  then fail to start, so a Ready agent list does not prove the class works.
+- Setting, changing or clearing the value restarts every running agent pod
+  (the pod template changes), and clearing it puts agents back on the
+  default runtime.
+- The chart reaches the cluster before new images. An operator image
+  without S-419 ignores `SKQUAD_AGENT_RUNTIME_CLASS`, so agent pods keep the
+  default runtime until the new operator runs. After the operator rolls,
+  `kubectl -n <squad-ns> get deploy -l skquad.io/agent-id -o jsonpath='{..runtimeClassName}'`
+  confirms the template only. To confirm pods actually start, wake one agent
+  (give it a task) and check that
+  `kubectl -n <squad-ns> get pods -l skquad.io/agent-id` reaches `Running`
+  and that `kubectl -n <squad-ns> get events --field-selector reason=FailedCreate`
+  is empty.
+- Known limits under gVisor and Kata are listed in
+  [`docs/deployment-operator.md`](../../docs/deployment-operator.md#sandboxed-runtimeclass-s-419).
+
 `web.apiBaseUrl` configures `NEXT_PUBLIC_SKQUAD_API_BASE_URL` for browser API
 calls. The default `/api/v1` matches the chart ingress routing where `/api`
 goes to the API server and `/` goes to the web app.

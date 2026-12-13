@@ -183,6 +183,21 @@ agent:
   # so only pods injected by this chart get the feature.
   taskSubagentEnabled: "true"
 
+  # S-419 (plan item 2.6): sandboxed container runtime for AGENT pods. Agent
+  # pods are hardened (non-root, no capabilities, RuntimeDefault seccomp, no
+  # SA token) but share the node kernel, so a kernel exploit from an agent's
+  # exec tool reaches the node. Set runtimeClassName to a RuntimeClass the
+  # cluster admin installed (gVisor "runsc", or Kata) and the operator runs
+  # every agent pod, including its netpol-guard init container, under it.
+  # Install the runtime and the RuntimeClass first (docs/installation.md,
+  # "Sandboxed agent runtime"); a missing RuntimeClass leaves agent pods
+  # uncreatable. Changing it restarts every running agent pod. Must be a
+  # DNS-1123 subdomain (the render fails otherwise). "" = the node default,
+  # as before. Needs an operator image with S-419; an older operator ignores
+  # it. Per-agent browser pods have their own setting:
+  # browserService.perAgent.runtimeClassName.
+  runtimeClassName: ""
+
 # TG-9 slice B: netpol startup-race mitigation for AGENT pods.
 # TG-9 drill finding 1 (CRITICAL, 2026-10-07): freshly-scheduled pods in
 # squad namespaces have a ~1-3s window where NetworkPolicies are not yet
@@ -955,6 +970,12 @@ browserService:
       value: -1
     nodeSelector: {}
     tolerations: []
+    # Optional RuntimeClass (gVisor or Kata) for per-agent browser pods,
+    # separate from agent.runtimeClassName: Chromium under gVisor
+    # costs more CPU and memory, so an admin may sandbox one and not the
+    # other. "" = the node default. Must be a DNS-1123 subdomain (the
+    # render fails otherwise; an invalid value reaching the operator
+    # disables per-agent create).
     runtimeClassName: ""
     # K: the HMAC key the operator and gateway derive each pod's token from
     # (§4). A pre-created Secret, at least 32 bytes (`openssl rand -hex 32`),

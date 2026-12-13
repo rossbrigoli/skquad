@@ -325,7 +325,7 @@ layers above stay. What changes with the flag on:
   - **Not a kernel boundary.** Pods share the node kernel, and Chromium
     still runs without its sandbox until step 3, the sandbox (§5). A kernel
     exploit from a renderer reaches the node. `perAgent.runtimeClassName`
-    (gVisor or Kata) is optional hardening.
+    (gVisor or Kata) is optional hardening (T16).
   - Direct public 80/443 egress from the pod is unchanged (§5, first
     bullet).
   - **Flag off (the default):** one shared pod serves every agent, and
@@ -512,6 +512,36 @@ layers above stay. What changes with the flag on:
   `knowledge-bases`, `project-workspaces`) keep a free-form `auth_ref`; the
   CP does not resolve it for any gateway call.
 
+### T16. Agent pod escape through the shared node kernel
+- **Threat:** an agent's `exec` tool runs arbitrary code by design. Code
+  that exploits a Linux kernel bug escapes the container and reaches the
+  node: other squads' agent pods on it, their mounted credentials and
+  workspace volumes, and the kubelet's credentials.
+- **Status:** **partly mitigated.** The pod hardening is always on; the
+  sandboxed runtime is optional and off by default (S-419, plan item 2.6).
+- **Mitigations:**
+  - Agent pods run non-root with no privilege escalation, every
+    capability dropped, the `RuntimeDefault` seccomp profile, no
+    ServiceAccount token, and no host namespaces, `hostPath`, devices or
+    sysctls. This removes many kernel attack paths but not the kernel
+    itself.
+  - **Optional sandboxed runtime.** `agent.runtimeClassName` runs
+    every agent pod under a RuntimeClass the admin installed: gVisor puts
+    a user-space kernel between the agent and the host kernel, Kata a VM.
+    `browserService.perAgent.runtimeClassName` does the same for
+    per-agent browser pods (T12). The chart rejects an invalid name, and
+    the operator refuses to start with one, so a typo cannot silently
+    leave agents unsandboxed. See
+    [deployment-operator.md](deployment-operator.md#sandboxed-runtimeclass-s-419)
+    for its caveats.
+- **Residual:**
+  - With the setting off (the default), the node kernel is the boundary.
+  - The setting only takes effect once an operator image with S-419 runs;
+    an older operator ignores it (the chart syncs before images).
+    Confirm `runtimeClassName` on the agent Deployments after rollout.
+  - gVisor and Kata have their own bugs: they raise the cost of an escape,
+    they do not rule it out. Kata also depends on hardware virtualization.
+
 ---
 
 ## 4. Defense in Depth
@@ -522,7 +552,7 @@ layers above stay. What changes with the flag on:
 | **Identity** | OIDC (users), owner-created agent identities, virtual keys. |
 | **Authorization** | Two-layer RBAC (user + agent), access grants, deny-by-default, risk tiers + pre-effect grant-change linting (T13), confirmation gates / standing grants. |
 | **Data** | Scoped credentials, no raw secrets in DB, RLS (optional). |
-| **Runtime** | Plugin sandboxing, tool allow-lists, least privilege. |
+| **Runtime** | Plugin sandboxing, tool allow-lists, least privilege, hardened agent pods; optional gVisor/Kata RuntimeClass for agent and per-agent browser pods (T16). |
 | **Accountability** | Append-only audit, metering, alerts. |
 | **Resilience** | Quotas, rate limits, scale-to-zero, backpressure. |
 
@@ -697,6 +727,11 @@ layers above stay. What changes with the flag on:
 
   `bind` must stay `resourceNames`-scoped: unscoped `bind` on clusterroles
   would let the operator grant cluster-admin.
+- **Shared node kernel (agent pods).** By default agent pods share the node
+  kernel, so a kernel exploit from an agent's `exec` tool reaches the node
+  and every pod on it. **Mitigation:** pod hardening (always on) and, where
+  the nodes support it, `agent.runtimeClassName` with gVisor or Kata
+  (S-419, off by default; T16).
 - **Compromised control plane** — if the API server is compromised, enforcement
   is bypassed. **Mitigation:** harden the control plane, least-privilege DB
   roles, audit, and (later) external secrets manager + mTLS.
