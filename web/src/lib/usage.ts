@@ -245,7 +245,3 @@ export function costBySquad(usage: DashboardUsagePayload | null | undefined): Ma
   return totalCostMap(usage?.by_squad);
 }
 
-// costByAgent maps agent_id → total cost over the usage window (30 days).
-export function costByAgent(usage: DashboardUsagePayload | null | undefined): Map<string, number> {
-  return totalCostMap(usage?.by_agent);
-}

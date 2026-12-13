@@ -4013,7 +4013,7 @@ a.agent-pill:hover {
 .chart-swatch {
   width: 10px;
   height: 10px;
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   display: inline-block;
 }
 
@@ -4053,7 +4053,7 @@ a.agent-pill:hover {
   align-items: center;
   gap: 8px;
   padding: 4px 6px;
-  border-radius: var(--radius-sm, 4px);
+  border-radius: var(--radius-sm);
 }
 
 .chart-series-list li:hover {
@@ -5840,7 +5840,7 @@ a.agent-pill:hover {
 
 .heatmap-cell {
   height: 34px;
-  border-radius: var(--radius-sm, 4px);
+  border-radius: var(--radius-sm);
   text-align: center;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -5884,7 +5884,7 @@ a.agent-pill:hover {
 .heatmap-swatch {
   width: 18px;
   height: 10px;
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
 }
 
 /* S-400: admin Budget tab. Platform limits and a user table share one
@@ -5992,7 +5992,7 @@ a.agent-pill:hover {
 .budget-spend-bar {
   display: block;
   height: 4px;
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   background: var(--surface-sunken);
   overflow: hidden;
 }
@@ -6000,7 +6000,7 @@ a.agent-pill:hover {
 .budget-spend-bar > span {
   display: block;
   height: 100%;
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   background: var(--ink-muted);
 }
 
