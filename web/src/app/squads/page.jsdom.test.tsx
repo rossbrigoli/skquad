@@ -1,8 +1,8 @@
 // S-189: jsdom behaviour tests for the Squads list page. Covers the
-// admin vs member data paths (/squads?all=true + /users vs /squads),
-// owner labels, empty/error states, and the New-squad modal flow
-// (disabled submit, trimmed payload, API error surfacing, refresh on
-// success).
+// admin vs member data paths (/squads?all=true vs /squads), the S-397
+// squad cards (owner, mission, agent count and status dots, month-to-date
+// cost), empty/error states, and the New-squad modal flow (disabled
+// submit, trimmed payload, API error surfacing, refresh on success).
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,7 +10,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const env = vi.hoisted(() => ({
   user: null as null | { id: string; name?: string; role?: string },
   squads: [] as unknown[] | null,
-  users: [] as unknown[] | null,
+  dashboard: null as unknown,
+  usage: null as unknown,
   error: "",
   apiPost: vi.fn(),
   apiPaths: [] as string[],
@@ -18,8 +19,10 @@ const env = vi.hoisted(() => ({
 }));
 
 vi.mock("next/link", () => ({
-  default: ({ href, children }: { href: string; children: React.ReactNode }) => (
-    <a href={href}>{children}</a>
+  default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
+    <a href={href} {...rest}>
+      {children}
+    </a>
   ),
 }));
 
@@ -52,7 +55,8 @@ vi.mock("../../lib/useApi", () => ({
     env.apiPaths.push(path);
     let data: unknown = null;
     if (path === "/squads" || path === "/squads?all=true") data = env.squads;
-    if (path === "/users") data = env.users;
+    if (path === "/dashboard") data = env.dashboard;
+    if (path.startsWith("/dashboard/usage")) data = env.usage;
     return { data, loading: false, error: env.error, refresh: env.refresh };
   },
 }));
@@ -62,7 +66,8 @@ import SquadsPage from "./page";
 beforeEach(() => {
   env.user = { id: "u1", name: "Ross" };
   env.squads = [];
-  env.users = [];
+  env.dashboard = null;
+  env.usage = null;
   env.error = "";
   env.apiPost = vi.fn().mockResolvedValue({ id: "sq9" });
   env.apiPaths = [];
@@ -70,44 +75,74 @@ beforeEach(() => {
 });
 
 describe("SquadsPage list states", () => {
-  it("member path fetches /squads and renders rows with mission + namespace", () => {
+  it("member path fetches /squads and renders cards with mission, owner and agents (S-397)", () => {
     env.squads = [
-      { id: "sq1", name: "Alpha", mission: "ship it", namespace: "squad-alpha" },
-      { id: "sq2", name: "Beta" },
+      { id: "sq2", name: "Beta", owner_id: "u7" },
+      { id: "sq1", name: "Alpha", mission: "ship it", namespace: "squad-alpha", owner_id: "u1" },
     ];
+    env.dashboard = {
+      squads: [
+        {
+          id: "sq1",
+          name: "Alpha",
+          owner_name: "Ross",
+          agents: [
+            { id: "a1", squad_id: "sq1", name: "coder", status: "busy" },
+            { id: "a2", squad_id: "sq1", name: "tester", status: "idle" },
+            { id: "a3", squad_id: "sq1", name: "broken", status: "error" },
+          ],
+        },
+        { id: "sq2", name: "Beta", owner_name: "Ada", agents: [] },
+      ],
+    };
+    env.usage = {
+      currency: "USD",
+      mtd_start: "2026-12-01",
+      days: ["2026-11-30", "2026-12-01"],
+      by_squad: [
+        {
+          id: "sq1",
+          name: "Alpha",
+          points: [
+            { day: "2026-11-30", tokens: 1, cost: 9 },
+            { day: "2026-12-01", tokens: 1, cost: 1.5 },
+          ],
+        },
+      ],
+      by_agent: [],
+      providers: [],
+    };
     render(<SquadsPage />);
     expect(env.apiPaths).toContain("/squads");
     expect(env.apiPaths).not.toContain("/squads?all=true");
-    const alpha = screen.getByRole("link", { name: /Alpha/ });
-    expect(alpha).toHaveAttribute("href", "/squads/sq1");
+    const cards = screen.getAllByRole("link");
+    // Alphabetical.
+    expect(cards.map((c) => c.getAttribute("href"))).toEqual(["/squads/sq1", "/squads/sq2"]);
+    const alpha = cards[0];
+    expect(alpha).toHaveClass("squad-card");
     expect(alpha.textContent).toContain("ship it");
-    expect(screen.getByRole("link", { name: /Beta/ }).textContent).toContain("no mission set");
-    expect(screen.getByText("squad-alpha")).toBeInTheDocument();
+    expect(alpha.textContent).toContain("Owned by you");
+    expect(alpha.querySelector(".squad-card-count")).toHaveTextContent("3 agents");
+    expect(alpha.querySelector(".squad-card-dots")).toHaveAttribute("aria-label", "1 running, 1 idle, 1 in error");
+    // Only December counts towards the month-to-date cost.
+    expect(alpha.querySelector(".squad-card-cost")).toHaveTextContent("Cost, DecUSD 1.50");
+    // The namespace is no longer shown.
+    expect(alpha.textContent).not.toContain("squad-alpha");
+    const beta = cards[1];
+    expect(beta.textContent).toContain("No mission set");
+    expect(beta.textContent).toContain("Owned by Ada");
+    expect(beta.querySelector(".squad-card-count")).toHaveTextContent("0 agents");
+    expect(beta.querySelector(".squad-card-dots")).toBeNull();
+    expect(beta.querySelector(".squad-card-cost")).toHaveTextContent("USD 0.00");
   });
 
-  it("admin path fetches /squads?all=true and labels owners", () => {
+  it("admin path fetches /squads?all=true", () => {
     env.user = { id: "u1", name: "Ross", role: "platform_admin" };
-    env.squads = [
-      { id: "sq1", name: "Alpha", owner_id: "u2" },
-      { id: "sq2", name: "Beta", owner_id: "u1" },
-      { id: "sq3", name: "Gamma", owner_id: "u3" },
-      { id: "sq4", name: "Delta", owner_id: "u9" },
-    ];
-    env.users = [
-      { id: "u2", name: "Ada" },
-      { id: "u1", name: "Ross" },
-      { id: "u3", email: "bob@example.com" },
-    ];
+    env.squads = [{ id: "sq1", name: "Alpha", owner_id: "u2" }];
+    env.dashboard = { squads: [{ id: "sq1", name: "Alpha", owner_name: "Ada", agents: [] }] };
     render(<SquadsPage />);
     expect(env.apiPaths).toContain("/squads?all=true");
-    expect(env.apiPaths).toContain("/users");
-    expect(screen.getByRole("link", { name: /Alpha/ }).textContent).toContain("Ada");
-    // Own squads are labelled "me" rather than by name.
-    expect(screen.getByRole("link", { name: /Beta/ }).textContent).toContain("me");
-    // Owner without a name falls back to the email prefix.
-    expect(screen.getByRole("link", { name: /Gamma/ }).textContent).toContain("bob");
-    // Unknown owner falls back to the raw id.
-    expect(screen.getByRole("link", { name: /Delta/ }).textContent).toContain("u9");
+    expect(screen.getByRole("link", { name: /Alpha/ }).textContent).toContain("Owned by Ada");
   });
 
   it("shows the empty state when there are no squads", async () => {
@@ -201,12 +236,13 @@ describe("SquadsPage create modal", () => {
 });
 
 describe("SquadsPage fallback paths", () => {
-  it("admin with no user directory still lists squads by owner id", () => {
-    env.user = { id: "u1", role: "platform_admin" };
+  it("cards render before the dashboard and usage arrive", () => {
     env.squads = [{ id: "sq1", name: "Alpha", owner_id: "u2" }];
-    env.users = null;
     render(<SquadsPage />);
-    expect(screen.getByRole("link", { name: /Alpha/ }).textContent).toContain("u2");
+    const card = screen.getByRole("link", { name: /Alpha/ });
+    expect(card.textContent).toContain("Owned by another user");
+    expect(card.querySelector(".squad-card-count")).toHaveTextContent("0 agents");
+    expect(card.querySelector(".squad-card-cost")).toBeNull();
   });
 
   it("null squads payload renders the empty state", () => {

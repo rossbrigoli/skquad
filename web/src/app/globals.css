@@ -409,80 +409,11 @@ button {
   font-weight: 700;
 }
 
-/* S-119 expandable menu groups (Squads / Agents) */
-.nav-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.nav-group-parent {
-  padding-right: var(--space-2);
-}
-
-.nav-group-link {
-  flex: 1;
-  color: inherit;
-  text-decoration: none;
-  font: inherit;
-  text-align: left;
-}
-
-button.nav-group-parent {
-  width: 100%;
-}
-
-.nav-group-chevron {
-  background: none;
-  border: none;
-  color: inherit;
-  cursor: pointer;
-  padding: 0 var(--space-1);
-  /* S-201: the expand/collapse triangle was too small to read at 13px. */
-  font-size: var(--text-lg);
-  line-height: 1;
-}
-
-.nav-sub {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding-left: var(--space-4);
-}
-
-.nav-subitem {
-  font-size: var(--text-sm);
-  padding: var(--space-1) var(--space-3);
-}
-
-.nav-subgroup {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.nav-subgroup-label {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: var(--text-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--ink-faint);
-  padding: var(--space-2) var(--space-3) 0;
-}
-
 /* S-172: icon + label inside the squad section tab bar. */
 .squad-tab-inner {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-}
-
-.nav-sub-empty {
-  font-size: var(--text-sm);
-  color: var(--ink-faint);
-  padding: var(--space-1) var(--space-3);
 }
 
 .rail-footer {
@@ -4207,28 +4138,27 @@ button.squad-tab.active {
   transform: translateX(18px);
 }
 
-/* S-211: agent tiles on the squad Overview screen. Robot icon left,
-   name + role, status chip. Running agents pulse a soft blue halo;
-   failed/error agents get a static red outline. */
-/* S-301: agent cards shrunk 20% (280px → 224px min column). Height
-   follows the tile's 4:3 aspect-ratio, so the whole card scales. */
-.agent-tile-grid {
+/* S-397 (UI v3): one card grid for agents and squads. 348px columns fit
+   typical agent names on one line and flow to as many per row as the
+   width allows. */
+.agent-tile-grid,
+.squad-card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(224px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(348px, 100%), 1fr));
   gap: var(--space-3);
 }
 
-/* S-301: provider ("AI Prover") tiles keep the pre-S-301 grid — the
-   shrink applies to agent cards only, so providers got their own grid
-   class instead of sharing .agent-tile-grid. */
+/* S-301: provider tiles keep their own grid. */
 .provider-tile-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: var(--space-3);
 }
 
+/* Shared card shell: agent, provider and squad cards. */
 .agent-tile,
-.provider-tile {
+.provider-tile,
+.squad-card {
   display: flex;
   align-items: center;
   gap: var(--space-3);
@@ -4238,17 +4168,22 @@ button.squad-tab.active {
   border-radius: var(--radius-lg);
   text-decoration: none;
   color: inherit;
-  transition:
-    border-color var(--motion-fast) var(--ease-out),
-    background var(--motion-fast) var(--ease-out);
+  transition: border-color var(--motion-fast) var(--ease-out);
 }
 
 .agent-tile:hover,
-.provider-tile:hover {
+.provider-tile:hover,
+.squad-card:hover {
   border-color: var(--ink-faint);
-  background: var(--surface-sunken);
 }
 
+.agent-tile:focus-visible,
+.squad-card:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Provider tile parts (S-230/S-301); agent cards override below. */
 .agent-tile-icon {
   display: flex;
   align-items: center;
@@ -4286,123 +4221,396 @@ button.squad-tab.active {
   align-self: flex-start;
 }
 
-/* Running: pulsating blue halo around the tile outline (2s loop). */
-@keyframes agent-tile-halo {
-  0% {
-    border-color: var(--status-running);
-    box-shadow: 0 0 0 0 rgba(25, 113, 194, 0.45);
-  }
-  70% {
-    border-color: var(--status-running);
-    box-shadow: 0 0 0 6px rgba(25, 113, 194, 0);
-  }
-  100% {
-    border-color: var(--status-running);
-    box-shadow: 0 0 0 0 rgba(25, 113, 194, 0);
-  }
-}
-
-.agent-tile--running {
-  border-color: var(--status-running);
-  animation: agent-tile-halo 2s ease-out infinite;
-}
-
-.agent-tile--running .agent-tile-icon {
-  color: var(--status-running);
-}
-
-/* Failed: static red outline. */
-.agent-tile--failed {
-  border-color: var(--status-error);
-  box-shadow: inset 0 0 0 1px var(--status-error);
-}
-
-.agent-tile--failed .agent-tile-icon {
-  color: var(--status-error);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .agent-tile--running {
-    animation: none;
-    box-shadow: 0 0 0 2px var(--status-running-bg);
-  }
-}
-
-/* S-230: cost line on agent tiles (rolling cost on the dashboard). */
 .agent-tile-cost {
   font-size: var(--text-sm);
   color: var(--ink-muted);
   overflow-wrap: anywhere;
 }
 
-/* S-242: bigger, taller reusable agent tiles (~4:3, almost square).
-   Applies to .agent-tile only — provider tiles keep their own shape.
-   S-301: cards are 20% smaller (see .agent-tile-grid); padding and
-   gap are tightened one step so the content fits the smaller box. */
+/* S-397 agent card: head (avatar, name and role, status), what it is
+   doing, then a footer with model, cost and activity. */
 .agent-tile {
   flex-direction: column;
   align-items: stretch;
-  aspect-ratio: 4 / 3;
-  padding: var(--space-3);
-  gap: var(--space-1);
+  gap: var(--space-3);
+  padding: var(--space-4);
 }
 
-/* Icon top-left, status chip top-right; the text stack fills the rest. */
+.agent-tile--failed {
+  border-color: var(--status-error);
+}
+
 .agent-tile-head {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
-/* S-301: robot icon ~15% bigger (52px → 60px box; glyph 28 → 32). */
-.agent-tile .agent-tile-icon {
-  width: 60px;
-  height: 60px;
-}
-
-/* S-242: model + task lines — single line, never wrap, ellipsize.
-   S-301: dropped one type size (sm → xs) to fit the smaller card, and
-   each line now leads with a bold field label (see .agent-tile-label). */
-.agent-tile-model,
-.agent-tile-task {
-  display: block;
-  font-size: var(--text-xs);
-  line-height: 1.4;
-  color: var(--ink-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  align-items: center;
+  gap: var(--space-3);
   min-width: 0;
 }
 
+.agent-tile-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md);
+  background: var(--selected);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.agent-tile--running .agent-tile-avatar {
+  background: var(--status-running-bg);
+  color: var(--status-running);
+}
+
+.agent-tile--failed .agent-tile-avatar {
+  background: var(--status-error-bg);
+  color: var(--status-error);
+}
+
+.agent-tile-id {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.agent-tile .agent-tile-name,
+.agent-tile .agent-tile-role {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
+}
+
+.agent-tile .agent-tile-role {
+  font-size: var(--text-xs);
+}
+
+.agent-tile .agent-tile-status {
+  align-self: center;
+}
+
+.agent-tile-now {
+  display: block;
+  min-height: calc(2 * 1.45em);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  color: var(--ink-muted);
+}
+
 .agent-tile-task {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.agent-tile-quiet {
   color: var(--ink-faint);
 }
 
-/* S-301: inline field labels ("Model:", "Task:", "Cost:") rendered
-   before the value on the model/task/cost lines. The label never
-   truncates — the value ellipsizes at the line end instead. */
-.agent-tile-label {
-  font-weight: 700;
-  color: var(--ink-muted);
-  letter-spacing: 0.02em;
-  margin-right: 4px;
+.agent-tile-foot {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+  min-width: 0;
 }
 
-/* S-301: role line only inside agent tiles — provider tiles keep the
-   base text-sm role styling. */
-.agent-tile .agent-tile-role {
-  font-size: var(--text-xs);
-  line-height: 1.4;
-}
-
-/* S-230: cost line on agent tiles (rolling cost on the dashboard).
-   S-301: xs type inside agent tiles only — provider tiles keep the
-   base text-sm cost line. */
+.agent-tile-model,
 .agent-tile .agent-tile-cost {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
   font-size: var(--text-xs);
-  line-height: 1.4;
+  color: var(--ink);
+}
+
+.agent-tile-model {
+  flex: 0 1 auto;
+}
+
+.agent-tile .agent-tile-cost {
+  flex: none;
+}
+
+.agent-tile-model .agent-tile-value {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-tile-label {
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+
+.agent-tile-spark {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 22px;
+  margin-left: auto;
+  flex: none;
+}
+
+.agent-tile-spark-bar {
+  width: 4px;
+  border-radius: 1px;
+  background: var(--ink-faint);
+  opacity: 0.6;
+}
+
+.agent-tile-spark-bar.is-quiet {
+  background: var(--line-strong);
+  opacity: 1;
+}
+
+.agent-tile--running .agent-tile-spark-bar:not(.is-quiet) {
+  background: var(--status-running);
+  opacity: 0.75;
+}
+
+/* S-397 squad card: team mark, name and owner, mission, then agent count,
+   status dots and month-to-date cost. */
+.squad-card {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-4);
+  padding: var(--space-5);
+}
+
+.squad-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.squad-card-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-lg);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.squad-card-id {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.squad-card-name {
+  font-size: var(--text-lg);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.squad-card-owner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+
+.squad-card-owner-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--selected);
+  color: var(--ink);
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.squad-card-mission {
+  margin: 0;
+  min-height: calc(3 * 1.55em);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  color: var(--ink-muted);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.squad-card-mission.is-empty {
+  color: var(--ink-faint);
+}
+
+.squad-card-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+  font-size: var(--text-xs);
+}
+
+.squad-card-count {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--ink-muted);
+}
+
+.squad-card-count .mono {
+  font-size: var(--text-md);
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.squad-card-dots {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  max-width: 120px;
+}
+
+.squad-card-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-idle);
+  opacity: 0.6;
+}
+
+.squad-card-dot.is-running {
+  background: var(--status-running);
+  opacity: 1;
+}
+
+.squad-card-dot.is-error {
+  background: var(--status-error);
+  opacity: 1;
+}
+
+.squad-card-cost {
+  margin-left: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  color: var(--ink);
+}
+
+.squad-card-cost .agent-tile-label {
+  font-size: 11px;
+}
+
+/* S-397: visually hidden but announced (labels for icon-only fields). */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* S-397 Agents directory: toolbar and squad group headings. */
+.directory-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-5);
+}
+
+.directory-search {
+  position: relative;
+  flex: 0 1 300px;
+  min-width: 200px;
+}
+
+.directory-search svg {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--ink-faint);
+  pointer-events: none;
+}
+
+.directory-search input {
+  width: 100%;
+  padding-left: 32px;
+}
+
+.directory-toolbar .segmented-btn .mono {
+  margin-left: 6px;
+  font-weight: 400;
+  color: var(--ink-muted);
+}
+
+.directory-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-bottom: var(--space-6);
+}
+
+.directory-group-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.directory-group-head h2 {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.directory-group-head h2 a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.directory-group-head h2 a:hover {
+  color: var(--accent-text);
+}
+
+.directory-group-meta {
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+
+.page-count {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
 }
 
 /* S-301: AI provider tiles. Same anatomy as the agent tiles above
