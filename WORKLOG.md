@@ -2552,3 +2552,12 @@
   - Test: `components/AboutBanner.jsdom.test.tsx`.
 - **Local check:** `next dev` at 2x DPR. One request per theme (`skquad-dark-680.webp` 15.7 KB, `skquad-light-680.webp` 23.5 KB), no `_next/image` request for the banner; dark and light look as before.
 - **Next:** S-404, the 0.2.x version bump (after the stack merges).
+
+## 2026-12-14 13:20 ACDT — S-404 Release: platform version 0.2.x (Claude Code)
+
+- **Objective:** Ross asked for the platform version to move to 0.2.x once the UI v3 changes are done, keeping the build numbers as they are.
+- **Files changed:**
+  - `version.json`: `minor` 1 → 2. `buildBase` and `runBase` are unchanged, so the build keeps counting (`build = 99 + run - 148`). Images run 560, for example, would publish 0.2.511. The comment records why.
+  - `docs/versioning.md`: the current baseline, a note on the 0.1 → 0.2 bump, and the two ways to bump (keep or restart the counter).
+- **Commands:** `python3 -m unittest discover -s .github/actions/skquad-version -p 'test_*.py'`, and `compute_version.py --run-number 560` → `0.2.511`.
+- **Order:** stacked last, after S-401 to S-403, so the first 0.2 release contains the whole UI v3 redesign.
