@@ -107,6 +107,10 @@ pods.
   `SKQUAD_AGENT_BUILTIN_TOOLS_ENABLED` and injected into every agent pod.
   Set `"false"` to disable exec/web_fetch/web_search fleet-wide regardless of
   control-plane config (runtime treats `false`/`0`/`no` as disabled).
+  Since S-390 (ADR-0023) `"false"` also removes `spawn_subagent`: the runtime
+  then skips the `/agents/me/tools` fetch, so it has no per-agent Subagents
+  grant to read and fails closed. `SKQUAD_SUBAGENT_ENABLED` remains a separate
+  deployment kill switch for subagents alone.
 - `apiServer.search.secretName` (default `skquad-search-keys`),
   `apiServer.search.braveApiKey`, `apiServer.search.perplexityApiKey`
   (default `""`): web search provider keys for the control-plane search

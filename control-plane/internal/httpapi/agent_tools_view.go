@@ -36,7 +36,7 @@ package httpapi
 //     ssh_exec).
 //
 // Some gates live in the agent pod's env and are invisible here
-// (SKQUAD_BUILTIN_TOOLS_ENABLED, SKQUAD_SUBAGENTS_ENABLED, the
+// (SKQUAD_BUILTIN_TOOLS_ENABLED, SKQUAD_SUBAGENT_ENABLED, the
 // operator-injected SKQUAD_TOOL_GATEWAY_URL); the CP's own
 // cfg.ToolGatewayURL stands in for the last one. The view is "per platform
 // policy and grants", not a promise of the pod's exact tool list.

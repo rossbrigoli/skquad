@@ -2138,3 +2138,23 @@
 - **Next:** CI, then Sherlock merges #446 and this PR together and deploys control-plane plus web (the web roll also carries #444, never rolled). Then PR C (runtime: spawn_subagent).
 
 - **14:40 ACDT, Sherlock's #447 nit:** the Other bucket is read-only. The CP keeps stored names it does not know, so "Revoke all" there was a silent no-op. The row now says changes here cannot revoke them, and the test checks those names survive a write elsewhere. tsc, the full vitest run and the build pass.
+## 2026-12-13 13:09 ACDT — S-390 PR C: runtime wires spawn_subagent only behind the per-agent grant (Claude Code)
+
+- **Card:** S-390. Branch `claude/s390-runtime-subagents`.
+- **What:**
+  - The agent runtime wires `spawn_subagent` only when `SKQUAD_SUBAGENT_ENABLED` is on AND the wake's `GET /agents/me/tools` lists it `enabled: true`. With #446 that means platform flag AND the agent's Subagents grant.
+  - It fails closed when there is no response, the tool is missing, the value is not a real boolean, or duplicate entries conflict.
+  - Applies to the chat and task paths. Subagents never held the tool, and still don't.
+  - A loaded plugin that claims the reserved name `spawn_subagent` is dropped at composition.
+- **Behaviour changes:**
+  - `SKQUAD_BUILTIN_TOOLS_ENABLED=false` now also removes subagents, because with no fetch there is no grant to read. This matches ADR-0012 §4 ("disables the whole feature"). The chart README and values comment say so.
+  - On a pre-#446 control plane, the platform `spawn_subagent` flag now actually takes the tool away.
+- **Deploy order:** none required. An older control plane lists the tool as enabled by default, so behaviour is unchanged until #446 lands.
+- **Also:** the env var was misnamed `SKQUAD_SUBAGENTS_ENABLED` in two CP comments and the admin tooltip. It is now `SKQUAD_SUBAGENT_ENABLED`, and the tooltip mentions the per-agent grant. The applied migration 0042 is untouched.
+- **Checks:**
+  - agent-runtime: 782 unittest tests OK, coverage 90%.
+  - helm lint passes; Go build passes.
+  - web: tsc passes, component tests pass (451).
+  - Removing the grant gate fails 10 new tests; emptying the reserved-name set fails 4.
+  - Workflow: implement, review (3 findings: 2 fixed here, 1 out of scope then folded in by hand).
+- **Next:** CI, then Sherlock's review. Deploy: agent-runtime image (plus api-server and web for the comment and tooltip text).

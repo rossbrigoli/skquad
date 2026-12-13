@@ -66,7 +66,7 @@ const TOOL_HINTS: Record<BuiltinToolName, string> = {
   send_inbox: "Delivers content a human asked you to send as an agent_message into your own squad owner's inbox. Capped body; no cross-squad reach.",
   notify_owner: "Files an action_required InboxMessage with your squad owner — no auto-action, one capped row per call.",
   memory_search: "Semantic recall over the agent's own agent_memory rows only (read-only, excludes rejected memories). No-ops unless memory embeddings are enabled platform-wide.",
-  spawn_subagent: "Runs a nested agent loop inheriting this agent's model, grants, config and composed prompt from an empty context. The subagent cannot spawn further subagents. The runtime additionally requires subagents to be enabled (SKQUAD_SUBAGENTS_ENABLED).",
+  spawn_subagent: "Runs a nested agent loop inheriting this agent's model, grants, config and composed prompt from an empty context. The subagent cannot spawn further subagents. Each agent also needs the Subagents built-in grant (ADR-0023), and the agent pod must have subagents enabled (SKQUAD_SUBAGENT_ENABLED).",
   // S-279: file tools — the workspace jail is the security boundary.
   read: "Reads text files from the agent's task workspace only. Paths that resolve outside the workspace (via .. or symlinks) are rejected. Images return an attachment marker instead of binary content. Max bytes caps the returned content.",
   write: "Creates or overwrites files inside the agent's task workspace only (parent dirs created). maxBytes caps the content size. Path escapes outside the workspace are rejected.",

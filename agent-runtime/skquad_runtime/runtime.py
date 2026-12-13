@@ -2153,14 +2153,15 @@ class LLMMessageHandler:
             resources = []
         synthetic = build_synthetic_tools(resources, config)
         try:
-            plugins = compose_builtin_and_plugins(
-                load_builtin_tools(config, resources), list(self.plugins) + synthetic
-            )
+            builtins = load_builtin_surface(config, resources)
         except BuiltinToolsFetchError as exc:
             return [], [], MessageResult(ok=False, summary=f"builtin-tools fetch failed: {exc}")
+        plugins = compose_builtin_and_plugins(builtins.tools, list(self.plugins) + synthetic)
         tools = self.tool_schemas(plugins)
         # S-160: subagents in the chat path too. The subagent inherits
         # the same composed chat system prompt and gateway identity.
+        # S-390: only when the control plane grants spawn_subagent to
+        # this agent for this wake (and SKQUAD_SUBAGENT_ENABLED is on).
         sub_system_prompt = prompted.chat_system_prompt() if prompted is not None else ""
         if sub_system_prompt:
             from .subagents import maybe_add_subagent_plugin
@@ -2178,6 +2179,7 @@ class LLMMessageHandler:
                 completion=completion,
                 kwargs_factory=_chat_sub_kwargs,
                 origin=f"chat:{message.id}",
+                granted=builtins.subagent_granted,
             )
         return plugins, tools, None
 
@@ -2738,8 +2740,14 @@ class LiteLLMTaskHandler:
         config: BootstrapConfig,
         virtual_key: str,
         task: RuntimeTask,
+        *,
+        granted: bool,
     ) -> "tuple[Any, Any]":
-        """S-189: S-160 subagent wiring for the task path."""
+        """S-189: S-160 subagent wiring for the task path.
+
+        S-390: ``granted`` is the control plane's per-agent
+        ``spawn_subagent`` answer for this wake (``BuiltinSurface``).
+        """
         from .subagents import maybe_add_subagent_plugin
 
         return maybe_add_subagent_plugin(
@@ -2751,6 +2759,7 @@ class LiteLLMTaskHandler:
                 model, msgs, config, virtual_key, task.id, child_tools
             ),
             origin=f"task:{task.id}",
+            granted=granted,
         )
 
     def attach_review_workspace(self, workspace: object) -> None:
@@ -2992,7 +3001,8 @@ class LiteLLMTaskHandler:
         # handler — the wake fails loudly (ADR-0011 D4 pattern).
         from .builtin_tools import compose_builtin_and_plugins
 
-        plugins = compose_builtin_and_plugins(load_builtin_tools(config, resources), plugins)
+        builtins = load_builtin_surface(config, resources)
+        plugins = compose_builtin_and_plugins(builtins.tools, plugins)
         resume_note = self._resume_note(config, task)
         # S-PROMPT WP3: fetch-at-wake. The system message is the
         # control-plane composed prompt; a fetch failure raises before any
@@ -3016,9 +3026,18 @@ class LiteLLMTaskHandler:
         completion = self.completion()
         # S-160: subagents — spawn_subagent runs a nested loop that
         # inherits this run's model, grants, config and composed system
-        # prompt but starts from an empty context.
+        # prompt but starts from an empty context. S-390: only when the
+        # control plane grants spawn_subagent to this agent this wake.
         plugins, tools = self._setup_task_subagents(
-            plugins, tools, system_prompt, completion, model, config, virtual_key, task
+            plugins,
+            tools,
+            system_prompt,
+            completion,
+            model,
+            config,
+            virtual_key,
+            task,
+            granted=builtins.subagent_granted,
         )
         # S-293: with the feature on, the task executes inside a nested
         # task-subagent and this method returns only the parent's
@@ -3405,12 +3424,37 @@ def builtin_tools_cache(config: BootstrapConfig) -> BuiltinToolsConfigCache:
         return _BUILTIN_TOOLS_CACHE
 
 
+@dataclass(frozen=True)
+class BuiltinSurface:
+    """One wake's built-in surface (S-390).
+
+    ``tools`` are the instantiated enabled built-ins (what
+    :func:`load_builtin_tools` returns). ``subagent_granted`` is the
+    control plane's per-agent answer for ``spawn_subagent``, which is
+    not instantiated here (``builtin_tools._BUILTIN_WIRED_ELSEWHERE``)
+    but by :func:`subagents.maybe_add_subagent_plugin`, which needs it
+    as its second gate next to ``SKQUAD_SUBAGENT_ENABLED``.
+    """
+
+    tools: list
+    subagent_granted: bool
+
+
 def load_builtin_tools(config: BootstrapConfig, resources: list | None = None) -> list:
     """Enabled builtin tools for this wake, or [] (BT-RUNTIME).
 
-    - Kill switch ``SKQUAD_BUILTIN_TOOLS_ENABLED`` false -> [] with no
-      fetch at all (plugins unchanged).
-    - ``LEGACY_NO_ENDPOINT`` (404) -> [] (plugins unchanged).
+    Thin wrapper over :func:`load_builtin_surface` for callers that do
+    not wire subagents.
+    """
+    return load_builtin_surface(config, resources).tools
+
+
+def load_builtin_surface(config: BootstrapConfig, resources: list | None = None) -> BuiltinSurface:
+    """Enabled builtin tools and the spawn_subagent grant for this wake.
+
+    - Kill switch ``SKQUAD_BUILTIN_TOOLS_ENABLED`` false -> no tools,
+      no fetch at all (plugins unchanged).
+    - ``LEGACY_NO_ENDPOINT`` (404) -> no tools (plugins unchanged).
     - Network/5xx/malformed -> :class:`BuiltinToolsFetchError` propagates;
       callers must fail the wake loudly, never run with a partially-known
       tool set (mirrors the ADR-0011 D4 prompt policy).
@@ -3420,21 +3464,41 @@ def load_builtin_tools(config: BootstrapConfig, resources: list | None = None) -
     grant whose endpoint_config declares ``driver: "browser"``. Absent
     resources/gateway URL => the browser tool stays inert (fail-closed:
     every action errors without touching the network).
+
+    S-390 (ADR-0023): ``subagent_granted`` is True only when the fetch
+    succeeded and the response lists ``spawn_subagent`` enabled for this
+    agent. It is False in every other case, deliberately:
+
+    - Kill switch off: ``SKQUAD_BUILTIN_TOOLS_ENABLED=false`` is
+      documented (ADR-0012 §4, chart README) as disabling the whole
+      built-in tools feature regardless of platform config, and
+      ``spawn_subagent`` is a built-in (platform catalog since S-232).
+      Before S-390 subagents survived that switch only because they were
+      wired outside the built-in registry; that was a gap, not the
+      switch's meaning. With no fetch there is also no per-agent answer,
+      so wiring it would ignore an owner's revoke.
+    - ``LEGACY_NO_ENDPOINT`` (404): ADR-0012 says built-ins are absent
+      then; ``spawn_subagent`` is one of them.
+    - Response without ``spawn_subagent``: unknown, so not granted
+      (:func:`subagents.subagent_granted`). Fetch errors still raise
+      :class:`BuiltinToolsFetchError` and kill the wake as before.
     """
     from .builtin_tools import BuiltinToolContext, build_builtin_tools
     from .builtin_tools_config import builtin_tools_enabled
+    from .subagents import subagent_granted
 
     if not builtin_tools_enabled():
         LOGGER.info("builtin_tools disabled (SKQUAD_BUILTIN_TOOLS_ENABLED=false)")
-        return []
+        return BuiltinSurface(tools=[], subagent_granted=False)
     if not config.control_plane_url:
         raise BuiltinToolsFetchError(
             "SKQUAD_CONTROL_PLANE_URL is required to fetch the builtin-tools config"
         )
     result = builtin_tools_cache(config).fetch()
     if result.status != BUILTIN_TOOLS_OK:
-        # LEGACY_NO_ENDPOINT: no builtins, plugins unchanged.
-        return []
+        # LEGACY_NO_ENDPOINT: no builtins (spawn_subagent included),
+        # plugins unchanged.
+        return BuiltinSurface(tools=[], subagent_granted=False)
     context = BuiltinToolContext(
         # Agent-level workspace base (PVC-aware), same resolution the
         # task dirs are built on.
@@ -3446,7 +3510,10 @@ def load_builtin_tools(config: BootstrapConfig, resources: list | None = None) -
         tool_gateway_url=config.tool_gateway_url,
         browser_resource_id=browser_resource_id(resources or []),
     )
-    return build_builtin_tools({"tools": result.tools}, context)
+    return BuiltinSurface(
+        tools=build_builtin_tools({"tools": result.tools}, context),
+        subagent_granted=subagent_granted(result.tools),
+    )
 
 
 def browser_resource_id(resources: list) -> str:
