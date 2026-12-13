@@ -2727,6 +2727,19 @@ D
   - `helm lint` passes, and the chart check scripts pass.
   - `gosec -severity high` is clean.
 
+## 2026-12-14 03:22 ACDT — S-419: optional RuntimeClass for agent pods (Claude Code)
+
+- **Card:** S-419 (remediation plan item 2.6). Agent pods are hardened but share the node kernel; a kernel exploit from the `exec` tool reaches the node.
+- **Change:**
+  - Chart value `agent.runtimeClassName` (default `""`). When set, the chart renders `SKQUAD_AGENT_RUNTIME_CLASS` on the operator, and the operator sets `runtimeClassName` on every agent pod (the netpol-guard init container runs under it too).
+  - The chart helper `skquad.runtimeClassName` trims the value and fails the render on a non-DNS-1123 name. The operator validates it again at startup and exits 1 on a bad value.
+  - `BrowserConfig.Validate` now also rejects an invalid `browserService.perAgent.runtimeClassName` (S-375 wiring unchanged).
+- **Skew:** the default render is byte-identical to origin/main. Older operator images ignore the env. The k3s values set neither RuntimeClass, so nothing changes live until a RuntimeClass is installed and the value is set.
+- **Docs:** chart README values table; installation.md "Sandboxed agent runtime (optional)"; deployment-operator.md §9.1; security-threat-model.md (T16 and the shared-kernel residual risk); implementation-status.md.
+- **Commands:**
+  - operator `gofmt`, `go vet` and `go test ./...` pass (new runtime_class_test.go and main_test.go cases).
+  - `helm lint` passes; every chart check script passes, including the new `scripts/check_runtimeclass_template.sh` (25 assertions, with `BASE_REF=origin/main` byte-identical renders). Wired into the CI helm job.
+  - Internal-names gate and its 26 tests pass; docs freshness passes.
 D
 ## 2026-12-14 02:13 ACDT — S-416 UI v3: agent Settings and chat to the design canvas (Claude Code)
 
@@ -2785,7 +2798,7 @@ D
 - **Tests:** new pushgate cases (shallow, push-cert, SHA-256, encodings, ten unreadable bodies including the `0003` panic, flush-only probe). Existing tests now use the real wire order (commands, flush, raw pack). tool-gateway `go vet` and `go test ./...` pass.
 - **Docs:** tool-gateway.md (push-ref policy).
 
-## 2026-12-14 09:30 ACDT — S-420 PR 1: gateway owner-approval gate for git pushes (Claude Code)
+## 2026-12-14 09:09 ACDT — S-420 PR 1: gateway owner-approval gate for git pushes (Claude Code)
 
 - **ADR-0025 PR 1, gateway image only.** It does nothing until a resource carries `push_refs_confirm`, and the CP (PR 2) accepts that key only later.
 - **Gate:** inside the git driver after the commands are parsed, before rate limiting, credentials and any upstream dial. It applies to POST receive-pack only.
@@ -2801,3 +2814,47 @@ D
 - **Review:** two adversarial rounds, 13 findings. Twelve are fixed. One is documented: an upstream symref alias of a gated ref, which patterns must cover (ADR F2c).
 - **Tests:** unit tests plus real-git end-to-end tests (git 2.56, http-backend upstream). tool-gateway `go vet` and `go test ./...` pass, and `-race` passes on drivers/git and httpapi.
 - **Rollout:** this image first; then PR 2 (CP: key validation, migration 0079, gated repos in the snapshot, dedup, agent message), then PR 3 (web). Before any gateway rollback, clear `push_refs_confirm`.
+## 2026-12-14 08:25 ACDT — S-423: web jose 6.3 and next 16.5.1; hold eslint-config-next (Claude Code)
+
+- **Objective:** take the safe half of Dependabot #394. Its Web job failed at `npm ci`: eslint-config-next 16.5.1 caps its typescript peer at `<6.1.0`, and web is on TypeScript 7.0.2.
+- **Files changed:** `web/package.json`, `web/package-lock.json` (jose ^6.3.0, locked 6.3.1; next 16.5.1; eslint-config-next stays 16.4.6); `.github/dependabot.yml` (ignore eslint-config-next 16.5.1 only).
+- **Commands:** lockfile written with npm 11 (npm 10 drops the `libc` fields); `npm ci`; `npx tsc --noEmit`; `npx vitest run` (146 files, 2045 tests); `npm run build`.
+- **Result:** all pass. `npm run lint` fails on main and on this branch alike ("typescript-eslint does not support TS 7.0"); CI does not run lint.
+- **Same session:** merged Dependabot #377 (alpine 3.25, control-plane), #477 (control-plane Go group, replaces #378) and #379 (agent-runtime litellm 1.112.3) with CI green on current main. #380 (llm-gateway litellm 1.112.3) fails the gateway smoke test; it moves to S-424.
+- **Next:** close #394 after merge; web image at the next deploy.
+
+## 2026-12-14 08:29 ACDT — S-422 Sonar: findings left after S-416, and the security hotspots (Claude Code)
+
+- **Objective:** clear the 24 open issues on the main analysis (667d00b) and review the 9 unreviewed security hotspots.
+- **Issues fixed in code (22):**
+  - web, from S-416:
+    - two components under the complexity limit: ChatMessageRow (new ChatMessageHead) and the squad settings page (new BoardPolicyPanel);
+    - nested ternaries and a nested template literal removed;
+    - `||` replaced with `orText`;
+    - duplicate CSS selectors merged (nothing in between overrides them);
+    - an unused import removed;
+    - ambiguous JSX spacing fixed by wrapping the text in a span (renders the same).
+  - web ARIA roles replaced with native elements:
+    - the task row is an `<article>` with the same name;
+    - the task divider is read from its visible text;
+    - the Browser pill's state is in `sr-only` text;
+    - the chart toggles are a `<fieldset>`;
+    - the date-range popover is a native `<dialog open>`, with UA margin, inset and colour reset as in `.notif-popover`.
+  - operator: one constant for the workspace-exec RBAC name (S1192, from S-415).
+  - browser-service: the blank pinned agent id is spelled out instead of `||`.
+- **Hotspots fixed in code:**
+  - reaper.ts reads `Name:` with a line scan instead of `\s+(.*)`;
+  - makeBatchId trims dashes in one linear pass instead of `/(-+$)/`, with a test on a 100k-dash input;
+  - k8s-mcp and terminal-service Dockerfiles copy only `cmd` and `internal`, not `.`;
+  - browser-service runs `npm ci --ignore-scripts` (the lockfile has no install scripts).
+- **Hotspots to mark in Sonar:**
+  - server.ts:401 IPv6 regex: Safe, the input is already validated by net.isIPv6 (at most 45 characters).
+  - netguard.go 100.64.0.0/10: Safe, an RFC 6598 range in the SSRF denylist.
+  - tool-gateway SKQUAD_CP_INTERNAL_URL over http: Acknowledged. ADR-0021 rejected mTLS, the bearer is an audience-bound short-lived projected token, and mTLS is an open point in the threat model §7.
+- **Still open:** S6868 on the operator ClusterRole, which S-415 PR B removes after Sherlock's live check. S6868 on the workspace-exec ClusterRole is accepted with the agreed reason.
+- **Commands:**
+  - web: `tsc` is clean; vitest passes 2047.
+  - browser-service: `tsc` is clean; `npm test` passes 103.
+  - operator: `go vet` and `go test` pass.
+  - eslint-plugin-sonarjs (recommended rules) is clean on the changed files.
+  - `podman build` succeeds for k8s-mcp, terminal-service and browser-service, and the binaries start.

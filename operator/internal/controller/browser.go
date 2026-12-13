@@ -136,6 +136,13 @@ func (c BrowserConfig) Validate() error {
 	case c.NamePrefix != "" && !validBrowserNamePrefix(c.NamePrefix):
 		return fmt.Errorf("browser name prefix %q does not form a DNS label with an agent id", c.NamePrefix)
 	}
+	// S-419: a bad RuntimeClass name would leave every browser pod
+	// uncreatable; disable per-agent create with a clear reason instead.
+	if c.RuntimeClassName != "" {
+		if err := validateRuntimeClassName(c.RuntimeClassName); err != nil {
+			return fmt.Errorf("browser %w", err)
+		}
+	}
 	return nil
 }
 

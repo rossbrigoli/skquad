@@ -1965,6 +1965,7 @@ button.squad-tab.active {
 .chat-row.mine {
   align-self: flex-end;
   flex-direction: row-reverse;
+  max-width: min(72%, 820px);
 }
 
 .chat-avatar {
@@ -2004,10 +2005,6 @@ button.squad-tab.active {
 .chat-bubble {
   min-width: 0;
   line-height: 1.6;
-}
-
-.chat-row.mine {
-  max-width: min(72%, 820px);
 }
 
 .chat-row.mine .chat-bubble {
@@ -6146,6 +6143,11 @@ a.agent-pill:hover {
 
 .range-picker-popover {
   position: absolute;
+  /* Native non-modal <dialog>: drop the UA margin:auto, left:0 and
+     CanvasText colour so right:0 anchors it, as .notif-popover does. */
+  margin: 0;
+  left: auto;
+  color: inherit;
   right: 0;
   top: calc(100% + 6px);
   z-index: 60;
@@ -6442,6 +6444,7 @@ a.agent-pill:hover {
 }
 
 .budget-table .entity-title {
+  display: block;
   font-weight: 500;
 }
 
@@ -6707,10 +6710,6 @@ a.agent-pill:hover {
 
 .budget-table td {
   vertical-align: middle;
-}
-
-.budget-table .entity-title {
-  display: block;
 }
 
 .budget-user-email {
