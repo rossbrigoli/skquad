@@ -2259,6 +2259,18 @@
   - The ADR and tool-gateway.md readiness text matches the new rule.
 - **Checks:** tool-gateway `go vet` and `go test ./...` pass.
 
+## 2026-12-13 22:45 ACDT — S-359 ADR-0021 release N-b: switch internal callers to the authenticated listener (Claude Code)
+
+- **Objective:** the chart-only switch-over after the N-a images (api-server and tool-gateway) are live on the k3s test cluster. Merge only after that.
+- **Change:**
+  - `toolGateway.controlPlaneIdentity.enabled: true`: the gateway calls `<api>-internal:8081` with its projected token and stops sending the shared token to the CP.
+  - `prometheus.io/port` becomes `apiServer.metrics.port` (9091).
+  - The drift CronJob defaults to the internal Service URL, and its egress moves to 8081.
+- **Rollback:**
+  - The gateway alone: `controlPlaneIdentity.enabled: false`. The legacy routes stay until N+1.
+  - An api-server image below release N: revert this chart commit.
+- **Checks:** check_internal_listener_template.sh reports phase N-b with all checks passing; helm lint passes.
+- **Next:** no soak (Ross, 2026-12-13: single-user platform). After deploy, a quick live check: gateway calls succeed on `:8081` and `internal_legacy_requests_total` stops increasing. Then N+1.
 ## 2026-12-13 23:00 ACDT — S-359: fix a test race on the throttled TokenReview counter (Claude Code)
 
 - **Symptom:** `TestS359NAuthenticatorPerSourceReviewLimit` failed once in CI on #454 (expected 1, got 2).
