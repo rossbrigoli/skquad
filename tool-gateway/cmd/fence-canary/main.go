@@ -71,51 +71,13 @@ func main() {
 // closes the listeners. ready, if non-nil, receives the bound addresses
 // once all listeners are up (tests use it to learn ephemeral ports).
 func run(ctx context.Context, args []string, getenv func(string) string, stderr io.Writer, ready func([]net.Addr)) error {
-	defListen := strings.TrimSpace(getenv("SKQUAD_FENCE_CANARY_LISTEN"))
-	if defListen == "" {
-		defListen = defaultListen
-	}
-	defDrain := defaultDrain
-	if v := strings.TrimSpace(getenv("SKQUAD_FENCE_CANARY_DRAIN")); v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil {
-			return fmt.Errorf("SKQUAD_FENCE_CANARY_DRAIN: %w", err)
-		}
-		defDrain = d
-	}
-	fs := flag.NewFlagSet("skquad-fence-canary", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	listen := fs.String("listen", defListen, "comma-separated TCP listen addresses (env SKQUAD_FENCE_CANARY_LISTEN)")
-	drain := fs.Duration("drain", defDrain, "keep accepting this long after SIGTERM before closing (env SKQUAD_FENCE_CANARY_DRAIN)")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() > 0 {
-		return fmt.Errorf("unexpected arguments: %q", fs.Args())
-	}
-	if *drain < 0 {
-		return fmt.Errorf("drain must not be negative, got %s", *drain)
-	}
-	addrs, err := parseListen(*listen)
+	addrs, drain, err := parseFlags(args, getenv, stderr)
 	if err != nil {
 		return err
 	}
-
-	var lc net.ListenConfig
-	lns := make([]net.Listener, 0, len(addrs))
-	closeAll := func() {
-		for _, ln := range lns {
-			_ = ln.Close()
-		}
-	}
-	for _, a := range addrs {
-		// Not ctx: the listeners must outlive ctx for the drain.
-		ln, err := lc.Listen(context.Background(), "tcp", a)
-		if err != nil {
-			closeAll()
-			return fmt.Errorf("bind %s: %w", a, err)
-		}
-		lns = append(lns, ln)
+	lns, err := listenAll(addrs)
+	if err != nil {
+		return err
 	}
 
 	bound := make([]net.Addr, len(lns))
@@ -138,13 +100,72 @@ func run(ctx context.Context, args []string, getenv func(string) string, stderr 
 		}(ln)
 	}
 	<-ctx.Done()
-	if *drain > 0 {
-		log.Printf("fence-canary: terminating; still accepting for %s so cached DNS answers keep reaching a live canary", *drain)
-		time.Sleep(*drain)
+	if drain > 0 {
+		log.Printf("fence-canary: terminating; still accepting for %s so cached DNS answers keep reaching a live canary", drain)
+		time.Sleep(drain)
 	}
-	closeAll()
+	closeListeners(lns)
 	wg.Wait()
 	return nil
+}
+
+// parseFlags reads the listen addresses and the drain time from the
+// flags, which default to the environment.
+func parseFlags(args []string, getenv func(string) string, stderr io.Writer) ([]string, time.Duration, error) {
+	defListen := strings.TrimSpace(getenv("SKQUAD_FENCE_CANARY_LISTEN"))
+	if defListen == "" {
+		defListen = defaultListen
+	}
+	defDrain := defaultDrain
+	if v := strings.TrimSpace(getenv("SKQUAD_FENCE_CANARY_DRAIN")); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return nil, 0, fmt.Errorf("SKQUAD_FENCE_CANARY_DRAIN: %w", err)
+		}
+		defDrain = d
+	}
+	fs := flag.NewFlagSet("skquad-fence-canary", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	listen := fs.String("listen", defListen, "comma-separated TCP listen addresses (env SKQUAD_FENCE_CANARY_LISTEN)")
+	drain := fs.Duration("drain", defDrain, "keep accepting this long after SIGTERM before closing (env SKQUAD_FENCE_CANARY_DRAIN)")
+	if err := fs.Parse(args); err != nil {
+		return nil, 0, err
+	}
+	if fs.NArg() > 0 {
+		return nil, 0, fmt.Errorf("unexpected arguments: %q", fs.Args())
+	}
+	if *drain < 0 {
+		return nil, 0, fmt.Errorf("drain must not be negative, got %s", *drain)
+	}
+	addrs, err := parseListen(*listen)
+	if err != nil {
+		return nil, 0, err
+	}
+	return addrs, *drain, nil
+}
+
+// listenAll binds every address, or none: on a bind failure the ones
+// already bound are closed.
+func listenAll(addrs []string) ([]net.Listener, error) {
+	var lc net.ListenConfig
+	lns := make([]net.Listener, 0, len(addrs))
+	for _, a := range addrs {
+		// Not ctx: the listeners must outlive ctx for the drain.
+		ln, err := lc.Listen(context.Background(), "tcp", a)
+		if err != nil {
+			closeListeners(lns)
+			return nil, fmt.Errorf("bind %s: %w", a, err)
+		}
+		lns = append(lns, ln)
+	}
+	return lns, nil
+}
+
+// closeListeners closes every listener.
+func closeListeners(lns []net.Listener) {
+	for _, ln := range lns {
+		_ = ln.Close()
+	}
 }
 
 // parseListen splits and validates the listen list.

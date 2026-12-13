@@ -49,27 +49,33 @@ func teeReportStatus(src io.Reader, dst io.Writer, flusher http.Flusher) (*repor
 	rs := &reportStatus{}
 	hdr := make([]byte, pktLineHeaderLen)
 	for {
-		n, done, err := readPktLen(src, hdr)
-		if done || err != nil {
+		payload, end, err := relayPkt(src, dst, flusher, hdr)
+		if end || err != nil {
 			return rs, err
 		}
-		// Flush pkt (0000) and special pkts (0001/0002): pass the
-		// header through; 0000 ends the report-status section.
-		if n <= 2 {
-			if err := writeFlushed(dst, flusher, hdr); err != nil || n == 0 {
-				return rs, err
-			}
-			continue
+		if payload != nil {
+			parseReportLines(rs, string(payload))
 		}
-		payload, err := readPktPayload(src, n)
-		if err != nil {
-			return rs, err
-		}
-		if err := writeFlushed(dst, flusher, hdr, payload); err != nil {
-			return rs, err
-		}
-		parseReportLines(rs, string(payload))
 	}
+}
+
+// relayPkt copies one pkt-line from src to dst and returns its payload
+// (nil for flush and special pkts). end is the end of the report-status
+// section: a clean EOF or a flush pkt (0000).
+func relayPkt(src io.Reader, dst io.Writer, flusher http.Flusher, hdr []byte) (payload []byte, end bool, err error) {
+	n, done, err := readPktLen(src, hdr)
+	if done || err != nil {
+		return nil, true, err
+	}
+	// Flush pkt (0000) and special pkts (0001/0002): pass the header
+	// through.
+	if n <= 2 {
+		return nil, n == 0, writeFlushed(dst, flusher, hdr)
+	}
+	if payload, err = readPktPayload(src, n); err != nil {
+		return nil, true, err
+	}
+	return payload, false, writeFlushed(dst, flusher, hdr, payload)
 }
 
 // readPktLen reads one pkt-line header into hdr and returns its length;
