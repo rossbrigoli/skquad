@@ -101,6 +101,8 @@ export type PromptRevision = {
   tokens: number;
   sha256: string;
   saved_by: string;
+  /** Saver's display name, resolved server-side (S-398); absent when unresolvable. */
+  saved_by_display?: string;
   saved_at: string;
 };
 

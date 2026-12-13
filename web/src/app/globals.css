@@ -1166,7 +1166,8 @@ select,
   border-color: var(--focus);
 }
 
-.field .field-hint {
+.field .field-hint,
+.settings-card .field-hint {
   font-size: var(--text-xs);
   color: var(--ink-faint);
   font-weight: 400;
@@ -1462,15 +1463,21 @@ button.squad-tab.active {
 .config-save-bar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--space-3);
-  margin-top: var(--space-5);
+  margin-top: 0;
   padding: var(--space-3);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
+  z-index: 5;
+}
+
+/* S-398: the save bar pins to the bottom of the view only while there is
+   something to save; otherwise it sits after the sections it saves. */
+.config-save-bar.is-dirty {
   position: sticky;
   bottom: 0;
-  z-index: 5;
 }
 
 /* S-163: subagent transparency — chat + side-by-side thread panel. */
@@ -3318,16 +3325,17 @@ a.agent-pill:hover {
 /* Danger zone: destructive actions, bottom of the Configuration tab. */
 .danger-zone {
   margin-top: var(--space-6);
-  border: 1px solid rgba(192, 57, 43, 0.45);
+  border: 1px solid var(--status-error);
   border-radius: var(--radius-lg);
   padding: var(--space-4);
-  background: rgba(192, 57, 43, 0.05);
+  background: var(--status-error-bg);
 }
 
 .danger-zone h2 {
-  font-size: var(--text-lg);
+  font-size: var(--text-md);
+  font-weight: 600;
   margin: 0 0 var(--space-3);
-  color: var(--danger, #c0392b);
+  color: var(--status-error);
 }
 
 .danger-zone-row {
@@ -3341,6 +3349,265 @@ a.agent-pill:hover {
 .danger-zone-title {
   font-weight: 600;
   margin-bottom: 2px;
+}
+
+/* ============ S-398 (UI v3): agent Settings ============ */
+
+.settings-layout {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 880px);
+  gap: var(--space-6);
+  align-items: start;
+  margin-top: var(--space-4);
+}
+
+.settings-nav {
+  position: sticky;
+  /* below the sticky top bar (S-398) */
+  top: calc(var(--topbar-height, 44px) + var(--space-4));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--text-sm);
+}
+
+.settings-nav a {
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  color: var(--ink-muted);
+  text-decoration: none;
+}
+
+.settings-nav a:hover {
+  background: var(--surface-sunken);
+  color: var(--ink);
+}
+
+.settings-nav a.is-danger {
+  color: var(--status-error);
+}
+
+.settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  /* anchor jumps land below the sticky top bar */
+  scroll-margin-top: calc(var(--topbar-height, 44px) + var(--space-5));
+}
+
+.settings-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.settings-section-head h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.settings-section-head p {
+  margin: 4px 0 0;
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.settings-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.settings-card-pad {
+  padding: var(--space-4);
+}
+
+.settings-card .field {
+  margin-bottom: 0;
+}
+
+.settings-grid {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  border-bottom: 1px solid var(--line);
+}
+
+.settings-grid.cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.settings-grid.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: 14px var(--space-4);
+}
+
+.settings-row + .settings-row {
+  border-top: 1px solid var(--line);
+}
+
+.settings-row-wrap {
+  flex-wrap: wrap;
+}
+
+.settings-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.settings-row-title {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.settings-row-hint {
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.settings-row select {
+  flex: none;
+  width: auto;
+  min-width: 200px;
+}
+
+.settings-row-extra {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.settings-row-extra input {
+  width: 140px;
+}
+
+.settings-subblock {
+  margin-top: var(--space-4);
+}
+
+/* Tools and access: the existing sections stacked in one card. Their own
+   headings drop a size so the section title stays the top level. */
+.settings-card-stack > * {
+  margin: 0 !important;
+  padding: var(--space-4);
+}
+
+.settings-card-stack > * + * {
+  border-top: 1px solid var(--line);
+}
+
+.settings-card-stack h2 {
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+/* Collapsible carries an inline top margin; sections space their own. */
+.settings-section > .collapsible {
+  margin-top: 0 !important;
+}
+
+.settings-section > .collapsible + .collapsible {
+  margin-top: var(--space-2) !important;
+}
+
+.field-error {
+  flex-basis: 100%;
+  font-size: var(--text-xs);
+  color: var(--status-error);
+}
+
+/* A checkbox drawn as a switch (role="switch"). */
+.switch-input {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 32px;
+  height: 18px;
+  margin: 0;
+  border-radius: var(--radius-round);
+  background: var(--line-strong);
+  cursor: pointer;
+  transition: background var(--motion-fast) var(--ease-out);
+}
+
+.switch-input::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--surface);
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+.switch-input:checked {
+  background: var(--toggle-on);
+}
+
+.switch-input:checked::after {
+  transform: translateX(14px);
+}
+
+.switch-input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.config-save-bar.is-dirty {
+  border-color: var(--ink-faint);
+}
+
+.config-save-state {
+  margin-right: auto;
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.config-save-bar.is-dirty .config-save-state {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.settings-layout .danger-zone {
+  margin-top: 0;
+}
+
+@media (max-width: 900px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .settings-nav {
+    position: static;
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  .settings-grid.cols-2,
+  .settings-grid.cols-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* Inbox tab: email-inbox look, left-aligned rows with a status accent. */

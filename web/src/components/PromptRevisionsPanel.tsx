@@ -7,8 +7,9 @@ import { formatRelativeTime } from "../lib/format";
 import { tierBadge, type PromptRevision } from "../lib/prompt";
 
 // PromptRevisionsPanel: append-only history for one scope
-// (GET /prompt/revisions?scope=&scope_id=). Rows show saved_at,
-// saved_by and the token count; content is expandable. 'Restore' does
+// (GET /prompt/revisions?scope=&scope_id=). Rows show saved_at, the
+// saver's display name (saved_by_display, resolved server-side; the raw
+// user id is never rendered) and the token count; content is expandable. 'Restore' does
 // NOT hit a rollback endpoint — it prefills the parent editor with the
 // revision content, and the normal save path appends a new revision
 // (append-only history, resolved decision Q5).
@@ -49,10 +50,10 @@ export function PromptRevisionsPanel({
               <span className="entity-title">
                 <span className={`tier-badge ${badge.className}`}>{badge.label}</span>
                 <span className="mono"> · {rev.tokens.toLocaleString("en-US")} tokens</span>
-                <span className="mono" title={rev.sha256}> · {rev.sha256.slice(0, 12)}…</span>
               </span>
               <span className="entity-meta">
-                saved {formatRelativeTime(rev.saved_at)} by {rev.saved_by || "unknown"}
+                Saved {formatRelativeTime(rev.saved_at)}
+                {rev.saved_by_display ? ` by ${rev.saved_by_display}` : ""}
               </span>
             </div>
             <div className="entity-side">
@@ -68,7 +69,7 @@ export function PromptRevisionsPanel({
               </button>
               <button
                 type="button"
-                className="btn btn-sm btn-primary"
+                className="btn btn-sm"
                 onClick={() => {
                   onRestore(rev.content, rev);
                 }}

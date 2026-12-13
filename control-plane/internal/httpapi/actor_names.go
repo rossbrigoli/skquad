@@ -99,3 +99,16 @@ func decorateAuditEntries(entries []*domain.AuditEntry, display map[string]strin
 		entry.ActorDisplay = actorDisplay(display, entry.ActorType, entry.ActorID)
 	}
 }
+
+// decoratePromptRevisions fills SavedByDisplay on prompt revisions (S-398):
+// revisions are saved by users, so each saved_by id resolves as a user.
+func (s *Server) decoratePromptRevisions(ctx context.Context, revisions []*domain.PromptRevision) {
+	refs := make([]actorRef, 0, len(revisions))
+	for _, rev := range revisions {
+		refs = append(refs, actorRef{kind: "user", id: rev.SavedBy})
+	}
+	display := s.resolveActorDisplays(ctx, refs)
+	for _, rev := range revisions {
+		rev.SavedByDisplay = actorDisplay(display, "user", rev.SavedBy)
+	}
+}

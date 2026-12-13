@@ -147,14 +147,34 @@ drop, and live updates remain follow-up work.
   - **Identity** — status, "Create identity" / "Rotate" (owner).
   - **Permissions** — which resources the agent may use (grant/revoke). LLM
     access is not granted here: it comes from the squad's LLM.
-  - **Metering** — tokens + cost for this agent.
-  - **Browser** (S-375, per-agent browser mode only) — a metric chip showing
-    the agent's dedicated browser pod: Online, Starting, Asleep (scaled to
-    zero with the agent) or Error, with a fixed reason such as "browser pod
-    limit reached". Hidden when the agent has no browser grant or the
-    platform does not run per-agent browser pods. The agents list shows the
-    same state as a small "Browser …" chip. See `docs/browser-per-agent.md`.
+  - **Browser** (S-375, per-agent browser mode only) — the agent's dedicated
+    browser pod: Online, Starting, Asleep (scaled to zero with the agent) or
+    Error, with a fixed reason such as "browser pod limit reached". Hidden
+    when the agent has no browser grant or the platform does not run
+    per-agent browser pods. See `docs/browser-per-agent.md`.
 - **Chat** — open a 1:1 chat with the agent.
+
+UI v3 layout (S-398):
+
+- **Header:** initials, name, status, "role · squad", a Browser pill and a
+  "Working on T-n" link. No metric tiles and no month-to-date spend (cost
+  lives in Cost management).
+- **Tabs:** Chat, Routines (scheduled jobs), Workspace, Memory, Settings.
+- **Chat** takes the rest of the viewport. The composer is one box: a thin
+  context bar (last turn's tokens against the bound model's window, amber
+  above 75 %, red above 90 %), then attach, model name, thinking level and
+  Send. A sub-agent thread opens to the right of the chat; a drag handle
+  resizes it (panel ≥ 320 px, chat ≥ 380 px, width remembered per browser).
+  Task markers keep a Details button after the task is done.
+- **Settings:** a section index (General, Model, Workspace, Agent prompt,
+  Tools and access, Messages and activity, Danger zone) beside framed
+  sections. General, Model, Workspace and the prompt save together through
+  one save bar, which pins to the bottom of the view only while there are
+  unsaved changes; tools, grants and identity act immediately. The message
+  queue and recent activity are collapsibles under Messages and activity.
+- **No raw ids:** a model the viewer cannot see is named from the admin
+  model lookup or the agent's model name; prompt revisions show the saver's
+  name (`saved_by_display`), not a user id or content hash.
 
 Current implementation: users can create agents (choosing a model from the
 squad's LLM provider), create/rotate their identities, select an agent, view
