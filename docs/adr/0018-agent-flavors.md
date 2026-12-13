@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-01
-- **Deciders:** Ross, Sherlock
+- **Deciders:** Ross
 - **Implements:** S-294 (agent flavours: selectable container image per agent).
 
 ## Context
@@ -57,10 +57,13 @@ registry allowlist enforced by admin process, not code.
 
 - Flavor images must be built FROM the skquad agent-runtime (they must
   carry the runtime, not stock upstream node/python images). The chart
-  ships `agentFlavors: {}` — the node-dev/python-dev/full-dev images do
-  not exist yet; the values file documents the shape with placeholder
-  digests that **must be replaced with real, admin-confirmed digests
-  before production use**.
+  ships `agentFlavors: {}`. One flavor image is published: `full`
+  (base runtime + Node 22 LTS/npm + Go; S-326, `skquad-agent-full`, built
+  by images.yml). An admin adds it to the map pinned by digest. GP-0 added an
+  optional per-flavor pod resource class and `agentDefaultFlavor`. The
+  node-dev/python-dev/full-dev names in this ADR are examples, not published
+  images; any digest in the values file must be a real, admin-confirmed
+  digest before production use.
 - Follow-up (explicitly out of scope here): npm registry access for
   `node-dev` agents will be a grantable tool-gateway API resource
   (npmjs.org via the governed egress gateway), not pod egress. No

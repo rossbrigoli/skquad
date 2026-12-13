@@ -199,7 +199,7 @@ function GroupRows({
 // accepts only names a group lists (400 unknown_builtin_tool otherwise)
 // and the control plane keeps stored names it does not know on every
 // write, so these persist through any change here and no button could
-// revoke them (Sherlock's #447 review).
+// revoke them (PR #447 review).
 function OtherRows({ names }: Readonly<{ names: string[] }>) {
   return (
     <div className="provider-group" data-testid="builtin-grant-group-other">

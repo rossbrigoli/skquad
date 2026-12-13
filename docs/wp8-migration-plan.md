@@ -11,14 +11,14 @@ Baseline: `main` @ 3dbb458 (ADR-0010 epic WP1–WP7 merged)
 **Live DB is at 0010** — epic migrations (0011/0012) NOT yet applied; deployed api-server predates the merge. Backfill sequence must be: deploy epic control-plane (0011+0012) → 0013 backfill → step-4 cutover → 0014 drops.
 
 Verified shapes:
-- `llm_providers.models` = **plain JSON string array** ✓ (`["halogen-qwen3.8-flash-next"]`)
-- `llm_providers.pricing` = **`{}` on BOTH providers** → every backfilled `ai_models` row starts zero-priced until admin fills rates (Halogen = own hardware, plausibly intentional; Local LLM likewise)
+- `llm_providers.models` = **plain JSON string array** ✓ (`["<model-id>"]`)
+- `llm_providers.pricing` = **`{}` on BOTH providers** → every backfilled `ai_models` row starts zero-priced until admin fills rates (the self-hosted inference provider = own hardware, plausibly intentional; Local LLM likewise)
 - DB column is **`agents.default_provider`** (NOT `default_provider_id` — that's only the JSON name). Plan SQL corrected.
-- Agents (3): `test agent`, `Enzo`, `Mary` — ALL → Halogen + `halogen-qwen3.8-flash-next`. **100% resolvable** once the ai_models row exists. Unresolvable list: EMPTY.
+- Agents (3): a test agent and two production agents — ALL → the self-hosted provider + its single model. **100% resolvable** once the ai_models row exists. Unresolvable list: EMPTY.
 - `agent_permissions`: exactly **1 `llm_provider` row** (inert; 0014 deletes).
 - Provider `Local LLM` (default_model="default", models=[]) has no agents; contributes no backfill rows; candidate for plain deletion by admin.
 
-Implication: backfill is trivial at current scale — one ai_models row (Halogen/halogen-qwen3.8-flash-next), three agent bindings, zero-priced.
+Implication: backfill is trivial at current scale — one ai_models row (self-hosted provider/its model), three agent bindings, zero-priced.
 
 ## 0. Numbering correction
 
@@ -222,7 +222,7 @@ without legacy fields; agent page filter simplification). Add a migration round-
    staging agent logs for which value actually served before trusting bindings.
 5. **CRD field removal timing** — pruning is silent; if any GitOps-managed Agent CR still sets
    `defaultProviderId`, it will silently stop having effect at step 4, not step 5. Check
-   k3s-cluster repo for CR manifests that set these fields before deploying step 4.
+   the GitOps repo for Agent CR manifests that set these fields before deploying step 4.
 6. **Unbound agents** keep platform-default behavior — acceptable, but list must be reviewed
    with Ross before 0014 so nobody's agent silently changes provider semantics.
 

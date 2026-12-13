@@ -42,7 +42,7 @@ func TestAuditPagedQuery(t *testing.T) {
 	doJSONAuth(t, handler, authAlice, http.MethodPost, "/api/v1/squads", map[string]any{"name": "Platform team"}, http.StatusCreated, &squad)
 	var agent domain.Agent
 	doJSONAuth(t, handler, authAlice, http.MethodPost, pathSquadsPrefix+squad.ID+"/agents", map[string]any{"name": "release-manager"}, http.StatusCreated, &agent)
-	api := seedRegistryResource(t, store, domain.ResRest, "kanbunny", "", true)
+	api := seedRegistryResource(t, store, domain.ResRest, "ticketboard", "", true)
 	users, err := store.ListUsers(ctx)
 	require.NoError(t, err)
 	var adminID string
@@ -98,7 +98,7 @@ func TestAuditPagedQuery(t *testing.T) {
 	match := all.Entries[byAction["confirmation.standing_match"]]
 	require.Equal(t, "release-manager", match.ActorDisplay)
 	require.Equal(t, "Platform team", match.SquadName)
-	require.Equal(t, "kanbunny", match.ResourceName)
+	require.Equal(t, "ticketboard", match.ResourceName)
 	require.Equal(t, "allow", match.Decision)
 	update := all.Entries[byAction["agent.update"]]
 	require.Equal(t, "Admin", update.ActorDisplay)
@@ -133,7 +133,7 @@ func TestAuditPagedQuery(t *testing.T) {
 	require.Equal(t, []string{"credentials.access", "agent.update", "confirmation.standing_match"}, actions(get(authAdmin, url.Values{"agent_id": {agent.ID}})))
 	require.Equal(t, []string{"credentials.access", "confirmation.standing_match"}, actions(get(authAdmin, url.Values{"resource_id": {api.ID}})))
 	require.Equal(t, []string{"access.denied", "agent.update", "confirmation.standing_match"}, actions(get(authAdmin, url.Values{"squad_id": {squad.ID}})))
-	require.Equal(t, []string{"credentials.access", "confirmation.standing_match"}, actions(get(authAdmin, url.Values{"q": {"kanbun"}})), "names resolve to ids")
+	require.Equal(t, []string{"credentials.access", "confirmation.standing_match"}, actions(get(authAdmin, url.Values{"q": {"ticket"}})), "names resolve to ids")
 	require.Equal(t, []string{"access.denied", "agent.update"}, actions(get(authAdmin, url.Values{"q": {"admin@example"}})))
 
 	// A decision filter with a small limit keeps a cursor to continue from.

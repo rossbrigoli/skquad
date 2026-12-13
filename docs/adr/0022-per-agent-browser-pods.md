@@ -1,9 +1,9 @@
 # ADR-0022: Per-Agent Browser Pods
 
-- **Status:** Accepted (2026-12-12; Ross decided the direction, Sherlock
+- **Status:** Accepted (2026-12-12; Ross decided the direction, the reviewer
   approved the design)
 - **Date:** 2026-12-12
-- **Deciders:** Ross, Sherlock, Claude Code
+- **Deciders:** Ross, the reviewer, Claude Code
 - **Implements:** card S-375
 - **Supersedes:** the shared, pooled browser-service of ADR-0014, once
   `browserService.perAgent.enabled` is on. ADR-0014's quarantine model

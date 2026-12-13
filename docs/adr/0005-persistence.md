@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-08-22
-- **Deciders:** Ross, Sherlock
+- **Deciders:** Ross
 
 ## Context
 

@@ -1,6 +1,6 @@
 "use client";
 
-// S-349 (Kanbunny UI-2): per-agent ssh credential control on a grant
+// S-349 (UI-2): per-agent ssh credential control on a grant
 // row. Mirror of GitAgentCredential for ssh-type resources (TG-10).
 //
 // A granted ssh resource resolves credentials per (resource, agent):

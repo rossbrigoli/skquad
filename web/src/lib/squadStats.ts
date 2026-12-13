@@ -7,7 +7,7 @@
 //   blocked — status "blocked"
 //   open    — everything else (to-do, in-review, running, stalled…)
 //
-// Ross's example: 3 cards, 1 done, 2 blocked → open=0, blocked=2.
+// Example: 3 cards, 1 done, 2 blocked → open=0, blocked=2.
 
 import type { Task } from "./api";
 

@@ -223,7 +223,7 @@ supported, do not rely on tool use — produce text output instead.
 YOUR SQUAD
 You belong to squad build-team. Your squad-mates are:
 
-sherlock: architect; juan: worker
+ada: architect; bob: worker
 
 The roster above is live: it reflects the current members at the moment
 this prompt was composed. `send_message` reaches these squad-mates only.
@@ -326,10 +326,10 @@ Organization: Acme. All agents follow company style: concise, kind, no snark in 
 </skquad_organization>
 
 <skquad_squad trust="squad">
-Squad: build-team. Mission: ship skquad. Escalate architecture disputes to sherlock.
+Squad: build-team. Mission: ship skquad. Escalate architecture disputes to ada.
 </skquad_squad>
 
 <skquad_agent trust="agent">
-You are sherlock (architect) in build-team. Roster: sherlock: architect; juan: worker. Resources: repo: skquad
+You are ada (architect) in build-team. Roster: ada: architect; bob: worker. Resources: repo: skquad
 db: skquad-pg.
 </skquad_agent>

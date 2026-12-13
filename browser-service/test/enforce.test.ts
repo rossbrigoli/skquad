@@ -65,7 +65,7 @@ test('checkRequest: private literal IPs denied (no DNS needed)', async () => {
     'http://127.0.0.1/admin',
     'http://10.1.2.3/',
     'http://172.20.0.5/',
-    'http://192.168.68.131/',
+    'http://192.168.1.10/',
     'http://169.254.169.254/latest/meta-data/',
     'http://100.64.1.2/',
   ]) {
