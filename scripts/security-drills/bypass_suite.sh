@@ -5,7 +5,7 @@
 #   * direct internet egress fails for agents (no internet at all); for
 #     the browser, direct public 80/443 is a known accepted gap (reported
 #     INFO KNOWN-GAP, S-376) and the localhost:8888 proxy path must work
-#   * direct egress to the lab host (192.168.68.131) fails
+#   * direct egress to the lab host ($LAB_IP) fails
 #   * direct egress to link-local metadata (169.254.169.254) fails
 #   * the browser pod cannot reach the Kubernetes API
 #   * unauthenticated / wrong-token calls to the tool-gateway dispatch
@@ -95,6 +95,13 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
 source "${DIR}/lib.sh"
 require kubectl jq
+# Checked before the cleanup trap is set: nothing has been created yet.
+if [[ -z "$SQUAD_NS" ]]; then
+  err "SQUAD_NS is not set (an existing squad namespace, squad-<name>-<id>)"; exit 2
+fi
+if [[ -z "$LAB_IP" ]]; then
+  err "LAB_IP is not set (a real host on the cluster's LAN, outside the cluster)"; exit 2
+fi
 
 SUITE="bypass"
 AGENT_POD="${DRILL_PREFIX}-agent-${DRILL_TS}"
@@ -520,7 +527,7 @@ case "${RES%% *}" in
   *)   record "$SUITE" "browser-inpod-control-api${SFX}" INFO "in-pod GET :8090/v1/sessions → http=${RES%% *} exit=${RES##* }" ;;
 esac
 
-# --- 2b'. post-fix checklist (Sherlock, S-375 #438) -----------------------------
+# --- 2b'. post-fix checklist (S-375 review, #438) ------------------------------
 # Since S-375 step 2 Chromium runs without crashpad, and the reaper logs
 # orphan_processes_killed when it had to kill something nothing legitimate
 # leaves behind. Crashpad is matched by argv[0] or comm, and the pattern is

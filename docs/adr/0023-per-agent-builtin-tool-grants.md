@@ -1,11 +1,13 @@
 # ADR-0023: Per-Agent Built-in Tool Grants
 
-- **Status:** Accepted (2026-12-13; Ross decided the product shape, Sherlock
-  the architecture)
+- **Status:** Accepted (2026-12-13; Ross decided the product shape, the
+  reviewer the architecture)
 - **Date:** 2026-12-13
-- **Deciders:** Ross, Sherlock, Claude Code
+- **Deciders:** Ross, the reviewer, Claude Code
 - **Implements:** card S-390 (PR A: control plane + docs; PR B: web; PR C:
   agent runtime)
+- **Implemented:** PR A #446, PR B #449, PR C #448 (2026-12-13). Phase 2
+  is open.
 - **Amends:** [ADR-0012](0012-builtin-platform-tools.md). A built-in's
   platform flag is no longer the only gate: the agent must also hold the
   tool's grant.
@@ -177,7 +179,7 @@ PUT /api/v1/agents/{agentID}/builtin-grants          squad owner only
    paths: 403 `tool_not_granted`, after the platform-flag check. On the
    direct path (`SKQUAD_WEBFETCH_VIA_GATEWAY=false` or no gateway) this
    endpoint is the agent's only route to the internet, so it cannot wait
-   for phase 2 (Sherlock's #446 review). Through the gateway, the agent is
+   for phase 2 (review of #446). Through the gateway, the agent is
    additionally gated by the system-web grant, which follows the
    `web_fetch` grant and is live only while the platform flag is on (D6).
 
@@ -297,7 +299,7 @@ as "not granted". An ungranted `web_fetch` reports `not_granted`.
   A sanity check after the rollout (an owner who revoked everything also
   matches it):
   `SELECT a.id FROM agents a WHERE NOT EXISTS (SELECT 1 FROM agent_builtin_grants g WHERE g.agent_id = a.id) AND a.created_at >= (SELECT applied_at FROM schema_migrations WHERE version = '0076_agent_builtin_grants.sql');`
-- **Web — deploy ordering.** The new fields are additive, so web 0.1.491
+- **At PR A time: Web — deploy ordering.** The new fields are additive, so web 0.1.491
   renders the agent and tools views unchanged. It has no built-in grant
   UI, though. With PR A deployed and PR B not yet, an owner can still
   give or take a new agent's `web_fetch` through the old Grant access
@@ -307,7 +309,7 @@ as "not granted". An ungranted `web_fetch` reports `not_granted`.
   PR B with or right after PR A; the control-plane image should not sit
   on the k3s test cluster for long without it. PR B must also forward
   `If-Match` through the web proxy, or every `PUT /builtin-grants` is 428.
-- **Runtime:** unchanged. It already registers only `enabled` tools and
+- **At PR A time: Runtime:** unchanged. It already registers only `enabled` tools and
   ignores `agent_id`.
 
 ### Phase 2 (not in this PR)
@@ -324,8 +326,9 @@ directly:
   set. It is awareness only and is the same for every agent. Filtering it
   per agent would change every agent's prompt ETag and the promptcompo
   golden files, so it is left to phase 2.
-- The runtime's `spawn_subagent` grant handling is PR C. The control plane
-  reports the tool like any other.
+- The runtime's `spawn_subagent` grant handling shipped in PR C (#448). The
+  runtime wires `spawn_subagent` only when `SKQUAD_SUBAGENT_ENABLED` is on
+  and `/agents/me/tools` lists it enabled. It fails closed otherwise.
 
 ### Other
 

@@ -2,7 +2,7 @@
 
 - Status: Accepted (v1 contract)
 - Date: 2026-09-27
-- Deciders: Ross, Sherlock
+- Deciders: Ross
 - Related: ADR-0011 (layered prompts, fetch-at-wake), S-122 (chat tool loop)
 
 > **Amended by S-164 (2026-09-28):** the builtin universe widened to four —
@@ -22,8 +22,8 @@ are configured, so live agents have an empty tool list. Ross wants three tools a
 **first-class platform built-ins**, configurable only by the platform admin:
 
 1. `exec` — run terminal commands
-2. `web_fetch` — fetch a URL (OpenClaw-style readable extract)
-3. `web_search` — web search (OpenClaw-style)
+2. `web_fetch` — fetch a URL (readable-text extract)
+3. `web_search` — web search
 
 ## Decision
 

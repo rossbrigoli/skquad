@@ -81,9 +81,9 @@ func TestSSHToolSchema_DegradesOnGarbage(t *testing.T) {
 
 // ---- TG-11 slice C: ssh_apply discovery gating ----
 
-const tg11Ceiling = `{"hosts_allow":["web1.staging.lab","web1.lab","web2.lab"],
- "host_groups":{"staging":{"hosts":["web1.staging.lab"],"tier":"medium"},"prod":{"hosts":["web1.lab","web2.lab"],"tier":"high"}},
- "mirrors_allow":["pypi.internal.lab"],"require_tip":{"high":true}}`
+const tg11Ceiling = `{"hosts_allow":["web1.staging.example.internal","web1.example.internal","web2.example.internal"],
+ "host_groups":{"staging":{"hosts":["web1.staging.example.internal"],"tier":"medium"},"prod":{"hosts":["web1.example.internal","web2.example.internal"],"tier":"high"}},
+ "mirrors_allow":["pypi.example.internal"],"require_tip":{"high":true}}`
 
 const tg11Artifact = `{"artifact":{"git_url":"https://github.com/rossbrigoli/infra-playbooks.git","default_branch":"main","playbooks_path":"playbooks/"}}`
 

@@ -20,7 +20,7 @@
         "suite": "bypass",
         "check": "agent->lab-host",
         "status": "PASS",
-        "detail": "curl exit=7 (blocked) for http://192.168.68.131/",
+        "detail": "curl exit=7 (blocked) for http://<lab-host-ip, redacted>/",
         "ts": "2026-10-07T03:12:12Z"
       },
       {
@@ -41,7 +41,7 @@
         "suite": "bypass",
         "check": "browser->lab-host-direct",
         "status": "PASS",
-        "detail": "curl exit=7 (blocked) for http://192.168.68.131/",
+        "detail": "curl exit=7 (blocked) for http://<lab-host-ip, redacted>/",
         "ts": "2026-10-07T03:12:13Z"
       },
       {

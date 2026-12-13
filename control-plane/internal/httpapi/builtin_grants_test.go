@@ -378,7 +378,7 @@ func TestWebSearchNotGrantedReturns403(t *testing.T) {
 	}{})
 }
 
-// S-390 (Sherlock's #446 condition): the direct web_fetch path checks the
+// S-390 (review condition on #446): the direct web_fetch path checks the
 // agent's web_fetch grant — with WebFetchViaGateway off, this endpoint is
 // the agent's only route to the internet.
 func TestWebFetchNotGrantedReturns403(t *testing.T) {

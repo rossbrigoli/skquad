@@ -16,7 +16,7 @@ import (
 
 const (
 	issueTokenErrFormat = "IssueToken: %v"
-	testClientIP        = "192.168.68.5"
+	testClientIP        = "192.168.1.5"
 	testPassphrase      = "s3cret-breakglass-passphrase"
 )
 
@@ -40,7 +40,7 @@ func testAuth(t *testing.T, password string) *Auth {
 		PasswordHash: makePHC(t, password),
 		JWTKey:       []byte(testKey),
 		TokenTTL:     time.Hour,
-		AllowedCIDRs: []*net.IPNet{parseCIDR(t, "192.168.68.0/24"), parseCIDR(t, "100.64.0.0/10")},
+		AllowedCIDRs: []*net.IPNet{parseCIDR(t, "192.168.1.0/24"), parseCIDR(t, "100.64.0.0/10")},
 		MaxAttempts:  3,
 		Window:       15 * time.Minute,
 	})
@@ -224,7 +224,7 @@ func TestIsBreakGlassToken(t *testing.T) {
 		}
 	}
 	// A Dex-style JWT with a different issuer must not be routed to us.
-	otherIss := map[string]any{"iss": "https://cloud.rossbrigoli.com/auth", "sub": "x"}
+	otherIss := map[string]any{"iss": "https://idp.example.com/auth", "sub": "x"}
 	cb, _ := json.Marshal(otherIss)
 	hb, _ := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT"})
 	other := base64.RawURLEncoding.EncodeToString(hb) + "." + base64.RawURLEncoding.EncodeToString(cb) + ".sig"
@@ -236,16 +236,16 @@ func TestIsBreakGlassToken(t *testing.T) {
 func TestClientAllowed(t *testing.T) {
 	a := testAuth(t, "passphrase-cidr")
 	cases := map[string]bool{
-		"192.168.68.55": true,
-		"100.64.9.9":    true,
-		"100.100.5.5":   true,  // still inside 100.64.0.0/10 (64-127) - Tailscale
-		"100.128.5.5":   false, // just past the /10
-		"192.168.69.1":  false,
-		"8.8.8.8":       false,
-		"":              false,
-		"not-an-ip":     false,
-		"::1":           false,
-		"fe80::1%eth0":  false,
+		"192.168.1.55": true,
+		"100.64.9.9":   true,
+		"100.100.5.5":  true,  // still inside 100.64.0.0/10 (64-127) - Tailscale
+		"100.128.5.5":  false, // just past the /10
+		"192.168.2.1":  false,
+		"8.8.8.8":      false,
+		"":             false,
+		"not-an-ip":    false,
+		"::1":          false,
+		"fe80::1%eth0": false,
 	}
 	for ip, want := range cases {
 		if got := a.ClientAllowed(ip); got != want {
@@ -299,7 +299,7 @@ func TestRateLimit(t *testing.T) {
 		t.Fatalf("retry_after = %v, want positive", retry)
 	}
 	// A different IP has its own budget.
-	if ok, _ := a.RateLimit("192.168.68.6", now); !ok {
+	if ok, _ := a.RateLimit("192.168.1.6", now); !ok {
 		t.Fatal("unrelated IP blocked by another IP's budget")
 	}
 	// Window expiry resets the budget.
@@ -311,7 +311,7 @@ func TestRateLimit(t *testing.T) {
 func TestNewValidatesWhenEnabled(t *testing.T) {
 	good := Config{
 		Enabled: true, Username: "bg", PasswordHash: makePHC(t, "a-long-enough-passphrase-here"),
-		JWTKey: []byte(testKey), AllowedCIDRs: []*net.IPNet{parseCIDR(t, "192.168.68.0/24")},
+		JWTKey: []byte(testKey), AllowedCIDRs: []*net.IPNet{parseCIDR(t, "192.168.1.0/24")},
 	}
 	if _, err := New(good); err != nil {
 		t.Fatalf("valid config rejected: %v", err)

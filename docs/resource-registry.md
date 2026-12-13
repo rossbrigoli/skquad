@@ -69,7 +69,9 @@ Platform admin → "Register resource"
 - Granting is per-agent and per-resource.
 - Enforcement happens at the relevant point:
   - **LLM provider/model** → LLM gateway.
-  - **Skill / tool / API** → agent runtime plugin loader.
+  - **API (`rest`) / `web` / `mcp` / `git` / `ssh` / browser** → tool gateway (grants, ceilings, confirmation gates).
+  - **Built-in tools** → per-agent built-in grants (ADR-0023).
+  - **Plugin skills / tools** → agent runtime plugin loader.
   - **Knowledge base** → RAG connector.
   - **Project workspace** → workspace connector.
 
@@ -118,15 +120,17 @@ Grants carry two governance fields beyond "allow":
 
 ### 5.1 LLM Provider
 ```
-llm_provider(
+provider(
   id, name,
-  type,            # openai | anthropic | ollama | ...
+  kind,            # openai | anthropic | ollama | ...
   base_url,
   api_key_ref,     # secret ref (credential)
-  default_model,   # LiteLLM/gateway model alias used by default
-  models,          # list of LiteLLM/gateway model aliases this provider serves
-  pricing,         # { input_per_token, output_per_token } (optional)
   status           # active | deprecated
+)
+ai_model(
+  id, provider_id, display_name,
+  model_name,      # LiteLLM/gateway model name
+  context_window, pricing, status
 )
 ```
 - Consumed by the **LLM gateway** for routing + metering + cost.

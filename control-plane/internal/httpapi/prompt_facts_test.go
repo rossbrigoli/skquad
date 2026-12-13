@@ -306,7 +306,7 @@ func seedRegistryResource(t *testing.T, store *storage.MemoryStore, typ domain.R
 }
 
 // Every agent — granted or not — sees the full gateway capability catalog
-// for resource classes the platform actually serves (Ross policy 2026-10-12).
+// for resource classes the platform actually serves (platform policy).
 func TestComposePromptGatewayCatalogUniversal(t *testing.T) {
 	s, store, agent := factTestSetup(t)
 	ctx := context.Background()

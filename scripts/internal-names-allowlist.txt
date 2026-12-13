@@ -1,0 +1,33 @@
+# Allowlist for scripts/check_internal_names.sh (S-409).
+#
+# Format: one entry per line, "path" (whole file) or "path:regex" (lines in
+# that file matching the case-sensitive extended regex). Paths are
+# repo-relative and exact; a trailing "/" covers a directory. Every entry
+# needs a comment saying why the hit has to stay.
+
+# --- Functional: the SonarQube gate's task-board sync ------------------------
+# KANBUNNY_URL / KANBUNNY_TOKEN / KANBUNNY_BOARD / SKIP_KANBUNNY are the env
+# contract of scripts/sonar-severity-gate.py (and sync_kanbunny its entry
+# point), set by CI from repository variables and a secret: only the names
+# are in the repo, not the board's URL or ids. Renaming them is a config
+# change, not a scrub. The card assignee is a runtime value asserted by the
+# tests (follow-up: make it configurable). The regexes match only these
+# identifier lines; log text and comments must not name the board.
+.github/workflows/ci.yml:^[[:space:]]*KANBUNNY_(URL|TOKEN|BOARD): \$\{\{ (vars|secrets)\.KANBUNNY_(URL|TOKEN|BOARD) \}\}$
+scripts/sonar-severity-gate.py:^  (SKIP_KANBUNNY|KANBUNNY_(URL|TOKEN|BOARD)) +[a-z"]|^def sync_kanbunny\(|env\("KANBUNNY_(URL|TOKEN|BOARD)"\)|"assignee": "Sherlock",$|os\.environ\.get\("SKIP_KANBUNNY"\)|^        print\("task board: skipped \(SKIP_KANBUNNY=1\)"\)$|^        sync_kanbunny\(findings\)$
+tests/scripts/test_sonar_severity_gate.py:"(SKIP_KANBUNNY|KANBUNNY_(URL|TOKEN|BOARD))"|^# sync_kanbunny$|kanbunny_env\(monkeypatch\)|sg\.sync_kanbunny\(|"sync_kanbunny"|== "Sherlock"$|^def test_main_persistent_findings_fail_and_(skip|sync)_kanbunny\(|^    assert "skipped \(SKIP_KANBUNNY=1\)" in capsys
+
+# --- Functional: the weekly Go drift ping ------------------------------------
+# Same task-board env contract (URL variable and token secret) as above.
+.github/workflows/go-drift-weekly.yml:^[[:space:]]*KANBUNNY_(URL|TOKEN): \$\{\{ (vars|secrets)\.KANBUNNY_(URL|TOKEN) \}\}$|^[[:space:]]*if: failure\(\) && env\.KANBUNNY_TOKEN != ''$|os\.environ\['KANBUNNY_(URL|TOKEN)'\]
+
+# --- Functional: applied database migrations ---------------------------------
+# Migration files are checksummed over the whole body, comments included
+# (postgres.go migrationChecksum). Editing one breaks startup on every
+# existing database with "checksum mismatch", so these comments stay.
+control-plane/internal/storage/migrations/0013_ai_model_backfill.sql
+control-plane/internal/storage/migrations/0055_file_tools_builtin.sql
+control-plane/internal/storage/migrations/0056_process_builtin.sql
+control-plane/internal/storage/migrations/0058_session_inspection_builtin.sql
+
+# --- Temporary ---------------------------------------------------------------

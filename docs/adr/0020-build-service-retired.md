@@ -50,7 +50,7 @@ Retire `build-service`:
   `dependabot.yml` directory).
 - Remove the platform-prompt pointer ("belongs to CI or build-service" →
   "belongs to CI") and update `docs/ci-offload.md` accordingly.
-- Deployments: remove the `buildService` values block from the k3s-cluster
+- Deployments: remove the `buildService` values block from the deployment's
   GitOps app; the `skquad-builds` namespace and its RBAC disappear on sync.
   Out-of-band secrets (`agent-builds-registry-creds`,
   `build-service-principals`) can be deleted by the admin at leisure.
@@ -73,6 +73,6 @@ Retire `build-service`:
   ships dead code, an image pipeline and docs for an unused capability; the
   platform prompt would keep advertising it.
 - **Keep and find a consumer (e.g. governed custom-flavor builds).** Rejected
-  for now: agent-flavor images (ADR-0018) are admin-provisioned via the
+  for now: agent-flavor images ([ADR-0018, agent flavors](0018-agent-flavors.md)) are admin-provisioned via the
   chart's flavor map; there is no demand for agent-initiated flavor builds.
 - **Status quo.** Rejected: governance inconsistency plus live attack surface.
