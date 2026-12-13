@@ -55,12 +55,32 @@ function rate(
   return Number.isFinite(v) && v >= 0 ? v : undefined;
 }
 
+// pricePair renders "in / out" per 1M, e.g. "$5.00 / $25.00".
+export function pricePair(m: AIModel): string {
+  return `${formatPerMillion(m.pricing?.input_per_1m)} / ${formatPerMillion(m.pricing?.output_per_1m)}`;
+}
+
+// providerSummary is the provider card's one line: models and agents.
+export function providerSummary(models: AIModelWithUsage[]): string {
+  const agents = new Set(models.flatMap((m) => (m.used_by ?? []).map((b) => b.agent_id)));
+  const known = models.some((m) => m.used_by !== undefined);
+  const modelPart = `${models.length} ${models.length === 1 ? "model" : "models"}`;
+  if (!known) return modelPart;
+  if (agents.size === 0) return `${modelPart} · unused`;
+  return `${modelPart} · ${agents.size} ${agents.size === 1 ? "agent" : "agents"}`;
+}
+
 // usedByLabel summarises the agents bound to a model: "—" for an old
-// control plane, "None" when nothing binds it, else up to two names and
-// a "+N" tail. Fallback bindings carry "(fallback)".
+// control plane, "No agents" when nothing binds it, "Fallback for N
+// agents" when every binding is a fallback, else up to two names and a
+// "+N" tail. Fallback bindings among primaries carry "(fallback)".
 export function usedByLabel(usedBy: ModelBinding[] | undefined): string {
   if (!usedBy) return "—";
-  if (usedBy.length === 0) return "None";
+  if (usedBy.length === 0) return "No agents";
+  if (usedBy.every((b) => b.slot === "fallback")) {
+    const n = agentCount(usedBy);
+    return `Fallback for ${n} ${n === 1 ? "agent" : "agents"}`;
+  }
   const names = usedBy.map((b) =>
     b.slot === "fallback" ? `${b.agent_name} (fallback)` : b.agent_name,
   );
@@ -131,15 +151,16 @@ export type Landscape = {
   legend: LandscapeLegendEntry[];
   // models left off the chart: no context window or no output price.
   unplotted: string[];
-  xDomain: [number, number];
-  yDomain: [number, number];
-  xTicks: number[];
-  yTicks: number[];
+  // price runs across, context window up; both log scales.
+  priceDomain: [number, number];
+  contextDomain: [number, number];
+  priceTicks: number[];
+  contextTicks: number[];
 };
 
 // buildLandscape places every active model with a context window and an
-// output price: x = context window, y = output price per 1M (both log),
-// dot size = agents bound. Deprecated models are left out.
+// output price: across = output price per 1M, up = context window (both
+// log), dot size = agents bound. Deprecated models are left out.
 export function buildLandscape(
   providers: AIProvider[],
   models: AIModelWithUsage[],
@@ -181,18 +202,18 @@ export function buildLandscape(
         count,
       });
   }
-  const xs = points.map((p) => p.context);
-  const ys = points.filter((p) => !p.free).map((p) => p.output);
-  const xDomain = decadeDomain(xs, [1_000, 1_000_000]);
-  const yDomain = decadeDomain(ys, [0.1, 100]);
+  const contexts = points.map((p) => p.context);
+  const prices = points.filter((p) => !p.free).map((p) => p.output);
+  const contextDomain = decadeDomain(contexts, [1_000, 1_000_000]);
+  const priceDomain = decadeDomain(prices, [0.1, 100]);
   return {
     points,
     legend,
     unplotted,
-    xDomain,
-    yDomain,
-    xTicks: decadeTicks(xDomain),
-    yTicks: decadeTicks(yDomain),
+    priceDomain,
+    contextDomain,
+    priceTicks: decadeTicks(priceDomain),
+    contextTicks: decadeTicks(contextDomain),
   };
 }
 

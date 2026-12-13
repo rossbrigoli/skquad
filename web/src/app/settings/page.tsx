@@ -67,12 +67,11 @@ import { NotificationPreferencesPanel } from "../../components/NotificationPrefe
 import { DeleteResourceButton } from "../../components/DeleteResourceButton";
 import { PromptTemplatesPanel } from "../../components/PromptTemplatesPanel";
 import { ModelLandscape } from "../../components/ModelLandscape";
-import { ModelTable, ProviderHealthTable } from "../../components/AIModelTables";
+import { ModelsCard, ProviderCard, type ModelGroup } from "../../components/AIModelTables";
 import {
   AI_MODELS_USAGE_PATH,
   buildLandscape,
   providerColors,
-  providerKindLabel,
   type AIModelWithUsage,
 } from "../../lib/modelLandscape";
 import { useProviderHealth } from "../../lib/useProviderHealth";
@@ -190,8 +189,8 @@ function PromptTemplatesTab() {
 }
 
 // ProvidersTab is the member view of the provider registry (admins get
-// the AI models tab instead): read-only, no health probe (the probe is
-// admin-only).
+// the AI models tab instead): read-only cards, no health probe (the
+// probe is admin-only).
 function ProvidersTab() {
   const providers = useApi<AIProvider[]>("/registry/ai-providers", 60000);
   const items = providers.data || [];
@@ -205,17 +204,19 @@ function ProvidersTab() {
       {items.length === 0 && !providers.loading ? (
         <EmptyState title="No AI providers registered" hint="Agents fall back to the platform default until a provider exists." />
       ) : (
-        <div className="panel-card">
-          <ProviderHealthTable providers={items} modelCounts={new Map()} health={null} showModels={false} />
+        <div className="provider-cards provider-cards-grid">
+          {items.map((p) => (
+            <ProviderCard key={p.id} provider={p} models={[]} />
+          ))}
         </div>
       )}
     </section>
   );
 }
 
-// S-401 — the admin AI models tab: a landscape of every model (price
-// against context window, sized by the agents using it), the providers
-// with live health and probe latency, then one model table per provider.
+// S-401 — the admin AI models tab (design canvas "Settings, AI providers
+// and models"): the model landscape beside the provider cards (health
+// and probe latency), then one Models card with a table per provider.
 // Pricing stays on the models (ADR-0010 D8); providers hold credentials.
 function ModelHierarchyTab() {
   const { token } = useAuth();
@@ -234,8 +235,18 @@ function ModelHierarchyTab() {
   const loading = providers.loading || models.loading;
   const landscape = useMemo(() => buildLandscape(providerList, modelList), [providerList, modelList]);
   const colors = useMemo(() => providerColors(providerList, modelList), [providerList, modelList]);
-  const modelCounts = new Map(groups.map((g) => [g.provider.id, g.models.length]));
   const maxContext = Math.max(0, ...modelList.map((m) => m.context_window || 0));
+  const modelGroups: ModelGroup[] = [
+    ...groups.map((g) => ({
+      id: g.provider.id,
+      name: g.provider.name,
+      color: colors.get(g.provider.id),
+      models: g.models as AIModelWithUsage[],
+    })),
+    ...(orphans.length > 0
+      ? [{ id: "unassigned", name: "Unassigned", models: orphans as AIModelWithUsage[] }]
+      : []),
+  ];
 
   async function deprecate(model: AIModel) {
     try {
@@ -283,7 +294,12 @@ function ModelHierarchyTab() {
     return (
       <>
         {p.status === "active" ? (
-          <button type="button" className="btn btn-sm" onClick={() => recheck(p.id)} disabled={health[p.id]?.state === "checking"}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => recheck(p.id)}
+            disabled={health[p.id]?.state === "checking"}
+          >
             Recheck
           </button>
         ) : null}
@@ -316,17 +332,6 @@ function ModelHierarchyTab() {
 
   return (
     <section className="ai-models">
-      <div className="section-head">
-        <h2>AI Models</h2>
-        <div className="section-actions">
-          <button type="button" className="btn" onClick={() => setCreatingProvider(true)}>
-            + Register provider
-          </button>
-          <button type="button" className="btn btn-primary" onClick={() => setCreatingModel(true)}>
-            + Register model
-          </button>
-        </div>
-      </div>
       {report ? (
         <output className="notice" aria-live="polite" style={{ display: "block", marginBottom: "var(--space-4)" }}>
           {report}
@@ -341,63 +346,57 @@ function ModelHierarchyTab() {
         <EmptyState
           title="No AI models registered"
           hint="Register a provider (credential holder), then add its models. Models are the unit granted to users under Access."
+          action={
+            <button type="button" className="btn" onClick={() => setCreatingProvider(true)}>
+              + Register provider
+            </button>
+          }
         />
       ) : null}
-      {modelList.length > 0 ? (
-        <div className="panel-card">
-          <div className="panel-card-head">
-            <h3>Model landscape</h3>
-            <span className="panel-card-sub">Output price per 1M tokens against context window. Hover a dot for details.</span>
-          </div>
-          <div className="panel-card-body">
-            <ModelLandscape landscape={landscape} />
-          </div>
+      {empty ? null : (
+        <div className="ai-models-top">
+          <section className="panel-card landscape-card" aria-labelledby="landscape-title">
+            <div className="panel-card-head">
+              <h2 id="landscape-title">Model landscape</h2>
+              <span className="panel-card-sub">Hover or focus a dot for details.</span>
+            </div>
+            <div className="panel-card-body">
+              <ModelLandscape landscape={landscape} />
+            </div>
+          </section>
+          <section className="provider-cards" aria-labelledby="providers-title">
+            <div className="provider-cards-head">
+              <h2 id="providers-title">Providers</h2>
+              <button type="button" className="btn btn-sm" onClick={() => setCreatingProvider(true)}>
+                + Register provider
+              </button>
+            </div>
+            {providerList.map((p) => (
+              <ProviderCard
+                key={p.id}
+                provider={p}
+                models={(groups.find((g) => g.provider.id === p.id)?.models ?? []) as AIModelWithUsage[]}
+                health={health[p.id]}
+                color={colors.get(p.id)}
+                actions={providerActions(p)}
+              />
+            ))}
+          </section>
         </div>
-      ) : null}
-      {providerList.length > 0 ? (
-        <div className="panel-card">
-          <div className="panel-card-head">
-            <h3>Providers</h3>
-            <span className="panel-card-sub">Health is a live check of each provider&apos;s model list with its stored key.</span>
-          </div>
-          <ProviderHealthTable
-            providers={providerList}
-            modelCounts={modelCounts}
-            health={health}
-            swatches={colors}
-            actions={providerActions}
-          />
+      )}
+      <section className="models-section" aria-labelledby="models-title">
+        <div className="section-head">
+          <h2 id="models-title">
+            Models <span className="section-count">{modelList.length}</span>
+          </h2>
+          <button type="button" className="btn btn-primary" onClick={() => setCreatingModel(true)}>
+            + Register model
+          </button>
         </div>
-      ) : null}
-      {groups.map(({ provider, models: providerModels }) => (
-        <div key={provider.id} className="panel-card model-group" aria-label={`${provider.name} models`} role="region">
-          <div className="panel-card-head">
-            <h3>
-              {colors.get(provider.id) ? (
-                <span className="chart-swatch" style={{ background: colors.get(provider.id) }} aria-hidden="true" />
-              ) : null}
-              {provider.name}
-            </h3>
-            <span className="panel-card-sub">
-              {providerModels.length} {providerModels.length === 1 ? "model" : "models"} · {providerKindLabel(provider.kind)}
-            </span>
-          </div>
-          {providerModels.length === 0 ? (
-            <p className="panel-card-empty">No models registered under this provider yet.</p>
-          ) : (
-            <ModelTable models={providerModels as AIModelWithUsage[]} maxContext={maxContext} actions={modelActions} />
-          )}
-        </div>
-      ))}
-      {orphans.length > 0 ? (
-        <div className="panel-card model-group" aria-label="Unassigned models" role="region">
-          <div className="panel-card-head">
-            <h3>Unassigned models</h3>
-            <span className="panel-card-sub">No matching provider found. Re-register the provider or delete these models.</span>
-          </div>
-          <ModelTable models={orphans as AIModelWithUsage[]} maxContext={maxContext} actions={modelActions} />
-        </div>
-      ) : null}
+        {modelGroups.length > 0 ? (
+          <ModelsCard groups={modelGroups} maxContext={maxContext} actions={modelActions} />
+        ) : null}
+      </section>
       {(creatingModel || editingModel) && (
         <AIModelModal
           model={editingModel}

@@ -2141,6 +2141,15 @@ func (s *Server) listRegistryResources(w http.ResponseWriter, r *http.Request) {
 	for _, res := range resources {
 		attachMCPDrift(res)
 	}
+	if includeGrants(r) {
+		counted, err := s.withGrantCounts(r.Context(), typ, resources)
+		if err != nil {
+			writeStorageError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, counted)
+		return
+	}
 	writeJSON(w, http.StatusOK, resources)
 }
 

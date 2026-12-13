@@ -68,9 +68,18 @@ beforeEach(() => {
   env.paths = [];
   env.refreshed = [];
   env.api = {
-    "/admin/tools": { data: { tools: [{ name: "exec", enabled: true }, { name: "web_fetch", enabled: false }] } },
-    "/registry/tools": { data: [{ id: "t1", name: "jira", status: "active", description: "Ticket lookups" }] },
-    "/registry/apis": {
+    "/admin/tools?include=grants": {
+      data: {
+        tools: [
+          { name: "exec", enabled: true, description: "Run terminal commands", granted_agents: 2 },
+          { name: "web_fetch", enabled: false },
+        ],
+      },
+    },
+    "/registry/tools?include=grants": {
+      data: [{ id: "t1", name: "jira", status: "active", description: "Ticket lookups", granted_agents: 1 }],
+    },
+    "/registry/apis?include=grants": {
       data: [
         {
           id: "a1",
@@ -78,17 +87,19 @@ beforeEach(() => {
           status: "active",
           endpoint_config: { base_url: "https://api.github.com" },
           policy_ceiling: { methods: ["GET"] },
+          granted_agents: 0,
         },
       ],
     },
     "/registry/mcp": { data: [{ id: "m1", name: "k8s-mcp", status: "active", endpoint_config: { url: "http://mcp:8081" }, drift: { pending: ["x"] } }] },
-    "/registry/git": { data: [{ id: "g1", name: "Repo", status: "active", endpoint_config: { base_url: "https://github.com" } }] },
-    "/registry/ssh": { data: [] },
+    "/registry/git?include=grants": { data: [{ id: "g1", name: "Repo", status: "active", endpoint_config: { base_url: "https://github.com" } }] },
+    "/registry/ssh?include=grants": { data: [] },
   };
 });
 
 describe("Resources page (admin)", () => {
-  it("indexes every type with its count", () => {
+  it("indexes every type with its count and filters them", async () => {
+    const user = userEvent.setup();
     render(<ResourcesPage />);
     const nav = screen.getByRole("navigation", { name: "Resource types" });
     const links = within(nav).getAllByRole("link");
@@ -103,27 +114,38 @@ describe("Resources page (admin)", () => {
       "Project workspaces0",
     ]);
     expect(links[4]).toHaveAttribute("href", "#res-ssh");
+    await user.type(within(nav).getByRole("searchbox", { name: "Filter resources" }), "api.github");
+    expect(screen.getByRole("row", { name: /GitHub API/ })).toBeInTheDocument();
+    expect(screen.queryByRole("row", { name: /^Repo/ })).not.toBeInTheDocument();
   });
 
-  it("lists built-in and registered tools with their state and config link", () => {
+  it("lists built-in and registered tools with grants, state and config link", () => {
     render(<ResourcesPage />);
     const tools = screen.getByRole("region", { name: /^Tools/ });
-    expect(within(tools).getByRole("row", { name: /exec/ })).toHaveTextContent("Built-inEnabled");
+    const exec = within(tools).getByRole("row", { name: /exec/ });
+    expect(exec).toHaveTextContent("Run terminal commands");
+    expect(exec).toHaveTextContent("2 agents");
+    expect(exec).toHaveTextContent("Enabled");
     expect(within(tools).getByRole("row", { name: /web_fetch/ })).toHaveTextContent("Disabled");
     const jira = within(tools).getByRole("row", { name: /jira/ });
     expect(jira).toHaveTextContent("Registered");
+    expect(jira).toHaveTextContent("1 agent");
     expect(within(jira).getByRole("link", { name: "Configure jira" })).toHaveAttribute("href", "/settings/resources/tools/t1");
   });
 
-  it("shows summaries, MCP review counts and one-line empty states", () => {
+  it("shows detail columns, MCP review counts and one-line empty rows", () => {
     render(<ResourcesPage />);
-    expect(screen.getByRole("row", { name: /GitHub API/ })).toHaveTextContent("api.github.com · methods: GET");
+    const api = screen.getByRole("row", { name: /GitHub API/ });
+    expect(api).toHaveTextContent("api.github.com");
+    expect(api).toHaveTextContent("No agents");
+    expect(api).toHaveTextContent("Not metered");
     const mcp = screen.getByRole("region", { name: /^MCP servers/ });
     expect(within(mcp).getByText("1 to review")).toBeInTheDocument();
     expect(within(mcp).getByRole("link", { name: "Review k8s-mcp tools" })).toHaveAttribute("href", "/settings/resources/mcp/m1");
     // MCP servers are registered through the API: no Add, no Edit, no Delete.
     expect(within(mcp).queryByRole("button")).not.toBeInTheDocument();
-    expect(screen.getByText("No SSH hosts registered yet. Use Add SSH host to register one.")).toBeInTheDocument();
+    const ssh = screen.getByRole("region", { name: "SSH hosts" });
+    expect(ssh).toHaveTextContent("None yet. Governed shell access through the terminal service.");
   });
 
   it("adds and edits with each type's own form, then refreshes that list", async () => {
@@ -132,10 +154,10 @@ describe("Resources page (admin)", () => {
     await user.click(screen.getByRole("button", { name: "Add API" }));
     expect(screen.getByTestId("rest-modal")).toHaveAttribute("data-resource", "");
     await user.click(screen.getByRole("button", { name: "Save" }));
-    expect(env.refreshed).toContain("/registry/apis");
+    expect(env.refreshed).toContain("/registry/apis?include=grants");
     expect(screen.queryByTestId("rest-modal")).not.toBeInTheDocument();
 
-    const repo = screen.getByRole("row", { name: /Repo/ });
+    const repo = screen.getByRole("row", { name: /^Repo/ });
     await user.click(within(repo).getByRole("button", { name: "Edit" }));
     expect(screen.getByTestId("git-modal")).toHaveAttribute("data-resource", "Repo");
     expect(within(repo).getByRole("button", { name: "Delete" })).toHaveAttribute("data-path", "/registry/git/g1");
@@ -151,9 +173,9 @@ describe("Resources page (member)", () => {
     env.role = "user";
     render(<ResourcesPage />);
     expect(screen.getByText(/signed in as/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /^Add / })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Add/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
-    expect(env.paths).not.toContain("/admin/tools");
-    expect(screen.getByText("No SSH hosts registered yet.")).toBeInTheDocument();
+    expect(env.paths.some((p) => p.startsWith("/admin/tools"))).toBe(false);
+    expect(screen.getByRole("region", { name: "SSH hosts" })).toHaveTextContent("None yet.");
   });
 });

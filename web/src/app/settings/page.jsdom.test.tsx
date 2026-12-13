@@ -176,11 +176,11 @@ describe("SettingsPage member (non-admin) surface", () => {
     setApi("/registry/ai-providers", [provider, deprecatedProvider]);
     render(<SettingsPage />);
     expect(screen.getByText("openai-prod")).toBeInTheDocument();
-    const row = screen.getByRole("row", { name: /openai-prod/ });
+    const row = screen.getByRole("article", { name: "openai-prod" });
     expect(row).toHaveTextContent("api.openai.com");
     expect(row).toHaveTextContent("OpenAI Completions");
     // No health probe for members (the probe is admin-only).
-    expect(screen.queryByRole("columnheader", { name: "Health" })).not.toBeInTheDocument();
+    expect(within(row).queryByText(/Not checked|Checking/)).not.toBeInTheDocument();
     expect(env.probe).not.toHaveBeenCalled();
     expect(screen.getByText("old-ai")).toBeInTheDocument();
     // Member sees no Edit/Deprecate/Delete controls.
@@ -210,7 +210,8 @@ describe("SettingsPage admin tab dispatch", () => {
   it("maps the default providers tab to the merged AI Models view", () => {
     render(<SettingsPage />);
     expect(screen.getByRole("button", { name: "AI Models" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "AI Models" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Model landscape" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Providers" })).toBeInTheDocument();
   });
 
   it("switches between all admin tabs", async () => {
@@ -279,22 +280,23 @@ describe("AI models tab (S-401)", () => {
     setApi("/registry/ai-providers", [provider, deprecatedProvider]);
     env.probe.mockResolvedValue({ ok: false, reason: "auth_failed", latency_ms: 1420, detail: "HTTP 401" });
     render(<SettingsPage />);
-    const row = screen.getByRole("row", { name: /openai-prod/ });
-    expect(await within(row).findByText("Auth failed")).toBeInTheDocument();
+    const row = screen.getByRole("article", { name: "openai-prod" });
+    expect(await within(row).findByText(/Auth failed/)).toBeInTheDocument();
     expect(row).toHaveTextContent("1.4 s");
     expect(env.probe).toHaveBeenCalledTimes(1);
     expect(env.probe).toHaveBeenCalledWith("/registry/ai-providers/test", "tok", { provider_id: "p1" }, expect.anything());
     // Deprecated providers are not probed and have no Recheck.
-    const old = screen.getByRole("row", { name: /old-ai/ });
-    expect(old).toHaveTextContent("Not checked");
+    const old = screen.getByRole("article", { name: "old-ai" });
+    expect(old).toHaveTextContent("Deprecated");
+    expect(old).not.toHaveTextContent("Auth failed");
     expect(within(old).queryByRole("button", { name: "Recheck" })).not.toBeInTheDocument();
   });
 
   it("Recheck probes the provider again", async () => {
     const user = userEvent.setup();
     render(<SettingsPage />);
-    const row = screen.getByRole("row", { name: /openai-prod/ });
-    expect(await within(row).findByText("Healthy")).toBeInTheDocument();
+    const row = screen.getByRole("article", { name: "openai-prod" });
+    expect(await within(row).findByText(/Healthy/)).toBeInTheDocument();
     expect(row).toHaveTextContent("120 ms");
     env.probe.mockResolvedValue({ ok: true, reason: "connected", latency_ms: 80 });
     await user.click(within(row).getByRole("button", { name: "Recheck" }));
@@ -312,7 +314,7 @@ describe("AI models tab (S-401)", () => {
     expect(screen.getByLabelText(/GPT-6 Sol, openai-prod: 200K context, \$10\.00 output per 1M, 1 agents/)).toBeInTheDocument();
     expect(screen.getByText(/Not plotted .*: Mini/)).toBeInTheDocument();
     expect(screen.getByRole("row", { name: /GPT-6 Sol/ })).toHaveTextContent("Sherlock");
-    expect(screen.getByRole("row", { name: /Mini/ })).toHaveTextContent("None");
+    expect(screen.getByRole("row", { name: /Mini/ })).toHaveTextContent("No agents");
   });
 });
 
@@ -369,7 +371,7 @@ describe("Model deprecate + delete flows", () => {
   it("deprecating a provider from the group header posts the deprecate route", async () => {
     const user = userEvent.setup();
     render(<SettingsPage />);
-    const header = screen.getByRole("row", { name: /openai-prod/ });
+    const header = screen.getByRole("article", { name: "openai-prod" });
     await user.click(within(header).getByRole("button", { name: "Deprecate" }));
     expect(env.apiPost).toHaveBeenCalledWith("/registry/ai-providers/p1/deprecate", "tok", {});
   });
@@ -402,7 +404,7 @@ describe("ProviderModal (register + edit + connection test)", () => {
   it("edit flow sends the PATCH and includes a typed key only", async () => {
     const user = userEvent.setup();
     render(<SettingsPage />);
-    const header = screen.getByRole("row", { name: /openai-prod/ });
+    const header = screen.getByRole("article", { name: "openai-prod" });
     await user.click(within(header).getByRole("button", { name: "Edit" }));
     const dialog = await screen.findByRole("dialog", { name: /Edit provider/ });
     const nameInput = within(dialog).getByLabelText(/Name/) as HTMLInputElement;

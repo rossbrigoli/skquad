@@ -11,9 +11,11 @@ import {
   formatTokens,
   latencyLabel,
   logPosition,
+  pricePair,
   providerColors,
   providerHost,
   providerKindLabel,
+  providerSummary,
   supportsLabel,
   usedByLabel,
   type AIModelWithUsage,
@@ -76,7 +78,7 @@ describe("formatPerMillion", () => {
 describe("usedByLabel and agentCount", () => {
   it("distinguishes an old control plane from no bindings", () => {
     expect(usedByLabel(undefined)).toBe("—");
-    expect(usedByLabel([])).toBe("None");
+    expect(usedByLabel([])).toBe("No agents");
     expect(agentCount(undefined)).toBe(0);
   });
 
@@ -86,8 +88,31 @@ describe("usedByLabel and agentCount", () => {
     expect(usedByLabel([bind("A"), bind("B"), bind("C"), bind("D")])).toBe("A, B +2");
   });
 
+  it("says when a model is only a fallback", () => {
+    expect(usedByLabel([bind("A", "fallback"), bind("B", "fallback")])).toBe("Fallback for 2 agents");
+    expect(usedByLabel([bind("A", "fallback")])).toBe("Fallback for 1 agent");
+  });
+
   it("counts an agent bound in both slots once", () => {
     expect(agentCount([bind("A", "primary", "a1"), bind("A", "fallback", "a1"), bind("B")])).toBe(2);
+  });
+});
+
+describe("pricePair and providerSummary", () => {
+  it("renders in / out prices", () => {
+    expect(pricePair(model("m", "p"))).toBe("$3.00 / $15.00");
+    expect(pricePair(model("m", "p", { pricing: { input_per_1m: 0.13 } }))).toBe("$0.13 / —");
+  });
+
+  it("summarises a provider's models and agents", () => {
+    expect(providerSummary([model("a", "p"), model("b", "p")])).toBe("2 models");
+    expect(providerSummary([model("a", "p", { used_by: [] })])).toBe("1 model · unused");
+    expect(
+      providerSummary([
+        model("a", "p", { used_by: [bind("X", "primary", "x")] }),
+        model("b", "p", { used_by: [bind("X", "fallback", "x"), bind("Y", "primary", "y")] }),
+      ]),
+    ).toBe("2 models · 2 agents");
   });
 });
 
@@ -160,8 +185,8 @@ describe("buildLandscape", () => {
       { id: "p2", name: "Local", color: "var(--series-2)", count: 1 },
     ]);
     // the free model does not drag the price axis to zero
-    expect(l.yDomain).toEqual([10, 100]);
-    expect(l.xDomain).toEqual([100_000, 1_000_000]);
+    expect(l.priceDomain).toEqual([10, 100]);
+    expect(l.contextDomain).toEqual([100_000, 1_000_000]);
   });
 });
 

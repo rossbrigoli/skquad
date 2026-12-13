@@ -16,8 +16,6 @@ export type ResourceSection = {
   readonly key: string;
   readonly id: string;
   readonly label: string;
-  // noun is the label inside a sentence ("No SSH hosts registered yet.").
-  readonly noun: string;
   readonly hint: string;
   readonly addLabel: string;
   readonly editor: ResourceEditor;
@@ -29,8 +27,7 @@ export const RESOURCE_SECTIONS: readonly ResourceSection[] = [
     key: "tools",
     id: "res-tools",
     label: "Tools",
-    noun: "tools",
-    hint: "Built-in tools and registered tools. Open a tool to configure it.",
+    hint: "Built-in and registered tools. Grant them per agent from the agent's Settings tab.",
     addLabel: "Add tool",
     editor: "generic",
   },
@@ -38,8 +35,7 @@ export const RESOURCE_SECTIONS: readonly ResourceSection[] = [
     key: "apis",
     id: "res-apis",
     label: "APIs",
-    noun: "APIs",
-    hint: "External REST APIs with write-only credentials and a policy ceiling.",
+    hint: "External REST APIs. Credentials stay in skquad; agents never see them.",
     addLabel: "Add API",
     editor: "rest",
   },
@@ -47,8 +43,7 @@ export const RESOURCE_SECTIONS: readonly ResourceSection[] = [
     key: "mcp",
     id: "res-mcp",
     label: "MCP servers",
-    noun: "MCP servers",
-    hint: "Approve each server's tools before agents can call them.",
+    hint: "Review each server's tools, then approve the ones agents may call.",
     addLabel: "",
     editor: "none",
   },
@@ -56,17 +51,15 @@ export const RESOURCE_SECTIONS: readonly ResourceSection[] = [
     key: "git",
     id: "res-git",
     label: "Git repos",
-    noun: "git repos",
-    hint: "Git hosts with repo-scoped, credential-governed access.",
-    addLabel: "Add git host",
+    hint: "Repo-scoped access through a credential skquad holds.",
+    addLabel: "Add repo",
     editor: "git",
   },
   {
     key: "ssh",
     id: "res-ssh",
     label: "SSH hosts",
-    noun: "SSH hosts",
-    hint: "Governed ssh access through the terminal service.",
+    hint: "Governed shell access through the terminal service.",
     addLabel: "Add SSH host",
     editor: "ssh",
   },
@@ -74,8 +67,7 @@ export const RESOURCE_SECTIONS: readonly ResourceSection[] = [
     key: "knowledge-bases",
     id: "res-knowledge-bases",
     label: "Knowledge bases",
-    noun: "knowledge bases",
-    hint: "Curated knowledge agents can search.",
+    hint: "Curated sources agents can search.",
     addLabel: "Add knowledge base",
     editor: "generic",
   },
@@ -83,7 +75,6 @@ export const RESOURCE_SECTIONS: readonly ResourceSection[] = [
     key: "skills",
     id: "res-skills",
     label: "Skills",
-    noun: "skills",
     hint: "Reusable capabilities agents can install.",
     addLabel: "Add skill",
     editor: "generic",
@@ -92,8 +83,7 @@ export const RESOURCE_SECTIONS: readonly ResourceSection[] = [
     key: "project-workspaces",
     id: "res-project-workspaces",
     label: "Project workspaces",
-    noun: "project workspaces",
-    hint: "Workspace resources scoped to projects.",
+    hint: "Workspaces scoped to a project.",
     addLabel: "Add project workspace",
     editor: "generic",
   },
@@ -110,12 +100,11 @@ export function resourceSectionHref(key: string): string {
   return section ? `/settings/resources#${section.id}` : "/settings/resources";
 }
 
-// emptyLine is the one-line empty state of a section.
-export function emptyLine(section: ResourceSection, isAdmin: boolean): string {
-  const none = `No ${section.noun} registered yet.`;
-  if (section.key === "mcp") return `${none} MCP servers are registered through the control-plane API.`;
-  if (!isAdmin) return none;
-  return `${none} Use ${section.addLabel} to register one.`;
+// emptyLine is the one-line empty state of a section, shown in the
+// compact list of empty types at the end of the page.
+export function emptyLine(section: ResourceSection): string {
+  if (section.key === "mcp") return "None yet. MCP servers are registered through the control-plane API.";
+  return `None yet. ${section.hint}`;
 }
 
 export function asObject(value: unknown): Record<string, unknown> {
@@ -178,4 +167,78 @@ export function statusLabel(status: string): string {
   if (status === "deprecated") return "Deprecated";
   if (status === "") return "Unknown";
   return status.charAt(0).toUpperCase() + status.slice(1);
+}
+
+// --- S-401 design pass: table columns, grant counts, filter ---------------
+
+// A registry row as listed with ?include=grants. An older control plane
+// omits granted_agents; the UI then shows "—".
+export type CountedResource = RegistryResource & { granted_agents?: number };
+
+export const GRANTS_QUERY = "include=grants";
+
+// grantedLabel renders the "Granted to" cell.
+export function grantedLabel(n: number | undefined): string {
+  if (n === undefined || n === null || !Number.isFinite(n)) return "—";
+  if (n === 0) return "No agents";
+  return n === 1 ? "1 agent" : `${n} agents`;
+}
+
+// billingLabel renders a resource's per-call billing.
+export function billingLabel(r: RegistryResource): string {
+  if (!r.metered) return "Not metered";
+  const price = Number(r.price_per_call ?? 0);
+  if (!Number.isFinite(price) || price === 0) return "Free";
+  const digits = price < 0.01 ? 4 : 2;
+  return `$${price.toFixed(digits)} / call`;
+}
+
+function list(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "") : [];
+}
+
+// detailColumn is the per-type second column: what the resource points at.
+export function detailColumn(key: string): string {
+  switch (key) {
+    case "apis":
+      return "Base URL";
+    case "git":
+      return "Repositories";
+    case "ssh":
+      return "Hosts";
+    case "mcp":
+      return "Upstream";
+    default:
+      return "Description";
+  }
+}
+
+// detailValue fills detailColumn for one resource.
+export function detailValue(key: string, r: RegistryResource): string {
+  const cfg = asObject(r.endpoint_config);
+  const ceiling = asObject(r.policy_ceiling);
+  switch (key) {
+    case "apis":
+      return host(cfg.base_url) || r.endpoint || "—";
+    case "git": {
+      const repos = list(ceiling.repos_allow);
+      return repos.length > 0 ? repos.join(", ") : host(cfg.base_url) || "—";
+    }
+    case "ssh": {
+      const hosts = list(ceiling.hosts_allow);
+      return hosts.length > 0 ? hosts.join(", ") : "—";
+    }
+    case "mcp":
+      return mcpUpstreamUrl(r);
+    default:
+      return r.description || r.endpoint || "—";
+  }
+}
+
+// matchesQuery is the index filter: case-insensitive substring over the
+// given fields. A blank query matches everything.
+export function matchesQuery(query: string, ...fields: (string | undefined)[]): boolean {
+  const q = query.trim().toLowerCase();
+  if (q === "") return true;
+  return fields.some((f) => (f ?? "").toLowerCase().includes(q));
 }

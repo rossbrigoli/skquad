@@ -2,7 +2,12 @@
 import { describe, expect, it } from "vitest";
 import type { RegistryResource } from "./api";
 import {
+  billingLabel,
+  detailColumn,
+  detailValue,
   emptyLine,
+  grantedLabel,
+  matchesQuery,
   findResourceSection,
   mcpPendingCount,
   mcpUpstreamUrl,
@@ -40,13 +45,43 @@ describe("RESOURCE_SECTIONS", () => {
 });
 
 describe("emptyLine", () => {
-  it("says what to do, keeping acronyms", () => {
+  it("is one line with the section hint", () => {
     const ssh = findResourceSection("ssh")!;
-    expect(emptyLine(ssh, true)).toBe("No SSH hosts registered yet. Use Add SSH host to register one.");
-    expect(emptyLine(ssh, false)).toBe("No SSH hosts registered yet.");
-    expect(emptyLine(findResourceSection("mcp")!, true)).toBe(
-      "No MCP servers registered yet. MCP servers are registered through the control-plane API.",
+    expect(emptyLine(ssh)).toBe("None yet. Governed shell access through the terminal service.");
+    expect(emptyLine(findResourceSection("mcp")!)).toBe(
+      "None yet. MCP servers are registered through the control-plane API.",
     );
+  });
+});
+
+describe("table columns", () => {
+  it("labels and fills the detail column per type", () => {
+    expect(detailColumn("apis")).toBe("Base URL");
+    expect(detailValue("apis", res({ endpoint_config: { base_url: "https://api.github.com/v3" } }))).toBe("api.github.com");
+    expect(detailColumn("git")).toBe("Repositories");
+    expect(detailValue("git", res({ policy_ceiling: { repos_allow: ["o/a", "o/b"] } }))).toBe("o/a, o/b");
+    expect(detailValue("git", res({ endpoint_config: { base_url: "https://github.com" } }))).toBe("github.com");
+    expect(detailValue("ssh", res({ policy_ceiling: { hosts_allow: ["db-1"] } }))).toBe("db-1");
+    expect(detailValue("ssh", res({}))).toBe("—");
+    expect(detailColumn("skills")).toBe("Description");
+    expect(detailValue("skills", res({ description: "Writes docs" }))).toBe("Writes docs");
+  });
+
+  it("renders grant counts and billing", () => {
+    expect(grantedLabel(undefined)).toBe("—");
+    expect(grantedLabel(0)).toBe("No agents");
+    expect(grantedLabel(1)).toBe("1 agent");
+    expect(grantedLabel(5)).toBe("5 agents");
+    expect(billingLabel(res({}))).toBe("Not metered");
+    expect(billingLabel(res({ metered: true, price_per_call: 0.02 }))).toBe("$0.02 / call");
+    expect(billingLabel(res({ metered: true, price_per_call: 0.005 }))).toBe("$0.0050 / call");
+    expect(billingLabel(res({ metered: true, price_per_call: 0 }))).toBe("Free");
+  });
+
+  it("filters on any field, ignoring case", () => {
+    expect(matchesQuery("", "x")).toBe(true);
+    expect(matchesQuery("GIT", "Repo", "github.com")).toBe(true);
+    expect(matchesQuery("nope", "Repo", undefined)).toBe(false);
   });
 });
 
