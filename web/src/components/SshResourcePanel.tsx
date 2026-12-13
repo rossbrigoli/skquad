@@ -1,6 +1,6 @@
 "use client";
 
-// S-349 (Kanbunny UI-2): BYO ssh resource registration panel.
+// S-349 (UI-2): BYO ssh resource registration panel.
 //
 // Mirror of GitResourcePanel/RestResourcePanel for ssh resources
 // (TG-10 Terminal-as-a-Service): admin surface for registering

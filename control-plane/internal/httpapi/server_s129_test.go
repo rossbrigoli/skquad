@@ -211,7 +211,7 @@ func TestS129RebindAdoptsExistingGatewayKeyOnAliasCollision(t *testing.T) {
 	require.True(t, gw.canCall(originalToken, modelTwo), "adopted key now allows the new primary model")
 }
 
-// TestS129RebindWithStuckNoneIdentity covers the deployed Mary state:
+// TestS129RebindWithStuckNoneIdentity covers a state seen on a deployed agent:
 // identity exists but gateway_key_status="none" with an empty token (key
 // never provisioned under an older build). The rebind must provision the
 // key and persist the new binding, not 502 or no-op.

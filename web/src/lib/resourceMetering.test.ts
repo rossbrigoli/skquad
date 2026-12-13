@@ -130,9 +130,9 @@ describe("S-400 resource usage by agent", () => {
   const agents = parseResourceAgentRows({
     rows: [],
     agents: [
-      { resource_id: "gh", agent_id: "a1", agent_name: "Sherlock", squad_name: "Eng", calls: 7, cost: 0.35 },
-      { resource_id: "gh", agent_id: "a2", agent_name: "Groot", squad_name: "Ops", calls: 3, cost: 0.15 },
-      { resource_id: "br", agent_id: "a2", agent_name: "Groot", squad_name: "Ops", calls: 3, cost: 0 },
+      { resource_id: "gh", agent_id: "a1", agent_name: "Ada", squad_name: "Eng", calls: 7, cost: 0.35 },
+      { resource_id: "gh", agent_id: "a2", agent_name: "Bob", squad_name: "Ops", calls: 3, cost: 0.15 },
+      { resource_id: "br", agent_id: "a2", agent_name: "Bob", squad_name: "Ops", calls: 3, cost: 0 },
       { resource_id: "br", agent_id: "", agent_name: "", squad_name: "", calls: 1, cost: 0 },
       { resource_id: "other", agent_id: "a3", agent_name: "Filtered", squad_name: "", calls: 9, cost: 0 },
       { agent_id: "a1", calls: 1 },
@@ -158,8 +158,8 @@ describe("S-400 resource usage by agent", () => {
       ["Deleted resource", "MCP server"],
     ]);
     expect(heat.agents.map((a) => [a.name, a.detail, a.calls])).toEqual([
-      ["Sherlock", "Eng", 7],
-      ["Groot", "Ops", 6],
+      ["Ada", "Eng", 7],
+      ["Bob", "Ops", 6],
       ["No agent", "", 1],
     ]);
     expect(heat.calls.a2).toEqual({ gh: 3, br: 3 });

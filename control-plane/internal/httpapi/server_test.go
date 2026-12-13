@@ -2188,7 +2188,7 @@ func TestOIDCGroupRoleBindingGrantsAdmin(t *testing.T) {
 			Email:         "rb@example.com",
 			EmailVerified: true,
 			Name:          "RB User",
-			Groups:        []string{"ross-private-cloud:limited", platformAdminGroup},
+			Groups:        []string{"example-org:limited", platformAdminGroup},
 		},
 	})
 
@@ -2211,7 +2211,7 @@ func TestOIDCGroupRoleBindingKeepsPlainUsersPlain(t *testing.T) {
 			Email:         "plain@example.com",
 			EmailVerified: true,
 			Name:          "Plain User",
-			Groups:        []string{"ross-private-cloud:limited"},
+			Groups:        []string{"example-org:limited"},
 		},
 	})
 

@@ -1,6 +1,6 @@
 // S-269: shared metering form fields for resource registration/edit.
 //
-// Metering is OPTIONAL per resource (Ross's hard requirement): the
+// Metering is OPTIONAL per resource (a hard product requirement): the
 // toggle defaults OFF; a non-metered resource needs no metering
 // config and every call to it costs 0. The price textbox is only
 // meaningful (and only rendered) while the toggle is on, and a

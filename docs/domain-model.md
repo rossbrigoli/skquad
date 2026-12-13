@@ -21,7 +21,8 @@ erDiagram
     SQUAD ||--o{ ACCESS_GRANT : issues
     KANBAN_BOARD ||--o{ TASK : holds
     TASK }o--|| AGENT : assigned_to
-    AGENT }o--|| LLM_PROVIDER : default_provider
+    AGENT }o--o| AI_MODEL : bound_to
+    AI_MODEL }o--|| PROVIDER : served_by
     AGENT }o--o{ RESOURCE : permitted_to_use
     USER ||--o{ AGENT_IDENTITY : creates
     SQUAD }o--|| USER : owned_by
@@ -43,7 +44,7 @@ erDiagram
         jsonb operating_model
         uuid owner_id FK
         string k8s_namespace UK
-        string status "active | archived | deleted"
+        string status "active | archived"
         timestamptz created_at
     }
     AGENT {
@@ -54,9 +55,9 @@ erDiagram
         uuid identity_id FK
         string credentials_ref "secret ref"
         jsonb permissions
-        uuid default_provider_id FK
-        string default_model "LiteLLM/gateway model alias"
-        string status "idle | busy | error | deleted"
+        uuid ai_model_id FK "primary model"
+        uuid fallback_ai_model_id FK "optional"
+        string status "idle | busy | error | blocked"
         timestamptz created_at
     }
     KANBAN_BOARD {
@@ -76,13 +77,19 @@ erDiagram
         timestamptz created_at
         timestamptz updated_at
     }
-    LLM_PROVIDER {
+    PROVIDER {
         uuid id PK
         string name
-        string type "openai | anthropic | ollama | ..."
+        string kind "openai | anthropic | ollama | ..."
         string base_url
         string api_key_ref "secret ref"
-        jsonb models
+        string status "active | deprecated"
+    }
+    AI_MODEL {
+        uuid id PK
+        uuid provider_id FK
+        string display_name
+        string model_name "LiteLLM/gateway model name"
         jsonb pricing "per-token prices"
         string status "active | deprecated"
     }
@@ -128,15 +135,16 @@ erDiagram
   **credentials** (a secret reference).
 - Has a **role** within the squad (from the operating model) and a **set of
   permissions** (which registry resources it may use).
-- Has a **default LLM provider** (registry identity) and a **default model**
-  (LiteLLM/gateway routing alias).
+- Is **bound to an AI model** (primary, plus an optional fallback) from the
+  registry (ADR-0010); the bound model's name is what the runtime sends to the
+  gateway.
 - **Working context is task-scoped** — reset before each new task.
 - Has **long-term memory** (Postgres + pgvector) that persists across tasks.
 
 ### 2.4 Kanban Board
 - **One per squad.**
 - The **primary work surface** for the squad.
-- **Holds** tasks in columns (`todo`, `in-progress`, `in-review`, `done`,
+- **Holds** tasks in columns (`backlog`, `todo`, `in-progress`, `in-review`, `done`,
   `blocked`).
 
 ### 2.5 Task

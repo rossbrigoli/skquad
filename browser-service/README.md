@@ -89,6 +89,7 @@ Callers on the same host count as in-pod, so they get 403 on everything but
 | `BROWSER_EXECUTABLE` | `chromium` | Chromium executable path for `playwright-core`. Browsers are NOT downloaded at build time. |
 | `BROWSER_INSTANCE_ROOT` | OS tmp dir | Parent of each Chromium instance's private `inst-*` HOME/TMPDIR. |
 | `BROWSER_ACQUIRE_TIMEOUT_MS` | `30000` | Queue timeout before `browser_busy`. |
+| `BROWSER_PROXY` | `http://127.0.0.1:8888` | Egress forward proxy Chromium uses (the `browser-proxy` sidecar). `none` disables it: dev only, never in the quarantine deployment. |
 
 ## Per-agent mode
 

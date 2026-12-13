@@ -2,9 +2,9 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-08
-- **Deciders:** Ross, Sherlock
+- **Deciders:** Ross, the reviewer
 - **Implements:** GOVERNED-PARITY-PLAN §GP-1b follow-through (cards S-344/S-345/S-346).
-- **Supersedes:** nothing; **completes** the GP-1b pivot (ADR-0018 sibling doc set).
+- **Supersedes:** nothing; **completes** the GP-1b pivot ([ADR-0018, host shell](0018-host-shell-not-a-capability.md) sibling doc set).
 
 ## Context
 
@@ -39,12 +39,14 @@ client runs ArgoCD, Flux, Jenkins, or `git pull && kubectl apply` on a
 cron. Governance attaches to the **git boundary** (the one universal CD
 input), not to a CD controller API.
 
-**2. `gitops-service` is retired from the deploy path.** It remains in-tree
-as a reference integration (policy-allowlist and tag-validation ideas live
-on in repo-side CI examples), but:
+**2. `gitops-service` is retired from the deploy path.** At first it stayed
+in-tree as a reference integration. It was deleted on 2026-12-12 (#400:
+module, chart templates, CI job and image build). Its policy-allowlist and
+tag-validation ideas belong in repo-side CI checks on the GitOps repo. At the
+time of this decision:
 
-- reference deployment sets `gitopsService.enabled=false` (k3s-cluster
-  `4cf7957`),
+- reference deployment sets `gitopsService.enabled=false` (in its GitOps
+  repo),
 - the three owner steps are void — never provision the PAT or register the
   REST resource,
 - no new features.
@@ -58,9 +60,9 @@ exposed to agents: push + sync in agent hands collapses the review gate.
 **4. Where enforcement lives.** The capability boundary is the tool-gateway
 git layer: per-agent git grants are folded (resource config ∧ ceiling ∧
 constraints, ADR-0015 pattern) and the proxy refuses what the policy
-refuses — repos today; **push-ref policy** (e.g. deny `refs/heads/main`,
-allow `refs/heads/agent/*`) is the follow-up that replaces branch
-protection where the host can't provide it (S-345). Repo-side policy
+refuses — repos and, since #366, **push-ref policy** (`push_refs_allow`;
+e.g. deny `refs/heads/main`, allow `refs/heads/agent/*`), which replaces
+branch protection where the host can't provide it (S-345). Repo-side policy
 (branch protection, CODEOWNERS, required checks) is used **when the git
 host offers it** — defense in depth, not a platform requirement.
 
@@ -68,9 +70,10 @@ host offers it** — defense in depth, not a platform requirement.
 
 - **Portability ↑:** the governed deploy path is now `branch → PR → merge →
   (their CD tool does its thing)` on any git host, any CD tool.
-- **New work item:** push-ref policy in the git driver (S-345 option B) —
-  without it, a host without branch protection has no gate between agent
-  push and `main`. Until it lands, keep k3s-cluster push grants minimal.
+- **Push-ref policy** in the git driver (S-345 option B) landed in #366
+  (`push_refs_allow`). It is the gate between an agent push and `main` on
+  hosts without branch protection. Grant `refs/heads/agent/*`-style
+  patterns, not `main`.
 - **Reference deployment loses a moving part** (one service, one secret
   pair, one namespace workload gone); the dummy-secret/CrashLoop class of
   failure disappears from the deployment.

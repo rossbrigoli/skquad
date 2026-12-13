@@ -85,7 +85,7 @@ func main() {
 	fmt.Println()
 	fmt.Println("# ConfigMap toggles (flip enabled/disabled without re-sealing):")
 	fmt.Println("#   SKQUAD_BREAKGLASS_ENABLED=true")
-	fmt.Println("#   SKQUAD_BREAKGLASS_ALLOWED_CIDRS=192.168.68.0/24,100.64.0.0/10")
+	fmt.Println("#   SKQUAD_BREAKGLASS_ALLOWED_CIDRS=192.168.1.0/24,100.64.0.0/10")
 	fmt.Println("#   SKQUAD_BREAKGLASS_TOKEN_TTL=60m")
 	fmt.Println("#   SKQUAD_BREAKGLASS_MAX_ATTEMPTS=5")
 

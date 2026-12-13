@@ -73,7 +73,7 @@ scripts/deploycheck.sh \
   --expect-sha "$(git rev-parse origin/main)" \
   --image ghcr.io/rossbrigoli/skquad-api-server:0.1.427 \
   --namespace skquad-system --workload deploy/skquad-api-server \
-  [--kubectl] [--url https://skquad.rossbrigoli.com/api/healthz]
+  [--kubectl] [--url https://skquad.example.com/api/healthz]
 ```
 
 Inside an agent pod (no kubectl): run without `--kubectl`, execute the two

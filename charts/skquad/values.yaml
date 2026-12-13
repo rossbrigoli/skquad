@@ -365,7 +365,7 @@ apiServer:
     issuer: ""
     audience: ""
     # IdP groups bound to platform_admin (rendered as SKQUAD_OIDC_ADMIN_GROUPS).
-    # With Dex + GitHub these are org/team slugs, e.g. ross-private-cloud:platform.
+    # With Dex + GitHub these are org/team slugs, e.g. my-org:platform.
     adminGroups: []
   # S6864: explicit memory limit. S6892/S6897: explicit CPU request+limit
   # and ephemeral-storage request+limit for a complete scheduler profile.
@@ -396,10 +396,11 @@ apiServer:
 # feature can be flipped on/off without re-sealing anything. The credentials
 # come from a SealedSecret named `secretName`.
 #
-# REACHABILITY: LAN + Tailscale only. Requests that arrive through Cloudflare
-# are refused regardless of source IP, because Cloudflare always stamps CF-Ray
-# on what it proxies. Use the internal address (http://skquad.lab), never
-# the public hostname, when using break-glass.
+# REACHABILITY: private network (LAN/VPN) only. Requests that arrive through
+# Cloudflare are refused regardless of source IP, because Cloudflare always
+# stamps CF-Ray on what it proxies. Use an internal (non-Cloudflare) address,
+# e.g. http://skquad.example.internal, never the public hostname, when using
+# break-glass.
 #
 # Generate credentials with:
 #   go run ./control-plane/cmd/breakglass-hash
@@ -483,7 +484,7 @@ web:
   port: 3000
   apiBaseUrl: /api/v1
   # Externally visible origin used for all app redirects, e.g.
-  # https://skquad.rossbrigoli.com. Empty = derive from x-forwarded-*
+  # https://skquad.example.com. Empty = derive from x-forwarded-*
   # headers, then the OIDC redirect URL's origin.
   publicBaseUrl: ""
   # S6864: explicit memory limit. S6870: the web container mounts the
@@ -806,8 +807,9 @@ toolGateway:
   # Internal-class REST/MCP resources the gateway must reach as
   # in-cluster pods. Under Flannel + kube-router netpol, pod→node
   # (host-IP) traffic is NOT covered by the blanket ipBlock allow —
-  # live incident 2026-11-04: kanbunny.lab resolved to node IPs and
-  # every gateway→node:80 dial was REFUSED even with 0.0.0.0/0 minus
+  # live incident 2026-11-04: an internal resource's ingress hostname
+  # resolved to node IPs and every gateway→node:80 dial was REFUSED
+  # even with 0.0.0.0/0 minus
   # pod/service CIDRs. Such resources therefore register against
   # their in-cluster service DNS (ClusterIP → kube-proxy DNAT → pod),
   # and the gateway gets a pod-selector egress rule per entry here
@@ -816,10 +818,10 @@ toolGateway:
   # Empty by default: these peers are specific to each installation (S-372).
   # Example:
   #   internalServiceEgress:
-  #     - name: kanbunny
-  #       namespace: kanbunny
+  #     - name: task-board
+  #       namespace: task-board
   #       podSelector:
-  #         app: kanbunny
+  #         app: task-board
   #       port: 3500
   internalServiceEgress: []
   resources:

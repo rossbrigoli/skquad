@@ -65,9 +65,10 @@
 - **Threat:** Squad A reads or controls squad B's agents/tasks/data.
 - **Mitigations:**
   - Squad = **namespace**; **network policies** default-deny between squads.
-  - Squad namespace egress is limited to DNS plus API server / LLM gateway pods
-    selected in the control-plane namespace; direct Postgres egress is not part
-    of the default agent policy.
+  - Squad namespace egress is limited to DNS plus API server / LLM gateway /
+    tool gateway pods selected in the control-plane namespace, and any CIDRs in
+    the squad's `operatingModel.egress.allow[]`; direct Postgres egress is not
+    part of the default agent policy.
   - All cross-squad interaction goes through the **control plane**, which
     enforces **access grants**.
   - API layer always filters by `squad_id` + ownership (optionally Postgres
@@ -82,7 +83,7 @@
   - The API server gets generated Secret write/delete authority through
     operator-created RoleBindings in each managed squad namespace, not through a
     chart-level cluster-wide Secret writer role.
-  - **Virtual keys** are per-agent, revocable, and rate-limited.
+  - **Virtual keys** are per-agent and revocable.
   - **Rotation** without re-creating the agent; old keys revoked on rotation.
   - **Least privilege** — a key only grants the agent's permitted models.
   - **Audit** all credential use; alert on anomalies.
@@ -123,7 +124,9 @@
 - **Mitigations:**
   - **Permission enforcement** at the gateway (agent can only use permitted
     providers/models).
-  - **Rate limiting** + **budgets** per virtual key (per agent/squad).
+  - **Budgets** — per-user monthly USD budgets and an optional platform-wide
+    limit, enforced by the control plane at turn admission (ADR-0017). Virtual
+    keys carry no LiteLLM rate limits or budgets.
   - **Metering** — all calls recorded; cost visible; alert on spend anomalies.
   - **Virtual keys** are revocable.
 
@@ -132,7 +135,8 @@
 - **Mitigations:**
   - **Central authZ** in the API server on every request (role + ownership +
     access grants).
-  - **JWT** carries identity + role; validated on every call.
+  - The IdP-issued ID token carries identity and is validated on every call;
+    the role is read from the user row, not the token.
   - **Deny by default** — no access without an explicit grant.
   - **Audit** all access attempts (including denials).
 
@@ -710,7 +714,7 @@ layers above stay. What changes with the flag on:
 - **Prompt-injection guardrails** at the gateway (later).
 - **Human-approval gates** for sensitive actions — **shipped** (TG-8:
   risk tiers, grant requests, confirmation gates, standing grants).
-- **Netpol-guard rollout:** the guard is effective only once the operator
-  image carrying it is deployed; until then real agent pods remain
-  exposed to the birth race (T11).
+- **Netpol-guard rollout:** done — deployed, and every agent Deployment
+  carries the guard (k3s test cluster check 2026-12-12, T11). Browser pods
+  remain unguarded (T11).
 - **Penetration test** before GA (implementation).

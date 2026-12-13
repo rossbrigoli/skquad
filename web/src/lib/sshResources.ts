@@ -1,4 +1,4 @@
-// S-349 (Kanbunny UI-2): SSH resource registration helpers.
+// S-349 (UI-2): SSH resource registration helpers.
 //
 // Mirrors the control-plane ssh contract (TG-10/TG-11,
 // docs/tool-gateway.md §6.6–§6.7 + control-plane/internal/egresspolicy/

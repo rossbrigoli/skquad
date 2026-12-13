@@ -20,8 +20,8 @@ import (
 func TestBlockedIPTable(t *testing.T) {
 	blocked := []string{
 		"127.0.0.1", "127.0.0.53",
-		"10.0.0.5", "172.16.9.9", "192.168.68.131",
-		"169.254.169.254", // cloud metadata
+		"10.0.0.5", "172.16.9.9", "192.168.1.10",
+		"169.254.169.254",               // cloud metadata
 		"100.64.0.1", "100.127.255.255", // CGNAT edges
 		"fc00::1", "fd12:3456::7:80", // IPv6 ULA
 		"fe80::1", // link-local
@@ -61,7 +61,7 @@ func TestGuardDenyCIDRsApplyEvenWithAllowPrivate(t *testing.T) {
 	require.NoError(t, err)
 	g := &Guard{AllowPrivate: true, DenyCIDRs: []*net.IPNet{deny}}
 	require.False(t, g.Blocked(net.ParseIP("10.1.2.3"))) // private allowed
-	require.True(t, g.Blocked(net.ParseIP("192.0.2.7")))  // explicit deny wins
+	require.True(t, g.Blocked(net.ParseIP("192.0.2.7"))) // explicit deny wins
 	require.True(t, g.Blocked(nil))
 }
 

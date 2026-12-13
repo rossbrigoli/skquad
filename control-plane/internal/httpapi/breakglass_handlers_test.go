@@ -34,13 +34,13 @@ func bgPHC(password string) string {
 func bgConfig(enabled bool) *config.Config {
 	cfg := testConfig()
 	cfg.AuthMode = config.AuthOIDC
-	cfg.IssuerURL = "https://cloud.rossbrigoli.com/auth"
+	cfg.IssuerURL = "https://idp.example.com/auth"
 	cfg.Audience = "skquad"
 	cfg.BreakGlassEnabled = enabled
 	cfg.BreakGlassUsername = bgUser
 	cfg.BreakGlassPasswordHash = bgPHC(bgPassword)
 	cfg.BreakGlassJWTKey = strings.Repeat("a", 32)
-	cfg.BreakGlassAllowedCIDRs = []string{"192.168.68.0/24", "100.64.0.0/10"}
+	cfg.BreakGlassAllowedCIDRs = []string{"192.168.1.0/24", "100.64.0.0/10"}
 	cfg.BreakGlassMaxAttempts = 3
 	cfg.BreakGlassWindow = 15 * time.Minute
 	cfg.BreakGlassTokenTTL = time.Hour
@@ -116,8 +116,8 @@ func TestBreakGlassRejectsCloudflareFrontedRequest(t *testing.T) {
 		"10.42.0.7:40000",
 		map[string]string{
 			"Cf-Ray":          "8f2c1d3e4a5b-ADL",
-			"X-Forwarded-For": "192.168.68.5",
-			"X-Real-IP":       "192.168.68.5",
+			"X-Forwarded-For": "192.168.1.5",
+			"X-Real-IP":       "192.168.1.5",
 		})
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("Cloudflare-fronted login = %d, want 403", rec.Code)
@@ -211,7 +211,7 @@ func TestBreakGlassLoginIssuesWorkingAdminToken(t *testing.T) {
 func TestBreakGlassTokenFromAnotherKeyRejected(t *testing.T) {
 	handler := NewWithOIDCAuthenticator(bgConfig(true), storage.NewMemoryStore(), fakeOIDC{})
 	rec := bgPost(t, handler, pathBreakglassLogin,
-		map[string]string{"username": bgUser, "password": bgPassword}, "192.168.68.5:1", nil)
+		map[string]string{"username": bgUser, "password": bgPassword}, "192.168.1.5:1", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("login = %d, want 200", rec.Code)
 	}
@@ -224,7 +224,7 @@ func TestBreakGlassTokenFromAnotherKeyRejected(t *testing.T) {
 	otherCfg.BreakGlassJWTKey = strings.Repeat("b", 32)
 	other := NewWithOIDCAuthenticator(otherCfg, storage.NewMemoryStore(), fakeOIDC{})
 
-	me := bgGet(t, other, "/api/v1/auth/me", "192.168.68.5:1",
+	me := bgGet(t, other, "/api/v1/auth/me", "192.168.1.5:1",
 		map[string]string{"Authorization": bearerPrefix + token})
 	if me.Code != http.StatusUnauthorized {
 		t.Fatalf("cross-key token = %d, want 401", me.Code)
@@ -238,13 +238,13 @@ func TestBreakGlassRateLimitsBruteForce(t *testing.T) {
 	// credentials are checked.
 	for i := 1; i <= 3; i++ {
 		rec := bgPost(t, handler, pathBreakglassLogin,
-			map[string]string{"username": bgUser, "password": "wrong"}, "192.168.68.99:2", nil)
+			map[string]string{"username": bgUser, "password": "wrong"}, "192.168.1.99:2", nil)
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("attempt %d = %d, want 401", i, rec.Code)
 		}
 	}
 	rec := bgPost(t, handler, pathBreakglassLogin,
-		map[string]string{"username": bgUser, "password": bgPassword}, "192.168.68.99:2", nil)
+		map[string]string{"username": bgUser, "password": bgPassword}, "192.168.1.99:2", nil)
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("4th attempt = %d, want 429 (correct password must not bypass the limit)", rec.Code)
 	}

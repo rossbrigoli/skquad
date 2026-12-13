@@ -16,7 +16,28 @@ bun dev
 
 Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Pages live under `src/app/` (e.g. `src/app/page.tsx`). The page auto-updates as you edit the file.
+
+```bash
+npm ci
+npm run dev     # http://localhost:3000
+npm test        # vitest
+npm run build
+```
+
+### Reaching the skquad API
+
+- **Dev or token auth mode:** the browser calls the API at
+  `NEXT_PUBLIC_SKQUAD_API_BASE_URL` (default `/api/v1`, same origin). The
+  chart's ingress routes `/api` to the API server. A bare `npm run dev` serves
+  no such route, and the control plane sends no CORS headers, so a
+  cross-origin API URL does not work from the browser either.
+- **OIDC mode** (all of `SKQUAD_OIDC_ISSUER`, `SKQUAD_OIDC_CLIENT_ID`,
+  `SKQUAD_OIDC_CLIENT_SECRET` and `SKQUAD_OIDC_REDIRECT_URL` set): the app
+  handles the login itself and sends every API call through its server-side
+  `/proxy` route, which forwards to `SKQUAD_API_BASE_URL` (default
+  `http://localhost:8090/api/v1`; set it to your API, e.g.
+  `http://127.0.0.1:8080/api/v1`).
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 

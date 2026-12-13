@@ -267,7 +267,7 @@ var registryAuditTypes = []domain.ResourceType{
 
 // auditNameMatches resolves free text to the ids of agents, users, squads
 // and registry resources whose name contains it, so a search for "Ross"
-// or "kanbunny" finds the rows that only store ids.
+// or "ticketboard" finds the rows that only store ids.
 func (s *Server) auditNameMatches(ctx context.Context, text string) []string {
 	needle := strings.ToLower(text)
 	ids := []string{}
