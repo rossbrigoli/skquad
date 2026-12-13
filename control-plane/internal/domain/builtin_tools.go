@@ -136,7 +136,7 @@ var BuiltinToolNames = []string{BuiltinToolExec, BuiltinToolWebFetch, BuiltinToo
 // spawn_subagent ships enabled to match its S-232 seed (migration 0042):
 // the subagent inherits the parent's model, grants and composed prompt,
 // so it can never reach beyond what the parent agent itself could; the
-// runtime additionally gates the capability on SKQUAD_SUBAGENTS_ENABLED.
+// runtime additionally gates the capability on SKQUAD_SUBAGENT_ENABLED.
 // The S-279 file tools (read/write/edit/apply_patch) ship enabled to
 // match their migration 0055 seed: their blast radius is already bounded
 // by the workspace jail (pod filesystem + realpath check), and an agent

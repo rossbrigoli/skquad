@@ -4930,7 +4930,10 @@ _BUILTIN_REGISTRY: dict[str, type] = {
 # Built-ins that are listed in the platform catalog (S-232) for admin
 # visibility but instantiated elsewhere — spawn_subagent is wired by
 # skquad_runtime.subagents, so build_builtin_tools must skip it silently
-# instead of warning "unknown tool name" on every wake.
+# instead of warning "unknown tool name" on every wake. S-390: its
+# ``enabled`` flag still matters — runtime.load_builtin_surface reads it
+# (subagents.subagent_granted) and the subagents module wires the tool
+# only when it is true for this agent.
 _BUILTIN_WIRED_ELSEWHERE: frozenset[str] = frozenset({"spawn_subagent"})
 
 
@@ -4942,10 +4945,26 @@ def compose_builtin_and_plugins(builtins: list, plugins: list) -> list:
     built-in — whose policy is centrally controlled — is the one the tool
     loop dispatches to. Built-ins are prepended so they lead the schema
     list.
+
+    S-390: a loaded plugin that claims a name in ``_BUILTIN_WIRED_ELSEWHERE``
+    (``spawn_subagent``) is dropped too, whether or not that built-in is
+    enabled. The name belongs to the runtime's own SubagentPlugin, which
+    is wired only behind the per-agent grant; a foreign plugin under that
+    name would bypass the grant when it is denied and duplicate the
+    schema when it is granted. Every chat and task wake composes through
+    here, so this covers both paths.
     """
     builtin_names = {tool.name for tool in builtins}
     kept: list = []
     for plugin in plugins:
+        if getattr(plugin, "name", None) in _BUILTIN_WIRED_ELSEWHERE:
+            logger.error(
+                "builtin_tools: loaded plugin %r claims the reserved built-in name %r "
+                "— dropped; that tool is wired only by the runtime behind its grant",
+                type(plugin).__name__,
+                plugin.name,
+            )
+            continue
         if plugin.name in builtin_names:
             logger.error(
                 "builtin_tools: name collision on %r — enabled built-in wins; "

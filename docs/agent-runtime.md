@@ -334,6 +334,9 @@ variables:
 | `SKQUAD_TASK_SUMMARY_MAX_CHARS` | Maximum task completion summary sent back to the control plane. Defaults to `4000`. |
 | `SKQUAD_PLUGIN_MODULES` | Comma-separated plugin import specs (`module`, `module:factory`, `module:plugin`, or `module:Plugin`). |
 | `SKQUAD_ENABLED_PLUGINS` | Optional comma-separated allowlist of loaded plugin names. Missing enabled names fail startup. |
+| `SKQUAD_BUILTIN_TOOLS_ENABLED` | Built-in tools kill switch (ADR-0012), default `true`. `false` skips the `GET /api/v1/agents/me/tools` fetch and runs the agent with no built-in tools, `spawn_subagent` included (S-390). |
+| `SKQUAD_SUBAGENT_ENABLED` | Deployment kill switch for `spawn_subagent` (S-160), default `true`. It is one of two gates: the tool is wired only when this is on AND the wake's `/agents/me/tools` response lists `spawn_subagent` with `enabled: true` (platform flag and the agent's Subagents grant, ADR-0023). A missing entry, a 404 from an old control plane, or the built-in tools kill switch all leave it unwired. A subagent never gets `spawn_subagent` itself, and a loaded plugin that claims the name is dropped at composition. |
+| `SKQUAD_SUBAGENT_MAX_TURNS` | LLM-turn cap for one `spawn_subagent` run. Defaults to `12`. |
 
 The runtime readiness check reports only booleans for secret presence; it never
 returns raw credential values. When the task loop is enabled, `/readyz` requires

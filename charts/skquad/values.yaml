@@ -169,7 +169,9 @@ agent:
   # S-152/BT-5a (ADR-0012): default for the agent-pod built-in tools kill
   # switch (SKQUAD_BUILTIN_TOOLS_ENABLED). "true" = enabled (runtime
   # default); set "false" to disable exec/web_fetch/web_search fleet-wide
-  # regardless of control-plane config. Flows to the operator as
+  # regardless of control-plane config. S-390 (ADR-0023): "false" also
+  # removes spawn_subagent, because the runtime then has no per-agent
+  # Subagents grant to read (fails closed). Flows to the operator as
   # SKQUAD_AGENT_BUILTIN_TOOLS_ENABLED, which injects it into every agent pod.
   builtinToolsEnabled: "true"
   # S-293: task-subagent switch for every agent pod
