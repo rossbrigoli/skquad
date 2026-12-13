@@ -145,7 +145,7 @@ func createBYORestResource(t *testing.T, handler http.Handler, name string) doma
 func TestInternalCredentialsServesBYOSecret(t *testing.T) {
 	store := storage.NewMemoryStore()
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
+	handler := newTestServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	res := createBYORestResource(t, handler, "byo-1")
 	agent := seedGrantedAgent(t, store, "byo-1-agent", res)
 
@@ -165,7 +165,7 @@ func TestInternalCredentialsServesBYOSecret(t *testing.T) {
 }
 
 func TestInternalCredentialsMissingParam(t *testing.T) {
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: newFakeResourceSecretStore()})
+	handler := newTestServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: newFakeResourceSecretStore()})
 	rec := doRawNoAuth(t, handler, http.MethodGet, "/internal/v1/credentials", "")
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	// S-359 PR-1: agent is required.
@@ -175,7 +175,7 @@ func TestInternalCredentialsMissingParam(t *testing.T) {
 
 func TestInternalCredentialsUnknownResource(t *testing.T) {
 	store := storage.NewMemoryStore()
-	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: newFakeResourceSecretStore()})
+	handler := newTestServer(testConfig(), store, serverDeps{resourceSecrets: newFakeResourceSecretStore()})
 	agent := seedAgent(t, store, "unknown-res-agent")
 	// S-359 PR-1: no agent can hold a grant on a missing resource; the
 	// grant check runs first, so the answer is a uniform 403.
@@ -185,7 +185,7 @@ func TestInternalCredentialsUnknownResource(t *testing.T) {
 
 func TestInternalCredentialsWrongTypeDenied(t *testing.T) {
 	store := storage.NewMemoryStore()
-	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: newFakeResourceSecretStore()})
+	handler := newTestServer(testConfig(), store, serverDeps{resourceSecrets: newFakeResourceSecretStore()})
 	var web domain.RegistryResource
 	doJSON(t, handler, http.MethodPost, registryBase+"web",
 		map[string]any{"name": "web-byo", "auth_ref": "k8s://skquad-system/somewhere"},
@@ -197,7 +197,7 @@ func TestInternalCredentialsWrongTypeDenied(t *testing.T) {
 
 func TestInternalCredentialsAuthNoneDenied(t *testing.T) {
 	store := storage.NewMemoryStore()
-	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: newFakeResourceSecretStore()})
+	handler := newTestServer(testConfig(), store, serverDeps{resourceSecrets: newFakeResourceSecretStore()})
 	var res domain.RegistryResource
 	doJSON(t, handler, http.MethodPost, registryBase+"rest",
 		map[string]any{
@@ -215,7 +215,7 @@ func TestInternalCredentialsAuthNoneDenied(t *testing.T) {
 func TestInternalCredentialsMissingSecretUnavailable(t *testing.T) {
 	store := storage.NewMemoryStore()
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
+	handler := newTestServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	var res domain.RegistryResource
 	doJSON(t, handler, http.MethodPost, registryBase+"rest",
 		map[string]any{
@@ -236,7 +236,7 @@ func TestInternalCredentialsMissingSecretUnavailable(t *testing.T) {
 
 func TestInternalCredentialsNoStoreConfigured(t *testing.T) {
 	store := storage.NewMemoryStore()
-	handler := New(testConfig(), store)
+	handler := newTestServer(testConfig(), store, serverDeps{})
 	var res domain.RegistryResource
 	doJSON(t, handler, http.MethodPost, registryBase+"rest",
 		map[string]any{
@@ -256,21 +256,24 @@ func TestInternalCredentialsNoStoreConfigured(t *testing.T) {
 
 // TestInternalCredentialsAuthClassParityWithPolicy — inverted by S-359.
 // Before PR-1 the contract was "neither endpoint applies app-layer
-// checks; reachability is the network's job". Now: both sit behind the
-// same source-IP guard, and /credentials additionally refuses (403) an
-// agent without an active grant, while /policy (which only describes
-// the agent's own grants) has no grant precondition.
+// checks; reachability is the network's job". Now: both are served only
+// on the internal listener behind the same gateway workload identity,
+// and /credentials additionally refuses (403) an agent without an active
+// grant, while /policy (which only describes the agent's own grants) has
+// no grant precondition.
 func TestInternalCredentialsAuthClassParityWithPolicy(t *testing.T) {
 	store := storage.NewMemoryStore()
-	handler := newServer(testConfig(), store, withTestGateway(serverDeps{resourceSecrets: newFakeResourceSecretStore()}))
+	handler := newTestServer(testConfig(), store, serverDeps{resourceSecrets: newFakeResourceSecretStore()})
 	res := createBYORestResource(t, handler, "parity-api")
 	agent := seedAgent(t, store, "parity-agent")
 
-	// Same guard: a non-gateway source is refused on both.
+	// Same guard: without the gateway's workload token (and with only
+	// the shared token) both are refused.
 	for _, path := range []string{"/internal/v1/policy?agent=" + agent.ID, credPathFor(res.ID, agent.ID)} {
-		rec := internalCall(t, handler, http.MethodGet, path, "", testAgentPodIP+":1")
-		require.Equal(t, http.StatusForbidden, rec.Code, path)
-		require.Contains(t, rec.Body.String(), codeNotAllowed, path)
+		for _, headers := range []map[string]string{nil, {sharedTokenHeader: testInternalToken}} {
+			rec := call(t, handler, http.MethodGet, path, "", "", headers)
+			requireRecErrorCode(t, rec, http.StatusUnauthorized, codeWorkloadTokenMissing)
+		}
 	}
 
 	// From the gateway: policy answers, credentials require a grant.
@@ -311,7 +314,7 @@ func resolveCreds(t *testing.T, handler http.Handler, resourceID, agentID string
 func TestInternalCredentialsPerAgentWinsOverDefault(t *testing.T) {
 	store := storage.NewMemoryStore()
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
+	handler := newTestServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	res := createBYORestResource(t, handler, "pa-win-api")
 	agentA := seedGrantedAgent(t, store, "pa-win-a", res).ID
 	agentB := seedGrantedAgent(t, store, "pa-win-b", res).ID
@@ -337,7 +340,7 @@ func TestInternalCredentialsPerAgentWinsOverDefault(t *testing.T) {
 func TestInternalCredentialsAgentFallsBackToDefault(t *testing.T) {
 	store := storage.NewMemoryStore()
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
+	handler := newTestServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	res := createBYORestResource(t, handler, "pa-fallback-api")
 	agent := seedGrantedAgent(t, store, "pa-fallback", res)
 
@@ -354,7 +357,7 @@ func TestInternalCredentialsAgentFallsBackToDefault(t *testing.T) {
 func TestInternalCredentialsAgentWithoutDefaultStillServesOwn(t *testing.T) {
 	store := storage.NewMemoryStore()
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
+	handler := newTestServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	// Resource with NO resource-level secret (no auth payload, no auth_ref).
 	var res domain.RegistryResource
 	doJSON(t, handler, http.MethodPost, registryBase+"rest",
@@ -378,7 +381,7 @@ func TestInternalCredentialsAgentWithoutDefaultStillServesOwn(t *testing.T) {
 func TestInternalCredentialsTwoAgentIsolation(t *testing.T) {
 	store := storage.NewMemoryStore()
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
+	handler := newTestServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	res := createBYORestResource(t, handler, "isolation-api")
 	agentA := seedGrantedAgent(t, store, "iso-a", res).ID
 	agentB := seedGrantedAgent(t, store, "iso-b", res).ID
@@ -396,7 +399,7 @@ func TestInternalCredentialsTwoAgentIsolation(t *testing.T) {
 func TestInternalCredentialsPerAgentAuditCarriesAgentNoValues(t *testing.T) {
 	store := storage.NewMemoryStore()
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
+	handler := newTestServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	res := createBYORestResource(t, handler, "audit-pa-api")
 	agent := seedGrantedAgent(t, store, "audit-pa-a", res).ID
 	fallback := seedGrantedAgent(t, store, "audit-pa-b", res).ID
@@ -439,7 +442,7 @@ func TestInternalCredentialsPerAgentAuditCarriesAgentNoValues(t *testing.T) {
 func TestBYORegistrationStoresSecretAndRedactsEveryRead(t *testing.T) {
 	store := storage.NewMemoryStore()
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
+	handler := newTestServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	res := createBYORestResource(t, handler, "redact-api")
 
 	require.True(t, strings.HasPrefix(res.AuthRef, "k8s://"), "auth_ref must point at the managed Secret")
@@ -470,7 +473,7 @@ func TestBYORegistrationStoresSecretAndRedactsEveryRead(t *testing.T) {
 
 func TestBYORegistrationValidation(t *testing.T) {
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
+	handler := newTestServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
 
 	t.Run("bearer missing token", func(t *testing.T) {
 		body := byoBearerBody("v-1")
@@ -512,7 +515,7 @@ func TestBYORegistrationValidation(t *testing.T) {
 func TestBYOSecretRotation(t *testing.T) {
 	secrets := newFakeResourceSecretStore()
 	store := storage.NewMemoryStore()
-	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
+	handler := newTestServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	res := createBYORestResource(t, handler, "rotate-api")
 	agent := seedGrantedAgent(t, store, "rotate-agent", res)
 	secretName := "skquad-rest-" + res.ID
@@ -534,7 +537,7 @@ func TestBYOSecretRotation(t *testing.T) {
 
 func TestRotateToNoneClearsManagedSecret(t *testing.T) {
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
+	handler := newTestServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
 	res := createBYORestResource(t, handler, "none-api")
 
 	var updated domain.RegistryResource
@@ -553,7 +556,7 @@ func TestRotateToNoneClearsManagedSecret(t *testing.T) {
 // rotates it.
 func TestEditRestResourceWithoutTokenPreservesSecret(t *testing.T) {
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
+	handler := newTestServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
 	res := createBYORestResource(t, handler, "preserve-api")
 	secretName := "skquad-rest-" + res.ID
 	originalRef := res.AuthRef
@@ -594,7 +597,7 @@ func TestBYOSecretStoreFailureRollsBackCreate(t *testing.T) {
 	store := storage.NewMemoryStore()
 	secrets := newFakeResourceSecretStore()
 	secrets.failEnsure = true
-	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
+	handler := newTestServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	doJSONNoBody(t, handler, http.MethodPost, registryBase+"rest", byoBearerBody("rollback-api"), http.StatusBadGateway)
 
 	// The resource row must not survive a failed secret write.
@@ -607,7 +610,7 @@ func TestBYOSecretStoreFailureRollsBackCreate(t *testing.T) {
 
 func TestDeleteResourceRemovesManagedSecret(t *testing.T) {
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
+	handler := newTestServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets})
 	res := createBYORestResource(t, handler, "delete-api")
 	require.NotEmpty(t, res.AuthRef)
 
@@ -623,7 +626,7 @@ func TestDeleteResourceRemovesManagedSecret(t *testing.T) {
 func TestCredentialAccessAuditHasNoValues(t *testing.T) {
 	store := storage.NewMemoryStore()
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
+	handler := newTestServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 	res := createBYORestResource(t, handler, "audit-api")
 	agent := seedGrantedAgent(t, store, "audit-agent", res)
 

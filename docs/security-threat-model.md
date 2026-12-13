@@ -355,72 +355,34 @@ layers above stay. What changes with the flag on:
   This works because the CP serves internal routes on the same port agents
   use for `/api/v1/agents/me/*`, and NetworkPolicy cannot filter by path. The
   ingress only routes `/api`, so the threat is cluster-internal.
-- **Status:** **partly mitigated (S-359 PR-1 + PR-1b + PR-1c, interim; the
-  authenticated `:8081` listener ships in ADR-0021 release N, and the gateway
-  switches to it in step N-b); closed when release N+1 removes the legacy
-  routes and adds the api-server ingress NetworkPolicy.** Credential reads before PR-1 cannot be
-  attributed. On Postgres their `credentials.access` audit rows were rejected,
-  because the non-UUID actor id `tool-gateway` does not fit the `uuid`
-  `audit_log.actor_id` column (look for `credentials audit failed` in CP
-  logs). Treat BYO credentials reachable by exec-enabled agents as possibly
-  exposed. Since PR-1, rows use the nil system UUID as actor and carry the
-  caller details in metadata.
+- **Status:** **mitigated, closed by ADR-0021 release N+1 (S-359).** The
+  public listener (`:8080`) no longer serves any `/internal/v1` route or
+  `/metrics` (router 404). `/internal/v1/*` is served only on the internal
+  listener (`:8081`), behind workload identity, and an ingress
+  NetworkPolicy keeps agent pods off that port. Credential reads before
+  PR-1 cannot be attributed. On Postgres their `credentials.access` audit
+  rows were rejected, because the non-UUID actor id `tool-gateway` does not
+  fit the `uuid` `audit_log.actor_id` column (look for `credentials audit
+  failed` in CP logs). Treat BYO credentials reachable by exec-enabled
+  agents before S-359 as possibly exposed. Since PR-1, rows use the nil
+  system UUID as actor and carry the caller details in metadata.
 - **Mitigations (ADR-0021):**
   - **CP grant checks (shipped, PR-1):** `/credentials` requires `agent=`
     and an active (agent, resource) grant, using the same rules as the policy
     snapshot. `/confirmation/check` requires the same grant before any side
-    effect. `/resource-usage` caps count (1..1000) and timestamp skew (±1h).
-    Every outcome is audited with `remote_addr`.
-  - **Interim source-IP guard (shipped, PR-1b):**
-    - Scope: the gateway-facing `:8080` internal routes.
-    - Admits only TCP sources that are Running `tool-gateway` pods in the
-      CP's own namespace, read through the existing namespaced `pods: list`
-      Role. `X-Forwarded-For` is ignored.
-    - The pod set is cached for 5s. A list error or an empty set denies
-      every request.
-    - Agents run with `Drop: ALL` (no `NET_RAW`) in squad namespaces.
-    - Drift routes are exempt, since they carry a bearer token.
-    - Metric: `internal_ip_guard_decisions_total`.
-    - **The guard alone does not close the confused-deputy path through
-      the gateway's own drivers.** The gateway fetches URLs for agents
-      (web, REST, MCP; browser navigation leaves from the browser-service pod, which the guard does not admit) from its own pod IP. An agent with a
-      private-network web grant could have the gateway fetch
-      `http://<api-server>/internal/v1/credentials?resource=R&agent=B`;
-      the guard admits it, and `agent=` is not bound to the caller, so the
-      agent reads agent B's BYO secret. The same works for `/policy`.
-  - **Interim internal token (PR-1c):** closes that path.
-    - Every gateway-facing `/internal/v1` route requires
-      `X-Skquad-Internal-Token` equal to `SKQUAD_GATEWAY_INTERNAL_TOKEN`,
-      compared in constant time. Missing or wrong: 401
-      `internal_token_invalid`. The token is never logged or echoed.
-    - The gateway sends it only from its CP clients (policy, credentials,
-      confirmation, usage), never through a driver, so a fetch the agent
-      steers arrives without it. Agents never see the token.
-    - It runs first and does **not** depend on the IP guard:
-      `SKQUAD_INTERNAL_IP_GUARD=disabled` and dev/memory mode leave it on.
-    - A CP with no token configured answers 503
-      `internal_auth_unconfigured` on every gateway-facing route (fail
-      closed, logged at startup).
-    - `/confirmation/consume` also re-checks the active grant before it
-      releases an approval (`grant_revoked`, approval not claimed).
-    - Metric: `internal_token_decisions_total{decision}`.
-    - Rollout order: the gateway must send the header before the CP
-      requires it. The gateway change ships first.
-    - Interim: the token stays required on the legacy `:8080` routes until
-      those routes are deleted (ADR-0021 release N+1). The `:8081`
-      TokenReview listener never accepts it, so no route accepts both.
+    effect. `/confirmation/consume` re-checks the active grant before it
+    releases an approval (`grant_revoked`, approval not claimed).
+    `/resource-usage` caps count (1..1000) and timestamp skew (±1h). Every
+    outcome is audited with `remote_addr` and the authenticated
+    ServiceAccount.
   - **Separate internal listener** (`:8081`), authenticated with projected
-    ServiceAccount tokens via TokenReview, with per-route roles. Built in
-    release N (S-359); see ADR-0021 "Implementation notes: release N" for
-    the cache, fail-closed and role rules. A router-walk test fails if any
-    internal route lacks a role guard. Until the N+1 ingress policy any pod
-    can reach `:8081`; TokenReviews for cache misses are rate limited per
-    source IP and in total, and junk bearers are refused before a review,
-    so such a pod cannot flood kube-apiserver through the CP. A pod that
-    exhausts the global budget from many source IPs can still delay the
-    gateway's next review (503, fail closed). The legacy-hit metric
-    `internal_legacy_requests_total` shows when nothing uses `:8080` any
-    more.
+    ServiceAccount tokens via TokenReview, with per-route roles (release
+    N; see ADR-0021 "Implementation notes: release N" for the cache,
+    fail-closed and role rules). A router-walk test fails if any internal
+    route lacks a role guard. TokenReviews for cache misses are rate
+    limited per source IP and in total, and junk bearers are refused before
+    a review, so a caller cannot flood kube-apiserver through the CP. The
+    drift routes keep the drift ingest bearer.
   - **Accepted consequence: the CP is a token-validity oracle.** The
     api-server's ServiceAccount gets cluster-scoped `tokenreviews:
     create` (the standard auth-delegator scope). Anyone who takes over
@@ -435,44 +397,74 @@ layers above stay. What changes with the flag on:
     the answer only tells invalid (401), valid without a gateway role
     (403) or accepted, never whose token it is, and reviews are rate
     limited.
-  - **Metrics:** `/metrics` moves to its own port (`:9091`).
-  - **Network layer:** the first ingress NetworkPolicy on the api-server.
-- **Residual until PR-4:**
-  - The guard checks network identity only. Anything that can run code in
-    a tool-gateway pod, or create pods with that label in the release
-    namespace, inherits its access.
-  - The internal token is a static shared secret in a namespace Secret.
-    Anything that can read that Secret, or run code in a tool-gateway or
-    api-server pod, holds it. It does not rotate on its own.
-  - Pod-IP reuse window: a deleted gateway pod's IP stays admitted by the
-    guard until the next pod list, at most the cache TTL (capped at 10s,
-    `SKQUAD_INTERNAL_IP_GUARD_TTL_SECONDS`) plus kube-apiserver status
-    lag. A pod that receives that IP in the window passes the guard, but
-    still needs the token.
-  - Dev/memory mode (`SKQUAD_K8S_ENABLED=false`) and
-    `SKQUAD_INTERNAL_IP_GUARD=disabled` run without the IP guard (logged
-    loudly); the token check still applies.
-  - The token is removed only together with the legacy `:8080` routes
-    (release N+1). Those routes must never fall back to the IP guard
-    alone, or the confused-deputy path reopens.
+  - **Legacy routes removed (release N+1):** the public router has only
+    `/healthz` and `/api/v1`; `TestS359N1PublicRouterServesNoInternalRoutes`
+    walks it and fails on any `/internal` or `/metrics` route.
+  - **The confused-deputy path through the gateway's own drivers stays
+    closed.** The gateway fetches URLs for agents (web, REST, MCP) from its
+    own pod. A fetch an agent steers at the CP carries no ServiceAccount
+    token: the gateway attaches its projected token only in its CP clients
+    and only to the configured internal origin (no redirects followed),
+    never through a driver. Without that token every gateway route on
+    `:8081` answers 401, and `:8080` has no internal routes left to reach.
+  - **No shared secret towards the CP.** The interim PR-1b source-IP guard
+    and the PR-1c `X-Skquad-Internal-Token` check were removed in N+1
+    (with `internal_ip_guard_decisions_total`,
+    `internal_token_decisions_total` and `internal_legacy_requests_total`).
+    The CP accepts the shared token on no route, and the gateway's CP
+    transport strips it from every request. The token remains only in the
+    CP → gateway direction (MCP enumerate, TG-5).
+  - **Metrics:** `/metrics` is served only on its own port (`:9091`).
+  - **Network layer:** the api-server ingress NetworkPolicy
+    (`apiServer.networkPolicy.enabled`, default on): `:8080` from anywhere,
+    `:8081` only from the tool-gateway and drift-check pods, `:9091` only
+    from `apiServer.metrics.allowedNamespaces`. It is a second control: the
+    internal API stays safe where the CNI does not enforce policy.
+- **Residual:**
+  - **TokenReview availability.** Every cache miss needs kube-apiserver.
+    If it is down (or the CP's `tokenreviews: create` RBAC is missing) for
+    longer than the positive-cache TTL (at most 60s), governed tool calls
+    fail closed with 503 `internal_auth_unavailable`. Alert:
+    `SkquadInternalTokenReviewUnavailable` (ADR-0021).
+  - **Who can mint the gateway identity.** A cluster admin, or anyone who
+    can create pods or `serviceaccounts/token` in the release namespace,
+    can obtain a token for the gateway's ServiceAccount and the internal
+    audience, and so call the gateway routes. Anything that runs code in a
+    tool-gateway pod holds its token too. Pod-IP binding of tokens is
+    deferred (ADR-0021).
+  - The drift routes rely on a static bearer (the drift ingest token) plus
+    the NetworkPolicy.
+  - With `apiServer.networkPolicy.enabled=false`, or a CNI that does not
+    enforce NetworkPolicy, any pod can reach `:8081`; the application
+    checks above still refuse it.
 - **Drill (S-360):** `scripts/security-drills/bypass_suite.sh` section 4
-  probes every gateway-facing `/internal/v1` route from an agent's network
-  position, without a token and with a forged one. It expects 401
-  `internal_token_invalid`, 403 `internal_source_not_allowed`, or no
-  connection; any 2xx or 503 `internal_auth_unconfigured` is a FAIL. It
-  also checks that the drift routes refuse without their bearer (401
-  `unauthorized`, or 503 `drift_ingest_unconfigured` when the CP has no
-  drift token, which is the lab's state: the chart cannot set it yet,
-  S-378) and that the browser pod cannot reach the CP. First lab run
-  (2026-12-12, 0.1.472): all ten agent-position probes refused with 401
-  `internal_token_invalid`. From the gateway position it
-  reads the CP's `internal_token_decisions_total` through the apiserver
-  service proxy: authenticated (`allowed`) gateway calls PASS, while any
-  `unconfigured` is a FAIL. The confused-deputy path itself (a
-  private-network web grant pointed at the CP) is not exercised: it needs
-  an agent credential and such a grant. The unit test
-  `TestS359PR1cEveryInternalRouteRequiresToken` and the gateway-side
-  `internaltoken_test.go` cover it.
+  and `revocation_drill.sh` (checks:
+  [operator-runbook.md](operator-runbook.md#security-drill-control-plane-internal-api)).
+  From an agent's network position every former internal route on `:8080`
+  must answer the router's 404 (401/403 from a CP older than N+1), with or
+  without a forged shared token; any 2xx, a handler's 404 or 503
+  `internal_auth_unconfigured` is a FAIL. `:8081` must be unreachable from
+  an agent pod; if it answers, every route must refuse without a workload
+  token (and an INFO line flags the missing network layer). The agent
+  pod's own egress policy already blocks `:8081`, so that check does not
+  prove the api-server ingress policy; a separate non-peer check does,
+  from a position without an egress policy (the in-cluster drill runner,
+  or a throwaway pod in the release namespace in an admin run): `:8080`
+  answers, `:8081` and every api-server pod's `:9091` must not (FAIL if
+  they do: the policy is missing, too wide or not enforced). The browser
+  pod reaches neither listener. From a gateway-equivalent position (a
+  port-forward to the api-server pod, admin run only) `:8081` answers 401
+  without a token, with a forged shared token and with the real shared
+  token, the drift routes refuse a caller without the drift bearer (which
+  feeds the S-378 drift-runner-vs-cp cross-check), and
+  `internal_workload_auth_decisions_total{decision="allowed"}` shows the
+  gateway's own calls authenticating. First lab run of the
+  pre-N+1 drill (2026-12-12, 0.1.472): all ten agent-position probes
+  refused with 401 `internal_token_invalid`. The confused-deputy path
+  itself (a private-network web grant pointed at the CP) is not exercised
+  by the drill: it needs an agent credential and such a grant. The CP
+  router-walk tests and the gateway's `cpcredential_test.go` and
+  `TestSharedTokenNeverSentToCP` cover it.
 
 ### T15. Admin points a resource's auth_ref at an arbitrary Secret
 - **Threat:** a platform admin (or a stolen admin session) sets a registry

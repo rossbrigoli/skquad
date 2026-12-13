@@ -34,7 +34,7 @@ func rawCall(t *testing.T, handler http.Handler, method, path, body, authorizati
 	if ifNoneMatch != "" {
 		req.Header.Set("If-None-Match", ifNoneMatch)
 	}
-	setTestInternalToken(req)
+	setTestGatewayToken(req)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	return rec
@@ -42,9 +42,9 @@ func rawCall(t *testing.T, handler http.Handler, method, path, body, authorizati
 
 func doRawNoAuth(t *testing.T, handler http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	// Default test auth is injected by middleware only when present; the
-	// /internal path ignores user auth (rawCall adds the S-359 PR-1c
-	// internal token for /internal/v1 paths).
+	// Default test auth is injected by middleware only when present; on
+	// /internal/v1 gateway routes rawCall presents the test gateway's
+	// workload token (setTestGatewayToken).
 	return rawCall(t, handler, method, path, body, "", "")
 }
 
@@ -225,7 +225,7 @@ func TestGrantNoEscalationEnforced(t *testing.T) {
 func TestPolicyEndpointContract(t *testing.T) {
 	crWriter := &fakeCRWriter{}
 	store := storage.NewMemoryStore()
-	handler := NewWithCRWriter(testConfig(), store, crWriter)
+	handler := newTestServer(testConfig(), store, serverDeps{crWriter: crWriter})
 
 	res := createTypedResource(t, handler, "rest", map[string]any{
 		"name":            "policy-api",
@@ -290,7 +290,7 @@ func TestPolicyEndpointContract(t *testing.T) {
 func TestPolicyEndpointNeverLeaksSecrets(t *testing.T) {
 	crWriter := &fakeCRWriter{}
 	store := storage.NewMemoryStore()
-	handler := NewWithCRWriter(testConfig(), store, crWriter)
+	handler := newTestServer(testConfig(), store, serverDeps{crWriter: crWriter})
 
 	var squad domain.Squad
 	doJSON(t, handler, http.MethodPost, pathSquads, map[string]any{"name": "sec-squad"}, http.StatusCreated, &squad)
@@ -336,7 +336,7 @@ func TestPolicyEndpointNeverLeaksSecrets(t *testing.T) {
 
 func TestPolicyGenerationBound(t *testing.T) {
 	crWriter := &fakeCRWriter{}
-	handler := NewWithCRWriter(testConfig(), storage.NewMemoryStore(), crWriter)
+	handler := newTestServer(testConfig(), storage.NewMemoryStore(), serverDeps{crWriter: crWriter})
 
 	var squad domain.Squad
 	doJSON(t, handler, http.MethodPost, pathSquads, map[string]any{"name": "gen-squad"}, http.StatusCreated, &squad)

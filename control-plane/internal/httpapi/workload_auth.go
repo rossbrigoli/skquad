@@ -487,9 +487,31 @@ func (s *Server) requireWorkloadRole(roles ...string) func(http.Handler) http.Ha
 	}
 }
 
-// workloadRejectLog rate-limits rejection logs (same reason as the
-// internal-token limiter: a flood must not flood the log).
+// workloadRejectLog rate-limits rejection logs: a flood of bad tokens
+// must not flood the log (the decision counter records every one).
 var workloadRejectLog = &rejectLogLimiter{interval: 10 * time.Second}
+
+// rejectLogLimiter allows one log line per interval and counts the rest.
+type rejectLogLimiter struct {
+	mu         sync.Mutex
+	interval   time.Duration
+	last       time.Time
+	suppressed int
+}
+
+// allow reports whether to log now and how many lines were suppressed
+// since the last one that was logged.
+func (l *rejectLogLimiter) allow(now time.Time) (int, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.last.IsZero() && now.Sub(l.last) < l.interval {
+		l.suppressed++
+		return 0, false
+	}
+	n := l.suppressed
+	l.last, l.suppressed = now, 0
+	return n, true
+}
 
 func (s *Server) logWorkloadReject(r *http.Request, reason, user string) {
 	if suppressed, ok := workloadRejectLog.allow(time.Now()); ok {
@@ -525,7 +547,7 @@ func resolveWorkloadAuth(cfg *config.Config, deps serverDeps) *workloadAuthentic
 	}
 	if cfg == nil || audience == "" || !cfg.K8sEnabled {
 		workloadAuthWarnOnce.Do(func() {
-			slog.Warn("S-359: internal listener workload authentication is OFF (no SKQUAD_INTERNAL_AUDIENCE or Kubernetes disabled): every workload-guarded route on the internal listener answers 503. The legacy /internal/v1 routes on the public listener are unaffected.")
+			slog.Warn("S-359: internal listener workload authentication is OFF (no SKQUAD_INTERNAL_AUDIENCE or Kubernetes disabled): every workload-guarded /internal/v1 route answers 503, so every governed tool call fails closed.")
 		})
 		return nil
 	}

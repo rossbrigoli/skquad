@@ -102,8 +102,8 @@ func main() {
 	// boots). No-op unless memory embeddings are enabled.
 	httpapi.RegisterEmbedderGatewayModel(context.Background(), cfg)
 
-	// S-359 (ADR-0021 release N): three listeners. The public one keeps
-	// /metrics and the legacy /internal/v1 routes until release N+1.
+	// S-359 (ADR-0021): three listeners. Public: /healthz and /api/v1/*;
+	// internal: /internal/v1/* (workload identity); metrics: /metrics.
 	servers, err := bindAll([]listener{
 		{name: "public", addr: cfg.Addr, handler: handlers.Public},
 		{name: "internal", addr: cfg.InternalAddr, handler: handlers.Internal},

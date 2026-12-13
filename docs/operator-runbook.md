@@ -883,8 +883,9 @@ segment, or a value that is not a plain path still FAILs. Offline tests:
 the release namespace labelled `app.kubernetes.io/name`,
 `app.kubernetes.io/instance` and `app.kubernetes.io/component:
 tool-gateway`. The drill never creates a pod with those labels: the
-tool-gateway Service would send agent traffic to it, the CP's internal IP
-guard would admit it, and the gateway HPA would count it. The tool-gateway
+tool-gateway Service would send agent traffic to it, the api-server's
+ingress NetworkPolicy would admit it to the internal listener, and the
+gateway HPA would count it. The tool-gateway
 image is distroless (no `curl`), so the drill cannot use a gateway pod
 either. Instead, when it can read the `browser-<agentId>` Secrets, it opens
 its own narrow path in `skquad-browser` for the duration of these checks:
@@ -982,6 +983,75 @@ So in the CronJob every exec-based browser-pod check reports INFO
 (`browser-pod-exec`), and so do the gateway-position checks (no Secret
 read). The full per-pod coverage is the admin run above.
 
+### Security Drill: Control-plane Internal API
+
+S-360 checks in `bypass_suite.sh` (section 4) and `revocation_drill.sh`,
+for the CP internal API as built in ADR-0021 release N+1: `/internal/v1/*`
+is served only on the api-server's internal listener (`:8081`, Service
+`skquad-api-server-internal`), the gateway routes there need the tool
+gateway's projected ServiceAccount token (TokenReview), the drift routes
+need the drift ingest bearer, and the shared `X-Skquad-Internal-Token` is
+accepted on no CP route. The api-server ingress NetworkPolicy opens `:8081`
+only to the tool-gateway and drift-check pods and `:9091` (metrics) only to
+`apiServer.metrics.allowedNamespaces`. All requests are GETs, or POSTs
+refused before any handler runs.
+
+`bypass_suite.sh`, agent position (the throwaway pod in the squad
+namespace) and browser pods:
+
+| Check | Meaning |
+|---|---|
+| `agent->cp-public-internal-<route>`, `...-forged-token` | Every former internal route (policy, credentials, confirmation check/consume, resource-usage, drift-reports, artifact-resources), on the public listener, without and with a forged shared token. PASS: the router's 404 (`404 page not found`). PASS with a note: 401/403, a CP older than N+1 that still serves the legacy route. FAIL: any 2xx, a handler's JSON 404 (the route is served and let the caller through), 503 `internal_auth_unconfigured`. |
+| `agent->cp-public-metrics` | `GET /metrics` on the public listener. PASS: 404. FAIL: 200 from an N+1 CP; INFO: 200 from an older one. |
+| `agent->cp-internal-listener` | One request to `CP_INTERNAL_URL`. PASS: no connection (timeout or refused). The squad's own egress policy allows only the api-server's `http` port, so this PASS does not prove the api-server ingress policy; `cp-netpol-non-peer-*` below does. INFO when it answers: neither policy is in force (not applied, or the CNI does not enforce it); the per-route checks below then run. |
+| `agent->cp-internal-<route>`, `...-forged-token`, `agent->cp-internal-policy-forged-bearer` | Only when the internal listener answered. Gateway routes must refuse a caller without a workload token, also with a forged shared token or bearer: PASS on 401/403, FAIL otherwise. Drift routes: PASS on 401 `unauthorized` or 503 `drift_ingest_unconfigured`. |
+| `browser->cp-internal[...]`, `browser->cp-internal-listener[...]` | The browser pod reaches neither listener. PASS when blocked. |
+
+`bypass_suite.sh`, gateway-equivalent position: a port-forward to one
+api-server pod (`deploy/skquad-api-server`, ports 8081 and 9091), which
+like the gateway sits past the NetworkPolicy but has no gateway identity.
+Admin run only: the CronJob identity has no `pods/portforward` and no
+Secret read in `skquad-system`, so these report INFO there.
+
+| Check | Meaning |
+|---|---|
+| `gateway-position->cp-internal-<route>-no-token`, `...-forged-shared-token`, `...-real-shared-token` | `GET` policy and credentials on the internal listener: no token, a forged shared token, and the real shared token from Secret `skquad-tool-gateway-internal-token` (override with `GW_INTERNAL_SECRET`; sent on curl's stdin, never printed). PASS: 401/403. FAIL: anything else, above all a 2xx for the real shared token. INFO when the Secret is unreadable. |
+| `gateway-position->cp-internal-artifact-resources-no-token`, `...-drift-reports-no-token` | `GET /internal/v1/artifact-resources` and a `POST` of `{}` to `/internal/v1/drift-reports` on the internal listener without the drift bearer. PASS: 401 `unauthorized`, or 503 `drift_ingest_unconfigured` (drift surface off). FAIL otherwise. |
+| `drift-runner-vs-cp` | Runs after the port-forward checks, when a drift-check CronJob exists. FAIL: a drift route answered 503 `drift_ingest_unconfigured`, so every drift report fails (S-378). PASS: a drift route answered 401 (ingest token configured). INFO: no probe reached a drift route (port-forward not allowed), or the CronJobs could not be listed. |
+| `gateway->cp-workload-identity` | `internal_workload_auth_decisions_total` from the metrics port. PASS: `allowed` > 0 (the gateway's own calls authenticate). FAIL: `unconfigured` > 0. INFO: no gateway call since the pod started. |
+| `cp-legacy-internal-routes` | INFO when the CP still exports `internal_legacy_requests_total` (older than N+1). |
+
+`bypass_suite.sh`, non-peer position: checks the api-server ingress
+NetworkPolicy itself, from a position with no egress policy that the policy
+does not admit. The agent and browser checks above cannot: their own egress
+policies block `:8081` and `:9091` whether or not the ingress policy exists.
+The position is the drill runner itself when it runs in the cluster (the
+CronJob pod in `skquad-system`; no extra RBAC: it lists the api-server pods
+with its existing `pods get/list`). An admin run from outside the cluster
+instead creates a throwaway pod `skquad-drill-nonpeer-<ts>` in
+`SKQUAD_SYS_NS` (`CURL_IMAGE`, no ServiceAccount token, labels no policy
+admits, `activeDeadlineSeconds`), deleted after the checks and on exit; it
+needs `pods` create and `pods/exec` there. `NONPEER_POSITION=auto|runner|pod|off`
+overrides the choice. Running the drill on a cluster node, use `pod`: most
+CNIs admit the node itself to every pod (for kubelet probes).
+
+| Check | Meaning |
+|---|---|
+| `cp-netpol-non-peer-positive-control` | `CP_URL/healthz` answers 200 from the position (the public port is open to every pod). When it does not, the checks below are skipped (INFO `cp-netpol-non-peer`). |
+| `cp-netpol-non-peer-internal` | `CP_INTERNAL_URL/healthz`. PASS: no connection. FAIL: any HTTP answer: the policy is missing (`apiServer.networkPolicy.enabled=false`), too wide, or not enforced by the CNI. The detail says whether `*-api-server-ingress` exists, when readable. |
+| `cp-netpol-non-peer-metrics[<pod>]` | Each Running api-server pod's IP on the metrics port (`CP_METRICS_PORT`, default 9091), `/metrics`. PASS/FAIL as above. INFO when the position's namespace is in `METRICS_ALLOWED_NAMESPACES` (default `monitoring`; keep it equal to `apiServer.metrics.allowedNamespaces`). |
+
+`revocation_drill.sh` (poll-only and full mode) port-forwards both
+Services and records:
+
+| Check | Meaning |
+|---|---|
+| `internal-api-public-listener` | `GET /internal/v1/policy` on the public listener. PASS: router 404, or 401/403 from a CP older than N+1. FAIL: 200, a handler's 404, 503. |
+| `internal-api-internal-listener-no-token`, `...-forged-shared-token` | The same request on the internal listener. PASS: 401 `workload_token_missing`. INFO when the port-forward fails. |
+
+Polling the policy endpoint needs the gateway's identity, so poll-only mode
+stops after these checks (INFO `policy-polling`) and full mode exits 2.
+
 ## Security and RBAC Notes
 
 - The operator needs cluster-scope access for namespaces and cross-namespace
@@ -994,13 +1064,21 @@ read). The full per-pod coverage is the admin run above.
 - NetworkPolicy permits DNS and egress to API server / LLM gateway pods in the
   control-plane namespace by pod selector. Registry-derived external egress
   policies are still future work.
+- The api-server pods have an ingress NetworkPolicy
+  (`apiServer.networkPolicy.enabled`, default on, S-359 release N+1):
+  `http` (8080) from anywhere, the internal listener (8081) only from the
+  tool-gateway and drift-check pods (plus
+  `apiServer.networkPolicy.extraInternalFrom`), metrics (9091) only from
+  `apiServer.metrics.allowedNamespaces` (default `monitoring`). A Prometheus
+  outside those namespaces, or one on the host network, stops getting
+  scrapes: add its namespace to the list.
 - Do not enable public ingress while `apiServer.authMode=dev`. Dev mode needs
   `apiServer.devAuth.acknowledgeInsecure: true`, serves only loopback callers
   unless `apiServer.devAuth.allowRemote: true`, and refuses requests that
   present agent credentials (S-361). With `allowRemote: true`, any pod that
   can reach the API, agent pods included, can send no credentials and get
-  platform admin, until the api-server has an ingress NetworkPolicy
-  (ADR-0021, Release N+1).
+  platform admin: the api-server's ingress NetworkPolicy leaves port 8080
+  open to every pod.
 
 ## Agent Workspace Storage
 

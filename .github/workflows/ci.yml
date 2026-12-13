@@ -569,7 +569,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      # The chart refuses to render without the shared gateway<->CP
+      # The chart refuses to render without the shared CP->gateway
       # internal token (S-359) or an explicit apiServer.authMode (S-361);
       # CI renders pass a dummy token and oidc.
       - name: Lint chart
@@ -582,8 +582,8 @@ jobs:
         run: bash scripts/check_browser_per_agent_template.sh
       - name: Auth mode chart-shape check (S-361)
         run: bash scripts/check_auth_mode_template.sh
-      # S-359 (ADR-0021 release N): internal listener, TokenReview RBAC,
-      # gateway ServiceAccount + projected token, N-a/N-b phase coherence.
+      # S-359 (ADR-0021): internal listener, TokenReview RBAC, gateway
+      # ServiceAccount + projected token, api-server ingress policy (N+1).
       - name: Internal listener chart-shape check (S-359)
         run: bash scripts/check_internal_listener_template.sh
       - name: Render default chart

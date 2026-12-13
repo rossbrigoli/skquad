@@ -39,9 +39,10 @@ spec:
         # S-321 (WP3R-3): /metrics is served by the api-server (ADR-0017).
         # Scrape annotations let the platform prometheus (k3s-cluster monitoring,
         # kubernetes-pods job) pick up the budget series without extra config.
-        # S-359 release N-b: scrape the dedicated metrics port
-        # (apiServer.metrics.port, 9091). /metrics is still served on 8080
-        # too until release N+1.
+        # S-359: scrape the dedicated metrics port (apiServer.metrics.port,
+        # 9091), the only listener serving /metrics since release N+1. The
+        # api-server ingress NetworkPolicy opens it to
+        # apiServer.metrics.allowedNamespaces only.
         prometheus.io/scrape: "true"
         prometheus.io/port: {{ .Values.apiServer.metrics.port | quote }}
         prometheus.io/path: "/metrics"
@@ -174,14 +175,13 @@ spec:
                 secretKeyRef:
                   name: {{ include "skquad.llmGatewayMasterKeySecretName" . }}
                   key: {{ .Values.llmGateway.masterKeySecret.key }}
-            # Shared gateway<->CP internal token, same Secret the
-            # tool-gateway reads, used in both directions between these two
-            # components only: the CP sends it to the gateway's MCP enumerate
-            # endpoint (TG-5, gates the drift scanner) and the gateway sends
-            # it on every /internal/v1 call to the CP (S-359). Distinct from
-            # the LiteLLM callback token above. The CP requires it on the
-            # gateway-facing /internal/v1 routes (S-359 PR-1c); unset means
-            # those routes answer 503 (fail closed).
+            # Shared CP->gateway internal token, same Secret the
+            # tool-gateway reads. The CP sends it to the gateway's MCP
+            # enumerate endpoint only (TG-5; unset disables the MCP drift
+            # scanner). The CP never accepts it: since S-359 release N+1
+            # every /internal/v1 route authenticates the caller's projected
+            # ServiceAccount token (TokenReview). Distinct from the LiteLLM
+            # callback token above.
             - name: SKQUAD_GATEWAY_INTERNAL_TOKEN
               valueFrom:
                 secretKeyRef:

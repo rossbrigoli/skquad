@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/config"
@@ -65,6 +66,20 @@ func NewTokenReviewClient(cfg *config.Config) (*TokenReviewClient, error) {
 		tokenFile: cfg.K8sTokenFile,
 		client:    client,
 	}, nil
+}
+
+// readToken reads the CP's own (projected) ServiceAccount token. It is
+// re-read on every call so kubelet rotation is picked up.
+func readToken(path string) (string, error) {
+	raw, err := os.ReadFile(path) // #nosec G304 -- operator-configured token path
+	if err != nil {
+		return "", fmt.Errorf("kube: read token: %w", err)
+	}
+	token := strings.TrimSpace(string(raw))
+	if token == "" {
+		return "", fmt.Errorf("kube: empty token file %s", path)
+	}
+	return token, nil
 }
 
 type tokenReviewBody struct {

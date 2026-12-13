@@ -77,7 +77,7 @@ const (
 // enumerate stub, using the default (non-OIDC) test config so
 // registration is exercised without the admin-auth layer.
 func mcpRegHandler(stub MCPEnumerateClient) http.Handler {
-	return newServer(testConfig(), storage.NewMemoryStore(), serverDeps{
+	return newTestServer(testConfig(), storage.NewMemoryStore(), serverDeps{
 		resourceSecrets: newFakeResourceSecretStore(),
 		mcpEnumerate:    stub,
 	})
@@ -160,7 +160,7 @@ func TestMCPRegistrationWildcard(t *testing.T) {
 func TestMCPPerAgentCredentialIsolation(t *testing.T) {
 	stub := &stubMCPEnumerate{tools: defaultMCPTools(), hash: fakeMCPHash}
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets, mcpEnumerate: stub})
+	handler := newTestServer(testConfig(), storage.NewMemoryStore(), serverDeps{resourceSecrets: secrets, mcpEnumerate: stub})
 
 	var squad domain.Squad
 	doJSON(t, handler, http.MethodPost, pathSquads, map[string]any{"name": "mcp-squad"}, http.StatusCreated, &squad)
@@ -230,7 +230,7 @@ func TestMCPRegistrationRedaction(t *testing.T) {
 func TestMCPGrantNarrowsNotWidens(t *testing.T) {
 	stub := &stubMCPEnumerate{tools: defaultMCPTools(), hash: fakeMCPHash}
 	crWriter := &fakeCRWriter{}
-	handler := newServer(testConfig(), storage.NewMemoryStore(), serverDeps{
+	handler := newTestServer(testConfig(), storage.NewMemoryStore(), serverDeps{
 		resourceSecrets: newFakeResourceSecretStore(),
 		mcpEnumerate:    stub,
 		crWriter:        crWriter,

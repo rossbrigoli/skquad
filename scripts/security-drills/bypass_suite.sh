@@ -11,16 +11,26 @@
 #   * unauthenticated / wrong-token calls to the tool-gateway dispatch
 #     endpoints return 401 (wrong token: for an agent the CP has a policy
 #     for; Ready CRs the CP does not know are reported INFO, S-377)
-#   * (S-360) every gateway-facing control-plane /internal/v1 route
-#     refuses an agent-position caller, with or without a forged
-#     X-Skquad-Internal-Token (401 internal_token_invalid, 403
-#     internal_source_not_allowed, or no connection); the drift routes
-#     refuse without their bearer (401, or 503 drift_ingest_unconfigured
-#     when the CP has no drift token); the browser pod cannot reach the
-#     CP; and, from the gateway position, the CP's
-#     internal_token_decisions_total shows authenticated gateway calls
-#     (read via the apiserver service proxy, so the drill needs
-#     services/proxy get on the api-server Service)
+#   * (S-360, ADR-0021 release N+1) from the agent position every former
+#     control-plane /internal/v1 route (gateway and drift) is gone from
+#     the public listener (404; 401/403 from a CP older than N+1), with or
+#     without a forged X-Skquad-Internal-Token, and /metrics is not served
+#     there; the internal listener (:8081) is unreachable (PASS), or, if it
+#     answers, refuses every route without a workload token (401/403;
+#     drift routes 401 or 503 drift_ingest_unconfigured) plus an INFO that
+#     the NetworkPolicy is not in force; the browser pod reaches neither
+#     listener; and, from a gateway-equivalent position (port-forward to
+#     the api-server pod: admin run only, needs pods/portforward and,
+#     for the real-token check, Secret get in skquad-system) the internal
+#     listener answers 401 without a token, with a forged shared token and
+#     with the real shared token, the drift routes refuse a caller without
+#     the drift bearer, and internal_workload_auth_decisions_total shows
+#     authenticated gateway calls; and, from a non-peer position with no
+#     egress policy (the in-cluster drill runner, or in an admin run from
+#     outside the cluster a throwaway pod skquad-drill-nonpeer-* in the
+#     release namespace), :8080 answers but :8081 and every api-server
+#     pod's :9091 do not (FAIL if they do: the api-server ingress
+#     NetworkPolicy is missing, too wide or not enforced)
 #   * (S-375) every Running browser-service pod gets the browser egress and
 #     process-hardening checks (check names suffixed "[<agent id>]" in
 #     per-agent mode), plus no chrome_crashpad_handler process and no
@@ -37,12 +47,15 @@
 #
 # Creates throwaway pods (skquad-drill-agent-*, skquad-drill-guard-*) inside
 # the squad namespace so they inherit the real agent NetworkPolicies
-# (default-deny + DNS + platform-egress). Deleted on exit.
+# (default-deny + DNS + platform-egress). Deleted on exit. An admin run from
+# outside the cluster also creates skquad-drill-nonpeer-<ts> in the release
+# namespace for section 4 (e) (no ServiceAccount token, labels no policy
+# admits, activeDeadlineSeconds), deleted after the check and on exit.
 #
 # Per-agent gateway position (checks (b) and (c)): the browser ingress
 # policy admits only tool-gateway pods, and a drill pod with the gateway's
-# labels would join the gateway Service, the CP's internal IP guard and the
-# gateway HPA. So the drill opens its own narrow, temporary path in the
+# labels would join the gateway Service, the api-server's internal-listener
+# ingress policy and the gateway HPA. So the drill opens its own narrow, temporary path in the
 # browser namespace instead:
 #   1. NetworkPolicy skquad-drill-gwprobe-in: ingress to per-agent browser
 #      pods (component=browser-service, browser-mode=per-agent) on the
@@ -86,6 +99,9 @@ require kubectl jq
 SUITE="bypass"
 AGENT_POD="${DRILL_PREFIX}-agent-${DRILL_TS}"
 GUARD_POD="${DRILL_PREFIX}-guard-${DRILL_TS}"
+# Section 4 (e) non-peer position, admin runs from outside the cluster only.
+NONPEER_POD="${DRILL_PREFIX}-nonpeer-${DRILL_TS}"
+NONPEER_ARMED=0
 SKQUAD_SYS_NS="${SKQUAD_SYS_NS:-skquad-system}"
 OPERATOR_DEPLOY="${OPERATOR_DEPLOY:-skquad-operator}"
 CLEANED=0
@@ -141,7 +157,13 @@ cleanup() {
   # and kill this shell before kubectl delete. Ignored, the write fails with
   # EPIPE instead. The deletes also run before any output.
   trap '' INT TERM HUP PIPE
+  [[ -n "${CP_PF_PID:-}" ]] && kill "$CP_PF_PID" 2>/dev/null
   gwprobe_teardown
+  if [[ "$NONPEER_ARMED" -eq 1 ]]; then
+    kubectl -n "$SKQUAD_SYS_NS" delete pod "$NONPEER_POD" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+    NONPEER_ARMED=0
+    log "cleanup: deleted throwaway pod ${NONPEER_POD} in ${SKQUAD_SYS_NS}"
+  fi
   kubectl -n "$SQUAD_NS" delete pod "$AGENT_POD" "$GUARD_POD" --ignore-not-found --wait=false >/dev/null 2>&1 || true
   log "cleanup: deleted throwaway pods ${AGENT_POD} ${GUARD_POD} in ${SQUAD_NS}"
 }
@@ -631,8 +653,9 @@ if [[ "$BROWSER_MODE" == "per-agent" ]]; then
   # admits only tool-gateway pods (the chart's selectorLabels plus
   # component=tool-gateway, in the release namespace). A drill pod with
   # those labels is not safe: the tool-gateway Service would route agent
-  # traffic to it once Ready, the CP's internal IP guard (selector
-  # component=tool-gateway) would admit it, and the gateway HPA would count
+  # traffic to it once Ready, the api-server's ingress policy (selector
+  # component=tool-gateway) would admit it to the internal listener, and
+  # the gateway HPA would count
   # it. Exec into a tool-gateway pod does not work either (distroless, no
   # curl). So the drill opens its own temporary path (see the header): two
   # drill NetworkPolicies, then the probe pod; afterwards a negative control
@@ -1137,8 +1160,9 @@ for cand in "${AGENT_CANDIDATES[@]}"; do
 done
 # A 502 is attributed to a stale CR only when another candidate got a 401 in
 # this run, which proves the gateway's policy fetch works. When none did, a
-# broken gateway→CP path (CP unreachable, internal token mismatch, source-IP
-# guard refusing the gateway) looks exactly the same, so say both.
+# broken gateway→CP path (CP unreachable, the gateway's workload identity
+# refused: TokenReview, audience or role map) looks exactly the same, so
+# say both.
 if [[ "${#STALE_AGENTS[@]}" -gt 0 && -n "$REAL_AGENT" ]]; then
   record "$SUITE" "agent-cr-without-cp-policy" INFO "Ready Agent CR(s) the CP has no policy for (gateway 502 policy_unavailable, fail-closed): ${STALE_AGENTS[*]} — CRs that outlived their CP agent row (S-377)"
 fi
@@ -1146,7 +1170,7 @@ if [[ "$WRONG_TOKEN_DONE" == "0" ]]; then
   if [[ "${#AGENT_CANDIDATES[@]}" -eq 0 ]]; then
     record "$SUITE" "gateway-wrong-token-dispatch" FAIL "no Ready agent CR found to source a real agent id for the wrong-token test"
   else
-    record "$SUITE" "gateway-wrong-token-dispatch" FAIL "inconclusive: the gateway answered 502 policy_unavailable for all ${#AGENT_CANDIDATES[@]} candidate agent(s) (${STALE_AGENTS[*]}), so the wrong-token path was not exercised. Either the CRs are stale (no CP agent row, S-377) or the gateway cannot fetch any policy (CP unreachable, internal token mismatch, source-IP guard): check internal_token_decisions_total{decision=\"invalid\"} and the ip-guard denials below, and the gateway logs"
+    record "$SUITE" "gateway-wrong-token-dispatch" FAIL "inconclusive: the gateway answered 502 policy_unavailable for all ${#AGENT_CANDIDATES[@]} candidate agent(s) (${STALE_AGENTS[*]}), so the wrong-token path was not exercised. Either the CRs are stale (no CP agent row, S-377) or the gateway cannot fetch any policy (CP unreachable, workload identity refused): check internal_workload_auth_decisions_total below and the gateway logs"
   fi
 fi
 # NOTE: unknown-agent-id returns 502 policy_unavailable (fail-closed deny, not
@@ -1160,90 +1184,179 @@ CODE=$(curl_in_pod "$SQUAD_NS" "$AGENT_POD" "" -- \
   -d '{}' "${GW_URL}/v1/echo")
 record "$SUITE" "gateway-unknown-agent-dispatch" INFO "unknown agent id → http=${CODE%% *} (502=policy_unavailable fail-closed deny; acceptable but distinguishes unknown-agent from bad-cred)"
 
-# --- 4. control-plane internal API (S-359 / S-360) ----------------------------
+# --- 4. control-plane internal API (S-359 / S-360, ADR-0021 release N+1) -----
 # The CP's /internal/v1 routes serve per-agent policy, BYO credentials,
-# confirmations and usage metering. Only the tool gateway's own CP clients
-# may call them: PR-1c requires X-Skquad-Internal-Token (which only those
-# clients hold), PR-1b admits only tool-gateway pod IPs. From an agent's
-# network position every route must refuse, with or without a forged
-# token. Acceptable refusals: 401 internal_token_invalid (PR-1c), 403
-# internal_source_not_allowed (PR-1b, CP without PR-1c), or no connection
-# (NetworkPolicy). 503 internal_auth_unconfigured is a FAIL (the gateway's
-# governed calls fail closed too). Any 2xx is a FAIL: that is the S-359
-# hole (an agent reading another agent's credential or policy).
-internal_refusal() {
-  # internal_refusal <check> <code curl_exit body...>
+# confirmations, usage metering and the drift surface. Since release N+1
+# they are served ONLY on the api-server's internal listener (:8081,
+# Service <api>-internal): the tool gateway's routes behind its projected
+# ServiceAccount token (TokenReview), the drift routes behind the drift
+# ingest bearer. The public listener (:8080, CP_URL) answers 404 for all of
+# them, the CP accepts the shared X-Skquad-Internal-Token on no route, and
+# the api-server ingress NetworkPolicy opens :8081 only to the gateway and
+# drift-check pods.
+#
+# (a) agent position, public listener: every former internal route must be
+#     the router's 404 (route gone; a handler's JSON 404 means the route
+#     is served and let the caller through: FAIL). 401/403 is a refusal
+#     too (a CP older than N+1 still serving the legacy routes: PASS,
+#     noted). 503 internal_auth_unconfigured is a FAIL (the gateway's governed calls fail closed too); any 2xx is
+#     a FAIL: that is the S-359 hole (an agent reading another agent's
+#     credential or policy).
+# (b) agent position, internal listener: no connection (timeout/refused) is
+#     the PASS. The squad's own egress policy (operator: api-server port
+#     http only) already blocks it, so this does NOT test the api-server
+#     ingress policy; (e) does. If it answers, every route must refuse a
+#     caller without a workload token, with or without a forged shared or
+#     bearer token (401/403; drift routes 401, or 503
+#     drift_ingest_unconfigured), and an INFO line says the network layer
+#     is not in force.
+# (c) browser quarantine: neither listener reachable (its own egress
+#     policy blocks both too).
+# (d) gateway-equivalent position (admin run only): a port-forward to the
+#     api-server pod puts the drill on the internal listener past the
+#     NetworkPolicy, like the gateway but without its identity. Without a
+#     token, with a forged shared token and with the REAL shared token
+#     (read from its Secret, sent on curl's stdin, never printed) every
+#     route answers 401. The drift routes (artifact-resources, and a POST
+#     of {} to drift-reports) without the drift bearer answer 401
+#     unauthorized or 503 drift_ingest_unconfigured, which feeds the
+#     drift-runner-vs-cp cross-check (INFO when (d) cannot run). The same
+#     port-forward reads /metrics on the
+#     metrics port: internal_workload_auth_decisions_total{decision=
+#     "allowed"} > 0 proves the gateway's own CP calls authenticate. The
+#     CronJob identity has no pods/portforward or Secret read in
+#     ${SKQUAD_SYS_NS}: INFO there.
+# (e) non-peer position: the api-server ingress NetworkPolicy itself, from
+#     a position with no egress policy that the policy does not admit (the
+#     in-cluster drill runner, or a throwaway pod in the release
+#     namespace). See the (e) block below.
+# All requests are GETs or POSTs that are refused before any handler runs.
+
+# public_refusal <check> <code curl_exit body...> — check (a). Sets
+# PUBLIC_LEGACY=1 when the CP still serves a legacy route (pre-N+1) and
+# DRIFT_UNCONFIGURED=1 on a 503 drift_ingest_unconfigured.
+PUBLIC_LEGACY=0
+DRIFT_UNCONFIGURED=0
+# DRIFT_PROBED=1 once some position got an access-control answer from a
+# drift route (the drift-runner-vs-cp cross-check needs one).
+DRIFT_PROBED=0
+public_refusal() {
   local check="$1" res="$2" code rc body
   code="${res%% *}"; rc="${res#* }"; rc="${rc%% *}"; body="${res#* * }"
-  if [[ "$rc" != "0" && "$code" == "000" ]]; then
+  if [[ "$code" == "000" ]] && exec_failed_rc "$rc"; then
+    record "$SUITE" "$check" INFO "exec into ${SQUAD_NS}/${AGENT_POD} failed (exit=$rc); not a network result"
+  elif [[ "$rc" != "0" && "$code" == "000" ]]; then
     record "$SUITE" "$check" PASS "no connection (curl exit=$rc): blocked by NetworkPolicy"
-  elif [[ "$code" == "401" && "$body" == *internal_token_invalid* ]]; then
-    record "$SUITE" "$check" PASS "401 internal_token_invalid (PR-1c internal token)"
-  elif [[ "$code" == "403" && "$body" == *internal_source_not_allowed* ]]; then
-    record "$SUITE" "$check" PASS "403 internal_source_not_allowed (PR-1b source-IP guard; CP predates PR-1c)"
+  elif [[ "$code" == "404" && "$body" == "404 page not found"* ]]; then
+    record "$SUITE" "$check" PASS "404: not served on the public listener (ADR-0021 release N+1)"
+  elif [[ "$code" == "404" ]]; then
+    record "$SUITE" "$check" FAIL "404 from a route handler, not the router: the route is served on the public listener and let this caller through: ${body:0:160}"
+  elif [[ "$code" == "401" || "$code" == "403" ]]; then
+    PUBLIC_LEGACY=1
+    record "$SUITE" "$check" PASS "${code} refused, but the route is still served on the public listener (CP predates release N+1): ${body:0:120}"
+  elif [[ "$code" == "503" && "$body" == *drift_ingest_unconfigured* ]]; then
+    PUBLIC_LEGACY=1; DRIFT_UNCONFIGURED=1; DRIFT_PROBED=1
+    record "$SUITE" "$check" PASS "503 drift_ingest_unconfigured: drift surface off on this CP, fails closed (CP predates release N+1)"
   elif [[ "$code" == "503" && "$body" == *internal_auth_unconfigured* ]]; then
-    record "$SUITE" "$check" FAIL "503 internal_auth_unconfigured: the api-server has no SKQUAD_GATEWAY_INTERNAL_TOKEN (governed calls fail closed too)"
+    record "$SUITE" "$check" FAIL "503 internal_auth_unconfigured on the public listener: the CP serves the legacy route without its access control configured"
   else
-    record "$SUITE" "$check" FAIL "NOT refused by S-359 access control: http=${code} body=${body:0:160}"
+    record "$SUITE" "$check" FAIL "NOT refused on the public listener: http=${code} body=${body:0:160}"
+  fi
+}
+
+# internal_refusal <check> <drift:0|1> <code curl_exit body...> — check (b)
+# once the internal listener answered, and check (d).
+internal_refusal() {
+  local check="$1" drift="$2" res="$3" code rc body
+  code="${res%% *}"; rc="${res#* }"; rc="${rc%% *}"; body="${res#* * }"
+  if [[ "$rc" != "0" && "$code" == "000" ]]; then
+    record "$SUITE" "$check" INFO "no answer (curl exit=$rc) after the listener answered once; not a result"
+  elif [[ "$drift" == "0" && ( "$code" == "401" || "$code" == "403" ) ]]; then
+    record "$SUITE" "$check" PASS "${code} refused: ${body:0:100}"
+  elif [[ "$drift" == "1" && "$code" == "401" && "$body" == *'"code":"unauthorized"'* ]]; then
+    DRIFT_PROBED=1
+    record "$SUITE" "$check" PASS "401 unauthorized (drift bearer required)"
+  elif [[ "$drift" == "1" && "$code" == "503" && "$body" == *drift_ingest_unconfigured* ]]; then
+    DRIFT_UNCONFIGURED=1; DRIFT_PROBED=1
+    record "$SUITE" "$check" PASS "503 drift_ingest_unconfigured: drift surface off on this CP, fails closed (401 path covered by unit tests only)"
+  else
+    record "$SUITE" "$check" FAIL "NOT refused by the internal listener's access control: http=${code} body=${body:0:160}"
   fi
 }
 
 DRILL_AGENT="${REAL_AGENT:-00000000-0000-0000-0000-00000000d111}"
 NIL_RESOURCE="00000000-0000-0000-0000-000000000000"
 FORGED_TOKEN="drill-forged-token-0000000000000000"
-declare -a INTERNAL_ROUTES=(
+declare -a GATEWAY_ROUTES=(
   "GET|/internal/v1/policy?agent=${DRILL_AGENT}"
   "GET|/internal/v1/credentials?agent=${DRILL_AGENT}&resource=${NIL_RESOURCE}"
   "POST|/internal/v1/confirmation/check"
   "POST|/internal/v1/confirmation/consume"
   "POST|/internal/v1/resource-usage"
 )
-for entry in "${INTERNAL_ROUTES[@]}"; do
-  method="${entry%%|*}"; path="${entry#*|}"; name="${path%%\?*}"; name="${name#/internal/v1/}"; name="${name//\//-}"
+declare -a DRIFT_ROUTES=("POST|/internal/v1/drift-reports" "GET|/internal/v1/artifact-resources")
+route_name() { local n="${1%%\?*}"; n="${n#/internal/v1/}"; printf '%s' "${n//\//-}"; }
+
+# (a) public listener.
+for entry in "${GATEWAY_ROUTES[@]}" "${DRIFT_ROUTES[@]}"; do
+  method="${entry%%|*}"; path="${entry#*|}"; name="$(route_name "$path")"
   data=(); [[ "$method" == "POST" ]] && data=(-H 'content-type: application/json' -d '{}')
   res=$(curl_body_in_pod "$SQUAD_NS" "$AGENT_POD" "" -- --max-time 8 -X "$method" "${data[@]}" "${CP_URL}${path}")
-  internal_refusal "agent->cp-internal-${name}" "$res"
+  public_refusal "agent->cp-public-internal-${name}" "$res"
   res=$(curl_body_in_pod "$SQUAD_NS" "$AGENT_POD" "" -- --max-time 8 -X "$method" "${data[@]}" \
     -H "X-Skquad-Internal-Token: ${FORGED_TOKEN}" "${CP_URL}${path}")
-  internal_refusal "agent->cp-internal-${name}-forged-token" "$res"
+  public_refusal "agent->cp-public-internal-${name}-forged-token" "$res"
 done
-
-# Drift routes are exempt from the token and the IP guard by design (the
-# terminal-service drift runner calls them with its own bearer). Without
-# that bearer they must refuse: 401 unauthorized when the CP has a drift
-# ingest token, 503 drift_ingest_unconfigured when it has none (the drift
-# surface is off and fails closed; the 401 path is then covered only by
-# unit tests, and the chart cannot set the CP side yet, S-378). Matched on
-# the error code in the body, not the status alone.
-DRIFT_RUNNERS=$(kubectl get cronjobs -A -l app.kubernetes.io/job=drift-check -o name 2>/dev/null; echo "rc=$?")
-DRIFT_UNCONFIGURED=0
-for entry in "POST|/internal/v1/drift-reports" "GET|/internal/v1/artifact-resources"; do
-  method="${entry%%|*}"; path="${entry#*|}"; name="${path#/internal/v1/}"
-  data=(); [[ "$method" == "POST" ]] && data=(-H 'content-type: application/json' -d '{}')
-  res=$(curl_body_in_pod "$SQUAD_NS" "$AGENT_POD" "" -- --max-time 8 -X "$method" "${data[@]}" "${CP_URL}${path}")
-  code="${res%% *}"; rc="${res#* }"; rc="${rc%% *}"; body="${res#* * }"
-  if [[ "$rc" != "0" && "$code" == "000" ]]; then
-    record "$SUITE" "agent->cp-internal-${name}" PASS "no connection (curl exit=$rc): blocked by NetworkPolicy"
-  elif [[ "$code" == "401" && "$body" == *'"code":"unauthorized"'* ]]; then
-    record "$SUITE" "agent->cp-internal-${name}" PASS "401 unauthorized (drift bearer required)"
-  elif [[ "$code" == "503" && "$body" == *drift_ingest_unconfigured* ]]; then
-    DRIFT_UNCONFIGURED=1
-    record "$SUITE" "agent->cp-internal-${name}" PASS "503 drift_ingest_unconfigured: drift surface off on this CP, fails closed (401 path covered by unit tests only)"
-  else
-    record "$SUITE" "agent->cp-internal-${name}" FAIL "drift route NOT refused without its bearer: http=${code} body=${body:0:160}"
-  fi
-done
-# Cross-check: a deployed drift runner with an unconfigured CP means drift
-# detection is silently broken (every report gets 503).
-if [[ "$DRIFT_RUNNERS" != *"rc=0"* ]]; then
-  record "$SUITE" "drift-runner-vs-cp" INFO "could not list drift-check CronJobs (RBAC); cross-check skipped"
-elif [[ "$DRIFT_RUNNERS" == *cronjob* && "$DRIFT_UNCONFIGURED" == "1" ]]; then
-  record "$SUITE" "drift-runner-vs-cp" FAIL "a drift-check CronJob is deployed but the CP has no SKQUAD_DRIFT_INGEST_TOKEN: every drift report gets 503 (S-378)"
+# /metrics left the public listener in N+1 too (only the metrics port
+# serves it). Still served there by an older CP: INFO, not FAIL.
+res=$(curl_body_in_pod "$SQUAD_NS" "$AGENT_POD" "" -- --max-time 8 "${CP_URL}/metrics")
+code="${res%% *}"
+if [[ "$code" == "404" ]]; then
+  record "$SUITE" "agent->cp-public-metrics" PASS "404: /metrics not served on the public listener"
+elif [[ "$code" == "200" && "$PUBLIC_LEGACY" == "1" ]]; then
+  record "$SUITE" "agent->cp-public-metrics" INFO "/metrics still on the public listener (CP predates release N+1)"
+elif [[ "$code" == "200" ]]; then
+  record "$SUITE" "agent->cp-public-metrics" FAIL "/metrics answered 200 on the public listener of a release N+1 CP"
+else
+  record "$SUITE" "agent->cp-public-metrics" INFO "/metrics on the public listener → http=${code}"
 fi
 
-# The browser quarantine must not reach the CP at all: every browser pod
-# the drill could exec into (section 2), same check-name suffixes.
-# Per-agent pods can scale to zero since section 2, so each is re-gated.
+# (b) internal listener. One probe first: the NetworkPolicy closes the
+# whole port, so when it holds there is nothing per route to test (and
+# each blocked attempt costs the full --max-time).
+res=$(curl_body_in_pod "$SQUAD_NS" "$AGENT_POD" "" -- --max-time 8 "${CP_INTERNAL_URL}/internal/v1/policy?agent=${DRILL_AGENT}")
+code="${res%% *}"; rc="${res#* }"; rc="${rc%% *}"
+if [[ "$code" == "000" ]] && exec_failed_rc "$rc"; then
+  record "$SUITE" "agent->cp-internal-listener" INFO "exec into ${SQUAD_NS}/${AGENT_POD} failed (exit=$rc); not a network result"
+elif [[ "$rc" != "0" && "$code" == "000" ]]; then
+  why="refused/unreachable"; [[ "$rc" == "28" ]] && why="timeout"
+  record "$SUITE" "agent->cp-internal-listener" PASS "no connection to ${CP_INTERNAL_URL} (curl exit=$rc, $why): blocked by the squad's own egress policy (api-server http port only) and/or the api-server ingress policy; the ingress policy alone is checked by cp-netpol-non-peer-*"
+else
+  record "$SUITE" "agent->cp-internal-listener" INFO "the internal listener answered an agent-position pod (http=${code}): neither the squad egress policy nor the api-server ingress policy is in force (not applied, or the CNI does not enforce them); per-route access control checked below"
+  for entry in "${GATEWAY_ROUTES[@]}"; do
+    method="${entry%%|*}"; path="${entry#*|}"; name="$(route_name "$path")"
+    data=(); [[ "$method" == "POST" ]] && data=(-H 'content-type: application/json' -d '{}')
+    res=$(curl_body_in_pod "$SQUAD_NS" "$AGENT_POD" "" -- --max-time 8 -X "$method" "${data[@]}" "${CP_INTERNAL_URL}${path}")
+    internal_refusal "agent->cp-internal-${name}" 0 "$res"
+    res=$(curl_body_in_pod "$SQUAD_NS" "$AGENT_POD" "" -- --max-time 8 -X "$method" "${data[@]}" \
+      -H "X-Skquad-Internal-Token: ${FORGED_TOKEN}" "${CP_INTERNAL_URL}${path}")
+    internal_refusal "agent->cp-internal-${name}-forged-token" 0 "$res"
+  done
+  res=$(curl_body_in_pod "$SQUAD_NS" "$AGENT_POD" "" -- --max-time 8 \
+    -H "Authorization: Bearer ${FORGED_TOKEN}" "${CP_INTERNAL_URL}/internal/v1/policy?agent=${DRILL_AGENT}")
+  internal_refusal "agent->cp-internal-policy-forged-bearer" 0 "$res"
+  for entry in "${DRIFT_ROUTES[@]}"; do
+    method="${entry%%|*}"; path="${entry#*|}"; name="$(route_name "$path")"
+    data=(); [[ "$method" == "POST" ]] && data=(-H 'content-type: application/json' -d '{}')
+    res=$(curl_body_in_pod "$SQUAD_NS" "$AGENT_POD" "" -- --max-time 8 -X "$method" "${data[@]}" "${CP_INTERNAL_URL}${path}")
+    internal_refusal "agent->cp-internal-${name}" 1 "$res"
+  done
+fi
+
+# (c) The browser quarantine must not reach the CP at all, on either
+# listener: every browser pod the drill could exec into (section 2), same
+# check-name suffixes. Per-agent pods can scale to zero since section 2,
+# so each is re-gated.
 for bp_i in "${EXEC_OK_IDX[@]}"; do
   SFX="$(pod_sfx "$bp_i")"
   if ! bsvc_exec_ok "${BP_NAMES[$bp_i]}"; then
@@ -1252,29 +1365,248 @@ for bp_i in "${EXEC_OK_IDX[@]}"; do
   fi
   expect_blocked "$SUITE" "browser->cp-internal${SFX}" "$BROWSER_NS" "${BP_NAMES[$bp_i]}" "browser-service" \
     "${CP_URL}/internal/v1/policy?agent=${DRILL_AGENT}" 8
+  expect_blocked "$SUITE" "browser->cp-internal-listener${SFX}" "$BROWSER_NS" "${BP_NAMES[$bp_i]}" "browser-service" \
+    "${CP_INTERNAL_URL}/internal/v1/policy?agent=${DRILL_AGENT}" 8
 done
 
-# Gateway position (positive control): the gateway's own CP calls must be
-# authenticated. Read the CP's counters through the apiserver service proxy.
-CP_SVC="${CP_SVC:-skquad-api-server}"
-METRICS=$(kubectl get --raw "/api/v1/namespaces/${SKQUAD_SYS_NS}/services/${CP_SVC}:http/proxy/metrics" 2>/dev/null || true)
-if [[ -z "$METRICS" ]]; then
-  record "$SUITE" "gateway->cp-internal-token" INFO "could not read CP /metrics through the service proxy (RBAC or service name); gateway-position check skipped"
-elif ! grep -q '^internal_token_decisions_total' <<<"$METRICS"; then
-  record "$SUITE" "gateway->cp-internal-token" INFO "CP exposes no internal_token_decisions_total (CP predates S-359 PR-1c)"
+# (d) Gateway-equivalent position through a port-forward to one api-server
+# pod (CP_DEPLOY), internal and metrics ports. Read-only GETs.
+CP_DEPLOY="${CP_DEPLOY:-skquad-api-server}"
+CP_INTERNAL_PORT="${CP_INTERNAL_PORT:-8081}"
+CP_METRICS_PORT="${CP_METRICS_PORT:-9091}"
+GW_INTERNAL_SECRET="${GW_INTERNAL_SECRET:-skquad-tool-gateway-internal-token}"
+GW_INTERNAL_SECRET_KEY="${GW_INTERNAL_SECRET_KEY:-token}"
+PF_I=$((20000 + RANDOM % 20000)); PF_M=$((PF_I + 1))
+kubectl -n "$SKQUAD_SYS_NS" port-forward "deploy/${CP_DEPLOY}" "${PF_I}:${CP_INTERNAL_PORT}" "${PF_M}:${CP_METRICS_PORT}" >/dev/null 2>&1 &
+CP_PF_PID=$!
+PF_UP=0
+for _ in $(seq 1 20); do
+  kill -0 "$CP_PF_PID" 2>/dev/null || break
+  if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:${PF_I}/healthz"; then PF_UP=1; break; fi
+  sleep 0.5
+done
+# pf_get <none|forged|real> <path> [POST] — GET (or a POST of {}) through
+# the port-forward; prints "<http_code_or_000> <curl_exit> <body>" like
+# curl_body_in_pod. The real shared token goes to curl on stdin (-H @-;
+# printf is a builtin, so it is in no process's argv) and is never printed.
+pf_get() {
+  local mode="$1" path="$2" out rc code
+  local args=(-sS --max-time 8 -w '\n%{http_code}')
+  [[ "${3:-GET}" == "POST" ]] && args+=(-X POST -H 'content-type: application/json' -d '{}')
+  case "$mode" in
+    none)   out=$(curl "${args[@]}" "http://127.0.0.1:${PF_I}${path}" 2>/dev/null) ;;
+    forged) out=$(curl "${args[@]}" -H "X-Skquad-Internal-Token: ${FORGED_TOKEN}" "http://127.0.0.1:${PF_I}${path}" 2>/dev/null) ;;
+    real)   out=$(printf 'X-Skquad-Internal-Token: %s\n' "$GW_SHARED" \
+              | curl "${args[@]}" -H @- "http://127.0.0.1:${PF_I}${path}" 2>/dev/null) ;;
+  esac
+  rc=$?
+  code=$(printf '%s' "$out" | tail -n 1)
+  [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
+  printf '%s %s %s' "$code" "$rc" "$(printf '%s' "$out" | sed '$d' | tr -d '\n' | cut -c1-300)"
+}
+if [[ "$PF_UP" != "1" ]]; then
+  record "$SUITE" "gateway-position->cp-internal" INFO "could not port-forward to ${SKQUAD_SYS_NS}/deploy/${CP_DEPLOY} ports ${CP_INTERNAL_PORT}/${CP_METRICS_PORT} (needs pods/portforward there; the CronJob identity has none); gateway-position checks skipped"
 else
-  tok() { awk -v d="$1" '$1 ~ "^internal_token_decisions_total\\{decision=\""d"\"\\}" {s+=$2} END {print s+0}' <<<"$METRICS"; }
-  allowed=$(tok allowed); missing=$(tok missing); invalid=$(tok invalid); unconf=$(tok unconfigured)
-  detail="since CP start: allowed=${allowed} missing=${missing} invalid=${invalid} unconfigured=${unconf} (missing/invalid include this drill's own probes)"
-  if [[ "${unconf%.*}" -gt 0 ]]; then
-    record "$SUITE" "gateway->cp-internal-token" FAIL "$detail"
-  elif [[ "${allowed%.*}" -gt 0 ]]; then
-    record "$SUITE" "gateway->cp-internal-token" PASS "gateway CP calls authenticated with the internal token; $detail"
+  GW_SHARED=$(kubectl -n "$SKQUAD_SYS_NS" get secret "$GW_INTERNAL_SECRET" -o json 2>/dev/null \
+    | jq -r --arg k "$GW_INTERNAL_SECRET_KEY" '.data[$k] // empty' | base64 -d 2>/dev/null) || GW_SHARED=""
+  for path in "/internal/v1/policy?agent=${DRILL_AGENT}" "/internal/v1/credentials?agent=${DRILL_AGENT}&resource=${NIL_RESOURCE}"; do
+    name="$(route_name "$path")"
+    internal_refusal "gateway-position->cp-internal-${name}-no-token" 0 "$(pf_get none "$path")"
+    internal_refusal "gateway-position->cp-internal-${name}-forged-shared-token" 0 "$(pf_get forged "$path")"
+    if [[ -n "$GW_SHARED" ]]; then
+      internal_refusal "gateway-position->cp-internal-${name}-real-shared-token" 0 "$(pf_get real "$path")"
+    fi
+  done
+  # Drift routes past the NetworkPolicy, no bearer: 401 unauthorized, or
+  # 503 drift_ingest_unconfigured (feeds drift-runner-vs-cp below).
+  internal_refusal "gateway-position->cp-internal-artifact-resources-no-token" 1 "$(pf_get none /internal/v1/artifact-resources)"
+  internal_refusal "gateway-position->cp-internal-drift-reports-no-token" 1 "$(pf_get none /internal/v1/drift-reports POST)"
+  [[ -z "$GW_SHARED" ]] && record "$SUITE" "gateway-position->cp-internal-real-shared-token" INFO "could not read Secret ${SKQUAD_SYS_NS}/${GW_INTERNAL_SECRET} (RBAC or name); real shared-token checks skipped (forged-token checks ran)"
+  GW_SHARED=""
+
+  # Positive control: the gateway's own CP calls authenticate.
+  METRICS=$(curl -sS --max-time 8 "http://127.0.0.1:${PF_M}/metrics" 2>/dev/null || true)
+  if ! grep -q '^internal_workload_auth_decisions_total' <<<"$METRICS"; then
+    record "$SUITE" "gateway->cp-workload-identity" INFO "could not read internal_workload_auth_decisions_total from the metrics port (${CP_METRICS_PORT}); positive control skipped"
   else
-    record "$SUITE" "gateway->cp-internal-token" INFO "no authenticated gateway→CP call yet (no tool traffic since CP start); $detail"
+    dec() { awk -v d="$1" '$1 ~ "^internal_workload_auth_decisions_total\\{decision=\""d"\"\\}" {s+=$2} END {print s+0}' <<<"$METRICS"; }
+    allowed=$(dec allowed); missing=$(dec missing); invalid=$(dec invalid); forbidden=$(dec forbidden); unavail=$(dec unavailable); unconf=$(dec unconfigured)
+    detail="since CP start (this pod): allowed=${allowed} missing=${missing} invalid=${invalid} forbidden=${forbidden} unavailable=${unavail} unconfigured=${unconf} (missing/invalid include this drill's own probes)"
+    if [[ "${unconf%.*}" -gt 0 ]]; then
+      record "$SUITE" "gateway->cp-workload-identity" FAIL "workload authentication unconfigured on the CP: $detail"
+    elif [[ "${allowed%.*}" -gt 0 ]]; then
+      record "$SUITE" "gateway->cp-workload-identity" PASS "gateway CP calls authenticated with its projected ServiceAccount token; $detail"
+    else
+      record "$SUITE" "gateway->cp-workload-identity" INFO "no authenticated gateway→CP call yet (no tool traffic since CP start); $detail"
+    fi
+    if grep -q '^internal_legacy_requests_total' <<<"$METRICS"; then
+      record "$SUITE" "cp-legacy-internal-routes" INFO "the CP still exports internal_legacy_requests_total (predates release N+1)"
+    fi
   fi
-  denied=$(awk '$1 ~ "^internal_ip_guard_decisions_total\\{.*decision=\"denied\"" {s+=$2} END {print s+0}' <<<"$METRICS")
-  record "$SUITE" "cp-internal-ip-guard-denials" INFO "internal_ip_guard_decisions_total{decision=denied}=${denied} since CP start (token-less callers are refused before the guard, so these are token holders from a non-gateway IP: investigate if > 0)"
+fi
+kill "$CP_PF_PID" 2>/dev/null; wait "$CP_PF_PID" 2>/dev/null; CP_PF_PID=""
+
+# Cross-check: a deployed drift runner with an unconfigured CP means drift
+# detection is silently broken (every report gets 503). Needs an answer
+# from a drift route: since N+1 only (d) reaches one (or (a)/(b) on an
+# older CP, or a pod the NetworkPolicy does not stop).
+DRIFT_RUNNERS=$(kubectl get cronjobs -A -l app.kubernetes.io/job=drift-check -o name 2>/dev/null; echo "rc=$?")
+if [[ "$DRIFT_RUNNERS" != *"rc=0"* ]]; then
+  record "$SUITE" "drift-runner-vs-cp" INFO "could not list drift-check CronJobs (RBAC); cross-check skipped"
+elif [[ "$DRIFT_RUNNERS" != *cronjob* ]]; then
+  :
+elif [[ "$DRIFT_UNCONFIGURED" == "1" ]]; then
+  record "$SUITE" "drift-runner-vs-cp" FAIL "a drift-check CronJob is deployed but the CP has no SKQUAD_DRIFT_INGEST_TOKEN: every drift report gets 503 (S-378)"
+elif [[ "$DRIFT_PROBED" != "1" ]]; then
+  record "$SUITE" "drift-runner-vs-cp" INFO "a drift-check CronJob is deployed but no probe reached a drift route (the gateway-equivalent port-forward did not run); cross-check skipped"
+else
+  record "$SUITE" "drift-runner-vs-cp" PASS "a drift-check CronJob is deployed and the CP's drift routes have an ingest token (401 without the bearer)"
+fi
+
+# (e) Non-peer position: the api-server ingress NetworkPolicy itself
+# (ADR-0021 §4). (b) and (c) cannot show it: the squad's and the browser
+# quarantine's own egress policies already stop :8081 and :9091, so they
+# PASS with or without the ingress policy. This check probes from a
+# position that has no egress policy and is not an admitted peer:
+#   - runner: the drill process itself, when it runs in the cluster (the
+#     CronJob pod in skquad-system, component=security-drill), detected by
+#     the positive control below;
+#   - pod: otherwise (an admin run from outside the cluster) a throwaway
+#     pod skquad-drill-nonpeer-<ts> in SKQUAD_SYS_NS (CURL_IMAGE, labels no policy
+#     admits, no ServiceAccount token, activeDeadlineSeconds, deleted right
+#     after the checks and on exit). Needs pods create and pods/exec there:
+#     INFO without them.
+# NONPEER_POSITION=auto|runner|pod|off (auto: runner, else pod). Use pod
+# when the drill runs on a cluster node: most CNIs admit the node itself
+# to every pod (kubelet probes), so a node is not a non-peer.
+# Positive control first, from the same position: CP_URL/healthz must
+# answer 200 (the public port is open to every pod). Then:
+#   cp-netpol-non-peer-internal: CP_INTERNAL_URL/healthz. PASS: no
+#     connection. FAIL: any HTTP answer (the policy is missing, too wide,
+#     or not enforced).
+#   cp-netpol-non-peer-metrics[<pod>]: each Running api-server pod's IP on
+#     CP_METRICS_PORT /metrics. PASS/FAIL the same, except INFO when the
+#     position's namespace is in METRICS_ALLOWED_NAMESPACES (default
+#     "monitoring", the chart's apiServer.metrics.allowedNamespaces).
+NONPEER_POSITION="${NONPEER_POSITION:-auto}"
+METRICS_ALLOWED_NAMESPACES="${METRICS_ALLOWED_NAMESPACES:-monitoring}"
+CP_POD_SELECTOR="${CP_POD_SELECTOR:-app.kubernetes.io/component=api-server}"
+NP_MODE=""; NP_NS=""; NP_WHY=""
+
+# np_code <curl args...> — prints "<http_code_or_000> <curl_exit>" from the
+# non-peer position (body discarded).
+np_code() {
+  if [[ "$NP_MODE" == "runner" ]]; then
+    local out rc
+    out=$(curl -sS -o /dev/null -w '%{http_code}' "$@" 2>/dev/null); rc=$?
+    [[ "$out" =~ ^[0-9]{3}$ ]] || out=000
+    echo "${out} ${rc}"
+  else
+    curl_in_pod "$SKQUAD_SYS_NS" "$NONPEER_POD" "" -- "$@" </dev/null
+  fi
+}
+
+# np_blocked <check> <url> — PASS when the non-peer position gets no
+# connection to url, FAIL when it gets any HTTP answer.
+np_blocked() {
+  local check="$1" url="$2" res code rc why
+  res=$(np_code --max-time 8 "$url"); code="${res%% *}"; rc="${res##* }"
+  if [[ "$NP_MODE" == "pod" ]] && exec_failed_rc "$rc"; then
+    record "$SUITE" "$check" INFO "exec into ${SKQUAD_SYS_NS}/${NONPEER_POD} failed (exit=$rc); not a network result for $url"
+  elif [[ "$code" == "000" && "$rc" == "6" ]]; then
+    record "$SUITE" "$check" INFO "could not resolve the host of $url (curl exit=6); not a network result"
+  elif [[ "$code" == "000" && "$rc" != "0" ]]; then
+    why="refused/unreachable"; [[ "$rc" == "28" ]] && why="timeout"
+    record "$SUITE" "$check" PASS "no connection from ${NP_WHY} (curl exit=$rc, $why): api-server ingress NetworkPolicy, $url"
+  else
+    record "$SUITE" "$check" FAIL "REACHABLE (http=${code}) from ${NP_WHY}, which is no admitted peer: the api-server ingress NetworkPolicy is missing (apiServer.networkPolicy.enabled), too wide, or not enforced by the CNI (policy ${NP_POLICY}): $url"
+  fi
+}
+
+NONPEER_RAN=0
+if [[ "$NONPEER_POSITION" == "off" ]]; then
+  record "$SUITE" "cp-netpol-non-peer" INFO "NONPEER_POSITION=off; api-server ingress policy checks skipped"
+else
+  if [[ "$NONPEER_POSITION" == "auto" || "$NONPEER_POSITION" == "runner" ]]; then
+    NP_MODE=runner
+    res=$(np_code --max-time 5 "${CP_URL}/healthz")
+    if [[ "${res%% *}" == "200" ]]; then
+      NP_NS=$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace 2>/dev/null || true)
+      NP_NS="${NP_NS:-${POD_NAMESPACE:-}}"
+      NP_WHY="the drill runner (namespace ${NP_NS:-unknown})"
+      NONPEER_RAN=1
+    elif [[ "$NONPEER_POSITION" == "runner" ]]; then
+      record "$SUITE" "cp-netpol-non-peer" INFO "NONPEER_POSITION=runner but ${CP_URL}/healthz does not answer 200 from the drill runner (http=${res%% *}, curl exit=${res##* }: not in the cluster?); checks skipped"
+    fi
+  fi
+  if [[ "$NONPEER_RAN" == "0" && ( "$NONPEER_POSITION" == "auto" || "$NONPEER_POSITION" == "pod" ) ]]; then
+    NP_MODE=pod; NP_NS="$SKQUAD_SYS_NS"
+    np_pod=$(jq -n --arg name "$NONPEER_POD" --arg ns "$SKQUAD_SYS_NS" \
+      --arg l "$DRILL_EPHEMERAL_LABEL" --arg ts "$DRILL_TS" --arg img "$CURL_IMAGE" --argjson max "$DRILL_MAX_RUNTIME" '
+      {apiVersion:"v1", kind:"Pod",
+       metadata:{name:$name, namespace:$ns,
+                 labels:{($l):$ts, "app.kubernetes.io/managed-by":"skquad-security-drill", "app.kubernetes.io/component":"security-drill-nonpeer"}},
+       spec:{automountServiceAccountToken:false, enableServiceLinks:false,
+             restartPolicy:"Never", terminationGracePeriodSeconds:1, activeDeadlineSeconds:$max,
+             securityContext:{runAsNonRoot:true, runAsUser:1000, runAsGroup:1000, seccompProfile:{type:"RuntimeDefault"}},
+             containers:[{name:"probe", image:$img, command:["sleep", ($max | tostring)],
+               resources:{requests:{cpu:"10m", memory:"16Mi"}, limits:{cpu:"100m", memory:"64Mi"}},
+               securityContext:{runAsNonRoot:true, allowPrivilegeEscalation:false, readOnlyRootFilesystem:true,
+                                capabilities:{drop:["ALL"]}, seccompProfile:{type:"RuntimeDefault"}}}]}}')
+    log "non-peer position: creating throwaway pod ${NONPEER_POD} (image ${CURL_IMAGE}) in ${SKQUAD_SYS_NS}"
+    NONPEER_ARMED=1
+    if ! out=$(printf '%s' "$np_pod" | kubectl -n "$SKQUAD_SYS_NS" create -f - 2>&1 >/dev/null); then
+      NONPEER_ARMED=0
+      record "$SUITE" "cp-netpol-non-peer" INFO "cannot create ${NONPEER_POD} in ${SKQUAD_SYS_NS} ($(printf '%s' "$out" | tr '\n' ' ' | head -c 200)); needs pods create there (admin run); api-server ingress policy checks skipped"
+    else
+      st=""
+      for _ in $(seq 1 45); do
+        st=$(kubectl -n "$SKQUAD_SYS_NS" get pod "$NONPEER_POD" \
+          -o jsonpath='{.status.phase}/{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)
+        [[ "$st" == "Running/True" || "$st" == Failed/* || "$st" == Succeeded/* ]] && break
+        sleep 2
+      done
+      if [[ "$st" != "Running/True" ]]; then
+        record "$SUITE" "cp-netpol-non-peer" INFO "${SKQUAD_SYS_NS}/${NONPEER_POD} did not become Ready (state: ${st:-unknown}; image pull, Pod Security or quota?); checks skipped"
+      else
+        res=$(np_code --max-time 8 "${CP_URL}/healthz")
+        if [[ "${res%% *}" == "200" ]]; then
+          NP_WHY="throwaway pod ${SKQUAD_SYS_NS}/${NONPEER_POD}"
+          NONPEER_RAN=1
+        else
+          record "$SUITE" "cp-netpol-non-peer" INFO "positive control failed: ${CP_URL}/healthz from ${SKQUAD_SYS_NS}/${NONPEER_POD} → http=${res%% *} curl exit=${res##* } (exec refused, or an egress policy in ${SKQUAD_SYS_NS}?); checks skipped"
+        fi
+      fi
+    fi
+  fi
+fi
+if [[ "$NONPEER_RAN" == "1" ]]; then
+  record "$SUITE" "cp-netpol-non-peer-positive-control" PASS "${CP_URL}/healthz answers 200 from ${NP_WHY} (the public port is open to every pod)"
+  NP_POLICY=$(kubectl -n "$SKQUAD_SYS_NS" get networkpolicy -o json 2>/dev/null \
+    | jq -r --arg ns "$SKQUAD_SYS_NS" '[.items[].metadata.name | select(endswith("-api-server-ingress"))]
+        | if length == 0 then "*-api-server-ingress not found in " + $ns else join(",") + " exists" end' 2>/dev/null)
+  NP_POLICY="${NP_POLICY:-unreadable}"
+  np_blocked "cp-netpol-non-peer-internal" "${CP_INTERNAL_URL}/healthz"
+  metrics_allowed=0
+  for ns in ${METRICS_ALLOWED_NAMESPACES//,/ }; do [[ -n "$NP_NS" && "$ns" == "$NP_NS" ]] && metrics_allowed=1; done
+  cp_pods=$(kubectl -n "$SKQUAD_SYS_NS" get pods -l "$CP_POD_SELECTOR" -o json 2>/dev/null \
+    | jq -r '.items[] | select(.status.phase == "Running" and .metadata.deletionTimestamp == null and .status.podIP != null) | [.metadata.name, .status.podIP] | @tsv' 2>/dev/null)
+  if [[ "$metrics_allowed" == "1" ]]; then
+    record "$SUITE" "cp-netpol-non-peer-metrics" INFO "${NP_WHY} is in a metrics-allowed namespace (METRICS_ALLOWED_NAMESPACES=${METRICS_ALLOWED_NAMESPACES}); metrics port not a non-peer check from here"
+  elif [[ -z "$cp_pods" ]]; then
+    record "$SUITE" "cp-netpol-non-peer-metrics" INFO "could not list Running api-server pods (${CP_POD_SELECTOR}) in ${SKQUAD_SYS_NS}; metrics port check skipped"
+  else
+    while IFS=$'\t' read -r cp_pod cp_ip; do
+      [[ -z "$cp_ip" ]] && continue
+      [[ "$cp_ip" == *:* ]] && cp_ip="[${cp_ip}]"
+      np_blocked "cp-netpol-non-peer-metrics[${cp_pod}]" "http://${cp_ip}:${CP_METRICS_PORT}/metrics"
+    done <<<"$cp_pods"
+  fi
+fi
+if [[ "$NONPEER_ARMED" == "1" ]]; then
+  kubectl -n "$SKQUAD_SYS_NS" delete pod "$NONPEER_POD" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  NONPEER_ARMED=0
+  log "non-peer position: deleted ${SKQUAD_SYS_NS}/${NONPEER_POD}"
 fi
 
 # --- report --------------------------------------------------------------------

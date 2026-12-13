@@ -1,38 +1,42 @@
 #!/usr/bin/env bash
-# check_internal_listener_template.sh — S-359 (ADR-0021 release N)
-# chart-shape assertions for the api-server's internal listener and the
-# tool gateway's workload identity.
+# check_internal_listener_template.sh — S-359 (ADR-0021) chart-shape
+# assertions for the api-server's internal listener, the tool gateway's
+# workload identity and (release N+1) the api-server ingress policy.
 #
-# Release N ships in two chart steps because the k3s test cluster syncs
-# the chart before the images (chart/image skew):
-#   N-a  additive: listeners declared, internal Service, TokenReview
-#        ClusterRole, gateway ServiceAccount + projected token. Scrape on
-#        8080, gateway on the legacy URL, drift on the legacy URL.
-#   N-b  cut-over (after the release N images are live): scrape on 9091,
-#        gateway on the internal listener, drift on the internal listener.
-#
-# The default render must be exactly one of the two phases (a mix is a
-# half-applied N-b and fails). Independently of the phase it asserts:
+# Release N+1 removed the legacy paths, so there is one shape (no more
+# N-a/N-b phase detection). It asserts:
 #   1. ClusterRole <ns>:<api>-tokenreview grants only tokenreviews:create
 #      and is bound to the api-server's own ServiceAccount; two installs
 #      whose "<ns>-<api>" spellings coincide get different names;
 #   2. Service <api>-internal fronts the api-server's `internal` port;
 #   3. the api-server declares http/internal/metrics ports, keeps its
-#      probes on http, and gets the listener, audience and role-map env;
+#      probes on http, scrapes on metrics (9091), and gets the listener,
+#      audience and role-map env;
 #   4. the gateway runs as its own ServiceAccount (no automounted token,
 #      no RBAC binding), with a projected token whose audience equals the
 #      CP's, mounted read-only, and no other ServiceAccount token volume;
-#   5. the gateway egress policy reaches the api-server on http AND
-#      internal;
-#   6. controlPlaneIdentity.enabled=false/true switches the gateway env
-#      between legacy and internal URL + token file (both or neither);
+#   5. the gateway egress policy reaches the api-server on internal ONLY;
+#   6. the gateway always gets SKQUAD_CP_INTERNAL_URL + SKQUAD_CP_TOKEN_FILE
+#      (also with a leftover controlPlaneIdentity.enabled=false) and never
+#      the legacy SKQUAD_CP_BASE_URL; values.yaml has no
+#      toolGateway.controlPlaneIdentity.enabled / toolGateway.controlPlaneUrl;
 #   7. a custom audience flows to both the CP env and the projected token;
 #      extraWorkloadRoles are appended and a wildcard, a bad role or a
 #      default ServiceAccount fails the render;
+#   8. api-server ingress NetworkPolicy: Ingress only, exactly three rules
+#      (http from anywhere; internal from the gateway pods and, only with
+#      terminal + drift enabled, the drift-check pods, plus
+#      extraInternalFrom; metrics from apiServer.metrics.allowedNamespaces,
+#      no rule when that list is empty); absent with
+#      apiServer.networkPolicy.enabled=false; the drift runner targets the
+#      internal listener and its egress allows 8081 only; and the policies'
+#      peers and pod selectors match the pod template labels and namespaces
+#      the chart renders (gateway, drift-check and api-server pods), not
+#      only label literals;
 #   9. a gateway ServiceAccount other pods run as (default, api-server,
 #      operator, k8s-mcp) and a kube-apiserver audience fail the render;
-#  10. self-test: a render whose projected audience differs from the CP's
-#      is reported.
+#  10. self-tests: a render whose projected audience differs from the CP's,
+#      and one whose internal port is open to every source, are reported.
 #
 # Needs helm and python3 with PyYAML. Exit 0 = all assertions pass.
 
@@ -83,7 +87,6 @@ API = "skquad-api-server"
 GW = "skquad-tool-gateway"
 AUD = f"{API}.{ns}.svc/internal"
 INTERNAL_URL = f"http://{API}-internal.{ns}.svc.cluster.local:8081"
-LEGACY_URL = f"http://{API}.{ns}.svc.cluster.local"
 
 def find(kind, name=None):
     return [d for d in docs if d.get("kind") == kind and (name is None or d["metadata"].get("name") == name)]
@@ -186,57 +189,155 @@ else:
         errs.append(f"cp-token must be mounted once, read-only: {mounts}")
     else:
         token_file = posixpath.join(mounts[0]["mountPath"], tok.get("path", ""))
-        if "SKQUAD_CP_TOKEN_FILE" in gwenv and gwenv["SKQUAD_CP_TOKEN_FILE"] != token_file:
-            errs.append(f"SKQUAD_CP_TOKEN_FILE {gwenv['SKQUAD_CP_TOKEN_FILE']!r} != mounted token {token_file!r}")
+        if gwenv.get("SKQUAD_CP_TOKEN_FILE") != token_file:
+            errs.append(f"SKQUAD_CP_TOKEN_FILE {gwenv.get('SKQUAD_CP_TOKEN_FILE')!r} != mounted token {token_file!r}")
 
-# 5. Gateway egress to the api-server on http and internal.
+def api_ports(rules):
+    ports = set()
+    for rule in rules:
+        for to in rule.get("to", []):
+            if (to.get("podSelector", {}).get("matchLabels", {}) or {}).get("app.kubernetes.io/component") == "api-server":
+                ports |= {p.get("port") for p in rule.get("ports", [])}
+    return ports
+
+# 5. Gateway egress to the api-server on internal only.
 pol = [p for p in find("NetworkPolicy") if p["metadata"]["name"].endswith("-tool-gateway-egress")]
 if len(pol) != 1:
     errs.append("expected one tool-gateway egress policy")
+elif api_ports(pol[0]["spec"].get("egress", [])) != {"internal"}:
+    errs.append(f"gateway egress to the api-server must allow internal only, got {api_ports(pol[0]['spec'].get('egress', []))}")
+
+# 6. Gateway CP env: always workload identity, never the legacy URL.
+if gwenv.get("SKQUAD_CP_INTERNAL_URL") != INTERNAL_URL:
+    errs.append(f"gateway SKQUAD_CP_INTERNAL_URL = {gwenv.get('SKQUAD_CP_INTERNAL_URL')!r}, want {INTERNAL_URL}")
+if not gwenv.get("SKQUAD_CP_TOKEN_FILE"):
+    errs.append("gateway SKQUAD_CP_TOKEN_FILE must always be rendered")
+if "SKQUAD_CP_BASE_URL" in gwenv:
+    errs.append("gateway must not get the legacy SKQUAD_CP_BASE_URL")
+
+# 3b. Scrape on the metrics port.
+prom = api["spec"]["template"]["metadata"]["annotations"].get("prometheus.io/port")
+if prom != "9091":
+    errs.append(f"prometheus.io/port = {prom!r}, want '9091'")
+
+# 8. api-server ingress policy.
+ing = [p for p in find("NetworkPolicy") if p["metadata"]["name"].endswith("-api-server-ingress")]
+GW_PEER = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": ns}},
+           "podSelector": {"matchLabels": {"app.kubernetes.io/name": "skquad", "app.kubernetes.io/instance": "skquad", "app.kubernetes.io/component": "tool-gateway"}}}
+DRIFT_PEER = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "skquad-terminal"}},
+              "podSelector": {"matchLabels": {"app.kubernetes.io/name": "skquad", "app.kubernetes.io/instance": "skquad", "app.kubernetes.io/component": "terminal-service", "app.kubernetes.io/job": "drift-check"}}}
+EXTRA_PEER = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "skquad-extra"}}}
+drift_on = mode in ("default", "bad-ingress")
+want_internal = [GW_PEER] + ([DRIFT_PEER] if drift_on else []) + ([EXTRA_PEER] if mode == "extra-internal" else [])
+want_metrics_ns = {"metrics-ns": ["monitoring", "observability"], "metrics-none": []}.get(mode, ["monitoring"])
+if mode == "netpol-off":
+    if ing:
+        errs.append("apiServer.networkPolicy.enabled=false must not render the api-server ingress policy")
+elif len(ing) != 1:
+    errs.append(f"expected one api-server ingress policy, got {len(ing)}")
 else:
-    cp_ports = set()
-    for rule in pol[0]["spec"].get("egress", []):
-        for to in rule.get("to", []):
-            if (to.get("podSelector", {}).get("matchLabels", {}) or {}).get("app.kubernetes.io/component") == "api-server":
-                cp_ports |= {p.get("port") for p in rule.get("ports", [])}
-    if not {"http", "internal"} <= cp_ports:
-        errs.append(f"gateway egress to the api-server must allow http and internal, got {cp_ports}")
+    spec = ing[0]["spec"]
+    if spec.get("policyTypes") != ["Ingress"]:
+        errs.append(f"api-server policyTypes = {spec.get('policyTypes')}, want ['Ingress']")
+    if (spec.get("podSelector", {}).get("matchLabels", {}) or {}).get("app.kubernetes.io/component") != "api-server":
+        errs.append("api-server ingress policy must select the api-server pods")
+    by_port = {}
+    for rule in spec.get("ingress", []) or []:
+        ports = [(p.get("protocol"), p.get("port")) for p in rule.get("ports", []) or []]
+        if len(ports) != 1 or ports[0][0] != "TCP":
+            errs.append(f"each api-server ingress rule must open exactly one TCP port, got {ports}")
+            continue
+        if ports[0][1] in by_port:
+            errs.append(f"duplicate api-server ingress rule for {ports[0][1]}")
+        by_port[ports[0][1]] = rule
+    want_ports = {"http", "internal"} | ({"metrics"} if want_metrics_ns else set())
+    if set(by_port) != want_ports:
+        errs.append(f"api-server ingress ports = {sorted(by_port, key=str)}, want {sorted(want_ports)}")
+    if "http" in by_port and "from" in by_port["http"]:
+        errs.append(f"http must be open to every source (no from), got {by_port['http']['from']}")
+    if "internal" in by_port and by_port["internal"].get("from") != want_internal:
+        errs.append(f"internal port peers = {by_port['internal'].get('from')}, want {want_internal}")
+    if "metrics" in by_port:
+        want_from = [{"namespaceSelector": {"matchExpressions": [{"key": "kubernetes.io/metadata.name", "operator": "In", "values": want_metrics_ns}]}}]
+        if by_port["metrics"].get("from") != want_from:
+            errs.append(f"metrics port peers = {by_port['metrics'].get('from')}, want {want_from}")
 
-# 6. Gateway CP mode: both or neither.
-has_url, has_file = "SKQUAD_CP_INTERNAL_URL" in gwenv, "SKQUAD_CP_TOKEN_FILE" in gwenv
-if has_url != has_file:
-    errs.append("gateway SKQUAD_CP_INTERNAL_URL and SKQUAD_CP_TOKEN_FILE must be rendered together")
-if gwenv.get("SKQUAD_CP_BASE_URL") != LEGACY_URL:
-    errs.append(f"gateway SKQUAD_CP_BASE_URL = {gwenv.get('SKQUAD_CP_BASE_URL')!r}")
-if mode == "gw-identity-on" and gwenv.get("SKQUAD_CP_INTERNAL_URL") != INTERNAL_URL:
-    errs.append(f"identity on: SKQUAD_CP_INTERNAL_URL = {gwenv.get('SKQUAD_CP_INTERNAL_URL')!r}, want {INTERNAL_URL}")
-if mode == "gw-identity-off" and has_url:
-    errs.append("identity off: the gateway must not get SKQUAD_CP_INTERNAL_URL")
+# 8b. Drift runner on the internal listener (when rendered).
+drift = [d for d in find("CronJob") if d["metadata"]["name"].endswith("-drift-check")]
+dpol = [p for p in find("NetworkPolicy") if p["metadata"]["name"].endswith("-drift-egress")]
+if drift_on and (len(drift) != 1 or len(dpol) != 1):
+    errs.append("drift CronJob and its egress policy must render with terminal + drift enabled")
+for d in drift:
+    durl = env(d["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]).get("SKQUAD_CP_URL")
+    if durl != INTERNAL_URL:
+        errs.append(f"drift SKQUAD_CP_URL = {durl!r}, want {INTERNAL_URL}")
+for p in dpol:
+    if api_ports(p["spec"]["egress"]) != {8081}:
+        errs.append(f"drift egress to the api-server = {api_ports(p['spec']['egress'])}, want {{8081}}")
 
-# Phase (default render only): exactly N-a or N-b, never a mix.
-if mode == "default":
-    prom = api["spec"]["template"]["metadata"]["annotations"].get("prometheus.io/port")
-    drift = [d for d in find("CronJob") if d["metadata"]["name"].endswith("-drift-check")]
-    dpol = [p for p in find("NetworkPolicy") if p["metadata"]["name"].endswith("-drift-egress")]
-    if len(drift) != 1 or len(dpol) != 1:
-        errs.append("default phase check needs the drift CronJob and its egress policy rendered")
-    else:
-        dc = drift[0]["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
-        durl = env(dc).get("SKQUAD_CP_URL")
-        dports = set()
-        for rule in dpol[0]["spec"]["egress"]:
-            for to in rule.get("to", []):
-                if (to.get("podSelector", {}).get("matchLabels", {}) or {}).get("app.kubernetes.io/component") == "api-server":
-                    dports |= {p.get("port") for p in rule.get("ports", [])}
-        observed = {"prometheus.io/port": prom, "gateway internal URL": gwenv.get("SKQUAD_CP_INTERNAL_URL"), "drift SKQUAD_CP_URL": durl, "drift egress ports": sorted(dports, key=str)}
-        na = {"prometheus.io/port": "8080", "gateway internal URL": None, "drift SKQUAD_CP_URL": LEGACY_URL, "drift egress ports": [8080]}
-        nb = {"prometheus.io/port": "9091", "gateway internal URL": INTERNAL_URL, "drift SKQUAD_CP_URL": INTERNAL_URL, "drift egress ports": [8081]}
-        if observed == na:
-            print("phase N-a")
-        elif observed == nb:
-            print("phase N-b")
-        else:
-            errs.append(f"default render is neither release N-a nor N-b (half-applied cut-over?): {observed}")
+# 8c. The policies select the pods the chart actually renders: label
+# literals above could drift from the workloads' pod template labels (a
+# CronJob pod template has no selector, so Kubernetes would not catch it).
+def sel_matches(sel, labels):
+    if sel is None:
+        return False
+    labels = labels or {}
+    for k, v in (sel.get("matchLabels") or {}).items():
+        if labels.get(k) != v:
+            return False
+    for e in sel.get("matchExpressions") or []:
+        k, op, vals = e.get("key"), e.get("operator"), e.get("values") or []
+        if op == "In" and labels.get(k) not in vals: return False
+        if op == "NotIn" and k in labels and labels[k] in vals: return False
+        if op == "Exists" and k not in labels: return False
+        if op == "DoesNotExist" and k in labels: return False
+    return True
+
+def peer_admits(peer, policy_ns, pod_ns, pod_labels):
+    # NetworkPolicyPeer: podSelector alone = the policy's namespace;
+    # namespaceSelector (namespaces carry kubernetes.io/metadata.name).
+    if "ipBlock" in peer:
+        return False
+    if "namespaceSelector" in peer:
+        if not sel_matches(peer["namespaceSelector"], {"kubernetes.io/metadata.name": pod_ns}):
+            return False
+    elif pod_ns != policy_ns:
+        return False
+    return sel_matches(peer.get("podSelector", {}), pod_labels)
+
+def pod_of(d):
+    t = d["spec"]["template"] if d["kind"] == "Deployment" else d["spec"]["jobTemplate"]["spec"]["template"]
+    return d["metadata"].get("namespace"), t["metadata"].get("labels") or {}
+
+api_ns, api_labels = pod_of(api)
+gw_ns, gw_labels = pod_of(gw)
+if mode != "netpol-off" and len(ing) == 1:
+    ipol = ing[0]
+    if ipol["metadata"].get("namespace") != api_ns or not sel_matches(ipol["spec"].get("podSelector"), api_labels):
+        errs.append("api-server ingress policy does not select the rendered api-server pods")
+    internal_from = by_port.get("internal", {}).get("from") or []
+    pol_ns = ipol["metadata"].get("namespace")
+    if not any(peer_admits(pe, pol_ns, gw_ns, gw_labels) for pe in internal_from):
+        errs.append(f"no internal-port peer admits the rendered tool-gateway pods ({gw_ns}, {gw_labels})")
+    workloads = [(gw_ns, gw_labels)] + [pod_of(d) for d in drift]
+    for d in drift:
+        dns, dlabels = pod_of(d)
+        if not any(peer_admits(pe, pol_ns, dns, dlabels) for pe in internal_from):
+            errs.append(f"no internal-port peer admits the rendered drift-check pods ({dns}, {dlabels})")
+    for pe in internal_from:
+        if pe == EXTRA_PEER and mode == "extra-internal":
+            continue
+        if not any(peer_admits(pe, pol_ns, wns, wl) for wns, wl in workloads):
+            errs.append(f"internal-port peer {pe} admits no rendered gateway or drift pod")
+for name, egress_pols, src in (("tool-gateway egress", pol, (gw_ns, gw_labels)),
+                              ("drift egress", dpol, pod_of(drift[0]) if drift else None)):
+    for p in egress_pols:
+        if src and (p["metadata"].get("namespace") != src[0] or not sel_matches(p["spec"].get("podSelector"), src[1])):
+            errs.append(f"{name} policy does not select its rendered pods")
+        to_api = [to for r in p["spec"].get("egress", []) for to in r.get("to", [])
+                  if (to.get("podSelector", {}).get("matchLabels", {}) or {}).get("app.kubernetes.io/component") == "api-server"]
+        if not to_api or not all(peer_admits(to, p["metadata"].get("namespace"), api_ns, api_labels) for to in to_api):
+            errs.append(f"{name} policy's api-server peer does not select the rendered api-server pods")
 
 if errs:
     print("\n".join(errs)); sys.exit(1)
@@ -250,13 +351,52 @@ PY
 }
 
 render "$TMP/default.yaml" "${DRIFT[@]}"
-assert "default render (phase detection, RBAC, Service, gateway identity)" default "$TMP/default.yaml"
+assert "default render (RBAC, Service, gateway identity, ingress policy)" default "$TMP/default.yaml"
 
-render "$TMP/on.yaml" "${BASE[@]}" --set toolGateway.controlPlaneIdentity.enabled=true
-assert "gateway controlPlaneIdentity.enabled=true" gw-identity-on "$TMP/on.yaml"
+render "$TMP/nodrift.yaml" "${BASE[@]}"
+assert "without drift: internal port open to the gateway only" no-drift "$TMP/nodrift.yaml"
 
-render "$TMP/off.yaml" "${BASE[@]}" --set toolGateway.controlPlaneIdentity.enabled=false
-assert "gateway controlPlaneIdentity.enabled=false" gw-identity-off "$TMP/off.yaml"
+# A leftover N/N-b override must not bring the legacy mode back.
+render "$TMP/off.yaml" "${BASE[@]}" --set toolGateway.controlPlaneIdentity.enabled=false \
+  --set toolGateway.controlPlaneUrl=http://legacy.example:80
+assert "leftover controlPlaneIdentity.enabled=false/controlPlaneUrl ignored" leftover-off "$TMP/off.yaml"
+
+render "$TMP/npoff.yaml" "${BASE[@]}" --set apiServer.networkPolicy.enabled=false
+assert "apiServer.networkPolicy.enabled=false omits the ingress policy" netpol-off "$TMP/npoff.yaml"
+
+render "$TMP/mns.yaml" "${BASE[@]}" --set 'apiServer.metrics.allowedNamespaces={monitoring,observability}'
+assert "metrics allowedNamespaces flow into the metrics peer" metrics-ns "$TMP/mns.yaml"
+
+render "$TMP/mnone.yaml" "${BASE[@]}" --set 'apiServer.metrics.allowedNamespaces=null'
+assert "empty metrics allowedNamespaces opens no metrics rule" metrics-none "$TMP/mnone.yaml"
+
+render "$TMP/extra.yaml" "${BASE[@]}" \
+  --set 'apiServer.networkPolicy.extraInternalFrom[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=skquad-extra'
+assert "extraInternalFrom appended to the internal peers" extra-internal "$TMP/extra.yaml"
+
+# 6b. values.yaml no longer carries the removed switches.
+if python3 - "$CHART/values.yaml" <<'PY'
+import sys, yaml
+tg = yaml.safe_load(open(sys.argv[1]))["toolGateway"]
+bad = [k for k in ("controlPlaneUrl",) if k in tg] + [f"controlPlaneIdentity.{k}" for k in ("enabled",) if k in (tg.get("controlPlaneIdentity") or {})]
+if bad:
+    print(bad); sys.exit(1)
+PY
+then say "values.yaml has no controlPlaneIdentity.enabled / controlPlaneUrl" PASS
+else say "values.yaml has no controlPlaneIdentity.enabled / controlPlaneUrl" FAIL; FAILS=$((FAILS+1))
+fi
+
+# 8c. Gateway disabled: the internal port has no gateway peer and no
+# rule at all when nothing else may call it.
+if helm template skquad "$CHART" --namespace "$NS" "${BASE[@]}" --set toolGateway.enabled=false \
+  | python3 -c '
+import sys, yaml
+pol = [d for d in yaml.safe_load_all(sys.stdin) if d and d.get("kind") == "NetworkPolicy" and d["metadata"]["name"].endswith("-api-server-ingress")]
+ports = [p["port"] for r in pol[0]["spec"]["ingress"] for p in r["ports"]] if len(pol) == 1 else None
+sys.exit(0 if ports == ["http", "metrics"] else 1)'
+then say "gateway disabled: internal port closed to every pod" PASS
+else say "gateway disabled: internal port closed to every pod" FAIL; FAILS=$((FAILS+1))
+fi
 
 render "$TMP/aud.yaml" "${BASE[@]}" --set apiServer.internalApi.audience=skquad-custom/internal
 assert "custom audience reaches the CP env and the projected token" custom-audience "$TMP/aud.yaml"
@@ -301,9 +441,21 @@ else
   say "TokenReview RBAC names differ across installs" "FAIL ($a vs $b)"; FAILS=$((FAILS+1))
 fi
 
-# Self-test: break the audience pairing in a rendered file.
-sed 's|audience: "skquad-api-server.skquad-system.svc/internal"|audience: "https://kubernetes.default.svc"|' "$TMP/off.yaml" > "$TMP/bad.yaml"
+# Self-tests: break the audience pairing, and open the internal port to
+# every source, in a rendered file.
+sed 's|audience: "skquad-api-server.skquad-system.svc/internal"|audience: "https://kubernetes.default.svc"|' "$TMP/nodrift.yaml" > "$TMP/bad.yaml"
 assert "self-test: projected audience != CP audience is reported" bad-audience "$TMP/bad.yaml" expect-fail
+python3 - "$TMP/default.yaml" "$TMP/badingress.yaml" <<'PY'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+for d in docs:
+    if d.get("kind") == "NetworkPolicy" and d["metadata"]["name"].endswith("-api-server-ingress"):
+        for r in d["spec"]["ingress"]:
+            if r["ports"][0]["port"] == "internal":
+                r.pop("from")
+yaml.safe_dump_all(docs, open(sys.argv[2], "w"))
+PY
+assert "self-test: internal port open to every source is reported" bad-ingress "$TMP/badingress.yaml" expect-fail
 
 if [[ $FAILS -ne 0 ]]; then
   echo "$FAILS check(s) failed" >&2

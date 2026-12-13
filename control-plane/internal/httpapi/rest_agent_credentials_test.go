@@ -41,7 +41,7 @@ func paSetup(t *testing.T) paFixture {
 	cfg.OIDCAdminGroups = []string{platformAdminGroup}
 	store := storage.NewMemoryStore()
 	secrets := newFakeResourceSecretStore()
-	handler := newServer(cfg, store, serverDeps{
+	handler := newTestServer(cfg, store, serverDeps{
 		oidcAuth: headerOIDC{
 			authOwner:  {Email: "pa-owner@example.com", Name: "Owner"},
 			authAdmin:  {Email: "pa-admin@example.com", Name: "Admin", Groups: []string{platformAdminGroup}},
