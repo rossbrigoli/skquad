@@ -174,6 +174,7 @@ export function AppShell({ children }: { readonly children: ReactNode }) {
   // human names from data AppShell already loads; task pages fall back to
   // a generic "Task" label (task data lives deeper in the page).
   const squadHint = findNameById(squads.data, squadContextId);
+  const squadMission = (squads.data ?? []).find((x) => x.id === squadContextId)?.mission || undefined;
   const agentHint = findNameById(squadAgents.data, agentId);
   // S-184: on task detail routes, load the task so the crumb can show the
   // short "T-<n>" ref instead of the old 404-ing "Tasks" segment.
@@ -209,10 +210,15 @@ export function AppShell({ children }: { readonly children: ReactNode }) {
       <PrimaryRail pathname={pathname} user={user} logout={logout} inboxBadge={inboxBadge} />
       <div className="content-col">
         <TopBar crumbs={breadcrumbs} />
-        {/* S-167: squad section tabs replace the secondary rail. Hidden
-            on the agent detail screen, which owns its own tabs (S-169). */}
-        {squadContextId && !agentId ? <SquadTabs squadId={squadContextId} /> : null}
-        <main className="content">{children}</main>
+        <main className="content">
+          {/* S-167: squad section tabs replace the secondary rail. Hidden
+              on the agent detail screen, which owns its own tabs (S-169).
+              S-416: inside the content column, under the squad header. */}
+          {squadContextId && !agentId ? (
+            <SquadTabs squadId={squadContextId} name={squadHint} subtitle={squadMission} />
+          ) : null}
+          {children}
+        </main>
       </div>
     </div>
   );

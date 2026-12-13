@@ -2595,4 +2595,9 @@
   - `components/AgentInboxPanel.tsx`: no thread or message ids on screen (the thread id is the row tooltip).
 - **Commands:** `npx tsc --noEmit`; `npx vitest run` (143 files, 2014 tests).
 - **Visual check:** `next dev` against the k3s API, both themes. Settings and chat compared side by side with the boards; the save bar sticks to the bottom; the index follows the scroll.
-- **Next:** the squad pages (Overview, Board, Cost, Settings, including the oversized checkboxes in the squad Settings form), then the remaining boards.
+- **Squad pages (second commit):**
+  - `components/SquadTabs.tsx` is now the squad header: the same mark, name and one-line mission as the agent page, then text-only underline tabs. It renders inside the content column and carries the h1, so the Overview, Board, Cost and Settings pages drop their own titles.
+  - `components/SettingsLayout.tsx`: the settings index, sections, unit input and save bar, shared by the agent and squad Settings pages.
+  - Squad Settings rebuilt on it: Board policy (caps as "per day" unit inputs, two switch rows in place of the oversized checkboxes), Leader capabilities (a table of switches), Access grants, Squad context, Danger zone; the board policy save bar counts changes and has Discard.
+  - Squad Cost drops the stale "lands in UIv2-6" note and links to Cost Management.
+- **Next:** the remaining boards (Dashboard, Agents, Squads, Costs, Budget, Audit, Settings AI, Resources, Sidebar) against the live pages.

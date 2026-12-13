@@ -4015,6 +4015,107 @@ a.agent-pill:hover {
   margin-left: auto;
 }
 
+/* A save bar inside the section column (a page that also holds other,
+   separately saved blocks) is a bordered card, not an edge-to-edge bar. */
+.settings-body > .settings-save-bar {
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 12px var(--space-4);
+}
+
+.settings-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.settings-table th {
+  padding: 10px var(--space-4);
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink-muted);
+  vertical-align: bottom;
+}
+
+.settings-table td {
+  padding: 12px var(--space-4);
+  vertical-align: middle;
+}
+
+.settings-table tbody tr + tr td {
+  border-top: 1px solid var(--line);
+}
+
+.settings-table-hint {
+  display: block;
+  font-weight: 400;
+  color: var(--ink-faint);
+}
+
+.settings-table-name {
+  font-weight: 500;
+  margin-right: var(--space-2);
+}
+
+.settings-empty {
+  margin: 0;
+  padding: var(--space-4);
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+/* Blocks with their own markup inside a settings card: the section title
+   already names them, so their top heading is for screen readers only. */
+.settings-embedded > section {
+  margin-top: 0 !important;
+}
+
+.settings-embedded > section > .section-head:first-child > h2 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.settings-embedded > section > .section-head:first-child:not(:has(button, a)) {
+  display: contents;
+}
+
+/* S-416: squad screens open with the agent page's header and tabs. */
+.squad-header {
+  margin-bottom: var(--space-4);
+}
+
+.squad-header .squad-tabs.agent-tabs {
+  margin-bottom: 0;
+}
+
+.squad-header-sub {
+  max-width: 880px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.field-hint a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.field-hint a:hover {
+  color: var(--accent);
+}
+
+.board-toolbar {
+  margin-bottom: var(--space-3);
+}
+
 .btn-ghost {
   background: transparent;
   border-color: transparent;

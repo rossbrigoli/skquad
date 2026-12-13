@@ -105,7 +105,7 @@ describe("SquadSettingsPage board policy", () => {
     expect(screen.getByLabelText("Unblock cap per day")).toHaveValue("5");
     expect(screen.getByLabelText("Self-approve by default")).toBeChecked();
     expect(screen.getByLabelText("Leader may approve others' tasks")).not.toBeChecked();
-    expect(screen.getAllByText(/Currently effective: 5/)).toHaveLength(2);
+    expect(screen.getAllByText(/Effective now: 5/)).toHaveLength(2);
   });
 
   it("save PUTs the whole document and refreshes", async () => {
@@ -168,7 +168,7 @@ describe("SquadSettingsPage board policy", () => {
     render(<SquadSettingsPage />);
     await userEvent.clear(screen.getByLabelText("Reopen cap per day"));
     expect(screen.getByRole("button", { name: "Save board policy" })).toBeDisabled();
-    expect(screen.getByText("Reopen cap is invalid.")).toBeInTheDocument();
+    expect(screen.getByText("Caps must be whole numbers of 0 or more.")).toBeInTheDocument();
   });
 
   it("non-digit input is stripped (no negative caps)", async () => {
@@ -229,9 +229,8 @@ describe("SquadSettingsPage board policy", () => {
     env.user = { id: "admin-1", role: "platform_admin" };
     env.squads = [{ id: "sq1", name: "Test Squad", owner_id: "someone-else" }];
     render(<SquadSettingsPage />);
-    // Squad resolved — no empty state, correct title.
+    // Squad resolved — no empty state (the title is AppShell's squad header).
     expect(screen.queryByText("Squad not found")).not.toBeInTheDocument();
-    expect(screen.getByText("Test Squad settings")).toBeInTheDocument();
     // Admin is treated as a manager: the policy editor is present.
     expect(screen.getByRole("button", { name: "Save board policy" })).toBeInTheDocument();
     // And the admin path fetched the all-squads list.
@@ -258,8 +257,9 @@ describe("SquadSettingsPage leader grants (S-297)", () => {
     expect(screen.getByLabelText("Worker can prioritize")).not.toBeChecked();
     expect(screen.getByLabelText("Worker can assign others")).not.toBeChecked();
     // Leader-capable badge only on the grant holder.
-    expect(screen.getAllByText("• leader")).toHaveLength(1);
-    expect(screen.queryByText(/Worker • leader/)).not.toBeInTheDocument();
+    expect(screen.getAllByText("leader")).toHaveLength(1);
+    expect(screen.getByLabelText("Lead is leader-capable")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Worker is leader-capable")).not.toBeInTheDocument();
     // Save disabled when nothing changed.
     expect(screen.getByRole("button", { name: "Save board policy" })).toBeDisabled();
   });
@@ -271,7 +271,7 @@ describe("SquadSettingsPage leader grants (S-297)", () => {
     expect(save).toBeDisabled();
     await userEvent.click(screen.getByLabelText("Worker can assign others"));
     expect(save).toBeEnabled();
-    expect(screen.getByText("Unsaved changes.")).toBeInTheDocument();
+    expect(screen.getByText("1 unsaved change")).toBeInTheDocument();
   });
 
   it("save sends edited leader_grants without dropping other board_policy keys", async () => {
@@ -356,7 +356,7 @@ describe("SquadSettingsPage danger zone (S-304)", () => {
   it("renders the Danger zone with the delete button", () => {
     render(<SquadSettingsPage />);
     const zone = screen.getByRole("region", { name: "Danger zone" });
-    expect(zone.className).toContain("danger-zone");
+    expect(within(zone).getByRole("heading", { name: "Danger zone" })).toHaveClass("is-danger");
     expect(within(zone).getByRole("button", { name: "Delete squad" })).toHaveClass("btn-danger");
   });
 

@@ -22,8 +22,14 @@ import {
   storageSizeFromInput,
   storageSizeInput,
 } from "../../../../../lib/agentStorage";
-import { pickActiveSection } from "../../../../../lib/settingsNav";
 import { SettingsDisclosure } from "../../../../../components/SettingsDisclosure";
+import {
+  SettingsNav,
+  SettingsSaveBar,
+  SettingsSection,
+  UnitInput,
+  type SettingsNavSection,
+} from "../../../../../components/SettingsLayout";
 import { chatSenderAttribution } from "../../../../../lib/actorDisplay";
 import {
   agentModelInfo,
@@ -1261,48 +1267,6 @@ function QueueSummary({ agentId }: { readonly agentId: string }) {
   return <>{parts.join(" · ")}</>;
 }
 
-// S-416: a text input with its unit drawn inside the box ("900 | sec").
-function UnitInput({
-  id,
-  label,
-  unit,
-  value,
-  onChange,
-  placeholder,
-  disabled,
-  invalid,
-}: {
-  readonly id?: string;
-  readonly label?: string;
-  readonly unit: string | null;
-  readonly value: string;
-  readonly onChange: (value: string) => void;
-  readonly placeholder?: string;
-  readonly disabled?: boolean;
-  readonly invalid?: boolean;
-}) {
-  return (
-    <div className={disabled ? "unit-input is-disabled" : "unit-input"}>
-      <input
-        id={id}
-        aria-label={label}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        inputMode="decimal"
-        className="mono"
-        placeholder={placeholder}
-        disabled={disabled}
-        aria-invalid={invalid || undefined}
-      />
-      {unit ? (
-        <span className="unit-input-unit" aria-hidden="true">
-          {unit}
-        </span>
-      ) : null}
-    </div>
-  );
-}
-
 function GeneralSettings({
   agentName,
   values,
@@ -1497,91 +1461,6 @@ function BrowserSettingRow({
   );
 }
 
-function SettingsSaveBar({
-  changes,
-  savedNote,
-  blockers,
-  error,
-  busy,
-  saveDisabled,
-  onDiscard,
-  onSave,
-}: {
-  readonly changes: number;
-  readonly savedNote: string;
-  readonly blockers: string[];
-  readonly error: string;
-  readonly busy: boolean;
-  readonly saveDisabled: boolean;
-  readonly onDiscard: () => void;
-  readonly onSave: () => void;
-}) {
-  const dirty = changes > 0;
-  return (
-    <div className={dirty ? "settings-save-bar is-dirty" : "settings-save-bar"}>
-      <span className="settings-save-dot" aria-hidden="true" />
-      <output className="config-save-state">
-        {dirty ? `${changes} unsaved ${changes === 1 ? "change" : "changes"}` : savedNote || "All changes saved"}
-      </output>
-      {blockers.map((msg) => (
-        <span key={msg} className="settings-save-blocker">
-          {msg}
-        </span>
-      ))}
-      {error ? (
-        <span className="settings-save-error" role="alert">
-          {error}
-        </span>
-      ) : null}
-      <button type="button" className="btn btn-ghost" disabled={!dirty || busy} onClick={onDiscard}>
-        Discard
-      </button>
-      <button type="button" className="btn btn-primary" disabled={saveDisabled} onClick={onSave}>
-        {busy ? "Saving…" : "Save changes"}
-      </button>
-    </div>
-  );
-}
-
-// S-416: the settings index. Highlights the section in view as the page
-// scrolls (any scroll container: the listener captures).
-function SettingsNav() {
-  const [active, setActive] = useState(SETTINGS_SECTIONS[0].id);
-  useEffect(() => {
-    const onScroll = () => {
-      const doc = document.documentElement;
-      const atBottom = window.innerHeight + window.scrollY >= doc.scrollHeight - 4;
-      const tops = SETTINGS_SECTIONS.map((s) => ({
-        id: s.id,
-        top: document.getElementById(s.id)?.getBoundingClientRect().top ?? Number.POSITIVE_INFINITY,
-      }));
-      setActive(pickActiveSection(tops, atBottom));
-    };
-    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    return () => window.removeEventListener("scroll", onScroll, { capture: true });
-  }, []);
-  return (
-    <nav className="settings-nav" aria-label="Settings sections">
-      {SETTINGS_SECTIONS.map((sec) => {
-        const classes = [sec.id === "agent-danger" ? "is-danger" : "", sec.id === active ? "is-active" : ""]
-          .filter(Boolean)
-          .join(" ");
-        return (
-          <a
-            key={sec.id}
-            href={`#${sec.id}`}
-            className={classes || undefined}
-            aria-current={sec.id === active ? "location" : undefined}
-            onClick={() => setActive(sec.id)}
-          >
-            {sec.label}
-          </a>
-        );
-      })}
-    </nav>
-  );
-}
-
 function AgentConfigPane({
   agent,
   token,
@@ -1711,7 +1590,7 @@ function AgentConfigPane({
   return (
     <div className="config-pane">
       <div className="settings-layout">
-        <SettingsNav />
+        <SettingsNav sections={SETTINGS_SECTIONS} />
         <div className="settings-body">
           <GeneralSettings agentName={agent.name} values={values} update={update} flavors={flavors} />
 
@@ -1864,42 +1743,14 @@ function AgentConfigPane({
   );
 }
 
-const SETTINGS_SECTIONS: { id: string; label: string }[] = [
+const SETTINGS_SECTIONS: SettingsNavSection[] = [
   { id: "agent-general", label: "General" },
   { id: "agent-model", label: "Model" },
   { id: "agent-workspace", label: "Workspace & browser" },
   { id: "agent-tools", label: "Prompt, tools & grants" },
   { id: "agent-queue", label: "Message queue" },
-  { id: "agent-danger", label: "Danger zone" },
+  { id: "agent-danger", label: "Danger zone", danger: true },
 ];
-
-function SettingsSection({
-  id,
-  title,
-  hint,
-  danger,
-  children,
-}: {
-  readonly id: string;
-  readonly title: string;
-  readonly hint?: string;
-  readonly danger?: boolean;
-  readonly children: ReactNode;
-}) {
-  return (
-    <section id={id} className="settings-section" aria-labelledby={`${id}-title`}>
-      <header className="settings-section-head">
-        <div>
-          <h2 id={`${id}-title`} className={danger ? "is-danger" : undefined}>
-            {title}
-          </h2>
-          {hint ? <p>{hint}</p> : null}
-        </div>
-      </header>
-      {children}
-    </section>
-  );
-}
 
 // Initials for chat avatars: first + last initial of a name (S-105).
 function initials(name: string): string {
