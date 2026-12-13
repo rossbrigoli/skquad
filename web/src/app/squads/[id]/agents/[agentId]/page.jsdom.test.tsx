@@ -449,8 +449,13 @@ function chip(label: string): HTMLElement {
   return (el.closest(".metric-chip") ?? el.parentElement) as HTMLElement;
 }
 
+// S-416: Settings opens with its Prompt, tools & grants rows closed; the
+// tests that reach into a row open them all.
 async function openConfigTab() {
   await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+  for (const row of Array.from(document.querySelectorAll<HTMLButtonElement>(".settings-disclosure-toggle"))) {
+    if (row.getAttribute("aria-expanded") === "false") await userEvent.click(row);
+  }
 }
 
 describe("title + tabs", () => {
@@ -462,7 +467,7 @@ describe("title + tabs", () => {
     render(<AgentProfilePage />);
     expect(screen.getByRole("heading", { level: 1, name: "coder" })).toBeInTheDocument();
     const header = document.querySelector(".agent-header") as HTMLElement;
-    expect(header.querySelector(".agent-header-avatar")).toHaveTextContent("CO");
+    expect(header.querySelector(".agent-header-avatar svg")).not.toBeNull();
     expect(within(header).getByText("Running")).toHaveClass("chip-running");
     expect(header.querySelector(".agent-header-sub")).toHaveTextContent("implementer · Platform team");
     expect(within(header).getByRole("link", { name: "Platform team" })).toHaveAttribute("href", "/squads/sq1");
@@ -531,11 +536,15 @@ describe("title + tabs", () => {
     expect(screen.getByText("Agent not found")).toBeInTheDocument();
   });
 
-  it("S-398: the message queue is a collapsible section of Settings", async () => {
+  it("S-398: the message queue is a row of Settings that opens in place", async () => {
     render(<AgentProfilePage />);
-    expect(screen.queryByRole("button", { name: "Message queue" })).not.toBeInTheDocument();
-    await openConfigTab();
-    await userEvent.click(screen.getByRole("button", { name: /Message queue/ }));
+    expect(screen.queryByRole("button", { name: /Message queue/ })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const row = screen.getByRole("button", { name: /Message queue/ });
+    expect(row).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("agent-inbox")).not.toBeInTheDocument();
+    await userEvent.click(row);
+    expect(row).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByTestId("agent-inbox")).toHaveTextContent("agent-inbox:ag1");
   });
 });
@@ -549,12 +558,12 @@ describe("S-398 settings layout", () => {
     expect(links.map((a) => a.textContent)).toEqual([
       "General",
       "Model",
-      "Workspace",
-      "Agent prompt",
-      "Tools and access",
-      "Messages and activity",
+      "Workspace & browser",
+      "Prompt, tools & grants",
+      "Message queue",
       "Danger zone",
     ]);
+    expect(links[0]).toHaveAttribute("aria-current", "location");
     for (const link of links) {
       const id = link.getAttribute("href")?.slice(1) ?? "";
       expect(document.getElementById(id)).not.toBeNull();
@@ -566,10 +575,34 @@ describe("S-398 settings layout", () => {
   it("shows durable storage as a switch and the save state in the save bar", async () => {
     render(<AgentProfilePage />);
     await openConfigTab();
-    expect(screen.getByRole("switch", { name: "Durable workspace storage" })).toBeChecked();
+    expect(screen.getByRole("switch", { name: "Durable workspace" })).toBeChecked();
     expect(screen.getByText("All changes saved")).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("Role"), "x");
-    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    expect(screen.getByText("1 unsaved change")).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Self-approve allowed"), "blocked");
+    expect(screen.getByText("2 unsaved changes")).toBeInTheDocument();
+    // Discard puts the saved values back.
+    await userEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.getByLabelText("Role")).toHaveValue("implementer");
+    expect(screen.getByText("All changes saved")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Discard" })).toBeDisabled();
+  });
+
+  it("S-416: the default thinking level saves with the form", async () => {
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    const group = screen.getByRole("group", { name: "Default thinking" });
+    await userEvent.click(within(group).getByRole("radio", { name: "High" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await vi.waitFor(() => expect(env.patches).toHaveLength(1));
+    expect(env.patches[0].body).toMatchObject({ thinking_level: "high" });
+  });
+
+  it("S-416: the closed rows say what is inside", async () => {
+    render(<AgentProfilePage />);
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.getByRole("button", { name: /Agent prompt/ })).toHaveTextContent(/\d+ words?/);
+    expect(screen.getByRole("button", { name: /Runtime identity/ })).toHaveTextContent(/Provisioned|Not provisioned/);
   });
 });
 
@@ -758,8 +791,27 @@ describe("chat thread", () => {
     env.chat = [chatMsg("c1", "user", "do the thing"), chatMsg("c2", "agent", "done!")];
     render(<AgentProfilePage />);
     expect(await screen.findByText("done!")).toBeInTheDocument();
-    expect(screen.getAllByText("You").length).toBeGreaterThan(0);
-    expect(screen.getByText("do the thing")).toBeInTheDocument();
+    // S-416: your own message is a plain bubble on the right, no name line.
+    expect(screen.queryByText("You")).not.toBeInTheDocument();
+    expect(screen.getByText("do the thing").closest(".chat-row")).toHaveClass("mine");
+    expect(screen.getByText("done!").closest(".chat-row")).toHaveClass("theirs");
+  });
+
+  it("S-416: a turn's tool calls fold into one Ran-N-tools line", async () => {
+    env.chat = [
+      chatMsg("c2", "agent", "checked", {
+        payload: {
+          message: "checked",
+          tool_calls: [
+            { name: "exec", arguments: { cmd: "ls" }, ok: true, result: "a" },
+            { name: "exec", arguments: { cmd: "pwd" }, ok: true, result: "b" },
+            { name: "web_fetch", arguments: { url: "x" }, ok: false, result: "no" },
+          ],
+        },
+      }),
+    ];
+    render(<AgentProfilePage />);
+    expect(await screen.findByText("Ran 3 tools · exec, web_fetch · 1 failed")).toBeInTheDocument();
   });
 
   it("renders plain tool calls with args detail", async () => {
@@ -772,7 +824,7 @@ describe("chat thread", () => {
       }),
     ];
     render(<AgentProfilePage />);
-    expect(await screen.getByText("🔧 exec")).toBeInTheDocument();
+    expect(await screen.getByText("exec")).toBeInTheDocument();
     expect(screen.getByText("ok")).toBeInTheDocument();
   });
 
@@ -973,7 +1025,7 @@ describe("configuration tab", () => {
   it("prefills basics and saves one trimmed PATCH for the whole form", async () => {
     render(<AgentProfilePage />);
     await openConfigTab();
-    const save = screen.getByRole("button", { name: "Save configuration" });
+    const save = screen.getByRole("button", { name: "Save changes" });
     expect(save).toBeDisabled();
     const role = screen.getByDisplayValue("implementer");
     await userEvent.clear(role);
@@ -1000,7 +1052,7 @@ describe("configuration tab", () => {
     env.agents = [agent({ ai_model_id: "", fallback_ai_model_id: "" })];
     render(<AgentProfilePage />);
     await openConfigTab();
-    expect(screen.getByRole("button", { name: "Save configuration" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
     expect(screen.getByText("A primary model is required.")).toBeInTheDocument();
   });
 
@@ -1009,15 +1061,15 @@ describe("configuration tab", () => {
     await openConfigTab();
     await userEvent.clear(screen.getByLabelText("Storage size"));
     await userEvent.type(screen.getByLabelText("Storage size"), "banana");
-    expect(screen.getByRole("button", { name: "Save configuration" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
     expect(screen.getByText("Storage size is invalid.")).toBeInTheDocument();
   });
 
   it("disabling durable storage clears the size in the payload", async () => {
     render(<AgentProfilePage />);
     await openConfigTab();
-    await userEvent.click(screen.getByLabelText("Durable workspace storage"));
-    await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    await userEvent.click(screen.getByLabelText("Durable workspace"));
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await vi.waitFor(() => expect(env.patches).toHaveLength(1));
     expect(env.patches[0].body).toMatchObject({ storage_enabled: false, storage_size: "" });
   });
@@ -1032,7 +1084,7 @@ describe("configuration tab", () => {
     render(<AgentProfilePage />);
     await openConfigTab();
     await userEvent.selectOptions(screen.getByLabelText("Self-approve allowed"), "blocked");
-    await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await vi.waitFor(() => expect(env.patches).toHaveLength(1));
     expect(env.patches[0].body).toMatchObject({ self_approve_allowed: false });
   });
@@ -1041,7 +1093,7 @@ describe("configuration tab", () => {
     render(<AgentProfilePage />);
     await openConfigTab();
     await userEvent.selectOptions(screen.getByLabelText("Self-approve allowed"), "allowed");
-    await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await vi.waitFor(() => expect(env.patches).toHaveLength(1));
     expect(env.patches[0].body).toMatchObject({ self_approve_allowed: true });
   });
@@ -1052,7 +1104,7 @@ describe("configuration tab", () => {
     await openConfigTab();
     expect(screen.getByLabelText("Self-approve allowed")).toHaveValue("allowed");
     await userEvent.selectOptions(screen.getByLabelText("Self-approve allowed"), "inherit");
-    await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await vi.waitFor(() => expect(env.patches).toHaveLength(1));
     expect(env.patches[0].body).toMatchObject({ self_approve_allowed: null });
   });
@@ -1092,7 +1144,7 @@ describe("configuration tab", () => {
     render(<AgentProfilePage />);
     await openConfigTab();
     await userEvent.click(screen.getByRole("button", { name: "stub-restore" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await vi.waitFor(() => expect(env.patches).toHaveLength(1));
     expect(env.patches[0].body).toMatchObject({ system_prompt: "restored prompt" });
   });
@@ -1104,7 +1156,7 @@ describe("configuration tab", () => {
     const role = screen.getByDisplayValue("implementer");
     await userEvent.clear(role);
     await userEvent.type(role, "changed");
-    await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("409 nope");
   });
 
@@ -1459,7 +1511,7 @@ describe("branch coverage extras", () => {
       }),
     ];
     render(<AgentProfilePage />);
-    expect(await screen.findByText("🔧 exec")).toBeInTheDocument();
+    expect(await screen.findByText("exec")).toBeInTheDocument();
     expect(screen.getByText("failed")).toBeInTheDocument();
   });
 
@@ -1471,7 +1523,7 @@ describe("branch coverage extras", () => {
       }),
     ];
     render(<AgentProfilePage />);
-    expect((await screen.findAllByText("🔧 web_search")).length).toBe(2);
+    expect((await screen.findAllByText("web_search")).length).toBe(2);
   });
 
   it("subagent chip shows the final result text", async () => {
@@ -1608,14 +1660,15 @@ describe("branch coverage extras", () => {
     expect(await screen.findByText("rotate failed")).toBeInTheDocument();
   });
 
-  it("storage presets set the size and clear on toggle-off", async () => {
+  it("the GiB size input sets the size", async () => {
     env.agents = [agent({ storage_enabled: false, storage_size: undefined })];
     render(<AgentProfilePage />);
     await openConfigTab();
-    await userEvent.click(screen.getByLabelText("Durable workspace storage"));
-    await userEvent.click(screen.getByRole("button", { name: "5Gi" }));
-    expect(screen.getByLabelText("Storage size")).toHaveValue("5Gi");
-    await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    await userEvent.click(screen.getByLabelText("Durable workspace"));
+    await userEvent.clear(screen.getByLabelText("Storage size"));
+    await userEvent.type(screen.getByLabelText("Storage size"), "5");
+    expect(screen.getByLabelText("Storage size")).toHaveValue("5");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await vi.waitFor(() => expect(env.patches).toHaveLength(1));
     expect(env.patches[0].body).toMatchObject({ storage_enabled: true, storage_size: "5Gi" });
   });
@@ -1623,8 +1676,8 @@ describe("branch coverage extras", () => {
   it("two-word agent name gets two-letter initials in the chat avatar", async () => {
     env.agents = [agent({ name: "Ada Lovelace" })];
     render(<AgentProfilePage />);
-    // Header avatar and the empty chat's avatar.
-    expect(await screen.findAllByText("AL")).toHaveLength(2);
+    // The empty chat's avatar (the header draws a robot mark, S-416).
+    expect(await screen.findAllByText("AL")).toHaveLength(1);
   });
 });
 
@@ -1650,8 +1703,8 @@ describe("branch coverage extras 2", () => {
     render(<AgentProfilePage />);
     await openConfigTab();
     expect(screen.getByPlaceholderText("e.g. implementer")).toHaveValue("");
-    expect(screen.getByPlaceholderText("Platform default (15 min)")).toHaveValue("");
-    const save = screen.getByRole("button", { name: "Save configuration" });
+    expect(screen.getByPlaceholderText("Platform default (900)")).toHaveValue("");
+    const save = screen.getByRole("button", { name: "Save changes" });
     expect(save).toBeDisabled();
     await userEvent.type(screen.getByPlaceholderText("e.g. implementer"), "worker");
     // The UI requires a primary model before saving.
@@ -1777,7 +1830,7 @@ describe("branch coverage extras 2", () => {
       }),
     ];
     render(<AgentProfilePage />);
-    const chipEl = await screen.findByText("🤖 subagent");
+    const chipEl = await screen.findByText("Sub-agent");
     expect(chipEl.closest(".subagent-chip")).toHaveClass("failed");
     expect(screen.getByText("child crashed")).toBeInTheDocument();
   });

@@ -28,3 +28,28 @@ export function storageDisplay(enabled?: boolean, size?: string): string {
   const trimmed = (size ?? "").trim();
   return trimmed !== "" ? trimmed : DEFAULT_AGENT_STORAGE_SIZE;
 }
+
+// S-416: the Settings form edits the size in GiB, as the design shows. A
+// Gi quantity shows as its bare number ("10Gi" → "10"); anything else
+// ("500Mi", "1G") shows as stored, so no value is ever rewritten on load.
+const GIB_RE = /^(\d+(?:\.\d+)?)Gi$/;
+const PLAIN_NUMBER_RE = /^\d+(?:\.\d+)?$/;
+
+export function storageSizeInput(size: string): string {
+  const m = GIB_RE.exec(size.trim());
+  return m ? m[1] : size;
+}
+
+// storageSizeFromInput is the inverse: a bare number is GiB ("5" → "5Gi");
+// a value with its own unit is kept as typed (and validated as usual).
+export function storageSizeFromInput(value: string): string {
+  const v = value.trim();
+  return PLAIN_NUMBER_RE.test(v) ? `${v}Gi` : value;
+}
+
+// storageInputIsGiB: the input holds a number of GiB (or nothing yet), so
+// the "GiB" unit beside it is true.
+export function storageInputIsGiB(size: string): boolean {
+  const v = size.trim();
+  return v === "" || GIB_RE.test(v);
+}

@@ -2577,3 +2577,22 @@
 - **Commands:** `npx tsc --noEmit`; `npx vitest run` (142 files, 2004 tests); `go vet` and `go test ./internal/...` in control-plane with `SKQUAD_TEST_DATABASE_URL` set (Postgres store tests included).
 - **Visual check:** `next dev` against the k3s API, both themes: audit filters (and arrow keys moving between Decision radios), composer, budget table, landscape, squad cards, Resources nav look as before.
 - **Next:** CI's Sonar scan confirms the web issues are gone; then S-412 (control-plane, shared, operator).
+
+## 2026-12-14 02:13 ACDT — S-416 UI v3: agent Settings and chat to the design canvas (Claude Code)
+
+- **Objective:** Ross reported that the live UI does not look like the design canvas. Two causes: the cluster still serves web 0.1.505 (the S-398 to S-401 work is merged but not deployed; deploy asked of Sherlock), and real gaps between the boards and the code. This first slice brings the agent Settings and chat tabs to the AgentSettings and AgentChat boards.
+- **Files changed:**
+  - Agent Settings (`app/squads/[id]/agents/[agentId]/page.tsx`):
+    - The index highlights the section in view (`lib/settingsNav.ts`), with the board's labels.
+    - General: Name shown disabled; "sec" and "turns" unit inputs.
+    - Model: primary model beside a Default thinking control (saved with the form); fallback on its own row.
+    - Workspace & browser: the workspace size in GiB beside the switch (`lib/agentStorage.ts` maps "10" ↔ "10Gi" and keeps other units as typed); a Browser row that shows the browser state and leads to the Web Browser grant.
+    - Prompt, tools & grants: one card of rows that open in place (`components/SettingsDisclosure.tsx`), each with a summary line: Agent prompt (words), Built-in tools (N of M granted), Resources (names), Effective tools, Runtime identity, Message queue (waiting and dead letters), Recent activity.
+    - One save bar pinned to the bottom: "N unsaved changes", Discard, Save changes. Form state is one object; `agentConfigChanges` and `agentConfigPatch` are pure helpers.
+    - Danger zone: red heading over a bordered card.
+  - Agent header: the robot mark instead of initials.
+  - Chat: agent replies are plain text under a name line; your own messages are a bubble on the right. A turn's tool calls fold into one "Ran N tools · names" line placed before the reply text. No emoji labels, and "delivered" is no longer shown on every reply.
+  - `components/AgentInboxPanel.tsx`: no thread or message ids on screen (the thread id is the row tooltip).
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (143 files, 2014 tests).
+- **Visual check:** `next dev` against the k3s API, both themes. Settings and chat compared side by side with the boards; the save bar sticks to the bottom; the index follows the scroll.
+- **Next:** the squad pages (Overview, Board, Cost, Settings, including the oversized checkboxes in the squad Settings form), then the remaining boards.

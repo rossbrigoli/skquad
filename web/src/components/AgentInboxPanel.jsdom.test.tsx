@@ -134,7 +134,9 @@ describe("AgentInboxPanel states", () => {
     expect(screen.getByText("delivered", { exact: true })).toBeInTheDocument();
     expect(screen.getByText(/died · reason: consult_timeout/)).toBeInTheDocument();
     expect(screen.getByText("consult timeout")).toBeInTheDocument();
-    expect(screen.getByText(/thread corr-777/)).toBeInTheDocument();
+    // S-416: the thread id is a tooltip, not text on screen.
+    expect(screen.queryByText(/corr-777/)).not.toBeInTheDocument();
+    expect(document.querySelector('[title="thread corr-77777777"]')).not.toBeNull();
     expect(screen.getByText("Oldest waiting since", { exact: false })).toBeInTheDocument();
   });
 
@@ -194,7 +196,7 @@ describe("AgentInboxPanel replay", () => {
         {},
       ),
     );
-    expect(await screen.findByText(/Replayed dead1…? — it is pending again/)).toBeInTheDocument();
+    expect(await screen.findByText(/Replayed the .+ message — it is pending again/)).toBeInTheDocument();
     expect(state.refresh).toHaveBeenCalledTimes(1);
   });
 

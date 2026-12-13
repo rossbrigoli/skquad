@@ -1158,7 +1158,8 @@ dialog.modal-backdrop::backdrop {
 }
 
 .field > span,
-.field > legend {
+.field > legend,
+.field > .field-label {
   font-size: var(--text-sm);
   font-weight: 600;
   color: var(--ink-muted);
@@ -1811,15 +1812,29 @@ button.squad-tab.active {
   border: 1px solid var(--line-strong);
 }
 
+/* S-416 (design board): an agent reply is plain text under a name line;
+   your message is a bordered bubble on the right. */
 .chat-bubble {
-  background: var(--surface-sunken);
-  border-radius: var(--radius-lg);
-  padding: var(--space-2) var(--space-4) var(--space-3);
   min-width: 0;
+  line-height: 1.6;
+}
+
+.chat-row.mine {
+  max-width: min(72%, 820px);
 }
 
 .chat-row.mine .chat-bubble {
   background: var(--surface-sunken);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 10px 14px;
+  line-height: 1.5;
+}
+
+.chat-row.theirs .chat-bubble.chat-error-bubble,
+.chat-typing-bubble {
+  border-radius: var(--radius-lg);
+  padding: var(--space-2) var(--space-4) var(--space-3);
 }
 
 /* S-265: LLM turn-failure closure — visibly an error, not a normal reply. */
@@ -1837,13 +1852,13 @@ button.squad-tab.active {
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
-  margin-bottom: 2px;
+  margin-bottom: 6px;
 }
 
 .chat-name {
   font-size: var(--text-xs);
-  font-weight: 700;
-  color: var(--ink-muted);
+  font-weight: 600;
+  color: var(--ink);
 }
 
 .chat-time {
@@ -2018,9 +2033,57 @@ button.squad-tab.active {
 /* S-122: tool calls rendered inside agent bubbles — collapsed by default,
    expandable to full args + (truncated) result. */
 .chat-tools {
-  margin-top: var(--space-2);
+  margin-bottom: var(--space-2);
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+
+/* S-416: "Ran 4 tools · git, kanbunny" — one line that opens to the calls. */
+.chat-tools-group {
+  width: 100%;
+}
+
+.chat-tools-run {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.chat-tools-run::-webkit-details-marker {
+  display: none;
+}
+
+.chat-tools-run:hover {
+  color: var(--ink);
+}
+
+.chat-tools-run svg {
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+.chat-tools-group[open] > .chat-tools-run svg {
+  transform: rotate(90deg);
+}
+
+.chat-tools-list {
   display: grid;
   gap: 4px;
+  margin-top: 6px;
+}
+
+.chat-tools > .subagent-chip {
+  width: 100%;
 }
 
 .chat-tool {
@@ -2050,7 +2113,8 @@ button.squad-tab.active {
 }
 
 .chat-tool-name {
-  font-weight: 700;
+  font-weight: 600;
+  font-family: var(--font-mono, ui-monospace, monospace);
   color: var(--ink-muted);
   white-space: nowrap;
 }
@@ -3469,9 +3533,10 @@ a.agent-pill:hover {
 .settings-layout {
   display: grid;
   grid-template-columns: 180px minmax(0, 880px);
-  gap: var(--space-6);
+  column-gap: 40px;
+  row-gap: 0;
   align-items: start;
-  margin-top: var(--space-4);
+  margin-top: var(--space-6);
 }
 
 .settings-nav {
@@ -3500,6 +3565,12 @@ a.agent-pill:hover {
   color: var(--ink);
 }
 
+.settings-nav a.is-active {
+  background: var(--selected);
+  color: var(--ink);
+  font-weight: 600;
+}
+
 .settings-nav a.is-danger {
   color: var(--status-error);
 }
@@ -3507,7 +3578,7 @@ a.agent-pill:hover {
 .settings-body {
   display: flex;
   flex-direction: column;
-  gap: var(--space-6);
+  gap: 40px;
   min-width: 0;
 }
 
@@ -3532,6 +3603,10 @@ a.agent-pill:hover {
   font-weight: 600;
 }
 
+.settings-section-head h2.is-danger {
+  color: var(--status-error);
+}
+
 .settings-section-head p {
   margin: 4px 0 0;
   font-size: var(--text-sm);
@@ -3550,6 +3625,22 @@ a.agent-pill:hover {
 
 .settings-card .field {
   margin-bottom: 0;
+}
+
+.settings-card.is-danger {
+  border-color: color-mix(in srgb, var(--status-error) 30%, var(--line));
+}
+
+.settings-card-notices {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-4) 0;
+}
+
+.settings-grid-notes {
+  display: grid;
+  gap: var(--space-2);
+  align-content: start;
 }
 
 .settings-grid {
@@ -3627,30 +3718,6 @@ a.agent-pill:hover {
   margin-top: var(--space-4);
 }
 
-/* Tools and access: the existing sections stacked in one card. Their own
-   headings drop a size so the section title stays the top level. */
-.settings-card-stack > * {
-  margin: 0 !important;
-  padding: var(--space-4);
-}
-
-.settings-card-stack > * + * {
-  border-top: 1px solid var(--line);
-}
-
-.settings-card-stack h2 {
-  font-size: var(--text-md);
-  font-weight: 600;
-}
-
-/* Collapsible carries an inline top margin; sections space their own. */
-.settings-section > .collapsible {
-  margin-top: 0 !important;
-}
-
-.settings-section > .collapsible + .collapsible {
-  margin-top: var(--space-2) !important;
-}
 
 .field-error {
   flex-basis: 100%;
@@ -3708,8 +3775,257 @@ a.agent-pill:hover {
   font-weight: 500;
 }
 
-.settings-layout .danger-zone {
-  margin-top: 0;
+/* ============ S-416: agent Settings to the design board ============ */
+
+/* Rows of a settings card that open in place (SettingsDisclosure). */
+.settings-disclosure + .settings-disclosure {
+  border-top: 1px solid var(--line);
+}
+
+.settings-disclosure {
+  scroll-margin-top: calc(var(--topbar-height, 44px) + var(--space-5));
+}
+
+.settings-disclosure-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 14px var(--space-4);
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-disclosure-toggle:hover {
+  background: var(--surface-sunken);
+}
+
+.settings-disclosure-toggle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.settings-disclosure:first-child .settings-disclosure-toggle {
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+
+.settings-disclosure:last-child:not(.is-open) .settings-disclosure-toggle {
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+
+.settings-disclosure-chevron {
+  flex: none;
+  color: var(--ink-muted);
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+.settings-disclosure.is-open .settings-disclosure-chevron {
+  transform: rotate(90deg);
+}
+
+.settings-disclosure-title {
+  flex: none;
+}
+
+.settings-disclosure-summary {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  font-weight: 400;
+  color: var(--ink-muted);
+}
+
+.settings-disclosure-body {
+  padding: 0 var(--space-4) var(--space-4) 42px;
+}
+
+/* The blocks inside keep their own markup; the row already names them, so
+   their headings are kept for screen readers (and focus) only. */
+.settings-disclosure-body > section {
+  margin-top: 0 !important;
+}
+
+.settings-disclosure-body > section > .section-head > h2 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.settings-disclosure-body > section > .section-head {
+  justify-content: flex-end;
+  margin-bottom: var(--space-2);
+}
+
+.settings-disclosure-body > section > .section-head > .entity-meta {
+  display: none;
+}
+
+.settings-disclosure-body > section > .section-head:not(:has(button, a)) {
+  display: contents;
+}
+
+.settings-disclosure-body .inbox-panel {
+  margin-top: 0 !important;
+}
+
+.settings-disclosure-body .inbox-section h3 {
+  font-size: var(--text-sm);
+}
+
+.settings-disclosure-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+/* A text input with its unit inside the box ("900 | sec"). */
+.unit-input {
+  display: flex;
+  height: 32px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--field);
+  overflow: hidden;
+}
+
+.unit-input:focus-within {
+  outline: 2px solid var(--accent-soft);
+  border-color: var(--focus);
+}
+
+.unit-input > input {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  padding: 0 10px;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+
+.unit-input > input:focus {
+  outline: none;
+}
+
+.unit-input-unit {
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  border-left: 1px solid var(--line);
+  background: var(--surface-sunken);
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+
+.unit-input.is-disabled {
+  background: var(--surface-sunken);
+}
+
+.unit-input.is-disabled > input {
+  color: var(--ink-muted);
+  cursor: not-allowed;
+}
+
+.settings-card .field input:disabled {
+  background: var(--surface-sunken);
+  border-color: var(--line);
+  color: var(--ink-muted);
+}
+
+.settings-row-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex: none;
+}
+
+.settings-size-input {
+  width: 120px;
+}
+
+.settings-segmented {
+  align-self: flex-start;
+}
+
+/* The save bar: pinned to the bottom of the view, edge to edge of the
+   content column, as on the design board. */
+.settings-save-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin: var(--space-6) calc(-1 * var(--space-5)) calc(-1 * var(--space-5));
+  padding: 12px var(--space-5);
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.settings-save-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--line-strong);
+}
+
+.settings-save-bar.is-dirty .settings-save-dot {
+  background: var(--accent);
+}
+
+.settings-save-bar .config-save-state {
+  margin-right: 0;
+  font-size: var(--text-sm);
+}
+
+.settings-save-bar.is-dirty .config-save-state {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.settings-save-blocker {
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.settings-save-error {
+  font-size: var(--text-sm);
+  color: var(--status-error);
+}
+
+.settings-save-bar > .btn-ghost {
+  margin-left: auto;
+}
+
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+}
+
+.btn-ghost:hover {
+  background: var(--surface-sunken);
+}
+
+.btn-ghost:disabled:hover {
+  background: transparent;
 }
 
 @media (max-width: 900px) {
