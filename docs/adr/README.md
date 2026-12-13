@@ -38,7 +38,7 @@ added.
 | [0021](0021-cp-internal-workload-identity.md) | Internal Control-Plane API Uses Workload Identity, Not Network Topology | Accepted, implemented (N-a #453, N-b #454, N+1 #457) |
 | [0022](0022-per-agent-browser-pods.md) | Per-Agent Browser Pods | Accepted, implemented behind `browserService.perAgent.enabled` (default `false`) |
 | [0023](0023-per-agent-builtin-tool-grants.md) | Per-Agent Built-in Tool Grants | Accepted, phase 1 implemented (#446, #449, #448); phase 2 open |
-| [0025](0025-git-push-approval-gate.md) | Owner Approval Gate for Git Pushes to Protected Refs | Proposed (S-420); depends on S-421 |
+| [0025](0025-git-push-approval-gate.md) | Owner Approval Gate for Git Pushes to Protected Refs | Accepted (S-420); depends on S-421 (#479, merged) |
 
 ### Referencing a duplicated number
 

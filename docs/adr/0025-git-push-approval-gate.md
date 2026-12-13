@@ -1,6 +1,6 @@
 # ADR-0025: Owner Approval Gate for Git Pushes to Protected Refs
 
-- **Status:** Proposed (2026-12-14; see [Open questions](#open-questions))
+- **Status:** Accepted (2026-12-14); see [Decisions taken](#decisions-taken).
 - **Date:** 2026-12-14
 - **Deciders:** Ross, the reviewer, Claude Code
 - **Implements:** plan item 2.3 ("git push has no approval gate"). Card: S-420.
@@ -108,8 +108,12 @@ never reaches the forge and never fetches the token.
   matches and whose `repos_allow` covers the repo, not only from the
   resource in the URL. This closes "push `main` through a second,
   ungated resource for the same repo" with data already in the policy
-  snapshot. The confirmation is raised on the resource the push used
-  (open question S2).
+  snapshot. The confirmation is raised on the resource the push used.
+  Host and repo are normalised identically on both sides, exactly as the
+  `push_refs_allow` path does: hostname case, default port, trailing
+  slash and `.git` suffix. A spelling difference must not reopen the
+  bypass; PR 1 tests two resources whose `base_url`s differ only by
+  `.git` or a trailing slash.
 - The legacy `project_workspace` path is not intercepted. See D8.
 
 ### D3. Ref parsing and classification
@@ -162,6 +166,8 @@ non-atomic push. One confirmation covers the whole command list:
    escapes the text when rendering.
 4. **Owner decides** with the existing deny, approve once and approve
    standing actions. The 15-minute TTL starts at approval (unchanged).
+   If the agent cannot retry in time, the TTL is the knob, not the retry
+   path.
 5. **Agent notified (R3).** On a decision about a `git_push#`
    confirmation, the CP posts the decision, the id and the retry command
    to the requesting agent's mailbox through the existing agent-message
@@ -364,31 +370,22 @@ refs/tags/**]`:
 - **Forge branch protection only.** Stronger, but free private GitHub
   repos have none and it lives outside skquad. Recommended alongside.
 
-## Open questions
+## Decisions taken
 
-**For the reviewer (architecture):**
+**Architecture (the reviewer, 2026-12-14):**
 
-- **S1. New `push_refs_confirm` key with union semantics, or TG-8
-  `per_tool`?** Recommendation: the new key (D1); `per_tool` cannot
-  express ref arguments without a naming hack.
-- **S2. Gate scope: (host, repo) across all the agent's git grants, or
-  resource id only?** Recommendation: (host, repo). It is snapshot-local
-  and closes the second-resource bypass; the confirmation goes to the
-  owner of the resource the push used (one owner on this platform).
-- **S3. Should dedup and optional `display` on `/confirmation/check`
-  apply to all tools, with the agent message limited to `git_push#`?**
-  Recommendation: yes. SSH benefits from dedup and `display`; a global
-  agent message needs a per-tool retry story first.
+- S1: a new `push_refs_confirm` key with sticky-union semantics, not
+  `per_tool`.
+- S2: scope is (host, repo) across the agent's git grants, with identical
+  normalisation (D2).
+- S3: dedup and `display` on `/confirmation/check` for all tools; the
+  agent message on decision only for `git_push#`.
 
-**For Ross (product):**
+**Product (Ross, 2026-12-14):**
 
-- **R1. Is the MVP promise "no gated ref moves through skquad's git
-  transport without you", with forge-API merges left to F2 and branch
-  protection?** Recommendation: yes; keep forge `rest` resources on a
-  narrow `path_allow` until F2.
-- **R2. Offer "approve this and future" for push gates?**
-  Recommendation: yes, scoped to one repo and pattern set, 90-day
-  default, with approve-once as the default button.
-- **R3. Message the agent when you decide (D4 step 5) in the MVP?**
-  Recommendation: yes. Otherwise the agent cannot learn of an approval
-  and approve-once expires after 15 minutes.
+- R2: the card offers approve once (default button) and "approve this and
+  future", scoped to one repo and one pattern set, 90-day default.
+- R3: the agent is messaged with the decision and the retry command.
+- R1 (the narrow promise: no gated ref moves through skquad's git
+  transport without the owner; forge-API merges are F2) is taken as
+  recommended.
