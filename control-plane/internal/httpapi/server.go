@@ -4965,6 +4965,10 @@ func (s *Server) listSquadAudit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if auditPaged(r) {
+		s.writeAuditPage(w, r, squad.ID)
+		return
+	}
 	entries, err := s.store.ListAudit(r.Context(), squad.ID, auditLimit(r))
 	if err != nil {
 		writeStorageError(w, err)
@@ -4990,6 +4994,15 @@ func auditActorRefs(entries []*domain.AuditEntry) []actorRef {
 
 func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePlatformAdmin(w, r) {
+		return
+	}
+	if auditPaged(r) {
+		squadID := strings.TrimSpace(r.URL.Query().Get("squad_id"))
+		if squadID != "" && uuid.Validate(squadID) != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", "squad_id must be a UUID")
+			return
+		}
+		s.writeAuditPage(w, r, squadID)
 		return
 	}
 	entries, err := s.store.ListAudit(r.Context(), r.URL.Query().Get("squad_id"), auditLimit(r))

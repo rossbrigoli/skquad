@@ -1,25 +1,19 @@
-// TG-9 slice C: Audit drill-down logic — pure, browser-independent.
+// TG-9 slice C: Audit decision codes and the browser-side filter.
 //
-// Backend endpoints (control-plane/internal/httpapi/server.go):
-//   GET /api/v1/audit?squad_id=<id>&limit=<n>      — platform admin only
-//   GET /api/v1/squads/{squadID}/audit?limit=<n>   — squad owner or platform admin
+// S-402 moved filtering, paging and name resolution to the control plane
+// (GET /audit?paged=1; see lib/auditView). What stays here:
+//   * the stable decision codes and deriveDecision, which label the
+//     Decision chip (the server sends only the allow / deny / pending kind);
+//   * filterAuditEntries, the fallback when an older control plane answers
+//     with a plain array.
 //
-// Both return a flat array of AuditEntry (newest first). The server caps
-// `limit` at 500 (default 100) and supports NO other query parameters.
-//
-// Backend gaps (reported, deliberately not fixed here):
-//   * Agent / task / resource / time-range / decision filters are NOT
-//     supported server-side — they are applied client-side over the
-//     fetched window (max 500 events). A server-side filter API would
-//     remove the window truncation.
-//   * tool-gateway dispatch audit events (tool-gateway/internal/audit
-//     Event: gate outcome, resource, operation, decision) are emitted to
-//     the stdout sink only — they are not queryable through the control
-//     plane, so gateway-level gate rows appear here only when the CP
-//     itself recorded a matching audit entry (confirmation.* actions).
+// Tool-gateway dispatch events (tool-gateway/internal/audit) go to the
+// stdout sink only, so gateway gate rows appear here only when the control
+// plane recorded a matching entry (confirmation.* actions).
 //
 // Decision-code mapping mirrors the stable codes owned by the backend:
 //   - control-plane/internal/httpapi/confirmations.go (consume denials)
+//   - control-plane/internal/httpapi/audit_query.go (auditDecision)
 //   - tool-gateway/internal/httpapi/confirmationgate.go (gate outcomes)
 //   - tool-gateway/internal/drivers/browser (session/ceiling/busy codes)
 
@@ -175,56 +169,18 @@ export function taskRefFor(entry: AuditEntry): string {
   return entry.resource_type === "task" ? entry.resource_id : "";
 }
 
-// formatActor renders the actor column: resolved display name first,
-// then a type-appropriate fallback.
-export function formatActor(entry: AuditEntry): string {
-  const display = str(entry.actor_display);
-  if (display) return display;
-  if (entry.actor_type === "system") return "system";
-  return str(entry.actor_id) || entry.actor_type || "unknown";
-}
-
 // ---------------------------------------------------------------------------
 // Filters
 // ---------------------------------------------------------------------------
 
-export const AUDIT_LIMIT_DEFAULT = 200;
-export const AUDIT_LIMIT_MAX = 500; // server-side cap (boundedIntQuery)
-
 export type AuditFilters = {
-  squadId?: string;
   agentId?: string;
   taskId?: string;
   resourceId?: string;
   decision?: "" | DecisionKind;
   since?: string; // ISO instant
   until?: string; // ISO instant
-  limit?: number;
 };
-
-// clampAuditLimit keeps the requested limit inside the server's window.
-export function clampAuditLimit(limit: number | undefined): number {
-  if (limit == null || !Number.isFinite(limit) || limit <= 0) return AUDIT_LIMIT_DEFAULT;
-  return Math.min(Math.floor(limit), AUDIT_LIMIT_MAX);
-}
-
-// buildAuditPath constructs the API path for the filters. Only
-// squad_id and limit are sent — everything else is client-side because
-// the backend does not support more (see module header).
-// Returns "" when a non-admin has no squad selected (nothing fetchable:
-// the global /audit endpoint is platform-admin-only).
-export function buildAuditPath(filters: AuditFilters, isAdmin: boolean): string {
-  const params = new URLSearchParams();
-  const squadId = (filters.squadId ?? "").trim();
-  if (isAdmin) {
-    if (squadId) params.set("squad_id", squadId);
-    params.set("limit", String(clampAuditLimit(filters.limit)));
-    return `/audit?${params.toString()}`;
-  }
-  if (!squadId) return "";
-  params.set("limit", String(clampAuditLimit(filters.limit)));
-  return `/squads/${encodeURIComponent(squadId)}/audit?${params.toString()}`;
-}
 
 // filterAuditEntries applies the client-side filters over the fetched
 // window. Empty/whitespace filter values are ignored. Entries without a
@@ -257,16 +213,4 @@ export function filterAuditEntries(entries: AuditEntry[], filters: AuditFilters)
     if (hasRange && !withinTimeRange(entry, sinceMs, untilMs)) return false;
     return true;
   });
-}
-
-// hasActiveFilters powers the "clear filters" affordance.
-export function hasActiveFilters(filters: AuditFilters): boolean {
-  return (
-    (filters.agentId ?? "").trim() !== "" ||
-    (filters.taskId ?? "").trim() !== "" ||
-    (filters.resourceId ?? "").trim() !== "" ||
-    Boolean(filters.decision) ||
-    Boolean(filters.since) ||
-    Boolean(filters.until)
-  );
 }
