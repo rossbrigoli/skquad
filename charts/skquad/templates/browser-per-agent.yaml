@@ -13,7 +13,7 @@ Render-time guards: the K Secret name is required, so a perAgent install
 without K fails here rather than as an operator that creates nothing; and
 the browser namespace may not be readable through k8s-mcp.
 */ -}}
-{{- $_ := include "skquad.browserTokenKeySecretName" . }}
+{{- $tokenKeySecretName := include "skquad.browserTokenKeySecretName" . }}
 {{- if has .Values.browserService.namespace .Values.k8sMcp.readNamespaces }}
 {{- fail "browserService.perAgent.enabled: browserService.namespace must not be in k8sMcp.readNamespaces (any agent with a k8s-mcp grant could read every agent's browser pods, logs and Events)" }}
 {{- end }}
