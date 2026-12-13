@@ -90,10 +90,10 @@ Agent-credential built-in endpoints (ADR-0012, amended by ADR-0023):
 |--------|------|-------------|
 | `GET` | `/api/v1/agents/me/tools` | The calling agent's built-in config `{agent_id, tools:[{name,enabled,policy}]}` with ETag/If-None-Match. Per agent: `enabled` = platform flag AND the agent's built-in grant (`browser`: platform flag only). `Cache-Control: private, no-cache`. |
 | `POST` | `/api/v1/tools/web_search` | Search proxy. 403 `tool_disabled` when the platform flag is off, then 403 `tool_not_granted` when the agent does not hold the `web_search` grant. |
+| `POST` | `/api/v1/tools/web_fetch` | Fetch proxy (direct or through the gateway). 403 `tool_disabled` when the platform flag is off, then 403 `tool_not_granted` when the agent does not hold the `web_fetch` grant. |
 
 > **TODO S-390 phase 2:** the other server-backed built-in endpoints do not
-> check the built-in grant yet: `POST /tools/web_fetch` on the direct path
-> (the gateway path is gated through system-web), `memory_search`, scheduled
+> check the built-in grant yet: `memory_search`, scheduled
 > jobs (`cron`), `wait_for`, the `board.*` transitions, the sessions reads
 > and the messaging endpoints under `/agents/me`. Until then a runtime that
 > does not register a tool cannot call it through the model, but the agent

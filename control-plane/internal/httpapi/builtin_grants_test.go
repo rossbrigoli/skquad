@@ -378,6 +378,27 @@ func TestWebSearchNotGrantedReturns403(t *testing.T) {
 	}{})
 }
 
+// S-390 (Sherlock's #446 condition): the direct web_fetch path checks the
+// agent's web_fetch grant — with WebFetchViaGateway off, this endpoint is
+// the agent's only route to the internet.
+func TestWebFetchNotGrantedReturns403(t *testing.T) {
+	t.Parallel()
+	e := newGrantsEnv(t, nil)
+	agentID, token := agentWithCredential(t, e.handler, e.fw, "Fetch Grant Squad", "Fetch Grant Agent")
+	doJSON(t, e.handler, http.MethodPatch, pathAdminTools+"/web_fetch", map[string]any{"enabled": true}, http.StatusOK, &builtinToolAdminView{})
+
+	var body map[string]map[string]string
+	doAgentJSON(t, e.handler, agentID, token, http.MethodPost, pathWebFetch, map[string]any{"url": "https://example.com"}, http.StatusForbidden, &body)
+	require.Equal(t, "tool_not_granted", body["error"]["code"], "new agents do not hold web_fetch")
+
+	grantBuiltins(t, e.handler, agentID, domain.BuiltinToolWebFetch)
+	// Granted: the request passes the grant check and is validated next
+	// (an invalid URL is rejected by validation, not by the grant check).
+	body = nil
+	doAgentJSON(t, e.handler, agentID, token, http.MethodPost, pathWebFetch, map[string]any{"url": "ftp://x"}, http.StatusBadRequest, &body)
+	require.Equal(t, "bad_request", body["error"]["code"])
+}
+
 // permissionsAuditMeta returns the metadata of the latest
 // agent_permissions.set audit entry for the agent's squad.
 func permissionsAuditMeta(t *testing.T, store *storage.MemoryStore, agentID string) map[string]any {

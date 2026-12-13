@@ -2111,3 +2111,5 @@
   - CI, then Sherlock's review. Rebase after #445, since both change egress.go.
   - Then PR B (web: grouped grants, partial state, Other bucket, the proxy forwarding If-Match) and PR C (runtime: spawn_subagent honours the CP flag).
   - Deploy: control-plane; migration 0076 locks `agents` briefly.
+
+- **13:30 ACDT, Sherlock's #446 conditions:** `POST /tools/web_fetch` now checks the `web_fetch` grant on both paths: 403 `tool_not_granted`, after the platform flag. On the direct path that endpoint is the agent's only route to the internet. The new test `TestWebFetchNotGrantedReturns403` covers it, and the existing web_fetch tests grant the tool first. ADR-0023 and api-design are updated. Card S-392 tracks the migration that drops the skew-shim trigger. Full CP tests pass with Postgres.

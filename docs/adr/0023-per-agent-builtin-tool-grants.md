@@ -99,7 +99,7 @@ CREATE TABLE agent_builtin_grants (
   the trigger is a no-op (Go inserts the same rows in the same
   transaction). A test pins the trigger's list to
   `domain.DefaultNewAgentBuiltinGrants()`. The list holds no `web_fetch`, so
-  the trigger derives no system-web. A later migration retires the trigger
+  the trigger derives no system-web. A later migration retires the trigger (card S-392)
   once no pre-0076 image can run; changing the defaults before that needs
   a migration that replaces the trigger function.
 - **Existing agents** (migration 0076) get every tool of every group, which
@@ -173,15 +173,19 @@ PUT /api/v1/agents/{agentID}/builtin-grants          squad owner only
 2. `POST /api/v1/tools/web_search` also requires the `web_search` grant:
    403 `{code: "tool_not_granted"}`. The platform-flag check stays first
    (403 `tool_disabled`).
-3. `web_fetch` through the gateway is gated by the system-web grant, which
-   follows the `web_fetch` grant and is live only while the platform flag
-   is on (D6).
+3. `POST /api/v1/tools/web_fetch` requires the `web_fetch` grant on both
+   paths: 403 `tool_not_granted`, after the platform-flag check. On the
+   direct path (`SKQUAD_WEBFETCH_VIA_GATEWAY=false` or no gateway) this
+   endpoint is the agent's only route to the internet, so it cannot wait
+   for phase 2 (Sherlock's #446 review). Through the gateway, the agent is
+   additionally gated by the system-web grant, which follows the
+   `web_fetch` grant and is live only while the platform flag is on (D6).
 
 **Revocation applies at the agent's next wake.** The runtime fetches
 `/agents/me/tools` once per wake (with ETag) and keeps the tool list for
 that wake. A wake in progress keeps the tools it started with.
 Server-backed tools are gated immediately where phase 1 checks them
-(`web_search`, and `web_fetch` through the gateway).
+(`web_search` and `web_fetch`, on both paths).
 
 ### D6. The system-web invariant
 
@@ -313,8 +317,6 @@ built-in grant. A runtime that does not register a tool cannot call it
 through the model, but the agent's credential can still reach the endpoint
 directly:
 
-- `POST /tools/web_fetch` on the direct path (`SKQUAD_WEBFETCH_VIA_GATEWAY=false`
-  or no gateway). The gateway path is already gated through system-web.
 - `memory_search`, `cron` (scheduled jobs), `wait_for`, the `board.*`
   transitions, the sessions reads and the messaging endpoints under
   `/agents/me`.
