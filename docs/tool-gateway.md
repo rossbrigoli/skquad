@@ -1,6 +1,6 @@
 # skquad — Tool Gateway & Governed Egress Design
 
-> **Status:** Draft v1 — FOR REVIEW (not built)
+> **Status:** Implemented (TG-1…TG-10) and deployed; originally drafted 2026-10-06 as a design for review. Sections marked "As built" record where the shipped code differs from the original design.
 > **Author:** Sherlock, 2026-10-06
 > **Supersedes/extends:** [resource-registry.md](resource-registry.md) (connector semantics),
 > [ADR-0012](adr/0012-builtin-platform-tools.md) BT-6 (control-plane fetch proxy)

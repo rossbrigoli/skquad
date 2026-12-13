@@ -32,6 +32,7 @@ One Helm release installs the **control plane** into a single namespace
 | Tool gateway | 2 (HPA 2–8) | `skquad-tool-gateway` | Governed egress plane (web/rest/mcp/git) |
 | Web UI | 1 | `skquad-web` | Next.js single-page app |
 | Embedder | 1 | `skquad-embedder` | llama.cpp embeddings for memory RAG (GPU auto-detect, CPU fallback) |
+| Fence canary | 2 | `skquad-tool-gateway` (`skquad-fence-canary` binary) | In-cluster target the tool gateway's egress-fence probe must find blocked (`toolGateway.fenceCanary`) |
 | PostgreSQL | 1 | `pgvector/pgvector:pg16` | Bundled dev database (replace for production) |
 
 Optional components (disabled by default):

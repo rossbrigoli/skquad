@@ -11,7 +11,8 @@ The Kubernetes operator (Go, controller-runtime). Reconciles the `Squad` and
 ```
 operator/
 ├── cmd/manager/main.go    # entrypoint
-├── internal/api/v1/       # Squad, Agent CRDs
+├── internal/api/v1/       # Squad, Agent CRD types
+├── internal/controller/   # Squad and Agent reconcilers, per-agent browser pods, embedder GPU runtime, workspace PVC GC
 └── go.mod
 ```
 
@@ -33,7 +34,7 @@ operator/
   `status.idleSince + spec.idleTimeout` before scaling inactive agents to zero,
   uses the squad agent ServiceAccount, mounts agent credential/virtual-key
   Secrets when the Agent CR names them, passes runtime bootstrap env vars including
-  provider ID, default model alias, control-plane/gateway URLs, and task/inbox
+  the bound model name and AI model IDs, control-plane/gateway URLs, and task/inbox
   polling settings plus runtime execution limits, enables the runtime task loop, configures
   `/healthz` and `/readyz` probes, writes basic ready status, and uses a
   `skquad.io/agent-cleanup` finalizer to delete the cross-namespace Deployment
@@ -42,5 +43,8 @@ operator/
 - Helm operator templates for ServiceAccount, ClusterRole, ClusterRoleBinding,
   and Deployment
 
-Next slices are checking Deployment available replicas before reporting ready
-and configurable egress policy generation from registry grants.
+Agent readiness already waits for the Deployment's ready replicas and the
+mounted credential Secrets, and the Squad reconciler renders the squad's
+configurable egress allowlist (`operatingModel.egress.allow`) into the
+`allow-granted-egress` NetworkPolicy. Deriving that allowlist from registry
+grants is still a future slice.

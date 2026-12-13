@@ -1,8 +1,8 @@
 # ADR-0013: Dedicated Tool Gateway for Governed Agent Egress
 
-- Status: Proposed (v1, for Ross's review)
+- Status: Accepted — implemented (TG-1…TG-4c, #195, 2026-10-06; later drivers: git TG-4b #198, mcp TG-5 #199, browser TG-6 #201, ssh TG-10 #205). This ADR does not decide how the gateway authenticates to the control plane; that is [ADR-0021](0021-cp-internal-workload-identity.md) (workload identity).
 - Date: 2026-10-06
-- Deciders: Ross (pending), Sherlock
+- Deciders: Ross, Sherlock
 - Related: ADR-0007 (agent identity), ADR-0012 (builtin tools, BT-6),
   [resource-registry.md](../resource-registry.md), [tool-gateway.md](../tool-gateway.md)
 

@@ -2365,6 +2365,25 @@
 - **Commands:** `npx tsc --noEmit`; `npx vitest run` (134 files, 1913 tests). Local `next dev` against the k3s test cluster as admin: Sherlock's page in dark and light at 1440 px and 1024 px.
 - **Result:** the header is one line plus a subline, and the chat gets the rest of the viewport. The composer shows the real model (halogen-qwen3.8-flash-next) and 16.4k of 262k context.
 - **Next:** S-398 part 2 (sub-agent split view with a drag handle, persistent Details), part 3 (sectioned Settings).
+
+## 2026-12-14 00:40 ACDT — S-408: docs drift refresh and a docs freshness check (Claude Code)
+
+- **Objective:** remediation plan Phase 1 item 1.9. The docs match the code on main, and a check keeps implementation-status fresh.
+- **How:**
+  - A workflow ran five drift finders (implementation-status, ARCHITECTURE, READMEs, ADRs and index, other docs) and verified each finding against the code: 120 confirmed, 4 dropped.
+  - An implementer applied the fixes. Two reviewers (accuracy, CI check) found 9 more issues, all fixed.
+  - Files touched by the open UI v3 PRs (#459 to #463) were left alone: docs/web-app-ux.md, docs/api-design.md, the layered-prompt plan, web/src, control-plane Go.
+- **Docs:**
+  - implementation-status: every row, plus a "Last reviewed" line.
+  - ARCHITECTURE: a central LLM gateway, not LiteLLM in each pod. Current components: tool gateway, fence canary, embedder, per-agent browser pods, terminal service, k8s-mcp.
+  - README: 28 built-in tools in nine groups (27 grantable; browser goes through its resource grant), components and quick start.
+  - Component READMEs, data and domain model, the operator and LLM-gateway docs, the threat model, and ADR status lines.
+  - docs/adr/README.md is now an index that tells the two 0013 and two 0018 ADRs apart without renumbering.
+- **CI:** `scripts/check_docs_freshness.sh` with 35 tests in `scripts/tests/check_docs_freshness_test.sh`.
+  - On PRs it checks the format and only warns when stale.
+  - `.github/workflows/docs-freshness.yml` enforces a 45-day limit weekly and on dispatch, so an unrelated PR never fails because of it.
+- **Next:** CI and Sherlock's review. Then S-409, the codename scrub, on top.
+D
 ## 2026-12-14 02:10 ACDT — S-398 UI v3 agent page, part 2: sub-agent split view (Claude Code)
 
 - **Objective:** the sub-agent thread stays on the right, a drag handle resizes it against the main thread, and Details stays available after the task is done.

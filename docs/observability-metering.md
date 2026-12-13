@@ -17,18 +17,21 @@
 
 ## 1. Observability (Prometheus, optional)
 
-- An **observability feature** can be **enabled** (via Helm values) to emit
-  **Prometheus metrics**.
-- When enabled, a **Prometheus** instance (or the cluster's existing one)
+- Metrics are always exposed: the api-server on its metrics listener
+  (`:9091`, with `prometheus.io/scrape` pod annotations), the operator on
+  `:8080`, and agent runtimes on `/metrics`. The chart value
+  `observability.enabled` does not currently change any rendered object;
+  whether anything scrapes these endpoints depends on the cluster's
+  Prometheus.
+- The chart ships no Prometheus. The cluster's existing **Prometheus**
   scrapes metrics from the control plane, operator, and (when up) agent pods.
-- When disabled, no metrics are emitted (minimal footprint).
 
 ### 1.1 What is exposed
 
 | Source | Metrics |
 |--------|---------|
 | **API server** | request rate, latency, error rate, active sessions. |
-| **Control plane — budget enforcement** | blocks created, rejected turns per site, check errors per fail-closed site, accepted overrun, fan-out drain (see ADR-0017). Served at `GET /metrics` on the control-plane HTTP router (internal trust class). |
+| **Control plane — budget enforcement** | blocks created, rejected turns per site, check errors per fail-closed site, accepted overrun, fan-out drain (see ADR-0017). Served at `GET /metrics` on the api-server's dedicated metrics listener (`:9091`, `apiServer.metrics.port`; ADR-0021). The public `:8080` listener answers 404 for `/metrics`, and the api-server ingress NetworkPolicy admits `:9091` only from `apiServer.metrics.allowedNamespaces` (default `monitoring`). |
 | **LLM gateway** | requests, tokens (in/out), cost, latency, errors, per provider/model. |
 | **Operator** | reconcile rate, scale-up/down latency, time-at-zero, wake count, errors. |
 | **Agent pods** | task duration, LLM calls, tool calls, memory size, idle/busy time. |
@@ -254,8 +257,10 @@ tuning = outbox worker cadence; `claim_delay_ms` = runtime poll/wait interval.
 
 ## 7. Open Points
 
-- **Budgets** — hard spend caps per agent/squad with automatic cutoff (later;
-  the gateway supports it).
+- **Budgets** — shipped: monthly USD budgets per user plus an optional
+  platform-wide limit, enforced by the control plane at turn admission
+  (ADR-0017; see [kanban-task-lifecycle.md](kanban-task-lifecycle.md) §10).
+  Per-agent / per-squad caps are not implemented.
 - **Cost allocation** — per-user or per-project cost breakdown (later).
 - **Export** — export metering to a billing system / CSV (later).
 - **Streaming token counts** — confirm how streaming responses report token

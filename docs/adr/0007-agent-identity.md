@@ -1,6 +1,6 @@
 # ADR-0007: Agent Identity — Owner-Created, Platform-Facilitated
 
-- **Status:** Accepted
+- **Status:** Accepted. Per-agent LLM access control (which models an agent may call) is superseded by [ADR-0010](0010-ai-model-binding.md): AI-model grants and primary/fallback bindings replace `llm_provider` grants.
 - **Date:** 2026-08-22
 - **Deciders:** Ross, Sherlock
 
