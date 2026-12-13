@@ -253,8 +253,9 @@ A refusal never resolves credentials or opens an upstream connection.
 - A second git resource for the same repo (D2): closed by the gateway
   while the agent also holds a grant on the gated resource, and in all
   cases once PR 2 publishes gated repos across all resources.
-- Push options on a gated push: they are bound into the approval hash
-  and shown on the card.
+- Push options on a gated push, whichever command line announces them:
+  they are bound into the approval hash and each is shown on the card; a
+  push whose options cannot all be shown is refused.
 - A grant dropping the ceiling's gate (D1, sticky union).
 - Parser fail-open on shallow, SHA-256, signed and odd-encoding pushes
   (fixed by S-421, which this ADR depends on).
@@ -289,6 +290,12 @@ A refusal never resolves credentials or opens an upstream connection.
   workflows on an allowed branch that push `main` with the CI token. Only
   forge branch protection defends these.
 - **F5** `argocd_app_sync` deploying an unmerged revision.
+- **F2c** An upstream symbolic ref that aliases a gated ref (for example
+  `refs/heads/master` pointing to `refs/heads/main`): a push to the alias
+  moves the gated ref, and the v0 advertisement does not show symref
+  targets. Patterns must cover every alias (gate `main` and `master`
+  together), or the forge must have none. A UI preset doing that is a
+  follow-up.
 - **F2b** Forge-interpreted push options on an *ungated* ref (for example
   GitLab `merge_request.merge_when_pipeline_succeeds` targeting `main`):
   a forge-side merge, like F2.
