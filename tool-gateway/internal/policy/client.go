@@ -45,11 +45,24 @@ type Grant struct {
 // CredentialHash is base64(std sha256(token)) — the same encoding the
 // control plane uses (httpapi.hashCredential). The raw credential never
 // leaves the CP.
+//
+// GitGatedRepos (optional, ADR-0025 D2) lists the push approval gates of
+// every git resource, granted to this agent or not, so a push through an
+// ungated resource for a gated repo is still held:
+//
+//	"git_gated_repos": [{"base_url": "https://github.com",
+//	                     "repos": ["acme/api", "acme/*"],
+//	                     "push_refs_confirm": ["refs/heads/main"]}]
+//
+// It stays raw so a malformed value gates pushes (the git driver reads
+// it fail-closed) instead of failing the whole snapshot, which would
+// deny every call. Absent, null or [] changes nothing.
 type Snapshot struct {
-	AgentID        string    `json:"agent_id"`
-	CredentialHash string    `json:"credential_hash"`
-	Grants         []Grant   `json:"grants"`
-	FetchedAt      time.Time `json:"-"`
+	AgentID        string          `json:"agent_id"`
+	CredentialHash string          `json:"credential_hash"`
+	Grants         []Grant         `json:"grants"`
+	GitGatedRepos  json.RawMessage `json:"git_gated_repos,omitempty"`
+	FetchedAt      time.Time       `json:"-"`
 }
 
 // Lookup returns the fresh-or-fetched snapshot for an agent, or

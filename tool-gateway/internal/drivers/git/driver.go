@@ -25,6 +25,10 @@
 //     directions. No io.ReadAll on request or response bodies.
 //   - Cross-host redirects are refused (same credential-leak defense
 //     as the rest driver).
+//   - Push approval (ADR-0025, confirmgate.go): a push touching a
+//     push_refs_confirm ref is held for owner approval after the
+//     commands are parsed and before rate limiting, credential
+//     resolution or any upstream connection, and answered in-band.
 //   - Push audit: receive-pack report-status is tee-parsed
 //     (streaming, reportstatus.go) so the audit names the refs the
 //     push advanced/rejected.
@@ -37,6 +41,7 @@ package git
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -70,14 +75,26 @@ const UserAgent = "skquad-git/1.0"
 type Driver struct {
 	limits *rateLimiters
 	creds  credentials.Resolver
+	// conf answers the push_refs_confirm gate (ADR-0025). nil refuses
+	// every gated push as confirmation_unavailable.
+	conf ConfirmationClient
 	// Resolver overrides DNS for tests (stub resolvers simulate
 	// rebinding). nil uses the system resolver.
 	Resolver netguard.Resolver
 }
 
-// New builds a git driver bound to a credential resolver.
+// New builds a git driver bound to a credential resolver, without a
+// confirmation client: pushes to push_refs_confirm refs are refused.
 func New(creds credentials.Resolver) *Driver {
 	return &Driver{limits: newRateLimiters(), creds: creds}
+}
+
+// NewWithConfirmation builds a git driver that can hold pushes to
+// push_refs_confirm refs for owner approval (ADR-0025).
+func NewWithConfirmation(creds credentials.Resolver, conf ConfirmationClient) *Driver {
+	d := New(creds)
+	d.conf = conf
+	return d
 }
 
 func (d *Driver) Name() string { return "git" }
@@ -92,7 +109,8 @@ func (d *Driver) Handle(context.Context, *drivers.Request) (*drivers.Response, e
 // the trailing path routed by the gateway
 // ("<org>/<repo>.git/<service>" or "<org>/<repo>.git/info/refs"),
 // and the service for info/refs comes from the query string. Nothing
-// is written to w before an error is returned.
+// is written to w before an error is returned, except after the push
+// approval gate spent an approval (pushGate.failed answers in-band).
 func (d *Driver) ServeStream(w http.ResponseWriter, r *http.Request, req *drivers.Request) (*drivers.StreamResult, error) {
 	if req.Grant == nil {
 		return nil, drivers.Denied("no_grant")
@@ -111,24 +129,41 @@ func (d *Driver) ServeStream(w http.ResponseWriter, r *http.Request, req *driver
 	if req.Agent != nil {
 		agentID = req.Agent.AgentID
 	}
+
+	// Push approval gate (ADR-0025): after the commands are parsed,
+	// before rate limiting, credential resolution and any upstream
+	// connection. A refusal is answered in-band.
+	var gate *pushGate
+	if call.service == ServiceReceivePack && r.Method == http.MethodPost {
+		gate, err = d.gatePush(r.Context(), req, pol, call, agentID)
+		if err != nil {
+			return nil, err
+		}
+		if gate != nil && gate.refusal != nil {
+			return refusePush(w, call, gate), nil
+		}
+	}
+
+	// From here on a push that passed the gate keeps the gate's audit
+	// fields on every failure (gate.failed; a nil gate returns err).
 	if pol.RatePerMin > 0 && !d.limits.allow(agentID+"\x00"+req.Resource, pol.RatePerMin, time.Now()) {
-		return nil, drivers.Denied("rate_limited")
+		return gate.failed(w, call, drivers.Denied("rate_limited"))
 	}
 
 	// Per-call credential resolution (fail-closed). A git resource
 	// is always credentialed: the whole point is that the PAT lives
 	// at the gateway, not in the agent.
 	if d.creds == nil || agentID == "" {
-		return nil, drivers.Denied("credentials_unavailable")
+		return gate.failed(w, call, drivers.Denied("credentials_unavailable"))
 	}
 	secret, err := d.creds.Resolve(r.Context(), req.Resource, agentID)
 	if err != nil {
-		return nil, drivers.Denied("credentials_unavailable")
+		return gate.failed(w, call, drivers.Denied("credentials_unavailable"))
 	}
 
 	target, err := joinURL(pol.BaseURL, req.Path, r.URL.RawQuery)
 	if err != nil {
-		return nil, fmt.Errorf("bad_request: invalid target url")
+		return gate.failed(w, call, fmt.Errorf("bad_request: invalid target url"))
 	}
 	// Egress class: public by default (no private ranges). The git
 	// ceiling shape has no egress option, so the resource's
@@ -145,21 +180,98 @@ func (d *Driver) ServeStream(w http.ResponseWriter, r *http.Request, req *driver
 
 	outReq, err := upstreamRequest(ctx, r, target, call.body)
 	if err != nil {
-		return nil, err
+		return gate.failed(w, call, err)
 	}
 	if err := injectAuth(outReq, secret); err != nil {
-		return nil, err
+		return gate.failed(w, call, err)
 	}
 
 	resp, err := client.Do(outReq) // #nosec G704 -- governed egress by design: upstream comes from the grant-validated resource and every dial is pinned by the netguard SSRF guard
 	if err != nil {
-		return classifyDoError(err)
+		_, derr := classifyDoError(err)
+		return gate.failed(w, call, derr)
 	}
 	defer resp.Body.Close()
 
 	result := &drivers.StreamResult{Repo: call.repo, Service: call.service, StatusCode: resp.StatusCode}
 	result.RefsRequested = call.requestedRefs
+	gate.annotate(result)
 	return result, relayResponse(w, r, resp, result)
+}
+
+// refusePush answers a push the approval gate refused, in-band, and
+// returns its audit record. Nothing was sent upstream.
+func refusePush(w http.ResponseWriter, call *streamCall, gate *pushGate) *drivers.StreamResult {
+	drainBody(w, call.body)
+	caps := pushCaps(call.commands)
+	f := gate.refusal
+	writeReceivePackRefusal(w, call.requestedRefs, caps, f.remote, f.ng)
+	result := &drivers.StreamResult{
+		Repo: call.repo, Service: call.service, StatusCode: f.status,
+		RefsRequested: call.requestedRefs, Refused: f.reason,
+	}
+	gate.annotate(result)
+	return result
+}
+
+// failed handles a push the gate let through that then failed before an
+// upstream answer: rate limit, credentials, target URL or the upstream
+// request. A nil gate (no push_refs_confirm in scope) returns err
+// alone, as before. Otherwise the result carries the gate's audit
+// fields (gate, confirmation id, patterns, commands) beside err. When
+// the gate spent an approval on this push (a presented confirmation id
+// was consumed), git is also answered in-band, saying the approval was
+// used and a new one is needed; the caller must then not write again.
+func (g *pushGate) failed(w http.ResponseWriter, call *streamCall, err error) (*drivers.StreamResult, error) {
+	if g == nil {
+		return nil, err
+	}
+	result := &drivers.StreamResult{Repo: call.repo, Service: call.service, RefsRequested: call.requestedRefs}
+	g.annotate(result)
+	if g.confirmationID == "" || (g.gate != gateApprovedOnce && g.gate != gateStanding) {
+		return result, err
+	}
+	// sent: the upstream request may have been delivered (an upstream
+	// failure after the dial), so the outcome is not known.
+	reason, sent := "git_failed", true
+	var denied *drivers.DeniedError
+	switch {
+	case errors.As(err, &denied):
+		// Refused at the gateway, or (redirect_denied) answered by
+		// the forge with a redirect: no ref moved.
+		reason, sent = denied.Reason, false
+	case strings.HasPrefix(err.Error(), "bad_request"):
+		reason, sent = "bad_request", false
+	}
+	outcome := "Nothing was pushed."
+	if sent {
+		outcome = "The push did not complete; check the remote before pushing again."
+	}
+	next := "Push again without the header to ask for a new approval."
+	if reason == "rate_limited" {
+		next = "Wait a minute, then push again without the header to ask for a new approval."
+	}
+	drainBody(w, call.body)
+	caps := pushCaps(call.commands)
+	writeReceivePackRefusal(w, call.requestedRefs, caps, []string{
+		"skquad: approval " + g.confirmationID + " for " + call.repo + " was used, but the push failed (" + reason + ").",
+		outcome,
+		next,
+	}, "skquad: "+reason+" after approval "+g.confirmationID)
+	return result, err
+}
+
+// annotate copies the gate's audit fields onto result. A nil gate (no
+// push_refs_confirm in scope) leaves result untouched.
+func (g *pushGate) annotate(result *drivers.StreamResult) {
+	if g == nil {
+		return
+	}
+	result.Gate = g.gate
+	result.ConfirmationID = g.confirmationID
+	result.StandingGrantID = g.standingID
+	result.MatchedPatterns = g.matched
+	result.Commands = g.commands
 }
 
 // streamCall is an authorized git request: the repo and service it
@@ -168,6 +280,8 @@ type streamCall struct {
 	repo, service string
 	body          io.Reader
 	requestedRefs []string
+	commands      []pushCommand // receive-pack POST only
+	push          *pushStream   // receive-pack POST only: body is push
 }
 
 // authorizeStream parses the git path and applies the repo allowlist,
@@ -196,12 +310,15 @@ func authorizeStream(r *http.Request, path string, pol *Policy) (*streamCall, er
 	// bytes (packfile never buffered).
 	call := &streamCall{repo: repo, service: service, body: streamingBody(r)}
 	if service == ServiceReceivePack && r.Method == http.MethodPost {
-		gated, refs, reason := gatePushBody(r.Body, r.Header.Get("Content-Encoding"), pol)
+		gated, cmds, reason := gatePushCommands(r.Body, r.Header.Get("Content-Encoding"), pol)
 		if reason != "" {
 			return nil, drivers.Denied(reason)
 		}
-		call.body = gated
-		call.requestedRefs = refs
+		if gated != nil {
+			call.body, call.push = gated, gated
+		}
+		call.requestedRefs = commandRefs(cmds)
+		call.commands = cmds
 	}
 	return call, nil
 }

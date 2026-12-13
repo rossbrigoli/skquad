@@ -14,11 +14,12 @@ package git
 //	shallow <oid>\n ...   (only when pushing from a shallow clone)
 //	<command-pkt>...       old-oid SP new-oid SP ref [NUL caps] \n
 //	0000                   (flush: end of the command list)
-//	[push-option pkts 0000]
+//	[push-option pkts 0000] (only when a command's caps hold push-options)
 //	PACK...                (raw packfile, not pkt-framed)
 //
 // The gate reads ONLY the leading shallow and command pkts (a few hundred
-// bytes per ref), decides, and hands the still-complete body to the
+// bytes per ref), plus the push options when an approval gate applies,
+// decides, and hands the still-complete body to the
 // forwarder: the packfile is never buffered. Because git's
 // remote-curl gzip's every POST body (gzip_request=1, see S-329), the
 // command section is decompressed from a TEE of the compressed stream:
@@ -46,6 +47,9 @@ const (
 	// touching more refs than this is pathological (or hostile);
 	// refuse rather than parse unbounded.
 	pushGateMaxCommands = 4096
+	// pushGateMaxOptions bounds the push options read (git sends one
+	// pkt per -o).
+	pushGateMaxOptions = 256
 	// pushGateMaxCapture bounds the compressed bytes captured while
 	// finding the end of the command section (gzip read-ahead is
 	// ~32 KiB; several multiples is generous).
@@ -54,9 +58,26 @@ const (
 
 // gatePushBody inspects the receive-pack command section of r's body
 // against pol and returns the body to forward (byte-identical to the
-// original stream) plus the refs the push requested. Denials return a
+// original stream) plus the refs the push requested (the refs view of
+// gatePushCommands). Denials return a
 // drivers.Denied-class error via the reason string.
 func gatePushBody(body io.Reader, contentEncoding string, pol *Policy) (io.Reader, []string, string) {
+	gated, cmds, reason := gatePushCommands(body, contentEncoding, pol)
+	if gated == nil {
+		return nil, nil, reason
+	}
+	return gated, commandRefs(cmds), reason
+}
+
+// gatePushCommands is gatePushBody returning the parsed commands (ref,
+// old and new ids, capabilities) instead of the bare refs, for the
+// push_refs_confirm gate (ADR-0025 D3). It reads up to the command
+// flush and no further: the push-option section, when there is one, is
+// read only by a gate that needs it (pushStream.readOptions), so a push
+// no approval applies to is forwarded exactly as before. The returned
+// pushStream is the body to forward; it is nil when body is nil or on a
+// refusal.
+func gatePushCommands(body io.Reader, contentEncoding string, pol *Policy) (*pushStream, []pushCommand, string) {
 	if body == nil {
 		return nil, nil, ""
 	}
@@ -77,42 +98,152 @@ func gatePushBody(body io.Reader, contentEncoding string, pol *Policy) (io.Reade
 		return nil, nil, "push_body_uninspectable"
 	}
 
-	refs, reason := scanPushCommands(plain)
+	cmds, reason := scanPushCommandList(plain)
 	if reason != "" {
 		return nil, nil, reason
 	}
 	if capture.over {
 		return nil, nil, "push_body_uninspectable"
 	}
-	for _, ref := range refs {
-		if !pol.refAllowed(ref) {
+	for _, c := range cmds {
+		if !pol.refAllowed(c.Ref) {
 			return nil, nil, "push_ref_denied"
 		}
 	}
-	// Replay: everything the inspector consumed, then the untouched
-	// remainder of the original stream.
-	return io.MultiReader(bytes.NewReader(capture.Bytes()), body), refs, ""
+	return &pushStream{orig: body, plain: plain, capture: capture}, cmds, ""
 }
 
-// scanPushCommands reads the (decompressed) update-requests section:
-// optional leading shallow pkts, then ref-update commands up to the
-// flush-pkt. Returns the refs seen and, when the section cannot be read,
-// a denial reason. It never stops early on an unrecognised pkt (S-421):
-// that is a refusal. On a refusal the refs read so far are still
-// returned for best-effort callers (the stale-remote renderer); the gate
-// itself discards them.
-func scanPushCommands(plain io.Reader) ([]string, string) {
-	var refs []string
+// pushStream is a receive-pack POST body whose command section has been
+// read. Reading it yields everything the inspector consumed, then the
+// untouched remainder of the original stream, so upstream receives the
+// original bytes. The replay starts at the first Read: anything
+// readOptions consumes before that is replayed too.
+type pushStream struct {
+	orig    io.Reader // the original (possibly compressed) stream
+	plain   io.Reader // decompressed view, positioned after the command flush
+	capture *boundedBuf
+	fwd     io.Reader // the replay, once the first Read started it
+}
+
+func (b *pushStream) Read(p []byte) (int, error) {
+	if b.fwd == nil {
+		b.fwd = io.MultiReader(bytes.NewReader(b.capture.Bytes()), b.orig)
+	}
+	return b.fwd.Read(p)
+}
+
+// announcesPushOptions reports whether any command's capability list
+// names push-options. git receive-pack parses the feature list on every
+// command line, not only the first, and then reads an option section
+// after the command flush, so every line counts here too. The test is a
+// substring match, wider than receive-pack's: reading for options that
+// are not there fails closed (the pack does not parse as pkt-lines),
+// while missing options that are there would let them past the gate.
+func announcesPushOptions(cmds []pushCommand) bool {
+	for _, c := range cmds {
+		if strings.Contains(c.Caps, "push-options") {
+			return true
+		}
+	}
+	return false
+}
+
+// readOptions reads the push-option section that follows the command
+// flush when cmds announce push-options (nil otherwise): one pkt per
+// option up to a flush-pkt, under the same fail-closed rules as the
+// command list and within the same capture bound. Only a gated push
+// calls it, so its limits never refuse a push no approval applies to.
+// It must run before the body is first read.
+func (b *pushStream) readOptions(cmds []pushCommand) ([]string, string) {
+	if !announcesPushOptions(cmds) {
+		return nil, ""
+	}
+	if b.fwd != nil {
+		return nil, "push_body_uninspectable"
+	}
+	options, reason := scanPushOptions(b.plain)
+	if reason != "" {
+		return nil, reason
+	}
+	if b.capture.over {
+		return nil, "push_body_uninspectable"
+	}
+	return options, ""
+}
+
+// scanPushOptions reads the push-option section: one pkt per option up
+// to a flush-pkt. An empty pkt ("0004") is an empty option, as for git's
+// packet reader (git push -o ""). Anything else is malformed, as in the
+// command list.
+func scanPushOptions(plain io.Reader) ([]string, string) {
+	var options []string
 	hdr := make([]byte, pktLineHeaderLen)
 	for {
 		payload, flush, reason := nextPkt(plain, hdr)
 		if reason != "" {
-			return refs, reason
+			return nil, reason
 		}
 		if flush {
-			return refs, ""
+			return options, ""
 		}
-		if len(refs) == 0 && isShallowLine(payload) {
+		options = append(options, strings.TrimSuffix(string(payload), "\n"))
+		if len(options) > pushGateMaxOptions {
+			return nil, "push_inspect_limit"
+		}
+	}
+}
+
+// pushCommand is one parsed ref-update command. Caps holds the
+// capability list sent after the command's NUL; git sends one on the
+// first command only, but receive-pack reads one on any (pushCaps).
+type pushCommand struct {
+	Ref, Old, New string
+	Caps          string
+}
+
+// pushCaps is the capability lists of all commands, joined: what
+// receive-pack acts on, since it reads a list on every command line.
+func pushCaps(cmds []pushCommand) string {
+	var parts []string
+	for _, c := range cmds {
+		if c.Caps != "" {
+			parts = append(parts, c.Caps)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+// commandRefs is the refs of cmds, in push order; nil when there are none.
+func commandRefs(cmds []pushCommand) []string {
+	if len(cmds) == 0 {
+		return nil
+	}
+	refs := make([]string, 0, len(cmds))
+	for _, c := range cmds {
+		refs = append(refs, c.Ref)
+	}
+	return refs
+}
+
+// scanPushCommandList reads the (decompressed) update-requests section:
+// optional leading shallow pkts, then ref-update commands up to the
+// flush-pkt. Returns the commands seen and, when the section cannot be
+// read, a denial reason. It never stops early on an unrecognised pkt
+// (S-421): that is a refusal. On a refusal the commands read so far are
+// still returned for best-effort callers (the stale-remote renderer);
+// the gate itself discards them.
+func scanPushCommandList(plain io.Reader) ([]pushCommand, string) {
+	var cmds []pushCommand
+	hdr := make([]byte, pktLineHeaderLen)
+	for {
+		payload, flush, reason := nextPkt(plain, hdr)
+		if reason != "" {
+			return cmds, reason
+		}
+		if flush {
+			return cmds, ""
+		}
+		if len(cmds) == 0 && isShallowLine(payload) {
 			// Shallow-clone push: these precede the commands.
 			continue
 		}
@@ -120,22 +251,24 @@ func scanPushCommands(plain io.Reader) ([]string, string) {
 			// Signed push: the commands sit inside a certificate
 			// block. Agents have no signing key; refuse rather than
 			// parse a second grammar.
-			return refs, "push_cert_unsupported"
+			return cmds, "push_cert_unsupported"
 		}
-		ref, ok := parsePushCommand(payload)
-		if !ok || ref == "" {
-			return refs, "push_body_malformed"
+		cmd, ok := parsePushCommand(payload)
+		if !ok || cmd.Ref == "" {
+			return cmds, "push_body_malformed"
 		}
-		refs = append(refs, ref)
-		if len(refs) > pushGateMaxCommands {
-			return refs, "push_inspect_limit"
+		cmds = append(cmds, cmd)
+		if len(cmds) > pushGateMaxCommands {
+			return cmds, "push_inspect_limit"
 		}
 	}
 }
 
-// nextPkt reads one pkt-line. flush is true for "0000". Any other
-// special pkt (0001 delim, 0002 response-end, 0003), a bad header, an
-// oversized length or a short read is malformed.
+// nextPkt reads one pkt-line. flush is true for "0000"; "0004" is an
+// empty payload (no command parses from it, but it is a valid empty
+// push option). Any other special pkt (0001 delim, 0002 response-end,
+// 0003), a bad header, an oversized length or a short read is
+// malformed.
 func nextPkt(plain io.Reader, hdr []byte) (payload []byte, flush bool, reason string) {
 	if _, err := io.ReadFull(plain, hdr); err != nil {
 		return nil, false, "push_body_malformed"
@@ -147,7 +280,7 @@ func nextPkt(plain io.Reader, hdr []byte) (payload []byte, flush bool, reason st
 	if n == 0 {
 		return nil, true, ""
 	}
-	if n <= pktLineHeaderLen {
+	if n < pktLineHeaderLen {
 		return nil, false, "push_body_malformed"
 	}
 	if n > pktMaxLen {
@@ -166,28 +299,29 @@ func isShallowLine(payload []byte) bool {
 	return ok && isOID(s)
 }
 
-// parsePushCommand extracts the ref from one command pkt-line payload
-// shaped "old-oid SP new-oid SP ref [NUL capabilities] [\n]", the two
-// ids both SHA-1 (40 hex) or both SHA-256 (64 hex). Returns (ref, true)
-// for a command, ("", true) for a command whose ref is unacceptable and
-// ("", false) when the payload is not a command at all.
-func parsePushCommand(payload []byte) (string, bool) {
+// parsePushCommand parses one command pkt-line payload shaped
+// "old-oid SP new-oid SP ref [NUL capabilities] [\n]", the two ids both
+// SHA-1 (40 hex) or both SHA-256 (64 hex). Returns (cmd, true) for a
+// command, a command with an empty Ref and true for a command whose ref
+// is unacceptable, and false when the payload is not a command at all.
+func parsePushCommand(payload []byte) (pushCommand, bool) {
 	s := string(payload)
 	s = strings.TrimSuffix(s, "\n")
+	caps := ""
 	if i := strings.IndexByte(s, 0); i >= 0 {
-		s = s[:i] // strip NUL-separated capabilities
+		s, caps = s[:i], s[i+1:] // NUL-separated capabilities
 	}
 	old, rest, ok1 := strings.Cut(s, " ")
 	neu, ref, ok2 := strings.Cut(rest, " ")
 	if !ok1 || !ok2 || len(old) != len(neu) || !isOID(old) || !isOID(neu) {
-		return "", false
+		return pushCommand{}, false
 	}
 	// Canonical push targets live under refs/ (git itself refuses
 	// anything else on receive); anything else is an attack surface.
 	if !strings.HasPrefix(ref, "refs/") || strings.ContainsAny(ref, " \n") {
-		return "", true
+		return pushCommand{}, true
 	}
-	return ref, true
+	return pushCommand{Ref: ref, Old: old, New: neu, Caps: caps}, true
 }
 
 // isOID reports whether s is a lowercase SHA-1 or SHA-256 object id.
