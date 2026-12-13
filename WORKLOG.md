@@ -2365,7 +2365,6 @@
 - **Commands:** `npx tsc --noEmit`; `npx vitest run` (134 files, 1913 tests). Local `next dev` against the k3s test cluster as admin: Sherlock's page in dark and light at 1440 px and 1024 px.
 - **Result:** the header is one line plus a subline, and the chat gets the rest of the viewport. The composer shows the real model (halogen-qwen3.8-flash-next) and 16.4k of 262k context.
 - **Next:** S-398 part 2 (sub-agent split view with a drag handle, persistent Details), part 3 (sectioned Settings).
-
 ## 2026-12-14 02:10 ACDT — S-398 UI v3 agent page, part 2: sub-agent split view (Claude Code)
 
 - **Objective:** the sub-agent thread stays on the right, a drag handle resizes it against the main thread, and Details stays available after the task is done.
