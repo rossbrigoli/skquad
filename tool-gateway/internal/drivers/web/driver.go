@@ -116,17 +116,17 @@ func EffectivePolicy(configRaw, ceilingRaw, constraintsRaw json.RawMessage) (*Po
 	}
 
 	// Numeric bounds: tighten (min) across layers that set them.
-	p.MaxBytes = tightest(p.MaxBytes, cfg.MaxBytes, ce.MaxBytes, con.MaxBytes)
+	p.MaxBytes = drivers.Tightest(p.MaxBytes, cfg.MaxBytes, ce.MaxBytes, con.MaxBytes)
 
 	// Timeout: min of every layer that sets timeout_seconds; the
 	// platform default applies only when no layer sets one (so an
 	// admin ceiling can raise the timeout above the BT-6 default).
-	timeout := tightest(0, cfg.TimeoutSeconds, ce.TimeoutSeconds, con.TimeoutSeconds)
+	timeout := drivers.Tightest(0, cfg.TimeoutSeconds, ce.TimeoutSeconds, con.TimeoutSeconds)
 	if timeout == 0 {
 		timeout = int(DefaultTimeout / time.Second)
 	}
 	p.Timeout = time.Duration(timeout) * time.Second
-	p.RatePerMin = tightest(0, cfg.RatePerMin, ce.RatePerMin, con.RatePerMin)
+	p.RatePerMin = drivers.Tightest(0, cfg.RatePerMin, ce.RatePerMin, con.RatePerMin)
 
 	p.AllowPrivate = ce.AllowPrivate && con.AllowPrivate
 	return p, nil
@@ -166,17 +166,6 @@ func unionDenyCIDRs(layers []webShape) ([]*net.IPNet, error) {
 		}
 	}
 	return out, nil
-}
-
-// tightest is the smallest positive value among limits, or current when
-// that is smaller; a current of 0 means "unset" (no limit yet).
-func tightest(current int, limits ...int) int {
-	for _, v := range limits {
-		if v > 0 && (current == 0 || v < current) {
-			current = v
-		}
-	}
-	return current
 }
 
 // Request is the driver's inbound payload.

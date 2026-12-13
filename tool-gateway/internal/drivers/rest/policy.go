@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
 )
 
 // Default caps applied when no policy layer sets one (mirrors the
@@ -143,6 +145,7 @@ func EffectivePolicy(configRaw, ceilingRaw, constraintsRaw json.RawMessage, gran
 	foldLayers(p, ce, con, grantEgressClass)
 	return p, nil
 }
+
 // foldLayers folds the ceiling and grant-constraint layers into p: each
 // layer can only tighten what the one above it allows.
 func foldLayers(p *Policy, ce, con restPolicyShape, grantEgressClass string) {
@@ -164,22 +167,11 @@ func foldLayers(p *Policy, ce, con restPolicyShape, grantEgressClass string) {
 	p.PathDeny = append(append([]string{}, ce.PathDeny...), con.PathDeny...)
 
 	// Numeric bounds: tighten (min) across layers that set them.
-	p.MaxRequestBytes = tightest(p.MaxRequestBytes, ce.MaxRequestBytes, con.MaxRequestBytes)
-	p.MaxResponseBytes = tightest(p.MaxResponseBytes, ce.MaxResponseBytes, con.MaxResponseBytes)
-	p.RatePerMin = tightest(0, ce.RatePerMin, con.RatePerMin)
+	p.MaxRequestBytes = drivers.Tightest(p.MaxRequestBytes, ce.MaxRequestBytes, con.MaxRequestBytes)
+	p.MaxResponseBytes = drivers.Tightest(p.MaxResponseBytes, ce.MaxResponseBytes, con.MaxResponseBytes)
+	p.RatePerMin = drivers.Tightest(0, ce.RatePerMin, con.RatePerMin)
 
 	p.AllowPrivate = allowsPrivate(ce.EgressClass, con.EgressClass, grantEgressClass)
-}
-
-// tightest is the smallest positive value among limits, or current when
-// that is smaller; a current of 0 means "unset" (no limit yet).
-func tightest(current int, limits ...int) int {
-	for _, v := range limits {
-		if v > 0 && (current == 0 || v < current) {
-			current = v
-		}
-	}
-	return current
 }
 
 // allowsPrivate reports whether the call may reach private addresses:
@@ -194,7 +186,6 @@ func allowsPrivate(ceilingEgress, constraintEgress, grantEgressClass string) boo
 	return strings.EqualFold(baseEgress, "internal") &&
 		(conEgress == "" || strings.EqualFold(conEgress, "internal"))
 }
-
 
 func nilSafeUpper(p *[]string) []string {
 	if p == nil {
