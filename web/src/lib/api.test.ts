@@ -88,6 +88,26 @@ describe("api request helpers", () => {
     );
   });
 
+  it("PUT sends extra request headers such as If-Match (S-390)", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => jsonResponse({ ok: true }));
+
+    await apiPut("/agents/a1/builtin-grants", "tok", { tools: [] }, { headers: { "If-Match": '"e1"' } });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/agents/a1/builtin-grants",
+      expect.objectContaining({
+        method: "PUT",
+        headers: {
+          "If-Match": '"e1"',
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          Authorization: "Bearer tok",
+        },
+        body: JSON.stringify({ tools: [] }),
+      }),
+    );
+  });
+
   it("returns undefined for DELETE 204 responses", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
 

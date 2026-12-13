@@ -97,12 +97,17 @@ import { RestAgentCredential } from "../../../../../components/RestAgentCredenti
 import { GitAgentCredential } from "../../../../../components/GitAgentCredential";
 import { SshAgentCredential } from "../../../../../components/SshAgentCredential";
 import { AgentToolsSection } from "../../../../../components/AgentToolsSection";
+import { BuiltinGrantsSection } from "../../../../../components/BuiltinGrantsSection";
+import { useBuiltinGrants } from "../../../../../lib/useBuiltinGrants";
+import { grantableBuiltinNames } from "../../../../../lib/builtinGrants";
 import {
   GRANT_CATEGORIES,
   grantCandidates,
   grantCategoryIndexFor,
+  groupGrantsByCategory,
   isAlreadyGranted,
   isBrowserResource,
+  isSystemWebResource,
   mcpApprovalSummary,
 } from "../../../../../lib/grantCategories";
 import {
@@ -345,6 +350,9 @@ function GrantedResourcesSection({
   grants,
   agentId,
   token,
+  builtinGrantsSupported,
+  blocked,
+  onWritingChange,
   onGrantClick,
   onEdit,
   onRevoke,
@@ -352,6 +360,16 @@ function GrantedResourcesSection({
   grants: AgentPermission[];
   agentId: string;
   token: string;
+  // S-390: the control plane answered GET /builtin-grants, so system-web
+  // follows web_fetch and is managed under Built-in tools.
+  builtinGrantsSupported: boolean;
+  // S-390: a built-in grant write is in flight. A revoke, edit or grant
+  // built from a read taken before it commits could drop the system-web
+  // it adds, and with it web_fetch (ADR-0023 D6): all wait.
+  blocked: boolean;
+  // Reports this section's own revoke in flight (the Built-in tools
+  // section waits for it, for the same reason).
+  onWritingChange: (writing: boolean) => void;
   onGrantClick: () => void;
   onEdit: (grant: AgentPermission) => void;
   onRevoke: (grant: AgentPermission) => Promise<void>;
@@ -365,7 +383,7 @@ function GrantedResourcesSection({
   // grant. (Writers in another tab or session can still interleave; closing
   // that needs a version / If-Match on PUT /permissions server-side.)
   const [revokingId, setRevokingId] = useState("");
-  const revoking = revokingId !== "";
+  const revoking = revokingId !== "" || blocked;
   const [revokeError, setRevokeError] = useState("");
   // The failure is about the list it was shown over: once the list's
   // content changes (the refresh shows the grant gone, or a later grant or
@@ -380,6 +398,7 @@ function GrantedResourcesSection({
   }
   async function revoke(grant: AgentPermission) {
     setRevokingId(grant.id);
+    onWritingChange(true);
     setRevokeError("");
     try {
       await onRevoke(grant);
@@ -387,6 +406,7 @@ function GrantedResourcesSection({
       setRevokeError(`Revoke failed: ${errMsg(err, "unknown error")}`);
     } finally {
       setRevokingId("");
+      onWritingChange(false);
     }
   }
   return (
@@ -411,73 +431,92 @@ function GrantedResourcesSection({
           hint="This agent cannot reach any registered workspaces, APIs or knowledge bases yet."
         />
       ) : (
-        <div className="entity-list">
-          {grants.map((grant) => (
-            <div key={grant.id} className="entity-row">
-              <div className="entity-main">
-                {(() => {
-                  // S-357: lead with the resource name; the GUID only earns
-                  // screen space while unresolved (loading or unregistered).
-                  const key = `${grant.resource_type}:${grant.resource_id}`;
-                  const name = names.get(key);
-                  return (
-                    <>
-                      <span className="entity-title" title={grant.resource_id}>
-                        {name ?? (done ? `${grant.resource_type} (unregistered)` : grant.resource_type)}
-                      </span>
-                      <span className="entity-meta mono">
-                        {name ? grant.resource_type : `${grant.resource_type} ${grant.resource_id.slice(0, 12)}`}
-                      </span>
-                      {browsers.has(key) ? <span className="entity-meta">Web Browser</span> : null}
-                    </>
-                  );
-                })()}
-                {grantConstraintsLabel(grant.constraints) ? (
-                  <span className="entity-meta">narrowing: {grantConstraintsLabel(grant.constraints)}</span>
-                ) : null}
-                {grant.resource_type === ("git" as string) && gitGrantConstraintsLabel(grant.constraints) ? (
-                  // S-356: git grants narrow via allow_push / push_refs_allow.
-                  <span className="entity-meta">constraints: {gitGrantConstraintsLabel(grant.constraints)}</span>
-                ) : null}
-                {["api", "rest"].includes(grant.resource_type as string) ? (
-                  // TG-4c (S-259): own-vs-default credential per agent.
-                  // "api" is the legacy alias the web types still use.
-                  <RestAgentCredential resourceId={grant.resource_id} agentId={agentId} token={token} />
-                ) : null}
-                {grant.resource_type === ("git" as string) ? (
-                  // TG-4b: same own-vs-default custody for git grants
-                  // (bearer PAT, skquad-git- Secret prefix).
-                  <GitAgentCredential resourceId={grant.resource_id} agentId={agentId} token={token} />
-                ) : null}
-                {grant.resource_type === ("ssh" as string) ? (
-                  // S-349: own-vs-default static-key custody for ssh
-                  // grants (CA-mode resources report the default only).
-                  <SshAgentCredential resourceId={grant.resource_id} agentId={agentId} token={token} />
-                ) : null}
-              </div>
-              <div className="entity-side">
-                <span className="entity-meta">{formatRelativeTime(grant.created_at)}</span>
-                {["git", "rest", "api"].includes(grant.resource_type as string) ? (
-                  // S-358: constraints are editable in place — no revoke/regrant dance.
-                  <button type="button" className="btn btn-sm" disabled={revoking} onClick={() => onEdit(grant)}>
-                    Edit
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="btn btn-sm btn-danger"
-                  disabled={revoking}
-                  // The PUT replaces the whole set, so the parent builds it
-                  // from a fresh read (lib/agentGrantSet), never from this
-                  // list, which may be stale.
-                  onClick={() => void revoke(grant)}
-                >
-                  Revoke
-                </button>
-              </div>
+        // S-390: grouped by type (Tools, APIs, Git repos, ...); each row
+        // keeps its actions.
+        groupGrantsByCategory(grants).map((group) => (
+          <div key={group.key} data-testid={`grant-group-${group.key}`} style={{ marginBottom: "var(--space-3)" }}>
+            <h3 style={{ fontSize: "var(--text-md)", margin: "0 0 var(--space-2)" }}>
+              {group.label} <span className="entity-meta">({group.grants.length})</span>
+            </h3>
+            <div className="entity-list">
+              {group.grants.map((grant) => (
+                <div key={grant.id} className="entity-row">
+                  <div className="entity-main">
+                    {(() => {
+                      // S-357: lead with the resource name; the GUID only earns
+                      // screen space while unresolved (loading or unregistered).
+                      const key = `${grant.resource_type}:${grant.resource_id}`;
+                      const name = names.get(key);
+                      return (
+                        <>
+                          <span className="entity-title" title={grant.resource_id}>
+                            {name ?? (done ? `${grant.resource_type} (unregistered)` : grant.resource_type)}
+                          </span>
+                          <span className="entity-meta mono">
+                            {name ? grant.resource_type : `${grant.resource_type} ${grant.resource_id.slice(0, 12)}`}
+                          </span>
+                          {browsers.has(key) ? <span className="entity-meta">Web Browser</span> : null}
+                          {builtinGrantsSupported && isSystemWebResource({ id: grant.resource_id, type: grant.resource_type }) ? (
+                            // S-390 (ADR-0023 D6): held iff web_fetch is granted.
+                            <span className="entity-meta">Follows the web_fetch grant (Built-in tools → Web Permissions)</span>
+                          ) : null}
+                        </>
+                      );
+                    })()}
+                    {grantConstraintsLabel(grant.constraints) ? (
+                      <span className="entity-meta">narrowing: {grantConstraintsLabel(grant.constraints)}</span>
+                    ) : null}
+                    {grant.resource_type === ("git" as string) && gitGrantConstraintsLabel(grant.constraints) ? (
+                      // S-356: git grants narrow via allow_push / push_refs_allow.
+                      <span className="entity-meta">constraints: {gitGrantConstraintsLabel(grant.constraints)}</span>
+                    ) : null}
+                    {["api", "rest"].includes(grant.resource_type as string) ? (
+                      // TG-4c (S-259): own-vs-default credential per agent.
+                      // "api" is the legacy alias the web types still use.
+                      <RestAgentCredential resourceId={grant.resource_id} agentId={agentId} token={token} />
+                    ) : null}
+                    {grant.resource_type === ("git" as string) ? (
+                      // TG-4b: same own-vs-default custody for git grants
+                      // (bearer PAT, skquad-git- Secret prefix).
+                      <GitAgentCredential resourceId={grant.resource_id} agentId={agentId} token={token} />
+                    ) : null}
+                    {grant.resource_type === ("ssh" as string) ? (
+                      // S-349: own-vs-default static-key custody for ssh
+                      // grants (CA-mode resources report the default only).
+                      <SshAgentCredential resourceId={grant.resource_id} agentId={agentId} token={token} />
+                    ) : null}
+                  </div>
+                  <div className="entity-side">
+                    <span className="entity-meta">{formatRelativeTime(grant.created_at)}</span>
+                    {["git", "rest", "api"].includes(grant.resource_type as string) ? (
+                      // S-358: constraints are editable in place — no revoke/regrant dance.
+                      <button type="button" className="btn btn-sm" disabled={revoking} onClick={() => onEdit(grant)}>
+                        Edit
+                      </button>
+                    ) : null}
+                    {builtinGrantsSupported && isSystemWebResource({ id: grant.resource_id, type: grant.resource_type }) ? (
+                      // S-390: revoking system-web here would also revoke the
+                      // web_fetch built-in (ADR-0023 D6); it is managed there.
+                      <span className="entity-meta">Manage under Built-in tools → Web Permissions</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        disabled={revoking}
+                        // The PUT replaces the whole set, so the parent builds it
+                        // from a fresh read (lib/agentGrantSet), never from this
+                        // list, which may be stale.
+                        onClick={() => void revoke(grant)}
+                      >
+                        Revoke
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
+          </div>
+        ))
       )}
     </section>
   );
@@ -731,6 +770,11 @@ function AgentChatSection(props: {
 // S3776: the modal/confirm overlays were extracted from AgentProfilePage
 // so the page component stays under the cognitive-complexity limit.
 // Behavior is identical to the former inline blocks.
+// The Grant access dialog's state. builtinGrantsSupported (S-390): the
+// control plane answered GET /builtin-grants when the dialog opened, so
+// system-web follows web_fetch and is not offered as a resource.
+type GrantModalState = { editing: AgentPermission | null; builtinGrantsSupported: boolean };
+
 function AgentProfileOverlays(props: {
   readonly agent: Agent | undefined;
   readonly agentId: string;
@@ -739,7 +783,7 @@ function AgentProfileOverlays(props: {
   readonly deleting: boolean;
   readonly confirmReset: boolean;
   readonly confirmRestart: boolean;
-  readonly grantModal: { editing: AgentPermission | null } | null;
+  readonly grantModal: GrantModalState | null;
   readonly previewEffective: boolean;
   readonly onDelete: () => Promise<void>;
   readonly onConfirmReset: () => Promise<void>;
@@ -787,6 +831,7 @@ function AgentProfileOverlays(props: {
           token={token}
           agentId={agentId}
           editing={props.grantModal.editing}
+          builtinGrantsSupported={props.grantModal.builtinGrantsSupported}
           onClose={props.onCloseGranting}
           onGranted={props.onGranted}
         />
@@ -829,7 +874,7 @@ export default function AgentProfilePage() {
   // window.confirm, matching every other destructive action in the app.
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmRestart, setConfirmRestart] = useState(false);
-  const [grantModal, setGrantModal] = useState<{ editing: AgentPermission | null } | null>(null);
+  const [grantModal, setGrantModal] = useState<GrantModalState | null>(null);
   const [identityBusy, setIdentityBusy] = useState(false);
   const [identityError, setIdentityError] = useState("");
   const [previewEffective, setPreviewEffective] = useState(false);
@@ -967,8 +1012,8 @@ export default function AgentProfilePage() {
             activityEntries={agentActivity}
             identityBusy={identityBusy}
             identityError={identityError}
-            onGrantClick={() => setGrantModal({ editing: null })}
-            onEditGrant={(g) => setGrantModal({ editing: g })}
+            onGrantClick={(builtinGrantsSupported) => setGrantModal({ editing: null, builtinGrantsSupported })}
+            onEditGrant={(g, builtinGrantsSupported) => setGrantModal({ editing: g, builtinGrantsSupported })}
             onRevoke={async (grant) => {
               try {
                 await revokeAgentGrant(agentId, token, grant);
@@ -977,6 +1022,7 @@ export default function AgentProfilePage() {
                 perms.refresh();
               }
             }}
+            onGrantsChanged={perms.refresh}
             onIdentityAction={() =>
               runIdentityAction(agentId, agent?.identity_id, token, agents.refresh, setIdentityBusy, setIdentityError)
             }
@@ -1115,6 +1161,7 @@ function AgentConfigPane({
   onGrantClick,
   onEditGrant,
   onRevoke,
+  onGrantsChanged,
   onIdentityAction,
   onPreviewEffective,
   onRequestDelete,
@@ -1128,15 +1175,44 @@ function AgentConfigPane({
   readonly activityEntries: AuditEntry[];
   readonly identityBusy: boolean;
   readonly identityError: string;
-  readonly onGrantClick: () => void;
-  readonly onEditGrant: (grant: AgentPermission) => void;
+  // builtinGrantsSupported: see GrantModalState.
+  readonly onGrantClick: (builtinGrantsSupported: boolean) => void;
+  readonly onEditGrant: (grant: AgentPermission, builtinGrantsSupported: boolean) => void;
   readonly onRevoke: (grant: AgentPermission) => Promise<void>;
+  // S-390: a built-in grant change can add or drop the system-web
+  // resource grant (ADR-0023 D6): the page re-reads its grant list.
+  readonly onGrantsChanged: () => void;
   readonly onIdentityAction: () => Promise<void>;
   readonly onPreviewEffective: () => void;
   readonly onRequestDelete: () => void;
   readonly onSaved: () => void;
 }) {
   const init = agentConfigInitials(agent);
+  // S-390: built-in grants, shared by the Built-in tools section and the
+  // effective tools view's Grant action (one state, one write path).
+  // Re-read when the resource grants change: a system-web change through
+  // /permissions grants or revokes web_fetch with it.
+  const resourceGrantsKey = grants.map((g) => `${g.resource_type}:${g.resource_id}`).join(",");
+  const builtinGrants = useBuiltinGrants(agent.id, token, resourceGrantsKey, onGrantsChanged);
+  const builtinView = builtinGrants.view;
+  // The control plane has built-in grants (an older one answers 404):
+  // only then does system-web follow web_fetch (ADR-0023 D6).
+  const builtinGrantsSupported = builtinView !== null;
+  // A resource-grant revoke in flight (Granted resources). Built-in and
+  // resource grant writes never overlap: each side waits for the other.
+  const [resourceWriteBusy, setResourceWriteBusy] = useState(false);
+  const { apply: applyBuiltin } = builtinGrants;
+  const builtinGrantAction = useMemo(
+    () =>
+      builtinView
+        ? {
+            grantable: grantableBuiltinNames(builtinView),
+            busy: builtinGrants.busy || resourceWriteBusy,
+            grant: (name: string) => applyBuiltin({ add: [name], remove: [] }),
+          }
+        : undefined,
+    [builtinView, builtinGrants.busy, resourceWriteBusy, applyBuiltin],
+  );
   const [role, setRole] = useState(init.role);
   const [idleTimeout, setIdleTimeout] = useState(init.idleTimeout);
   const [storageEnabled, setStorageEnabled] = useState(init.storageEnabled);
@@ -1408,16 +1484,25 @@ function AgentConfigPane({
         </div>
       ) : null}
 
+      <BuiltinGrantsSection grants={builtinGrants} blocked={resourceWriteBusy} />
+
       <GrantedResourcesSection
         grants={grants}
         agentId={agent.id}
         token={token}
-        onGrantClick={onGrantClick}
-        onEdit={onEditGrant}
+        builtinGrantsSupported={builtinGrantsSupported}
+        blocked={builtinGrants.busy}
+        onWritingChange={setResourceWriteBusy}
+        onGrantClick={() => onGrantClick(builtinGrantsSupported)}
+        onEdit={(g) => onEditGrant(g, builtinGrantsSupported)}
         onRevoke={onRevoke}
       />
 
-      <AgentToolsSection agentId={agent.id} grantsKey={grants.map((g) => `${g.resource_type}:${g.resource_id}`).join(",")} />
+      <AgentToolsSection
+        agentId={agent.id}
+        grantsKey={`${resourceGrantsKey}|${(builtinView?.granted ?? []).join(",")}`}
+        builtinGrant={builtinGrantAction}
+      />
 
       <RuntimeIdentitySection
         hasIdentity={!!agent.identity_id}
@@ -2213,6 +2298,7 @@ function GrantModal({
   agentId,
   token,
   editing = null,
+  builtinGrantsSupported = false,
   onClose,
   onGranted,
 }: {
@@ -2220,6 +2306,9 @@ function GrantModal({
   readonly agentId: string;
   readonly token: string;
   readonly editing?: AgentPermission | null;
+  // S-390: see GrantModalState. On an older control plane system-web stays
+  // offered: it is the only way to give an agent web fetch there.
+  readonly builtinGrantsSupported?: boolean;
   readonly onClose: () => void;
   readonly onGranted: () => void;
 }) {
@@ -2265,11 +2354,9 @@ function GrantModal({
   const resourcesError = activeResults.map((r) => r.error).filter(Boolean).join("; ");
   // Edit mode keeps the locked resource even if it has since been
   // deprecated; new grants are offered active resources only.
-  const candidates = grantCandidates(
-    selectedType,
-    activeResults.map((r) => r.data),
-    editing?.resource_id ?? "",
-  );
+  const candidates = grantCandidates(selectedType, activeResults.map((r) => r.data), editing?.resource_id ?? "", {
+    hideSystemWeb: builtinGrantsSupported,
+  });
   // A fresh read that found the page's copy stale also hides what it holds.
   const offered = candidates.filter(
     (c) => isEdit || !(isAlreadyGranted(existing, c) || (freshGrants !== null && isAlreadyGranted(freshGrants, c))),
@@ -2394,6 +2481,13 @@ function GrantModal({
             </span>
           ) : null}
         </label>
+        {selectedType.key === "tools" && !isEdit && builtinGrantsSupported ? (
+          // S-390: system-web follows the web_fetch built-in grant.
+          <p className="field-hint">
+            Web fetch (system-web) is not granted here: it follows the web_fetch built-in, under Built-in tools → Web
+            Permissions.
+          </p>
+        ) : null}
         {isBrowser ? (
           <div className="notice">
             Web Browser: the agent gets the browser tool within this resource&apos;s ceiling. Where the platform runs
