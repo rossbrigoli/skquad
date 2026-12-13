@@ -102,10 +102,12 @@ describe("AdminBudgetPanel user table", () => {
     expect(within(rows[0]).getByText("ada@example.com")).toBeInTheDocument();
     expect(rows[0]).toHaveTextContent("USD 5.00");
     expect(rows[0]).toHaveTextContent("USD 15.00 left");
-    expect(within(rows[0]).getByRole("meter", { name: "Spend for Ada" })).toHaveAttribute("aria-valuenow", "25");
+    expect(within(rows[0]).getByRole("meter", { name: "Spend for Ada" })).toHaveAttribute("value", "25");
     expect(rows[1]).toHaveTextContent("bob@example.com");
     expect(rows[1]).toHaveTextContent("Over by USD 4.00");
-    expect(within(rows[1]).getByRole("meter")).toHaveClass("is-over");
+    expect(within(rows[1]).getByRole("meter")).toHaveAttribute("value", "100");
+    expect(rows[1].querySelector(".budget-spend-bar")).toHaveClass("is-over");
+    expect(rows[1].querySelector(".budget-spend-bar")).toHaveAttribute("aria-hidden", "true");
     expect(rows[2]).toHaveTextContent("u3");
     expect(rows[2]).toHaveTextContent("No budget");
     expect(within(rows[2]).queryByRole("meter")).not.toBeInTheDocument();

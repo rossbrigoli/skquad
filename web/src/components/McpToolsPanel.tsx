@@ -16,6 +16,7 @@
 import { useMemo, useState } from "react";
 import type { RegistryResource } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { plural } from "../lib/format";
 import {
   approveMcpTools,
   defaultSelection,
@@ -30,10 +31,109 @@ import {
 } from "../lib/mcpTools";
 import { StatusChip } from "./StatusChip";
 
+const STATE_CHIPS: Record<McpToolState, { readonly key: string; readonly label: string }> = {
+  approved: { key: "done", label: "Approved" },
+  pending: { key: "in-review", label: "Pending review" },
+  unapproved: { key: "blocked", label: "Not allowed" },
+};
+
 function stateChip(state: McpToolState) {
-  const key = state === "approved" ? "done" : state === "pending" ? "in-review" : "blocked";
-  const label = state === "approved" ? "Approved" : state === "pending" ? "Pending review" : "Not allowed";
+  const { key, label } = STATE_CHIPS[state];
   return <span className={`chip chip-${key}`}>{label}</span>;
+}
+
+// The one-line snapshot summary under the heading.
+function SnapshotSummary({ resource, toolCount, pendingCount }: { readonly resource: RegistryResource; readonly toolCount: number; readonly pendingCount: number }) {
+  const parts = [plural(toolCount, "enumerated tool")];
+  if (resource.tools_hash) parts.push(`hash ${resource.tools_hash.slice(0, 12)}…`);
+  if (resource.tools_enumerated_at) parts.push(`enumerated ${new Date(resource.tools_enumerated_at).toLocaleString()}`);
+  if (pendingCount > 0) parts.push(`${pendingCount} pending review (denied until approved)`);
+  return <span className="entity-meta">{parts.join(" · ")}</span>;
+}
+
+function ToolRows({
+  tools,
+  allowEntries,
+  pending,
+  isAdmin,
+  busy,
+  selection,
+  onToggle,
+}: {
+  readonly tools: ReturnType<typeof parseMcpSnapshot>;
+  readonly allowEntries: ReturnType<typeof toolsAllowFromCeiling>;
+  readonly pending: readonly string[];
+  readonly isAdmin: boolean;
+  readonly busy: boolean;
+  readonly selection: ReadonlySet<string>;
+  readonly onToggle: (name: string) => void;
+}) {
+  if (tools.length === 0) {
+    return (
+      <div className="notice">
+        No tool snapshot yet. {isAdmin ? "Use Re-enumerate to pull the tool list from the MCP server." : "An admin needs to re-enumerate this server's tools."}
+      </div>
+    );
+  }
+  return (
+    <div className="entity-list">
+      {tools.map((t) => (
+        <div key={t.name} className="entity-row">
+          <div className="entity-main">
+            <span className="entity-title mono">{t.name}</span>
+            {t.description ? <span className="entity-meta">{t.description}</span> : null}
+          </div>
+          <div className="entity-side">
+            {stateChip(toolState(t.name, allowEntries, pending))}
+            {isAdmin ? (
+              <label className="field-checkbox" style={{ marginLeft: 8 }}>
+                <input
+                  type="checkbox"
+                  aria-label={`Include ${t.name} in approved tools`}
+                  checked={selection.has(t.name)}
+                  disabled={busy}
+                  onChange={() => onToggle(t.name)}
+                />
+              </label>
+            ) : null}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ApproveBar({
+  isAdmin,
+  hasTools,
+  busy,
+  selectedCount,
+  onApprove,
+}: {
+  readonly isAdmin: boolean;
+  readonly hasTools: boolean;
+  readonly busy: boolean;
+  readonly selectedCount: number;
+  readonly onApprove: () => void;
+}) {
+  if (!isAdmin) {
+    return (
+      <div className="notice">
+        Read-only: approving MCP tools requires the <strong>platform_admin</strong> role.
+      </div>
+    );
+  }
+  if (!hasTools) return null;
+  return (
+    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+      <button type="button" className="btn btn-primary" disabled={busy} onClick={onApprove}>
+        Approve selected ({selectedCount})
+      </button>
+      <span className="entity-meta">
+        Approval replaces the tool allowlist with the checked tools and clears pending review.
+      </span>
+    </div>
+  );
 }
 
 export function McpToolsPanel({
@@ -95,7 +195,7 @@ export function McpToolsPanel({
     setNote("");
     try {
       await approveMcpTools(token, resource.id, [...selection]);
-      setNote(`Approved ${selection.size} tool${selection.size === 1 ? "" : "s"}; pending review cleared.`);
+      setNote(`Approved ${plural(selection.size, "tool")}; pending review cleared.`);
       onChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "approve failed");
@@ -126,12 +226,7 @@ export function McpToolsPanel({
           ) : null}
         </span>
       </div>
-      <span className="entity-meta">
-        {tools.length} enumerated tool{tools.length === 1 ? "" : "s"}
-        {resource.tools_hash ? ` · hash ${resource.tools_hash.slice(0, 12)}…` : ""}
-        {resource.tools_enumerated_at ? ` · enumerated ${new Date(resource.tools_enumerated_at).toLocaleString()}` : ""}
-        {pendingCount > 0 ? ` · ${pendingCount} pending review (denied until approved)` : ""}
-      </span>
+      <SnapshotSummary resource={resource} toolCount={tools.length} pendingCount={pendingCount} />
 
       {outcome ? (
         <output className="notice" aria-live="polite">{summarizeOutcome(outcome)}</output>
@@ -143,59 +238,25 @@ export function McpToolsPanel({
         <span className="notice error" role="alert">{error}</span>
       ) : null}
 
-      {tools.length === 0 ? (
-        <div className="notice">
-          No tool snapshot yet. {isAdmin ? "Use Re-enumerate to pull the tool list from the MCP server." : "An admin needs to re-enumerate this server's tools."}
-        </div>
-      ) : (
-        <div className="entity-list">
-          {tools.map((t) => {
-            const state = toolState(t.name, allowEntries, pending);
-            return (
-              <div key={t.name} className="entity-row">
-                <div className="entity-main">
-                  <span className="entity-title mono">{t.name}</span>
-                  {t.description ? <span className="entity-meta">{t.description}</span> : null}
-                </div>
-                <div className="entity-side">
-                  {stateChip(state)}
-                  {isAdmin ? (
-                    <label className="field-checkbox" style={{ marginLeft: 8 }}>
-                      <input
-                        type="checkbox"
-                        aria-label={`Include ${t.name} in approved tools`}
-                        checked={selection.has(t.name)}
-                        disabled={busy}
-                        onChange={() => toggle(t.name)}
-                      />
-                    </label>
-                  ) : null}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+      <ToolRows
+        tools={tools}
+        allowEntries={allowEntries}
+        pending={pending}
+        isAdmin={isAdmin}
+        busy={busy}
+        selection={selection}
+        onToggle={toggle}
+      />
 
-      {isAdmin && tools.length > 0 ? (
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={busy}
-            onClick={() => { void approve(); }}
-          >
-            Approve selected ({selectedCount})
-          </button>
-          <span className="entity-meta">
-            Approval replaces the tool allowlist with the checked tools and clears pending review.
-          </span>
-        </div>
-      ) : !isAdmin ? (
-        <div className="notice">
-          Read-only: approving MCP tools requires the <strong>platform_admin</strong> role.
-        </div>
-      ) : null}
+      <ApproveBar
+        isAdmin={isAdmin}
+        hasTools={tools.length > 0}
+        busy={busy}
+        selectedCount={selectedCount}
+        onApprove={() => {
+          void approve();
+        }}
+      />
     </div>
   );
 }

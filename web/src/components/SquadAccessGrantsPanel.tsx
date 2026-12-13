@@ -262,8 +262,8 @@ function AccessGrantCreateForm({
               />
             </label>
           )}
-          <div className="field" role="group" aria-label="Permissions">
-            <span>Permissions</span>
+          <fieldset className="field">
+            <legend>Permissions</legend>
             {ACCESS_GRANT_PERMISSIONS.map((p) => (
               <label key={p} style={{ display: "block", cursor: "pointer" }}>
                 <input
@@ -275,7 +275,7 @@ function AccessGrantCreateForm({
                 {p}
               </label>
             ))}
-          </div>
+          </fieldset>
           {error ? <div className="notice error" role="alert">{error}</div> : null}
           {done ? <output className="notice success">{done}</output> : null}
           <div className="confirmation-action-row">

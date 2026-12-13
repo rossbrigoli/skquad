@@ -153,21 +153,28 @@ function agentSub(entry: AuditView): string {
 // whoParty renders the Who cell. A system row recorded on an agent's
 // behalf (metering, credentials) shows that agent.
 export function whoParty(entry: AuditView): Party {
-  if (entry.actor_type === "agent") {
-    const name = str(entry.actor_display) || str(entry.agent_name);
-    if (name && !entry.actor_deleted) return { name, sub: agentSub(entry) };
-    return { name: entry.actor_deleted ? "A deleted agent" : "Unknown agent", sub: "agent", copyId: entry.actor_id };
-  }
-  if (entry.actor_type === "user") {
-    const name = str(entry.actor_display);
-    if (name && !entry.actor_deleted) return { name, sub: ROLE_LABELS[entry.actor_role ?? ""] ?? "user" };
-    return { name: entry.actor_deleted ? "A deleted user" : "Unknown user", sub: "user", copyId: entry.actor_id };
-  }
-  if (entry.agent_id) {
-    if (entry.agent_name && !entry.agent_deleted) return { name: entry.agent_name, sub: agentSub(entry) };
-    return { name: entry.agent_deleted ? "A deleted agent" : "An agent", sub: "agent", copyId: entry.agent_id };
-  }
+  if (entry.actor_type === "agent") return agentActorParty(entry);
+  if (entry.actor_type === "user") return userActorParty(entry);
+  if (entry.agent_id) return subjectAgentParty(entry);
   return { name: "skquad", sub: "system" };
+}
+
+function agentActorParty(entry: AuditView): Party {
+  const name = str(entry.actor_display) || str(entry.agent_name);
+  if (name && !entry.actor_deleted) return { name, sub: agentSub(entry) };
+  return { name: entry.actor_deleted ? "A deleted agent" : "Unknown agent", sub: "agent", copyId: entry.actor_id };
+}
+
+function userActorParty(entry: AuditView): Party {
+  const name = str(entry.actor_display);
+  if (name && !entry.actor_deleted) return { name, sub: ROLE_LABELS[entry.actor_role ?? ""] ?? "user" };
+  return { name: entry.actor_deleted ? "A deleted user" : "Unknown user", sub: "user", copyId: entry.actor_id };
+}
+
+// A system row recorded on an agent's behalf.
+function subjectAgentParty(entry: AuditView): Party {
+  if (entry.agent_name && !entry.agent_deleted) return { name: entry.agent_name, sub: agentSub(entry) };
+  return { name: entry.agent_deleted ? "A deleted agent" : "An agent", sub: "agent", copyId: entry.agent_id };
 }
 
 const TYPE_LABELS: Record<string, string> = {
@@ -235,6 +242,18 @@ export function onParty(entry: AuditView): Party {
 // Segment is one run of the event sentence: plain text, an entity name
 // (rendered medium weight) or code (rendered mono).
 export type Segment = { text: string; kind?: "name" | "code" };
+
+// keyedSegments gives each segment a React key built from its content
+// (a repeated segment gets a #n suffix), so keys never depend on position.
+export function keyedSegments(segments: readonly Segment[]): { key: string; segment: Segment }[] {
+  const seen = new Map<string, number>();
+  return segments.map((segment) => {
+    const base = `${segment.kind ?? "text"}:${segment.text}`;
+    const n = (seen.get(base) ?? 0) + 1;
+    seen.set(base, n);
+    return { key: n > 1 ? `${base}#${n}` : base, segment };
+  });
+}
 
 function shortDate(iso: string): string {
   const ms = Date.parse(iso);
@@ -365,90 +384,117 @@ function humanise(action: string): string {
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Event";
 }
 
+// What a describer gets: the entry plus the pieces most sentences use.
+type DescribeContext = {
+  readonly entry: AuditView;
+  readonly meta: Record<string, unknown>;
+  readonly ref: Segment[];
+  readonly agentName: string;
+  readonly tool: string;
+  readonly toolSeg: Segment[];
+};
+
+function agentSeg(ctx: DescribeContext): Segment {
+  return { text: ctx.agentName, kind: "name" };
+}
+
+function describeMetering({ meta }: DescribeContext): Segment[] {
+  const model = str(meta.model_used) || str(meta.model) || "a model";
+  if (str(meta.error)) return [{ text: "Model call to " }, { text: model, kind: "name" }, { text: " failed" }];
+  return [
+    { text: "Used " },
+    { text: model, kind: "name" },
+    { text: ` · ${tokens(meta.input_tokens)} in / ${tokens(meta.output_tokens)} out tokens` },
+  ];
+}
+
+function describeStandingGrant(ctx: DescribeContext): Segment[] {
+  const until = shortDate(str(ctx.meta.expires_at));
+  return [
+    { text: "Granted " },
+    agentSeg(ctx),
+    { text: " a standing grant for " },
+    ...ctx.toolSeg,
+    ...(until ? [{ text: ` until ${until}` }] : []),
+  ];
+}
+
+function describeRoleChange({ meta, ref }: DescribeContext): Segment[] {
+  const from = ROLE_NAMES[str(meta.old_role)] ?? str(meta.old_role);
+  const to = ROLE_NAMES[str(meta.new_role)] ?? str(meta.new_role);
+  const change = from && to ? ` from ${from} to ${to}` : "";
+  return [{ text: "Changed " }, ...ref, { text: `'s role${change}` }];
+}
+
+function describeDrift({ meta, ref }: DescribeContext): Segment[] {
+  const added = Array.isArray(meta.added) ? meta.added.length : 0;
+  const removed = Array.isArray(meta.removed) ? meta.removed.length : 0;
+  const parts = [added ? `${added} new` : "", removed ? `${removed} removed` : ""].filter(Boolean).join(", ");
+  const detail = parts ? ` (${parts})` : "";
+  return [{ text: `Found tool changes${detail} on ` }, ...ref];
+}
+
+// Sentences that need more than a verb and the resource's name.
+const DESCRIBERS: Record<string, (ctx: DescribeContext) => Segment[]> = {
+  "llm.metering.ingest": describeMetering,
+  "credentials.access": ({ meta, ref }) =>
+    str(meta.outcome) === "served"
+      ? [{ text: "Used the stored credential for " }, ...ref]
+      : [{ text: "Was refused the stored credential for " }, ...ref],
+  "access.denied": ({ entry, ref }) =>
+    entry.resource_type === "squad" && (entry.resource_name || entry.resource_id)
+      ? [{ text: "Was denied access to " }, ...ref]
+      : [{ text: "Was denied access" }],
+  "confirmation.standing_match": ({ tool, toolSeg, ref }) => [{ text: "Called " }, ...(tool ? toolSeg : ref)],
+  "confirmation.denied": ({ toolSeg }) => [{ text: "Tried to call " }, ...toolSeg],
+  "confirmation.approve_once": (ctx) => [
+    { text: "Approved a one-time confirmation for " },
+    agentSeg(ctx),
+    { text: " to call " },
+    ...ctx.toolSeg,
+  ],
+  "confirmation.approve_standing": describeStandingGrant,
+  "standing_grant.create": describeStandingGrant,
+  "confirmation.deny": (ctx) => [{ text: "Denied " }, agentSeg(ctx), { text: " a call to " }, ...ctx.toolSeg],
+  "standing_grant.revoke": (ctx) => [{ text: "Revoked " }, agentSeg(ctx), { text: "'s standing grant for " }, ...ctx.toolSeg],
+  "user.role_changed": describeRoleChange,
+  "agent.update": ({ ref }) => [{ text: "Changed the settings of " }, ...ref],
+  "agent_permissions.set": ({ meta, ref }) => {
+    const count = typeof meta.count === "number" ? ` (${meta.count} granted)` : "";
+    return [{ text: "Set the resource access of " }, ...ref, { text: count }];
+  },
+  "agent_builtin_grants.set": ({ ref }) => [{ text: "Changed the built-in tools of " }, ...ref],
+  "rest.credential.agent_set": ({ ref }) => [{ text: "Set a per-agent credential on " }, ...ref],
+  "rest.credential.agent_delete": ({ ref }) => [{ text: "Removed a per-agent credential from " }, ...ref],
+  "registry.mcp.drift_detected": describeDrift,
+  "resource.usage.ingest": ({ meta, ref }) => {
+    const calls = typeof meta.calls === "number" && meta.calls > 1 ? ` · ${meta.calls} calls` : "";
+    return [{ text: "Called " }, ...ref, { text: calls }];
+  },
+};
+
 // describeAudit turns one entry into a plain-language sentence.
 export function describeAudit(entry: AuditView): Segment[] {
-  const meta = parseAuditMetadata(entry) ?? {};
   const action = entry.action ?? "";
-  const ref = refSegments(entry, "");
-  const agentName = str(entry.agent_name) || "an agent";
-  const tool = str(meta.tool);
-  const toolSeg: Segment[] = tool ? [{ text: tool, kind: "code" }] : [{ text: "a tool" }];
-
-  switch (action) {
-    case "llm.metering.ingest": {
-      const model = str(meta.model_used) || str(meta.model) || "a model";
-      if (str(meta.error)) return [{ text: "Model call to " }, { text: model, kind: "name" }, { text: " failed" }];
-      return [
-        { text: "Used " },
-        { text: model, kind: "name" },
-        { text: ` · ${tokens(meta.input_tokens)} in / ${tokens(meta.output_tokens)} out tokens` },
-      ];
-    }
-    case "credentials.access":
-      return str(meta.outcome) === "served"
-        ? [{ text: "Used the stored credential for " }, ...ref]
-        : [{ text: "Was refused the stored credential for " }, ...ref];
-    case "access.denied":
-      return entry.resource_type === "squad" && (entry.resource_name || entry.resource_id)
-        ? [{ text: "Was denied access to " }, ...ref]
-        : [{ text: "Was denied access" }];
-    case "confirmation.standing_match":
-      return tool ? [{ text: "Called " }, ...toolSeg] : [{ text: "Called " }, ...ref];
-    case "confirmation.denied":
-      return [{ text: "Tried to call " }, ...toolSeg];
-    case "confirmation.approve_once":
-      return [{ text: "Approved a one-time confirmation for " }, { text: agentName, kind: "name" }, { text: " to call " }, ...toolSeg];
-    case "confirmation.approve_standing":
-    case "standing_grant.create": {
-      const until = shortDate(str(meta.expires_at));
-      return [
-        { text: "Granted " },
-        { text: agentName, kind: "name" },
-        { text: " a standing grant for " },
-        ...toolSeg,
-        ...(until ? [{ text: ` until ${until}` }] : []),
-      ];
-    }
-    case "confirmation.deny":
-      return [{ text: "Denied " }, { text: agentName, kind: "name" }, { text: " a call to " }, ...toolSeg];
-    case "standing_grant.revoke":
-      return [{ text: "Revoked " }, { text: agentName, kind: "name" }, { text: "'s standing grant for " }, ...toolSeg];
-    case "user.role_changed": {
-      const from = ROLE_NAMES[str(meta.old_role)] ?? str(meta.old_role);
-      const to = ROLE_NAMES[str(meta.new_role)] ?? str(meta.new_role);
-      const change = from && to ? ` from ${from} to ${to}` : "";
-      return [{ text: "Changed " }, ...ref, { text: `'s role${change}` }];
-    }
-    case "agent.update":
-      return [{ text: "Changed the settings of " }, ...ref];
-    case "agent_permissions.set": {
-      const count = typeof meta.count === "number" ? ` (${meta.count} granted)` : "";
-      return [{ text: "Set the resource access of " }, ...ref, { text: count }];
-    }
-    case "agent_builtin_grants.set":
-      return [{ text: "Changed the built-in tools of " }, ...ref];
-    case "rest.credential.agent_set":
-      return [{ text: "Set a per-agent credential on " }, ...ref];
-    case "rest.credential.agent_delete":
-      return [{ text: "Removed a per-agent credential from " }, ...ref];
-    case "registry.mcp.drift_detected": {
-      const added = Array.isArray(meta.added) ? meta.added.length : 0;
-      const removed = Array.isArray(meta.removed) ? meta.removed.length : 0;
-      const parts = [added ? `${added} new` : "", removed ? `${removed} removed` : ""].filter(Boolean).join(", ");
-      return [{ text: `Found tool changes${parts ? ` (${parts})` : ""} on ` }, ...ref];
-    }
-    case "resource.usage.ingest": {
-      const calls = typeof meta.calls === "number" && meta.calls > 1 ? ` · ${meta.calls} calls` : "";
-      return [{ text: "Called " }, ...ref, { text: calls }];
-    }
+  const describer = DESCRIBERS[action];
+  if (describer) {
+    const meta = parseAuditMetadata(entry) ?? {};
+    const tool = str(meta.tool);
+    return describer({
+      entry,
+      meta,
+      ref: refSegments(entry, ""),
+      agentName: str(entry.agent_name) || "an agent",
+      tool,
+      toolSeg: tool ? [{ text: tool, kind: "code" }] : [{ text: "a tool" }],
+    });
   }
   if (action.startsWith("aimodel.cascade")) return [{ text: "Updated agents after a model change" }];
   if (action.startsWith("browser.")) return [{ text: "Browser: " }, { text: action.slice(8).replace(/_/g, " ") }];
   const verb = VERBS[action];
   if (verb) {
-    const target = refSegments(entry, verb[1]);
     // "Moved " + "task " + name, or "Moved " + "a deleted task".
-    return [{ text: `${verb[0]} ` }, ...target];
+    return [{ text: `${verb[0]} ` }, ...refSegments(entry, verb[1])];
   }
   if (SENTENCES[action]) return [{ text: SENTENCES[action] }];
   return [{ text: humanise(action) }];
@@ -478,22 +524,36 @@ const ALLOW_DETAIL: Record<string, string> = {
 export function decisionChip(entry: AuditView): DecisionChipInfo {
   const derived = deriveDecision(entry);
   const meta = parseAuditMetadata(entry) ?? {};
-  let kind: "" | DecisionKind;
-  if (entry.decision !== undefined) kind = entry.decision;
-  else if (entry.action === "credentials.access") kind = str(meta.outcome) === "served" ? "allow" : "deny";
-  else if (entry.action === "access.denied") kind = "deny";
-  else kind = derived.kind === "allow" && !derived.code ? "" : derived.kind;
+  const kind = chipKind(entry, meta, derived);
   if (!kind) return null;
   if (kind === "pending") return { kind, label: "Awaiting owner" };
-  if (kind === "allow") {
-    const detail = ALLOW_DETAIL[derived.code] ?? (entry.action === "credentials.access" ? "credential served" : "");
-    return { kind, label: detail ? `Allowed · ${detail}` : "Allowed" };
-  }
-  let detail = "";
-  if (derived.kind === "deny") detail = decisionLabel(derived.code);
+  if (kind === "allow") return { kind, label: withDetail("Allowed", allowDetail(entry, derived.code)) };
+  return { kind, label: withDetail("Denied", denyDetail(entry, meta, derived)) };
+}
+
+type Derived = ReturnType<typeof deriveDecision>;
+
+// The server's decision when it sent one; else derived from the row.
+function chipKind(entry: AuditView, meta: Record<string, unknown>, derived: Derived): "" | DecisionKind {
+  if (entry.decision !== undefined) return entry.decision;
+  if (entry.action === "credentials.access") return str(meta.outcome) === "served" ? "allow" : "deny";
+  if (entry.action === "access.denied") return "deny";
+  if (derived.kind === "allow" && !derived.code) return "";
+  return derived.kind;
+}
+
+function withDetail(label: string, detail: string): string {
+  return detail ? `${label} · ${detail}` : label;
+}
+
+function allowDetail(entry: AuditView, code: string): string {
+  return ALLOW_DETAIL[code] ?? (entry.action === "credentials.access" ? "credential served" : "");
+}
+
+function denyDetail(entry: AuditView, meta: Record<string, unknown>, derived: Derived): string {
+  let detail = derived.kind === "deny" ? decisionLabel(derived.code) : "";
   if (!detail && entry.action === "credentials.access") detail = str(meta.reason).replace(/_/g, " ") || "refused";
-  detail = detail.replace(/^denied by owner$/, "by owner");
-  return { kind, label: detail ? `Denied · ${detail}` : "Denied" };
+  return detail.replace(/^denied by owner$/, "by owner");
 }
 
 // ---------------------------------------------------------------------------

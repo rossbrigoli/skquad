@@ -921,7 +921,7 @@ describe("chat thread", () => {
   it("S-398: thinking level is a segmented control that saves immediately via PATCH", async () => {
     render(<AgentProfilePage />);
     const group = screen.getByRole("radiogroup", { name: "Thinking level" });
-    expect(within(group).getByRole("radio", { name: "Medium" })).toHaveAttribute("aria-checked", "true");
+    expect(within(group).getByRole("radio", { name: "Medium" })).toBeChecked();
     await userEvent.click(within(group).getByRole("radio", { name: "High" }));
     await vi.waitFor(() =>
       expect(
@@ -943,9 +943,10 @@ describe("chat thread", () => {
     expect(document.querySelector(".composer-model-name")).toHaveTextContent(/\S/);
     expect(screen.getByTestId("composer-context")).toHaveTextContent("6.1k / 8.2k");
     const meter = screen.getByRole("meter", { name: "Context used" });
-    expect(meter).toHaveAttribute("aria-valuenow", "6144");
-    expect(meter).toHaveAttribute("aria-valuemax", "8192");
-    expect(meter).toHaveClass("is-ok");
+    expect(meter.tagName).toBe("METER");
+    expect(meter).toHaveAttribute("value", "6144");
+    expect(meter).toHaveAttribute("max", "8192");
+    expect(meter.closest(".composer-context-bar")).toHaveClass("is-ok");
   });
 
   it("S-398: an invisible model falls back to the agent's model name, never the raw id", () => {

@@ -242,7 +242,7 @@ describe("DashboardPage sections", () => {
     expect(agentTile).toHaveClass("agent-tile", "agent-tile--running", "agent-tile--dashboard");
     expect(agentTile.querySelector(".agent-tile-cost")).toHaveTextContent("CostUSD 1.00");
     // S-397: 14-day activity sparkline from the agent's daily tokens.
-    expect(agentTile.querySelector(".agent-tile-spark")).toHaveAttribute("aria-label", "Active on 2 of the last 14 days");
+    expect(agentTile.querySelector(".agent-tile-spark .sr-only")).toHaveTextContent("Active on 2 of the last 14 days");
     // S-242 req 3: model line on the dashboard tile.
     expect(agentTile.querySelector(".agent-tile-model")).toHaveTextContent("claude-sonnet-4.5");
     // S-242 req 4: current task preferred over last, truncation class present.

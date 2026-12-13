@@ -2607,3 +2607,17 @@ D
   - `docs/versioning.md`: the current baseline, a note on the 0.1 → 0.2 bump, and the two ways to bump (keep or restart the counter).
 - **Commands:** `python3 -m unittest discover -s .github/actions/skquad-version -p 'test_*.py'`, and `compute_version.py --run-number 560` → `0.2.511`.
 - **Order:** stacked last, after S-401 to S-403, so the first 0.2 release contains the whole UI v3 redesign.
+
+## 2026-12-14 01:47 ACDT — S-411 Sonar: web UI issues and the UI v3 code (Claude Code)
+
+- **Objective:** Ross asked for all open SonarQube issues to be reviewed and addressed. This first slice covers the web app (41 issues on main) plus the issues the UI v3 PRs #464-#468 add (29 more, read from the scan of the S-404 head), including five Go cognitive-complexity issues in the S-402 audit code. Cards S-412 to S-415 cover the rest.
+- **Files changed:**
+  - Native elements instead of ARIA roles (S6819): the audit Decision filter and the composer Thinking control are label-wrapped native radios (the ThemeToggle pattern, with a `:has(input:focus-visible)` focus ring, which the theme toggle now gets too); the budget and context bars carry a visually hidden `<meter>` with the drawn bar `aria-hidden`; save states and the landscape tooltip are `<output>`; grouped controls are `<fieldset>`; model groups are `<section>`; the model landscape is a labelled `<figure>` (role `img` had hidden its focusable dots); the sparkline and squad dots carry sr-only text instead of role `img`.
+  - `SplitHandle`: kept as a focusable `separator` (the WAI-ARIA window-splitter pattern) with `NOSONAR` and the reason; `<hr>` cannot take focus or report a value.
+  - Complexity (S3776) and nested ternaries (S3358): `GrantModal` (41) split into `McpGrantNotice`, `RestGrantFields`, `GitGrantFields` and pure helpers; `AuditPage` into `LogFilters`, `FilterSummary`, `AuditLog` and `auditFilterChips`; `describeAudit` into a table of per-action describers; `whoParty`, `decisionChip`, `validateSshForm`, `buildSshResourcePayload`, `McpToolsPanel`, `AgentMemoryPanel` and the squad settings page into smaller parts.
+  - `lib/format.ts`: `orText`, `firstText` and `plural`. `||` fallbacks that must also treat `""` as missing use them instead of `??` (S6606).
+  - Audit segment keys come from content, not the index (`keyedSegments`, S6479); duplicate CSS selectors merged (S4666); `void` dropped where `load()` never rejects (S3735); explicit regex grouping (S5850).
+  - Go: `storage.matchesAuditQuery` split into per-rule predicates; `collectAuditPage`, `auditNameMatches`, `auditNames.resource` (now a resolver table) and `auditViews` split.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (142 files, 2004 tests); `go vet` and `go test ./internal/...` in control-plane with `SKQUAD_TEST_DATABASE_URL` set (Postgres store tests included).
+- **Visual check:** `next dev` against the k3s API, both themes: audit filters (and arrow keys moving between Decision radios), composer, budget table, landscape, squad cards, Resources nav look as before.
+- **Next:** CI's Sonar scan confirms the web issues are gone; then S-412 (control-plane, shared, operator).

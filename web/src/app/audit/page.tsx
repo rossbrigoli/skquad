@@ -32,6 +32,7 @@ import {
   buildAuditQueryPath,
   decisionChip,
   describeAudit,
+  keyedSegments,
   matchesAuditText,
   onParty,
   parseAuditPage,
@@ -42,13 +43,14 @@ import {
   type AuditRange,
   type AuditView,
   type Party,
+  type Segment,
 } from "../../lib/auditView";
 import {
   listResourceMeteringPath,
   parseResourceMeteringRows,
   resourceMeteringTotals,
 } from "../../lib/resourceMetering";
-import { formatMoney, formatRelativeTime } from "../../lib/format";
+import { formatMoney, formatRelativeTime, orText } from "../../lib/format";
 
 type Tab = "log" | "metering";
 
@@ -165,26 +167,20 @@ function PartyCell({ party, kind }: { readonly party: Party; readonly kind: stri
   );
 }
 
+function segmentClass(segment: Segment): string | undefined {
+  if (segment.kind === "code") return "mono audit-code";
+  if (segment.kind === "name") return "audit-name";
+  return undefined;
+}
+
 function EventText({ entry }: { readonly entry: AuditView }) {
   return (
     <>
-      {describeAudit(entry).map((seg, i) => {
-        if (seg.kind === "code") {
-          return (
-            <span key={i} className="mono audit-code">
-              {seg.text}
-            </span>
-          );
-        }
-        if (seg.kind === "name") {
-          return (
-            <span key={i} className="audit-name">
-              {seg.text}
-            </span>
-          );
-        }
-        return <span key={i}>{seg.text}</span>;
-      })}
+      {keyedSegments(describeAudit(entry)).map(({ key, segment }) => (
+        <span key={key} className={segmentClass(segment)}>
+          {segment.text}
+        </span>
+      ))}
     </>
   );
 }
@@ -302,7 +298,7 @@ function EventDetail({ entry, onClose }: { readonly entry: AuditView; readonly o
           <PartyCell party={on} kind="resource" />
         </dd>
         <dt>Squad</dt>
-        <dd>{entry.squad_name || "—"}</dd>
+        <dd>{orText(entry.squad_name, "—")}</dd>
         <dt>Decision</dt>
         <dd>
           <DecisionCell entry={entry} />{" "}
@@ -392,21 +388,210 @@ function ResourceMeteringTable({ since }: { readonly since: string }) {
   );
 }
 
+type Chip = { key: keyof AuditQueryFilters; label: string };
+
+// The active filters as removable chips (the default time range is not one).
+function auditFilterChips(
+  filters: AuditQueryFilters,
+  isAdmin: boolean,
+  options: { readonly squads: Option[]; readonly agents: Option[]; readonly resources: Option[] },
+): Chip[] {
+  const nameOf = (opts: Option[], id: string) => opts.find((o) => o.id === id)?.name ?? "Unknown";
+  const chips: Chip[] = [];
+  const q = filters.q.trim();
+  if (q) chips.push({ key: "q", label: `Search: ${q}` });
+  if (filters.squadId && isAdmin) chips.push({ key: "squadId", label: `Squad: ${nameOf(options.squads, filters.squadId)}` });
+  if (filters.agentId) chips.push({ key: "agentId", label: `Agent: ${nameOf(options.agents, filters.agentId)}` });
+  if (filters.resourceId) chips.push({ key: "resourceId", label: `Resource: ${nameOf(options.resources, filters.resourceId)}` });
+  if (filters.decision) {
+    chips.push({ key: "decision", label: `Decision: ${DECISIONS.find((d) => d.id === filters.decision)?.label}` });
+  }
+  if (filters.range !== DEFAULT_AUDIT_FILTERS.range) {
+    chips.push({ key: "range", label: AUDIT_RANGES.find((r) => r.id === filters.range)?.label ?? "" });
+  }
+  return chips;
+}
+
+// The audit log's own filters: search, squad, agent, resource, decision.
+function LogFilters({
+  filters,
+  isAdmin,
+  squads,
+  agents,
+  resources,
+  onChange,
+}: {
+  readonly filters: AuditQueryFilters;
+  readonly isAdmin: boolean;
+  readonly squads: Option[];
+  readonly agents: Option[];
+  readonly resources: Option[];
+  readonly onChange: (patch: Partial<AuditQueryFilters>) => void;
+}) {
+  return (
+    <>
+      <label className="audit-search">
+        <span className="sr-only">Search events</span>
+        <SearchIcon />
+        <input
+          type="search"
+          value={filters.q}
+          placeholder="Search events, people, agents, resources"
+          onChange={(e) => onChange({ q: e.target.value })}
+        />
+      </label>
+      <FilterSelect
+        label="Squad"
+        value={filters.squadId}
+        options={squads}
+        anyLabel={isAdmin ? "Any" : "Select…"}
+        onChange={(id) => onChange({ squadId: id, agentId: "" })}
+      />
+      <FilterSelect label="Agent" value={filters.agentId} options={agents} anyLabel="Any" onChange={(id) => onChange({ agentId: id })} />
+      <FilterSelect
+        label="Resource"
+        value={filters.resourceId}
+        options={resources}
+        anyLabel="Any"
+        onChange={(id) => onChange({ resourceId: id })}
+      />
+      <div className="segmented" role="radiogroup" aria-label="Decision">
+        {DECISIONS.map((d) => (
+          <label key={d.id || "all"} className={filters.decision === d.id ? "segmented-btn active" : "segmented-btn"}>
+            <input
+              type="radio"
+              name="audit-decision"
+              value={d.id}
+              checked={filters.decision === d.id}
+              onChange={() => onChange({ decision: d.id })}
+            />
+            {d.label}
+          </label>
+        ))}
+      </div>
+    </>
+  );
+}
+
+// Event count, active filter chips and Clear filters.
+function FilterSummary({
+  count,
+  more,
+  chips,
+  onRemove,
+  onClear,
+}: {
+  readonly count: number;
+  readonly more: boolean;
+  readonly chips: Chip[];
+  readonly onRemove: (key: keyof AuditQueryFilters) => void;
+  readonly onClear: () => void;
+}) {
+  return (
+    <div className="audit-summary">
+      <span>
+        {count}
+        {more ? "+" : ""} {count === 1 && !more ? "event" : "events"}
+      </span>
+      {chips.map((c) => (
+        <span key={c.key} className="filter-chip">
+          {c.label}
+          <button type="button" aria-label={`Remove ${c.label} filter`} onClick={() => onRemove(c.key)}>
+            ×
+          </button>
+        </span>
+      ))}
+      {chips.length > 0 ? (
+        <button type="button" className="link-button" onClick={onClear}>
+          Clear filters
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+// The log tab's body: a prompt, a loading or error state, or the table.
+function AuditLog({
+  needsSquad,
+  loading,
+  error,
+  filtered,
+  legacy,
+  entries,
+  selected,
+  onSelect,
+  hasMore,
+  olderLoading,
+  olderError,
+  onLoadOlder,
+}: {
+  readonly needsSquad: boolean;
+  readonly loading: boolean;
+  readonly error: string;
+  readonly filtered: boolean;
+  readonly legacy: boolean;
+  readonly entries: AuditView[];
+  readonly selected: AuditView | null;
+  readonly onSelect: (entry: AuditView | null) => void;
+  readonly hasMore: boolean;
+  readonly olderLoading: boolean;
+  readonly olderError: string;
+  readonly onLoadOlder: () => void;
+}) {
+  if (needsSquad) {
+    return <EmptyState title="Pick a squad" hint="Squad audit history is scoped to squads you own." />;
+  }
+  if (loading) {
+    return <EmptyState title="Loading audit log…" hint="Fetching recent audited events." />;
+  }
+  if (error) {
+    return <div className="notice error">{error}</div>;
+  }
+  if (entries.length === 0) {
+    return (
+      <EmptyState
+        title="No matching events"
+        hint={filtered ? "Widen the time range or clear filters." : "Nothing was audited in this time range."}
+      />
+    );
+  }
+  return (
+    <div className="audit-layout">
+      <div className="audit-main">
+        <AuditTable entries={entries} selectedId={selected?.id ?? null} onSelect={onSelect} />
+        <div className="audit-foot">
+          <span>
+            Showing {entries.length}
+            {legacy ? " (filtered in the browser: this control plane predates server-side audit filters)" : ""}
+          </span>
+          {hasMore ? (
+            <button type="button" className="btn" onClick={onLoadOlder} disabled={olderLoading}>
+              {olderLoading ? "Loading…" : "Load older events"}
+            </button>
+          ) : null}
+        </div>
+        {olderError ? <div className="notice error">{olderError}</div> : null}
+      </div>
+      {selected ? <EventDetail entry={selected} onClose={() => onSelect(null)} /> : null}
+    </div>
+  );
+}
+
 type Older = { path: string; entries: AuditView[]; cursor: string; loading: boolean; error: string };
 
 export default function AuditPage() {
   const { user, token } = useAuth();
   const isAdmin = isPlatformAdmin(user?.role);
   const [tab, setTab] = useState<Tab>("log");
-  const [filters, setFiltersState] = useState<AuditQueryFilters>({ ...DEFAULT_AUDIT_FILTERS });
+  const [filters, setFilters] = useState<AuditQueryFilters>({ ...DEFAULT_AUDIT_FILTERS });
   // The time preset is anchored when the filters change, so the query
   // path does not move on every render.
   const [anchor, setAnchor] = useState(() => Date.now());
   const [selected, setSelected] = useState<AuditView | null>(null);
   const [older, setOlder] = useState<Older | null>(null);
 
-  const setFilters = (patch: Partial<AuditQueryFilters>) => {
-    setFiltersState((f) => ({ ...f, ...patch }));
+  const updateFilters = (patch: Partial<AuditQueryFilters>) => {
+    setFilters((f) => ({ ...f, ...patch }));
     setAnchor(Date.now());
     setSelected(null);
   };
@@ -463,59 +648,7 @@ export default function AuditPage() {
   }
 
   const needsSquad = !isAdmin && !filters.squadId;
-  const nameOf = (opts: Option[], id: string) => opts.find((o) => o.id === id)?.name ?? "Unknown";
-  const chips: { key: keyof AuditQueryFilters; label: string }[] = [];
-  if (filters.q.trim()) chips.push({ key: "q", label: `Search: ${filters.q.trim()}` });
-  if (filters.squadId && isAdmin) chips.push({ key: "squadId", label: `Squad: ${nameOf(squadOptions, filters.squadId)}` });
-  if (filters.agentId) chips.push({ key: "agentId", label: `Agent: ${nameOf(agentOptions, filters.agentId)}` });
-  if (filters.resourceId) chips.push({ key: "resourceId", label: `Resource: ${nameOf(resourceOptions, filters.resourceId)}` });
-  if (filters.decision) {
-    chips.push({ key: "decision", label: `Decision: ${DECISIONS.find((d) => d.id === filters.decision)?.label}` });
-  }
-  if (filters.range !== DEFAULT_AUDIT_FILTERS.range) {
-    chips.push({ key: "range", label: AUDIT_RANGES.find((r) => r.id === filters.range)?.label ?? "" });
-  }
-  const filtered = chips.length > 0;
-
-  function renderLog() {
-    if (needsSquad) {
-      return <EmptyState title="Pick a squad" hint="Squad audit history is scoped to squads you own." />;
-    }
-    if (audit.loading && !audit.data) {
-      return <EmptyState title="Loading audit log…" hint="Fetching recent audited events." />;
-    }
-    if (audit.error) {
-      return <div className="notice error">{audit.error}</div>;
-    }
-    if (entries.length === 0) {
-      return (
-        <EmptyState
-          title="No matching events"
-          hint={filtered ? "Widen the time range or clear filters." : "Nothing was audited in this time range."}
-        />
-      );
-    }
-    return (
-      <div className="audit-layout">
-        <div className="audit-main">
-          <AuditTable entries={entries} selectedId={selected?.id ?? null} onSelect={(entry) => setSelected(entry)} />
-          <div className="audit-foot">
-            <span>
-              Showing {entries.length}
-              {page.legacy ? " (filtered in the browser: this control plane predates server-side audit filters)" : ""}
-            </span>
-            {nextCursor ? (
-              <button type="button" className="btn" onClick={() => void loadOlder()} disabled={olderHere?.loading}>
-                {olderHere?.loading ? "Loading…" : "Load older events"}
-              </button>
-            ) : null}
-          </div>
-          {olderHere?.error ? <div className="notice error">{olderHere.error}</div> : null}
-        </div>
-        {selected ? <EventDetail entry={selected} onClose={() => setSelected(null)} /> : null}
-      </div>
-    );
-  }
+  const chips = auditFilterChips(filters, isAdmin, { squads: squadOptions, agents: agentOptions, resources: resourceOptions });
 
   return (
     <AuthGate>
@@ -533,53 +666,14 @@ export default function AuditPage() {
         <div className="audit-filters" role="search" aria-label="Audit filters">
           <div className="audit-filter-row">
             {tab === "log" ? (
-              <>
-                <label className="audit-search">
-                  <span className="sr-only">Search events</span>
-                  <SearchIcon />
-                  <input
-                    type="search"
-                    value={filters.q}
-                    placeholder="Search events, people, agents, resources"
-                    onChange={(e) => setFilters({ q: e.target.value })}
-                  />
-                </label>
-                <FilterSelect
-                  label="Squad"
-                  value={filters.squadId}
-                  options={squadOptions}
-                  anyLabel={isAdmin ? "Any" : "Select…"}
-                  onChange={(id) => setFilters({ squadId: id, agentId: "" })}
-                />
-                <FilterSelect
-                  label="Agent"
-                  value={filters.agentId}
-                  options={agentOptions}
-                  anyLabel="Any"
-                  onChange={(id) => setFilters({ agentId: id })}
-                />
-                <FilterSelect
-                  label="Resource"
-                  value={filters.resourceId}
-                  options={resourceOptions}
-                  anyLabel="Any"
-                  onChange={(id) => setFilters({ resourceId: id })}
-                />
-                <div className="segmented" role="radiogroup" aria-label="Decision">
-                  {DECISIONS.map((d) => (
-                    <button
-                      key={d.id || "all"}
-                      type="button"
-                      role="radio"
-                      aria-checked={filters.decision === d.id}
-                      className={filters.decision === d.id ? "segmented-btn active" : "segmented-btn"}
-                      onClick={() => setFilters({ decision: d.id })}
-                    >
-                      {d.label}
-                    </button>
-                  ))}
-                </div>
-              </>
+              <LogFilters
+                filters={filters}
+                isAdmin={isAdmin}
+                squads={squadOptions}
+                agents={agentOptions}
+                resources={resourceOptions}
+                onChange={updateFilters}
+              />
             ) : null}
             <div className="audit-range">
               <FilterSelect
@@ -587,41 +681,40 @@ export default function AuditPage() {
                 icon={<ClockIcon />}
                 value={filters.range}
                 options={AUDIT_RANGES.map((r) => ({ id: r.id, name: r.label }))}
-                onChange={(id) => setFilters({ range: id as AuditRange })}
+                onChange={(id) => updateFilters({ range: id as AuditRange })}
               />
             </div>
           </div>
           {tab === "log" && !needsSquad ? (
-            <div className="audit-summary">
-              <span>
-                {entries.length}
-                {nextCursor ? "+" : ""} {entries.length === 1 && !nextCursor ? "event" : "events"}
-              </span>
-              {chips.map((c) => (
-                <span key={c.key} className="filter-chip">
-                  {c.label}
-                  <button
-                    type="button"
-                    aria-label={`Remove ${c.label} filter`}
-                    onClick={() => setFilters({ [c.key]: DEFAULT_AUDIT_FILTERS[c.key] })}
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
-              {filtered ? (
-                <button type="button" className="link-button" onClick={() => setFilters({ ...DEFAULT_AUDIT_FILTERS, squadId: isAdmin ? "" : filters.squadId })}>
-                  Clear filters
-                </button>
-              ) : null}
-            </div>
+            <FilterSummary
+              count={entries.length}
+              more={Boolean(nextCursor)}
+              chips={chips}
+              onRemove={(key) => updateFilters({ [key]: DEFAULT_AUDIT_FILTERS[key] })}
+              onClear={() => updateFilters({ ...DEFAULT_AUDIT_FILTERS, squadId: isAdmin ? "" : filters.squadId })}
+            />
           ) : null}
         </div>
 
         {tab === "metering" ? (
           <ResourceMeteringPanel since={rangeSince(filters.range, anchor)} isAdmin={isAdmin} />
         ) : (
-          renderLog()
+          <AuditLog
+            needsSquad={needsSquad}
+            loading={audit.loading && !audit.data}
+            error={audit.error}
+            filtered={chips.length > 0}
+            legacy={page.legacy}
+            entries={entries}
+            selected={selected}
+            onSelect={setSelected}
+            hasMore={Boolean(nextCursor)}
+            olderLoading={olderHere?.loading ?? false}
+            olderError={olderHere?.error ?? ""}
+            onLoadOlder={() => {
+              void loadOlder();
+            }}
+          />
         )}
       </AppShell>
     </AuthGate>

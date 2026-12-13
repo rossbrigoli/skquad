@@ -20,6 +20,11 @@ export type AIModelWithUsage = AIModel & { used_by?: ModelBinding[] };
 
 export const AI_MODELS_USAGE_PATH = "/ai-models?include=usage";
 
+// isPositive: a real number above zero (false for 0, NaN and missing values).
+function isPositive(n: number | null | undefined): boolean {
+  return typeof n === "number" && n > 0;
+}
+
 // formatTokens renders a token count compactly: 8192 → "8K",
 // 200000 → "200K", 1048576 → "1M", 2000000 → "2M". 0 or less is "—".
 export function formatTokens(n: number): string {
@@ -173,7 +178,7 @@ export function buildLandscape(
   for (const m of active) {
     const output = rate(m, "output_per_1m");
     const name = m.display_name || m.model_name;
-    if (!(m.context_window > 0) || output === undefined) {
+    if (!isPositive(m.context_window) || output === undefined) {
       unplotted.push(name);
       continue;
     }

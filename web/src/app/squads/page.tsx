@@ -21,7 +21,7 @@ import { useApi } from "../../lib/useApi";
 import type { Squad } from "../../lib/api";
 import type { DashboardPayload, DashboardSquad } from "../../lib/dashboard";
 import { agentInitials, costCaption, monthToDateCost, seriesById, squadSummary } from "../../lib/directory";
-import { formatMoneyCents } from "../../lib/format";
+import { formatMoneyCents, orText } from "../../lib/format";
 import type { DashboardUsagePayload } from "../../lib/usage";
 
 export default function SquadsPage() {
@@ -100,7 +100,7 @@ export default function SquadsPage() {
 // the dashboard resolved for the owner.
 export function ownerNameFor(squad: Squad, dash: DashboardSquad | undefined, meId: string | undefined): string {
   if (meId && squad.owner_id === meId) return "you";
-  return dash?.owner_name || "another user";
+  return orText(dash?.owner_name, "another user");
 }
 
 export function SquadCard({
@@ -144,7 +144,8 @@ export function SquadCard({
           <span className="mono">{summary.agents}</span> {summary.agents === 1 ? "agent" : "agents"}
         </span>
         {summary.agents > 0 ? (
-          <span className="squad-card-dots" role="img" aria-label={summary.label} title={summary.label}>
+          <span className="squad-card-dots" title={summary.label}>
+            <span className="sr-only">{summary.label}</span>
             {summary.dots.map((bucket, i) => (
               // Dots are positional (sorted by bucket); index keys are stable.
               <span key={`${bucket}-${i}`} className={`squad-card-dot is-${bucket}`} />

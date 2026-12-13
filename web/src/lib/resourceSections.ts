@@ -3,6 +3,7 @@
 // one-line row summaries live here so they are testable without a DOM.
 
 import type { RegistryResource } from "./api";
+import { firstText } from "./format";
 import { gitCeilingSummary, type GitCeiling } from "./gitResources";
 import { restCeilingSummary, type RestCeiling } from "./restResources";
 import { sshCeilingSummary, type SshCeiling } from "./sshResources";
@@ -124,7 +125,7 @@ function host(url: unknown): string {
 // config, falling back to the registry endpoint.
 export function mcpUpstreamUrl(resource: RegistryResource): string {
   const o = asObject(resource.endpoint_config);
-  const url = typeof o.url === "string" ? o.url : typeof o.base_url === "string" ? o.base_url : "";
+  const url = [o.url, o.base_url].find((v): v is string => typeof v === "string") ?? "";
   if (url.trim() !== "") return url;
   return resource.endpoint ?? "—";
 }
@@ -157,7 +158,7 @@ export function resourceSummary(key: string, r: RegistryResource): string {
     case "mcp":
       return mcpUpstreamUrl(r);
     default:
-      return r.description || r.endpoint || "";
+      return firstText(r.description, r.endpoint);
   }
 }
 
@@ -219,10 +220,10 @@ export function detailValue(key: string, r: RegistryResource): string {
   const ceiling = asObject(r.policy_ceiling);
   switch (key) {
     case "apis":
-      return host(cfg.base_url) || r.endpoint || "—";
+      return firstText(host(cfg.base_url), r.endpoint, "—");
     case "git": {
       const repos = list(ceiling.repos_allow);
-      return repos.length > 0 ? repos.join(", ") : host(cfg.base_url) || "—";
+      return repos.length > 0 ? repos.join(", ") : firstText(host(cfg.base_url), "—");
     }
     case "ssh": {
       const hosts = list(ceiling.hosts_allow);
@@ -231,7 +232,7 @@ export function detailValue(key: string, r: RegistryResource): string {
     case "mcp":
       return mcpUpstreamUrl(r);
     default:
-      return r.description || r.endpoint || "—";
+      return firstText(r.description, r.endpoint, "—");
   }
 }
 

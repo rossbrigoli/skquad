@@ -11,6 +11,7 @@ import { useState } from "react";
 import { ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useApi } from "../lib/useApi";
+import { orText } from "../lib/format";
 import {
   deleteScheduledJob,
   jobStatus,
@@ -59,7 +60,7 @@ function JobRow({
     <div className={`inbox-row inbox-${status === "active" ? "pending" : "dead"}`}>
       <div className="inbox-main">
         <div className="inbox-subject">
-          <span className="inbox-type">{job.title || "scheduled task"}</span>
+          <span className="inbox-type">{orText(job.title, "scheduled task")}</span>
           <span className="inbox-from">{scheduleLabel(job)}</span>
           <span className="inbox-id mono">{shortId(job.id)}</span>
         </div>
@@ -108,7 +109,7 @@ export function AgentScheduledJobsPanel({ agentId }: { readonly agentId: string 
     setNote("");
     try {
       await fn();
-      setNote(`${doneLabel} ${job.title || shortId(job.id)}.`);
+      setNote(`${doneLabel} ${orText(job.title, shortId(job.id))}.`);
       jobs.refresh();
     } catch (err) {
       setNote(errNote(err, errVerb));
@@ -160,7 +161,7 @@ export function AgentScheduledJobsPanel({ agentId }: { readonly agentId: string 
       {pendingDelete ? (
         <ConfirmDialog
           title="Delete routine"
-          body={`Delete "${pendingDelete.title || shortId(pendingDelete.id)}"? The routine will stop running and cannot be recovered.`}
+          body={`Delete "${orText(pendingDelete.title, shortId(pendingDelete.id))}"? The routine will stop running and cannot be recovered.`}
           confirmLabel="Delete"
           onClose={() => setPendingDelete(null)}
           onConfirm={() => {

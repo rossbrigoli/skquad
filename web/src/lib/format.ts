@@ -3,6 +3,23 @@
 
 import type { Message, MeteringSummary, Task } from "./api";
 
+// orText: the value when it holds text, else the fallback. Unlike `??`, an
+// empty string also falls back: the API sends "" for unset text fields.
+export function orText<T>(value: string | null | undefined, fallback: T): string | T {
+  if (value) return value;
+  return fallback;
+}
+
+// plural: "1 item", "3 items".
+export function plural(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+// firstText: the first value that holds text, else "".
+export function firstText(...values: readonly (string | null | undefined)[]): string {
+  return values.find((v) => Boolean(v)) ?? "";
+}
+
 export function formatCost(summary: MeteringSummary | null): string {
   if (!summary) {
     return "-";

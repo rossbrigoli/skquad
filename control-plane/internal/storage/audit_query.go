@@ -76,54 +76,86 @@ func auditMetaString(raw json.RawMessage, key string) string {
 
 // matchesAuditQuery is the in-memory form of the Postgres WHERE clause.
 func matchesAuditQuery(e *domain.AuditEntry, q AuditQuery) bool {
+	return matchesAuditIDs(e, q) &&
+		inAuditWindow(e, q) &&
+		matchesAuditText(e, q) &&
+		beforeAuditCursor(e, q.Before)
+}
+
+// matchesAuditIDs applies the squad, resource, agent and task filters.
+func matchesAuditIDs(e *domain.AuditEntry, q AuditQuery) bool {
 	if q.SquadID != "" && e.SquadID != q.SquadID {
 		return false
-	}
-	if q.AgentID != "" {
-		by := e.ActorID == q.AgentID
-		about := e.ResourceType == "agent" && e.ResourceID == q.AgentID
-		onBehalf := auditMetaString(e.Metadata, "agent_id") == q.AgentID || auditMetaString(e.Metadata, "agent") == q.AgentID
-		if !by && !about && !onBehalf {
-			return false
-		}
 	}
 	if q.ResourceID != "" && e.ResourceID != q.ResourceID {
 		return false
 	}
-	if q.TaskID != "" {
-		if !(e.ResourceType == "task" && e.ResourceID == q.TaskID) && auditMetaString(e.Metadata, "task_id") != q.TaskID {
-			return false
-		}
+	if q.AgentID != "" && !auditInvolvesAgent(e, q.AgentID) {
+		return false
 	}
+	return q.TaskID == "" || auditInvolvesTask(e, q.TaskID)
+}
+
+// auditInvolvesAgent: the row is by the agent, about it, or recorded on
+// its behalf.
+func auditInvolvesAgent(e *domain.AuditEntry, agentID string) bool {
+	return e.ActorID == agentID ||
+		(e.ResourceType == "agent" && e.ResourceID == agentID) ||
+		auditMetaString(e.Metadata, "agent_id") == agentID ||
+		auditMetaString(e.Metadata, "agent") == agentID
+}
+
+// auditInvolvesTask: the task row itself, or metadata task_id.
+func auditInvolvesTask(e *domain.AuditEntry, taskID string) bool {
+	return (e.ResourceType == "task" && e.ResourceID == taskID) ||
+		auditMetaString(e.Metadata, "task_id") == taskID
+}
+
+// inAuditWindow: Since <= timestamp < Until (a zero bound is open).
+func inAuditWindow(e *domain.AuditEntry, q AuditQuery) bool {
 	if !q.Since.IsZero() && e.Timestamp.Before(q.Since) {
 		return false
 	}
-	if !q.Until.IsZero() && !e.Timestamp.Before(q.Until) {
+	return q.Until.IsZero() || e.Timestamp.Before(q.Until)
+}
+
+// matchesAuditText: a case-insensitive substring of the action, resource
+// type or metadata, or one of MatchIDs as actor, resource or metadata
+// agent_id.
+func matchesAuditText(e *domain.AuditEntry, q AuditQuery) bool {
+	text := strings.ToLower(strings.TrimSpace(q.Text))
+	if text == "" {
+		return true
+	}
+	if strings.Contains(strings.ToLower(e.Action), text) ||
+		strings.Contains(strings.ToLower(e.ResourceType), text) ||
+		strings.Contains(strings.ToLower(string(e.Metadata)), text) {
+		return true
+	}
+	return auditMatchesIDs(e, q.MatchIDs)
+}
+
+func auditMatchesIDs(e *domain.AuditEntry, ids []string) bool {
+	if slices.Contains(ids, e.ActorID) {
+		return true
+	}
+	if e.ResourceID != "" && slices.Contains(ids, e.ResourceID) {
+		return true
+	}
+	metaAgent := auditMetaString(e.Metadata, "agent_id")
+	return metaAgent != "" && slices.Contains(ids, metaAgent)
+}
+
+// beforeAuditCursor: strictly older than the cursor in (timestamp DESC,
+// id DESC) order.
+func beforeAuditCursor(e *domain.AuditEntry, c *AuditCursor) bool {
+	if c == nil {
+		return true
+	}
+	if e.Timestamp.After(c.Timestamp) {
 		return false
 	}
-	if text := strings.ToLower(strings.TrimSpace(q.Text)); text != "" {
-		hit := strings.Contains(strings.ToLower(e.Action), text) ||
-			strings.Contains(strings.ToLower(e.ResourceType), text) ||
-			strings.Contains(strings.ToLower(string(e.Metadata)), text)
-		if !hit {
-			metaAgent := auditMetaString(e.Metadata, "agent_id")
-			hit = slices.Contains(q.MatchIDs, e.ActorID) ||
-				(e.ResourceID != "" && slices.Contains(q.MatchIDs, e.ResourceID)) ||
-				(metaAgent != "" && slices.Contains(q.MatchIDs, metaAgent))
-		}
-		if !hit {
-			return false
-		}
-	}
-	if q.Before != nil {
-		if e.Timestamp.After(q.Before.Timestamp) {
-			return false
-		}
-		if e.Timestamp.Equal(q.Before.Timestamp) && e.ID >= q.Before.ID {
-			return false
-		}
-	}
-	return true
+	return !e.Timestamp.Equal(c.Timestamp) || e.ID < c.ID
 }
 
 // QueryAudit implements AuditStore for the memory store.

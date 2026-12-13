@@ -35,6 +35,7 @@ import {
   type ResourceSection,
 } from "../../../lib/resourceSections";
 import { builtinToolItems, mergeToolItems, registryToolItem, toolTileHref, type ToolItem } from "../../../lib/toolsPage";
+import { orText } from "../../../lib/format";
 import { useApi } from "../../../lib/useApi";
 
 // How many tools show before "Show all".
@@ -48,6 +49,12 @@ type ToolRow = ToolItem & { granted?: number };
 
 function StatusCell({ status }: { readonly status: string }) {
   return <span className={`status-dot status-${status === "active" ? "on" : "off"}`}>{statusLabel(status)}</span>;
+}
+
+// MCP rows show how many enumerated tools still await review.
+function PendingToolsCell({ pending }: { readonly pending: number }) {
+  if (pending > 0) return <span className="tag tag-attention">{pending} to review</span>;
+  return <span className="muted">None</span>;
 }
 
 function SectionHead({
@@ -209,19 +216,11 @@ function RegistrySection({
                       r.name
                     )}
                   </th>
-                  <td className="resource-detail mono" title={resourceSummary(section.key, r) || undefined}>
+                  <td className="resource-detail mono" title={orText(resourceSummary(section.key, r), undefined)}>
                     {detailValue(section.key, r)}
                   </td>
                   <td>
-                    {isMcp ? (
-                      pending > 0 ? (
-                        <span className="tag tag-attention">{pending} to review</span>
-                      ) : (
-                        <span className="muted">None</span>
-                      )
-                    ) : (
-                      grantedLabel(r.granted_agents)
-                    )}
+                    {isMcp ? <PendingToolsCell pending={pending} /> : grantedLabel(r.granted_agents)}
                   </td>
                   {showBilling ? <td className="muted">{billingLabel(r)}</td> : null}
                   <td>
@@ -386,7 +385,7 @@ export default function ResourcesPage() {
               return (
                 <a key={s.id} href={`#${s.id}`}>
                   <span>{s.label}</span>
-                  <span className="nav-count">{n === null ? "…" : n}</span>
+                  <span className="nav-count">{n ?? "…"}</span>
                 </a>
               );
             })}
