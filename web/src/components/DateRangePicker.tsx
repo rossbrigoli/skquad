@@ -75,7 +75,7 @@ export function DateRangePicker({
         </span>
       </button>
       {open ? (
-        <div id={popoverId} className="range-picker-popover" role="dialog" aria-label={label}>
+        <dialog open id={popoverId} className="range-picker-popover" aria-label={label}>
           <div className="range-picker-presets">
             {COST_RANGE_PRESETS.map((p) => (
               <button
@@ -112,7 +112,7 @@ export function DateRangePicker({
               {valid ? null : <span className="field-error">Pick a start on or before the end.</span>}
             </div>
           ) : null}
-        </div>
+        </dialog>
       ) : null}
     </div>
   );

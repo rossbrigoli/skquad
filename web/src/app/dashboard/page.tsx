@@ -322,11 +322,12 @@ function CostTile({
   const to = shown?.to ?? range.to;
   // The limit is monthly, so the bar shows only for "This month".
   const limit = range.preset === "this-month" ? platformBudget?.platform_monthly_limit_usd : null;
+  const scope = isAdmin ? "whole platform" : "your squads";
   return (
     <MetricTile
       label="Cost"
       value={shown ? formatMoneyCents(shown.cost, currency) : "—"}
-      sub={limit ? undefined : isAdmin ? "whole platform" : "your squads"}
+      sub={limit ? undefined : scope}
       action={from && to ? <span className="metric-aside">{formatCostRangeShort(from, to)}</span> : undefined}
     >
       {limit && platformBudget ? <PlatformLimitBar spent={platformBudget.platform_mtd_cost} limit={limit} /> : null}

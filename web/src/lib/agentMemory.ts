@@ -112,11 +112,21 @@ export function validateImportBatch(items: MemoryImportItem[]): string {
   return "";
 }
 
+// trimDashes drops leading and trailing "-" in one linear pass (a
+// /(-+$)/ regex backtracks quadratically on long runs of dashes).
+function trimDashes(s: string): string {
+  let start = 0;
+  let end = s.length;
+  while (start < end && s[start] === "-") start += 1;
+  while (end > start && s[end - 1] === "-") end -= 1;
+  return s.slice(start, end);
+}
+
 // makeBatchId builds a retry-stable batch id: the same seed within one
 // panel session yields the same id, so re-sending a failed import is
 // idempotent server-side (rows key on agent+batch+content hash).
 export function makeBatchId(seed: string): string {
-  const clean = seed.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/(^-+)|(-+$)/g, "");
+  const clean = trimDashes(seed.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-"));
   return clean === "" ? `memory-${Date.now()}` : `memory-${clean}`;
 }
 

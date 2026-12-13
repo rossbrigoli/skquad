@@ -2784,3 +2784,39 @@ D
 - **Effect on working pushes:** none expected. Real git bodies (normal, delete, tag, push options, gzip, shallow, SHA-256) all parse and forward byte-identical. The runtime never clones shallow.
 - **Tests:** new pushgate cases (shallow, push-cert, SHA-256, encodings, ten unreadable bodies including the `0003` panic, flush-only probe). Existing tests now use the real wire order (commands, flush, raw pack). tool-gateway `go vet` and `go test ./...` pass.
 - **Docs:** tool-gateway.md (push-ref policy).
+
+## 2026-12-14 08:29 ACDT — S-422 Sonar: findings left after S-416, and the security hotspots (Claude Code)
+
+- **Objective:** clear the 24 open issues on the main analysis (667d00b) and review the 9 unreviewed security hotspots.
+- **Issues fixed in code (22):**
+  - web, from S-416:
+    - two components under the complexity limit: ChatMessageRow (new ChatMessageHead) and the squad settings page (new BoardPolicyPanel);
+    - nested ternaries and a nested template literal removed;
+    - `||` replaced with `orText`;
+    - duplicate CSS selectors merged (nothing in between overrides them);
+    - an unused import removed;
+    - ambiguous JSX spacing fixed by wrapping the text in a span (renders the same).
+  - web ARIA roles replaced with native elements:
+    - the task row is an `<article>` with the same name;
+    - the task divider is read from its visible text;
+    - the Browser pill's state is in `sr-only` text;
+    - the chart toggles are a `<fieldset>`;
+    - the date-range popover is a native `<dialog open>`, with UA margin, inset and colour reset as in `.notif-popover`.
+  - operator: one constant for the workspace-exec RBAC name (S1192, from S-415).
+  - browser-service: the blank pinned agent id is spelled out instead of `||`.
+- **Hotspots fixed in code:**
+  - reaper.ts reads `Name:` with a line scan instead of `\s+(.*)`;
+  - makeBatchId trims dashes in one linear pass instead of `/(-+$)/`, with a test on a 100k-dash input;
+  - k8s-mcp and terminal-service Dockerfiles copy only `cmd` and `internal`, not `.`;
+  - browser-service runs `npm ci --ignore-scripts` (the lockfile has no install scripts).
+- **Hotspots to mark in Sonar:**
+  - server.ts:401 IPv6 regex: Safe, the input is already validated by net.isIPv6 (at most 45 characters).
+  - netguard.go 100.64.0.0/10: Safe, an RFC 6598 range in the SSRF denylist.
+  - tool-gateway SKQUAD_CP_INTERNAL_URL over http: Acknowledged. ADR-0021 rejected mTLS, the bearer is an audience-bound short-lived projected token, and mTLS is an open point in the threat model §7.
+- **Still open:** S6868 on the operator ClusterRole, which S-415 PR B removes after Sherlock's live check. S6868 on the workspace-exec ClusterRole is accepted with the agreed reason.
+- **Commands:**
+  - web: `tsc` is clean; vitest passes 2047.
+  - browser-service: `tsc` is clean; `npm test` passes 103.
+  - operator: `go vet` and `go test` pass.
+  - eslint-plugin-sonarjs (recommended rules) is clean on the changed files.
+  - `podman build` succeeds for k8s-mcp, terminal-service and browser-service, and the binaries start.
