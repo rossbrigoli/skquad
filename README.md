@@ -123,9 +123,21 @@ minikube) plus Helm. You need:
 ```bash
 git clone https://github.com/rossbrigoli/skquad && cd skquad
 
-# One-time: the shared gateway<->CP internal token. The chart requires it
-# (the render fails without it); keep this file and reuse it on upgrades.
-printf 'toolGateway:\n  internalToken: "%s"\n' "$(openssl rand -hex 32)" > skquad-local-values.yaml
+# One-time: the values the chart requires (the render fails without them);
+# keep this file and reuse it on upgrades.
+#  - the shared gateway<->CP internal token;
+#  - the auth mode. dev means no login: every caller is a platform admin.
+#    It needs the explicit acknowledgement, and allowRemote so the web app
+#    can reach the API from its own pod. Development only.
+cat > skquad-local-values.yaml <<EOF
+toolGateway:
+  internalToken: "$(openssl rand -hex 32)"
+apiServer:
+  authMode: dev
+  devAuth:
+    acknowledgeInsecure: true
+    allowRemote: true
+EOF
 
 helm upgrade --install skquad charts/skquad \
   --namespace skquad-system --create-namespace \
@@ -134,7 +146,7 @@ helm upgrade --install skquad charts/skquad \
 kubectl -n skquad-system rollout status deployment/skquad-api-server
 ```
 
-Open the UI (dev mode — no login required yet):
+Open the UI (dev mode, no login):
 
 ```bash
 kubectl -n skquad-system port-forward service/skquad-web 3000:80
@@ -145,11 +157,15 @@ From there: add an AI provider (Settings → AI Providers), create a squad
 and an agent, file a task, and watch the operator wake the agent pod.
 
 > [!WARNING]
-> The default install is development-grade: no human authentication
-> (`authMode: dev`), a bundled Postgres with a known password, and a dev
-> LiteLLM master key. Before exposing skquad anywhere, configure OIDC,
-> externally managed secrets, your own database credentials, and TLS
-> ingress.
+> This install is development-grade: no human authentication
+> (`authMode: dev` with remote callers allowed), a bundled Postgres with a
+> known password, and a dev LiteLLM master key. With remote callers allowed,
+> any pod that reaches the API, agent pods included, is a platform admin, so
+> do not run untrusted agents or prompts on it. Before exposing skquad
+> anywhere, configure OIDC (`apiServer.authMode: oidc`), externally managed
+> secrets, your own database credentials, and TLS ingress. The chart has no
+> default auth mode; see
+> [Authentication mode](charts/skquad/README.md#authentication-mode).
 
 For production-grade installs and per-flavor guides (**k3s, kubeadm,
 EKS, AKS, OpenShift**) — storage classes, ingress/TLS, OIDC, GPU, CIDR
@@ -162,7 +178,8 @@ The repository currently implements:
 
 - squad, agent, board, task, access-grant, resource-registry, permission,
   messaging, audit, and metering-read APIs;
-- development authentication, OIDC token validation with IdP group →
+- explicit opt-in development authentication (loopback-only unless allowed;
+  refuses requests that present agent credentials), OIDC token validation with IdP group →
   `platform_admin` binding (`apiServer.oidc.adminGroups`), a LAN/Tailscale-only
   break-glass admin login, and separate agent-service credentials;
 - PostgreSQL persistence with a process-local in-memory option for API
@@ -211,12 +228,21 @@ steps.
 - access to the container images configured in
   [`charts/skquad/values.yaml`](charts/skquad/values.yaml).
 
-Install the default development stack:
+Install the development stack:
 
 ```bash
-# One-time: the shared gateway<->CP internal token. The chart requires it
-# (the render fails without it); keep this file and reuse it on upgrades.
-printf 'toolGateway:\n  internalToken: "%s"\n' "$(openssl rand -hex 32)" > skquad-local-values.yaml
+# One-time: the gateway<->CP internal token and an explicit dev auth mode
+# (no login; every caller is a platform admin). The chart requires both;
+# keep this file and reuse it on upgrades.
+cat > skquad-local-values.yaml <<EOF
+toolGateway:
+  internalToken: "$(openssl rand -hex 32)"
+apiServer:
+  authMode: dev
+  devAuth:
+    acknowledgeInsecure: true
+    allowRemote: true
+EOF
 
 helm upgrade --install skquad charts/skquad \
   --namespace skquad-system \
@@ -234,8 +260,8 @@ kubectl --namespace skquad-system port-forward service/skquad-api-server 8080:80
 curl --fail http://127.0.0.1:8080/healthz
 ```
 
-The default installation is suitable only for development. It enables a fixed
-development admin identity, deploys an in-cluster PostgreSQL instance with a
+This installation is suitable only for development. It enables a fixed
+development admin identity for every caller, deploys an in-cluster PostgreSQL instance with a
 development password, creates a development LiteLLM master key, and does not
 enable ingress.
 
@@ -256,11 +282,13 @@ Run the API without Kubernetes or PostgreSQL:
 ```bash
 cd control-plane
 go test ./...
-SKQUAD_ADDR=127.0.0.1:8080 go run ./cmd/api
+SKQUAD_AUTH_MODE=dev SKQUAD_ADDR=127.0.0.1:8080 go run ./cmd/api
 ```
 
 This starts the API in development-auth mode with process-local storage; all
-data is lost when the process exits. Set `SKQUAD_DATABASE_URL` for PostgreSQL,
+data is lost when the process exits. `SKQUAD_AUTH_MODE` has no default: without
+it the API refuses to start. Dev mode serves only loopback callers, so call it
+on `127.0.0.1`. Set `SKQUAD_DATABASE_URL` for PostgreSQL,
 or see the [control-plane guide](control-plane/README.md) for OIDC, Kubernetes,
 runtime, and gateway configuration.
 
@@ -271,8 +299,9 @@ Run the main repository checks:
 (cd operator && go vet ./... && go test ./...)
 (cd agent-runtime && python -m pip install -e . && python -m unittest discover -s tests)
 (cd web && npm ci && npm run build)
-helm lint charts/skquad --set toolGateway.internalToken=dummy
-helm template skquad charts/skquad --namespace skquad-system --include-crds --set toolGateway.internalToken=dummy >/dev/null
+helm lint charts/skquad --set toolGateway.internalToken=dummy --set apiServer.authMode=oidc
+helm template skquad charts/skquad --namespace skquad-system --include-crds --set toolGateway.internalToken=dummy --set apiServer.authMode=oidc >/dev/null
+bash scripts/check_auth_mode_template.sh
 python3 -m unittest discover -s tests/integration
 ```
 

@@ -50,7 +50,7 @@ python3 -c 'import yaml' 2>/dev/null || { echo "python3 with PyYAML required" >&
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
-BASE=(--set toolGateway.internalToken=x)
+BASE=(--set toolGateway.internalToken=x --set apiServer.authMode=oidc)
 BS=("${BASE[@]}" --set browserService.enabled=true --set browserService.internalToken=x)
 PA=("${BS[@]}" --set browserService.perAgent.enabled=true --set browserService.perAgent.tokenKeySecret.name=skquad-browser-k)
 

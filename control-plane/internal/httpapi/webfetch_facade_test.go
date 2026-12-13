@@ -150,6 +150,7 @@ func TestWebFetchFacadeEmptyURLMeansLegacy(t *testing.T) {
 
 func TestConfigGatewayDefaults(t *testing.T) {
 	t.Setenv("SKQUAD_ADDR", ":0")
+	t.Setenv("SKQUAD_AUTH_MODE", "dev") // required since S-361
 	cfg, err := config.Load()
 	require.NoError(t, err)
 	require.True(t, cfg.WebFetchViaGateway, "gateway path must be the default")

@@ -21,8 +21,8 @@ number) and stamps it on every component image plus `SKQUAD_VERSION` /
 The lab deployment is managed from `/home/ross/projects/k3s-cluster` through
 the ArgoCD Application `apps/app-skquad.yaml`. It tracks this repository's
 `charts/skquad` path on `main`, deploys into `skquad-system`, pins the promoted
-GHCR `sha-<short-sha>` image set, and keeps ingress disabled while the chart
-still defaults to development authentication.
+GHCR `sha-<short-sha>` image set, and sets `apiServer.authMode: oidc`
+explicitly (the chart has no default auth mode since S-361).
 
 Agent-side verification that a promotion actually landed is CD-tool-agnostic —
 see [deploy verification](deploy-verification.md) and `scripts/deploycheck.sh`
@@ -47,7 +47,7 @@ see [deploy verification](deploy-verification.md) and `scripts/deploycheck.sh`
 | Agent runtime | installs the Python package, runs the tests with coverage (gate 80%), and compiles runtime/test modules |
 | LLM gateway | validates Python project metadata/config, builds the gateway image, imports the Skquad LiteLLM callback inside the image, checks generated Prisma client artifacts against Postgres, and smoke-tests LiteLLM readiness against Postgres |
 | Integration smoke | representative cross-component API, outbox, operator, runtime and Helm contract checks from `tests/integration` |
-| Helm chart | `helm lint`, default chart render, provider-configured gateway and IngressRoute renders (all with a dummy `toolGateway.internalToken`), and a check that the render fails without that token |
+| Helm chart | `helm lint`, the fence canary, per-agent browser and auth mode chart-shape checks (`scripts/check_*_template.sh`), default (`authMode=oidc`) and acknowledged dev-auth renders, provider-configured gateway and IngressRoute renders (all with a dummy `toolGateway.internalToken` and an explicit `apiServer.authMode`), and a check that the render fails without that token. The auth mode check (S-361) proves the render fails without `apiServer.authMode` and for `dev` without `apiServer.devAuth.acknowledgeInsecure` |
 | Web | deterministic `npm ci`, tests with coverage, and `next build` |
 | Security — SonarQube | SonarQube analysis of every component (Go, Python, TypeScript, chart) with Go coverage from each Go job, and a Critical/High severity gate that **fails the job** (self-hosted runner; skipped for Dependabot) |
 | Security — SCA | `govulncheck` (control-plane, operator, shared, tool-gateway, browser-proxy, terminal-service), `pip-audit` (agent-runtime, llm-gateway) and `npm audit` (web, high and above) on the self-hosted runner |

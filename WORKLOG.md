@@ -2171,3 +2171,27 @@
   - The tests assert the recorded FAIL detail, not just the exit code, and reject malformed fixtures (a bash `${3:-…}` default with `}` in JSON had silently emptied a fixture).
   - 21/21 pass. Removing the Secret-volume filter fails 5.
   - Finding 1 (the operator sets the env var even when it doesn't create the mount) becomes a separate card. The CI job name is left as is, because required checks match on job names.
+
+## 2026-12-13 20:45 ACDT — S-361: auth mode fails closed; dev auth is explicit, local-only by default, never for agents (Claude Code)
+
+- **Objective:** Phase 0 item 0.4. The chart default `authMode: dev` made every unauthenticated caller a platform admin, agents included.
+- **Chart:**
+  - `apiServer.authMode` has no default; the render fails unless it is `oidc` or `dev`.
+  - `dev` also needs `apiServer.devAuth.acknowledgeInsecure: true`.
+  - `apiServer.devAuth.allowRemote` sets `SKQUAD_DEV_AUTH_ALLOW_REMOTE`, in dev mode only.
+  - The chart still always sets `SKQUAD_AUTH_MODE`, so an old image with the new chart is fine. The k3s test cluster sets oidc explicitly and renders unchanged.
+- **Control plane:**
+  - `SKQUAD_AUTH_MODE` has no default; unset or invalid means the process refuses to start.
+  - Dev auth serves only loopback peers unless allow-remote is on (forwarding headers are never read).
+  - Requests carrying `X-Skquad-Agent-ID`, or a bearer whose hash belongs to an agent, get 401 `agent_credentials_not_accepted` whatever the flag says. A lookup error gives 503.
+  - Break-glass stays first. `embed-backfill` uses `LoadWithoutAuth` so the upgrade Job doesn't crash.
+- **Known gap (documented):** with allowRemote, a pod that sends no credentials still gets the dev admin until the api-server ingress NetworkPolicy lands (ADR-0021 N+1). Dev mode is acknowledged insecure.
+- **Checks:**
+  - control-plane: go vet; go test ./... with Postgres; coverage 76.96% (floor 62).
+  - 11 Go mutations caught, plus the bearer-hash mutations.
+  - helm lint plus all template checks, including the new check_auth_mode_template.sh (18 assertions).
+  - Integration smoke tests pass.
+  - Workflow: implement, adversarial review (2 findings, both fixed), fix.
+- **Next:** CI, Sherlock's review. Deploy: api-server; no k3s values change needed. Follow-ups:
+  - the runtime's sessions_history calls a human route with agent credentials (401 under both modes; needs an agent-scoped endpoint);
+  - an optional render check that oidc issuer and audience are set.

@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# check_auth_mode_template.sh — S-361 (SEC-0.4) chart-shape assertions for
+# apiServer.authMode, which has no default and fails closed.
+#
+# Renders the chart with `helm template` and asserts:
+#
+#   1. the render FAILS, with a clear message, when apiServer.authMode is
+#      unset, empty, or anything but "oidc"/"dev";
+#   2. authMode=dev FAILS without apiServer.devAuth.acknowledgeInsecure=true,
+#      and the message says dev mode makes callers platform admin;
+#   3. authMode=oidc renders SKQUAD_AUTH_MODE=oidc plus the OIDC env, and no
+#      SKQUAD_DEV_AUTH_ALLOW_REMOTE (even if devAuth.allowRemote is true);
+#   4. acknowledged dev renders SKQUAD_AUTH_MODE=dev and no
+#      SKQUAD_DEV_AUTH_ALLOW_REMOTE; with devAuth.allowRemote=true it renders
+#      SKQUAD_DEV_AUTH_ALLOW_REMOTE=true;
+#   5. every successful render sets SKQUAD_AUTH_MODE exactly once. Older
+#      api-server images still default to dev when it is missing, so the
+#      chart must always set it (chart/image skew).
+#
+# Needs helm. Exit 0 = all assertions pass.
+
+set -u -o pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CHART="${CHART:-$DIR/../charts/skquad}"
+NS=skquad-system
+FAILS=0
+
+say() { printf '%-72s %s\n' "$1" "$2"; }
+
+command -v helm >/dev/null 2>&1 || { echo "helm not installed" >&2; exit 2; }
+
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+
+# Every render needs the gateway internal token (S-359).
+BASE=(--set toolGateway.internalToken=x)
+DEV_ACK=(--set apiServer.authMode=dev --set apiServer.devAuth.acknowledgeInsecure=true)
+
+render() { # render <out> [helm args...]: api-server Deployment only
+  local out="$1"; shift
+  helm template skquad "$CHART" --namespace "$NS" "${BASE[@]}" "$@" \
+    --show-only templates/api-server-deployment.yaml > "$out" \
+    || { echo "helm template $* failed" >&2; exit 2; }
+}
+
+render_fails() { # render_fails <label> <expected-message> [helm args...]
+  local label="$1" want="$2"; shift 2
+  local out
+  if out="$(helm template skquad "$CHART" --namespace "$NS" "${BASE[@]}" "$@" 2>&1)"; then
+    say "$label" "FAIL (render succeeded)"; FAILS=$((FAILS+1))
+  elif grep -qF -- "$want" <<<"$out"; then
+    say "$label" PASS
+  else
+    say "$label" "FAIL (render failed without the expected message)"; FAILS=$((FAILS+1))
+  fi
+}
+
+# env_values <file> <NAME>: the value of every `- name: NAME` env entry.
+env_values() {
+  awk -v want="$2" '
+    $1 == "-" && $2 == "name:" { name = $3; next }
+    name == want && $1 == "value:" { v = $2; gsub(/"/, "", v); print v; name = "" ; next }
+    { name = "" }' "$1"
+}
+
+expect_env() { # expect_env <label> <file> <NAME> <value|ABSENT>
+  local label="$1" file="$2" name="$3" want="$4" got
+  got="$(env_values "$file" "$name" | paste -sd, -)"
+  if [[ "$want" == ABSENT && -z "$got" ]] || [[ "$got" == "$want" ]]; then
+    say "$label" PASS
+  else
+    say "$label" "FAIL ($name: got '${got:-<absent>}', want '$want')"; FAILS=$((FAILS+1))
+  fi
+}
+
+# --- 1. no usable default --------------------------------------------------
+REQUIRED="apiServer.authMode is required"
+render_fails "unset authMode fails"                         "$REQUIRED"
+render_fails "empty authMode fails"                         "$REQUIRED" --set apiServer.authMode=
+render_fails "unknown authMode fails"                       'apiServer.authMode "magic" is not supported' --set apiServer.authMode=magic
+render_fails "authMode is case-sensitive"                   'apiServer.authMode "DEV" is not supported' --set apiServer.authMode=DEV
+# (helm lint is not asserted: lint mode reports a template `fail` as INFO
+# and still passes.)
+
+# --- 2. dev needs the acknowledgement --------------------------------------
+PLATFORM_ADMIN="apiServer.authMode=dev makes every caller of the API a platform admin"
+render_fails "dev without acknowledgement fails"            "$PLATFORM_ADMIN" --set apiServer.authMode=dev
+render_fails "dev with acknowledgeInsecure=false fails"     "$PLATFORM_ADMIN" --set apiServer.authMode=dev --set apiServer.devAuth.acknowledgeInsecure=false
+render_fails "dev with allowRemote but no acknowledgement fails" "$PLATFORM_ADMIN" --set apiServer.authMode=dev --set apiServer.devAuth.allowRemote=true
+render_fails "dev with devAuth removed fails"               "$PLATFORM_ADMIN" --set apiServer.authMode=dev --set apiServer.devAuth=null
+
+# --- 3. oidc ---------------------------------------------------------------
+render "$TMP/oidc.yaml" --set apiServer.authMode=oidc --set apiServer.oidc.issuer=https://idp.example.test --set apiServer.oidc.audience=skquad
+expect_env "oidc: SKQUAD_AUTH_MODE=oidc (set once)"           "$TMP/oidc.yaml" SKQUAD_AUTH_MODE oidc
+expect_env "oidc: SKQUAD_OIDC_ISSUER rendered"                "$TMP/oidc.yaml" SKQUAD_OIDC_ISSUER https://idp.example.test
+expect_env "oidc: no SKQUAD_DEV_AUTH_ALLOW_REMOTE"            "$TMP/oidc.yaml" SKQUAD_DEV_AUTH_ALLOW_REMOTE ABSENT
+render "$TMP/oidc-remote.yaml" --set apiServer.authMode=oidc --set apiServer.devAuth.allowRemote=true
+expect_env "oidc + devAuth.allowRemote: allow-remote not rendered" "$TMP/oidc-remote.yaml" SKQUAD_DEV_AUTH_ALLOW_REMOTE ABSENT
+
+# --- 4. acknowledged dev ---------------------------------------------------
+render "$TMP/dev.yaml" "${DEV_ACK[@]}"
+expect_env "dev: SKQUAD_AUTH_MODE=dev (set once)"             "$TMP/dev.yaml" SKQUAD_AUTH_MODE dev
+expect_env "dev: loopback only (no allow-remote env)"         "$TMP/dev.yaml" SKQUAD_DEV_AUTH_ALLOW_REMOTE ABSENT
+expect_env "dev: no OIDC env"                                 "$TMP/dev.yaml" SKQUAD_OIDC_ISSUER ABSENT
+render "$TMP/dev-remote.yaml" "${DEV_ACK[@]}" --set apiServer.devAuth.allowRemote=true
+expect_env "dev + allowRemote: SKQUAD_AUTH_MODE=dev"          "$TMP/dev-remote.yaml" SKQUAD_AUTH_MODE dev
+expect_env "dev + allowRemote: SKQUAD_DEV_AUTH_ALLOW_REMOTE=true" "$TMP/dev-remote.yaml" SKQUAD_DEV_AUTH_ALLOW_REMOTE true
+
+# --- 5. self-test: the env reader is not vacuous ---------------------------
+printf '            - name: SKQUAD_AUTH_MODE\n              value: "dev"\n            - name: SKQUAD_AUTH_MODE\n              value: "oidc"\n' > "$TMP/dup.yaml"
+if [[ "$(env_values "$TMP/dup.yaml" SKQUAD_AUTH_MODE | paste -sd, -)" == "dev,oidc" ]]; then
+  say "self-test: a duplicated SKQUAD_AUTH_MODE is seen twice" PASS
+else
+  say "self-test: a duplicated SKQUAD_AUTH_MODE is seen twice" FAIL; FAILS=$((FAILS+1))
+fi
+
+if (( FAILS > 0 )); then
+  echo "check_auth_mode_template: $FAILS assertion(s) FAILED" >&2
+  exit 1
+fi
+echo "check_auth_mode_template: ALL PASS"

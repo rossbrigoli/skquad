@@ -716,6 +716,20 @@ func (m *MemoryStore) GetAgentIdentity(_ context.Context, agentID string) (*doma
 	return cloneAgentIdentity(m.identities[identityID]), nil
 }
 
+func (m *MemoryStore) AgentCredentialHashExists(_ context.Context, credentialHash string) (bool, error) {
+	if credentialHash == "" {
+		return false, nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, identity := range m.identities {
+		if identity.CredentialHash == credentialHash {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (m *MemoryStore) RotateAgentIdentity(ctx context.Context, agentID string, credentialRef string, credentialHash string, virtualKeyRef string) (*domain.AgentIdentity, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

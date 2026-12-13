@@ -1957,10 +1957,13 @@ func TestUserChatCreatesAgentMessage(t *testing.T) {
 
 func testConfig() *config.Config {
 	return &config.Config{
-		Addr:                 ":0",
-		AuthMode:             config.AuthDev,
-		DevEmail:             "dev@skquad.local",
-		DevName:              "Dev Admin",
+		Addr:     ":0",
+		AuthMode: config.AuthDev,
+		DevEmail: "dev@skquad.local",
+		DevName:  "Dev Admin",
+		// S-361: httptest.NewRequest uses RemoteAddr 192.0.2.1, which dev
+		// mode refuses without this. dev_auth_test.go covers the default.
+		DevAuthAllowRemote:   true,
 		DefaultIdleTimeout:   5 * time.Minute,
 		ConsultTimeout:       15 * time.Minute,
 		ConsultSweepInterval: 60 * time.Second,

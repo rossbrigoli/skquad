@@ -129,22 +129,42 @@ kubectl -n skquad-system port-forward service/skquad-api-server 8080:80
 curl --fail http://127.0.0.1:8080/healthz
 ```
 
-`my-values.yaml` must at least provide the shared gateway<->CP internal
-token, which has no default: with `toolGateway.enabled` (the default) and
-neither `toolGateway.internalToken` nor `toolGateway.internalTokenSecret.name`
-set, the render fails. For a dev install an inline value is enough:
+`my-values.yaml` must at least provide two values that have no default, or the
+render fails:
+
+- the shared gateway<->CP internal token, whenever `toolGateway.enabled` (the
+  default): `toolGateway.internalToken` or `toolGateway.internalTokenSecret.name`;
+- `apiServer.authMode`: `oidc`, or `dev` for a development install only. `dev`
+  means no login, so every caller is a platform admin; the chart also requires
+  `apiServer.devAuth.acknowledgeInsecure: true` for it. Dev mode serves only
+  loopback callers (a `kubectl port-forward` to the api-server) unless
+  `apiServer.devAuth.allowRemote: true`, which the web app and any ingress
+  need. With `allowRemote: true`, any pod that can reach the API, agent pods
+  included, can send no credentials and get platform admin, so do not run
+  untrusted agents or prompts on such an install. See
+  [Authentication mode](../charts/skquad/README.md#authentication-mode).
+
+For a dev install, inline values are enough:
 
 ```yaml
 toolGateway:
   internalToken: "<output of: openssl rand -hex 32>"
+apiServer:
+  authMode: dev
+  devAuth:
+    acknowledgeInsecure: true
+    allowRemote: true
 ```
 
-Generate it once and keep it: the control plane and the tool gateway read the
-same Secret at startup, so changing it needs a restart of both.
+Generate the token once and keep it: the control plane and the tool gateway
+read the same Secret at startup, so changing it needs a restart of both.
 
-The chart's other defaults are **development defaults**: `apiServer.authMode: dev`
-(no human authentication; a fixed admin principal), a bundled Postgres with
-a well-known password, and a development LiteLLM master key. For any
+Upgrading an install that relied on the old `authMode: dev` default: the
+upgrade now fails with `apiServer.authMode is required` until you set the mode
+explicitly, as above or as `oidc`.
+
+The chart's other defaults are **development defaults**: a bundled Postgres
+with a well-known password and a development LiteLLM master key. For any
 non-local deployment you must at minimum:
 
 - `apiServer.authMode: oidc` + `apiServer.oidc.{issuer,audience,adminGroups}`
@@ -228,7 +248,7 @@ nodes:
 ```
 
 Then `helm upgrade --install skquad charts/skquad -n skquad-system
---create-namespace -f my-values.yaml` (with the internal token from §3) and open `http://localhost:8080` through an Ingress
+--create-namespace -f my-values.yaml` (with the internal token and auth mode from §3; dev mode needs `apiServer.devAuth.allowRemote: true` behind an ingress) and open `http://localhost:8080` through an Ingress
 with `ingress.className: kind`.
 
 ## 5. Vanilla Kubernetes (kubeadm)
@@ -419,6 +439,10 @@ OpenShift works, but its security model needs explicit attention:
 | With `toolGateway.fenceCanary.enabled`: gateway `NotReady`, `canary <release>-fence-canary.<ns>.svc:80` (or `:443`) `REACHABLE` | `toolGateway.clusterCIDRs` doesn't cover the real pod CIDR, so the `0.0.0.0/0:80,443` rule reaches in-cluster pods (or the CNI doesn't enforce NetworkPolicy). The fence canary detects this; the API Service canary could not | Set `toolGateway.clusterCIDRs` to the cluster's real pod and service CIDRs. To check your values before enabling: `EXTRA_VALUES=my-values.yaml scripts/check_fence_canary_template.sh` |
 | `helm template`/`upgrade` fails: `toolGateway.boundaryCanary overrides the fence canary; clear it, or disable fenceCanary` | Both `toolGateway.fenceCanary.enabled` and a non-empty `toolGateway.boundaryCanary` are set (e.g. an old values file that pinned `kubernetes.default.svc:443`) | Remove `toolGateway.boundaryCanary` (the fence canary replaces it), or keep the custom canary and disable `fenceCanary` |
 | Gateway CrashLoop after enabling `fenceCanary`: `SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY must be host:port`; or fence-canary pod `StartError` (`skquad-fence-canary` not found) | The gateway image predates S-364 step 1 (no list support, no canary binary) | Upgrade `image.toolGateway.tag` first, then enable `fenceCanary` |
+| `helm template`/`upgrade` fails: `apiServer.authMode is required` | The chart has no default auth mode since S-361 (it used to default to `dev`) | Set `apiServer.authMode: oidc` (with `apiServer.oidc.*`), or `dev` with `apiServer.devAuth.acknowledgeInsecure: true` on a development install |
+| `helm template`/`upgrade` fails: `apiServer.authMode=dev makes every caller of the API a platform admin` | `authMode: dev` without the acknowledgement | Add `apiServer.devAuth.acknowledgeInsecure: true` (development only), or use `oidc` |
+| api-server exits at start: `load config: refusing to start ... SKQUAD_AUTH_MODE is required` | `SKQUAD_AUTH_MODE` unset or invalid (for example set through `apiServer.extraEnv`) | Set `apiServer.authMode` in the chart values; do not override `SKQUAD_AUTH_MODE` by hand |
+| Dev install: the UI or API answers `401 dev_auth_loopback_only` | Dev mode serves only loopback callers; the web app and ingress are remote | Set `apiServer.devAuth.allowRemote: true` on the development install, or use `kubectl port-forward` to the api-server |
 | Web image optimizer EACCES | `fsGroup` override removed | Keep `web.podSecurityContext.fsGroup: 65532` |
 
 ---

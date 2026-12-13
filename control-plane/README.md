@@ -23,7 +23,7 @@ control-plane/
 The API server is runnable in development mode:
 
 ```bash
-SKQUAD_ADDR=127.0.0.1:8080 go run ./cmd/api
+SKQUAD_AUTH_MODE=dev SKQUAD_ADDR=127.0.0.1:8080 go run ./cmd/api
 ```
 
 By default it uses a process-local in-memory store. Set
@@ -32,10 +32,48 @@ startup under a Postgres advisory lock and recorded in `schema_migrations` by
 filename and SHA-256 checksum, so multiple API replicas cannot apply migration
 files concurrently.
 
-Authentication defaults to `SKQUAD_AUTH_MODE=dev`. Set `SKQUAD_AUTH_MODE=oidc`
-with `SKQUAD_OIDC_ISSUER` and `SKQUAD_OIDC_AUDIENCE` to validate OIDC bearer
-JWTs and provision users by stable OIDC issuer + subject. Email, name, and
-`email_verified` are treated as profile data.
+### Authentication mode
+
+`SKQUAD_AUTH_MODE` is required and has no default (S-361). If it is unset,
+blank, or anything but `oidc` or `dev`, config loading fails and the server
+logs `load config: refusing to start` and exits 1. `embed-backfill` serves no
+API, so it does not read the auth mode (`config.LoadWithoutAuth`).
+
+- `oidc`: set `SKQUAD_OIDC_ISSUER` and `SKQUAD_OIDC_AUDIENCE` too. The server
+  validates OIDC bearer JWTs and provisions users by stable OIDC issuer +
+  subject. Email, name, and `email_verified` are treated as profile data.
+- `dev`: no login. Every request on the human routes runs as the fixed dev
+  principal (`SKQUAD_DEV_EMAIL`, default `dev@skquad.local`;
+  `SKQUAD_DEV_NAME`, default `Dev Admin`), which is promoted to
+  `platform_admin`. Development only. The server logs a WARN at startup.
+
+Dev mode is fenced:
+
+- It serves only loopback callers: the TCP peer (`r.RemoteAddr`) must be in
+  `127.0.0.0/8` or `::1`. `X-Forwarded-For` and similar headers are never read.
+  Other callers get `401` with error code `dev_auth_loopback_only`.
+- `SKQUAD_DEV_AUTH_ALLOW_REMOTE=true` (default `false`; an unparseable value
+  counts as `false`) lifts the loopback limit. The server then logs a louder
+  WARN at startup, because any caller that can reach the API is a platform
+  admin. The chart sets it from `apiServer.devAuth.allowRemote`.
+- A request that presents agent credentials is never given the dev
+  principal, with or without the flag. Agent credentials are the
+  `X-Skquad-Agent-ID` header, or a bearer (scheme matched case-insensitively)
+  whose SHA-256 hash is an agent identity's credential hash, so the runtime's
+  credential is caught with or without the header. Such a request gets `401`
+  with error code `agent_credentials_not_accepted`. If the hash lookup fails
+  the request gets `503 credentials_check_unavailable`, never the principal.
+  The agent routes (`/api/v1/agents/me/*`, `/api/v1/tools/*`) keep their own
+  agent-credential auth and are unaffected.
+- An agent that sends no credentials at all looks like any other caller. The
+  loopback limit is what keeps agent pods out by default. With
+  `SKQUAD_DEV_AUTH_ALLOW_REMOTE=true`, any pod that can reach the API, agent
+  pods included, gets platform admin that way, until the api-server has an
+  ingress NetworkPolicy (ADR-0021, Release N+1).
+- Break-glass (`SKQUAD_BREAKGLASS_*`) is checked before the auth mode, so a
+  valid break-glass token works in both modes and from any allowlisted peer.
+
+### Kubernetes and gateways
 
 Kubernetes custom-resource writes are disabled by default. Set
 `SKQUAD_K8S_ENABLED=true` to start the outbox worker that mirrors squad/agent
@@ -56,7 +94,7 @@ mutations into the Kubernetes API for the operator. Optional settings:
 - `SKQUAD_GATEWAY_CALLBACK_TOKEN` (optional internal bearer token enabling
   LiteLLM gateway metering/failure callbacks into `/api/v1/gateway/metering`)
 
-Implemented slice:
+### Implemented slice
 
 - `GET /healthz`
 - `GET /api/v1/auth/me` with dev-mode principal provisioning

@@ -73,6 +73,43 @@ group bindings misconfigured, all admins accidentally demoted).
 - **Guard order:** disabled → 404 · via Cloudflare → 403 · non-allowlisted
   source → 403 · rate-limited → 429 · bad credentials → 401.
 
+### 2.2 Development auth mode (explicit opt-in, S-361)
+
+`SKQUAD_AUTH_MODE=dev` skips login: the API server serves every human route as
+a fixed dev principal and promotes it to `platform_admin`. It exists for local
+development only, so it is opt-in and fenced:
+
+- **No default.** `SKQUAD_AUTH_MODE` must be `oidc` or `dev`; unset or unknown
+  values stop the API server at startup. The Helm chart has no default either:
+  `apiServer.authMode` is required, and `dev` also needs
+  `apiServer.devAuth.acknowledgeInsecure: true`.
+- **Loopback only.** The dev principal goes only to callers whose TCP peer is
+  `127.0.0.0/8` or `::1` (forwarding headers are never read). Others get
+  `401 dev_auth_loopback_only`. `SKQUAD_DEV_AUTH_ALLOW_REMOTE=true` (chart:
+  `apiServer.devAuth.allowRemote`) serves remote callers too and logs a WARN
+  at startup.
+- **Agent credentials are refused.** A request that presents agent
+  credentials gets `401 agent_credentials_not_accepted` on human routes, with
+  or without the remote flag. Agent credentials are the `X-Skquad-Agent-ID`
+  header, or a bearer whose hash matches an agent identity's credential hash
+  (so the runtime's credential is caught even without the header). A failed
+  lookup gives `503 credentials_check_unavailable`, never the principal.
+  Before S-361 an agent could call any human route with its own credential
+  and act as a platform admin. Agent routes keep their own auth (§4).
+- **What this does not stop.** An agent that sends no credentials at all is
+  just another caller. The loopback limit keeps agent pods out of a default
+  dev install. With the remote flag on, any pod that can reach the API,
+  agent pods included, gets platform admin by sending nothing, because the
+  api-server has no ingress NetworkPolicy yet (ADR-0021, Release N+1). Agents
+  have an `exec` tool, so on a dev install with the remote flag every agent is
+  effectively a platform admin.
+- **Break-glass first.** The break-glass check (§2.1) runs before the auth-mode
+  switch, so it behaves the same in dev and OIDC mode.
+
+Guard order on a human route: break-glass token → agent credential present,
+by header or by bearer hash (401) → non-loopback peer without the remote flag
+(401) → dev principal.
+
 ---
 
 ## 3. User RBAC (Layer 1 — platform admin managed)

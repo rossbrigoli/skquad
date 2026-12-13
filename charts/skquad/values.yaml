@@ -250,7 +250,26 @@ operator:
 
 apiServer:
   imagePullPolicy: IfNotPresent
-  authMode: dev
+  # REQUIRED (S-361): how the API authenticates people. No default; the
+  # render fails unless this is set.
+  #   oidc - validate bearer JWTs from apiServer.oidc.issuer. Use this for
+  #          anything other than a throwaway local install.
+  #   dev  - no login: every caller is a platform admin (the dev principal).
+  #          Also needs devAuth.acknowledgeInsecure=true.
+  authMode: ""
+  # Only read when authMode=dev.
+  devAuth:
+    # Must be true for authMode=dev, to confirm you accept that any caller
+    # becomes a platform admin with no login. Development installs only.
+    acknowledgeInsecure: false
+    # Dev mode serves only loopback callers by default, which inside a
+    # cluster means `kubectl port-forward` to the api-server. Callers that
+    # come through a Service or ingress (the web app, other pods, a
+    # browser) get 401 unless this is true (SKQUAD_DEV_AUTH_ALLOW_REMOTE).
+    # Requests that present agent credentials are refused either way, but
+    # with this on, any pod that reaches the API (agent pods included) can
+    # send no credentials and become platform admin.
+    allowRemote: false
   databaseUrl: ""
   runtimeControlPlaneUrl: ""
   runtimeLlmGatewayUrl: ""

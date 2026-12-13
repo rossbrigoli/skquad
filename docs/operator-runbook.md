@@ -40,9 +40,19 @@ export KUBECONFIG=$HOME/projects/k3s-cluster/kubeconfig
 Development install with chart-managed PostgreSQL and development auth:
 
 ```bash
-# One-time: the shared gateway<->CP internal token. The chart requires it
-# (the render fails without it); keep this file and reuse it on upgrades.
-printf 'toolGateway:\n  internalToken: "%s"\n' "$(openssl rand -hex 32)" > skquad-local-values.yaml
+# One-time: the gateway<->CP internal token and the auth mode. The chart
+# requires both (the render fails without them); keep this file and reuse
+# it on upgrades. dev = no login, every caller is a platform admin; it
+# needs the acknowledgement, and allowRemote so the web app can reach it.
+cat > skquad-local-values.yaml <<EOF
+toolGateway:
+  internalToken: "$(openssl rand -hex 32)"
+apiServer:
+  authMode: dev
+  devAuth:
+    acknowledgeInsecure: true
+    allowRemote: true
+EOF
 
 helm upgrade --install skquad charts/skquad \
   --namespace skquad-system \
@@ -67,9 +77,12 @@ kubectl --namespace skquad-system port-forward service/skquad-api-server 8080:80
 curl --fail http://127.0.0.1:8080/healthz
 ```
 
-Default values are suitable for development only. They enable dev auth, create
-a development PostgreSQL password, create a development LiteLLM master key, and
-leave ingress disabled.
+This install is suitable for development only. It enables dev auth for every
+caller, creates a development PostgreSQL password, creates a development
+LiteLLM master key, and leaves ingress disabled. `apiServer.authMode` has no
+default (S-361): an upgrade of an install that relied on the old `dev` default
+fails with `apiServer.authMode is required` until the mode is set. See
+[Authentication mode](../charts/skquad/README.md#authentication-mode).
 
 ## Production-Oriented Values
 
@@ -293,6 +306,15 @@ the public `<service>.rossbrigoli.com` host through Cloudflare Tunnel.
 Symptoms:
 
 - every request is treated as the dev admin;
+- the api-server exits at start with `load config: refusing to start` and
+  `SKQUAD_AUTH_MODE is required` (no auth mode set; S-361);
+- dev mode answers `401 dev_auth_loopback_only` (remote caller and
+  `apiServer.devAuth.allowRemote` is off) or
+  `401 agent_credentials_not_accepted` (the request presents agent
+  credentials: the `X-Skquad-Agent-ID` header or an agent's bearer
+  credential; dev mode refuses them on human routes);
+- dev mode answers `503 credentials_check_unavailable` (the API server could
+  not look up whether the bearer is an agent credential; check the database);
 - OIDC requests return 401;
 - user cannot access a squad they expect to see;
 - register/edit/delete controls are disabled for a user who should be admin
@@ -306,8 +328,13 @@ kubectl --namespace skquad-system get deploy skquad-api-server \
   -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SKQUAD_AUTH_MODE")].value}{"\n"}'
 kubectl --namespace skquad-system get deploy skquad-api-server \
   -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SKQUAD_OIDC_ADMIN_GROUPS")].value}{"\n"}'
+kubectl --namespace skquad-system get deploy skquad-api-server \
+  -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SKQUAD_DEV_AUTH_ALLOW_REMOTE")].value}{"\n"}'
 kubectl --namespace skquad-system logs deployment/skquad-api-server --tail=100
 ```
+
+In dev mode the startup log carries a WARN naming the mode and whether remote
+callers are allowed.
 
 For the "buttons disabled" case: check the user's role via `/auth/me`. Role
 changes for **existing** users are app-managed — use the **Access tab** in
@@ -967,7 +994,13 @@ read). The full per-pod coverage is the admin run above.
 - NetworkPolicy permits DNS and egress to API server / LLM gateway pods in the
   control-plane namespace by pod selector. Registry-derived external egress
   policies are still future work.
-- Do not enable public ingress while `apiServer.authMode=dev`.
+- Do not enable public ingress while `apiServer.authMode=dev`. Dev mode needs
+  `apiServer.devAuth.acknowledgeInsecure: true`, serves only loopback callers
+  unless `apiServer.devAuth.allowRemote: true`, and refuses requests that
+  present agent credentials (S-361). With `allowRemote: true`, any pod that
+  can reach the API, agent pods included, can send no credentials and get
+  platform admin, until the api-server has an ingress NetworkPolicy
+  (ADR-0021, Release N+1).
 
 ## Agent Workspace Storage
 

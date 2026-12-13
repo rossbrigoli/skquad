@@ -1005,6 +1005,19 @@ func (p *PostgresStore) GetAgentIdentity(ctx context.Context, agentID string) (*
 	return scanAgentIdentity(row)
 }
 
+func (p *PostgresStore) AgentCredentialHashExists(ctx context.Context, credentialHash string) (bool, error) {
+	if credentialHash == "" {
+		return false, nil
+	}
+	var exists bool
+	if err := p.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM agent_identities WHERE credential_hash = $1)
+	`, credentialHash).Scan(&exists); err != nil {
+		return false, mapPgErr(err)
+	}
+	return exists, nil
+}
+
 func (p *PostgresStore) RotateAgentIdentity(ctx context.Context, agentID string, credentialRef string, credentialHash string, virtualKeyRef string) (*domain.AgentIdentity, error) {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {

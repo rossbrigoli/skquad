@@ -96,8 +96,16 @@ spec:
                   name: {{ .Values.breakGlass.secretName | default "skquad-breakglass" | quote }}
                   key: jwt-key
                   optional: true
+            # S-361: always rendered, and only ever "oidc" or "dev" (the
+            # helper fails the render otherwise). Older images read it too.
             - name: SKQUAD_AUTH_MODE
-              value: {{ .Values.apiServer.authMode | quote }}
+              value: {{ include "skquad.apiServerAuthMode" . | quote }}
+            {{- if include "skquad.devAuthAllowRemote" . }}
+            # S-361: dev mode serves non-loopback callers. Older images
+            # ignore this variable (they serve everyone in dev mode).
+            - name: SKQUAD_DEV_AUTH_ALLOW_REMOTE
+              value: "true"
+            {{- end }}
             - name: SKQUAD_K8S_ENABLED
               value: "true"
             - name: SKQUAD_K8S_NAMESPACE
@@ -198,7 +206,7 @@ spec:
                   name: {{ include "skquad.postgresSecretName" . }}
                   key: {{ .Values.postgres.secretKeys.databaseUrl }}
             {{- end }}
-            {{- if eq .Values.apiServer.authMode "oidc" }}
+            {{- if eq (include "skquad.apiServerAuthMode" .) "oidc" }}
             - name: SKQUAD_OIDC_ISSUER
               value: {{ .Values.apiServer.oidc.issuer | quote }}
             - name: SKQUAD_OIDC_AUDIENCE
