@@ -540,24 +540,35 @@ func pushDisplay(repo, resourceID string, cmds []pushCommand, perCmd [][]string,
 	if !ok {
 		return "", false
 	}
-	optLen := 0
-	for _, l := range optLines {
-		optLen += len(l) + 1
+	refs, counts := gatedCommands(cmds, perCmd)
+	head := patternLines(repo, resourceID, counts)
+	out := renderDisplay(head, optLines, refs, len(cmds)-len(refs))
+	if len(optLines) > 0 && len(out) > displayMaxBytes {
+		return "", false
 	}
+	return out, true
+}
 
-	type gated struct {
-		c     pushCommand
-		exact bool
-	}
-	var refs []gated
+// gatedRef is one gated command for the display; exact is true when an
+// exact (wildcard-free) pattern matched it.
+type gatedRef struct {
+	c     pushCommand
+	exact bool
+}
+
+// gatedCommands returns the gated commands, riskiest first (exact
+// pattern, then deletes, updates, creates, then by ref), and the count
+// of commands of each kind per matched pattern.
+func gatedCommands(cmds []pushCommand, perCmd [][]string) ([]gatedRef, map[string]map[string]int) {
+	var refs []gatedRef
 	counts := map[string]map[string]int{}
 	for i, c := range cmds {
 		if len(perCmd[i]) == 0 {
 			continue
 		}
-		g := gated{c: c}
+		g := gatedRef{c: c}
 		for _, p := range perCmd[i] {
-			g.exact = g.exact || !strings.Contains(p, "*")
+			g.exact = g.exact || isExactPattern(p)
 			if counts[p] == nil {
 				counts[p] = map[string]int{}
 			}
@@ -575,13 +586,20 @@ func pushDisplay(repo, resourceID string, cmds []pushCommand, perCmd [][]string,
 		}
 		return a.c.Ref < b.c.Ref
 	})
+	return refs, counts
+}
 
+func isExactPattern(p string) bool { return !strings.Contains(p, "*") }
+
+// patternLines is the display's head: the repo and resource, then one
+// line per matched pattern (exact patterns first) with counts by kind.
+func patternLines(repo, resourceID string, counts map[string]map[string]int) []string {
 	patterns := make([]string, 0, len(counts))
 	for p := range counts {
 		patterns = append(patterns, p)
 	}
 	sort.Slice(patterns, func(i, j int) bool {
-		ei, ej := !strings.Contains(patterns[i], "*"), !strings.Contains(patterns[j], "*")
+		ei, ej := isExactPattern(patterns[i]), isExactPattern(patterns[j])
 		if ei != ej {
 			return ei
 		}
@@ -597,8 +615,17 @@ func pushDisplay(repo, resourceID string, cmds []pushCommand, perCmd [][]string,
 		}
 		head = append(head, oneLine(fmt.Sprintf("matched %s: %s", p, strings.Join(parts, ", "))))
 	}
+	return head
+}
 
-	// Keep room for the three count lines, and for every option line.
+// renderDisplay lays out the head lines, every option line, the gated
+// refs and the count of ungated refs within displayMaxBytes, keeping
+// room for the three count lines and for every option line.
+func renderDisplay(head, optLines []string, refs []gatedRef, ungated int) string {
+	optLen := 0
+	for _, l := range optLines {
+		optLen += len(l) + 1
+	}
 	budget := displayMaxBytes - 128
 	var b strings.Builder
 	for i, line := range head {
@@ -619,14 +646,10 @@ func pushDisplay(repo, resourceID string, cmds []pushCommand, perCmd [][]string,
 		}
 		b.WriteString(line + "\n")
 	}
-	if rest := len(cmds) - len(refs); rest > 0 {
-		fmt.Fprintf(&b, "+%d other refs in this push (not gated)\n", rest)
+	if ungated > 0 {
+		fmt.Fprintf(&b, "+%d other refs in this push (not gated)\n", ungated)
 	}
-	out := strings.TrimSuffix(b.String(), "\n")
-	if len(optLines) > 0 && len(out) > displayMaxBytes {
-		return "", false
-	}
-	return out, true
+	return strings.TrimSuffix(b.String(), "\n")
 }
 
 // optionLines renders push options for the owner, one line each, or
@@ -725,14 +748,9 @@ func (d *Driver) gatePush(ctx context.Context, req *drivers.Request, pol *Policy
 	g.matched = matched
 	gatedRefs := gatedRefList(call.commands, perCmd)
 
-	var options []string
-	if call.push != nil {
-		var reason string
-		if options, reason = call.push.readOptions(call.commands); reason != "" {
-			return nil, drivers.Denied(reason)
-		}
-	} else if announcesPushOptions(call.commands) {
-		return nil, drivers.Denied("push_body_uninspectable")
+	options, err := gatedPushOptions(call)
+	if err != nil {
+		return nil, err
 	}
 	resourceID := req.Grant.ResourceID
 	display, ok := pushDisplay(call.repo, resourceID, call.commands, perCmd, options)
@@ -749,19 +767,7 @@ func (d *Driver) gatePush(ctx context.Context, req *drivers.Request, pol *Policy
 	// THIS body. Anything but an explicit allow is refused, and no new
 	// request is opened implicitly.
 	if req.ConfirmationID != "" {
-		g.confirmationID = req.ConfirmationID
-		res, err := d.conf.Consume(ctx, req.ConfirmationID, argsHash)
-		if err != nil || res == nil {
-			return g.unavailable(call.repo, gatedRefs), nil
-		}
-		if !res.Allowed {
-			return g.denied(res.Reason, call.repo, gatedRefs), nil
-		}
-		g.gate, g.standingID = gateApprovedOnce, res.MatchedStandingGrantID
-		if res.Mode == "standing" {
-			g.gate = gateStanding
-		}
-		return g, nil
+		return d.consumeApproval(ctx, g, req.ConfirmationID, argsHash, call.repo, gatedRefs), nil
 	}
 
 	tool := pushToolIdentity(call.repo, matched)
@@ -783,6 +789,41 @@ func (d *Driver) gatePush(ctx context.Context, req *drivers.Request, pol *Policy
 	}
 }
 
+// gatedPushOptions reads the push options of a gated push. A push-option
+// section it cannot read, or one announced in a body it cannot inspect,
+// is a denial.
+func gatedPushOptions(call *streamCall) ([]string, error) {
+	if call.push == nil {
+		if announcesPushOptions(call.commands) {
+			return nil, drivers.Denied("push_body_uninspectable")
+		}
+		return nil, nil
+	}
+	options, reason := call.push.readOptions(call.commands)
+	if reason != "" {
+		return nil, drivers.Denied(reason)
+	}
+	return options, nil
+}
+
+// consumeApproval spends a presented confirmation id against argsHash.
+// Only an explicit allow releases the push.
+func (d *Driver) consumeApproval(ctx context.Context, g *pushGate, id, argsHash, repo string, gatedRefs []string) *pushGate {
+	g.confirmationID = id
+	res, err := d.conf.Consume(ctx, id, argsHash)
+	if err != nil || res == nil {
+		return g.unavailable(repo, gatedRefs)
+	}
+	if !res.Allowed {
+		return g.denied(res.Reason, repo, gatedRefs)
+	}
+	g.gate, g.standingID = gateApprovedOnce, res.MatchedStandingGrantID
+	if res.Mode == "standing" {
+		g.gate = gateStanding
+	}
+	return g
+}
+
 // gatedRefList is the refs of the gated commands, in push order.
 func gatedRefList(cmds []pushCommand, perCmd [][]string) []string {
 	var refs []string
@@ -794,13 +835,19 @@ func gatedRefList(cmds []pushCommand, perCmd [][]string) []string {
 	return refs
 }
 
+// pushRefsLine opens the owner-facing remote message about the gated
+// refs of a push.
+func pushRefsLine(repo string, gatedRefs []string) string {
+	return "skquad: push to " + strings.Join(gatedRefs, ", ") + " on " + repo
+}
+
 func (g *pushGate) pending(id, repo string, gatedRefs []string, cmds []pushCommand, options []string) *pushGate {
 	g.gate, g.confirmationID = gatePending, id
 	g.refusal = &pushRefusal{
 		reason: "confirmation_required",
 		status: http.StatusAccepted,
 		remote: []string{
-			"skquad: push to " + strings.Join(gatedRefs, ", ") + " on " + repo + " needs owner approval.",
+			pushRefsLine(repo, gatedRefs) + " needs owner approval.",
 			"Confirmation " + id + " was sent to the owner's inbox. Do not retry in a loop;",
 			"you will get a message when it is decided. Then push exactly the approved refs with:",
 			"  git -c http.extraHeader=\"" + confirmationHeader + ": " + id + "\" push origin " + retryRefspecs(cmds, options),
@@ -817,7 +864,7 @@ func (g *pushGate) denied(reason, repo string, gatedRefs []string) *pushGate {
 		reason: "confirmation_denied:" + code,
 		status: http.StatusForbidden,
 		remote: []string{
-			"skquad: push to " + strings.Join(gatedRefs, ", ") + " on " + repo + " was not released (" + code + ").",
+			pushRefsLine(repo, gatedRefs) + " was not released (" + code + ").",
 			denialHint(code, detail),
 			"Nothing was pushed.",
 		},
@@ -832,7 +879,7 @@ func (g *pushGate) unavailable(repo string, gatedRefs []string) *pushGate {
 		reason: "confirmation_unavailable",
 		status: http.StatusServiceUnavailable,
 		remote: []string{
-			"skquad: push to " + strings.Join(gatedRefs, ", ") + " on " + repo + " needs owner approval,",
+			pushRefsLine(repo, gatedRefs) + " needs owner approval,",
 			"but the approval service could not be reached. Nothing was pushed; try again later.",
 		},
 		ng: "skquad: confirmation_unavailable",
