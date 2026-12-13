@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  costRangeFor,
   dashboardTotals,
+  formatCostRange,
   providerChip,
-  resourceChip,
   taskCount,
   type DashboardPayload,
   type DashboardProvider,
@@ -38,14 +39,6 @@ describe("providerChip", () => {
       label: "inactive",
       className: "chip chip-paused",
     });
-  });
-});
-
-describe("resourceChip", () => {
-  it("maps active/deprecated/unknown", () => {
-    expect(resourceChip("active")).toEqual({ label: "active", className: "chip chip-done" });
-    expect(resourceChip("deprecated")).toEqual({ label: "deprecated", className: "chip chip-paused" });
-    expect(resourceChip("")).toEqual({ label: "unknown", className: "chip chip-idle" });
   });
 });
 
@@ -92,5 +85,25 @@ describe("dashboardTotals", () => {
     expect(totals.agentsIdle).toBe(2); // idle + paused both land in the non-running bucket
     expect(totals.totalCost).toBeCloseTo(0.012, 10);
     expect(totals.currency).toBe("USD");
+  });
+});
+
+describe("S-399 cost range", () => {
+  const today = new Date(Date.UTC(2026, 11, 13, 22, 0));
+
+  it("maps presets to inclusive UTC day ranges", () => {
+    expect(costRangeFor("this-month", today)).toEqual({ from: "2026-12-01", to: "2026-12-31" });
+    expect(costRangeFor("last-month", today)).toEqual({ from: "2026-11-01", to: "2026-11-30" });
+    expect(costRangeFor("last-30", today)).toEqual({ from: "2026-11-14", to: "2026-12-13" });
+    expect(costRangeFor("year", today)).toEqual({ from: "2026-01-01", to: "2026-12-13" });
+    expect(costRangeFor("last-month", new Date(Date.UTC(2027, 0, 5)))).toEqual({ from: "2026-12-01", to: "2026-12-31" });
+  });
+
+  it("formats ranges compactly", () => {
+    expect(formatCostRange("2026-12-01", "2026-12-31")).toBe("1–31 Dec 2026");
+    expect(formatCostRange("2026-11-14", "2026-12-13")).toBe("14 Nov – 13 Dec 2026");
+    expect(formatCostRange("2025-12-01", "2026-01-13")).toBe("1 Dec 2025 – 13 Jan 2026");
+    expect(formatCostRange("2026-12-13", "2026-12-13")).toBe("13 Dec 2026");
+    expect(formatCostRange("bad", "2026-12-13")).toBe("bad – 2026-12-13");
   });
 });

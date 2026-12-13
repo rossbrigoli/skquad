@@ -5,10 +5,15 @@
 // overview. Platform admins see everything (scope "all"); everyone else
 // sees owned + granted squads.
 //
-// S-190 adds GET /dashboard/usage: MTD cost tiles (plus platform-wide
-// cost/users/agents for admins), daily stacked-bar histograms per squad
-// and per agent with a tokens/cost toggle, and month-to-date cost + token
-// counts per provider and per model in the AI Providers section.
+// S-190 adds GET /dashboard/usage: daily stacked-bar histograms per squad
+// and per agent with a tokens/cost toggle, and cost + token counts per
+// provider and per model in the AI Providers section.
+//
+// S-399 (UI v3): four metric cards (Users for admins, Squads, Agents with
+// running and error counts, Cost over a date range that defaults to this
+// month and covers the whole platform for admins). Every agent in scope is
+// in the usage series; the Resources section is gone (Settings → Resources
+// lists them).
 
 import { useState } from "react";
 import Link from "next/link";
@@ -34,11 +39,13 @@ import {
 } from "../../lib/usage";
 import { agentCardFigures, costCaption, seriesById } from "../../lib/directory";
 import {
+  COST_RANGE_PRESETS,
+  costRangeFor,
   dashboardTotals,
-  resourceChip,
+  formatCostRange,
   taskCount,
+  type CostRangePreset,
   type DashboardPayload,
-  type DashboardResource,
   type DashboardSquad,
   type DashboardTotals,
 } from "../../lib/dashboard";
@@ -66,9 +73,13 @@ function buildUsageCharts(usage: DashboardUsagePayload | null, mode: ChartMode):
   };
 }
 
+type CostRange = { preset: CostRangePreset; from: string; to: string };
+
 export default function DashboardPage() {
   const { data, loading, error, refresh } = useApi<DashboardPayload>("/dashboard", POLL_MS);
-  const { data: usage, error: usageError } = useApi<DashboardUsagePayload>("/dashboard/usage?days=30", POLL_MS);
+  const [range, setRange] = useState<CostRange>(() => ({ preset: "this-month", ...costRangeFor("this-month", new Date()) }));
+  const rangeQuery = range.from && range.to && range.from <= range.to ? `&from=${range.from}&to=${range.to}` : "";
+  const { data: usage, error: usageError } = useApi<DashboardUsagePayload>(`/dashboard/usage?days=30${rangeQuery}`, POLL_MS);
   const [mode, setMode] = useState<ChartMode>("tokens");
   const [source, setSource] = useState<ChartSource>("squads");
   const totals = dashboardTotals(data);
@@ -91,17 +102,24 @@ export default function DashboardPage() {
         {error ? <div className="notice error">{error}</div> : null}
         {usageError ? <div className="notice error">Usage series unavailable: {usageError}</div> : null}
         {loading && !data ? (
-          <EmptyState title="Loading your dashboard…" hint="Aggregating squads, agents, costs, providers and resources." />
+          <EmptyState title="Loading your dashboard…" hint="Aggregating squads, agents, costs and providers." />
         ) : (
           <>
-            <MetricGrid totals={totals} isAdmin={isAdmin} usage={usage} currency={currency} />
+            <MetricGrid
+              totals={totals}
+              isAdmin={isAdmin}
+              usage={usage}
+              currency={currency}
+              range={range}
+              onRangeChange={setRange}
+            />
 
             {/* S-201: the old per-squad + per-agent histograms are now ONE
                 chart with two sliding toggles: which series (Squads |
                 Agents) and which metric (Tokens | Cost $). The window is
                 the last 30 days. */}
             <div className="chart-header">
-              <h2 className="section-title">Daily Usage</h2>
+              <h2 className="section-title">Daily usage</h2>
               <div className="chart-toggles">
                 <SourceToggle source={source} onChange={setSource} />
                 <ModeToggle mode={mode} onChange={setMode} />
@@ -114,8 +132,6 @@ export default function DashboardPage() {
             <SquadsSection squads={data?.squads} usage={usage} currency={currency} />
 
             <ProvidersSection providers={data?.providers} providerUsage={providerUsage} currency={currency} />
-
-            <ResourcesSection resources={data?.resources} />
           </>
         )}
       </AppShell>
@@ -175,12 +191,14 @@ function SquadBlock({
 }) {
   const caption = costCaption(usage?.mtd_start);
   const anyRunning = (squad.agents ?? []).some((agent) => agentStatusOf(agent) === "running");
+  const agentCount = squad.agents?.length ?? 0;
   return (
     <section className="squad-block">
       <div className="squad-block-header">
         <Link href={`/squads/${squad.id}`} className="entity-title">
           {squad.name}
         </Link>
+        <span className="page-count">{agentCount === 1 ? "1 agent" : `${agentCount} agents`}</span>
         {anyRunning ? <StatusChip status="running" /> : null}
         <span className="squad-block-cost mono">{formatMoney(squadCost30d, currency)}</span>
       </div>
@@ -238,23 +256,6 @@ function ProvidersSection({
   );
 }
 
-function ResourcesSection({ resources }: { readonly resources?: DashboardPayload["resources"] }) {
-  return (
-    <>
-      <h2 className="section-title">Resources</h2>
-      {(resources?.length ?? 0) === 0 ? (
-        <EmptyState title="No resources registered" hint="Skills, tools, APIs, knowledge bases and workspaces appear here." />
-      ) : (
-        <div className="entity-list">
-          {resources!.map((resource) => (
-            <ResourceRow key={`${resource.type}-${resource.id}`} resource={resource} />
-          ))}
-        </div>
-      )}
-    </>
-  );
-}
-
 // S-189/S3776: the tiles grid extracted from DashboardPage (cognitive
 // complexity split). Behaviour is unchanged from the inline version.
 function MetricGrid({
@@ -262,53 +263,108 @@ function MetricGrid({
   isAdmin,
   usage,
   currency,
+  range,
+  onRangeChange,
 }: {
   readonly totals: DashboardTotals;
   readonly isAdmin: boolean;
   readonly usage: DashboardUsagePayload | null;
   readonly currency: string;
+  readonly range: CostRange;
+  readonly onRangeChange: (range: CostRange) => void;
 }) {
   return (
     <div className="metric-grid">
-      <MetricTile label="Squads" value={totals.squads} sub={isAdmin ? "all squads (platform admin)" : "owned + granted"} />
-      <MetricTile label="Agents running" value={totals.agentsRunning} sub={`${totals.agents} agents total`} />
+      {isAdmin && usage?.platform ? <MetricTile label="Users" value={usage.platform.users} sub="on the platform" /> : null}
+      <MetricTile label="Squads" value={totals.squads} sub={isAdmin ? "all squads" : "owned and shared with you"} />
       <MetricTile
-        label="Agents in error"
-        value={totals.agentsError}
+        label="Agents"
+        value={totals.agents}
         attention={totals.agentsError > 0}
-        sub={totals.agentsError > 0 ? "check the squads below" : "all healthy"}
+        sub={
+          <span className="metric-counts">
+            <span>
+              <span className="metric-dot is-running" aria-hidden="true" />
+              {totals.agentsRunning} running
+            </span>
+            <span>
+              <span className="metric-dot is-error" aria-hidden="true" />
+              {totals.agentsError} in error
+            </span>
+          </span>
+        }
       />
-      <MetricTile label="Total cost" value={formatMoneyCents(totals.totalCost, currency)} sub="across your squads" />
-      <MetricTile
-        label="MTD cost"
-        value={formatMoneyCents(usage?.squad_mtd_cost ?? 0, currency)}
-        sub={isAdmin ? "this month, all squads" : "this month, your squads"}
-      />
-      {isAdmin && usage?.platform ? (
-        <>
-          <MetricTile label="Platform total cost" value={formatMoneyCents(usage.platform.total_cost, currency)} sub="all time, all squads" />
-          <MetricTile label="Platform MTD cost" value={formatMoneyCents(usage.platform.mtd_cost, currency)} sub="this month, all squads" />
-          <MetricTile label="Users" value={usage.platform.users} sub="in the platform" />
-          <MetricTile label="Agents" value={usage.platform.agents} sub="across all squads" />
-        </>
-      ) : null}
+      <CostTile usage={usage} currency={currency} isAdmin={isAdmin} range={range} onRangeChange={onRangeChange} />
     </div>
   );
 }
 
-// ResourceRow renders one registered resource line.
-function ResourceRow({ resource }: { readonly resource: DashboardResource }) {
-  const chip = resourceChip(resource.status);
+// CostTile: cost over the chosen range. Admins see the whole platform; the
+// server applies the same scope as the rest of the dashboard.
+function CostTile({
+  usage,
+  currency,
+  isAdmin,
+  range,
+  onRangeChange,
+}: {
+  readonly usage: DashboardUsagePayload | null;
+  readonly currency: string;
+  readonly isAdmin: boolean;
+  readonly range: CostRange;
+  readonly onRangeChange: (range: CostRange) => void;
+}) {
+  // A control plane older than S-399 sends no range; for "This month" its
+  // month-to-date figure is the same number.
+  const shown =
+    usage?.range ??
+    (usage && range.preset === "this-month" ? { from: range.from, to: range.to, cost: usage.squad_mtd_cost ?? 0 } : undefined);
+  const invalid = range.preset === "custom" && (!range.from || !range.to || range.from > range.to);
+  const label = formatCostRange(shown?.from ?? range.from, shown?.to ?? range.to);
   return (
-    <div className="entity-row">
-      <div className="entity-main">
-        <span className="entity-title">{resource.name}</span>
-        <span className="entity-meta">{resource.type.replaceAll("_", " ")}</span>
-      </div>
-      <div className="entity-side">
-        <span className={chip.className}>{chip.label}</span>
-      </div>
-    </div>
+    <MetricTile
+      label="Cost"
+      value={shown ? formatMoneyCents(shown.cost, currency) : "—"}
+      sub={`${label} · ${isAdmin ? "whole platform" : "your squads"}`}
+      action={
+        <select
+          className="metric-select"
+          aria-label="Cost range"
+          value={range.preset}
+          onChange={(e) => {
+            const preset = e.target.value as CostRangePreset;
+            onRangeChange(preset === "custom" ? { ...range, preset } : { preset, ...costRangeFor(preset, new Date()) });
+          }}
+        >
+          {COST_RANGE_PRESETS.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+      }
+    >
+      {range.preset === "custom" ? (
+        <div className="metric-range">
+          <input
+            type="date"
+            aria-label="From"
+            value={range.from}
+            max={range.to || undefined}
+            onChange={(e) => onRangeChange({ ...range, from: e.target.value })}
+          />
+          <span aria-hidden="true">–</span>
+          <input
+            type="date"
+            aria-label="To"
+            value={range.to}
+            min={range.from || undefined}
+            onChange={(e) => onRangeChange({ ...range, to: e.target.value })}
+          />
+          {invalid ? <span className="field-error">Pick a start on or before the end.</span> : null}
+        </div>
+      ) : null}
+    </MetricTile>
   );
 }
 

@@ -10,6 +10,17 @@
   /* --- surfaces & ink (UI v3, S-396: black and white; orange is chrome only) --- */
   --bg: #ffffff;
   --surface: #ffffff;
+  /* S-399: categorical chart series, validated for colour-vision
+     deficiency (dataviz palette; fixed order, never cycled). */
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
+  --series-5: #ee7fac;
+  --series-6: #008a17;
+  --series-7: #6a4ce2;
+  --series-8: #ec4647;
+  --series-other: #a3a3a3;
   --surface-sunken: #f5f5f5;
   --ink: #0a0a0a;
   --ink-muted: #525252;
@@ -109,6 +120,16 @@
 :root[data-theme="dark"] {
     --bg: #070b11;
     --surface: #0d1219;
+    /* S-399: the same hues at 80% chroma, validated on this surface. */
+    --series-1: #4b8dda;
+    --series-2: #d87245;
+    --series-3: #41a48a;
+    --series-4: #c89241;
+    --series-5: #d35f8b;
+    --series-6: #41a744;
+    --series-7: #988cde;
+    --series-8: #dc706e;
+    --series-other: #5b6573;
     --surface-sunken: #0a0f15;
     --ink: #eef2f6;
     --ink-muted: #949ca7;
@@ -158,6 +179,16 @@
   :root:not([data-theme]) {
     --bg: #070b11;
     --surface: #0d1219;
+    /* S-399: the same hues at 80% chroma, validated on this surface. */
+    --series-1: #4b8dda;
+    --series-2: #d87245;
+    --series-3: #41a48a;
+    --series-4: #c89241;
+    --series-5: #d35f8b;
+    --series-6: #41a744;
+    --series-7: #988cde;
+    --series-8: #dc706e;
+    --series-other: #5b6573;
     --surface-sunken: #0a0f15;
     --ink: #eef2f6;
     --ink-muted: #949ca7;
@@ -524,6 +555,71 @@ button {
 
 .metric.attention .metric-value {
   color: var(--status-stalled);
+}
+
+/* S-399: metric card header with a control (the Cost range picker),
+   inline status counts, and the custom date range row. */
+.metric-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+/* The picker overlaps the label row's padding so the figure stays on the
+   same line as in the other cards. */
+.metric-head .metric-select {
+  height: 26px;
+  min-height: 26px;
+  margin-block: -5px;
+  padding: 0 24px 0 8px;
+  font-size: var(--text-xs);
+  background-position: right 6px center;
+}
+
+.metric-counts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px var(--space-3);
+}
+
+.metric-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  vertical-align: 1px;
+}
+
+.metric-dot.is-running {
+  background: var(--status-running);
+}
+
+.metric-dot.is-error {
+  background: var(--status-error);
+}
+
+.metric-range {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 4px;
+  margin-top: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+
+.metric-range .field-error {
+  grid-column: 1 / -1;
+}
+
+.metric-range input {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 4px;
+  font-size: var(--text-xs);
 }
 
 .entity-list {
@@ -3913,6 +4009,21 @@ a.agent-pill:hover {
   height: 10px;
   border-radius: 2px;
   display: inline-block;
+}
+
+.chart-legend-total {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-idle {
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+}
+
+.chart-empty .chart-idle {
+  display: block;
+  margin-top: var(--space-1);
 }
 
 .provider-model {
