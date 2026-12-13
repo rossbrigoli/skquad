@@ -108,70 +108,75 @@ func EffectivePolicy(configRaw, ceilingRaw, constraintsRaw json.RawMessage) (*Po
 
 	p := &Policy{MaxBytes: DefaultMaxBytes}
 
+	layers := []webShape{cfg, ce, con}
 	// Denylists: union, deduped, normalized.
-	seen := map[string]bool{}
-	for _, list := range [][]string{cfg.DenyDomains, ce.DenyDomains, con.DenyDomains} {
-		for _, d := range list {
-			n := netguard.NormalizeHost(d)
-			if n == "" || seen[n] {
-				continue
-			}
-			seen[n] = true
-			p.DenyDomains = append(p.DenyDomains, n)
-		}
-	}
-	cidrSeen := map[string]bool{}
-	for _, layer := range [][]string{cfg.DenyCIDRs, ce.DenyCIDRs, con.DenyCIDRs} {
-		for _, c := range layer {
-			_, n, err := net.ParseCIDR(strings.TrimSpace(c))
-			if err != nil {
-				return nil, fmt.Errorf("invalid deny_cidr %q", c)
-			}
-			if cidrSeen[n.String()] {
-				continue
-			}
-			cidrSeen[n.String()] = true
-			p.DenyCIDRs = append(p.DenyCIDRs, n)
-		}
+	p.DenyDomains = unionDenyDomains(layers)
+	if p.DenyCIDRs, err = unionDenyCIDRs(layers); err != nil {
+		return nil, err
 	}
 
 	// Numeric bounds: tighten (min) across layers that set them.
-	for _, v := range []int{cfg.MaxBytes, ce.MaxBytes, con.MaxBytes} {
-		if v > 0 && v < p.MaxBytes {
-			p.MaxBytes = v
-		}
-	}
+	p.MaxBytes = tightest(p.MaxBytes, cfg.MaxBytes, ce.MaxBytes, con.MaxBytes)
 
 	// Timeout: min of every layer that sets timeout_seconds; the
 	// platform default applies only when no layer sets one (so an
 	// admin ceiling can raise the timeout above the BT-6 default).
-	timeout := 0
-	for _, v := range []int{cfg.TimeoutSeconds, ce.TimeoutSeconds, con.TimeoutSeconds} {
-		if v > 0 && (timeout == 0 || v < timeout) {
-			timeout = v
-		}
-	}
+	timeout := tightest(0, cfg.TimeoutSeconds, ce.TimeoutSeconds, con.TimeoutSeconds)
 	if timeout == 0 {
 		timeout = int(DefaultTimeout / time.Second)
 	}
 	p.Timeout = time.Duration(timeout) * time.Second
-	rates := []int{}
-	for _, v := range []int{cfg.RatePerMin, ce.RatePerMin, con.RatePerMin} {
-		if v > 0 {
-			rates = append(rates, v)
-		}
-	}
-	if len(rates) > 0 {
-		p.RatePerMin = rates[0]
-		for _, r := range rates[1:] {
-			if r < p.RatePerMin {
-				p.RatePerMin = r
-			}
-		}
-	}
+	p.RatePerMin = tightest(0, cfg.RatePerMin, ce.RatePerMin, con.RatePerMin)
 
 	p.AllowPrivate = ce.AllowPrivate && con.AllowPrivate
 	return p, nil
+}
+
+// unionDenyDomains is every layer's deny_domains, normalized and deduped.
+func unionDenyDomains(layers []webShape) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, layer := range layers {
+		for _, d := range layer.DenyDomains {
+			n := netguard.NormalizeHost(d)
+			if n != "" && !seen[n] {
+				seen[n] = true
+				out = append(out, n)
+			}
+		}
+	}
+	return out
+}
+
+// unionDenyCIDRs is every layer's deny_cidrs, parsed and deduped; a
+// malformed CIDR fails the whole policy.
+func unionDenyCIDRs(layers []webShape) ([]*net.IPNet, error) {
+	var out []*net.IPNet
+	seen := map[string]bool{}
+	for _, layer := range layers {
+		for _, c := range layer.DenyCIDRs {
+			_, n, err := net.ParseCIDR(strings.TrimSpace(c))
+			if err != nil {
+				return nil, fmt.Errorf("invalid deny_cidr %q", c)
+			}
+			if !seen[n.String()] {
+				seen[n.String()] = true
+				out = append(out, n)
+			}
+		}
+	}
+	return out, nil
+}
+
+// tightest is the smallest positive value among limits, or current when
+// that is smaller; a current of 0 means "unset" (no limit yet).
+func tightest(current int, limits ...int) int {
+	for _, v := range limits {
+		if v > 0 && (current == 0 || v < current) {
+			current = v
+		}
+	}
+	return current
 }
 
 // Request is the driver's inbound payload.
@@ -245,25 +250,41 @@ func (d *Driver) Handle(ctx context.Context, req *drivers.Request) (*drivers.Res
 		return nil, drivers.Denied("rate_limited")
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, pol.Timeout)
+	defer cancel()
+
+	resp, err := d.get(ctx, pol, parsed)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	out, err := readResponse(resp, pol.MaxBytes, in.Extract)
+	if err != nil {
+		return nil, err
+	}
+	return &drivers.Response{StatusCode: http.StatusOK, Body: out}, nil
+}
+
+// get fetches target through the egress guard: dial-time SSRF pin and
+// deny CIDRs, plus a per-hop redirect re-check against the domain
+// denylist.
+func (d *Driver) get(ctx context.Context, pol *Policy, target *url.URL) (*http.Response, error) {
 	guard := &netguard.Guard{AllowPrivate: pol.AllowPrivate, DenyCIDRs: pol.DenyCIDRs}
 	dialer := netguard.Dialer{Guard: guard, Timeout: pol.Timeout, Resolver: d.Resolver}
-	transport := &http.Transport{
-		DialContext:           dialer.DialContext,
-		TLSHandshakeTimeout:   pol.Timeout,
-		ResponseHeaderTimeout: pol.Timeout,
-	}
 	client := &http.Client{
-		Transport: transport,
-		Timeout:   pol.Timeout,
+		Transport: &http.Transport{
+			DialContext:           dialer.DialContext,
+			TLSHandshakeTimeout:   pol.Timeout,
+			ResponseHeaderTimeout: pol.Timeout,
+		},
+		Timeout: pol.Timeout,
 		CheckRedirect: netguard.RedirectCheck(MaxRedirects, func(host string) bool {
 			return netguard.DomainDenied(host, pol.DenyDomains)
 		}),
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, pol.Timeout)
-	defer cancel()
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("bad_request: invalid url")
 	}
@@ -280,20 +301,24 @@ func (d *Driver) Handle(ctx context.Context, req *drivers.Request) (*drivers.Res
 		}
 		return nil, fmt.Errorf("fetch_failed: %w", err)
 	}
-	defer resp.Body.Close()
+	return resp, nil
+}
 
+// readResponse reads at most maxBytes of the fetched body and, when
+// asked and the body is HTML, its readable text.
+func readResponse(resp *http.Response, maxBytes int, extract bool) (*Response, error) {
 	// A surviving 3xx means the redirect cap was exhausted.
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return nil, fmt.Errorf("fetch_failed: too many redirects (max %d)", MaxRedirects)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(pol.MaxBytes)+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
 	if err != nil {
 		return nil, fmt.Errorf("fetch_failed: reading upstream: %w", err)
 	}
-	truncated := len(body) > pol.MaxBytes
+	truncated := len(body) > maxBytes
 	if truncated {
-		body = body[:pol.MaxBytes]
+		body = body[:maxBytes]
 	}
 
 	out := &Response{
@@ -303,10 +328,10 @@ func (d *Driver) Handle(ctx context.Context, req *drivers.Request) (*drivers.Res
 		BodyB64:     base64.StdEncoding.EncodeToString(body),
 		Truncated:   truncated,
 	}
-	if in.Extract && strings.Contains(strings.ToLower(out.ContentType), "html") {
+	if extract && strings.Contains(strings.ToLower(out.ContentType), "html") {
 		out.ExtractedText = htmltext.Extract(string(body))
 	}
-	return &drivers.Response{StatusCode: http.StatusOK, Body: out}, nil
+	return out, nil
 }
 
 // compile-time interface check
