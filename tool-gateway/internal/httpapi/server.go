@@ -636,16 +636,26 @@ func (s *Server) handleGitProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tw := &writeTracker{ResponseWriter: w}
+	// The confirmation retry header is passed to the driver, which owns
+	// the push_refs_confirm gate (ADR-0025), as the ssh route does.
 	result, err := drv.ServeStream(tw, r.WithContext(gateCtx), &drivers.Request{
-		Agent:     principal,
-		Resource:  grant.ResourceID,
-		Operation: c.operation,
-		Grant:     grant,
-		Path:      r.PathValue("trailing"),
+		Agent:          principal,
+		Resource:       grant.ResourceID,
+		Operation:      c.operation,
+		Grant:          grant,
+		Path:           r.PathValue("trailing"),
+		ConfirmationID: strings.TrimSpace(r.Header.Get(ConfirmationIDHeader)),
 	})
 	c.operation = gitOperation(result, c.operation)
 	if err != nil {
 		writeGitStreamError(tw, err, result, c.emit)
+		return
+	}
+	if result.Refused != "" {
+		// Refused and already answered in-band by the driver (git
+		// report-status); nothing went upstream. Pending audits as a
+		// deny with 202, as the ssh gate does.
+		c.emit(audit.DecisionDeny, result.StatusCode, gitAuditDetail(result, result.Refused))
 		return
 	}
 
@@ -699,16 +709,26 @@ func requestScheme(r *http.Request) string {
 	return "http"
 }
 
-// writeGitStreamError maps a git streaming failure.
+// writeGitStreamError maps a git streaming failure. The driver may
+// already have answered (mid-stream, or in-band after a push spent its
+// approval, ADR-0025); no envelope is written then.
 func writeGitStreamError(tw *writeTracker, err error, result *drivers.StreamResult, emit emitFunc) {
 	var denied *drivers.DeniedError
 	switch {
 	case errors.As(err, &denied):
 		emit(audit.DecisionDeny, http.StatusForbidden, gitAuditDetail(result, denied.Reason))
-		writeError(tw.ResponseWriter, http.StatusForbidden, "denied", denied.Reason)
+		if !tw.wrote {
+			writeError(tw.ResponseWriter, http.StatusForbidden, "denied", denied.Reason)
+		}
 	case strings.HasPrefix(err.Error(), "bad_request"):
-		emit(audit.DecisionDeny, http.StatusBadRequest, "bad_request")
-		writeError(tw.ResponseWriter, http.StatusBadRequest, "bad_request", "invalid git request")
+		detail := "bad_request"
+		if result != nil {
+			detail = gitAuditDetail(result, detail)
+		}
+		emit(audit.DecisionDeny, http.StatusBadRequest, detail)
+		if !tw.wrote {
+			writeError(tw.ResponseWriter, http.StatusBadRequest, "bad_request", "invalid git request")
+		}
 	default:
 		// The driver may have already streamed response bytes when
 		// the stream broke; we cannot write an envelope then. The
@@ -762,6 +782,7 @@ func gitAuditDetail(result *drivers.StreamResult, reason string) string {
 		if len(result.RefsRejected) > 0 {
 			payload["refs_rejected"] = result.RefsRejected
 		}
+		addGitGateDetail(payload, result)
 	}
 	if len(payload) == 0 {
 		return ""
@@ -771,6 +792,27 @@ func gitAuditDetail(result *drivers.StreamResult, reason string) string {
 		return ""
 	}
 	return string(b)
+}
+
+// addGitGateDetail adds the push approval gate fields (ADR-0025 D7). A
+// push with no push_refs_confirm in scope has no Gate and gets none.
+func addGitGateDetail(payload map[string]any, result *drivers.StreamResult) {
+	if result.Gate == "" {
+		return
+	}
+	payload["gate"] = result.Gate
+	if result.ConfirmationID != "" {
+		payload["confirmation_id"] = result.ConfirmationID
+	}
+	if result.StandingGrantID != "" {
+		payload["standing_grant_id"] = result.StandingGrantID
+	}
+	if len(result.MatchedPatterns) > 0 {
+		payload["matched_patterns"] = result.MatchedPatterns
+	}
+	if len(result.Commands) > 0 {
+		payload["commands"] = result.Commands
+	}
 }
 
 // writeTracker records whether the streaming driver has written
@@ -798,6 +840,10 @@ func (t *writeTracker) Flush() {
 		f.Flush()
 	}
 }
+
+// Unwrap lets http.ResponseController reach the connection (the git
+// driver sets a read deadline while it drains a refused push body).
+func (t *writeTracker) Unwrap() http.ResponseWriter { return t.ResponseWriter }
 
 // StartProbeLoop keeps the CP-reachability signal fresh for readiness by
 // periodically probing the policy endpoint with a throwaway agent id.

@@ -2798,6 +2798,22 @@ D
 - **Tests:** new pushgate cases (shallow, push-cert, SHA-256, encodings, ten unreadable bodies including the `0003` panic, flush-only probe). Existing tests now use the real wire order (commands, flush, raw pack). tool-gateway `go vet` and `go test ./...` pass.
 - **Docs:** tool-gateway.md (push-ref policy).
 
+## 2026-12-14 09:09 ACDT — S-420 PR 1: gateway owner-approval gate for git pushes (Claude Code)
+
+- **ADR-0025 PR 1, gateway image only.** It does nothing until a resource carries `push_refs_confirm`, and the CP (PR 2) accepts that key only later.
+- **Gate:** inside the git driver after the commands are parsed, before rate limiting, credentials and any upstream dial. It applies to POST receive-pack only.
+  - The confirm list is the union across ceiling and grant, plus every git grant of the agent for the same normalised (host, repo).
+  - It also reads an optional snapshot field `git_gated_repos` (all resources), which the CP will fill in PR 2. Absent means the same behaviour as before.
+  - Approvals use the existing TG-8 confirmation client. Tool `git_push#<repo>#<patterns>`; the hash binds agent, repo, every (ref, old, new) and the push options.
+  - The answer is in-band: report-status `ng` lines and `remote:` side-band text, with a shell-quoted retry hint.
+- **Also fixed:**
+  - The S-342 stale-remote push answer was malformed for real git (bad band with side-band, wrong pkt length without). It is now a shared renderer.
+  - A refused push body is drained so git sees the answer.
+  - Push options are read only for gated pushes, from whichever command announces them. Each is shown on the card, and a push whose options cannot all be shown is refused.
+  - gofmt fixes in two files on main.
+- **Review:** two adversarial rounds, 13 findings. Twelve are fixed. One is documented: an upstream symref alias of a gated ref, which patterns must cover (ADR F2c).
+- **Tests:** unit tests plus real-git end-to-end tests (git 2.56, http-backend upstream). tool-gateway `go vet` and `go test ./...` pass, and `-race` passes on drivers/git and httpapi.
+- **Rollout:** this image first; then PR 2 (CP: key validation, migration 0079, gated repos in the snapshot, dedup, agent message), then PR 3 (web). Before any gateway rollback, clear `push_refs_confirm`.
 ## 2026-12-14 08:52 ACDT — S-420 PR 0: git resource edit keeps ceiling keys (Claude Code)
 
 - **Bug:** editing a git resource rebuilt the ceiling from the form's three keys, and PATCH replaces the ceiling whole. So any save silently dropped `push_refs_allow` (and would drop the coming `push_refs_confirm`). It also reset `risk_tier` and `egress_class` to medium/public.
