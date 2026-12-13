@@ -16,7 +16,7 @@ import { SquadAccessGrantsPanel } from "../../../../components/SquadAccessGrants
 import { SettingsNav, SettingsSaveBar, SettingsSection, UnitInput, type SettingsNavSection } from "../../../../components/SettingsLayout";
 import { useApi } from "../../../../lib/useApi";
 import { useAuth } from "../../../../lib/auth";
-import { apiDelete, apiGet, apiPut, type Agent, type BoardPolicyResponse, type LeaderGrant, type Squad } from "../../../../lib/api";
+import { apiDelete, apiGet, apiPut, type Agent, type ApiState, type BoardPolicyResponse, type LeaderGrant, type Squad } from "../../../../lib/api";
 
 // S-304: Danger zone — the squad's destructive delete, at the bottom of
 // Settings (moved from the Overview tab). S-416: drawn like the agent
@@ -104,29 +104,7 @@ export default function SquadSettingsPage() {
           <div className="settings-layout">
             <SettingsNav sections={squadSettingsSections(canManage, isOwner)} />
             <div className="settings-body">
-              {canManage ? null : (
-                <output className="notice">Only the squad owner can view and edit board policy.</output>
-              )}
-
-              {canManage && policy.error ? (
-                <div className="notice error" role="alert">
-                  {policy.error}
-                </div>
-              ) : null}
-
-              {canManage && policy.data ? (
-                // Remount on fresh server state so the form re-initialises
-                // from the latest effective values *and* raw leader_grants
-                // after each save (S-297: raw carries the grants).
-                <BoardPolicyForm
-                  key={JSON.stringify(policy.data)}
-                  squadId={squadId}
-                  policy={policy.data}
-                  agents={agents.data ?? []}
-                  agentsError={agents.error}
-                  onSaved={policy.refresh}
-                />
-              ) : null}
+              <BoardPolicyPanel canManage={canManage} squadId={squadId} policy={policy} agents={agents} />
 
               {/* S-350: direct squad access grants (talk/add_task/ping to a
                   user or agent). Gated on isOwner, NOT canManage: the backend
@@ -165,6 +143,46 @@ export default function SquadSettingsPage() {
         ) : null}
       </AppShell>
     </AuthGate>
+  );
+}
+
+// Board policy, or why it is hidden: only the owner or a platform admin
+// manages it.
+function BoardPolicyPanel({
+  canManage,
+  squadId,
+  policy,
+  agents,
+}: {
+  readonly canManage: boolean;
+  readonly squadId: string;
+  readonly policy: ApiState<BoardPolicyResponse> & { refresh: () => void };
+  readonly agents: ApiState<Agent[]>;
+}) {
+  if (!canManage) {
+    return <output className="notice">Only the squad owner can view and edit board policy.</output>;
+  }
+  return (
+    <>
+      {policy.error ? (
+        <div className="notice error" role="alert">
+          {policy.error}
+        </div>
+      ) : null}
+      {policy.data ? (
+        // Remount on fresh server state so the form re-initialises
+        // from the latest effective values *and* raw leader_grants
+        // after each save (S-297: raw carries the grants).
+        <BoardPolicyForm
+          key={JSON.stringify(policy.data)}
+          squadId={squadId}
+          policy={policy.data}
+          agents={agents.data ?? []}
+          agentsError={agents.error}
+          onSaved={policy.refresh}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -423,11 +441,11 @@ function BoardPolicyForm({
                   <th scope="col">Agent</th>
                   <th scope="col">Role</th>
                   <th scope="col">
-                    Can prioritize
+                    <span>Can prioritize</span>
                     <span className="settings-table-hint">Create tasks ready to do</span>
                   </th>
                   <th scope="col">
-                    Can assign others
+                    <span>Can assign others</span>
                     <span className="settings-table-hint">Assign tasks to teammates</span>
                   </th>
                 </tr>

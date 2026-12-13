@@ -26,10 +26,10 @@ const (
 	managedBy                 = "skquad-operator"
 	squadFinalizer            = "skquad.io/squad-cleanup"
 	agentServiceAccountName   = "skquad-agent"
-	apiSecretWriterRoleName   = "skquad-api-agent-secret-writer"  // #nosec G101 -- K8s Role name, not a credential
-	apiSecretWriterBinding    = "skquad-api-agent-secret-writer"  // #nosec G101 -- K8s RoleBinding name, not a credential
-	apiWorkspaceExecRoleName  = "skquad-api-agent-workspace-exec" // #nosec G101 -- legacy per-namespace Role name (S-415 deletes it), not a credential
-	apiWorkspaceExecBinding   = "skquad-api-agent-workspace-exec" // #nosec G101 -- K8s RoleBinding name, not a credential
+	apiSecretWriterRoleName   = "skquad-api-agent-secret-writer" // #nosec G101 -- K8s Role name, not a credential
+	apiSecretWriterBinding    = "skquad-api-agent-secret-writer" // #nosec G101 -- K8s RoleBinding name, not a credential
+	apiWorkspaceExecRoleName  = apiWorkspaceExecName             // legacy per-namespace Role (S-415 deletes it)
+	apiWorkspaceExecBinding   = apiWorkspaceExecName
 	defaultDenyPolicyName     = "default-deny"
 	dnsEgressPolicyName       = "allow-dns-egress"
 	platformEgressPolicyName  = "allow-skquad-platform-egress"
@@ -44,7 +44,11 @@ const (
 
 // S-415: the chart-installed ClusterRole the workspace-exec binding refers
 // to. The operator holds only get+bind on it.
-const apiWorkspaceExecClusterRole = "skquad-api-agent-workspace-exec" // #nosec G101 -- K8s ClusterRole name, not a credential
+const apiWorkspaceExecClusterRole = apiWorkspaceExecName
+
+// apiWorkspaceExecName names the workspace-exec ClusterRole, the RoleBinding
+// to it in each squad namespace, and the legacy per-namespace Role.
+const apiWorkspaceExecName = "skquad-api-agent-workspace-exec" // #nosec G101 -- K8s RBAC object name, not a credential
 
 // SquadReconciler reconciles Squad resources into isolated Kubernetes
 // namespaces.

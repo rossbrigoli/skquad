@@ -6,7 +6,6 @@ import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, typ
 import { ActivityFeed } from "../../../../../components/ActivityFeed";
 import { AuthGate } from "../../../../../components/AuthGate";
 import { AppShell } from "../../../../../components/AppShell";
-import { Collapsible } from "../../../../../components/Collapsible";
 import { ConfirmDialog } from "../../../../../components/ConfirmDialog";
 import { EmptyState } from "../../../../../components/EmptyState";
 import { MarkdownMessage } from "../../../../../components/MarkdownMessage";
@@ -55,7 +54,7 @@ import {
   type Squad,
   type Task,
 } from "../../../../../lib/api";
-import { formatRelativeTime, leaseState, plural } from "../../../../../lib/format";
+import { formatRelativeTime, leaseState, orText, plural } from "../../../../../lib/format";
 import {
   agentTurnPending,
   chatContextTokens,
@@ -232,7 +231,7 @@ function TaskSubagentThreadPanel({
       onClose={onClose}
       title={ref ? `${ref} · ${task.title}` : task.title}
       state={state}
-      task={task.description || task.title}
+      task={orText(task.description, task.title)}
       emptyText="No sub-agent activity captured for this task yet."
     />
   );
@@ -246,7 +245,8 @@ function TaskSubagentThreadPanel({
 function TaskRunDivider({ refLabel, at }: Readonly<{ refLabel: string; at?: string }>) {
   const when = formatRelativeTime(at);
   return (
-    <div className="chat-task-divider" role="separator" aria-label={`Task ${refLabel}`}>
+    // Its visible text names it: "Task T-29 · 2 hours ago".
+    <div className="chat-task-divider">
       <span className="chat-task-divider-line" aria-hidden="true" />
       <span className="chat-task-divider-label">
         Task {refLabel}
@@ -275,7 +275,7 @@ function TaskRunRow({
   const { ref, title } = taskMarkerLabel(msg, task);
   const state = taskRunState(task?.status, done);
   return (
-    <div className={state.live ? "chat-task-run is-live" : "chat-task-run"} role="group" aria-label={ref ? `${ref} · ${title}` : title}>
+    <article className={state.live ? "chat-task-run is-live" : "chat-task-run"} aria-label={ref ? `${ref} · ${title}` : title}>
       <span className={`chip ${state.chipClass}`}>{state.label}</span>
       <span className="chat-task-run-title" title={title}>
         {ref ? <strong>{ref}</strong> : null}
@@ -291,7 +291,7 @@ function TaskRunRow({
           Details
         </button>
       ) : null}
-    </div>
+    </article>
   );
 }
 
@@ -655,15 +655,15 @@ function AgentHeader({
           <span
             className={`agent-pill agent-pill-browser${browser.online ? " is-online" : ""}`}
             title={browser.title}
-            role="img"
-            aria-label={browser.label}
             data-testid="browser-indicator"
           >
+            {/* Assistive tech reads the label; the drawn pill is decoration. */}
+            <span className="sr-only">{browser.label}</span>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
               <circle cx="12" cy="12" r="9" />
               <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
             </svg>
-            Browser
+            <span aria-hidden="true">Browser</span>
             <span className="agent-pill-dot" aria-hidden="true" />
           </span>
         ) : null}
@@ -1766,6 +1766,30 @@ function headName(fromUser: boolean, isMe: boolean, senderName: string, agentNam
   return isMe ? "You" : senderName;
 }
 
+// "delivered" is the normal end state of a reply: only other states show.
+function replyStatusText(status: string | undefined): string {
+  return status && status !== "delivered" ? status : "";
+}
+
+function ChatMessageHead({
+  name,
+  at,
+  turnError,
+  statusText,
+  cancelled,
+}: Readonly<{ name: string; at?: string; turnError: boolean; statusText: string; cancelled: boolean }>) {
+  return (
+    <div className="chat-head">
+      <span className="chat-name">{name}</span>
+      <span className="chat-time">{formatRelativeTime(at)}</span>
+      {turnError ? <span className="chat-status mono error">LLM error</span> : null}
+      {statusText ? <span className="chat-status mono">{statusText}</span> : null}
+      {/* S-175: surface cancelled user turns; other user statuses stay quiet. */}
+      {cancelled ? <span className="chat-status mono cancelled">cancelled</span> : null}
+    </div>
+  );
+}
+
 function ChatMessageRow({
   msg,
   user,
@@ -1799,8 +1823,7 @@ function ChatMessageRow({
   // a cancelled one says so.
   const cancelled = fromUser && msg.status === "cancelled";
   const showHead = !fromUser || !isMe || cancelled;
-  // "delivered" is the normal end state of a reply: only other states show.
-  const agentStatusText = !fromUser && msg.status && msg.status !== "delivered" ? msg.status : "";
+  const agentStatusText = fromUser ? "" : replyStatusText(msg.status);
   const renderChatBody = () => {
     if (msg.payload?.message) {
       return <MarkdownMessage text={msg.payload.message} />;
@@ -1817,14 +1840,13 @@ function ChatMessageRow({
         title={showHead ? undefined : formatRelativeTime(msg.created_at)}
       >
         {showHead ? (
-          <div className="chat-head">
-            <span className="chat-name">{displayName}</span>
-            <span className="chat-time">{formatRelativeTime(msg.created_at)}</span>
-            {turnError ? <span className="chat-status mono error">LLM error</span> : null}
-            {agentStatusText ? <span className="chat-status mono">{agentStatusText}</span> : null}
-            {/* S-175: surface cancelled user turns; other user statuses stay quiet. */}
-            {cancelled ? <span className="chat-status mono cancelled">cancelled</span> : null}
-          </div>
+          <ChatMessageHead
+            name={displayName}
+            at={msg.created_at}
+            turnError={turnError}
+            statusText={agentStatusText}
+            cancelled={cancelled}
+          />
         ) : null}
         {/* S-416: the tools a turn ran come before what it says. */}
         <ChatToolCallList calls={toolCalls} callKeys={callKeys} onShowSubagent={onShowSubagent} />
@@ -3162,7 +3184,8 @@ function toolRunSummary(calls: readonly ChatToolCall[]): string {
   const names = Array.from(new Set(calls.map((c) => c.name)));
   const shown = names.length > 3 ? `${names.slice(0, 3).join(", ")} +${names.length - 3}` : names.join(", ");
   const failed = calls.filter((c) => !c.ok).length;
-  return `Ran ${plural(calls.length, "tool")} · ${shown}${failed ? ` · ${failed} failed` : ""}`;
+  const failedNote = failed ? ` · ${failed} failed` : "";
+  return `Ran ${plural(calls.length, "tool")} · ${shown}${failedNote}`;
 }
 
 function ChatToolCallList({

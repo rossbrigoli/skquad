@@ -100,6 +100,18 @@ describe("makeBatchId", () => {
   it("falls back to a timestamp for empty seeds", () => {
     expect(makeBatchId("  ")).toMatch(/^memory-\d+$/);
   });
+
+  it("trims leading and trailing dashes, keeps inner ones", () => {
+    expect(makeBatchId("--a--b--")).toBe("memory-a--b");
+    expect(makeBatchId("...notes!!")).toBe("memory-notes");
+    expect(makeBatchId("----")).toMatch(/^memory-\d+$/);
+  });
+
+  it("stays linear on a long run of dashes (S-422, regex backtracking)", () => {
+    const started = performance.now();
+    expect(makeBatchId(`${"-".repeat(100_000)}x`)).toBe("memory-x");
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
 });
 
 describe("labels", () => {
