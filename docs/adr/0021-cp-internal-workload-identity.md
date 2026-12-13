@@ -184,6 +184,170 @@ routes `/api`, so none of this is internet-exposed.
   path awareness, because agents need the same port for `/api/v1/agents/me/*`.
   It would also stay fail-open wherever the CNI does not enforce policy.
 
+## Implementation notes: release N (S-359)
+
+Release N ships as two chart steps, because the k3s test cluster syncs the
+chart from `main` at once and receives new images later (minutes to hours).
+Every chart change must keep working with the previous images.
+
+**N-a (one PR, behaviour-neutral, deploys first).** Code plus additive chart
+objects only:
+
+- **Control plane: three listeners** (`cmd/api/serve.go`). They start
+  together, every server sets `ReadHeaderTimeout`, and a signal or any
+  listener failure shuts all of them down gracefully. The shutdowns run
+  in parallel, so every listener stops accepting at the same moment and
+  each gets the full 20s drain window.
+  - `:8080` (`SKQUAD_ADDR`) is unchanged. It still serves `/metrics` and
+    the legacy `/internal/v1` routes behind the PR-1c token and the PR-1b
+    guard for the skew window.
+  - `:8081` (`SKQUAD_INTERNAL_ADDR`) serves `/healthz`, `/internal/v1/*`
+    and `/internal/v1/whoami`. The handlers are the same functions as on
+    `:8080`, so the PR-1 grant checks apply identically.
+  - `:9091` (`SKQUAD_METRICS_ADDR`) serves `/metrics`.
+- **`:8081` authentication** (`internal/httpapi/workload_auth.go`):
+  - Gateway routes accept only `Authorization: Bearer <projected SA
+    token>`, checked with a TokenReview for `SKQUAD_INTERNAL_AUDIENCE`.
+    `status.audiences` must contain that audience.
+  - Before any TokenReview, a cheap pre-check reads the unverified JWT
+    payload: it must have three parts, an `exp` not more than 60s in the
+    past, and an `aud` that contains the audience. Anything else gets 401
+    without a TokenReview. A projected token always passes, and the
+    pre-check can only reject, never authenticate.
+  - The cache is keyed by `sha256(token)`. Positive results are cached
+    for at most 60s and never past the token's `exp` (read from the same
+    unverified payload, only to shorten the cache). At most 4096
+    positive entries.
+  - Negative results are cached for 5s in a separate cache of at most
+    1024 entries that evicts its oldest entry when full. A flood of junk
+    tokens therefore cannot keep the gateway's token out of the positive
+    cache.
+  - Concurrent misses for the same token share one TokenReview
+    (singleflight keyed by the token's hash, so a flight never hands its
+    result to another token) on a detached context.
+  - TokenReviews for cache misses are rate limited: 10 burst and 1/s per
+    source IP, and 40 burst and 20/s in total. Over the limit the caller
+    gets 503 `internal_auth_unavailable` without a TokenReview
+    (`internal_tokenreviews_total{result="throttled"}`), and cached
+    results are still served. Until the N+1 ingress NetworkPolicy, any
+    pod can reach `:8081`; the per-source bucket keeps one noisy pod from
+    using up the gateway pods' budget, and the global one caps the load
+    on kube-apiserver.
+  - A TokenReview error answers 503 `internal_auth_unavailable` and is
+    not cached. With no audience or no Kubernetes the routes answer 503
+    `internal_auth_unconfigured`. An invalid token gets 401.
+  - Authorization uses an exact username → role map
+    (`SKQUAD_INTERNAL_WORKLOAD_ROLES`, roles `gateway` and `drift`).
+    Wildcards, groups and duplicates fail startup. An authenticated but
+    unmapped or wrong-role ServiceAccount gets 403
+    `workload_not_authorized`.
+  - Every route declares its role in `internalRouter()`.
+    `TestS359NInternalRouterEveryRouteIsGuarded` walks the router and
+    fails on an undeclared route, and on any route that answers without
+    credentials, with only the shared token, or to the wrong role.
+  - `:8081` never reads `X-Skquad-Internal-Token`.
+  - The drift routes on `:8081` keep their static bearer, as decided
+    above.
+- **Audit:** rows written for `:8081` callers name the authenticated
+  ServiceAccount (`gateway (serviceaccount system:serviceaccount:…,
+  tokenreview)`).
+- **Legacy-hit counter:** `internal_legacy_requests_total{route,outcome}`
+  counts every request to the legacy `:8080` `/internal/v1` routes,
+  including the drift routes and rejected requests.
+  - `route` is one of the seven route patterns, or `other` when nothing
+    matched.
+  - `outcome` is one of `served`, `unauthenticated`, `forbidden`,
+    `client_error` or `server_error`.
+  - Every series is pre-initialized at 0.
+- **Gateway:** new optional `SKQUAD_CP_INTERNAL_URL` +
+  `SKQUAD_CP_TOKEN_FILE` (`internal/cpclient`).
+  - With both set, every CP client sends the token file's content as a
+    bearer, re-read on every request, to the internal URL, and never
+    sends the shared token there.
+  - With neither set, the legacy URL and shared token are used as
+    before.
+  - One without the other, an invalid URL, or an unreadable or empty
+    token file fails startup.
+  - Driver clients still never use `cpclient`.
+- **Chart (additive):**
+  - A gateway ServiceAccount (`automountServiceAccountToken: false`, no
+    RBAC), and the gateway switches from `default` to it.
+  - A projected `cp-token` volume (audience = the CP's, 600s) mounted
+    read-only but not used yet.
+  - Service `<api>-internal` (8081 → `internal`).
+  - ClusterRole and ClusterRoleBinding `<ns>:<api>-tokenreview`
+    (`tokenreviews: create`) for the api-server's existing ServiceAccount.
+    `:` cannot appear in a namespace name, so two installs never share
+    the name.
+  - Render guards: `toolGateway.serviceAccount.name` may not be `default`
+    or the api-server's, operator's or k8s-mcp's ServiceAccount (other
+    pods would get the gateway role), `extraWorkloadRoles` may not map a
+    `default` ServiceAccount, and `apiServer.internalApi.audience` may
+    not be a well-known kube-apiserver audience. The CP refuses the last
+    two at startup as well.
+  - Container ports `internal`/`metrics`, and the CP env (listener
+    addresses, audience, role map with the gateway's SA).
+  - Gateway egress to the api-server's `internal` port.
+  - Scrape stays on 8080, the gateway stays on the legacy path
+    (`toolGateway.controlPlaneIdentity.enabled: false`), and drift stays
+    on the legacy URL.
+  - Images 0.1.495 ignore the new env, and nothing calls 8081 or 9091
+    yet.
+  - Mounting the projected token from N-a on proves the kubelet issues it
+    before anything depends on it. If it did not, the gateway rollout
+    would stall with the old pods still serving.
+- **CI:** `scripts/check_internal_listener_template.sh` asserts the
+  objects above and that the default render is exactly N-a or exactly
+  N-b, never a mix.
+
+**N-b (chart only, after the N-a images are live).**
+
+- `prometheus.io/port` moves to `"9091"`.
+- `toolGateway.controlPlaneIdentity.enabled` becomes `true`, so the
+  gateway uses `http://<api>-internal.<ns>.svc.cluster.local:8081` with
+  its projected token.
+- The drift CronJob defaults to the internal Service on 8081, and its
+  egress policy moves to 8081.
+- The legacy routes stay until N+1.
+- Gateway readiness: with workload identity, a CP answer that refuses the
+  gateway's identity (401 `workload_token_*`, 403
+  `workload_not_authorized`, 503 `internal_auth_unavailable` or
+  `internal_auth_unconfigured`) does not count as "CP reachable". A
+  misconfigured cut-over (TokenReview RBAC missing, audience mismatch, SA
+  not mapped, CP without TokenReview) therefore keeps the new gateway
+  pods NotReady, and the rollout stalls with the old pods serving.
+- Rollback during the soak: set `toolGateway.controlPlaneIdentity.enabled:
+  false` (the legacy path is still fully served). That rolls back only
+  the gateway. Rolling the **api-server image** back below release N
+  needs the whole N-b chart change reverted: older images serve neither
+  `:8081` (gateway and drift would fail) nor `:9091` (the scrape target
+  would go down and the budget series would stop).
+
+**Soak and N+1 gate.** After N-b, `internal_legacy_requests_total` must
+stay flat. Suggested rules for k3s-cluster `prometheus-rules-skquad` (owned
+by the cluster side, enable only after N-b is live):
+
+```yaml
+- alert: SkquadLegacyInternalApiServed
+  # A caller still uses the :8080 /internal/v1 routes after the cut-over.
+  expr: sum by (route) (increase(internal_legacy_requests_total{outcome="served"}[30m])) > 0
+  labels: {severity: warning}
+- alert: SkquadLegacyInternalApiProbed
+  # Rejected hits on the legacy routes: probing, or a caller with a stale token.
+  expr: sum(increase(internal_legacy_requests_total{outcome=~"unauthenticated|forbidden"}[30m])) > 0
+  labels: {severity: info}
+- alert: SkquadInternalTokenReviewUnavailable
+  # The CP cannot run TokenReviews (apiserver errors, missing RBAC, or the
+  # TokenReview rate limit); governed tool calls fail closed (503).
+  expr: sum(rate(internal_workload_auth_decisions_total{decision=~"unavailable|unconfigured"}[5m])) > 0
+  for: 5m
+  labels: {severity: critical}
+```
+
+N+1 removes the legacy routes, the IP guard and the shared token in the
+gateway → CP direction once `sum(increase(internal_legacy_requests_total[7d]))`
+is 0, and ships the ingress NetworkPolicy.
+
 ## References
 
 - Design and evidence: card S-359; the full design note was reviewed by

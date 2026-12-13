@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +19,7 @@ import (
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/audit"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/auth"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/boundary"
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
 )
@@ -331,6 +334,51 @@ func TestReadyzFailClosedUntilCPReachable(t *testing.T) {
 	rec = get(t, srv, "/readyz")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("post-probe readyz = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+}
+
+// S-359 (ADR-0021 release N-b): a CP internal listener that answers but
+// refuses the gateway's workload identity (here: TokenReview unavailable)
+// keeps the gateway NotReady, so a broken cut-over cannot roll out.
+func TestReadyzNotReadyWhenCPRefusesWorkloadIdentity(t *testing.T) {
+	var refuse atomic.Bool
+	refuse.Store(true)
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if refuse.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":"internal_auth_unavailable","message":"token review is unavailable"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"agent not found"}}`))
+	}))
+	defer cp.Close()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("sa-FAKE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pc := policy.NewEndpointClient(cpclient.SelectEndpoint("http://legacy.invalid", "", cp.URL, tokenFile), time.Minute, 2*time.Second)
+	srv := New(Deps{
+		Policy:       pc,
+		PolicyClient: pc,
+		Boundary:     boundary.StaticVerifier{},
+		Audit:        audit.NopEmitter{},
+		Enabled:      func() *atomic.Bool { b := &atomic.Bool{}; b.Store(true); return b }(),
+		Drivers:      map[string]drivers.Driver{"echo": drivers.Echo{}},
+	})
+
+	pc.Probe(context.Background(), "nobody")
+	if rec := get(t, srv, "/readyz"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("readyz with the CP refusing the workload identity = %d, want 503 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	// Once the CP accepts the identity, any answer (even 404 for the probe
+	// agent) makes the gateway ready.
+	refuse.Store(false)
+	pc.Probe(context.Background(), "nobody")
+	if rec := get(t, srv, "/readyz"); rec.Code != http.StatusOK {
+		t.Fatalf("readyz after the CP accepts the identity = %d, want 200 (body %s)", rec.Code, rec.Body.String())
 	}
 }
 

@@ -85,13 +85,20 @@ type call struct {
 	err  error
 }
 
-// NewClient builds a policy cache client. timeout bounds each CP call.
-// internalToken is sent on every CP call (cpclient, S-359).
+// NewClient builds a policy cache client against the legacy CP URL.
+// timeout bounds each CP call. internalToken is sent on every CP call
+// (cpclient, S-359).
 func NewClient(cpBaseURL string, ttl, timeout time.Duration, internalToken string) *Client {
+	return NewEndpointClient(cpclient.Endpoint{BaseURL: cpBaseURL, Credential: cpclient.SharedToken(internalToken)}, ttl, timeout)
+}
+
+// NewEndpointClient builds a policy cache client for a CP endpoint
+// (legacy or workload identity, cpclient.SelectEndpoint).
+func NewEndpointClient(ep cpclient.Endpoint, ttl, timeout time.Duration) *Client {
 	return &Client{
-		baseURL:  cpBaseURL,
+		baseURL:  ep.BaseURL,
 		ttl:      ttl,
-		http:     cpclient.NewHTTPClient(cpBaseURL, internalToken, timeout),
+		http:     cpclient.NewEndpointClient(ep, timeout),
 		entries:  make(map[string]*entry),
 		inflight: make(map[string]*call),
 	}
@@ -166,6 +173,16 @@ func (c *Client) fetch(ctx context.Context, agentID string, cached *entry) (*Sna
 		return nil, fmt.Errorf("%w: control plane unreachable: %v", ErrPolicyUnavailable, err)
 	}
 	defer resp.Body.Close()
+	if cpclient.IsIdentityRejection(resp.StatusCode, resp.Body) {
+		// S-359 (ADR-0021 release N): the CP's internal listener answered
+		// but refuses the gateway's identity (token invalid, SA not mapped
+		// to the gateway role, TokenReview unavailable or unconfigured).
+		// Nothing will work until that is fixed, so this is not
+		// "reachable": a misconfigured cut-over keeps new pods NotReady
+		// instead of replacing working ones.
+		c.setReachable(false)
+		return nil, fmt.Errorf("%w: control plane refused the gateway's workload identity (status %d)", ErrPolicyUnavailable, resp.StatusCode)
+	}
 	c.setReachable(true)
 
 	switch resp.StatusCode {
@@ -205,8 +222,9 @@ func (c *Client) fetch(ctx context.Context, agentID string, cached *entry) (*Sna
 }
 
 // Reachable reports whether the CP answered the last attempted call at all
-// (any HTTP status). Used only for the readiness gate; it never widens a
-// policy decision.
+// (any HTTP status, except the internal listener refusing the gateway's
+// workload identity: cpclient.IsIdentityRejection). Used only for the
+// readiness gate; it never widens a policy decision.
 func (c *Client) Reachable() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()

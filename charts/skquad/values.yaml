@@ -293,6 +293,31 @@ apiServer:
   databaseUrlSecret:
     name: ""
     key: database-url
+  # S-359 (ADR-0021 release N): the api-server's second listener for
+  # internal callers. It serves /healthz and /internal/v1/* behind
+  # projected ServiceAccount tokens validated with TokenReview (never the
+  # shared internal token), fronted by the ClusterIP Service
+  # <api-server>-internal. The api-server gets the cluster-scoped
+  # `tokenreviews: create` (api-server-tokenreview-rbac.yaml).
+  internalApi:
+    port: 8081
+    # Audience of the callers' projected tokens. "" =>
+    # "<api-server fullname>.<namespace>.svc/internal". Must be unique to
+    # the install; kube-apiserver does not accept it. A well-known
+    # kube-apiserver audience (https://kubernetes.default.svc[.cluster.local],
+    # k3s, rke2) fails the render.
+    audience: ""
+    # Extra exact ServiceAccount username -> role entries for
+    # SKQUAD_INTERNAL_WORKLOAD_ROLES (the gateway's own ServiceAccount is
+    # always rendered when toolGateway.enabled). Roles: gateway, drift.
+    # No wildcards, no namespace `default` ServiceAccount. Example:
+    #   - username: system:serviceaccount:skquad-terminal:skquad-drift
+    #     role: drift
+    extraWorkloadRoles: []
+  # S-359 (ADR-0021 release N): dedicated Prometheus listener (/metrics).
+  # /metrics stays on 8080 too until release N+1.
+  metrics:
+    port: 9091
   # S-152/BT-5a (ADR-0012): web search provider keys for the control-plane
   # search proxy. CONTROL-PLANE ONLY — these never reach agent pods (the runtime
   # calls POST /api/v1/tools/web_search and never sees the keys). The default
@@ -600,6 +625,35 @@ toolGateway:
   # in-cluster from the api-server Service.
   # Must be an absolute http(s) URL with a host (S-369).
   controlPlaneUrl: ""
+  # S-359 (ADR-0021 release N): the gateway's own ServiceAccount (it ran
+  # as `default` before). It has no RBAC and no automounted API token; it
+  # exists so the pod carries a projected token for the CP.
+  serviceAccount:
+    # "" => the gateway's fullname (skquad-tool-gateway). `default` or
+    # another component's ServiceAccount fails the render (its pods would
+    # get the CP gateway role).
+    name: ""
+  # S-359 (ADR-0021 release N): workload identity towards the CP. The
+  # projected ServiceAccount token (audience apiServer.internalApi.audience)
+  # is always mounted at tokenPath. With enabled=true the gateway sends it
+  # as a bearer to the api-server's internal listener (internalUrl) and
+  # stops sending the shared internal token to the CP; with false it keeps
+  # the legacy URL + shared token. Flip back to false to roll back.
+  # CHART/IMAGE SKEW: enabled=true needs a tool-gateway AND api-server
+  # image from release N or later (S-359 N-b turns it on). N-b also moves
+  # the api-server scrape (prometheus.io/port) to apiServer.metrics.port
+  # and the drift CronJob to the internal listener, which older api-server
+  # images do not serve. enabled=false alone rolls back only the gateway:
+  # rolling the api-server image back below release N needs the whole N-b
+  # chart change reverted (scrape port, drift URL and egress, and this).
+  controlPlaneIdentity:
+    enabled: false
+    # "" => http://<api-server>-internal.<namespace>.svc.cluster.local:<apiServer.internalApi.port>
+    internalUrl: ""
+    tokenPath: /var/run/secrets/skquad/cp/token
+    # Kubelet rotates the token at 80% of its lifetime; 600 is the
+    # Kubernetes minimum.
+    tokenExpirationSeconds: 600
   # Go durations ("30s", "250ms"). An unparseable, zero or negative value
   # fails gateway startup (S-369).
   policyTtl: "30s"

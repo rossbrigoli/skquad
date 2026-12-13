@@ -61,13 +61,19 @@ type Client struct {
 // given per-request timeout. internalToken is sent on every CP call
 // (cpclient, S-359).
 func NewClient(baseURL string, timeout time.Duration, internalToken string) *Client {
+	return NewEndpointClient(cpclient.Endpoint{BaseURL: baseURL, Credential: cpclient.SharedToken(internalToken)}, timeout)
+}
+
+// NewEndpointClient builds a usage client for a CP endpoint (legacy or
+// workload identity, cpclient.SelectEndpoint).
+func NewEndpointClient(ep cpclient.Endpoint, timeout time.Duration) *Client {
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
-	baseURL = strings.TrimRight(baseURL, "/")
+	ep.BaseURL = strings.TrimRight(ep.BaseURL, "/")
 	return &Client{
-		baseURL: baseURL,
-		http:    cpclient.NewHTTPClient(baseURL, internalToken, timeout),
+		baseURL: ep.BaseURL,
+		http:    cpclient.NewEndpointClient(ep, timeout),
 	}
 }
 

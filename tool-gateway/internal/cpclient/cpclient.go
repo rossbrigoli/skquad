@@ -2,25 +2,37 @@
 // call the control plane's internal API ({CP}/internal/v1/*: policy,
 // credentials, confirmation check/consume, resource-usage).
 //
-// S-359 PR-1c: the gateway authenticates those calls with the shared
-// internal token (SKQUAD_GATEWAY_INTERNAL_TOKEN), sent as
-// X-Skquad-Internal-Token on EVERY request. Without it, a source-IP check
-// on the CP cannot tell the gateway's own CP clients apart from a driver
-// (e.g. the web driver) that an agent pointed at the api-server. This is
-// an interim mechanism: ADR-0021 PR-2 replaces it with a projected
-// ServiceAccount token verified by TokenReview, and deletes this path.
+// Two ways to authenticate those calls (exactly one per process):
 //
-// The header is attached by a RoundTripper, so no CP client can forget it,
-// and only to requests whose scheme+host equal the configured CP base URL.
-// Redirects are never followed. The token therefore cannot reach any
-// other destination even if a CP response tried to send the client
-// elsewhere. Driver HTTP clients (web, rest, mcp, git, browser, ssh) are
-// built separately and never use this package.
+//   - Legacy (S-359 PR-1c): the shared internal token
+//     (SKQUAD_GATEWAY_INTERNAL_TOKEN), sent as X-Skquad-Internal-Token on
+//     every request to the legacy CP URL (the public listener, :8080).
+//     Without it, a source-IP check on the CP cannot tell the gateway's
+//     own CP clients apart from a driver (e.g. the web driver) that an
+//     agent pointed at the api-server. Deleted in ADR-0021 release N+1.
+//   - Workload identity (ADR-0021 release N): when SKQUAD_CP_INTERNAL_URL
+//     and SKQUAD_CP_TOKEN_FILE are both set, every request to the CP's
+//     internal listener (:8081) carries "Authorization: Bearer <projected
+//     ServiceAccount token>", read fresh from the file on every request
+//     (the kubelet rotates it in place). The shared token is NOT sent
+//     there: the internal listener never accepts it.
+//
+// The credential is attached by a RoundTripper, so no CP client can forget
+// it, and only to requests whose scheme+host equal the configured CP base
+// URL. Redirects are never followed. The credential therefore cannot
+// reach any other destination even if a CP response tried to send the
+// client elsewhere. Driver HTTP clients (web, rest, mcp, git, browser,
+// ssh) are built separately and never use this package.
 package cpclient
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
@@ -30,43 +42,186 @@ import (
 // /internal/mcp/enumerate, gateway→CP on /internal/v1/*).
 const InternalTokenHeader = "X-Skquad-Internal-Token" // #nosec G101 -- HTTP header name, not a credential
 
+// maxTokenFileBytes bounds the projected token file read (tokens are
+// ~1 KiB).
+const maxTokenFileBytes = 64 << 10
+
+// Credential authenticates requests to the CP origin. The two
+// implementations are SharedToken (legacy) and ServiceAccountTokenFile
+// (workload identity).
+type Credential interface {
+	// apply sets the credential on h (a clone of the caller's request
+	// headers). An error aborts the request: it is never sent without
+	// its credential.
+	apply(h http.Header) error
+}
+
+// SharedToken is the legacy credential: X-Skquad-Internal-Token. An empty
+// token sends no header (the CP refuses such calls; the gateway logs a
+// startup warning in that case).
+func SharedToken(token string) Credential { return sharedToken(token) }
+
+type sharedToken string
+
+func (t sharedToken) apply(h http.Header) error {
+	if t != "" {
+		h.Set(InternalTokenHeader, string(t))
+	}
+	return nil
+}
+
+// ServiceAccountTokenFile is the workload-identity credential: the
+// projected ServiceAccount token at path, sent as Authorization: Bearer
+// and re-read on every request so kubelet rotation is picked up without
+// a restart. A missing, unreadable or empty file fails the request.
+func ServiceAccountTokenFile(path string) Credential { return tokenFile(path) }
+
+type tokenFile string
+
+// errTokenFile never includes the token.
+var errTokenFile = errors.New("cpclient: projected service account token unavailable")
+
+func (f tokenFile) apply(h http.Header) error {
+	tok, err := ReadTokenFile(string(f))
+	if err != nil {
+		return err
+	}
+	// Never both: the internal listener does not accept the shared token.
+	h.Del(InternalTokenHeader)
+	h.Set("Authorization", "Bearer "+tok)
+	return nil
+}
+
+// ReadTokenFile reads and trims a projected token file. Errors name the
+// path, never the content.
+func ReadTokenFile(path string) (string, error) {
+	fh, err := os.Open(path) // #nosec G304 -- operator-configured projected token path
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", errTokenFile, err)
+	}
+	defer fh.Close()
+	buf, err := io.ReadAll(io.LimitReader(fh, maxTokenFileBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("%w: read %s: %v", errTokenFile, path, err)
+	}
+	if len(buf) > maxTokenFileBytes {
+		return "", fmt.Errorf("%w: %s is larger than %d bytes", errTokenFile, path, maxTokenFileBytes)
+	}
+	tok := strings.TrimSpace(string(buf))
+	if tok == "" {
+		return "", fmt.Errorf("%w: %s is empty", errTokenFile, path)
+	}
+	return tok, nil
+}
+
+// Endpoint is where the gateway's CP clients send /internal/v1 calls and
+// how they authenticate.
+type Endpoint struct {
+	BaseURL    string
+	Credential Credential
+	// WorkloadIdentity is true for the internal listener + projected
+	// ServiceAccount token, false for the legacy URL + shared token.
+	WorkloadIdentity bool
+}
+
+// identityRejectionCodes are the error codes the CP's internal listener
+// answers when it refuses the caller's workload identity
+// (control-plane internal/httpapi/workload_auth.go), by status.
+var identityRejectionCodes = map[int]map[string]bool{
+	http.StatusUnauthorized:       {"workload_token_missing": true, "workload_token_invalid": true},
+	http.StatusForbidden:          {"workload_not_authorized": true},
+	http.StatusServiceUnavailable: {"internal_auth_unavailable": true, "internal_auth_unconfigured": true},
+}
+
+// maxErrorBodyBytes bounds how much of a non-200 CP body is read to find
+// its error code.
+const maxErrorBodyBytes = 4 << 10
+
+// IsIdentityRejection reports whether a CP response is the internal
+// listener refusing the gateway's workload identity: no or an invalid
+// projected token (401), a ServiceAccount without the gateway role
+// (403), or TokenReview unavailable or unconfigured on the CP (503).
+// Such a CP answered but cannot serve the gateway, so the readiness
+// gate must not count it as reachable. body is read up to 4 KiB; the
+// caller still owns and closes it. The legacy listener never answers
+// these codes.
+func IsIdentityRejection(status int, body io.Reader) bool {
+	codes := identityRejectionCodes[status]
+	if codes == nil || body == nil {
+		return false
+	}
+	var e struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(io.LimitReader(body, maxErrorBodyBytes)).Decode(&e); err != nil {
+		return false
+	}
+	return codes[e.Error.Code]
+}
+
+// SelectEndpoint picks the CP endpoint from the gateway config: the
+// internal listener with the projected token when internalURL and
+// tokenFilePath are both set, otherwise the legacy URL with the shared
+// token. Config validation rejects a half configuration before this.
+func SelectEndpoint(legacyURL, sharedTok, internalURL, tokenFilePath string) Endpoint {
+	if internalURL != "" && tokenFilePath != "" {
+		return Endpoint{BaseURL: internalURL, Credential: ServiceAccountTokenFile(tokenFilePath), WorkloadIdentity: true}
+	}
+	return Endpoint{BaseURL: legacyURL, Credential: SharedToken(sharedTok)}
+}
+
 // NewHTTPClient returns the client for calls to the control plane at
-// cpBaseURL. timeout bounds each call. When token is non-empty every
-// request to the CP origin carries InternalTokenHeader. An empty token
-// sends no header (the CP refuses such calls once it enforces the token;
-// the gateway logs a startup warning in that case).
+// cpBaseURL with the legacy shared token. timeout bounds each call.
 func NewHTTPClient(cpBaseURL, token string, timeout time.Duration) *http.Client {
+	return NewEndpointClient(Endpoint{BaseURL: cpBaseURL, Credential: SharedToken(token)}, timeout)
+}
+
+// NewEndpointClient returns the client for calls to ep.BaseURL carrying
+// ep.Credential. timeout bounds each call.
+func NewEndpointClient(ep Endpoint, timeout time.Duration) *http.Client {
+	cred := ep.Credential
+	if cred == nil {
+		cred = SharedToken("")
+	}
 	return &http.Client{
 		Timeout: timeout,
-		Transport: &tokenTransport{
+		Transport: &credentialTransport{
 			base:   http.DefaultTransport,
-			origin: origin(cpBaseURL),
-			token:  token,
+			origin: origin(ep.BaseURL),
+			cred:   cred,
 		},
 		// The CP internal API never redirects. Following one would replay
 		// the request to a location the CP response chose; return the 3xx
 		// instead so the caller fails closed on the unexpected status.
-		// (The origin check in tokenTransport already keeps the token off
-		// any other host; this keeps the client from going there at all.)
+		// (The origin check in credentialTransport already keeps the
+		// credential off any other host; this keeps the client from going
+		// there at all.)
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
 }
 
-type tokenTransport struct {
+type credentialTransport struct {
 	base   http.RoundTripper
 	origin string // "scheme://host[:port]", lower-cased; "" = never attach
-	token  string
+	cred   Credential
 }
 
-func (t *tokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if t.token == "" || t.origin == "" || origin(req.URL.String()) != t.origin {
+func (t *credentialTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.origin == "" || origin(req.URL.String()) != t.origin {
 		return t.base.RoundTrip(req)
 	}
 	// RoundTrippers must not modify the caller's request.
 	r := req.Clone(req.Context())
-	r.Header.Set(InternalTokenHeader, t.token)
+	if err := t.cred.apply(r.Header); err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
 	return t.base.RoundTrip(r)
 }
 

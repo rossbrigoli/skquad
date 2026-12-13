@@ -40,6 +40,74 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- printf "%s-api-server" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
+{{- /* S-359 (ADR-0021 release N): ClusterIP Service fronting the api-server's
+     internal listener (:8081). */ -}}
+{{- define "skquad.apiServerInternalName" -}}
+{{- printf "%s-internal" (include "skquad.apiServerName" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- /* S-359: the audience internal callers' projected ServiceAccount tokens
+     carry and the CP passes to TokenReview. Unique per install; the
+     kube-apiserver does not accept it, so the token is useless against
+     the Kubernetes API. */ -}}
+{{- define "skquad.internalAudience" -}}
+{{- $aud := .Values.apiServer.internalApi.audience | default (printf "%s.%s.svc/internal" (include "skquad.apiServerName" .) .Release.Namespace) -}}
+{{- if has (lower (trimSuffix "/" $aud)) (list "https://kubernetes.default.svc" "https://kubernetes.default.svc.cluster.local" "kubernetes.default.svc" "kubernetes.default.svc.cluster.local" "k3s" "rke2") -}}
+{{- fail (printf "apiServer.internalApi.audience %q is a kube-apiserver audience: the gateway's projected token would then also work against the Kubernetes API. Use an audience unique to this install (default <api-server>.<namespace>.svc/internal)" $aud) -}}
+{{- end -}}
+{{- $aud -}}
+{{- end -}}
+
+{{- /* S-359: cluster-scoped name of the api-server's TokenReview ClusterRole
+     and ClusterRoleBinding. ':' cannot appear in a namespace name, so the
+     name is unique per (namespace, api-server name) pair. No trunc: RBAC
+     names may be up to 253 characters. */ -}}
+{{- define "skquad.apiServerTokenReviewName" -}}
+{{- printf "%s:%s-tokenreview" .Release.Namespace (include "skquad.apiServerName" .) -}}
+{{- end -}}
+
+{{- /* S-359: in-cluster URL of the api-server's internal listener. */ -}}
+{{- define "skquad.apiServerInternalUrl" -}}
+{{- printf "http://%s.%s.svc.cluster.local:%d" (include "skquad.apiServerInternalName" .) .Release.Namespace (int .Values.apiServer.internalApi.port) -}}
+{{- end -}}
+
+{{- /* S-359: the tool gateway's own ServiceAccount (no RBAC; it exists only
+     so the gateway can carry a projected token for the CP). */ -}}
+{{- define "skquad.toolGatewayServiceAccountName" -}}
+{{- $name := .Values.toolGateway.serviceAccount.name | default (include "skquad.toolGatewayName" .) -}}
+{{- /* The CP maps this ServiceAccount to the gateway role. A ServiceAccount
+     other pods run as would hand them that role: `default` (every pod that
+     names none) or another component's own account. */ -}}
+{{- if has $name (list "default" (include "skquad.apiServerName" .) (include "skquad.operatorName" .) (include "skquad.k8sMcpName" .)) -}}
+{{- fail (printf "toolGateway.serviceAccount.name %q is shared with other pods (default, or another component's ServiceAccount); it would grant them the CP gateway role. Use a ServiceAccount only the tool gateway runs as" $name) -}}
+{{- end -}}
+{{- $name -}}
+{{- end -}}
+
+{{- /* S-359: exact ServiceAccount username → role map for the CP's internal
+     listener (SKQUAD_INTERNAL_WORKLOAD_ROLES). Renders the gateway's SA
+     (when the gateway is enabled) plus apiServer.internalApi.extraWorkloadRoles.
+     No wildcards: the CP rejects them at startup, and so does this render. */ -}}
+{{- define "skquad.internalWorkloadRoles" -}}
+{{- $entries := list -}}
+{{- if .Values.toolGateway.enabled -}}
+{{- $entries = append $entries (printf "system:serviceaccount:%s:%s=gateway" .Release.Namespace (include "skquad.toolGatewayServiceAccountName" .)) -}}
+{{- end -}}
+{{- range .Values.apiServer.internalApi.extraWorkloadRoles -}}
+{{- if or (not .username) (contains "*" .username) (not (hasPrefix "system:serviceaccount:" .username)) -}}
+{{- fail (printf "apiServer.internalApi.extraWorkloadRoles: %q must be an exact system:serviceaccount:<namespace>:<name> username (no wildcards)" (.username | default "")) -}}
+{{- end -}}
+{{- if hasSuffix ":default" .username -}}
+{{- fail (printf "apiServer.internalApi.extraWorkloadRoles: %q is a namespace's default ServiceAccount, which every pod that names none runs as" .username) -}}
+{{- end -}}
+{{- if not (has .role (list "gateway" "drift")) -}}
+{{- fail (printf "apiServer.internalApi.extraWorkloadRoles: role %q for %s must be gateway or drift" (.role | default "") .username) -}}
+{{- end -}}
+{{- $entries = append $entries (printf "%s=%s" .username .role) -}}
+{{- end -}}
+{{- join "," $entries -}}
+{{- end -}}
+
 {{- define "skquad.apiServerImage" -}}
 {{- printf "%s:%s" .Values.image.apiServer.repository .Values.image.apiServer.tag -}}
 {{- end -}}

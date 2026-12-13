@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/boundary"
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
 )
 
 // Config holds all tool-gateway settings.
@@ -22,9 +23,21 @@ type Config struct {
 
 	// Control plane
 	CPBaseURL string // SKQUAD_CP_BASE_URL, default http://skquad-api-server.skquad-system.svc.cluster.local (the api-server Service listens on 80; S-372)
+	// CPInternalURL / CPTokenFile (S-359, ADR-0021 release N): the CP's
+	// internal listener (e.g. http://skquad-api-server-internal.<ns>.svc.
+	// cluster.local:8081) and the projected ServiceAccount token file the
+	// gateway presents there as Authorization: Bearer (re-read on every
+	// call). Set BOTH to switch every /internal/v1 call to workload
+	// identity; the shared internal token is then not sent to the CP.
+	// Set NEITHER for the legacy path (CPBaseURL + shared token). One
+	// without the other fails startup.
+	CPInternalURL string // SKQUAD_CP_INTERNAL_URL
+	CPTokenFile   string // SKQUAD_CP_TOKEN_FILE
 	// ProbeAgent is the agent id used by the background reachability probe
 	// against the CP policy API (SKQUAD_TOOL_GATEWAY_PROBE_AGENT). Any HTTP
-	// response (even 401/404) counts as "CP reachable".
+	// response (even 401/404) counts as "CP reachable", except the CP's
+	// internal listener refusing the gateway's workload identity (S-359:
+	// cpclient.IsIdentityRejection).
 	ProbeAgent string
 
 	// Policy cache
@@ -134,6 +147,8 @@ func Load() (*Config, error) {
 	cfg := &Config{
 		Addr:                  envString("SKQUAD_TOOL_GATEWAY_ADDR", ":8080"),
 		CPBaseURL:             strings.TrimRight(envString("SKQUAD_CP_BASE_URL", "http://skquad-api-server.skquad-system.svc.cluster.local"), "/"),
+		CPInternalURL:         strings.TrimRight(envString("SKQUAD_CP_INTERNAL_URL", ""), "/"),
+		CPTokenFile:           envString("SKQUAD_CP_TOKEN_FILE", ""),
 		ProbeAgent:            envString("SKQUAD_TOOL_GATEWAY_PROBE_AGENT", "probe"),
 		PolicyTTL:             durationVar("SKQUAD_TOOL_GATEWAY_POLICY_TTL", 30*time.Second),
 		PolicyProbeGap:        durationVar("SKQUAD_TOOL_GATEWAY_PROBE_GAP", 10*time.Second),
@@ -163,6 +178,7 @@ func Load() (*Config, error) {
 	if err := validateBaseURL("SKQUAD_CP_BASE_URL", cfg.CPBaseURL); err != nil {
 		errs = append(errs, err)
 	}
+	errs = append(errs, validateCPWorkloadIdentity(cfg.CPInternalURL, cfg.CPTokenFile)...)
 	switch cfg.BoundaryVerifier {
 	case "probe", "static", "none":
 	default:
@@ -193,6 +209,28 @@ func validateBaseURL(key, raw string) error {
 		return fmt.Errorf("%s must be an absolute http(s) URL with a host, got %q", key, raw)
 	}
 	return nil
+}
+
+// validateCPWorkloadIdentity enforces "both or neither" for the
+// internal CP URL and the projected token file, and fails startup when
+// the token file is set but unreadable or empty (it is mounted before
+// the container starts, so this is a misconfiguration, not a race).
+// Errors never contain the token.
+func validateCPWorkloadIdentity(internalURL, tokenFile string) []error {
+	switch {
+	case internalURL == "" && tokenFile == "":
+		return nil
+	case internalURL == "" || tokenFile == "":
+		return []error{fmt.Errorf("SKQUAD_CP_INTERNAL_URL and SKQUAD_CP_TOKEN_FILE must be set together (workload identity to the CP's internal listener) or both left unset (legacy path)")}
+	}
+	var errs []error
+	if err := validateBaseURL("SKQUAD_CP_INTERNAL_URL", internalURL); err != nil {
+		errs = append(errs, err)
+	}
+	if _, err := cpclient.ReadTokenFile(tokenFile); err != nil {
+		errs = append(errs, fmt.Errorf("SKQUAD_CP_TOKEN_FILE: %v", err))
+	}
+	return errs
 }
 
 func envString(key, def string) string {

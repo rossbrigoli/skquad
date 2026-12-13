@@ -62,12 +62,19 @@ type Client struct {
 	http    *http.Client
 }
 
-// NewClient builds a credentials client. timeout bounds each CP call.
-// internalToken is sent on every CP call (cpclient, S-359).
+// NewClient builds a credentials client against the legacy CP URL.
+// timeout bounds each CP call. internalToken is sent on every CP call
+// (cpclient, S-359).
 func NewClient(cpBaseURL string, timeout time.Duration, internalToken string) *Client {
+	return NewEndpointClient(cpclient.Endpoint{BaseURL: cpBaseURL, Credential: cpclient.SharedToken(internalToken)}, timeout)
+}
+
+// NewEndpointClient builds a credentials client for a CP endpoint
+// (legacy or workload identity, cpclient.SelectEndpoint).
+func NewEndpointClient(ep cpclient.Endpoint, timeout time.Duration) *Client {
 	return &Client{
-		baseURL: cpBaseURL,
-		http:    cpclient.NewHTTPClient(cpBaseURL, internalToken, timeout),
+		baseURL: ep.BaseURL,
+		http:    cpclient.NewEndpointClient(ep, timeout),
 	}
 }
 
