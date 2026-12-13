@@ -55,15 +55,18 @@ import (
 // Timeout bounds each upstream exchange (control + MCP).
 const Timeout = 30 * time.Second
 
+// toolCloseSession ends the agent's browser session.
+const toolCloseSession = "browser.close_session"
+
 // allowedTools is the pinned v1 browser tool surface (protocol §3).
 // Anything else is denied before any session or network activity.
 var allowedTools = map[string]bool{
-	"browser.navigate":      true,
-	"browser.click":         true,
-	"browser.type":          true,
-	"browser.screenshot":    true,
-	"browser.extract":       true,
-	"browser.close_session": true,
+	"browser.navigate":   true,
+	"browser.click":      true,
+	"browser.type":       true,
+	"browser.screenshot": true,
+	"browser.extract":    true,
+	toolCloseSession:     true,
 }
 
 // CallRequest is the agent-facing browser_call payload:
@@ -278,7 +281,7 @@ func (d *Driver) Handle(ctx context.Context, req *drivers.Request) (*drivers.Res
 		if rpcErr == nil {
 			return resp, nil
 		}
-		if tgt.perAgent && attempt == 0 && rpcErr.Code == ErrCodeSessionInvalid && in.Tool != "browser.close_session" {
+		if tgt.perAgent && attempt == 0 && rpcErr.Code == ErrCodeSessionInvalid && in.Tool != toolCloseSession {
 			d.unbind(agentID, sess)
 			continue
 		}
@@ -324,7 +327,7 @@ func (d *Driver) forward(ctx context.Context, req *drivers.Request, tgt *target,
 	}
 
 	// close_session succeeded upstream: unbind locally.
-	if tool == "browser.close_session" {
+	if tool == toolCloseSession {
 		d.unbind(agentID, sess)
 	}
 

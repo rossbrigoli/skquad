@@ -131,16 +131,9 @@ func (d *Driver) exec(ctx context.Context, req *drivers.Request) (*drivers.Respo
 	if req.Agent != nil {
 		agentID = req.Agent.AgentID
 	}
-	gated := false
-	switch verdict, pattern := pol.CheckCommand(p.Command); verdict {
-	case CommandDeny:
-		return nil, drivers.Denied("command_denied")
-	case CommandGate:
-		gated = true
-		if err := d.confirmGate(ctx, req.Grant.ResourceID, agentID, p.Host, p.Command, pattern, req.ConfirmationID); err != nil {
-			return nil, err
-		}
-	case CommandPass:
+	gated, err := d.checkExecCommand(ctx, req, pol, agentID, p)
+	if err != nil {
+		return nil, err
 	}
 
 	cfg, err := parseResourceConfig(req.Grant.Config)
@@ -161,27 +154,9 @@ func (d *Driver) exec(ctx context.Context, req *drivers.Request) (*drivers.Respo
 	}
 
 	timeout := time.Duration(pol.ExecTimeoutSeconds) * time.Second
-	callCtx, cancel := context.WithTimeout(ctx, timeout+15*time.Second)
-	defer cancel()
-
-	httpReq, err := http.NewRequestWithContext(callCtx, http.MethodPost, d.terminalURL+"/v1/exec", bytes.NewReader(body))
+	raw, err := d.postExec(ctx, req, agentID, p.Host, body, timeout+15*time.Second)
 	if err != nil {
-		return nil, drivers.Denied("terminal_request_failed")
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+d.token)
-
-	resp, err := d.http.Do(httpReq)
-	if err != nil {
-		d.emitAudit(req, agentID, "ssh_exec_result", map[string]any{"host": p.Host, "error": "terminal_unreachable"})
-		return nil, drivers.Denied("terminal_unreachable")
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		reason := safeTerminalError(raw)
-		d.emitAudit(req, agentID, "ssh_exec_result", map[string]any{"host": p.Host, "error": reason})
-		return nil, drivers.Denied(reason)
+		return nil, err
 	}
 	var out struct {
 		Stdout      string `json:"stdout"`
@@ -200,6 +175,47 @@ func (d *Driver) exec(ctx context.Context, req *drivers.Request) (*drivers.Respo
 		"stdout": out.Stdout, "stderr": out.Stderr, "exit_code": out.ExitCode,
 		"recording_id": out.RecordingID, "duration_ms": out.DurationMS,
 	}}, nil
+}
+
+// checkExecCommand applies the command deny and gate patterns. A gated
+// command proceeds only after the owner confirms it.
+func (d *Driver) checkExecCommand(ctx context.Context, req *drivers.Request, pol *Policy, agentID string, p execPayload) (gated bool, err error) {
+	switch verdict, pattern := pol.CheckCommand(p.Command); verdict {
+	case CommandDeny:
+		return false, drivers.Denied("command_denied")
+	case CommandGate:
+		return true, d.confirmGate(ctx, req.Grant.ResourceID, agentID, p.Host, p.Command, pattern, req.ConfirmationID)
+	default:
+		return false, nil
+	}
+}
+
+// postExec runs the command through the terminal service and returns
+// its raw answer; failures are audited as the exec result.
+func (d *Driver) postExec(ctx context.Context, req *drivers.Request, agentID, host string, body []byte, timeout time.Duration) ([]byte, error) {
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	httpReq, err := http.NewRequestWithContext(callCtx, http.MethodPost, d.terminalURL+"/v1/exec", bytes.NewReader(body))
+	if err != nil {
+		return nil, drivers.Denied("terminal_request_failed")
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Authorization", "Bearer "+d.token)
+
+	resp, err := d.http.Do(httpReq)
+	if err != nil {
+		d.emitAudit(req, agentID, "ssh_exec_result", map[string]any{"host": host, "error": "terminal_unreachable"})
+		return nil, drivers.Denied("terminal_unreachable")
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		reason := safeTerminalError(raw)
+		d.emitAudit(req, agentID, "ssh_exec_result", map[string]any{"host": host, "error": reason})
+		return nil, drivers.Denied(reason)
+	}
+	return raw, nil
 }
 
 // buildExecBody assembles the terminal-service request, resolving BYO
