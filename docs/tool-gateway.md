@@ -253,10 +253,42 @@ explicitly granted object — never an implicit hole.
   - **Missing token:** the gateway logs a startup warning and calls the CP
     without the header (it does not crash, so installs keep working during
     the transition); the CP refuses those calls once it enforces the token.
-  - **Replacement:** ADR-0021 PR-2 moves `/internal/v1` to a separate
-    listener authenticated with projected ServiceAccount tokens via
-    TokenReview. That listener never accepts the shared token, and the
-    token is deleted together with the legacy routes (release N+1).
+  - **Replacement (ADR-0021 release N, S-359):**
+    - The api-server serves `/internal/v1` on a second listener, `:8081`,
+      behind the Service `<api-server>-internal`. It accepts only projected
+      ServiceAccount tokens, checked with TokenReview, and never the shared
+      token.
+    - The gateway runs as its own ServiceAccount (chart
+      `toolGateway.serviceAccount`, no RBAC). The chart mounts a projected
+      token for the CP's audience at
+      `toolGateway.controlPlaneIdentity.tokenPath`.
+    - With `SKQUAD_CP_INTERNAL_URL` and `SKQUAD_CP_TOKEN_FILE` both set
+      (chart `toolGateway.controlPlaneIdentity.enabled: true`), every CP
+      client sends `Authorization: Bearer <token>` to the internal URL. The
+      token is read from the file on each request, so kubelet rotation is
+      picked up. The shared token is never sent there. With neither set,
+      the gateway uses the legacy URL and shared token as before. Setting
+      only one of them, an invalid URL, or an empty or unreadable token
+      file fails startup.
+    - Readiness: with workload identity, a CP answer that refuses the
+      gateway's identity for a configuration reason (401
+      `workload_token_missing` or `workload_token_invalid`, 403
+      `workload_not_authorized`, 503 `internal_auth_unconfigured`) does
+      not count as "CP reachable", so `/readyz` stays 503. A broken
+      cut-over cannot replace working gateway pods. A transient refusal
+      (503 `internal_auth_unavailable`) leaves readiness unchanged: an
+      accepted pod stays Ready through a short kube-apiserver outage, and
+      a new pod stays NotReady until the CP has accepted it once. The
+      call still fails closed. Every other HTTP answer still counts as
+      reachable.
+    - The chart switches the gateway over in a second step (N-b), after
+      images with release N are live. Rolling the gateway back is
+      `controlPlaneIdentity.enabled: false`, because the legacy routes are
+      still served until N+1. Rolling the api-server image back below
+      release N needs the whole N-b chart change reverted (scrape port,
+      drift URL and egress too).
+    - The shared token is deleted together with the legacy routes in
+      release N+1.
 - **Route table:** cached view of registry+grants (TTL 30 s, ETag). Cache miss
   → fail-closed (deny), never fail-open. As built (S-368):
   - Concurrent misses for one agent share a single CP fetch (single-flight).

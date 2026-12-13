@@ -123,6 +123,71 @@ var InternalTokenDecisions = prometheus.NewCounterVec(prometheus.CounterOpts{
 // (pre-initialized at zero).
 var InternalTokenDecisionValues = []string{"allowed", "missing", "invalid", "unconfigured"}
 
+// S-359 (ADR-0021 release N): legacy-hit counter on the /internal/v1
+// routes still served on the public listener (:8080). Every request to
+// those routes is counted, whatever the outcome, so the release N soak
+// can show that nothing uses them any more before release N+1 deletes
+// them. Alert (k3s-cluster prometheus-rules-skquad): after the gateway
+// cut-over, any increase is a caller that was missed.
+//
+// route: the matched legacy route pattern (InternalLegacyRoutes) or
+// "other" (no route matched under /internal/v1).
+// outcome: "served" (<400), "unauthenticated" (401), "forbidden" (403),
+// "client_error" (other 4xx), "server_error" (5xx).
+var InternalLegacyRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "internal_legacy_requests_total",
+	Help: "Requests to the legacy /internal/v1 routes on the public listener (:8080; S-359 release N), by route and outcome. Must stay at 0 before release N+1 removes them.",
+}, []string{"route", "outcome"})
+
+// InternalLegacyRoutes is the finite route vocabulary of
+// InternalLegacyRequests (pre-initialized at zero).
+var InternalLegacyRoutes = []string{
+	"/internal/v1/policy",
+	"/internal/v1/credentials",
+	"/internal/v1/confirmation/check",
+	"/internal/v1/confirmation/consume",
+	"/internal/v1/resource-usage",
+	"/internal/v1/drift-reports",
+	"/internal/v1/artifact-resources",
+	"other",
+}
+
+// InternalLegacyOutcomes is the finite outcome vocabulary.
+var InternalLegacyOutcomes = []string{"served", "unauthenticated", "forbidden", "client_error", "server_error"}
+
+// S-359 (ADR-0021 release N): workload-identity decisions on the
+// internal listener (:8081).
+//
+// decision: "allowed"; "missing" (no bearer); "invalid" (TokenReview
+// says unauthenticated, wrong audience, or the token is malformed);
+// "forbidden" (authenticated but the ServiceAccount has no role, or not
+// the route's role); "unavailable" (TokenReview failed: fail closed,
+// 503); "unconfigured" (no audience or no TokenReview client: 503).
+//
+// Sustained "unavailable" means kube-apiserver is unreachable from the
+// CP for longer than the cache TTL: governed tool calls are failing.
+var InternalWorkloadAuthDecisions = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "internal_workload_auth_decisions_total",
+	Help: "Workload-identity decisions on the internal listener (S-359 release N), by decision (allowed|missing|invalid|forbidden|unavailable|unconfigured).",
+}, []string{"decision"})
+
+// InternalWorkloadAuthDecisionValues is the finite decision vocabulary.
+var InternalWorkloadAuthDecisionValues = []string{"allowed", "missing", "invalid", "forbidden", "unavailable", "unconfigured"}
+
+// InternalTokenReviews counts TokenReview calls by result (cache misses
+// only; cache hits never reach kube-apiserver).
+//
+// result: "authenticated" | "unauthenticated" | "error" | "throttled"
+// (the per-source or global TokenReview rate limit refused the review:
+// no apiserver call was made and the caller got 503).
+var InternalTokenReviews = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "internal_tokenreviews_total",
+	Help: "TokenReview requests made by the control plane for the internal listener (S-359 release N), by result (authenticated|unauthenticated|error|throttled; throttled = refused by the rate limit, no apiserver call).",
+}, []string{"result"})
+
+// InternalTokenReviewResults is the finite result vocabulary.
+var InternalTokenReviewResults = []string{"authenticated", "unauthenticated", "error", "throttled"}
+
 // InitBudgetSeries pre-initializes every known label combination of
 // the four budget counters/histograms at zero (S-323).
 //
@@ -178,6 +243,9 @@ func init() {
 		BudgetFanoutRemirrorDuration,
 		InternalIPGuardDecisions,
 		InternalTokenDecisions,
+		InternalLegacyRequests,
+		InternalWorkloadAuthDecisions,
+		InternalTokenReviews,
 	)
 	InitBudgetSeries()
 	for _, aggregate := range []string{"squad", "agent"} {
@@ -190,5 +258,16 @@ func init() {
 	}
 	for _, decision := range InternalTokenDecisionValues {
 		InternalTokenDecisions.WithLabelValues(decision).Add(0)
+	}
+	for _, route := range InternalLegacyRoutes {
+		for _, outcome := range InternalLegacyOutcomes {
+			InternalLegacyRequests.WithLabelValues(route, outcome).Add(0)
+		}
+	}
+	for _, decision := range InternalWorkloadAuthDecisionValues {
+		InternalWorkloadAuthDecisions.WithLabelValues(decision).Add(0)
+	}
+	for _, result := range InternalTokenReviewResults {
+		InternalTokenReviews.WithLabelValues(result).Add(0)
 	}
 }

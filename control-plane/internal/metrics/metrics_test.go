@@ -62,6 +62,25 @@ func TestBudgetSeriesPreinitializedAtZero(t *testing.T) {
 		{`internal_token_decisions_total`, `decision="missing"`},
 		{`internal_token_decisions_total`, `decision="invalid"`},
 		{`internal_token_decisions_total`, `decision="unconfigured"`},
+		// S-359 release N: legacy-hit counter, workload auth, TokenReview.
+		{`internal_legacy_requests_total`, `outcome="served",route="/internal/v1/policy"`},
+		{`internal_legacy_requests_total`, `outcome="unauthenticated",route="/internal/v1/credentials"`},
+		{`internal_legacy_requests_total`, `outcome="server_error",route="/internal/v1/drift-reports"`},
+		{`internal_legacy_requests_total`, `outcome="client_error",route="other"`},
+		{`internal_workload_auth_decisions_total`, `decision="allowed"`},
+		{`internal_workload_auth_decisions_total`, `decision="unavailable"`},
+		{`internal_tokenreviews_total`, `result="error"`},
+		{`internal_tokenreviews_total`, `result="throttled"`},
+	}
+	for _, route := range InternalLegacyRoutes {
+		for _, outcome := range InternalLegacyOutcomes {
+			known = append(known, struct{ family, labels string }{
+				`internal_legacy_requests_total`, `outcome="` + outcome + `",route="` + regexp.QuoteMeta(route) + `"`,
+			})
+		}
+	}
+	for _, d := range InternalWorkloadAuthDecisionValues {
+		known = append(known, struct{ family, labels string }{`internal_workload_auth_decisions_total`, `decision="` + d + `"`})
 	}
 	for _, k := range known {
 		require.Regexp(t, line(k.family, k.labels), text,

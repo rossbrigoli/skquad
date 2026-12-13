@@ -23,7 +23,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/auth"
 	"github.com/rossbrigoli/skquad/control-plane/internal/breakglass"
@@ -245,6 +244,13 @@ type Server struct {
 	// check on the same routes. Independent of internalGuard: it applies
 	// even when the guard is off. Unconfigured ⇒ 503 (fail closed).
 	internalToken internalTokenCheck
+	// workloadAuth (S-359 release N) authenticates projected
+	// ServiceAccount tokens on the internal listener via TokenReview.
+	// nil ⇒ unconfigured: every workload-guarded route answers 503.
+	workloadAuth *workloadAuthenticator
+	// workloadRoles is the exact ServiceAccount username → role map
+	// (cfg.InternalWorkloadRoles). Unknown username ⇒ 403.
+	workloadRoles map[string]string
 }
 
 // EmbedderConfigWriter persists the admin's embedder runtime choice to
@@ -423,6 +429,12 @@ type serverDeps struct {
 	internalSourceIPs InternalSourceIPSource
 	// internalGuardNow is the guard cache clock (nil ⇒ time.Now).
 	internalGuardNow func() time.Time
+	// tokenReviewer (S-359 release N test seam) replaces the Kubernetes
+	// TokenReview client behind the internal listener. Non-nil always
+	// enables workload authentication with cfg.InternalAudience.
+	tokenReviewer TokenReviewer
+	// workloadNow is the workload-auth cache clock (nil ⇒ time.Now).
+	workloadNow func() time.Time
 }
 
 // buildLLMGateway constructs the LiteLLM gateway provisioner and model
@@ -596,6 +608,13 @@ func buildBreakGlass(cfg *config.Config) *breakglass.Auth {
 }
 
 func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
+	return buildServer(cfg, store, deps).publicRouter()
+}
+
+// buildServer wires a Server and its optional integrations. One Server
+// backs every listener (public, internal, metrics) so caches and guards
+// are shared.
+func buildServer(cfg *config.Config, store Store, deps serverDeps) *Server {
 	crWriter := deps.crWriter
 	if crWriter == nil {
 		crWriter = noopCRWriter{}
@@ -683,13 +702,27 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 	s.internalGuard = resolveInternalIPGuard(cfg, deps)
 	// S-359 PR-1c: interim internal token, independent of the guard.
 	s.internalToken = resolveInternalToken(cfg)
+	// S-359 release N: workload identity for the internal listener.
+	s.workloadAuth = resolveWorkloadAuth(cfg, deps)
+	if cfg != nil {
+		s.workloadRoles = cfg.InternalWorkloadRoles
+	}
+	return s
+}
 
+// publicRouter is the public listener (:8080): /healthz, /api/v1/* and,
+// until release N+1, /metrics and the legacy /internal/v1 routes.
+func (s *Server) publicRouter() http.Handler {
 	r := chi.NewRouter()
 	r.Get("/healthz", s.health)
 	// S-321 / WI-9: Prometheus scrape endpoint (S-203 WP3-R3). Same
 	// internal trust class as /healthz — cluster-internal scrape only;
 	// never route this path through the public ingress.
-	r.Handle("/metrics", promhttp.HandlerFor(metrics.Registry, promhttp.HandlerOpts{}))
+	// S-359 release N: also served on the dedicated metrics listener
+	// (:9091). Kept here for the chart/image skew window (the scrape
+	// annotation still points at 8080 until release N-b); release N+1
+	// removes it from this listener.
+	r.Handle("/metrics", metricsHandler())
 
 	// Internal API for the tool gateway (TG-2 policy, TG-4 credentials,
 	// TG-8 confirmations, S-269 usage) and the drift runner (TG-11).
@@ -716,7 +749,14 @@ func newServer(cfg *config.Config, store Store, deps serverDeps) http.Handler {
 	//     /confirmation/check require the agent to hold an active grant
 	//     on the resource (same source as the /policy snapshot);
 	//     /resource-usage caps count and timestamp skew.
+	//
+	// S-359 release N: these are now the LEGACY internal routes. The same
+	// handlers are served on the internal listener (:8081, internal_
+	// listener.go) behind projected ServiceAccount tokens. Every request
+	// here is counted (internal_legacy_requests_total) so the soak can
+	// show 0 before release N+1 deletes them.
 	r.Route("/internal/v1", func(r chi.Router) {
+		r.Use(countLegacyInternal)
 		r.Group(func(r chi.Router) {
 			// Order matters: the token runs first and unconditionally;
 			// the guard (which may be off) runs second.

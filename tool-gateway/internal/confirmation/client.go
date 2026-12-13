@@ -73,10 +73,17 @@ type Client struct {
 	http    *http.Client
 }
 
-// NewClient builds a confirmation client. timeout bounds each CP call.
-// internalToken is sent on every CP call (cpclient, S-359).
+// NewClient builds a confirmation client against the legacy CP URL.
+// timeout bounds each CP call. internalToken is sent on every CP call
+// (cpclient, S-359).
 func NewClient(cpBaseURL string, timeout time.Duration, internalToken string) *Client {
-	return &Client{baseURL: cpBaseURL, http: cpclient.NewHTTPClient(cpBaseURL, internalToken, timeout)}
+	return NewEndpointClient(cpclient.Endpoint{BaseURL: cpBaseURL, Credential: cpclient.SharedToken(internalToken)}, timeout)
+}
+
+// NewEndpointClient builds a confirmation client for a CP endpoint
+// (legacy or workload identity, cpclient.SelectEndpoint).
+func NewEndpointClient(ep cpclient.Endpoint, timeout time.Duration) *Client {
+	return &Client{baseURL: ep.BaseURL, http: cpclient.NewEndpointClient(ep, timeout)}
 }
 
 // Check asks the CP whether the call needs owner confirmation.

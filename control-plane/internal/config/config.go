@@ -32,6 +32,12 @@ const (
 type Config struct {
 	// HTTP
 	Addr string // listen address, e.g. ":8080"
+	// InternalAddr / MetricsAddr are the S-359 (ADR-0021 release N)
+	// second and third listeners: the internal API for workload callers
+	// (projected ServiceAccount token + TokenReview) and the Prometheus
+	// scrape endpoint. See internal_api.go.
+	InternalAddr string // SKQUAD_INTERNAL_ADDR, default ":8081"
+	MetricsAddr  string // SKQUAD_METRICS_ADDR, default ":9091"
 
 	// AuthN
 	AuthMode  AuthMode
@@ -139,6 +145,15 @@ type Config struct {
 	InternalIPGuardTTL      time.Duration // SKQUAD_INTERNAL_IP_GUARD_TTL_SECONDS (default 5s, 1..10)
 	InternalIPGuardSelector string        // SKQUAD_INTERNAL_IP_GUARD_SELECTOR (default app.kubernetes.io/component=tool-gateway)
 
+	// S-359 (ADR-0021 release N): workload identity on the internal
+	// listener (InternalAddr). InternalAudience is the audience the
+	// callers' projected ServiceAccount tokens carry and the CP passes
+	// to TokenReview; empty ⇒ the internal listener's workload-guarded
+	// routes answer 503 (fail closed). InternalWorkloadRoles maps an
+	// exact ServiceAccount username to its role (no wildcards).
+	InternalAudience      string            // SKQUAD_INTERNAL_AUDIENCE
+	InternalWorkloadRoles map[string]string // SKQUAD_INTERNAL_WORKLOAD_ROLES ("username=role,...")
+
 	// Built-in web_search providers (BT-2, ADR-0012 §3). SECRETS: they
 	// must come from a SealedSecret on the control-plane deployment and
 	// never cross to the agent runtime. Empty key = provider unavailable
@@ -242,8 +257,16 @@ func load(checkAuth bool) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	workloadRoles, err := ParseWorkloadRoles(os.Getenv("SKQUAD_INTERNAL_WORKLOAD_ROLES"))
+	if err != nil {
+		return nil, err
+	}
 	c := &Config{
 		Addr:                      envOr("SKQUAD_ADDR", ":8080"),
+		InternalAddr:              envOr("SKQUAD_INTERNAL_ADDR", DefaultInternalAddr),
+		MetricsAddr:               envOr("SKQUAD_METRICS_ADDR", DefaultMetricsAddr),
+		InternalAudience:          strings.TrimSpace(os.Getenv("SKQUAD_INTERNAL_AUDIENCE")),
+		InternalWorkloadRoles:     workloadRoles,
 		AuthMode:                  AuthMode(strings.TrimSpace(os.Getenv("SKQUAD_AUTH_MODE"))),
 		IssuerURL:                 os.Getenv("SKQUAD_OIDC_ISSUER"),
 		Audience:                  os.Getenv("SKQUAD_OIDC_AUDIENCE"),
@@ -348,6 +371,12 @@ func (c *Config) validateAuth() error {
 
 func (c *Config) validate() error {
 	if err := c.validateInternalIPGuard(); err != nil {
+		return err
+	}
+	if err := c.validateListeners(); err != nil {
+		return err
+	}
+	if err := c.validateInternalAudience(); err != nil {
 		return err
 	}
 	if _, err := domain.ParseStorageSize(c.DefaultAgentStorageSize); err != nil {

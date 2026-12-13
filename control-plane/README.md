@@ -75,6 +75,26 @@ Dev mode is fenced:
 
 ### Kubernetes and gateways
 
+Listeners (ADR-0021 release N, S-359):
+
+- `SKQUAD_ADDR` (default `:8080`): the public API, `/healthz`, and for now
+  `/metrics` and the legacy `/internal/v1` routes (guarded by the source-IP
+  check and `X-Skquad-Internal-Token` until release N+1 removes them).
+- `SKQUAD_INTERNAL_ADDR` (default `:8081`): `/healthz` and `/internal/v1/*`
+  for internal callers only. Gateway routes accept only a projected
+  ServiceAccount token, checked with TokenReview against
+  `SKQUAD_INTERNAL_AUDIENCE`; usernames map to roles through
+  `SKQUAD_INTERNAL_WORKLOAD_ROLES` (exact names, roles `gateway` and
+  `drift`). Drift routes keep `SKQUAD_DRIFT_INGEST_TOKEN`. Without an
+  audience or Kubernetes, the gateway routes answer 503. A
+  kube-apiserver audience (`https://kubernetes.default.svc[.cluster.local]`,
+  `k3s`, `rke2`) or a `default` ServiceAccount in the role map fails
+  startup. Bearers that are not a JWT with a live `exp` and the audience
+  in `aud` get 401 without a TokenReview. TokenReviews for cache misses
+  are rate limited (10 burst, 1/s per source IP; 40 burst, 20/s in total);
+  over the limit the route answers 503 `internal_auth_unavailable`.
+- `SKQUAD_METRICS_ADDR` (default `:9091`): `/metrics`.
+
 Kubernetes custom-resource writes are disabled by default. Set
 `SKQUAD_K8S_ENABLED=true` to start the outbox worker that mirrors squad/agent
 mutations into the Kubernetes API for the operator. Optional settings:

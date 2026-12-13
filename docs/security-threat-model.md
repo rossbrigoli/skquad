@@ -355,8 +355,10 @@ layers above stay. What changes with the flag on:
   This works because the CP serves internal routes on the same port agents
   use for `/api/v1/agents/me/*`, and NetworkPolicy cannot filter by path. The
   ingress only routes `/api`, so the threat is cluster-internal.
-- **Status:** **partly mitigated (S-359 PR-1 + PR-1b + PR-1c, interim); full
-  fix in progress (ADR-0021 PR-2..PR-4).** Credential reads before PR-1 cannot be
+- **Status:** **partly mitigated (S-359 PR-1 + PR-1b + PR-1c, interim; the
+  authenticated `:8081` listener ships in ADR-0021 release N, and the gateway
+  switches to it in step N-b); closed when release N+1 removes the legacy
+  routes and adds the api-server ingress NetworkPolicy.** Credential reads before PR-1 cannot be
   attributed. On Postgres their `credentials.access` audit rows were rejected,
   because the non-UUID actor id `tool-gateway` does not fit the `uuid`
   `audit_log.actor_id` column (look for `credentials audit failed` in CP
@@ -408,7 +410,31 @@ layers above stay. What changes with the flag on:
       those routes are deleted (ADR-0021 release N+1). The `:8081`
       TokenReview listener never accepts it, so no route accepts both.
   - **Separate internal listener** (`:8081`), authenticated with projected
-    ServiceAccount tokens via TokenReview, with per-route roles.
+    ServiceAccount tokens via TokenReview, with per-route roles. Built in
+    release N (S-359); see ADR-0021 "Implementation notes: release N" for
+    the cache, fail-closed and role rules. A router-walk test fails if any
+    internal route lacks a role guard. Until the N+1 ingress policy any pod
+    can reach `:8081`; TokenReviews for cache misses are rate limited per
+    source IP and in total, and junk bearers are refused before a review,
+    so such a pod cannot flood kube-apiserver through the CP. A pod that
+    exhausts the global budget from many source IPs can still delay the
+    gateway's next review (503, fail closed). The legacy-hit metric
+    `internal_legacy_requests_total` shows when nothing uses `:8080` any
+    more.
+  - **Accepted consequence: the CP is a token-validity oracle.** The
+    api-server's ServiceAccount gets cluster-scoped `tokenreviews:
+    create` (the standard auth-delegator scope). Anyone who takes over
+    the CP process or its token can ask kube-apiserver whether any
+    bearer token, for any audience, is valid and whose it is. This does
+    not grant the token's permissions, but it confirms stolen tokens.
+    TokenReview has no namespace or audience scoping in RBAC, so this
+    cannot be narrowed. The CP already reads Secrets in its namespace,
+    which is the larger exposure, so the added risk is small. Through
+    the `:8081` listener an outside caller learns less: only tokens
+    whose unverified `aud` contains the CP's audience reach a review,
+    the answer only tells invalid (401), valid without a gateway role
+    (403) or accepted, never whose token it is, and reviews are rate
+    limited.
   - **Metrics:** `/metrics` moves to its own port (`:9091`).
   - **Network layer:** the first ingress NetworkPolicy on the api-server.
 - **Residual until PR-4:**

@@ -8,8 +8,9 @@ package main
 import (
 	"context"
 	"log/slog"
-	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 	// MIG-9: embed the IANA tz database so timezone-aware cron schedules
 	// (time.LoadLocation) work in the distless/scratch image, which ships
@@ -95,24 +96,32 @@ func main() {
 
 	providerKeys := setupProviderKeys(cfg, store)
 
-	handler := httpapi.NewWithGrantLinting(cfg, store, oidcAuth, crWriter, providerKeys)
+	handlers := httpapi.NewHandlersWithGrantLinting(cfg, store, oidcAuth, crWriter, providerKeys)
 	// S-212: ensure the embedder model is registered in the LiteLLM
 	// gateway (idempotent; retries in the background while the gateway
 	// boots). No-op unless memory embeddings are enabled.
 	httpapi.RegisterEmbedderGatewayModel(context.Background(), cfg)
 
-	server := &http.Server{
-		Addr:    cfg.Addr,
-		Handler: handler,
-		// S-359 PR-1: bound slow-header (slowloris) clients. Bodies are
-		// already capped per handler; long-lived streaming responses are
-		// unaffected (this only times the request header read).
-		ReadHeaderTimeout: readHeaderTimeout,
+	// S-359 (ADR-0021 release N): three listeners. The public one keeps
+	// /metrics and the legacy /internal/v1 routes until release N+1.
+	servers, err := bindAll([]listener{
+		{name: "public", addr: cfg.Addr, handler: handlers.Public},
+		{name: "internal", addr: cfg.InternalAddr, handler: handlers.Internal},
+		{name: "metrics", addr: cfg.MetricsAddr, handler: handlers.Metrics},
+	})
+	if err != nil {
+		slog.Error("bind listeners", "error", err)
+		os.Exit(1)
 	}
 
-	slog.Info("starting skquad control-plane API", "addr", cfg.Addr, "auth_mode", cfg.AuthMode)
-	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	slog.Info("starting skquad control-plane API", "addr", cfg.Addr, "internal_addr", cfg.InternalAddr,
+		"metrics_addr", cfg.MetricsAddr, "auth_mode", cfg.AuthMode)
+	if err := serveAll(ctx, servers, shutdownTimeout); err != nil {
 		slog.Error("serve api", "error", err)
+		stop()
+		closeStore()
 		os.Exit(1)
 	}
 }

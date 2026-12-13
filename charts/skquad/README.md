@@ -93,6 +93,39 @@ Values:
 > change. An api-server image older than S-361 ignores
 > `SKQUAD_DEV_AUTH_ALLOW_REMOTE` and serves every caller in dev mode, as before.
 
+## Internal API (ADR-0021 release N)
+
+- `apiServer.internalApi.port` (default `8081`): the api-server's internal
+  listener, behind the ClusterIP Service `<api-server>-internal`. It accepts
+  only projected ServiceAccount tokens, checked with TokenReview. The chart
+  gives the api-server's ServiceAccount the cluster-scoped
+  `tokenreviews: create` (ClusterRole `<namespace>:<api-server>-tokenreview`).
+- `apiServer.internalApi.audience` (default
+  `<api-server>.<namespace>.svc/internal`): the token audience. It must be
+  unique to the install. A well-known kube-apiserver audience
+  (`https://kubernetes.default.svc[.cluster.local]`, `k3s`, `rke2`) fails
+  the render, because the gateway's token would then also work against the
+  Kubernetes API. Do not use a custom `--api-audiences` value either.
+- `apiServer.internalApi.extraWorkloadRoles`: extra exact ServiceAccount
+  username → role entries (`gateway`, `drift`). The gateway's own
+  ServiceAccount is always added. A namespace's `default` ServiceAccount
+  fails the render.
+- `apiServer.metrics.port` (default `9091`): `/metrics`. It is also still
+  served on 8080 until release N+1.
+- `toolGateway.serviceAccount.name`: the gateway's own ServiceAccount (no
+  RBAC, no automounted API token). `default` or the api-server's,
+  operator's or k8s-mcp's ServiceAccount fails the render: every pod
+  running as it would get the gateway role.
+- `toolGateway.controlPlaneIdentity`: the projected token is always mounted
+  at `tokenPath`. With `enabled: true` the gateway calls the internal
+  listener with it and stops sending the shared token to the CP. **Turn it
+  on only once the api-server and tool-gateway images include release N.**
+  Set it back to `false` to roll back the gateway while the legacy routes
+  exist. Release N-b also moves the scrape to `apiServer.metrics.port` and
+  the drift CronJob to the internal listener: rolling the api-server image
+  back below release N needs that whole chart change reverted, not only
+  `enabled: false`.
+
 ## Images
 
 The chart defaults to GHCR images published by the repository workflows:

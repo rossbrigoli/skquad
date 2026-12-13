@@ -1,0 +1,39 @@
+# S-359 (ADR-0021 release N): the api-server's first cluster-scoped
+# permission. It validates the projected ServiceAccount tokens internal
+# callers present on its internal listener by creating TokenReviews
+# (authentication.k8s.io/v1), the standard auth-delegator scope. Nothing
+# else: no get/list on anything cluster-wide.
+# Name "<namespace>:<api-server>-tokenreview": ':' cannot appear in a
+# namespace name, so two installs can never share it (a '-' separator let
+# namespace "foo-bar" + release "skquad" collide with namespace "foo" +
+# release "bar").
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "skquad.apiServerTokenReviewName" . }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api-server
+rules:
+  - apiGroups:
+      - authentication.k8s.io
+    resources:
+      - tokenreviews
+    verbs:
+      - create
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "skquad.apiServerTokenReviewName" . }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api-server
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "skquad.apiServerTokenReviewName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "skquad.apiServerName" . }}
+    namespace: {{ .Release.Namespace }}
