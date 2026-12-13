@@ -765,6 +765,8 @@ type WakeLatencyStore interface {
 type AuditStore interface {
 	RecordAudit(ctx context.Context, a *domain.AuditEntry) error
 	ListAudit(ctx context.Context, squadID string, limit int) ([]*domain.AuditEntry, error)
+	// QueryAudit (S-402) runs a structured, cursor-paged audit query.
+	QueryAudit(ctx context.Context, q AuditQuery) ([]*domain.AuditEntry, error)
 	// DeleteAuditByActionBefore (S-198) purges audit rows with the given
 	// action recorded before cutoff and returns the number purged. It
 	// exists so the retention sweep can clean up the audit rows it writes

@@ -2,18 +2,12 @@
 import { describe, expect, it } from "vitest";
 import type { AuditEntry } from "./api";
 import {
-  AUDIT_LIMIT_DEFAULT,
-  AUDIT_LIMIT_MAX,
   STABLE_DECISION_CODES,
   baseCode,
-  buildAuditPath,
-  clampAuditLimit,
   decisionLabel,
   deriveDecision,
   deriveTier,
   filterAuditEntries,
-  formatActor,
-  hasActiveFilters,
   parseAuditMetadata,
   taskRefFor,
 } from "./audit";
@@ -147,7 +141,7 @@ describe("deriveDecision", () => {
   });
 });
 
-describe("deriveTier / taskRefFor / formatActor", () => {
+describe("deriveTier / taskRefFor", () => {
   it("reads risk_tier then tier", () => {
     expect(deriveTier(entry({ metadata: { risk_tier: "high" } }))).toBe("high");
     expect(deriveTier(entry({ metadata: { tier: "medium" } }))).toBe("medium");
@@ -157,39 +151,6 @@ describe("deriveTier / taskRefFor / formatActor", () => {
     expect(taskRefFor(entry({ metadata: { task_id: "t9" }, resource_type: "tool_resource" }))).toBe("t9");
     expect(taskRefFor(entry({ resource_type: "task", resource_id: "t3" }))).toBe("t3");
     expect(taskRefFor(entry({ resource_type: "agent", resource_id: "a1" }))).toBe("");
-  });
-  it("prefers actor_display, falls back per actor type", () => {
-    expect(formatActor(entry({ actor_display: "Bob" }))).toBe("Bob");
-    expect(formatActor(entry({ actor_type: "system", actor_id: "" }))).toBe("system");
-    expect(formatActor(entry({ actor_id: "u-77" }))).toBe("u-77");
-    expect(formatActor(entry({ actor_id: "", actor_type: "" }))).toBe("unknown");
-  });
-});
-
-describe("clampAuditLimit", () => {
-  it("defaults, floors and caps the window", () => {
-    expect(clampAuditLimit(undefined)).toBe(AUDIT_LIMIT_DEFAULT);
-    expect(clampAuditLimit(0)).toBe(AUDIT_LIMIT_DEFAULT);
-    expect(clampAuditLimit(-5)).toBe(AUDIT_LIMIT_DEFAULT);
-    expect(clampAuditLimit(NaN)).toBe(AUDIT_LIMIT_DEFAULT);
-    expect(clampAuditLimit(150.7)).toBe(150);
-    expect(clampAuditLimit(9999)).toBe(AUDIT_LIMIT_MAX);
-  });
-});
-
-describe("buildAuditPath", () => {
-  it("admin: global endpoint with optional squad filter and clamped limit", () => {
-    expect(buildAuditPath({}, true)).toBe("/audit?limit=200");
-    expect(buildAuditPath({ squadId: "s1" }, true)).toBe("/audit?squad_id=s1&limit=200");
-    expect(buildAuditPath({ limit: 5000 }, true)).toBe("/audit?limit=500");
-  });
-  it("owner: squad-scoped endpoint, squad required", () => {
-    expect(buildAuditPath({ squadId: "s1" }, false)).toBe("/squads/s1/audit?limit=200");
-    expect(buildAuditPath({ squadId: "  " }, false)).toBe("");
-    expect(buildAuditPath({}, false)).toBe("");
-  });
-  it("encodes the squad id in the owner path", () => {
-    expect(buildAuditPath({ squadId: "a b/c" }, false)).toBe("/squads/a%20b%2Fc/audit?limit=200");
   });
 });
 
@@ -227,15 +188,5 @@ describe("filterAuditEntries", () => {
   });
   it("whitespace-only filters are inactive", () => {
     expect(filterAuditEntries(rows, { agentId: "  ", taskId: " " })).toHaveLength(4);
-  });
-});
-
-describe("hasActiveFilters", () => {
-  it("detects any non-empty filter", () => {
-    expect(hasActiveFilters({})).toBe(false);
-    expect(hasActiveFilters({ limit: 300 })).toBe(false);
-    expect(hasActiveFilters({ agentId: " x " })).toBe(true);
-    expect(hasActiveFilters({ decision: "deny" })).toBe(true);
-    expect(hasActiveFilters({ until: "2026-10-01" })).toBe(true);
   });
 });

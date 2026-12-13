@@ -297,8 +297,23 @@ Git repos, SSH hosts, Knowledge bases, Skills, Project workspaces.
 - Queryable log: filter by actor, squad, action, time range.
 - Shows who did what (user + agent actions).
 
-Current implementation: the admin screen loads platform audit and metering
-summary endpoints when the current user has access.
+Current implementation (UI v3, S-402): **Audit & metering** has two tabs.
+
+- **Audit log:**
+  - **Filter row:** a search box, Squad, Agent and Resource pickers, an All / Allowed / Denied / Pending toggle, and a time preset (Last hour, 24 hours (default), 7 days, 30 days, All time).
+  - **Summary line:** the number of events loaded ("100+" when more exist), a removable chip per active filter, and Clear filters.
+  - **Table columns:**
+    - Timestamp: date over time with the zone.
+    - Who: name over "agent · squad" or the user's role. System rows recorded for an agent show that agent.
+    - What happened: a plain-language sentence, with names in medium weight and tools in mono.
+    - On: the resource name over its kind.
+    - Decision: "Allowed · standing grant", "Denied · by owner", "Awaiting owner", or "—" for a plain change.
+  - **Deleted entities:** shown as "A deleted agent" (etc.) with a copy-ID action. No ids are printed.
+  - **Detail drawer:** a row opens it on the right (Escape closes it), with the sentence, names, decision code, risk tier, action and the raw metadata behind a disclosure.
+  - **Load older events:** fetches the next page by cursor and appends it.
+  - **Data:** filtering and paging run on the control plane (`GET /audit?paged=1`, `GET /squads/{id}/audit?paged=1`). Against an older control plane, the page filters the latest 100 events in the browser and says so.
+  - **Scope:** squad owners pick one of their squads first.
+- **Resource metering:** per-resource calls and cost (platform admins), for the selected time range. Deleted resources show a label and a copy-ID action.
 
 ### 4.8 Providers (platform admin)
 - **LLM providers** — register and deprecate the providers squads choose from:

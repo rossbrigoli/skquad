@@ -345,8 +345,49 @@ Current read endpoints return aggregate totals. `?from=`, `?to=`, and
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/v1/audit` | Query the audit log (admin; filters by actor, squad, action, time). |
-| `GET` | `/api/v1/squads/:id/audit` | Audit log for a squad (owner/admin). |
+| `GET` | `/api/v1/audit` | The audit log, newest first (platform admin). Plain form: `?squad_id=&limit=` (default 100, max 500) returns an array. Paged form below. |
+| `GET` | `/api/v1/squads/:id/audit` | The audit log for one squad (owner or platform admin). Same two forms; the squad comes from the path. |
+
+### Paged audit query (S-402)
+
+With `paged=1` both routes filter on the server and return an envelope:
+
+```json
+{"entries": [ ... ], "next_cursor": "..."}
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `squad_id` | Platform route only. The entry's squad |
+| `agent_id` | Rows by the agent, about it (`resource_type` agent), or recorded on its behalf (metadata `agent_id` or `agent`) |
+| `resource_id` | The entry's resource |
+| `task_id` | The task row, or metadata `task_id` |
+| `since`, `until` | RFC 3339. `since <= timestamp < until` |
+| `decision` | `allow`, `deny` or `pending` (see below) |
+| `q` | Case-insensitive text in the action, the resource type or the metadata, or in the name of an agent, user, squad or registry resource the row references |
+| `cursor` | `next_cursor` from the previous page |
+| `limit` | Page size, default 100, max 200 |
+
+- Order is `(timestamp DESC, id DESC)`; the cursor is that position, so pages never overlap or skip rows.
+- `next_cursor` is absent on the last page.
+- Malformed ids, times, decisions or cursors are a 400.
+- With `decision`, the server reads at most 5000 rows per request. A sparse decision can return a short page with a `next_cursor` to continue from.
+
+Each entry is the plain entry plus:
+
+| Field | Meaning |
+| --- | --- |
+| `actor_display` | The actor's name (also on the plain squad route since S-235) |
+| `actor_role` | A user actor's platform role |
+| `agent_id`, `agent_name` | The agent the row is by or on behalf of (the actor, metadata `agent_id` / `agent`, or the agent a system metering row is recorded against) |
+| `squad_name` | The row's squad, else that agent's squad |
+| `resource_name` | The resource's name: agent, squad, user, task, AI model, AI provider, routine, or registry resource |
+| `actor_deleted`, `agent_deleted`, `resource_deleted` | The referenced entity no longer exists. The UI shows a label and a copy-ID action, never the id |
+| `decision` | `allow`, `deny`, `pending`, or `""` for a plain change with no gate |
+
+`decision` follows the web's `deriveDecision` precedence (metadata `gate`, then confirmation actions and `credentials.access` outcome, then a stable `reason` code, then `*.denied` / `access.denied` actions), except that a plain change has no decision instead of `allow`.
+
+Migration `0077` adds `idx_audit_time_id` on `audit_log ("timestamp" DESC, id DESC)`, so the window, the order and the cursor are index scans when no other filter applies.
 
 ---
 

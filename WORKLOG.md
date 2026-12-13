@@ -2552,3 +2552,35 @@ D
 - **Local check:** `next dev` against the k3s test cluster, dark and light. The cluster's CP predates `include=grants`, so "Granted to" shows "—" there.
 - **Next:** S-402 audit.
 
+## 2026-12-14 12:10 ACDT — S-402 UI v3 Audit: server-side filters, plain-language events (Claude Code)
+
+- **Objective:** Make the audit log readable and queryable. Server-side filters and paging, names instead of ids, plain-language events, the canvas filter controls and Timestamp column; remove the Window dropdown.
+- **Files changed:**
+  - Control plane:
+    - `internal/storage/audit_query.go` (new): `AuditQuery` and `QueryAudit` (memory and Postgres, the same rules). Filters: squad, agent (by, about, on behalf), resource, task, time, and text (action, type, metadata or resolved name ids). Cursor on `(timestamp DESC, id DESC)`.
+    - `internal/httpapi/audit_query.go` (new): `paged=1` on `/audit` and `/squads/{id}/audit` → `{entries, next_cursor}`.
+      - Entries carry actor, subject agent, squad and resource names, deleted flags and `decision`.
+      - The decision filter scans in batches, capped at 5000 rows per request.
+      - Free text also matches agent, user, squad and registry resource names.
+    - The plain array responses are unchanged.
+    - Tests: `TestMemoryQueryAudit` and `TestPostgresQueryAudit` (one contract for both stores; run locally against pgvector pg16), and `TestAuditPagedQuery`.
+  - Web:
+    - `lib/auditView.ts` (new): query paths, envelope parsing, Who / On cells, event sentences, decision chips, timestamps.
+    - `app/audit/page.tsx` rewritten: the filter row, chips and Clear filters, five columns, Load older events, a detail drawer, and a fallback to browser-side filtering for an older control plane.
+    - The metering tab shows type labels instead of ids.
+    - `lib/audit.ts`: the unused path and limit helpers are removed.
+    - Tests: `lib/auditView.test.ts` (new), `app/audit/page.jsdom.test.tsx` (rewritten), `lib/audit.test.ts` (trimmed).
+  - Docs:
+    - `api-design.md`: the paged audit query.
+    - `web-app-ux.md`: the Audit page.
+- **Commands:**
+  - `go test ./internal/...`.
+  - The storage contract against a local pgvector container (`SKQUAD_TEST_DATABASE_URL`).
+  - `npx tsc --noEmit` and `npx vitest run` (141 files, 2000 tests).
+- **Local check:** `next dev` against the k3s test cluster, dark and light.
+  - The cluster CP predates S-402: live data showed the browser-side fallback.
+  - The paged view was checked with a sample from the cluster, enriched with names by Playwright.
+- **Index:** migration `0077_audit_timestamp_index.sql` adds `idx_audit_time_id` on `("timestamp" DESC, id DESC)`.
+  - Groot measured the test cluster's `audit_log` (read-only) at 7,979 rows / 4.6 MB, growing 100-600 rows a day, so a plain `CREATE INDEX` inside the runner's transaction blocks inserts for well under a second.
+  - EXPLAIN on a 200k-row copy shows index-only scans for both the first page and the cursor page.
+- **Next:** S-403 About logo.
