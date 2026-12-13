@@ -1,6 +1,6 @@
 # One browser pod per agent (S-375)
 
-- **Status:** Accepted. Ross decided the direction on 2026-12-12. Sherlock approved the design and the §9 decisions the same day, with the additions in §9 and §10. One adversarial review (security, correctness and operations) is folded in; §10 lists its findings.
+- **Status:** Accepted. Ross decided the direction on 2026-12-12. The reviewer approved the design and the §9 decisions the same day, with the additions in §9 and §10. One adversarial review (security, correctness and operations) is folded in; §10 lists its findings.
 - **Supersedes:** the shared, pooled browser-service of ADR-0014. ADR-0014's quarantine model stays: browsing runs outside the agent pod, in `skquad-browser`, behind the tool gateway and the egress proxy.
 - **Card:** S-375.
 
@@ -68,7 +68,7 @@ grant saved ──► upsert_agent outbox event ──► CP outbox worker deriv
 
 New `AgentReconciler.Browser` config, filled from env in `main.go`: namespace, images, ports, resources, name prefix, per-squad cap, idle cap, maximum lifetime, and the K version id.
 
-**The operator follows `spec.browser`, not its own flag.** The CP decides the mode (§3.1) and writes `spec.browser` only when it is on. If the operator also read its own env, an operator rollout that flips the flag could delete an agent's browser on the old leader seconds before the new leader recreates it, dropping a live session (Sherlock's review).
+**The operator follows `spec.browser`, not its own flag.** The CP decides the mode (§3.1) and writes `spec.browser` only when it is on. If the operator also read its own env, an operator rollout that flips the flag could delete an agent's browser on the old leader seconds before the new leader recreates it, dropping a live session (design review).
 
 - *Create and scale up* need `spec.browser` and the browser config in the operator's env. The chart renders that config only with the flag on. `spec.browser` without config reports `error: config`.
 - *Delete, scale to zero and the orphan sweeper* run whenever the browser namespace exists (`browserService.enabled`). Turning the flag off then removes every per-agent object, instead of leaving pods running and holding quota.
@@ -111,7 +111,7 @@ When `spec.browser` is set and the squad is under its cap, the operator applies,
 
 **Status.** `status.browser` holds `{phase, reason, ready, idleSince, observedAt}` plus a `BrowserReady` condition.
 
-- `observedAt` is refreshed every 60 s while a browser exists, through a `RequeueAfter`. When nothing else changed, that is the only status write, at most one a minute per browser. The CP treats a status older than 3 minutes as `starting` with reason `unknown`, so a stopped operator never leaves a confident `online` (Sherlock's review).
+- `observedAt` is refreshed every 60 s while a browser exists, through a `RequeueAfter`. When nothing else changed, that is the only status write, at most one a minute per browser. The CP treats a status older than 3 minutes as `starting` with reason `unknown`, so a stopped operator never leaves a confident `online` (design review).
 
 - `Online` needs `readyReplicas == 1`, `updatedReplicas == 1` and `observedGeneration` current. A pod still on an old spec is not reported online.
 - Reasons come from the Deployment (`ReplicaFailure` from the quota gives `quota`; `ProgressDeadlineExceeded` gives `crashloop` or `image`). While the browser is starting, the operator also lists the agent's browser pods uncached by `browser-agent-id` and maps container waiting reasons:
@@ -202,10 +202,10 @@ The residual risk, a compromised renderer persisting into the same agent's later
 **Who can read K.** More than the gateway and the operator:
 
 - the CP's Role has `secrets get` in the release namespace;
-- a platform admin can point a resource's `auth_ref` at any release-namespace Secret, and the plain mcp driver then sends it to the resource's URL. This exfiltration path already exists for every release-namespace Secret. A separate card restricts CP-resolvable `auth_ref` names to the managed prefixes;
+- before S-381 a platform admin could point a resource's `auth_ref` at any release-namespace Secret and the plain mcp driver would send it to the resource's URL; S-381 (#434, threat model T15) closed this path: the CP resolves only a resource's own managed `auth_ref` and refuses any other ref (`auth_ref_unmanaged`);
 - the operator adds no new reach: it already has cluster-wide `secrets get` and `pods/exec`.
 
-**Alternative:** the CP mints a random token per agent and serves it to the gateway through the existing per-agent credential path (`/internal/v1/credentials`). This keeps K out of the operator, but costs a CP round trip per session create and puts the tokens in the release namespace, where `auth_ref` can resolve them. *Decision for Sherlock.*
+**Alternative:** the CP mints a random token per agent and serves it to the gateway through the existing per-agent credential path (`/internal/v1/credentials`). This keeps K out of the operator, but costs a CP round trip per session create and puts the tokens in the release namespace, where `auth_ref` can resolve them. *Decision for the reviewer.*
 
 ## 5. Chart
 
@@ -271,7 +271,7 @@ With the flag on:
 
 ## 7. Security drills
 
-- `lib.sh` and `bypass_suite.sh` loop over every browser pod instead of picking the first one. No Running pod is an INFO result, and the drill opens a session from a second pod, as Sherlock noted.
+- `lib.sh` and `bypass_suite.sh` loop over every browser pod instead of picking the first one. No Running pod is an INFO result, and the drill opens a session from a second pod, as the design review noted.
 - New checks:
   - pod A cannot open a TCP connection to pod B on :8090 (network policy);
   - pod B rejects pod A's token, tested from the gateway's position (auth);
@@ -279,7 +279,7 @@ With the flag on:
   - chat reset replaces the agent's browser pod;
   - the per-squad cap blocks a fourth browser in one squad.
 - `secret_probe.sh` reports each pod's token reference. That is an accepted exception, scoped to the pod's own agent; a mounted token file can remove it later.
-- Turning the flag on for the k3s test cluster is Groot's job:
+- Turning the flag on for a cluster is the SRE's job:
   - count the agents that migration 0060 seeded with a browser grant;
   - pre-pull the image (about 3 GB) on the nodes;
   - check memory headroom against `maxPods` × 1Gi;
@@ -316,10 +316,10 @@ Each PR is inert with the flag off.
 8. **Drills and docs:**
    - an ADR-0022 entry superseding ADR-0014's shared pool, with the residual risks of §1 and §3.6;
    - tg6-browser-protocol, tool-gateway, the threat model, resource-registry, the operator runbook, web-app-ux and the browser-service README.
-9. **Turning it on:** Sherlock pins the images, Groot sets the flag and runs the drill.
+9. **Turning it on:** the reviewer pins the images, the SRE sets the flag and runs the drill.
 10. **Next:** the Chromium sandbox step.
 
-## 9. Decisions (Sherlock, 2026-12-12)
+## 9. Decisions (design review, 2026-12-12)
 
 1. **Token: HMAC-derived from K**, held by the gateway and the operator only, never mounted into browser pods or the CP. The CP-minted alternative would put every agent's token where the `auth_ref` path can reach it. **Condition:** the card restricting CP-resolvable `auth_ref` names to the managed prefixes lands before per-agent mode is turned on. Until then a platform admin could point `auth_ref` at K itself, which is a token for every agent's browser.
 2. **Recreate on image bumps: accepted.** Only active agents have pods. Runbook: bump browser images outside heavy browsing hours.
@@ -361,7 +361,7 @@ One adversarial review (security, correctness and operations) on 2026-12-12. Con
 | Unrelated failures block revoke cleanup | §3.2 ordering |
 | Lease keeps the browser awake | §3.2 scaling |
 
-Sherlock's review on 2026-12-12 added:
+The design review on 2026-12-12 added:
 
 | Finding | Where |
 |---|---|

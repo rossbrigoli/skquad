@@ -184,8 +184,12 @@ The chart defaults to GHCR images published by the repository workflows:
 - `ghcr.io/rossbrigoli/skquad-api-server`
 - `ghcr.io/rossbrigoli/skquad-operator`
 - `ghcr.io/rossbrigoli/skquad-llm-gateway`
+- `ghcr.io/rossbrigoli/skquad-tool-gateway` (also runs the fence canary)
 - `ghcr.io/rossbrigoli/skquad-agent-runtime`
 - `ghcr.io/rossbrigoli/skquad-web`
+- `ghcr.io/rossbrigoli/skquad-embedder`
+- optional: `skquad-browser-service`, `skquad-browser-proxy`,
+  `skquad-terminal-service` (with `smallstep/step-ca`), `skquad-k8s-mcp`
 
 Override `image.*.repository` and `image.*.tag` for local builds, private
 registries, or a specific `sha-<short-sha>` image.
@@ -214,6 +218,15 @@ The current chart installs:
   server and LLM gateway services
 - Agent runtime defaults for idle timeout, task/inbox fallback poll intervals,
   work-wait timeout, and inbox batch size.
+- Tool gateway Deployment, Service, ServiceAccount, HPA, egress and ingress
+  NetworkPolicies, internal-token Secret (when the token is set inline), and
+  the fence canary Deployment/Service/PDB/NetworkPolicy
+- API server internal Service (8081), ingress NetworkPolicy and TokenReview
+  ClusterRole/ClusterRoleBinding (ADR-0021)
+- Embedder Deployment and the memory embed-backfill Job
+- Optional: break-glass login, browser service (quarantine namespace, shared or
+  per-agent), terminal service with step-ca, k8s-mcp, and the CP no-internet
+  egress policy
 
 For production installs, set `postgres.existingSecret` and
 `apiServer.databaseUrlSecret.name` so database credentials and the API database
@@ -262,7 +275,8 @@ pods.
 - `agent.builtinToolsEnabled` (default `"true"`): default for the agent-pod
   kill switch `SKQUAD_BUILTIN_TOOLS_ENABLED`, passed to the operator as
   `SKQUAD_AGENT_BUILTIN_TOOLS_ENABLED` and injected into every agent pod.
-  Set `"false"` to disable exec/web_fetch/web_search fleet-wide regardless of
+  Set `"false"` to disable every built-in tool fleet-wide (files, memory,
+  scheduling, sessions, board, messaging, web, shell, browser) regardless of
   control-plane config (runtime treats `false`/`0`/`no` as disabled).
   Since S-390 (ADR-0023) `"false"` also removes `spawn_subagent`: the runtime
   then skips the `/agents/me/tools` fetch, so it has no per-agent Subagents

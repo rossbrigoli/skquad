@@ -110,7 +110,7 @@ jq -n --argjson cred "$CRED" --argjson vols "$SECVOL" '{metadata:{name:"agent-po
   containers:[{name:"runtime",env:[],volumeMounts:[]}]}}' > "$FIX/agent-pod.json"
 expect "init container: path inside its own mount passes" 0
 
-# Only Secret-backed mounts count (Sherlock's #450 review): a path into a
+# Only Secret-backed mounts count (#450 review): a path into a
 # workspace PVC, an emptyDir or a ConfigMap is not "where a secret is mounted".
 new_fix pvc
 agent_pod '[{"name":"API_KEY_PATH","value":"/workspace/k"}]' '[{"name":"ws","mountPath":"/workspace"}]' '[{"name":"ws","persistentVolumeClaim":{"claimName":"ws"}}]' > "$FIX/agent-pod.json"

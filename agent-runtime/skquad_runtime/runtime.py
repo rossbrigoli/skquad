@@ -175,7 +175,7 @@ DEFAULT_CHAT_TOOL_STEPS = 8
 # S-195: maximum *interim* (progress) replies a single chat turn may
 # deliver before the next text reply is forced to be the final answer.
 # Bounds the continuation injection so a chatty model cannot loop or
-# burn unbounded tokens (mirrors OpenClaw's bounded agent-loop turns).
+# burn unbounded tokens (bounded agent-loop turns).
 DEFAULT_CHAT_INTERIM_REPLIES = 2
 
 # S-200: vision passthrough budgets. The control plane already caps
@@ -296,7 +296,7 @@ def looks_like_progress_note(text: str) -> bool:
 
 
 # S-195c: platform wrapper for runtime-injected mid-conversation nudges.
-# Strict chat templates (Qwen and friends served via llama.cpp/halogen)
+# Strict chat templates (Qwen and friends served via llama.cpp)
 # accept a system message ONLY at index 0; a mid-conversation system
 # turn 400s the whole request and the chat message dies unreplied
 # (live repro 2026-10-01: "message 43 has role 'system' after a

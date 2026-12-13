@@ -184,7 +184,7 @@ func TestDeriveBindingModelNamesResolvesPrimaryAndFallback(t *testing.T) {
 
 	resolver := &fakeAIModelResolver{models: map[string]*domain.AIModel{
 		primaryModelID:  {ID: primaryModelID, ModelName: "gpt-6-sol"},
-		fallbackModelID: {ID: fallbackModelID, ModelName: "halogen/qwen3.8-flash-next"},
+		fallbackModelID: {ID: fallbackModelID, ModelName: "local/qwen3.8-flash-next"},
 	}}
 	agent := &domain.Agent{ID: agentOneID, AIModelID: primaryModelID, FallbackAIModelID: fallbackModelID}
 
@@ -193,8 +193,8 @@ func TestDeriveBindingModelNamesResolvesPrimaryAndFallback(t *testing.T) {
 	if agent.AIModelName != "gpt-6-sol" {
 		t.Fatalf("AIModelName = %q, want gpt-6-sol", agent.AIModelName)
 	}
-	if agent.FallbackAIModelName != "halogen/qwen3.8-flash-next" {
-		t.Fatalf("FallbackAIModelName = %q, want halogen/qwen3.8-flash-next", agent.FallbackAIModelName)
+	if agent.FallbackAIModelName != "local/qwen3.8-flash-next" {
+		t.Fatalf("FallbackAIModelName = %q, want local/qwen3.8-flash-next", agent.FallbackAIModelName)
 	}
 }
 

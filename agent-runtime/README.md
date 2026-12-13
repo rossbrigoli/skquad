@@ -11,10 +11,15 @@ loop, and the plugin interface. Model-agnostic and extensible.
 ```
 agent-runtime/
 ├── skquad_runtime/
-│   ├── __init__.py
-│   └── runtime.py         # bootstrap, health/readiness, core loop/handler
-├── tests/
-│   └── test_runtime.py
+│   ├── runtime.py              # bootstrap, health/readiness, core loop/handler
+│   ├── builtin_tools.py        # built-in tool implementations
+│   ├── builtin_tools_config.py # /agents/me/tools fetch + kill switch
+│   ├── subagents.py, task_subagent.py  # spawn_subagent and task subagents
+│   ├── git_credential.py, git_workspace.py, workspace.py
+│   └── context_compaction.py, journal.py, prompt_fetch.py, synthetic_tools.py
+├── flavors/
+├── tests/                      # unittest suites (test_*.py)
+├── Dockerfile
 └── pyproject.toml
 ```
 
@@ -67,9 +72,14 @@ agent-runtime/
 - Sends non-empty completion summaries back to the control plane for bounded
   task-result and optional per-agent memory persistence.
 - Provides the `skquad-agent-runtime` console script.
+- Loads the agent's built-in tools each wake from `GET /api/v1/agents/me/tools`
+  (platform flag AND per-agent grant, ADR-0012/ADR-0023; `browser` instead
+  needs a granted Web Browser resource): files, memory_search, scheduling,
+  sessions, board, messaging, spawn_subagent, web, shell and browser.
+  `SKQUAD_BUILTIN_TOOLS_ENABLED=false` removes all of them.
 
-Automatic registry package installation, semantic memory search, and artifact
-persistence are still upcoming slices. Inbox handler failures are reported back
+Automatic registry package installation and artifact persistence are still
+upcoming slices. Inbox handler failures are reported back
 to the control plane so messages can retry, expire, or move to the dead-letter
 state.
 
@@ -78,7 +88,7 @@ state.
 The runtime image (S-T6) supports plain `git clone/fetch/push` against
 the tool-gateway's git proxy, authenticated as the agent itself:
 
-- **git is installed in the image.** The `python:3.11-slim` base image
+- **git is installed in the image.** The `python:3.14-slim` base image
   gets `git` and `ca-certificates` via `apt-get install
   --no-install-recommends` (see `Dockerfile`).
 - **A global credential helper is configured in the image.** The

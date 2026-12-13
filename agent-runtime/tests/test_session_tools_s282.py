@@ -176,12 +176,12 @@ class SessionsListTests(SessionToolTestBase):
             self.tool(),
             "sessions_list",
             {"kind": "peers"},
-            {PEERS_PATH: [peer(), peer(name="Groot", id="peer-2", role="admin")]},
+            {PEERS_PATH: [peer(), peer(name="Ivy", id="peer-2", role="admin")]},
         )
         self.assertTrue(result.ok)
         self.assert_get_only(calls)
         self.assertIn("Mary [running] role=builder", result.content)
-        self.assertIn("Groot", result.content)
+        self.assertIn("Ivy", result.content)
         self.assertNotIn("TASKS", result.content)
 
     def test_all_kind_hits_both_endpoints(self):
@@ -369,7 +369,7 @@ class SessionStatusTests(SessionToolTestBase):
                 task(task_id="t-2", number=43, status="todo", title="Queued"),
                 task(task_id="t-3", number=44, status="done", title="Finished"),
             ],
-            PEERS_PATH: [peer(), peer(name="Groot", id="peer-2")],
+            PEERS_PATH: [peer(), peer(name="Ivy", id="peer-2")],
         }
         routes.update(overrides)
         return routes

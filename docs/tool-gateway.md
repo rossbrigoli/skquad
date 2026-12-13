@@ -1,7 +1,7 @@
 # skquad — Tool Gateway & Governed Egress Design
 
-> **Status:** Draft v1 — FOR REVIEW (not built)
-> **Author:** Sherlock, 2026-10-06
+> **Status:** Implemented (TG-1…TG-10) and deployed; originally drafted 2026-10-06 as a design for review. Sections marked "As built" record where the shipped code differs from the original design.
+> **Author:** skquad maintainers, 2026-10-06
 > **Supersedes/extends:** [resource-registry.md](resource-registry.md) (connector semantics),
 > [ADR-0012](adr/0012-builtin-platform-tools.md) BT-6 (control-plane fetch proxy)
 > **ADRs:** [0013 Tool Gateway](adr/0013-tool-gateway.md),
@@ -801,8 +801,7 @@ browser: put the privileged protocol behind a service.
   `skquad-step-ca-passwords` (`ca-password.txt` /
   `provisioner-password.txt`), `skquad-terminal-service-recording`
   (`access-key` / `secret-key`). The recordings MinIO service account
-  is registered by a one-shot idempotent job
-  (`k3s-cluster/manifests/minio/09-terminal-recording-setup-job.yaml`)
+  is registered by a one-shot idempotent job in the cluster's GitOps repo
   with a bucket-scoped policy `skquad-terminal-rw`.
 - **Deferred (M2):** recording replay UI + CP read API, live step-ca
   provisioner (JWS/OTT) integration validation, bypass drill.
@@ -847,10 +846,10 @@ which is already shared).
 
 // ssh ceiling additions
 "host_groups": {
-  "staging": { "hosts": ["web1.staging.lab"], "tier": "medium" },
-  "prod":    { "hosts": ["web1.lab", "web2.lab"], "tier": "high" }
+  "staging": { "hosts": ["web1.staging.example.internal"], "tier": "medium" },
+  "prod":    { "hosts": ["web1.example.internal", "web2.example.internal"], "tier": "high" }
 },
-"mirrors_allow": ["pypi.internal.lab", "rpm.lab"],   // package source allowlist
+"mirrors_allow": ["pypi.example.internal", "rpm.example.internal"],   // package source allowlist
 "require_tip": { "high": true }                     // high-tier must apply default-branch tip
 ```
 

@@ -80,12 +80,12 @@ class GitTypeWorkspaceFindTests(unittest.TestCase):
     def test_multi_repo_grant_is_ambiguous(self):
         self.assertIsNone(
             ws.find_git_workspace(
-                [self._git_resource(["rossbrigoli/skquad", "rossbrigoli/k3s-cluster"])]
+                [self._git_resource(["rossbrigoli/skquad", "rossbrigoli/gitops"])]
             )
         )
 
     def test_glob_repo_is_ambiguous(self):
-        # Sherlock's real grant shape: repos_allow: ["rossbrigoli/*"] —
+        # A real-world grant shape: repos_allow: ["rossbrigoli/*"] —
         # one entry, many repos. Must NOT auto-prepare a literal glob URL.
         self.assertIsNone(ws.find_git_workspace([self._git_resource(["rossbrigoli/*"])]))
 

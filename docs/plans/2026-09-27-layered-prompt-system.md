@@ -1,9 +1,9 @@
 # Implementation Plan — Layered Prompt System (S-PROMPT)
 
 - **Date:** 2026-09-27
-- **Author:** Sherlock
+- **Author:** skquad maintainers
 - **ADR:** docs/adr/0011-layered-prompt-system.md
-- **Board epic:** S-PROMPT (Kanbunny cards to be created per WP)
+- **Board epic:** S-PROMPT (task-board cards to be created per WP)
 
 ## Objective
 

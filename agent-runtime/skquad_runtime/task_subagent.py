@@ -71,7 +71,7 @@ ENV_TASK_SUBAGENT_ENABLED = "SKQUAD_TASK_SUBAGENT_ENABLED"
 ENV_TASK_SUBAGENT_MAX_TURNS = "SKQUAD_TASK_SUBAGENT_MAX_TURNS"
 ENV_TASK_REWORK_MAX = "SKQUAD_TASK_REWORK_MAX"
 
-# S-298: platform-wide default raised 48 -> 128 (Ross, 2026-10-27). The
+# S-298: platform-wide default raised 48 -> 128 (2026-10-27). The
 # per-agent override (agent Settings tab -> spec.taskSubagentMaxTurns ->
 # SKQUAD_TASK_SUBAGENT_MAX_TURNS) wins when set; this constant is the
 # last-resort default for pods that receive no env at all.

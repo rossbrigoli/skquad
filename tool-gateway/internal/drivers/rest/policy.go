@@ -108,8 +108,8 @@ func parseConstraints(raw json.RawMessage) (restPolicyShape, error) {
 //     floor refinement). Grant constraints tighten only: empty inherits
 //     the base, "internal" is allowed only when the base is internal,
 //     anything else forces public (a grant can never widen egress).
-//     (TG-4c live incident 2026-11-03: kanbunny — registered
-//     egress_class=internal — was ssrf_blocked because its ceiling JSON
+//     (TG-4c live incident 2026-11-03: a REST resource registered
+//     egress_class=internal was ssrf_blocked because its ceiling JSON
 //     carries no egress_class key and the old fold required BOTH JSON
 //     layers to explicitly say "internal".)
 func EffectivePolicy(configRaw, ceilingRaw, constraintsRaw json.RawMessage, grantEgressClass string) (*Policy, error) {

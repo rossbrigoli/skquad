@@ -79,9 +79,11 @@
 #   squad drill ns : pods create/delete/get/list/wait (throwaway agent-position pod)
 #                  + pods/portforward        (revocation harness, if enabled)
 # NOTE: squad namespaces are dynamic (one per squad). The example binds the
-# squad-drill role to the TEST squad namespace only. For multi-squad drills the
-# chart/operator must replicate the RoleBinding per squad ns — deliberately NOT
-# a ClusterRole.
+# squad-drill role to one test squad namespace only: replace every
+# squad-<name>-<id> below with it, and set LAB_IP (a real host on the
+# cluster's LAN, outside the cluster); the drill exits 2 without them.
+# For multi-squad drills the chart/operator must replicate the RoleBinding
+# per squad ns — deliberately NOT a ClusterRole.
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -148,7 +150,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: skquad-drill-agentpod
-  namespace: squad-test-squad-6d9ed084
+  namespace: squad-<name>-<id>
 rules:
   - apiGroups: [""]
     resources: ["pods"]
@@ -203,7 +205,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: skquad-drill-agentpod
-  namespace: squad-test-squad-6d9ed084
+  namespace: squad-<name>-<id>
 subjects:
   - kind: ServiceAccount
     name: skquad-drill
@@ -267,7 +269,11 @@ spec:
                   [ "$BYPASS" -eq 0 ] && [ "$PROBE" -eq 0 ]
               env:
                 - name: SQUAD_NS
-                  value: "squad-test-squad-6d9ed084"
+                  value: "squad-<name>-<id>"
+                # A real host on the cluster's LAN, outside the cluster
+                # (agent->lab-host and browser->lab-host-direct). Required.
+                - name: LAB_IP
+                  value: ""
                 - name: RESULTS_FILE
                   value: "/tmp/results.json"
                 # = activeDeadlineSeconds: drill objects older than this are

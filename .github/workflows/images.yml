@@ -1,6 +1,6 @@
 name: Images
 
-# Publishing is gated on the CI workflow (tests + security scans, Kanbunny
+# Publishing is gated on the CI workflow (tests + security scans,
 # S-102): images are only pushed after CI succeeds on main. Release tags are
 # expected to be cut from a green main; workflow_dispatch stays available as
 # the manual override.
