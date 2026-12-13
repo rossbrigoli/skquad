@@ -82,4 +82,21 @@ describe("BarChart", () => {
     expect(html).toContain("2026-10-01 · Other (2): 30\n  S0: 10\n  S1: 20");
     expect(html).toContain('title="S0, S1"');
   });
+
+  it("S-400: the side layout lists every series beside the chart, idle ones with a dash", () => {
+    const model = buildStackedChart(days, [
+      series("a", "Alpha", { "2026-10-01": 30 }),
+      series("b", "Beta", { "2026-10-01": 50 }),
+      series("q", "Quiet", {}),
+    ], "tokens");
+    const html = renderToStaticMarkup(createElement(BarChart, { model, formatValue: identity, legend: "side" }));
+    expect(html).toContain("chart-with-list");
+    expect(html).not.toContain('class="chart-legend"');
+    expect(html).not.toContain("No usage in this window");
+    const list = html.slice(html.indexOf("chart-series-list"));
+    expect(list.indexOf("Beta")).toBeLessThan(list.indexOf("Alpha"));
+    expect(list).toMatch(/Quiet<\/span><span class="chart-series-total">—/);
+    expect(list).toContain('class="is-idle"');
+  });
 });
+

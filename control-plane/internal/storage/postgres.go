@@ -2187,6 +2187,45 @@ func (p *PostgresStore) SumMeteringDaily(ctx context.Context, since time.Time, s
 // event-time billed values — non-metered resources sum to an explicit
 // zero, not missing data. Read-time rollup over the retained raw events
 // (S-203 retention alignment: no separate rollup table).
+// SumMeteringByResourceAgent groups resource-attributed metering by
+// resource and calling agent (S-400). Names come from LEFT JOINs so a
+// deleted agent or squad keeps its history with an empty label.
+func (p *PostgresStore) SumMeteringByResourceAgent(ctx context.Context, since time.Time) ([]domain.ResourceAgentUsage, error) {
+	var sinceArg any
+	if !since.IsZero() {
+		sinceArg = since.UTC()
+	}
+	rows, err := p.pool.Query(ctx, `
+		SELECT m.resource_id::text,
+		       coalesce(m.agent_id::text, ''), coalesce(a.name, ''),
+		       coalesce(m.squad_id::text, ''), coalesce(s.name, ''),
+		       count(*)::bigint,
+		       coalesce(sum(m.cost), 0)::double precision
+		FROM metering m
+		LEFT JOIN agents a ON a.id = m.agent_id
+		LEFT JOIN squads s ON s.id = m.squad_id
+		WHERE m.resource_id IS NOT NULL
+		  AND ($1::timestamptz IS NULL OR m.timestamp >= $1::timestamptz)
+		GROUP BY 1, 2, 3, 4, 5
+		ORDER BY 6 DESC, 1, 2
+	`, sinceArg)
+	if err != nil {
+		return nil, mapPgErr(err)
+	}
+	defer rows.Close()
+
+	out := []domain.ResourceAgentUsage{}
+	for rows.Next() {
+		var row domain.ResourceAgentUsage
+		if err := rows.Scan(&row.ResourceID, &row.AgentID, &row.AgentName, &row.SquadID, &row.SquadName,
+			&row.Calls, &row.Cost); err != nil {
+			return nil, mapPgErr(err)
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
 func (p *PostgresStore) SumMeteringByResource(ctx context.Context, since time.Time, resourceID, resourceType string) ([]domain.ResourceMeteringRow, error) {
 	var sinceArg any
 	if !since.IsZero() {

@@ -1560,6 +1560,49 @@ func (m *MemoryStore) SumMeteringByResource(_ context.Context, since time.Time, 
 	return out, nil
 }
 
+// SumMeteringByResourceAgent mirrors the Postgres grouping by resource and
+// calling agent (S-400).
+func (m *MemoryStore) SumMeteringByResourceAgent(_ context.Context, since time.Time) ([]domain.ResourceAgentUsage, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	agg := map[[2]string]*domain.ResourceAgentUsage{}
+	for _, event := range m.metering {
+		if _, ok := m.resourceMeteringMatchLocked(event, since, "", ""); !ok {
+			continue
+		}
+		key := [2]string{event.ResourceID, event.AgentID}
+		row := agg[key]
+		if row == nil {
+			row = &domain.ResourceAgentUsage{ResourceID: event.ResourceID, AgentID: event.AgentID, SquadID: event.SquadID}
+			if a := m.agents[event.AgentID]; a != nil {
+				row.AgentName = a.Name
+			}
+			if sq := m.squads[event.SquadID]; sq != nil {
+				row.SquadName = sq.Name
+			}
+			agg[key] = row
+		}
+		row.Calls++
+		row.Cost += event.Cost
+	}
+
+	out := make([]domain.ResourceAgentUsage, 0, len(agg))
+	for _, row := range agg {
+		out = append(out, *row)
+	}
+	slices.SortFunc(out, func(a, b domain.ResourceAgentUsage) int {
+		if a.Calls != b.Calls {
+			return int(b.Calls - a.Calls)
+		}
+		if c := strings.Compare(a.ResourceID, b.ResourceID); c != 0 {
+			return c
+		}
+		return strings.Compare(a.AgentID, b.AgentID)
+	})
+	return out, nil
+}
+
 // resourceMeteringMatchLocked applies the since-window, resource-id and
 // resource-type filters to one metering event (S-269). Returns the
 // effective resource type (canonicalised when a filter was given) and

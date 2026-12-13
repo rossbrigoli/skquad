@@ -14,8 +14,13 @@
 // per-user budget editor with MTD spend. Non-admins never see the tab
 // button and the content render is gated again as defence in depth
 // (same pattern as Settings).
+//
+// S-400 (UI v3): money to 2 decimals; the daily chart lists every series
+// beside it (idle ones too); Resource usage is a heatmap of calls per agent
+// and resource with full names, plus a ranked table; the Budget tab has one
+// Save.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AuthGate } from "../../components/AuthGate";
 import { AppShell } from "../../components/AppShell";
 import { BarChart } from "../../components/BarChart";
@@ -26,11 +31,15 @@ import { AdminBudgetPanel } from "../../components/AdminBudgetPanel";
 import { useAuth } from "../../lib/auth";
 import { isPlatformAdmin } from "../../lib/aimodels";
 import { apiGet } from "../../lib/api";
-import { formatMoney } from "../../lib/format";
+import { formatMoneyCents } from "../../lib/format";
+import { ResourceHeatmap } from "../../components/ResourceHeatmap";
 import { buildStackedChart } from "../../lib/usage";
 import {
+  buildResourceHeatmap,
   listResourceMeteringPath,
+  parseResourceAgentRows,
   parseResourceMeteringRows,
+  rankResources,
   resourceMeteringTotals,
 } from "../../lib/resourceMetering";
 import { useApi } from "../../lib/useApi";
@@ -93,7 +102,7 @@ function CostTabContent({
   readonly isAdmin: boolean;
 }) {
   const currency = summary.currency ?? "USD";
-  const money = (n: number) => formatMoney(n, currency);
+  const money = (n: number) => formatMoneyCents(n, currency);
   const model = buildStackedChart(summary.days ?? [], seriesForSource(summary, source), "cost");
   const budget = summary.budget ?? null;
 
@@ -143,7 +152,7 @@ function CostTabContent({
         </div>
       </div>
       <div className="card chart-card">
-        <BarChart model={model} formatValue={money} />
+        <BarChart model={model} formatValue={money} legend="side" />
       </div>
 
       <p className="entity-meta" style={{ marginTop: "var(--space-4)" }}>
@@ -155,52 +164,86 @@ function CostTabContent({
   );
 }
 
-// ResourceMeteringSection renders the S-269 per-resource usage/cost
-// rollup (platform-admin surface). Non-metered resources show an
-// explicit 0 cost — every call to them is billed zero by design.
+// windowStartIso: midnight UTC, WINDOW_DAYS - 1 days ago, so the window
+// matches the chart's day axis and the request path stays stable all day.
+function windowStartIso(now: Date): string {
+  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - (WINDOW_DAYS - 1)));
+  return start.toISOString().replace(".000Z", "Z");
+}
+
+function billingLabel(row: { name: string; metered: boolean }): string {
+  if (!row.name) return "—";
+  return row.metered ? "Per call" : "Free";
+}
+
+// ResourceMeteringSection (S-269, S-400): which agents call which
+// resources, and what that costs. Platform-admin surface. Non-metered
+// resources bill an explicit 0 for every call.
 function ResourceMeteringSection() {
-  const metering = useApi<unknown>(listResourceMeteringPath());
+  const since = useMemo(() => windowStartIso(new Date()), []);
+  const metering = useApi<unknown>(listResourceMeteringPath(since, undefined, true));
   const rows = parseResourceMeteringRows(metering.data);
+  const agentRows = parseResourceAgentRows(metering.data);
+  const heat = buildResourceHeatmap(rows, agentRows);
+  const ranked = rankResources(rows, agentRows);
   const totals = resourceMeteringTotals(rows);
   const currency = totals.currency || "USD";
-  const money = (n: number) => formatMoney(n, currency);
+  const money = (n: number) => formatMoneyCents(n, currency);
 
   if (metering.loading && !metering.data) {
     return null;
   }
   return (
-    <>
-      <h2 className="section-title">Per-resource usage</h2>
+    <section className="resource-usage" aria-labelledby="resource-usage-title">
+      <div className="chart-header">
+        <h2 className="section-title" id="resource-usage-title">
+          Resource usage
+        </h2>
+        <span className="entity-meta">
+          {totals.calls.toLocaleString("en-US")} calls · {money(totals.cost)} · last {WINDOW_DAYS} days
+        </span>
+      </div>
       {metering.error ? <div className="notice error">{metering.error}</div> : null}
       {rows.length === 0 ? (
-        <EmptyState title="No resource usage" hint="No registered resource has recorded calls yet." />
+        <EmptyState title="No resource usage" hint={`No registered resource was called in the last ${WINDOW_DAYS} days.`} />
       ) : (
-        <div className="card">
-          <table className="entity-table">
-            <thead>
-              <tr>
-                <th>Resource</th>
-                <th>Type</th>
-                <th>Metered</th>
-                <th>Calls</th>
-                <th>Cost</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.resourceId}>
-                  <td>{row.name || <span className="entity-meta">(deleted)</span>}</td>
-                  <td className="mono">{row.resourceType}</td>
-                  <td>{row.metered ? "yes" : "no"}</td>
-                  <td>{row.calls}</td>
-                  <td className="mono">{money(row.cost)}</td>
+        <>
+          {heat.agents.length > 0 ? (
+            <div className="card chart-card">
+              <ResourceHeatmap heat={heat} windowLabel={`last ${WINDOW_DAYS} days`} />
+            </div>
+          ) : null}
+          <div className="card">
+            <table className="data-table resource-rank-table">
+              <thead>
+                <tr>
+                  <th>Resource</th>
+                  <th className="num">Calls</th>
+                  <th className="num">Agents</th>
+                  <th>Billing</th>
+                  <th className="num">Cost</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {ranked.map((row) => (
+                  <tr key={row.resourceId}>
+                    <td>
+                      <span className="entity-title">{row.name || "Deleted resource"}</span>
+                      <span className="entity-meta resource-rank-type">{row.typeName}</span>
+                    </td>
+                    <td className="num mono">{row.calls.toLocaleString("en-US")}</td>
+                    <td className="num mono">{row.agents}</td>
+                    {/* A deleted resource's billing setting went with it. */}
+                    <td>{billingLabel(row)}</td>
+                    <td className="num mono">{money(row.cost)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
-    </>
+    </section>
   );
 }
 

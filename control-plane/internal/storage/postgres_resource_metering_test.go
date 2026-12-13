@@ -78,3 +78,30 @@ func TestPostgresSumMeteringByResourceRealSchema(t *testing.T) {
 	require.Equal(t, paid.ID, rows[0].ResourceID)
 	require.EqualValues(t, 1, rows[0].Calls)
 }
+
+func TestPostgresSumMeteringByResourceAgentRealSchema(t *testing.T) {
+	store := postgresTestStore(t)
+	squad, agent, paid, free := seedResourceMeteringFixturePG(t, store)
+	checkSumMeteringByResourceAgent(t, store, squad, agent, paid, free)
+}
+
+// seedResourceMeteringFixturePG is the Postgres twin of
+// seedResourceMeteringFixture, with unique names for a shared database.
+func seedResourceMeteringFixturePG(t *testing.T, store *PostgresStore) (*domain.Squad, *domain.Agent, *domain.RegistryResource, *domain.RegistryResource) {
+	t.Helper()
+	f := newPGFixture(t, store)
+	ctx := context.Background()
+	tag := time.Now().UTC().Format("150405.000000000")
+	price := 0.05
+	paid, err := store.CreateResource(ctx, &domain.RegistryResource{
+		Type: domain.ResRest, Name: "pg-agent-paid-" + tag, Manifest: []byte("{}"), Status: domain.ResourceActive,
+		RegisteredBy: f.user.ID, Metered: true, PricePerCall: &price, Currency: "USD",
+	})
+	require.NoError(t, err)
+	free, err := store.CreateResource(ctx, &domain.RegistryResource{
+		Type: domain.ResSkill, Name: "pg-agent-free-" + tag, Manifest: []byte("{}"), Status: domain.ResourceActive,
+		RegisteredBy: f.user.ID,
+	})
+	require.NoError(t, err)
+	return f.squad, f.agent, paid, free
+}

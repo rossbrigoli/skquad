@@ -1203,6 +1203,20 @@ type ResourceMeteringRow struct {
 	LastSeen     time.Time `json:"last_seen"`
 }
 
+// ResourceAgentUsage is one agent's calls to one resource over a window
+// (S-400: the Cost management resource heatmap). AgentID is empty for
+// calls without an agent attribution; names are empty once the agent or
+// squad is deleted.
+type ResourceAgentUsage struct {
+	ResourceID string  `json:"resource_id"`
+	AgentID    string  `json:"agent_id"`
+	AgentName  string  `json:"agent_name"`
+	SquadID    string  `json:"squad_id"`
+	SquadName  string  `json:"squad_name"`
+	Calls      int64   `json:"calls"`
+	Cost       float64 `json:"cost"`
+}
+
 // WakeLatencyEvent records one task-delivery wake path (S-87): from the
 // assignment that triggered the wake (upsert_agent outbox event creation)
 // through the CR write, the runtime's container start, and the claim that

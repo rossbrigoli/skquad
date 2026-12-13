@@ -118,7 +118,19 @@ func (s *Server) listResourceMetering(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"rows": rows})
+	body := map[string]any{"rows": rows}
+	// S-400: ?include=agents adds the per-agent split that powers the Cost
+	// management heatmap. It ignores ?type, so the client filters it by
+	// the resource ids in rows.
+	if strings.TrimSpace(r.URL.Query().Get("include")) == "agents" {
+		agents, err := s.store.SumMeteringByResourceAgent(r.Context(), since)
+		if err != nil {
+			writeStorageError(w, err)
+			return
+		}
+		body["agents"] = agents
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // zeroResourceMeteringRow synthesises the no-usage row for a registry

@@ -1,7 +1,12 @@
 // S-269: per-resource metering from the real CP endpoint.
 import { describe, expect, it } from "vitest";
 import {
+  buildResourceHeatmap,
+  heatLevel,
   listResourceMeteringPath,
+  parseResourceAgentRows,
+  rankResources,
+  resourceTypeName,
   parseResourceMeteringRow,
   parseResourceMeteringRows,
   resourceMeteringPath,
@@ -114,5 +119,74 @@ describe("resourceMeteringTotals", () => {
 
   it("empty rows produce zero totals", () => {
     expect(resourceMeteringTotals([])).toEqual({ resources: 0, calls: 0, cost: 0, currency: "" });
+  });
+});
+
+describe("S-400 resource usage by agent", () => {
+  const rows = [
+    row({ resourceId: "gh", name: "GitHub REST", resourceType: "rest", calls: 10, cost: 0.5 }),
+    row({ resourceId: "br", name: "", resourceType: "mcp", calls: 4, cost: 0, metered: false }),
+  ];
+  const agents = parseResourceAgentRows({
+    rows: [],
+    agents: [
+      { resource_id: "gh", agent_id: "a1", agent_name: "Sherlock", squad_name: "Eng", calls: 7, cost: 0.35 },
+      { resource_id: "gh", agent_id: "a2", agent_name: "Groot", squad_name: "Ops", calls: 3, cost: 0.15 },
+      { resource_id: "br", agent_id: "a2", agent_name: "Groot", squad_name: "Ops", calls: 3, cost: 0 },
+      { resource_id: "br", agent_id: "", agent_name: "", squad_name: "", calls: 1, cost: 0 },
+      { resource_id: "other", agent_id: "a3", agent_name: "Filtered", squad_name: "", calls: 9, cost: 0 },
+      { agent_id: "a1", calls: 1 },
+    ],
+  });
+
+  it("builds the include=agents list path", () => {
+    expect(listResourceMeteringPath("2026-11-14T00:00:00Z", undefined, true)).toBe(
+      "/metering/resources?since=2026-11-14T00%3A00%3A00Z&include=agents",
+    );
+  });
+
+  it("parses the agents array and skips rows without a resource", () => {
+    expect(agents).toHaveLength(5);
+    expect(parseResourceAgentRows({ rows: [] })).toEqual([]);
+    expect(parseResourceAgentRows([])).toEqual([]);
+  });
+
+  it("lays out agents by resources with full names, busiest first", () => {
+    const heat = buildResourceHeatmap(rows, agents);
+    expect(heat.resources.map((r) => [r.name, r.detail])).toEqual([
+      ["GitHub REST", "REST API"],
+      ["Deleted resource", "MCP server"],
+    ]);
+    expect(heat.agents.map((a) => [a.name, a.detail, a.calls])).toEqual([
+      ["Sherlock", "Eng", 7],
+      ["Groot", "Ops", 6],
+      ["No agent", "", 1],
+    ]);
+    expect(heat.calls.a2).toEqual({ gh: 3, br: 3 });
+    expect(heat.max).toBe(7);
+    // Resources outside rows (a type filter) stay out.
+    expect(heat.agents.some((a) => a.name === "Filtered")).toBe(false);
+  });
+
+  it("buckets cells on a square-root scale", () => {
+    expect(heatLevel(0, 7)).toBe(0);
+    expect(heatLevel(7, 7)).toBe(5);
+    expect(heatLevel(1, 100)).toBe(1);
+    expect(heatLevel(25, 100)).toBe(3);
+  });
+
+  it("ranks resources with the number of agents calling each", () => {
+    const ranked = rankResources(rows, agents);
+    expect(ranked.map((r) => [r.resourceId, r.agents, r.typeName])).toEqual([
+      ["gh", 2, "REST API"],
+      ["br", 1, "MCP server"],
+    ]);
+  });
+
+  it("names resource types in full", () => {
+    expect(resourceTypeName("knowledge_base")).toBe("Knowledge base");
+    expect(resourceTypeName("ssh")).toBe("SSH host");
+    expect(resourceTypeName("new_kind")).toBe("New kind");
+    expect(resourceTypeName("")).toBe("Resource");
   });
 });

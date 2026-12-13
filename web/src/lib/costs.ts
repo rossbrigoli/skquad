@@ -219,3 +219,79 @@ export function budgetStatusLabel(status: CostBudgetStatus): string {
 export function scopeLabel(scope: string | undefined): string {
   return scope === "all" ? "all squads (platform admin view)" : "your squads";
 }
+
+// ---------------------------------------------------------------------------
+// S-400: one Save for the whole Budget tab
+// ---------------------------------------------------------------------------
+
+export type BudgetKnobInputs = { defaultMonthly: string; max: string; platformLimit: string };
+
+export type BudgetSavePlan = {
+  /** PUT /admin/budgets/platform body; empty when no knob changed. */
+  platformBody: Record<string, number | null>;
+  /** PUT /admin/budgets/users/{id} for each changed user, after the platform write. */
+  userUpdates: { userId: string; value: number }[];
+  /** Field key ("defaultMonthly", "max", "platformLimit" or "user:<id>") -> message. */
+  errors: Record<string, string>;
+};
+
+export function budgetKnobInputs(platform: PlatformBudget): BudgetKnobInputs {
+  return {
+    defaultMonthly: knobToInput(platform.default_monthly_usd),
+    max: knobToInput(platform.max_usd),
+    platformLimit: knobToInput(platform.platform_monthly_limit_usd),
+  };
+}
+
+// planBudgetSave validates every field of the Budget tab and works out the
+// writes. User budgets are checked against the max as it will be after the
+// save, since the platform write goes first.
+export function planBudgetSave(
+  payload: AdminBudgetsPayload,
+  knobs: BudgetKnobInputs,
+  users: Readonly<Record<string, string>>,
+): BudgetSavePlan {
+  const errors: Record<string, string> = {};
+  const parsed = {
+    defaultMonthly: parseBudgetInput(knobs.defaultMonthly),
+    max: parseBudgetInput(knobs.max),
+    platformLimit: parseBudgetInput(knobs.platformLimit),
+  };
+  for (const key of ["defaultMonthly", "max", "platformLimit"] as const) {
+    const res = parsed[key];
+    if (res.kind === "error") errors[key] = `Amount ${res.message}.`;
+  }
+  const knobsValid = Object.keys(errors).length === 0;
+  const platformBody = knobsValid ? budgetKnobsChanged(payload.platform, parsed) : {};
+
+  let nextMax = payload.platform.max_usd;
+  if (parsed.max.kind === "value") nextMax = parsed.max.value;
+  else if (parsed.max.kind === "clear") nextMax = null;
+
+  const userUpdates: { userId: string; value: number }[] = [];
+  for (const user of payload.users) {
+    const raw = users[user.user_id];
+    if (raw === undefined || raw === knobToInput(user.monthly_budget_usd)) continue;
+    const res = parseBudgetInput(raw);
+    const key = `user:${user.user_id}`;
+    if (res.kind === "clear") {
+      errors[key] = "Enter an amount. Users without one follow the default budget.";
+    } else if (res.kind === "error") {
+      errors[key] = `Amount ${res.message}.`;
+    } else if (nextMax != null && res.value > nextMax) {
+      errors[key] = `Above the maximum of ${nextMax.toFixed(2)}.`;
+    } else if (res.value !== user.monthly_budget_usd) {
+      userUpdates.push({ userId: user.user_id, value: res.value });
+    }
+  }
+  return { platformBody, userUpdates, errors };
+}
+
+// budgetSpendRatio: this month's spend against the budget, for the spend
+// bar (0..1, capped). Null when the user has no budget.
+export function budgetSpendRatio(user: CostBudgetStatus): number | null {
+  const budget = user.monthly_budget_usd;
+  if (budget == null) return null;
+  if (budget <= 0) return user.mtd_cost > 0 ? 1 : 0;
+  return Math.min(1, Math.max(0, user.mtd_cost / budget));
+}

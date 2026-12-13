@@ -26,7 +26,7 @@ import { StatusChip } from "../../components/StatusChip";
 import { AgentTile } from "../../components/AgentTiles";
 import { ProviderTilesGrid } from "../../components/ProviderTiles";
 import { useApi } from "../../lib/useApi";
-import { formatCompact, formatMoney, formatMoneyCents } from "../../lib/format";
+import { formatCompact, formatMoneyCents } from "../../lib/format";
 import { agentStatus } from "../../lib/status";
 import {
   buildStackedChart,
@@ -56,7 +56,7 @@ const POLL_MS = 30_000;
 // behaviour, smaller cognitive surface in the page component.
 function makeValueFormatter(mode: ChartMode, currency: string): (n: number) => string {
   return mode === "cost"
-    ? (n: number) => formatMoney(n, currency)
+    ? (n: number) => formatMoneyCents(n, currency)
     : (n: number) => formatCompact(n);
 }
 
@@ -200,7 +200,7 @@ function SquadBlock({
         </Link>
         <span className="page-count">{agentCount === 1 ? "1 agent" : `${agentCount} agents`}</span>
         {anyRunning ? <StatusChip status="running" /> : null}
-        <span className="squad-block-cost mono">{formatMoney(squadCost30d, currency)}</span>
+        <span className="squad-block-cost mono">{formatMoneyCents(squadCost30d, currency)}</span>
       </div>
       <div className="entity-meta">
         {taskCount(squad, "todo")} todo · {taskCount(squad, "in-progress")} in progress

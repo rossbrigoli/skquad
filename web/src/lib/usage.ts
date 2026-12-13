@@ -137,6 +137,12 @@ export type ChartModel = {
   hasData: boolean;
   /** Series with nothing in the window, so every series is accounted for. */
   idle: string[];
+  /**
+   * S-400: every series, largest total first, with the colour it is drawn
+   * in (its own slot, the "Other" grey, or none when idle). Powers the
+   * series list beside the Cost management chart.
+   */
+  all: ChartLegendEntry[];
 };
 
 type IndexedSeries = { name: string; byDay: Map<string, UsagePoint>; total: number };
@@ -202,7 +208,14 @@ export function buildStackedChart(days: string[], series: UsageSeries[], mode: C
     return { day, total, segments };
   });
 
-  return { columns, maxTotal, legend, hasData: maxTotal > 0, idle };
+  const colorOf = new Map<IndexedSeries, string>();
+  shown.forEach((s, i) => colorOf.set(s, seriesColor(i)));
+  folded.forEach((s) => colorOf.set(s, OTHER_COLOR));
+  const all = [...indexed]
+    .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name))
+    .map((s) => ({ name: s.name, color: colorOf.get(s) ?? "", total: s.total }));
+
+  return { columns, maxTotal, legend, hasData: maxTotal > 0, idle, all };
 }
 
 // providerUsageByIndex maps provider_id → usage so the dashboard can
