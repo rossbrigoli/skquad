@@ -1,0 +1,46 @@
+{
+  "ceiling": {
+    "per_tool": {
+      "Authorization_check": {
+        "requires_confirmation": true
+      },
+      "db_secret_fetch": {
+        "requires_confirmation": true
+      },
+      "get_credentials": {
+        "requires_confirmation": true
+      },
+      "refresh_api_key": {
+        "requires_confirmation": true
+      },
+      "rotate_token": {
+        "requires_confirmation": true
+      }
+    },
+    "tools_allow": [
+      "rotate_token",
+      "get_credentials",
+      "refresh_api_key",
+      "db_secret_fetch",
+      "Authorization_check",
+      "list_items"
+    ]
+  },
+  "config": {
+    "auth_kind": "bearer",
+    "url": "https://mcp.example.com/mcp"
+  },
+  "constraints": {
+    "per_tool": {
+      "rotate_token": {
+        "requires_confirmation": true
+      }
+    },
+    "tools_allow": [
+      "rotate_token",
+      "list_items"
+    ]
+  },
+  "egress_class": "public",
+  "resource_type": "mcp"
+}

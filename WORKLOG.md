@@ -2063,3 +2063,26 @@
 - **Commands / result:** web `npx tsc --noEmit` passes; full `npx vitest run` passes (129 files, 1837 tests); `npm run build` passes, run on a copy because this worktree's node_modules is a symlink. ESLint is left to CI.
 - **Remaining window:** two tabs writing at once can still race between the read and the PUT. Closing that needs a version check (If-Match) on PUT /permissions in the CP; not in this change.
 - **Next:** CI, then Sherlock's review.
+
+## 2026-12-13 12:35 ACDT — S-386: policy secret strip is schema-aware; per_tool confirmation no longer fails open (Claude Code)
+
+- **Objective:** HIGH (Sherlock). `safeConfigJSON` stripped any key containing token/credential/secret/... at any depth, so `per_tool` rules keyed by tool names such as `rotate_token`, `get_credentials` or `refresh_api_key` never reached the TG-8 confirmation gate or the MCP driver. Those calls ran with no owner approval. The same class of bug caused SSH `host_groups` named like `token_svc` to be denied as unknown, and dropped MCP schema parameters named `token`. Found while designing S-387.
+- **Files changed:**
+  - `control-plane/internal/httpapi/egress.go`: one shape-aware stripper.
+    - **Name maps are exempt by position and resource type**, never by key text. These are mcp ceiling and constraints `per_tool`, the ssh ceiling `host_groups`, and the JSON Schema name maps inside the mcp `tools_snapshot` (found by schema grammar).
+    - **Names must fit a grammar** (tool and parameter names `^[A-Za-z0-9_.-]{1,128}$`; host groups as validate.go).
+    - **Each name map accepts only its entry kinds.**
+    - **An entry under a secret-looking name is sealed.** Secret keys are dropped, booleans and null pass, and other scalars become `"[redacted]"`. The gate and the mcp driver then fail closed.
+    - Everything else (endpoint_config, untyped and legacy `api` resources, unexpected shapes) keeps the full strip.
+    - Key matching now also ignores `-` and `_`, so `x-api-key` is stripped.
+  - `server.go`: the runtime's resource constraints use the same helper.
+  - **Tests:**
+    - CP `egress_strip_test.go`: the five tool names survive in `/internal/v1/policy` and `/agents/me/resources`; secrets are stripped at every position; name grammar; sealing; ssh constraints keep the full strip; a contract fixture.
+    - tool-gateway: the confirmation gate fires for `rotate_token` given the CP's emitted bytes; the mcp driver denies on a redacted rule.
+  - **Docs:** `docs/tool-gateway.md` §5.1/§10, `docs/security-threat-model.md` T2, `docs/implementation-status.md`.
+- **Commands / result:**
+  - control-plane: `go build`, `go vet` and `go test ./...` pass.
+  - tool-gateway: `go build`, `go vet` and `go test ./...` pass.
+  - Putting the old strip back on the ceiling fails the new tests.
+  - Workflow: map, implement, leak and enforcement reviews (9 findings: 8 fixed, 1 rejected as not a regression: case-variant `Per_Tool` keys, which the old strip also dropped).
+- **Next:** CI, then Sherlock's review. Deploy: control-plane (the tool-gateway change is tests only).
