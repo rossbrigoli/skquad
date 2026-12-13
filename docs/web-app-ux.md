@@ -97,8 +97,25 @@
   agent chat composer stay inline. Deleting a squad, agent or task asks for
   confirmation in the same kind of dialog, with a red confirm button, rather
   than the browser's pop-up.
-- **Theme:** white / light-grey surfaces with an orange accent, an
-  enterprise-oriented light theme.
+- **Theme (UI v3, S-396):** one token set in `web/src/app/globals.css`
+  drives both themes.
+  - **Dark** follows skquad.ai: navy-slate surfaces, signal orange `#fb3a14`.
+    Primary buttons use `#d9310e`, so white text passes WCAG AA.
+  - **Light** is black and white. Primary buttons are black. Orange
+    (`--accent`) marks only the brand, the active menu item, the selected tab
+    and focus.
+  - **Roles:** `--primary` fills buttons. `--selected` is the neutral fill for
+    selected segments and menu items. Status colours are never orange.
+  - **Type:** Geist and Geist Mono, vendored as woff2 under `web/src/app/fonts`
+    (SIL OFL 1.1). Mono is for numbers, code and paths only.
+  - **Radius:** `--radius-sm` 2 px (chips), `--radius-md` 4 px (controls),
+    `--radius-lg` 6 px (cards, panels), `--radius-xl` 8 px (dialogs,
+    popovers). `--radius-round` is only for dots, avatars and toggle tracks.
+  - **Controls:** 32 px tall (28 px small). Selects stay native but draw the
+    same chevron. A destructive button is outlined with red text; only the
+    confirm step in a dialog is filled red.
+  - **Design reference:** the UI v3 design canvas is linked from cards S-396
+    to S-403.
 
 ---
 

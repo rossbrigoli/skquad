@@ -54,7 +54,9 @@ describe("SourceToggle sliding switch", () => {
   });
 });
 
-// S-210: the selected option under the orange knob must render white.
+// S-210: the selected option under the knob must stay readable.
+// S-396: the knob is now the neutral --selected fill (like .segmented), so
+// the selected label is --ink and the others --ink-muted.
 // The class→color binding lives in globals.css; a specificity regression
 // there (bare .switch-label-active losing to .switch-labels span) is
 // exactly what made the old dark-on-orange text hard to read, so pin both
@@ -72,10 +74,10 @@ describe("SlideSwitch selected-label white text (S-210)", () => {
     expect(agents).toContain('<span class="switch-label-active">Agents</span>');
   });
 
-  it("globals.css colors the active label with --accent-ink at a specificity that beats the base span rule", () => {
+  it("globals.css colors the active label with --ink at a specificity that beats the base span rule", () => {
     const css = readFileSync(path.join(process.cwd(), "src/app/globals.css"), "utf8");
     const rule = css.match(/\.switch-labels \.switch-label-active\s*\{[^}]*\}/);
     expect(rule).not.toBeNull();
-    expect(rule![0]).toContain("color: var(--accent-ink)");
+    expect(rule![0]).toContain("color: var(--ink)");
   });
 });

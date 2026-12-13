@@ -2277,3 +2277,15 @@
 - **Cause:** it asserts an exact delta on the process-wide `internal_tokenreviews_total{result="throttled"}` counter, and the parallel `TestS359NAuthenticatorGlobalReviewLimit` also increments it.
 - **Fix:** the test is no longer parallel. Go runs non-parallel top-level tests while every parallel test is paused, so nothing else can increment the counter between the two reads.
 - **Checks:** the S-359 tests pass 200 runs with `-race`. The race did not reproduce locally: the window is microseconds.
+
+## 2026-12-13 23:20 ACDT — S-396 UI v3: design foundations and component kit (Claude Code)
+
+- **Objective:** first slice of the UI v3 redesign Ross asked for: one look for both themes, less rounding, consistent controls.
+- **Files changed:**
+  - `web/src/app/globals.css`: new token palettes (dark from skquad.ai, light black and white), new `--primary`, `--selected`, `--focus`, `--field`, `--rail-bg`, `--toggle-on`, `--accent-text`, `--chevron` tokens. Radius scale 2/4/6/8 replaces every hard-coded radius, and `--radius-pill` is gone. Buttons 32 px (28 px small). Base `:where()` styles for every text control. Selects draw one chevron. Segmented control, slide switch and tabs have neutral selected states. The active menu item has an orange marker. Danger buttons are outlined except in dialogs.
+  - `web/src/app/layout.tsx` plus `web/src/app/fonts/`: Geist and Geist Mono through `next/font/local` (vendored, OFL).
+  - `web/src/app/dashboard/ModeToggle.test.tsx`: the selected label colour follows the neutral knob.
+  - `docs/web-app-ux.md`: theme section rewritten.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (131 files, 1891 tests pass). Ran the local `next dev` against the k3s test cluster API and screenshotted dashboard, agent, costs, settings and audit in both themes.
+- **Result:** both themes match the Foundations board of the design canvas. Page layouts are unchanged; they come in S-397 to S-403.
+- **Next:** S-397 (menu, Agents directory, Squads cards).
