@@ -2804,24 +2804,14 @@ button.squad-tab.active {
 .about-banner {
   display: flex;
   justify-content: center;
+  align-items: center;
+  min-height: 120px;
   padding: var(--space-6) 0 var(--space-4);
 }
 
 .about-banner-img {
   max-width: min(340px, 80%);
   height: auto;
-}
-
-.about-banner-dark {
-  display: none;
-}
-
-[data-theme="dark"] .about-banner-dark {
-  display: block;
-}
-
-[data-theme="dark"] .about-banner-light {
-  display: none;
 }
 
 .about-title {

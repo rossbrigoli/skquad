@@ -5,9 +5,9 @@
 // by the Helm chart from the deployed image tags). Accessible to all
 // roles; the shell already requires auth.
 
-import Image from "next/image";
 import { AuthGate } from "../../components/AuthGate";
 import { AppShell } from "../../components/AppShell";
+import { AboutBanner } from "../../components/AboutBanner";
 import { useApi } from "../../lib/useApi";
 import { buildInfo, versionLabel, versionText } from "../../lib/buildInfo";
 
@@ -55,26 +55,7 @@ export default function AboutPage() {
     <AuthGate>
       <AppShell>
         <section className="about-page">
-          <div className="about-banner">
-            {/* Theme-aware banner: transparent artwork on light, white
-                artwork on dark. CSS picks one via [data-theme]. */}
-            <Image
-              src="/skquad-transparent.png"
-              alt="Skquad"
-              className="about-banner-img about-banner-light"
-              width={1448}
-              height={1086}
-              priority
-            />
-            <Image
-              src="/skquad-white.png"
-              alt="Skquad"
-              className="about-banner-img about-banner-dark"
-              width={2048}
-              height={682}
-              priority
-            />
-          </div>
+          <AboutBanner />
 
           <h1 className="about-title">About Skquad</h1>
 

@@ -2584,3 +2584,17 @@ D
   - Groot measured the test cluster's `audit_log` (read-only) at 7,979 rows / 4.6 MB, growing 100-600 rows a day, so a plain `CREATE INDEX` inside the runner's transaction blocks inserts for well under a second.
   - EXPLAIN on a 200k-row copy shows index-only scans for both the first page and the cursor page.
 - **Next:** S-403 About logo.
+
+## 2026-12-14 12:50 ACDT — S-403 UI v3: About logo loads instantly (Claude Code)
+
+- **Objective:** The About banner took about 3 s on a cold pod. Both theme images loaded every time, and each was optimised by next/image from a 240-420 KB, 1448-2048 px PNG on first request.
+- **Files changed:**
+  - `web/public/about/skquad-{light,dark}-{340,680}.webp` (new): display-width 1x and 2x WebP, 7-23 KB each, made from `docs/images/logo/`.
+  - `web/src/components/AboutBanner.tsx` (new): a plain `<img srcSet>` for the active theme only. The theme is read from the `data-theme` attribute with `useSyncExternalStore`, so the first request is the right file and a theme switch swaps it.
+  - `app/about/page.tsx`: uses it; `next/image` is gone from the page.
+  - The `web/public` copies of the PNGs are removed (unused; the sources are in `docs/images/logo/`).
+  - The theme-hiding CSS is removed.
+  - `docs/web-app-ux.md`: a tech note on large artwork.
+  - Test: `components/AboutBanner.jsdom.test.tsx`.
+- **Local check:** `next dev` at 2x DPR. One request per theme (`skquad-dark-680.webp` 15.7 KB, `skquad-light-680.webp` 23.5 KB), no `_next/image` request for the banner; dark and light look as before.
+- **Next:** S-404, the 0.2.x version bump (after the stack merges).
