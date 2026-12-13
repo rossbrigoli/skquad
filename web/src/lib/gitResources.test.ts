@@ -10,8 +10,10 @@ import {
   buildGitResourcePayload,
   emptyGitForm,
   GIT_AUTH_FIELDS,
+  gitCeilingPreview,
   gitCeilingSummary,
   gitGrantConstraintsLabel,
+  gitReposAllowText,
   validateGitForm,
   type GitResourceForm,
 } from "./gitResources";
@@ -120,6 +122,150 @@ describe("buildGitResourcePayload", () => {
     expect(noRate).not.toHaveProperty("rate_per_min");
     const withRate = buildGitResourcePayload(filledForm({ ratePerMin: "30" }), true).policy_ceiling as Record<string, unknown>;
     expect(withRate.rate_per_min).toBe(30);
+  });
+
+  it("create (no stored resource) sends only the form's ceiling keys and the default tiers", () => {
+    const explicit = buildGitResourcePayload(filledForm({ ratePerMin: "30" }), true, null);
+    const implicit = buildGitResourcePayload(filledForm({ ratePerMin: "30" }), true);
+    expect(explicit).toEqual(implicit);
+    expect(explicit.policy_ceiling).toEqual({ repos_allow: ["acme/*", "ross/app"], allow_push: false, rate_per_min: 30 });
+    expect(explicit.risk_tier).toBe("medium");
+    expect(explicit.egress_class).toBe("public");
+  });
+});
+
+// ADR-0025 PR 0: PATCH replaces the ceiling whole, so an edit must carry
+// every stored ceiling key the form does not edit, and must not reset
+// risk_tier / egress_class.
+describe("buildGitResourcePayload on edit", () => {
+  const stored = {
+    policy_ceiling: {
+      repos_allow: ["acme/*"],
+      allow_push: true,
+      push_refs_allow: ["refs/heads/agent/**"],
+      push_refs_confirm: ["refs/heads/main"],
+      rate_per_min: 30,
+    },
+    risk_tier: "high",
+    egress_class: "internal",
+  };
+
+  it("keeps stored ceiling keys the form does not edit, including unknown ones", () => {
+    const payload = buildGitResourcePayload(
+      filledForm({ reposAllow: "acme/*, ross/app", allowPush: true, ratePerMin: "30", secrets: {} }),
+      false,
+      stored,
+    );
+    expect(payload.policy_ceiling).toEqual({
+      repos_allow: ["acme/*", "ross/app"],
+      allow_push: true,
+      push_refs_allow: ["refs/heads/agent/**"],
+      push_refs_confirm: ["refs/heads/main"],
+      rate_per_min: 30,
+    });
+  });
+
+  it("omits risk_tier and egress_class so PATCH keeps the stored values", () => {
+    const payload = buildGitResourcePayload(filledForm({ secrets: {} }), false, stored);
+    expect(payload).not.toHaveProperty("risk_tier");
+    expect(payload).not.toHaveProperty("egress_class");
+  });
+
+  it("lets the form's own keys override the stored ceiling", () => {
+    const ceiling = buildGitResourcePayload(
+      filledForm({ reposAllow: "other/*", allowPush: false, ratePerMin: "5" }),
+      true,
+      stored,
+    ).policy_ceiling as Record<string, unknown>;
+    expect(ceiling.repos_allow).toEqual(["other/*"]);
+    expect(ceiling.allow_push).toBe(false);
+    expect(ceiling.rate_per_min).toBe(5);
+    expect(ceiling.push_refs_allow).toEqual(["refs/heads/agent/**"]);
+  });
+
+  it("removes rate_per_min when the form clears it", () => {
+    const ceiling = buildGitResourcePayload(filledForm({ ratePerMin: "" }), false, stored).policy_ceiling as Record<
+      string,
+      unknown
+    >;
+    expect(ceiling).not.toHaveProperty("rate_per_min");
+    expect(ceiling.push_refs_confirm).toEqual(["refs/heads/main"]);
+  });
+
+  it("does not mutate the stored ceiling", () => {
+    const before = structuredClone(stored);
+    buildGitResourcePayload(filledForm({ reposAllow: "x/*", ratePerMin: "" }), false, stored);
+    expect(stored).toEqual(before);
+  });
+
+  it("tolerates a missing or malformed stored ceiling", () => {
+    for (const policy_ceiling of [undefined, null, "nope", ["a"]]) {
+      const payload = buildGitResourcePayload(filledForm(), false, { policy_ceiling });
+      expect(payload.policy_ceiling).toEqual({ repos_allow: ["acme/*", "ross/app"], allow_push: false });
+      expect(payload).not.toHaveProperty("risk_tier");
+    }
+  });
+});
+
+describe("buildGitResourcePayload repos_allow on edit", () => {
+  const stored = { policy_ceiling: { repos_allow: ["acme/app,evil/*", " acme/x "], allow_push: false } };
+
+  it("sends the stored array as is when the text is the prefill", () => {
+    const payload = buildGitResourcePayload(
+      filledForm({ reposAllow: gitReposAllowText(stored.policy_ceiling.repos_allow) }),
+      false,
+      stored,
+    );
+    expect((payload.policy_ceiling as Record<string, unknown>).repos_allow).toEqual(["acme/app,evil/*", " acme/x "]);
+  });
+
+  it("splits the text once it was edited", () => {
+    const payload = buildGitResourcePayload(filledForm({ reposAllow: "acme/app, acme/y" }), false, stored);
+    expect((payload.policy_ceiling as Record<string, unknown>).repos_allow).toEqual(["acme/app", "acme/y"]);
+  });
+
+  it("splits the text when the stored list is missing, empty or malformed", () => {
+    for (const repos_allow of [undefined, [], ["a/*", 3]]) {
+      const payload = buildGitResourcePayload(filledForm({ reposAllow: "a/*, b/*" }), false, {
+        policy_ceiling: { repos_allow },
+      });
+      expect((payload.policy_ceiling as Record<string, unknown>).repos_allow).toEqual(["a/*", "b/*"]);
+    }
+  });
+});
+
+describe("gitReposAllowText", () => {
+  it("joins string entries and ignores anything else", () => {
+    expect(gitReposAllowText(["a/*", "b/c"])).toBe("a/*, b/c");
+    expect(gitReposAllowText(["a/*", 1, null])).toBe("a/*");
+    expect(gitReposAllowText(undefined)).toBe("");
+    expect(gitReposAllowText("a/*")).toBe("");
+  });
+});
+
+describe("gitCeilingPreview", () => {
+  it("matches the payload ceiling for a valid form", () => {
+    expect(gitCeilingPreview(filledForm({ ratePerMin: "30" }))).toBe(
+      "repos: acme/*, ross/app · push: read-only · ≤ 30/min",
+    );
+  });
+
+  it("never throws on an invalid rate and marks it", () => {
+    for (const bad of ["abc", "0", "-1", "1.5"]) {
+      expect(() => buildGitResourcePayload(filledForm({ ratePerMin: bad }), false)).toThrow();
+      expect(gitCeilingPreview(filledForm({ ratePerMin: bad }), { policy_ceiling: { rate_per_min: 30 } })).toBe(
+        "repos: acme/*, ross/app · push: read-only · rate: invalid",
+      );
+    }
+  });
+
+  it("shows the stored push-ref keys an edit keeps", () => {
+    const existing = {
+      policy_ceiling: { repos_allow: ["acme/*"], push_refs_allow: ["refs/heads/agent/**"], push_refs_confirm: ["refs/heads/main"] },
+    };
+    expect(gitCeilingPreview(filledForm(), existing)).toBe(
+      "repos: acme/*, ross/app · push: read-only · push refs: refs/heads/agent/** · approval for: refs/heads/main · no rate limit",
+    );
   });
 });
 

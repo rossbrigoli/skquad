@@ -10,7 +10,7 @@
 // this page shows the resource list with a read-only ceiling summary.
 
 import { useState } from "react";
-import { apiPatch, apiPost, type RegistryResource } from "../lib/api";
+import { apiGet, apiPatch, apiPost, type RegistryResource } from "../lib/api";
 import { useApi } from "../lib/useApi";
 import { meteringFromResource } from "../lib/meteringFields";
 import { useAuth } from "../lib/auth";
@@ -23,7 +23,9 @@ import {
   GIT_AUTH_FIELDS,
   buildGitResourcePayload,
   emptyGitForm,
+  gitCeilingPreview,
   gitCeilingSummary,
+  gitReposAllowText,
   validateGitForm,
   type GitCeiling,
   type GitEndpointConfig,
@@ -32,10 +34,6 @@ import {
 
 function asObject(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-}
-
-function asStringArray(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 }
 
 function asNumberOpt(value: unknown): string {
@@ -60,7 +58,7 @@ export function gitFormFromResource(resource: RegistryResource): GitResourceForm
     name: resource.name ?? "",
     description: resource.description ?? "",
     baseUrl: cfg.base_url ?? "",
-    reposAllow: asStringArray(ceiling.repos_allow).join(", "),
+    reposAllow: gitReposAllowText(ceiling.repos_allow),
     allowPush: ceiling.allow_push === true,
     ratePerMin: asNumberOpt(ceiling.rate_per_min),
     ...meteringFromResource(resource),
@@ -178,11 +176,15 @@ export function GitResourceModal({
           }
           setBusy(true);
           try {
-            const payload = buildGitResourcePayload(form, includeAuth);
             if (resource) {
-              await apiPatch(`/registry/git/${resource.id}`, token, payload);
+              // Merge into the ceiling as stored now, not the copy taken
+              // when the modal opened: PATCH replaces the ceiling whole,
+              // so a key set meanwhile (e.g. push_refs_confirm over the
+              // API) would otherwise be dropped.
+              const current = await apiGet<RegistryResource>(`/registry/git/${resource.id}`, token);
+              await apiPatch(`/registry/git/${resource.id}`, token, buildGitResourcePayload(form, includeAuth, current));
             } else {
-              await apiPost(`/registry/git`, token, payload);
+              await apiPost(`/registry/git`, token, buildGitResourcePayload(form, includeAuth));
             }
             onSaved();
           } catch (err) {
@@ -256,7 +258,7 @@ export function GitResourceModal({
           </label>
         ) : null}
         <div className="notice">
-          Effective ceiling: {gitCeilingSummary(asObject(buildGitResourcePayload(form, false).policy_ceiling) as GitCeiling)}
+          Effective ceiling: {gitCeilingPreview(form, resource)}
         </div>
       </ModalForm>
     </Modal>
