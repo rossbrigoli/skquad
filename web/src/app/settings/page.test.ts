@@ -8,7 +8,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const source = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
+// S-416: the tab bar moved to components/SettingsTabs (shared with the
+// Resources page), so the locks read both files.
+const source =
+  readFileSync(new URL("./page.tsx", import.meta.url), "utf8") +
+  readFileSync(new URL("../../components/SettingsTabs.tsx", import.meta.url), "utf8");
 
 describe("Settings page tab surface (S-204)", () => {
   it("has no builtin-tools tab", () => {
@@ -22,6 +26,7 @@ describe("Settings page tab surface (S-204)", () => {
 
   it("navigates to the real Resources index instead of an in-page tab", () => {
     expect(source).toContain('router.push("/settings/resources")');
+    expect(source).toContain("<SettingsTabs");
     expect(source).not.toContain("ResourcesTab");
     expect(source).not.toContain("RESOURCE_TABS");
   });
@@ -33,7 +38,7 @@ describe("Settings page tab surface (S-204)", () => {
     expect(source).not.toContain("label=\"Scaling\"");
     expect(source).not.toContain("IdleScaleToZeroPanel");
     expect(source).not.toContain("EmbedderRuntimePanel");
-    expect(source).toContain('label="Platform"');
+    expect(source).toContain('tab("platform", "Platform")');
     expect(source).toContain("<PlatformSettingsTab />");
   });
 });

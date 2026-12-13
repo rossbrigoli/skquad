@@ -11,6 +11,11 @@ const env = vi.hoisted(() => ({
   api: {} as Record<string, { data?: unknown; loading?: boolean; error?: string }>,
   paths: [] as string[],
   refreshed: [] as string[],
+  pushed: [] as string[],
+}));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: (href: string) => env.pushed.push(href) }),
 }));
 
 vi.mock("next/link", () => ({
@@ -65,6 +70,7 @@ vi.mock("../../../lib/useApi", () => ({
 import ResourcesPage from "./page";
 
 beforeEach(() => {
+  env.pushed = [];
   env.role = "platform_admin";
   env.paths = [];
   env.refreshed = [];
@@ -166,6 +172,18 @@ describe("Resources page (admin)", () => {
 
     await user.click(screen.getByRole("button", { name: "Add skill" }));
     expect(screen.getByTestId("generic-modal")).toHaveAttribute("data-type", "skills");
+  });
+
+  it("keeps the Settings tab bar, with Resources selected", async () => {
+    const user = userEvent.setup();
+    render(<ResourcesPage />);
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Resources" })).toHaveAttribute("aria-current", "page");
+    await user.click(screen.getByRole("button", { name: "Resources" }));
+    expect(env.pushed).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Access" }));
+    await user.click(screen.getByRole("button", { name: "Notifications" }));
+    expect(env.pushed).toEqual(["/settings?tab=access", "/settings?tab=notifications"]);
   });
 
   it("adds an MCP server with its own dialog, then refreshes the MCP list", async () => {

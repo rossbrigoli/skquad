@@ -144,6 +144,8 @@ beforeEach(() => {
   env.refreshed = [];
   vi.resetAllMocks();
   env.push = vi.fn();
+  // Tab switches write ?tab= into the address; start each test clean.
+  window.history.replaceState(null, "", "/settings");
   env.apiGet = vi.fn().mockResolvedValue({});
   env.apiPost = vi.fn().mockResolvedValue({});
   env.probe = vi.fn().mockResolvedValue({ ok: true, reason: "connected", latency_ms: 120 });
@@ -234,6 +236,19 @@ describe("SettingsPage admin tab dispatch", () => {
     render(<SettingsPage />);
     await user.click(screen.getByRole("button", { name: "Resources" }));
     expect(env.push).toHaveBeenCalledWith("/settings/resources");
+  });
+
+  it("opens the tab named in ?tab= and keeps the address in step", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, "", "/settings?tab=platform");
+    try {
+      render(<SettingsPage />);
+      expect(screen.getByTestId("platform-tab")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Dead letters" }));
+      expect(window.location.search).toBe("?tab=dead-letters");
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
   });
 });
 
