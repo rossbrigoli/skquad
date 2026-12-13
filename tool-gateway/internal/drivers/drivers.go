@@ -152,3 +152,15 @@ func (e *UnavailableError) Error() string { return "unavailable: " + e.Reason }
 func Unavailable(reason string, retryAfter time.Duration) *UnavailableError {
 	return &UnavailableError{Reason: reason, RetryAfter: retryAfter}
 }
+
+// Tightest folds layered numeric limits: the smallest positive value
+// among limits, or current when that is smaller. A current of 0 means
+// "unset" (no limit yet); non-positive limits are ignored.
+func Tightest(current int, limits ...int) int {
+	for _, v := range limits {
+		if v > 0 && (current == 0 || v < current) {
+			current = v
+		}
+	}
+	return current
+}

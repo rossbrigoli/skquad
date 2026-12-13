@@ -49,44 +49,72 @@ func teeReportStatus(src io.Reader, dst io.Writer, flusher http.Flusher) (*repor
 	rs := &reportStatus{}
 	hdr := make([]byte, pktLineHeaderLen)
 	for {
-		if _, err := io.ReadFull(src, hdr); err != nil {
-			if err == io.EOF {
-				return rs, nil
-			}
-			return rs, fmt.Errorf("pkt-line header: %w", err)
+		payload, end, err := relayPkt(src, dst, flusher, hdr)
+		if end || err != nil {
+			return rs, err
 		}
-		n, perr := strconv.ParseUint(string(hdr), 16, 32)
-		if perr != nil {
-			return rs, fmt.Errorf("pkt-line header not hex")
+		if payload != nil {
+			parseReportLines(rs, string(payload))
 		}
-		// Flush pkt (0000) and special pkts (0001/0002): pass the
-		// header through; 0000 ends the report-status section.
-		if n <= 2 {
-			if _, werr := dst.Write(hdr); werr != nil {
-				return rs, werr
-			}
-			flush(flusher)
-			if n == 0 {
-				return rs, nil
-			}
-			continue
-		}
-		if n > pktMaxLen {
-			return rs, fmt.Errorf("pkt-line length %d exceeds protocol max", n)
-		}
-		payload := make([]byte, int(n)-pktLineHeaderLen)
-		if _, err := io.ReadFull(src, payload); err != nil {
-			return rs, fmt.Errorf("pkt-line payload: %w", err)
-		}
-		if _, werr := dst.Write(hdr); werr != nil {
-			return rs, werr
-		}
-		if _, werr := dst.Write(payload); werr != nil {
-			return rs, werr
-		}
-		flush(flusher)
-		parseReportLines(rs, string(payload))
 	}
+}
+
+// relayPkt copies one pkt-line from src to dst and returns its payload
+// (nil for flush and special pkts). end is the end of the report-status
+// section: a clean EOF or a flush pkt (0000).
+func relayPkt(src io.Reader, dst io.Writer, flusher http.Flusher, hdr []byte) (payload []byte, end bool, err error) {
+	n, done, err := readPktLen(src, hdr)
+	if done || err != nil {
+		return nil, true, err
+	}
+	// Flush pkt (0000) and special pkts (0001/0002): pass the header
+	// through.
+	if n <= 2 {
+		return nil, n == 0, writeFlushed(dst, flusher, hdr)
+	}
+	if payload, err = readPktPayload(src, n); err != nil {
+		return nil, true, err
+	}
+	return payload, false, writeFlushed(dst, flusher, hdr, payload)
+}
+
+// readPktLen reads one pkt-line header into hdr and returns its length;
+// done is a clean end of stream.
+func readPktLen(src io.Reader, hdr []byte) (n uint64, done bool, err error) {
+	if _, err := io.ReadFull(src, hdr); err != nil {
+		if err == io.EOF {
+			return 0, true, nil
+		}
+		return 0, false, fmt.Errorf("pkt-line header: %w", err)
+	}
+	n, perr := strconv.ParseUint(string(hdr), 16, 32)
+	if perr != nil {
+		return 0, false, fmt.Errorf("pkt-line header not hex")
+	}
+	return n, false, nil
+}
+
+// readPktPayload reads the payload of a pkt-line of length n.
+func readPktPayload(src io.Reader, n uint64) ([]byte, error) {
+	if n > pktMaxLen {
+		return nil, fmt.Errorf("pkt-line length %d exceeds protocol max", n)
+	}
+	payload := make([]byte, int(n)-pktLineHeaderLen)
+	if _, err := io.ReadFull(src, payload); err != nil {
+		return nil, fmt.Errorf("pkt-line payload: %w", err)
+	}
+	return payload, nil
+}
+
+// writeFlushed writes parts in order, then flushes.
+func writeFlushed(dst io.Writer, flusher http.Flusher, parts ...[]byte) error {
+	for _, part := range parts {
+		if _, err := dst.Write(part); err != nil {
+			return err
+		}
+	}
+	flush(flusher)
+	return nil
 }
 
 // parseReportLines consumes one pkt-line payload (may hold multiple

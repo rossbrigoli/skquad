@@ -45,7 +45,7 @@ interface Waiter {
 export class BrowserPool {
   /** Launched, never used. */
   private idle: BrowserInstance[] = [];
-  private borrowed = new Set<BrowserInstance>();
+  private readonly borrowed = new Set<BrowserInstance>();
   private waiters: Waiter[] = [];
   /** Instances counted against `size`: idle + borrowed + launching + closing. */
   private live = 0;

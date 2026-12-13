@@ -174,49 +174,14 @@ func (c *Client) fetch(ctx context.Context, agentID string, cached *entry) (*Sna
 		return nil, fmt.Errorf("%w: control plane unreachable: %v", ErrPolicyUnavailable, err)
 	}
 	defer resp.Body.Close()
-	switch cpclient.ClassifyIdentityRejection(resp.StatusCode, resp.Body) {
-	case cpclient.RejectedConfig:
-		// S-359 (ADR-0021): the CP's internal listener answered but
-		// refuses the gateway's identity for a reason that will not fix
-		// itself (token missing or invalid, SA not mapped to the gateway
-		// role, TokenReview not configured). Nothing will work until that
-		// is fixed, so this is not "reachable": a misconfigured cut-over
-		// keeps new pods NotReady instead of replacing working ones.
-		c.setReachable(false)
-		return nil, fmt.Errorf("%w: control plane refused the gateway's workload identity (status %d)", ErrPolicyUnavailable, resp.StatusCode)
-	case cpclient.RejectedTransient:
-		// The CP could not check the identity right now (TokenReview
-		// failed or was rate limited). Leave readiness as it was: a pod
-		// the CP has already accepted stays in the Service, so a brief
-		// kube-apiserver hiccup does not empty it, and a new pod that has
-		// never been accepted stays NotReady. The call itself still fails
-		// closed (the caller serves a fresh cached entry or denies).
-		return nil, fmt.Errorf("%w: control plane could not verify the gateway's workload identity (status %d)", ErrPolicyUnavailable, resp.StatusCode)
+	if err := c.checkIdentityAccepted(resp); err != nil {
+		return nil, err
 	}
 	c.setReachable(true)
 
 	switch resp.StatusCode {
 	case http.StatusOK:
-		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20)) // 1 MiB cap
-		if err != nil {
-			return nil, fmt.Errorf("%w: reading policy: %v", ErrPolicyUnavailable, err)
-		}
-		var snap Snapshot
-		if err := json.Unmarshal(body, &snap); err != nil {
-			return nil, fmt.Errorf("%w: decoding policy: %v", ErrPolicyUnavailable, err)
-		}
-		if snap.AgentID == "" {
-			return nil, fmt.Errorf("%w: policy missing agent_id", ErrPolicyUnavailable)
-		}
-		if snap.AgentID != agentID {
-			// S-368: never cache or serve another agent's snapshot.
-			return nil, fmt.Errorf("%w: policy is for a different agent", ErrPolicyUnavailable)
-		}
-		snap.FetchedAt = time.Now()
-		c.mu.Lock()
-		c.entries[agentID] = &entry{snapshot: &snap, etag: resp.Header.Get("ETag"), fetched: snap.FetchedAt}
-		c.mu.Unlock()
-		return &snap, nil
+		return c.storeSnapshot(resp, agentID)
 	case http.StatusNotModified:
 		if cached == nil || cached.snapshot == nil {
 			return nil, fmt.Errorf("%w: 304 without cached entry", ErrPolicyUnavailable)
@@ -229,6 +194,56 @@ func (c *Client) fetch(ctx context.Context, agentID string, cached *entry) (*Sna
 	default:
 		return nil, fmt.Errorf("%w: CP returned status %d", ErrPolicyUnavailable, resp.StatusCode)
 	}
+}
+
+// checkIdentityAccepted fails when the CP refused the gateway's workload
+// identity.
+func (c *Client) checkIdentityAccepted(resp *http.Response) error {
+	switch cpclient.ClassifyIdentityRejection(resp.StatusCode, resp.Body) {
+	case cpclient.RejectedConfig:
+		// S-359 (ADR-0021): the CP's internal listener answered but
+		// refuses the gateway's identity for a reason that will not fix
+		// itself (token missing or invalid, SA not mapped to the gateway
+		// role, TokenReview not configured). Nothing will work until that
+		// is fixed, so this is not "reachable": a misconfigured cut-over
+		// keeps new pods NotReady instead of replacing working ones.
+		c.setReachable(false)
+		return fmt.Errorf("%w: control plane refused the gateway's workload identity (status %d)", ErrPolicyUnavailable, resp.StatusCode)
+	case cpclient.RejectedTransient:
+		// The CP could not check the identity right now (TokenReview
+		// failed or was rate limited). Leave readiness as it was: a pod
+		// the CP has already accepted stays in the Service, so a brief
+		// kube-apiserver hiccup does not empty it, and a new pod that has
+		// never been accepted stays NotReady. The call itself still fails
+		// closed (the caller serves a fresh cached entry or denies).
+		return fmt.Errorf("%w: control plane could not verify the gateway's workload identity (status %d)", ErrPolicyUnavailable, resp.StatusCode)
+	default:
+		return nil
+	}
+}
+
+// storeSnapshot decodes a 200 policy answer for agentID and caches it.
+func (c *Client) storeSnapshot(resp *http.Response, agentID string) (*Snapshot, error) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20)) // 1 MiB cap
+	if err != nil {
+		return nil, fmt.Errorf("%w: reading policy: %v", ErrPolicyUnavailable, err)
+	}
+	var snap Snapshot
+	if err := json.Unmarshal(body, &snap); err != nil {
+		return nil, fmt.Errorf("%w: decoding policy: %v", ErrPolicyUnavailable, err)
+	}
+	if snap.AgentID == "" {
+		return nil, fmt.Errorf("%w: policy missing agent_id", ErrPolicyUnavailable)
+	}
+	if snap.AgentID != agentID {
+		// S-368: never cache or serve another agent's snapshot.
+		return nil, fmt.Errorf("%w: policy is for a different agent", ErrPolicyUnavailable)
+	}
+	snap.FetchedAt = time.Now()
+	c.mu.Lock()
+	c.entries[agentID] = &entry{snapshot: &snap, etag: resp.Header.Get("ETag"), fetched: snap.FetchedAt}
+	c.mu.Unlock()
+	return &snap, nil
 }
 
 // Reachable reports whether the CP answered the last attempted call at all

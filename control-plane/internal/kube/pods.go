@@ -57,7 +57,7 @@ func NewPodRestarter(cfg *config.Config) (*PodRestarter, error) {
 // returns how many were deleted. A 404 from the collection delete (no
 // matching pods) is reported as 0, not an error.
 func (p *PodRestarter) RestartAgentPods(ctx context.Context, agentID string) (int, error) {
-	namespace := agentCRWorkloadNamespace(ctx, p.client, p.baseURL, p.token, p.groupVersion, p.namespace, agentID, p.namespace)
+	namespace := agentCRAPI{client: p.client, baseURL: p.baseURL, token: p.token, groupVersion: p.groupVersion, namespace: p.namespace}.workloadNamespace(ctx, agentID)
 	path := fmt.Sprintf("/api/v1/namespaces/%s/pods?labelSelector=%s%%3D%s",
 		namespace, LabelAgentID, agentID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, p.baseURL+path, nil)

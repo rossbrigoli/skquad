@@ -864,3 +864,35 @@ func TestOrphanBrowserGCRemovesOldPrefix(t *testing.T) {
 		t.Fatalf("current Deployment removed: %v", err)
 	}
 }
+
+// S-412: browserRequeue is the browser refresh, or the time left on the
+// browser idle timer when that is sooner; an asleep browser has no timer.
+func TestBrowserRequeue(t *testing.T) {
+	r := &AgentReconciler{Browser: BrowserConfig{IdleCap: 15 * time.Minute}}
+	awake := browserResult{status: &skquadv1.AgentBrowserStatus{Phase: skquadv1.BrowserPhaseOnline}, requeue: browserStatusRefresh}
+	asleep := browserResult{status: &skquadv1.AgentBrowserStatus{Phase: skquadv1.BrowserPhaseAsleep}, requeue: browserStatusRefresh}
+	agentIdleFor := func(idle time.Duration) *skquadv1.Agent {
+		a := &skquadv1.Agent{Spec: skquadv1.AgentSpec{IdleTimeout: "10m"}}
+		if idle >= 0 {
+			since := metav1.NewTime(time.Now().Add(-idle))
+			a.Status.Browser = &skquadv1.AgentBrowserStatus{IdleSince: &since}
+		}
+		return a
+	}
+
+	if got := r.browserRequeue(agentIdleFor(-1), awake); got != browserStatusRefresh {
+		t.Fatalf("not idle: got %v, want %v", got, browserStatusRefresh)
+	}
+	if got := r.browserRequeue(agentIdleFor(9*time.Minute+50*time.Second), awake); got <= 0 || got > 10*time.Second {
+		t.Fatalf("timer nearly out: got %v, want at most 10s", got)
+	}
+	if got := r.browserRequeue(agentIdleFor(time.Minute), awake); got != browserStatusRefresh {
+		t.Fatalf("timer far off: got %v, want %v", got, browserStatusRefresh)
+	}
+	if got := r.browserRequeue(agentIdleFor(20*time.Minute), awake); got != browserStatusRefresh {
+		t.Fatalf("timer expired: got %v, want %v", got, browserStatusRefresh)
+	}
+	if got := r.browserRequeue(agentIdleFor(9*time.Minute+50*time.Second), asleep); got != browserStatusRefresh {
+		t.Fatalf("asleep: got %v, want %v", got, browserStatusRefresh)
+	}
+}

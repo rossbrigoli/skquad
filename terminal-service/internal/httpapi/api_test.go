@@ -265,3 +265,28 @@ func mustB64(s string) []byte {
 
 var _ = os.Getenv
 var _ = bytes.MinRead
+
+// S-414: an SSH setup error answers with exactly one JSON error body.
+// Before, host-verification and bad-key errors fell through and also
+// wrote the 200 exec result after the error.
+func TestExecBadKeyWritesOneErrorBody(t *testing.T) {
+	srv := testServer(t, Config{})
+	defer srv.Close()
+	body := `{"host":"h","user":"ops","command":"ls","auth":{"mode":"static_key","private_key_pem":"not a key","known_hosts":"` + validKH(t) + `"}}`
+	resp := doReq(t, "POST", srv.URL+"/v1/exec", "test-token", body)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("want 400, got %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("body is not one JSON object: %q", raw)
+	}
+	if out["error"] != "invalid_private_key" {
+		t.Fatalf("want invalid_private_key, got %v", out)
+	}
+}

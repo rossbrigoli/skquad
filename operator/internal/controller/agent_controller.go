@@ -481,43 +481,8 @@ type agentStatusUpdate struct {
 }
 
 func (r *AgentReconciler) updateAgentStatus(ctx context.Context, agent *skquadv1.Agent, deployment *appsv1.Deployment, upd agentStatusUpdate) (ctrl.Result, error) {
-	ready, reason, message, replicas, workspace := upd.Ready, upd.Reason, upd.Message, upd.Replicas, upd.Workspace
-	agent.Status.ReadyDeployment = deployment.Name
-	agent.Status.WorkloadNamespace = deployment.Namespace
-	agent.Status.Replicas = replicas
-	agent.Status.Ready = ready
-	if ready {
-		agent.Status.Phase = "Ready"
-	} else {
-		agent.Status.Phase = "Progressing"
-	}
-	agent.Status.Reason = reason
-	updateIdleSince(agent, time.Now)
-	agent.Status.UpdatedAt = metav1.Now()
-	conditionStatus := metav1.ConditionFalse
-	if ready {
-		conditionStatus = metav1.ConditionTrue
-	}
-	setCondition(&agent.Status.Conditions, metav1.Condition{
-		Type:               "Ready",
-		Status:             conditionStatus,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: agent.Generation,
-	})
-	if workspace != nil {
-		wsConditionStatus := metav1.ConditionFalse
-		if workspace.bound {
-			wsConditionStatus = metav1.ConditionTrue
-		}
-		setCondition(&agent.Status.Conditions, metav1.Condition{
-			Type:               "WorkspaceReady",
-			Status:             wsConditionStatus,
-			Reason:             workspace.reason,
-			Message:            workspace.message,
-			ObservedGeneration: agent.Generation,
-		})
-	}
+	ready, replicas := upd.Ready, upd.Replicas
+	setAgentReadyStatus(agent, deployment, upd)
 	applyBrowserStatus(agent, upd.Browser)
 	if err := r.Status().Update(ctx, agent); err != nil {
 		if apierrors.IsConflict(err) {
@@ -537,19 +502,65 @@ func (r *AgentReconciler) updateAgentStatus(ctx context.Context, agent *skquadv1
 	res := idleRequeue(agent, replicas, time.Now)
 	// S-375: keep status.browser fresh (observedAt) and poll a starting
 	// browser; also re-check the browser's own idle timer.
-	if upd.Browser.status != nil {
-		next := upd.Browser.requeue
-		if since := browserIdleSince(agent); !since.IsZero() && upd.Browser.status.Phase != skquadv1.BrowserPhaseAsleep {
-			if left := browserIdleLeft(agent, r.Browser, since, time.Now()); left > 0 {
-				next = minRequeue(next, left)
-			}
-		}
-		if res.Requeue {
-			return res, nil
-		}
-		res.RequeueAfter = minRequeue(res.RequeueAfter, next)
+	if upd.Browser.status != nil && !res.Requeue {
+		res.RequeueAfter = minRequeue(res.RequeueAfter, r.browserRequeue(agent, upd.Browser))
 	}
 	return res, nil
+}
+
+// setAgentReadyStatus writes the readiness fields and the Ready and
+// WorkspaceReady conditions from one reconcile pass.
+func setAgentReadyStatus(agent *skquadv1.Agent, deployment *appsv1.Deployment, upd agentStatusUpdate) {
+	agent.Status.ReadyDeployment = deployment.Name
+	agent.Status.WorkloadNamespace = deployment.Namespace
+	agent.Status.Replicas = upd.Replicas
+	agent.Status.Ready = upd.Ready
+	agent.Status.Phase = "Progressing"
+	if upd.Ready {
+		agent.Status.Phase = "Ready"
+	}
+	agent.Status.Reason = upd.Reason
+	updateIdleSince(agent, time.Now)
+	agent.Status.UpdatedAt = metav1.Now()
+	setCondition(&agent.Status.Conditions, metav1.Condition{
+		Type:               "Ready",
+		Status:             conditionStatusOf(upd.Ready),
+		Reason:             upd.Reason,
+		Message:            upd.Message,
+		ObservedGeneration: agent.Generation,
+	})
+	if ws := upd.Workspace; ws != nil {
+		setCondition(&agent.Status.Conditions, metav1.Condition{
+			Type:               "WorkspaceReady",
+			Status:             conditionStatusOf(ws.bound),
+			Reason:             ws.reason,
+			Message:            ws.message,
+			ObservedGeneration: agent.Generation,
+		})
+	}
+}
+
+// conditionStatusOf maps a boolean to a condition status.
+func conditionStatusOf(ok bool) metav1.ConditionStatus {
+	if ok {
+		return metav1.ConditionTrue
+	}
+	return metav1.ConditionFalse
+}
+
+// browserRequeue is when a ready agent with a browser should be looked at
+// again: the browser's own refresh, or sooner when its idle timer runs out
+// (an asleep browser has no timer).
+func (r *AgentReconciler) browserRequeue(agent *skquadv1.Agent, browser browserResult) time.Duration {
+	next := browser.requeue
+	since := browserIdleSince(agent)
+	if since.IsZero() || browser.status.Phase == skquadv1.BrowserPhaseAsleep {
+		return next
+	}
+	if left := browserIdleLeft(agent, r.Browser, since, time.Now()); left > 0 {
+		next = minRequeue(next, left)
+	}
+	return next
 }
 
 // evaluateAgentReadiness derives the agent's Ready condition from real cluster

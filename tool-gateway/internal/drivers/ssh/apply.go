@@ -37,6 +37,7 @@ import (
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/audit"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/confirmation"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
 )
 
 // auditEvent builds a gate-level audit event (the confirm gate runs
@@ -84,12 +85,15 @@ type artifactConfig struct {
 
 // applyCeiling is the apply-relevant slice of the ssh ceiling.
 type applyCeiling struct {
-	HostGroups map[string]struct {
-		Hosts []string `json:"hosts"`
-		Tier  string   `json:"tier"`
-	} `json:"host_groups"`
-	MirrorsAllow []string        `json:"mirrors_allow"`
-	RequireTip   map[string]bool `json:"require_tip"`
+	HostGroups   map[string]applyHostGroup `json:"host_groups"`
+	MirrorsAllow []string                  `json:"mirrors_allow"`
+	RequireTip   map[string]bool           `json:"require_tip"`
+}
+
+// applyHostGroup is one named group of hosts in the ceiling.
+type applyHostGroup struct {
+	Hosts []string `json:"hosts"`
+	Tier  string   `json:"tier"`
 }
 
 // applyConstraints is the apply-relevant slice of the grant constraints.
@@ -106,163 +110,214 @@ func (d *Driver) apply(ctx context.Context, req *drivers.Request) (*drivers.Resp
 	if d.terminalURL == "" || d.token == "" {
 		return nil, drivers.Denied("terminal_service_unconfigured")
 	}
-	var p applyPayload
-	if err := json.Unmarshal(req.Payload, &p); err != nil ||
+	plan, err := planApply(req)
+	if err != nil {
+		return nil, err
+	}
+
+	// UNCONDITIONAL confirmation gate (TG-8 fold).
+	if err := d.applyConfirmGate(ctx, req.Grant.ResourceID, plan.agentID, plan.p.HostGroup, plan.playbook, req.ConfirmationID); err != nil {
+		return nil, err
+	}
+
+	d.emitAudit(req, plan.agentID, "ssh_apply_attempt", map[string]any{
+		"playbook": plan.playbook, "git_rev": plan.p.GitRev, "host_group": plan.p.HostGroup,
+		"check_only": plan.p.CheckOnly, "require_tip": plan.requireTip,
+	})
+
+	body, err := d.buildApplyBody(plan)
+	if err != nil {
+		return nil, err
+	}
+	applyID, err := d.startApply(ctx, plan, body)
+	if err != nil {
+		return nil, err
+	}
+	return d.awaitApply(ctx, plan, applyID)
+}
+
+// applyPlan is a validated, authorized ssh_apply request.
+type applyPlan struct {
+	req        *drivers.Request
+	p          applyPayload
+	playbook   string
+	group      applyHostGroup
+	cfg        resourceConfig
+	art        artifactConfig
+	ce         applyCeiling
+	pol        *Policy
+	agentID    string
+	requireTip bool
+	wait       int
+}
+
+// planApply validates the payload and authorizes it against the grant.
+func planApply(req *drivers.Request) (*applyPlan, error) {
+	plan := &applyPlan{req: req}
+	if err := plan.parsePayload(req.Payload); err != nil {
+		return nil, err
+	}
+	con, err := plan.parseGrant(req.Grant)
+	if err != nil {
+		return nil, err
+	}
+	if err := plan.authorize(con); err != nil {
+		return nil, err
+	}
+
+	// Artifact config: repo identity comes ONLY from the resource.
+	if plan.art, err = parseArtifactConfig(req.Grant.Config); err != nil {
+		return nil, err
+	}
+	if plan.cfg, err = parseResourceConfig(req.Grant.Config); err != nil {
+		return nil, drivers.Denied("resource_config_invalid")
+	}
+	if req.Agent != nil {
+		plan.agentID = req.Agent.AgentID
+	}
+	plan.requireTip = requireTipFor(plan.ce, plan.group.Tier)
+	plan.wait = clampInt(plan.p.TimeoutSeconds, DefaultApplyWaitSeconds, 1, MaxApplyWaitSeconds)
+	return plan, nil
+}
+
+// parsePayload validates the agent's apply payload.
+func (plan *applyPlan) parsePayload(payload []byte) error {
+	p := &plan.p
+	if err := json.Unmarshal(payload, p); err != nil ||
 		strings.TrimSpace(p.Playbook) == "" || p.GitRev == "" || strings.TrimSpace(p.HostGroup) == "" {
-		return nil, drivers.Denied("bad_request")
+		return drivers.Denied("bad_request")
 	}
 	if !fullGitRev.MatchString(p.GitRev) {
-		return nil, drivers.Denied("invalid_git_rev")
+		return drivers.Denied("invalid_git_rev")
 	}
 	// Playbook must be a relative, traversal-free path within
 	// playbooks_path (the engine joins them; refuse escapes here too).
-	pb := strings.TrimSpace(p.Playbook)
-	if strings.HasPrefix(pb, "/") || strings.Contains(pb, "..") {
-		return nil, drivers.Denied("invalid_playbook")
+	plan.playbook = strings.TrimSpace(p.Playbook)
+	if strings.HasPrefix(plan.playbook, "/") || strings.Contains(plan.playbook, "..") {
+		return drivers.Denied("invalid_playbook")
 	}
+	return nil
+}
 
+// parseGrant folds the grant's policy layers and returns its apply
+// constraints. The apply capability must be explicitly enabled.
+func (plan *applyPlan) parseGrant(grant *policy.Grant) (applyConstraints, error) {
+	var con applyConstraints
 	// Base TG-10 policy fold (cert TTL, deny patterns, host deny).
-	pol, err := EffectivePolicy(req.Grant.Ceiling, req.Grant.Constraints)
+	pol, err := EffectivePolicy(grant.Ceiling, grant.Constraints)
 	if err != nil {
-		return nil, drivers.Denied("ceiling_exceeded")
+		return con, drivers.Denied("ceiling_exceeded")
 	}
+	plan.pol = pol
 
 	// Apply capability: the grant must explicitly enable it. Discovery
 	// hides the tools without it; this is the dispatch-time fail-closed
 	// twin (a hand-crafted call must not sneak through).
-	var con applyConstraints
-	if len(req.Grant.Constraints) > 0 {
-		if err := json.Unmarshal(req.Grant.Constraints, &con); err != nil {
-			return nil, drivers.Denied("constraints_invalid")
+	if len(grant.Constraints) > 0 {
+		if err := json.Unmarshal(grant.Constraints, &con); err != nil {
+			return con, drivers.Denied("constraints_invalid")
 		}
 	}
 	if con.ApplyEnabled == nil || !*con.ApplyEnabled {
-		return nil, drivers.Denied("apply_not_permitted")
+		return con, drivers.Denied("apply_not_permitted")
 	}
 
 	// Ceiling: host_groups / mirrors_allow / require_tip.
-	var ce applyCeiling
-	if len(req.Grant.Ceiling) > 0 {
-		if err := json.Unmarshal(req.Grant.Ceiling, &ce); err != nil {
-			return nil, drivers.Denied("ceiling_invalid")
+	if len(grant.Ceiling) > 0 {
+		if err := json.Unmarshal(grant.Ceiling, &plan.ce); err != nil {
+			return con, drivers.Denied("ceiling_invalid")
 		}
 	}
-	grp, ok := ce.HostGroups[p.HostGroup]
+	return con, nil
+}
+
+// authorize checks the host group, playbook and mode against the
+// ceiling and constraints.
+func (plan *applyPlan) authorize(con applyConstraints) error {
+	grp, ok := plan.ce.HostGroups[plan.p.HostGroup]
 	if !ok || len(grp.Hosts) == 0 {
-		return nil, drivers.Denied("unknown_host_group")
+		return drivers.Denied("unknown_host_group")
 	}
+	plan.group = grp
 	// host_groups_allow: least-privilege by group (glob on group name).
-	if con.HostGroupsAllow != nil && !anyGlob(con.HostGroupsAllow, p.HostGroup) {
-		return nil, drivers.Denied("host_group_denied")
+	if con.HostGroupsAllow != nil && !anyGlob(con.HostGroupsAllow, plan.p.HostGroup) {
+		return drivers.Denied("host_group_denied")
 	}
 	// playbooks_allow: path globs within playbooks_path.
-	if con.PlaybooksAllow != nil && !anyGlob(con.PlaybooksAllow, pb) {
-		return nil, drivers.Denied("playbook_denied")
+	if con.PlaybooksAllow != nil && !anyGlob(con.PlaybooksAllow, plan.playbook) {
+		return drivers.Denied("playbook_denied")
 	}
 	// check_only-only grants refuse real mutation.
-	if con.CheckOnly != nil && *con.CheckOnly && !p.CheckOnly {
-		return nil, drivers.Denied("check_only_grant")
+	if con.CheckOnly != nil && *con.CheckOnly && !plan.p.CheckOnly {
+		return drivers.Denied("check_only_grant")
 	}
 	// Defense in depth: every group host must still pass the TG-10 host
 	// allow/deny fold (groups cannot widen reach past hosts_allow).
 	for _, h := range grp.Hosts {
-		if !pol.HostAllowed(h) {
-			return nil, drivers.Denied("host_denied")
+		if !plan.pol.HostAllowed(h) {
+			return drivers.Denied("host_denied")
 		}
 	}
+	return nil
+}
 
-	// Artifact config: repo identity comes ONLY from the resource.
-	art, err := parseArtifactConfig(req.Grant.Config)
-	if err != nil {
-		return nil, err
-	}
-	cfg, err := parseResourceConfig(req.Grant.Config)
-	if err != nil {
-		return nil, drivers.Denied("resource_config_invalid")
-	}
-
-	agentID := ""
-	if req.Agent != nil {
-		agentID = req.Agent.AgentID
-	}
-
-	// UNCONDITIONAL confirmation gate (TG-8 fold).
-	if err := d.applyConfirmGate(ctx, req.Grant.ResourceID, agentID, p.HostGroup, pb, req.ConfirmationID); err != nil {
-		return nil, err
-	}
-
-	// require_tip: ceiling require_tip[tier]; default true for high tier.
-	tier := grp.Tier
+// requireTipFor reads ceiling require_tip[tier]; a group without a tier
+// is medium, and without a require_tip map the high tier requires the
+// tip.
+func requireTipFor(ce applyCeiling, tier string) bool {
 	if tier == "" {
 		tier = "medium"
 	}
-	requireTip := ce.RequireTip[tier]
-	if ce.RequireTip == nil && tier == "high" {
-		requireTip = true
+	if ce.RequireTip == nil {
+		return tier == "high"
 	}
+	return ce.RequireTip[tier]
+}
 
-	wait := clampInt(p.TimeoutSeconds, DefaultApplyWaitSeconds, 1, MaxApplyWaitSeconds)
-
-	d.emitAudit(req, agentID, "ssh_apply_attempt", map[string]any{
-		"playbook": pb, "git_rev": p.GitRev, "host_group": p.HostGroup,
-		"check_only": p.CheckOnly, "require_tip": requireTip,
-	})
-
-	body, err := d.buildApplyBody(req, p, pb, grp.Hosts, cfg, art, ce, pol, agentID, requireTip, wait)
-	if err != nil {
-		return nil, err
-	}
-
+// startApply submits the apply to the terminal service and returns its id.
+func (d *Driver) startApply(ctx context.Context, plan *applyPlan, body []byte) (string, error) {
 	postCtx, cancelPost := context.WithTimeout(ctx, 20*time.Second)
 	defer cancelPost()
 	status, raw, err := d.terminalPOST(postCtx, "/v1/applies", body)
 	if err != nil {
-		d.emitAudit(req, agentID, "ssh_apply_result", map[string]any{"error": "terminal_unreachable"})
-		return nil, drivers.Denied("terminal_unreachable")
+		d.emitAudit(plan.req, plan.agentID, "ssh_apply_result", map[string]any{"error": "terminal_unreachable"})
+		return "", drivers.Denied("terminal_unreachable")
 	}
 	if status < 200 || status >= 300 {
 		reason := safeTerminalError(raw)
-		d.emitAudit(req, agentID, "ssh_apply_result", map[string]any{"error": reason})
-		return nil, drivers.Denied(reason)
+		d.emitAudit(plan.req, plan.agentID, "ssh_apply_result", map[string]any{"error": reason})
+		return "", drivers.Denied(reason)
 	}
 	var started struct {
 		ID     string `json:"id"`
 		Status string `json:"status"`
 	}
 	if err := json.Unmarshal(raw, &started); err != nil || started.ID == "" {
-		return nil, drivers.Denied("terminal_response_invalid")
+		return "", drivers.Denied("terminal_response_invalid")
 	}
+	return started.ID, nil
+}
 
-	// Wait for completion up to `wait`; then hand off the apply_id.
-	deadline := time.Now().Add(time.Duration(wait) * time.Second)
+// awaitApply waits for the apply to finish up to the plan's wait window;
+// past it, the agent gets the apply_id to poll with ssh_apply_status.
+func (d *Driver) awaitApply(ctx context.Context, plan *applyPlan, applyID string) (*drivers.Response, error) {
+	deadline := time.Now().Add(time.Duration(plan.wait) * time.Second)
 	for {
-		getCtx, cancelGet := context.WithTimeout(ctx, 15*time.Second)
-		st, sraw, err := d.terminalGET(getCtx, "/v1/applies/"+started.ID)
-		cancelGet()
+		out, err := d.pollApply(ctx, plan, applyID)
 		if err != nil {
-			d.emitAudit(req, agentID, "ssh_apply_result", map[string]any{"apply_id": started.ID, "error": "terminal_unreachable"})
-			return nil, drivers.Denied("terminal_unreachable")
-		}
-		if st < 200 || st >= 300 {
-			reason := safeTerminalError(sraw)
-			d.emitAudit(req, agentID, "ssh_apply_result", map[string]any{"apply_id": started.ID, "error": reason})
-			return nil, drivers.Denied(reason)
-		}
-		var out applyStatusOut
-		if err := json.Unmarshal(sraw, &out); err != nil {
-			return nil, drivers.Denied("terminal_response_invalid")
+			return nil, err
 		}
 		if isTerminalApplyStatus(out.Status) {
-			d.emitAudit(req, agentID, "ssh_apply_result", map[string]any{
-				"apply_id": started.ID, "status": out.Status,
+			d.emitAudit(plan.req, plan.agentID, "ssh_apply_result", map[string]any{
+				"apply_id": applyID, "status": out.Status,
 				"exit_code": out.ExitCode, "recording_id": out.RecordingID,
 			})
-			return &drivers.Response{StatusCode: 200, Body: out.toBody(started.ID)}, nil
+			return &drivers.Response{StatusCode: 200, Body: out.toBody(applyID)}, nil
 		}
 		if time.Now().After(deadline) {
-			d.emitAudit(req, agentID, "ssh_apply_pending", map[string]any{"apply_id": started.ID, "status": out.Status})
+			d.emitAudit(plan.req, plan.agentID, "ssh_apply_pending", map[string]any{"apply_id": applyID, "status": out.Status})
 			return &drivers.Response{StatusCode: 200, Body: map[string]any{
-				"apply_id":     started.ID,
+				"apply_id":     applyID,
 				"status":       out.Status,
 				"continuation": "ssh_apply_status",
 				"hint":         "Apply still running past the wait window. Poll ssh_apply_status(apply_id) for the result.",
@@ -274,6 +329,27 @@ func (d *Driver) apply(ctx context.Context, req *drivers.Request) (*drivers.Resp
 		case <-time.After(applyPollInterval):
 		}
 	}
+}
+
+// pollApply reads the apply's current status once.
+func (d *Driver) pollApply(ctx context.Context, plan *applyPlan, applyID string) (*applyStatusOut, error) {
+	getCtx, cancelGet := context.WithTimeout(ctx, 15*time.Second)
+	st, sraw, err := d.terminalGET(getCtx, "/v1/applies/"+applyID)
+	cancelGet()
+	if err != nil {
+		d.emitAudit(plan.req, plan.agentID, "ssh_apply_result", map[string]any{"apply_id": applyID, "error": "terminal_unreachable"})
+		return nil, drivers.Denied("terminal_unreachable")
+	}
+	if st < 200 || st >= 300 {
+		reason := safeTerminalError(sraw)
+		d.emitAudit(plan.req, plan.agentID, "ssh_apply_result", map[string]any{"apply_id": applyID, "error": reason})
+		return nil, drivers.Denied(reason)
+	}
+	var out applyStatusOut
+	if err := json.Unmarshal(sraw, &out); err != nil {
+		return nil, drivers.Denied("terminal_response_invalid")
+	}
+	return &out, nil
 }
 
 func (d *Driver) applyStatus(ctx context.Context, req *drivers.Request) (*drivers.Response, error) {
@@ -364,24 +440,25 @@ func isTerminalApplyStatus(s string) bool {
 // buildApplyBody assembles the terminal-service POST /v1/applies body.
 // Credential wiring mirrors buildExecBody: BYO static key ONLY for
 // auth_mode=static_key, fail closed on resolution failure.
-func (d *Driver) buildApplyBody(req *drivers.Request, p applyPayload, playbook string, hosts []string, cfg resourceConfig, art artifactConfig, ce applyCeiling, pol *Policy, agentID string, requireTip bool, wait int) ([]byte, error) {
+func (d *Driver) buildApplyBody(plan *applyPlan) ([]byte, error) {
+	req, p, cfg, art := plan.req, plan.p, plan.cfg, plan.art
 	body := map[string]any{
 		"resource_id":      req.Grant.ResourceID,
-		"agent_id":         agentID,
-		"playbook":         playbook,
+		"agent_id":         plan.agentID,
+		"playbook":         plan.playbook,
 		"git_rev":          p.GitRev,
 		"host_group":       p.HostGroup,
-		"hosts":            hosts,
+		"hosts":            plan.group.Hosts,
 		"check_only":       p.CheckOnly,
-		"require_tip":      requireTip,
+		"require_tip":      plan.requireTip,
 		"git_url":          art.GitURL,
 		"default_branch":   art.DefaultBranch,
 		"ssh_user":         cfg.SSHUser,
 		"known_hosts":      cfg.KnownHosts,
-		"cert_ttl_seconds": pol.CertTTLMinutes * 60,
-		"mirrors_allow":    ce.MirrorsAllow,
-		"deny_patterns":    pol.CommandDeny,
-		"timeout_seconds":  wait,
+		"cert_ttl_seconds": plan.pol.CertTTLMinutes * 60,
+		"mirrors_allow":    plan.ce.MirrorsAllow,
+		"deny_patterns":    plan.pol.CommandDeny,
+		"timeout_seconds":  plan.wait,
 	}
 	if art.PlaybooksPath != "" {
 		body["playbooks_path"] = art.PlaybooksPath
@@ -390,7 +467,7 @@ func (d *Driver) buildApplyBody(req *drivers.Request, p applyPayload, playbook s
 		if d.creds == nil {
 			return nil, drivers.Denied("credentials_unavailable")
 		}
-		secret, err := d.creds.Resolve(context.Background(), req.Grant.ResourceID, agentID)
+		secret, err := d.creds.Resolve(context.Background(), req.Grant.ResourceID, plan.agentID)
 		if err != nil || secret == nil || secret.Fields["private_key_pem"] == "" {
 			return nil, drivers.Denied("credentials_unavailable")
 		}

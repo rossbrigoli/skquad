@@ -43,7 +43,7 @@ export const POLICY_CEILINGS = {
 
 export function normalizePolicy(p?: BrowserPolicy | null): RequiredPolicy {
   return {
-    deny_hosts: Array.isArray(p?.deny_hosts) ? [...p!.deny_hosts] : [],
+    deny_hosts: Array.isArray(p?.deny_hosts) ? [...p.deny_hosts] : [],
     max_pages: positiveInt(p?.max_pages, POLICY_DEFAULTS.max_pages),
     max_screenshot_bytes: positiveInt(p?.max_screenshot_bytes, POLICY_DEFAULTS.max_screenshot_bytes),
     idle_timeout_s: Math.min(
@@ -104,27 +104,28 @@ export function matchDenyHost(host: string, denyHosts: string[]): boolean {
 
 /** Loopback / RFC1918 / link-local / CGNAT / IPv6 ULA / unspecified. */
 export function isPrivateIp(ip: string): boolean {
-  const v = ip.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (net.isIPv6(v)) {
-    if (v === '::' || v === '::1') return true;
-    if (/^f[cd][0-9a-f]{2}:/i.test(v)) return true; // fc00::/7 ULA
-    if (/^fe[89abc][0-9a-f]:/i.test(v)) return true; // fe80::/10 link-local
-    const m = v.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
-    if (m) return isPrivateIp(m[1]);
-    return false;
-  }
-  if (net.isIPv4(v)) {
-    const parts = v.split('.').map((x) => Number(x));
-    const [a, b] = parts;
-    if (a === 0 || a === 127) return true; // unspecified + loopback
-    if (a === 10) return true; // RFC1918
-    if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
-    if (a === 192 && b === 168) return true; // RFC1918
-    if (a === 169 && b === 254) return true; // link-local (incl. cloud metadata)
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64/10
-    return false;
-  }
+  const v = ip.trim().toLowerCase().replace(/(^\[)|(\]$)/g, '');
+  if (net.isIPv6(v)) return isPrivateIpv6(v);
+  if (net.isIPv4(v)) return isPrivateIpv4(v);
   return true; // unparseable → fail closed
+}
+
+function isPrivateIpv6(v: string): boolean {
+  if (v === '::' || v === '::1') return true;
+  if (/^f[cd][0-9a-f]{2}:/i.test(v)) return true; // fc00::/7 ULA
+  if (/^fe[89abc][0-9a-f]:/i.test(v)) return true; // fe80::/10 link-local
+  const m = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(v);
+  return m ? isPrivateIp(m[1]) : false;
+}
+
+function isPrivateIpv4(v: string): boolean {
+  const [a, b] = v.split('.').map((x) => Number(x));
+  if (a === 0 || a === 127) return true; // unspecified + loopback
+  if (a === 10) return true; // RFC1918
+  if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
+  if (a === 192 && b === 168) return true; // RFC1918
+  if (a === 169 && b === 254) return true; // link-local (incl. cloud metadata)
+  return a === 100 && b >= 64 && b <= 127; // CGNAT 100.64/10
 }
 
 /**

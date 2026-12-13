@@ -5,11 +5,11 @@
 {{- $flavorRes := dict -}}
 {{- range $name, $v := .Values.agentFlavors | default dict -}}
   {{- if kindIs "string" $v -}}
-    {{- $_ := set $flavors $name $v -}}
+    {{- $flavors = set $flavors $name $v -}}
   {{- else -}}
-    {{- $_ := set $flavors $name (get $v "image") -}}
+    {{- $flavors = set $flavors $name (get $v "image") -}}
     {{- $res := omit $v "image" -}}
-    {{- if $res }}{{- $_ := set $flavorRes $name $res -}}{{- end -}}
+    {{- if $res }}{{- $flavorRes = set $flavorRes $name $res -}}{{- end -}}
   {{- end -}}
 {{- end }}
 apiVersion: apps/v1

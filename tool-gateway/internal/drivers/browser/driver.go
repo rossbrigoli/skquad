@@ -55,15 +55,18 @@ import (
 // Timeout bounds each upstream exchange (control + MCP).
 const Timeout = 30 * time.Second
 
+// toolCloseSession ends the agent's browser session.
+const toolCloseSession = "browser.close_session"
+
 // allowedTools is the pinned v1 browser tool surface (protocol §3).
 // Anything else is denied before any session or network activity.
 var allowedTools = map[string]bool{
-	"browser.navigate":      true,
-	"browser.click":         true,
-	"browser.type":          true,
-	"browser.screenshot":    true,
-	"browser.extract":       true,
-	"browser.close_session": true,
+	"browser.navigate":   true,
+	"browser.click":      true,
+	"browser.type":       true,
+	"browser.screenshot": true,
+	"browser.extract":    true,
+	toolCloseSession:     true,
 }
 
 // CallRequest is the agent-facing browser_call payload:
@@ -223,28 +226,15 @@ func (d *Driver) Handle(ctx context.Context, req *drivers.Request) (*drivers.Res
 	if req.Grant == nil {
 		return nil, drivers.Denied("no_grant")
 	}
-	if d.perAgent.Enabled {
-		if d.perAgentErr != nil {
-			// Fail closed: no K, never the shared Service.
-			return nil, drivers.Denied("browser_unconfigured")
-		}
-	} else if d.internalToken == "" {
-		// Fail-closed: without the internal token we cannot broker.
+	if !d.configured() {
+		// Fail closed: without K (per-agent) or the internal token
+		// (shared) we cannot broker, and never fall back to the shared
+		// Service.
 		return nil, drivers.Denied("browser_unconfigured")
 	}
-	var in CallRequest
-	if err := json.Unmarshal(req.Payload, &in); err != nil {
-		return nil, fmt.Errorf("bad_request: %w", err)
-	}
-	in.Tool = strings.TrimSpace(in.Tool)
-	if !allowedTools[in.Tool] {
-		return nil, drivers.Denied("tool_denied")
-	}
-	argsObj := map[string]any{}
-	if len(in.Arguments) > 0 {
-		if err := json.Unmarshal(in.Arguments, &argsObj); err != nil {
-			return nil, fmt.Errorf("bad_request: arguments must be a JSON object")
-		}
+	in, argsObj, err := parseCall(req.Payload)
+	if err != nil {
+		return nil, err
 	}
 	agentID := ""
 	if req.Agent != nil {
@@ -263,9 +253,42 @@ func (d *Driver) Handle(ctx context.Context, req *drivers.Request) (*drivers.Res
 	// concurrent calls can never both create a session.
 	unlock := d.lockAgent(agentID)
 	defer unlock()
+	return d.callWithSession(ctx, req, tgt, agentID, in, argsObj)
+}
 
-	// In per-agent mode a session_invalid on a forwarded call means the
-	// pod restarted and lost its sessions: re-create once and retry.
+// configured reports whether the driver can broker: per-agent mode
+// needs its key, shared mode the internal token.
+func (d *Driver) configured() bool {
+	if d.perAgent.Enabled {
+		return d.perAgentErr == nil
+	}
+	return d.internalToken != ""
+}
+
+// parseCall validates the browser_call body: a tool from the pinned
+// surface and arguments that are a JSON object.
+func parseCall(payload []byte) (*CallRequest, map[string]any, error) {
+	var in CallRequest
+	if err := json.Unmarshal(payload, &in); err != nil {
+		return nil, nil, fmt.Errorf("bad_request: %w", err)
+	}
+	in.Tool = strings.TrimSpace(in.Tool)
+	if !allowedTools[in.Tool] {
+		return nil, nil, drivers.Denied("tool_denied")
+	}
+	argsObj := map[string]any{}
+	if len(in.Arguments) > 0 {
+		if err := json.Unmarshal(in.Arguments, &argsObj); err != nil {
+			return nil, nil, fmt.Errorf("bad_request: arguments must be a JSON object")
+		}
+	}
+	return &in, argsObj, nil
+}
+
+// callWithSession forwards the call on the agent's session. In per-agent
+// mode a session_invalid on a forwarded call means the pod restarted and
+// lost its sessions: re-create once and retry.
+func (d *Driver) callWithSession(ctx context.Context, req *drivers.Request, tgt *target, agentID string, in *CallRequest, argsObj map[string]any) (*drivers.Response, error) {
 	for attempt := 0; ; attempt++ {
 		sess, err := d.acquireSession(ctx, req, tgt, agentID, in.TaskID)
 		if err != nil {
@@ -278,7 +301,7 @@ func (d *Driver) Handle(ctx context.Context, req *drivers.Request) (*drivers.Res
 		if rpcErr == nil {
 			return resp, nil
 		}
-		if tgt.perAgent && attempt == 0 && rpcErr.Code == ErrCodeSessionInvalid && in.Tool != "browser.close_session" {
+		if tgt.perAgent && attempt == 0 && rpcErr.Code == ErrCodeSessionInvalid && in.Tool != toolCloseSession {
 			d.unbind(agentID, sess)
 			continue
 		}
@@ -324,7 +347,7 @@ func (d *Driver) forward(ctx context.Context, req *drivers.Request, tgt *target,
 	}
 
 	// close_session succeeded upstream: unbind locally.
-	if tool == "browser.close_session" {
+	if tool == toolCloseSession {
 		d.unbind(agentID, sess)
 	}
 

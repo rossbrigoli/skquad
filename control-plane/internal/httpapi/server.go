@@ -1863,6 +1863,16 @@ type createRegistryResourceReq struct {
 	Currency     string   `json:"currency,omitempty"`
 }
 
+// validateCreateRegistryRequest checks a create body: the name, no
+// client-supplied auth_ref (S-381: the CP writes it for the types it
+// resolves), the typed shape and the metering fields. It writes the error.
+func validateCreateRegistryRequest(w http.ResponseWriter, typ domain.ResourceType, req *createRegistryResourceReq) bool {
+	return validateName(w, req.Name) &&
+		!rejectClientAuthRefOnCreate(w, typ, req.AuthRef) &&
+		validateCreateResourceShape(w, typ, req) &&
+		validateMeteringCreate(w, req)
+}
+
 func (s *Server) createRegistryResource(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePlatformAdmin(w, r) {
 		return
@@ -1872,20 +1882,7 @@ func (s *Server) createRegistryResource(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req createRegistryResourceReq
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	if !validateName(w, req.Name) {
-		return
-	}
-	// S-381: the CP writes auth_ref for the types it resolves.
-	if rejectClientAuthRefOnCreate(w, typ, req.AuthRef) {
-		return
-	}
-	if !validateCreateResourceShape(w, typ, &req) {
-		return
-	}
-	if !validateMeteringCreate(w, &req) {
+	if !decodeJSON(w, r, &req) || !validateCreateRegistryRequest(w, typ, &req) {
 		return
 	}
 	byoAuth, ok := s.resolveBYOAuthForCreate(w, typ, &req)
@@ -2214,6 +2211,15 @@ func (s *Server) applyBrowserCeilingUpdate(w http.ResponseWriter, browserResourc
 	return true
 }
 
+// applyUpdateRegistryRequest applies an update body's plain fields after
+// checking its auth_ref (S-381: it may be cleared or echoed, never
+// repointed). It writes the error.
+func applyUpdateRegistryRequest(w http.ResponseWriter, resource *domain.RegistryResource, req *updateRegistryResourceReq) bool {
+	return !rejectClientAuthRefOnUpdate(w, resource, req.AuthRef) &&
+		applyUpdateScalarFields(w, resource, req) &&
+		applyMeteringUpdate(w, resource, req)
+}
+
 func (s *Server) updateRegistryResource(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePlatformAdmin(w, r) {
 		return
@@ -2228,17 +2234,7 @@ func (s *Server) updateRegistryResource(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req updateRegistryResourceReq
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	// S-381: auth_ref may be cleared or echoed, never repointed.
-	if rejectClientAuthRefOnUpdate(w, resource, req.AuthRef) {
-		return
-	}
-	if !applyUpdateScalarFields(w, resource, &req) {
-		return
-	}
-	if !applyMeteringUpdate(w, resource, &req) {
+	if !decodeJSON(w, r, &req) || !applyUpdateRegistryRequest(w, resource, &req) {
 		return
 	}
 	eff := resolveUpdateEffective(resource, &req)
@@ -6628,7 +6624,7 @@ func (s *Server) reopenCurrentAgentTask(w http.ResponseWriter, r *http.Request) 
 // are designed to wait on a human, but a block raised by a platform
 // incident stays raised forever if nobody can clear it (task #11, 2026-12-08:
 // blocked by the prompt-fetch-500 incident, unrecoverable after the fix —
-// reopen is in-review-only, claim is todo-only). This is the guarded
+// reopen works only in review, claim only in TO DO). This is the guarded
 // recovery path: assignee-only, blocked-only, non-empty reason, rolling-24h
 // cap (unblock_cap_per_day, default 3 — beyond it the card needs human
 // intervention), audited as task.unblock, recorded in the task thread, and

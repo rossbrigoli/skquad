@@ -87,8 +87,14 @@ export function samePolicy(a: RequiredPolicy, b: RequiredPolicy): boolean {
   // Explicit comparator on purpose: canonicalization must be deterministic
   // (UTF-16 code-unit order), so localeCompare would be wrong here.
   const canon = (p: RequiredPolicy) =>
-    JSON.stringify({ ...p, deny_hosts: [...p.deny_hosts].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0)) });
+    JSON.stringify({ ...p, deny_hosts: [...p.deny_hosts].sort(codeUnitOrder) });
   return canon(a) === canon(b);
+}
+
+/** Sort comparator by UTF-16 code units. */
+function codeUnitOrder(x: string, y: string): number {
+  if (x < y) return -1;
+  return x > y ? 1 : 0;
 }
 
 export function newSessionId(): string {
@@ -100,8 +106,8 @@ export function newSessionToken(): string {
 }
 
 export class SessionStore {
-  private byId = new Map<string, Session>();
-  private byToken = new Map<string, Session>();
+  private readonly byId = new Map<string, Session>();
+  private readonly byToken = new Map<string, Session>();
   private sweeperTimer: NodeJS.Timeout | null = null;
 
   /** How long a context gets to close before its instance is retired anyway. */
@@ -119,7 +125,7 @@ export class SessionStore {
     opts: SessionStoreOptions = {},
   ) {
     const pinned = opts.pinnedAgentId?.trim();
-    this.pinnedAgentId = pinned ? pinned : undefined;
+    this.pinnedAgentId = pinned || undefined;
   }
 
   /**

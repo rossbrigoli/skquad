@@ -164,20 +164,37 @@ func newWorkloadAuthenticator(reviewer TokenReviewer, audience string, now func(
 // authenticate returns the ServiceAccount username for token, or
 // errWorkloadUnauthenticated / errWorkloadUnavailable. source is the
 // caller's IP, used only to rate limit TokenReviews.
+// cachedWorkloadResult turns a cache hit into authenticate's answer: the
+// user, or unauthenticated for a cached rejection.
+func cachedWorkloadResult(user string, ok bool) (string, error) {
+	if !ok {
+		return "", errWorkloadUnauthenticated
+	}
+	return user, nil
+}
+
+// plausibleClaims reads the token's claims WITHOUT verifying them, to
+// reject an expired or wrong-audience token before any TokenReview. A
+// true result never authenticates anything.
+func (a *workloadAuthenticator) plausibleClaims(token string) (jwtClaims, bool) {
+	claims, ok := unverifiedJWTClaims(token)
+	if !ok || !a.now().Before(claims.exp.Add(workloadExpLeeway)) || !slices.Contains(claims.aud, a.audience) {
+		return claims, false
+	}
+	return claims, true
+}
+
 func (a *workloadAuthenticator) authenticate(ctx context.Context, source, token string) (string, error) {
 	if token == "" || len(token) > workloadMaxTokenBytes {
 		return "", errWorkloadUnauthenticated
 	}
 	key := sha256.Sum256([]byte(token))
 	if user, ok, hit := a.cached(key); hit {
-		if !ok {
-			return "", errWorkloadUnauthenticated
-		}
-		return user, nil
+		return cachedWorkloadResult(user, ok)
 	}
 	// Cheap reject before any TokenReview. It never authenticates.
-	claims, ok := unverifiedJWTClaims(token)
-	if !ok || !a.now().Before(claims.exp.Add(workloadExpLeeway)) || !slices.Contains(claims.aud, a.audience) {
+	claims, ok := a.plausibleClaims(token)
+	if !ok {
 		return "", errWorkloadUnauthenticated
 	}
 	// One flight per token: the key is the token's own hash, so a flight
@@ -186,10 +203,7 @@ func (a *workloadAuthenticator) authenticate(ctx context.Context, source, token 
 		// A caller that joined after the previous flight finished may
 		// find the result cached already.
 		if user, ok, hit := a.cached(key); hit {
-			if !ok {
-				return "", errWorkloadUnauthenticated
-			}
-			return user, nil
+			return cachedWorkloadResult(user, ok)
 		}
 		if a.limiter != nil && !a.limiter.allow(source, a.now()) {
 			metrics.InternalTokenReviews.WithLabelValues("throttled").Inc()

@@ -26,7 +26,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -181,89 +180,40 @@ func (s *Server) fenceApplied(ctx context.Context) bool {
 
 // handleEcho runs the full pipeline for the echo driver.
 func (s *Server) handleEcho(w http.ResponseWriter, r *http.Request) {
-	start := time.Now()
-	reqID := newRequestID()
-	resource := "echo"
-	operation := "echo"
-	agentID := ""
-
-	emit := func(decision string, code int, detail string) {
-		s.deps.Audit.Emit(audit.Event{
-			Timestamp:  time.Now(),
-			RequestID:  reqID,
-			AgentID:    agentID,
-			Resource:   resource,
-			Operation:  operation,
-			Decision:   decision,
-			StatusCode: code,
-			LatencyMS:  time.Since(start).Milliseconds(),
-			Detail:     detail,
-		})
-	}
-
-	// 0. Kill switch.
-	if s.deps.Enabled != nil && !s.deps.Enabled.Load() {
-		emit(audit.DecisionDeny, http.StatusServiceUnavailable, "kill_switch")
-		writeError(w, http.StatusServiceUnavailable, "gateway_disabled", "tool gateway is disabled by kill switch")
+	c := s.newCallAudit("echo", "echo")
+	if !s.gatewayOpen(w, r, c.emit) {
 		return
 	}
-
-	// 0b. Boundary fence (see fenceApplied).
-	if !s.fenceApplied(r.Context()) {
-		emit(audit.DecisionDeny, http.StatusServiceUnavailable, errBoundaryUnconfirmed)
-		writeError(w, http.StatusServiceUnavailable, errBoundaryUnconfirmed, msgBoundaryUnconfirmed)
+	principal := s.authenticateHeaders(w, r, c)
+	if principal == nil {
 		return
 	}
-
-	// 1. Authn (credential verified against CP-delivered hash; policy
-	//    lookup happens inside and is fail-closed).
-	principal, err := auth.Middleware(r.Context(), s.deps.Policy,
-		r.Header.Get("X-Skquad-Agent-ID"), r.Header.Get("Authorization"))
-	if err != nil {
-		writeAuthFailure(w, err, emit, false)
-		return
-	}
-	agentID = principal.AgentID
-
-	// 2. Read + cap body.
-	body, err := io.ReadAll(io.LimitReader(r.Body, s.deps.MaxBodyBytes+1))
-	if err != nil {
-		emit(audit.DecisionError, http.StatusBadRequest, "body read error")
-		writeError(w, http.StatusBadRequest, "bad_request", "failed reading request body")
-		return
-	}
-	if int64(len(body)) > s.deps.MaxBodyBytes {
-		emit(audit.DecisionDeny, http.StatusRequestEntityTooLarge, "payload too large")
-		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds limit")
+	body, ok := s.readCappedBody(w, r, c.emit)
+	if !ok {
 		return
 	}
 
 	// 3. Driver dispatch.
-	drv, ok := s.deps.Drivers[resource]
+	drv, ok := s.deps.Drivers[c.resource]
 	if !ok {
-		emit(audit.DecisionError, http.StatusNotFound, "no driver")
+		c.emit(audit.DecisionError, http.StatusNotFound, "no driver")
 		writeError(w, http.StatusNotFound, "not_found", "no driver registered")
 		return
 	}
 	resp, err := drv.Handle(r.Context(), &drivers.Request{
 		Agent:     principal,
-		Resource:  resource,
-		Operation: operation,
+		Resource:  c.resource,
+		Operation: c.operation,
 		Payload:   body,
 	})
 	if err != nil {
-		emit(audit.DecisionError, http.StatusBadGateway, err.Error())
+		c.emit(audit.DecisionError, http.StatusBadGateway, err.Error())
 		writeError(w, http.StatusBadGateway, "driver_error", "driver failed")
 		return
 	}
 
 	// 4. Audit allow + respond.
-	code := resp.StatusCode
-	if code == 0 {
-		code = http.StatusOK
-	}
-	emit(audit.DecisionAllow, code, "")
-	writeJSON(w, code, resp.Body)
+	s.writeDriverResponse(w, resp, c, nil)
 }
 
 // reportUsage fires a best-effort per-resource usage report for one
@@ -296,131 +246,53 @@ func (s *Server) reportUsage(agentID string, grant *policy.Grant) {
 // reason; upstream failures map to 502 fetch_failed (never echoing
 // internal detail).
 func (s *Server) handleWebFetch(w http.ResponseWriter, r *http.Request) {
-	start := time.Now()
-	reqID := newRequestID()
-	resource := "web"
-	operation := "fetch"
-	agentID := ""
-
-	emit := func(decision string, code int, detail string) {
-		s.deps.Audit.Emit(audit.Event{
-			Timestamp:  time.Now(),
-			RequestID:  reqID,
-			AgentID:    agentID,
-			Resource:   resource,
-			Operation:  operation,
-			Decision:   decision,
-			StatusCode: code,
-			LatencyMS:  time.Since(start).Milliseconds(),
-			Detail:     detail,
-		})
-	}
-
-	// 0. Kill switch.
-	if s.deps.Enabled != nil && !s.deps.Enabled.Load() {
-		emit(audit.DecisionDeny, http.StatusServiceUnavailable, "kill_switch")
-		writeError(w, http.StatusServiceUnavailable, "gateway_disabled", "tool gateway is disabled by kill switch")
+	c := s.newCallAudit("web", "fetch")
+	if !s.gatewayOpen(w, r, c.emit) {
 		return
 	}
-
-	// 0b. Boundary fence (see fenceApplied).
-	if !s.fenceApplied(r.Context()) {
-		emit(audit.DecisionDeny, http.StatusServiceUnavailable, errBoundaryUnconfirmed)
-		writeError(w, http.StatusServiceUnavailable, errBoundaryUnconfirmed, msgBoundaryUnconfirmed)
+	principal := s.authenticateHeaders(w, r, c)
+	if principal == nil {
 		return
 	}
-
-	// 1. Authn.
-	principal, err := auth.Middleware(r.Context(), s.deps.Policy,
-		r.Header.Get("X-Skquad-Agent-ID"), r.Header.Get("Authorization"))
-	if err != nil {
-		writeAuthFailure(w, err, emit, false)
-		return
-	}
-	agentID = principal.AgentID
-
-	// 2. Read + cap body.
-	body, err := io.ReadAll(io.LimitReader(r.Body, s.deps.MaxBodyBytes+1))
-	if err != nil {
-		emit(audit.DecisionError, http.StatusBadRequest, "body read error")
-		writeError(w, http.StatusBadRequest, "bad_request", "failed reading request body")
-		return
-	}
-	if int64(len(body)) > s.deps.MaxBodyBytes {
-		emit(audit.DecisionDeny, http.StatusRequestEntityTooLarge, "payload too large")
-		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds limit")
+	body, ok := s.readCappedBody(w, r, c.emit)
+	if !ok {
 		return
 	}
 
 	// 3. Grant lookup: the agent must hold a live grant to a `web`
 	// resource. First match wins (the CP surfaces live grants only).
-	var grant *policy.Grant
-	if principal.Snapshot != nil {
-		for i := range principal.Snapshot.Grants {
-			if principal.Snapshot.Grants[i].ResourceType == "web" {
-				grant = &principal.Snapshot.Grants[i]
-				break
-			}
-		}
-	}
+	grant := findGrant(principal, "web", "")
 	if grant == nil {
-		resource = "web:none"
-		emit(audit.DecisionDeny, http.StatusForbidden, "no_web_grant")
+		c.resource = "web:none"
+		c.emit(audit.DecisionDeny, http.StatusForbidden, "no_web_grant")
 		writeError(w, http.StatusForbidden, "no_grant", "agent has no grant to a web resource")
 		return
 	}
-	resource = grant.ResourceID
+	c.resource = grant.ResourceID
 
 	// 3b. TG-8 §C confirmation gate (before driver dispatch).
-	gateCtx, proceed := s.confirmationGate(w, r, reqID, agentID, grant, operation, operation, body)
+	gateCtx, proceed := s.confirmationGate(w, r, c, grant, c.operation, body)
 	if !proceed {
 		return
 	}
 
 	// 4. Driver dispatch.
-	drv, ok := s.deps.Drivers["web"]
+	drv, ok := s.driverOrNotFound(w, c.emit, "web")
 	if !ok {
-		emit(audit.DecisionError, http.StatusNotFound, "no web driver")
-		writeError(w, http.StatusNotFound, "not_found", "no web driver registered")
 		return
 	}
-	resp, err := drv.Handle(gateCtx, &drivers.Request{
-		Agent:          principal,
-		Resource:       grant.ResourceID,
-		Operation:      operation,
-		Payload:        body,
-		Grant:          grant,
-		ConfirmationID: strings.TrimSpace(r.Header.Get(ConfirmationIDHeader)),
-	})
+	resp, err := drv.Handle(gateCtx, governedRequest(r, principal, grant, c.operation, body))
 	if err != nil {
-		var denied *drivers.DeniedError
-		if errors.As(err, &denied) {
-			emit(audit.DecisionDeny, http.StatusForbidden, denied.Reason)
-			writeError(w, http.StatusForbidden, "denied", denied.Reason)
-			return
+		if !writeDenial(w, err, c.emit, nil) {
+			writeDriverFailure(w, err, c.emit, driverFailure{
+				badRequestMsg: "invalid fetch request",
+				failCode:      "fetch_failed",
+				failMsg:       "fetch failed (blocked by network policy or unreachable target)",
+			})
 		}
-		if errors.Is(err, drivers.ErrDenied) {
-			emit(audit.DecisionDeny, http.StatusForbidden, "denied")
-			writeError(w, http.StatusForbidden, "denied", "blocked by policy")
-			return
-		}
-		if strings.HasPrefix(err.Error(), "bad_request") {
-			emit(audit.DecisionDeny, http.StatusBadRequest, "bad_request")
-			writeError(w, http.StatusBadRequest, "bad_request", "invalid fetch request")
-			return
-		}
-		emit(audit.DecisionError, http.StatusBadGateway, err.Error())
-		writeError(w, http.StatusBadGateway, "fetch_failed", "fetch failed (blocked by network policy or unreachable target)")
 		return
 	}
-
-	code := resp.StatusCode
-	if code == 0 {
-		code = http.StatusOK
-	}
-	emit(audit.DecisionAllow, code, "")
-	s.reportUsage(agentID, grant)
-	writeJSON(w, code, resp.Body)
+	s.writeDriverResponse(w, resp, c, grant)
 }
 
 // handleRestCall runs the pipeline for the TG-4 `rest` driver:
@@ -432,140 +304,74 @@ func (s *Server) handleWebFetch(w http.ResponseWriter, r *http.Request) {
 // client-safe reason; upstream failures map to 502 rest_failed (never
 // echoing internal detail).
 func (s *Server) handleRestCall(w http.ResponseWriter, r *http.Request) {
-	start := time.Now()
-	reqID := newRequestID()
 	resourceID := strings.TrimSpace(r.PathValue("resourceID"))
-	if resourceID == "" || strings.ContainsAny(resourceID, "/\\") || resourceID == "." || resourceID == ".." {
+	c := s.newCallAudit("rest:"+resourceID, "rest_call")
+	if !validResourceID(resourceID) {
+		// Audited before the call is timed, without an agent.
 		s.deps.Audit.Emit(audit.Event{
-			Timestamp: time.Now(), RequestID: reqID, Resource: "rest:" + resourceID,
-			Operation: "rest_call", Decision: audit.DecisionDeny,
+			Timestamp: time.Now(), RequestID: c.reqID, Resource: c.resource,
+			Operation: c.operation, Decision: audit.DecisionDeny,
 			StatusCode: http.StatusBadRequest, Detail: "bad_resource_id",
 		})
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid resource id")
+		writeError(w, http.StatusBadRequest, "bad_request", msgInvalidResourceID)
 		return
 	}
-	operation := "rest_call"
-	agentID := ""
-	resource := "rest:" + resourceID
-
-	emit := func(decision string, code int, detail string) {
-		s.deps.Audit.Emit(audit.Event{
-			Timestamp:  time.Now(),
-			RequestID:  reqID,
-			AgentID:    agentID,
-			Resource:   resource,
-			Operation:  operation,
-			Decision:   decision,
-			StatusCode: code,
-			LatencyMS:  time.Since(start).Milliseconds(),
-			Detail:     detail,
-		})
-	}
-
-	// 0. Kill switch.
-	if s.deps.Enabled != nil && !s.deps.Enabled.Load() {
-		emit(audit.DecisionDeny, http.StatusServiceUnavailable, "kill_switch")
-		writeError(w, http.StatusServiceUnavailable, "gateway_disabled", "tool gateway is disabled by kill switch")
+	if !s.gatewayOpen(w, r, c.emit) {
 		return
 	}
-
-	// 0b. Boundary fence (see fenceApplied).
-	if !s.fenceApplied(r.Context()) {
-		emit(audit.DecisionDeny, http.StatusServiceUnavailable, errBoundaryUnconfirmed)
-		writeError(w, http.StatusServiceUnavailable, errBoundaryUnconfirmed, msgBoundaryUnconfirmed)
+	principal := s.authenticateHeaders(w, r, c)
+	if principal == nil {
 		return
 	}
-
-	// 1. Authn.
-	principal, err := auth.Middleware(r.Context(), s.deps.Policy,
-		r.Header.Get("X-Skquad-Agent-ID"), r.Header.Get("Authorization"))
-	if err != nil {
-		writeAuthFailure(w, err, emit, false)
-		return
-	}
-	agentID = principal.AgentID
-
-	// 2. Read + cap body.
-	body, err := io.ReadAll(io.LimitReader(r.Body, s.deps.MaxBodyBytes+1))
-	if err != nil {
-		emit(audit.DecisionError, http.StatusBadRequest, "body read error")
-		writeError(w, http.StatusBadRequest, "bad_request", "failed reading request body")
-		return
-	}
-	if int64(len(body)) > s.deps.MaxBodyBytes {
-		emit(audit.DecisionDeny, http.StatusRequestEntityTooLarge, "payload too large")
-		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds limit")
+	body, ok := s.readCappedBody(w, r, c.emit)
+	if !ok {
 		return
 	}
 
 	// 3. Grant lookup: the agent must hold a live grant to THIS rest
 	// resource (id-addressed, unlike the singleton web resource).
-	var grant *policy.Grant
-	if principal.Snapshot != nil {
-		for i := range principal.Snapshot.Grants {
-			g := principal.Snapshot.Grants[i]
-			if g.ResourceType == "rest" && g.ResourceID == resourceID {
-				grant = &principal.Snapshot.Grants[i]
-				break
-			}
-		}
-	}
+	grant := findGrant(principal, "rest", resourceID)
 	if grant == nil {
-		emit(audit.DecisionDeny, http.StatusForbidden, "no_rest_grant")
+		c.emit(audit.DecisionDeny, http.StatusForbidden, "no_rest_grant")
 		writeError(w, http.StatusForbidden, "no_grant", "agent has no grant to this rest resource")
 		return
 	}
 
 	// 3b. TG-8 §C confirmation gate (before driver dispatch).
-	gateCtx, proceed := s.confirmationGate(w, r, reqID, agentID, grant, operation, operation, body)
+	gateCtx, proceed := s.confirmationGate(w, r, c, grant, c.operation, body)
 	if !proceed {
 		return
 	}
 
 	// 4. Driver dispatch.
-	drv, ok := s.deps.Drivers["rest"]
+	drv, ok := s.driverOrNotFound(w, c.emit, "rest")
 	if !ok {
-		emit(audit.DecisionError, http.StatusNotFound, "no rest driver")
-		writeError(w, http.StatusNotFound, "not_found", "no rest driver registered")
 		return
 	}
-	resp, err := drv.Handle(gateCtx, &drivers.Request{
+	resp, err := drv.Handle(gateCtx, governedRequest(r, principal, grant, c.operation, body))
+	if err != nil {
+		if !writeDenial(w, err, c.emit, nil) {
+			writeDriverFailure(w, err, c.emit, driverFailure{
+				badRequestMsg: "invalid rest request",
+				failCode:      "rest_failed",
+				failMsg:       "rest call failed (blocked by policy or unreachable target)",
+			})
+		}
+		return
+	}
+	s.writeDriverResponse(w, resp, c, grant)
+}
+
+// governedRequest is the driver request for a grant-checked call.
+func governedRequest(r *http.Request, principal *auth.AgentPrincipal, grant *policy.Grant, operation string, body []byte) *drivers.Request {
+	return &drivers.Request{
 		Agent:          principal,
 		Resource:       grant.ResourceID,
 		Operation:      operation,
 		Payload:        body,
 		Grant:          grant,
 		ConfirmationID: strings.TrimSpace(r.Header.Get(ConfirmationIDHeader)),
-	})
-	if err != nil {
-		var denied *drivers.DeniedError
-		if errors.As(err, &denied) {
-			emit(audit.DecisionDeny, http.StatusForbidden, denied.Reason)
-			writeError(w, http.StatusForbidden, "denied", denied.Reason)
-			return
-		}
-		if errors.Is(err, drivers.ErrDenied) {
-			emit(audit.DecisionDeny, http.StatusForbidden, "denied")
-			writeError(w, http.StatusForbidden, "denied", "blocked by policy")
-			return
-		}
-		if strings.HasPrefix(err.Error(), "bad_request") {
-			emit(audit.DecisionDeny, http.StatusBadRequest, "bad_request")
-			writeError(w, http.StatusBadRequest, "bad_request", "invalid rest request")
-			return
-		}
-		emit(audit.DecisionError, http.StatusBadGateway, err.Error())
-		writeError(w, http.StatusBadGateway, "rest_failed", "rest call failed (blocked by policy or unreachable target)")
-		return
 	}
-
-	code := resp.StatusCode
-	if code == 0 {
-		code = http.StatusOK
-	}
-	emit(audit.DecisionAllow, code, "")
-	s.reportUsage(agentID, grant)
-	writeJSON(w, code, resp.Body)
 }
 
 // handleMCPCall runs the pipeline for the TG-5 slice A `mcp` driver:
@@ -576,114 +382,35 @@ func (s *Server) handleRestCall(w http.ResponseWriter, r *http.Request) {
 // which maps to 413; upstream/transport failures map to 502
 // mcp_failed (never echoing internal detail).
 func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
-	start := time.Now()
-	reqID := newRequestID()
 	resourceID := strings.TrimSpace(r.PathValue("resourceID"))
-	resource := "mcp:" + resourceID
-	operation := "mcp_call"
-	agentID := ""
-	toolName := ""
-	argsBytes := 0
+	c := s.newCallAudit("mcp:"+resourceID, "mcp_call")
+	var call mcpCallAudit
+	c.detail = call.detail
 
-	emit := func(decision string, code int, detail string) {
-		payload := map[string]any{}
-		if toolName != "" {
-			payload["tool"] = toolName
-		}
-		if argsBytes > 0 {
-			payload["args_bytes"] = argsBytes
-		}
-		if detail != "" {
-			payload["reason"] = detail
-		}
-		detailJSON := ""
-		if len(payload) > 0 {
-			if b, err := json.Marshal(payload); err == nil {
-				detailJSON = string(b)
-			}
-		}
-		s.deps.Audit.Emit(audit.Event{
-			Timestamp:  time.Now(),
-			RequestID:  reqID,
-			AgentID:    agentID,
-			Resource:   resource,
-			Operation:  operation,
-			Decision:   decision,
-			StatusCode: code,
-			LatencyMS:  time.Since(start).Milliseconds(),
-			Detail:     detailJSON,
-		})
-	}
-
-	if resourceID == "" || strings.ContainsAny(resourceID, "/\\") || resourceID == "." || resourceID == ".." {
-		emit(audit.DecisionDeny, http.StatusBadRequest, "bad_resource_id")
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid resource id")
+	if !validResourceID(resourceID) {
+		writeBadResourceID(w, c.emit)
 		return
 	}
-
-	// 0. Kill switch.
-	if s.deps.Enabled != nil && !s.deps.Enabled.Load() {
-		emit(audit.DecisionDeny, http.StatusServiceUnavailable, "kill_switch")
-		writeError(w, http.StatusServiceUnavailable, "gateway_disabled", "tool gateway is disabled by kill switch")
+	if !s.gatewayOpen(w, r, c.emit) {
 		return
 	}
-
-	// 0b. Boundary fence (see fenceApplied).
-	if !s.fenceApplied(r.Context()) {
-		emit(audit.DecisionDeny, http.StatusServiceUnavailable, errBoundaryUnconfirmed)
-		writeError(w, http.StatusServiceUnavailable, errBoundaryUnconfirmed, msgBoundaryUnconfirmed)
+	principal := s.authenticateHeaders(w, r, c)
+	if principal == nil {
 		return
 	}
-
-	// 1. Authn.
-	principal, err := auth.Middleware(r.Context(), s.deps.Policy,
-		r.Header.Get("X-Skquad-Agent-ID"), r.Header.Get("Authorization"))
-	if err != nil {
-		writeAuthFailure(w, err, emit, false)
+	body, ok := s.readCappedBody(w, r, c.emit)
+	if !ok {
 		return
 	}
-	agentID = principal.AgentID
-
-	// 2. Read + cap body.
-	body, err := io.ReadAll(io.LimitReader(r.Body, s.deps.MaxBodyBytes+1))
-	if err != nil {
-		emit(audit.DecisionError, http.StatusBadRequest, "body read error")
-		writeError(w, http.StatusBadRequest, "bad_request", "failed reading request body")
-		return
-	}
-	if int64(len(body)) > s.deps.MaxBodyBytes {
-		emit(audit.DecisionDeny, http.StatusRequestEntityTooLarge, "payload too large")
-		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds limit")
-		return
-	}
-
-	// Extract the tool name + args size for the audit BEFORE dispatch
-	// (denied calls must still say what was attempted). Lenient: the
-	// driver performs the strict validation; a malformed body here
-	// just audits empty fields.
-	var auditIn struct {
-		Tool      string          `json:"tool"`
-		Arguments json.RawMessage `json:"arguments"`
-	}
-	if err := json.Unmarshal(body, &auditIn); err == nil {
-		toolName = auditIn.Tool
-		argsBytes = len(auditIn.Arguments)
-	}
+	// The tool name and args size are audited BEFORE dispatch (denied
+	// calls must still say what was attempted).
+	call.read(body)
 
 	// 3. Grant lookup: the agent must hold a live grant to THIS mcp
 	// resource (id-addressed, same posture as rest/git).
-	var grant *policy.Grant
-	if principal.Snapshot != nil {
-		for i := range principal.Snapshot.Grants {
-			g := principal.Snapshot.Grants[i]
-			if g.ResourceType == "mcp" && g.ResourceID == resourceID {
-				grant = &principal.Snapshot.Grants[i]
-				break
-			}
-		}
-	}
+	grant := findGrant(principal, "mcp", resourceID)
 	if grant == nil {
-		emit(audit.DecisionDeny, http.StatusForbidden, "no_mcp_grant")
+		c.emit(audit.DecisionDeny, http.StatusForbidden, "no_mcp_grant")
 		writeError(w, http.StatusForbidden, "no_grant", "agent has no grant to this mcp resource")
 		return
 	}
@@ -691,11 +418,7 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 	// 3b. TG-8 §C confirmation gate. The confirmation tool identity is
 	// the MCP tool name (falls back to the operation when the body was
 	// unparseable — the driver will reject it anyway).
-	confirmTool := toolName
-	if confirmTool == "" {
-		confirmTool = operation
-	}
-	gateCtx, proceed := s.confirmationGate(w, r, reqID, agentID, grant, operation, confirmTool, body)
+	gateCtx, proceed := s.confirmationGate(w, r, c, grant, orDefault(call.tool, c.operation), body)
 	if !proceed {
 		return
 	}
@@ -707,65 +430,98 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 	if grantRequestsBrowserDriver(grant) {
 		driverName = "browser"
 	}
-	drv, ok := s.deps.Drivers[driverName]
+	drv, ok := s.driverOrNotFound(w, c.emit, driverName)
 	if !ok {
-		emit(audit.DecisionError, http.StatusNotFound, "no "+driverName+" driver")
-		writeError(w, http.StatusNotFound, "not_found", "no "+driverName+" driver registered")
 		return
 	}
-	resp, err := drv.Handle(gateCtx, &drivers.Request{
-		Agent:          principal,
-		Resource:       grant.ResourceID,
-		Operation:      operation,
-		Payload:        body,
-		Grant:          grant,
-		ConfirmationID: strings.TrimSpace(r.Header.Get(ConfirmationIDHeader)),
-	})
+	resp, err := drv.Handle(gateCtx, governedRequest(r, principal, grant, c.operation, body))
 	if err != nil {
-		// S-375: the agent's browser pod is not reachable yet (starting,
-		// scaled to zero, or quota-blocked). Retryable; the message does
-		// not promise the browser is coming.
-		var unavailable *drivers.UnavailableError
-		if errors.As(err, &unavailable) {
-			emit(audit.DecisionError, http.StatusServiceUnavailable, unavailable.Reason)
-			if secs := int(unavailable.RetryAfter / time.Second); secs > 0 {
-				w.Header().Set("Retry-After", strconv.Itoa(secs))
-			}
-			writeError(w, http.StatusServiceUnavailable, unavailable.Reason, "the agent's browser is not ready; retry shortly")
-			return
-		}
-		var denied *drivers.DeniedError
-		if errors.As(err, &denied) {
-			code := http.StatusForbidden
-			if denied.Reason == "args_too_large" {
-				code = http.StatusRequestEntityTooLarge
-			}
-			emit(audit.DecisionDeny, code, denied.Reason)
-			writeError(w, code, "denied", denied.Reason)
-			return
-		}
-		if errors.Is(err, drivers.ErrDenied) {
-			emit(audit.DecisionDeny, http.StatusForbidden, "denied")
-			writeError(w, http.StatusForbidden, "denied", "blocked by policy")
-			return
-		}
-		if strings.HasPrefix(err.Error(), "bad_request") {
-			emit(audit.DecisionDeny, http.StatusBadRequest, "bad_request")
-			writeError(w, http.StatusBadRequest, "bad_request", "invalid mcp call request")
-			return
-		}
-		emit(audit.DecisionError, http.StatusBadGateway, "mcp_failed")
-		writeError(w, http.StatusBadGateway, "mcp_failed", "mcp call failed (blocked by policy or unreachable target)")
+		writeMCPDriverError(w, err, c.emit)
 		return
 	}
+	s.writeDriverResponse(w, resp, c, grant)
+}
 
-	code := resp.StatusCode
-	if code == 0 {
-		code = http.StatusOK
+// mcpCallAudit is what an mcp call's audit events say about the call:
+// the tool name and the serialized args SIZE (never args values, never
+// the credential).
+type mcpCallAudit struct {
+	tool      string
+	argsBytes int
+}
+
+// read takes the tool name and args size from the request body.
+// Lenient: the driver performs the strict validation; a malformed body
+// here just audits empty fields.
+func (m *mcpCallAudit) read(body []byte) {
+	var in struct {
+		Tool      string          `json:"tool"`
+		Arguments json.RawMessage `json:"arguments"`
 	}
-	emit(audit.DecisionAllow, code, "")
-	s.reportUsage(agentID, grant)
-	writeJSON(w, code, resp.Body)
+	if err := json.Unmarshal(body, &in); err == nil {
+		m.tool = in.Tool
+		m.argsBytes = len(in.Arguments)
+	}
+}
+
+// detail renders an event detail as a JSON object of the tool, the args
+// size and the reason, leaving out what is empty; "" when all are.
+func (m *mcpCallAudit) detail(reason string) string {
+	payload := map[string]any{}
+	if m.tool != "" {
+		payload["tool"] = m.tool
+	}
+	if m.argsBytes > 0 {
+		payload["args_bytes"] = m.argsBytes
+	}
+	if reason != "" {
+		payload["reason"] = reason
+	}
+	if len(payload) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// writeMCPDriverError maps an mcp or browser driver error. Denials are
+// 403 except "args_too_large" (413); an agent browser that is not
+// reachable yet is a retryable 503; transport failures are 502
+// mcp_failed (never echoing internal detail).
+func writeMCPDriverError(w http.ResponseWriter, err error, emit emitFunc) {
+	// S-375: the agent's browser pod is not reachable yet (starting,
+	// scaled to zero, or quota-blocked). Retryable; the message does
+	// not promise the browser is coming.
+	var unavailable *drivers.UnavailableError
+	if errors.As(err, &unavailable) {
+		emit(audit.DecisionError, http.StatusServiceUnavailable, unavailable.Reason)
+		if secs := int(unavailable.RetryAfter / time.Second); secs > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+		}
+		writeError(w, http.StatusServiceUnavailable, unavailable.Reason, "the agent's browser is not ready; retry shortly")
+		return
+	}
+	if writeDenial(w, err, emit, mcpDeniedStatus) {
+		return
+	}
+	writeDriverFailure(w, err, emit, driverFailure{
+		badRequestMsg: "invalid mcp call request",
+		failCode:      "mcp_failed",
+		failMsg:       "mcp call failed (blocked by policy or unreachable target)",
+		failDetail:    "mcp_failed",
+	})
+}
+
+// mcpDeniedStatus is the status of an mcp denial: 413 for oversized
+// arguments, 403 otherwise.
+func mcpDeniedStatus(reason string) int {
+	if reason == "args_too_large" {
+		return http.StatusRequestEntityTooLarge
+	}
+	return http.StatusForbidden
 }
 
 // grantRequestsBrowserDriver reports whether an mcp-typed grant opts
@@ -798,7 +554,7 @@ func grantRequestsBrowserDriver(grant *policy.Grant) bool {
 // Bearer token). Returns empty strings when neither form is usable so
 // auth.Middleware produces the typed missing-credential error.
 func gitProxyCredentials(r *http.Request) (string, string) {
-	if id := strings.TrimSpace(r.Header.Get("X-Skquad-Agent-ID")); id != "" {
+	if id := strings.TrimSpace(r.Header.Get(headerAgentID)); id != "" {
 		return id, r.Header.Get("Authorization")
 	}
 	user, pass, ok := r.BasicAuth()
@@ -821,44 +577,14 @@ func gitProxyCredentials(r *http.Request) (string, string) {
 // to 400, upstream failures to 502. Audit records repo/service and,
 // for pushes, the refs advanced/rejected (never credentials).
 func (s *Server) handleGitProxy(w http.ResponseWriter, r *http.Request) {
-	start := time.Now()
-	reqID := newRequestID()
 	resourceID := strings.TrimSpace(r.PathValue("resourceID"))
-	resource := "git:" + resourceID
-	operation := "git"
-	agentID := ""
+	c := s.newCallAudit("git:"+resourceID, "git")
 
-	emit := func(decision string, code int, detail string) {
-		s.deps.Audit.Emit(audit.Event{
-			Timestamp:  time.Now(),
-			RequestID:  reqID,
-			AgentID:    agentID,
-			Resource:   resource,
-			Operation:  operation,
-			Decision:   decision,
-			StatusCode: code,
-			LatencyMS:  time.Since(start).Milliseconds(),
-			Detail:     detail,
-		})
-	}
-
-	if resourceID == "" || strings.ContainsAny(resourceID, "/\\") || resourceID == "." || resourceID == ".." {
-		emit(audit.DecisionDeny, http.StatusBadRequest, "bad_resource_id")
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid resource id")
+	if !validResourceID(resourceID) {
+		writeBadResourceID(w, c.emit)
 		return
 	}
-
-	// 0. Kill switch.
-	if s.deps.Enabled != nil && !s.deps.Enabled.Load() {
-		emit(audit.DecisionDeny, http.StatusServiceUnavailable, "kill_switch")
-		writeError(w, http.StatusServiceUnavailable, "gateway_disabled", "tool gateway is disabled by kill switch")
-		return
-	}
-
-	// 0b. Boundary fence (see fenceApplied).
-	if !s.fenceApplied(r.Context()) {
-		emit(audit.DecisionDeny, http.StatusServiceUnavailable, errBoundaryUnconfirmed)
-		writeError(w, http.StatusServiceUnavailable, errBoundaryUnconfirmed, msgBoundaryUnconfirmed)
+	if !s.gatewayOpen(w, r, c.emit) {
 		return
 	}
 
@@ -870,59 +596,23 @@ func (s *Server) handleGitProxy(w http.ResponseWriter, r *http.Request) {
 	//     emits, so a plain `git push` in a task-subagent runs under the
 	//     agent's identity). The upstream PAT is injected server-side by
 	//     the driver and never exists in the pod.
+	// Raw git clients authenticate via the HTTP Basic challenge: without
+	// WWW-Authenticate on the 401, git's HTTP layer never attaches the
+	// credential its helper provided, so the retry arrives anonymous and
+	// fails "missing agent id" even though the helper answered correctly.
+	// Advertise Basic here; other gateway routes keep the standard
+	// (non-Basic) 401.
 	gitAgentID, gitAuthHeader := gitProxyCredentials(r)
-	principal, err := auth.Middleware(r.Context(), s.deps.Policy, gitAgentID, gitAuthHeader)
-	if err != nil {
-		// Raw git clients authenticate via the HTTP Basic challenge:
-		// without WWW-Authenticate on the 401, git's HTTP layer never
-		// attaches the credential its helper provided, so the retry
-		// arrives anonymous and fails "missing agent id" even though
-		// the helper answered correctly. Advertise Basic here; other
-		// gateway routes keep the standard (non-Basic) 401.
-		writeAuthFailure(w, err, emit, true)
+	principal := s.authenticate(w, r, c, gitAgentID, gitAuthHeader, true)
+	if principal == nil {
 		return
 	}
-	agentID = principal.AgentID
 
 	// 2. Grant lookup: the agent must hold a live grant to THIS git
 	// resource (id-addressed, same posture as rest).
-	var grant *policy.Grant
-	if principal.Snapshot != nil {
-		for i := range principal.Snapshot.Grants {
-			g := principal.Snapshot.Grants[i]
-			if g.ResourceType == "git" && g.ResourceID == resourceID {
-				grant = &principal.Snapshot.Grants[i]
-				break
-			}
-		}
-	}
+	grant := findGrant(principal, "git", resourceID)
 	if grant == nil {
-		// S-342: distinguish a STALE workspace remote (the repo is served
-		// by another git resource this agent DOES hold a grant for — the
-		// signature of a resource re-registration) from a plain missing
-		// grant, and make the failure loud enough for the agent to
-		// self-heal with `git remote set-url`.
-		repo, service := gitProbeService(r.PathValue("trailing"), r.URL.Query().Get("service"))
-		cand := git.FindStaleCandidate(principal.Snapshot, repo)
-		if cand.ResourceID != "" {
-			// Compose the exact replacement remote from the request's own
-			// Host header — correct for both the in-cluster svc DNS and any
-			// public route, with no extra configuration.
-			scheme := "http"
-			if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
-				scheme = "https"
-			}
-			if host := r.Host; host != "" && repo != "" {
-				cand.SetURL = scheme + "://" + host + "/git/" + cand.ResourceID + "/" + repo + ".git"
-			}
-		}
-		if service == "git-receive-pack" && r.PathValue("trailing") != "" && !strings.HasSuffix(strings.Trim(r.PathValue("trailing"), "/"), "info/refs") {
-			git.RenderStaleError(w, r, cand, repo, service, false)
-			emit(audit.DecisionDeny, http.StatusForbidden, gitAuditDetail(&drivers.StreamResult{Service: service}, staleReason(cand)))
-			return
-		}
-		git.RenderStaleError(w, r, cand, repo, service, true)
-		emit(audit.DecisionDeny, http.StatusForbidden, staleReason(cand))
+		writeGitNoGrant(w, r, principal, c.emit)
 		return
 	}
 
@@ -931,7 +621,7 @@ func (s *Server) handleGitProxy(w http.ResponseWriter, r *http.Request) {
 	// trailing path ("<org>/<repo>.git/<service>") instead of payload
 	// bytes — deviation documented in WORKLOG: approvals are bound to
 	// the addressed repo+service, not the pack contents.
-	gateCtx, proceed := s.confirmationGate(w, r, reqID, agentID, grant, operation, operation,
+	gateCtx, proceed := s.confirmationGate(w, r, c, grant, c.operation,
 		[]byte(r.PathValue("trailing")))
 	if !proceed {
 		return
@@ -941,7 +631,7 @@ func (s *Server) handleGitProxy(w http.ResponseWriter, r *http.Request) {
 	// streams the packfile through (a cap here would break pushes).
 	drv, ok := s.deps.StreamDrivers["git"]
 	if !ok {
-		emit(audit.DecisionError, http.StatusNotFound, "no git driver")
+		c.emit(audit.DecisionError, http.StatusNotFound, "no git driver")
 		writeError(w, http.StatusNotFound, "not_found", "no git driver registered")
 		return
 	}
@@ -949,40 +639,85 @@ func (s *Server) handleGitProxy(w http.ResponseWriter, r *http.Request) {
 	result, err := drv.ServeStream(tw, r.WithContext(gateCtx), &drivers.Request{
 		Agent:     principal,
 		Resource:  grant.ResourceID,
-		Operation: operation,
+		Operation: c.operation,
 		Grant:     grant,
 		Path:      r.PathValue("trailing"),
 	})
-	if result != nil {
-		if result.Service == "git-receive-pack" {
-			operation = "git_push"
-		} else if result.Service != "" {
-			operation = "git_fetch"
-		}
-	}
+	c.operation = gitOperation(result, c.operation)
 	if err != nil {
-		var denied *drivers.DeniedError
-		switch {
-		case errors.As(err, &denied):
-			emit(audit.DecisionDeny, http.StatusForbidden, gitAuditDetail(result, denied.Reason))
-			writeError(w, http.StatusForbidden, "denied", denied.Reason)
-		case strings.HasPrefix(err.Error(), "bad_request"):
-			emit(audit.DecisionDeny, http.StatusBadRequest, "bad_request")
-			writeError(w, http.StatusBadRequest, "bad_request", "invalid git request")
-		default:
-			// The driver may have already streamed response bytes when
-			// the stream broke; we cannot write an envelope then. The
-			// audit still records the failure.
-			emit(audit.DecisionError, http.StatusBadGateway, gitAuditDetail(result, "stream_failed"))
-			if !tw.wrote {
-				writeError(w, http.StatusBadGateway, "git_failed", "git proxy failed (blocked by policy or unreachable target)")
-			}
-		}
+		writeGitStreamError(tw, err, result, c.emit)
 		return
 	}
 
-	emit(audit.DecisionAllow, result.StatusCode, gitAuditDetail(result, ""))
-	s.reportUsage(agentID, grant)
+	c.emit(audit.DecisionAllow, result.StatusCode, gitAuditDetail(result, ""))
+	s.reportUsage(c.agentID, grant)
+}
+
+// gitOperation names the audited operation from the service the git
+// driver served: git_push, git_fetch, or op when it served none.
+func gitOperation(result *drivers.StreamResult, op string) string {
+	switch {
+	case result == nil || result.Service == "":
+		return op
+	case result.Service == "git-receive-pack":
+		return "git_push"
+	default:
+		return "git_fetch"
+	}
+}
+
+// writeGitNoGrant answers a git request from an agent without a grant to
+// the addressed resource. S-342: it distinguishes a STALE workspace
+// remote (the repo is served by another git resource this agent DOES
+// hold a grant for — the signature of a resource re-registration) from a
+// plain missing grant, and makes the failure loud enough for the agent
+// to self-heal with `git remote set-url`.
+func writeGitNoGrant(w http.ResponseWriter, r *http.Request, principal *auth.AgentPrincipal, emit emitFunc) {
+	trailing := r.PathValue("trailing")
+	repo, service := gitProbeService(trailing, r.URL.Query().Get("service"))
+	cand := git.FindStaleCandidate(principal.Snapshot, repo)
+	if cand.ResourceID != "" && r.Host != "" && repo != "" {
+		// Compose the exact replacement remote from the request's own
+		// Host header — correct for both the in-cluster svc DNS and any
+		// public route, with no extra configuration.
+		cand.SetURL = requestScheme(r) + "://" + r.Host + "/git/" + cand.ResourceID + "/" + repo + ".git"
+	}
+	if service == "git-receive-pack" && trailing != "" && !strings.HasSuffix(strings.Trim(trailing, "/"), "info/refs") {
+		git.RenderStaleError(w, r, cand, repo, service, false)
+		emit(audit.DecisionDeny, http.StatusForbidden, gitAuditDetail(&drivers.StreamResult{Service: service}, staleReason(cand)))
+		return
+	}
+	git.RenderStaleError(w, r, cand, repo, service, true)
+	emit(audit.DecisionDeny, http.StatusForbidden, staleReason(cand))
+}
+
+// requestScheme is the scheme the client used to reach the gateway.
+func requestScheme(r *http.Request) string {
+	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+		return "https"
+	}
+	return "http"
+}
+
+// writeGitStreamError maps a git streaming failure.
+func writeGitStreamError(tw *writeTracker, err error, result *drivers.StreamResult, emit emitFunc) {
+	var denied *drivers.DeniedError
+	switch {
+	case errors.As(err, &denied):
+		emit(audit.DecisionDeny, http.StatusForbidden, gitAuditDetail(result, denied.Reason))
+		writeError(tw.ResponseWriter, http.StatusForbidden, "denied", denied.Reason)
+	case strings.HasPrefix(err.Error(), "bad_request"):
+		emit(audit.DecisionDeny, http.StatusBadRequest, "bad_request")
+		writeError(tw.ResponseWriter, http.StatusBadRequest, "bad_request", "invalid git request")
+	default:
+		// The driver may have already streamed response bytes when
+		// the stream broke; we cannot write an envelope then. The
+		// audit still records the failure.
+		emit(audit.DecisionError, http.StatusBadGateway, gitAuditDetail(result, "stream_failed"))
+		if !tw.wrote {
+			writeError(tw.ResponseWriter, http.StatusBadGateway, "git_failed", "git proxy failed (blocked by policy or unreachable target)")
+		}
+	}
 }
 
 // gitProbeService best-effort parses the trailing path of a git request

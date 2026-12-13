@@ -268,44 +268,23 @@ func (r *AgentReconciler) applyBrowser(ctx context.Context, agent *skquadv1.Agen
 	name := browserObjectName(cfg, agent.Spec.AgentID)
 	now := time.Now().UTC()
 
-	var current appsv1.Deployment
-	exists := true
-	if err := r.Get(ctx, client.ObjectKey{Namespace: cfg.Namespace, Name: name}, &current); err != nil {
-		if !apierrors.IsNotFound(err) {
-			return browserResult{}, err
-		}
-		exists = false
+	current, err := r.currentBrowserDeployment(ctx, cfg.Namespace, name)
+	if err != nil {
+		return browserResult{}, err
 	}
 	currentReplicas := int32(0)
-	if exists && current.Spec.Replicas != nil {
+	if current != nil && current.Spec.Replicas != nil {
 		currentReplicas = *current.Spec.Replicas
 	}
-	var currentDep *appsv1.Deployment
-	if exists {
-		currentDep = &current
-	}
-	idleSince := browserIdleStart(agent, currentDep, now)
+	idleSince := browserIdleStart(agent, current, now)
 	setBrowserIdleSince(agent, idleSince)
 	replicas := browserReplicas(agent, cfg, currentReplicas, now)
 
 	// Per-squad cap, checked on every scale-up from zero.
 	if replicas > 0 && currentReplicas == 0 && cfg.MaxPerSquad > 0 {
-		running, err := r.runningSquadBrowsers(ctx, agent)
-		if err != nil {
-			return browserResult{}, err
-		}
-		if running >= cfg.MaxPerSquad {
-			r.eventf(agent, corev1.EventTypeWarning, "BrowserQuota",
-				"squad already runs %d browser pods (cap %d)", running, cfg.MaxPerSquad)
-			if exists {
-				if err := r.scaleBrowserToZero(ctx, &current); err != nil {
-					return browserResult{}, err
-				}
-			}
-			return browserResult{
-				status:  browserStatus(skquadv1.BrowserPhaseError, "quota", false, agent),
-				requeue: browserStatusRefresh,
-			}, nil
+		blocked, err := r.enforceBrowserSquadCap(ctx, agent, current)
+		if err != nil || blocked != nil {
+			return browserResultOrZero(blocked), err
 		}
 	}
 
@@ -321,14 +300,7 @@ func (r *AgentReconciler) applyBrowser(ctx context.Context, agent *skquadv1.Agen
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cfg.Namespace}}
 	op, err := controllerutil.CreateOrUpdate(ctx, r.Client, dep, func() error {
 		r.applyBrowserDeploymentSpec(agent, dep, replicas, now)
-		if dep.Annotations == nil {
-			dep.Annotations = map[string]string{}
-		}
-		if idleSince.IsZero() {
-			delete(dep.Annotations, annBrowserIdleSince)
-		} else {
-			dep.Annotations[annBrowserIdleSince] = idleSince.UTC().Format(time.RFC3339)
-		}
+		stampBrowserIdleSince(dep, idleSince)
 		return nil
 	})
 	if err != nil {
@@ -338,6 +310,65 @@ func (r *AgentReconciler) applyBrowser(ctx context.Context, agent *skquadv1.Agen
 		r.eventf(agent, corev1.EventTypeNormal, "BrowserCreated", "created browser pod %s/%s", cfg.Namespace, name)
 	}
 	return r.observeBrowser(ctx, agent, dep, replicas)
+}
+
+// currentBrowserDeployment reads the agent's browser Deployment; nil when
+// it does not exist yet.
+func (r *AgentReconciler) currentBrowserDeployment(ctx context.Context, namespace, name string) (*appsv1.Deployment, error) {
+	var current appsv1.Deployment
+	if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &current); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &current, nil
+}
+
+// enforceBrowserSquadCap refuses a scale-up from zero once the squad runs
+// MaxPerSquad browsers: it scales the existing Deployment (if any) to zero
+// and returns the quota result. A nil result means the scale-up may go on.
+func (r *AgentReconciler) enforceBrowserSquadCap(ctx context.Context, agent *skquadv1.Agent, current *appsv1.Deployment) (*browserResult, error) {
+	cfg := r.Browser
+	running, err := r.runningSquadBrowsers(ctx, agent)
+	if err != nil {
+		return nil, err
+	}
+	if running < cfg.MaxPerSquad {
+		return nil, nil
+	}
+	r.eventf(agent, corev1.EventTypeWarning, "BrowserQuota",
+		"squad already runs %d browser pods (cap %d)", running, cfg.MaxPerSquad)
+	if current != nil {
+		if err := r.scaleBrowserToZero(ctx, current); err != nil {
+			return nil, err
+		}
+	}
+	return &browserResult{
+		status:  browserStatus(skquadv1.BrowserPhaseError, "quota", false, agent),
+		requeue: browserStatusRefresh,
+	}, nil
+}
+
+// stampBrowserIdleSince records (or clears) the idle-since time on the
+// browser Deployment.
+func stampBrowserIdleSince(dep *appsv1.Deployment, idleSince time.Time) {
+	if dep.Annotations == nil {
+		dep.Annotations = map[string]string{}
+	}
+	if idleSince.IsZero() {
+		delete(dep.Annotations, annBrowserIdleSince)
+		return
+	}
+	dep.Annotations[annBrowserIdleSince] = idleSince.UTC().Format(time.RFC3339)
+}
+
+// browserResultOrZero returns the zero browserResult for nil.
+func browserResultOrZero(res *browserResult) browserResult {
+	if res == nil {
+		return browserResult{}
+	}
+	return *res
 }
 
 // browserReplicas follows the agent: 1 while it is desired active, then 1

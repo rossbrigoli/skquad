@@ -222,47 +222,60 @@ func (r *Registry) podsList() Tool {
 			if err != nil {
 				return failed("listing pods: %v", err)
 			}
-			var list struct {
-				Items []struct {
-					Metadata struct {
-						Name string `json:"name"`
-					} `json:"metadata"`
-					Spec struct {
-						NodeName string `json:"nodeName"`
-					} `json:"spec"`
-					Status struct {
-						Phase             string `json:"phase"`
-						ContainerStatuses []struct {
-							Ready        bool           `json:"ready"`
-							RestartCount int            `json:"restartCount"`
-							State        map[string]any `json:"state"`
-						} `json:"containerStatuses"`
-					} `json:"status"`
-				} `json:"items"`
-			}
-			if err := json.Unmarshal(raw, &list); err != nil {
+			rows, err := podRows(raw)
+			if err != nil {
 				return failed("parsing pod list")
-			}
-			rows := make([]map[string]any, 0, len(list.Items))
-			for _, it := range list.Items {
-				ready, restarts := 0, 0
-				for _, cs := range it.Status.ContainerStatuses {
-					if cs.Ready {
-						ready++
-					}
-					restarts += cs.RestartCount
-				}
-				rows = append(rows, map[string]any{
-					"name":     it.Metadata.Name,
-					"phase":    it.Status.Phase,
-					"ready":    fmt.Sprintf("%d/%d", ready, len(it.Status.ContainerStatuses)),
-					"restarts": restarts,
-					"node":     it.Spec.NodeName,
-				})
 			}
 			return okJSON(map[string]any{"namespace": ns, "count": len(rows), "pods": rows})
 		},
 	}
+}
+
+// podList is the slice of a Kubernetes pod list k8s_pods_list reports.
+type podList struct {
+	Items []struct {
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+		Spec struct {
+			NodeName string `json:"nodeName"`
+		} `json:"spec"`
+		Status struct {
+			Phase             string `json:"phase"`
+			ContainerStatuses []struct {
+				Ready        bool           `json:"ready"`
+				RestartCount int            `json:"restartCount"`
+				State        map[string]any `json:"state"`
+			} `json:"containerStatuses"`
+		} `json:"status"`
+	} `json:"items"`
+}
+
+// podRows summarizes a raw pod list: name, phase, ready containers,
+// restarts and node per pod.
+func podRows(raw []byte) ([]map[string]any, error) {
+	var list podList
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, err
+	}
+	rows := make([]map[string]any, 0, len(list.Items))
+	for _, it := range list.Items {
+		ready, restarts := 0, 0
+		for _, cs := range it.Status.ContainerStatuses {
+			if cs.Ready {
+				ready++
+			}
+			restarts += cs.RestartCount
+		}
+		rows = append(rows, map[string]any{
+			"name":     it.Metadata.Name,
+			"phase":    it.Status.Phase,
+			"ready":    fmt.Sprintf("%d/%d", ready, len(it.Status.ContainerStatuses)),
+			"restarts": restarts,
+			"node":     it.Spec.NodeName,
+		})
+	}
+	return rows, nil
 }
 
 func (r *Registry) servicesList() Tool {

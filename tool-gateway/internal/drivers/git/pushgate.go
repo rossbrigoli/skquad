@@ -90,36 +90,50 @@ func scanPushCommands(plain io.Reader) ([]string, string) {
 	var refs []string
 	hdr := make([]byte, pktLineHeaderLen)
 	for {
-		if _, err := io.ReadFull(plain, hdr); err != nil {
-			// EOF/short read before any pack marker: nothing more to
-			// gate (an empty or truncated body fails upstream anyway).
+		ref, more, reason := nextPushCommand(plain, hdr)
+		if reason != "" {
+			return nil, reason
+		}
+		if !more {
 			return refs, ""
-		}
-		n, perr := strconv.ParseUint(string(hdr), 16, 32)
-		if perr != nil || n <= 2 {
-			// Not pkt-line / flush: end of command section.
-			return refs, ""
-		}
-		if n > pktMaxLen {
-			return nil, "push_body_malformed"
-		}
-		payload := make([]byte, int(n)-pktLineHeaderLen)
-		if _, err := io.ReadFull(plain, payload); err != nil {
-			return refs, ""
-		}
-		ref, ok := parsePushCommand(payload)
-		if !ok {
-			// First non-command pkt-line: packfile data begins.
-			return refs, ""
-		}
-		if ref == "" {
-			return nil, "push_body_malformed"
 		}
 		refs = append(refs, ref)
 		if len(refs) > pushGateMaxCommands {
 			return nil, "push_inspect_limit"
 		}
 	}
+}
+
+// nextPushCommand reads the next ref-update command. more is false at
+// the end of the command section; reason is set when the body is
+// malformed.
+func nextPushCommand(plain io.Reader, hdr []byte) (ref string, more bool, reason string) {
+	if _, err := io.ReadFull(plain, hdr); err != nil {
+		// EOF/short read before any pack marker: nothing more to
+		// gate (an empty or truncated body fails upstream anyway).
+		return "", false, ""
+	}
+	n, perr := strconv.ParseUint(string(hdr), 16, 32)
+	if perr != nil || n <= 2 {
+		// Not pkt-line / flush: end of command section.
+		return "", false, ""
+	}
+	if n > pktMaxLen {
+		return "", false, "push_body_malformed"
+	}
+	payload := make([]byte, int(n)-pktLineHeaderLen)
+	if _, err := io.ReadFull(plain, payload); err != nil {
+		return "", false, ""
+	}
+	ref, ok := parsePushCommand(payload)
+	if !ok {
+		// First non-command pkt-line: packfile data begins.
+		return "", false, ""
+	}
+	if ref == "" {
+		return "", false, "push_body_malformed"
+	}
+	return ref, true, ""
 }
 
 // parsePushCommand extracts the ref from one command pkt-line payload

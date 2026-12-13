@@ -2622,6 +2622,111 @@ D
 - **Visual check:** `next dev` against the k3s API, both themes: audit filters (and arrow keys moving between Decision radios), composer, budget table, landscape, squad cards, Resources nav look as before.
 - **Next:** CI's Sonar scan confirms the web issues are gone; then S-412 (control-plane, shared, operator).
 
+## 2026-12-14 02:40 ACDT — S-412 Sonar: control-plane, shared and operator Go complexity (Claude Code)
+
+- **Objective:** clear the open go:S3776 (cognitive complexity) and go:S107 issues in control-plane, shared and operator without changing behaviour. The audit-code issues were already handled in S-411; the TODO (go:S1135) flagged in `httpapi/server.go` no longer exists on main.
+- **Files changed:**
+  - control-plane `httpapi`: `agent_tools_view`, `builtin_grants_handlers`, `confirmations`, `dashboard`, `egress`, `resource_metering`, `server` (two handlers), `usage_scope` and `workload_auth` split into named helpers.
+  - control-plane `kube`: `agentCRWorkloadNamespace` (8 parameters) is now a method on an `agentCRAPI` value; `cr_writer` and `pods` adjusted.
+  - control-plane `storage`: `SetAgentPermissions` (Postgres) delegates to `replaceAgentPermissionsTx` and `reconcileSystemWebTx`; `normalizeAuditEntry` to `normalizeAuditIdentifiers`, `moveNonUUIDToLabel` and `normalizedAuditFields`; the in-memory `SumMeteringByResourceAgent` to `newResourceAgentUsageLocked`.
+  - shared `htmltext.Extract`: the scan state is an `extractor` struct with `markup`, `tag` and `title` steps.
+  - operator: `applyBrowser` (`currentBrowserDeployment`, `enforceBrowserSquadCap`, `stampBrowserIdleSince`), `updateAgentStatus` (`setAgentReadyStatus`, `conditionStatusOf`, `browserRequeue`, plus a new unit test), `BrowserConfigFromEnv` (`readSizing`, `readScheduling`) and `OrphanBrowserGC.Sweep` (`agentIDSet`, `collectOrphan`).
+- **Commands:** `gocognit -over 13` reports none of the flagged functions in the three modules; `go vet ./...` and `go test ./... -count=1` pass for control-plane (with `SKQUAD_TEST_DATABASE_URL` on a pgvector/pg16 container), shared and operator.
+- **Next:** S-413 (tool-gateway), S-414 (browser-service, browser-proxy, terminal-service, k8s-mcp), S-415 (operator RBAC, after Sherlock's input).
+
+## 2026-12-14 02:44 ACDT — S-413 Sonar: tool-gateway (Claude Code)
+
+- **Objective:** clear the tool-gateway's open Sonar issues without changing behaviour:
+  - 24 go:S3776 (cognitive complexity);
+  - 11 go:S1192 (duplicated literals);
+  - 2 go:S107 (too many parameters);
+  - go:S1186 (empty function);
+  - Dockerfile docker:S6597, S7020 and S7031.
+- **Approach:** the tool-gateway is the security boundary, so the work is in six commits, one area each.
+- **Files changed:**
+  - `httpapi/pipeline.go` (new): the steps the web, rest, mcp, ssh, git, echo and mcp-enumerate handlers each copied:
+    - `callAudit`;
+    - `gatewayOpen` (kill switch, boundary fence);
+    - `authenticate`;
+    - `readCappedBody`;
+    - `findGrant`;
+    - `writeDenial` and `writeDriverFailure`;
+    - `writeDriverResponse`;
+    - constants for the shared wire strings.
+
+    `confirmationGate` takes the `callAudit` (6 parameters) and splits into `gatedCall` steps (consume, check, failClosed). The mcp detail JSON and the ssh 202 pending-confirmation path keep their own helpers.
+  - Drivers:
+    - rest: `parseCall`, `checkACL`, `resolveSecret`, `guardedClient`, `execute` (OAuth2 refresh-on-401), `readResponse`. All request errors still go through `classifyDoError`.
+    - ssh: `planApply`, `startApply` and `awaitApply`. `buildApplyBody` takes the plan instead of 11 arguments.
+    - ssh: `emergencyLane`, `openTerminalSession`, `sessionOpenPolicy`, and the consume and request steps of the emergency gate.
+    - ssh exec: `checkExecCommand` and `postExec`.
+    - web: `unionDenyDomains`, `unionDenyCIDRs`, `get`, `readResponse`.
+    - git: `authorizeStream`, `upstreamClient`, `upstreamRequest`, `relayResponse`, `gitService`, `relayPkt`, `nextPushCommand`, `grantListOr`.
+    - mcp: `parseCallRequest`, `checkCall`, `bearerToken`, `guardedClient`.
+    - browser: `configured`, `parseCall`, `callWithSession`.
+    - `drivers.Tightest` is shared by rest, web and git.
+  - policy `fetch`: `checkIdentityAccepted` and `storeSnapshot`.
+  - boundary `dialTarget`: `resolveTarget`, `dialAll`, `mergeDialErrors`.
+  - fence-canary `run`: `parseFlags` and `listenAll`.
+  - Dockerfile: WORKDIR instead of `cd`, and one wrapped RUN for both binaries.
+- **Commands:**
+  - `go vet ./...` and `go test ./... -count=1` pass. Coverage is 84.9% (84.7% before).
+  - `gocognit -over 13` reports none of the flagged functions.
+  - `gosec -severity high` is clean on tool-gateway, control-plane, operator and shared.
+  - `podman build -f tool-gateway/Dockerfile .` succeeds.
+- **Next:** Sherlock reviews (security boundary). Then S-414.
+
+## 2026-12-14 02:52 ACDT — S-414 Sonar: browser-service, browser-proxy, terminal-service, k8s-mcp (Claude Code)
+
+- **What:** cleared all 37 Sonar findings in these four services. Behaviour is unchanged except for one bug fix (below).
+- **Bug fixed:** terminal-service `/v1/exec` wrote a 4xx error and then also the 200 body when host verification or the key failed. It now writes one error body. New test `TestExecBadKeyWritesOneErrorBody` fails on the old code.
+- **Go (terminal-service, k8s-mcp):** cognitive complexity split into helpers:
+  - apply engine and lint;
+  - drift runner;
+  - httpapi exec, ssh and session handlers;
+  - caclient sign;
+  - sshexec auth;
+  - k8s-mcp config, client path guard and pod list.
+  - k8s-mcp main: one constant for the fatal format.
+- **TypeScript (browser-service):**
+  - `executeTool` uses a tool table;
+  - tools/call error mapping moved into its own function;
+  - `localInterfaceAddresses` split per address family;
+  - the request handler uses a route table;
+  - `isPrivateIp` split into IPv4 and IPv6 checks;
+  - smaller fixes: RegExp.exec, `\w`, readonly members, Error rejection.
+- **Dockerfiles:**
+  - browser-service base image pinned by digest (playwright v1.65.2-noble), which closes the TODO;
+  - the hardening RUNs merged into one;
+  - browser-proxy uses WORKDIR.
+  - Existing quirk, unchanged: pwuser is uid 1001 in the noble base because `ubuntu` holds uid 1000.
+- **Commands:**
+  - `go vet` and `go test ./...` pass for terminal-service and k8s-mcp.
+  - browser-service: `tsc --noEmit` is clean; `npm test` passes (103 pass, 1 skipped, the Chromium e2e that needs BROWSER_E2E_EXECUTABLE).
+  - The sonarjs eslint rules report nothing.
+  - `podman build` succeeds for both browser images. node, chrome, crashpad and tini are still root-owned with mode 111.
+- **Next:** S-415 (chart RBAC and `$_`), after Sherlock agrees the RBAC design.
+
+## 2026-12-14 03:03 ACDT — S-415 Sonar: chart RBAC (PR A) and template variable names (Claude Code)
+
+- **What:** the api-server's workspace-exec rights move into a chart ClusterRole `skquad-api-agent-workspace-exec`. Nothing binds it cluster-wide. The operator binds it in each squad namespace, holding only `get` and `bind` on it, scoped by resourceNames. Sherlock approved the design before any code was written.
+- **Operator:** the squad reconciler checks that the ClusterRole exists, then creates RoleBinding `skquad-api-agent-workspace-exec` with a roleRef to the ClusterRole.
+  - roleRef cannot change in place. A binding left by an older operator, which points to the per-namespace Role, is deleted and recreated in the same reconcile pass and logged at Info. An error requeues.
+  - The legacy Role is then deleted.
+  - ClusterRole reads bypass the cache, so the name-scoped `get` is enough.
+- **Chart/image skew:** the operator ClusterRole keeps `pods/exec` and pods get/list/delete in this PR, so the old operator image still works with the new chart.
+  - PR B is a chart-only change that removes them, which clears kubernetes:S6868.
+  - PR B waits until Sherlock confirms on the k3s test cluster that the new operator image is live, that a squad binding refers to the ClusterRole, and that the legacy Role is gone.
+- **Rollback (after the binding has migrated):** an older operator image fails on the immutable roleRef. Recovery: in each squad namespace, `kubectl -n <squad-ns> delete rolebinding skquad-api-agent-workspace-exec`. The old operator then recreates its Role and binding.
+- **kubernetes:S117:** `$_` was renamed in api-server-deployment.yaml and browser-per-agent.yaml. `helm template` output is identical before and after.
+- **Sonar:** the new ClusterRole may itself be flagged as S6868. If it is, it is accepted with the reason "inert until bound per namespace; it is the api-server's actual requirement" (Sherlock agreed).
+- **Docs:** deployment-operator.md (operator RBAC) and security-threat-model.md §5 (the residual risk from the operator's `bind`).
+- **Commands:**
+  - operator `go vet` and `go test ./...` pass.
+  - New tests: the migration test, where the fake client rejects in-place roleRef changes and the test fails without the delete step; and the missing-ClusterRole test.
+  - `helm lint` passes, and the chart check scripts pass.
+  - `gosec -severity high` is clean.
+
 ## 2026-12-14 02:13 ACDT — S-416 UI v3: agent Settings and chat to the design canvas (Claude Code)
 
 - **Objective:** Ross reported that the live UI does not look like the design canvas. Two causes: the cluster still serves web 0.1.505 (the S-398 to S-401 work is merged but not deployed; deploy asked of Sherlock), and real gaps between the boards and the code. This first slice brings the agent Settings and chat tabs to the AgentSettings and AgentChat boards.

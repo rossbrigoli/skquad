@@ -371,22 +371,37 @@ func (p *ProbeVerifier) dialTarget(ctx context.Context, addr string) error {
 	if err != nil || p.lookup == nil || net.ParseIP(host) != nil {
 		return p.dialOnce(ctx, addr)
 	}
+	ips, err := p.resolveTarget(ctx, host)
+	if err != nil {
+		return err
+	}
+	return mergeDialErrors(p.dialAll(ctx, ips, port))
+}
+
+// resolveTarget looks the canary host up (at most maxProbeIPs answers).
+// Every failure is a *net.DNSError, so it classifies as inconclusive.
+func (p *ProbeVerifier) resolveTarget(ctx context.Context, host string) ([]string, error) {
 	lctx, cancel := context.WithTimeout(ctx, p.dialTimeout)
 	ips, err := p.lookup(lctx, host)
 	cancel()
 	if err != nil {
 		var dnsErr *net.DNSError
 		if errors.As(err, &dnsErr) {
-			return err
+			return nil, err
 		}
-		return &net.DNSError{Err: err.Error(), Name: host}
+		return nil, &net.DNSError{Err: err.Error(), Name: host}
 	}
 	if len(ips) == 0 {
-		return &net.DNSError{Err: "no addresses", Name: host, IsNotFound: true}
+		return nil, &net.DNSError{Err: "no addresses", Name: host, IsNotFound: true}
 	}
 	if len(ips) > maxProbeIPs {
 		ips = ips[:maxProbeIPs]
 	}
+	return ips, nil
+}
+
+// dialAll dials every resolved address concurrently.
+func (p *ProbeVerifier) dialAll(ctx context.Context, ips []string, port string) []error {
 	errs := make([]error, len(ips))
 	var wg sync.WaitGroup
 	for i, ip := range ips {
@@ -397,6 +412,13 @@ func (p *ProbeVerifier) dialTarget(ctx context.Context, addr string) error {
 		}(i, net.JoinHostPort(ip, port))
 	}
 	wg.Wait()
+	return errs
+}
+
+// mergeDialErrors folds per-address results: any success wins; else the
+// first inconclusive error (one address we could not judge leaves the
+// fence unconfirmed); else the first blocked one.
+func mergeDialErrors(errs []error) error {
 	var firstBlocked, firstInconclusive error
 	for _, e := range errs {
 		if e == nil {

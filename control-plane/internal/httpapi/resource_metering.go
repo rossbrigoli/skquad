@@ -179,6 +179,34 @@ type resourceUsageReport struct {
 // dimension. Cost is computed HERE, at event time, from the resource's
 // metered flag and price: metered ⇒ price_per_call × count;
 // non-metered ⇒ 0 (explicit billed zero, never missing data).
+// checkResourceUsageReport validates a usage report: the call count and
+// its timestamp (default now, within maxResourceUsageSkew). On failure it
+// returns an error code and message.
+func checkResourceUsageReport(report resourceUsageReport, now time.Time) (count int, ts time.Time, code, msg string) {
+	if report.ResourceID == "" || report.AgentID == "" {
+		return 0, now, "bad_request", "resource_id and agent_id are required"
+	}
+	count = 1
+	if report.Count != nil {
+		count = *report.Count
+	}
+	if count < 1 || count > maxResourceUsageCount {
+		return 0, now, "invalid_count", fmt.Sprintf("count must be between 1 and %d", maxResourceUsageCount)
+	}
+	if report.Timestamp == "" {
+		return count, now, "", ""
+	}
+	parsed, err := time.Parse(time.RFC3339, report.Timestamp)
+	if err != nil {
+		return 0, now, "invalid_timestamp", "timestamp must be an RFC3339 value"
+	}
+	ts = parsed.UTC()
+	if skew := ts.Sub(now); skew > maxResourceUsageSkew || skew < -maxResourceUsageSkew {
+		return 0, now, "timestamp_out_of_range", "timestamp must be within 1h of server time"
+	}
+	return count, ts, "", ""
+}
+
 func (s *Server) ingestResourceUsage(w http.ResponseWriter, r *http.Request) {
 	var report resourceUsageReport
 	if !decodeJSON(w, r, &report) {
@@ -186,31 +214,10 @@ func (s *Server) ingestResourceUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	report.ResourceID = strings.TrimSpace(report.ResourceID)
 	report.AgentID = strings.TrimSpace(report.AgentID)
-	if report.ResourceID == "" || report.AgentID == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "resource_id and agent_id are required")
+	count, ts, code, msg := checkResourceUsageReport(report, time.Now().UTC())
+	if code != "" {
+		writeError(w, http.StatusBadRequest, code, msg)
 		return
-	}
-	count := 1
-	if report.Count != nil {
-		count = *report.Count
-	}
-	if count < 1 || count > maxResourceUsageCount {
-		writeError(w, http.StatusBadRequest, "invalid_count", fmt.Sprintf("count must be between 1 and %d", maxResourceUsageCount))
-		return
-	}
-	now := time.Now().UTC()
-	ts := now
-	if report.Timestamp != "" {
-		parsed, err := time.Parse(time.RFC3339, report.Timestamp)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_timestamp", "timestamp must be an RFC3339 value")
-			return
-		}
-		ts = parsed.UTC()
-		if skew := ts.Sub(now); skew > maxResourceUsageSkew || skew < -maxResourceUsageSkew {
-			writeError(w, http.StatusBadRequest, "timestamp_out_of_range", "timestamp must be within 1h of server time")
-			return
-		}
 	}
 	resource, err := s.store.GetResourceByID(r.Context(), report.ResourceID)
 	if err != nil {
@@ -222,14 +229,8 @@ func (s *Server) ingestResourceUsage(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
-	currency := resource.Currency
-	if currency == "" {
-		currency = "USD"
-	}
-	resourceType := strings.TrimSpace(report.ResourceType)
-	if resourceType == "" {
-		resourceType = string(domain.CanonicalResourceType(resource.Type))
-	}
+	currency := firstNonEmpty(resource.Currency, "USD")
+	resourceType := firstNonEmpty(strings.TrimSpace(report.ResourceType), string(domain.CanonicalResourceType(resource.Type)))
 	// One event per call keeps the rollup's Calls == calls invariant
 	// (the rollup counts events and MeteringEvent has no quantity
 	// field, so there is no single-row batch). Gateway reports are
