@@ -127,18 +127,21 @@ vi.mock("../../../../../components/SubagentThreadPanel", () => ({
   SubagentThreadPanel: ({
     onClose,
     title,
-    live,
+    state,
+    task,
     info,
   }: {
     onClose: () => void;
     title?: string;
-    live?: boolean;
+    state?: { label: string };
+    task?: string;
     info?: { thread?: { content: string }[] };
   }) => (
     <div data-testid="subagent-panel">
       subagent-panel
       {title ? <span>{`title:${title}`}</span> : null}
-      {live ? <span>live</span> : null}
+      {state ? <span>{`state:${state.label}`}</span> : null}
+      {task ? <span>{`task:${task}`}</span> : null}
       {(info?.thread ?? []).map((entry, idx) => (
         <span key={idx}>{`entry:${entry.content}`}</span>
       ))}
@@ -499,28 +502,30 @@ describe("title + tabs", () => {
     expect(screen.queryByTestId("browser-indicator")).not.toBeInTheDocument();
   });
 
-  it("S-375/S-398: the Browser pill shows online, asleep and error states", () => {
+  it("S-416: the Browser pill reads Browser with a green or gray dot; the state is in the tooltip", () => {
     env.agents = [agent({ browser: { state: "online" } })];
     const { unmount } = render(<AgentProfilePage />);
     let browser = screen.getByTestId("browser-indicator");
-    expect(browser).toHaveTextContent("Browser online");
-    expect(browser).toHaveAttribute("title", "dedicated browser pod ready");
+    expect(browser).toHaveTextContent(/^Browser$/);
+    expect(browser).toHaveAccessibleName("Browser online");
+    expect(browser).toHaveAttribute("title", "Browser online: dedicated browser pod ready");
     expect(browser).toHaveClass("is-online");
     unmount();
 
     env.agents = [agent({ browser: { state: "asleep" } })];
     const second = render(<AgentProfilePage />);
     browser = screen.getByTestId("browser-indicator");
-    expect(browser).toHaveTextContent("Browser asleep");
-    expect(browser).toHaveClass("is-asleep");
+    expect(browser).toHaveTextContent(/^Browser$/);
+    expect(browser).toHaveAccessibleName("Browser asleep");
+    expect(browser).not.toHaveClass("is-online");
     second.unmount();
 
     env.agents = [agent({ browser: { state: "error", reason: "quota" } })];
     render(<AgentProfilePage />);
     browser = screen.getByTestId("browser-indicator");
-    expect(browser).toHaveTextContent("Browser error");
-    expect(browser).toHaveAttribute("title", "browser pod limit reached");
-    expect(browser).toHaveClass("is-error");
+    expect(browser).toHaveAccessibleName("Browser error");
+    expect(browser).toHaveAttribute("title", "Browser error: browser pod limit reached");
+    expect(browser).not.toHaveClass("is-online");
   });
 
   it("S-398: tabs read Chat, Routines, Workspace, Memory, Settings", () => {
@@ -678,8 +683,9 @@ describe("chat thread", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Details" }));
     const panel = await screen.findByTestId("subagent-panel");
     expect(within(panel).getByText("entry:checking files")).toBeInTheDocument();
-    expect(within(panel).getByText("title:Task subagent — live task")).toBeInTheDocument();
-    expect(within(panel).getByText("live")).toBeInTheDocument();
+    expect(within(panel).getByText("title:live task")).toBeInTheDocument();
+    expect(within(panel).getByText("state:Live")).toBeInTheDocument();
+    expect(within(panel).getByText("task:live task")).toBeInTheDocument();
     await userEvent.click(within(panel).getByRole("button", { name: "close-subagent" }));
     expect(screen.queryByTestId("subagent-panel")).not.toBeInTheDocument();
   });
@@ -692,7 +698,7 @@ describe("chat thread", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Details" }));
     const panel = await screen.findByTestId("subagent-panel");
     expect(within(panel).queryByText("entry:")).not.toBeInTheDocument();
-    expect(within(panel).queryByText("live")).not.toBeInTheDocument();
+    expect(within(panel).queryByText("state:Live")).not.toBeInTheDocument();
   });
 
   // S-301 follow-up: task-lifecycle markers in the main chat.
@@ -707,71 +713,73 @@ describe("chat thread", () => {
       },
     });
 
-  it("started + done render as thin dividers with the task ref (S-301 follow-up)", async () => {
-    env.tasks = [
-      { id: "t1", title: "lifecycle task", task_number: 7, assignee_agent_id: "ag1" },
-    ];
+  it("S-416: started + done read as one divider and one Done row", async () => {
+    env.tasks = [{ id: "t1", title: "lifecycle task", task_number: 7, assignee_agent_id: "ag1", status: "in-progress" }];
     env.chat = [lifecycleMsg("s1", "t1", "started", 7), lifecycleMsg("d1", "t1", "done", 7)];
     render(<AgentProfilePage />);
-    const notes = await screen.findAllByRole("note");
-    expect(notes).toHaveLength(2);
-    expect(within(notes[0]).getByText("T-7 started")).toBeInTheDocument();
-    expect(within(notes[1]).getByText("T-7 done")).toBeInTheDocument();
+    const dividers = await screen.findAllByRole("separator", { name: "Task T-7" });
+    expect(dividers).toHaveLength(1);
+    const rows = screen.getAllByRole("group", { name: "T-7 · lifecycle task" });
+    expect(rows).toHaveLength(1);
+    // The done marker flips the row to Done, whatever the board says.
+    expect(within(rows[0]).getByText("Done")).toHaveClass("chip-done");
   });
 
-  it("S-398: a finished task's marker keeps Details, which opens the thread beside a resize handle", async () => {
-    env.tasks = [{ id: "t1", title: "lifecycle task", task_number: 7, assignee_agent_id: "ag1", status: "done" }];
+  it("S-398/S-416: a finished task's row keeps Details, which opens the thread beside a resize handle", async () => {
+    env.tasks = [{ id: "t1", title: "lifecycle task", task_number: 7, assignee_agent_id: "ag1", status: "done", description: "Do the lifecycle work." }];
     env.chat = [lifecycleMsg("s1", "t1", "started", 7), lifecycleMsg("d1", "t1", "done", 7)];
     env.subagentThread = {
       t1: { snapshot: { thread: [{ role: "assistant", content: "all done" }], turns: 3, steps: [] }, running: false },
     };
     render(<AgentProfilePage />);
-    const notes = await screen.findAllByRole("note");
-    expect(screen.queryByRole("separator")).not.toBeInTheDocument();
-    await userEvent.click(within(notes[1]).getByRole("button", { name: "Details of T-7: lifecycle task" }));
+    const row = await screen.findByRole("group", { name: "T-7 · lifecycle task" });
+    expect(screen.queryByRole("separator", { name: "Resize the sub-agent thread" })).not.toBeInTheDocument();
+    const details = within(row).getByRole("button", { name: "Details" });
+    expect(details).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(details);
     const panel = await screen.findByTestId("subagent-panel");
     expect(within(panel).getByText("entry:all done")).toBeInTheDocument();
+    expect(within(panel).getByText("title:T-7 · lifecycle task")).toBeInTheDocument();
+    expect(within(panel).getByText("state:Done")).toBeInTheDocument();
+    expect(within(panel).getByText("task:Do the lifecycle work.")).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Details" })).toHaveAttribute("aria-pressed", "true");
     const handle = screen.getByRole("separator", { name: "Resize the sub-agent thread" });
     expect(handle).toHaveAttribute("aria-valuenow", "480");
     expect(document.querySelector(".chat-layout")).toHaveStyle({ "--side-width": "480px" });
   });
 
-  it("delegated marker renders a 🤖 chip whose Details opens the snapshot (S-301 follow-up)", async () => {
-    env.tasks = [
-      { id: "t1", title: "delegated task", task_number: 9, assignee_agent_id: "ag1" },
-    ];
-    env.chat = [lifecycleMsg("del", "t1", "delegated", 9)];
+  it("S-416: started then delegated draw the divider at the start and the row at the hand-off", async () => {
+    env.tasks = [{ id: "t1", title: "delegated task", task_number: 9, assignee_agent_id: "ag1", status: "in-progress" }];
+    env.chat = [lifecycleMsg("s1", "t1", "started", 9), lifecycleMsg("del", "t1", "delegated", 9)];
     env.subagentThread = {
-      t1: {
-        snapshot: {
-          thread: [{ role: "assistant", content: "final review" }],
-          turns: 5,
-          steps: ["exec"],
-        },
-        running: false,
-      },
+      t1: { snapshot: { thread: [{ role: "assistant", content: "final review" }], turns: 5, steps: ["exec"] }, running: true },
     };
     render(<AgentProfilePage />);
-    const chip = await screen.findByText("🤖 task subagent");
-    expect(within(chip.parentElement as HTMLElement).getByText("T-9 · delegated task")).toBeInTheDocument();
-    await userEvent.click(within(chip.parentElement as HTMLElement).getByRole("button", { name: "Details" }));
+    expect(await screen.findAllByRole("separator", { name: "Task T-9" })).toHaveLength(1);
+    const row = screen.getByRole("group", { name: "T-9 · delegated task" });
+    expect(within(row).getByText("Live")).toHaveClass("chip-running");
+    expect(screen.queryByText(/task subagent/)).not.toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "Details" }));
     const panel = await screen.findByTestId("subagent-panel");
     expect(within(panel).getByText("entry:final review")).toBeInTheDocument();
-    // Finished run: no live indicator.
-    expect(within(panel).queryByText("live")).not.toBeInTheDocument();
+    expect(within(panel).getByText("state:Live")).toBeInTheDocument();
   });
 
-  it("delegated chip for an unknown task names it without an id and still opens Details (S-301, S-398)", async () => {
+  it("S-416: a row for a task that left the board uses the marker's own ref and title, never an id", async () => {
     env.tasks = [];
-    env.chat = [lifecycleMsg("del", "deadbeef-0000-1111", "delegated")];
+    env.chat = [
+      chatMsg("del", "agent", "delegated", {
+        payload: { message: "delegated", task_id: "deadbeef-0000-1111", task_lifecycle: "delegated", task_ref: "T-4", task_title: "old work" },
+      }),
+    ];
     env.subagentThread = {
       "deadbeef-0000-1111": { snapshot: { thread: [], turns: 0, steps: [] }, running: false },
     };
     render(<AgentProfilePage />);
-    const chip = await screen.findByText("🤖 task subagent");
-    expect(within(chip.parentElement as HTMLElement).getByText("a task no longer on the board")).toBeInTheDocument();
-    expect(chip.parentElement?.textContent).not.toContain("deadbeef");
-    await userEvent.click(within(chip.parentElement as HTMLElement).getByRole("button", { name: "Details" }));
+    const row = await screen.findByRole("group", { name: "T-4 · old work" });
+    expect(row.textContent).not.toContain("deadbeef");
+    expect(within(row).getByText("Ended")).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "Details" }));
     expect(await screen.findByTestId("subagent-panel")).toBeInTheDocument();
   });
 
@@ -782,9 +790,9 @@ describe("chat thread", () => {
     env.chat = [chatMsg("c1", "agent", "a working turn", { payload: { message: "a working turn", task_id: "t1" } })];
     render(<AgentProfilePage />);
     expect(await screen.findByText("a working turn")).toBeInTheDocument();
-    // No lifecycle divider/chip for a plain working turn.
-    expect(screen.queryByRole("note")).not.toBeInTheDocument();
-    expect(screen.queryByText("🤖 task subagent")).not.toBeInTheDocument();
+    // No task divider or row for a plain working turn.
+    expect(screen.queryByRole("separator", { name: /^Task / })).not.toBeInTheDocument();
+    expect(document.querySelector(".chat-task-run")).toBeNull();
   });
 
   it("renders user and agent rows with markdown bodies", async () => {

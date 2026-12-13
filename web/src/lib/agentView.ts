@@ -77,14 +77,23 @@ export function agentModelInfo(
 }
 
 // browserIndicator: the header's Browser pill. null hides it (no browser,
-// or the platform does not report per-agent browsers). The tooltip carries
-// the S-375 detail, including why a browser failed.
+// or the platform does not report per-agent browsers). S-416: the pill
+// reads just "Browser" with a dot, green when the browser is online and
+// gray otherwise (Ross, design board); the state word and the S-375
+// detail, including why a browser failed, are in the tooltip and the
+// accessible name.
 export function browserIndicator(
   browser: AgentBrowser | null | undefined,
-): { state: string; label: string; title: string } | null {
+): { state: string; online: boolean; label: string; title: string } | null {
   const chip = browserChip(browser);
   if (!chip || !browser) return null;
-  return { state: browser.state, label: `Browser ${chip.label.toLowerCase()}`, title: chip.detail };
+  const state = chip.label.toLowerCase();
+  return {
+    state: browser.state,
+    online: browser.state === "online",
+    label: `Browser ${state}`,
+    title: `Browser ${state}: ${chip.detail}`,
+  };
 }
 
 // S-398: the sub-agent thread panel beside the chat is resizable. The panel

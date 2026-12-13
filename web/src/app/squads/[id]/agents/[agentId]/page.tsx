@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ActivityFeed } from "../../../../../components/ActivityFeed";
 import { AuthGate } from "../../../../../components/AuthGate";
 import { AppShell } from "../../../../../components/AppShell";
@@ -68,7 +68,9 @@ import {
   truncateText,
   uniqueContentKeys,
   chatTaskId,
-  chatTaskLifecycle,
+  taskMarkerLabel,
+  taskMarkerViews,
+  taskRunState,
   type ChatToolCall,
   type SubagentInfo,
 } from "../../../../../lib/chat";
@@ -220,86 +222,75 @@ function TaskSubagentThreadPanel({
     turns: snap.data?.snapshot?.turns ?? 0,
     steps: snap.data?.snapshot?.steps ?? [],
   };
+  const ref = formatTaskRef(task);
+  // S-416: the header names the task as the chat row does; the state chip
+  // is Live while the nested run is in flight.
+  const state = snap.data?.running ? taskRunState("in-progress", false) : taskRunState(task.status, false);
   return (
     <SubagentThreadPanel
       info={info}
       onClose={onClose}
-      title={`Task subagent — ${task.title}`}
-      live={snap.data?.running ?? false}
-      emptyText="No subagent activity captured for this task yet."
+      title={ref ? `${ref} · ${task.title}` : task.title}
+      state={state}
+      task={task.description || task.title}
+      emptyText="No sub-agent activity captured for this task yet."
     />
   );
 }
 
-// S-301 follow-up: a thin full-width divider that brackets a task run
-// in the main chat — "Task T-n started" at claim, "Task T-n done" at
-// completion. Not a bubble; just a quiet line so the run has clear
-// bookends. Persists with the message history.
-function TaskLifecycleDivider({
-  kind,
-  task,
-  taskId,
-  onShowDetails,
-}: Readonly<{
-  kind: "started" | "done";
-  task: Task | undefined;
-  taskId: string;
-  // S-398: the run's retained sub-agent thread stays one click away, also
-  // after the task is done (the Working-on list drops finished tasks).
-  onShowDetails?: (taskId: string) => void;
-}>) {
-  const ref = formatTaskRef(task) || "Task";
-  const label = kind === "started" ? `${ref} started` : `${ref} done`;
+// S-416 (AgentSubagent board): a task run reads as one quiet divider,
+// "Task T-29 · 2 hours ago", and one task row under it: the run's state,
+// "T-29 · title", and Details, which opens the sub-agent thread beside the
+// chat (live or after the run). taskMarkerViews (lib/chat) decides which
+// lifecycle message draws which.
+function TaskRunDivider({ refLabel, at }: Readonly<{ refLabel: string; at?: string }>) {
+  const when = formatRelativeTime(at);
   return (
-    <div className={`chat-task-divider ${kind}`} role="note">
+    <div className="chat-task-divider" role="separator" aria-label={`Task ${refLabel}`}>
       <span className="chat-task-divider-line" aria-hidden="true" />
-      <span className="chat-task-divider-label" title={task?.title}>
-        {label}
+      <span className="chat-task-divider-label">
+        Task {refLabel}
+        {when ? ` · ${when}` : ""}
       </span>
-      {onShowDetails && taskId ? (
-        <button
-          type="button"
-          className="chat-task-divider-action"
-          onClick={() => onShowDetails(taskId)}
-          aria-label={task?.title ? `Details of ${ref}: ${task.title}` : `Details of ${ref}`}
-        >
-          Details
-        </button>
-      ) : null}
       <span className="chat-task-divider-line" aria-hidden="true" />
     </div>
   );
 }
 
-// S-301 follow-up: the delegation marker rendered as a 🤖 chip — the
-// same affordance as a regular spawn_subagent chip — on the turn where
-// the claimed task is handed to the nested task subagent. Details opens
-// the retained thread snapshot panel (works live or after the run).
-function TaskDelegatedChip({
-  taskId,
+function TaskRunRow({
+  msg,
   task,
+  taskId,
+  done,
+  open,
   onShowDetails,
 }: Readonly<{
-  taskId: string;
+  msg: Message;
   task: Task | undefined;
+  taskId: string;
+  done: boolean;
+  open: boolean;
   onShowDetails: (taskId: string) => void;
 }>) {
-  const ref = formatTaskRef(task);
-  // S-398: no raw ids; a task that left the board is named as such.
-  const label = task?.title ? task.title : "a task no longer on the board";
+  const { ref, title } = taskMarkerLabel(msg, task);
+  const state = taskRunState(task?.status, done);
   return (
-    <div className="chat-tool subagent-chip delegated-chip">
-      <div className="chat-tool-summary">
-        <span className="chat-tool-name">🤖 task subagent</span>
-        <span className="chat-tool-args mono">{ref ? `${ref} · ${label}` : label}</span>
+    <div className={state.live ? "chat-task-run is-live" : "chat-task-run"} role="group" aria-label={ref ? `${ref} · ${title}` : title}>
+      <span className={`chip ${state.chipClass}`}>{state.label}</span>
+      <span className="chat-task-run-title" title={title}>
+        {ref ? <strong>{ref}</strong> : null}
+        <span>{ref ? ` · ${title}` : title}</span>
+      </span>
+      {taskId ? (
         <button
           type="button"
-          className="btn ghost small"
+          className={open ? "btn btn-sm is-open" : "btn btn-sm"}
+          aria-pressed={open}
           onClick={() => onShowDetails(taskId)}
         >
           Details
         </button>
-      </div>
+      ) : null}
     </div>
   );
 }
@@ -661,12 +652,18 @@ function AgentHeader({
         {/* S-304: restart is the "/restart" slash command; its outcome shows here. */}
         {restartNote ? <span className="field-hint">{restartNote}</span> : null}
         {browser ? (
-          <span className={`agent-pill agent-pill-browser is-${browser.state}`} title={browser.title} data-testid="browser-indicator">
+          <span
+            className={`agent-pill agent-pill-browser${browser.online ? " is-online" : ""}`}
+            title={browser.title}
+            role="img"
+            aria-label={browser.label}
+            data-testid="browser-indicator"
+          >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
               <circle cx="12" cy="12" r="9" />
               <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
             </svg>
-            {browser.label}
+            Browser
             <span className="agent-pill-dot" aria-hidden="true" />
           </span>
         ) : null}
@@ -796,6 +793,7 @@ function AgentChatSection(props: {
         }
         onCloseSidePanel={onCloseSidePanel}
         taskIndex={taskIndex}
+        openTaskId={taskThread?.id}
         onShowTaskThread={(taskId) =>
           onOpenTaskThread(
             taskIndex[taskId] ?? ({ id: taskId, title: "a task no longer on the board" } as Task),
@@ -1913,6 +1911,7 @@ function ChatThread({
   onCloseSidePanel,
   taskIndex,
   onShowTaskThread,
+  openTaskId,
   onSlashReset,
   onSlashRestart,
   onSlashWake,
@@ -1945,6 +1944,9 @@ function ChatThread({
   // retained snapshot panel for a task group, live or finished.
   readonly taskIndex: Record<string, Task>;
   readonly onShowTaskThread: (taskId: string) => void;
+  // S-416: the task whose thread is open beside the chat (its row's
+  // Details reads as pressed).
+  readonly openTaskId?: string;
   // S-304: "/reset" and "/restart" typed in the composer replace the old
   // Reset-chat / Restart-agent buttons. The callbacks own the confirm
   // dialog + action; the composer only routes the command.
@@ -2009,6 +2011,7 @@ function ChatThread({
   const lastWakeAt = useRef(0);
 
   const sorted = useMemo(() => sortChatMessages(messages), [messages]);
+  const markerViews = useMemo(() => taskMarkerViews(sorted), [sorted]);
   // S-154: while the newest message is the user's (no agent reply yet),
   // the agent's turn is still in flight — lock the composer and show the
   // "Combobulating…" indicator. S-262: the turn stays pending through
@@ -2120,28 +2123,25 @@ function ChatThread({
           </div>
         ) : (
           sorted.map((msg) => {
-            const lifecycle = chatTaskLifecycle(msg);
-            if (lifecycle === "started" || lifecycle === "done") {
+            const marker = markerViews.get(msg.id);
+            if (marker) {
+              if (!marker.divider && !marker.row) return null;
               const tid = chatTaskId(msg) ?? "";
+              const task = taskIndex[tid];
               return (
-                <TaskLifecycleDivider
-                  key={msg.id}
-                  kind={lifecycle}
-                  task={taskIndex[tid]}
-                  taskId={tid}
-                  onShowDetails={onShowTaskThread}
-                />
-              );
-            }
-            if (lifecycle === "delegated") {
-              const tid = chatTaskId(msg) ?? "";
-              return (
-                <TaskDelegatedChip
-                  key={msg.id}
-                  taskId={tid}
-                  task={taskIndex[tid]}
-                  onShowDetails={onShowTaskThread}
-                />
+                <Fragment key={msg.id}>
+                  {marker.divider ? <TaskRunDivider refLabel={taskMarkerLabel(msg, task).ref || "run"} at={msg.created_at} /> : null}
+                  {marker.row ? (
+                    <TaskRunRow
+                      msg={msg}
+                      task={task}
+                      taskId={tid}
+                      done={marker.done}
+                      open={openTaskId === tid}
+                      onShowDetails={onShowTaskThread}
+                    />
+                  ) : null}
+                </Fragment>
               );
             }
             return (
