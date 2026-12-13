@@ -2258,3 +2258,10 @@
   - The threat model records the accepted TokenReview validity-oracle consequence of the CP's cluster-scoped `tokenreviews: create`.
   - The ADR and tool-gateway.md readiness text matches the new rule.
 - **Checks:** tool-gateway `go vet` and `go test ./...` pass.
+
+## 2026-12-13 23:00 ACDT — S-359: fix a test race on the throttled TokenReview counter (Claude Code)
+
+- **Symptom:** `TestS359NAuthenticatorPerSourceReviewLimit` failed once in CI on #454 (expected 1, got 2).
+- **Cause:** it asserts an exact delta on the process-wide `internal_tokenreviews_total{result="throttled"}` counter, and the parallel `TestS359NAuthenticatorGlobalReviewLimit` also increments it.
+- **Fix:** the test is no longer parallel. Go runs non-parallel top-level tests while every parallel test is paused, so nothing else can increment the counter between the two reads.
+- **Checks:** the S-359 tests pass 200 runs with `-race`. The race did not reproduce locally: the window is microseconds.
