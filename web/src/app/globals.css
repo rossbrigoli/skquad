@@ -633,22 +633,29 @@ button.nav-group-parent {
    :hover overrides stop the hover recolour from masking the disabled state. */
 .btn:disabled,
 .btn-primary:disabled,
-.btn-danger:disabled {
+.btn-danger:disabled,
+.btn[aria-disabled="true"] {
   opacity: 0.45;
   cursor: not-allowed;
   filter: saturate(0.55);
 }
 
-.btn:disabled:hover {
+/* S-390: aria-disabled buttons stay focusable (a write that disables the
+   button the keyboard user just pressed must not drop focus to <body>);
+   they look and hover like :disabled ones. */
+.btn:disabled:hover,
+.btn[aria-disabled="true"]:hover {
   background: var(--surface);
 }
 
-.btn-primary:disabled:hover {
+.btn-primary:disabled:hover,
+.btn-primary[aria-disabled="true"]:hover {
   background: var(--accent);
   border-color: var(--accent);
 }
 
-.btn-danger:disabled:hover {
+.btn-danger:disabled:hover,
+.btn-danger[aria-disabled="true"]:hover {
   background: var(--status-blocked);
   border-color: var(--status-blocked);
 }
@@ -861,7 +868,8 @@ button.nav-group-parent {
   border-color: #b02525;
 }
 
-.btn-danger:disabled {
+.btn-danger:disabled,
+.btn-danger[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -2507,6 +2515,29 @@ button.squad-tab.active {
   background: var(--surface-sunken);
 }
 
+/* S-390: built-in grant group header (chevron, title, state chip, Grant
+   all / Revoke all). On narrow screens the side wraps below the title
+   instead of squeezing it to nothing (.entity-side never shrinks). */
+.builtin-grant-header {
+  flex-wrap: wrap;
+}
+
+.builtin-grant-header > .entity-main {
+  flex: 1 1 12rem;
+}
+
+.builtin-grant-header > .entity-side {
+  flex-wrap: wrap;
+  flex-shrink: 1;
+  margin-left: auto;
+}
+
+/* Reason lines in "Not available to this agent" wrap instead of being
+   cut off: the action they name sits at the end. */
+.entity-meta.entity-meta-wrap {
+  white-space: normal;
+}
+
 .provider-models {
   margin-left: var(--space-5);
   border-left: 2px solid var(--line);
@@ -4016,7 +4047,8 @@ button.squad-tab.active {
   box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
 }
 
-.toggle-switch:disabled {
+.toggle-switch:disabled,
+.toggle-switch[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }

@@ -2113,3 +2113,28 @@
   - Deploy: control-plane; migration 0076 locks `agents` briefly.
 
 - **13:30 ACDT, Sherlock's #446 conditions:** `POST /tools/web_fetch` now checks the `web_fetch` grant on both paths: 403 `tool_not_granted`, after the platform flag. On the direct path that endpoint is the agent's only route to the internet. The new test `TestWebFetchNotGrantedReturns403` covers it, and the existing web_fetch tests grant the tool first. ADR-0023 and api-design are updated. Card S-392 tracks the migration that drops the skew-shim trigger. Full CP tests pass with Postgres.
+
+## 2026-12-13 14:05 ACDT — S-390 PR B: grouped built-in tool grants on the agent page (Claude Code)
+
+- **Objective:** the web half of Ross's request. Built-in tools are granted and revoked per agent and grouped by type, and "Not available to this agent" gets a way to make a tool available. Stacked on PR A (#446).
+- **Files changed** (web):
+  - **Agent page > Settings: "Built-in tools" section** (`BuiltinGrantsSection.tsx`). One row per group from `GET /builtin-grants`:
+    - a Granted, Partial n/m or Not granted badge, plus Grant all and Revoke all;
+    - expandable per-tool switches with descriptions; tools off platform-wide are labelled "Disabled by a platform admin" and stay grantable;
+    - an Other bucket for granted tools in no group;
+    - hidden on 404 (an older CP).
+  - **Writes** (`builtinGrants.ts`, `useBuiltinGrants.ts`):
+    - set operations sent as a PUT with If-Match, the ETag taken from the response body;
+    - on 412, one re-read, re-apply and PUT;
+    - errors shown inline;
+    - a single write at a time, never overlapping resource-grant writes;
+    - reads that start during a write are deferred.
+  - **"Not available to this agent":** a Grant button for `not_granted` tools that are in a group. No button for browser or platform-disabled tools.
+  - **Grant access dialog:** system-web is hidden when the CP supports built-in grants. A hint points to Web Permissions.
+  - **Granted resources:** grouped under type headings. The system-web row says "Manage under Built-in tools → Web Permissions".
+  - **Proxy:** forwards `If-Match`.
+  - **Accessibility:** focus kept after writes, live announcements, expander `aria-controls`, and a header that wraps at phone widths.
+- **Commands / result:** `npx tsc --noEmit` passes; `npx vitest run --coverage` passes (131 files, 1891 tests, coverage gate met); `npm run build` passes. Narrow layout checked in headless Chromium at 360/390/768 px. Workflow: implement, correctness and UX/accessibility reviews (8 findings, all fixed).
+- **Next:** CI, then Sherlock merges #446 and this PR together and deploys control-plane plus web (the web roll also carries #444, never rolled). Then PR C (runtime: spawn_subagent).
+
+- **14:40 ACDT, Sherlock's #447 nit:** the Other bucket is read-only. The CP keeps stored names it does not know, so "Revoke all" there was a silent no-op. The row now says changes here cannot revoke them, and the test checks those names survive a write elsewhere. tsc, the full vitest run and the build pass.

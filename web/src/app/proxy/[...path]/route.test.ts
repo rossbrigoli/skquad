@@ -31,7 +31,7 @@ vi.mock("../../../lib/oidcServer", () => ({
   sessionValid: () => true,
 }));
 
-import { GET, POST } from "./route";
+import { GET, POST, PUT } from "./route";
 
 type Captured = { url?: string; body?: unknown; contentType?: string };
 let captured: Captured;
@@ -279,5 +279,45 @@ describe("proxy X-Total-Count passthrough (S-267)", () => {
     expect(setCookie).not.toContain("session=leak");
     expect(res.headers.get("Access-Control-Allow-Origin")).toBeNull();
     expect(res.headers.get("Server")).toBeNull();
+  });
+});
+
+// S-390 (ADR-0023 D4): PUT /agents/{id}/builtin-grants is a compare-and-set
+// write that answers 428 without If-Match, so the proxy forwards it. The
+// request side is an allowlist too: other browser headers stay behind.
+describe("proxy request header allowlist (S-390)", () => {
+  function putWith(headers: Record<string, string>) {
+    const req = new NextRequest("http://localhost/proxy/agents/a1/builtin-grants", {
+      method: "PUT",
+      body: JSON.stringify({ tools: ["read"] }),
+      headers: { "Content-Type": "application/json", ...headers },
+    });
+    req.cookies.set("skquad_session", "valid");
+    return PUT(req, { params: Promise.resolve({ path: ["agents", "a1", "builtin-grants"] }) });
+  }
+
+  function captureHeaders(): { headers?: Record<string, string>; method?: string } {
+    const seen: { headers?: Record<string, string>; method?: string } = {};
+    vi.stubGlobal("fetch", async (_url: string | URL | Request, init?: RequestInit) => {
+      seen.headers = init?.headers as Record<string, string>;
+      seen.method = init?.method;
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    return seen;
+  }
+
+  it("forwards If-Match upstream on a PUT", async () => {
+    const seen = captureHeaders();
+    const res = await putWith({ "If-Match": '"abc123"' });
+    expect(res.status).toBe(200);
+    expect(seen.method).toBe("PUT");
+    expect(seen.headers?.["If-Match"]).toBe('"abc123"');
+    expect(seen.headers?.["Content-Type"]).toBe("application/json");
+  });
+
+  it("sends no If-Match when the browser sent none, and never forwards other headers", async () => {
+    const seen = captureHeaders();
+    await putWith({ Cookie: "x=y", "X-Forwarded-For": "1.2.3.4", Origin: "https://evil.example" });
+    expect(Object.keys(seen.headers ?? {}).sort()).toEqual(["Accept", "Authorization", "Content-Type"]);
   });
 });
