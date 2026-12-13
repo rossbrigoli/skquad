@@ -10,11 +10,15 @@ grants, domain CRUD, and durable Kubernetes outbox intents for the `Squad` and
 ## Layout
 ```
 control-plane/
-├── cmd/api/main.go        # entrypoint
+├── cmd/api/               # API server entrypoint
+├── cmd/embed-backfill/    # memory re-embedding job
+├── cmd/breakglass-hash/   # break-glass password hash helper
 ├── internal/httpapi/      # REST handlers and request auth boundary
-├── internal/storage/      # storage interfaces plus dev in-memory store
+├── internal/storage/      # Postgres store, in-memory dev store, migrations
 ├── internal/domain/       # domain entities
 ├── internal/config/       # env config loader
+├── internal/kube/         # Kubernetes client: outbox worker, Squad/Agent CR writer, TokenReview, pods/exec, Secrets, ConfigMap stores
+├── internal/…             # auth, breakglass, embeddings, search, egresspolicy, grantlint, promptcompo, metrics, backfill, k8sname
 └── go.mod
 ```
 
@@ -172,5 +176,4 @@ mutations into the Kubernetes API for the operator. Optional settings:
   for assigned task and ready inbox wake-ups, with the in-memory store polling
   as a development fallback
 
-Next slices are LiteLLM key refresh/revocation when grants change, semantic
-memory search, artifact persistence, and web implementation.
+Next slice: artifact persistence.

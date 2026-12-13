@@ -365,7 +365,7 @@ test('ceiling: private/loopback/CGNAT host denial via navigate', async () => {
       'http://127.0.0.1:8090/admin',
       'http://169.254.169.254/latest/meta-data/',
       'http://100.64.0.1/',
-      'http://192.168.68.131/',
+      'http://192.168.1.10/',
     ]) {
       const r = await toolCall(s.port, 'browser.navigate', { session: token, url });
       assert.equal(r.json.error.code, -32002, `${url} must be denied`);

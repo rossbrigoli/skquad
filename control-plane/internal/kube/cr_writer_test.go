@@ -320,7 +320,7 @@ func TestUpsertAgentEmitsModelBindingFields(t *testing.T) {
 		AIModelID:           "ai-primary-uuid",
 		FallbackAIModelID:   "ai-fallback-uuid",
 		AIModelName:         "gpt-6-sol",
-		FallbackAIModelName: "halogen/qwen3.8-flash-next",
+		FallbackAIModelName: "local/qwen3.8-flash-next",
 		IdleTimeoutSec:      300,
 	}
 	if err := writer.UpsertAgent(context.Background(), agent, nil); err != nil {

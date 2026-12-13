@@ -309,7 +309,7 @@ func (m *auditNameMatcher) add(id string, names ...string) {
 
 // auditNameMatches resolves free text to the ids of agents, users, squads
 // and registry resources whose name contains it, so a search for "Ross"
-// or "kanbunny" finds the rows that only store ids. A source that fails
+// or "ticketboard" finds the rows that only store ids. A source that fails
 // to list is skipped.
 func (s *Server) auditNameMatches(ctx context.Context, text string) []string {
 	m := &auditNameMatcher{needle: strings.ToLower(text), ids: []string{}}

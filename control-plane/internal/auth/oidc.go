@@ -21,7 +21,7 @@ type Profile struct {
 	EmailVerified bool
 	Name          string
 	// Groups carries the IdP `groups` claim. Dex populates this from GitHub
-	// teams/orgs (teamNameField: slug), e.g. ross-private-cloud:platform.
+	// teams/orgs (teamNameField: slug), e.g. example-org:platform.
 	Groups []string
 }
 

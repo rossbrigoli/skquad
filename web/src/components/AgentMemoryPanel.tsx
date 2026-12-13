@@ -160,7 +160,7 @@ export function AgentMemoryPanel({ agentId }: { readonly agentId: string }) {
             aria-label="Memory entries to import"
             rows={6}
             value={draft}
-            placeholder={"Ross prefers Adelaide timezones\n\nProject deploys via ArgoCD, never kubectl apply"}
+            placeholder={"The user prefers UTC timestamps\n\nProject deploys via ArgoCD, never kubectl apply"}
             onChange={(e) => {
               setDraft(e.target.value);
               setItems([]);

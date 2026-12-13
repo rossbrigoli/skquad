@@ -90,7 +90,7 @@ func TestCorpusClusterInternalHosts(t *testing.T) {
 	for _, h := range []string{
 		"10.1.2.3",
 		"172.20.0.4",
-		"192.168.68.131",
+		"192.168.1.10",
 		"100.64.5.6",
 		"fd12::34",
 		"skquad-api-server.skquad-system.svc",
