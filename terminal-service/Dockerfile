@@ -17,7 +17,10 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 
-COPY . .
+# Only the Go sources: nothing else in the build context (a stray local
+# file, credentials) can reach the build layers.
+COPY cmd ./cmd
+COPY internal ./internal
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/skquad-terminal-service ./cmd/terminal
 
 # Ansible layer: pinned venv + pinned collections, built in a throwaway

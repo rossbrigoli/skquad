@@ -8,9 +8,8 @@ import { ModeToggle, SourceToggle } from "./ChartToggles";
 describe("SourceToggle", () => {
   it("renders Squads and Agents as a labelled group with one pressed option", () => {
     const html = renderToStaticMarkup(<SourceToggle source="squads" onChange={() => undefined} />);
-    expect(html).toContain('role="group"');
-    expect(html).toContain('aria-label="Chart series"');
-    expect(html).toContain('class="segmented segmented-sm"');
+    // A native <fieldset> is the group (implicit role group).
+    expect(html).toContain('<fieldset class="segmented segmented-sm" aria-label="Chart series">');
     expect(html).toContain('<button type="button" class="segmented-btn active" aria-pressed="true">Squads</button>');
     expect(html).toContain('<button type="button" class="segmented-btn" aria-pressed="false">Agents</button>');
   });

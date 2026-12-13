@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { pickActiveSection } from "../lib/settingsNav";
+import { orText, plural } from "../lib/format";
 
 // S-416 (UI v3 design): the pieces every settings page shares, drawn as on
 // the AgentSettings board: an index of sections that follows the scroll,
@@ -79,7 +80,7 @@ export function SettingsSaveBar({
     <div className={dirty ? "settings-save-bar is-dirty" : "settings-save-bar"}>
       <span className="settings-save-dot" aria-hidden="true" />
       <output className="config-save-state">
-        {dirty ? `${changes} unsaved ${changes === 1 ? "change" : "changes"}` : savedNote || "All changes saved"}
+        {dirty ? `${plural(changes, "unsaved change")}` : orText(savedNote, "All changes saved")}
       </output>
       {blockers.map((msg) => (
         <span key={msg} className="settings-save-blocker">
