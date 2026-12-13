@@ -64,7 +64,7 @@ const MATCH = {
   action: "confirmation.standing_match",
   resource_type: "tool_resource",
   resource_id: "res-1",
-  resource_name: "kanbunny",
+  resource_name: "ticketboard",
   timestamp: "2026-12-13T01:12:07Z",
   metadata: { gate: "auto", tool: "POST /cards" },
   decision: "allow",
@@ -107,7 +107,7 @@ beforeEach(() => {
   env.squads = [{ id: "s1", name: "Alpha Squad" }];
   env.dashboard = {
     squads: [{ id: "s1", name: "Alpha Squad", agents: [{ id: "ag1", name: "release-manager" }] }],
-    resources: [{ id: "res-1", name: "kanbunny", type: "rest", status: "active" }],
+    resources: [{ id: "res-1", name: "ticketboard", type: "rest", status: "active" }],
   };
   env.audit = { entries: [MATCH, GONE, CHANGE], next_cursor: "" };
   env.auditError = "";
@@ -137,7 +137,7 @@ describe("audit log (admin)", () => {
     expect(match).toHaveTextContent("release-manager");
     expect(match).toHaveTextContent("agent · Platform team");
     expect(match).toHaveTextContent("Called POST /cards");
-    expect(match).toHaveTextContent("kanbunnyResource");
+    expect(match).toHaveTextContent("ticketboardResource");
     expect(within(match).getByText("Allowed · standing grant").className).toContain("chip-allow");
     expect(match).toHaveTextContent("2026");
     const change = rowFor("Changed the settings of");
@@ -177,7 +177,7 @@ describe("audit log (admin)", () => {
     await user.selectOptions(screen.getByLabelText("Time range filter"), "all");
     expect(lastParams().has("since")).toBe(false);
 
-    for (const chip of ["Squad: Alpha Squad", "Agent: release-manager", "Resource: kanbunny", "Decision: Denied", "Search: merge", "All time"]) {
+    for (const chip of ["Squad: Alpha Squad", "Agent: release-manager", "Resource: ticketboard", "Decision: Denied", "Search: merge", "All time"]) {
       expect(screen.getByRole("button", { name: `Remove ${chip} filter` })).toBeInTheDocument();
     }
     await user.click(screen.getByRole("button", { name: "Remove Agent: release-manager filter" }));
@@ -260,7 +260,7 @@ describe("older control plane (plain array reply)", () => {
     await waitFor(() => expect(screen.queryByText("Called", { exact: false })).toBeNull());
     expect(screen.getByText("Unknown agent")).toBeInTheDocument();
     await user.click(screen.getByRole("radio", { name: "All" }));
-    await user.type(screen.getByRole("searchbox", { name: "Search events" }), "kanbunny");
+    await user.type(screen.getByRole("searchbox", { name: "Search events" }), "ticketboard");
     expect(screen.queryByText("Unknown agent")).toBeNull();
     expect(screen.queryByRole("button", { name: "Load older events" })).toBeNull();
   });
