@@ -74,8 +74,10 @@ const env = vi.hoisted(() => ({
 }));
 
 vi.mock("next/link", () => ({
-  default: ({ href, children }: { href: string; children: React.ReactNode }) => (
-    <a href={href}>{children}</a>
+  default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
+    <a href={href} {...rest}>
+      {children}
+    </a>
   ),
 }));
 
@@ -179,6 +181,8 @@ vi.mock("../../../../../lib/useApi", () => ({
       data = env.agents;
       loading = env.agentsLoading;
     }
+    if (path === "/squads?all=true") data = [{ id: "sq1", name: "Platform team" }];
+    if (path === "/ai-models/admin-only") data = model("admin-only", "Hidden Model");
     if (path === "/squads/sq1/board") data = env.boardNull ? null : { tasks: env.tasks };
     if (path.startsWith("/tasks/") && path.endsWith("/messages")) {
       const taskId = path.split("/")[2];
@@ -450,73 +454,75 @@ async function openConfigTab() {
 }
 
 describe("title + tabs", () => {
-  it("renders the agent title, status chip, role meta and metric chips", () => {
+  it("S-398: renders the compact header: initials, name, status, role and squad, current task", () => {
     env.tasks = [
-      { id: "t1", title: "live task", assignee_agent_id: "ag1", execution_id: "e1", lease_expires_at: future },
+      { id: "t1", title: "live task", task_number: 7, assignee_agent_id: "ag1", execution_id: "e1", lease_expires_at: future },
       { id: "t2", title: "stalled task", assignee_agent_id: "ag1", execution_id: "e2", lease_expires_at: past },
     ];
-    env.perms = [
-      { id: "g1", agent_id: "ag1", resource_type: "skill", resource_id: "sk1", created_at: new Date().toISOString() },
-      { id: "g2", agent_id: "ag1", resource_type: "ai_provider", resource_id: "legacy", created_at: new Date().toISOString() },
-    ];
-    env.chat = [chatMsg("c1", "agent", "hi", { payload: { message: "hi", context_tokens: 12345 } })];
     render(<AgentProfilePage />);
-    expect(screen.getByRole("heading", { name: "coder" })).toBeInTheDocument();
-    // Agent status chip (busy → Running); the live task chip shares the label.
-    expect(screen.getAllByText("Running").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText(/^implementer\s·/)).toBeInTheDocument();
-    // ai_provider grants are hidden from the grants count.
-    expect(chip("Grants")).toHaveTextContent("1");
-    expect(chip("Current lease")).toHaveTextContent("1 task");
-    expect(chip("Current lease").className).toContain("attention");
-    expect(chip("Tasks")).toHaveTextContent("2");
-    expect(chip("MTD spend")).toHaveTextContent("USD 1.2500");
-    expect(chip("MTD spend")).toHaveTextContent("lifetime USD 5.0000");
-    expect(chip("Workspace")).toHaveTextContent("2Gi");
-    expect(chip("Context")).toHaveTextContent("12,345");
+    expect(screen.getByRole("heading", { level: 1, name: "coder" })).toBeInTheDocument();
+    const header = document.querySelector(".agent-header") as HTMLElement;
+    expect(header.querySelector(".agent-header-avatar")).toHaveTextContent("CO");
+    expect(within(header).getByText("Running")).toHaveClass("chip-running");
+    expect(header.querySelector(".agent-header-sub")).toHaveTextContent("implementer · Platform team");
+    expect(within(header).getByRole("link", { name: "Platform team" })).toHaveAttribute("href", "/squads/sq1");
+    const working = within(header).getByRole("link", { name: /Working on/ });
+    expect(working).toHaveTextContent("Working on T-7");
+    expect(working).toHaveAttribute("href", "/squads/sq1/tasks/t1");
+    // The S-178 metric tiles and the raw agent id are gone.
+    expect(document.querySelector(".metric-chip")).toBeNull();
+    expect(screen.queryByText(/MTD spend|Current lease/)).not.toBeInTheDocument();
+    expect(header.textContent).not.toContain("ag1");
   });
 
-  it("S-375: shows no Browser chip when the platform reports none", () => {
+  it("S-398: a stalled-only agent's pill says what it is stuck on", () => {
+    env.tasks = [{ id: "t2", title: "stalled task", task_number: 9, assignee_agent_id: "ag1", execution_id: "e2", lease_expires_at: past }];
     render(<AgentProfilePage />);
-    expect(screen.queryByTestId("browser-metric-chip")).not.toBeInTheDocument();
+    const pill = screen.getByRole("link", { name: /Stalled on/ });
+    expect(pill).toHaveTextContent("Stalled on T-9");
+    expect(pill).toHaveClass("is-attention");
   });
 
-  it("S-375: shows no Browser chip for an agent without a browser grant", () => {
+  it("S-375/S-398: no Browser pill when the platform reports none", () => {
+    render(<AgentProfilePage />);
+    expect(screen.queryByTestId("browser-indicator")).not.toBeInTheDocument();
+  });
+
+  it("S-375/S-398: no Browser pill for an agent without a browser grant", () => {
     env.agents = [agent({ browser: { state: "none" } })];
     render(<AgentProfilePage />);
-    expect(screen.queryByTestId("browser-metric-chip")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("browser-indicator")).not.toBeInTheDocument();
   });
 
-  it("S-375: Browser chip shows online, asleep and error states", () => {
+  it("S-375/S-398: the Browser pill shows online, asleep and error states", () => {
     env.agents = [agent({ browser: { state: "online" } })];
     const { unmount } = render(<AgentProfilePage />);
-    let browser = screen.getByTestId("browser-metric-chip");
-    expect(browser).toHaveTextContent("Browser");
-    expect(browser).toHaveTextContent("Online");
-    expect(browser).toHaveTextContent("dedicated browser pod ready");
-    expect(browser.querySelector(".chip")?.className).toContain("chip-done");
+    let browser = screen.getByTestId("browser-indicator");
+    expect(browser).toHaveTextContent("Browser online");
+    expect(browser).toHaveAttribute("title", "dedicated browser pod ready");
+    expect(browser).toHaveClass("is-online");
     unmount();
 
     env.agents = [agent({ browser: { state: "asleep" } })];
     const second = render(<AgentProfilePage />);
-    browser = screen.getByTestId("browser-metric-chip");
-    expect(browser).toHaveTextContent("Asleep");
-    expect(browser.querySelector(".chip")?.className).toContain("chip-idle");
+    browser = screen.getByTestId("browser-indicator");
+    expect(browser).toHaveTextContent("Browser asleep");
+    expect(browser).toHaveClass("is-asleep");
     second.unmount();
 
     env.agents = [agent({ browser: { state: "error", reason: "quota" } })];
     render(<AgentProfilePage />);
-    browser = screen.getByTestId("browser-metric-chip");
-    expect(browser).toHaveTextContent("Error");
-    expect(browser).toHaveTextContent("browser pod limit reached");
-    expect(browser.querySelector(".chip")?.className).toContain("chip-error");
+    browser = screen.getByTestId("browser-indicator");
+    expect(browser).toHaveTextContent("Browser error");
+    expect(browser).toHaveAttribute("title", "browser pod limit reached");
+    expect(browser).toHaveClass("is-error");
   });
 
-  it("MTD metering error shows the restricted-view hint", () => {
-    env.meteringMtd = null;
-    env.meteringMtdError = "403";
+  it("S-398: tabs read Chat, Routines, Workspace, Memory, Settings", () => {
     render(<AgentProfilePage />);
-    expect(chip("MTD spend")).toHaveTextContent("owner and platform admins only");
+    const tabs = within(screen.getByRole("navigation", { name: "Agent sections" })).getAllByRole("button");
+    expect(tabs.map((t) => t.textContent)).toEqual(["Chat", "Routines", "Workspace", "Memory", "Settings"]);
+    expect(tabs[0]).toHaveAttribute("aria-current", "page");
   });
 
   it("no agent after load → not-found empty state", () => {
@@ -525,11 +531,12 @@ describe("title + tabs", () => {
     expect(screen.getByText("Agent not found")).toBeInTheDocument();
   });
 
-  it("switches to the message delivery tab and mounts the delivery panel", async () => {
+  it("S-398: the message queue is a collapsible section of Settings", async () => {
     render(<AgentProfilePage />);
-    await userEvent.click(screen.getByRole("button", { name: "Message queue" }));
+    expect(screen.queryByRole("button", { name: "Message queue" })).not.toBeInTheDocument();
+    await openConfigTab();
+    await userEvent.click(screen.getByRole("button", { name: /Message queue/ }));
     expect(screen.getByTestId("agent-inbox")).toHaveTextContent("agent-inbox:ag1");
-    expect(screen.queryByText(/Talk to coder/)).not.toBeInTheDocument();
   });
 });
 
@@ -860,9 +867,11 @@ describe("chat thread", () => {
     expect(screen.getByText("Thread reset · 3 earlier message(s) archived to memory")).toBeInTheDocument();
   });
 
-  it("thinking level saves immediately via PATCH", async () => {
+  it("S-398: thinking level is a segmented control that saves immediately via PATCH", async () => {
     render(<AgentProfilePage />);
-    await userEvent.selectOptions(screen.getByLabelText("Thinking level"), "high");
+    const group = screen.getByRole("radiogroup", { name: "Thinking level" });
+    expect(within(group).getByRole("radio", { name: "Medium" })).toHaveAttribute("aria-checked", "true");
+    await userEvent.click(within(group).getByRole("radio", { name: "High" }));
     await vi.waitFor(() =>
       expect(
         env.patches.some(
@@ -871,12 +880,40 @@ describe("chat thread", () => {
       ).toBe(true),
     );
     expect(env.refreshes).toContain("/squads/sq1/agents");
+    // Clicking the selected level again sends nothing.
+    const before = env.patches.length;
+    await userEvent.click(within(group).getByRole("radio", { name: "Medium" }));
+    expect(env.patches.length).toBe(before);
   });
 
-  it("composer model chip falls back to the bare id when the model is invisible", async () => {
+  it("S-398: the composer shows the model name and context against its window", () => {
+    env.chat = [chatMsg("c1", "agent", "hi", { payload: { message: "hi", context_tokens: 6144 } })];
+    render(<AgentProfilePage />);
+    expect(document.querySelector(".composer-model-name")).toHaveTextContent(/\S/);
+    expect(screen.getByTestId("composer-context")).toHaveTextContent("6.1k / 8.2k");
+    const meter = screen.getByRole("meter", { name: "Context used" });
+    expect(meter).toHaveAttribute("aria-valuenow", "6144");
+    expect(meter).toHaveAttribute("aria-valuemax", "8192");
+    expect(meter).toHaveClass("is-ok");
+  });
+
+  it("S-398: an invisible model falls back to the agent's model name, never the raw id", () => {
+    env.agents = [agent({ ai_model_id: "zzz-gone", model: "Claude Opus 5.5" })];
+    const { unmount } = render(<AgentProfilePage />);
+    expect(document.querySelector(".composer-model-name")).toHaveTextContent("Claude Opus 5.5");
+    expect(screen.queryByText(/zzz-gone/)).not.toBeInTheDocument();
+    unmount();
     env.agents = [agent({ ai_model_id: "zzz-gone" })];
     render(<AgentProfilePage />);
-    expect(await screen.findByText(/zzz-gone…/)).toBeInTheDocument();
+    expect(document.querySelector(".composer-model-name")).toHaveTextContent("Model unavailable");
+  });
+
+  it("S-398: an admin sees a model they were never granted, with its window", () => {
+    env.agents = [agent({ ai_model_id: "admin-only" })];
+    env.chat = [chatMsg("c1", "agent", "hi", { payload: { message: "hi", context_tokens: 4096 } })];
+    render(<AgentProfilePage />);
+    expect(document.querySelector(".composer-model-name")).toHaveTextContent("Hidden Model");
+    expect(screen.getByTestId("composer-context")).toHaveTextContent("4.1k / 8.2k");
   });
 });
 
@@ -1300,21 +1337,12 @@ describe("grant modal", () => {
 });
 
 describe("branch coverage extras", () => {
-  it("stalled-only agent: lease chip reads the stalled count", () => {
-    env.tasks = [
-      { id: "t9", title: "stalled only", assignee_agent_id: "ag1", execution_id: "e9", lease_expires_at: past },
-    ];
-    render(<AgentProfilePage />);
-    expect(chip("Current lease")).toHaveTextContent("none");
-    expect(chip("Current lease")).toHaveTextContent("1 stalled task(s)");
-  });
-
   it("agent still loading renders placeholder title (S-304: no restart button)", () => {
     env.agents = [];
     env.agentsLoading = true;
     render(<AgentProfilePage />);
     expect(screen.getByRole("heading", { name: "Agent" })).toBeInTheDocument();
-    expect(screen.getByText(/^no role set\s·/)).toBeInTheDocument();
+    expect(document.querySelector(".agent-header-sub")).toHaveTextContent(/^No role set · Platform team$/);
     expect(screen.queryByRole("button", { name: "Restart agent" })).not.toBeInTheDocument();
   });
 
@@ -1534,7 +1562,8 @@ describe("branch coverage extras", () => {
   it("two-word agent name gets two-letter initials in the chat avatar", async () => {
     env.agents = [agent({ name: "Ada Lovelace" })];
     render(<AgentProfilePage />);
-    expect(await screen.findByText("AL")).toBeInTheDocument();
+    // Header avatar and the empty chat's avatar.
+    expect(await screen.findAllByText("AL")).toHaveLength(2);
   });
 });
 
@@ -1547,9 +1576,9 @@ describe("branch coverage extras 2", () => {
     env.modelsNull = true;
     render(<AgentProfilePage />);
     expect(screen.getByRole("heading", { name: "coder" })).toBeInTheDocument();
-    expect(chip("Tasks")).toHaveTextContent("0");
-    expect(chip("Grants")).toHaveTextContent("0");
-    expect(chip("Context")).toHaveTextContent("—");
+    // No agent turn and no model list: no context bar or label.
+    expect(screen.queryByRole("meter")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("composer-context")).not.toBeInTheDocument();
     await openConfigTab();
     // Null /models/me behaves like "no models granted".
     expect(screen.getByText(/You have no granted AI Models/)).toBeInTheDocument();
@@ -1669,13 +1698,6 @@ describe("branch coverage extras 2", () => {
     expect(within(dialog).getByText("registry down")).toBeInTheDocument();
   });
 
-  it("MTD metering still loading shows the ellipsis value", () => {
-    env.meteringMtd = null;
-    env.meteringMtdLoading = true;
-    render(<AgentProfilePage />);
-    expect(chip("MTD spend")).toHaveTextContent("…");
-  });
-
   it("failed subagent chip renders the failed state with its result", async () => {
     env.chat = [
       chatMsg("c2", "agent", "spawn failed", {
@@ -1702,7 +1724,7 @@ describe("branch coverage extras 2", () => {
   it("blank agent name falls back to the ? avatar", async () => {
     env.agents = [agent({ name: "   " })];
     render(<AgentProfilePage />);
-    expect(await screen.findByText("?")).toBeInTheDocument();
+    expect((await screen.findAllByText("?")).length).toBeGreaterThanOrEqual(1);
   });
 
   it("reset with an empty response reads zero archived messages", async () => {

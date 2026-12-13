@@ -15,11 +15,10 @@ import { PromptRevisionsPanel } from "../../../../../components/PromptRevisionsP
 import { PromptTierEditor } from "../../../../../components/PromptTierEditor";
 import { Modal, ModalForm } from "../../../../../components/Modal";
 import { StatusChip } from "../../../../../components/StatusChip";
-import { BrowserStateChip } from "../../../../../components/BrowserStateChip";
-import { browserChip } from "../../../../../lib/browserState";
-import { DEFAULT_AGENT_STORAGE_SIZE, STORAGE_PRESETS, isValidStorageSize, storageDisplay } from "../../../../../lib/agentStorage";
+import { DEFAULT_AGENT_STORAGE_SIZE, STORAGE_PRESETS, isValidStorageSize } from "../../../../../lib/agentStorage";
 import { chatSenderAttribution } from "../../../../../lib/actorDisplay";
-import { monthStartISO } from "../../../../../lib/metering";
+import { agentModelInfo, browserIndicator, contextUsage } from "../../../../../lib/agentView";
+import { agentInitials } from "../../../../../lib/directory";
 import { useApi } from "../../../../../lib/useApi";
 import { useAuth } from "../../../../../lib/auth";
 import {
@@ -32,16 +31,15 @@ import {
   type AuditEntry,
   type BoardPayload,
   type Message,
-  type MeteringSummary,
   type RegistryResource,
+  type Squad,
   type Task,
 } from "../../../../../lib/api";
-import { formatCost, formatRelativeTime, leaseState } from "../../../../../lib/format";
+import { formatRelativeTime, leaseState } from "../../../../../lib/format";
 import {
   agentTurnPending,
   chatContextTokens,
   chatToolCalls,
-  formatContextTokens,
   isTurnErrorMessage,
   prettyToolArgs,
   sortChatMessages,
@@ -123,15 +121,6 @@ import {
 
 // S3776 extractions from AgentProfilePage — presentation split, no behavior change.
 
-function leaseSub(live: Task[], stalled: Task[]): string {
-  if (live.length > 0) {
-    return live[0].title;
-  }
-  if (stalled.length > 0) {
-    return `${stalled.length} stalled task(s)`;
-  }
-  return "idle";
-}
 
 function TaskListSection({
   title,
@@ -558,78 +547,92 @@ function RuntimeIdentitySection({
 }
 
 // S-189/S4323: agent profile page tabs.
-type AgentTab = "chat" | "config" | "inbox" | "workspace" | "scheduled" | "memory";
+// S-398: Chat, Routines (scheduled jobs), Workspace, Memory, Settings. The
+// message queue moved into Settings as a collapsible section.
+type AgentTab = "chat" | "config" | "workspace" | "scheduled" | "memory";
+
+const AGENT_TABS: { id: AgentTab; label: string }[] = [
+  { id: "chat", label: "Chat" },
+  { id: "scheduled", label: "Routines" },
+  { id: "workspace", label: "Workspace" },
+  { id: "memory", label: "Memory" },
+  { id: "config", label: "Settings" },
+];
 
 // S-189/S3776: pure helpers extracted from AgentProfilePage so its
 // cognitive complexity stays under the limit.
-function describeLlmBinding(models: AIModel[], id: string | undefined): string {
-  if (!id) {
-    return "no model bound";
-  }
-  const m = findModelById(models, id);
-  return m ? modelLabel(m) : `${id.slice(0, 12)}…`;
-}
 
 function errMsg(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
 
-// S-189/S3776: title row + meta line extracted from AgentProfilePage;
-// render output identical to the inline JSX.
-function AgentTitleRow({
+// S-398 (UI v3): compact agent header. Initials, name and status, then
+// "role · squad"; on the right the browser state and the task the agent is
+// on (or stuck on). The S-178 metric tiles and the raw agent id are gone:
+// cost lives in Cost Management, context in the composer, and storage and
+// grants in Settings.
+function AgentHeader({
   agent,
-  agentId,
+  squadId,
+  squadName,
   restartNote,
   live,
   stalled,
-  tasks,
-  resourceGrants,
-  metering,
-  meteringMtd,
-  contextTokens,
 }: {
   readonly agent: Agent | undefined;
-  readonly agentId: string;
+  readonly squadId: string;
+  readonly squadName: string | undefined;
   readonly restartNote: string;
   readonly live: Task[];
   readonly stalled: Task[];
-  readonly tasks: Task[];
-  readonly resourceGrants: AgentPermission[];
-  readonly metering: MeteringState;
-  readonly meteringMtd: MeteringState;
-  readonly contextTokens: number | null;
 }) {
+  const browser = browserIndicator(agent?.browser);
+  const current = live[0] ?? stalled[0];
+  const currentRef = current ? formatTaskRef(current) || current.title || "a task" : "";
   return (
-    <>
-      <div className="section-head agent-title-row">
-        <div style={{ display: "flex", alignItems: "baseline", gap: "var(--space-3)", flexWrap: "wrap" }}>
-          <h1 className="page-title" style={{ margin: 0 }}>
-            {agent?.name ?? "Agent"}
-          </h1>
+    <div className="agent-header">
+      <span className="agent-header-avatar" aria-hidden="true">
+        {agent ? agentInitials(agent.name) : ""}
+      </span>
+      <div className="agent-header-id">
+        <div className="agent-header-title">
+          <h1>{agent?.name ?? "Agent"}</h1>
           {agent ? <StatusChip status={agentStatus(agent)} /> : null}
-          {/* S-304: the "Restart agent" button was removed — restart is
-              now a "/restart" slash command in the chat composer. */}
-          {restartNote ? <span className="field-hint">{restartNote}</span> : null}
         </div>
-        {/* S-178: the metric chips moved up into the title row, where
-            the Delete button used to sit. Delete itself moved to the
-            Configuration tab's Danger zone — beside the chat it read
-            like a message-delete. */}
-        <AgentMetricChips
-          live={live}
-          stalled={stalled}
-          tasks={tasks}
-          resourceGrants={resourceGrants}
-          metering={metering}
-          meteringMtd={meteringMtd}
-          agent={agent}
-          contextTokens={contextTokens}
-        />
+        <div className="agent-header-sub">
+          {agent?.role ? agent.role : "No role set"}
+          {squadName ? (
+            <>
+              {" · "}
+              <Link href={`/squads/${squadId}`}>{squadName}</Link>
+            </>
+          ) : null}
+        </div>
       </div>
-      <p style={{ color: "var(--ink-muted)", fontSize: "var(--text-sm)" }}>
-        {agent?.role ? agent.role : "no role set"} · <span className="mono">{agentId.slice(0, 12)}</span>
-      </p>
-    </>
+      <div className="agent-header-actions">
+        {/* S-304: restart is the "/restart" slash command; its outcome shows here. */}
+        {restartNote ? <span className="field-hint">{restartNote}</span> : null}
+        {browser ? (
+          <span className={`agent-pill agent-pill-browser is-${browser.state}`} title={browser.title} data-testid="browser-indicator">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
+            </svg>
+            {browser.label}
+            <span className="agent-pill-dot" aria-hidden="true" />
+          </span>
+        ) : null}
+        {current ? (
+          <Link
+            href={`/squads/${squadId}/tasks/${current.id}`}
+            className={live[0] ? "agent-pill" : "agent-pill is-attention"}
+            title={current.title}
+          >
+            {live[0] ? "Working on" : "Stalled on"} <strong>{currentRef}</strong>
+          </Link>
+        ) : null}
+      </div>
+    </div>
   );
 }
 
@@ -694,6 +697,8 @@ function AgentChatSection(props: {
   readonly messages: Message[];
   readonly chatNote: string;
   readonly llmLabel: string;
+  readonly contextTokens: number | null;
+  readonly contextWindow: number | null;
   readonly thinkingLevel: ThinkingLevel;
   readonly thinkingBusy: boolean;
   readonly onThinkingLevelChange: (level: ThinkingLevel) => Promise<void>;
@@ -709,7 +714,7 @@ function AgentChatSection(props: {
   readonly onSlashWake: () => void;
 }) {
   const {
-    agent, agentId, squadId, token, messages, chatNote, llmLabel,
+    agent, agentId, squadId, token, messages, chatNote, llmLabel, contextTokens, contextWindow,
     thinkingLevel, thinkingBusy, onThinkingLevelChange, onSent,
     taskThread, taskIndex, live, stalled, onOpenTaskThread, onCloseSidePanel,
     onSlashReset, onSlashRestart, onSlashWake,
@@ -717,13 +722,9 @@ function AgentChatSection(props: {
   const agentName = agent?.name ?? "agent";
   const agentDisplayName = agent?.name ?? "this agent";
   return (
-    <section className="agent-chat-section" style={{ marginTop: "var(--space-4)" }}>
-      <div className="section-head">
-        <h2>Talk to {agentDisplayName}</h2>
-        {/* S-304: the "Reset chat" button was removed — reset is
-            now a "/reset" slash command in the chat composer. */}
-      </div>
-      {chatNote ? <p className="field-hint">{chatNote}</p> : null}
+    <section className="agent-chat-section" aria-label={`Chat with ${agentDisplayName}`}>
+      {/* S-398: the header names the agent, so the old "Talk to" heading is gone. */}
+      {chatNote ? <p className="field-hint agent-chat-note">{chatNote}</p> : null}
       <ChatThread
         messages={messages}
         agentName={agentName}
@@ -732,6 +733,8 @@ function AgentChatSection(props: {
         squadId={squadId}
         token={token}
         llmLabel={llmLabel}
+        contextTokens={contextTokens}
+        contextWindow={contextWindow}
         thinkingLevel={thinkingLevel}
         thinkingBusy={thinkingBusy}
         onThinkingLevelChange={onThinkingLevelChange}
@@ -850,14 +853,13 @@ export default function AgentProfilePage() {
   const squadId = String(params?.id ?? "");
   const agentId = String(params?.agentId ?? "");
   const router = useRouter();
-  const { token } = useAuth();
+  const { token, user } = useAuth();
 
   const agents = useApi<Agent[]>(`/squads/${squadId}/agents`, 30000);
+  // S-398: the squad's name for the header subline (same list AppShell
+  // reads for the breadcrumbs; admins see every squad).
+  const squads = useApi<Squad[]>(user?.role === "platform_admin" ? "/squads?all=true" : "/squads", 60000);
   const board = useApi<BoardPayload>(`/squads/${squadId}/board`, 15000);
-  const metering = useApi<MeteringSummary>(`/agents/${agentId}/metering`, 30000);
-  // S-169 item 10: month-to-date spend — same endpoint, windowed by the
-  // viewer's local month start (CP gained ?since= for this).
-  const meteringMtd = useApi<MeteringSummary>(`/agents/${agentId}/metering?since=${monthStartISO()}`, 30000);
   const perms = useApi<AgentPermission[]>(`/agents/${agentId}/permissions`, 60000);
   const audit = useApi<AuditEntry[]>(`/squads/${squadId}/audit?limit=50`, 30000);
   const chat = useApi<Message[]>(`/agents/${agentId}/chat`, 10000);
@@ -920,16 +922,24 @@ export default function AgentProfilePage() {
   // grantable and the LLM tab supersedes them, so hide any surviving
   // ai_provider rows from the permissions surface (WP8 drops the type).
   const resourceGrants = (perms.data || []).filter((p) => p.resource_type !== "ai_provider");
-  // S-169 item 12: the context-window stat moved from under the chat box
-  // up into the compact chip row.
+  // S-398: context used by the last agent turn, shown in the composer
+  // against the bound model's window.
   const contextTokens = useMemo(() => chatContextTokens(chat.data || []), [chat.data]);
-  // S-178: human-readable name of the agent's bound LLM for the composer
-  // chip; falls back to the bare id when the model is no longer visible
-  // via /models/me (revoked/deprecated).
-  const llmLabel = useMemo(
-    () => describeLlmBinding(myModels.data ?? [], agent?.ai_model_id),
-    [agent?.ai_model_id, myModels.data],
+  // S-178/S-398: the bound model's name and window for the composer. Falls
+  // back to the agent payload's model name, never to a raw id.
+  // Platform admins often look at agents bound to models they were never
+  // granted; GET /ai-models/{id} (admin only) resolves those.
+  const boundModelHidden =
+    user?.role === "platform_admin" &&
+    !!agent?.ai_model_id &&
+    myModels.data != null &&
+    !myModels.data.some((m) => m.id === agent.ai_model_id);
+  const boundModel = useApi<AIModel>(boundModelHidden ? `/ai-models/${agent?.ai_model_id}` : "", 300000);
+  const modelInfo = useMemo(
+    () => agentModelInfo([...(myModels.data ?? []), ...(boundModel.data ? [boundModel.data] : [])], agent),
+    [agent, myModels.data, boundModel.data],
   );
+  const squadName = (squads.data ?? []).find((sq) => sq.id === squadId)?.name;
 
   // S3776: resetChat/restartAgent/identityAction now live at module scope
   // (runResetChat/runRestartAgent/runIdentityAction above).
@@ -947,22 +957,16 @@ export default function AgentProfilePage() {
   return (
     <AuthGate>
       <AppShell>
-        <AgentTitleRow
+        <AgentHeader
           agent={agent}
-          agentId={agentId}
+          squadId={squadId}
+          squadName={squadName}
           restartNote={restartNote}
           live={live}
           stalled={stalled}
-          tasks={tasks}
-          resourceGrants={resourceGrants}
-          metering={metering}
-          meteringMtd={meteringMtd}
-          contextTokens={contextTokens}
         />
 
         <AgentSectionTabs tab={tab} onSelect={setTab} />
-
-        {tab === "inbox" ? <AgentInboxPanel agentId={agentId} /> : null}
 
         {tab === "scheduled" ? <AgentScheduledJobsPanel agentId={agentId} /> : null}
         {tab === "memory" ? <AgentMemoryPanel agentId={agentId} /> : null}
@@ -977,7 +981,9 @@ export default function AgentProfilePage() {
             token={token}
             messages={chat.data || []}
             chatNote={chatNote}
-            llmLabel={llmLabel}
+            llmLabel={modelInfo.label}
+            contextTokens={contextTokens}
+            contextWindow={modelInfo.contextWindow}
             thinkingLevel={resolveThinkingLevel(agent?.thinking_level)}
             thinkingBusy={thinkingBusy}
             onThinkingLevelChange={saveThinkingLevel}
@@ -1032,8 +1038,6 @@ export default function AgentProfilePage() {
               setSavedTick((t) => t + 1);
               agents.refresh();
               perms.refresh();
-              metering.refresh();
-              meteringMtd.refresh();
             }}
           />
         ) : null}
@@ -1511,6 +1515,11 @@ function AgentConfigPane({
         onAction={onIdentityAction}
       />
 
+      {/* S-398: the S-174 delivery queue moved here from its own tab. */}
+      <Collapsible id="agent-message-queue" title="Message queue">
+        <AgentInboxPanel agentId={agent.id} />
+      </Collapsible>
+
       {/* S-120: collapsed by default, reusing the S-118 Collapsible with a
           session key distinct from the squad page's key. */}
       <Collapsible id="agent-recent-activity" title="Recent activity">
@@ -1633,6 +1642,70 @@ function ChatMessageRow({
   );
 }
 
+// S-398: the composer's context bar (2px, along its top edge) and label:
+// context used by the last agent turn against the model's window.
+function ContextMeter({ tokens, window }: { readonly tokens: number | null; readonly window: number | null }) {
+  const usage = contextUsage(tokens, window);
+  if (usage.ratio === null) return null;
+  return (
+    <div
+      className={`composer-context-bar is-${usage.level}`}
+      role="meter"
+      aria-label="Context used"
+      aria-valuemin={0}
+      aria-valuemax={window ?? 0}
+      aria-valuenow={tokens ?? 0}
+      title={usage.title}
+    >
+      <span style={{ width: `${(usage.ratio * 100).toFixed(1)}%` }} />
+    </div>
+  );
+}
+
+function ContextLabel({ tokens, window }: { readonly tokens: number | null; readonly window: number | null }) {
+  const usage = contextUsage(tokens, window);
+  if (!usage.label) return <span className="composer-context" aria-hidden="true" />;
+  return (
+    <span className={`composer-context mono is-${usage.level}`} title={usage.title} data-testid="composer-context">
+      {usage.label}
+    </span>
+  );
+}
+
+// S-398: thinking level as a three-way segmented control (was a select).
+function ThinkingControl({
+  level,
+  busy,
+  onChange,
+}: {
+  readonly level: ThinkingLevel;
+  readonly busy: boolean;
+  readonly onChange: (level: ThinkingLevel) => void;
+}) {
+  return (
+    <div className="composer-thinking" role="radiogroup" aria-label="Thinking level" title="How hard the agent thinks">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+        <path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2" />
+      </svg>
+      {THINKING_LEVELS.map((l) => (
+        <button
+          key={l}
+          type="button"
+          role="radio"
+          aria-checked={level === l}
+          disabled={busy}
+          className={level === l ? "active" : ""}
+          onClick={() => {
+            if (level !== l) onChange(l);
+          }}
+        >
+          {thinkingLevelLabel(l)}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function ChatThread({
   messages,
   agentName,
@@ -1641,6 +1714,8 @@ function ChatThread({
   squadId,
   token,
   llmLabel,
+  contextTokens = null,
+  contextWindow = null,
   thinkingLevel,
   thinkingBusy,
   onThinkingLevelChange,
@@ -1661,6 +1736,10 @@ function ChatThread({
   readonly token: string;
   // S-178: model info + thinking level surfaced at the composer.
   readonly llmLabel: string;
+  // S-398: context used by the last agent turn and the model's window,
+  // drawn as the thin bar on top of the composer.
+  readonly contextTokens?: number | null;
+  readonly contextWindow?: number | null;
   readonly thinkingLevel: ThinkingLevel;
   readonly thinkingBusy: boolean;
   readonly onThinkingLevelChange: (level: ThinkingLevel) => Promise<void>;
@@ -1900,7 +1979,7 @@ function ChatThread({
       </div>
       {error ? <div className="notice error" style={{ margin: "var(--space-2) var(--space-3) 0" }}>{error}</div> : null}
       <form
-        className="chat-composer"
+        className="chat-composer composer-box"
         onSubmit={(e) => {
           e.preventDefault();
           send();
@@ -1926,6 +2005,7 @@ function ChatThread({
             <div className="slash-suggest-hint">Tab completes · Enter runs · ↑↓ navigate · Esc dismisses</div>
           </div>
         ) : null}
+        <ContextMeter tokens={contextTokens} window={contextWindow} />
         <textarea
           ref={textareaRef}
           value={draft}
@@ -2000,96 +2080,90 @@ function ChatThread({
             e.target.value = "";
           }}
         />
-        <button
-          type="button"
-          className="chat-attach-btn"
-          disabled={uploadBusy || generating || pendingAttachments.length >= MAX_MESSAGE_ATTACHMENTS}
-          onClick={() => fileInputRef.current?.click()}
-          aria-label="Attach image"
-          title={uploadBusy ? "Uploading…" : "Attach image (or paste)"}
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M10.5 4.5L5 10a2.1 2.1 0 003 3l5.6-5.6a3.6 3.6 0 10-5.1-5.1L2.8 8a5.1 5.1 0 007.2 7.2l4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
-        {generating ? (
-          /* S-175: while a turn is in flight the send button becomes a
-             STOP button — cancels the active chat turn server-side. */
+        {/* S-194: staged attachments shown as removable chips until sent. */}
+        {pendingAttachments.length > 0 ? (
+          <div className="composer-attachments">
+            {pendingAttachments.map((att) => (
+              <span key={att.id} className="attachment-chip">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={att.url} alt={att.filename} />
+                <span className="attachment-chip-name">{att.filename}</span>
+                <button
+                  type="button"
+                  className="attachment-chip-remove"
+                  aria-label={`Remove ${att.filename}`}
+                  onClick={() => setPendingAttachments((prev) => withoutAttachment(prev, att.id))}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : null}
+        {/* S-398: one toolbar: attach, the model, the thinking level
+            (S-178, saved at once via PATCH /agents/{id}), context, send. */}
+        <div className="composer-toolbar">
           <button
             type="button"
-            className="chat-send stop"
-            disabled={cancelBusy}
-            onClick={() => {
-              void cancelTurn();
+            className="chat-attach-btn"
+            disabled={uploadBusy || generating || pendingAttachments.length >= MAX_MESSAGE_ATTACHMENTS}
+            onClick={() => fileInputRef.current?.click()}
+            aria-label="Attach image"
+            title={uploadBusy ? "Uploading…" : "Attach image (or paste)"}
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M10.5 4.5L5 10a2.1 2.1 0 003 3l5.6-5.6a3.6 3.6 0 10-5.1-5.1L2.8 8a5.1 5.1 0 007.2 7.2l4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+          <span className="composer-model" title="The model this agent uses. Change it in Settings.">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+              <rect x="5" y="5" width="14" height="14" rx="2" />
+              <path d="M9 1v4M15 1v4M9 19v4M15 19v4M1 9h4M1 15h4M19 9h4M19 15h4" />
+            </svg>
+            <span className="composer-model-name">{llmLabel}</span>
+          </span>
+          <ThinkingControl
+            level={thinkingLevel}
+            busy={thinkingBusy}
+            onChange={(level) => {
+              onThinkingLevelChange(level).catch(() => setError("could not save thinking level"));
             }}
-            aria-label="Stop agent turn"
-            title="Stop — cancel this turn"
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor" />
-            </svg>
-          </button>
-        ) : (
-          <button
-            type="submit"
-            className="chat-send"
-            disabled={busy || (draft.trim() === "" && pendingAttachments.length === 0)}
-            aria-label="Send message"
-            title="Send"
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M2 14L14 2M14 2H5M14 2V11" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
-        )}
-      </form>
-      {/* S-194: staged attachments shown as removable chips until sent. */}
-      {pendingAttachments.length > 0 ? (
-        <div className="composer-attachments">
-          {pendingAttachments.map((att) => (
-            <span key={att.id} className="attachment-chip">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={att.url} alt={att.filename} />
-              <span className="attachment-chip-name">{att.filename}</span>
-              <button
-                type="button"
-                className="attachment-chip-remove"
-                aria-label={`Remove ${att.filename}`}
-                onClick={() => setPendingAttachments((prev) => withoutAttachment(prev, att.id))}
-              >
-                ×
-              </button>
-            </span>
-          ))}
+          />
+          <ContextLabel tokens={contextTokens} window={contextWindow} />
+          {generating ? (
+            /* S-175: while a turn is in flight the send button becomes a
+               STOP button — cancels the active chat turn server-side. */
+            <button
+              type="button"
+              className="chat-send stop"
+              disabled={cancelBusy}
+              onClick={() => {
+                void cancelTurn();
+              }}
+              aria-label="Stop agent turn"
+              title="Stop — cancel this turn"
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor" />
+              </svg>
+              Stop
+            </button>
+          ) : (
+            <button
+              type="submit"
+              className="chat-send"
+              disabled={busy || (draft.trim() === "" && pendingAttachments.length === 0)}
+              aria-label="Send message"
+              title="Send"
+            >
+              Send
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <path d="M5 12h14M13 6l6 6-6 6" />
+              </svg>
+            </button>
+          )}
         </div>
-      ) : null}
-      {/* S-178: which LLM this agent talks through, and the per-agent
-          thinking level (defaults to the median, Medium). Saved
-          immediately via PATCH /agents/{id}. */}
-      <div className="composer-meta">
-        <span className="composer-model" title="LLM this agent uses">
-          🧠 {llmLabel}
-        </span>
-        <label className="composer-thinking">
-          <span>Thinking</span>
-          <select
-            value={thinkingLevel}
-            disabled={thinkingBusy}
-            aria-label="Thinking level"
-            onChange={(e) => {
-              onThinkingLevelChange(e.target.value as ThinkingLevel).catch(
-                () => setError("could not save thinking level"),
-              );
-            }}
-          >
-            {THINKING_LEVELS.map((l) => (
-              <option key={l} value={l}>
-                {thinkingLevelLabel(l)}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
+      </form>
       <div className="chat-hint">Enter to send · Shift+Enter for a new line</div>
     </div>
     {openSubagent ? (
@@ -2596,84 +2670,6 @@ function GrantModal({
 }
 
 // S-189/S4323: shared shape for the two metering fetch states.
-type MeteringState = { loading: boolean; error: string | null; data: MeteringSummary | null };
-
-// S-189/S3776: title-row metric chips and the section tab bar extracted
-// from AgentProfilePage; render output identical to the inline JSX.
-// S-375 (docs/browser-per-agent.md §6): the agent's dedicated browser pod.
-// Hidden when the agent has no browser or the platform does not report
-// per-agent browsers.
-function AgentBrowserMetricChip({ agent }: { readonly agent: Agent | undefined }) {
-  const chip = browserChip(agent?.browser);
-  if (!chip) return null;
-  return (
-    <span className="metric-chip" data-testid="browser-metric-chip">
-      <span className="metric-chip-label">Browser</span>
-      <span className="metric-chip-value">
-        <BrowserStateChip browser={agent?.browser} />
-      </span>
-      <span className="metric-chip-sub">{chip.detail}</span>
-    </span>
-  );
-}
-
-function AgentMetricChips({
-  live,
-  stalled,
-  tasks,
-  resourceGrants,
-  metering,
-  meteringMtd,
-  agent,
-  contextTokens,
-}: {
-  readonly live: Task[];
-  readonly stalled: Task[];
-  readonly tasks: Task[];
-  readonly resourceGrants: AgentPermission[];
-  readonly metering: MeteringState;
-  readonly meteringMtd: MeteringState;
-  readonly agent: Agent | undefined;
-  readonly contextTokens: number | null;
-}) {
-  return (
-    <div className="metric-chips agent-title-metrics">
-      <span className={stalled.length > 0 ? "metric-chip attention" : "metric-chip"}>
-        <span className="metric-chip-label">Current lease</span>
-        <span className="metric-chip-value">{live.length > 0 ? "1 task" : "none"}</span>
-        <span className="metric-chip-sub">{leaseSub(live, stalled)}</span>
-      </span>
-      <span className="metric-chip">
-        <span className="metric-chip-label">MTD spend</span>
-        <span className="metric-chip-value">{meteringMtd.loading ? "…" : formatCost(meteringMtd.data)}</span>
-        <span className="metric-chip-sub">
-          {meteringMtd.error ? "owner and platform admins only" : `lifetime ${formatCost(metering.data)}`}
-        </span>
-      </span>
-      <span className="metric-chip">
-        <span className="metric-chip-label">Tasks</span>
-        <span className="metric-chip-value">{tasks.length}</span>
-        <span className="metric-chip-sub">{live.length} running now</span>
-      </span>
-      <span className="metric-chip">
-        <span className="metric-chip-label">Grants</span>
-        <span className="metric-chip-value">{resourceGrants.length}</span>
-        <span className="metric-chip-sub">{resourceGrants.length === 0 ? "none" : "resource grants"}</span>
-      </span>
-      <span className="metric-chip">
-        <span className="metric-chip-label">Workspace</span>
-        <span className="metric-chip-value">{storageDisplay(agent?.storage_enabled, agent?.storage_size)}</span>
-        <span className="metric-chip-sub">{agent?.storage_enabled ? "durable" : "ephemeral"}</span>
-      </span>
-      <AgentBrowserMetricChip agent={agent} />
-      <span className="metric-chip">
-        <span className="metric-chip-label">Context</span>
-        <span className="metric-chip-value">{contextTokens === null ? "—" : formatContextTokens(contextTokens)}</span>
-        <span className="metric-chip-sub">tokens · last agent turn</span>
-      </span>
-    </div>
-  );
-}
 
 function AgentSectionTabs({
   tab,
@@ -2683,55 +2679,18 @@ function AgentSectionTabs({
   readonly onSelect: (tab: AgentTab) => void;
 }) {
   return (
-    <nav className="squad-tabs agent-tabs" aria-label="Agent sections" style={{ marginTop: "var(--space-4)" }}>
-      <button
-        type="button"
-        className={tab === "chat" ? "squad-tab active" : "squad-tab"}
-        aria-current={tab === "chat" ? "page" : undefined}
-        onClick={() => onSelect("chat")}
-      >
-        Chat
-      </button>
-      <button
-        type="button"
-        className={tab === "config" ? "squad-tab active" : "squad-tab"}
-        aria-current={tab === "config" ? "page" : undefined}
-        onClick={() => onSelect("config")}
-      >
-        Settings
-      </button>
-      <button
-        type="button"
-        className={tab === "inbox" ? "squad-tab active" : "squad-tab"}
-        aria-current={tab === "inbox" ? "page" : undefined}
-        onClick={() => onSelect("inbox")}
-      >
-        Message queue
-      </button>
-      <button
-        type="button"
-        className={tab === "scheduled" ? "squad-tab active" : "squad-tab"}
-        aria-current={tab === "scheduled" ? "page" : undefined}
-        onClick={() => onSelect("scheduled")}
-      >
-        Scheduled
-      </button>
-      <button
-        type="button"
-        className={tab === "workspace" ? "squad-tab active" : "squad-tab"}
-        aria-current={tab === "workspace" ? "page" : undefined}
-        onClick={() => onSelect("workspace")}
-      >
-        Workspace
-      </button>
-      <button
-        type="button"
-        className={tab === "memory" ? "squad-tab active" : "squad-tab"}
-        aria-current={tab === "memory" ? "page" : undefined}
-        onClick={() => onSelect("memory")}
-      >
-        Memory
-      </button>
+    <nav className="squad-tabs agent-tabs" aria-label="Agent sections">
+      {AGENT_TABS.map((t) => (
+        <button
+          key={t.id}
+          type="button"
+          className={tab === t.id ? "squad-tab active" : "squad-tab"}
+          aria-current={tab === t.id ? "page" : undefined}
+          onClick={() => onSelect(t.id)}
+        >
+          {t.label}
+        </button>
+      ))}
     </nav>
   );
 }

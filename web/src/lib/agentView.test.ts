@@ -1,0 +1,71 @@
+import { describe, expect, it } from "vitest";
+import type { AIModel } from "./aimodels";
+import { agentModelInfo, browserIndicator, contextUsage, formatTokensShort } from "./agentView";
+
+describe("formatTokensShort", () => {
+  it("abbreviates thousands and millions, dropping a trailing .0", () => {
+    expect(formatTokensShort(950)).toBe("950");
+    expect(formatTokensShort(42_100)).toBe("42.1k");
+    expect(formatTokensShort(200_000)).toBe("200k");
+    expect(formatTokensShort(1_250_000)).toBe("1.3M");
+    expect(formatTokensShort(1_000_000)).toBe("1M");
+  });
+});
+
+describe("contextUsage", () => {
+  it("measures the last turn against the window", () => {
+    expect(contextUsage(42_100, 200_000)).toMatchObject({ label: "42.1k / 200k", level: "ok" });
+    expect(contextUsage(42_100, 200_000).ratio).toBeCloseTo(0.2105);
+    expect(contextUsage(160_000, 200_000).level).toBe("warn");
+    expect(contextUsage(190_000, 200_000).level).toBe("high");
+    expect(contextUsage(250_000, 200_000).ratio).toBe(1);
+    expect(contextUsage(150_000, 200_000).title).toBe("150,000 of 200,000 tokens (75%) used by the last agent turn");
+  });
+
+  it("shows the count alone when the window is unknown", () => {
+    expect(contextUsage(1234, null)).toMatchObject({ label: "1.2k", ratio: null, level: "ok" });
+    expect(contextUsage(1234, 0).ratio).toBeNull();
+  });
+
+  it("shows an empty bar before the first agent turn", () => {
+    expect(contextUsage(null, 8192)).toMatchObject({ label: "", ratio: 0 });
+    expect(contextUsage(null, undefined)).toMatchObject({ label: "", ratio: null, title: "No agent turn yet" });
+  });
+});
+
+describe("agentModelInfo", () => {
+  const models = [
+    { id: "m1", display_name: "Claude Opus 5.5", model_name: "claude-opus-5-5", context_window: 200000 },
+    { id: "m2", display_name: "", model_name: "tiny", context_window: 0 },
+  ] as unknown as AIModel[];
+
+  it("uses the visible model's name and window", () => {
+    expect(agentModelInfo(models, { ai_model_id: "m1" })).toEqual({ label: "Claude Opus 5.5", contextWindow: 200000 });
+    expect(agentModelInfo(models, { ai_model_id: "m2" })).toEqual({ label: "tiny", contextWindow: null });
+  });
+
+  it("falls back to the agent's model name, then to plain words, never the id", () => {
+    expect(agentModelInfo(models, { ai_model_id: "gone", model: "GPT-6.1" })).toEqual({ label: "GPT-6.1", contextWindow: null });
+    expect(agentModelInfo(null, { ai_model_id: "gone" }).label).toBe("Model unavailable");
+    expect(agentModelInfo(models, {}).label).toBe("No model set");
+    expect(agentModelInfo(models, undefined).label).toBe("No model set");
+  });
+});
+
+describe("browserIndicator", () => {
+  it("labels each state and carries the failure reason", () => {
+    expect(browserIndicator({ state: "online" })).toEqual({
+      state: "online",
+      label: "Browser online",
+      title: "dedicated browser pod ready",
+    });
+    expect(browserIndicator({ state: "error", reason: "image" })?.title).toBe("browser image cannot be pulled");
+    expect(browserIndicator({ state: "starting" })?.label).toBe("Browser starting");
+  });
+
+  it("hides when there is no browser", () => {
+    expect(browserIndicator(undefined)).toBeNull();
+    expect(browserIndicator(null)).toBeNull();
+    expect(browserIndicator({ state: "none" })).toBeNull();
+  });
+});
