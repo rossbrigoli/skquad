@@ -86,7 +86,9 @@ func main() {
 		Enabled:      enabled,
 		Drivers:      buildDrivers(cfg, auditSink, confirmClient, credsClient),
 		StreamDrivers: map[string]drivers.StreamingDriver{
-			"git": gitdriver.New(credsClient),
+			// ADR-0025: the git driver holds pushes to push_refs_confirm
+			// refs for owner approval through the confirmation client.
+			"git": gitdriver.NewWithConfirmation(credsClient, confirmClient),
 		},
 		InternalToken: cfg.InternalToken,
 		Confirmation:  confirmClient,

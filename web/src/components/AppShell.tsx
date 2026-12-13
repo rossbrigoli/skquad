@@ -17,6 +17,7 @@ import { formatTaskRef } from "../lib/taskRef";
 import { buildInfo, versionLabel } from "../lib/buildInfo";
 import { SquadTabs } from "./SquadTabs";
 import { navItemActive, squadIdFromPath } from "../lib/menu";
+import { orText } from "../lib/format";
 
 // S-397 (UI v3): a flat menu. Squads and Agents no longer expand into
 // child items; they open the Squads cards and the Agents directory.
@@ -175,7 +176,7 @@ export function AppShell({ children }: { readonly children: ReactNode }) {
   // human names from data AppShell already loads; task pages fall back to
   // a generic "Task" label (task data lives deeper in the page).
   const squadHint = findNameById(squads.data, squadContextId);
-  const squadMission = (squads.data ?? []).find((x) => x.id === squadContextId)?.mission || undefined;
+  const squadMission = orText((squads.data ?? []).find((x) => x.id === squadContextId)?.mission, undefined);
   const agentHint = findNameById(squadAgents.data, agentId);
   // S-184: on task detail routes, load the task so the crumb can show the
   // short "T-<n>" ref instead of the old 404-ing "Tasks" segment.

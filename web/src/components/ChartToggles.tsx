@@ -20,7 +20,7 @@ export function SegmentedToggle<T extends string>({
   readonly onChange: (value: T) => void;
 }) {
   return (
-    <div className="segmented segmented-sm" role="group" aria-label={label}>
+    <fieldset className="segmented segmented-sm" aria-label={label}>
       {options.map((o) => (
         <button
           key={o.id}
@@ -32,7 +32,7 @@ export function SegmentedToggle<T extends string>({
           {o.label}
         </button>
       ))}
-    </div>
+    </fieldset>
   );
 }
 

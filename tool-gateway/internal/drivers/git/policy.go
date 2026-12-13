@@ -10,7 +10,8 @@ package git
 // GitCeilingKeys):
 //
 //	config:    {base_url: str}
-//	ceiling:   {repos_allow: [glob], allow_push: bool, push_refs_allow: [glob], rate_per_min: int}
+//	ceiling:   {repos_allow: [glob], allow_push: bool, push_refs_allow: [glob],
+//	            push_refs_confirm: [glob], rate_per_min: int}
 //	constraints: same shape as the ceiling (grant narrowing only)
 
 import (
@@ -34,7 +35,11 @@ type gitPolicyShape struct {
 	ReposAllow    *[]string `json:"repos_allow"`
 	AllowPush     *bool     `json:"allow_push"`
 	PushRefsAllow *[]string `json:"push_refs_allow"`
-	RatePerMin    int       `json:"rate_per_min"`
+	// PushRefsConfirm stays raw so a malformed value gates pushes
+	// (match-all) instead of failing the whole policy, which would also
+	// break fetches (ADR-0025 D1).
+	PushRefsConfirm json.RawMessage `json:"push_refs_confirm"`
+	RatePerMin      int             `json:"rate_per_min"`
 }
 
 // Policy is the effective git policy: config ∧ ceiling ∧ constraints.
@@ -50,7 +55,11 @@ type Policy struct {
 	// command's ref must match one glob. Globs use the same semantics
 	// as ReposAllow (exact, "*" within a segment, trailing "**").
 	PushRefsAllow []string
-	RatePerMin    int // 0 = unlimited
+	// PushRefsConfirm lists ref globs whose pushes need owner approval
+	// (ADR-0025). Sticky union of ceiling and grant: a grant adds
+	// patterns, never drops the ceiling's. nil = no gate.
+	PushRefsConfirm []string
+	RatePerMin      int // 0 = unlimited
 }
 
 func parseObject(raw json.RawMessage, out any) error {
@@ -105,6 +114,10 @@ func EffectivePolicy(configRaw, ceilingRaw, constraintsRaw json.RawMessage) (*Po
 	// denies every ref (push capability present but unusable — an
 	// explicit operator choice, never an accident of omission).
 	p.PushRefsAllow = grantListOr(con.PushRefsAllow, ce.PushRefsAllow)
+
+	// Push ref confirmation (ADR-0025 D1): ceiling ∪ constraints, unlike
+	// push_refs_allow where the grant's list wins.
+	p.PushRefsConfirm = unionConfirm(ce.PushRefsConfirm, con.PushRefsConfirm)
 
 	// Rate: tightest (min) across layers that set one.
 	p.RatePerMin = drivers.Tightest(0, ce.RatePerMin, con.RatePerMin)
