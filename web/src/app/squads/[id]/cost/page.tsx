@@ -29,7 +29,7 @@ export default function SquadCostPage() {
         )}
         <p className="field-hint">
           Per-agent spend, the daily breakdown and budgets are in{" "}
-          <Link href="/costs">Cost Management</Link>.
+          <Link href="/costs">Cost management</Link>.
         </p>
       </AppShell>
     </AuthGate>

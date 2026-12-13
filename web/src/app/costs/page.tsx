@@ -304,7 +304,7 @@ export default function CostsPage() {
   return (
     <AuthGate>
       <AppShell>
-        <h1 className="page-title">Cost Management</h1>
+        <h1 className="page-title">Cost management</h1>
         {error ? <div className="notice error">{error}</div> : null}
         <div className="tabs">
           <TabButton active={activeTab === "cost"} label="Cost" onClick={() => setTab("cost")} />

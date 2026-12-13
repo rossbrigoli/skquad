@@ -2600,4 +2600,6 @@
   - `components/SettingsLayout.tsx`: the settings index, sections, unit input and save bar, shared by the agent and squad Settings pages.
   - Squad Settings rebuilt on it: Board policy (caps as "per day" unit inputs, two switch rows in place of the oversized checkboxes), Leader capabilities (a table of switches), Access grants, Squad context, Danger zone; the board policy save bar counts changes and has Discard.
   - Squad Cost drops the stale "lands in UIv2-6" note and links to Cost Management.
-- **Next:** the remaining boards (Dashboard, Agents, Squads, Costs, Budget, Audit, Settings AI, Resources, Sidebar) against the live pages.
+- **Sidebar (third commit):** sentence-case labels ("Cost management", "Audit & metering", in breadcrumbs and page titles too); the version on the wordmark's line; the user footer shows initials, name and role ("Platform admin", not "platform_admin"); About moved into the user menu, since the board's rail ends at Settings.
+- **Other boards:** Dashboard, Agents, Squads, Costs, Budget, Audit, Settings AI and Resources already match their boards on this branch (S-397 to S-402); what Ross saw live is web 0.1.505, from before that work.
+- **Next:** live check in both themes once the stack is deployed.
