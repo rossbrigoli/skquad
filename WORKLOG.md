@@ -2806,3 +2806,22 @@ D
 - **Result:** all pass. `npm run lint` fails on main and on this branch alike ("typescript-eslint does not support TS 7.0"); CI does not run lint.
 - **Same session:** merged Dependabot #377 (alpine 3.25, control-plane), #477 (control-plane Go group, replaces #378) and #379 (agent-runtime litellm 1.112.3) with CI green on current main. #380 (llm-gateway litellm 1.112.3) fails the gateway smoke test; it moves to S-424.
 - **Next:** close #394 after merge; web image at the next deploy.
+
+## 2026-12-14 10:09 ACDT — S-417 PR 1: in-pod tool-call events, control plane and chart (Claude Code)
+
+- **ADR-0024 PR 1:** migration `0078_task_tool_events.sql` (the table, plus three columns and a partial index on `task_executions`).
+- **Routes:**
+  - Agent ingest `POST /api/v1/agents/me/tasks/{taskID}/tool-events`: execution, agent, task and fence checks under `FOR KEY SHARE`. Per-event validation and normalisation, so no batch can 503 on a bad event. Inserts are seq-ordered, so overlapping batches cannot deadlock. Returns stored, duplicates and `exec_mode`.
+  - Owner/admin read `GET /api/v1/squads/{squadID}/tasks/{taskID}/tool-events`.
+- **Gap check:** a reaper step that runs every tick, even when the reap fails. It uses one `FOR UPDATE SKIP LOCKED` transaction per ended execution after 2 minutes, classifies it as complete, gap or not_reported, and writes one `task.tool_events_gap` audit row per gap.
+- **Chart:** `apiServer.toolEvents.enabled` and `execFailClosed` (both default `true`). The render fails on non-booleans and `false` stays `false`. New `scripts/check_tool_events_template.sh`, wired into CI. An old CP image ignores the env.
+- **Redaction:** the CP is authoritative.
+  - Known credential shapes are checked across separators, invisible and look-alike characters and `%XX`.
+  - 32+ digit-and-letter runs are caught within a segment or across fragment-like `/` chains.
+  - Measured on about 73k real paths: none lose a directory.
+- **Review:** three adversarial rounds plus a rule round, about 30 findings, all fixed or decided. Decided: exec is refused past the 20,000-seq cap; `exit_code` keeps its sign.
+- **Commands:**
+  - control-plane `go vet` and `go test ./...` pass, also against a throwaway pgvector:pg16 (store parity, locking, migration on existing rows).
+  - `helm lint` and all 7 chart check scripts pass.
+  - The internal-names gate and docs freshness pass.
+- **Nothing sends events yet:** the runtime (PR 2) is next. Until then every execution reads `not_reported`.
