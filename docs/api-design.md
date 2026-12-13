@@ -387,7 +387,7 @@ Each entry is the plain entry plus:
 
 `decision` follows the web's `deriveDecision` precedence (metadata `gate`, then confirmation actions and `credentials.access` outcome, then a stable `reason` code, then `*.denied` / `access.denied` actions), except that a plain change has no decision instead of `allow`.
 
-There is no timestamp-only index on `audit_log` yet. The time window and the `squad_id` / `agent_id` indexes keep typical queries bounded; a `(timestamp, id)` index is a follow-up if the log grows.
+Migration `0077` adds `idx_audit_time_id` on `audit_log ("timestamp" DESC, id DESC)`, so the window, the order and the cursor are index scans when no other filter applies.
 
 ---
 

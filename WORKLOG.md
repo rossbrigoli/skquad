@@ -2536,5 +2536,7 @@
 - **Local check:** `next dev` against the k3s test cluster, dark and light.
   - The cluster CP predates S-402: live data showed the browser-side fallback.
   - The paged view was checked with a sample from the cluster, enriched with names by Playwright.
-- **Not done:** no `(timestamp, id)` index on `audit_log`. Adding one in a transactional migration would lock a busy table, so it is left as a follow-up.
+- **Index:** migration `0077_audit_timestamp_index.sql` adds `idx_audit_time_id` on `("timestamp" DESC, id DESC)`.
+  - Groot measured the test cluster's `audit_log` (read-only) at 7,979 rows / 4.6 MB, growing 100-600 rows a day, so a plain `CREATE INDEX` inside the runner's transaction blocks inserts for well under a second.
+  - EXPLAIN on a 200k-row copy shows index-only scans for both the first page and the cursor page.
 - **Next:** S-403 About logo.
