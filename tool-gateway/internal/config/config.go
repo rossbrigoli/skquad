@@ -21,18 +21,16 @@ type Config struct {
 	// HTTP
 	Addr string // SKQUAD_TOOL_GATEWAY_ADDR, default ":8080"
 
-	// Control plane
-	CPBaseURL string // SKQUAD_CP_BASE_URL, default http://skquad-api-server.skquad-system.svc.cluster.local (the api-server Service listens on 80; S-372)
-	// CPInternalURL / CPTokenFile (S-359, ADR-0021 release N): the CP's
-	// internal listener (e.g. http://skquad-api-server-internal.<ns>.svc.
-	// cluster.local:8081) and the projected ServiceAccount token file the
-	// gateway presents there as Authorization: Bearer (re-read on every
-	// call). Set BOTH to switch every /internal/v1 call to workload
-	// identity; the shared internal token is then not sent to the CP.
-	// Set NEITHER for the legacy path (CPBaseURL + shared token). One
-	// without the other fails startup.
-	CPInternalURL string // SKQUAD_CP_INTERNAL_URL
-	CPTokenFile   string // SKQUAD_CP_TOKEN_FILE
+	// Control plane (S-359, ADR-0021). CPInternalURL is the CP's internal
+	// listener (e.g. http://skquad-api-server-internal.<ns>.svc.cluster.
+	// local:8081) and CPTokenFile the projected ServiceAccount token file
+	// the gateway presents there as Authorization: Bearer (re-read on
+	// every call). Both are REQUIRED: every /internal/v1 call goes there
+	// with that token, and the shared internal token is never sent to the
+	// CP. Release N+1 removed the legacy path (SKQUAD_CP_BASE_URL + shared
+	// token); a leftover SKQUAD_CP_BASE_URL is ignored.
+	CPInternalURL string // SKQUAD_CP_INTERNAL_URL, required
+	CPTokenFile   string // SKQUAD_CP_TOKEN_FILE, required
 	// ProbeAgent is the agent id used by the background reachability probe
 	// against the CP policy API (SKQUAD_TOOL_GATEWAY_PROBE_AGENT). Any HTTP
 	// response (even 401/404) counts as "CP reachable", except the CP's
@@ -71,17 +69,13 @@ type Config struct {
 	// sink can be added behind the audit.Emitter interface later.
 	AuditSink string // SKQUAD_TOOL_GATEWAY_AUDIT_SINK, default "stdout"
 
-	// InternalToken is the gateway<->CP shared internal token, used in
-	// both directions between exactly these two components:
-	//   - CP → gateway: required on the gateway's internal endpoints (the
-	//     TG-5 slice B1 MCP enumerate endpoint), presented via
-	//     X-Skquad-Internal-Token or Authorization: Bearer; constant-time
-	//     compared. Empty disables those endpoints fail-closed (503).
-	//   - gateway → CP (S-359): sent as X-Skquad-Internal-Token on every
-	//     call to the CP's /internal/v1 API (internal/cpclient). Empty
-	//     sends no header and logs a startup warning; the CP refuses the
-	//     calls once it enforces the token.
-	// Interim until ADR-0021 PR-2 (projected SA token + TokenReview).
+	// InternalToken is the gateway<->CP shared internal token. It
+	// authenticates ONE direction only, CP → gateway: it is required on
+	// the gateway's internal endpoints (the TG-5 slice B1 MCP enumerate
+	// endpoint), presented via X-Skquad-Internal-Token or Authorization:
+	// Bearer and constant-time compared. Empty disables those endpoints
+	// fail-closed (503). The gateway never sends it to the CP (S-359
+	// release N+1; see CPInternalURL).
 	InternalToken string // SKQUAD_GATEWAY_INTERNAL_TOKEN
 
 	// BrowserInternalToken is the gateway's internal token presented TO
@@ -118,8 +112,8 @@ type BrowserPerAgent struct {
 // Load reads configuration from the process environment.
 //
 // Parsing is strict (S-366, S-369): a boolean or duration that is set but
-// cannot be parsed, a non-positive duration, or a malformed CP base URL
-// fails startup with every problem listed, instead of silently falling
+// cannot be parsed, a non-positive duration, or a missing or malformed CP
+// internal URL or token file fails startup with every problem listed, instead of silently falling
 // back to a default. An empty or whitespace-only value means "unset" and
 // takes the default.
 func Load() (*Config, error) {
@@ -147,7 +141,6 @@ func Load() (*Config, error) {
 	}
 	cfg := &Config{
 		Addr:                  envString("SKQUAD_TOOL_GATEWAY_ADDR", ":8080"),
-		CPBaseURL:             strings.TrimRight(envString("SKQUAD_CP_BASE_URL", "http://skquad-api-server.skquad-system.svc.cluster.local"), "/"),
 		CPInternalURL:         strings.TrimRight(envString("SKQUAD_CP_INTERNAL_URL", ""), "/"),
 		CPTokenFile:           envString("SKQUAD_CP_TOKEN_FILE", ""),
 		ProbeAgent:            envString("SKQUAD_TOOL_GATEWAY_PROBE_AGENT", "probe"),
@@ -176,9 +169,6 @@ func Load() (*Config, error) {
 			PreviousKey: []byte(os.Getenv("SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS")),
 		}
 	}
-	if err := validateBaseURL("SKQUAD_CP_BASE_URL", cfg.CPBaseURL); err != nil {
-		errs = append(errs, err)
-	}
 	errs = append(errs, validateCPWorkloadIdentity(cfg.CPInternalURL, cfg.CPTokenFile)...)
 	switch cfg.BoundaryVerifier {
 	case "probe", "static", "none":
@@ -197,10 +187,9 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
-// validateBaseURL requires an absolute http(s) URL with a host. The
-// default CP URL is never empty, so this is what makes a bad
-// SKQUAD_CP_BASE_URL fail startup instead of failing every policy call
-// later (S-369).
+// validateBaseURL requires an absolute http(s) URL with a host, so a bad
+// CP URL fails startup instead of failing every policy call later
+// (S-369).
 func validateBaseURL(key, raw string) error {
 	if raw == "" {
 		return fmt.Errorf("%s is required", key)
@@ -212,17 +201,29 @@ func validateBaseURL(key, raw string) error {
 	return nil
 }
 
-// validateCPWorkloadIdentity enforces "both or neither" for the
-// internal CP URL and the projected token file, and fails startup when
-// the token file is set but unreadable or empty (it is mounted before
-// the container starts, so this is a misconfiguration, not a race).
-// Errors never contain the token.
+// cpIdentityHint explains the two required CP settings in startup errors.
+const cpIdentityHint = "the gateway calls the control plane's internal listener with its projected ServiceAccount token " +
+	"(ADR-0021; the legacy SKQUAD_CP_BASE_URL + shared-token path was removed in release N+1). " +
+	"The skquad chart renders both; set them when running the gateway outside it"
+
+// validateCPWorkloadIdentity requires the internal CP URL and the
+// projected token file, and fails startup when the token file is
+// unreadable or empty (it is mounted before the container starts, so
+// this is a misconfiguration, not a race). Errors never contain the
+// token.
 func validateCPWorkloadIdentity(internalURL, tokenFile string) []error {
-	switch {
-	case internalURL == "" && tokenFile == "":
-		return nil
-	case internalURL == "" || tokenFile == "":
-		return []error{fmt.Errorf("SKQUAD_CP_INTERNAL_URL and SKQUAD_CP_TOKEN_FILE must be set together (workload identity to the CP's internal listener) or both left unset (legacy path)")}
+	var missing []string
+	if internalURL == "" {
+		missing = append(missing, "SKQUAD_CP_INTERNAL_URL")
+	}
+	if tokenFile == "" {
+		missing = append(missing, "SKQUAD_CP_TOKEN_FILE")
+	}
+	switch len(missing) {
+	case 1:
+		return []error{fmt.Errorf("%s is required: %s", missing[0], cpIdentityHint)}
+	case 2:
+		return []error{fmt.Errorf("%s and %s are required: %s", missing[0], missing[1], cpIdentityHint)}
 	}
 	var errs []error
 	if err := validateBaseURL("SKQUAD_CP_INTERNAL_URL", internalURL); err != nil {

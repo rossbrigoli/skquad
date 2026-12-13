@@ -1,26 +1,24 @@
-// S-359 (ADR-0021 release N): the control plane's three listeners.
+// S-359 (ADR-0021): the control plane's three listeners.
 //
-//	| listener | default | serves                                           |
-//	|----------|---------|--------------------------------------------------|
-//	| public   | :8080   | /healthz, /api/v1/*; legacy /metrics and legacy  |
-//	|          |         | /internal/v1/* until release N+1                 |
-//	| internal | :8081   | /healthz, /internal/v1/*, /internal/v1/whoami    |
-//	| metrics  | :9091   | /metrics                                         |
+//	| listener | default | serves                                        |
+//	|----------|---------|-----------------------------------------------|
+//	| public   | :8080   | /healthz, /api/v1/*                           |
+//	| internal | :8081   | /healthz, /internal/v1/*, /internal/v1/whoami |
+//	| metrics  | :9091   | /metrics                                      |
 //
 // The internal listener authenticates gateway routes with projected
 // ServiceAccount tokens only (workload_auth.go): it never reads the
-// shared X-Skquad-Internal-Token and has no source-IP guard. The drift
-// routes keep their static bearer (requireDriftIngestToken), as on the
-// public listener (ADR-0021 §2). The handlers are the same functions as
-// on the public listener, so the PR-1 grant checks apply identically.
+// shared X-Skquad-Internal-Token. The drift routes keep their static
+// bearer (requireDriftIngestToken, ADR-0021 §2). Release N+1 removed
+// the legacy copies of these routes, the source-IP guard and the
+// inbound shared-token check from the public listener, and /metrics
+// from it: there /internal/v1/* and /metrics answer 404.
 package httpapi
 
 import (
 	"net/http"
-	"slices"
 
 	"github.com/go-chi/chi/v5"
-	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/config"
@@ -70,7 +68,7 @@ func (s *Server) internalRouter() http.Handler {
 		// Any configured workload role may ask who it is.
 		r.With(s.requireWorkloadRole(config.WorkloadRoleGateway, config.WorkloadRoleDrift)).Get("/whoami", s.internalWhoami)
 
-		// Tool gateway (role gateway). Same handlers as the legacy routes.
+		// Tool gateway (role gateway).
 		r.With(gateway).Get("/policy", s.internalPolicy)
 		r.With(gateway).Get("/credentials", s.internalCredentials)
 		r.With(gateway).Post("/confirmation/check", s.confirmationCheckHandler)
@@ -84,35 +82,29 @@ func (s *Server) internalRouter() http.Handler {
 	return r
 }
 
-// countLegacyInternal counts every request to the legacy /internal/v1
-// routes on the public listener (metrics.InternalLegacyRequests). It is
-// the outermost middleware of that group, so rejected requests count
-// too.
-func countLegacyInternal(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ww := chimw.NewWrapResponseWriter(w, r.ProtoMajor)
-		next.ServeHTTP(ww, r)
-		route := "other"
-		if rc := chi.RouteContext(r.Context()); rc != nil {
-			if p := rc.RoutePattern(); slices.Contains(metrics.InternalLegacyRoutes, p) {
-				route = p
-			}
-		}
-		metrics.InternalLegacyRequests.WithLabelValues(route, legacyOutcome(ww.Status())).Inc()
-	})
+// Audit/caller description of an /internal/v1 request that reached a
+// handler without passing requireWorkloadRole (unit tests calling a
+// handler directly). Production internal routes always pass the guard,
+// which records the authenticated ServiceAccount instead.
+const internalCallerUnauthenticated = "internal caller (no workload identity)"
+
+// internalCaller records how an /internal/v1 request was admitted, for
+// audit rows (S-359: audit the real caller, never a claimed identity).
+type internalCaller struct {
+	actor      string // internalCallerWorkloadFmt, or internalCallerUnauthenticated
+	remoteAddr string // r.RemoteAddr as seen by the server
+	// workload / role: the TokenReview-authenticated ServiceAccount
+	// username and its role.
+	workload string
+	role     string
 }
 
-func legacyOutcome(status int) string {
-	switch {
-	case status == 0 || status < 400:
-		return "served"
-	case status == http.StatusUnauthorized:
-		return "unauthenticated"
-	case status == http.StatusForbidden:
-		return "forbidden"
-	case status < 500:
-		return "client_error"
-	default:
-		return "server_error"
+type internalCallerKey struct{}
+
+// internalCallerFrom returns the admission record for r.
+func internalCallerFrom(r *http.Request) internalCaller {
+	if c, ok := r.Context().Value(internalCallerKey{}).(internalCaller); ok {
+		return c
 	}
+	return internalCaller{actor: internalCallerUnauthenticated, remoteAddr: r.RemoteAddr}
 }

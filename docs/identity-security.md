@@ -99,10 +99,11 @@ development only, so it is opt-in and fenced:
 - **What this does not stop.** An agent that sends no credentials at all is
   just another caller. The loopback limit keeps agent pods out of a default
   dev install. With the remote flag on, any pod that can reach the API,
-  agent pods included, gets platform admin by sending nothing, because the
-  api-server has no ingress NetworkPolicy yet (ADR-0021, Release N+1). Agents
-  have an `exec` tool, so on a dev install with the remote flag every agent is
-  effectively a platform admin.
+  agent pods included, gets platform admin by sending nothing. The
+  api-server's ingress NetworkPolicy (ADR-0021 release N+1) does not close
+  this: it leaves port 8080 open to every pod, because agents call
+  `/api/v1/agents/me/*` there. Agents have an `exec` tool, so on a dev
+  install with the remote flag every agent is effectively a platform admin.
 - **Break-glass first.** The break-glass check (§2.1) runs before the auth-mode
   switch, so it behaves the same in dev and OIDC mode.
 

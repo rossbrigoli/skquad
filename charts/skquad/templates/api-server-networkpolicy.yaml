@@ -1,0 +1,91 @@
+{{- if .Values.apiServer.networkPolicy.enabled }}
+{{- /*
+S-359 (ADR-0021 §4, release N+1): the first ingress NetworkPolicy for the
+api-server pods. NetworkPolicy is allow-only: once this policy selects the
+pods, any ingress it does not list is dropped.
+
+  http     (8080) from anywhere. Web UI, ingress controller, agent
+                  runtimes and the kubelet probes (liveness/readiness are
+                  on this port). Since N+1 it serves no /internal/v1 routes
+                  and no /metrics.
+  internal (8081) only from the tool-gateway pods (release namespace), the
+                  drift-check pods (terminalService.namespace, only when
+                  terminalService.enabled and terminalService.drift.enabled)
+                  and apiServer.networkPolicy.extraInternalFrom. Workload
+                  identity (TokenReview) still guards every route there;
+                  this is the network layer on top.
+  metrics  (9091) only from pods in apiServer.metrics.allowedNamespaces.
+
+Ports are referenced by container-port name, so they follow
+apiServer.internalApi.port / apiServer.metrics.port.
+
+Chart/image skew: safe with release N-a/N-b images too. Those api-server
+images still serve the legacy routes and /metrics on 8080, which stays
+open, and their gateway and drift runner already call the internal port.
+*/ -}}
+{{- $drift := and .Values.terminalService.enabled .Values.terminalService.drift.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ printf "%s-api-server-ingress" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api-server
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "skquad.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: api-server
+  policyTypes:
+    - Ingress
+  ingress:
+    # Public API + probes: no `from`, so every source.
+    - ports:
+        - protocol: TCP
+          port: http
+    {{- if or .Values.toolGateway.enabled $drift .Values.apiServer.networkPolicy.extraInternalFrom }}
+    # Internal listener: named callers only.
+    - from:
+        {{- if .Values.toolGateway.enabled }}
+        # Tool gateway (/internal/v1 with its projected ServiceAccount token).
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+          podSelector:
+            matchLabels:
+              {{- include "skquad.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: tool-gateway
+        {{- end }}
+        {{- if $drift }}
+        # Drift-check CronJob pods (drift routes, ingest token).
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.terminalService.namespace }}
+          podSelector:
+            matchLabels:
+              {{- include "skquad.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: terminal-service
+              app.kubernetes.io/job: drift-check
+        {{- end }}
+        {{- with .Values.apiServer.networkPolicy.extraInternalFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: internal
+    {{- end }}
+    {{- with .Values.apiServer.metrics.allowedNamespaces }}
+    # Prometheus scrape (/metrics), allowed namespaces only.
+    - from:
+        - namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values:
+                  {{- toYaml . | nindent 18 }}
+      ports:
+        - protocol: TCP
+          port: metrics
+    {{- end }}
+{{- end }}

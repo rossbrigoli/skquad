@@ -68,18 +68,19 @@ Dev mode is fenced:
 - An agent that sends no credentials at all looks like any other caller. The
   loopback limit is what keeps agent pods out by default. With
   `SKQUAD_DEV_AUTH_ALLOW_REMOTE=true`, any pod that can reach the API, agent
-  pods included, gets platform admin that way, until the api-server has an
-  ingress NetworkPolicy (ADR-0021, Release N+1).
+  pods included, gets platform admin that way. The api-server's ingress
+  NetworkPolicy (ADR-0021 release N+1) does not change this: it leaves port
+  8080 open to every pod, because agents call `/api/v1/agents/me/*` there.
 - Break-glass (`SKQUAD_BREAKGLASS_*`) is checked before the auth mode, so a
   valid break-glass token works in both modes and from any allowlisted peer.
 
 ### Kubernetes and gateways
 
-Listeners (ADR-0021 release N, S-359):
+Listeners (ADR-0021, S-359):
 
-- `SKQUAD_ADDR` (default `:8080`): the public API, `/healthz`, and for now
-  `/metrics` and the legacy `/internal/v1` routes (guarded by the source-IP
-  check and `X-Skquad-Internal-Token` until release N+1 removes them).
+- `SKQUAD_ADDR` (default `:8080`): the public API (`/api/v1/*`) and
+  `/healthz` only. Since release N+1 `/internal/v1/*` and `/metrics` answer
+  404 here.
 - `SKQUAD_INTERNAL_ADDR` (default `:8081`): `/healthz` and `/internal/v1/*`
   for internal callers only. Gateway routes accept only a projected
   ServiceAccount token, checked with TokenReview against
@@ -93,7 +94,15 @@ Listeners (ADR-0021 release N, S-359):
   in `aud` get 401 without a TokenReview. TokenReviews for cache misses
   are rate limited (10 burst, 1/s per source IP; 40 burst, 20/s in total);
   over the limit the route answers 503 `internal_auth_unavailable`.
-- `SKQUAD_METRICS_ADDR` (default `:9091`): `/metrics`.
+  `X-Skquad-Internal-Token` is accepted on no route.
+- `SKQUAD_METRICS_ADDR` (default `:9091`): `/metrics`, the only listener
+  serving it.
+
+`SKQUAD_GATEWAY_INTERNAL_TOKEN` is the shared token the control plane sends
+to the tool gateway's MCP enumerate endpoint (TG-5); it is not an inbound
+credential. The removed `SKQUAD_INTERNAL_IP_GUARD`,
+`SKQUAD_INTERNAL_IP_GUARD_TTL_SECONDS` and
+`SKQUAD_INTERNAL_IP_GUARD_SELECTOR` are ignored if still set.
 
 Kubernetes custom-resource writes are disabled by default. Set
 `SKQUAD_K8S_ENABLED=true` to start the outbox worker that mirrors squad/agent

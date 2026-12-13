@@ -1,15 +1,19 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
-// allKeys lists every env var Load reads. clearEnv blanks them all via
-// t.Setenv so the ambient process environment cannot leak into a test
-// (Load treats empty/whitespace values as unset).
+// allKeys lists every env var Load reads, plus SKQUAD_CP_BASE_URL (no
+// longer read since S-359 release N+1, blanked so a test that sets it
+// proves it is ignored). clearEnv blanks them all via t.Setenv so the
+// ambient process environment cannot leak into a test (Load treats
+// empty/whitespace values as unset).
 var allKeys = []string{
 	"SKQUAD_TOOL_GATEWAY_ADDR",
 	"SKQUAD_CP_BASE_URL",
@@ -38,21 +42,37 @@ var allKeys = []string{
 	"SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS",
 }
 
-func clearEnv(t *testing.T) {
+// testInternalCPURL is the CP internal listener URL clearEnv sets.
+const testInternalCPURL = "http://skquad-api-server-internal.skquad-system.svc.cluster.local:8081"
+
+// clearEnv blanks every key, then sets the two required CP settings
+// (S-359: SKQUAD_CP_INTERNAL_URL and a readable SKQUAD_CP_TOKEN_FILE) to
+// valid values, so every other test loads a minimal valid config. It
+// returns the token file path. Tests of the CP settings override or
+// blank them.
+func clearEnv(t *testing.T) string {
 	t.Helper()
 	for _, k := range allKeys {
 		t.Setenv(k, "")
 	}
+	tokenFile := filepath.Join(t.TempDir(), "cp-token")
+	if err := os.WriteFile(tokenFile, []byte("projected.jwt.token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SKQUAD_CP_INTERNAL_URL", testInternalCPURL)
+	t.Setenv("SKQUAD_CP_TOKEN_FILE", tokenFile)
+	return tokenFile
 }
 
 func TestLoadDefaults(t *testing.T) {
-	clearEnv(t)
+	tokenFile := clearEnv(t)
 
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, &Config{
 		Addr:                  ":8080",
-		CPBaseURL:             "http://skquad-api-server.skquad-system.svc.cluster.local",
+		CPInternalURL:         testInternalCPURL,
+		CPTokenFile:           tokenFile,
 		ProbeAgent:            "probe",
 		PolicyTTL:             30 * time.Second,
 		PolicyProbeGap:        10 * time.Second,
@@ -72,9 +92,9 @@ func TestLoadDefaults(t *testing.T) {
 }
 
 func TestLoadEnvOverrides(t *testing.T) {
-	clearEnv(t)
+	tokenFile := clearEnv(t)
 	t.Setenv("SKQUAD_TOOL_GATEWAY_ADDR", ":9090")
-	t.Setenv("SKQUAD_CP_BASE_URL", "http://cp.example:8080")
+	t.Setenv("SKQUAD_CP_INTERNAL_URL", "http://cp.example:8081")
 	t.Setenv("SKQUAD_TOOL_GATEWAY_PROBE_AGENT", "agent-probe")
 	t.Setenv("SKQUAD_TOOL_GATEWAY_POLICY_TTL", "1m")
 	t.Setenv("SKQUAD_TOOL_GATEWAY_PROBE_GAP", "250ms")
@@ -95,7 +115,8 @@ func TestLoadEnvOverrides(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, &Config{
 		Addr:                  ":9090",
-		CPBaseURL:             "http://cp.example:8080",
+		CPInternalURL:         "http://cp.example:8081",
+		CPTokenFile:           tokenFile,
 		ProbeAgent:            "agent-probe",
 		PolicyTTL:             time.Minute,
 		PolicyProbeGap:        250 * time.Millisecond,
@@ -140,7 +161,6 @@ func TestLoadTrimsWhitespace(t *testing.T) {
 func TestLoadWhitespaceOnlyFallsBackToDefault(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("SKQUAD_TOOL_GATEWAY_ADDR", "   ")
-	t.Setenv("SKQUAD_CP_BASE_URL", " \t ")
 	t.Setenv("SKQUAD_TOOL_GATEWAY_PROBE_AGENT", " ")
 	t.Setenv("SKQUAD_TOOL_GATEWAY_ENABLED", "  ")
 	t.Setenv("SKQUAD_TOOL_GATEWAY_POLICY_TTL", "  ")
@@ -148,36 +168,33 @@ func TestLoadWhitespaceOnlyFallsBackToDefault(t *testing.T) {
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, ":8080", cfg.Addr)
-	require.Equal(t, "http://skquad-api-server.skquad-system.svc.cluster.local", cfg.CPBaseURL)
 	require.Equal(t, "probe", cfg.ProbeAgent)
 	require.True(t, cfg.Enabled)
 	require.Equal(t, 30*time.Second, cfg.PolicyTTL)
 }
 
-func TestLoadCPBaseURLTrailingSlashTrimmed(t *testing.T) {
-	for _, in := range []string{"http://cp:8080/", "http://cp:8080///", " http://cp:8080/ "} {
+func TestLoadCPInternalURLTrailingSlashTrimmed(t *testing.T) {
+	for _, in := range []string{"http://cp:8081/", "http://cp:8081///", " http://cp:8081/ "} {
 		t.Run(in, func(t *testing.T) {
 			clearEnv(t)
-			t.Setenv("SKQUAD_CP_BASE_URL", in)
+			t.Setenv("SKQUAD_CP_INTERNAL_URL", in)
 			cfg, err := Load()
 			require.NoError(t, err)
-			require.Equal(t, "http://cp:8080", cfg.CPBaseURL)
+			require.Equal(t, "http://cp:8081", cfg.CPInternalURL)
 		})
 	}
 }
 
-func TestLoadCPBaseURLValidation(t *testing.T) {
-	// S-369: the default is non-empty, so "required" alone never fired
-	// for real misconfigurations. The URL must be absolute http(s) with
-	// a host.
+func TestLoadCPInternalURLValidation(t *testing.T) {
+	// S-369: the URL must be absolute http(s) with a host.
 	cases := []struct {
 		in   string
 		want string // error substring
 	}{
-		{"/", "SKQUAD_CP_BASE_URL is required"},
-		{"///", "SKQUAD_CP_BASE_URL is required"},
-		{"skquad-api-server:80", "absolute http(s) URL"},
-		{"skquad-api-server.skquad-system.svc", "absolute http(s) URL"},
+		{"/", "SKQUAD_CP_INTERNAL_URL is required"},
+		{"///", "SKQUAD_CP_INTERNAL_URL is required"},
+		{"skquad-api-server-internal:8081", "absolute http(s) URL"},
+		{"skquad-api-server-internal.skquad-system.svc", "absolute http(s) URL"},
 		{"ftp://cp:21", "absolute http(s) URL"},
 		{"http://", "absolute http(s) URL"},
 		{"http:///policy", "absolute http(s) URL"},
@@ -186,20 +203,20 @@ func TestLoadCPBaseURLValidation(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.in, func(t *testing.T) {
 			clearEnv(t)
-			t.Setenv("SKQUAD_CP_BASE_URL", tc.in)
+			t.Setenv("SKQUAD_CP_INTERNAL_URL", tc.in)
 			cfg, err := Load()
 			require.Error(t, err)
 			require.Nil(t, cfg)
 			require.Contains(t, err.Error(), tc.want)
 		})
 	}
-	for _, ok := range []string{"http://cp:8080", "https://cp.example", "http://10.43.0.10:80"} {
+	for _, ok := range []string{"http://cp:8081", "https://cp.example", "http://10.43.0.10:8081"} {
 		t.Run("ok "+ok, func(t *testing.T) {
 			clearEnv(t)
-			t.Setenv("SKQUAD_CP_BASE_URL", ok)
+			t.Setenv("SKQUAD_CP_INTERNAL_URL", ok)
 			cfg, err := Load()
 			require.NoError(t, err)
-			require.Equal(t, ok, cfg.CPBaseURL)
+			require.Equal(t, ok, cfg.CPInternalURL)
 		})
 	}
 }
@@ -347,7 +364,7 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("SKQUAD_TOOL_GATEWAY_ENABLED", "off-ish")
 	t.Setenv("SKQUAD_TOOL_GATEWAY_POLICY_TTL", "0s")
-	t.Setenv("SKQUAD_CP_BASE_URL", "cp:80")
+	t.Setenv("SKQUAD_CP_INTERNAL_URL", "cp:8081")
 	t.Setenv("SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER", "netpol")
 
 	cfg, err := Load()
@@ -356,7 +373,7 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 	for _, want := range []string{
 		"SKQUAD_TOOL_GATEWAY_ENABLED",
 		"SKQUAD_TOOL_GATEWAY_POLICY_TTL",
-		"SKQUAD_CP_BASE_URL",
+		"SKQUAD_CP_INTERNAL_URL",
 		"SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER",
 	} {
 		require.Contains(t, err.Error(), want)

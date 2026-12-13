@@ -28,7 +28,7 @@ func TestPolicyFetchWorkloadIdentity(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(tokenFile, []byte("sa-FAKE"), 0o600))
 
-	c := NewEndpointClient(cpclient.SelectEndpoint("http://legacy.invalid", "tok-FAKE", srv.URL, tokenFile), 0, 2*time.Second)
+	c := NewEndpointClient(cpclient.WorkloadEndpoint(srv.URL, tokenFile), 0, 2*time.Second)
 	_, err := c.Get(context.Background(), "agent-1")
 	require.NoError(t, err)
 	require.Equal(t, "Bearer sa-FAKE", auth)
@@ -56,10 +56,10 @@ func TestPolicyIdentityRejectionIsNotReachable(t *testing.T) {
 		// Transient: readiness unchanged (here: still reachable).
 		{"tokenreview unavailable", http.StatusServiceUnavailable, `{"error":{"code":"internal_auth_unavailable","message":"m"}}`, true},
 		// Not identity rejections: the CP answered and the gateway's
-		// identity was accepted (or this is the legacy listener).
+		// identity was accepted.
 		{"unknown agent", http.StatusNotFound, `{"error":{"code":"not_found","message":"m"}}`, true},
 		{"other 503", http.StatusServiceUnavailable, `{"error":{"code":"database_unavailable","message":"m"}}`, true},
-		{"legacy token 401", http.StatusUnauthorized, `{"error":{"code":"unauthorized","message":"m"}}`, true},
+		{"generic 401", http.StatusUnauthorized, `{"error":{"code":"unauthorized","message":"m"}}`, true},
 		{"code on the wrong status", http.StatusForbidden, `{"error":{"code":"internal_auth_unavailable","message":"m"}}`, true},
 		{"non-JSON 503", http.StatusServiceUnavailable, `upstream connect error`, true},
 	} {
@@ -73,7 +73,7 @@ func TestPolicyIdentityRejectionIsNotReachable(t *testing.T) {
 			tokenFile := filepath.Join(t.TempDir(), "token")
 			require.NoError(t, os.WriteFile(tokenFile, []byte("sa-FAKE"), 0o600))
 
-			c := NewEndpointClient(cpclient.SelectEndpoint("http://legacy.invalid", "tok-FAKE", srv.URL, tokenFile), time.Minute, 2*time.Second)
+			c := NewEndpointClient(cpclient.WorkloadEndpoint(srv.URL, tokenFile), time.Minute, 2*time.Second)
 			c.setReachable(true)
 			s, err := c.Get(context.Background(), "agent-1")
 			require.ErrorIs(t, err, ErrPolicyUnavailable)
@@ -95,7 +95,7 @@ func TestPolicyTransientIdentityRejectionKeepsNotReachable(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(tokenFile, []byte("sa-FAKE"), 0o600))
 
-	c := NewEndpointClient(cpclient.SelectEndpoint("http://legacy.invalid", "tok-FAKE", srv.URL, tokenFile), time.Minute, 2*time.Second)
+	c := NewEndpointClient(cpclient.WorkloadEndpoint(srv.URL, tokenFile), time.Minute, 2*time.Second)
 	require.False(t, c.Reachable())
 	s, err := c.Get(context.Background(), "agent-1")
 	require.ErrorIs(t, err, ErrPolicyUnavailable)

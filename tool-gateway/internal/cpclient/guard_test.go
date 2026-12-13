@@ -25,7 +25,8 @@ type pkgFacts struct {
 
 // TestEveryCPCallerUsesCPClient is the S-359 guard: a package that calls
 // the control plane's /internal/v1 API must build its HTTP client with
-// this package (so the internal token is attached) and must not build
+// this package (so the projected ServiceAccount token is attached and
+// the shared token is stripped) and must not build
 // its own http.Client. Driver packages, which talk to agent-chosen
 // upstreams, must never import this package.
 func TestEveryCPCallerUsesCPClient(t *testing.T) {
@@ -75,7 +76,7 @@ func TestEveryCPCallerUsesCPClient(t *testing.T) {
 				}
 			case *ast.SelectorExpr:
 				// http.DefaultClient, http.Get/Post/Head/PostForm bypass any
-				// configured client, so the token would be missing.
+				// configured client, so the workload token would be missing.
 				if id, ok := x.X.(*ast.Ident); ok && id.Name == "http" {
 					switch x.Sel.Name {
 					case "DefaultClient", "Get", "Post", "Head", "PostForm":
@@ -115,9 +116,9 @@ func TestEveryCPCallerUsesCPClient(t *testing.T) {
 		}
 		cpCallers = append(cpCallers, dir)
 		require.Truef(t, pf.importsCPClient,
-			"%s calls /internal/v1 but does not use cpclient.NewHTTPClient (the internal token would be missing)", dir)
+			"%s calls /internal/v1 but does not use cpclient.NewEndpointClient (the workload token would be missing)", dir)
 		require.Emptyf(t, pf.httpClientLits,
-			"%s calls /internal/v1 but builds its own http.Client; use cpclient.NewHTTPClient", dir)
+			"%s calls /internal/v1 but builds its own http.Client; use cpclient.NewEndpointClient", dir)
 	}
 	// Sanity: the walk found the known CP clients, so the guard is live.
 	require.GreaterOrEqual(t, len(cpCallers), 4, "expected policy, credentials, confirmation and usage; got %v", cpCallers)

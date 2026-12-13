@@ -132,7 +132,7 @@ curl --fail http://127.0.0.1:8080/healthz
 `my-values.yaml` must at least provide two values that have no default, or the
 render fails:
 
-- the shared gateway<->CP internal token, whenever `toolGateway.enabled` (the
+- the shared CP->gateway internal token, whenever `toolGateway.enabled` (the
   default): `toolGateway.internalToken` or `toolGateway.internalTokenSecret.name`;
 - `apiServer.authMode`: `oidc`, or `dev` for a development install only. `dev`
   means no login, so every caller is a platform admin; the chart also requires
@@ -177,10 +177,13 @@ non-local deployment you must at minimum:
 - `llmGateway.masterKeySecret.name` (don't ship the default master key);
 - `toolGateway.internalTokenSecret.name` for the CP↔gateway internal token
   (required: the render fails if neither it nor `toolGateway.internalToken`
-  is set). Both components send it to each other: the CP on the gateway's
-  MCP enumerate endpoint, the gateway on every call to the CP's
-  `/internal/v1` API. The Secret must exist before the pods start, and both
-  must be restarted after it changes;
+  is set). The CP sends it to the gateway's MCP enumerate endpoint, its
+  only use; the gateway authenticates to the CP with its projected
+  ServiceAccount token instead (ADR-0021). The Secret must exist before the
+  pods start, and both must be restarted after it changes;
+- `apiServer.metrics.allowedNamespaces` (default `["monitoring"]`) if your
+  Prometheus runs in another namespace: the api-server ingress
+  NetworkPolicy opens the metrics port only to these namespaces;
 - `toolGateway.internalServiceEgress` for any in-cluster REST/MCP resources
   the gateway must reach (empty by default);
 - `breakGlass.allowedCIDRs` if you enable break-glass. There is no default,

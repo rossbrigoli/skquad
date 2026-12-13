@@ -13,7 +13,9 @@ import (
 	"log"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"sort"
 	"strconv"
@@ -236,14 +238,6 @@ type Server struct {
 	// confirmation TTL / standing-grant expiry. nil ⇒ time.Now().UTC();
 	// tests drive it to age approvals past the 15-minute TTL.
 	confirmationNow func() time.Time
-	// internalGuard (S-359 PR-1b) is the source-IP guard on the
-	// gateway-facing /internal/v1 routes. nil ⇒ guard off (K8s disabled
-	// or explicitly disabled; logged loudly at startup).
-	internalGuard *internalIPGuard
-	// internalToken (S-359 PR-1c, interim) is the X-Skquad-Internal-Token
-	// check on the same routes. Independent of internalGuard: it applies
-	// even when the guard is off. Unconfigured ⇒ 503 (fail closed).
-	internalToken internalTokenCheck
 	// workloadAuth (S-359 release N) authenticates projected
 	// ServiceAccount tokens on the internal listener via TokenReview.
 	// nil ⇒ unconfigured: every workload-guarded route answers 503.
@@ -423,12 +417,6 @@ type serverDeps struct {
 	// browserStates (S-375 test seam) replaces the Agent CR reader behind
 	// Agent.browser.
 	browserStates AgentBrowserStates
-	// internalSourceIPs (S-359 PR-1b test seam) replaces the Kubernetes
-	// pod lister behind the /internal/v1 source-IP guard. Non-nil
-	// always enables the guard, regardless of cfg.K8sEnabled.
-	internalSourceIPs InternalSourceIPSource
-	// internalGuardNow is the guard cache clock (nil ⇒ time.Now).
-	internalGuardNow func() time.Time
 	// tokenReviewer (S-359 release N test seam) replaces the Kubernetes
 	// TokenReview client behind the internal listener. Non-nil always
 	// enables workload authentication with cfg.InternalAudience.
@@ -698,11 +686,7 @@ func buildServer(cfg *config.Config, store Store, deps serverDeps) *Server {
 	// silent failure would only be discovered at 3am when it is actually needed.
 	s.breakGlass = buildBreakGlass(cfg)
 
-	// S-359 PR-1b: source-IP guard for the gateway-facing internal API.
-	s.internalGuard = resolveInternalIPGuard(cfg, deps)
-	// S-359 PR-1c: interim internal token, independent of the guard.
-	s.internalToken = resolveInternalToken(cfg)
-	// S-359 release N: workload identity for the internal listener.
+	// S-359 (ADR-0021): workload identity for the internal listener.
 	s.workloadAuth = resolveWorkloadAuth(cfg, deps)
 	if cfg != nil {
 		s.workloadRoles = cfg.InternalWorkloadRoles
@@ -710,83 +694,18 @@ func buildServer(cfg *config.Config, store Store, deps serverDeps) *Server {
 	return s
 }
 
-// publicRouter is the public listener (:8080): /healthz, /api/v1/* and,
-// until release N+1, /metrics and the legacy /internal/v1 routes.
+// publicRouter is the public listener (:8080): /healthz and /api/v1/*.
+//
+// S-359 (ADR-0021 release N+1): nothing internal is served here. The
+// tool gateway and drift routes (/internal/v1/*) live only on the
+// internal listener (internalRouter, :8081) and /metrics only on the
+// metrics listener (metricsRouter, :9091); here both answer 404. Agent
+// pods reach this listener (they need /api/v1/agents/me/*), so a route
+// added here is reachable by every agent: TestS359N1PublicRouterServes
+// NoInternalRoutes walks this router and fails on /internal or /metrics.
 func (s *Server) publicRouter() http.Handler {
 	r := chi.NewRouter()
 	r.Get("/healthz", s.health)
-	// S-321 / WI-9: Prometheus scrape endpoint (S-203 WP3-R3). Same
-	// internal trust class as /healthz — cluster-internal scrape only;
-	// never route this path through the public ingress.
-	// S-359 release N: also served on the dedicated metrics listener
-	// (:9091). Kept here for the chart/image skew window (the scrape
-	// annotation still points at 8080 until release N-b); release N+1
-	// removes it from this listener.
-	r.Handle("/metrics", metricsHandler())
-
-	// Internal API for the tool gateway (TG-2 policy, TG-4 credentials,
-	// TG-8 confirmations, S-269 usage) and the drift runner (TG-11).
-	// Never expose this path outside the cluster.
-	//
-	// S-359: these routes are no longer "NetworkPolicy-only, no
-	// app-layer checks". Three layers apply until the internal API moves
-	// to its own authenticated listener (S-359 PR-2..PR-4):
-	//   - PR-1c internal token (requireInternalToken, outermost):
-	//     X-Skquad-Internal-Token must equal SKQUAD_GATEWAY_INTERNAL_TOKEN
-	//     (401 otherwise; 503 when the CP has none). It closes the
-	//     confused-deputy path through the gateway's own drivers, which
-	//     the IP guard cannot see. It is NOT tied to the IP guard: the
-	//     guard's off switch never disables it. Interim: it stays required
-	//     on these legacy routes until they are deleted (ADR-0021 release
-	//     N+1); the PR-2 :8081 TokenReview listener never accepts it, so
-	//     no route accepts both.
-	//   - PR-1b source-IP guard (requireInternalSource): every gateway-
-	//     facing route answers only to Running tool-gateway pods in the
-	//     control plane's own namespace (TCP source IP, never
-	//     X-Forwarded-For); fail closed on pod-list errors. Off only in
-	//     dev/memory mode (K8s disabled) or when explicitly disabled.
-	//   - PR-1 grant checks in the handlers: /credentials and
-	//     /confirmation/check require the agent to hold an active grant
-	//     on the resource (same source as the /policy snapshot);
-	//     /resource-usage caps count and timestamp skew.
-	//
-	// S-359 release N: these are now the LEGACY internal routes. The same
-	// handlers are served on the internal listener (:8081, internal_
-	// listener.go) behind projected ServiceAccount tokens. Every request
-	// here is counted (internal_legacy_requests_total) so the soak can
-	// show 0 before release N+1 deletes them.
-	r.Route("/internal/v1", func(r chi.Router) {
-		r.Use(countLegacyInternal)
-		r.Group(func(r chi.Router) {
-			// Order matters: the token runs first and unconditionally;
-			// the guard (which may be off) runs second.
-			r.Use(s.requireInternalToken)
-			r.Use(s.requireInternalSource)
-			// TG-2: effective policy per agent. ETag/If-None-Match per
-			// the gateway cache contract (the guard runs first, so a 304
-			// is never served to a non-gateway source).
-			r.Get("/policy", s.internalPolicy)
-			// TG-4: per-call BYO credential resolution. Requires agent=
-			// and an active (agent, resource) grant (S-359 PR-1).
-			r.Get("/credentials", s.internalCredentials)
-			// TG-8 slice C: confirmation gates (check standing-first,
-			// consume the owner's decision). check requires an active
-			// grant before any pending row / inbox message (S-359 PR-1).
-			r.Post("/confirmation/check", s.confirmationCheckHandler)
-			r.Post("/confirmation/consume", s.confirmationConsumeHandler)
-			// S-269: per-resource usage reports from the tool gateway
-			// (governed resource calls); count and timestamp capped.
-			r.Post("/resource-usage", s.ingestResourceUsage)
-		})
-		// TG-11 slice D: artifact drift surface for the terminal-service
-		// drift runner. EXEMPT from the source-IP guard and the internal
-		// token: the runner is a scheduled batch job in another namespace
-		// (the gateway never calls these) and the routes carry their own
-		// credential (Bearer SKQUAD_DRIFT_INGEST_TOKEN), which no gateway
-		// driver holds.
-		r.With(s.requireDriftIngestToken).Post("/drift-reports", s.handleDriftIngest)
-		r.With(s.requireDriftIngestToken).Get("/artifact-resources", s.listDriftArtifactResources)
-	})
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Post("/gateway/metering", s.ingestGatewayMetering)
@@ -1207,6 +1126,20 @@ const agentIDHeader = "X-Skquad-Agent-ID"
 func isLoopbackPeer(remoteAddr string) bool {
 	a, ok := sourceAddr(remoteAddr)
 	return ok && a.IsLoopback()
+}
+
+// sourceAddr extracts the TCP peer IP from r.RemoteAddr ("ip:port" or
+// a bare ip), normalising IPv4-mapped IPv6 and dropping any zone.
+func sourceAddr(remoteAddr string) (netip.Addr, bool) {
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	a, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return a.Unmap().WithZone(""), true
 }
 
 type agentPrincipal struct {

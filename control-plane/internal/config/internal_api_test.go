@@ -145,3 +145,36 @@ func TestLoadRejectsKubeAPIServerInternalAudience(t *testing.T) {
 		t.Fatalf("Load() = %v for a unique audience", err)
 	}
 }
+
+// TestLoadIgnoresRemovedLegacyInternalSettings: release N+1 deleted the
+// PR-1b source-IP guard. A chart or values file that still sets its env
+// vars (an older chart rendered against a newer image) must not stop the
+// control plane from starting, whatever the values are, including ones
+// the old validation rejected.
+func TestLoadIgnoresRemovedLegacyInternalSettings(t *testing.T) {
+	cases := map[string]map[string]string{
+		"old valid values": {
+			"SKQUAD_INTERNAL_IP_GUARD":             "enabled",
+			"SKQUAD_INTERNAL_IP_GUARD_TTL_SECONDS": "5",
+			"SKQUAD_INTERNAL_IP_GUARD_SELECTOR":    "app.kubernetes.io/component=tool-gateway",
+		},
+		"values the old validation rejected": {
+			"SKQUAD_INTERNAL_IP_GUARD":             "maybe",
+			"SKQUAD_INTERNAL_IP_GUARD_TTL_SECONDS": "999",
+			"SKQUAD_INTERNAL_IP_GUARD_SELECTOR":    "",
+		},
+	}
+	for name, env := range cases {
+		t.Run(name, func(t *testing.T) {
+			clearEnv(t)
+			// "enabled" used to require SKQUAD_K8S_ENABLED=true.
+			t.Setenv("SKQUAD_K8S_ENABLED", "false")
+			for k, v := range env {
+				t.Setenv(k, v)
+			}
+			if _, err := Load(); err != nil {
+				t.Fatalf("Load() with leftover %v: %v", env, err)
+			}
+		})
+	}
+}

@@ -51,33 +51,11 @@ func TestBudgetSeriesPreinitializedAtZero(t *testing.T) {
 		{`turns_rejected_budget_total`, `site="chokepoint",source="unknown"`},
 		{`budget_check_errors_total`, `site="admission"`},
 		{`budget_check_errors_total`, `site="crsync"`},
-		// S-359 PR-1b guard decisions.
-		{`internal_ip_guard_decisions_total`, `decision="allowed",reason="gateway_pod"`},
-		{`internal_ip_guard_decisions_total`, `decision="denied",reason="not_gateway_pod"`},
-		{`internal_ip_guard_decisions_total`, `decision="denied",reason="list_error"`},
-		{`internal_ip_guard_decisions_total`, `decision="denied",reason="empty_set"`},
-		{`internal_ip_guard_decisions_total`, `decision="denied",reason="bad_remote_addr"`},
-		// S-359 PR-1c internal-token decisions.
-		{`internal_token_decisions_total`, `decision="allowed"`},
-		{`internal_token_decisions_total`, `decision="missing"`},
-		{`internal_token_decisions_total`, `decision="invalid"`},
-		{`internal_token_decisions_total`, `decision="unconfigured"`},
-		// S-359 release N: legacy-hit counter, workload auth, TokenReview.
-		{`internal_legacy_requests_total`, `outcome="served",route="/internal/v1/policy"`},
-		{`internal_legacy_requests_total`, `outcome="unauthenticated",route="/internal/v1/credentials"`},
-		{`internal_legacy_requests_total`, `outcome="server_error",route="/internal/v1/drift-reports"`},
-		{`internal_legacy_requests_total`, `outcome="client_error",route="other"`},
+		// S-359 release N: workload auth, TokenReview.
 		{`internal_workload_auth_decisions_total`, `decision="allowed"`},
 		{`internal_workload_auth_decisions_total`, `decision="unavailable"`},
 		{`internal_tokenreviews_total`, `result="error"`},
 		{`internal_tokenreviews_total`, `result="throttled"`},
-	}
-	for _, route := range InternalLegacyRoutes {
-		for _, outcome := range InternalLegacyOutcomes {
-			known = append(known, struct{ family, labels string }{
-				`internal_legacy_requests_total`, `outcome="` + outcome + `",route="` + regexp.QuoteMeta(route) + `"`,
-			})
-		}
 	}
 	for _, d := range InternalWorkloadAuthDecisionValues {
 		known = append(known, struct{ family, labels string }{`internal_workload_auth_decisions_total`, `decision="` + d + `"`})
@@ -85,6 +63,12 @@ func TestBudgetSeriesPreinitializedAtZero(t *testing.T) {
 	for _, k := range known {
 		require.Regexp(t, line(k.family, k.labels), text,
 			"series %s{%s} must exist at 0 before any event", k.family, k.labels)
+	}
+
+	// S-359 release N+1 deleted the legacy internal routes, the source-IP
+	// guard and the inbound shared-token check together with their series.
+	for _, gone := range []string{"internal_legacy_requests_total", "internal_ip_guard_decisions_total", "internal_token_decisions_total"} {
+		require.NotContains(t, text, gone, "%s belongs to code removed in release N+1", gone)
 	}
 
 	// Histogram: the pre-initialized children must expose their

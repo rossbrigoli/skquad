@@ -85,15 +85,16 @@ type call struct {
 	err  error
 }
 
-// NewClient builds a policy cache client against the legacy CP URL.
-// timeout bounds each CP call. internalToken is sent on every CP call
-// (cpclient, S-359).
-func NewClient(cpBaseURL string, ttl, timeout time.Duration, internalToken string) *Client {
-	return NewEndpointClient(cpclient.Endpoint{BaseURL: cpBaseURL, Credential: cpclient.SharedToken(internalToken)}, ttl, timeout)
+// NewClient builds a policy cache client for cpBaseURL that attaches no
+// credential (tests against a fake CP). The gateway uses
+// NewEndpointClient with cpclient.WorkloadEndpoint; the CP's internal
+// listener refuses calls without that token. timeout bounds each CP call.
+func NewClient(cpBaseURL string, ttl, timeout time.Duration) *Client {
+	return NewEndpointClient(cpclient.Endpoint{BaseURL: cpBaseURL}, ttl, timeout)
 }
 
 // NewEndpointClient builds a policy cache client for a CP endpoint
-// (legacy or workload identity, cpclient.SelectEndpoint).
+// (cpclient.WorkloadEndpoint in the gateway).
 func NewEndpointClient(ep cpclient.Endpoint, ttl, timeout time.Duration) *Client {
 	return &Client{
 		baseURL:  ep.BaseURL,

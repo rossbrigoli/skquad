@@ -1,11 +1,11 @@
 package httpapi
 
-// S-359 PR-1c: the gateway sends the gateway<->CP internal token on its own
-// CP calls, and NEVER on driver traffic. The second property is what
-// stops an agent from making the gateway's web driver fetch the CP's
-// /internal/v1 API with the gateway's authority: the request reaches the
-// CP (it comes from a gateway pod), but without the token, so a CP that
-// enforces the token refuses it.
+// S-359 (ADR-0021): the gateway authenticates its own CP calls with its
+// projected ServiceAccount token, NEVER sends the shared internal token
+// to the CP (release N+1), and never puts either on driver traffic. The
+// driver property is what stops an agent from making the gateway's web
+// driver fetch the CP's /internal/v1 API with the gateway's authority:
+// such a request carries no workload token, so the CP refuses it.
 
 import (
 	"bytes"
@@ -13,6 +13,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -23,6 +25,7 @@ import (
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/audit"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/auth"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/boundary"
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/credentials"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
 	restdriver "github.com/rossbrigoli/skquad/tool-gateway/internal/drivers/rest"
@@ -30,10 +33,23 @@ import (
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
 )
 
-const testInternalToken = "internal-token-FAKE" // #nosec G101 -- fake test value
+const (
+	testInternalToken = "internal-token-FAKE" // #nosec G101 -- fake test value
+	testSAToken       = "projected-sa-token-FAKE"
+	testSABearer      = "Bearer " + testSAToken
+)
 
-// headerRecorder is an upstream that records the internal-token header
-// (and presence) of every request it receives.
+// testCPEndpoint is the gateway's production CP endpoint shape
+// (cpclient.WorkloadEndpoint) for a fake CP at baseURL.
+func testCPEndpoint(t *testing.T, baseURL string) cpclient.Endpoint {
+	t.Helper()
+	tokenFile := filepath.Join(t.TempDir(), "cp-token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte(testSAToken), 0o600))
+	return cpclient.WorkloadEndpoint(baseURL, tokenFile)
+}
+
+// headerRecorder is an upstream that records the headers of every
+// request it receives.
 type headerRecorder struct {
 	srv  *httptest.Server
 	mu   sync.Mutex
@@ -66,9 +82,12 @@ func (st *cpStub) seenRequests() []cpSeen {
 	return append([]cpSeen(nil), st.seen...)
 }
 
-func newTokenedWebServer(t *testing.T, st *cpStub) *Server {
+// newIdentityWebServer is a gateway with the production CP client shape
+// (workload identity) and the shared token configured for its own
+// inbound endpoints, as in the cluster.
+func newIdentityWebServer(t *testing.T, st *cpStub) *Server {
 	t.Helper()
-	pc := policy.NewClient(st.srv.URL, time.Hour, 2*time.Second, testInternalToken)
+	pc := policy.NewEndpointClient(testCPEndpoint(t, st.srv.URL), time.Hour, 2*time.Second)
 	return New(Deps{
 		Policy:        pc,
 		PolicyClient:  pc,
@@ -80,36 +99,45 @@ func newTokenedWebServer(t *testing.T, st *cpStub) *Server {
 	})
 }
 
-func TestWebDriverUpstreamNeverGetsInternalToken(t *testing.T) {
+// requireNoGatewayCredential fails when h carries the gateway's workload
+// token or the shared internal token.
+func requireNoGatewayCredential(t *testing.T, h http.Header, where string) {
+	t.Helper()
+	require.Empty(t, h.Values(InternalTokenHeader), "shared internal token leaked to %s", where)
+	require.NotEqual(t, testSABearer, h.Get("Authorization"), "workload token leaked to %s", where)
+}
+
+func TestWebDriverUpstreamNeverGetsGatewayCredentials(t *testing.T) {
 	up := newHeaderRecorder(t)
 	st := newCPStub(t)
 	st.setWebGrant("agent-1", auth.HashCredential(testToken), `{}`,
 		`{"allow_private_network":true}`, `{"allow_private_network":true}`)
-	srv := newTokenedWebServer(t, st)
+	srv := newIdentityWebServer(t, st)
 
 	rec := doWebFetch(t, srv, "agent-1", testToken, `{"url":"`+up.srv.URL+`/page"}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
-	// The gateway's own policy fetch carried the token...
+	// The gateway's own policy fetch carried the workload token and never
+	// the shared token...
 	seen := st.seenRequests()
 	require.NotEmpty(t, seen)
 	for _, s := range seen {
-		require.Equal(t, cpSeen{"/internal/v1/policy", testInternalToken}, s)
+		require.Equal(t, cpSeen{"/internal/v1/policy", testSABearer, ""}, s)
 	}
-	// ...the driver's upstream request did not.
+	// ...the driver's upstream request carried neither.
 	hs := up.headers()
 	require.Len(t, hs, 1)
-	require.Empty(t, hs[0].Values(InternalTokenHeader), "internal token leaked to a web upstream")
+	requireNoGatewayCredential(t, hs[0], "a web upstream")
 }
 
 // The review finding: an agent points the web driver at the CP's own
 // internal credentials API. The request reaches the CP from the gateway,
-// but WITHOUT the internal token, so an enforcing CP refuses it.
-func TestWebDriverFetchOfCPInternalAPICarriesNoToken(t *testing.T) {
+// but WITHOUT the gateway's workload token, so the CP refuses it.
+func TestWebDriverFetchOfCPInternalAPICarriesNoGatewayCredential(t *testing.T) {
 	st := newCPStub(t)
 	st.setWebGrant("agent-1", auth.HashCredential(testToken), `{}`,
 		`{"allow_private_network":true}`, `{"allow_private_network":true}`)
-	srv := newTokenedWebServer(t, st)
+	srv := newIdentityWebServer(t, st)
 
 	target := st.srv.URL + "/internal/v1/credentials?resource=r&agent=other-agent"
 	_ = doWebFetch(t, srv, "agent-1", testToken, `{"url":"`+target+`"}`)
@@ -118,10 +146,11 @@ func TestWebDriverFetchOfCPInternalAPICarriesNoToken(t *testing.T) {
 	for _, s := range st.seenRequests() {
 		switch s.path {
 		case "/internal/v1/policy":
-			require.Equal(t, testInternalToken, s.token, "gateway policy fetch must carry the token")
+			require.Equal(t, cpSeen{s.path, testSABearer, ""}, s, "gateway policy fetch: workload token only")
 		case "/internal/v1/credentials":
 			driverHits++
-			require.Empty(t, s.token, "web driver request to the CP must not carry the internal token")
+			require.Empty(t, s.shared, "web driver request to the CP must not carry the shared token")
+			require.NotEqual(t, testSABearer, s.auth, "web driver request to the CP must not carry the workload token")
 		default:
 			t.Fatalf("unexpected CP request %+v", s)
 		}
@@ -129,17 +158,17 @@ func TestWebDriverFetchOfCPInternalAPICarriesNoToken(t *testing.T) {
 	require.Equal(t, 1, driverHits, "the web driver request should have reached the CP stub")
 }
 
-// The rest driver resolves credentials through the tokened CP client and
-// then calls the upstream with its own client: the CP sees the token, the
-// upstream sees only the resolved credential.
-func TestRestDriverUpstreamNeverGetsInternalToken(t *testing.T) {
+// The rest driver resolves credentials through the CP client and then
+// calls the upstream with its own client: the CP sees the workload token
+// (never the shared one), the upstream sees only the resolved credential.
+func TestRestDriverUpstreamNeverGetsGatewayCredentials(t *testing.T) {
 	var (
-		mu       sync.Mutex
-		cpTokens []string
+		mu     sync.Mutex
+		cpSeen []http.Header
 	)
 	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		cpTokens = append(cpTokens, r.Header.Get(InternalTokenHeader))
+		cpSeen = append(cpSeen, r.Header.Clone())
 		mu.Unlock()
 		if r.URL.Path != "/internal/v1/credentials" {
 			t.Errorf("unexpected CP path %q", r.URL.Path)
@@ -149,7 +178,7 @@ func TestRestDriverUpstreamNeverGetsInternalToken(t *testing.T) {
 	defer cp.Close()
 	up := newHeaderRecorder(t)
 
-	d := restdriver.New(credentials.NewClient(cp.URL, 2*time.Second, testInternalToken))
+	d := restdriver.New(credentials.NewEndpointClient(testCPEndpoint(t, cp.URL), 2*time.Second))
 	g := &policy.Grant{
 		ResourceID:   "rest-1",
 		ResourceType: "rest",
@@ -167,10 +196,12 @@ func TestRestDriverUpstreamNeverGetsInternalToken(t *testing.T) {
 	require.NoError(t, err)
 
 	mu.Lock()
-	require.Equal(t, []string{testInternalToken}, cpTokens)
+	require.Len(t, cpSeen, 1)
+	require.Equal(t, testSABearer, cpSeen[0].Get("Authorization"))
+	require.Empty(t, cpSeen[0].Values(InternalTokenHeader), "the shared token must never reach the CP")
 	mu.Unlock()
 	hs := up.headers()
 	require.Len(t, hs, 1)
 	require.Equal(t, "Bearer upstream-bearer-FAKE", hs[0].Get("Authorization"))
-	require.Empty(t, hs[0].Values(InternalTokenHeader), "internal token leaked to a rest upstream")
+	requireNoGatewayCredential(t, hs[0], "a rest upstream")
 }

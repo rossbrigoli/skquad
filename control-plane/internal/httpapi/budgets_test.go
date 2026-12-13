@@ -20,11 +20,11 @@ func newBudgetFixture(t *testing.T) (http.Handler, *storage.MemoryStore) {
 	cfg.AuthMode = config.AuthOIDC
 	cfg.OIDCAdminGroups = []string{platformAdminGroup}
 	store := storage.NewMemoryStore()
-	handler := NewWithDependencies(cfg, store, headerOIDC{
+	handler := newTestServer(cfg, store, serverDeps{oidcAuth: headerOIDC{
 		authOwner: {Issuer: testIssuer, Subject: "own-1", Email: "owner@example.com", EmailVerified: true, Name: "Owner"},
 		authAdmin: {Issuer: testIssuer, Subject: "adm-1", Email: adminEmail, EmailVerified: true, Name: "Admin", Groups: []string{platformAdminGroup}},
 		authAlice: {Issuer: testIssuer, Subject: "alice-1", Email: aliceEmail, EmailVerified: true, Name: "Alice"},
-	}, &fakeCRWriter{}, nil)
+	}, crWriter: &fakeCRWriter{}})
 	return handler, store
 }
 

@@ -37,11 +37,11 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 
-	// S-359: where the CP clients go and how they authenticate. Workload
-	// identity (ADR-0021 release N) when SKQUAD_CP_INTERNAL_URL and
-	// SKQUAD_CP_TOKEN_FILE are both set (config.Load already rejected a
-	// half configuration); the legacy URL + shared token otherwise.
-	cp := cpclient.SelectEndpoint(cfg.CPBaseURL, cfg.InternalToken, cfg.CPInternalURL, cfg.CPTokenFile)
+	// S-359 (ADR-0021): every CP client calls the CP's internal listener
+	// with the gateway's projected ServiceAccount token (config.Load
+	// required both settings). The shared internal token is never sent
+	// to the CP; it only authenticates the CP's calls to this gateway.
+	cp := cpclient.WorkloadEndpoint(cfg.CPInternalURL, cfg.CPTokenFile)
 	logCPMode(cp, cfg.InternalToken != "")
 
 	// Every CP client authenticates each call (internal/cpclient); driver
@@ -111,8 +111,8 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	log.Printf("tool-gateway listening on %s (enabled=%t, cp=%s, cp_workload_identity=%t, boundary=%s, canary=%s)",
-		cfg.Addr, cfg.Enabled, cp.BaseURL, cp.WorkloadIdentity, cfg.BoundaryVerifier, cfg.BoundaryCanary)
+	log.Printf("tool-gateway listening on %s (enabled=%t, cp=%s, boundary=%s, canary=%s)",
+		cfg.Addr, cfg.Enabled, cp.BaseURL, cfg.BoundaryVerifier, cfg.BoundaryCanary)
 	go func() {
 		<-ctx.Done()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -128,24 +128,14 @@ func main() {
 // logCPMode states how the gateway authenticates to the CP and warns
 // about what stops working without the shared internal token.
 func logCPMode(cp cpclient.Endpoint, haveSharedToken bool) {
-	switch {
-	case cp.WorkloadIdentity && !haveSharedToken:
-		log.Printf("control plane: workload identity (projected ServiceAccount token) to %s. "+
-			"WARNING: SKQUAD_GATEWAY_INTERNAL_TOKEN is not set, so the gateway's own internal "+
-			"endpoints (MCP enumerate, called by the control plane) are disabled.", cp.BaseURL)
-	case cp.WorkloadIdentity:
-		log.Printf("control plane: workload identity (projected ServiceAccount token) to %s; "+
-			"the shared internal token is not sent to the control plane", cp.BaseURL)
-	case !haveSharedToken:
-		// S-359: do not crash (installs mid-transition would break), but
-		// say loudly what stops working.
-		log.Printf("WARNING: SKQUAD_GATEWAY_INTERNAL_TOKEN is not set: calls to the control plane's " +
-			"/internal/v1 API (policy, credentials, confirmation, resource-usage) are sent without " +
-			"X-Skquad-Internal-Token and are refused by the control plane; " +
-			"the gateway's own internal endpoints (MCP enumerate) are also disabled. " +
+	log.Printf("control plane: workload identity (projected ServiceAccount token) to %s; "+
+		"the shared internal token is never sent to the control plane", cp.BaseURL)
+	if !haveSharedToken {
+		// Do not crash (a missing optional Secret must not crash-loop the
+		// gateway), but say loudly what stops working.
+		log.Printf("WARNING: SKQUAD_GATEWAY_INTERNAL_TOKEN is not set, so the gateway's own internal " +
+			"endpoints (MCP enumerate, called by the control plane) are disabled. " +
 			"Set toolGateway.internalToken or toolGateway.internalTokenSecret.name in the chart.")
-	default:
-		log.Printf("control plane: legacy shared internal token to %s", cp.BaseURL)
 	}
 }
 

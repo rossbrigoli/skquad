@@ -8,14 +8,13 @@
 // internal credentials API serves them to the tool gateway, one
 // resolution per governed call.
 //
-// Trust class (S-359): GET /internal/v1/credentials requires the PR-1c
-// interim internal token (internal_token.go; closes the confused-deputy
-// path through the gateway's own drivers), sits behind the PR-1b
-// source-IP guard (only Running tool-gateway pods in the control
-// plane's namespace; see internal_ip_guard.go) and, as a further layer
-// (PR-1), answers only for an agent that holds an active grant on the
-// resource — the same grant source as /internal/v1/policy. There is no
-// per-workload caller identity yet (S-359 PR-2). Every access —
+// Trust class (S-359, ADR-0021): GET /internal/v1/credentials is served
+// only on the internal listener (:8081) to the tool gateway's projected
+// ServiceAccount token (TokenReview; workload_auth.go). The gateway's
+// drivers never carry that token, which closes the confused-deputy path
+// through them. As a further layer (PR-1) it answers only for an agent
+// that holds an active grant on the resource, the same grant source as
+// /internal/v1/policy. Every access —
 // served AND denied — is audited WITHOUT secret values (kind, outcome,
 // reason, agent, remote_addr and how the caller was admitted).
 package httpapi
@@ -460,7 +459,8 @@ func (a credentialAudit) outcome(outcome, reason string) {
 // auditCredentialAccess records one credentials-API access with NO
 // secret values: resource id, agent id, auth kind, resolution scope,
 // outcome, denial reason, remote_addr and how the caller was admitted
-// (internalCaller — never a claimed identity; S-359 PR-2 adds one).
+// (internalCaller: the TokenReview-authenticated ServiceAccount, never a
+// claimed identity).
 //
 // audit_log.actor_id and resource_id are uuid columns, so the actor is
 // the nil system UUID with the caller description in metadata, and a
@@ -480,9 +480,6 @@ func (s *Server) auditCredentialAccess(a credentialAudit, outcome, reason string
 	}
 	if a.scope != "" {
 		md["scope"] = a.scope
-	}
-	if caller.pod != "" {
-		md["caller_pod"] = caller.pod
 	}
 	resourceID := a.resourceID
 	if _, err := uuid.Parse(resourceID); err != nil || len(resourceID) != 36 {

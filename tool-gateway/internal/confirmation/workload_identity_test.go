@@ -30,7 +30,7 @@ func TestCheckAndConsumeWorkloadIdentity(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(tokenFile, []byte("sa-FAKE"), 0o600))
 
-	c := NewEndpointClient(cpclient.SelectEndpoint("http://legacy.invalid", "tok-FAKE", srv.URL, tokenFile), 2*time.Second)
+	c := NewEndpointClient(cpclient.WorkloadEndpoint(srv.URL, tokenFile), 2*time.Second)
 	_, err := c.Check(context.Background(), "res-1", "agent-1", "tool", "hash")
 	require.NoError(t, err)
 	_, err = c.Consume(context.Background(), "conf-1", "hash")

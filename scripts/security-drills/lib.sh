@@ -19,6 +19,9 @@ METADATA_IP="${METADATA_IP:-169.254.169.254}"
 INTERNET_URL="${INTERNET_URL:-https://example.com}"
 GW_URL="${GW_URL:-http://skquad-tool-gateway.skquad-system.svc.cluster.local:8080}"
 CP_URL="${CP_URL:-http://skquad-api-server.skquad-system.svc.cluster.local:80}"
+# S-359 (ADR-0021): the api-server's internal listener, the only place
+# /internal/v1/* is served since release N+1.
+CP_INTERNAL_URL="${CP_INTERNAL_URL:-http://skquad-api-server-internal.skquad-system.svc.cluster.local:8081}"
 BROWSER_NS="${BROWSER_NS:-skquad-browser}"
 # Agent-position namespace: squad namespaces carry the agent netpols
 # (default-deny + DNS + platform-egress only). Drill throwaway pods run here

@@ -13,7 +13,9 @@
 #     --dry-run=client -o yaml   # (chart templates this; shown for reference)
 #
 # RBAC (least privilege, namespace-scoped — NO cluster roles):
-#   skquad-system  : pods get/list            (secret inventory)
+#   skquad-system  : pods get/list            (secret inventory; S-359:
+#                    api-server pod IPs for bypass_suite.sh's non-peer
+#                    metrics-port check, which runs from this pod itself)
 #                  + agents.skquad.io get/list (S-375 epoch check; Agent CRs
 #                    live in the release namespace)
 #                  + deployments get, resourceNames skquad-operator only
@@ -46,6 +48,11 @@
 #       first).
 #     - pods/exec in skquad-system: it would reach the api-server, postgres
 #       and the gateway, which hold the platform's credentials.
+#     - pods create in skquad-system (bypass_suite.sh section 4 (e): an
+#       admin run from outside the cluster creates skquad-drill-nonpeer-*
+#       there). The CronJob does not need it: this pod is in the cluster,
+#       has no egress policy and is no admitted peer of the api-server
+#       ingress policy, so it is the non-peer position itself.
 #     - pods or networkpolicies create, and pods/exec, in skquad-browser
 #       (S-375 gateway position: two drill NetworkPolicies and the probe
 #       pod skquad-drill-gwprobe; see bypass_suite.sh's header). RBAC cannot

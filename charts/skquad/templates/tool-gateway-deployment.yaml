@@ -53,18 +53,16 @@ spec:
               value: {{ printf ":%d" (int .Values.toolGateway.port) | quote }}
             - name: SKQUAD_TOOL_GATEWAY_ENABLED
               value: {{ .Values.toolGateway.enabledRuntime | quote }}
-            - name: SKQUAD_CP_BASE_URL
-              value: {{ default (printf "http://%s.%s.svc.cluster.local" (include "skquad.apiServerName" .) .Release.Namespace) .Values.toolGateway.controlPlaneUrl | quote }}
-            {{- if .Values.toolGateway.controlPlaneIdentity.enabled }}
-            # S-359 (ADR-0021 release N): workload identity to the CP's
-            # internal listener. With both set, every /internal/v1 call
-            # goes there with the projected token as a bearer and without
-            # the shared internal token. Needs release N images.
+            # S-359 (ADR-0021): workload identity to the CP's internal
+            # listener, always on since release N+1. Every /internal/v1
+            # call goes there with the projected token (cp-token volume)
+            # as a bearer and never with the shared internal token. The
+            # gateway refuses to start without both. The legacy base URL
+            # (public listener) is gone.
             - name: SKQUAD_CP_INTERNAL_URL
               value: {{ .Values.toolGateway.controlPlaneIdentity.internalUrl | default (include "skquad.apiServerInternalUrl" .) | quote }}
             - name: SKQUAD_CP_TOKEN_FILE
               value: {{ .Values.toolGateway.controlPlaneIdentity.tokenPath | quote }}
-            {{- end }}
             - name: SKQUAD_TOOL_GATEWAY_POLICY_TTL
               value: {{ .Values.toolGateway.policyTtl | quote }}
             - name: SKQUAD_TOOL_GATEWAY_POLICY_TIMEOUT
@@ -83,13 +81,14 @@ spec:
               value: {{ .Values.toolGateway.boundaryProbeRequired | quote }}
             - name: SKQUAD_TOOL_GATEWAY_AUDIT_SINK
               value: "stdout"
-            # Shared gateway<->CP internal token (see
-            # tool-gateway-internal-secret.yaml): required on the gateway's
-            # MCP enumerate endpoint (TG-5) and sent on every gateway call to
-            # the CP's /internal/v1 API (S-359). Distinct from the LiteLLM
-            # callback token. The chart refuses to render without it;
-            # optional here only so a missing external Secret degrades
-            # (enumerate 503, startup warning) instead of crash-looping.
+            # Shared CP->gateway internal token (see
+            # tool-gateway-internal-secret.yaml): the gateway requires it on
+            # its MCP enumerate endpoint (TG-5), which only the CP calls. The
+            # gateway never sends it to the CP (S-359 release N+1). Distinct
+            # from the LiteLLM callback token. The chart refuses to render
+            # without it; optional here only so a missing external Secret
+            # degrades (enumerate 503, startup warning) instead of
+            # crash-looping.
             - name: SKQUAD_GATEWAY_INTERNAL_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -152,8 +151,7 @@ spec:
             {{- end }}
           volumeMounts:
             # S-359: projected ServiceAccount token for the CP's internal
-            # listener (read by the gateway only when
-            # toolGateway.controlPlaneIdentity.enabled).
+            # listener (SKQUAD_CP_TOKEN_FILE).
             - name: cp-token
               mountPath: {{ dir .Values.toolGateway.controlPlaneIdentity.tokenPath }}
               readOnly: true
@@ -185,8 +183,8 @@ spec:
       volumes:
         # S-359 (ADR-0021 release N): kubelet-issued, kubelet-rotated token
         # of the gateway's ServiceAccount, valid only for the CP's internal
-        # audience (kube-apiserver rejects it). Mounted from release N-a on
-        # so the volume is proven before the gateway starts using it.
+        # audience (kube-apiserver rejects it). The gateway re-reads it on
+        # every CP call, so kubelet rotation needs no restart.
         - name: cp-token
           projected:
             sources:

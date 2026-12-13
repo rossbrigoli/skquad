@@ -45,7 +45,7 @@ func (st *cpStub) setWebGrant(agent, credHash, config, ceiling, constraints stri
 
 func newWebTestServer(t *testing.T, st *cpStub, enabled bool) (*Server, *bytes.Buffer) {
 	t.Helper()
-	pc := policy.NewClient(st.srv.URL, time.Hour, 2*time.Second, "")
+	pc := policy.NewClient(st.srv.URL, time.Hour, 2*time.Second)
 	auditBuf := &bytes.Buffer{}
 	srv := New(Deps{
 		Policy:       pc,

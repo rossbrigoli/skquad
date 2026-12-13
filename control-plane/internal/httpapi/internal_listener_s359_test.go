@@ -1,7 +1,7 @@
-// S-359 (ADR-0021 release N) tests: the internal listener (:8081) with
-// projected ServiceAccount tokens + TokenReview, the metrics listener
-// (:9091), and the legacy-hit counter on the public listener's
-// /internal/v1 routes.
+// S-359 (ADR-0021) tests: the internal listener (:8081) with projected
+// ServiceAccount tokens + TokenReview, the metrics listener (:9091), and
+// (release N+1) a public listener that serves no internal route and no
+// /metrics.
 //
 // The TokenReview client is replaced by fakeReviewer (serverDeps.
 // tokenReviewer); the authenticator's cache clock by fakeClock
@@ -179,11 +179,6 @@ func call(t *testing.T, h http.Handler, method, path, body, bearer string, heade
 func workloadCounter(t *testing.T, decision string) float64 {
 	t.Helper()
 	return guardCounter(t, metrics.InternalWorkloadAuthDecisions.WithLabelValues(decision))
-}
-
-func legacyCounter(t *testing.T, route, outcome string) float64 {
-	t.Helper()
-	return guardCounter(t, metrics.InternalLegacyRequests.WithLabelValues(route, outcome))
 }
 
 // ── authenticator unit tests ─────────────────────────────────────────────
@@ -728,7 +723,7 @@ func TestS359NInternalListenerRoleMapExactMatch(t *testing.T) {
 
 func TestS359NInternalListenerRejectsSharedToken(t *testing.T) {
 	f := newListenerFixture(t)
-	shared := map[string]string{internalTokenHeader: testInternalToken}
+	shared := map[string]string{sharedTokenHeader: testInternalToken}
 
 	// The shared token alone, in its own header: no SA token ⇒ 401.
 	before := workloadCounter(t, "missing")
@@ -741,7 +736,7 @@ func TestS359NInternalListenerRejectsSharedToken(t *testing.T) {
 	requireRecErrorCode(t, rec, http.StatusUnauthorized, codeWorkloadTokenInvalid)
 
 	// Both: the shared header is ignored, the SA token decides.
-	rec = call(t, f.h.Internal, http.MethodGet, pathPolicy0, "", f.gwToken, map[string]string{internalTokenHeader: "wrong"})
+	rec = call(t, f.h.Internal, http.MethodGet, pathPolicy0, "", f.gwToken, map[string]string{sharedTokenHeader: "wrong"})
 	require.NotEqual(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
 	require.NotEqual(t, http.StatusForbidden, rec.Code, rec.Body.String())
 
@@ -766,7 +761,7 @@ func TestS359NInternalListenerUnconfiguredFailsClosed(t *testing.T) {
 	cfg := listenerTestConfig()
 	h := newHandlers(cfg, storage.NewMemoryStore(), serverDeps{})
 	before := workloadCounter(t, "unconfigured")
-	rec := call(t, h.Internal, http.MethodGet, pathPolicy0, "", "any", map[string]string{internalTokenHeader: testInternalToken})
+	rec := call(t, h.Internal, http.MethodGet, pathPolicy0, "", "any", map[string]string{sharedTokenHeader: testInternalToken})
 	requireRecErrorCode(t, rec, http.StatusServiceUnavailable, codeWorkloadUnconfigured)
 	require.Equal(t, before+1, workloadCounter(t, "unconfigured"))
 
@@ -774,7 +769,6 @@ func TestS359NInternalListenerUnconfiguredFailsClosed(t *testing.T) {
 	cfg = listenerTestConfig()
 	cfg.InternalAudience = ""
 	cfg.K8sEnabled = true
-	cfg.InternalIPGuard = config.InternalIPGuardDisabled
 	h = newHandlers(cfg, storage.NewMemoryStore(), serverDeps{})
 	requireRecErrorCode(t, call(t, h.Internal, http.MethodGet, pathWhoami, "", "any", nil), http.StatusServiceUnavailable, codeWorkloadUnconfigured)
 }
@@ -782,7 +776,6 @@ func TestS359NInternalListenerUnconfiguredFailsClosed(t *testing.T) {
 func TestS359NInternalListenerTokenReviewClientCannotBeBuilt(t *testing.T) {
 	cfg := listenerTestConfig()
 	cfg.K8sEnabled = true
-	cfg.InternalIPGuard = config.InternalIPGuardDisabled
 	cfg.K8sTokenFile = filepath.Join(t.TempDir(), "missing-token")
 	h := newHandlers(cfg, storage.NewMemoryStore(), serverDeps{})
 	tok := jwtWithExp(time.Now().Add(10*time.Minute), "any")
@@ -817,7 +810,6 @@ func TestS359NInternalListenerRealTokenReviewClient(t *testing.T) {
 
 	cfg := listenerTestConfig()
 	cfg.K8sEnabled = true
-	cfg.InternalIPGuard = config.InternalIPGuardDisabled
 	cfg.K8sAPIBase = api.URL
 	cfg.K8sTokenFile = tokenFile
 	cfg.K8sCAFile = ""
@@ -872,7 +864,7 @@ func TestS359NInternalRouterEveryRouteIsGuarded(t *testing.T) {
 		_ = json.Unmarshal(rec.Body.Bytes(), &body)
 		return body.Error.Code
 	}
-	shared := map[string]string{internalTokenHeader: testInternalToken}
+	shared := map[string]string{sharedTokenHeader: testInternalToken}
 
 	routes, ok := f.h.Internal.(chi.Routes)
 	require.True(t, ok)
@@ -1004,83 +996,145 @@ func TestS359NInternalListenerDriftRoutesKeepStaticBearer(t *testing.T) {
 	require.NotEqual(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
 }
 
-// ── listeners: metrics, health, separation ───────────────────────────────
+// ── listeners: metrics, health, separation (release N+1) ───────────────
 
-func TestS359NMetricsServedOnPublicAndMetricsListeners(t *testing.T) {
+// formerLegacyRoutes are the /internal/v1 routes the public listener
+// served until release N+1 (gateway and drift), plus whoami.
+// requireRouterNotFound asserts the router's own 404 (no route), not a
+// handler's JSON 404 (e.g. an unknown agent): a route that still exists
+// would otherwise pass for the wrong reason.
+func requireRouterNotFound(t *testing.T, rec *httptest.ResponseRecorder, msgAndArgs ...any) {
+	t.Helper()
+	require.Equal(t, http.StatusNotFound, rec.Code, msgAndArgs...)
+	require.Equal(t, "404 page not found\n", rec.Body.String(), msgAndArgs...)
+}
+
+var formerLegacyRoutes = []struct{ method, path string }{
+	{http.MethodGet, pathPolicy0},
+	{http.MethodGet, pathCredentials + "?resource=00000000-0000-4000-8000-000000000001&agent=00000000-0000-4000-8000-000000000002"},
+	{http.MethodPost, pathConfCheck},
+	{http.MethodPost, "/internal/v1/confirmation/consume"},
+	{http.MethodPost, pathUsage},
+	{http.MethodPost, "/internal/v1/drift-reports"},
+	{http.MethodGet, "/internal/v1/artifact-resources"},
+	{http.MethodGet, pathWhoami},
+}
+
+// TestS359N1PublicRouterServesNoInternalRoutes walks the public router:
+// agent pods reach this listener, so it must not register anything under
+// /internal or /metrics (ADR-0021 release N+1).
+func TestS359N1PublicRouterServesNoInternalRoutes(t *testing.T) {
 	f := newListenerFixture(t)
-	for name, h := range map[string]http.Handler{"public": f.h.Public, "metrics": f.h.Metrics} {
-		rec := call(t, h, http.MethodGet, "/metrics", "", "", nil)
-		require.Equal(t, http.StatusOK, rec.Code, name)
-		b, _ := io.ReadAll(rec.Body)
-		require.Contains(t, string(b), "internal_legacy_requests_total", name)
-		require.Contains(t, string(b), "internal_workload_auth_decisions_total", name)
+	for name, h := range map[string]http.Handler{
+		"newHandlers().Public": f.h.Public,
+		"newServer()":          newServer(listenerTestConfig(), storage.NewMemoryStore(), serverDeps{}),
+	} {
+		routes, ok := h.(chi.Routes)
+		require.True(t, ok, "%s must be the chi router", name)
+		var walked int
+		err := chi.Walk(routes, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+			walked++
+			if strings.HasPrefix(route, "/internal") || strings.HasPrefix(route, "/metrics") {
+				return fmt.Errorf("%s: the public listener registers %s %s", name, method, route)
+			}
+			return nil
+		})
+		require.NoError(t, err)
+		require.Greater(t, walked, 100, "%s: the walk must see the public API", name)
 	}
-	// The internal listener does not serve /metrics; the metrics listener
-	// serves nothing else.
-	require.Equal(t, http.StatusNotFound, call(t, f.h.Internal, http.MethodGet, "/metrics", "", "", nil).Code)
+}
+
+// TestS359N1PublicListenerAnswers404OnFormerInternalRoutes: whatever the
+// caller presents (nothing, the gateway's SA token, the shared token, the
+// drift bearer), the public listener answers 404 on every former
+// internal route, and the same request on the internal listener reaches
+// its guard or handler instead.
+func TestS359N1PublicListenerAnswers404OnFormerInternalRoutes(t *testing.T) {
+	f := newListenerFixture(t)
+	creds := map[string]struct {
+		bearer  string
+		headers map[string]string
+	}{
+		"no credential":     {},
+		"gateway SA token":  {bearer: f.gwToken},
+		"shared token":      {headers: map[string]string{sharedTokenHeader: testInternalToken}},
+		"drift bearer":      {bearer: driftTestToken},
+		"SA + shared token": {bearer: f.gwToken, headers: map[string]string{sharedTokenHeader: testInternalToken}},
+	}
+	for _, rt := range formerLegacyRoutes {
+		for name, c := range creds {
+			rec := call(t, f.h.Public, rt.method, rt.path, `{}`, c.bearer, c.headers)
+			requireRouterNotFound(t, rec, "%s %s with %s on :8080", rt.method, rt.path, name)
+		}
+		// Sanity: the route exists on the internal listener.
+		rec := call(t, f.h.Internal, rt.method, rt.path, `{}`, "", nil)
+		require.NotEqual(t, http.StatusNotFound, rec.Code, "%s %s must be served on :8081", rt.method, rt.path)
+	}
+}
+
+func TestS359N1MetricsOnlyOnMetricsListener(t *testing.T) {
+	f := newListenerFixture(t)
+	rec := call(t, f.h.Metrics, http.MethodGet, "/metrics", "", "", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	b, _ := io.ReadAll(rec.Body)
+	require.Contains(t, string(b), "internal_workload_auth_decisions_total")
+	require.NotContains(t, string(b), "internal_legacy_requests_total", "the legacy-hit counter went with the legacy routes")
+
+	// /metrics is not served on the public or internal listener, and the
+	// metrics listener serves nothing else.
+	requireRouterNotFound(t, call(t, f.h.Public, http.MethodGet, "/metrics", "", "", nil))
+	requireRouterNotFound(t, call(t, f.h.Internal, http.MethodGet, "/metrics", "", "", nil))
 	require.Equal(t, http.StatusNotFound, call(t, f.h.Metrics, http.MethodGet, "/healthz", "", "", nil).Code)
 	require.Equal(t, http.StatusNotFound, call(t, f.h.Metrics, http.MethodGet, pathPolicy0, "", f.gwToken, nil).Code)
-	// Health on public and internal.
+	// Health on public and internal (kubelet probes use public).
 	require.Equal(t, http.StatusOK, call(t, f.h.Public, http.MethodGet, "/healthz", "", "", nil).Code)
 	require.Equal(t, http.StatusOK, call(t, f.h.Internal, http.MethodGet, "/healthz", "", "", nil).Code)
-	// whoami exists only on the internal listener.
-	require.Equal(t, http.StatusNotFound, call(t, f.h.Public, http.MethodGet, pathWhoami, "", f.gwToken, map[string]string{internalTokenHeader: testInternalToken}).Code)
-	// The public listener does not accept SA tokens on the legacy routes.
-	requireRecErrorCode(t, call(t, f.h.Public, http.MethodGet, pathPolicy0, "", f.gwToken, nil), http.StatusUnauthorized, codeBadToken)
-}
-
-// ── legacy-hit counter ───────────────────────────────────────────────────
-
-func TestS359NLegacyCounterCountsEveryLegacyRequest(t *testing.T) {
-	f := newListenerFixture(t)
-	const policy = "/internal/v1/policy"
-
-	served := legacyCounter(t, policy, "served")
-	unauth := legacyCounter(t, policy, "unauthenticated")
-	other := legacyCounter(t, "other", "client_error")
-	drift := legacyCounter(t, "/internal/v1/artifact-resources", "served")
-	agentPolicy := "/internal/v1/policy?agent=" + seedAgent(t, f.store, "n-legacy").ID
-
-	rec := call(t, f.h.Public, http.MethodGet, agentPolicy, "", "", map[string]string{internalTokenHeader: testInternalToken})
-	require.Less(t, rec.Code, 400, rec.Body.String())
-	require.Equal(t, served+1, legacyCounter(t, policy, "served"))
-
-	requireRecErrorCode(t, call(t, f.h.Public, http.MethodGet, pathPolicy0, "", "", nil), http.StatusUnauthorized, codeBadToken)
-	require.Equal(t, unauth+1, legacyCounter(t, policy, "unauthenticated"))
-
-	require.Equal(t, http.StatusNotFound, call(t, f.h.Public, http.MethodGet, "/internal/v1/nope", "", "", nil).Code)
-	require.Equal(t, other+1, legacyCounter(t, "other", "client_error"))
-
-	// Drift routes on :8080 are legacy too.
-	require.Equal(t, http.StatusOK, call(t, f.h.Public, http.MethodGet, "/internal/v1/artifact-resources", "", driftTestToken, nil).Code)
-	require.Equal(t, drift+1, legacyCounter(t, "/internal/v1/artifact-resources", "served"))
-
-	// The internal listener never counts as legacy.
-	served = legacyCounter(t, policy, "served")
-	require.Less(t, call(t, f.h.Internal, http.MethodGet, agentPolicy, "", f.gwToken, nil).Code, 400)
-	require.Equal(t, served, legacyCounter(t, policy, "served"))
-}
-
-func TestS359NLegacyOutcome(t *testing.T) {
-	t.Parallel()
-	for status, want := range map[int]string{
-		0: "served", 200: "served", 304: "served", 401: "unauthenticated", 403: "forbidden",
-		400: "client_error", 404: "client_error", 500: "server_error", 503: "server_error",
-	} {
-		require.Equal(t, want, legacyOutcome(status), "status %d", status)
-	}
 }
 
 // The grant used by seedGrantedAgent must be visible to the handlers on
-// both listeners (same Server): a sanity check that the fixture shares
-// one store.
+// the internal listener while the resource was created through the
+// public one (same Server, same store).
 func TestS359NListenersShareOneServer(t *testing.T) {
 	f := newListenerFixture(t)
 	res := createBYORestResource(t, f.h.Public, "s359n-shared")
 	agent := seedGrantedAgent(t, f.store, "n-shared", res)
-	legacy := call(t, f.h.Public, http.MethodGet, credPathFor(res.ID, agent.ID), "", "", map[string]string{internalTokenHeader: testInternalToken})
 	internal := call(t, f.h.Internal, http.MethodGet, credPathFor(res.ID, agent.ID), "", f.gwToken, nil)
-	require.Equal(t, http.StatusOK, legacy.Code, legacy.Body.String())
-	require.Equal(t, legacy.Code, internal.Code)
-	require.Equal(t, legacy.Body.String(), internal.Body.String())
+	require.Equal(t, http.StatusOK, internal.Code, internal.Body.String())
+	require.Contains(t, internal.Body.String(), byoFakeToken)
+}
+
+// ── CP→gateway: the shared token stays (TG-5) ────────────────────────────
+
+// TestS359N1MCPEnumerateSendsSharedTokenToGateway: release N+1 removed
+// the shared token only in the gateway→CP direction. The CP still sends
+// it, and nothing else, on POST /internal/mcp/enumerate to the gateway.
+func TestS359N1MCPEnumerateSendsSharedTokenToGateway(t *testing.T) {
+	var seen atomic.Int32
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/internal/mcp/enumerate" ||
+			r.Header.Get(sharedTokenHeader) != testInternalToken || r.Header.Get("Authorization") != "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"resource_id":"r","tools":[],"hash":%q}`, strings.Repeat("a", 64))
+	}))
+	defer gw.Close()
+
+	cfg := testConfig()
+	cfg.ToolGatewayURL = gw.URL
+	s := buildServer(cfg, storage.NewMemoryStore(), serverDeps{})
+	require.NotNil(t, s.mcpEnumerate, "gateway URL + shared token must wire the enumerate client")
+	res, err := s.mcpEnumerate.Enumerate(context.Background(), "r", "https://mcp.example/mcp", "upstream-FAKE", false)
+	require.NoError(t, err)
+	require.Equal(t, strings.Repeat("a", 64), res.Hash)
+	require.EqualValues(t, 1, seen.Load())
+
+	// Without the shared token the CP has no enumerate client (MCP
+	// registration answers 503), never an unauthenticated one.
+	cfg = testConfig()
+	cfg.ToolGatewayURL = gw.URL
+	cfg.GatewayInternalToken = ""
+	require.Nil(t, buildServer(cfg, storage.NewMemoryStore(), serverDeps{}).mcpEnumerate)
 }
