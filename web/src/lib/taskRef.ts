@@ -1,4 +1,4 @@
-// S-184: short human-referenceable task refs (Kanbunny "S-xxx" style).
+// S-184: short human-referenceable task refs (task-board "S-xxx" style).
 // The control-plane assigns an immutable per-squad sequential task_number
 // (migration 0027); the UI renders it as "T-<n>" on board cards, the task
 // screen title, and the breadcrumb trail.

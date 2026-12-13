@@ -179,13 +179,13 @@ func TestEffectivePolicyEgressRequiresBothInternal(t *testing.T) {
 	require.False(t, p.AllowPrivate, "grant cannot exceed ceiling")
 }
 
-// TG-4c regression (live incident 2026-11-03): kanbunny is registered
-// egress_class=internal but its policy_ceiling JSON carries no
-// egress_class key. The grant-level column must supply the base class,
+// TG-4c regression (live incident 2026-11-03): a REST resource (the
+// task board) was registered egress_class=internal but its
+// policy_ceiling JSON carries no egress_class key. The grant-level column must supply the base class,
 // or every call to an internal REST resource trips ssrf_blocked.
 func TestEffectivePolicyEgressColumnBaseTG4c(t *testing.T) {
 	// Column internal, no JSON egress keys → private allowed.
-	p, err := EffectivePolicy(raw(`{"base_url":"http://kanbunny.lab"}`),
+	p, err := EffectivePolicy(raw(`{"base_url":"http://tasks.example.internal"}`),
 		raw(`{"methods":["GET"],"path_allow":["/api/**"]}`), raw(`{}`), "internal")
 	require.NoError(t, err)
 	require.True(t, p.AllowPrivate, "registered internal column is the base class")
@@ -216,7 +216,7 @@ func TestEffectivePolicyEgressColumnBaseTG4c(t *testing.T) {
 
 	// Grant constraints still tighten only, never widen: column internal +
 	// constraint public → public.
-	p, err = EffectivePolicy(raw(`{"base_url":"http://kanbunny.lab"}`),
+	p, err = EffectivePolicy(raw(`{"base_url":"http://tasks.example.internal"}`),
 		raw(`{}`), raw(`{"egress_class":"public"}`), "internal")
 	require.NoError(t, err)
 	require.False(t, p.AllowPrivate, "grant constraint tightens to public")

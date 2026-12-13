@@ -290,8 +290,10 @@ the task-context endpoint and sends non-empty task completion summaries back to
 the control plane for per-agent memory persistence. Runtime prompt assembly
 labels each memory row with trust, provenance, review status, and source task,
 and instructs the model to treat memory as contextual evidence rather than
-commands. Automatic embedding generation is explicitly disabled by default via
-`SKQUAD_MEMORY_EMBEDDINGS_ENABLED=false`; explicit "remember" commands,
+commands. Memory writes are embedded automatically (S-212): the chart sets
+`SKQUAD_MEMORY_EMBEDDINGS_ENABLED=true` by default
+(`apiServer.memoryEmbeddings.enabled`; the bare binary defaults to false), see
+[semantic agent memory](memory-semantic-search.md); explicit "remember" commands,
 approval UI, pruning, and artifact storage remain follow-up work.
 
 ---
@@ -316,8 +318,8 @@ variables:
 | `SKQUAD_AGENT_ID` | Agent identity in the control plane. |
 | `SKQUAD_SQUAD_ID` | Owning squad identity. |
 | `SKQUAD_AGENT_ROLE` | Role text from the Agent CR. |
-| `SKQUAD_DEFAULT_PROVIDER_ID` | Registry provider ID for metadata and compatibility. |
-| `SKQUAD_DEFAULT_MODEL` | Default LiteLLM/gateway model alias used for task execution. Falls back to `SKQUAD_DEFAULT_PROVIDER_ID` only for legacy deployments. |
+| `SKQUAD_DEFAULT_MODEL` | Model name of the agent's bound AI model (set by the control plane from the binding). Required when the task loop is enabled; an unbound agent gets an empty value and the runtime fails loudly. |
+| `SKQUAD_AI_MODEL_ID` / `SKQUAD_FALLBACK_MODEL_ID` | The agent's AI-model binding (ADR-0010), for in-pod visibility. |
 | `SKQUAD_IDLE_TIMEOUT` | Idle timeout string used for scale-to-zero behavior. |
 | `SKQUAD_CREDENTIALS_DIR` | Root directory for mounted agent credentials. |
 | `SKQUAD_AGENT_CREDENTIAL_PATH` | Mounted Secret directory or file for the agent credential. |

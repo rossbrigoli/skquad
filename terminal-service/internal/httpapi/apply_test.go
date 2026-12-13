@@ -24,9 +24,9 @@ const rev40 = "0000000000000000000000000000000000000001"
 
 func validApplyBody() string {
 	return `{"resource_id":"r","agent_id":"a","playbook":"web.yml","git_rev":"` + rev40 +
-		`","host_group":"staging","hosts":["h1.lab"],"git_url":"https://example.invalid/x.git",` +
+		`","host_group":"staging","hosts":["h1.example.internal"],"git_url":"https://example.invalid/x.git",` +
 		`"default_branch":"main","playbooks_path":"playbooks","ssh_user":"ops",` +
-		`"known_hosts":"h1.lab ssh-ed25519 AAAA","static_key_pem":"K"}`
+		`"known_hosts":"h1.example.internal ssh-ed25519 AAAA","static_key_pem":"K"}`
 }
 
 func TestApplySubmitAndPollSucceeded(t *testing.T) {
@@ -37,7 +37,7 @@ func TestApplySubmitAndPollSucceeded(t *testing.T) {
 		return &apply.Result{
 			Status:   apply.StatusSucceeded,
 			ExitCode: 0,
-			PerHost:  map[string]apply.HostResult{"h1.lab": {OK: 2, Changed: 1}},
+			PerHost:  map[string]apply.HostResult{"h1.example.internal": {OK: 2, Changed: 1}},
 		}, nil
 	}}
 	srv := testServer(t, Config{ApplyEngine: eng})
@@ -84,7 +84,7 @@ func TestApplySubmitAndPollSucceeded(t *testing.T) {
 	if !ok {
 		t.Fatalf("per_host missing: %+v", got)
 	}
-	h1 := ph["h1.lab"].(map[string]any)
+	h1 := ph["h1.example.internal"].(map[string]any)
 	if h1["changed"].(float64) != 1 || h1["ok"].(float64) != 2 {
 		t.Errorf("per_host counts wrong: %v", h1)
 	}

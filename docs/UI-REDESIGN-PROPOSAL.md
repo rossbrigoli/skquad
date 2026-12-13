@@ -1,6 +1,6 @@
 # Skquad UI Redesign Proposal — Inspired by Paperclip
 
-**Date:** 2026-09-22 · **Author:** Sherlock · **Status:** Proposal for review
+**Date:** 2026-09-22 · **Status:** Proposal for review
 
 Reference: [paperclipai/paperclip](https://github.com/paperclipai/paperclip) (cloned and reviewed: README,
 `DESIGN.md`, `ui/src/` structure, ~120 pages/components) and our current

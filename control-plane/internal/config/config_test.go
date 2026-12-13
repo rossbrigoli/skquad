@@ -9,7 +9,7 @@ import (
 
 const (
 	loadErrFormat      = "Load: %v"
-	platformAdminGroup = "ross-private-cloud:platform"
+	platformAdminGroup = "example-org:platform"
 	testAudience       = "skquad-api"
 	testGatewayURL     = "https://gateway.skquad.test"
 )
@@ -384,14 +384,14 @@ func TestEnvDurationAndSeconds(t *testing.T) {
 func TestAdminGroupMatched(t *testing.T) {
 	c := &Config{OIDCAdminGroups: []string{platformAdminGroup, " Other Admins "}}
 
-	if !c.AdminGroupMatched([]string{"ross-private-cloud:limited", platformAdminGroup}) {
+	if !c.AdminGroupMatched([]string{"example-org:limited", platformAdminGroup}) {
 		t.Fatal("expected a matching bound group to grant admin")
 	}
 	// Case-insensitive on both sides.
-	if !c.AdminGroupMatched([]string{"ROSS-PRIVATE-CLOUD:PLATFORM"}) {
+	if !c.AdminGroupMatched([]string{"EXAMPLE-ORG:PLATFORM"}) {
 		t.Fatal("expected case-insensitive match")
 	}
-	if c.AdminGroupMatched([]string{"ross-private-cloud:limited"}) {
+	if c.AdminGroupMatched([]string{"example-org:limited"}) {
 		t.Fatal("unbound group must not grant admin")
 	}
 	if c.AdminGroupMatched(nil) {

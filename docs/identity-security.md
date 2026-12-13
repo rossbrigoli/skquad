@@ -32,9 +32,11 @@
   issuer + subject. Email, email verification, and display name are profile
   data and can change without changing the user's stable identity.
 - If the token includes `email_verified=false`, authentication is rejected.
-- The API server issues a short-lived **JWT** (or session) for subsequent
-  requests. The JWT carries the user's **id** and **role(s)**.
-- The API server validates the JWT on every request (authN) and then applies
+- The web app keeps the IdP-issued ID token in its HttpOnly session cookie
+  and forwards it as a bearer through its `/proxy`; the API server does not
+  issue its own user tokens (break-glass excepted, §2.1). The token carries
+  identity (issuer + subject, email, groups); the role is read from the user row.
+- The API server validates the token on every request (authN) and then applies
   **user RBAC** (authZ).
 
 ```
@@ -140,7 +142,7 @@ owned by the admin API/UI.
 - `SKQUAD_OIDC_ADMIN_GROUPS` (comma-separated) lists the IdP groups that map
   to **platform_admin**. Matching is case-insensitive on both sides. Helm
   value: `apiServer.oidc.adminGroups`. With Dex + GitHub, group names are
-  org/team slugs such as `ross-private-cloud:platform`.
+  org/team slugs such as `example-org:platform`.
 - **Bootstrap-only:** the group claim decides the role when the user row is
   **INSERTed** (first login). Once the row exists, group claims never change
   the stored role — the per-request group→role reconcile that used to
@@ -285,8 +287,9 @@ audit_log(
 | Human authN | API server | OIDC JWT validation |
 | User RBAC | API server | Role + ownership checks |
 | Agent → provider/model | LLM gateway | Agent permission set |
-| Agent → plugin (tool/skill) | Agent runtime | Plugin loader (permissions) |
-| Agent → KB / workspace | Resource connectors | Agent permission set |
+| Agent → registry tool (rest/web/mcp/git/ssh/browser) | Tool gateway | Agent grant + ceiling + confirmation gate ([ADR-0013, tool gateway](adr/0013-tool-gateway.md), ADR-0015) |
+| Agent → built-in tool | Control plane + runtime | Per-agent built-in grant (ADR-0023) |
+| Agent → plugin (skill/tool) | Agent runtime | Plugin loader (permissions) |
 | User → agent (chat) | API server | Access grant |
 | Agent → agent (cross-squad) | Control plane / message queue | Access grant |
 | Break-glass login | API server | argon2id + Cloudflare/CIDR guard + rate limit |
