@@ -93,6 +93,39 @@ Values:
 > change. An api-server image older than S-361 ignores
 > `SKQUAD_DEV_AUTH_ALLOW_REMOTE` and serves every caller in dev mode, as before.
 
+### Tool gateway fence canary (S-364)
+
+The tool gateway reports Ready, and serves tool calls, only after it has
+proven that its egress NetworkPolicy blocks a canary. By default
+(`toolGateway.fenceCanary.enabled: true`) the chart runs a dedicated fence
+canary for this: a two-replica Deployment of `skquad-fence-canary` from the
+tool-gateway image (`image.toolGateway`, same tag as the gateway), a
+headless Service, a PodDisruptionBudget and an ingress NetworkPolicy. The
+gateway then probes `<release>-fence-canary.<namespace>.svc` on 80 and 443.
+On CNIs where an `ipBlock` matches pod IPs (kube-router, Calico) a blocked
+result proves that `toolGateway.clusterCIDRs` excludes the pod CIDR; on
+Cilium's default it proves only that the `0.0.0.0/0` rule does not admit
+pod IPs. Nothing canary-related renders with `toolGateway.enabled: false`.
+
+- The gateway image must be built from S-364 step 1 (PR #420) or later.
+  Older images fail startup on the two-target canary list and have no
+  canary binary.
+- The `clusterCIDRs` defaults are k3s's. On kind (`10.244.0.0/16`,
+  `10.96.0.0/16`), minikube or any other cluster, set them to the cluster's
+  pod and service CIDRs, or the canary reads `REACHABLE` and the gateway
+  stays NotReady.
+- A non-empty `toolGateway.boundaryCanary` always wins over the fence
+  canary, and then the canary objects are not rendered. Neither are they
+  with `toolGateway.boundaryVerifier` `static` or `none`, which never dial
+  a canary.
+- Set `toolGateway.fenceCanary.enabled: false` to go back to the API Service
+  canary (`kubernetes.default.svc:443`) only while the gateway image is
+  older than step 1, or if you cannot run the two extra pods and accept that
+  `clusterCIDRs` is then unproven. Do not turn it off on managed clusters
+  (EKS, GKE, AKS): there the API Service is reachable on 443 and the gateway
+  never becomes Ready.
+
+See [`docs/tool-gateway.md`](../../docs/tool-gateway.md) (S-364 as built).
 ## Internal API (ADR-0021 release N)
 
 - `apiServer.internalApi.port` (default `8081`): the api-server's internal

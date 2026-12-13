@@ -2196,6 +2196,20 @@
   - the runtime's sessions_history calls a human route with agent credentials (401 under both modes; needs an agent-scoped endpoint);
   - an optional render check that oidc issuer and audience are set.
 
+## 2026-12-13 20:45 ACDT — S-364 step 3: fence canary on by default (Claude Code)
+
+- **Objective:** finish S-364. The fence canary has run on the k3s test cluster since 2026-12-12 07:34 (k3s 9c501b4) with both targets blocked and 0 boundary_unconfirmed. Make it the chart default.
+- **Change:**
+  - `toolGateway.fenceCanary.enabled` defaults to true.
+  - New helper `skquad.fenceCanaryActive` (enabled AND no `boundaryCanary` AND `boundaryVerifier == probe`) gates both the canary objects and the gateway's two-target env.
+  - An explicit `boundaryCanary` now wins, instead of failing the render as in #420, so existing values files still upgrade. No canary pods render in that case, so nothing looks active while unused.
+  - static and none verifiers render exactly as before.
+- **Docs:** kind and minikube installs must set `toolGateway.clusterCIDRs` (kind: pod 10.244.0.0/16, service 10.96.0.0/16), or the gateway stays NotReady. Also added the CNI caveat on what the canary proves, and a note that installs on a gateway image older than #420 must bump the image or turn the canary off.
+- **Checks:**
+  - helm lint; check_fence_canary_template.sh (15 assertions, EXTRA_VALUES mode gives the real cause); the other template checks; CI renders.
+  - Render diffs against HEAD: off, boundaryCanary set, static: identical. k3s-like values: comment lines only.
+  - Mutation: the old render condition fails 3 assertions.
+- **Next:** CI, Sherlock's review (precedence change). Deploy: chart only; the k3s test cluster gets the same objects.
 ## 2026-12-13 21:19 ACDT — S-359 ADR-0021 release N-a: authenticated internal listener, metrics port, gateway identity (Claude Code)
 
 - **Objective:** Phase 0 item 0.1, the full fix behind the interim PR-1/1b/1c. Ship release N as two chart steps because of chart/image skew. N-a (this PR) is code plus additive chart objects and changes no behaviour with the old images. N-b (a chart-only follow-up after the N-a images are live) switches over.

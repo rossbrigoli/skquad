@@ -1,4 +1,4 @@
-{{- if and .Values.toolGateway.enabled .Values.toolGateway.fenceCanary.enabled }}
+{{- if and .Values.toolGateway.enabled (include "skquad.fenceCanaryActive" .) }}
 {{- $fc := .Values.toolGateway.fenceCanary }}
 {{- $replicas := int $fc.replicas }}
 {{- if lt $replicas 1 }}
@@ -24,8 +24,10 @@
 # toolGateway.clusterCIDRs fails to exclude the POD CIDR. A blocked result
 # proves that exclusion, independent of where the API server is. The
 # service-CIDR entries of clusterCIDRs are NOT exercised (headless: no
-# ClusterIP). Enabling the canary REPLACES the API Service canary
-# (kubernetes.default.svc:443); it does not add to it.
+# ClusterIP). On by default (S-364). It REPLACES the API Service canary
+# (kubernetes.default.svc:443) rather than adding to it. Not rendered when
+# toolGateway.boundaryCanary is set (it always wins) or boundaryVerifier is
+# not "probe" (see skquad.fenceCanaryActive).
 #
 # Headless Service (no ClusterIP, ready endpoints only): no kube-proxy
 # REJECT path that could fake "refused", and a canary with no ready pods

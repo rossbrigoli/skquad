@@ -557,9 +557,12 @@ layers above stay. What changes with the flag on:
   private ranges to `toolGateway.clusterCIDRs`, which feeds the except
   list. A lab check on 2026-12-12 found only 10.42/16 and 10.43/16
   excluded. The S-364 probe
-  verifier does not cover this either: it proves NetworkPolicy
-  enforcement on its canary path only (default the API Service), not
-  that `clusterCIDRs` is complete and not the private ranges above.
+  verifier does not cover this either: with the default fence canary it
+  proves that `clusterCIDRs` excludes the pod CIDR (on CNIs where
+  `ipBlock` matches pod IPs, such as kube-router and Calico; on Cilium's
+  default it proves only that `0.0.0.0/0` does not admit pod IPs), not
+  that the service-CIDR entries are right and not the private ranges
+  above.
 - **Gateway agent-existence oracle (502-vs-401).** With a valid internal
   token, an unknown agent id returns `502 policy_unavailable` (a
   fail-closed deny) while a bad credential returns `401` — letting a

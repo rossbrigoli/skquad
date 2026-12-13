@@ -7,10 +7,11 @@
 # kube-proxy REJECT path, and the gateway actually probes it. This renders
 # the chart with `helm template` and asserts:
 #
-#   1. fenceCanary disabled (default): no fence-canary objects, and the
-#      gateway canary env is the single pre-step-1 value (old gateway
-#      images only accept one host:port).
-#   2. fenceCanary enabled:
+#   1. fenceCanary disabled (fenceCanary.enabled=false): no fence-canary
+#      objects, and the gateway canary env is the single API Service value
+#      (old gateway images only accept one host:port). toolGateway.enabled=
+#      false renders no gateway and no fence-canary objects.
+#   2. fenceCanary enabled (the default; explicit true renders the same):
 #      - the canary pod labels are NOT matched by any peer of the
 #        tool-gateway egress NetworkPolicy (api-server, k8s-mcp, browser
 #        service, internalServiceEgress entries, DNS); ipBlock peers are
@@ -27,14 +28,20 @@
 #      - drain: SKQUAD_FENCE_CANARY_DRAIN set from drainSeconds and
 #        terminationGracePeriodSeconds above it;
 #      - an ingress NetworkPolicy opens 80 and 443 to it from any source.
-#   3. fenceCanary enabled + a non-empty toolGateway.boundaryCanary FAILS
-#      the render with a clear message (no silent override); with the
-#      canary disabled the explicit boundaryCanary is used verbatim.
+#   3. a non-empty toolGateway.boundaryCanary is used verbatim, with the
+#      canary enabled (the default) or disabled, and then no fence-canary
+#      objects render (nothing would probe them). boundaryVerifier static
+#      or none: no fence-canary objects and the single API Service env
+#      (those verifiers never dial a canary).
 #   4. self-test: an internalServiceEgress entry that selects the canary
 #      MUST be reported (the selector check is not vacuous).
-#   5. optional EXTRA_VALUES=<values file>: the same enabled assertions
-#      against an installation's own values (run before enabling it).
-#      Only assertion results are printed, never the values.
+#   5. optional EXTRA_VALUES=<values file>: whether the gateway would probe
+#      the fence canary with an installation's own values (fenceCanary
+#      forced on; fails if they disable the gateway, set boundaryCanary or
+#      use a verifier other than probe), and the same enabled assertions
+#      against those values with boundaryCanary cleared and the probe
+#      verifier forced. Only assertion results are printed, never the
+#      values.
 #
 # Needs helm and python3 with PyYAML. Exit 0 = all assertions pass.
 
@@ -124,9 +131,16 @@ def selects_canary(peer, policy_ns, canary_ns, canary_labels):
     return subset(psel.get("matchLabels"), canary_labels)
 
 canary_objs = [d for d in docs if component(d) == "fence-canary"]
-env, gw_image = gateway_env()
+env, gw_image = gateway_env() if mode != "gateway-off" else (None, None)
 
-if mode == "disabled":
+if mode == "gateway-off":
+    if canary_objs:
+        problems.append("fence-canary objects rendered with the gateway disabled: " +
+                        ", ".join(f"{d['kind']}/{d['metadata']['name']}" for d in canary_objs))
+    if find("Deployment", lambda d: component(d) == "tool-gateway"):
+        problems.append("tool-gateway Deployment rendered with toolGateway.enabled=false")
+
+elif mode == "disabled":
     if canary_objs:
         problems.append("fence-canary objects rendered while disabled: " +
                         ", ".join(f"{d['kind']}/{d['metadata']['name']}" for d in canary_objs))
@@ -254,9 +268,11 @@ PY
 
 SVC_HOST="skquad-fence-canary.$NS.svc"
 
-# --- 1. disabled (default) ---------------------------------------------------
-render "$TMP/off.yaml"
+# --- 1. disabled (explicit), and the gateway off -----------------------------
+render "$TMP/off.yaml" --set toolGateway.fenceCanary.enabled=false
 assert "disabled: no canary objects, single apiserver canary env" disabled "$TMP/off.yaml" "kubernetes.default.svc:443"
+render "$TMP/gw-off.yaml" --set toolGateway.enabled=false
+assert "gateway disabled: no gateway, no canary objects" gateway-off "$TMP/gw-off.yaml"
 
 # --- 2. enabled, every optional gateway peer switched on ---------------------
 cat > "$TMP/peers.yaml" <<YAML
@@ -282,20 +298,29 @@ browserService:
 YAML
 render "$TMP/on.yaml" -f "$TMP/peers.yaml"
 assert "enabled: canary unmatched by gateway egress, headless, env :80+:443" enabled "$TMP/on.yaml"
-render "$TMP/on-min.yaml" --set toolGateway.fenceCanary.enabled=true
-assert "enabled (minimal values): same assertions" enabled "$TMP/on-min.yaml"
+render "$TMP/on-min.yaml"
+assert "enabled by default (no values): same assertions" enabled "$TMP/on-min.yaml"
+render "$TMP/on-explicit.yaml" --set toolGateway.fenceCanary.enabled=true
+if cmp -s "$TMP/on-min.yaml" "$TMP/on-explicit.yaml"; then
+  say "explicit fenceCanary.enabled=true renders the same as the default" PASS
+else
+  say "explicit fenceCanary.enabled=true renders the same as the default" FAIL; FAILS=$((FAILS+1))
+fi
 
-# --- 3. boundaryCanary with the canary enabled fails the render ------------
-render_fails "override: boundaryCanary + fenceCanary fails the render" \
-  "toolGateway.boundaryCanary overrides the fence canary; clear it, or disable fenceCanary" \
-  --set toolGateway.fenceCanary.enabled=true --set toolGateway.boundaryCanary=probe.example.internal:443
-render "$TMP/override-off.yaml" --set toolGateway.boundaryCanary=probe.example.internal:443
-assert "override: honoured with the canary disabled" disabled "$TMP/override-off.yaml" "probe.example.internal:443"
+# --- 3. an explicit boundaryCanary always wins; static/none never probe -----
+render "$TMP/override-on.yaml" --set toolGateway.boundaryCanary=probe.example.internal:443
+assert "override (canary enabled, default): verbatim, no canary objects" disabled "$TMP/override-on.yaml" "probe.example.internal:443"
+render "$TMP/override-off.yaml" --set toolGateway.fenceCanary.enabled=false --set toolGateway.boundaryCanary=probe.example.internal:443
+assert "override (canary disabled): verbatim, no canary objects" disabled "$TMP/override-off.yaml" "probe.example.internal:443"
+for v in static none; do
+  render "$TMP/verifier-$v.yaml" --set toolGateway.boundaryVerifier=$v
+  assert "boundaryVerifier=$v: no canary objects, single apiserver canary env" disabled "$TMP/verifier-$v.yaml" "kubernetes.default.svc:443"
+done
 
 # --- 3b. availability knobs ---------------------------------------------------
-render "$TMP/one.yaml" --set toolGateway.fenceCanary.enabled=true --set toolGateway.fenceCanary.replicas=1
+render "$TMP/one.yaml" --set toolGateway.fenceCanary.replicas=1
 assert "replicas=1: no PDB, other assertions hold" enabled "$TMP/one.yaml" "" 1
-render "$TMP/prio.yaml" --set toolGateway.fenceCanary.enabled=true \
+render "$TMP/prio.yaml" \
   --set toolGateway.fenceCanary.priorityClassName=skquad-critical --set toolGateway.fenceCanary.drainSeconds=35
 if python3 - "$TMP/prio.yaml" <<'PY'
 import sys, yaml
@@ -322,7 +347,7 @@ PY
 then say "defaults: no priorityClassName, 15s drain, 25s grace" PASS
 else say "defaults: no priorityClassName, 15s drain, 25s grace" FAIL; FAILS=$((FAILS+1)); fi
 render_fails "replicas=0 fails the render" "toolGateway.fenceCanary.replicas must be at least 1" \
-  --set toolGateway.fenceCanary.enabled=true --set toolGateway.fenceCanary.replicas=0
+  --set toolGateway.fenceCanary.replicas=0
 
 # --- 4. self-test: a peer that selects the canary must be caught -------------
 cat > "$TMP/bad.yaml" <<YAML
@@ -342,23 +367,55 @@ assert "self-test: a canary-selecting egress peer is detected" selftest "$TMP/ba
 # --- 5. optional: an installation's own values ------------------------------
 # EXTRA_VALUES=/path/to/values.yaml checks that THIS installation's gateway
 # peers (e.g. its internalServiceEgress entries) leave the canary unmatched
-# before an operator flips fenceCanary.enabled. Only failing assertions are
-# printed (no values).
+# before an operator turns the fence canary on (or leaves the default on).
+# Only assertion results are printed (no values).
 if [[ -n "${EXTRA_VALUES:-}" ]]; then
-  # A boundaryCanary in these values makes the enabled render fail (by
-  # design); report that as a failed assertion rather than aborting.
-  if extra_err="$(helm template skquad "$CHART" --namespace "$NS" --set toolGateway.internalToken=x --set apiServer.authMode=oidc \
-      -f "$EXTRA_VALUES" --set toolGateway.fenceCanary.enabled=true 2>&1 >"$TMP/extra.yaml")"; then
-    extra_replicas="$(python3 -c 'import sys,yaml
+  # (a) As given (fenceCanary forced on): would the gateway probe the canary?
+  if helm template skquad "$CHART" --namespace "$NS" --set toolGateway.internalToken=x --set apiServer.authMode=oidc \
+      -f "$EXTRA_VALUES" --set toolGateway.fenceCanary.enabled=true >"$TMP/extra-asis.yaml" 2>/dev/null; then
+    # Line 1: the gateway's verifier env; line 2: its canary env (both
+    # empty when no gateway Deployment renders).
+    { read -r extra_verifier; read -r extra_env; } < <(python3 -c 'import sys,yaml
+verifier, canary = "", ""
 for d in yaml.safe_load_all(open(sys.argv[1])):
-    if d and d.get("kind")=="Deployment" and d["metadata"].get("labels",{}).get("app.kubernetes.io/component")=="fence-canary":
-        print(d["spec"].get("replicas"))' "$TMP/extra.yaml")"
-    assert "EXTRA_VALUES: canary unmatched by this installation's peers" enabled "$TMP/extra.yaml" "" "${extra_replicas:-2}"
-  elif grep -qF "toolGateway.boundaryCanary overrides the fence canary" <<<"$extra_err"; then
-    say "EXTRA_VALUES: enabling fenceCanary" "FAIL (these values set toolGateway.boundaryCanary; clear it first)"
-    FAILS=$((FAILS+1))
+    if d and d.get("kind") == "Deployment" and \
+            d["metadata"].get("labels",{}).get("app.kubernetes.io/component") == "tool-gateway":
+        env = {e["name"]: e.get("value") for e in d["spec"]["template"]["spec"]["containers"][0].get("env", [])}
+        verifier = env.get("SKQUAD_TOOL_GATEWAY_BOUNDARY_VERIFIER") or "-"
+        canary = env.get("SKQUAD_TOOL_GATEWAY_BOUNDARY_CANARY") or "-"
+print(verifier); print(canary)' "$TMP/extra-asis.yaml")
+    label="EXTRA_VALUES: gateway probes the fence canary"
+    if [[ -z "$extra_env" ]]; then
+      say "$label" "FAIL (no tool-gateway Deployment rendered: these values set toolGateway.enabled=false)"
+      FAILS=$((FAILS+1))
+    elif [[ "$extra_env" == "$SVC_HOST:80,$SVC_HOST:443" ]]; then
+      say "$label" PASS
+    elif [[ "$extra_verifier" != "probe" ]]; then
+      say "$label" "FAIL (these values set toolGateway.boundaryVerifier to something other than probe, so no canary is dialled)"
+      FAILS=$((FAILS+1))
+    else
+      say "$label" "FAIL (these values set toolGateway.boundaryCanary, which overrides the fence canary; clear it)"
+      FAILS=$((FAILS+1))
+    fi
   else
-    say "EXTRA_VALUES: enabling fenceCanary" "FAIL (helm template failed; run it by hand to see why)"
+    say "EXTRA_VALUES: rendering with fenceCanary on" "FAIL (helm template failed; run it by hand to see why)"
+    FAILS=$((FAILS+1))
+  fi
+  # (b) Structural checks against this installation's peers, with the
+  # overrides that would hide the canary cleared.
+  if helm template skquad "$CHART" --namespace "$NS" --set toolGateway.internalToken=x --set apiServer.authMode=oidc \
+      -f "$EXTRA_VALUES" --set toolGateway.enabled=true --set toolGateway.fenceCanary.enabled=true \
+      --set toolGateway.boundaryCanary= --set toolGateway.boundaryVerifier=probe >"$TMP/extra.yaml" 2>/dev/null; then
+    extra_replicas="$(python3 -c 'import sys,yaml
+rep = 2
+for d in yaml.safe_load_all(open(sys.argv[1])):
+    if d and d.get("kind") == "Deployment" and \
+            d["metadata"].get("labels",{}).get("app.kubernetes.io/component") == "fence-canary":
+        rep = d["spec"].get("replicas")
+print(rep)' "$TMP/extra.yaml")"
+    assert "EXTRA_VALUES: canary unmatched by this installation's peers" enabled "$TMP/extra.yaml" "" "${extra_replicas:-2}"
+  else
+    say "EXTRA_VALUES: rendering with the canary forced in use" "FAIL (helm template failed; run it by hand to see why)"
     FAILS=$((FAILS+1))
   fi
 fi

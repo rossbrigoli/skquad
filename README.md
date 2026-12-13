@@ -146,6 +146,13 @@ helm upgrade --install skquad charts/skquad \
 kubectl -n skquad-system rollout status deployment/skquad-api-server
 ```
 
+On kind, minikube or any cluster whose pod and service CIDRs are not k3s's
+(`10.42.0.0/16`, `10.43.0.0/16`), also set `toolGateway.clusterCIDRs` in
+`skquad-local-values.yaml` (kind: `10.244.0.0/16` and `10.96.0.0/16`).
+Otherwise the tool gateway stays NotReady: its fence canary proves the
+gateway cannot reach pod IPs, and with the wrong CIDRs it can. See
+[installation §4](docs/installation.md#4-k3s-and-kind).
+
 Open the UI (dev mode, no login):
 
 ```bash
