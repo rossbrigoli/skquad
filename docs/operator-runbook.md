@@ -838,6 +838,16 @@ duplicated env name, so the template check evaluates the last
 `BROWSER_INTERNAL_TOKEN` and FAILs on more than one. Browser pods in shared
 mode get the same `envFrom` and Secret-volume checks.
 
+A secret-like env name (one containing TOKEN, SECRET, KEY or PASSWORD) with
+an inline value is a FAIL in agent and browser pods, with one exception. The
+name ends in `_PATH`, `_FILE` or `_DIR`, and the value is a plain absolute
+path inside one of the same container's volume mounts. Such a variable names
+where a secret is mounted, not the secret. The operator's
+`SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH=/var/run/skquad/credentials/llm-gateway`
+is the case this covers. A path outside the container's mounts, a `..`
+segment, or a value that is not a plain path still FAILs. Offline tests:
+`bash scripts/security-drills/tests/secret_probe_test.sh` (also run in CI).
+
 **The gateway position.** The browser ingress policy admits only pods in
 the release namespace labelled `app.kubernetes.io/name`,
 `app.kubernetes.io/instance` and `app.kubernetes.io/component:
