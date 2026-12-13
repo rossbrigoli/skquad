@@ -2210,3 +2210,51 @@
   - Render diffs against HEAD: off, boundaryCanary set, static: identical. k3s-like values: comment lines only.
   - Mutation: the old render condition fails 3 assertions.
 - **Next:** CI, Sherlock's review (precedence change). Deploy: chart only; the k3s test cluster gets the same objects.
+## 2026-12-13 21:19 ACDT — S-359 ADR-0021 release N-a: authenticated internal listener, metrics port, gateway identity (Claude Code)
+
+- **Objective:** Phase 0 item 0.1, the full fix behind the interim PR-1/1b/1c. Ship release N as two chart steps because of chart/image skew. N-a (this PR) is code plus additive chart objects and changes no behaviour with the old images. N-b (a chart-only follow-up after the N-a images are live) switches over.
+- **Control plane:**
+  - Three listeners: :8080 is unchanged (legacy /internal/v1 behind the IP guard and shared token, plus /metrics). :8081 is /internal/v1 for internal callers. :9091 is /metrics.
+  - Shutdown is concurrent: each listener gets the full 20s drain.
+  - :8081 gateway routes accept only projected ServiceAccount tokens:
+    - an unverified shape/exp/aud pre-check that can only reject;
+    - TokenReview against the install audience;
+    - an exact username→role map, with a router-walk test that every route declares a role;
+    - separate positive (≤60s, ≤exp) and negative caches;
+    - per-token singleflight on a detached context;
+    - a global TokenReview rate limit;
+    - 503 when TokenReview fails;
+    - never the shared token.
+  - Drift keeps its bearer.
+  - New metric internal_legacy_requests_total{route,outcome} for the soak.
+- **Gateway:** optional SKQUAD_CP_INTERNAL_URL + SKQUAD_CP_TOKEN_FILE (both or neither). The token is re-read on each request and the shared token is never sent there. Identity rejections from the CP (401/403/503 with the CP's codes) make the gateway not ready, so a broken cut-over cannot roll out.
+- **Chart (additive):**
+  - The gateway gets its own ServiceAccount (`default` and other components' accounts are refused) and a projected cp-token volume.
+  - New Service <api>-internal.
+  - ClusterRole/Binding `<ns>:<api>-tokenreview` (tokenreviews create; collision-free name).
+  - Ports and env.
+  - The render refuses a kube-apiserver audience.
+  - `toolGateway.controlPlaneIdentity.enabled: false` in N-a.
+  - New CI check scripts/check_internal_listener_template.sh (17 checks; the default render must be exactly N-a or exactly N-b).
+- **Checks:**
+  - control-plane: vet; go test ./... with Postgres; coverage 77.38% (floor 62); -race on the new code.
+  - tool-gateway: vet; tests; coverage 83.79% (floor 78).
+  - helm lint plus all template checks.
+  - The N-b patch applies cleanly and renders "phase N-b".
+  - Mutations: authenticator 12/12, gateway 3/3, shutdown, config and chart guards all killed.
+- **Process:** the first workflow's agents stopped on an account identity-verification error after writing the code, tests and chart. I finished the docs and N-b by hand. Then two adversarial reviews (security, deploy/skew) found 7 issues; 6 were fixed, and the rollback case is documented.
+- **Next:** CI, Sherlock's review. Deploy N-a (api-server + tool-gateway images; the chart is safe with the old images). Then the N-b PR. Then Groot adds the soak alerts to prometheus-rules-skquad. N+1 follows once internal_legacy_requests_total stays at 0.
+
+## 2026-12-13 22:09 ACDT — S-359 N-a: transient TokenReview refusals no longer flip gateway readiness (Claude Code)
+
+- **Why:** Sherlock's first-pass review of #453 asked for three changes.
+- **Readiness:** `cpclient.ClassifyIdentityRejection` splits identity refusals into two kinds.
+  - Config errors keep or make the gateway NotReady, as before: 401 `workload_token_*`, 403 `workload_not_authorized`, 503 `internal_auth_unconfigured`.
+  - A transient 503 `internal_auth_unavailable` (TokenReview failed or rate limited) leaves readiness as it was. An accepted pod stays Ready through a short kube-apiserver outage. A new pod stays NotReady until the CP has accepted it once.
+  - Calls still fail closed either way.
+  - Tests: classification table, a policy-level transient case from both starting states, and a 5-step `/readyz` sequence.
+- **Docs:**
+  - ADR-0021 records that the gateway's `serviceAccountName` changes from `default` to its own ServiceAccount in N-a.
+  - The threat model records the accepted TokenReview validity-oracle consequence of the CP's cluster-scoped `tokenreviews: create`.
+  - The ADR and tool-gateway.md readiness text matches the new rule.
+- **Checks:** tool-gateway `go vet` and `go test ./...` pass.

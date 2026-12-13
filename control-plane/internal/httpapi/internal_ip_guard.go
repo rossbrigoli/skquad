@@ -229,9 +229,13 @@ func parseIP(s string) (netip.Addr, bool) {
 // internalCaller records how an /internal/v1 request was admitted, for
 // audit rows (S-359: audit the real caller, never a claimed identity).
 type internalCaller struct {
-	actor      string // internalCallerGuarded | internalCallerUnguarded
+	actor      string // internalCallerGuarded | internalCallerUnguarded | workload (internalCallerWorkloadFmt)
 	pod        string // matched gateway pod when guarded
 	remoteAddr string // r.RemoteAddr as seen by the server
+	// workload / role: the TokenReview-authenticated ServiceAccount
+	// username and its role (internal listener only, S-359 release N).
+	workload string
+	role     string
 }
 
 type internalCallerKey struct{}

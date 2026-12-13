@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +19,7 @@ import (
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/audit"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/auth"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/boundary"
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
 )
@@ -331,6 +334,63 @@ func TestReadyzFailClosedUntilCPReachable(t *testing.T) {
 	rec = get(t, srv, "/readyz")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("post-probe readyz = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+}
+
+// S-359 (ADR-0021 release N-b): a CP internal listener that answers but
+// refuses the gateway's workload identity for a configuration reason
+// (here: token invalid) keeps the gateway NotReady, so a broken cut-over
+// cannot roll out. A transient refusal (TokenReview unavailable) leaves
+// readiness as it was: a new pod stays NotReady, an accepted pod stays
+// Ready.
+func TestReadyzNotReadyWhenCPRefusesWorkloadIdentity(t *testing.T) {
+	var mode atomic.Value
+	mode.Store("unavailable")
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch mode.Load().(string) {
+		case "unavailable":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":"internal_auth_unavailable","message":"token review is unavailable"}}`))
+		case "invalid":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"code":"workload_token_invalid","message":"workload token is invalid"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"agent not found"}}`))
+		}
+	}))
+	defer cp.Close()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("sa-FAKE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pc := policy.NewEndpointClient(cpclient.SelectEndpoint("http://legacy.invalid", "", cp.URL, tokenFile), time.Minute, 2*time.Second)
+	srv := New(Deps{
+		Policy:       pc,
+		PolicyClient: pc,
+		Boundary:     boundary.StaticVerifier{},
+		Audit:        audit.NopEmitter{},
+		Enabled:      func() *atomic.Bool { b := &atomic.Bool{}; b.Store(true); return b }(),
+		Drivers:      map[string]drivers.Driver{"echo": drivers.Echo{}},
+	})
+
+	for _, step := range []struct {
+		mode string
+		want int
+		why  string
+	}{
+		{"unavailable", http.StatusServiceUnavailable, "a new pod the CP has never accepted stays NotReady on a transient refusal"},
+		{"invalid", http.StatusServiceUnavailable, "a configuration refusal keeps the pod NotReady"},
+		{"ok", http.StatusOK, "once the CP accepts the identity, any answer (even 404 for the probe agent) makes the gateway ready"},
+		{"unavailable", http.StatusOK, "an accepted pod stays Ready through a transient refusal"},
+		{"invalid", http.StatusServiceUnavailable, "a configuration refusal takes an accepted pod out of the Service"},
+	} {
+		mode.Store(step.mode)
+		pc.Probe(context.Background(), "nobody")
+		if rec := get(t, srv, "/readyz"); rec.Code != step.want {
+			t.Fatalf("readyz after CP answer %q = %d, want %d: %s (body %s)", step.mode, rec.Code, step.want, step.why, rec.Body.String())
+		}
 	}
 }
 

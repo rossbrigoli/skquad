@@ -67,11 +67,11 @@ func NewPodIPLister(cfg *config.Config, selector string) (*PodIPLister, error) {
 func readToken(path string) (string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("podiplister: read token: %w", err)
+		return "", fmt.Errorf("kube: read token: %w", err)
 	}
 	token := strings.TrimSpace(string(raw))
 	if token == "" {
-		return "", fmt.Errorf("podiplister: empty token file %s", path)
+		return "", fmt.Errorf("kube: empty token file %s", path)
 	}
 	return token, nil
 }

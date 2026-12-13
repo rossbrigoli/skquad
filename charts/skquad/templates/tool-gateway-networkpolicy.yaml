@@ -44,6 +44,11 @@ spec:
       ports:
         - protocol: TCP
           port: http
+        # S-359 (ADR-0021 release N): the api-server's internal listener
+        # (workload identity). The http port stays open for the legacy
+        # /internal/v1 routes until release N+1.
+        - protocol: TCP
+          port: internal
     # Browser Service (TG-6, quarantine namespace). Gateway → browser pods
     # on the service port (control + MCP). Matches the live pod labels from
     # browser-service-deployment.yaml (component browser-service, container

@@ -17,6 +17,7 @@ import (
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/boundary"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/config"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/confirmation"
+	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/credentials"
 	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
 	browserdriver "github.com/rossbrigoli/skquad/tool-gateway/internal/drivers/browser"
@@ -36,23 +37,20 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 
-	if cfg.InternalToken == "" {
-		// S-359: do not crash (installs mid-transition would break), but
-		// say loudly what stops working once the CP enforces the token.
-		log.Printf("WARNING: SKQUAD_GATEWAY_INTERNAL_TOKEN is not set: calls to the control plane's " +
-			"/internal/v1 API (policy, credentials, confirmation, resource-usage) are sent without " +
-			"X-Skquad-Internal-Token and will be refused once the control plane enforces it; " +
-			"the gateway's own internal endpoints (MCP enumerate) are also disabled. " +
-			"Set toolGateway.internalToken or toolGateway.internalTokenSecret.name in the chart.")
-	}
+	// S-359: where the CP clients go and how they authenticate. Workload
+	// identity (ADR-0021 release N) when SKQUAD_CP_INTERNAL_URL and
+	// SKQUAD_CP_TOKEN_FILE are both set (config.Load already rejected a
+	// half configuration); the legacy URL + shared token otherwise.
+	cp := cpclient.SelectEndpoint(cfg.CPBaseURL, cfg.InternalToken, cfg.CPInternalURL, cfg.CPTokenFile)
+	logCPMode(cp, cfg.InternalToken != "")
 
-	// Every CP client sends X-Skquad-Internal-Token on each call (S-359,
-	// internal/cpclient); driver clients never do.
-	policyClient := policy.NewClient(cfg.CPBaseURL, cfg.PolicyTTL, cfg.PolicyTimeout, cfg.InternalToken)
-	credsClient := credentials.NewClient(cfg.CPBaseURL, cfg.PolicyTimeout, cfg.InternalToken)
-	confirmClient := confirmation.NewClient(cfg.CPBaseURL, cfg.PolicyTimeout, cfg.InternalToken)
+	// Every CP client authenticates each call (internal/cpclient); driver
+	// clients never do.
+	policyClient := policy.NewEndpointClient(cp, cfg.PolicyTTL, cfg.PolicyTimeout)
+	credsClient := credentials.NewEndpointClient(cp, cfg.PolicyTimeout)
+	confirmClient := confirmation.NewEndpointClient(cp, cfg.PolicyTimeout)
 	// S-269: per-resource usage reporting to the CP (best-effort).
-	usageClient := usage.NewClient(cfg.CPBaseURL, cfg.PolicyTimeout, cfg.InternalToken)
+	usageClient := usage.NewEndpointClient(cp, cfg.PolicyTimeout)
 
 	var auditSink audit.Emitter
 	switch cfg.AuditSink {
@@ -113,8 +111,8 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	log.Printf("tool-gateway listening on %s (enabled=%t, cp=%s, boundary=%s, canary=%s)",
-		cfg.Addr, cfg.Enabled, cfg.CPBaseURL, cfg.BoundaryVerifier, cfg.BoundaryCanary)
+	log.Printf("tool-gateway listening on %s (enabled=%t, cp=%s, cp_workload_identity=%t, boundary=%s, canary=%s)",
+		cfg.Addr, cfg.Enabled, cp.BaseURL, cp.WorkloadIdentity, cfg.BoundaryVerifier, cfg.BoundaryCanary)
 	go func() {
 		<-ctx.Done()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -124,6 +122,30 @@ func main() {
 
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server: %v", err)
+	}
+}
+
+// logCPMode states how the gateway authenticates to the CP and warns
+// about what stops working without the shared internal token.
+func logCPMode(cp cpclient.Endpoint, haveSharedToken bool) {
+	switch {
+	case cp.WorkloadIdentity && !haveSharedToken:
+		log.Printf("control plane: workload identity (projected ServiceAccount token) to %s. "+
+			"WARNING: SKQUAD_GATEWAY_INTERNAL_TOKEN is not set, so the gateway's own internal "+
+			"endpoints (MCP enumerate, called by the control plane) are disabled.", cp.BaseURL)
+	case cp.WorkloadIdentity:
+		log.Printf("control plane: workload identity (projected ServiceAccount token) to %s; "+
+			"the shared internal token is not sent to the control plane", cp.BaseURL)
+	case !haveSharedToken:
+		// S-359: do not crash (installs mid-transition would break), but
+		// say loudly what stops working.
+		log.Printf("WARNING: SKQUAD_GATEWAY_INTERNAL_TOKEN is not set: calls to the control plane's " +
+			"/internal/v1 API (policy, credentials, confirmation, resource-usage) are sent without " +
+			"X-Skquad-Internal-Token and are refused by the control plane; " +
+			"the gateway's own internal endpoints (MCP enumerate) are also disabled. " +
+			"Set toolGateway.internalToken or toolGateway.internalTokenSecret.name in the chart.")
+	default:
+		log.Printf("control plane: legacy shared internal token to %s", cp.BaseURL)
 	}
 }
 

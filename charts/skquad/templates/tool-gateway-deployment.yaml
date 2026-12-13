@@ -27,7 +27,12 @@ spec:
         skquad.io/browser-key-version: {{ .Values.browserService.perAgent.tokenKeySecret.version | quote }}
       {{- end }}
     spec:
-      # The gateway never calls the Kubernetes API (TG-1) — no SA token.
+      # S-359 (ADR-0021 release N): the gateway's own ServiceAccount (no
+      # RBAC). It used to run as `default`.
+      serviceAccountName: {{ include "skquad.toolGatewayServiceAccountName" . }}
+      # The gateway never calls the Kubernetes API (TG-1) — no API token.
+      # The only token in the pod is the projected cp-token volume below,
+      # whose audience the kube-apiserver does not accept.
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -50,6 +55,16 @@ spec:
               value: {{ .Values.toolGateway.enabledRuntime | quote }}
             - name: SKQUAD_CP_BASE_URL
               value: {{ default (printf "http://%s.%s.svc.cluster.local" (include "skquad.apiServerName" .) .Release.Namespace) .Values.toolGateway.controlPlaneUrl | quote }}
+            {{- if .Values.toolGateway.controlPlaneIdentity.enabled }}
+            # S-359 (ADR-0021 release N): workload identity to the CP's
+            # internal listener. With both set, every /internal/v1 call
+            # goes there with the projected token as a bearer and without
+            # the shared internal token. Needs release N images.
+            - name: SKQUAD_CP_INTERNAL_URL
+              value: {{ .Values.toolGateway.controlPlaneIdentity.internalUrl | default (include "skquad.apiServerInternalUrl" .) | quote }}
+            - name: SKQUAD_CP_TOKEN_FILE
+              value: {{ .Values.toolGateway.controlPlaneIdentity.tokenPath | quote }}
+            {{- end }}
             - name: SKQUAD_TOOL_GATEWAY_POLICY_TTL
               value: {{ .Values.toolGateway.policyTtl | quote }}
             - name: SKQUAD_TOOL_GATEWAY_POLICY_TIMEOUT
@@ -135,6 +150,13 @@ spec:
                   key: {{ .Values.terminalService.internalTokenSecret.key }}
                   optional: true
             {{- end }}
+          volumeMounts:
+            # S-359: projected ServiceAccount token for the CP's internal
+            # listener (read by the gateway only when
+            # toolGateway.controlPlaneIdentity.enabled).
+            - name: cp-token
+              mountPath: {{ dir .Values.toolGateway.controlPlaneIdentity.tokenPath }}
+              readOnly: true
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -160,6 +182,18 @@ spec:
             failureThreshold: 2
           resources:
             {{- toYaml .Values.toolGateway.resources | nindent 12 }}
+      volumes:
+        # S-359 (ADR-0021 release N): kubelet-issued, kubelet-rotated token
+        # of the gateway's ServiceAccount, valid only for the CP's internal
+        # audience (kube-apiserver rejects it). Mounted from release N-a on
+        # so the volume is proven before the gateway starts using it.
+        - name: cp-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ include "skquad.internalAudience" . | quote }}
+                  expirationSeconds: {{ .Values.toolGateway.controlPlaneIdentity.tokenExpirationSeconds }}
+                  path: {{ base .Values.toolGateway.controlPlaneIdentity.tokenPath }}
       {{- with .Values.toolGateway.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
