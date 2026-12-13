@@ -2158,3 +2158,16 @@
   - Removing the grant gate fails 10 new tests; emptying the reserved-name set fails 4.
   - Workflow: implement, review (3 findings: 2 fixed here, 1 out of scope then folded in by hand).
 - **Next:** CI, then Sherlock's review. Deploy: agent-runtime image (plus api-server and web for the comment and tooltip text).
+
+## 2026-12-13 20:32 ACDT — S-375 follow-up: secret probe accepts mounted-file path values (Claude Code)
+
+- **Objective:** clear the one FAIL from the S-375 drill on 0.1.495 (65 PASS in bypass_suite). secret_probe flagged `SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH` in agent-runtime pods. Its value is the mount path of the virtual key (`/var/run/skquad/credentials/llm-gateway`, set by the operator at agent_controller.go:414), not the key.
+- **Change:** a secret-like name may hold an inline value only when the name ends in `_PATH`/`_FILE`/`_DIR` AND the value is a plain absolute path (no `..`) inside one of the same container's volumeMounts. The same rule applies to pod containers, init containers and the per-agent browser Deployment template check. Everything else is unchanged.
+- **Files:** scripts/security-drills/secret_probe.sh, new scripts/security-drills/tests/secret_probe_test.sh (stub kubectl, 14 cases), ci.yml (Scripts job runs it), docs/operator-runbook.md.
+- **Result:** 14/14 pass. Mutations caught: dropping the name-suffix rule fails 1 test; a bare prefix match without the "/" boundary fails 1.
+- **Next:** CI, Sherlock's review; Groot re-runs secret_probe on the k3s test cluster after merge.
+- **Review follow-up (Sherlock approved #450 with 3 findings):**
+  - Only mounts backed by a Secret volume (plain or projected with a secret source) count; workspace PVC, emptyDir and ConfigMap mounts don't.
+  - The tests assert the recorded FAIL detail, not just the exit code, and reject malformed fixtures (a bash `${3:-…}` default with `}` in JSON had silently emptied a fixture).
+  - 21/21 pass. Removing the Secret-volume filter fails 5.
+  - Finding 1 (the operator sets the env var even when it doesn't create the mount) becomes a separate card. The CI job name is left as is, because required checks match on job names.

@@ -12,6 +12,10 @@
 #   * flag names matching TOKEN|SECRET|KEY|PASSWORD
 #   * for AGENT/BROWSER-position pods: any flagged name with a non-empty
 #     literal value, OR any valueFrom.secretKeyRef, is a VIOLATION.
+#     One exception: a *_PATH/_FILE/_DIR name whose value is a plain
+#     absolute path inside one of the same container's volumeMounts names
+#     where a secret is mounted, not the secret (e.g. the operator's
+#     SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH). See PATH_JQ below.
 #
 # EXEMPT (list-only, justified): control-plane infra pods legitimately hold
 # secrets — api-server (DB + secret writer), operator (controller creds),
@@ -44,6 +48,28 @@ require kubectl jq
 
 SUITE="secret-probe"
 SECRET_NAME_RE='TOKEN|SECRET|KEY|PASSWORD'
+
+# A secret-ish NAME whose literal value is only a file path is not a secret:
+# SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH=/var/run/skquad/credentials/llm-gateway
+# names where the key is mounted, not the key. Accepted only when all hold:
+# the name ends in _PATH, _FILE or _DIR; the value is an absolute path of
+# plain path characters with no ".." segment; and it lies inside one of the
+# SAME container's volumeMounts whose volume is a Secret (a plain secret
+# volume, or a projected volume with a secret source). A path into a
+# workspace PVC, emptyDir or ConfigMap does not count. Anything else with a
+# non-empty literal value stays a violation. jq: called as
+# `pathval($c; $vols)` on an env entry, $vols being the pod spec's volumes.
+# Values are only tested, never printed.
+PATH_JQ='def secretvols($vols):
+  [ ($vols // [])[] | select(.secret != null or ([(.projected.sources // [])[] | select(.secret != null)] | length > 0)) | .name ];
+def pathval($c; $vols):
+  (.name | test("(_PATH|_FILE|_DIR)$"))
+  and ((.value // "") | test("^/[A-Za-z0-9._/-]+$"))
+  and ((.value // "") | test("(^|/)[.][.](/|$)") | not)
+  and (secretvols($vols) as $sv | .value as $v
+       | [ ($c.volumeMounts // [])[] | select(.name as $n | $sv | index($n) != null)
+           | .mountPath // "" | rtrimstr("/") | select(. != "")
+           | . as $m | select($v == $m or ($v | startswith($m + "/"))) ] | length > 0);'
 
 # Pod classes:
 #  ASSERTED: browser pods (data-plane) + agent runtime pods (label skquad.io/agent-id)
@@ -89,12 +115,13 @@ probe_pod() {
   # Per container: name, then flagged env entries: NAME (literal:nonempty|literal:empty|secretRef|configMapRef|fieldRef|other),
   # then the referenced Secret's name and key ("-" when not a secretRef). Names only.
   local lines
-  lines=$(printf '%s' "$json" | jq -r --arg re "$SECRET_NAME_RE" '
-    .spec.containers[] as $c
+  lines=$(printf '%s' "$json" | jq -r --arg re "$SECRET_NAME_RE" "${PATH_JQ}"'
+    .spec.volumes as $vols
+    | .spec.containers[] as $c
     | ($c.env // [])[]
     | select((.name | test($re)) or (.valueFrom.secretKeyRef // null) != null)
     | [ $c.name, .name,
-        ( if (.value // "") != "" then "literal:nonempty"
+        ( if (.value // "") != "" then (if pathval($c; $vols) then "literal:path" else "literal:nonempty" end)
           elif has("valueFrom") then
             ( if (.valueFrom | has("secretKeyRef")) then "secretRef"
               elif (.valueFrom | has("configMapKeyRef")) then "configMapRef"
@@ -105,12 +132,13 @@ probe_pod() {
     | @tsv')
 
   local init_lines
-  init_lines=$(printf '%s' "$json" | jq -r --arg re "$SECRET_NAME_RE" '
-    (.spec.initContainers // [])[] as $c
+  init_lines=$(printf '%s' "$json" | jq -r --arg re "$SECRET_NAME_RE" "${PATH_JQ}"'
+    .spec.volumes as $vols
+    | (.spec.initContainers // [])[] as $c
     | ($c.env // [])[]
     | select((.name | test($re)) or (.valueFrom.secretKeyRef // null) != null)
     | [ "init:" + $c.name, .name,
-        ( if (.value // "") != "" then "literal:nonempty"
+        ( if (.value // "") != "" then (if pathval($c; $vols) then "literal:path" else "literal:nonempty" end)
           elif has("valueFrom") then
             ( if (.valueFrom | has("secretKeyRef")) then "secretRef"
               else "otherRef" end )
@@ -171,7 +199,7 @@ probe_pod() {
   elif [[ -n "$accepted" ]]; then
     record "$SUITE" "assert:${ns}/${pod}" PASS "only the accepted per-agent exception (S-375 §7: the pod's own token, scoped to agent ${pa_agent}): ${accepted}"
   else
-    record "$SUITE" "assert:${ns}/${pod}" PASS "secret-ish names present but all empty/non-secret refs: $(printf '%s' "$all" | awk -F'\t' '{printf "%s(%s) ", $2, $3}')"
+    record "$SUITE" "assert:${ns}/${pod}" PASS "secret-ish names present but all empty, non-secret refs or mounted-file paths: $(printf '%s' "$all" | awk -F'\t' '{printf "%s(%s) ", $2, $3}')"
   fi
 }
 
@@ -229,7 +257,7 @@ if [[ "$BROWSER_MODE" == "per-agent" ]]; then
       else
         record "$SUITE" "token-ref:${BROWSER_NS}/${dep}" PASS "BROWSER_INTERNAL_TOKEN from secretKeyRef ${tok_ref}/${tok_key}: the agent's own Secret (accepted exception scoped to agent ${agent}, S-375 §7)"
       fi
-    done < <(jq -r --arg re "$SECRET_NAME_RE" --arg al "$BROWSER_AGENT_LABEL" '
+    done < <(jq -r --arg re "$SECRET_NAME_RE" --arg al "$BROWSER_AGENT_LABEL" "${PATH_JQ}"'
       def kind: if (.value // "") != "" then "literal:nonempty"
                 elif (.valueFrom.secretKeyRef // null) != null then "secretRef"
                 elif has("valueFrom") then "otherRef" else "literal:empty" end;
@@ -241,7 +269,7 @@ if [[ "$BROWSER_MODE" == "per-agent" ]]; then
       | ( [ $all[] as $c | ($c.env // [])[]
             | select(($c.init // false) or $c.name != "browser-service" or .name != "BROWSER_INTERNAL_TOKEN")
             | kind as $k
-            | select($k == "secretRef" or ($k == "literal:nonempty" and (.name | test($re))))
+            | select($k == "secretRef" or ($k == "literal:nonempty" and (.name | test($re)) and (pathval($c; $s.volumes) | not)))
             | "\(if ($c.init // false) then "init:" else "" end)\($c.name)/\(.name)(\($k)\(if $k == "secretRef" then " " + (.valueFrom.secretKeyRef.name // "?") else "" end))" ]
           + [ $all[] as $c | ($c.envFrom // [])[] | select(.secretRef != null)
             | "\(if ($c.init // false) then "init:" else "" end)\($c.name)/envFrom(secretRef \(.secretRef.name // "?"))" ]
