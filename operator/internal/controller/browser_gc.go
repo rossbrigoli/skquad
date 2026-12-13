@@ -17,6 +17,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	skquadv1 "github.com/rossbrigoli/skquad/operator/internal/api/v1"
@@ -40,12 +41,7 @@ func (g *OrphanBrowserGC) Sweep(ctx context.Context) (int, error) {
 	if err := g.List(ctx, &agents); err != nil {
 		return 0, fmt.Errorf("list agents: %w", err)
 	}
-	live := make(map[string]struct{}, len(agents.Items))
-	for i := range agents.Items {
-		if id := agents.Items[i].Spec.AgentID; id != "" {
-			live[id] = struct{}{}
-		}
-	}
+	live := agentIDSet(&agents)
 	selector := client.MatchingLabels{LabelBrowserMode: browserModePerAgent, labelManagedBy: managedBy}
 
 	orphans := map[string]struct{}{}
@@ -54,18 +50,14 @@ func (g *OrphanBrowserGC) Sweep(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("list browser deployments: %w", err)
 	}
 	for i := range deps.Items {
-		if g.orphaned(live, deps.Items[i].Name, deps.Items[i].Labels[LabelBrowserAgentID]) {
-			orphans[deps.Items[i].Name] = struct{}{}
-		}
+		g.collectOrphan(orphans, live, &deps.Items[i].ObjectMeta)
 	}
 	var svcs corev1.ServiceList
 	if err := g.List(ctx, &svcs, client.InNamespace(g.Namespace), selector); err != nil {
 		return 0, fmt.Errorf("list browser services: %w", err)
 	}
 	for i := range svcs.Items {
-		if g.orphaned(live, svcs.Items[i].Name, svcs.Items[i].Labels[LabelBrowserAgentID]) {
-			orphans[svcs.Items[i].Name] = struct{}{}
-		}
+		g.collectOrphan(orphans, live, &svcs.Items[i].ObjectMeta)
 	}
 	for name := range orphans {
 		if err := deleteBrowserObjects(ctx, g.Client, g.Namespace, name); err != nil {
@@ -73,6 +65,25 @@ func (g *OrphanBrowserGC) Sweep(ctx context.Context) (int, error) {
 		}
 	}
 	return len(orphans), nil
+}
+
+// agentIDSet is the set of agent ids that still have an Agent CR.
+func agentIDSet(agents *skquadv1.AgentList) map[string]struct{} {
+	live := make(map[string]struct{}, len(agents.Items))
+	for i := range agents.Items {
+		if id := agents.Items[i].Spec.AgentID; id != "" {
+			live[id] = struct{}{}
+		}
+	}
+	return live
+}
+
+// collectOrphan adds the browser object's name to orphans when its agent
+// is gone.
+func (g *OrphanBrowserGC) collectOrphan(orphans, live map[string]struct{}, meta *metav1.ObjectMeta) {
+	if g.orphaned(live, meta.Name, meta.Labels[LabelBrowserAgentID]) {
+		orphans[meta.Name] = struct{}{}
+	}
 }
 
 func (g *OrphanBrowserGC) orphaned(live map[string]struct{}, name, agentID string) bool {

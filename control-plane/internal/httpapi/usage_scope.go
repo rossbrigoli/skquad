@@ -48,17 +48,7 @@ func (s *Server) loadUsageScope(ctx context.Context, squads []*domain.Squad, isA
 	if err != nil {
 		return scope, err
 	}
-	bound := map[string]bool{}
-	for _, a := range scope.agents {
-		bound[a.AIModelID] = true
-		bound[a.FallbackAIModelID] = true
-	}
-	for _, m := range models {
-		if (isAdmin && m.Status == domain.ResourceActive) || bound[m.ID] {
-			scope.models = append(scope.models, m)
-		}
-	}
-
+	scope.models = scopeModels(models, scope.agents, isAdmin)
 	if len(scope.models) == 0 {
 		return scope, nil
 	}
@@ -76,6 +66,23 @@ func (s *Server) loadUsageScope(ctx context.Context, squads []*domain.Squad, isA
 		}
 	}
 	return scope, nil
+}
+
+// scopeModels: the models bound to the agents in scope (primary or
+// fallback), plus every active model for an admin.
+func scopeModels(models []*domain.AIModel, agents []*domain.Agent, isAdmin bool) []*domain.AIModel {
+	bound := map[string]bool{}
+	for _, a := range agents {
+		bound[a.AIModelID] = true
+		bound[a.FallbackAIModelID] = true
+	}
+	var out []*domain.AIModel
+	for _, m := range models {
+		if (isAdmin && m.Status == domain.ResourceActive) || bound[m.ID] {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // seedSquadSeries creates an empty series for every squad in scope.

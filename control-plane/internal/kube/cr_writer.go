@@ -248,37 +248,52 @@ func (w *CRWriter) applyOptionalAgentSpecFields(spec map[string]any, agent *doma
 	if w.llmGatewayURL != "" {
 		spec["llmGatewayUrl"] = w.llmGatewayURL
 	}
-	if identity != nil {
-		if secretName := secretNameFromRef(identity.CredentialRef); secretName != "" {
-			spec["credentialSecret"] = secretName
-		}
-		if secretName := secretNameFromRef(identity.VirtualKeyRef); secretName != "" {
-			spec["virtualKeySecret"] = secretName
-		}
-	}
+	applyIdentitySecrets(spec, identity)
 	if len(agent.WorkspaceSecrets) > 0 {
-		ws := make([]map[string]any, 0, len(agent.WorkspaceSecrets))
-		for _, s := range agent.WorkspaceSecrets {
-			ws = append(ws, map[string]any{
-				"resourceId": s.ResourceID,
-				"secretName": s.SecretName,
-			})
-		}
-		spec["workspaceSecrets"] = ws
+		spec["workspaceSecrets"] = workspaceSecretsSpec(agent.WorkspaceSecrets)
 	}
 	// S-375: an empty object asks the operator for a dedicated browser
 	// pod. Absent means none (and the operator removes any it made). The
 	// outbox worker sets BrowserPod only in per-agent mode.
 	if agent.BrowserPod {
-		browser := map[string]any{}
-		// The epoch is the last chat reset: a new one makes the operator
-		// replace the browser pod, so nothing from earlier chats survives
-		// in it (docs/browser-per-agent.md §3.6).
-		if !agent.ChatResetAt.IsZero() {
-			browser["epoch"] = agent.ChatResetAt.UTC().Format(time.RFC3339Nano)
-		}
-		spec["browser"] = browser
+		spec["browser"] = browserPodSpec(agent)
 	}
+}
+
+// applyIdentitySecrets names the agent's credential and virtual-key
+// Secrets, when its identity has them.
+func applyIdentitySecrets(spec map[string]any, identity *domain.AgentIdentity) {
+	if identity == nil {
+		return
+	}
+	if secretName := secretNameFromRef(identity.CredentialRef); secretName != "" {
+		spec["credentialSecret"] = secretName
+	}
+	if secretName := secretNameFromRef(identity.VirtualKeyRef); secretName != "" {
+		spec["virtualKeySecret"] = secretName
+	}
+}
+
+func workspaceSecretsSpec(secrets []domain.WorkspaceSecret) []map[string]any {
+	ws := make([]map[string]any, 0, len(secrets))
+	for _, s := range secrets {
+		ws = append(ws, map[string]any{
+			"resourceId": s.ResourceID,
+			"secretName": s.SecretName,
+		})
+	}
+	return ws
+}
+
+// browserPodSpec: the epoch is the last chat reset, so a new one makes the
+// operator replace the browser pod and nothing from earlier chats
+// survives in it (docs/browser-per-agent.md §3.6).
+func browserPodSpec(agent *domain.Agent) map[string]any {
+	browser := map[string]any{}
+	if !agent.ChatResetAt.IsZero() {
+		browser["epoch"] = agent.ChatResetAt.UTC().Format(time.RFC3339Nano)
+	}
+	return browser
 }
 
 func (w *CRWriter) DeleteAgent(ctx context.Context, agent *domain.Agent) error {

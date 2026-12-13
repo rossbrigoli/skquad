@@ -96,16 +96,9 @@ func (s *Server) setAgentBuiltinGrants(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "tools is required (an empty array revokes every built-in)")
 		return
 	}
-	for _, name := range req.Tools {
-		if name == domain.BuiltinToolBrowser {
-			writeError(w, http.StatusBadRequest, "builtin_not_grantable",
-				"browser is not a built-in grant; it follows the agent's Web Browser resource grant")
-			return
-		}
-		if !domain.IsGrantableBuiltinTool(name) {
-			writeError(w, http.StatusBadRequest, "unknown_builtin_tool", "unknown built-in tool: "+name)
-			return
-		}
+	if code, msg := invalidBuiltinGrant(req.Tools); code != "" {
+		writeError(w, http.StatusBadRequest, code, msg)
+		return
 	}
 
 	current, err := s.agentCanonicalBuiltinGrants(r, agent.ID)
@@ -132,19 +125,36 @@ func (s *Server) setAgentBuiltinGrants(w http.ResponseWriter, r *http.Request) {
 	}
 	metadata, _ := json.Marshal(meta)
 	ctx := s.pendingUserAuditCtx(r, "agent_builtin_grants.set", "agent", agent.ID, agent.SquadID, metadata)
-	err = s.store.SetAgentBuiltinGrants(ctx, agent.ID, next, etag, currentUser(r.Context()).ID)
-	switch {
-	case errors.Is(err, storage.ErrPreconditionFailed):
-		writePreconditionFailed(w)
-		return
-	case errors.Is(err, storage.ErrInvalidInput):
-		writeError(w, http.StatusBadRequest, "unknown_builtin_tool", "tools contains a name that is not a grantable built-in")
-		return
-	case err != nil:
-		writeStorageError(w, err)
+	if err := s.store.SetAgentBuiltinGrants(ctx, agent.ID, next, etag, currentUser(r.Context()).ID); err != nil {
+		writeBuiltinGrantsSetError(w, err)
 		return
 	}
 	s.writeBuiltinGrantsView(w, r, agent.ID, next)
+}
+
+// invalidBuiltinGrant names the first tool that cannot be granted as a
+// built-in: an error code and message, or "" when all can.
+func invalidBuiltinGrant(tools []string) (code, msg string) {
+	for _, name := range tools {
+		if name == domain.BuiltinToolBrowser {
+			return "builtin_not_grantable", "browser is not a built-in grant; it follows the agent's Web Browser resource grant"
+		}
+		if !domain.IsGrantableBuiltinTool(name) {
+			return "unknown_builtin_tool", "unknown built-in tool: " + name
+		}
+	}
+	return "", ""
+}
+
+func writeBuiltinGrantsSetError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, storage.ErrPreconditionFailed):
+		writePreconditionFailed(w)
+	case errors.Is(err, storage.ErrInvalidInput):
+		writeError(w, http.StatusBadRequest, "unknown_builtin_tool", "tools contains a name that is not a grantable built-in")
+	default:
+		writeStorageError(w, err)
+	}
 }
 
 func writePreconditionFailed(w http.ResponseWriter) {

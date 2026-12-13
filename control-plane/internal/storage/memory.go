@@ -1574,13 +1574,7 @@ func (m *MemoryStore) SumMeteringByResourceAgent(_ context.Context, since time.T
 		key := [2]string{event.ResourceID, event.AgentID}
 		row := agg[key]
 		if row == nil {
-			row = &domain.ResourceAgentUsage{ResourceID: event.ResourceID, AgentID: event.AgentID, SquadID: event.SquadID}
-			if a := m.agents[event.AgentID]; a != nil {
-				row.AgentName = a.Name
-			}
-			if sq := m.squads[event.SquadID]; sq != nil {
-				row.SquadName = sq.Name
-			}
+			row = m.newResourceAgentUsageLocked(event)
 			agg[key] = row
 		}
 		row.Calls++
@@ -1601,6 +1595,19 @@ func (m *MemoryStore) SumMeteringByResourceAgent(_ context.Context, since time.T
 		return strings.Compare(a.AgentID, b.AgentID)
 	})
 	return out, nil
+}
+
+// newResourceAgentUsageLocked starts an aggregation row for event's
+// resource and agent, named from the stored agent and squad.
+func (m *MemoryStore) newResourceAgentUsageLocked(event *domain.MeteringEvent) *domain.ResourceAgentUsage {
+	row := &domain.ResourceAgentUsage{ResourceID: event.ResourceID, AgentID: event.AgentID, SquadID: event.SquadID}
+	if a := m.agents[event.AgentID]; a != nil {
+		row.AgentName = a.Name
+	}
+	if sq := m.squads[event.SquadID]; sq != nil {
+		row.SquadName = sq.Name
+	}
+	return row
 }
 
 // resourceMeteringMatchLocked applies the since-window, resource-id and

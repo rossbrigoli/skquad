@@ -1986,6 +1986,22 @@ func (p *PostgresStore) SetAgentPermissions(ctx context.Context, agentID string,
 	if err != nil {
 		return err
 	}
+	if err := replaceAgentPermissionsTx(ctx, tx, agentID, perms); err != nil {
+		return err
+	}
+	if err := reconcileSystemWebTx(ctx, tx, agentID, perms, oldWebConstraints, oldWebPresent); err != nil {
+		return err
+	}
+	// Grant changes (especially project_workspace) must re-sync the Agent CR so
+	// workspaceSecrets reflect the live grant set (ADR-0009).
+	if err := p.enqueueAgentOutboxTx(ctx, tx, domain.KubernetesOpUpsertAgent, agent); err != nil {
+		return err
+	}
+	return mapPgErr(tx.Commit(ctx))
+}
+
+// replaceAgentPermissionsTx swaps the agent's grant rows for perms.
+func replaceAgentPermissionsTx(ctx context.Context, tx pgx.Tx, agentID string, perms []domain.AgentPermission) error {
 	if _, err := tx.Exec(ctx, `DELETE FROM agent_permissions WHERE agent_id = $1`, agentID); err != nil {
 		return mapPgErr(err)
 	}
@@ -1998,36 +2014,30 @@ func (p *PostgresStore) SetAgentPermissions(ctx context.Context, agentID string,
 			return mapPgErr(err)
 		}
 	}
-	// S-390 (ADR-0023 D6): an explicit add or drop of system-web carries
-	// web_fetch with it (the request's constraints win over any parked
-	// ones); otherwise system-web is re-derived from web_fetch.
-	if req, requested := SystemWebRequested(perms); requested != oldWebPresent {
-		if err := setWebFetchGrantTx(ctx, tx, agentID, requested, grantedByOf(req)); err != nil {
-			return err
-		}
-		if requested {
-			err = clearParkedSystemWebTx(ctx, tx, agentID)
-		} else {
-			err = parkSystemWebConstraintsTx(ctx, tx, agentID, oldWebConstraints)
-		}
-		if err != nil {
-			return err
-		}
-	} else {
+	return nil
+}
+
+// reconcileSystemWebTx keeps system-web and web_fetch in step after a
+// grant replace. S-390 (ADR-0023 D6): an explicit add or drop of system-web
+// carries web_fetch with it (the request's constraints win over any parked
+// ones); otherwise system-web is re-derived from web_fetch.
+func reconcileSystemWebTx(ctx context.Context, tx pgx.Tx, agentID string, perms []domain.AgentPermission, oldWebConstraints []byte, oldWebPresent bool) error {
+	req, requested := SystemWebRequested(perms)
+	if requested == oldWebPresent {
 		holdsWebFetch, err := holdsBuiltinGrantTx(ctx, tx, agentID, domain.BuiltinToolWebFetch)
 		if err != nil {
 			return err
 		}
-		if _, err := syncSystemWebGrantTx(ctx, tx, agentID, holdsWebFetch); err != nil {
-			return err
-		}
-	}
-	// Grant changes (especially project_workspace) must re-sync the Agent CR so
-	// workspaceSecrets reflect the live grant set (ADR-0009).
-	if err := p.enqueueAgentOutboxTx(ctx, tx, domain.KubernetesOpUpsertAgent, agent); err != nil {
+		_, err = syncSystemWebGrantTx(ctx, tx, agentID, holdsWebFetch)
 		return err
 	}
-	return mapPgErr(tx.Commit(ctx))
+	if err := setWebFetchGrantTx(ctx, tx, agentID, requested, grantedByOf(req)); err != nil {
+		return err
+	}
+	if requested {
+		return clearParkedSystemWebTx(ctx, tx, agentID)
+	}
+	return parkSystemWebConstraintsTx(ctx, tx, agentID, oldWebConstraints)
 }
 
 func (p *PostgresStore) AgentHasPermission(ctx context.Context, agentID string, typ domain.ResourceType, resourceID string) (bool, error) {

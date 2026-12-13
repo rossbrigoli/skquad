@@ -552,6 +552,20 @@ func usageDaysParam(r *http.Request) int {
 	return n
 }
 
+// usageDailyRows sums metering per day since from: every squad for an
+// admin, else the visible squads. A non-admin with no visible squads has
+// nothing to aggregate; the query is skipped so the empty allowlist is
+// never mistaken for "all".
+func (s *Server) usageDailyRows(ctx context.Context, from time.Time, squadIDs []string, isAdmin bool) ([]domain.MeteringDailyRow, error) {
+	if isAdmin {
+		return s.store.SumMeteringDaily(ctx, from, nil)
+	}
+	if len(squadIDs) == 0 {
+		return nil, nil
+	}
+	return s.store.SumMeteringDaily(ctx, from, squadIDs)
+}
+
 func (s *Server) getDashboardUsage(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r.Context())
 	if u == nil {
@@ -610,20 +624,11 @@ func (s *Server) getDashboardUsage(w http.ResponseWriter, r *http.Request) {
 		payload.Scope = "all"
 	}
 
-	// A non-admin with no visible squads has nothing to aggregate; skip
-	// the query so the empty allowlist is never mistaken for "all".
-	var rows []domain.MeteringDailyRow
-	if len(squadIDs) > 0 || isAdmin {
-		var filter []string
-		if !isAdmin {
-			filter = squadIDs
-		}
-		// One query covers both the series window and the Cost range.
-		rows, err = s.store.SumMeteringDaily(r.Context(), earliest(since, rangeFrom), filter)
-		if err != nil {
-			writeStorageError(w, err)
-			return
-		}
+	// One query covers both the series window and the Cost range.
+	rows, err := s.usageDailyRows(r.Context(), earliest(since, rangeFrom), squadIDs, isAdmin)
+	if err != nil {
+		writeStorageError(w, err)
+		return
 	}
 	payload.Range.Cost = sumRangeCost(rows, payload.Range.From, payload.Range.To)
 	buildUsageSeries(&payload, rowsFrom(rows, axis[0]), scope)
