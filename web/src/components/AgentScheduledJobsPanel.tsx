@@ -126,12 +126,12 @@ export function AgentScheduledJobsPanel({ agentId }: { readonly agentId: string 
     void run(job, "Deleted", "Delete", () => deleteScheduledJob(authedToken, agentId, job.id));
 
   if (jobs.error) {
-    return <p className="field-hint">Scheduled jobs unavailable: {jobs.error}</p>;
+    return <p className="field-hint">Routines unavailable: {jobs.error}</p>;
   }
   if (!jobs.loading && scheduledJobsIsEmpty(jobs.data)) {
     return (
       <p className="field-hint">
-        No scheduled jobs — this agent has not scheduled any future work with its cron tool.
+        No routines yet. This agent has not scheduled any recurring or future work with its cron tool.
       </p>
     );
   }
@@ -141,7 +141,8 @@ export function AgentScheduledJobsPanel({ agentId }: { readonly agentId: string 
       {note ? <p className="field-hint">{note}</p> : null}
       <div className="section-head">
         <h3>
-          Scheduled jobs <span className="metric-chip-sub">({jobs.data?.jobs?.length ?? 0})</span>
+          {/* S-398: the tab and its jobs are called Routines in the UI. */}
+          Routines <span className="metric-chip-sub">({jobs.data?.jobs?.length ?? 0})</span>
         </h3>
       </div>
       <div className="inbox-list">
@@ -158,8 +159,8 @@ export function AgentScheduledJobsPanel({ agentId }: { readonly agentId: string 
       </div>
       {pendingDelete ? (
         <ConfirmDialog
-          title="Delete scheduled job"
-          body={`Delete "${pendingDelete.title || shortId(pendingDelete.id)}"? The job will stop firing and cannot be recovered.`}
+          title="Delete routine"
+          body={`Delete "${pendingDelete.title || shortId(pendingDelete.id)}"? The routine will stop running and cannot be recovered.`}
           confirmLabel="Delete"
           onClose={() => setPendingDelete(null)}
           onConfirm={() => {

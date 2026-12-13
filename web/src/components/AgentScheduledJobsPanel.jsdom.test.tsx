@@ -93,13 +93,13 @@ describe("AgentScheduledJobsPanel", () => {
   it("shows the unavailable note on error", () => {
     state.error = "403 forbidden";
     render(<AgentScheduledJobsPanel agentId="ag-1" />);
-    expect(screen.getByText(/Scheduled jobs unavailable: 403 forbidden/)).toBeInTheDocument();
+    expect(screen.getByText(/Routines unavailable: 403 forbidden/)).toBeInTheDocument();
   });
 
   it("shows the empty state when there are no jobs", () => {
     state.payload = { jobs: [] };
     render(<AgentScheduledJobsPanel agentId="ag-1" />);
-    expect(screen.getByText(/No scheduled jobs/)).toBeInTheDocument();
+    expect(screen.getByText(/No routines yet/)).toBeInTheDocument();
   });
 
   it("renders active, paused and auto-disabled rows with their controls", () => {
@@ -162,7 +162,7 @@ describe("AgentScheduledJobsPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Delete" }));
     // Dialog open, nothing deleted yet. The dialog's confirm button
     // shares the label, so target the last match (the modal's).
-    expect(screen.getByText("Delete scheduled job")).toBeInTheDocument();
+    expect(screen.getByText("Delete routine")).toBeInTheDocument();
     expect(mockedDelete).not.toHaveBeenCalled();
     const deleteButtons = screen.getAllByRole("button", { name: "Delete" });
     await userEvent.click(deleteButtons[deleteButtons.length - 1]);

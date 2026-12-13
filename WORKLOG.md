@@ -2340,3 +2340,28 @@
 - **Commands:** `npx tsc --noEmit`; `npx vitest run` (133 files, 1904 tests pass). Local `next dev` against the k3s test cluster API, screenshots of Agents, Squads and dashboard in dark and light at 1440 px and 1024 px.
 - **Result:** with live data, 12 agents in 6 squads render grouped, the filters count correctly, and cards flow 3 per row at 1440 px and 2 at 1024 px. Stacked on S-396 (PR #456).
 - **Next:** S-398 (agent page).
+
+## 2026-12-14 01:30 ACDT — S-398 UI v3 agent page, part 1: header, tabs, composer (Claude Code)
+
+- **Objective:** Ross's agent-page asks:
+  - the chat uses most of the screen
+  - no metric cards or MTD spend
+  - a new browser indicator
+  - context as a thin bar against the model's window
+  - a better thinking control and model name
+  - tabs Chat, Routines, Workspace, Memory, Settings, with the message queue inside Settings
+  - no raw agent id
+- **Files changed:**
+  - `web/src/app/squads/[id]/agents/[agentId]/page.tsx`:
+    - `AgentHeader` (initials, name, status, "role · squad", Browser pill, "Working on / Stalled on T-n" link) replaces the title row and the metric tiles.
+    - The per-agent metering fetches are dropped.
+    - Tabs are reordered, and Scheduled is renamed Routines.
+    - The message queue is a Settings collapsible.
+    - The composer is one box: a 2 px context bar, the textarea, then a toolbar with attach, model name, thinking segmented control, "16.4k / 262k" and Send.
+    - The model name never falls back to a raw id. Admins resolve ungranted models via `GET /ai-models/{id}`.
+  - `web/src/lib/agentView.ts`, new, with tests.
+  - `components/AgentScheduledJobsPanel.tsx`: user text says Routines.
+  - `globals.css`: the S-178 agent block is replaced. The chat thread is no longer boxed and centres at 960 px.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (134 files, 1913 tests). Local `next dev` against the k3s test cluster as admin: Sherlock's page in dark and light at 1440 px and 1024 px.
+- **Result:** the header is one line plus a subline, and the chat gets the rest of the viewport. The composer shows the real model (halogen-qwen3.8-flash-next) and 16.4k of 262k context.
+- **Next:** S-398 part 2 (sub-agent split view with a drag handle, persistent Details), part 3 (sectioned Settings).
