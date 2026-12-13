@@ -41,77 +41,87 @@ func Extract(doc string) string {
 	if strings.TrimSpace(doc) == "" {
 		return ""
 	}
-	var b strings.Builder
-	b.Grow(len(doc) / 2)
-
-	lower := strings.ToLower(doc)
-	inSkip := ""     // tag name of the open skip block
-	inHead := false  // <head> — keep only <title>
-	inTitle := false
+	x := extractor{doc: doc, lower: strings.ToLower(doc)}
+	x.b.Grow(len(doc) / 2)
 
 	for i := 0; i < len(doc); {
-		c := doc[i]
-		if c != '<' {
-			if inSkip != "" {
-				i++
-				continue
-			}
-			if inHead && !inTitle {
-				i++
-				continue
-			}
-			b.WriteByte(c)
-			i++
+		if doc[i] == '<' {
+			i = x.markup(i)
 			continue
 		}
-		// c == '<'
-		// Comment?
-		if strings.HasPrefix(lower[i:], "<!--") {
-			if end := strings.Index(lower[i+4:], "-->"); end >= 0 {
-				i += 4 + end + 3
-			} else {
-				i = len(doc) // unterminated comment: drop the rest
-			}
-			continue
+		if x.keepsText() {
+			x.b.WriteByte(doc[i])
 		}
-		end := strings.IndexByte(doc[i:], '>')
-		if end < 0 {
-			// Dangling '<': emit it and stop tag processing.
-			b.WriteByte(c)
-			i++
-			continue
-		}
-		tagRaw := doc[i+1 : i+end]
-		name := tagName(tagRaw)
-		closing := strings.HasPrefix(tagRaw, "/")
-
-		switch {
-		case inSkip != "":
-			if closing && name == inSkip {
-				inSkip = ""
-			}
-		case skipTags[name]:
-			if !closing {
-				inSkip = name
-			}
-		case name == "head":
-			inHead = !closing
-		case name == "title":
-			if inHead || !closing {
-				inTitle = !closing
-				if !closing {
-					b.WriteString("\n")
-				}
-			}
-		default:
-			if blockTags[name] {
-				b.WriteString("\n")
-			}
-		}
-		i += end + 1
+		i++
 	}
 
-	return normalize(b.String())
+	return normalize(x.b.String())
+}
+
+// extractor is Extract's scanning state.
+type extractor struct {
+	doc, lower string
+	b          strings.Builder
+	inSkip     string // tag name of the open skip block
+	inHead     bool   // <head> — keep only <title>
+	inTitle    bool
+}
+
+// keepsText reports whether text outside tags is readable content here.
+func (x *extractor) keepsText() bool {
+	return x.inSkip == "" && (!x.inHead || x.inTitle)
+}
+
+// markup consumes the comment or tag that starts at doc[i] (a '<') and
+// returns the index just past it.
+func (x *extractor) markup(i int) int {
+	if strings.HasPrefix(x.lower[i:], "<!--") {
+		if end := strings.Index(x.lower[i+4:], "-->"); end >= 0 {
+			return i + 4 + end + 3
+		}
+		return len(x.doc) // unterminated comment: drop the rest
+	}
+	end := strings.IndexByte(x.doc[i:], '>')
+	if end < 0 {
+		// Dangling '<': emit it and stop tag processing.
+		x.b.WriteByte('<')
+		return i + 1
+	}
+	tagRaw := x.doc[i+1 : i+end]
+	x.tag(tagName(tagRaw), strings.HasPrefix(tagRaw, "/"))
+	return i + end + 1
+}
+
+// tag applies one opening or closing tag to the state.
+func (x *extractor) tag(name string, closing bool) {
+	switch {
+	case x.inSkip != "":
+		if closing && name == x.inSkip {
+			x.inSkip = ""
+		}
+	case skipTags[name]:
+		if !closing {
+			x.inSkip = name
+		}
+	case name == "head":
+		x.inHead = !closing
+	case name == "title":
+		x.title(closing)
+	case blockTags[name]:
+		x.b.WriteString("\n")
+	}
+}
+
+// title tracks <title>: its text is kept even inside <head>, on a line of
+// its own. A stray </title> outside <head> is ignored.
+func (x *extractor) title(closing bool) {
+	if !x.inHead && closing {
+		return
+	}
+	x.inTitle = !closing
+	if !closing {
+		x.b.WriteString("\n")
+	}
 }
 
 // tagName extracts the lowercase tag name from raw tag content

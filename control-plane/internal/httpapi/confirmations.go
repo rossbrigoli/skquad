@@ -110,16 +110,10 @@ func (s *Server) requestConfirmation(ctx context.Context, resourceID, agentID, t
 	}
 	resource, err := s.store.GetResourceByID(ctx, resourceID)
 	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil, errConfirmationNotFound
-		}
-		return nil, err
+		return nil, confirmationLookupError(err)
 	}
 	if _, err := s.store.GetAgent(ctx, agentID); err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil, errConfirmationNotFound
-		}
-		return nil, err
+		return nil, confirmationLookupError(err)
 	}
 	now := s.confirmationTime()
 
@@ -156,11 +150,26 @@ func (s *Server) requestConfirmation(ctx context.Context, resourceID, agentID, t
 		return nil, err
 	}
 
-	// Owner inbox message — best-effort like every other inbox emit in
-	// this codebase: a failed notification must not fail the workflow
-	// row that already committed. The 3-action payload: resource name,
-	// tool, args_hash prefix, created.
-	msg, mErr := s.store.CreateInboxMessage(ctx, &domain.InboxMessage{
+	created = s.notifyConfirmationOwner(ctx, resource, created, agentID, tool, argsHash)
+	return &ConfirmationCheckResult{Mode: "pending", ConfirmationID: created.ID}, nil
+}
+
+// confirmationLookupError maps a missing resource or agent to
+// errConfirmationNotFound.
+func confirmationLookupError(err error) error {
+	if errors.Is(err, storage.ErrNotFound) {
+		return errConfirmationNotFound
+	}
+	return err
+}
+
+// notifyConfirmationOwner sends the owner's inbox message and links it to
+// the confirmation. Best-effort like every other inbox emit in this
+// codebase: a failed notification must not fail the workflow row that
+// already committed, so it returns the confirmation as it stands. The
+// 3-action payload: resource name, tool, args_hash prefix, created.
+func (s *Server) notifyConfirmationOwner(ctx context.Context, resource *domain.RegistryResource, created *domain.PendingConfirmation, agentID, tool, argsHash string) *domain.PendingConfirmation {
+	msg, err := s.store.CreateInboxMessage(ctx, &domain.InboxMessage{
 		UserID:  resource.OwnerUserID,
 		Kind:    domain.InboxActionRequired,
 		Message: fmt.Sprintf("Confirmation required: %s on %s", tool, resource.Name),
@@ -168,16 +177,17 @@ func (s *Server) requestConfirmation(ctx context.Context, resourceID, agentID, t
 		Body: fmt.Sprintf("Agent %s wants to run %s on resource %s (args %s). Created %s. Actions: deny, approve once (single call, 15-min TTL), approve this and future (standing grant).",
 			agentID, tool, resource.Name, shortArgsHash(argsHash), created.CreatedAt.Format(time.RFC3339)),
 	})
-	if mErr == nil {
-		updated, uErr := s.store.UpdateConfirmationState(ctx, created.ID, domain.ConfirmationPending, storage.ConfirmationUpdate{
-			State:          domain.ConfirmationPending,
-			InboxMessageID: &msg.ID,
-		})
-		if uErr == nil {
-			created = updated
-		}
+	if err != nil {
+		return created
 	}
-	return &ConfirmationCheckResult{Mode: "pending", ConfirmationID: created.ID}, nil
+	updated, err := s.store.UpdateConfirmationState(ctx, created.ID, domain.ConfirmationPending, storage.ConfirmationUpdate{
+		State:          domain.ConfirmationPending,
+		InboxMessageID: &msg.ID,
+	})
+	if err != nil {
+		return created
+	}
+	return updated
 }
 
 // approveConfirmationOnce: owner (or admin) releases the single bound

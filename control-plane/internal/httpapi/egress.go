@@ -260,26 +260,7 @@ func stripWithShape(v any, shape *stripShape) any {
 func stripValue(v any, shape *stripShape, sealed bool) any {
 	switch t := v.(type) {
 	case map[string]any:
-		out := make(map[string]any, len(t))
-		for k, val := range t {
-			if isSecretKey(k) {
-				continue
-			}
-			if shape == nil {
-				out[k] = stripValue(val, nil, sealed)
-				continue
-			}
-			if nm, ok := shape.nameMaps[k]; ok {
-				out[k] = stripNameMap(val, nm, sealed)
-				continue
-			}
-			if sealed && shape.structural[k] {
-				out[k] = keepStructuralLeaves(val)
-				continue
-			}
-			out[k] = stripValue(val, shape.fields[k], sealed)
-		}
-		return out
+		return stripObject(t, shape, sealed)
 	case []any:
 		var elem *stripShape
 		if shape != nil {
@@ -298,6 +279,31 @@ func stripValue(v any, shape *stripShape, sealed bool) any {
 		}
 		return v
 	}
+}
+
+// stripObject drops secret keys and strips each remaining field by its
+// shape.
+func stripObject(obj map[string]any, shape *stripShape, sealed bool) map[string]any {
+	out := make(map[string]any, len(obj))
+	for k, val := range obj {
+		if !isSecretKey(k) {
+			out[k] = stripField(k, val, shape, sealed)
+		}
+	}
+	return out
+}
+
+func stripField(k string, val any, shape *stripShape, sealed bool) any {
+	if shape == nil {
+		return stripValue(val, nil, sealed)
+	}
+	if nm, ok := shape.nameMaps[k]; ok {
+		return stripNameMap(val, nm, sealed)
+	}
+	if sealed && shape.structural[k] {
+		return keepStructuralLeaves(val)
+	}
+	return stripValue(val, shape.fields[k], sealed)
 }
 
 // keepStructuralLeaves keeps a structural scalar, or the scalar
@@ -631,10 +637,11 @@ func (s *Server) buildPolicySnapshot(ctx context.Context, agentID string) (*poli
 		Grants:  []policyGrant{},
 	}
 	identity, err := s.store.GetAgentIdentity(ctx, agent.ID)
-	if err == nil && identity != nil {
+	switch {
+	case err == nil && identity != nil:
 		snap.CredentialHash = identity.CredentialHash
 		snap.Generation = identity.Generation
-	} else if err != nil && !isNotFound(err) {
+	case err != nil && !isNotFound(err):
 		return nil, err
 	}
 	perms, err := s.store.ListAgentPermissions(ctx, agent.ID)
@@ -643,36 +650,55 @@ func (s *Server) buildPolicySnapshot(ctx context.Context, agentID string) (*poli
 	}
 	gate := platformGrantGate{s: s}
 	for _, perm := range perms {
-		inert, err := gate.inert(ctx, perm)
+		resource, err := s.liveGrantResource(ctx, gate, perm)
 		if err != nil {
 			return nil, err
 		}
-		if inert {
-			continue
+		if resource != nil {
+			snap.Grants = append(snap.Grants, newPolicyGrant(perm, resource))
 		}
-		resource, err := s.store.GetResource(ctx, perm.ResourceType, perm.ResourceID)
-		if err != nil {
-			if isNotFound(err) {
-				continue
-			}
-			return nil, err
-		}
-		if resource.Status != domain.ResourceActive {
-			continue
-		}
-		snap.Grants = append(snap.Grants, policyGrant{
-			ResourceID:    resource.ID,
-			ResourceType:  string(resource.Type),
-			Config:        safeConfigJSON(resource.EndpointConfig),
-			Constraints:   safeConstraintsJSON(resource.Type, perm.Constraints),
-			Ceiling:       safeCeilingJSON(resource.Type, resource.PolicyCeiling),
-			RiskTier:      resource.RiskTier,
-			EgressClass:   resource.EgressClass,
-			ToolsSnapshot: safeToolsSnapshotJSON(resource.Type, resource.ToolsSnapshot),
-			ToolsHash:     resource.ToolsHash,
-		})
 	}
 	return snap, nil
+}
+
+// newPolicyGrant is one grant as the gateway sees it, with secrets
+// stripped from config, constraints, ceiling and tools snapshot.
+func newPolicyGrant(perm *domain.AgentPermission, resource *domain.RegistryResource) policyGrant {
+	return policyGrant{
+		ResourceID:    resource.ID,
+		ResourceType:  string(resource.Type),
+		Config:        safeConfigJSON(resource.EndpointConfig),
+		Constraints:   safeConstraintsJSON(resource.Type, perm.Constraints),
+		Ceiling:       safeCeilingJSON(resource.Type, resource.PolicyCeiling),
+		RiskTier:      resource.RiskTier,
+		EgressClass:   resource.EgressClass,
+		ToolsSnapshot: safeToolsSnapshotJSON(resource.Type, resource.ToolsSnapshot),
+		ToolsHash:     resource.ToolsHash,
+	}
+}
+
+// liveGrantResource is the active resource behind a grant, or nil when the
+// grant is inert (platform gate), its resource is gone, or the resource is
+// not active.
+func (s *Server) liveGrantResource(ctx context.Context, gate platformGrantGate, perm *domain.AgentPermission) (*domain.RegistryResource, error) {
+	inert, err := gate.inert(ctx, perm)
+	if err != nil {
+		return nil, err
+	}
+	if inert {
+		return nil, nil
+	}
+	resource, err := s.store.GetResource(ctx, perm.ResourceType, perm.ResourceID)
+	if isNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if resource.Status != domain.ResourceActive {
+		return nil, nil
+	}
+	return resource, nil
 }
 
 // platformGrantGate (S-390, ADR-0023 D6) leaves the system-web grant out
@@ -738,24 +764,13 @@ func (s *Server) activeGrantFor(ctx context.Context, agentID, resourceID string)
 		if perm.ResourceID != resourceID {
 			continue
 		}
-		inert, err := gate.inert(ctx, perm)
+		resource, err := s.liveGrantResource(ctx, gate, perm)
 		if err != nil {
 			return nil, nil, err
 		}
-		if inert {
-			continue
+		if resource != nil {
+			return perm, resource, nil
 		}
-		resource, err := s.store.GetResource(ctx, perm.ResourceType, perm.ResourceID)
-		if err != nil {
-			if isNotFound(err) {
-				continue
-			}
-			return nil, nil, err
-		}
-		if resource.Status != domain.ResourceActive {
-			continue
-		}
-		return perm, resource, nil
 	}
 	return nil, nil, errGrantNotHeld
 }

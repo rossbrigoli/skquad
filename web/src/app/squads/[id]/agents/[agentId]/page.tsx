@@ -2658,6 +2658,95 @@ function GitGrantFields({
   );
 }
 
+type GrantCategory = (typeof GRANT_CATEGORIES)[number];
+
+/** The hints under the grant modal's Resource picker. */
+function GrantResourceHints({
+  category,
+  error,
+  showEmpty,
+  showAllGranted,
+}: {
+  readonly category: GrantCategory;
+  readonly error: string;
+  readonly showEmpty: boolean;
+  readonly showAllGranted: boolean;
+}) {
+  return (
+    <>
+      {error ? <span className="field-hint">{error}</span> : null}
+      {showEmpty ? <span className="field-hint">{category.emptyHint}</span> : null}
+      {showAllGranted ? (
+        <span className="field-hint">
+          This agent already has every registered {category.label.toLowerCase()} — revoke one under Granted
+          resources to grant it again.
+        </span>
+      ) : null}
+    </>
+  );
+}
+
+/** The grant modal's notes on what the picked grant does. */
+function GrantNotices({
+  category,
+  isEdit,
+  builtinGrantsSupported,
+  isBrowser,
+  plainMcp,
+}: {
+  readonly category: GrantCategory;
+  readonly isEdit: boolean;
+  readonly builtinGrantsSupported: boolean;
+  readonly isBrowser: boolean;
+  // The picked resource when it is an MCP server other than the browser.
+  readonly plainMcp: RegistryResource | undefined;
+}) {
+  return (
+    <>
+      {category.key === "tools" && !isEdit && builtinGrantsSupported ? (
+        // S-390: system-web follows the web_fetch built-in grant.
+        <p className="field-hint">
+          Web fetch (system-web) is not granted here: it follows the web_fetch built-in, under Built-in tools → Web
+          Permissions.
+        </p>
+      ) : null}
+      {isBrowser ? (
+        <div className="notice">
+          Web Browser: the agent gets the browser tool within this resource&apos;s ceiling. Where the platform runs
+          per-agent browsers, granting starts a dedicated browser pod for this agent.
+        </div>
+      ) : null}
+      {plainMcp ? <McpGrantNotice resource={plainMcp} /> : null}
+    </>
+  );
+}
+
+/**
+ * The agent's grant set after the grant modal's submit, built from a fresh
+ * read of its current grants.
+ * - Edit (S-358): replaces ONLY the edited grant's constraints; clearing
+ *   every field resets the grant to full-ceiling inheritance. Types without
+ *   a constraints form (Tools) keep theirs. Throws if the grant was revoked
+ *   meanwhile.
+ * - Add: every other grant keeps its constraints (TG-2); the picked row's
+ *   own type (a Tools row is mcp / ssh / web / tool). Throws
+ *   GrantAlreadyHeldError if the agent already holds it.
+ */
+function nextGrantSet(
+  current: AgentPermission[],
+  editing: AgentPermission | null,
+  hasForm: boolean,
+  picked: { readonly type: Parameters<typeof grantWithDraft>[0]; readonly resourceId: string },
+  draft: Parameters<typeof grantWithDraft>[2],
+): GrantEntry[] {
+  if (editing) {
+    return withEditedGrant(current, editing, (p) =>
+      hasForm ? grantWithDraft(p.resource_type, p.resource_id, draft) : grantEntry(p),
+    );
+  }
+  return withAddedGrant(current, grantWithDraft(picked.type, picked.resourceId, draft));
+}
+
 function GrantModal({
   existing,
   agentId,
@@ -2754,41 +2843,24 @@ function GrantModal({
         onSubmit={async () => {
           setBusy(true);
           setError("");
+          let current: AgentPermission[] | null = null;
           try {
             // The PUT replaces the agent's whole grant set, so it is built
             // from a fresh read, never from the page's copy (empty while the
             // permissions poll is loading or has failed). A failed read
             // throws here, before anything is written (lib/agentGrantSet).
-            const current = await readCurrentGrants(agentId, token);
+            current = await readCurrentGrants(agentId, token);
             const newType = selectedCandidate?.grantType ?? selectedType.sources[0].type;
-            let next: GrantEntry[];
-            if (editing) {
-              // S-358: replace ONLY the edited grant's constraints; clearing
-              // every field resets the grant to full-ceiling inheritance.
-              // Types without a constraints form here (Tools) keep theirs.
-              // Throws if the grant was revoked meanwhile.
-              const hasForm = isRest || isGit;
-              next = withEditedGrant(current, editing, (p) =>
-                hasForm ? grantWithDraft(p.resource_type, p.resource_id, draftConstraints) : grantEntry(p),
-              );
-            } else {
-              // Every other grant keeps its constraints (TG-2); the picked
-              // row's own type (a Tools row is mcp / ssh / web / tool).
-              try {
-                next = withAddedGrant(current, grantWithDraft(newType, resourceId, draftConstraints));
-              } catch (err) {
-                // The page's copy was stale and offered a grant the agent
-                // holds: stop offering it (its stored constraints stay).
-                if (err instanceof GrantAlreadyHeldError) {
-                  setFreshGrants(current);
-                  setResourceId("");
-                }
-                throw err;
-              }
-            }
+            const next = nextGrantSet(current, editing, isRest || isGit, { type: newType, resourceId }, draftConstraints);
             await putGrantSet(agentId, token, next);
             onGranted();
           } catch (err) {
+            // The page's copy was stale and offered a grant the agent
+            // holds: stop offering it (its stored constraints stay).
+            if (err instanceof GrantAlreadyHeldError && current) {
+              setFreshGrants(current);
+              setResourceId("");
+            }
             setError(err instanceof Error ? err.message : "grant failed");
             setBusy(false);
           }
@@ -2821,29 +2893,20 @@ function GrantModal({
               </option>
             ))}
           </select>
-          {resourcesError ? <span className="field-hint">{resourcesError}</span> : null}
-          {showEmptyHint ? <span className="field-hint">{selectedType.emptyHint}</span> : null}
-          {showAllGrantedHint ? (
-            <span className="field-hint">
-              This agent already has every registered {selectedType.label.toLowerCase()} — revoke one under Granted
-              resources to grant it again.
-            </span>
-          ) : null}
+          <GrantResourceHints
+            category={selectedType}
+            error={resourcesError}
+            showEmpty={showEmptyHint}
+            showAllGranted={showAllGrantedHint}
+          />
         </label>
-        {selectedType.key === "tools" && !isEdit && builtinGrantsSupported ? (
-          // S-390: system-web follows the web_fetch built-in grant.
-          <p className="field-hint">
-            Web fetch (system-web) is not granted here: it follows the web_fetch built-in, under Built-in tools → Web
-            Permissions.
-          </p>
-        ) : null}
-        {isBrowser ? (
-          <div className="notice">
-            Web Browser: the agent gets the browser tool within this resource&apos;s ceiling. Where the platform runs
-            per-agent browsers, granting starts a dedicated browser pod for this agent.
-          </div>
-        ) : null}
-        {isPlainMcp && selectedResource ? <McpGrantNotice resource={selectedResource} /> : null}
+        <GrantNotices
+          category={selectedType}
+          isEdit={isEdit}
+          builtinGrantsSupported={builtinGrantsSupported}
+          isBrowser={isBrowser}
+          plainMcp={isPlainMcp ? selectedResource : undefined}
+        />
         {isRest && selectedResource ? (
           <RestGrantFields
             ceiling={ceiling}

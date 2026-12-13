@@ -2621,3 +2621,15 @@ D
 - **Commands:** `npx tsc --noEmit`; `npx vitest run` (142 files, 2004 tests); `go vet` and `go test ./internal/...` in control-plane with `SKQUAD_TEST_DATABASE_URL` set (Postgres store tests included).
 - **Visual check:** `next dev` against the k3s API, both themes: audit filters (and arrow keys moving between Decision radios), composer, budget table, landscape, squad cards, Resources nav look as before.
 - **Next:** CI's Sonar scan confirms the web issues are gone; then S-412 (control-plane, shared, operator).
+
+## 2026-12-14 02:40 ACDT — S-412 Sonar: control-plane, shared and operator Go complexity (Claude Code)
+
+- **Objective:** clear the open go:S3776 (cognitive complexity) and go:S107 issues in control-plane, shared and operator without changing behaviour. The audit-code issues were already handled in S-411; the TODO (go:S1135) flagged in `httpapi/server.go` no longer exists on main.
+- **Files changed:**
+  - control-plane `httpapi`: `agent_tools_view`, `builtin_grants_handlers`, `confirmations`, `dashboard`, `egress`, `resource_metering`, `server` (two handlers), `usage_scope` and `workload_auth` split into named helpers.
+  - control-plane `kube`: `agentCRWorkloadNamespace` (8 parameters) is now a method on an `agentCRAPI` value; `cr_writer` and `pods` adjusted.
+  - control-plane `storage`: `SetAgentPermissions` (Postgres) delegates to `replaceAgentPermissionsTx` and `reconcileSystemWebTx`; `normalizeAuditEntry` to `normalizeAuditIdentifiers`, `moveNonUUIDToLabel` and `normalizedAuditFields`; the in-memory `SumMeteringByResourceAgent` to `newResourceAgentUsageLocked`.
+  - shared `htmltext.Extract`: the scan state is an `extractor` struct with `markup`, `tag` and `title` steps.
+  - operator: `applyBrowser` (`currentBrowserDeployment`, `enforceBrowserSquadCap`, `stampBrowserIdleSince`), `updateAgentStatus` (`setAgentReadyStatus`, `conditionStatusOf`, `browserRequeue`, plus a new unit test), `BrowserConfigFromEnv` (`readSizing`, `readScheduling`) and `OrphanBrowserGC.Sweep` (`agentIDSet`, `collectOrphan`).
+- **Commands:** `gocognit -over 13` reports none of the flagged functions in the three modules; `go vet ./...` and `go test ./... -count=1` pass for control-plane (with `SKQUAD_TEST_DATABASE_URL` on a pgvector/pg16 container), shared and operator.
+- **Next:** S-413 (tool-gateway), S-414 (browser-service, browser-proxy, terminal-service, k8s-mcp), S-415 (operator RBAC, after Sherlock's input).

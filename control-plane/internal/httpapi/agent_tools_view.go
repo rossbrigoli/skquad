@@ -48,6 +48,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
@@ -164,106 +165,151 @@ func (s *Server) listAgentEffectiveTools(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	ctx := r.Context()
-	facts, err := s.agentGrantFacts(r, agent.ID)
+	tc, err := s.builtinToolContextFor(r, agent)
 	if err != nil {
 		writeStorageError(w, err)
 		return
 	}
-	tools, err := s.store.ListBuiltinTools(ctx)
-	if err != nil {
-		writeStorageError(w, err)
-		return
-	}
-	squad, err := s.store.GetSquad(ctx, agent.SquadID)
-	if err != nil {
-		writeStorageError(w, err)
-		return
-	}
-	grantedSet, err := s.agentCanonicalBuiltinGrants(r, agent.ID)
-	if err != nil {
-		writeStorageError(w, err)
-		return
-	}
-	granted := make(map[string]bool, len(grantedSet))
-	for _, n := range grantedSet {
-		granted[n] = true
-	}
-	enabled := make(map[string]bool, len(tools))
-	for _, t := range tools {
-		enabled[t.Name] = t.Enabled
-	}
-	gateway := s.cfg != nil && s.cfg.ToolGatewayURL != ""
-	webViaGateway := gateway && s.cfg.WebFetchViaGateway
-	embeddings := s.cfg != nil && s.cfg.MemoryEmbeddingsEnabled
-
 	builtin := make([]agentBuiltinToolView, 0, len(domain.BuiltinToolNames))
 	for _, name := range domain.BuiltinToolNames {
-		v := agentBuiltinToolView{Name: name, Enabled: enabled[name]}
-		if group, ok := domain.BuiltinToolGroupOf(name); ok {
-			held := granted[name]
-			v.Group, v.Granted = group, &held
-		}
-		v.Available = v.Enabled
-		switch name {
-		case domain.BuiltinToolBrowser:
-			v.RequiresGrantType = string(domain.ResMCP)
-		case domain.BuiltinToolWebFetch:
-			if webViaGateway {
-				v.RequiresGrantType = string(domain.ResWeb)
-			}
-		}
-		if !v.Enabled {
-			v.Reason, v.ReasonKind = toolReasonDisabledByPlatform, toolReasonKindDisabledByPlatform
-			builtin = append(builtin, v)
-			continue
-		}
-		if v.Granted != nil && !*v.Granted {
-			v.Available = false
-			v.Reason, v.ReasonKind = toolReasonNotGranted, toolReasonKindNotGranted
-			builtin = append(builtin, v)
-			continue
-		}
-		switch name {
-		case domain.BuiltinToolBrowser:
-			if !facts.browser {
-				v.Available, v.Reason = false, toolReasonNeedsBrowserGrant
-			} else if !gateway {
-				v.Available, v.Reason = false, toolReasonGatewayNotConfigured
-			}
-		case domain.BuiltinToolWebFetch:
-			if webViaGateway && !facts.web {
-				v.Available, v.Reason = false, toolReasonNeedsWebGrant
-			}
-		case domain.BuiltinToolBoardApprove:
-			if !squad.BoardPolicy.IsLeader(agent.ID) {
-				v.Available, v.Reason = false, toolReasonRequiresLeaderCapability
-			} else if !domain.EffectiveLeaderApproval(squad) {
-				v.Available, v.Reason = false, toolReasonLeaderApprovalDisabled
-			}
-		case domain.BuiltinToolBoardAssign:
-			// Self-assign is always allowed; assigning others is gated.
-			if !squad.BoardPolicy.CanAssignOthers(agent.ID) {
-				v.Note = toolNoteAssignOthersNeedsLeader
-			}
-		case domain.BuiltinToolBoardCreateTask:
-			if !squad.BoardPolicy.CanPrioritize(agent.ID) {
-				v.Note = toolNoteTodoNeedsPrioritize
-			}
-		case domain.BuiltinToolMemorySearch:
-			if !embeddings {
-				v.Note = toolNoteEmbeddingsDisabled
-			}
-		}
-		v.ReasonKind = reasonKindOf(v.Reason)
-		builtin = append(builtin, v)
+		builtin = append(builtin, tc.view(name))
 	}
-
 	writeJSON(w, http.StatusOK, agentToolsView{
 		AgentID:    agent.ID,
 		Builtin:    builtin,
-		GrantTools: grantToolsFor(facts, gateway),
+		GrantTools: grantToolsFor(tc.facts, tc.gateway),
 	})
+}
+
+// builtinToolContext holds what decides each built-in tool's availability
+// for one agent.
+type builtinToolContext struct {
+	agentID       string
+	squad         *domain.Squad
+	facts         agentGrantFacts
+	granted       map[string]bool
+	enabled       map[string]bool
+	gateway       bool
+	webViaGateway bool
+	embeddings    bool
+}
+
+func (s *Server) builtinToolContextFor(r *http.Request, agent *domain.Agent) (builtinToolContext, error) {
+	ctx := r.Context()
+	tc := builtinToolContext{agentID: agent.ID}
+	var err error
+	if tc.facts, err = s.agentGrantFacts(r, agent.ID); err != nil {
+		return tc, err
+	}
+	tools, err := s.store.ListBuiltinTools(ctx)
+	if err != nil {
+		return tc, err
+	}
+	if tc.squad, err = s.store.GetSquad(ctx, agent.SquadID); err != nil {
+		return tc, err
+	}
+	grantedSet, err := s.agentCanonicalBuiltinGrants(r, agent.ID)
+	if err != nil {
+		return tc, err
+	}
+	tc.granted = make(map[string]bool, len(grantedSet))
+	for _, n := range grantedSet {
+		tc.granted[n] = true
+	}
+	tc.enabled = make(map[string]bool, len(tools))
+	for _, t := range tools {
+		tc.enabled[t.Name] = t.Enabled
+	}
+	tc.gateway = s.cfg != nil && s.cfg.ToolGatewayURL != ""
+	tc.webViaGateway = tc.gateway && s.cfg.WebFetchViaGateway
+	tc.embeddings = s.cfg != nil && s.cfg.MemoryEmbeddingsEnabled
+	return tc, nil
+}
+
+// view is one built-in tool's row: enabled by the platform, granted to
+// the agent (grouped tools), then the tool's own prerequisites.
+func (tc builtinToolContext) view(name string) agentBuiltinToolView {
+	v := agentBuiltinToolView{Name: name, Enabled: tc.enabled[name]}
+	if group, ok := domain.BuiltinToolGroupOf(name); ok {
+		held := tc.granted[name]
+		v.Group, v.Granted = group, &held
+	}
+	v.Available = v.Enabled
+	v.RequiresGrantType = tc.requiredGrantType(name)
+	if !v.Enabled {
+		v.Reason, v.ReasonKind = toolReasonDisabledByPlatform, toolReasonKindDisabledByPlatform
+		return v
+	}
+	if v.Granted != nil && !*v.Granted {
+		v.Available = false
+		v.Reason, v.ReasonKind = toolReasonNotGranted, toolReasonKindNotGranted
+		return v
+	}
+	if reason := tc.blockedReason(name); reason != "" {
+		v.Available, v.Reason = false, reason
+	}
+	v.Note = tc.note(name)
+	v.ReasonKind = reasonKindOf(v.Reason)
+	return v
+}
+
+// requiredGrantType is the resource grant a tool needs, if any.
+func (tc builtinToolContext) requiredGrantType(name string) string {
+	switch name {
+	case domain.BuiltinToolBrowser:
+		return string(domain.ResMCP)
+	case domain.BuiltinToolWebFetch:
+		if tc.webViaGateway {
+			return string(domain.ResWeb)
+		}
+	}
+	return ""
+}
+
+// blockedReason is why an enabled, granted tool still cannot run ("" when
+// it can).
+func (tc builtinToolContext) blockedReason(name string) string {
+	switch name {
+	case domain.BuiltinToolBrowser:
+		if !tc.facts.browser {
+			return toolReasonNeedsBrowserGrant
+		}
+		if !tc.gateway {
+			return toolReasonGatewayNotConfigured
+		}
+	case domain.BuiltinToolWebFetch:
+		if tc.webViaGateway && !tc.facts.web {
+			return toolReasonNeedsWebGrant
+		}
+	case domain.BuiltinToolBoardApprove:
+		if !tc.squad.BoardPolicy.IsLeader(tc.agentID) {
+			return toolReasonRequiresLeaderCapability
+		}
+		if !domain.EffectiveLeaderApproval(tc.squad) {
+			return toolReasonLeaderApprovalDisabled
+		}
+	}
+	return ""
+}
+
+// note is a caveat on a usable tool.
+func (tc builtinToolContext) note(name string) string {
+	switch name {
+	case domain.BuiltinToolBoardAssign:
+		// Self-assign is always allowed; assigning others is gated.
+		if !tc.squad.BoardPolicy.CanAssignOthers(tc.agentID) {
+			return toolNoteAssignOthersNeedsLeader
+		}
+	case domain.BuiltinToolBoardCreateTask:
+		if !tc.squad.BoardPolicy.CanPrioritize(tc.agentID) {
+			return toolNoteTodoNeedsPrioritize
+		}
+	case domain.BuiltinToolMemorySearch:
+		if !tc.embeddings {
+			return toolNoteEmbeddingsDisabled
+		}
+	}
+	return ""
 }
 
 // grantToolsFor mirrors agent-runtime synthetic_tools.py: each tool needs
@@ -308,9 +354,7 @@ func (s *Server) agentGrantFacts(r *http.Request, agentID string) (agentGrantFac
 		return facts, err
 	}
 	for _, perm := range perms {
-		switch domain.CanonicalResourceType(perm.ResourceType) {
-		case domain.ResMCP, domain.ResWeb, domain.ResRest, domain.ResSSH:
-		default:
+		if !isGrantToolType(perm.ResourceType) {
 			continue
 		}
 		rt, ok, err := s.agentRuntimeResource(r.Context(), perm)
@@ -320,32 +364,43 @@ func (s *Server) agentGrantFacts(r *http.Request, agentID string) (agentGrantFac
 		if err != nil {
 			return facts, err
 		}
-		if !ok {
-			continue
-		}
-		switch domain.CanonicalResourceType(rt.ResourceType) {
-		case domain.ResMCP:
-			facts.mcp = true
-			if egresspolicy.IsBrowserConfig(rt.EndpointConfig) {
-				facts.browser = true
-			} else if !grantListsMcpTools(rt.Constraints) {
-				facts.mcpUnlisted = true
-			}
-		case domain.ResWeb:
-			facts.web = true
-		case domain.ResRest:
-			if publishedToolNames(rt.Tools) != nil {
-				facts.restCall = true
-			}
-		case domain.ResSSH:
-			for _, n := range publishedToolNames(rt.Tools) {
-				if n == "ssh_exec" {
-					facts.sshExec = true
-				}
-			}
+		if ok {
+			facts.absorb(rt)
 		}
 	}
 	return facts, nil
+}
+
+// isGrantToolType: the grant types that publish grant tools.
+func isGrantToolType(t domain.ResourceType) bool {
+	switch domain.CanonicalResourceType(t) {
+	case domain.ResMCP, domain.ResWeb, domain.ResRest, domain.ResSSH:
+		return true
+	}
+	return false
+}
+
+// absorb records what one active grant contributes.
+func (f *agentGrantFacts) absorb(rt agentRuntimeResource) {
+	switch domain.CanonicalResourceType(rt.ResourceType) {
+	case domain.ResMCP:
+		f.mcp = true
+		if egresspolicy.IsBrowserConfig(rt.EndpointConfig) {
+			f.browser = true
+		} else if !grantListsMcpTools(rt.Constraints) {
+			f.mcpUnlisted = true
+		}
+	case domain.ResWeb:
+		f.web = true
+	case domain.ResRest:
+		if publishedToolNames(rt.Tools) != nil {
+			f.restCall = true
+		}
+	case domain.ResSSH:
+		if slices.Contains(publishedToolNames(rt.Tools), "ssh_exec") {
+			f.sshExec = true
+		}
+	}
 }
 
 // grantListsMcpTools mirrors synthetic_tools.py _mcp_allowed_tool_names:

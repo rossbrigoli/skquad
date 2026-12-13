@@ -76,28 +76,51 @@ func BrowserConfigFromEnv(getenv func(string) string) (BrowserConfig, error) {
 	cfg.RuntimeClassName = strings.TrimSpace(getenv(EnvBrowserRuntimeClass))
 	cfg.Key = []byte(getenv(EnvBrowserTokenKey))
 
-	var err error
-	if cfg.Port, err = int32Env(getenv, EnvBrowserPort, 8090); err != nil {
+	if err := cfg.readSizing(getenv); err != nil {
 		return disabled(cfg, err)
 	}
-	if cfg.ProxyPort, err = int32Env(getenv, EnvBrowserProxyPort, 8888); err != nil {
+	if err := cfg.readScheduling(getenv); err != nil {
 		return disabled(cfg, err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return disabled(cfg, err)
+	}
+	cfg.Enabled = true
+	return cfg, nil
+}
+
+// disabled keeps the namespace and name prefix (cleanup) and drops
+// everything else.
+// readSizing reads the ports, the per-squad cap and the lifetime limits.
+func (cfg *BrowserConfig) readSizing(getenv func(string) string) error {
+	var err error
+	if cfg.Port, err = int32Env(getenv, EnvBrowserPort, 8090); err != nil {
+		return err
+	}
+	if cfg.ProxyPort, err = int32Env(getenv, EnvBrowserProxyPort, 8888); err != nil {
+		return err
 	}
 	maxPerSquad, err := int32Env(getenv, EnvBrowserMaxPerSquad, 3)
 	if err != nil {
-		return disabled(cfg, err)
+		return err
 	}
 	cfg.MaxPerSquad = int(maxPerSquad)
 	idleCap, err := int32Env(getenv, EnvBrowserIdleCapMinutes, 15)
 	if err != nil {
-		return disabled(cfg, err)
+		return err
 	}
 	cfg.IdleCap = time.Duration(idleCap) * time.Minute
 	lifetime, err := int32Env(getenv, EnvBrowserMaxLifetimeH, 4)
 	if err != nil {
-		return disabled(cfg, err)
+		return err
 	}
 	cfg.MaxLifetime = time.Duration(lifetime) * time.Hour
+	return nil
+}
+
+// readScheduling reads the JSON-valued resources, node selector and
+// tolerations; empty or "null" leaves a field unset.
+func (cfg *BrowserConfig) readScheduling(getenv func(string) string) error {
 	for _, j := range []struct {
 		name string
 		into any
@@ -112,18 +135,12 @@ func BrowserConfigFromEnv(getenv func(string) string) (BrowserConfig, error) {
 			continue
 		}
 		if err := json.Unmarshal([]byte(raw), j.into); err != nil {
-			return disabled(cfg, fmt.Errorf("%s: %w", j.name, err))
+			return fmt.Errorf("%s: %w", j.name, err)
 		}
 	}
-	if err := cfg.Validate(); err != nil {
-		return disabled(cfg, err)
-	}
-	cfg.Enabled = true
-	return cfg, nil
+	return nil
 }
 
-// disabled keeps the namespace and name prefix (cleanup) and drops
-// everything else.
 func disabled(cfg BrowserConfig, err error) (BrowserConfig, error) {
 	return BrowserConfig{Namespace: cfg.Namespace, NamePrefix: cfg.NamePrefix}, fmt.Errorf("per-agent browser pods disabled: %w", err)
 }
