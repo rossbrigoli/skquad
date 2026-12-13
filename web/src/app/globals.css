@@ -314,10 +314,11 @@ button {
 .rail {
   background: var(--rail-bg);
   border-right: 1px solid var(--line);
-  padding: var(--space-4);
+  /* S-416: Sidebar board spacing: 20px 12px, rows 2px apart. */
+  padding: 20px 12px;
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: 2px;
   position: sticky;
   top: 0;
   height: 100vh;
@@ -328,7 +329,9 @@ button {
   align-items: center;
   gap: var(--space-2);
   font-weight: 700;
-  font-size: var(--text-lg);
+  /* S-416: the Sidebar board's wordmark: 18px, tight tracking. */
+  font-size: 18px;
+  letter-spacing: -0.02em;
   padding: var(--space-2) var(--space-3);
   margin-bottom: var(--space-4);
 }
@@ -379,10 +382,13 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
+  /* S-416: 34px rows, 500 weight, as on the Sidebar board. */
+  height: 34px;
+  padding: 0 8px 0 12px;
   border-radius: var(--radius-md);
   color: var(--ink-muted);
   font-size: var(--text-md);
+  font-weight: 500;
   border: none;
   background: transparent;
   cursor: pointer;
@@ -397,7 +403,7 @@ button {
 .nav-item-main {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: 10px;
   min-width: 0;
 }
 
@@ -460,10 +466,36 @@ button {
   min-width: 0;
 }
 
+/* S-416: 24px / 600 with slight negative tracking, as on every board. */
 .page-title {
-  font-size: var(--text-xl);
-  font-weight: 700;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   margin: 0 0 var(--space-4);
+}
+
+/* S-416: a page header row: title, a muted note, actions at the right. */
+.page-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.page-head .page-title {
+  margin: 0;
+}
+
+.page-head-sub {
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.page-head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
 }
 
 /* Dashboard section headings (S-116). */
@@ -529,28 +561,69 @@ button {
 .metric {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-2);
 }
 
 .metric-label {
-  /* UI v3 (S-396): sentence-case labels; uppercase tracking read as noise. */
-  font-size: var(--text-xs);
+  /* UI v3 (S-396): sentence-case labels; uppercase tracking read as noise.
+     S-416: 12px, as on the boards. */
+  font-size: 12px;
   font-weight: 500;
   color: var(--ink-muted);
 }
 
 .metric-value {
   /* S-218: dropped 2xl (26px) to xl (20px) so wide values like
-     "USD 26.03" fit the tile without wrapping. */
-  font-size: var(--text-xl);
+     "USD 26.03" fit the tile without wrapping. S-416: 28px again, as on
+     the boards, now that money reads "$26.03". */
+  font-size: 28px;
+  line-height: 1.15;
   font-family: var(--font-mono);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 
 .metric-sub {
-  font-size: var(--text-sm);
+  font-size: 12px;
   color: var(--ink-muted);
+}
+
+/* S-416: a note in the card's top-right corner (the Cost card's range). */
+.metric-aside {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+/* S-416: the Cost card's platform-limit bar (Dashboard board). */
+.metric-limit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.metric-limit-track {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--line);
+}
+
+.metric-limit-fill {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--ink);
+}
+
+.metric-limit.is-over .metric-limit-fill {
+  background: var(--status-error);
+}
+
+.metric-counts .is-running {
+  color: var(--status-running);
+}
+
+.metric-counts .is-error {
+  color: var(--status-error);
 }
 
 .metric.attention .metric-value {
@@ -566,17 +639,6 @@ button {
   gap: var(--space-2);
 }
 
-/* The picker overlaps the label row's padding so the figure stays on the
-   same line as in the other cards. */
-.metric-head .metric-select {
-  height: 26px;
-  min-height: 26px;
-  margin-block: -5px;
-  padding: 0 24px 0 8px;
-  font-size: var(--text-xs);
-  background-position: right 6px center;
-}
-
 .metric-counts {
   display: inline-flex;
   flex-wrap: wrap;
@@ -585,8 +647,8 @@ button {
 
 .metric-dot {
   display: inline-block;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   margin-right: 6px;
   border-radius: 50%;
   vertical-align: 1px;
@@ -598,28 +660,6 @@ button {
 
 .metric-dot.is-error {
   background: var(--status-error);
-}
-
-.metric-range {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  align-items: center;
-  gap: 4px;
-  margin-top: var(--space-1);
-  font-size: var(--text-xs);
-  color: var(--ink-muted);
-}
-
-.metric-range .field-error {
-  grid-column: 1 / -1;
-}
-
-.metric-range input {
-  width: 100%;
-  min-width: 0;
-  height: 28px;
-  padding: 0 4px;
-  font-size: var(--text-xs);
 }
 
 .entity-list {
@@ -2041,7 +2081,7 @@ button.squad-tab.active {
   justify-items: start;
 }
 
-/* S-416: "Ran 4 tools · git, kanbunny" — one line that opens to the calls. */
+/* S-416: "Ran 4 tools · git, ticketboard" — one line that opens to the calls. */
 .chat-tools-group {
   width: 100%;
 }
@@ -2541,6 +2581,16 @@ button.squad-tab.active {
 .segmented-btn:hover {
   background: var(--surface-sunken);
   color: var(--ink);
+}
+
+/* S-416: the 28px variant (chart controls on the Dashboard board). */
+.segmented-sm {
+  height: 28px;
+}
+
+.segmented-sm .segmented-btn {
+  padding: 0 10px;
+  font-size: 12px;
 }
 
 .segmented-btn.active {
@@ -4393,74 +4443,6 @@ a.agent-pill:hover {
   white-space: nowrap;
 }
 
-/* S-195: iOS-style sliding switch for the dashboard chart metric
-   (replaces the old .chart-toggle button pair). The knob slides behind the
-   active label; both labels stay visible: Tokens | Cost ($). */
-.switch-toggle {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  /* UI v3 (S-396): same geometry as .segmented: 32px, square-ish, the
-     knob is a neutral "selected" fill, not an orange pill. */
-  height: 32px;
-  padding: 2px;
-  background: var(--field);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-md);
-  cursor: pointer;
-  user-select: none;
-  outline: none;
-}
-
-.switch-toggle:focus-visible {
-  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--focus);
-}
-
-.switch-labels {
-  position: relative;
-  z-index: 1;
-  display: flex;
-}
-
-.switch-labels span {
-  width: 84px;
-  padding: 4px 0;
-  text-align: center;
-  font-size: var(--text-sm);
-  font-weight: 500;
-  color: var(--ink-muted);
-  /* S-201: inactive labels were --ink-faint and hard to read; use the
-     same text color as the page buttons (--ink). The active label keeps
-     --accent-ink (white) since it sits on the accent knob.
-     S-396: inactive labels are --ink-muted, the selected one --ink. */
-  transition: color 180ms ease;
-}
-
-/* S-210: needed the descendant selector because the base
-   `.switch-labels span` rule (0,1,1) outranked the bare class (0,1,0),
-   leaving the selected label dark on the orange knob. The selected
-   option now renders white (--accent-ink) for readability. */
-.switch-labels .switch-label-active {
-  color: var(--ink);
-  font-weight: 600;
-}
-
-.switch-knob {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: calc(50% - 2px);
-  margin: 2px;
-  border-radius: var(--radius-sm);
-  background: var(--selected);
-  transition: transform 200ms cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.switch-toggle[aria-checked="true"] .switch-knob {
-  transform: translateX(100%);
-}
-
 .chart-wrap {
   display: flex;
   flex-direction: column;
@@ -5872,70 +5854,169 @@ a.agent-pill:hover {
   color: var(--ink-muted);
 }
 
-/* S-301: AI provider tiles. Same anatomy as the agent tiles above
-   (shared base classes), plus a green ONLINE indicator and the
-   per-model usage rows wrapping under the tile header. */
-.provider-tile {
-  flex-wrap: wrap;
-  row-gap: var(--space-2);
+/* S-416: the dashboard as on the Dashboard board. Sections stack 32px
+   apart; each has a header row (h2, a muted note, controls or a link at
+   the right end). */
+.dashboard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
 }
 
-.provider-tile .agent-tile-status {
-  align-self: center;
+.dashboard > .metric-grid {
+  margin-bottom: 0;
 }
 
-.provider-online,
-.provider-offline {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  font-size: var(--text-xs);
-  font-weight: 700;
-  letter-spacing: 0.04em;
+.dashboard-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
 }
 
-.provider-online {
-  color: var(--status-done);
-}
-
-.provider-offline {
-  color: var(--status-idle);
-}
-
-.provider-online-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: currentColor;
-  box-shadow: 0 0 0 3px var(--status-done-bg);
-}
-
-.provider-offline .provider-online-dot {
-  box-shadow: 0 0 0 3px var(--status-idle-bg);
-}
-
-.provider-tile-models {
-  flex: 1 1 100%;
-  border-top: 1px solid var(--line);
-  padding-top: var(--space-2);
-}
-
-/* S-230: squad block on the dashboard — header with name, running chip
-   and rolling 30-day cost; agent tiles underneath. */
-.squad-block {
-  margin-bottom: var(--space-4);
-}
-
-.squad-block-header {
+.dashboard-section-head {
   display: flex;
   align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.dashboard-section-head h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.dashboard-section-sub {
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.dashboard-section-head .chart-toggles {
+  margin-left: auto;
   gap: var(--space-2);
 }
 
-.squad-block-cost {
+.dashboard-section-link {
   margin-left: auto;
   font-size: var(--text-sm);
   color: var(--ink-muted);
+}
+
+.dashboard-section-link:hover {
+  color: var(--ink);
+}
+
+.count-pill {
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+
+/* S-416: AI providers, one line each: dot, name, latency · cost. */
+.provider-tile {
+  background: transparent;
+  min-width: 0;
+}
+
+.provider-tile-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-faint);
+}
+
+.provider-tile-dot.is-online {
+  background: var(--status-done);
+}
+
+.provider-tile-dot.is-offline {
+  background: var(--status-error);
+}
+
+.provider-tile-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.provider-tile-meta {
+  margin-left: auto;
+  flex: none;
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+/* S-416: the date-range button in a page header and its popover. */
+.range-picker {
+  position: relative;
+}
+
+.range-picker-button {
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.range-picker-chevron {
+  display: inline-flex;
+  color: var(--ink-muted);
+}
+
+.range-picker-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 60;
+  width: 240px;
+  padding: var(--space-2);
+  background: var(--surface-raised, var(--surface));
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+}
+
+.range-picker-presets {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.range-picker-preset {
+  height: 30px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.range-picker-preset:hover {
+  background: var(--surface-sunken);
+  color: var(--ink);
+}
+
+.range-picker-preset.active {
+  background: var(--selected);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.range-picker-custom {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--line);
 }
 
 /* S-204 follow-up: Resources index page (/settings/resources). */

@@ -279,7 +279,7 @@ def test_convert_junit_multiple_reports_merge(tmp_path):
 COBERTURA = """<?xml version="1.0" ?>
 <coverage line-rate="0.9">
   <sources>
-    <source>/home/ross/build/agent-runtime</source>
+    <source>/home/runner/build/agent-runtime</source>
     <source>/tmp/other</source>
   </sources>
   <packages>
@@ -304,7 +304,7 @@ def test_cobertura_prefix_rewrites_and_neutralises_sources(tmp_path):
     # already-prefixed entries are left untouched (negative lookahead)
     assert 'filename="agent-runtime/already_prefixed.py"' in text
     assert "<sources><source>.</source></sources>" in text
-    assert "/home/ross/build" not in text
+    assert "/home/runner/build" not in text
 
 
 def test_cobertura_prefix_is_idempotent(tmp_path):

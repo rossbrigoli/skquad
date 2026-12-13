@@ -3093,7 +3093,7 @@ function PlainToolCall({ call }: { readonly call: ChatToolCall }) {
 }
 
 // S-416 (design board): a turn's plain tool calls fold into one line,
-// "Ran 4 tools · git, kanbunny, sonarqube", that opens to the calls.
+// "Ran 4 tools · git, ticketboard, sonarqube", that opens to the calls.
 // Sub-agent calls stay out as their own chips (they open the thread panel).
 function toolRunSummary(calls: readonly ChatToolCall[]): string {
   const names = Array.from(new Set(calls.map((c) => c.name)));

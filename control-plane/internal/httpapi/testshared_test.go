@@ -70,9 +70,9 @@ const (
 	pathTaskMissing           = "/api/v1/tasks/does-not-exist"
 	pathTasksPrefix           = "/api/v1/tasks/"
 	pathWorkspace             = "/workspace"
-	platformAdminGroup        = "ross-private-cloud:platform"
+	platformAdminGroup        = "example-org:platform"
 	remoteAddrCGNAT           = "100.64.9.9:5555"
-	remoteAddrLAN             = "192.168.68.5:1234"
+	remoteAddrLAN             = "192.168.1.5:1234"
 	testRepoURL               = "https://git.example.com/team/repo.git"
 	unsupportedHandoff        = "unsupported handoff"
 )

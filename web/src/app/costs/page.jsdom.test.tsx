@@ -69,8 +69,8 @@ const metering = {
     { resource_id: "br", resource_type: "mcp", name: "Web Browser", metered: false, calls: 3, cost: 0, currency: "USD" },
   ],
   agents: [
-    { resource_id: "gh", agent_id: "a1", agent_name: "Sherlock", squad_name: "Engineering", calls: 12, cost: 0.6 },
-    { resource_id: "br", agent_id: "a2", agent_name: "Groot", squad_name: "Ops", calls: 3, cost: 0 },
+    { resource_id: "gh", agent_id: "a1", agent_name: "Ada", squad_name: "Engineering", calls: 12, cost: 0.6 },
+    { resource_id: "br", agent_id: "a2", agent_name: "Bob", squad_name: "Ops", calls: 3, cost: 0 },
   ],
 };
 
@@ -85,15 +85,15 @@ describe("Cost management", () => {
   it("shows money to 2 decimals", async () => {
     render(<CostsPage />);
     const total = (await screen.findByText("Total cost")).closest(".metric") as HTMLElement;
-    expect(total).toHaveTextContent("USD 12.35");
-    expect(screen.getByText("Month to date").closest(".metric")).toHaveTextContent("USD 1.23");
+    expect(total).toHaveTextContent("$12.35");
+    expect(screen.getByText("Month to date").closest(".metric")).toHaveTextContent("$1.23");
   });
 
   it("lists every series beside the daily chart, idle ones too", async () => {
     render(<CostsPage />);
     const list = await screen.findByRole("list", { name: "Series totals" });
     const items = within(list).getAllByRole("listitem");
-    expect(items.map((li) => li.textContent)).toEqual(["EngineeringUSD 1.23", "Idle Squad—"]);
+    expect(items.map((li) => li.textContent)).toEqual(["Engineering$1.23", "Idle Squad—"]);
   });
 
   it("shows resource usage by agent with full names, and a ranked table", async () => {
@@ -104,8 +104,8 @@ describe("Cost management", () => {
     const heatmap = screen.getByRole("table", { name: /Calls per agent and resource/ });
     expect(within(heatmap).getByRole("columnheader", { name: /GitHub Enterprise API\s*REST API/ })).toBeInTheDocument();
     expect(within(heatmap).getByRole("columnheader", { name: /Web Browser\s*MCP server/ })).toBeInTheDocument();
-    expect(within(heatmap).getByRole("rowheader", { name: /Sherlock\s*Engineering/ })).toBeInTheDocument();
-    expect(within(heatmap).getByTitle("Sherlock → GitHub Enterprise API: 12 calls")).toHaveClass("heat-5");
+    expect(within(heatmap).getByRole("rowheader", { name: /Ada\s*Engineering/ })).toBeInTheDocument();
+    expect(within(heatmap).getByTitle("Ada → GitHub Enterprise API: 12 calls")).toHaveClass("heat-5");
 
     const rank = screen.getAllByRole("table").find((t) => t.classList.contains("resource-rank-table")) as HTMLElement;
     const rows = within(rank).getAllByRole("row").slice(1);
@@ -113,7 +113,7 @@ describe("Cost management", () => {
     expect(rows[0]).toHaveTextContent("REST API");
     expect(rows[0]).toHaveTextContent("12");
     expect(rows[0]).toHaveTextContent("Per call");
-    expect(rows[0]).toHaveTextContent("USD 0.60");
+    expect(rows[0]).toHaveTextContent("$0.60");
     expect(rows[1]).toHaveTextContent("Free");
   });
 

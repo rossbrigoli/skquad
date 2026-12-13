@@ -125,7 +125,7 @@ describe("SquadsPage list states", () => {
     expect(alpha.querySelector(".squad-card-count")).toHaveTextContent("3 agents");
     expect(alpha.querySelector(".squad-card-dots .sr-only")).toHaveTextContent("1 running, 1 idle, 1 in error");
     // Only December counts towards the month-to-date cost.
-    expect(alpha.querySelector(".squad-card-cost")).toHaveTextContent("Cost, DecUSD 1.50");
+    expect(alpha.querySelector(".squad-card-cost")).toHaveTextContent("Dec$1.50");
     // The namespace is no longer shown.
     expect(alpha.textContent).not.toContain("squad-alpha");
     const beta = cards[1];
@@ -133,7 +133,7 @@ describe("SquadsPage list states", () => {
     expect(beta.textContent).toContain("Owned by Ada");
     expect(beta.querySelector(".squad-card-count")).toHaveTextContent("0 agents");
     expect(beta.querySelector(".squad-card-dots")).toBeNull();
-    expect(beta.querySelector(".squad-card-cost")).toHaveTextContent("USD 0.00");
+    expect(beta.querySelector(".squad-card-cost")).toHaveTextContent("$0.00");
   });
 
   it("admin path fetches /squads?all=true", () => {

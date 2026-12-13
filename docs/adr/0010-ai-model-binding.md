@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-09-24
-- **Deciders:** Ross (owner), Sherlock (architecture)
+- **Deciders:** Ross (owner)
 - **Supersedes:** the `llm_provider`-as-agent-grant model in ADR-0002 / ADR-0007 for LLM access control.
 
 ## Context
@@ -26,7 +26,7 @@ provisioning error.
 ### D1 — Introduce `ai_model` as the first-class unit
 
 An **AI Model** is a single, admin-registered, selectable model (e.g. `gpt-6-sol`,
-`halogen/qwen3.8-flash-next`). This is the unit shown in the UI and the unit that gets granted.
+`local/qwen3.8-flash-next`). This is the unit shown in the UI and the unit that gets granted.
 
 ### D2 — Do NOT flatten the provider credential into the AI Model
 

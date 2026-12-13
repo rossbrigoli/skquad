@@ -2365,6 +2365,25 @@
 - **Commands:** `npx tsc --noEmit`; `npx vitest run` (134 files, 1913 tests). Local `next dev` against the k3s test cluster as admin: Sherlock's page in dark and light at 1440 px and 1024 px.
 - **Result:** the header is one line plus a subline, and the chat gets the rest of the viewport. The composer shows the real model (halogen-qwen3.8-flash-next) and 16.4k of 262k context.
 - **Next:** S-398 part 2 (sub-agent split view with a drag handle, persistent Details), part 3 (sectioned Settings).
+
+## 2026-12-14 00:40 ACDT — S-408: docs drift refresh and a docs freshness check (Claude Code)
+
+- **Objective:** remediation plan Phase 1 item 1.9. The docs match the code on main, and a check keeps implementation-status fresh.
+- **How:**
+  - A workflow ran five drift finders (implementation-status, ARCHITECTURE, READMEs, ADRs and index, other docs) and verified each finding against the code: 120 confirmed, 4 dropped.
+  - An implementer applied the fixes. Two reviewers (accuracy, CI check) found 9 more issues, all fixed.
+  - Files touched by the open UI v3 PRs (#459 to #463) were left alone: docs/web-app-ux.md, docs/api-design.md, the layered-prompt plan, web/src, control-plane Go.
+- **Docs:**
+  - implementation-status: every row, plus a "Last reviewed" line.
+  - ARCHITECTURE: a central LLM gateway, not LiteLLM in each pod. Current components: tool gateway, fence canary, embedder, per-agent browser pods, terminal service, k8s-mcp.
+  - README: 28 built-in tools in nine groups (27 grantable; browser goes through its resource grant), components and quick start.
+  - Component READMEs, data and domain model, the operator and LLM-gateway docs, the threat model, and ADR status lines.
+  - docs/adr/README.md is now an index that tells the two 0013 and two 0018 ADRs apart without renumbering.
+- **CI:** `scripts/check_docs_freshness.sh` with 35 tests in `scripts/tests/check_docs_freshness_test.sh`.
+  - On PRs it checks the format and only warns when stale.
+  - `.github/workflows/docs-freshness.yml` enforces a 45-day limit weekly and on dispatch, so an unrelated PR never fails because of it.
+- **Next:** CI and Sherlock's review. Then S-409, the codename scrub, on top.
+D
 ## 2026-12-14 02:10 ACDT — S-398 UI v3 agent page, part 2: sub-agent split view (Claude Code)
 
 - **Objective:** the sub-agent thread stays on the right, a drag handle resizes it against the main thread, and Details stays available after the task is done.
@@ -2451,6 +2470,31 @@
   - `npx tsc --noEmit` and `npx vitest run` (137 files, 1949 tests); `app/costs/page.jsdom.test.tsx` is new.
 - **Local check:** `next dev` against the k3s test cluster in dark and light. That cluster's CP predates `include=agents`, so for the screenshot only, the per-agent split was synthesised in Playwright from the real rows.
 - **Next:** S-401 Settings AI models and providers, Resources as one page.
+
+## 2026-12-14 01:11 ACDT — S-409: scrub internal codenames and lab details; internal-names CI gate (Claude Code)
+
+- **Objective:** remediation plan Phase 1 item 1.10. The public repo no longer names internal agent tooling, internal agents, the task board, homelab hosts, machines or IPs. WORKLOG.md stays as it is (Ross, 2026-12-14).
+- **How:**
+  - A workflow ran three inventory sweeps (terms, hosts and IPs, people and process) and classified every hit: 451 scrub, 62 functional, 113 false positive, 125 in WORKLOG, 15 deferred.
+  - It scrubbed the hits and added the gate. Two reviewers (completeness, no behaviour change) found 9 issues, all fixed.
+  - After rebasing onto a3a520b I scrubbed the fixtures the UI v3 PRs had merged since, and removed the temporary allowlist entries.
+- **Gate:**
+  - `scripts/check_internal_names.sh` runs in the ci.yml Scripts job. It matches whole words (so not `label` or `collab`), skips WORKLOG.md, and reads an allowlist with reasons (`scripts/internal-names-allowlist.txt`).
+  - The allowlist holds functional names only: the board env contract of the Sonar gate, applied migrations (whose comments are checksummed), and the gate's assignee value.
+  - The test has 26 cases.
+- **Behaviour changes, all deliberate:**
+  - ci.yml and go-drift-weekly.yml read the board URL and ids from repository variables (`KANBUNNY_URL`, `KANBUNNY_BOARD`, `REFRESH_CARD_ID`). These must be set before merge.
+  - The security drills no longer default `LAB_IP`, `SQUAD_NS` or `KUBECONFIG`, so admin runs and the drill CronJob must set them.
+  - Some log and step-name text changed.
+  - A committed drill result has the lab IP redacted.
+- **Checks:**
+  - web: vitest 1949 passed, tsc clean.
+  - Go (control-plane, tool-gateway, terminal-service, shared): vet and test pass, and the touched files are gofmt clean.
+  - agent-runtime pytest: 780 passed.
+  - tests/scripts: 90 passed.
+  - browser-service: 103 passed.
+  - helm lint and all chart checks pass; drill `bash -n` passes; secret_probe 21/21; gate test 26/26; the gate on the tree passes.
+- **Next:** set the repo variables, then review and merge. Tell Groot about the drill env.
 
 ## 2026-12-14 07:30 ACDT — S-401 UI v3 Settings: AI models and Resources (Claude Code)
 
@@ -2601,5 +2645,14 @@
   - Squad Settings rebuilt on it: Board policy (caps as "per day" unit inputs, two switch rows in place of the oversized checkboxes), Leader capabilities (a table of switches), Access grants, Squad context, Danger zone; the board policy save bar counts changes and has Discard.
   - Squad Cost drops the stale "lands in UIv2-6" note and links to Cost Management.
 - **Sidebar (third commit):** sentence-case labels ("Cost management", "Audit & metering", in breadcrumbs and page titles too); the version on the wordmark's line; the user footer shows initials, name and role ("Platform admin", not "platform_admin"); About moved into the user menu, since the board's rail ends at Settings.
-- **Other boards:** Dashboard, Agents, Squads, Costs, Budget, Audit, Settings AI and Resources already match their boards on this branch (S-397 to S-402); what Ross saw live is web 0.1.505, from before that work.
-- **Next:** live check in both themes once the stack is deployed.
+- **Other boards:** Agents, Squads, Costs, Budget, Audit, Settings AI and Resources already match their boards (S-397 to S-402, now on main); what Ross saw live is web 0.1.515, built before #466 to #468 merged.
+- **Dashboard and type (fourth commit, 2026-12-14 ACDT):** Ross pointed out the dashboard header, layout, providers and font.
+  - The font family was already right: Geist and Geist Mono load on the live site, and a side-by-side render of Google's Geist and the vendored files is identical. What differed was the type settings, now taken from the boards: 24px/600 page titles with -0.01em tracking, 12px metric labels, 28px mono figures, 500-weight 34px menu rows, an 18px wordmark.
+  - `components/DateRangePicker.tsx`: the header range button ("1 – 31 Dec 2026") with a presets popover and custom dates; it replaces the Cost card's select and the Refresh button.
+  - Cost card: the range in the corner; for admins, month-to-date spend against the platform monthly limit (`/admin/budgets`) when one is set.
+  - `components/ChartToggles.tsx`: small segmented controls for Squads | Agents and Tokens | Cost, in place of the sliding switches.
+  - Each squad is its own section (name, agent count, "Open squad →"); AI providers are one-line cards (dot, name, latency · cost; per-model usage in the hover text).
+  - Money reads "$1,234.50" (`formatMoneyCents`; other currencies keep their code); the agent card cost caption is the month ("Dec").
+- **Rebase:** #466 to #468 were squash-merged, so the S-411 and S-416 commits were replayed onto main (one comment conflict in `audit_query.go` from the S-409 scrub) and two tool-name examples renamed for the internal-names gate.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (143 files, 2016 tests); `scripts/check_internal_names.sh`; `go build ./... && go test ./internal/httpapi/`.
+- **Next:** live check in both themes once main (#466 to #468) and #471/#472 are deployed.

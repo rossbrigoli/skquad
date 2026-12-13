@@ -90,7 +90,7 @@ flowchart LR
   permissions change).
 
 Current implementation note: the control plane calls LiteLLM `/key/generate`
-with the model aliases from the agent's active `llm_provider` grants, writes
+with the model names of the agent's bound AI models (primary and optional fallback, ADR-0010), writes
 the returned raw key into the generated Kubernetes Secret, and stores the
 Secret ref plus the returned key **token** (LiteLLM's hash of the key, never
 the raw key) on the agent identity as `gateway_key_token` /
@@ -226,8 +226,10 @@ POST /v1/chat/completions  (agent → gateway)
 
 ## 6. BYOM Routing
 
-- The **resource registry** holds **LLM provider** entries: `type`, `base_url`,
-  `api_key_ref` (secret), `default_model`, `models`, `pricing`.
+- The registry holds **providers** (`kind`, `base_url`, `api_key_ref` secret)
+  and **AI models** (`provider_id`, `model_name`, `display_name`,
+  `context_window`, `pricing`) per ADR-0010; agents are bound to an AI model
+  (plus optional fallback).
 - The provider `id` is registry identity only. Agents send a concrete
   LiteLLM/gateway **model alias** such as `openai/gpt-4o-mini` or
   `ollama/llama3.2`.
@@ -267,7 +269,8 @@ Control-plane management endpoints (for the API server, not agents):
 Skquad uses `/key/generate` at identity create/rotate and on re-grant,
 `/key/update` when a permission change alters the model allow-list, and
 `/key/delete` on revocation, agent deletion, squad deletion, and full
-provider deprecation. Budget enforcement remains follow-up work.
+provider deprecation. Spend budgets are not set on virtual keys; budget
+enforcement is done by the control plane at turn admission (ADR-0017).
 
 ---
 
@@ -295,9 +298,13 @@ provider deprecation. Budget enforcement remains follow-up work.
 ## 11. Open Points
 
 - **Caching** — semantic/exact caching of repeated calls to cut cost (later).
-- **Fallbacks** — automatic failover to a secondary model on provider errors
-  (later).
-- **Budgets** — hard spend caps per agent/squad with automatic cutoff (later).
+- **Fallbacks** — shipped (ADR-0010): each agent may bind a fallback AI model;
+  the virtual key carries `router_settings.fallbacks`. Known gap: LiteLLM also
+  falls back on 400-class errors (see the S-114 drill below).
+- **Budgets** — shipped in the control plane, not the gateway: per-user
+  monthly USD budgets and an optional platform-wide limit, enforced at turn
+  admission (ADR-0017). LiteLLM virtual keys carry no budget;
+  per-agent/per-squad caps are not implemented.
 - **Streaming** — support streaming responses end-to-end (confirm in
   implementation).
 
@@ -305,7 +312,7 @@ provider deprecation. Budget enforcement remains follow-up work.
 
 A live drill was run against the production gateway to verify the ADR-0010
 primary→fallback behaviour end-to-end. A throwaway squad + agent (owner =
-break-glass) was bound to primary `halogen-qwen3.8-flash-next` with a synthetic
+break-glass) was bound to primary `primary-model` with a synthetic
 `drill-fallback-model` (an in-cluster OpenAI-compatible stub) as fallback. The
 virtual key was provisioned with `models=[primary, fallback]` and
 `router_settings.fallbacks=[{primary:[fallback]}]`.
@@ -316,7 +323,7 @@ Results:
 | --- | --- | --- | --- | --- |
 | Failover | primary unreachable (dead endpoint) | yes | `drill-fallback-model` | PASS — fallback served + metered |
 | 400-class | primary returns HTTP 400 | **yes** | `drill-fallback-model` | **fallback STILL fires** (see below) |
-| Restore | primary back on real endpoint | yes | `halogen-qwen3.8-flash-next` | PASS — primary used again |
+| Restore | primary back on real endpoint | yes | `primary-model` | PASS — primary used again |
 
 **400-class caveat (confirms ADR-0010 L1).** The brief expected a 400 bad-request
 to *not* trigger failover. It does. LiteLLM's generic `fallbacks` fire on every
