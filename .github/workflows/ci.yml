@@ -59,6 +59,14 @@ jobs:
         run: bash scripts/tests/check_docs_freshness_test.sh
       - name: Docs freshness check (format; stale date warns)
         run: bash scripts/check_docs_freshness.sh
+      # S-409: this repo is public. Tracked files must not name internal
+      # agent tooling, internal agents, the owner's task board, homelab
+      # hostnames or machines; known functional hits are listed with a reason
+      # in scripts/internal-names-allowlist.txt.
+      - name: Internal names check tests (offline)
+        run: bash scripts/tests/check_internal_names_test.sh
+      - name: Internal names check
+        run: bash scripts/check_internal_names.sh
       - uses: actions/upload-artifact@v7
         with:
           name: coverage-scripts
@@ -84,7 +92,7 @@ jobs:
   # .go-version. K-37 pre-seeded 1.26.8; the runtime moved to 1.26.9 (#216)
   # and nothing noticed until the SCA job went red. Now drift fails fast with:
   #   runner Go cache X != app runtime Y — refresh skquad runner image pre-seed
-  # The refresh runbook is Kanbunny K-45 (k3s-cluster board, owner: Groot).
+  # The refresh runbook is card K-45 on the cluster task board (owner: the SRE).
   # Heavy Go jobs stay green via setup-go (cache:false) — this guard signals
   # the runner-image staleness, it does not block the app-build fix path.
   runner-go-drift:
@@ -642,7 +650,7 @@ jobs:
               - web
           ingress:
             hosts:
-              - host: skquad.lab
+              - host: skquad.example.internal
                 paths:
                   - path: /api
                     pathType: Prefix
@@ -686,7 +694,7 @@ jobs:
         run: npm run build
 
   # ---------------------------------------------------------------------------
-  # Security jobs (Kanbunny S-102). Self-hosted on the in-cluster skquad runner:
+  # Security jobs (S-102). Self-hosted on the in-cluster skquad runner:
   # SonarQube is unreachable from GitHub-hosted runners (Cloudflare Access gate),
   # so scans run where the server lives. Any Critical/High finding fails CI, and
   # images.yml only publishes after CI (including these) is green.
@@ -713,9 +721,10 @@ jobs:
     env:
       SONAR_URL: http://sonarqube-sonarqube.sonarqube.svc.cluster.local:9000
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-      KANBUNNY_URL: http://kanbunny.kanbunny.svc.cluster.local:3500
+      # Task-board location: repository variables, kept out of the public repo.
+      KANBUNNY_URL: ${{ vars.KANBUNNY_URL }}
       KANBUNNY_TOKEN: ${{ secrets.KANBUNNY_TOKEN }}
-      KANBUNNY_BOARD: e5b3865d-1d64-482c-b153-411b84a9b132
+      KANBUNNY_BOARD: ${{ vars.KANBUNNY_BOARD }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -798,7 +807,7 @@ jobs:
         env:
           SONAR_SCANNER_OPTS: "-Xmx1g"
         run: .sonar-scanner/sonar-scanner-*/bin/sonar-scanner -Dsonar.host.url="$SONAR_URL"
-      - name: Critical/High severity gate (+ Kanbunny card)
+      - name: Critical/High severity gate (+ task-board card)
         run: python3 scripts/sonar-severity-gate.py
 
   security-sca:
@@ -860,7 +869,7 @@ jobs:
         run: $(go env GOPATH)/bin/govulncheck ./...
       - name: pip-audit agent-runtime
         # Per-connection throughput to PyPI's Fastly edge intermittently stalls
-        # from this egress (Groot, 2026-12-04): a 1.9MB wheel measured 0.4s/3.7s/
+        # from this egress (measured 2026-12-04): a 1.9MB wheel measured 0.4s/3.7s/
         # 18.2s on three pulls. pip's default 15s socket read-timeout with 0
         # retries then fails the step mid-download. Raise timeout + retries so a
         # transient stall is retried instead of failing; bound the step to 10 min
@@ -925,7 +934,7 @@ jobs:
         #    on untrusted input, and picomatch never ships in the runtime image.
         #    REMOVE this exclusion as soon as a patched picomatch lands upstream.
         run: |
-          # Same Fastly-edge stall as pip-audit (Groot 2026-12-04): raise npm's
+          # Same Fastly-edge stall as pip-audit (2026-12-04): raise npm's
           # fetch timeout + retries so a stalled advisory/registry call is retried
           # rather than failing the step.
           npm config set fetch-timeout 60000

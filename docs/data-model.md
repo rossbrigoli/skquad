@@ -557,6 +557,6 @@ squads 1—* metering
 `metering.model` is the model the client requested; `metering.model_used` is the
 model that actually served the turn. A fallback-served turn records
 `model_used = <fallback model_name>` (verified live: failover →
-`drill-fallback-model`, restored primary → `halogen-qwen3.8-flash-next`).
+`drill-fallback-model`, restored primary → `primary-model`).
 This is the ADR-0010 Risk-3 mitigation — fallback turns are distinguishable
 from primary turns in billing.

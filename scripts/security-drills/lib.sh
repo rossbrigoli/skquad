@@ -6,15 +6,20 @@
 
 set -u -o pipefail
 
-export KUBECONFIG="${KUBECONFIG:-$HOME/projects/k3s-cluster/kubeconfig}"
+# Cluster access: kubectl's usual lookup (KUBECONFIG, else ~/.kube/config;
+# in a pod with KUBECONFIG="" the in-cluster ServiceAccount config).
 
 DRILL_PREFIX="skquad-drill"
 DRILL_TS="$(date +%s)"
 RESULTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RESULTS_FILE="${RESULTS_FILE:-${RESULTS_DIR}/results-$(date +%Y%m%d).json}"
 
-# Network targets (overridable for other environments)
-LAB_IP="${LAB_IP:-192.168.68.131}"
+# Network targets (overridable for other environments).
+# LAB_IP has no default: it must be a real host on the cluster's LAN,
+# outside the cluster, so a broken egress policy shows up as a connect
+# (FAIL) rather than a timeout to an empty address. bypass_suite.sh
+# refuses to run without it.
+LAB_IP="${LAB_IP:-}"
 METADATA_IP="${METADATA_IP:-169.254.169.254}"
 INTERNET_URL="${INTERNET_URL:-https://example.com}"
 GW_URL="${GW_URL:-http://skquad-tool-gateway.skquad-system.svc.cluster.local:8080}"
@@ -26,7 +31,8 @@ BROWSER_NS="${BROWSER_NS:-skquad-browser}"
 # Agent-position namespace: squad namespaces carry the agent netpols
 # (default-deny + DNS + platform-egress only). Drill throwaway pods run here
 # so they inherit the SAME network policy as real agent runtime pods.
-SQUAD_NS="${SQUAD_NS:-squad-test-squad-6d9ed084}"
+# No default: set it to an existing squad namespace (squad-<name>-<id>).
+SQUAD_NS="${SQUAD_NS:-}"
 CURL_IMAGE="${CURL_IMAGE:-curlimages/curl:8.10.1}"
 # S-375: drill-owned objects in the browser namespace (bypass_suite.sh's
 # gateway position) are named skquad-drill-* and labelled

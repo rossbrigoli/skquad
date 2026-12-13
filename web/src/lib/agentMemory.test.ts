@@ -21,7 +21,7 @@ function entry(overrides: Partial<AgentMemoryEntry> = {}): AgentMemoryEntry {
   return {
     id: "mem-1",
     agent_id: "ag-1",
-    content: "Ross prefers Adelaide timezones",
+    content: "The user prefers UTC timestamps",
     trust_level: "trusted_user",
     provenance: "migrated",
     review_status: "approved",

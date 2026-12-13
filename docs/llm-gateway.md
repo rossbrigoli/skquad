@@ -312,7 +312,7 @@ enforcement is done by the control plane at turn admission (ADR-0017).
 
 A live drill was run against the production gateway to verify the ADR-0010
 primary→fallback behaviour end-to-end. A throwaway squad + agent (owner =
-break-glass) was bound to primary `halogen-qwen3.8-flash-next` with a synthetic
+break-glass) was bound to primary `primary-model` with a synthetic
 `drill-fallback-model` (an in-cluster OpenAI-compatible stub) as fallback. The
 virtual key was provisioned with `models=[primary, fallback]` and
 `router_settings.fallbacks=[{primary:[fallback]}]`.
@@ -323,7 +323,7 @@ Results:
 | --- | --- | --- | --- | --- |
 | Failover | primary unreachable (dead endpoint) | yes | `drill-fallback-model` | PASS — fallback served + metered |
 | 400-class | primary returns HTTP 400 | **yes** | `drill-fallback-model` | **fallback STILL fires** (see below) |
-| Restore | primary back on real endpoint | yes | `halogen-qwen3.8-flash-next` | PASS — primary used again |
+| Restore | primary back on real endpoint | yes | `primary-model` | PASS — primary used again |
 
 **400-class caveat (confirms ADR-0010 L1).** The brief expected a 400 bad-request
 to *not* trigger failover. It does. LiteLLM's generic `fallbacks` fire on every

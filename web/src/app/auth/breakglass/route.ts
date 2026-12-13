@@ -25,7 +25,7 @@ const UPSTREAM = (process.env.SKQUAD_API_BASE_URL || "http://localhost:8090/api/
  *     any client-supplied value), so it is the client we should trust.
  *   - cf-ray / cf-connecting-ip: Cloudflare always stamps these on what it
  *     proxies. Forwarding them is what makes the control-plane reject a
- *     break-glass attempt made against the public hostname from inside the house.
+ *     break-glass attempt made against the public hostname from the LAN.
  *
  * Dropping either of these would silently break the security boundary, so this
  * function is deliberately explicit about what it forwards.
@@ -93,8 +93,9 @@ export async function POST(request: Request) {
 
   const res = NextResponse.json({ ok: true, user: body.user ?? null });
   // The shared sessionCookieOpts() derives `secure` from the OIDC redirect URL,
-  // which is https://skquad.rossbrigoli.com. Break-glass is reached over
-  // plain-HTTP on the internal name (http://skquad.lab) or over Tailscale,
+  // which is the public https hostname (e.g. https://skquad.example.com).
+  // Break-glass is reached over plain HTTP on an internal LAN name (e.g.
+  // http://skquad.example.internal) or over a VPN,
   // so inheriting secure=true would mean the browser never sends the cookie back
   // and every proxied call comes back 401 "session expired".
   //

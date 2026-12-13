@@ -88,8 +88,9 @@ spec:
     {{- range .Values.toolGateway.internalServiceEgress }}
     # Internal-class resource "{{ .name }}" (namespace {{ .namespace }}).
     # Pod-selector so the gateway reaches the pod post-DNAT; node-IP
-    # targets (e.g. *.lab via Traefik) are unreachable from a netpol-
-    # selected pod under Flannel+kube-router. See values.yaml note.
+    # targets (e.g. an ingress hostname that resolves to node IPs) are
+    # unreachable from a netpol-selected pod under Flannel+kube-router.
+    # See values.yaml note.
     - to:
         - namespaceSelector:
             matchLabels:

@@ -2470,3 +2470,28 @@ D
   - `npx tsc --noEmit` and `npx vitest run` (137 files, 1949 tests); `app/costs/page.jsdom.test.tsx` is new.
 - **Local check:** `next dev` against the k3s test cluster in dark and light. That cluster's CP predates `include=agents`, so for the screenshot only, the per-agent split was synthesised in Playwright from the real rows.
 - **Next:** S-401 Settings AI models and providers, Resources as one page.
+
+## 2026-12-14 01:11 ACDT — S-409: scrub internal codenames and lab details; internal-names CI gate (Claude Code)
+
+- **Objective:** remediation plan Phase 1 item 1.10. The public repo no longer names internal agent tooling, internal agents, the task board, homelab hosts, machines or IPs. WORKLOG.md stays as it is (Ross, 2026-12-14).
+- **How:**
+  - A workflow ran three inventory sweeps (terms, hosts and IPs, people and process) and classified every hit: 451 scrub, 62 functional, 113 false positive, 125 in WORKLOG, 15 deferred.
+  - It scrubbed the hits and added the gate. Two reviewers (completeness, no behaviour change) found 9 issues, all fixed.
+  - After rebasing onto a3a520b I scrubbed the fixtures the UI v3 PRs had merged since, and removed the temporary allowlist entries.
+- **Gate:**
+  - `scripts/check_internal_names.sh` runs in the ci.yml Scripts job. It matches whole words (so not `label` or `collab`), skips WORKLOG.md, and reads an allowlist with reasons (`scripts/internal-names-allowlist.txt`).
+  - The allowlist holds functional names only: the board env contract of the Sonar gate, applied migrations (whose comments are checksummed), and the gate's assignee value.
+  - The test has 26 cases.
+- **Behaviour changes, all deliberate:**
+  - ci.yml and go-drift-weekly.yml read the board URL and ids from repository variables (`KANBUNNY_URL`, `KANBUNNY_BOARD`, `REFRESH_CARD_ID`). These must be set before merge.
+  - The security drills no longer default `LAB_IP`, `SQUAD_NS` or `KUBECONFIG`, so admin runs and the drill CronJob must set them.
+  - Some log and step-name text changed.
+  - A committed drill result has the lab IP redacted.
+- **Checks:**
+  - web: vitest 1949 passed, tsc clean.
+  - Go (control-plane, tool-gateway, terminal-service, shared): vet and test pass, and the touched files are gofmt clean.
+  - agent-runtime pytest: 780 passed.
+  - tests/scripts: 90 passed.
+  - browser-service: 103 passed.
+  - helm lint and all chart checks pass; drill `bash -n` passes; secret_probe 21/21; gate test 26/26; the gate on the tree passes.
+- **Next:** set the repo variables, then review and merge. Tell Groot about the drill env.

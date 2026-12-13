@@ -50,7 +50,7 @@ Retire `build-service`:
   `dependabot.yml` directory).
 - Remove the platform-prompt pointer ("belongs to CI or build-service" →
   "belongs to CI") and update `docs/ci-offload.md` accordingly.
-- Deployments: remove the `buildService` values block from the k3s-cluster
+- Deployments: remove the `buildService` values block from the deployment's
   GitOps app; the `skquad-builds` namespace and its RBAC disappear on sync.
   Out-of-band secrets (`agent-builds-registry-creds`,
   `build-service-principals`) can be deleted by the admin at leisure.

@@ -1081,10 +1081,10 @@ describe("configuration tab", () => {
   });
 
   it("stale binding uses the agent's model name when it has one", async () => {
-    env.agents = [agent({ ai_model_id: "gone-model", model: "halogen-large" })];
+    env.agents = [agent({ ai_model_id: "gone-model", model: "legacy-large" })];
     render(<AgentProfilePage />);
     await openConfigTab();
-    expect(screen.getByRole("option", { name: "halogen-large (current)" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "legacy-large (current)" })).toBeInTheDocument();
   });
 
   it("prompt restore feeds the form and save includes it", async () => {
@@ -2234,7 +2234,7 @@ describe("built-in tools section", () => {
   });
 });
 
-// Sherlock #443 follow-ups: revoke builds its PUT from a fresh read (the PUT
+// #443 review follow-ups: revoke builds its PUT from a fresh read (the PUT
 // replaces the whole set), and every grant category offers active
 // resources only, while edit mode still resolves a since-deprecated one.
 describe("grants: revoke from a fresh read, active resources only", () => {
@@ -2693,7 +2693,7 @@ describe("built-in tool grants (S-390)", () => {
     expect(other.getByText("future_tool")).toBeInTheDocument();
     expect(other.getByText("old_tool")).toBeInTheDocument();
     // The CP keeps stored names it does not know, so no button here could
-    // revoke them (Sherlock's #447 review): the row says so and has none.
+    // revoke them (#447 review): the row says so and has none.
     expect(other.queryByRole("button")).not.toBeInTheDocument();
     expect(other.getByText(/changes here cannot revoke them/)).toBeInTheDocument();
     // A write elsewhere sends only grouped names; Other stays as stored.

@@ -46,7 +46,7 @@ class ConfigTest(unittest.TestCase):
         self.assertTrue(ts.task_subagent_enabled({"SKQUAD_TASK_SUBAGENT_ENABLED": "true"}))
 
     def test_turn_and_rework_defaults_and_overrides(self):
-        # S-298: platform-wide default raised 48 -> 128 (Ross, 2026-10-27).
+        # S-298: platform-wide default raised 48 -> 128 (2026-10-27).
         self.assertEqual(ts.task_subagent_max_turns({}), 128)
         self.assertEqual(ts.task_rework_max({}), 2)
         self.assertEqual(ts.task_subagent_max_turns({"SKQUAD_TASK_SUBAGENT_MAX_TURNS": "9"}), 9)

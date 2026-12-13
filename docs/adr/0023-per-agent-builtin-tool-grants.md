@@ -1,9 +1,9 @@
 # ADR-0023: Per-Agent Built-in Tool Grants
 
-- **Status:** Accepted (2026-12-13; Ross decided the product shape, Sherlock
-  the architecture)
+- **Status:** Accepted (2026-12-13; Ross decided the product shape, the
+  reviewer the architecture)
 - **Date:** 2026-12-13
-- **Deciders:** Ross, Sherlock, Claude Code
+- **Deciders:** Ross, the reviewer, Claude Code
 - **Implements:** card S-390 (PR A: control plane + docs; PR B: web; PR C:
   agent runtime)
 - **Implemented:** PR A #446, PR B #449, PR C #448 (2026-12-13). Phase 2
@@ -179,7 +179,7 @@ PUT /api/v1/agents/{agentID}/builtin-grants          squad owner only
    paths: 403 `tool_not_granted`, after the platform-flag check. On the
    direct path (`SKQUAD_WEBFETCH_VIA_GATEWAY=false` or no gateway) this
    endpoint is the agent's only route to the internet, so it cannot wait
-   for phase 2 (Sherlock's #446 review). Through the gateway, the agent is
+   for phase 2 (review of #446). Through the gateway, the agent is
    additionally gated by the system-web grant, which follows the
    `web_fetch` grant and is live only while the platform flag is on (D6).
 

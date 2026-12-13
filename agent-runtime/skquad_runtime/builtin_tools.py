@@ -2043,7 +2043,7 @@ def _find_all(haystack: str, needle: str) -> list[int]:
 
 
 class ApplyPatchTool:
-    """Apply an OpenClaw-style *** Begin Patch / End Patch changeset (S-279).
+    """Apply a *** Begin Patch / End Patch changeset (apply_patch format, S-279).
 
     Supports Add File / Update File (with @@ context hunks) / Delete
     File. Fully atomic: the whole patch is parsed and applied in memory
@@ -2767,8 +2767,8 @@ class CronTool:
 # S-282: session inspection builtins (sessions_list / sessions_history /
 # session_status).
 #
-# Read-only mirrors of OpenClaw's sessions_list / sessions_history /
-# session_status: an agent can inspect its own tasks, message history,
+# Read-only session inspection tools (sessions_list / sessions_history /
+# session_status): an agent can inspect its own tasks, message history,
 # task context, peer roster and current-run status beyond the intra-squad
 # send_message. Every call is a GET against an EXISTING agent-scoped
 # control-plane endpoint (/agents/me/*, or /agents/{id}/chat which the

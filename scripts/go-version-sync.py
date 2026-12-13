@@ -35,7 +35,7 @@ from pathlib import Path
 
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
-# Refresh target for the runner pre-seed (Kanbunny k3s-cluster board).
+# Refresh target for the runner pre-seed (cluster-ops task-board card).
 REFRESH_CARD = "K-45"
 
 
@@ -131,7 +131,7 @@ def check_runner_drift(expected: str, runner_output: str) -> tuple[bool, str]:
     if actual != expected:
         return False, (
             f"runner Go cache {actual} != app runtime {expected} — "
-            f"refresh skquad runner image pre-seed (Kanbunny {REFRESH_CARD})"
+            f"refresh skquad runner image pre-seed (card {REFRESH_CARD})"
         )
     return True, f"OK: runner pre-seed go{actual} == .go-version {expected}"
 
@@ -205,7 +205,7 @@ def check_runner_drift(
         )
     return False, (
         f"runner Go cache {', '.join(versions)} != app runtime {expected} — "
-        f"refresh skquad runner image pre-seed (Kanbunny {REFRESH_CARD})"
+        f"refresh skquad runner image pre-seed (card {REFRESH_CARD})"
     )
 
 

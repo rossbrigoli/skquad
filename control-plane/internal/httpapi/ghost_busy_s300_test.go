@@ -84,7 +84,7 @@ func (f *s300Fixture) heartbeat(t *testing.T, status string) {
 }
 
 // TestS300HeartbeatMarksAgentBlockedWhenOnlyTodoIsDependencyBlocked: the
-// ghost-busy regression, with Ross's blocked state. An agent whose only
+// ghost-busy regression, with the blocked state. An agent whose only
 // open work is a dependency-blocked todo is neither running nor idle —
 // it is BLOCKED: work exists but ClaimNextTask cannot reach it.
 func TestS300HeartbeatMarksAgentBlockedWhenOnlyTodoIsDependencyBlocked(t *testing.T) {

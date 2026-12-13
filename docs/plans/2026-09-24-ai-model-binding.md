@@ -182,8 +182,8 @@
 
 1. Full `go test ./control-plane/...`, `agent-runtime` tests, `web-v2` vitest + `next build`.
 2. CI green on the branch; image publish; confirm image exists.
-3. GitOps: bump tags in `k3s-cluster`, trigger ArgoCD sync, confirm rollout.
-4. **S-104 unblock:** grant the Halogen AI Model to Ross, bind it to Enzo, click
+3. GitOps: bump tags in the GitOps repo, trigger ArgoCD sync, confirm rollout.
+4. **S-104 unblock:** grant the inference host's AI Model to an admin user, bind it to an agent, click
    *Provision Identity* → expect 201, key allow-list includes fallback if set.
 5. Fallback drill: make the primary unreachable, confirm the agent transparently fails over,
    `model_used` shows the fallback, and a 400-class error does **not** trigger failover.
@@ -206,6 +206,6 @@ and its `NOT NULL` + constraint-drop steps only after the dry-run is clean.
 ## Standing rules for each WP
 
 - One focused change per sub-agent task; verify with the narrowest test set before moving on.
-- Commit per WP, reference the Kanbunny card ref in the commit message.
+- Commit per WP, reference the task-board card (S-xxx) in the commit message.
 - Never run `kubectl apply` directly — GitOps only.
 - Stop and escalate rather than retry-loop on any 401/auth or migration ambiguity.

@@ -69,8 +69,8 @@ const metering = {
     { resource_id: "br", resource_type: "mcp", name: "Web Browser", metered: false, calls: 3, cost: 0, currency: "USD" },
   ],
   agents: [
-    { resource_id: "gh", agent_id: "a1", agent_name: "Sherlock", squad_name: "Engineering", calls: 12, cost: 0.6 },
-    { resource_id: "br", agent_id: "a2", agent_name: "Groot", squad_name: "Ops", calls: 3, cost: 0 },
+    { resource_id: "gh", agent_id: "a1", agent_name: "Ada", squad_name: "Engineering", calls: 12, cost: 0.6 },
+    { resource_id: "br", agent_id: "a2", agent_name: "Bob", squad_name: "Ops", calls: 3, cost: 0 },
   ],
 };
 
@@ -104,8 +104,8 @@ describe("Cost management", () => {
     const heatmap = screen.getByRole("table", { name: /Calls per agent and resource/ });
     expect(within(heatmap).getByRole("columnheader", { name: /GitHub Enterprise API\s*REST API/ })).toBeInTheDocument();
     expect(within(heatmap).getByRole("columnheader", { name: /Web Browser\s*MCP server/ })).toBeInTheDocument();
-    expect(within(heatmap).getByRole("rowheader", { name: /Sherlock\s*Engineering/ })).toBeInTheDocument();
-    expect(within(heatmap).getByTitle("Sherlock → GitHub Enterprise API: 12 calls")).toHaveClass("heat-5");
+    expect(within(heatmap).getByRole("rowheader", { name: /Ada\s*Engineering/ })).toBeInTheDocument();
+    expect(within(heatmap).getByTitle("Ada → GitHub Enterprise API: 12 calls")).toHaveClass("heat-5");
 
     const rank = screen.getAllByRole("table").find((t) => t.classList.contains("resource-rank-table")) as HTMLElement;
     const rows = within(rank).getAllByRole("row").slice(1);

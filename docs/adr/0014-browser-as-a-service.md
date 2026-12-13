@@ -2,7 +2,7 @@
 
 - Status: Accepted — implemented (TG-6, #201, 2026-10-07). The shared, pooled browser-service is superseded by [ADR-0022](0022-per-agent-browser-pods.md) (per-agent browser pods) when `browserService.perAgent.enabled` is on (default `false`). The quarantine model in this ADR still applies.
 - Date: 2026-10-06
-- Deciders: Ross, Sherlock
+- Deciders: Ross
 - Related: ADR-0013 (tool gateway), [tool-gateway.md](../tool-gateway.md) §5.3, §6.4
 
 ## Context

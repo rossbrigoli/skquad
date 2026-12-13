@@ -15,7 +15,7 @@ type Caps struct {
 	Hard int
 }
 
-// DefaultCaps returns the ADR-0011 D6 budgets (decided by Ross 2026-09-27:
+// DefaultCaps returns the ADR-0011 D6 budgets (decided 2026-09-27:
 // agent tier 8k hard; composed total raised to 16k to accommodate.
 // S-148, 2026-09-28: organization tier raised to 4k hard, soft scaled to
 // 3k to keep the ~75% soft/hard ratio used by the other tiers.

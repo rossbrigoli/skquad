@@ -2875,7 +2875,7 @@ class ProgressNoteHeuristicS195Test(unittest.TestCase):
 
 
 class SystemRoleInvariantS195cTest(unittest.TestCase):
-    # S-195c: strict chat templates (Qwen3.8 via halogen) reject any
+    # S-195c: strict chat templates (Qwen3.8 via llama.cpp) reject any
     # system message that is not at index 0 — the live failure was
     # "message 43 has role 'system' after a non-system turn" killing a
     # chat turn when the tool budget was exhausted.

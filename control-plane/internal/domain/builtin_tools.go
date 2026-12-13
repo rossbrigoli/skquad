@@ -28,7 +28,7 @@ const (
 	BuiltinToolMemorySearch  = "memory_search"
 	BuiltinToolSpawnSubagent = "spawn_subagent"
 	// S-279: first-class FILE tools so agents can do coding work in their
-	// task workspace exactly like in OpenClaw. All four are jailed to the
+	// task workspace like a standard coding agent. All four are jailed to the
 	// agent's workspace_dir (the same directory exec runs in) — any path
 	// that resolves outside it (via ".." or symlinks) is rejected
 	// runtime-side. That jail is the security boundary for these tools.
@@ -39,8 +39,8 @@ const (
 	// S-280: background process management (paired with exec's
 	// background/yieldMs). Lets agents start long-running commands
 	// detached in their task workspace and control them afterwards —
-	// list/poll/log/write-stdin/kill/clear — mirroring the OpenClaw
-	// process tool. Kill terminates the whole process group so spawned
+	// list/poll/log/write-stdin/kill/clear — mirroring a typical
+	// agent-runtime process tool. Kill terminates the whole process group so spawned
 	// children die too.
 	BuiltinToolProcess = "process"
 	// S-281: built-in CRON / scheduled tasks. Lets an agent schedule a
@@ -60,8 +60,8 @@ const (
 	// waiting; the check is generic (no CI/vendor concept in the
 	// platform).
 	BuiltinToolWaitFor = "wait_for"
-	// S-282: session inspection tools. Read-only mirrors of OpenClaw's
-	// sessions_list / sessions_history / session_status: an agent can
+	// S-282: session inspection tools. Read-only sessions_list /
+	// sessions_history / session_status: an agent can
 	// inspect its own tasks, message history, task context, peer roster
 	// and current-run status beyond the intra-squad send_message. Every
 	// read rides an EXISTING agent-scoped endpoint (/agents/me/tasks,

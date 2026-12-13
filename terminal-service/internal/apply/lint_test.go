@@ -68,9 +68,9 @@ func TestLintPlaybook_MirrorOverrides(t *testing.T) {
     - name: add pinned pkg from allowed mirror
       apt:
         name: nginx=1.24.0-1
-        deb: https://pypi.internal.lab/nginx.deb
+        deb: https://pypi.example.internal/nginx.deb
 `
-	if f, err := LintPlaybook([]byte(pbAllowed), []string{"pypi.internal.lab"}, nil); err != nil {
+	if f, err := LintPlaybook([]byte(pbAllowed), []string{"pypi.example.internal"}, nil); err != nil {
 		t.Fatal(err)
 	} else {
 		for _, x := range f {
@@ -89,7 +89,7 @@ func TestLintPlaybook_MirrorOverrides(t *testing.T) {
         sources:
           - "deb http://evil.example.com/repo stable main"
 `
-	f, err := LintPlaybook([]byte(pbDenied), []string{"pypi.internal.lab"}, nil)
+	f, err := LintPlaybook([]byte(pbDenied), []string{"pypi.example.internal"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

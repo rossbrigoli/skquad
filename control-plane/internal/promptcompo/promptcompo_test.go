@@ -8,12 +8,12 @@ import (
 )
 
 var testFacts = Facts{
-	AgentName:   "sherlock",
+	AgentName:   "ada",
 	AgentRole:   "architect",
 	SquadName:   "build-team",
-	SquadRoster: []string{"sherlock: architect", "juan: worker"},
+	SquadRoster: []string{"ada: architect", "bob: worker"},
 	Resources:   []string{"repo: skquad", "db: skquad-pg"},
-	Workspace:   "https://skquad.rossbrigoli.com/ws/build-team",
+	Workspace:   "https://skquad.example.com/ws/build-team",
 	PlatformVer: "0.1.100",
 	Tools:       []string{"- exec — run shell commands inside your sandboxed agent pod; the container is your boundary", "- send_message — send a message to a squad-mate agent (cross-squad needs an access grant; humans are NOT reachable via send_message)"},
 
@@ -48,7 +48,7 @@ func TestComposeHappyPath(t *testing.T) {
 		`<skquad_organization trust="organization">`,
 		`<skquad_squad trust="squad">`,
 		`<skquad_agent trust="agent">`,
-		"You are sherlock, role architect.",
+		"You are ada, role architect.",
 	} {
 		if !strings.Contains(c.Prompt, frag) {
 			t.Errorf("composed prompt missing %q", frag)
@@ -147,7 +147,7 @@ func TestTemplateSubstitution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "sherlock|architect|build-team|sherlock: architect; juan: worker|repo: skquad\ndb: skquad-pg|https://skquad.rossbrigoli.com/ws/build-team|0.1.100"
+	want := "ada|architect|build-team|ada: architect; bob: worker|repo: skquad\ndb: skquad-pg|https://skquad.example.com/ws/build-team|0.1.100"
 	if !strings.Contains(c.Prompt, want) {
 		t.Errorf("substitution mismatch:\ngot:  %s\nwant: %s", c.Tiers[len(c.Tiers)-1].Content, want)
 	}
@@ -347,7 +347,7 @@ func TestComposedPromptNoUnrenderedPlaceholders(t *testing.T) {
 func TestGoldenComposition(t *testing.T) {
 	c, err := Compose("",
 		"Organization: Acme. All agents follow company style: concise, kind, no snark in tickets.",
-		"Squad: build-team. Mission: ship skquad. Escalate architecture disputes to sherlock.",
+		"Squad: build-team. Mission: ship skquad. Escalate architecture disputes to ada.",
 		"You are {{agent.name}} ({{agent.role}}) in {{squad.name}}. Roster: {{squad.roster}}. Resources: {{agent.resources}}.",
 		testFacts)
 	if err != nil {

@@ -8,7 +8,7 @@ package domain
 // wakes the creating agent exactly once — when the condition matches
 // or when the deadline expires. It complements S-281 cron: cron is
 // "wake me at a time", wait_for is "wake me when a fact changes".
-// Short waits (minutes) stay agent-side by design (Ross, 2026-12-02):
+// Short waits (minutes) stay agent-side by design:
 // the interval floor and deadline floor below enforce that the
 // platform is never used as a short-poll loop.
 //
@@ -25,7 +25,7 @@ import (
 
 const (
 	// MinWaitIntervalSeconds is the floor between checks of one wait
-	// (10 min). Ross's policy: minutes-scale waits belong to the agent
+	// (10 min). By design, minutes-scale waits belong to the agent
 	// itself (stay busy, or cron 'wake me in N'); the platform takes
 	// over only for longer external processes.
 	MinWaitIntervalSeconds = 600

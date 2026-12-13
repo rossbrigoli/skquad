@@ -134,7 +134,7 @@ func TestValidateEndpointConfig_SSHArtifact(t *testing.T) {
 		t.Fatalf("valid artifact config rejected: %+v", v)
 	}
 	// minimal artifact: only git_url required
-	if v := ValidateEndpointConfig("ssh", json.RawMessage(`{"ssh_user":"ops","known_hosts":"x","artifact":{"git_url":"https://git.internal.lab/pb.git"}}`)); len(v) != 0 {
+	if v := ValidateEndpointConfig("ssh", json.RawMessage(`{"ssh_user":"ops","known_hosts":"x","artifact":{"git_url":"https://git.example.internal/pb.git"}}`)); len(v) != 0 {
 		t.Fatalf("minimal artifact config rejected: %+v", v)
 	}
 	cases := []struct {
@@ -161,9 +161,9 @@ func TestValidateEndpointConfig_SSHArtifact(t *testing.T) {
 func TestValidateCeiling_SSHHostGroups(t *testing.T) {
 	ok := `{"hosts_allow":["staging-*","prod-web-*"],
 		"host_groups":{
-			"staging":{"hosts":["staging-1.lab","staging-2.lab"],"tier":"medium"},
-			"prod":{"hosts":["prod-web-1.lab"],"tier":"high"}},
-		"mirrors_allow":["pypi.internal.lab"],
+			"staging":{"hosts":["staging-1.example.internal","staging-2.example.internal"],"tier":"medium"},
+			"prod":{"hosts":["prod-web-1.example.internal"],"tier":"high"}},
+		"mirrors_allow":["pypi.example.internal"],
 		"require_tip":{"high":true}}`
 	if v := ValidateCeiling("ssh", json.RawMessage(ok)); len(v) != 0 {
 		t.Fatalf("valid host_groups ceiling rejected: %+v", v)
@@ -174,7 +174,7 @@ func TestValidateCeiling_SSHHostGroups(t *testing.T) {
 		field string
 		code  string
 	}{
-		{"host outside ceiling", `{"hosts_allow":["staging-*"],"host_groups":{"prod":{"hosts":["evil.lab"],"tier":"high"}}}`, "policy_ceiling.host_groups.prod.hosts", "outside_hosts_allow"},
+		{"host outside ceiling", `{"hosts_allow":["staging-*"],"host_groups":{"prod":{"hosts":["evil.example.internal"],"tier":"high"}}}`, "policy_ceiling.host_groups.prod.hosts", "outside_hosts_allow"},
 		{"empty group", `{"hosts_allow":["a*"],"host_groups":{}}`, "policy_ceiling.host_groups", "required"},
 		{"group no hosts", `{"hosts_allow":["a*"],"host_groups":{"g":{"hosts":[],"tier":"low"}}}`, "policy_ceiling.host_groups.g.hosts", "required"},
 		{"bad tier", `{"hosts_allow":["a*"],"host_groups":{"g":{"hosts":["a1"],"tier":"ultra"}}}`, "policy_ceiling.host_groups.g.tier", "invalid_value"},
@@ -194,15 +194,15 @@ func TestValidateCeiling_SSHHostGroups(t *testing.T) {
 
 func TestSSHHostGlobMatch(t *testing.T) {
 	yes := [][2]string{
-		{"staging-*", "staging-1.lab"},
+		{"staging-*", "staging-1.example.internal"},
 		{"*", "anything"},
-		{"prod-web-?.lab", "prod-web-1.lab"},
+		{"prod-web-?.example.internal", "prod-web-1.example.internal"},
 		{"exact.host", "exact.host"},
 		{"PROD-*", "prod-web-1"}, // case-insensitive like the gateway
 	}
 	no := [][2]string{
-		{"staging-*", "prod-1.lab"},
-		{"prod-web-?.lab", "prod-web-12.lab"},
+		{"staging-*", "prod-1.example.internal"},
+		{"prod-web-?.example.internal", "prod-web-12.example.internal"},
 		{"exact.host", "other.host"},
 		{"a*b", "axxb"}, // matches actually — see below
 	}

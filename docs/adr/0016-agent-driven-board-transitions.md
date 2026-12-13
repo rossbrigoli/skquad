@@ -2,7 +2,7 @@
 
 - Status: Accepted — implemented (#250, 2026-10-25; D8 board policy S-289; D9 unblock #375, S-341)
 - Date: 2026-10-24
-- Deciders: Ross, Sherlock
+- Deciders: Ross
 - Related: [kanban-task-lifecycle.md](../kanban-task-lifecycle.md), [collaboration-messaging.md](../collaboration-messaging.md), [ADR-0015](0015-three-party-grant-model.md), [subagent-task-execution.md](../subagent-task-execution.md)
 
 ## Context

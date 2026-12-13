@@ -2,7 +2,7 @@
 
 - Status: Accepted — implemented (ceilings and ⊆ validation #195; tiered approval workflow with admin co-sign TG-8 #202, migration 0049)
 - Date: 2026-10-06
-- Deciders: Ross, Sherlock
+- Deciders: Ross
 - Related: [tool-gateway.md](../tool-gateway.md) §8–9, [resource-registry.md](../resource-registry.md)
 
 ## Context

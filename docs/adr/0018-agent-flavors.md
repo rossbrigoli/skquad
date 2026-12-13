@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-01
-- **Deciders:** Ross, Sherlock
+- **Deciders:** Ross
 - **Implements:** S-294 (agent flavours: selectable container image per agent).
 
 ## Context

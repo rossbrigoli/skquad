@@ -62,7 +62,7 @@ fast PR gate:
 For lab verification, export the lab kubeconfig first:
 
 ```bash
-export KUBECONFIG=$HOME/projects/k3s-cluster/kubeconfig
+export KUBECONFIG=/path/to/your/cluster/kubeconfig
 helm template skquad charts/skquad --namespace skquad-system --include-crds \
   --set toolGateway.internalToken=dummy --set apiServer.authMode=oidc \
   | kubectl apply --dry-run=server -f -

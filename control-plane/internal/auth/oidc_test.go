@@ -388,13 +388,13 @@ func TestOIDCGroupsClaim(t *testing.T) {
 
 	withGroups := f.token(t, "user-groups", tokenOverrides{claims: map[string]any{
 		"email":  "ross@example.test",
-		"groups": []any{"ross-private-cloud:limited", " ross-private-cloud:platform ", ""},
+		"groups": []any{"example-org:limited", " example-org:platform ", ""},
 	}})
 	profile, err := authn.Authenticate(ctx, bearerPrefix+withGroups)
 	if err != nil {
 		t.Fatalf("Authenticate(groups): %v", err)
 	}
-	want := []string{"ross-private-cloud:limited", "ross-private-cloud:platform"}
+	want := []string{"example-org:limited", "example-org:platform"}
 	if len(profile.Groups) != len(want) {
 		t.Fatalf("Groups = %v, want %v (empties dropped, trimmed)", profile.Groups, want)
 	}
