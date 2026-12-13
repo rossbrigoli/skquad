@@ -26,7 +26,7 @@ func TestResolveWorkloadIdentity(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(tokenFile, []byte("sa-FAKE"), 0o600))
 
-	_, err := NewEndpointClient(cpclient.SelectEndpoint("http://legacy.invalid", "tok-FAKE", srv.URL, tokenFile), 2*time.Second).
+	_, err := NewEndpointClient(cpclient.WorkloadEndpoint(srv.URL, tokenFile), 2*time.Second).
 		Resolve(context.Background(), "res-1", "agent-1")
 	require.NoError(t, err)
 	require.Equal(t, "Bearer sa-FAKE", auth)

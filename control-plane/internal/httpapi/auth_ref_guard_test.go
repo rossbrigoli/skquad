@@ -16,7 +16,7 @@ func s381Setup(t *testing.T) (*storage.MemoryStore, *fakeResourceSecretStore, ht
 	t.Helper()
 	store := storage.NewMemoryStore()
 	secrets := newFakeResourceSecretStore()
-	return store, secrets, newServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
+	return store, secrets, newTestServer(testConfig(), store, serverDeps{resourceSecrets: secrets})
 }
 
 func s381Rest(t *testing.T, handler http.Handler, name string, auth map[string]any) domain.RegistryResource {

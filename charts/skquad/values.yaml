@@ -314,10 +314,42 @@ apiServer:
     #   - username: system:serviceaccount:skquad-terminal:skquad-drift
     #     role: drift
     extraWorkloadRoles: []
-  # S-359 (ADR-0021 release N): dedicated Prometheus listener (/metrics).
-  # /metrics stays on 8080 too until release N+1.
+  # S-359 (ADR-0021): dedicated Prometheus listener (/metrics). Since
+  # release N+1 it is the ONLY place /metrics is served (8080 answers 404).
   metrics:
     port: 9091
+    # Namespaces whose pods may scrape the metrics port (ingress
+    # NetworkPolicy below, matched on kubernetes.io/metadata.name). The
+    # platform Prometheus runs in `monitoring`. [] closes the port to
+    # every pod (only the node, e.g. a hostNetwork scraper, may still
+    # reach it depending on the CNI).
+    allowedNamespaces: ["monitoring"]
+  # S-359 (ADR-0021 §4, release N+1): ingress NetworkPolicy for the
+  # api-server pods (templates/api-server-networkpolicy.yaml):
+  #   http (8080)      from anywhere: web UI, ingress controller, agent
+  #                    runtimes, kubelet probes. Serves no /internal/v1
+  #                    and no /metrics since N+1.
+  #   internal (8081)  only from the tool-gateway pods (release namespace)
+  #                    and, when terminalService.enabled and
+  #                    terminalService.drift.enabled, the drift-check pods
+  #                    (terminalService.namespace), plus extraInternalFrom.
+  #   metrics (9091)   only from apiServer.metrics.allowedNamespaces.
+  # Any other ingress to the api-server pods is dropped. Workload identity
+  # (TokenReview) still guards every internal route; this policy is the
+  # network layer on top. Set enabled=false only on a cluster whose CNI
+  # does not enforce NetworkPolicy and you need the object gone; it does
+  # not weaken the application checks.
+  networkPolicy:
+    enabled: true
+    # Extra NetworkPolicyPeer entries allowed to reach the internal port,
+    # for callers added through internalApi.extraWorkloadRoles. Example:
+    #   - namespaceSelector:
+    #       matchLabels:
+    #         kubernetes.io/metadata.name: skquad-terminal
+    #     podSelector:
+    #       matchLabels:
+    #         app.kubernetes.io/name: my-drift-runner
+    extraInternalFrom: []
   # S-152/BT-5a (ADR-0012): web search provider keys for the control-plane
   # search proxy. CONTROL-PLANE ONLY — these never reach agent pods (the runtime
   # calls POST /api/v1/tools/web_search and never sees the keys). The default
@@ -604,27 +636,23 @@ toolGateway:
   # Accepted: true/false, 1/0, yes/no, on/off. Any other value fails gateway
   # startup (S-366) rather than silently leaving the gateway enabled.
   enabledRuntime: true
-  # REQUIRED when enabled (the render fails without it, S-359): the shared
-  # gateway<->CP internal token, sent as X-Skquad-Internal-Token in both
-  # directions between exactly these two components. The CP presents it
-  # on POST /internal/mcp/enumerate (TG-5; the MCP drift scanner is gated
-  # on it) and the gateway presents it on every call to the CP's
-  # /internal/v1 API (policy, credentials, confirmation, resource-usage;
-  # interim until ADR-0021 PR-2's projected SA token + TokenReview).
+  # REQUIRED when enabled (the render fails without it): the shared
+  # CP->gateway internal token, sent as X-Skquad-Internal-Token by the
+  # control plane on POST /internal/mcp/enumerate (TG-5; the MCP drift
+  # scanner is gated on it), which the gateway checks. It is used in that
+  # direction only: since S-359 release N+1 the gateway never sends it to
+  # the CP and the CP accepts it nowhere (gateway -> CP calls use the
+  # projected ServiceAccount token, controlPlaneIdentity below).
   # Separate from the LiteLLM callback token. Set internalTokenSecret.name
   # to a pre-created (Sealed)Secret (recommended) and leave internalToken
   # "", or set internalToken inline (e.g. `openssl rand -hex 32`) for dev.
-  # The api-server requires it on the gateway-facing /internal/v1 routes
-  # (503 when unset). Deploy a gateway that sends the header before an
-  # api-server that requires it.
   internalToken: ""
   internalTokenSecret:
     name: ""
     key: token
-  # Control plane base URL for the internal policy API. Empty => derived
-  # in-cluster from the api-server Service.
-  # Must be an absolute http(s) URL with a host (S-369).
-  controlPlaneUrl: ""
+  # REMOVED in S-359 release N+1: toolGateway.controlPlaneUrl (the legacy
+  # SKQUAD_CP_BASE_URL). The gateway reaches the CP only on its internal
+  # listener; a leftover value is ignored.
   # S-359 (ADR-0021 release N): the gateway's own ServiceAccount (it ran
   # as `default` before). It has no RBAC and no automounted API token; it
   # exists so the pod carries a projected token for the CP.
@@ -633,21 +661,18 @@ toolGateway:
     # another component's ServiceAccount fails the render (its pods would
     # get the CP gateway role).
     name: ""
-  # S-359 (ADR-0021 release N): workload identity towards the CP. The
-  # projected ServiceAccount token (audience apiServer.internalApi.audience)
-  # is always mounted at tokenPath. With enabled=true the gateway sends it
-  # as a bearer to the api-server's internal listener (internalUrl) and
-  # stops sending the shared internal token to the CP; with false it keeps
-  # the legacy URL + shared token. Flip back to false to roll back.
-  # CHART/IMAGE SKEW: enabled=true needs a tool-gateway AND api-server
-  # image from release N or later (S-359 N-b turns it on). N-b also moves
-  # the api-server scrape (prometheus.io/port) to apiServer.metrics.port
-  # and the drift CronJob to the internal listener, which older api-server
-  # images do not serve. enabled=false alone rolls back only the gateway:
-  # rolling the api-server image back below release N needs the whole N-b
-  # chart change reverted (scrape port, drift URL and egress, and this).
+  # S-359 (ADR-0021): workload identity towards the CP, always on since
+  # release N+1. The gateway sends the projected ServiceAccount token
+  # (audience apiServer.internalApi.audience, mounted at tokenPath) as a
+  # bearer to the api-server's internal listener (internalUrl) and never
+  # sends the shared internal token to the CP. The gateway refuses to
+  # start without SKQUAD_CP_INTERNAL_URL and SKQUAD_CP_TOKEN_FILE, which
+  # the chart always renders.
+  # The former `enabled` switch is gone (no legacy mode left to fall back
+  # to); a leftover `controlPlaneIdentity.enabled: false` in an override
+  # file is ignored. Rolling back means reverting the N+1 chart change
+  # together with the images.
   controlPlaneIdentity:
-    enabled: true
     # "" => http://<api-server>-internal.<namespace>.svc.cluster.local:<apiServer.internalApi.port>
     internalUrl: ""
     tokenPath: /var/run/secrets/skquad/cp/token
@@ -1022,8 +1047,12 @@ terminalService:
     playbook: "site.yml"
     checkTimeoutSeconds: 600
     certTTLSeconds: 900
-    # Control-plane URL for the drift surface. Empty = in-cluster
-    # api-server service in the release namespace.
+    # Control-plane URL for the drift surface. Empty = the api-server's
+    # internal Service (<api-server>-internal:<apiServer.internalApi.port>).
+    # An override must point at the internal listener too: since S-359
+    # release N+1 the public port answers 404 for the drift routes, and
+    # the api-server ingress policy admits the drift pods on the internal
+    # port only.
     controlPlaneURL: ""
     # Bearer token for POST /internal/v1/drift-reports (must match the
     # CP's SKQUAD_DRIFT_INGEST_TOKEN). SECRET: prefer the SealedSecret.

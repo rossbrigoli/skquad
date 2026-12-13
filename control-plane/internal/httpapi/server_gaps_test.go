@@ -24,7 +24,7 @@ func doRaw(t *testing.T, handler http.Handler, method, path, body string, author
 	if authorization != "" {
 		req.Header.Set("Authorization", authorization)
 	}
-	setTestInternalToken(req)
+	setTestGatewayToken(req)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	return rec

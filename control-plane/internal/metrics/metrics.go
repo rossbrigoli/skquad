@@ -77,84 +77,6 @@ var (
 	})
 )
 
-// S-359 PR-1b: legacy source-IP guard on the /internal/v1 routes.
-//
-// Label vocabularies:
-//   - decision: "allowed" | "denied".
-//   - reason (allowed): "gateway_pod".
-//   - reason (denied): "not_gateway_pod" (source IP not in the
-//     tool-gateway pod set), "list_error" (pod list failed — fail
-//     closed), "empty_set" (no Running gateway pod), "bad_remote_addr".
-//
-// A sustained denied{reason="list_error"} means the guard is blocking
-// the gateway because the control plane cannot list pods (RBAC or
-// apiserver outage) — every governed call fails closed meanwhile.
-var InternalIPGuardDecisions = prometheus.NewCounterVec(prometheus.CounterOpts{
-	Name: "internal_ip_guard_decisions_total",
-	Help: "Source-IP guard decisions on /internal/v1 (S-359 PR-1b), by decision (allowed|denied) and reason.",
-}, []string{"decision", "reason"})
-
-// InternalIPGuardReasons maps every decision to its finite reason
-// vocabulary (pre-initialized at zero, same rationale as the budget
-// series below).
-var InternalIPGuardReasons = map[string][]string{
-	"allowed": {"gateway_pod"},
-	"denied":  {"not_gateway_pod", "list_error", "empty_set", "bad_remote_addr"},
-}
-
-// S-359 PR-1c: interim internal-token check on the gateway-facing
-// /internal/v1 routes (X-Skquad-Internal-Token). Runs before the
-// source-IP guard, independent of it.
-//
-// decision vocabulary: "allowed" | "missing" (no header) | "invalid"
-// (wrong token) | "unconfigured" (the CP has no token: fail closed, 503).
-//
-// Any sustained "missing"/"invalid" from a gateway pod means the gateway
-// does not send the token (rollout order: gateway first). "invalid" from
-// elsewhere is someone guessing. "unconfigured" means every governed
-// call is failing: set SKQUAD_GATEWAY_INTERNAL_TOKEN on the api-server.
-// ADR-0021 PR-2 deletes this check together with the metric.
-var InternalTokenDecisions = prometheus.NewCounterVec(prometheus.CounterOpts{
-	Name: "internal_token_decisions_total",
-	Help: "Internal-token decisions on /internal/v1 (S-359 PR-1c), by decision (allowed|missing|invalid|unconfigured).",
-}, []string{"decision"})
-
-// InternalTokenDecisionValues is the finite decision vocabulary
-// (pre-initialized at zero).
-var InternalTokenDecisionValues = []string{"allowed", "missing", "invalid", "unconfigured"}
-
-// S-359 (ADR-0021 release N): legacy-hit counter on the /internal/v1
-// routes still served on the public listener (:8080). Every request to
-// those routes is counted, whatever the outcome, so the release N soak
-// can show that nothing uses them any more before release N+1 deletes
-// them. Alert (k3s-cluster prometheus-rules-skquad): after the gateway
-// cut-over, any increase is a caller that was missed.
-//
-// route: the matched legacy route pattern (InternalLegacyRoutes) or
-// "other" (no route matched under /internal/v1).
-// outcome: "served" (<400), "unauthenticated" (401), "forbidden" (403),
-// "client_error" (other 4xx), "server_error" (5xx).
-var InternalLegacyRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
-	Name: "internal_legacy_requests_total",
-	Help: "Requests to the legacy /internal/v1 routes on the public listener (:8080; S-359 release N), by route and outcome. Must stay at 0 before release N+1 removes them.",
-}, []string{"route", "outcome"})
-
-// InternalLegacyRoutes is the finite route vocabulary of
-// InternalLegacyRequests (pre-initialized at zero).
-var InternalLegacyRoutes = []string{
-	"/internal/v1/policy",
-	"/internal/v1/credentials",
-	"/internal/v1/confirmation/check",
-	"/internal/v1/confirmation/consume",
-	"/internal/v1/resource-usage",
-	"/internal/v1/drift-reports",
-	"/internal/v1/artifact-resources",
-	"other",
-}
-
-// InternalLegacyOutcomes is the finite outcome vocabulary.
-var InternalLegacyOutcomes = []string{"served", "unauthenticated", "forbidden", "client_error", "server_error"}
-
 // S-359 (ADR-0021 release N): workload-identity decisions on the
 // internal listener (:8081).
 //
@@ -241,28 +163,12 @@ func init() {
 		BudgetCheckErrors,
 		BudgetOverrunDollars,
 		BudgetFanoutRemirrorDuration,
-		InternalIPGuardDecisions,
-		InternalTokenDecisions,
-		InternalLegacyRequests,
 		InternalWorkloadAuthDecisions,
 		InternalTokenReviews,
 	)
 	InitBudgetSeries()
 	for _, aggregate := range []string{"squad", "agent"} {
 		OutboxStaleUpsertsConverted.WithLabelValues(aggregate).Add(0)
-	}
-	for decision, reasons := range InternalIPGuardReasons {
-		for _, reason := range reasons {
-			InternalIPGuardDecisions.WithLabelValues(decision, reason).Add(0)
-		}
-	}
-	for _, decision := range InternalTokenDecisionValues {
-		InternalTokenDecisions.WithLabelValues(decision).Add(0)
-	}
-	for _, route := range InternalLegacyRoutes {
-		for _, outcome := range InternalLegacyOutcomes {
-			InternalLegacyRequests.WithLabelValues(route, outcome).Add(0)
-		}
 	}
 	for _, decision := range InternalWorkloadAuthDecisionValues {
 		InternalWorkloadAuthDecisions.WithLabelValues(decision).Add(0)

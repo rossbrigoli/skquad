@@ -11,9 +11,11 @@ Packages and deploys the skquad control plane + operator on vanilla Kubernetes
 
 Two values have no default, and the render fails without them:
 
-- the shared gateway<->CP internal token, whenever `toolGateway.enabled`
+- the shared CP->gateway internal token, whenever `toolGateway.enabled`
   (the default): set `toolGateway.internalTokenSecret.name` to a pre-created
-  Secret (recommended) or `toolGateway.internalToken` inline;
+  Secret (recommended) or `toolGateway.internalToken` inline. The control
+  plane presents it to the gateway's MCP enumerate endpoint; it is never used
+  towards the control plane;
 - `apiServer.authMode`: `oidc`, or `dev` for a development install only.
   See [Authentication mode](#authentication-mode).
 
@@ -65,10 +67,10 @@ Dev mode has two more limits, enforced by the API server:
 > The agent-credential rule only catches requests that present agent
 > credentials. With `allowRemote: true`, any pod that can reach the API,
 > **agent pods included**, can send a request with no credentials and gets
-> platform admin. Nothing restricts which pods reach the api-server until it
-> gets an ingress NetworkPolicy (ADR-0021, Release N+1). Agents have an
-> `exec` tool, so treat every agent on a dev install with `allowRemote` as a
-> platform admin. Do not run untrusted agents or prompts there.
+> platform admin. The api-server's ingress NetworkPolicy (ADR-0021 release
+> N+1) leaves port 8080 open to every pod, so it does not help here. Agents
+> have an `exec` tool, so treat every agent on a dev install with
+> `allowRemote` as a platform admin. Do not run untrusted agents or prompts there.
 
 The break-glass login (`breakGlass.*`) is checked first and works the same in
 both modes.
@@ -126,11 +128,17 @@ pod IPs. Nothing canary-related renders with `toolGateway.enabled: false`.
   never becomes Ready.
 
 See [`docs/tool-gateway.md`](../../docs/tool-gateway.md) (S-364 as built).
-## Internal API (ADR-0021 release N)
+
+## Internal API (ADR-0021)
+
+Since release N+1 the api-server serves `/internal/v1/*` only on its
+internal listener and `/metrics` only on its metrics listener; the public
+port 8080 answers 404 for both.
 
 - `apiServer.internalApi.port` (default `8081`): the api-server's internal
-  listener, behind the ClusterIP Service `<api-server>-internal`. It accepts
-  only projected ServiceAccount tokens, checked with TokenReview. The chart
+  listener, behind the ClusterIP Service `<api-server>-internal`. Gateway
+  routes accept only projected ServiceAccount tokens, checked with
+  TokenReview; the drift routes keep the drift ingest bearer. The chart
   gives the api-server's ServiceAccount the cluster-scoped
   `tokenreviews: create` (ClusterRole `<namespace>:<api-server>-tokenreview`).
 - `apiServer.internalApi.audience` (default
@@ -143,21 +151,31 @@ See [`docs/tool-gateway.md`](../../docs/tool-gateway.md) (S-364 as built).
   username → role entries (`gateway`, `drift`). The gateway's own
   ServiceAccount is always added. A namespace's `default` ServiceAccount
   fails the render.
-- `apiServer.metrics.port` (default `9091`): `/metrics`. It is also still
-  served on 8080 until release N+1.
+- `apiServer.metrics.port` (default `9091`): `/metrics`, the only place it
+  is served. The pod's `prometheus.io/port` annotation points at it.
+- `apiServer.metrics.allowedNamespaces` (default `["monitoring"]`):
+  namespaces whose pods may reach the metrics port. Add the namespace your
+  Prometheus runs in; `[]` opens it to no pod.
+- `apiServer.networkPolicy.enabled` (default `true`): the api-server
+  ingress NetworkPolicy. `http` (8080) from anywhere; `internal` (8081)
+  only from the tool-gateway pods and, when `terminalService.enabled` and
+  `terminalService.drift.enabled`, the drift-check pods; `metrics` (9091)
+  only from `allowedNamespaces`. Every other ingress to the api-server pods
+  is dropped. `apiServer.networkPolicy.extraInternalFrom` adds
+  NetworkPolicyPeer entries for callers added via `extraWorkloadRoles`.
 - `toolGateway.serviceAccount.name`: the gateway's own ServiceAccount (no
   RBAC, no automounted API token). `default` or the api-server's,
   operator's or k8s-mcp's ServiceAccount fails the render: every pod
   running as it would get the gateway role.
-- `toolGateway.controlPlaneIdentity`: the projected token is always mounted
-  at `tokenPath`. With `enabled: true` the gateway calls the internal
-  listener with it and stops sending the shared token to the CP. **Turn it
-  on only once the api-server and tool-gateway images include release N.**
-  Set it back to `false` to roll back the gateway while the legacy routes
-  exist. Release N-b also moves the scrape to `apiServer.metrics.port` and
-  the drift CronJob to the internal listener: rolling the api-server image
-  back below release N needs that whole chart change reverted, not only
-  `enabled: false`.
+- `toolGateway.controlPlaneIdentity`: the projected token is mounted at
+  `tokenPath` (rotated by the kubelet, `tokenExpirationSeconds`), and the
+  gateway always calls the internal listener (`internalUrl`, default the
+  `<api-server>-internal` Service) with it. The gateway refuses to start
+  without it.
+- Removed in release N+1: `toolGateway.controlPlaneIdentity.enabled` and
+  `toolGateway.controlPlaneUrl`. A leftover value in an override file is
+  ignored; delete it when convenient. The N+1 chart works with release N
+  (N-a/N-b) images but not with older ones, which do not serve 8081.
 
 ## Images
 
