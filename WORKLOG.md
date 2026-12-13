@@ -2798,6 +2798,16 @@ D
 - **Tests:** new pushgate cases (shallow, push-cert, SHA-256, encodings, ten unreadable bodies including the `0003` panic, flush-only probe). Existing tests now use the real wire order (commands, flush, raw pack). tool-gateway `go vet` and `go test ./...` pass.
 - **Docs:** tool-gateway.md (push-ref policy).
 
+## 2026-12-14 08:52 ACDT — S-420 PR 0: git resource edit keeps ceiling keys (Claude Code)
+
+- **Bug:** editing a git resource rebuilt the ceiling from the form's three keys, and PATCH replaces the ceiling whole. So any save silently dropped `push_refs_allow` (and would drop the coming `push_refs_confirm`). It also reset `risk_tier` and `egress_class` to medium/public.
+- **Fix** (web only): on edit, the payload starts from the stored ceiling, re-read with `GET /registry/git/{id}` at save time, so a change made while the modal was open is kept. The form's own keys win. `risk_tier` and `egress_class` are left out of the PATCH, and the CP keeps the stored values. Create sends the same body as before.
+- **Also fixed:**
+  - A bad "Rate / min" crashed the modal while rendering. The preview is now non-throwing; submit still validates.
+  - A stored `repos_allow` entry containing a comma was split into extra patterns on an unchanged save.
+  - The ceiling summary now shows push refs and approval refs.
+- **Tests:** new unit and jsdom cases. Full web vitest: 2065 passed. `tsc --noEmit` is clean.
+- **Not done:** a CP-side version check on PATCH (a GET-to-PATCH window of milliseconds remains), and CP rejection of comma or whitespace in `repos_allow`. Both are follow-ups.
 ## 2026-12-14 08:25 ACDT — S-423: web jose 6.3 and next 16.5.1; hold eslint-config-next (Claude Code)
 
 - **Objective:** take the safe half of Dependabot #394. Its Web job failed at `npm ci`: eslint-config-next 16.5.1 caps its typescript peer at `<6.1.0`, and web is on TypeScript 7.0.2.
