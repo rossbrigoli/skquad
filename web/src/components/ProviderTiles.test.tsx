@@ -42,7 +42,7 @@ describe("ProviderTile (S-230)", () => {
     expect(html).toContain("provider-tile--online");
     expect(html).toContain("ONLINE");
     expect(html).toContain("provider-online-dot");
-    expect(html).toContain("last 30 days USD 25.3600 · 12K tokens");
+    expect(html).toContain("last 30 days USD 25.36 · 12K tokens");
     expect(html).toContain("gpt-6-astra");
     expect(html).toContain("gpt-4.1-mini");
   });

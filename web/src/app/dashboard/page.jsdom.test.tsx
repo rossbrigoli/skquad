@@ -233,7 +233,7 @@ describe("DashboardPage sections", () => {
     expect(block.querySelector(".chip.chip-running")).not.toBeNull();
     // S-230 req 1: squad block shows the rolling cost. S-242 req 2:
     // plain amount — the "last 30 days" wording is gone from the block.
-    expect(block.querySelector(".squad-block-cost")).toHaveTextContent("USD 2.0000");
+    expect(block.querySelector(".squad-block-cost")).toHaveTextContent("USD 2.00");
     expect(block.textContent).not.toContain("last 30 days");
     // Agents render as the shared cards with the month-to-date cost (S-397:
     // cents, captioned; the fixture has no mtd_start, so every day counts).
@@ -268,7 +268,7 @@ describe("DashboardPage sections", () => {
     const tile = screen.getByText("OpenAI").closest(".provider-tile") as HTMLElement;
     expect(tile).toHaveClass("provider-tile--online");
     expect(tile).toHaveTextContent("ONLINE");
-    expect(tile).toHaveTextContent("last 30 days USD 3.5000 · 9K tokens");
+    expect(tile).toHaveTextContent("last 30 days USD 3.50 · 9K tokens");
     expect(tile).toHaveTextContent("gpt-x");
     const offlineTile = screen.getByText("Local").closest(".provider-tile") as HTMLElement;
     expect(offlineTile).not.toHaveClass("provider-tile--online");

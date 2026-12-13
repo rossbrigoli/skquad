@@ -9,7 +9,7 @@
 import { IconCloud } from "./icons";
 import { providerChip, type DashboardProvider } from "../lib/dashboard";
 import type { ProviderUsage } from "../lib/usage";
-import { formatCompact, formatMoney } from "../lib/format";
+import { formatCompact, formatMoneyCents } from "../lib/format";
 
 // providerTileClass maps liveness to the tile modifier class. Exported
 // so the class contract is unit-testable without rendering.
@@ -49,7 +49,7 @@ export function ProviderTile({
         </span>
         <span className="agent-tile-cost mono">
           {usageRow
-            ? `last 30 days ${formatMoney(usageRow.cost, currency)} · ${formatCompact(usageRow.tokens)} tokens`
+            ? `last 30 days ${formatMoneyCents(usageRow.cost, currency)} · ${formatCompact(usageRow.tokens)} tokens`
             : "no usage in the last 30 days"}
         </span>
       </span>
@@ -65,7 +65,7 @@ export function ProviderTile({
             <div key={model.model} className="provider-model">
               <span className="mono">{model.model}</span>
               <span className="mono">
-                {formatMoney(model.cost, currency)} · {formatCompact(model.tokens)} tokens
+                {formatMoneyCents(model.cost, currency)} · {formatCompact(model.tokens)} tokens
               </span>
             </div>
           ))}

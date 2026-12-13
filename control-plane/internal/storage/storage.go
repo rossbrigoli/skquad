@@ -747,6 +747,9 @@ type MeteringStore interface {
 	// this is a read-time rollup over the retained raw events
 	// (S-203 retention alignment: no separate rollup table).
 	SumMeteringByResource(ctx context.Context, since time.Time, resourceID, resourceType string) ([]domain.ResourceMeteringRow, error)
+	// SumMeteringByResourceAgent splits the same per-resource usage by
+	// calling agent (S-400). Ordered by calls, most first.
+	SumMeteringByResourceAgent(ctx context.Context, since time.Time) ([]domain.ResourceAgentUsage, error)
 }
 
 // WakeLatencyStore persists wake-path latency events (S-87). Record is

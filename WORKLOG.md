@@ -2439,3 +2439,34 @@ D
   - `npx tsc --noEmit`; `npx vitest run` (136 files, 1933 tests).
   - Local `next dev` against the k3s test cluster in dark and light. That cluster still runs the old control plane: the cards, colours and fallback are visible; the agent seeding takes effect once deployed.
 - **Next:** S-400 cost management.
+
+## 2026-12-14 06:10 ACDT — S-400 UI v3 cost management (Claude Code)
+
+- **Objective:** Cost management lists every series, shows resource usage by agent with full names, has one Save on the Budget tab, and shows money to 2 decimals.
+- **Files changed:**
+  - Control plane:
+    - `GET /metering/resources?include=agents` adds per-agent usage (`agents`: resource, agent and squad with names, calls, cost).
+    - `SumMeteringByResourceAgent` in the store interface, Postgres and memory.
+    - `domain.ResourceAgentUsage`.
+  - Web:
+    - **Daily cost chart:**
+      - `BarChart legend="side"` lists every series beside the chart, largest first, with idle series dashed.
+      - `ChartModel.all` holds each series' drawn colour.
+      - Axis labels no longer clip.
+    - **Resource usage:**
+      - `components/ResourceHeatmap.tsx` (new): an accessible table on a one-hue sequential scale with counts in the cells.
+      - `lib/resourceMetering.ts`: parse the split, build the heatmap and ranking, full type names.
+      - A ranked table gives calls, agents, billing and cost. A deleted resource's billing shows "—".
+    - **Budget tab:**
+      - `components/AdminBudgetPanel.tsx` is rewritten with `$` inputs, a user table with spend bars, and one save bar.
+      - `planBudgetSave` validates every field. It writes the platform limits first and stops if that write fails; failed user rows keep their typed value.
+    - **2 decimals:** the cost page, the budget bar, provider tiles, and the dashboard squad cost and chart axis.
+    - **Tables:** the new tables use the app's `data-table`.
+  - Docs:
+    - `api-design.md`: both resource metering endpoints, previously undocumented.
+    - `web-app-ux.md`: Cost management.
+- **Commands:**
+  - `go build ./...`, `go vet`, and `go test ./internal/httpapi ./internal/storage`. The new memory and Postgres tests share one check; the Postgres one also ran against a local pgvector/pg16 container.
+  - `npx tsc --noEmit` and `npx vitest run` (137 files, 1949 tests); `app/costs/page.jsdom.test.tsx` is new.
+- **Local check:** `next dev` against the k3s test cluster in dark and light. That cluster's CP predates `include=agents`, so for the screenshot only, the per-agent split was synthesised in Playwright from the real rows.
+- **Next:** S-401 Settings AI models and providers, Resources as one page.

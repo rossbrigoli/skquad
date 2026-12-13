@@ -34,15 +34,48 @@ const WIDTH = 760;
 const PAD_TOP = 14;
 const PAD_BOTTOM = 18;
 
+// SeriesList (S-400): every series beside the chart, largest first. Idle
+// series keep their row with a hollow swatch and a dash.
+function SeriesList({ model, formatValue }: { readonly model: ChartModel; readonly formatValue: (n: number) => string }) {
+  return (
+    <ol className="chart-series-list" aria-label="Series totals">
+      {model.all.map((entry) => (
+        <li key={entry.name} className={entry.total > 0 ? undefined : "is-idle"}>
+          <span
+            className="chart-swatch"
+            style={entry.color ? { background: entry.color } : undefined}
+            aria-hidden="true"
+          />
+          <span className="chart-series-name" title={entry.name}>
+            {entry.name}
+          </span>
+          <span className="chart-series-total">{entry.total > 0 ? formatValue(entry.total) : "—"}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 export function BarChart({
   model,
   formatValue,
   height = 240,
+  legend = "below",
 }: {
   readonly model: ChartModel;
   readonly formatValue: (n: number) => string;
   readonly height?: number;
+  /** "side": list every series beside the chart instead of a legend below it. */
+  readonly legend?: "below" | "side";
 }) {
+  if (legend === "side") {
+    return (
+      <div className="chart-with-list">
+        <BarChart model={{ ...model, legend: [], idle: [] }} formatValue={formatValue} height={height} />
+        <SeriesList model={model} formatValue={formatValue} />
+      </div>
+    );
+  }
   const plotH = height - PAD_TOP - PAD_BOTTOM;
   const count = Math.max(model.columns.length, 1);
   const colW = WIDTH / count;
@@ -113,19 +146,21 @@ export function BarChart({
           </span>
         ))}
       </div>
-      <div className="chart-legend">
-        {model.legend.map((entry) => (
-          <span
-            key={`${entry.name}-${entry.color}`}
-            className="chart-legend-item"
-            title={entry.members ? entry.members.join(", ") : undefined}
-          >
-            <span className="chart-swatch" style={{ background: entry.color }} />
-            {entry.name}
-            <span className="chart-legend-total">{formatValue(entry.total)}</span>
-          </span>
-        ))}
-      </div>
+      {model.legend.length > 0 ? (
+        <div className="chart-legend">
+          {model.legend.map((entry) => (
+            <span
+              key={`${entry.name}-${entry.color}`}
+              className="chart-legend-item"
+              title={entry.members ? entry.members.join(", ") : undefined}
+            >
+              <span className="chart-swatch" style={{ background: entry.color }} />
+              {entry.name}
+              <span className="chart-legend-total">{formatValue(entry.total)}</span>
+            </span>
+          ))}
+        </div>
+      ) : null}
       {model.idle.length > 0 ? (
         <div className="chart-idle">
           No usage in this window: {model.idle.join(", ")}

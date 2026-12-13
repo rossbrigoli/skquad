@@ -24,6 +24,15 @@
 > colour-vision deficiency, muted in dark mode. Squad headings show the agent
 > count; the Resources section is gone (Settings → Resources lists them).
 >
+> Cost management (S-400) shows money to 2 decimals. The daily cost chart
+> lists every squad, agent, model or provider beside it, idle ones included.
+> For platform admins, Resource usage is a heatmap of calls per agent (rows)
+> and resource (columns), both with full names and resource types spelled
+> out. A ranked table follows: calls, agents, billing and cost. The Budget
+> tab has `$` amount fields, a user table with each user's spend against their
+> budget, and one Save for the whole tab: platform limits are written first,
+> then user budgets.
+>
 > The web app is a **SPA** (React / Next.js) — the primary interface for users.
 > It is optimised for **simplicity**: the onboarding path is a few clicks, and
 > the **Kanban board** is the centre of daily use.

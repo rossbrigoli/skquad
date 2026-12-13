@@ -3538,6 +3538,10 @@ a.agent-pill:hover {
   border-bottom: 1px solid var(--line);
 }
 
+.settings-grid:last-child {
+  border-bottom: 0;
+}
+
 .settings-grid.cols-2 {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
@@ -3903,10 +3907,12 @@ a.agent-pill:hover {
 .chart-xlabel {
   flex: 1;
   min-width: 0;
-  text-align: center;
+  text-align: left;
   font-size: var(--text-xs);
   color: var(--ink-faint);
-  overflow: hidden;
+  /* S-400: a label may run into the next (empty) cells instead of being
+     clipped when the chart is narrow. */
+  overflow: visible;
   white-space: nowrap;
 }
 
@@ -4007,7 +4013,7 @@ a.agent-pill:hover {
 .chart-swatch {
   width: 10px;
   height: 10px;
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   display: inline-block;
 }
 
@@ -4019,6 +4025,65 @@ a.agent-pill:hover {
 .chart-idle {
   font-size: var(--text-xs);
   color: var(--ink-faint);
+}
+
+/* S-400: chart with every series listed beside it. */
+.chart-with-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(200px, 260px);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.chart-series-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 300px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  font-size: var(--text-xs);
+}
+
+.chart-series-list li {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+}
+
+.chart-series-list li:hover {
+  background: var(--surface-sunken);
+}
+
+.chart-series-list li.is-idle {
+  color: var(--ink-faint);
+}
+
+.chart-series-list li.is-idle .chart-swatch {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.chart-series-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chart-series-total {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 900px) {
+  .chart-with-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .chart-empty .chart-idle {
@@ -5688,45 +5753,263 @@ a.agent-pill:hover {
   color: var(--ink);
 }
 
-/* Admin Budget tab: per-user rows (id | spend | state | editor). */
-.budget-user-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1.4fr) auto auto auto;
+/* S-400: numeric table columns align right; the ranked resource table
+   puts the type under the name. */
+.data-table th.num,
+.data-table td.num {
+  text-align: right;
+}
+
+.data-table th {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.data-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.resource-rank-table .entity-title,
+.budget-table .entity-title {
+  font-weight: 500;
+}
+
+.resource-rank-type {
+  display: block;
+}
+
+.resource-usage {
+  display: flex;
+  flex-direction: column;
   gap: var(--space-3);
-  align-items: center;
+  margin-top: var(--space-5);
 }
 
-.budget-user-id {
+/* S-400: resource usage heatmap. One hue, light to dark, mixed from the
+   first series colour into the surface so it follows the theme. */
+.heatmap {
   display: flex;
   flex-direction: column;
-  min-width: 0;
-}
-
-.budget-user-id .entity-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.budget-user-spend,
-.budget-user-state {
-  display: flex;
-  flex-direction: column;
-  white-space: nowrap;
-}
-
-.budget-user-edit {
-  display: flex;
-  align-items: center;
   gap: var(--space-2);
 }
 
-.budget-user-edit .form-control {
-  width: 110px;
+.heatmap-scroll {
+  overflow-x: auto;
 }
 
-.budget-user-error {
-  grid-column: 1 / -1;
+.heatmap-table {
+  border-collapse: separate;
+  border-spacing: 3px;
+  font-size: var(--text-xs);
+}
+
+.heatmap-table th {
+  font-weight: 500;
+  text-align: left;
+  vertical-align: bottom;
+}
+
+.heatmap-corner {
+  color: var(--ink-muted);
+}
+
+.heatmap-col {
+  min-width: 96px;
+  max-width: 150px;
+  padding: 0 4px 6px;
+}
+
+.heatmap-row {
+  min-width: 160px;
+  max-width: 220px;
+  padding-right: var(--space-3);
+}
+
+.heatmap-name {
+  display: block;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.heatmap-detail {
+  display: block;
+  color: var(--ink-faint);
+  font-weight: 400;
+}
+
+.heatmap-cell {
+  height: 34px;
+  border-radius: var(--radius-sm);
+  text-align: center;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.heat-0 {
+  background: var(--surface-sunken);
+}
+
+.heat-1 {
+  background: color-mix(in oklab, var(--series-1) 14%, var(--surface));
+}
+
+.heat-2 {
+  background: color-mix(in oklab, var(--series-1) 30%, var(--surface));
+}
+
+.heat-3 {
+  background: color-mix(in oklab, var(--series-1) 48%, var(--surface));
+}
+
+.heat-4 {
+  background: color-mix(in oklab, var(--series-1) 68%, var(--surface));
+  color: #ffffff;
+}
+
+.heat-5 {
+  background: color-mix(in oklab, var(--series-1) 90%, var(--surface));
+  color: #ffffff;
+}
+
+.heatmap-scale {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+
+.heatmap-swatch {
+  width: 18px;
+  height: 10px;
+  border-radius: var(--radius-sm);
+}
+
+/* S-400: admin Budget tab. Platform limits and a user table share one
+   save bar; amounts carry a $ prefix and right-align in their column. */
+.budget-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.money-input {
+  display: flex;
+  align-items: center;
+  height: 34px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.money-input:focus-within {
+  outline: 2px solid var(--accent-soft);
+  border-color: var(--focus);
+}
+
+.money-input.is-invalid {
+  border-color: var(--status-error);
+}
+
+.money-input-prefix {
+  padding: 0 0 0 10px;
+  color: var(--ink-faint);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.money-input input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 10px 0 6px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.money-input input:focus,
+.money-input input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.budget-table {
+  width: 100%;
+}
+
+.budget-table td {
+  vertical-align: middle;
+}
+
+.budget-table .entity-title {
+  display: block;
+}
+
+.budget-user-email {
+  display: block;
+}
+
+.budget-col-input {
+  width: 180px;
+}
+
+.budget-col-input .field-error {
+  display: block;
+  margin-top: 4px;
+}
+
+.budget-spend {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 320px;
+}
+
+.budget-spend-figures {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.budget-spend-note {
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+
+.budget-spend-note.is-over {
+  color: var(--status-error);
+}
+
+.budget-spend-bar {
+  display: block;
+  height: 4px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  overflow: hidden;
+}
+
+.budget-spend-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-sm);
+  background: var(--ink-muted);
+}
+
+.budget-spend-bar.is-warn > span {
+  background: var(--status-stalled);
+}
+
+.budget-spend-bar.is-over > span {
+  background: var(--status-error);
 }
 
 /* ── TG-8 slice D: approval workflows (confirmations, grant requests, standing grants) ── */

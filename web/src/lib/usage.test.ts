@@ -83,6 +83,16 @@ describe("buildStackedChart", () => {
     expect(model.idle).toEqual(["Quiet"]);
   });
 
+  it("S-400: all lists every series by total with its drawn colour", () => {
+    const quiet = series("q", "Quiet", [point(days[0], 0, 0)]);
+    const model = buildStackedChart(days, [alpha, quiet, beta], "tokens");
+    expect(model.all).toEqual([
+      { name: "Alpha", color: seriesColor(0), total: 40 },
+      { name: "Beta", color: seriesColor(1), total: 25 },
+      { name: "Quiet", color: "", total: 0 },
+    ]);
+  });
+
   it("S-399: past eight series, the smallest fold into Other with their names", () => {
     const many = Array.from({ length: 10 }, (_, i) =>
       series(`s${i}`, `S${i}`, [point(days[0], (i + 1) * 10, 0)]),
@@ -97,6 +107,9 @@ describe("buildStackedChart", () => {
     expect(otherSegment).toMatchObject({ name: "Other (3)", value: 60 });
     expect(otherSegment?.parts?.map((p) => p.name)).toEqual(["S0", "S1", "S2"]);
     expect(model.columns[0].total).toBe(550);
+    // Folded series keep their own row in `all`, drawn in the Other grey.
+    expect(model.all).toHaveLength(10);
+    expect(model.all.find((e) => e.name === "S0")).toMatchObject({ color: OTHER_COLOR, total: 10 });
   });
 
   it("handles empty inputs", () => {
