@@ -2380,3 +2380,20 @@
 - **Commands:** `npx tsc --noEmit`; `npx vitest run` (135 files, 1920 tests). Local `next dev` against the k3s test cluster: on Groot's page, Details on "T-7 done" opens the thread. A 200 px drag gave a 689 px panel, which was stored.
 - **Next:** S-398 part 3 (sectioned Settings with one save bar).
 
+## 2026-12-14 03:05 ACDT — S-398 UI v3 agent page, part 3: sectioned Settings (Claude Code)
+
+- **Objective:** agent Settings with aligned controls, less clutter and clearly separated sections. No raw ids anywhere on the tab.
+- **Files changed:**
+  - Agent page, `AgentConfigPane`:
+    - A section index on the left (General, Model, Workspace, Agent prompt, Tools and access, Messages and activity, Danger zone) with anchor links.
+    - Framed sections with a title and one-line hint. General uses 2- and 3-column grids; Self-approve is a labelled row.
+    - Durable workspace storage is a switch row with segmented size presets.
+    - One save bar ("Unsaved changes" / "All changes saved"). It pins to the bottom of the view only while there is something to save.
+    - The model picker names an ungranted bound model by its name (admin lookup or the agent's model), not its id.
+  - `components/PromptRevisionsPanel.tsx`: drops the hash snippet and the raw user id, shows "Saved 3 days ago by Ross"; Restore is a secondary button.
+  - Control plane: `GET /prompt/revisions` adds `saved_by_display`, resolved server-side like `actor_display` (`httpapi/actor_names.go`, `domain.PromptRevision`). The field is additive, so the old web and new CP mix in either order.
+  - `globals.css`: `.settings-*`, switch, field errors, danger zone on status tokens; anchors and the index sit below the sticky top bar.
+  - Tests: section index and anchors, the storage switch and save state, the stale model binding never showing an id, the revisions panel (new), and the CP revision test asserting `saved_by_display`.
+- **Commands:** `go build ./...`; `go test ./internal/httpapi -run TestPromptRevisions`; `npx tsc --noEmit`; `npx vitest run` (136 files, 1925 tests). Local `next dev` against the k3s test cluster as admin: Sherlock's Settings in dark and light, anchor jumps, the dirty save bar.
+- **Result:** Settings reads as seven labelled sections; the GUIDs (model binding, revision saver, hash) are gone.
+- **Next:** S-399 dashboard.

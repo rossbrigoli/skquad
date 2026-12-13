@@ -540,6 +540,39 @@ describe("title + tabs", () => {
   });
 });
 
+describe("S-398 settings layout", () => {
+  it("frames Settings as named sections with an index of anchors", async () => {
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    const nav = screen.getByRole("navigation", { name: "Settings sections" });
+    const links = within(nav).getAllByRole("link");
+    expect(links.map((a) => a.textContent)).toEqual([
+      "General",
+      "Model",
+      "Workspace",
+      "Agent prompt",
+      "Tools and access",
+      "Messages and activity",
+      "Danger zone",
+    ]);
+    for (const link of links) {
+      const id = link.getAttribute("href")?.slice(1) ?? "";
+      expect(document.getElementById(id)).not.toBeNull();
+    }
+    expect(screen.getByRole("region", { name: "General" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Danger zone" })).toBeInTheDocument();
+  });
+
+  it("shows durable storage as a switch and the save state in the save bar", async () => {
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    expect(screen.getByRole("switch", { name: "Durable workspace storage" })).toBeChecked();
+    expect(screen.getByText("All changes saved")).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Role"), "x");
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+  });
+});
+
 describe("restart flow", () => {
   it("confirms and posts the restart, showing the eviction note", async () => {
     render(<AgentProfilePage />);
@@ -1041,8 +1074,17 @@ describe("configuration tab", () => {
     env.agents = [agent({ ai_model_id: "gone-model" })];
     render(<AgentProfilePage />);
     await openConfigTab();
-    expect(screen.getByText(/current binding \(gone-model…\)/)).toBeInTheDocument();
-    expect(screen.getByText(/no longer granted\/active/)).toBeInTheDocument();
+    // S-398: never the raw model id.
+    expect(screen.getByRole("option", { name: "Model unavailable (current)" })).toBeInTheDocument();
+    expect(screen.queryByText(/gone-model/)).not.toBeInTheDocument();
+    expect(screen.getByText(/not granted to you or is inactive/)).toBeInTheDocument();
+  });
+
+  it("stale binding uses the agent's model name when it has one", async () => {
+    env.agents = [agent({ ai_model_id: "gone-model", model: "halogen-large" })];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    expect(screen.getByRole("option", { name: "halogen-large (current)" })).toBeInTheDocument();
   });
 
   it("prompt restore feeds the form and save includes it", async () => {

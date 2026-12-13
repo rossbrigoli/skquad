@@ -1334,12 +1334,16 @@ type Upload struct {
 // PromptRevision is one append-only entry in the prompt revision history.
 // Retention is forever (ADR-0011 D5): rows are never updated or deleted.
 type PromptRevision struct {
-	ID      string    `json:"id"`
-	Scope   string    `json:"scope"`
-	ScopeID string    `json:"scope_id"`
-	Content string    `json:"content"`
-	Tokens  int       `json:"tokens"`
-	SHA256  string    `json:"sha256"`
-	SavedBy string    `json:"saved_by"`
-	SavedAt time.Time `json:"saved_at"`
+	ID      string `json:"id"`
+	Scope   string `json:"scope"`
+	ScopeID string `json:"scope_id"`
+	Content string `json:"content"`
+	Tokens  int    `json:"tokens"`
+	SHA256  string `json:"sha256"`
+	SavedBy string `json:"saved_by"`
+	// SavedByDisplay is the saver's display name, resolved at read time
+	// (S-398) so the web never renders the raw user id. Empty when the
+	// user cannot be resolved.
+	SavedByDisplay string    `json:"saved_by_display,omitempty"`
+	SavedAt        time.Time `json:"saved_at"`
 }

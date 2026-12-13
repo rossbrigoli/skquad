@@ -679,6 +679,7 @@ func (s *Server) listPromptRevisions(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
+	s.decoratePromptRevisions(r.Context(), revisions)
 	writeJSON(w, http.StatusOK, map[string]any{"revisions": revisions})
 }
 

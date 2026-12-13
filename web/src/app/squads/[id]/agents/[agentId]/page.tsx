@@ -1037,6 +1037,7 @@ export default function AgentProfilePage() {
             agent={agent}
             token={token}
             squadId={squadId}
+            boundModelLabel={modelInfo.label}
             flavors={parseAgentFlavors(flavorOptions.data)}
             grants={resourceGrants}
             activityEntries={agentActivity}
@@ -1181,6 +1182,7 @@ function AgentConfigPane({
   agent,
   token,
   squadId,
+  boundModelLabel,
   flavors,
   grants,
   activityEntries,
@@ -1198,6 +1200,7 @@ function AgentConfigPane({
   readonly agent: Agent;
   readonly token: string;
   readonly squadId: string;
+  readonly boundModelLabel: string;
   readonly flavors: AgentFlavor[];
   readonly grants: AgentPermission[];
   readonly activityEntries: AuditEntry[];
@@ -1322,258 +1325,329 @@ function AgentConfigPane({
     }
   }
 
+  const saveDisabled = !dirty || busy || promptBlocked || storageInvalid || turnBudgetInvalid || primary === "";
+  const saveBlockers = [
+    promptBlocked ? "Fix the prompt errors before saving." : "",
+    storageInvalid ? "Storage size is invalid." : "",
+    turnBudgetInvalid ? "Turn budget must be between 1 and 512." : "",
+    primary === "" ? "A primary model is required." : "",
+  ].filter(Boolean);
+
+  // S-398 (UI v3): Settings as framed sections with a section index on the
+  // left and one sticky save bar. General, Model, Workspace and Prompt save
+  // together; tools, grants and identity act immediately, as before.
   return (
-    <div className="config-pane">
-      <section style={{ marginTop: "var(--space-4)" }}>
-        <div className="section-head">
-          <h2>Basics</h2>
-        </div>
-        <div className="field-row">
-          <label className="field">
-            <span>Name</span>
-            <input value={agent.name} readOnly />
-            <span className="field-hint">
-              Names are immutable — the Kubernetes deployment name is derived from it.
-            </span>
-          </label>
-          <label className="field">
-            <span>Role</span>
-            <input
-              value={role}
-              onChange={(e) => {
-                setRole(e.target.value);
-                setSavedNote("");
-              }}
-              placeholder="e.g. implementer"
-            />
-          </label>
-          <label className="field">
-            <span>Idle timeout (sec)</span>
-            <input
-              value={idleTimeout}
-              onChange={(e) => {
-                setIdleTimeout(e.target.value.replace(/\D/g, ""));
-                setSavedNote("");
-              }}
-              inputMode="numeric"
-              placeholder="Platform default (15 min)"
-            />
-          </label>
-          {/* S-294: toolchain flavor. Changing it rebuilds the agent pod
-              with the flavor's image; the list is the deployment's
-              allowlist (chart agentFlavors). */}
-          <label className="field">
-            <span>Flavor (toolchain)</span>
-            <select
-              aria-label="Agent flavor"
-              value={flavor}
-              onChange={(e) => {
-                setFlavor(e.target.value);
-                setSavedNote("");
-              }}
-            >
-              {(flavors.length ? flavors : [{ name: flavor }]).map((f) => (
-                <option key={f.name} value={f.name}>
-                  {flavorLabel(f)}
-                </option>
-              ))}
-            </select>
-            <span className="field-hint">
-              Container toolchain profile. Saving a change rebuilds the agent pod with the new image.
-            </span>
-          </label>
-          {/* S-298: per-agent task-subagent turn budget. */}
-          <label className="field">
-            <span>Task turn budget</span>
-            <input
-              value={turnBudget}
-              onChange={(e) => {
-                setTurnBudget(e.target.value.replace(/\D/g, ""));
-                setSavedNote("");
-              }}
-              inputMode="numeric"
-              placeholder="Platform default (128)"
-            />
-            <span className="field-hint">
-              Max turns for the nested task-subagent that runs claimed tasks. Empty inherits the platform default (128).
-            </span>
-          </label>
-          {/* S-291 (ADR-0016 D2): per-agent self-approval override. */}
-          <label className="field">
-            <span>Self-approve allowed</span>
-            <select
-              aria-label="Self-approve allowed"
-              value={selfApproveSelectValue(selfApprove)}
-              onChange={(e) => {
-                const next = e.target.value;
-                setSelfApprove(next === "inherit" ? null : next === "allowed");
-                setSavedNote("");
-              }}
-            >
-              <option value="inherit">Inherit (squad default)</option>
-              <option value="allowed">Allowed</option>
-              <option value="blocked">Blocked</option>
-            </select>
-            <span className="field-hint">
-              Overrides the squad&rsquo;s self-approve default for this agent (ADR-0016 D2).
-            </span>
-          </label>
-        </div>
-        <StorageWorkspaceField
-          storageEnabled={storageEnabled}
-          storageSize={storageSize}
-          storageInvalid={storageInvalid}
-          onChangeEnabled={(v) => {
-            setStorageEnabled(v);
-            setSavedNote("");
-          }}
-          onChangeSize={(v) => {
-            setStorageSize(v);
-            setSavedNote("");
-          }}
-        />
-      </section>
-
-      <section style={{ marginTop: "var(--space-5)" }}>
-        <div className="section-head">
-          <h2>LLM model</h2>
-        </div>
-        <LlmBindingFields
-          primary={primary}
-          fallback={fallback}
-          onPrimaryChange={(id) => {
-            setPrimary(id);
-            // A model cannot be its own fallback — clear it if it collides.
-            if (id === fallback) setFallback("");
-            setSavedNote("");
-          }}
-          onFallbackChange={(id) => {
-            setFallback(id);
-            setSavedNote("");
-          }}
-        />
-      </section>
-
-      <section style={{ marginTop: "var(--space-5)" }}>
-        <div className="section-head">
-          <h2>Agent Context</h2>
-          <button type="button" className="btn btn-sm" onClick={onPreviewEffective}>
-            Preview effective prompt
-          </button>
-        </div>
-        <p className="field-hint" style={{ marginBottom: "var(--space-3)" }}>
-          The agent prompt is layer 4 — your agent&rsquo;s identity and personality. It cannot
-          relax anything in the platform, organization, or squad layers above it.
-        </p>
-        <PromptTierEditor
-          scope="agent"
-          label="Agent prompt"
-          content={prompt}
-          onChange={(v) => {
-            setPrompt(v);
-            setSavedNote("");
-          }}
-          onSave={saveAll}
-          showSaveButton={false}
-          onBlockedChange={setPromptBlocked}
-        />
-        <div style={{ marginTop: "var(--space-4)" }}>
-          <PromptRevisionsPanel
-            scope="agent"
-            scopeId={agent.id}
-            onRestore={(content) => {
-              setPrompt(content);
-              setSavedNote("");
-            }}
-          />
-        </div>
-      </section>
-
-      <div className="config-save-bar">
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={!dirty || busy || promptBlocked || storageInvalid || turnBudgetInvalid || primary === ""}
-          onClick={() => {
-            void saveAll();
-          }}
-        >
-          {busy ? "Saving…" : "Save configuration"}
-        </button>
-        {savedNote && !dirty ? <span className="field-hint">{savedNote}</span> : null}
-        {promptBlocked ? <span className="entity-meta">Fix the prompt errors above before saving.</span> : null}
-        {storageInvalid ? <span className="entity-meta">Storage size is invalid.</span> : null}
-        {turnBudgetInvalid ? <span className="entity-meta">Turn budget must be between 1 and 512.</span> : null}
-        {primary === "" ? <span className="entity-meta">A primary model is required.</span> : null}
-      </div>
-      {error ? (
-        <div className="notice error" role="alert">
-          {error}
-        </div>
-      ) : null}
-
-      <BuiltinGrantsSection grants={builtinGrants} blocked={resourceWriteBusy} />
-
-      <GrantedResourcesSection
-        grants={grants}
-        agentId={agent.id}
-        token={token}
-        builtinGrantsSupported={builtinGrantsSupported}
-        blocked={builtinGrants.busy}
-        onWritingChange={setResourceWriteBusy}
-        onGrantClick={() => onGrantClick(builtinGrantsSupported)}
-        onEdit={(g) => onEditGrant(g, builtinGrantsSupported)}
-        onRevoke={onRevoke}
-      />
-
-      <AgentToolsSection
-        agentId={agent.id}
-        grantsKey={`${resourceGrantsKey}|${(builtinView?.granted ?? []).join(",")}`}
-        builtinGrant={builtinGrantAction}
-      />
-
-      <RuntimeIdentitySection
-        hasIdentity={!!agent.identity_id}
-        busy={identityBusy}
-        error={identityError}
-        onAction={onIdentityAction}
-      />
-
-      {/* S-398: the S-174 delivery queue moved here from its own tab. */}
-      <Collapsible id="agent-message-queue" title="Message queue">
-        <AgentInboxPanel agentId={agent.id} />
-      </Collapsible>
-
-      {/* S-120: collapsed by default, reusing the S-118 Collapsible with a
-          session key distinct from the squad page's key. */}
-      <Collapsible id="agent-recent-activity" title="Recent activity">
-        <ActivityFeed
-          squadId={squadId}
-          entries={activityEntries}
-          emptyTitle="No recorded activity for this agent"
-          emptyHint="Assignments, status changes and identity events show up here."
-        />
-      </Collapsible>
-
-      {/* S-178: Danger zone — the destructive delete moved here from the
-          chat screen header, where it read like a per-message action.
-          The ConfirmDialog (typed-name confirmation) still gates it. */}
-      <section className="danger-zone" aria-label="Danger zone">
-        <h2>Danger zone</h2>
-        <div className="danger-zone-row">
-          <div>
-            <div className="danger-zone-title">Delete this agent</div>
-            <p className="field-hint" style={{ margin: 0 }}>
-              Removes the agent, its identity, grants and queued messages.
-              Running work will be orphaned. This cannot be undone.
-            </p>
+    <div className="config-pane settings-layout">
+      <nav className="settings-nav" aria-label="Settings sections">
+        {SETTINGS_SECTIONS.map((sec) => (
+          <a key={sec.id} href={`#${sec.id}`} className={sec.id === "agent-danger" ? "is-danger" : undefined}>
+            {sec.label}
+          </a>
+        ))}
+      </nav>
+      <div className="settings-body">
+        <SettingsSection id="agent-general" title="General" hint="Who the agent is and how it runs tasks.">
+          <div className="settings-card">
+            <div className="settings-grid cols-2">
+              <label className="field">
+                <span>Name</span>
+                <input value={agent.name} readOnly />
+                <span className="field-hint">Names cannot change: the agent&rsquo;s pod name is derived from it.</span>
+              </label>
+              <label className="field">
+                <span>Role</span>
+                <input
+                  value={role}
+                  onChange={(e) => {
+                    setRole(e.target.value);
+                    setSavedNote("");
+                  }}
+                  placeholder="e.g. implementer"
+                />
+              </label>
+            </div>
+            <div className="settings-grid cols-3">
+              {/* S-294: toolchain flavor. Changing it rebuilds the agent pod
+                  with the flavor's image; the list is the deployment's
+                  allowlist (chart agentFlavors). */}
+              <label className="field">
+                <span>Flavor (toolchain)</span>
+                <select
+                  aria-label="Agent flavor"
+                  value={flavor}
+                  onChange={(e) => {
+                    setFlavor(e.target.value);
+                    setSavedNote("");
+                  }}
+                >
+                  {(flavors.length ? flavors : [{ name: flavor }]).map((f) => (
+                    <option key={f.name} value={f.name}>
+                      {flavorLabel(f)}
+                    </option>
+                  ))}
+                </select>
+                <span className="field-hint">Saving a change rebuilds the agent pod.</span>
+              </label>
+              <label className="field">
+                <span>Idle timeout (sec)</span>
+                <input
+                  value={idleTimeout}
+                  onChange={(e) => {
+                    setIdleTimeout(e.target.value.replace(/\D/g, ""));
+                    setSavedNote("");
+                  }}
+                  inputMode="numeric"
+                  className="mono"
+                  placeholder="Platform default (15 min)"
+                />
+              </label>
+              {/* S-298: per-agent task-subagent turn budget. */}
+              <label className="field">
+                <span>Task turn budget</span>
+                <input
+                  value={turnBudget}
+                  onChange={(e) => {
+                    setTurnBudget(e.target.value.replace(/\D/g, ""));
+                    setSavedNote("");
+                  }}
+                  inputMode="numeric"
+                  className="mono"
+                  placeholder="Platform default (128)"
+                />
+                <span className="field-hint">Turns for the sub-agent that runs a claimed task. Empty uses 128.</span>
+              </label>
+            </div>
+            {/* S-291 (ADR-0016 D2): per-agent self-approval override. */}
+            <div className="settings-row">
+              <div className="settings-row-text">
+                <label htmlFor="agent-self-approve" className="settings-row-title">
+                  Self-approve
+                </label>
+                <span className="settings-row-hint">Whether the agent may approve its own work, overriding the squad default.</span>
+              </div>
+              <select
+                id="agent-self-approve"
+                aria-label="Self-approve allowed"
+                value={selfApproveSelectValue(selfApprove)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setSelfApprove(next === "inherit" ? null : next === "allowed");
+                  setSavedNote("");
+                }}
+              >
+                <option value="inherit">Inherit (squad default)</option>
+                <option value="allowed">Allowed</option>
+                <option value="blocked">Blocked</option>
+              </select>
+            </div>
           </div>
-          <button type="button" className="btn btn-danger" onClick={onRequestDelete}>
-            Delete agent
+        </SettingsSection>
+
+        <SettingsSection id="agent-model" title="Model" hint="The model the agent uses, and the one it falls back to.">
+          <div className="settings-card settings-card-pad">
+            <LlmBindingFields
+              primary={primary}
+              currentLabel={boundModelLabel}
+              fallback={fallback}
+              onPrimaryChange={(id) => {
+                setPrimary(id);
+                // A model cannot be its own fallback: clear it if it collides.
+                if (id === fallback) setFallback("");
+                setSavedNote("");
+              }}
+              onFallbackChange={(id) => {
+                setFallback(id);
+                setSavedNote("");
+              }}
+            />
+          </div>
+        </SettingsSection>
+
+        <SettingsSection id="agent-workspace" title="Workspace" hint="Where the agent keeps files between runs.">
+          <div className="settings-card">
+            <StorageWorkspaceField
+              storageEnabled={storageEnabled}
+              storageSize={storageSize}
+              storageInvalid={storageInvalid}
+              onChangeEnabled={(v) => {
+                setStorageEnabled(v);
+                setSavedNote("");
+              }}
+              onChangeSize={(v) => {
+                setStorageSize(v);
+                setSavedNote("");
+              }}
+            />
+          </div>
+        </SettingsSection>
+
+        <SettingsSection
+          id="agent-prompt"
+          title="Agent prompt"
+          hint="Layer 4: the agent's identity and personality. It cannot relax the platform, organization or squad layers above it."
+          action={
+            <button type="button" className="btn btn-sm" onClick={onPreviewEffective}>
+              Preview effective prompt
+            </button>
+          }
+        >
+          <div className="settings-card settings-card-pad">
+            <PromptTierEditor
+              scope="agent"
+              label="Agent prompt"
+              content={prompt}
+              onChange={(v) => {
+                setPrompt(v);
+                setSavedNote("");
+              }}
+              onSave={saveAll}
+              showSaveButton={false}
+              onBlockedChange={setPromptBlocked}
+            />
+            <div className="settings-subblock">
+              <PromptRevisionsPanel
+                scope="agent"
+                scopeId={agent.id}
+                onRestore={(content) => {
+                  setPrompt(content);
+                  setSavedNote("");
+                }}
+              />
+            </div>
+          </div>
+        </SettingsSection>
+
+        <div className={dirty ? "config-save-bar is-dirty" : "config-save-bar"}>
+          <span className="config-save-state">
+            {dirty ? "Unsaved changes" : savedNote || "All changes saved"}
+          </span>
+          {saveBlockers.map((msg) => (
+            <span key={msg} className="entity-meta">
+              {msg}
+            </span>
+          ))}
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={saveDisabled}
+            onClick={() => {
+              void saveAll();
+            }}
+          >
+            {busy ? "Saving…" : "Save configuration"}
           </button>
         </div>
-      </section>
+        {error ? (
+          <div className="notice error" role="alert">
+            {error}
+          </div>
+        ) : null}
+
+        <SettingsSection
+          id="agent-tools"
+          title="Tools and access"
+          hint="Changes here apply at once; they are not part of Save configuration."
+        >
+          <div className="settings-card settings-card-stack">
+            <BuiltinGrantsSection grants={builtinGrants} blocked={resourceWriteBusy} />
+            <GrantedResourcesSection
+              grants={grants}
+              agentId={agent.id}
+              token={token}
+              builtinGrantsSupported={builtinGrantsSupported}
+              blocked={builtinGrants.busy}
+              onWritingChange={setResourceWriteBusy}
+              onGrantClick={() => onGrantClick(builtinGrantsSupported)}
+              onEdit={(g) => onEditGrant(g, builtinGrantsSupported)}
+              onRevoke={onRevoke}
+            />
+            <AgentToolsSection
+              agentId={agent.id}
+              grantsKey={`${resourceGrantsKey}|${(builtinView?.granted ?? []).join(",")}`}
+              builtinGrant={builtinGrantAction}
+            />
+            <RuntimeIdentitySection
+              hasIdentity={!!agent.identity_id}
+              busy={identityBusy}
+              error={identityError}
+              onAction={onIdentityAction}
+            />
+          </div>
+        </SettingsSection>
+
+        <SettingsSection id="agent-activity" title="Messages and activity" hint="The agent's delivery queue and recent events.">
+          {/* S-398: the S-174 delivery queue moved here from its own tab. */}
+          <Collapsible id="agent-message-queue" title="Message queue">
+            <AgentInboxPanel agentId={agent.id} />
+          </Collapsible>
+          {/* S-120: collapsed by default, reusing the S-118 Collapsible with a
+              session key distinct from the squad page's key. */}
+          <Collapsible id="agent-recent-activity" title="Recent activity">
+            <ActivityFeed
+              squadId={squadId}
+              entries={activityEntries}
+              emptyTitle="No recorded activity for this agent"
+              emptyHint="Assignments, status changes and identity events show up here."
+            />
+          </Collapsible>
+        </SettingsSection>
+
+        {/* S-178: the destructive delete; the ConfirmDialog (typed-name
+            confirmation) still gates it. */}
+        <section id="agent-danger" className="settings-section danger-zone" aria-label="Danger zone">
+          <h2>Danger zone</h2>
+          <div className="danger-zone-row">
+            <div>
+              <div className="danger-zone-title">Delete this agent</div>
+              <p className="field-hint" style={{ margin: 0 }}>
+                Removes the agent, its identity, grants and queued messages. Running work will be orphaned. This
+                cannot be undone.
+              </p>
+            </div>
+            <button type="button" className="btn btn-danger" onClick={onRequestDelete}>
+              Delete agent
+            </button>
+          </div>
+        </section>
+      </div>
     </div>
+  );
+}
+
+const SETTINGS_SECTIONS: { id: string; label: string }[] = [
+  { id: "agent-general", label: "General" },
+  { id: "agent-model", label: "Model" },
+  { id: "agent-workspace", label: "Workspace" },
+  { id: "agent-prompt", label: "Agent prompt" },
+  { id: "agent-tools", label: "Tools and access" },
+  { id: "agent-activity", label: "Messages and activity" },
+  { id: "agent-danger", label: "Danger zone" },
+];
+
+function SettingsSection({
+  id,
+  title,
+  hint,
+  action,
+  children,
+}: {
+  readonly id: string;
+  readonly title: string;
+  readonly hint?: string;
+  readonly action?: ReactNode;
+  readonly children: ReactNode;
+}) {
+  return (
+    <section id={id} className="settings-section" aria-labelledby={`${id}-title`}>
+      <header className="settings-section-head">
+        <div>
+          <h2 id={`${id}-title`}>{title}</h2>
+          {hint ? <p>{hint}</p> : null}
+        </div>
+        {action}
+      </header>
+      {children}
+    </section>
   );
 }
 
@@ -2321,11 +2395,14 @@ function ChatThread({
 // only (the old "Save binding" button folded into "Save configuration").
 function LlmBindingFields({
   primary,
+  currentLabel,
   fallback,
   onPrimaryChange,
   onFallbackChange,
 }: {
   readonly primary: string;
+  /** Display name of the agent's bound model, used when it is not in /models/me. */
+  readonly currentLabel: string;
   readonly fallback: string;
   readonly onPrimaryChange: (id: string) => void;
   readonly onFallbackChange: (id: string) => void;
@@ -2364,12 +2441,12 @@ function LlmBindingFields({
               </option>
             ))}
             {primaryOpts.staleCurrent ? (
-              <option value={primary}>{`current binding (${primary.slice(0, 12)}…)`}</option>
+              <option value={primary}>{`${currentLabel} (current)`}</option>
             ) : null}
           </select>
           {primaryOpts.staleCurrent ? (
             <span className="field-hint">
-              The current binding is no longer granted/active for you — pick a new model to rebind.
+              This model is not granted to you or is inactive. Keep it, or pick another model to rebind.
             </span>
           ) : null}
         </label>
@@ -2761,23 +2838,33 @@ function StorageWorkspaceField({
   readonly onChangeSize: (v: string) => void;
 }) {
   return (
-    <div className="field">
-      <label style={{ display: "flex", alignItems: "center", gap: "0.5rem", cursor: "pointer" }}>
-        <input
-          type="checkbox"
-          checked={storageEnabled}
-          onChange={(e) => onChangeEnabled(e.target.checked)}
-        />
-        <span>Durable workspace storage</span>
-      </label>
+    <div className="settings-row settings-row-wrap">
+      <div className="settings-row-text">
+        <label htmlFor="agent-storage-enabled" className="settings-row-title">
+          Durable workspace storage
+        </label>
+        <span className="settings-row-hint">
+          Keeps the workspace on a volume that survives restarts. The platform caps the size; your platform admin
+          manages the storage class.
+        </span>
+      </div>
+      <input
+        id="agent-storage-enabled"
+        type="checkbox"
+        role="switch"
+        className="switch-input"
+        checked={storageEnabled}
+        onChange={(e) => onChangeEnabled(e.target.checked)}
+      />
       {storageEnabled ? (
-        <>
-          <div style={{ display: "flex", gap: "0.4rem", marginTop: "0.5rem", flexWrap: "wrap" }}>
+        <div className="settings-row-extra">
+          <div className="segmented" role="group" aria-label="Storage presets">
             {STORAGE_PRESETS.map((preset) => (
               <button
                 key={preset}
                 type="button"
-                className={`btn btn-sm${storageSize === preset ? " btn-primary" : ""}`}
+                className={storageSize === preset ? "segmented-btn active" : "segmented-btn"}
+                aria-pressed={storageSize === preset}
                 onClick={() => onChangeSize(preset)}
               >
                 {preset}
@@ -2787,21 +2874,16 @@ function StorageWorkspaceField({
           <input
             value={storageSize}
             onChange={(e) => onChangeSize(e.target.value)}
-            placeholder="custom, e.g. 3Gi"
-            style={{ marginTop: "0.5rem" }}
+            placeholder="Custom, e.g. 3Gi"
+            className="mono"
             aria-label="Storage size"
+            aria-invalid={storageInvalid || undefined}
           />
           {storageInvalid ? (
-            <p className="field-hint" style={{ color: "var(--danger, #c0392b)" }}>
-              Must be a positive quantity like 1Gi, 2Gi or 500M.
-            </p>
+            <span className="field-error">Must be a positive quantity like 1Gi, 2Gi or 500M.</span>
           ) : null}
-        </>
+        </div>
       ) : null}
-      <p className="field-hint">
-        Durable workspace storage that survives restarts. The platform caps the maximum size;
-        the storage class is managed by your platform admin.
-      </p>
     </div>
   );
 }
