@@ -192,20 +192,33 @@ apply the same rules; a replaced value sets `fields.normalised = true`:
 
 - `tool`, `argv0`: redacted, then `^[A-Za-z0-9_.:+-]{1,64}$` or `"?"`
   (covers the empty name). `call_id`: `^[0-9a-f]{32}$` or `"?"`.
-- `path`: control characters → U+FFFD, workspace-relative; absolute or
-  `..`-escaping → `"<outside-workspace>"`; ≤ 256 bytes; redacted.
+- `path`: control and invisible characters (Cc, Cf, Zl, Zp, variation
+  selectors) → U+FFFD, workspace-relative; absolute or `..`-escaping →
+  `"<outside-workspace>"`; ≤ 256 bytes; redacted.
 - `url_host`: redacted before lowercasing, parsed as a host; userinfo, a
-  path or a label of 32+ characters → `"?"`. The redactor and the 32+ run
-  check also run on the host **with its dots removed**, so a secret split
-  across DNS labels (`ghp_abcd.efgh….attacker.example`) becomes `"?"`.
-  The same dot-stripped pass applies to `tool` and `argv0`.
-- Integers non-negative, `duration_ms` ≤ 24 h; bad `origin` → `task`;
+  path, an IPv6 zone or a long-run secret (below) → `"?"`. IPv6 literals
+  are stored in canonical form.
+- Integers non-negative except `exit_code`, which keeps its sign
+  (clamped to [-255, 255], so a signal kill such as -9 stays visible);
+  `duration_ms` ≤ 24 h; bad `origin` → `task`;
   `parent_seq` outside `[1, seq)` → null; unknown `fields` keys dropped
   (allowlist keyed by normalised tool); an event over 2 KiB has every
   string replaced by `"?"`.
-- Redaction: the runtime's patterns (`builtin_tools.py:2791-2797`: `sk-`,
-  Bearer, `kb_`/`squ_`/`gh*_`/`xox*`, `github_pat_`, `AKIA`) plus any run
-  of 32+ `[A-Za-z0-9+/=_-]`, ported to Go next to the CP normaliser.
+- **Redaction** (`path`, `tool`, `argv0`, `url_host`; the runtime's
+  `fields_for` must apply the same rule):
+  1. *Known credential shapes* (the runtime's patterns: `sk-`, Bearer,
+     `kb_`/`squ_`/`gh*_`/`xox*`, `github_pat_`, `AKIA`) are checked on
+     the whole field **with separators removed** (`/`, `.`, `:` and
+     U+FFFD), and this runs first. A match redacts the whole token run
+     (paths) or the whole value (`"?"` for the others), so a secret split
+     across path segments, DNS labels or name parts is caught.
+  2. *Unknown-format secrets:* a run of 32+ `[A-Za-z0-9+/=_-]`, per segment
+     and on the separator-stripped field, counts only if it contains both
+     a digit and a letter. Long descriptive names (`mcp:playwright:…`,
+     `skquad-api-server.skquad.svc.cluster.local`, long file names) stay
+     readable.
+  Residual: an unknown-format secret with no digit, or shorter than 32
+  characters, is stored (see Threat analysis).
 
 ### D4. Runtime emission and delivery
 
@@ -319,6 +332,9 @@ the close's `last_seq` still exposes the dropped seqs as `missing_seq`.
   reason. A `call` naming a seq that is not a `start` is `invalid`.
 - **Cost:** one in-cluster round trip per `exec`/`process` call and two
   rows per such call.
+- **Past the seq cap** (20,000) a `start` is `capped`, never acknowledged,
+  so `exec`/`process` are refused for the rest of that execution, which
+  is already `gap/seq_cap`. No unrecorded `exec` runs.
 - **Accepted:** while the CP is down or mid-rollout, `exec` and `process`
   are refused for up to the length of the outage; tasks see a tool error
   and can retry. Chat turns are out of scope (D1) and stay ungated.
@@ -337,7 +353,8 @@ new `control-plane/internal/httpapi/tool_events.go`.
    `http.NewResponseController(w).SetReadDeadline(now + 10 s)` (408).
 3. Lenient `json.Decoder` (no `DisallowUnknownFields`). Bad JSON or
    envelope types → 400; `v` ≠ 1 → 422; > 200 events → 413
-   `batch_too_large`; non-UUID `execution_id` → 404.
+   `batch_too_large`; an `execution_id` not in canonical 36-character UUID
+   form → 404 (the read route treats task and execution ids the same way).
 4. One transaction: `SELECT task_id, agent_id, fencing_token, status,
    tool_events_status FROM task_executions WHERE id = $1 FOR KEY SHARE`.
    Unknown, other task or other agent → 404 `execution_not_found`; fence
@@ -354,7 +371,8 @@ new `control-plane/internal/httpapi/tool_events.go`.
    no table CHECK can fail a batch. A call or start with seq > 20,000 →
    skipped, `capped`. `INSERT … ON CONFLICT DO NOTHING`
    (no target: PK and the one-close index apply), so resends are
-   idempotent and the first write wins.
+   idempotent and the first write wins. Rows are inserted in seq order,
+   so two overlapping batches cannot deadlock.
 6. `200 {"stored","duplicates","invalid","capped","exec_mode"}`
    (`stored` and `duplicates` list seqs, so D4a can see its `start`); a
    store error is 503, never swallowed. No per-request `audit_log` row. The caps bound an
@@ -403,7 +421,8 @@ reasons[], last_seq, received, missing_ranges[]}`. No `gate`, `reason` or
 
 - `GET /api/v1/squads/{squadID}/tasks/{taskID}/tool-events?execution_id=&after_seq=&limit=`:
   `loadOwnedOrAdminSquad`; 404 unless the task is in that squad and any
-  `execution_id` is the task's (default: latest). Returns `executions[]`
+  `execution_id` is the task's (default: latest; any of the task's
+  executions can be named, not only the 20 listed). Returns `executions[]`
   (an expired first attempt stays visible after a re-queue), `status`
   (`pending` while `''`), `reasons`, `missing_ranges`, `events[]` by seq
   (`limit` ≤ 500). No agent read route; `getTask` is unchanged.
@@ -518,10 +537,11 @@ cluster before images. After each step a quick live check, then the next.
 1. The reviewer signs off this ADR before PR 1 merges.
 2. Chart: renders `SKQUAD_TOOL_EVENTS_ENABLED="true"`; the old CP ignores it.
 3. CP image: 0078 runs. Check via `/proxy` (e2e credentials, no secrets
-   printed): the read route shows `not_reported`, and a POST to the
-   ingest route returns 401 (route exists, agent auth required) rather
-   than a plain 404. The wrong-fence 409 is covered by Go tests and the
-   local drill, not the live check (it needs an agent credential).
+   printed): `GET /api/v1/squads/{id}/tasks/{tid}/tool-events` answers
+   200 JSON with `status` `not_reported` or `pending` (a CP without the
+   route answers a plain-text 404). An unauthenticated POST is no proof:
+   every `/agents/me` path answers 401. The wrong-fence 409 is covered by
+   Go tests and the local drill (it needs an agent credential).
 4. Runtime image: a task using `exec`, `write`, `web_fetch` ends
    `complete` with the right count and no command text in the rows.
 5. Web image.
