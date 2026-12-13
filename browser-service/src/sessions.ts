@@ -125,7 +125,8 @@ export class SessionStore {
     opts: SessionStoreOptions = {},
   ) {
     const pinned = opts.pinnedAgentId?.trim();
-    this.pinnedAgentId = pinned || undefined;
+    // A blank id means unpinned.
+    this.pinnedAgentId = pinned === '' ? undefined : pinned;
   }
 
   /**

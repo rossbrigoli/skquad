@@ -82,11 +82,34 @@ type Driver interface {
 // and identity only.
 type StreamResult struct {
 	Repo          string
-	Service       string // "git-upload-pack" | "git-receive-pack"
-	StatusCode    int    // upstream status passed through to the client
+	Service       string   // "git-upload-pack" | "git-receive-pack"
+	StatusCode    int      // upstream status passed through to the client
 	RefsRequested []string // push: refs the client asked to move (S-345 gate)
 	RefsAdvanced  []string // push: refs reported "ok" by the upstream
 	RefsRejected  []string // push: refs reported "ng" by the upstream
+
+	// Push confirmation gate (ADR-0025). Gate is empty when no
+	// push_refs_confirm pattern applies to the push (the audit is then
+	// unchanged); otherwise none, pending, approved_once, standing,
+	// denied or unavailable.
+	Gate            string
+	ConfirmationID  string
+	StandingGrantID string
+	MatchedPatterns []string
+	Commands        []PushCommand // classified commands, set with Gate
+	// Refused is the reason code when the driver refused the request and
+	// already answered it in-band (git report-status). StatusCode then
+	// holds the audit status (202 pending, 403 denied, 503 unavailable),
+	// not the HTTP status written.
+	Refused string
+}
+
+// PushCommand is one classified ref-update command of a git push.
+type PushCommand struct {
+	Ref  string `json:"ref"`
+	Old  string `json:"old"`
+	New  string `json:"new"`
+	Kind string `json:"kind"` // create | update | delete
 }
 
 // StreamingDriver is implemented by drivers that proxy raw byte

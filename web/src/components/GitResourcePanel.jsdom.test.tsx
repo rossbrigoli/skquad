@@ -11,6 +11,7 @@ const env = vi.hoisted(() => ({
   items: [] as unknown[],
   error: "",
   loading: false,
+  apiGet: vi.fn(),
   apiPost: vi.fn(),
   apiPatch: vi.fn(),
   refresh: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock("../lib/api", async (importOriginal) => {
   const mod = await importOriginal<typeof import("../lib/api")>();
   return {
     ...mod,
+    apiGet: (...args: unknown[]) => env.apiGet(...args),
     apiPost: (...args: unknown[]) => env.apiPost(...args),
     apiPatch: (...args: unknown[]) => env.apiPatch(...args),
   };
@@ -56,6 +58,9 @@ beforeEach(() => {
   env.items = [];
   env.error = "";
   env.loading = false;
+  // The edit flow re-reads the stored resource before PATCH; by default
+  // it is the row the list shows.
+  env.apiGet = vi.fn(async (path: string) => env.items.find((i) => path === `/registry/git/${(i as { id: string }).id}`));
   env.apiPost = vi.fn().mockResolvedValue({});
   env.apiPatch = vi.fn().mockResolvedValue({});
   env.refresh = vi.fn();
@@ -158,6 +163,8 @@ describe("GitResourceModal register flow", () => {
     expect(body.endpoint_config).toEqual({ base_url: "https://github.com" });
     expect(body.policy_ceiling).toEqual({ repos_allow: ["acme/*", "ross/app"], allow_push: true, rate_per_min: 30 });
     expect(body.auth).toEqual({ token: "ghp_fake-git-register-DO-NOT-USE" });
+    expect(body.risk_tier).toBe("medium");
+    expect(body.egress_class).toBe("public");
     expect(document.body.textContent).not.toContain("ghp_fake-git-register-DO-NOT-USE");
   });
 
@@ -242,6 +249,125 @@ describe("GitResourceModal edit flow", () => {
     const [path, , body] = env.apiPatch.mock.calls[0] as [string, string, Record<string, unknown>];
     expect(path).toBe("/registry/git/g1");
     expect(body).not.toHaveProperty("auth");
+  });
+
+  it("round-trips an unchanged edit keeping unknown ceiling keys and the stored tiers (ADR-0025 PR 0)", async () => {
+    env.items = [
+      {
+        ...gitRow,
+        risk_tier: "high",
+        egress_class: "internal",
+        policy_ceiling: {
+          ...gitRow.policy_ceiling,
+          push_refs_allow: ["refs/heads/agent/**"],
+          push_refs_confirm: ["refs/heads/main"],
+        },
+      },
+    ];
+    const user = userEvent.setup();
+    render(<GitResourcePanel isAdmin />);
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(env.apiPatch).toHaveBeenCalledTimes(1));
+    const [, , body] = env.apiPatch.mock.calls[0] as [string, string, Record<string, unknown>];
+    expect(body.policy_ceiling).toEqual({
+      repos_allow: ["acme/*", "ross/app"],
+      allow_push: true,
+      rate_per_min: 30,
+      push_refs_allow: ["refs/heads/agent/**"],
+      push_refs_confirm: ["refs/heads/main"],
+    });
+    expect(body).not.toHaveProperty("risk_tier");
+    expect(body).not.toHaveProperty("egress_class");
+  });
+
+  it("merges into the ceiling as stored at save time, not when the modal opened", async () => {
+    env.items = [gitRow];
+    const user = userEvent.setup();
+    render(<GitResourcePanel isAdmin />);
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    // Set on the resource from elsewhere while the modal is open.
+    env.apiGet = vi.fn(async () => ({
+      ...gitRow,
+      policy_ceiling: { ...gitRow.policy_ceiling, push_refs_confirm: ["refs/heads/main"] },
+    }));
+    await user.click(screen.getByLabelText("Allow push"));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(env.apiPatch).toHaveBeenCalledTimes(1));
+    expect(env.apiGet).toHaveBeenCalledWith("/registry/git/g1", "tok");
+    const [, , body] = env.apiPatch.mock.calls[0] as [string, string, Record<string, unknown>];
+    expect(body.policy_ceiling).toEqual({
+      repos_allow: ["acme/*", "ross/app"],
+      allow_push: false,
+      rate_per_min: 30,
+      push_refs_confirm: ["refs/heads/main"],
+    });
+  });
+
+  it("does not PATCH when re-reading the stored resource fails", async () => {
+    env.items = [gitRow];
+    env.apiGet = vi.fn(async () => {
+      throw new Error("resource not found");
+    });
+    const user = userEvent.setup();
+    render(<GitResourcePanel isAdmin />);
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByText("resource not found")).toBeInTheDocument();
+    expect(env.apiPatch).not.toHaveBeenCalled();
+  });
+
+  it("keeps a stored repos_allow entry with a comma intact on an unchanged save", async () => {
+    const row = { ...gitRow, policy_ceiling: { ...gitRow.policy_ceiling, repos_allow: ["acme/app,evil/*", " acme/x "] } };
+    env.items = [row];
+    const user = userEvent.setup();
+    render(<GitResourcePanel isAdmin />);
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(env.apiPatch).toHaveBeenCalledTimes(1));
+    const [, , body] = env.apiPatch.mock.calls[0] as [string, string, Record<string, unknown>];
+    expect((body.policy_ceiling as Record<string, unknown>).repos_allow).toEqual(["acme/app,evil/*", " acme/x "]);
+  });
+
+  it("shows an invalid rate in the preview instead of crashing, and blocks submit", async () => {
+    env.items = [gitRow];
+    const user = userEvent.setup();
+    render(<GitResourcePanel isAdmin />);
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const rate = screen.getByLabelText("Rate / min");
+    for (const bad of ["abc", "0", "1.5"]) {
+      await user.clear(rate);
+      await user.type(rate, bad);
+      expect((rate as HTMLInputElement).value).toBe(bad);
+      expect(screen.getByText(/Effective ceiling: .*rate: invalid/)).toBeInTheDocument();
+    }
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByText('"1.5" is not a positive integer')).toBeInTheDocument();
+    expect(env.apiGet).not.toHaveBeenCalled();
+    expect(env.apiPatch).not.toHaveBeenCalled();
+  });
+
+  it("shows the stored push-ref keys the form keeps in the preview", async () => {
+    env.items = [
+      {
+        ...gitRow,
+        policy_ceiling: {
+          ...gitRow.policy_ceiling,
+          push_refs_allow: ["refs/heads/agent/**"],
+          push_refs_confirm: ["refs/heads/main"],
+        },
+      },
+    ];
+    const user = userEvent.setup();
+    render(<GitResourcePanel isAdmin />);
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    expect(
+      screen.getByText(/Effective ceiling: .*push refs: refs\/heads\/agent\/\*\* · approval for: refs\/heads\/main/),
+    ).toBeInTheDocument();
   });
 
   it("sends rotated auth when a new token is entered", async () => {

@@ -248,6 +248,12 @@ func TestGitRoutePushAuditsRefs(t *testing.T) {
 	if len(refs) != 2 {
 		t.Fatalf("refs_advanced = %v", detail["refs_advanced"])
 	}
+	// ADR-0025: without push_refs_confirm the audit has no gate fields.
+	for _, k := range []string{"gate", "commands", "matched_patterns", "confirmation_id"} {
+		if _, ok := detail[k]; ok {
+			t.Fatalf("ungated push audit carries %q: %s", k, ev.Detail)
+		}
+	}
 	if strings.Contains(auditBuf.String(), gitFakeToken) {
 		t.Fatal("token leaked into audit")
 	}

@@ -9,7 +9,10 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 
-COPY . .
+# Only the Go sources: nothing else in the build context (a stray local
+# file, credentials) can reach the build layers.
+COPY cmd ./cmd
+COPY internal ./internal
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/skquad-k8s-mcp ./cmd/k8s-mcp
 
 # Hardened minimal runtime (mirrors tool-gateway: minimal image, no shell,
