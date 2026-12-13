@@ -411,6 +411,12 @@ per-user control. Platform config (OIDC, idle timeout) is operator-level
 - **Auth:** OIDC redirect flow; store the JWT securely; attach to API calls.
 - **Real-time:** WebSocket / SSE client for board + chat updates.
 - **Charts:** a charting lib (e.g. Recharts) for metering.
+- **Large artwork (S-403):** ship it pre-sized as static WebP at display
+  width, 1x and 2x (`<img srcSet>`), not through `next/image`. The runtime
+  optimiser converts the source on first request and caches per pod, so a
+  cold pod took about 3 s for the About banner. Theme-specific artwork
+  loads only the active theme's file (the About banner reads
+  `data-theme`). Sources stay in `docs/images/logo/`.
 
 ---
 
