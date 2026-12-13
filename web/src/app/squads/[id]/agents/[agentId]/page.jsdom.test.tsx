@@ -2603,26 +2603,22 @@ describe("built-in tool grants (S-390)", () => {
     expect(env.builtinPuts).toHaveLength(1);
   });
 
-  it("granted tools in no group show under Other and stay revocable; focus moves to the heading once they go", async () => {
+  it("granted tools in no group show under Other, read-only, and survive a write elsewhere", async () => {
     env.builtinGrants = bgView(["read", "future_tool", "old_tool"]);
     await openSection();
     const other = within(screen.getByTestId("builtin-grant-group-other"));
     expect(other.getByText("Granted 2")).toBeInTheDocument();
     expect(other.getByText("future_tool")).toBeInTheDocument();
     expect(other.getByText("old_tool")).toBeInTheDocument();
-    // The PUT takes grouped names only, so there is no per-name revoke
-    // that could keep the rest; the row says the next change drops them.
-    expect(other.queryByRole("button", { name: "Revoke old_tool" })).not.toBeInTheDocument();
-    expect(other.getByText(/the next change here drops these/)).toBeInTheDocument();
-    const revokeAll = other.getByRole("button", { name: "Revoke all Other" });
-    revokeAll.focus();
-    await userEvent.keyboard("{Enter}");
+    // The CP keeps stored names it does not know, so no button here could
+    // revoke them (Sherlock's #447 review): the row says so and has none.
+    expect(other.queryByRole("button")).not.toBeInTheDocument();
+    expect(other.getByText(/changes here cannot revoke them/)).toBeInTheDocument();
+    // A write elsewhere sends only grouped names; Other stays as stored.
+    await userEvent.click(group("files").getByRole("button", { name: "Grant all File Permissions" }));
     await vi.waitFor(() => expect(env.builtinPuts).toHaveLength(1));
-    expect(env.builtinPuts[0].body).toEqual({ tools: ["read"] });
-    await vi.waitFor(() => expect(screen.queryByTestId("builtin-grant-group-other")).not.toBeInTheDocument());
-    // The button left with its row: focus lands on the heading, not <body>.
-    await vi.waitFor(() => expect(document.activeElement).toBe(within(section()).getByRole("heading", { name: "Built-in tools" })));
-    expect(within(section()).queryByRole("alert")).not.toBeInTheDocument();
+    expect(env.builtinPuts[0].body.tools).not.toContain("future_tool");
+    expect(env.builtinPuts[0].body.tools).not.toContain("old_tool");
   });
 
   it("keyboard Grant all keeps focus on the button and announces the outcome", async () => {

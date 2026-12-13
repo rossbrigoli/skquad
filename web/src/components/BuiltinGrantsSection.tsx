@@ -23,7 +23,9 @@ import type { BuiltinGrantsState } from "../lib/useBuiltinGrants";
 // expanded, a switch per tool. Group buttons are set operations on the
 // group's CURRENT members only: they never touch another group or the
 // Other bucket. A granted tool in no group shows under Other, so it stays
-// visible and revocable.
+// visible. It is read-only: the control plane keeps stored names it does
+// not know (ADR-0023) and a PUT can only carry grouped names, so nothing
+// here can revoke them.
 //
 // A platform-disabled tool stays grantable (the grant is the owner's
 // decision, the flag the admin's) and is labelled so. browser is not
@@ -192,32 +194,25 @@ function GroupRows({
   );
 }
 
-// Granted tools in no group the API listed: always expanded, so they stay
-// visible, with one Revoke all. The PUT accepts only names a group lists
-// (400 unknown_builtin_tool otherwise), so ANY write from this section
-// sends the set without them; there is no per-name revoke that could keep
-// the rest, and the row says so.
-function OtherRows({ names, busy, onChange }: Readonly<{ names: string[]; busy: boolean; onChange: Change }>) {
+// Granted tools in no group the API listed (e.g. after a control-plane
+// rollback): always expanded, so they stay visible. Read-only. The PUT
+// accepts only names a group lists (400 unknown_builtin_tool otherwise)
+// and the control plane keeps stored names it does not know on every
+// write, so these persist through any change here and no button could
+// revoke them (Sherlock's #447 review).
+function OtherRows({ names }: Readonly<{ names: string[] }>) {
   return (
     <div className="provider-group" data-testid="builtin-grant-group-other">
       <div className="entity-row provider-header-row builtin-grant-header">
         <div className="entity-main">
           <span className="entity-title">Other</span>
           <span className="entity-meta entity-meta-wrap">
-            Granted, but in no group this control plane lists. It accepts only grouped tools, so the next change here
-            drops these.
+            Granted, but not a tool this control plane knows. It keeps them as stored; changes here cannot revoke
+            them.
           </span>
         </div>
         <div className="entity-side">
           <span className="chip chip-done">{`Granted ${names.length}`}</span>
-          <SoftButton
-            off={busy}
-            className="btn btn-sm btn-danger"
-            label="Revoke all Other"
-            onClick={() => onChange({ add: [], remove: names }, `Other: ${names.join(", ")} revoked`)}
-          >
-            Revoke all
-          </SoftButton>
         </div>
       </div>
       <div className="provider-models">
@@ -322,7 +317,7 @@ export function BuiltinGrantsSection({
         {view.groups.map((g) => (
           <GroupRows key={g.key} group={g} granted={granted} busy={busy} onChange={change} />
         ))}
-        {other.length > 0 ? <OtherRows names={other} busy={busy} onChange={change} /> : null}
+        {other.length > 0 ? <OtherRows names={other} /> : null}
       </div>
     </section>
   );
