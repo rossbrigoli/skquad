@@ -841,8 +841,12 @@ mode get the same `envFrom` and Secret-volume checks.
 A secret-like env name (one containing TOKEN, SECRET, KEY or PASSWORD) with
 an inline value is a FAIL in agent and browser pods, with one exception. The
 name ends in `_PATH`, `_FILE` or `_DIR`, and the value is a plain absolute
-path inside one of the same container's volume mounts. Such a variable names
-where a secret is mounted, not the secret. The operator's
+path inside one of the same container's volume mounts whose volume is a
+Secret (a plain secret volume, or a projected volume with a secret source).
+Such a variable names where a secret is mounted, not the secret. A path into
+a workspace PVC, an emptyDir or a ConfigMap does not count. Browser pods and
+templates may not mount any Secret but their own token, so there the Secret
+volume itself still FAILs. The operator's
 `SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH=/var/run/skquad/credentials/llm-gateway`
 is the case this covers. A path outside the container's mounts, a `..`
 segment, or a value that is not a plain path still FAILs. Offline tests:

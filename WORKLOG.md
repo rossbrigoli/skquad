@@ -2166,3 +2166,8 @@
 - **Files:** scripts/security-drills/secret_probe.sh, new scripts/security-drills/tests/secret_probe_test.sh (stub kubectl, 14 cases), ci.yml (Scripts job runs it), docs/operator-runbook.md.
 - **Result:** 14/14 pass. Mutations caught: dropping the name-suffix rule fails 1 test; a bare prefix match without the "/" boundary fails 1.
 - **Next:** CI, Sherlock's review; Groot re-runs secret_probe on the k3s test cluster after merge.
+- **Review follow-up (Sherlock approved #450 with 3 findings):**
+  - Only mounts backed by a Secret volume (plain or projected with a secret source) count; workspace PVC, emptyDir and ConfigMap mounts don't.
+  - The tests assert the recorded FAIL detail, not just the exit code, and reject malformed fixtures (a bash `${3:-…}` default with `}` in JSON had silently emptied a fixture).
+  - 21/21 pass. Removing the Secret-volume filter fails 5.
+  - Finding 1 (the operator sets the env var even when it doesn't create the mount) becomes a separate card. The CI job name is left as is, because required checks match on job names.
