@@ -855,6 +855,7 @@ jobs:
             tool-gateway/go.sum
             browser-proxy/go.sum
             terminal-service/go.sum
+            k8s-mcp/go.sum
           # GO-2026-66xx (net/http HPACK race, crypto/tls) fixed in go1.26.9 —
           # toolchain directive in go.mod now selects 1.26.9 (runner cache has
           # 1.26.8 pre-seeded per K-37; setup-go downloads 1.26.9, ~1 min).
@@ -889,6 +890,10 @@ jobs:
       - name: govulncheck terminal-service
         working-directory: terminal-service
         run: $(go env GOPATH)/bin/govulncheck ./...
+      # S-440: k8s-mcp is its own module and was the one Go module left out.
+      - name: govulncheck k8s-mcp
+        working-directory: k8s-mcp
+        run: $(go env GOPATH)/bin/govulncheck ./...
       - name: pip-audit agent-runtime
         # Per-connection throughput to PyPI's Fastly edge intermittently stalls
         # from this egress (measured 2026-12-04): a 1.9MB wheel measured 0.4s/3.7s/
@@ -912,10 +917,9 @@ jobs:
             pip install --quiet --upgrade pip pip-audit
             pip install --quiet ./agent-runtime
             pip install --quiet --upgrade "setuptools>=83.0.0"
-            # orjson 3.13.0 (transitive via litellm[proxy]==1.103.2) carries
-            # 4 PYSEC advisories (hash-collision, heap overflows, UAF) with
-            # NO released fix as of 2026-12-11 (3.13.0 is latest). Re-check
-            # on the next litellm/orjson bump and drop these ignores then.
+            # No ignores: agent-runtime installs litellm without the proxy
+            # extra, so the orjson advisories ignored for llm-gateway below
+            # do not apply here (S-440).
             pip-audit
           '
       # S-217: llm-gateway was previously un-audited. Same container method as
@@ -940,21 +944,11 @@ jobs:
           '
       - name: npm audit web (all deps incl. dev, high+ critical)
         working-directory: web
-        # S-217: full audit including dev deps. Documented exclusions:
-        # 1) GHSA-vfj7-8cjw-p6xm (braces <=3.0.3, stack-exhaustion DoS) has NO
-        #    patched release as of 2026-10-08 — every version of eslint-config-next
-        #    (through 16.5.0-canary.3) pulls fast-glob -> micromatch 4.0.8 ->
-        #    braces ^3.0.3, and braces' latest release (3.0.3) is itself in the
-        #    vulnerable range, so no bump or override can fix it. Dev-only chain,
-        #    never ships in the runtime image. REMOVE this exclusion as soon as a
-        #    patched braces lands upstream.
-        # 2) GHSA-fc5q-39xc-vjpf / CVE-2026-112366 (picomatch <=4.0.7, ReDoS via
-        #    single-branch repeated extglobs, published 2026-10-19) has NO patched
-        #    release (GitHub DB: first_patched_version = none). Pulled only by the
-        #    dev toolchain (vite/vitest/fdir/micromatch/eslint-plugin-next); the
-        #    matcher runs on repo-controlled glob patterns at build/lint time, not
-        #    on untrusted input, and picomatch never ships in the runtime image.
-        #    REMOVE this exclusion as soon as a patched picomatch lands upstream.
+        # S-217: full audit including dev deps. No exclusions (S-440): the two
+        # earlier ones, GHSA-vfj7-8cjw-p6xm (braces) and GHSA-fc5q-39xc-vjpf
+        # (picomatch), were withdrawn by GitHub on 2026-10-23 and 2026-11-18.
+        # An exclusion that matches nothing would still hide a future advisory
+        # with the same id, so add one back only with a reason and a date.
         run: |
           # Same Fastly-edge stall as pip-audit (2026-12-04): raise npm's
           # fetch timeout + retries so a stalled advisory/registry call is retried
@@ -962,29 +956,16 @@ jobs:
           npm config set fetch-timeout 60000
           npm config set fetch-retries 5
           npm config set fetch-retry-mintimeout 10000
-          npm audit --audit-level=high --package-lock-only --json > /tmp/npm-audit-s217.json || true
-          node -e '
-            const a = require("/tmp/npm-audit-s217.json");
-            const IGNORE = [
-              "GHSA-vfj7-8cjw-p6xm", // braces, unpatched (S-217)
-              "GHSA-fc5q-39xc-vjpf", // picomatch, unpatched (added 2026-11-18, GO-2026-6859 CI pass)
-            ];
-            const bad = [];
-            for (const v of Object.values(a.vulnerabilities || {})) {
-              for (const via of (v.via || [])) {
-                if (typeof via === "object" && ["high", "critical"].includes(via.severity)
-                    && !IGNORE.some(id => (via.url || "").includes(id))) {
-                  bad.push(`${v.name}: ${via.title} ${via.url}`);
-                }
-              }
-            }
-            if (bad.length) {
-              console.error("Un-excluded high/critical advisories:");
-              bad.forEach(b => console.error("  " + b));
-              process.exit(1);
-            }
-            console.log("npm audit: clean (high+) apart from documented S-217 exclusion");
-          '
+          npm audit --audit-level=high --package-lock-only
+      # S-440: browser-service ships its npm dependencies in its image but was
+      # never audited. Same settings as web.
+      - name: npm audit browser-service (all deps incl. dev, high+ critical)
+        working-directory: browser-service
+        run: |
+          npm config set fetch-timeout 60000
+          npm config set fetch-retries 5
+          npm config set fetch-retry-mintimeout 10000
+          npm audit --audit-level=high --package-lock-only
 
   security-sast:
     name: Security — SAST (gosec)
