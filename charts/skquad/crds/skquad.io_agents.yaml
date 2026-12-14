@@ -85,15 +85,12 @@ spec:
                 thinkingLevel:
                   type: string
                   description: >-
-                    Per-agent reasoning effort (S-178): minimal, low, medium
-                    or high. Empty means unset (provider default). Injected
-                    into the agent runtime as SKQUAD_THINKING_LEVEL.
-                  enum:
-                    - ""
-                    - minimal
-                    - low
-                    - medium
-                    - high
+                    Per-agent reasoning effort (S-178, 0082): a model-defined
+                    token (low, medium, high, xhigh, max, ...). Empty means
+                    unset (provider default). Membership in the bound
+                    model's list is enforced by the runtime gate.
+                    Injected into the agent runtime as SKQUAD_THINKING_LEVEL.
+                  pattern: '^(|[a-z][a-z0-9_-]{0,31})$'
                 modelThinkingLevels:
                   type: string
                   description: >-

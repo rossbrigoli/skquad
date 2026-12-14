@@ -1386,7 +1386,7 @@ func (p *PostgresStore) ListAIProviders(ctx context.Context) ([]*domain.AIProvid
 const aiModelColumns = `
 	id::text, provider_id::text, display_name, model_name, context_window, supports_tools,
 	supports_vision, pricing, long_context_threshold_tokens, status, registered_by, created_at, updated_at,
-	gateway_key_fingerprint, thinking_levels`
+	gateway_key_fingerprint, thinking_levels, default_thinking_level`
 
 // CreateAIModel registers a model under an existing provider credential.
 // The (provider_id, model_name) pair is unique (UNIQUE violation →
@@ -1405,12 +1405,12 @@ func (p *PostgresStore) CreateAIModel(ctx context.Context, model *domain.AIModel
 	txRow := tx.QueryRow(ctx, `
 		INSERT INTO ai_models (provider_id, display_name, model_name, context_window, supports_tools,
 		                     supports_vision, pricing, long_context_threshold_tokens, status, registered_by,
-		                     gateway_key_fingerprint, thinking_levels)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		                     gateway_key_fingerprint, thinking_levels, default_thinking_level)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		RETURNING `+aiModelColumns,
 		model.ProviderID, model.DisplayName, model.ModelName, model.ContextWindow, model.SupportsTools,
 		model.SupportsVision, defaultJSON(model.Pricing, "{}"), model.LongContextThresholdTokens, defaultResourceStatus(model.Status), model.RegisteredBy,
-		model.GatewayKeyFingerprint, stringArrayOrEmpty(model.ThinkingLevels))
+		model.GatewayKeyFingerprint, stringArrayOrEmpty(model.ThinkingLevels), model.DefaultThinkingLevel)
 	created, err := scanAIModel(txRow)
 	if err != nil {
 		return nil, err
@@ -1481,12 +1481,13 @@ func (p *PostgresStore) UpdateAIModel(ctx context.Context, model *domain.AIModel
 		    status = $10,
 		    gateway_key_fingerprint = $11,
 		    thinking_levels = $12,
+		    default_thinking_level = $13,
 		    updated_at = now()
 		WHERE id = $1
 		RETURNING `+aiModelColumns,
 		model.ID, model.ProviderID, model.DisplayName, model.ModelName, model.ContextWindow, model.SupportsTools,
 		model.SupportsVision, defaultJSON(model.Pricing, "{}"), model.LongContextThresholdTokens, defaultResourceStatus(model.Status),
-		model.GatewayKeyFingerprint, stringArrayOrEmpty(model.ThinkingLevels))
+		model.GatewayKeyFingerprint, stringArrayOrEmpty(model.ThinkingLevels), model.DefaultThinkingLevel)
 	updated, err := scanAIModel(txRow)
 	if err != nil {
 		return nil, err
@@ -4688,6 +4689,7 @@ func scanAIModel(row scanner) (*domain.AIModel, error) {
 		&updatedAt,
 		&m.GatewayKeyFingerprint,
 		&m.ThinkingLevels,
+		&m.DefaultThinkingLevel,
 	); err != nil {
 		return nil, mapPgErr(err)
 	}
