@@ -119,6 +119,7 @@ DEFAULT_CREDENTIALS_DIR = Path("/var/run/skquad/credentials")
 DEFAULT_AGENT_CREDENTIAL_PATH = DEFAULT_CREDENTIALS_DIR / "agent"
 DEFAULT_VIRTUAL_KEY_PATH = DEFAULT_CREDENTIALS_DIR / "llm-gateway"
 LOGGER = logging.getLogger(__name__)
+JSON_CONTENT_TYPE = "application/json"
 
 # --- provider-safe tool wire names (S-303 follow-up) ----------------------
 # OpenAI (both the Responses API and chat/completions) requires function
@@ -267,6 +268,16 @@ _PROGRESS_HINTS = (
     "checking ",
     "i need to",
 )
+
+
+def _note_uncommitted(decision, dirty: tuple[str, ...]):
+    """Name up to 10 leftover uncommitted files in a completing review
+    decision's summary, so the reviewer is not left guessing what the
+    concern refers to."""
+    return replace(
+        decision,
+        summary=decision.summary + "\n- uncommitted: " + ", ".join(dirty[:10]),
+    )
 
 
 def looks_like_progress_note(text: str) -> bool:
@@ -1451,17 +1462,24 @@ class ControlPlaneClient:
         )
         return runtime_task(payload)
 
-    def _json(self, method: str, path: str, body: object | None, allow_empty: bool = False):
-        data = None
+    def _request_headers(self, *, with_body: bool) -> dict[str, str]:
+        """The agent's auth and identity headers for a JSON exchange;
+        Content-Type only when a body is sent."""
         headers = {
             "Authorization": f"Bearer {self.credential}",
             "X-Skquad-Agent-ID": self.agent_id,
             "X-Skquad-Worker-ID": self.worker_id,
-            "Accept": "application/json",
+            "Accept": JSON_CONTENT_TYPE,
         }
+        if with_body:
+            headers["Content-Type"] = JSON_CONTENT_TYPE
+        return headers
+
+    def _json(self, method: str, path: str, body: object | None, allow_empty: bool = False):
+        data = None
+        headers = self._request_headers(with_body=body is not None)
         if body is not None:
             data = json.dumps(body).encode("utf-8")
-            headers["Content-Type"] = "application/json"
         req = request.Request(self.base_url + path, data=data, headers=headers, method=method)
         try:
             with self._opener(req) as response:
@@ -1491,14 +1509,7 @@ class ControlPlaneClient:
         An error body that cannot be read in full raises too: callers
         tell answers apart by their body, so a cut-short JSON 404 must not
         pass for an older control plane's plain-text one."""
-        headers = {
-            "Authorization": f"Bearer {self.credential}",
-            "X-Skquad-Agent-ID": self.agent_id,
-            "X-Skquad-Worker-ID": self.worker_id,
-            "Accept": "application/json",
-        }
-        if body is not None:
-            headers["Content-Type"] = "application/json"
+        headers = self._request_headers(with_body=body is not None)
         req = request.Request(self.base_url + path, data=body, headers=headers, method=method)
         try:
             with self._open_with_timeout(req, timeout) as response:
@@ -2918,6 +2929,20 @@ class LiteLLMTaskHandler:
         except Exception:  # noqa: BLE001 — observability must not break work
             pass
 
+    def _announce_task_subagent(self, attempt: int, reworks_used: int, rework_max: int) -> None:
+        """Tell the task thread a task subagent is (re)starting."""
+        if self.thread_sink is None and self.delegation_sink is None:
+            return
+        label = (
+            "Delegating this task to a task subagent"
+            if attempt == 1
+            else f"Re-spawning the task subagent (rework {reworks_used}/{rework_max})"
+        )
+        # Prefer the delegation sink (renders as a 🤖 Details
+        # chip); fall back to the plain thread sink.
+        sink = self.delegation_sink or self.thread_sink
+        sink(trim_text(label, TASK_THREAD_TURN_MAX_CHARS))
+
     def _handle_task_via_subagent(
         self,
         *,
@@ -2945,16 +2970,7 @@ class LiteLLMTaskHandler:
         brief = self._task_brief(task, resources=resources)
 
         while True:
-            if self.thread_sink is not None or self.delegation_sink is not None:
-                label = (
-                    "Delegating this task to a task subagent"
-                    if brief.attempt == 1
-                    else f"Re-spawning the task subagent (rework {reworks_used}/{rework_max})"
-                )
-                # Prefer the delegation sink (renders as a 🤖 Details
-                # chip); fall back to the plain thread sink.
-                sink = self.delegation_sink or self.thread_sink
-                sink(trim_text(label, TASK_THREAD_TURN_MAX_CHARS))
+            self._announce_task_subagent(brief.attempt, reworks_used, rework_max)
 
             run = ts.run_task_subagent(
                 brief,
@@ -2986,14 +3002,7 @@ class LiteLLMTaskHandler:
                 turns_used=result.turns_used,
             )
             if dirty and decision.action == "complete":
-                # Name the leftover files in the trail so the reviewer is
-                # not left guessing what the concern refers to.
-                decision = replace(
-                    decision,
-                    summary=decision.summary
-                    + "\n- uncommitted: "
-                    + ", ".join(dirty[:10]),
-                )
+                decision = _note_uncommitted(decision, dirty)
 
             if decision.action == "rework":
                 reworks_used += 1
@@ -3019,6 +3028,20 @@ class LiteLLMTaskHandler:
                 review_needed=decision.review_needed,
                 justification=decision.justification,
             )
+
+    def _task_tool_round(
+        self,
+        content: str,
+        tool_calls: object,
+        config: BootstrapConfig,
+        plugins: object,
+        messages: list[dict[str, object]],
+        events: ToolEventScope | None,
+    ) -> ToolRoundOutcome:
+        """Run one task tool round, passing ``events`` only when set."""
+        if events is not None:
+            return self._run_task_tool_round(content, tool_calls, config, plugins, messages, events=events)
+        return self._run_task_tool_round(content, tool_calls, config, plugins, messages)
 
     def _run_task_tool_round(
         self,
@@ -3187,12 +3210,7 @@ class LiteLLMTaskHandler:
             messages.append(assistant_message(content, tool_calls))
             if not tool_calls:
                 return self._task_final_result(content, last_content, last_model_used, config)
-            if events is not None:
-                round_outcome = self._run_task_tool_round(
-                    content, tool_calls, config, plugins, messages, events=events
-                )
-            else:
-                round_outcome = self._run_task_tool_round(content, tool_calls, config, plugins, messages)
+            round_outcome = self._task_tool_round(content, tool_calls, config, plugins, messages, events)
             # S-263: a failed tool call no longer aborts the run — the
             # error is fed back to the model (see _run_tool_calls) and the
             # AGENT decides the outcome per the platform prompt. But a
@@ -3201,14 +3219,11 @@ class LiteLLMTaskHandler:
             # which EVERY tool call failed, stop with "blocked" and the
             # collected errors as evidence. Any successful tool call in
             # any round resets the counter (progress was made).
-            if round_outcome.all_failed:
-                consecutive_error_rounds += 1
-                if consecutive_error_rounds >= max_error_rounds:
-                    return self._tool_round_blocked_result(
-                        round_outcome, consecutive_error_rounds, last_model_used, config
-                    )
-            else:
-                consecutive_error_rounds = 0
+            consecutive_error_rounds = consecutive_error_rounds + 1 if round_outcome.all_failed else 0
+            if consecutive_error_rounds >= max_error_rounds:
+                return self._tool_round_blocked_result(
+                    round_outcome, consecutive_error_rounds, last_model_used, config
+                )
 
         return TaskResult(
             status="in-review",

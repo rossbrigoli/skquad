@@ -1347,7 +1347,7 @@ class ContractTest(unittest.TestCase):
         close = cp.stored[seqs[-1]]
         self.assertEqual(close["fields"]["last_seq"], seqs[-1] - 1)
         error_classes = {e.get("error_class") for e in events if e["kind"] == "call"}
-        self.assertTrue({"", "unknown_tool", "abandoned"} <= error_classes)
+        self.assertLessEqual({"", "unknown_tool", "abandoned"}, error_classes)
 
     def test_runtime_vocabulary_matches_the_control_plane_source(self):
         """When the control plane's normaliser is in the tree, every value

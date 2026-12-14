@@ -5,6 +5,7 @@
 // groups them into a few causes a person can act on, and keeps the raw
 // text one click away.
 
+import { orText } from "./format";
 import type { InboxMessageRow } from "./inbox";
 
 export type DeadLetterCauseKey =
@@ -95,7 +96,7 @@ export function causeByKey(key: DeadLetterCauseKey): DeadLetterCause {
 // diedAt is when a message died: the time it was marked dead (delivered_at
 // carries it for dead rows), else when it was created.
 export function diedAt(message: Pick<InboxMessageRow, "delivered_at" | "created_at">): string {
-  return message.delivered_at || message.created_at;
+  return orText(message.delivered_at, message.created_at);
 }
 
 export type CauseCount = DeadLetterCause & { readonly count: number };

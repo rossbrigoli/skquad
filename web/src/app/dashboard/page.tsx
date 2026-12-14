@@ -77,6 +77,28 @@ function buildUsageCharts(usage: DashboardUsagePayload | null, mode: ChartMode):
   };
 }
 
+// usageLabels names the chart's series ("3 squads") and the shown range.
+// S-426: the date range drives the whole page: the Cost card, the chart,
+// the agent cards and the provider cards. The server's echo wins; while
+// a custom range is incomplete the last request's range still shows.
+function usageLabels(
+  usage: DashboardUsagePayload | null | undefined,
+  range: DateRange,
+  source: ChartSource,
+): { seriesNoun: string; rangeLabel: string; caption: string } {
+  const seriesCount = (source === "agents" ? usage?.by_agent : usage?.by_squad)?.length ?? 0;
+  const seriesNoun = plural(seriesCount, source === "agents" ? "agent" : "squad");
+  const shownRange = usage?.range ?? (rangeIsValid(range) ? { from: range.from, to: range.to } : null);
+  if (!shownRange) {
+    return { seriesNoun, rangeLabel: "last 30 days", caption: costCaption(usage?.mtd_start) };
+  }
+  return {
+    seriesNoun,
+    rangeLabel: formatCostRangeShort(shownRange.from, shownRange.to),
+    caption: rangeCaption(shownRange.from, shownRange.to),
+  };
+}
+
 export default function DashboardPage() {
   const { data, loading, error } = useApi<DashboardPayload>("/dashboard", POLL_MS);
   const [range, setRange] = useState<DateRange>(() => ({ preset: "this-month", ...costRangeFor("this-month", new Date()) }));
@@ -94,14 +116,7 @@ export default function DashboardPage() {
   // S-416: the platform monthly limit under the Cost card (admins only;
   // the endpoint is platform_admin-only on the server too).
   const { data: budgets } = useApi<AdminBudgetsPayload>(isAdmin ? "/admin/budgets" : "", POLL_MS);
-  const seriesCount = (source === "agents" ? usage?.by_agent : usage?.by_squad)?.length ?? 0;
-  const seriesNoun = plural(seriesCount, source === "agents" ? "agent" : "squad");
-  // S-426: the date range drives the whole page: the Cost card, the chart,
-  // the agent cards and the provider cards. The server's echo wins; while
-  // a custom range is incomplete the last request's range still shows.
-  const shownRange = usage?.range ?? (rangeIsValid(range) ? { from: range.from, to: range.to } : null);
-  const rangeLabel = shownRange ? formatCostRangeShort(shownRange.from, shownRange.to) : "last 30 days";
-  const caption = shownRange ? rangeCaption(shownRange.from, shownRange.to) : costCaption(usage?.mtd_start);
+  const { seriesNoun, rangeLabel, caption } = usageLabels(usage, range, source);
 
   return (
     <AuthGate>

@@ -43,14 +43,8 @@ func ConfirmPatternProblem(pattern string) string {
 	if !strings.HasPrefix(pattern, "refs/") {
 		return confirmPrefixHint(pattern)
 	}
-	for i := 0; i < len(pattern); i++ {
-		c := pattern[i]
-		if c <= ' ' || c == 0x7f {
-			return "must not contain spaces or control characters"
-		}
-		if strings.IndexByte(confirmRefForbiddenChars, c) >= 0 {
-			return fmt.Sprintf("must not contain %q (git forbids it in ref names; only * is a glob)", string(c))
-		}
+	if p := confirmCharProblem(pattern); p != "" {
+		return p
 	}
 	switch {
 	case strings.Contains(pattern, ".."):
@@ -62,23 +56,47 @@ func ConfirmPatternProblem(pattern string) string {
 	}
 	segs := strings.Split(pattern, "/")
 	for i, s := range segs {
-		switch {
-		case s == "":
-			return "must not have an empty path segment"
-		case strings.HasPrefix(s, "."):
-			return `no segment may start with "." (git forbids it in ref names)`
-		case strings.HasSuffix(s, ".lock"):
-			return `no segment may end with ".lock" (git forbids it in ref names)`
-		case strings.Contains(s, "**"):
-			if s != "**" || i != len(segs)-1 {
-				return `"**" is only allowed as the whole last segment (for example refs/heads/release/**)`
-			}
-			if strings.Count(pattern, "*") != 2 {
-				return `a pattern ending in "**" must not contain another "*"`
-			}
-		case strings.Count(s, "*") > 1:
-			return `at most one "*" per segment`
+		if p := confirmSegmentProblem(pattern, s, i == len(segs)-1); p != "" {
+			return p
 		}
+	}
+	return ""
+}
+
+// confirmCharProblem rejects a space, a control character or a
+// character git forbids in ref names.
+func confirmCharProblem(pattern string) string {
+	for i := 0; i < len(pattern); i++ {
+		c := pattern[i]
+		if c <= ' ' || c == 0x7f {
+			return "must not contain spaces or control characters"
+		}
+		if strings.IndexByte(confirmRefForbiddenChars, c) >= 0 {
+			return fmt.Sprintf("must not contain %q (git forbids it in ref names; only * is a glob)", string(c))
+		}
+	}
+	return ""
+}
+
+// confirmSegmentProblem checks one '/'-segment s of pattern; last is
+// true for the final segment.
+func confirmSegmentProblem(pattern, s string, last bool) string {
+	switch {
+	case s == "":
+		return "must not have an empty path segment"
+	case strings.HasPrefix(s, "."):
+		return `no segment may start with "." (git forbids it in ref names)`
+	case strings.HasSuffix(s, ".lock"):
+		return `no segment may end with ".lock" (git forbids it in ref names)`
+	case strings.Contains(s, "**"):
+		if s != "**" || !last {
+			return `"**" is only allowed as the whole last segment (for example refs/heads/release/**)`
+		}
+		if strings.Count(pattern, "*") != 2 {
+			return `a pattern ending in "**" must not contain another "*"`
+		}
+	case strings.Count(s, "*") > 1:
+		return `at most one "*" per segment`
 	}
 	return ""
 }
