@@ -93,6 +93,29 @@ func agentOutboxRecentTx(ctx context.Context, tx pgx.Tx, agentID string) (bool, 
 	return recent, mapPgErr(err)
 }
 
+// outboxUpsertKey groups applied upserts per aggregate and operation.
+type outboxUpsertKey struct{ typ, id, op string }
+
+func prunableAppliedUpsert(e *domain.KubernetesOutboxEvent) bool {
+	return e.Status == domain.KubernetesOutboxApplied && isUpsertOp(e.Operation)
+}
+
+// newestAppliedUpsertsLocked maps each aggregate's upsert operation to the
+// updated_at of its newest applied event.
+func (m *MemoryStore) newestAppliedUpsertsLocked() map[outboxUpsertKey]time.Time {
+	newest := map[outboxUpsertKey]time.Time{}
+	for _, e := range m.k8sOutbox {
+		if !prunableAppliedUpsert(e) {
+			continue
+		}
+		k := outboxUpsertKey{e.AggregateType, e.AggregateID, e.Operation}
+		if t, ok := newest[k]; !ok || e.UpdatedAt.After(t) {
+			newest[k] = e.UpdatedAt
+		}
+	}
+	return newest
+}
+
 // PruneKubernetesOutbox is the memory twin of the Postgres prune.
 func (m *MemoryStore) PruneKubernetesOutbox(_ context.Context, cutoff time.Time, limit int) (int, error) {
 	if limit <= 0 {
@@ -100,26 +123,16 @@ func (m *MemoryStore) PruneKubernetesOutbox(_ context.Context, cutoff time.Time,
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	type key struct{ typ, id, op string }
-	newest := map[key]time.Time{}
-	for _, e := range m.k8sOutbox {
-		if e.Status != domain.KubernetesOutboxApplied || !isUpsertOp(e.Operation) {
-			continue
-		}
-		k := key{e.AggregateType, e.AggregateID, e.Operation}
-		if t, ok := newest[k]; !ok || e.UpdatedAt.After(t) {
-			newest[k] = e.UpdatedAt
-		}
-	}
+	newest := m.newestAppliedUpsertsLocked()
 	deleted := 0
 	for id, e := range m.k8sOutbox {
 		if deleted >= limit {
 			break
 		}
-		if e.Status != domain.KubernetesOutboxApplied || !isUpsertOp(e.Operation) || !e.UpdatedAt.Before(cutoff) {
+		if !prunableAppliedUpsert(e) || !e.UpdatedAt.Before(cutoff) {
 			continue
 		}
-		if newest[key{e.AggregateType, e.AggregateID, e.Operation}].After(e.UpdatedAt) {
+		if newest[outboxUpsertKey{e.AggregateType, e.AggregateID, e.Operation}].After(e.UpdatedAt) {
 			delete(m.k8sOutbox, id)
 			deleted++
 		}
