@@ -228,7 +228,7 @@ With the flag on:
 - A `ResourceQuota` in `skquad-browser` caps pod count and `limits.memory`. Pods beyond either limit show `error: quota`. It is `skquad-browser-per-agent-pods`, scoped to the per-agent PriorityClass (S-376, ADR-0027), so it counts browser pods only and not the 2–6 shared browser-proxy replicas. The render fails if `priorityClass.name` is empty.
 - **Network policies.** Today the gateway-ingress and egress allow policies select `selectorLabels` plus the component label. Per-agent pods do not carry `selectorLabels`, so with the flag on the two allow policies select on `app.kubernetes.io/component: browser-service` alone; the namespace holds nothing else. Per-agent pods then get the same rules as the shared pod:
   - ingress on the service port only from tool-gateway pods;
-  - egress only to DNS and to the shared browser-proxy (below).
+  - egress only to DNS (the CoreDNS pods on 53, S-434) and to the shared browser-proxy (below).
 
   Pod A therefore cannot reach pod B at the network layer, and the per-pod token is a second, independent barrier.
 

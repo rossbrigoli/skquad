@@ -585,10 +585,15 @@ layers above stay. What changes with the flag on:
   its legacy public rule, so no browser pod can have it; a browser pod
   without the egress label has no egress at all, and the drill reports it
   as FAIL (`browser-pod-egress-label`).
-- **DNS from browser pods.** DNS to kube-system is the only
-  egress from a browser pod that does not pass through the
-  proxy, so DNS tunnelling is the remaining covert channel. Narrowing it
-  to the cluster DNS pods is a follow-up.
+- **DNS from browser pods.** DNS is the only egress from a browser pod
+  that does not pass through the proxy. Since S-434 it reaches only the
+  CoreDNS pods (`k8s-app=kube-dns` in kube-system) on port 53, not the
+  rest of kube-system (enforced by the CI shape check) and not their
+  metrics port (the drill checks `browser->kube-dns-metrics`). DNS tunnelling stays possible: CoreDNS
+  forwards names it does not serve to the upstream resolvers, so a
+  compromised renderer can still encode data in lookups of a domain it
+  controls. Closing that needs browser pods that resolve no external names
+  (browser-service's own deny_hosts check resolves them today).
 - **Shared proxy attribution.** The proxy's audit line records the
   browser pod's IP. Per-agent pods map to one agent; the shared
   browser-service pod serves every agent, so its lines are not

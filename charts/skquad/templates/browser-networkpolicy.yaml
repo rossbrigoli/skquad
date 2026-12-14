@@ -19,7 +19,8 @@ cannot reach pod B at L3; the per-pod token is a second barrier.
 S-376 (ADR-0027): the proxy is its own Deployment (component
 browser-proxy), so a pod-level policy can tell Chromium from the proxy.
 Browser pods carry skquad.io/browser-egress=proxy and get policy (c): DNS
-plus the proxy pods on the proxy port, nothing else. The proxy pods get
+(the CoreDNS pods only, S-434) plus the proxy pods on the proxy port,
+nothing else. The proxy pods get
 (d) ingress from browser pods only and (e) public 80/443 egress minus
 every private range. A browser pod without the egress label (none should
 exist since S-433 removed the per-pod sidecar) matches no egress allow
@@ -95,12 +96,17 @@ spec:
   policyTypes:
     - Egress
   egress:
-    # kube DNS: Chromium resolves the proxy's Service name; browser-service
-    # resolves deny_hosts.
+    # Cluster DNS only (S-434): the CoreDNS pods (k8s-app=kube-dns, the
+    # label k3s, kubeadm and most distributions use), not all of
+    # kube-system. Chromium resolves the proxy's Service name;
+    # browser-service resolves deny_hosts.
     - to:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
       ports:
         - protocol: UDP
           port: 53
@@ -161,10 +167,14 @@ spec:
   policyTypes:
     - Egress
   egress:
+    # Cluster DNS only (S-434), as in (c).
     - to:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
       ports:
         - protocol: UDP
           port: 53
