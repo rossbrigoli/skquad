@@ -37,6 +37,9 @@ const (
 	// (S-126 / S1192: single source of truth).
 	volumeAgentCredential = "agent-credential" // #nosec G101 -- Kubernetes volume name, not a credential value.
 	volumeAgentVirtualKey = "agent-virtual-key"
+	// virtualKeyMountPath is where the virtual-key Secret is mounted, and
+	// the value of SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH when it is (S-393).
+	virtualKeyMountPath = credentialsMount + "/llm-gateway" // #nosec G101 -- mount path, not a credential
 	// workspaceVolumeName is the pod volume backing the per-agent durable
 	// workspace PVC (S-135).
 	workspaceVolumeName       = "workspace"
@@ -424,7 +427,16 @@ func agentEnv(agent *skquadv1.Agent) []corev1.EnvVar {
 		{Name: "SKQUAD_RUNTIME_PORT", Value: fmt.Sprintf("%d", runtimeHTTPPort)},
 		{Name: "SKQUAD_CREDENTIALS_DIR", Value: credentialsMount},
 		{Name: "SKQUAD_AGENT_CREDENTIAL_PATH", Value: credentialsMount + "/agent"},
-		{Name: "SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH", Value: credentialsMount + "/llm-gateway"},
+	}
+	// S-393: name the virtual-key path only when the operator mounts that
+	// Secret (agentSecretVolumeMounts). Without the mount the variable
+	// would point at nothing, and the security drill FAILs a secret-like
+	// path env that is outside every Secret mount. The runtime falls back
+	// to the same default path when the variable is absent.
+	if agent.Spec.VirtualKeySecret != "" {
+		env = append(env, corev1.EnvVar{Name: "SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH", Value: virtualKeyMountPath})
+	}
+	env = append(env, []corev1.EnvVar{
 		{Name: "SKQUAD_CONTROL_PLANE_URL", Value: agent.Spec.ControlPlaneURL},
 		{Name: "SKQUAD_LLM_GATEWAY_URL", Value: agent.Spec.LLMGatewayURL},
 		{Name: "SKQUAD_TASK_LOOP_ENABLED", Value: "true"},
@@ -459,7 +471,7 @@ func agentEnv(agent *skquadv1.Agent) []corev1.EnvVar {
 		// Ross's setting for the fleet). The runtime's own default stays a
 		// last-resort for pods that receive no env at all.
 		{Name: "SKQUAD_TASK_SUBAGENT_MAX_TURNS", Value: taskSubagentMaxTurns(agent, envOrDefault("SKQUAD_AGENT_TASK_SUBAGENT_MAX_TURNS", "128"))},
-	}
+	}...)
 	// S-139 (S-136 follow-up): tell the runtime where the workspace PVC
 	// is actually mounted so its auto-resolution matches the real mount
 	// even when spec.storage.mountPath is non-default. Only injected when
@@ -1225,7 +1237,7 @@ func agentSecretVolumeMounts(agent *skquadv1.Agent) []corev1.VolumeMount {
 	if agent.Spec.VirtualKeySecret != "" {
 		mounts = append(mounts, corev1.VolumeMount{
 			Name:      volumeAgentVirtualKey,
-			MountPath: credentialsMount + "/llm-gateway",
+			MountPath: virtualKeyMountPath,
 			ReadOnly:  true,
 		})
 	}
