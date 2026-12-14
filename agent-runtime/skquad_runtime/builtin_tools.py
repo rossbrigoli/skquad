@@ -24,7 +24,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Mapping
 from urllib import error, request
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from .runtime import A2A_CORRELATION, ToolCall, ToolResult
 from .tool_events import exec_audit, process_audit
@@ -2811,17 +2811,21 @@ class CronTool:
 # Read-only session inspection tools (sessions_list / sessions_history /
 # session_status): an agent can inspect its own tasks, message history,
 # task context, peer roster and current-run status beyond the intra-squad
-# send_message. Every call is a GET against an EXISTING agent-scoped
-# control-plane endpoint (/agents/me/*, or /agents/{id}/chat which the
-# server already authorizes for this credential) — no new endpoints and
-# no widened visibility: whatever the server returns is exactly what the
-# caller was already allowed to see, and 403/404 surface as clean tool
-# errors. Rendered output is sanitized: secret-looking keys/values are
+# send_message. Every call is a GET against an agent-scoped control-plane
+# endpoint under /agents/me — no widened visibility: whatever the server
+# returns is exactly what the caller is allowed to see, and 403/404
+# surface as clean tool errors. S-395: a squad-mate's chat is read from
+# /agents/me/peers/{id}/chat (same squad only, sessions_history grant
+# required); the earlier call to the human route /agents/{id}/chat always
+# got 401 with an agent credential. Rendered output is sanitized: secret-looking keys/values are
 # redacted and long bodies truncated so fetched content cannot flood the
 # model context or leak credentials into transcripts.
 # ---------------------------------------------------------------------------
 
 SESSIONS_DEFAULT_LIMIT = 50
+# S-395: a squad-mate's chat (agent route; mirrors the server's cap).
+PEER_CHAT_PATH = "/api/v1/agents/me/peers/{agent_id}/chat"
+PEER_CHAT_MAX_LIMIT = 200
 SESSION_BODY_MAX_CHARS = 800  # per-field truncation cap on rendered bodies
 REDACTED = "[REDACTED]"
 
@@ -3417,8 +3421,11 @@ class SessionsHistoryTool(_SessionToolBase):
 
     task_id -> GET /agents/me/tasks/{id}/context (server 403s tasks not
     assigned to you — surfaced as a clean error). agent_id ->
-    GET /agents/{id}/chat (server-side access control decides what this
-    credential may read; we never bypass it). Neither -> the caller's own
+    GET /agents/me/peers/{id}/chat (S-395: the newest `limit` messages of
+    a squad-mate's chat; the server answers 404 for agents outside the
+    caller's squad and 403 without the sessions_history grant). An older
+    control plane without that route answers 404, which fails the call
+    with a clear message and no fallback. Neither -> the caller's own
     message history via GET /agents/me/messages/history. Tool-call
     payloads are omitted unless include_tools=true; everything rendered
     is sanitized (secrets redacted, long bodies truncated).
@@ -3435,7 +3442,8 @@ class SessionsHistoryTool(_SessionToolBase):
                     "description": (
                         "Read sanitized history for inspection: pass "
                         "task_id for one of your tasks' context, "
-                        "agent_id for an agent's chat transcript, or "
+                        "agent_id for a squad-mate's chat transcript "
+                        "(newest messages), or "
                         "neither for your own full message history. "
                         "Secret-looking values are redacted and long "
                         "bodies truncated. Tool-call payloads are "
@@ -3450,7 +3458,10 @@ class SessionsHistoryTool(_SessionToolBase):
                             },
                             "agent_id": {
                                 "type": "string",
-                                "description": "Agent UUID whose chat to read.",
+                                "description": (
+                                    "UUID of an agent in your squad whose "
+                                    "chat to read (see sessions_list kind=peers)."
+                                ),
                             },
                             "include_tools": {
                                 "type": "boolean",
@@ -3488,10 +3499,7 @@ class SessionsHistoryTool(_SessionToolBase):
                 )
                 return self._render_task_context(data)
             if agent_id:
-                data = self._get(f"/api/v1/agents/{quote(agent_id, safe='')}/chat")
-                return self._render_messages(
-                    data, include_tools, limit, header=f"CHAT HISTORY — agent {agent_id}"
-                )
+                return self._peer_chat(agent_id, include_tools, limit)
             data = self._get("/api/v1/agents/me/messages/history")
             return self._render_messages(
                 data, include_tools, limit, header="YOUR MESSAGE HISTORY"
@@ -3502,6 +3510,66 @@ class SessionsHistoryTool(_SessionToolBase):
             )
         except (error.URLError, OSError, json.JSONDecodeError) as exc:
             return ToolResult(content=f"sessions_history: {exc}", ok=False)
+
+    def _peer_chat(self, agent_id: str, include_tools: bool, limit: int) -> ToolResult:
+        """S-395: read a squad-mate's chat through the agent route."""
+        fetch_limit = min(limit, PEER_CHAT_MAX_LIMIT)
+        path = (
+            PEER_CHAT_PATH.format(agent_id=quote(agent_id, safe=""))
+            + "?"
+            + urlencode({"limit": fetch_limit})
+        )
+        try:
+            data = self._get(path)
+        except error.HTTPError as exc:
+            return ToolResult(content=self._peer_chat_error(exc), ok=False)
+        if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
+            return ToolResult(
+                content="sessions_history: chat history returned an unexpected shape",
+                ok=False,
+            )
+        messages = data["messages"]
+        result = self._render_messages(
+            messages, include_tools, limit, header=f"CHAT HISTORY — agent {agent_id}"
+        )
+        total = data.get("total")
+        if result.ok and isinstance(total, int) and total > len(messages):
+            older = total - len(messages)
+            result = ToolResult(
+                content=result.content
+                + f"\n[{older} older entries not fetched (limit {fetch_limit})]",
+                ok=True,
+            )
+        return result
+
+    @staticmethod
+    def _peer_chat_error(exc: error.HTTPError) -> str:
+        """Render a peer-chat HTTP error; tells an old control plane apart.
+
+        The route's own errors carry a JSON {"error": {"code", "message"}}
+        body. A control plane from before S-395 has no such route and its
+        router answers a bare 404 with no JSON error: the tool then says
+        the control plane does not support the call yet.
+        """
+        code = ""
+        message = ""
+        try:
+            body = json.loads(exc.read().decode("utf-8"))
+            err = body.get("error") if isinstance(body, dict) else None
+            if isinstance(err, dict):
+                code = str(err.get("code", "") or "")
+                message = str(err.get("message", "") or "")
+            elif err:
+                message = str(err)
+        except Exception:  # noqa: BLE001 — error body is best-effort
+            pass
+        if exc.code == 404 and not code and not message:
+            return (
+                "sessions_history: this control plane cannot serve another "
+                "agent's chat yet (HTTP 404: no agent chat route); update the "
+                "control plane"
+            )
+        return f"sessions_history: HTTP {exc.code}" + (f" — {message}" if message else "")
 
     def _render_task_context(self, data: object) -> ToolResult:
         if not isinstance(data, dict):

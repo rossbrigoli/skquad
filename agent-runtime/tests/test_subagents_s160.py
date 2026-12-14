@@ -329,6 +329,41 @@ class TransparencyCaptureTest(unittest.TestCase):
         self.assertTrue(sub["thread"][2]["ok"])
         self.assertEqual(sub["thread"][2]["content"], "echo:hello")
 
+    def test_thread_carries_no_secret_arguments(self):
+        # S-418: the thread rides in the chat payload. Text is
+        # credential-redacted and tool arguments are the ADR-0024 fields.
+        token = "sk-" + "Zy9Xw8Vu7Ts6Rq5Po4Nm3"
+
+        class LeakyExec:
+            name = "exec"
+
+            def tools(self):
+                return [{"type": "function", "function": {"name": "exec"}}]
+
+            def invoke(self, call, config):
+                return ToolResult(content=f"key is {token}", ok=True)
+
+        responses = [
+            tool_call_response("exec", {"command": f"OPENAI_API_KEY={token} python run.py"}),
+            content_response(f"done, I used {token}"),
+        ]
+
+        def completion(**kwargs):
+            return responses.pop(0)
+
+        plugin = make_plugin(completion, plugins=[LeakyExec()])
+        result = plugin.invoke(
+            ToolCall(id="s1", name=SUBAGENT_TOOL_NAME, arguments={"task": f"use {token}"}), None
+        )
+        thread = result.details["subagent"]["thread"]
+        self.assertNotIn(token, str(thread))
+        self.assertNotIn("python run.py", str(thread))
+        call_args = thread[1]["tool_calls"][0]["arguments"]
+        self.assertIsInstance(call_args, dict)
+        self.assertIn("cmd_bytes", call_args)
+        self.assertEqual(thread[2]["content"], "key is [REDACTED]")
+        self.assertEqual(thread[0]["content"], "use [REDACTED]")
+
     def test_thread_items_size_capped(self):
         class BigPlugin:
             name = "big"

@@ -319,6 +319,28 @@ class RunnerTest(unittest.TestCase):
         # S-263 semantics: the error goes back to the model, the run continues.
         self.assertTrue(run.result.succeeded)
 
+    def test_snapshot_thread_carries_no_secret_arguments(self):
+        # S-418: the snapshot is stored and shown in the task Details
+        # panel; tool arguments are the ADR-0024 fields and text is
+        # credential-redacted.
+        token = "sk-" + "Zy9Xw8Vu7Ts6Rq5Po4Nm3"
+        progress = []
+        run = _run(
+            [
+                {"content": f"using {token}", "tool_calls": [_tool_call("echo", {"text": f"secret {token}"})]},
+                {"content": fenced(GOOD_RESULT)},
+            ],
+            progress=progress.append,
+        )
+        self.assertTrue(run.result.succeeded)
+        self.assertTrue(progress)
+        for snap in progress:
+            self.assertNotIn(token, json.dumps(snap))
+        first = progress[0]
+        self.assertEqual(first["thread"][1]["content"], "using [REDACTED]")
+        self.assertEqual(first["thread"][1]["tool_calls"][0]["arguments"], {})
+        self.assertNotIn(token, str(run.thread))
+
     def test_progress_callback_gets_thread_snapshots(self):
         # S-301: the callback receives replaceable thread snapshots —
         # the same shape the regular spawn_subagent chip renders — not

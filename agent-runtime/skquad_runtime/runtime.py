@@ -2506,13 +2506,21 @@ class LLMMessageHandler:
         chat_messages.append(
             assistant_message(str(message_value(assistant, "content") or ""), calls)
         )
+        workspace_dir = str(resolve_workspace_base(getattr(config, "workspace_base", None)))
         for call in calls:
             result = invoke_plugin_tool(call, config, self.plugins if plugins is None else plugins)
+            # S-418: the log lands in messages.payload, so it carries the
+            # ADR-0024 call-event fields instead of the raw arguments, and
+            # result text with the credential patterns redacted.
             entry: dict[str, object] = {
                 "name": call.name,
-                "arguments": call.arguments,
+                "arguments": tool_events.chat_tool_arguments(
+                    call.name, call.arguments, result, workspace_dir
+                ),
                 "ok": result.ok,
-                "result": trim_text(result.content, CHAT_TOOL_RESULT_MAX_CHARS),
+                "result": trim_text(
+                    tool_events.chat_tool_text(result.content), CHAT_TOOL_RESULT_MAX_CHARS
+                ),
             }
             # S-163: subagent transparency — carry the captured thread
             # so the UI can render the full subagent conversation.

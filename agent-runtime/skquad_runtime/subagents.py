@@ -24,7 +24,6 @@ Guarantees:
 
 from __future__ import annotations
 
-import json
 import os
 from typing import Callable, Mapping, Sequence
 
@@ -184,6 +183,8 @@ class SubagentPlugin:
             parse_tool_calls,
             wrap_untrusted,
         )
+        from .tool_events import chat_tool_arguments, chat_tool_text
+        from .workspace import resolve_workspace_base
 
         arguments = getattr(call, "arguments", None)
         task_text = str((arguments or {}).get("task") or "").strip()
@@ -193,7 +194,13 @@ class SubagentPlugin:
         # S-163: capture the subagent thread for UI transparency. The
         # thread stores display-friendly entries (no trust wrappers) —
         # the loop's own `messages` remain the authoritative context.
-        thread: list[dict[str, object]] = [{"role": "user", "content": _trim(task_text, SUBAGENT_THREAD_ITEM_MAX_CHARS)}]
+        # S-418: it rides in the chat reply's tool_calls log, so text is
+        # credential-redacted and tool arguments are the ADR-0024
+        # call-event fields, never the raw arguments.
+        workspace_dir = str(resolve_workspace_base(getattr(config, "workspace_base", None)))
+        thread: list[dict[str, object]] = [
+            {"role": "user", "content": _trim(chat_tool_text(task_text), SUBAGENT_THREAD_ITEM_MAX_CHARS)}
+        ]
         steps: list[str] = []
         turns = 0
 
@@ -231,9 +238,10 @@ class SubagentPlugin:
             thread.append(
                 {
                     "role": "assistant",
-                    "content": _trim(content, SUBAGENT_THREAD_ITEM_MAX_CHARS),
+                    "content": _trim(chat_tool_text(content), SUBAGENT_THREAD_ITEM_MAX_CHARS),
                     "tool_calls": [
-                        {"name": c.name, "arguments": _trim_args(c.arguments)} for c in calls
+                        {"name": c.name, "arguments": chat_tool_arguments(c.name, c.arguments, None, workspace_dir)}
+                        for c in calls
                     ],
                 }
             )
@@ -244,7 +252,7 @@ class SubagentPlugin:
                         "role": "tool",
                         "name": child_call.name,
                         "ok": child_result.ok,
-                        "content": _trim(child_result.content, SUBAGENT_THREAD_ITEM_MAX_CHARS),
+                        "content": _trim(chat_tool_text(child_result.content), SUBAGENT_THREAD_ITEM_MAX_CHARS),
                     }
                 )
                 steps.append(child_call.name)
@@ -274,15 +282,6 @@ def _trim(value: str, limit: int) -> str:
     if len(value) <= limit:
         return value
     return value[: limit - 1] + "…"
-
-
-def _trim_args(arguments: object) -> object:
-    """Keep tool arguments display-safe and bounded."""
-    try:
-        rendered = json.dumps(arguments, default=str)
-    except Exception:  # noqa: BLE001
-        rendered = str(arguments)
-    return _trim(rendered, SUBAGENT_THREAD_ITEM_MAX_CHARS)
 
 
 def _cap_thread(thread: list[dict[str, object]]) -> list[dict[str, object]]:
