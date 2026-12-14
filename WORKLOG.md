@@ -3574,5 +3574,5 @@ D
   - `.grype.yaml` (new): empty ignore list and the rule for entries (reason, card, date).
   - `docs/ci-cd.md`: Image scan paragraph.
 - **Commands:** jq summary filters run against a sample Grype report; YAML parse. Grype itself could not run locally, so the PR run is the first real scan.
-- **Result:** pending the first CI run.
+- **Result:** the PR run (49315884565) scanned all 13 images. Fixable Critical/High: browser-service 195, llm-gateway 53, web 35, agent-full 35, embedder 26, embedder-cuda 26, terminal-service 23, operator 22; agent-runtime and api-server have Critical/High findings, none fixable yet; tool-gateway, k8s-mcp and browser-proxy are clean. Triage is on the card; #528 fixes the OS and npm findings in our own images.
 - **Next:** read the first reports, fix what a base-image bump fixes, record the rest in `.grype.yaml`, then a follow-up PR sets `GATE: "true"`.
