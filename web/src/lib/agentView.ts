@@ -4,6 +4,7 @@ import type { AgentBrowser } from "./api";
 import type { AIModel } from "./aimodels";
 import { findModelById, modelLabel } from "./agentLlm";
 import { browserChip } from "./browserState";
+import { modelThinkingLevels, type ThinkingLevel } from "./thinking";
 
 // formatTokensShort: "950", "42.1k", "200k", "1.2M". Whole thousands drop
 // the decimal so a context window reads "200k", not "200.0k".
@@ -62,18 +63,26 @@ export function contextUsage(tokens: number | null, window: number | null | unde
   };
 }
 
-// agentModelInfo: the name and context window of the agent's primary model.
-// The model list the viewer can see (/models/me) may not include the
-// binding (revoked since, or bound by an admin), so the agent payload's own
-// model name is the fallback. A raw model id is never shown.
+// agentModelInfo: the name, context window and thinking capability of
+// the agent's primary model. The model list the viewer can see
+// (/models/me) may not include the binding (revoked since, or bound by an
+// admin), so the agent payload's own model name is the fallback. A raw
+// model id is never shown. thinkingLevels (S-438) is the bound model's
+// accepted reasoning_effort set — empty means the UI must hide every
+// thinking control for this agent.
 export function agentModelInfo(
   models: readonly AIModel[] | null | undefined,
   agent: { ai_model_id?: string; model?: string } | undefined,
-): { label: string; contextWindow: number | null } {
+): { label: string; contextWindow: number | null; thinkingLevels: ThinkingLevel[] } {
   const model = findModelById([...(models ?? [])], agent?.ai_model_id);
-  if (model) return { label: modelLabel(model), contextWindow: model.context_window > 0 ? model.context_window : null };
-  if (agent?.model) return { label: agent.model, contextWindow: null };
-  return { label: agent?.ai_model_id ? "Model unavailable" : "No model set", contextWindow: null };
+  if (model)
+    return {
+      label: modelLabel(model),
+      contextWindow: model.context_window > 0 ? model.context_window : null,
+      thinkingLevels: modelThinkingLevels(model),
+    };
+  if (agent?.model) return { label: agent.model, contextWindow: null, thinkingLevels: [] };
+  return { label: agent?.ai_model_id ? "Model unavailable" : "No model set", contextWindow: null, thinkingLevels: [] };
 }
 
 // browserIndicator: the header's Browser pill. null hides it (no browser,

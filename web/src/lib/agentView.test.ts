@@ -35,17 +35,17 @@ describe("contextUsage", () => {
 
 describe("agentModelInfo", () => {
   const models = [
-    { id: "m1", display_name: "Claude Opus 5.5", model_name: "claude-opus-5-5", context_window: 200000 },
+    { id: "m1", display_name: "Claude Opus 5.5", model_name: "claude-opus-5-5", context_window: 200000, thinking_levels: ["low", "medium", "high"] },
     { id: "m2", display_name: "", model_name: "tiny", context_window: 0 },
   ] as unknown as AIModel[];
 
   it("uses the visible model's name and window", () => {
-    expect(agentModelInfo(models, { ai_model_id: "m1" })).toEqual({ label: "Claude Opus 5.5", contextWindow: 200000 });
-    expect(agentModelInfo(models, { ai_model_id: "m2" })).toEqual({ label: "tiny", contextWindow: null });
+    expect(agentModelInfo(models, { ai_model_id: "m1" })).toEqual({ label: "Claude Opus 5.5", contextWindow: 200000, thinkingLevels: ["low", "medium", "high"] });
+    expect(agentModelInfo(models, { ai_model_id: "m2" })).toEqual({ label: "tiny", contextWindow: null, thinkingLevels: [] });
   });
 
   it("falls back to the agent's model name, then to plain words, never the id", () => {
-    expect(agentModelInfo(models, { ai_model_id: "gone", model: "GPT-6.1" })).toEqual({ label: "GPT-6.1", contextWindow: null });
+    expect(agentModelInfo(models, { ai_model_id: "gone", model: "GPT-6.1" })).toEqual({ label: "GPT-6.1", contextWindow: null, thinkingLevels: [] });
     expect(agentModelInfo(null, { ai_model_id: "gone" }).label).toBe("Model unavailable");
     expect(agentModelInfo(models, {}).label).toBe("No model set");
     expect(agentModelInfo(models, undefined).label).toBe("No model set");

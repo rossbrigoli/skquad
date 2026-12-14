@@ -836,6 +836,14 @@ class BootstrapConfig:
     # CR's spec.thinkingLevel; mapped onto the LLM request's
     # reasoning_effort parameter by ``reasoning_effort_for``.
     thinking_level: str = ""
+    # S-438: the bound model's accepted reasoning_effort values
+    # (SKQUAD_MODEL_THINKING_LEVELS, comma-joined, operator-injected from
+    # the Agent CR's spec.modelThinkingLevels). None = env absent (older
+    # operator: legacy unguarded behavior); empty tuple = the model has no
+    # thinking knob, so reasoning_effort must never be sent for it —
+    # LiteLLM rejects the whole request otherwise (Albert incident,
+    # 2026-12-14: gpt-4.1-mini + reasoning_effort → UnsupportedParamsError).
+    model_thinking_levels: tuple[str, ...] | None = None
     # TG-4d (S-264): tool-gateway base URL for the synthetic rest_call
     # tool (SKQUAD_TOOL_GATEWAY_URL, operator-injected). Empty is legal:
     # the synthetic tool registration then stays fail-closed (absent).
@@ -1133,13 +1141,44 @@ class RuntimePlugin(Protocol):
 # S-178: the accepted thinking levels. Anything else (empty, typo)
 # resolves to None so the request simply omits reasoning_effort and the
 # provider default applies — a bad knob value must never break a turn.
-VALID_THINKING_LEVELS = ("low", "medium", "high")
+VALID_THINKING_LEVELS = ("minimal", "low", "medium", "high")
+
+
+def model_thinking_levels_from_env(env: Mapping[str, str]) -> tuple[str, ...] | None:
+    """Parse SKQUAD_MODEL_THINKING_LEVELS (S-438).
+
+    Absent env → None (operator predates the capability chain: keep the
+    legacy unguarded path). Present-but-empty → () meaning the bound
+    model supports no thinking knob at all.
+    """
+    if "SKQUAD_MODEL_THINKING_LEVELS" not in env:
+        return None
+    raw = env.get("SKQUAD_MODEL_THINKING_LEVELS", "")
+    return tuple(v.strip().lower() for v in raw.split(",") if v.strip())
 
 
 def reasoning_effort_for(level: str) -> str | None:
     """Map a thinking level to the OpenAI-style reasoning_effort value."""
     normalized = (level or "").strip().lower()
     return normalized if normalized in VALID_THINKING_LEVELS else None
+
+
+def request_reasoning_effort(config: "BootstrapConfig") -> str | None:
+    """Resolve the reasoning_effort to send for a request, if any (S-438).
+
+    The agent's thinking level only reaches the wire when the BOUND MODEL
+    declares it: a level outside the model's accepted set (or any level on
+    a model with an empty set) is dropped so LiteLLM never sees
+    reasoning_effort on a non-reasoning model. ``model_thinking_levels``
+    None (env absent, older operator) keeps the legacy behavior.
+    """
+    effort = reasoning_effort_for(config.thinking_level)
+    if not effort:
+        return None
+    allowed = config.model_thinking_levels
+    if allowed is not None and effort not in allowed:
+        return None
+    return effort
 
 
 def load_bootstrap_config(environ: Mapping[str, str] | None = None) -> BootstrapConfig:
@@ -1153,6 +1192,7 @@ def load_bootstrap_config(environ: Mapping[str, str] | None = None) -> Bootstrap
         ai_model_id=env.get("SKQUAD_AI_MODEL_ID", ""),
         fallback_model_id=env.get("SKQUAD_FALLBACK_MODEL_ID", ""),
         thinking_level=env.get("SKQUAD_THINKING_LEVEL", ""),
+        model_thinking_levels=model_thinking_levels_from_env(env),
         idle_timeout=env.get("SKQUAD_IDLE_TIMEOUT", ""),
         credentials_dir=credentials_dir,
         agent_credential_path=Path(
@@ -2071,8 +2111,9 @@ class LLMMessageHandler:
         }
         # S-178: the agent's thinking level rides every chat LLM request
         # as reasoning_effort; unset/unknown levels omit it (provider
-        # default) rather than failing the turn.
-        effort = reasoning_effort_for(config.thinking_level)
+        # default) rather than failing the turn. S-438: so do levels the
+        # bound model does not declare — sending them fails the request.
+        effort = request_reasoning_effort(config)
         if effort:
             completion_kwargs["reasoning_effort"] = effort
         return completion_kwargs
@@ -3337,8 +3378,9 @@ class LiteLLMTaskHandler:
         }
         if tools:
             completion_kwargs["tools"] = tools
-        # S-178: same thinking-level passthrough as the chat path.
-        effort = reasoning_effort_for(config.thinking_level)
+        # S-178: same thinking-level passthrough as the chat path,
+        # gated on the bound model's capabilities (S-438).
+        effort = request_reasoning_effort(config)
         if effort:
             completion_kwargs["reasoning_effort"] = effort
         return completion_kwargs
