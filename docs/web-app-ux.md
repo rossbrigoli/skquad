@@ -358,8 +358,8 @@ platform-admin surfaces as tabs:
     models in the gateway at once (S-430). A notice says how many models
     now use the new settings, and names any that still use the old ones
     or are not set up, pointing to "Reconcile gateway models" under
-    Platform. A model the gateway has twice under the same name is
-    named as not changed.
+    Platform. A model that another provider also serves under the same
+    name is named as not changed.
   - **Models card:** one sub-header and table per provider (orphans under
     "Unassigned"): model, context window bar, "Price per 1M · in / out",
     supports ("Tools · Vision" or "Text only"), and "Used by" (agent names,

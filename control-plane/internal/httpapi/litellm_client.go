@@ -309,13 +309,9 @@ type GatewayModelSpec struct {
 }
 
 // GatewayModelDeployment is one entry of the gateway's /model/info list.
-// LitellmModel and APIBase come from its litellm_params and tell
-// same-name deployments apart (pickGatewayDeployment).
 type GatewayModelDeployment struct {
 	ModelName    string
 	DeploymentID string
-	LitellmModel string
-	APIBase      string
 }
 
 // modelParamsBody builds litellm_params. On update the key is always
@@ -490,11 +486,7 @@ func (c *liteLLMGatewayClient) ListModelDeployments(ctx context.Context) ([]Gate
 	}
 	var out struct {
 		Data []struct {
-			ModelName     string `json:"model_name"`
-			LitellmParams struct {
-				Model   string `json:"model"`
-				APIBase string `json:"api_base"`
-			} `json:"litellm_params"`
+			ModelName string `json:"model_name"`
 			ModelInfo struct {
 				ID string `json:"id"`
 			} `json:"model_info"`
@@ -505,12 +497,7 @@ func (c *liteLLMGatewayClient) ListModelDeployments(ctx context.Context) ([]Gate
 	}
 	deployments := make([]GatewayModelDeployment, 0, len(out.Data))
 	for _, d := range out.Data {
-		deployments = append(deployments, GatewayModelDeployment{
-			ModelName:    d.ModelName,
-			DeploymentID: d.ModelInfo.ID,
-			LitellmModel: d.LitellmParams.Model,
-			APIBase:      d.LitellmParams.APIBase,
-		})
+		deployments = append(deployments, GatewayModelDeployment{ModelName: d.ModelName, DeploymentID: d.ModelInfo.ID})
 	}
 	return deployments, nil
 }

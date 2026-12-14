@@ -53,9 +53,9 @@ func updatedDeploymentID(t *testing.T, body map[string]any) string {
 // values gets.
 func fpFor(t *testing.T, kind, baseURL, key, model string) string {
 	t.Helper()
-	id, ok := providerDeploymentIdentity(&domain.AIProvider{Kind: kind, BaseURL: baseURL}, model)
+	prefix, ok := litellmModelPrefix(kind)
 	require.True(t, ok)
-	return gatewayDeploymentFingerprint(id.LitellmModel, id.APIBase, key)
+	return gatewayDeploymentFingerprint(prefix+"/"+model, normalizeProviderAPIBase(prefix, baseURL), key)
 }
 
 // keyedFP is fpFor for a createKeyedProvider provider.
@@ -350,100 +350,105 @@ func TestProviderSyncReportsMissingDeployment(t *testing.T) {
 	require.Empty(t, modelUpdatesFor(gw))
 }
 
-// Two providers can each serve an active model with the same name. A
-// rotation of one provider's key must rewrite its own deployment, found
-// by its LiteLLM model and base URL, never the other provider's.
-func TestProviderSyncPicksItsOwnSameNameDeployment(t *testing.T) {
+// Two providers can each serve an active model with the same name, and
+// nothing in /model/info says which provider wrote a deployment. The
+// sync and reconcile leave such deployments alone rather than risk
+// giving one provider's key to the other (S-437 tracks the id).
+func TestProviderSyncLeavesSharedNameDeploymentsAlone(t *testing.T) {
 	t.Parallel()
-	gw := &recordingGateway{}
-	handler, _, _ := newGWRegHarness(t, gw)
-	a := createKeyedProvider(t, handler, "s430-dup-a")
-	b := createKeyedProvider(t, handler, "s430-dup-b")
-	createTestAIModel(t, handler, a.ID, "s430-dup")
-	depA := liveDeploymentID(gw, "s430-dup")
-	paramsA := gw.paramsOfDeployment(depA)
-	createTestAIModel(t, handler, b.ID, "s430-dup")
-	depB := liveDeploymentID(gw, "s430-dup")
-	require.NotEqual(t, depA, depB)
-	// The fake keeps one id per name; list A's deployment beside B's.
-	setGateway(gw, func(g *recordingGateway) {
-		g.modelShadow = append(g.modelShadow, shadowDeployment{Name: "s430-dup", ID: depA, Params: paramsA})
-	})
+	for _, ownListed := range []bool{true, false} {
+		gw := &recordingGateway{}
+		handler, store, reloader := newGWRegHarness(t, gw)
+		a := createKeyedProvider(t, handler, "s430-dup-a")
+		b := createKeyedProvider(t, handler, "s430-dup-b")
+		ma := createTestAIModel(t, handler, a.ID, "s430-dup")
+		depA := liveDeploymentID(gw, "s430-dup")
+		paramsA := gw.paramsOfDeployment(depA)
+		createTestAIModel(t, handler, b.ID, "s430-dup")
+		depB := liveDeploymentID(gw, "s430-dup")
+		require.NotEqual(t, depA, depB)
+		if ownListed {
+			// The fake keeps one id per name; list A's deployment beside B's.
+			setGateway(gw, func(g *recordingGateway) {
+				g.modelShadow = append(g.modelShadow, shadowDeployment{Name: "s430-dup", ID: depA, Params: paramsA})
+			})
+		}
+		before := reloader.count()
 
-	resp := patchProvider(t, handler, a.ID, map[string]any{"api_key": "sk-rotated-a"})
+		resp := patchProvider(t, handler, a.ID, map[string]any{"api_key": "sk-rotated-a"})
 
-	require.NotNil(t, resp.GatewayModels)
-	require.Equal(t, []string{"s430-dup"}, resp.GatewayModels.Updated)
-	updates := modelUpdatesFor(gw)
-	require.Len(t, updates, 1)
-	require.Equal(t, depA, updatedDeploymentID(t, updates[0]), "A's own deployment")
-	require.Equal(t, "sk-rotated-a", gw.paramsOfDeployment(depA)["api_key"])
-	require.Equal(t, "sk-fake-provider-key", gw.paramsOfDeployment(depB)["api_key"], "B's deployment keeps B's key")
-	require.Equal(t, "http://s430-dup-b.invalid/v1", gw.paramsOfDeployment(depB)["api_base"])
+		require.NotNil(t, resp.GatewayModels)
+		require.Len(t, resp.GatewayModels.Ambiguous, 1, "own deployment listed: %v", ownListed)
+		require.Contains(t, resp.GatewayModels.Ambiguous[0].Error, "another active model is also named")
+		require.Empty(t, resp.GatewayModels.Updated)
+		require.Empty(t, modelUpdatesFor(gw), "no deployment is rewritten")
+		require.Equal(t, before, reloader.count())
+		require.Equal(t, "sk-fake-provider-key", gw.paramsOfDeployment(depB)["api_key"], "B's deployment keeps B's key")
+		require.Equal(t, keyedFP(t, "s430-dup-a", "sk-fake-provider-key", "s430-dup"), modelFP(t, store, ma.ID))
+
+		report := reconcileModels(t, handler)
+		require.Len(t, report.Failed, 1, "reconcile does not guess either")
+		require.Contains(t, report.Failed[0].Error, "another active model is also named")
+		require.Contains(t, report.AlreadyPresent, "s430-dup", "B's model is in sync")
+		require.Empty(t, report.Rekeyed)
+		require.Empty(t, modelUpdatesFor(gw))
+	}
 }
 
-// When same-name deployments cannot be told apart, nothing is rewritten:
-// a guess could put this provider's key into another deployment.
-func TestProviderSyncLeavesAmbiguousDeploymentsAlone(t *testing.T) {
+// With one active model of a name, every deployment with that name
+// serves its traffic, including one a deleted or deprecated model left
+// behind, so a rotation rewrites all of them.
+func TestProviderSyncRewritesLeftoverSameNameDeployments(t *testing.T) {
 	t.Parallel()
 	gw := &recordingGateway{}
 	handler, store, reloader := newGWRegHarness(t, gw)
-	provider := createKeyedProvider(t, handler, "s430-amb")
-	m := createTestAIModel(t, handler, provider.ID, "s430-amb-a")
-	dep := liveDeploymentID(gw, "s430-amb-a")
+	provider := createKeyedProvider(t, handler, "s430-left")
+	m := createTestAIModel(t, handler, provider.ID, "s430-left-a")
+	dep := liveDeploymentID(gw, "s430-left-a")
 	setGateway(gw, func(g *recordingGateway) {
-		g.modelShadow = append(g.modelShadow, shadowDeployment{Name: "s430-amb-a", ID: "dep-leftover", Params: g.modelParams[dep]})
+		g.modelShadow = append(g.modelShadow, shadowDeployment{Name: "s430-left-a", ID: "dep-leftover", Params: map[string]any{
+			"model": "openai/s430-left-a", "api_base": "http://s430-gone.invalid/v1", "api_key": "sk-old-leftover",
+		}})
 	})
 	before := reloader.count()
 
 	resp := patchProvider(t, handler, provider.ID, map[string]any{"api_key": "sk-rotated-key"})
 
 	require.NotNil(t, resp.GatewayModels)
-	require.Empty(t, resp.GatewayModels.Failed)
-	require.Len(t, resp.GatewayModels.Ambiguous, 1)
-	require.Contains(t, resp.GatewayModels.Ambiguous[0].Error, "2 deployment(s)")
-	require.Empty(t, modelUpdatesFor(gw))
-	require.Equal(t, before, reloader.count())
-	require.Equal(t, keyedFP(t, "s430-amb", "sk-fake-provider-key", "s430-amb-a"), modelFP(t, store, m.ID))
-
-	report := reconcileModels(t, handler)
-	require.Len(t, report.Failed, 1, "reconcile does not guess either")
-	require.Empty(t, report.Rekeyed)
-	require.Empty(t, report.Registered, "a name with deployments is never registered again")
+	require.Equal(t, []string{"s430-left-a"}, resp.GatewayModels.Updated)
+	require.Len(t, modelUpdatesFor(gw), 2)
+	for _, id := range []string{dep, "dep-leftover"} {
+		params := gw.paramsOfDeployment(id)
+		require.Equal(t, "sk-rotated-key", params["api_key"], id)
+		require.Equal(t, "http://s430-left.invalid/v1", params["api_base"], id)
+	}
+	require.Equal(t, before+1, reloader.count())
+	require.Equal(t, keyedFP(t, "s430-left", "sk-rotated-key", "s430-left-a"), modelFP(t, store, m.ID))
+	require.Empty(t, reconcileModels(t, handler).Rekeyed)
 }
 
-func TestPickGatewayDeployment(t *testing.T) {
+// One of two same-name deployments refuses: the model is reported, its
+// fingerprint stays (reconcile retries), and the gateway still reloads
+// because the other deployment was rewritten.
+func TestProviderSyncPartialRewriteReloads(t *testing.T) {
 	t.Parallel()
-	own := gatewayDeploymentIdentity{LitellmModel: "openai/m", APIBase: "http://a.invalid/v1"}
-	prev := gatewayDeploymentIdentity{LitellmModel: "openai/m", APIBase: "http://old.invalid/v1"}
-	depA := GatewayModelDeployment{ModelName: "m", DeploymentID: "a", LitellmModel: "openai/m", APIBase: "http://a.invalid/v1/"}
-	depOld := GatewayModelDeployment{ModelName: "m", DeploymentID: "old", LitellmModel: "openai/m", APIBase: "http://old.invalid/v1"}
-	depB := GatewayModelDeployment{ModelName: "m", DeploymentID: "b", LitellmModel: "azure/m", APIBase: "http://b.invalid"}
-	bare := GatewayModelDeployment{ModelName: "m", DeploymentID: "bare"}
+	gw := &recordingGateway{}
+	handler, store, reloader := newGWRegHarness(t, gw)
+	provider := createKeyedProvider(t, handler, "s430-part")
+	m := createTestAIModel(t, handler, provider.ID, "s430-part-a")
+	// /model/info lists the live deployment first, so it is rewritten
+	// before the second one refuses.
+	setGateway(gw, func(g *recordingGateway) {
+		g.modelShadow = append(g.modelShadow, shadowDeployment{Name: "s430-part-a", ID: "dep-refuses"})
+		g.rejectUpdateIDs = map[string]bool{"dep-refuses": true}
+	})
+	before := reloader.count()
 
-	_, found, amb := pickGatewayDeployment(nil, false, own)
-	require.False(t, found)
-	require.Empty(t, amb, "no deployment is missing, not ambiguous")
+	resp := patchProvider(t, handler, provider.ID, map[string]any{"api_key": "sk-rotated-key"})
 
-	d, found, _ := pickGatewayDeployment([]GatewayModelDeployment{depB}, false, own)
-	require.True(t, found, "a lone deployment is the model's own")
-	require.Equal(t, "b", d.DeploymentID)
-
-	_, found, amb = pickGatewayDeployment([]GatewayModelDeployment{depB}, true, own)
-	require.False(t, found, "with a same-name model elsewhere, a lone deployment must match")
-	require.NotEmpty(t, amb)
-
-	d, _, amb = pickGatewayDeployment([]GatewayModelDeployment{depA, depB}, true, own)
-	require.Empty(t, amb)
-	require.Equal(t, "a", d.DeploymentID, "trailing slash ignored")
-
-	d, _, amb = pickGatewayDeployment([]GatewayModelDeployment{depOld, depB}, false, own, prev)
-	require.Empty(t, amb)
-	require.Equal(t, "old", d.DeploymentID, "the previous base URL picks a deployment not yet moved")
-
-	_, _, amb = pickGatewayDeployment([]GatewayModelDeployment{depA, depOld}, false, own, prev)
-	require.NotEmpty(t, amb, "two matches")
-
-	_, _, amb = pickGatewayDeployment([]GatewayModelDeployment{bare, depB}, false, own)
-	require.NotEmpty(t, amb, "no litellm_params: never a match")
+	require.NotNil(t, resp.GatewayModels)
+	require.Len(t, resp.GatewayModels.Failed, 1)
+	require.Contains(t, resp.GatewayModels.Failed[0].Error, "one of 2 with this name")
+	require.Equal(t, before+1, reloader.count(), "a deployment was rewritten, so the gateway reloads")
+	require.Equal(t, keyedFP(t, "s430-part", "sk-fake-provider-key", "s430-part-a"), modelFP(t, store, m.ID), "not stamped, reconcile retries")
 }

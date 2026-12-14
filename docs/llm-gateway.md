@@ -166,25 +166,31 @@ name), the base URL and the API key (never the key itself). Comparing
 it with the provider's current values shows a key rotation, a base URL
 change or a kind change that has not reached the deployment. Before
 S-430 it covered the key only, so the first model reconcile after the
-upgrade rewrites every deployment once (one gateway restart); that also
-repairs any base URL change made before S-430, which never reached the
+upgrade rewrites every deployment once (one gateway restart; names
+shared by two active models excepted, see below); that also repairs
+any base URL change made before S-430, which never reached the
 gateway.
 
-**Same-name deployments**: model names are unique per provider only,
-and deprecating a model leaves its deployment in the gateway, so one
-name can have several deployments. When it does (or when another
-active model shares the name), the deployment is the one whose
-`litellm_params` model and base URL match the model's provider. If
-none or several match, nothing is rewritten and the model is reported;
-the extra deployment has to be removed first.
+**Same-name deployments**: LiteLLM routes a `model_name` to every
+deployment with that name. Model names are unique per provider only,
+and deleting or deprecating a model leaves its deployment in the
+gateway, so one name can have several deployments. With one ACTIVE
+model of that name, a rewrite (provider update or reconcile) updates
+every deployment with the name, which also replaces the key and
+endpoint of a leftover. With two ACTIVE models of the same name (on
+different providers), `/model/info` does not say which provider wrote
+which deployment (the key is redacted and unknown `model_info` fields
+are dropped), so nothing is rewritten and the model is reported
+(`ambiguous` in the provider update, `failed` in reconcile). S-437
+tracks the deployment id per model to fix this.
 
 **Provider update (`PATCH /registry/ai-providers/{id}`, S-430)**: a
 change to what the deployments carry (setting or clearing the API key,
 the base URL or the kind) is pushed to the gateway right after the
 provider is saved. Every ACTIVE model of the provider whose fingerprint
 differs is rewritten with `/model/update` and re-stamped, then the
-gateway reloads once (§4b). A cleared key is sent as an empty
-`api_key`, because `/model/update` merges `litellm_params` and an
+gateway reloads once (§4b) if any deployment was written. A cleared
+key is sent as an empty `api_key`, because `/model/update` merges `litellm_params` and an
 absent field keeps the stored key. Best effort: the provider is
 already saved, so a gateway failure does not fail the request. The
 response carries `gateway_models`: `{"updated", "unchanged",
@@ -194,7 +200,7 @@ not be read). It is absent when the gateway is not configured or
 nothing gateway-relevant changed. The Settings page shows it after the
 save, and every run is audited as `gateway.models.provider_sync`. A
 failed rewrite leaves the old fingerprint, so the model reconcile below
-repairs it. Renaming a provider never touches the gateway.
+repairs it (a shared name excepted). Renaming a provider never touches the gateway.
 
 **Dev mode**: when the gateway is not configured (no
 `SKQUAD_LITELLM_ADMIN_URL`/master key), provisioning is skipped with a
@@ -207,8 +213,9 @@ admin)**: compares every ACTIVE `ai_models` row against the gateway's
 A registered model whose stored deployment fingerprint
 (`ai_models.gateway_key_fingerprint`, see above) differs from its
 provider's current key, base URL and kind is rewritten in place and
-re-stamped (`rekeyed`). A deployment that cannot be told apart from a
-same-name one is reported in `failed`, not guessed.
+re-stamped (`rekeyed`), every deployment with its name included; a
+name shared by two active models is reported in `failed`, not
+guessed (see above).
 Gateway deployments with no active registry entry are reported as
 `extras` **without being deleted** (deletion cascade is a follow-up).
 Returns `{"registered": [...], "already_present": [...], "rekeyed":

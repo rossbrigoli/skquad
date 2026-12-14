@@ -430,14 +430,16 @@ export function formatProviderGatewaySync(body: unknown): string {
     parts.push(`${updated.length} model(s) now use the new provider settings.`);
   }
   if (failed.length > 0) {
-    parts.push(`WARNING: ${failed.length} model(s) still use the old settings (${failed.join(", ")}); ${RECONCILE_HINT}.`);
+    parts.push(
+      `WARNING: the gateway update did not complete for ${failed.length} model(s) (${failed.join(", ")}); ${RECONCILE_HINT}.`,
+    );
   }
   if (missing.length > 0) {
     parts.push(`${missing.length} model(s) are not set up in the gateway (${missing.join(", ")}); ${RECONCILE_HINT}.`);
   }
   if (ambiguous.length > 0) {
     parts.push(
-      `WARNING: ${ambiguous.length} model(s) were not changed because the gateway has more than one model with that name (${ambiguous.join(", ")}).`,
+      `WARNING: ${ambiguous.length} model(s) were not changed because another provider has an active model with the same name (${ambiguous.join(", ")}).`,
     );
   }
   return parts.length > 0 ? `Provider saved. ${parts.join(" ")}` : "";

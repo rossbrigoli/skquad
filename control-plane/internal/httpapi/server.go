@@ -1701,7 +1701,7 @@ func (s *Server) updateAIProvider(w http.ResponseWriter, r *http.Request) {
 	// S-430: push a new key, base URL or kind to the provider's gateway
 	// deployments now, instead of waiting for a manual model reconcile.
 	if providerTouchesGateway(before, updated, &req) {
-		if sync := s.syncProviderGatewayModels(r, before, updated); sync != nil {
+		if sync := s.syncProviderGatewayModels(r, updated); sync != nil {
 			body["gateway_models"] = sync
 		}
 	}

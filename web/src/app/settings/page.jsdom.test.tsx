@@ -486,7 +486,7 @@ describe("ProviderModal (register + edit + connection test)", () => {
     const dialog = await screen.findByRole("dialog", { name: /Edit provider/ });
     await user.type(within(dialog).getByLabelText(/API key/), "sk-new");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
-    expect(await screen.findByText(/still use the old settings \(gpt-b\)/)).toBeInTheDocument();
+    expect(await screen.findByText(/did not complete for 1 model\(s\) \(gpt-b\)/)).toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: /Edit provider/ })).not.toBeInTheDocument();
   });
 

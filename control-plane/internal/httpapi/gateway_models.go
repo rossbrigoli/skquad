@@ -336,25 +336,25 @@ func (s *Server) reconcileGatewayModels(w http.ResponseWriter, r *http.Request) 
 // against the one last persisted on the registry row. A mismatch, or a
 // never-stamped row, means the deployment serves a stale credential or
 // endpoint the Test button (provider-direct) cannot see: rewrite it in
-// place and re-stamp. A deployment that cannot be told apart from a
-// same-name one is reported, not guessed (pickGatewayDeployment).
-// Appends the outcome to the report; never aborts the pass.
+// place (every deployment with the model's name) and re-stamp. With two
+// ACTIVE models of the same name nothing is rewritten and the model is
+// reported (sharedGatewayNameError). Appends the outcome to the report;
+// never aborts the pass.
 func (s *Server) reconcileRegisteredGatewayModel(r *http.Request, model *domain.AIModel, deps []GatewayModelDeployment, sharedName bool, report *gatewayModelReconcileReport) {
 	spec, err := s.buildGatewayModelSpec(r.Context(), s.providerForAIModel(r, model), model.ModelName, model.SupportsVision)
 	if err != nil {
 		report.Failed = append(report.Failed, gatewayModelFailure{Model: model.ModelName, Error: err.Error()})
 		return
 	}
-	dep, _, ambiguous := pickGatewayDeployment(deps, sharedName, specIdentity(spec))
-	if ambiguous != "" {
-		report.Failed = append(report.Failed, gatewayModelFailure{Model: model.ModelName, Error: ambiguous})
-		return
-	}
 	if model.GatewayKeyFingerprint == spec.Fingerprint {
 		report.AlreadyPresent = append(report.AlreadyPresent, model.ModelName)
 		return
 	}
-	if err := s.gwModels.UpdateModelDeployment(r.Context(), dep.DeploymentID, spec); err != nil {
+	if sharedName {
+		report.Failed = append(report.Failed, gatewayModelFailure{Model: model.ModelName, Error: sharedGatewayNameError(model.ModelName)})
+		return
+	}
+	if _, err := s.updateGatewayDeployments(r.Context(), deps, spec); err != nil {
 		report.Failed = append(report.Failed, gatewayModelFailure{Model: model.ModelName, Error: err.Error()})
 		return
 	}

@@ -507,7 +507,7 @@ describe("formatProviderGatewaySync (S-430)", () => {
       gateway_models: { updated: ["a"], missing: ["c"], failed: [{ model: "b", error: "boom" }] },
     });
     expect(msg).toContain("1 model(s) now use");
-    expect(msg).toContain("WARNING: 1 model(s) still use the old settings (b)");
+    expect(msg).toContain("WARNING: the gateway update did not complete for 1 model(s) (b)");
     expect(msg).toContain("not set up in the gateway (c)");
     expect(msg).toContain("Reconcile gateway models");
     expect(msg).not.toContain("boom");
@@ -524,7 +524,7 @@ describe("formatProviderGatewaySync (S-430)", () => {
 
   it("names ambiguous models without promising a reconcile fix", () => {
     const msg = formatProviderGatewaySync({ gateway_models: { ambiguous: [{ model: "gpt-x", error: "2 deployments" }] } });
-    expect(msg).toContain("more than one model with that name (gpt-x)");
+    expect(msg).toContain("another provider has an active model with the same name (gpt-x)");
     expect(msg).not.toContain("Reconcile");
   });
 
