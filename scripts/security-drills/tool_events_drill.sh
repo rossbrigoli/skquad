@@ -43,12 +43,6 @@ OUTAGE_SECONDS="${OUTAGE_SECONDS:-30}"
 PG_IMAGE="${PG_IMAGE:-pgvector/pgvector:pg16}"
 KEEP_WORKDIR="${KEEP_WORKDIR:-0}"
 
-if [[ -n "${DRILL_WORKDIR:-}" ]]; then
-  WORKDIR="$DRILL_WORKDIR"; mkdir -p "$WORKDIR"
-else
-  WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/skquad-tool-events-drill.XXXXXX")"
-fi
-chmod 700 "$WORKDIR"
 export RESULTS_FILE="${RESULTS_FILE:-${TMPDIR:-/tmp}/tool_events_drill-results-$(date +%Y%m%d%H%M%S).json}"
 
 # shellcheck source=lib.sh
@@ -62,38 +56,51 @@ for c in go python3 jq curl openssl "$CONTAINER"; do require "$c"; done
 [[ -f "$SRC/agent-runtime/skquad_runtime/tool_events.py" && -f "$SRC/control-plane/internal/domain/tool_events.go" ]] || {
   err "SRC=$SRC lacks ADR-0024 PR 1+2 (control-plane tool events and agent-runtime tool_events.py)"; exit 2; }
 
-has() { [[ " $SCENARIOS " == *" $1 "* ]]; }
-free_port() { python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'; }
+# The work dir is deleted at exit, so only accept a new or empty one.
+if [[ -n "${DRILL_WORKDIR:-}" ]]; then
+  if [[ -e "$DRILL_WORKDIR" && -n "$(ls -A "$DRILL_WORKDIR" 2>/dev/null)" ]]; then
+    err "DRILL_WORKDIR=$DRILL_WORKDIR is not empty; it would be deleted at exit"; exit 2
+  fi
+  WORKDIR="$DRILL_WORKDIR"; mkdir -p "$WORKDIR" || exit 2
+else
+  WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/skquad-tool-events-drill.XXXXXX")" || exit 2
+fi
+chmod 700 "$WORKDIR"
 
-PG_NAME="skquad-drill-pg-${DRILL_TS}"
-PG_PORT="$(free_port)"; CP_PORT="$(free_port)"; CP_INT_PORT="$(free_port)"; CP_MET_PORT="$(free_port)"
-STUB_PORT="$(free_port)"; RT_PORT="$(free_port)"
-CP="http://127.0.0.1:${CP_PORT}"
-API="$CP/api/v1"
-STUB_DIR="$WORKDIR/stub"; mkdir -p "$STUB_DIR/tasks" "$STUB_DIR/gates" "$WORKDIR/ws" "$WORKDIR/creds"
-MARKER="drillmark$(openssl rand -hex 6)"
-CP_PID=""; RT_PID=""; STUB_PID=""
-
+CP_PID=""; RT_PID=""; STUB_PID=""; PG_ID=""
 cleanup() {
   local rc=$?
+  trap '' INT TERM # a second Ctrl-C must not cut the cleanup short
   for p in "$RT_PID" "$STUB_PID" "$CP_PID"; do [[ -n "$p" ]] && kill "$p" 2>/dev/null; done
   sleep 1
   for p in "$RT_PID" "$STUB_PID" "$CP_PID"; do [[ -n "$p" ]] && kill -9 "$p" 2>/dev/null; done
-  "$CONTAINER" rm -f "$PG_NAME" >/dev/null 2>&1
+  [[ -n "$PG_ID" ]] && "$CONTAINER" rm -f "$PG_ID" >/dev/null 2>&1
   if [[ "$KEEP_WORKDIR" == "1" ]]; then log "work dir kept: $WORKDIR"; else rm -rf "$WORKDIR"; fi
   exit "$rc"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
+has() { [[ " $SCENARIOS " == *" $1 "* ]]; }
+free_port() { python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'; }
+
+PG_NAME="skquad-drill-pg-${DRILL_TS}-$(openssl rand -hex 4)"
+PG_PORT="$(free_port)"; CP_PORT="$(free_port)"; CP_INT_PORT="$(free_port)"; CP_MET_PORT="$(free_port)"
+STUB_PORT="$(free_port)"; RT_PORT="$(free_port)"
+CP="http://127.0.0.1:${CP_PORT}"
+API="$CP/api/v1"
+STUB_DIR="$WORKDIR/stub"; mkdir -p "$STUB_DIR/tasks" "$STUB_DIR/gates" "$WORKDIR/ws" "$WORKDIR/creds"
+MARKER="drillmark$(openssl rand -hex 6)"
+
 fail_setup() { err "$*"; exit 2; }
 
 # --- Postgres ---------------------------------------------------------------
 PG_PASSWORD="$(openssl rand -hex 16)"
 log "starting $PG_IMAGE as $PG_NAME on 127.0.0.1:$PG_PORT"
-"$CONTAINER" run -d --name "$PG_NAME" -e POSTGRES_DB=skquad -e POSTGRES_USER=skquad \
-  -e POSTGRES_PASSWORD="$PG_PASSWORD" -p "127.0.0.1:${PG_PORT}:5432" "$PG_IMAGE" >/dev/null \
-  || fail_setup "could not start $PG_IMAGE"
+# The password goes through the environment, not the command line (ps).
+PG_ID=$(POSTGRES_PASSWORD="$PG_PASSWORD" "$CONTAINER" run -d --name "$PG_NAME" -e POSTGRES_DB=skquad \
+  -e POSTGRES_USER=skquad -e POSTGRES_PASSWORD -p "127.0.0.1:${PG_PORT}:5432" "$PG_IMAGE") \
+  || { PG_ID=""; fail_setup "could not start $PG_IMAGE"; }
 # Probe over TCP: during first start the image runs a socket-only
 # temporary server for initdb, then restarts; only the final server
 # listens on TCP.
@@ -107,8 +114,11 @@ log "building the control plane from $SRC"
 (cd "$SRC/control-plane" && GOTOOLCHAIN="${GOTOOLCHAIN:-local}" go build -o "$WORKDIR/skquad-api" ./cmd/api) \
   || fail_setup "control-plane build failed"
 
+# Both processes start from a clean environment, so no SKQUAD_K8S_*,
+# LiteLLM or gateway setting from the caller's shell reaches a real service.
+BASE_ENV=(PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" LANG=C.UTF-8)
 cp_start() {
-  SKQUAD_AUTH_MODE=dev \
+  env -i "${BASE_ENV[@]}" SKQUAD_AUTH_MODE=dev SKQUAD_K8S_ENABLED=false \
   SKQUAD_DATABASE_URL="postgres://skquad:${PG_PASSWORD}@127.0.0.1:${PG_PORT}/skquad?sslmode=disable" \
   SKQUAD_ADDR="127.0.0.1:${CP_PORT}" SKQUAD_INTERNAL_ADDR="127.0.0.1:${CP_INT_PORT}" \
   SKQUAD_METRICS_ADDR="127.0.0.1:${CP_MET_PORT}" SKQUAD_REAPER_INTERVAL_SECONDS=2 \
@@ -185,7 +195,7 @@ cat >"$WORKDIR/stub.py" <<'PY'
 import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-DIR, MARKER = sys.argv[2], sys.argv[3]
+DIR, MARKER, WS = sys.argv[2], sys.argv[3], sys.argv[4]
 
 def tool(name, args, hold=None):
     return {"tool": name, "args": args, "hold": hold}
@@ -197,11 +207,11 @@ SCRIPTS = {
     "s1": [tool("exec", {"command": f"sleep 8; : {MARKER}"}),
            tool("write", {"path": "s1-drill.txt", "content": MARKER}, hold="s1-step1"),
            final("skquad_status: done", hold="s1-step2")],
-    "s4": [tool("exec", {"command": f"true {MARKER}"}, hold="s4-step0"),
-           tool("exec", {"command": f"true {MARKER}"}, hold="s4-step1"),
+    "s4": [tool("exec", {"command": f"touch {WS}/s4-refused-ran; : {MARKER}"}, hold="s4-step0"),
+           tool("exec", {"command": f"touch {WS}/s4-retry-ran; : {MARKER}"}, hold="s4-step1"),
            final("skquad_status: done")],
     "s5": [tool("exec", {"command": f"sleep 25; : {MARKER}"}),
-           tool("exec", {"command": f"true {MARKER}"}),
+           tool("exec", {"command": f"touch {WS}/s5-orphan-ran; : {MARKER}"}),
            final("skquad_status: done")],
 }
 
@@ -248,7 +258,7 @@ class H(BaseHTTPRequestHandler):
 
 ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 PY
-python3 -I "$WORKDIR/stub.py" "$STUB_PORT" "$STUB_DIR" "$MARKER" >>"$WORKDIR/stub.log" 2>&1 &
+python3 -I "$WORKDIR/stub.py" "$STUB_PORT" "$STUB_DIR" "$MARKER" "$WORKDIR/ws" >>"$WORKDIR/stub.log" 2>&1 &
 STUB_PID=$!
 
 # --- agent runtime ----------------------------------------------------------
@@ -257,14 +267,18 @@ if [[ -n "${RUNTIME_VENV:-}" ]]; then
 else
   log "installing the agent runtime into a venv (pip)"
   python3 -m venv "$WORKDIR/venv" || fail_setup "venv"
-  "$WORKDIR/venv/bin/pip" install -q "$SRC/agent-runtime" >>"$WORKDIR/pip.log" 2>&1 || fail_setup "pip install agent-runtime"
+  # Build from a copy: pip builds in-tree and would leave build/ and
+  # *.egg-info in SRC.
+  cp -a "$SRC/agent-runtime" "$WORKDIR/rt-src" || fail_setup "copy agent-runtime"
+  rm -rf "$WORKDIR/rt-src/.venv" "$WORKDIR/rt-src/build"
+  "$WORKDIR/venv/bin/pip" install -q "$WORKDIR/rt-src" >>"$WORKDIR/pip.log" 2>&1 || fail_setup "pip install agent-runtime"
   PY="$WORKDIR/venv/bin/python"
 fi
 "$PY" -c 'import skquad_runtime.tool_events' 2>/dev/null || fail_setup "$PY cannot import skquad_runtime.tool_events"
 ( umask 077; printf 'drill-virtual-key' >"$WORKDIR/creds/vkey" )
 
 rt_start() { # rt_start <task timeout seconds>
-  env SKQUAD_AGENT_ID="$AG_RT" SKQUAD_SQUAD_ID="$SQ" SKQUAD_DEFAULT_MODEL=drill-model \
+  env -i "${BASE_ENV[@]}" SKQUAD_AGENT_ID="$AG_RT" SKQUAD_SQUAD_ID="$SQ" SKQUAD_DEFAULT_MODEL=drill-model \
     SKQUAD_CONTROL_PLANE_URL="$CP" SKQUAD_LLM_GATEWAY_URL="http://127.0.0.1:${STUB_PORT}" \
     SKQUAD_AGENT_CREDENTIAL_PATH="$WORKDIR/creds/drill-rt" SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH="$WORKDIR/creds/vkey" \
     SKQUAD_TASK_TIMEOUT_SECONDS="$1" SKQUAD_TASK_POLL_INTERVAL_SECONDS=1 SKQUAD_INBOX_POLL_INTERVAL_SECONDS=1 \
@@ -345,12 +359,13 @@ delivered() {
 }
 
 TASKS_RUN=()
+RT_TASKS=() # executions the runtime produced (the leak check needs one)
 
 # --- scenario 1: CP outage mid-task ------------------------------------------
 if has 1; then
   log "scenario 1: control plane stopped ${OUTAGE_SECONDS}s mid-task"
   rt_start 900
-  T1=$(new_task "$AG_RT" "drill s1 outage" s1)
+  T1=$(new_task "$AG_RT" "drill s1 outage" s1) || exit 2
   if wait_stub "$T1" 0 90 && wait_received "$T1" 2 20; then
     cp_stop; t0=$SECONDS
     gate s1-step1                       # write runs while the CP is down
@@ -363,7 +378,7 @@ if has 1; then
     cp_start; gate s1-step2
     wait_ended "$T1" 90 || record "$SUITE" "s1-ended" FAIL "execution still active 90 s after the CP came back"
     delivered "s1-delivered" "$T1" 5 "the events made during the outage were delivered once the CP was back"
-    TASKS_RUN+=("$T1")
+    TASKS_RUN+=("$T1"); RT_TASKS+=("$T1")
   else
     record "$SUITE" "s1-start" FAIL "the exec start was not acknowledged before the outage"
   fi
@@ -374,7 +389,7 @@ fi
 if has 4; then
   log "scenario 4: control plane down when the model calls exec"
   rt_start 900
-  T4=$(new_task "$AG_RT" "drill s4 fail-closed" s4)
+  T4=$(new_task "$AG_RT" "drill s4 fail-closed" s4) || exit 2
   if wait_stub "$T4" 0 90; then
     cp_stop; gate s4-step0
     if wait_stub "$T4" 1 60; then
@@ -388,8 +403,13 @@ if has 4; then
     fi
     cp_start; gate s4-step1
     wait_ended "$T4" 90 || record "$SUITE" "s4-ended" FAIL "execution still active 90 s after the CP came back"
+    if [[ ! -e "$WORKDIR/ws/s4-refused-ran" && -e "$WORKDIR/ws/s4-retry-ran" ]]; then
+      record "$SUITE" "s4-not-run" PASS "the refused exec did not run; the retry did"
+    else
+      record "$SUITE" "s4-not-run" FAIL "refused exec ran: $([[ -e "$WORKDIR/ws/s4-refused-ran" ]] && echo yes || echo no); retry ran: $([[ -e "$WORKDIR/ws/s4-retry-ran" ]] && echo yes || echo no)"
+    fi
     delivered "s4-delivered" "$T4" 6 "all 6 events delivered, including the refused call's start"
-    TASKS_RUN+=("$T4")
+    TASKS_RUN+=("$T4"); RT_TASKS+=("$T4")
   else
     record "$SUITE" "s4-start" FAIL "the runtime never reached the model"
   fi
@@ -400,15 +420,20 @@ fi
 if has 5; then
   log "scenario 5: task timeout (10 s) during exec sleep 25"
   rt_start 10
-  T5=$(new_task "$AG_RT" "drill s5 timeout" s5)
+  T5=$(new_task "$AG_RT" "drill s5 timeout" s5) || exit 2
   if wait_stub "$T5" 0 90 && wait_ended "$T5" 60; then
     if wait_stub "$T5" 2 60 && stub_req "$T5" 2 | jq -e '.last_tool | contains("this task execution has ended")' >/dev/null; then
       record "$SUITE" "s5-orphan-refused" PASS "the orphaned thread's exec was refused after the close"
     else
       record "$SUITE" "s5-orphan-refused" FAIL "the orphan's next exec was not refused: $(stub_req "$T5" 2 | jq -r .last_tool 2>/dev/null | head -c 200)"
     fi
+    if [[ -e "$WORKDIR/ws/s5-orphan-ran" ]]; then
+      record "$SUITE" "s5-orphan-not-run" FAIL "the orphan's refused exec ran anyway"
+    else
+      record "$SUITE" "s5-orphan-not-run" PASS "the orphan's refused exec did not run"
+    fi
     delivered "s5-delivered" "$T5" 4 "open, start, abandoned call and close delivered"
-    TASKS_RUN+=("$T5")
+    TASKS_RUN+=("$T5"); RT_TASKS+=("$T5")
   else
     record "$SUITE" "s5-timeout" FAIL "the execution did not end by timeout"
   fi
@@ -419,7 +444,7 @@ fi
 if has 2 || has 3; then
   log "scenarios 3 and 2: wrong fence, forged event after the close (curl as drill-forge)"
   H="$WORKDIR/creds/drill-forge.headers"
-  TF=$(new_task "$AG_FORGE" "drill s2 forge")
+  TF=$(new_task "$AG_FORGE" "drill s2 forge") || exit 2
   agent "$H" POST /agents/me/tasks/claim '{}'; expect 200 "claim as drill-forge"
   EX=$(jq -r .execution_id "$OUT"); FENCE=$(jq -r .fencing_token "$OUT")
   envelope() { # envelope <fence> <events json>
@@ -437,7 +462,9 @@ if has 2 || has 3; then
     record "$SUITE" "s2-honest-batch" FAIL "HTTP $CODE $(head -c 300 "$OUT")"
   fi
   if has 3; then
-    agent "$H" POST "/agents/me/tasks/$TF/tool-events" "$(envelope "drill-wrong-fence" "$honest")"
+    # Unstored seqs, so a store-then-409 regression would raise `received`.
+    wrongfence=$(jq -nc --arg now "$now" '[{seq:10, kind:"call", tool:"write", call_id:"wf", origin:"task", started_at:$now, ok:true, error_class:""}]')
+    agent "$H" POST "/agents/me/tasks/$TF/tool-events" "$(envelope "drill-wrong-fence" "$wrongfence")"
     code3=$CODE; err3=$(jq -r '.error.code // .code // empty' "$OUT" 2>/dev/null)
     events "$TF"; recv=$(jq -r '.received' "$OUT")
     if [[ "$code3" == 409 && "$err3" == fence_mismatch && "$recv" == 4 ]]; then
@@ -462,7 +489,7 @@ fi
 
 # --- verdicts (the check runs 2 min after an execution ends) -----------------
 log "waiting for the gap check on ${#TASKS_RUN[@]} execution(s) (about 2 minutes)"
-for t in "${TASKS_RUN[@]}"; do
+for t in ${TASKS_RUN[@]+"${TASKS_RUN[@]}"}; do
   wait_verdict "$t" 240 || { record "$SUITE" "verdict-$t" FAIL "still pending after 240 s"; continue; }
 done
 present() { [[ -f "$WORKDIR/verdict-$1.json" ]]; }
@@ -496,12 +523,13 @@ if has 2 && [[ -n "${TF:-}" ]] && present "$TF"; then
 fi
 
 # --- no command text or content in what was stored -----------------------------
-if (( ${#TASKS_RUN[@]} > 0 )); then
+if (( ${#RT_TASKS[@]} > 0 )); then
+  rows=$(psql_q -c "SELECT count(*) FROM task_tool_events" 2>/dev/null | tr -d '[:space:]')
   leaks=$(psql_q -c "SELECT count(*) FROM task_tool_events t WHERE row_to_json(t)::text LIKE '%${MARKER}%'" 2>/dev/null | tr -d '[:space:]')
-  if [[ "$leaks" == 0 ]]; then
+  if [[ "$leaks" == 0 && "${rows:-0}" -gt 0 ]]; then
     record "$SUITE" "no-command-text" PASS "no stored row carries the command or written content"
   else
-    record "$SUITE" "no-command-text" FAIL "rows carrying the marker: ${leaks:-query failed}"
+    record "$SUITE" "no-command-text" FAIL "rows carrying the marker: ${leaks:-query failed} of ${rows:-?}"
   fi
 fi
 

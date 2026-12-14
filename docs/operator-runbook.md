@@ -1079,7 +1079,7 @@ work dir and container are removed at exit unless `KEEP_WORKDIR=1`.
 | `SCENARIOS` | Scenarios to run (default all; 2 and 3 run together) |
 | `RUNTIME_VENV` | Reuse an installed runtime instead of a pip install |
 | `SRC` | Tree to build from |
-| `DRILL_WORKDIR`, `KEEP_WORKDIR` | Work dir location; keep it after the run |
+| `DRILL_WORKDIR`, `KEEP_WORKDIR` | Work dir location (must be new or empty, since it is deleted at exit); keep it after the run |
 | `RESULTS_FILE` | Where results go |
 | `CONTAINER` | Container CLI |
 | `OUTAGE_SECONDS` | Scenario 1 outage (default 30) |
@@ -1089,12 +1089,12 @@ A full run takes about 4 minutes, most of it the 2-minute check grace.
 | Check | Meaning |
 |---|---|
 | `s1-work-during-outage`, `s1-delivered`, `s1-complete` | The CP is stopped 30 s after an `exec` start is acknowledged. The `exec` finishes and a `write` runs while it is down, and their events are delivered once it is back. Verdict `complete`, 2 calls, 5 events. |
-| `s4-refused`, `s4-delivered`, `s4-complete`, `s4-audit-unavailable`, `s4-ran-after` | The CP is down when the model calls `exec`. The model gets the fail-closed refusal, and the call is recorded once as `audit_unavailable` with its start. The retried `exec` runs once the CP is back. Verdict `complete`. |
-| `s5-orphan-refused`, `s5-delivered`, `s5-abandoned`, `s5-close-timeout` | A 10 s task timeout during `exec sleep 25`. One `abandoned` call, close reason `timeout`, 4 events. The orphaned thread's next `exec` is refused ("execution has ended") and not recorded. |
-| `s3-wrong-fence` | A batch with a wrong fence gets 409 `fence_mismatch`, and nothing is stored. |
+| `s4-refused`, `s4-not-run`, `s4-delivered`, `s4-complete`, `s4-audit-unavailable`, `s4-ran-after` | The CP is down when the model calls `exec`. The model gets the fail-closed refusal, and the command did not run: its `touch` left no file. The call is recorded once as `audit_unavailable` with its start, and the retried `exec` runs once the CP is back. Verdict `complete`. |
+| `s5-orphan-refused`, `s5-orphan-not-run`, `s5-delivered`, `s5-abandoned`, `s5-close-timeout` | A 10 s task timeout during `exec sleep 25`. One `abandoned` call, close reason `timeout`, 4 events. The orphaned thread's next `exec` is refused ("execution has ended"), does not run, and is not recorded. |
+| `s3-wrong-fence` | A batch of not-yet-stored seqs with a wrong fence gets 409 `fence_mismatch`, and `received` does not move. |
 | `s2-honest-batch`, `s2-forged-stored`, `s2-gap`, `s2-closed` | An event above the close's seq, sent with the agent credential and live fence before the check, is stored. The verdict is `gap` / `post_close_activity`, and the next POST gets 410. |
 | `gap-audit-row` | Exactly one `task.tool_events_gap` row in the squad audit, for the forged execution only. |
-| `no-command-text` | No stored `task_tool_events` row contains the per-run marker placed in the commands and written content. |
+| `no-command-text` | No stored `task_tool_events` row contains the per-run marker placed in the commands and written content. This runs only when a runtime scenario (1, 4 or 5) stored rows. |
 
 The runtime does not drain its event queue on SIGTERM (S-428). A pod stopped
 while its sender is backing off after a CP blip loses the tail, which reads
