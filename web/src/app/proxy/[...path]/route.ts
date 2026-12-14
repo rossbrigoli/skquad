@@ -3,6 +3,7 @@ import {
   SESSION_COOKIE,
   apiBearer,
   decodeSession,
+  SESSION_MAX_AGE_SECONDS,
   encodeSession,
   oidcEnabled,
   refreshTokens,
@@ -20,7 +21,7 @@ import {
 const UPSTREAM = (process.env.SKQUAD_API_BASE_URL || "http://localhost:8090/api/v1").replace(/\/$/, "");
 
 async function liveSession(request: NextRequest): Promise<Session | null> {
-  const session = decodeSession(request.cookies.get(SESSION_COOKIE)?.value);
+  const session = await decodeSession(request.cookies.get(SESSION_COOKIE)?.value);
   if (!session) return null;
   if (sessionValid(session)) return session;
   if (session.refresh_token && oidcEnabled()) {
@@ -106,13 +107,20 @@ async function forward(request: NextRequest, method: string, path: string[]): Pr
     if (total !== null) {
       res.headers.set("X-Total-Count", total);
     }
+    // S-385: the ETag is the version a compare-and-set PUT sends back as
+    // If-Match (GET /agents/{id}/permissions, /builtin-grants).
+    const etag = upstream.headers.get("ETag");
+    if (etag !== null) {
+      res.headers.set("ETag", etag);
+    }
     // If we refreshed, roll the new session into the response cookie.
     // Match the cookie to the protocol the request arrived on; see requestIsHttps.
-  res.cookies.set(SESSION_COOKIE, encodeSession(session), {
-    ...sessionCookieOpts(),
-    secure: requestIsHttps(request),
-    maxAge: 8 * 3600,
-  });
+    // S-405: re-sealed on every answer, which also slides its exp.
+    res.cookies.set(SESSION_COOKIE, await encodeSession(session), {
+      ...sessionCookieOpts(),
+      secure: requestIsHttps(request),
+      maxAge: SESSION_MAX_AGE_SECONDS,
+    });
     return res;
   } catch (err) {
     return NextResponse.json(

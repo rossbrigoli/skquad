@@ -16,12 +16,13 @@ const state = vi.hoisted(() => ({ oidcEnabled: true }));
 
 vi.mock("../../../lib/oidcServer", () => ({
   SESSION_COOKIE: "skquad_session",
+  SESSION_MAX_AGE_SECONDS: 8 * 3600,
   apiBearer: () => "bearer-token",
   decodeSession: (v: string | undefined) =>
     v === "valid"
       ? { access_token: "a", expiry: 9_999_999_999, name: "t", email: "e@x.io" }
       : null,
-  encodeSession: () => "encoded",
+  encodeSession: async () => "encoded",
   oidcEnabled: () => state.oidcEnabled,
   refreshTokens: async () => {
     throw new Error("not in this test");
@@ -205,6 +206,29 @@ describe("proxy GET response passthrough (S-226)", () => {
     state.oidcEnabled = false;
     const res = await getWithCookie(["uploads", "abc"]);
     expect(res.status).toBe(501);
+  });
+});
+
+// S-385: a compare-and-set PUT sends back the ETag its GET answered, so
+// the proxy copies ETag (and only that, beside the existing allowlist).
+describe("proxy ETag passthrough (S-385)", () => {
+  it("copies ETag from upstream and drops other upstream headers", async () => {
+    stubFetchWith(
+      () =>
+        new Response("[]", {
+          status: 200,
+          headers: { "Content-Type": "application/json", ETag: '"v1"', "Set-Cookie": "x=1", "X-Other": "no" },
+        }),
+    );
+    const res = await getWithCookie(["agents", "a1", "permissions"]);
+    expect(res.headers.get("ETag")).toBe('"v1"');
+    expect(res.headers.get("X-Other")).toBeNull();
+  });
+
+  it("omits ETag when upstream sends none", async () => {
+    stubFetchWith(() => new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } }));
+    const res = await getWithCookie(["agents", "a1", "permissions"]);
+    expect(res.headers.get("ETag")).toBeNull();
   });
 });
 

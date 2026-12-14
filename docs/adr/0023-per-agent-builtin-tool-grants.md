@@ -101,9 +101,12 @@ CREATE TABLE agent_builtin_grants (
   the trigger is a no-op (Go inserts the same rows in the same
   transaction). A test pins the trigger's list to
   `domain.DefaultNewAgentBuiltinGrants()`. The list holds no `web_fetch`, so
-  the trigger derives no system-web. A later migration retires the trigger (card S-392)
-  once no pre-0076 image can run; changing the defaults before that needs
-  a migration that replaces the trigger function.
+  the trigger derives no system-web. **Retired (S-392, migration 0086):**
+  once every running control plane was past 0076 and no rollback past it
+  was supported, 0086 dropped the trigger and its function. `CreateAgent`
+  is now the only place new-agent defaults are decided, and changing them
+  needs no migration. An agent row inserted without `CreateAgent` gets no
+  grants.
 - **Existing agents** (migration 0076) get every tool of every group, which
   is today's surface, with one exception for `web_fetch` (below). The
   backfill list must equal `domain.AllGrantableBuiltinTools()`; a test
@@ -285,7 +288,9 @@ as "not granted". An ungranted `web_fetch` reports `not_granted`.
   platform set until a new replica answers.
 - **Rolling the control-plane image back after 0076:** the old code
   neither writes nor reads built-in rows, and the trigger keeps giving new
-  agents their defaults, so rolling forward again needs no repair. Two
+  agents their defaults, so rolling forward again needs no repair. (Since
+  0086, S-392, an image older than 0076 is no longer supported: the
+  trigger is gone, so agents it created would get no built-in grants.) Two
   behaviours change while the old image runs: new agents get no system-web
   (the 0071 trigger is gone; S-324's web_fetch 502 for them), and the old
   `/permissions` handler neither flips `web_fetch` nor parks constraints.

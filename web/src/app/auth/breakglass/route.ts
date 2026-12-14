@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 
 import {
   SESSION_COOKIE,
+  SessionKeyError,
   encodeSession,
   requestIsHttps,
   sessionCookieOpts,
@@ -91,6 +92,17 @@ export async function POST(request: Request) {
     email: body.user?.email ?? "",
   };
 
+  // S-405: break-glass issues a session cookie too, so it fails closed the
+  // same way when no session key is configured.
+  let sealed: string;
+  try {
+    sealed = await encodeSession(session);
+  } catch (err) {
+    if (err instanceof SessionKeyError) {
+      return NextResponse.json({ error: "break-glass sign-in is unavailable: the session key is not configured" }, { status: 503 });
+    }
+    throw err;
+  }
   const res = NextResponse.json({ ok: true, user: body.user ?? null });
   // The shared sessionCookieOpts() derives `secure` from the OIDC redirect URL,
   // which is the public https hostname (e.g. https://skquad.example.com).
@@ -105,7 +117,7 @@ export async function POST(request: Request) {
   const secure = requestIsHttps(request);
   res.cookies.set(
     SESSION_COOKIE,
-    encodeSession(session),
+    sealed,
     { ...sessionCookieOpts(), secure, path: "/", maxAge: Math.max(60, Math.floor((expiresAt - Date.now()) / 1000)) },
   );
   return res;

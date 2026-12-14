@@ -21,7 +21,14 @@ COPY skquad_litellm_callbacks.py /app/skquad_litellm_callbacks.py
 COPY vision_gate.py /app/vision_gate.py
 # S7031: single RUN layer — apt deps and the pip/prisma build are merged so
 # the image has one transient layer instead of two.
+#
+# S-441: apt-get upgrade takes the Debian security fixes published since the
+# base image was built. npm is removed from the Node toolchain once `prisma py
+# fetch` has installed the Prisma CLI: at runtime the CLI runs with node alone,
+# and npm's bundled packages (tar, cross-spawn, ...) were most of the image
+# scan's findings. The CI step "Prisma CLI is ready offline" checks this.
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends ca-certificates libatomic1 \
     && rm -rf /var/lib/apt/lists/* \
     && python -m pip install --upgrade pip \
@@ -29,6 +36,8 @@ RUN apt-get update \
     && useradd --create-home --uid 65532 --shell /usr/sbin/nologin skquad \
     && prisma generate --schema "$(python -c 'import litellm, os; print(os.path.join(os.path.dirname(litellm.__file__), "proxy", "schema.prisma"))')" \
     && HOME=/home/skquad python -m prisma py fetch \
+    && rm -rf "$PRISMA_NODEENV_CACHE_DIR/lib/node_modules/npm" \
+              "$PRISMA_NODEENV_CACHE_DIR/bin/npm" "$PRISMA_NODEENV_CACHE_DIR/bin/npx" \
     && HOME=/home/skquad prisma --version \
     && chown -R 65532:65532 /home/skquad
 

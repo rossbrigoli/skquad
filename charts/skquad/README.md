@@ -392,4 +392,12 @@ then name it here:
 calls. The default `/api/v1` matches the chart ingress routing where `/api`
 goes to the API server and `/` goes to the web app.
 
+`web.session.secretName` and `web.session.keysKey` (default `session-keys`)
+name the key that seals the web session cookie (`SKQUAD_SESSION_KEYS`,
+S-405). With `secretName` empty and `web.oidc.enabled`, the key is read from
+`web.oidc.secretName`. The ref is optional, but without the key nobody can
+sign in: add it before rolling a web image with S-405. Format, deploy order
+and rotation are in
+[`docs/operator-runbook.md`](../../docs/operator-runbook.md#web-session-key-s-405).
+
 Public DNS/TLS values and external database hardening are still upcoming slices.
