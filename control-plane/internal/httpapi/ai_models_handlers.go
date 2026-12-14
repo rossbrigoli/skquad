@@ -290,6 +290,7 @@ func (s *Server) createAIModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	model.GatewayKeyFingerprint = gatewayKeyFP
+	model.GatewayDeploymentID = gatewayDeploymentID
 	created, ok := s.persistNewAIModel(w, r, model, gatewayDeploymentID)
 	if !ok {
 		return
@@ -524,9 +525,14 @@ func applyAIModelPricingFields(w http.ResponseWriter, model *domain.AIModel, req
 // the model's routing identity changed. It returns touched=true only
 // when the gateway was updated, and ok=false when the request must stop
 // (the HTTP error has already been written).
-func (s *Server) convergeGatewayForAIModelUpdate(w http.ResponseWriter, r *http.Request, model *domain.AIModel, oldProviderID, oldModelName string) (touched, ok bool) {
-	identityChanged := model.ProviderID != oldProviderID || model.ModelName != oldModelName
+func (s *Server) convergeGatewayForAIModelUpdate(w http.ResponseWriter, r *http.Request, model *domain.AIModel, old domain.AIModel) (touched, ok bool) {
+	identityChanged := model.ProviderID != old.ProviderID || model.ModelName != old.ModelName
 	if !identityChanged {
+		return false, true
+	}
+	// A deprecated model has no deployment to converge (S-437 removes it
+	// with the deprecation), and must not get one back.
+	if model.Status != domain.ResourceActive {
 		return false, true
 	}
 	if !s.gatewayModelsEnabled() {
@@ -537,13 +543,15 @@ func (s *Server) convergeGatewayForAIModelUpdate(w http.ResponseWriter, r *http.
 	if !ok {
 		return false, false
 	}
-	fp, err := s.updateGatewayModelDeployment(r.Context(), oldModelName, provider, model.ModelName, model.SupportsVision)
+	depID, fp, err := s.updateGatewayModelDeployment(r.Context(), &old, provider, model.ModelName, model.SupportsVision)
 	if err != nil {
 		writeGatewayProvisionFailure(w, "updated", err)
 		return false, false
 	}
-	// Persist the newly-pushed key fingerprint on the model (S-303).
+	// Persist the deployment id and fingerprint now in the gateway
+	// (S-303, S-437).
 	model.GatewayKeyFingerprint = fp
+	model.GatewayDeploymentID = depID
 	return true, true
 }
 
@@ -560,8 +568,7 @@ func (s *Server) updateAIModel(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	oldProviderID := model.ProviderID
-	oldModelName := model.ModelName
+	old := *model
 	if !s.applyAIModelScalarFields(w, r, model, req) {
 		return
 	}
@@ -575,7 +582,7 @@ func (s *Server) updateAIModel(w http.ResponseWriter, r *http.Request) {
 	// model_name), converge the gateway deployment BEFORE persisting.
 	// A gateway failure → 502 and the registry keeps the old, working
 	// configuration.
-	gatewayTouched, ok := s.convergeGatewayForAIModelUpdate(w, r, model, oldProviderID, oldModelName)
+	gatewayTouched, ok := s.convergeGatewayForAIModelUpdate(w, r, model, old)
 	if !ok {
 		return
 	}
@@ -606,11 +613,15 @@ func (s *Server) deprecateAIModel(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
+	target := s.gatewayDeploymentForRemoval(r.Context(), model)
 	if err := s.store.DeprecateAIModel(s.pendingUserAuditCtx(r, "aimodel.deprecate", "ai_model", modelID, "", nil), modelID); err != nil {
 		writeStorageError(w, err)
 		return
 	}
 	report := s.deprecateAIModelCascade(r, model)
+	// S-437: after the keys no longer allow it, the model's own gateway
+	// deployment goes too.
+	report.GatewayDeployment = s.removeModelGatewayDeployment(r, model, target, true)
 	s.finishCascade(w, r, report, false)
 }
 
@@ -697,10 +708,14 @@ func (s *Server) deleteAIModel(w http.ResponseWriter, r *http.Request) {
 	if force && !s.convergeForAIModelDelete(w, r, modelID, model) {
 		return
 	}
+	target := s.gatewayDeploymentForRemoval(r.Context(), model)
 	if err := s.store.DeleteAIModel(s.pendingUserAuditCtx(r, "aimodel.delete", "ai_model", modelID, "", nil), modelID); err != nil {
 		writeStorageError(w, err)
 		return
 	}
+	// S-437: the model's own gateway deployment goes with it (audited;
+	// a kept one shows in the next model reconcile).
+	s.removeModelGatewayDeployment(r, model, target, false)
 	w.WriteHeader(http.StatusNoContent)
 }
 

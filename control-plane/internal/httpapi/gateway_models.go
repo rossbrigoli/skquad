@@ -29,6 +29,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -146,21 +147,6 @@ func (s *Server) buildGatewayModelSpec(ctx context.Context, provider *domain.AIP
 	}, nil
 }
 
-// findGatewayDeployment returns the gateway deployment id registered
-// under the given litellm model_name, if any.
-func (s *Server) findGatewayDeployment(ctx context.Context, modelName string) (string, bool, error) {
-	deployments, err := s.gwModels.ListModelDeployments(ctx)
-	if err != nil {
-		return "", false, err
-	}
-	for _, d := range deployments {
-		if d.ModelName == modelName {
-			return d.DeploymentID, true, nil
-		}
-	}
-	return "", false, nil
-}
-
 // provisionGatewayModel creates the gateway deployment for (provider,
 // modelName) and returns its id plus the key fingerprint baked into it
 // (so the caller can persist it for drift detection). The caller
@@ -178,8 +164,10 @@ func (s *Server) provisionGatewayModel(ctx context.Context, provider *domain.AIP
 	return id, spec.Fingerprint, nil
 }
 
-// updateGatewayModelDeployment converges the gateway deployment when a
-// PATCH changes provider_id and/or model_name:
+// updateGatewayModelDeployment converges the gateway deployment when
+// a PATCH changes provider_id and/or model_name. old is the row before
+// the change; its deployment is found by its stored id (S-437; the name
+// only for a row without one, see gatewayDeploymentIndex):
 //
 //   - same model_name (provider/credential change): /model/update in place.
 //   - renamed: create the new deployment FIRST, then delete the old one
@@ -188,35 +176,82 @@ func (s *Server) provisionGatewayModel(ctx context.Context, provider *domain.AIP
 //     the old deployment cannot be deleted, the new one is removed
 //     again so no shadow deployment survives.
 //   - old deployment missing (drift): plain create.
-func (s *Server) updateGatewayModelDeployment(ctx context.Context, oldModelName string, provider *domain.AIProvider, newModelName string, supportsVision bool) (keyFP string, err error) {
+//   - ambiguous (a row without an id whose deployment cannot be told
+//     apart from a same-name one): refused, nothing written; the model
+//     reconcile gives the row a deployment of its own first.
+//
+// Returns the id of the model's deployment afterwards and its
+// fingerprint.
+func (s *Server) updateGatewayModelDeployment(ctx context.Context, old *domain.AIModel, provider *domain.AIProvider, newModelName string, supportsVision bool) (deploymentID, fingerprint string, err error) {
 	spec, err := s.buildGatewayModelSpec(ctx, provider, newModelName, supportsVision)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	depID, found, err := s.findGatewayDeployment(ctx, oldModelName)
+	dep, match, reason, err := s.resolveGatewayDeployment(ctx, old)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	if !found {
-		_, err = s.gwModels.DeployModel(ctx, spec)
-		return spec.Fingerprint, err
+	switch match {
+	case deploymentAmbiguous:
+		return "", "", errors.New(reason)
+	case deploymentMissing:
+		id, err := s.gwModels.DeployModel(ctx, spec)
+		return id, spec.Fingerprint, err
 	}
-	if oldModelName == newModelName {
-		return spec.Fingerprint, s.gwModels.UpdateModelDeployment(ctx, depID, spec)
+	if old.ModelName == newModelName {
+		// Also for an adoptable deployment: rewriting it with this
+		// model's settings is what makes it the model's own.
+		return dep.DeploymentID, spec.Fingerprint, s.gwModels.UpdateModelDeployment(ctx, dep.DeploymentID, spec)
 	}
 	newID, err := s.gwModels.DeployModel(ctx, spec)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	if err := s.gwModels.DeleteModelDeployment(ctx, depID); err != nil {
+	if err := s.gwModels.DeleteModelDeployment(ctx, dep.DeploymentID); err != nil {
 		if newID != "" {
 			if cleanupErr := s.gwModels.DeleteModelDeployment(ctx, newID); cleanupErr != nil {
 				log.Printf("gateway rename rollback: model %q: delete new deployment %s after failed old-deployment removal: %v", newModelName, newID, cleanupErr)
 			}
 		}
-		return "", fmt.Errorf("delete old deployment %s for renamed model: %w", depID, err)
+		return "", "", fmt.Errorf("delete old deployment %s for renamed model: %w", dep.DeploymentID, err)
 	}
-	return spec.Fingerprint, nil
+	return newID, spec.Fingerprint, nil
+}
+
+// loadGatewayDeploymentIndex reads the gateway's deployments and every
+// model row (deprecated ones mark the ids they still store) and indexes
+// them (gatewayDeploymentIndex).
+func (s *Server) loadGatewayDeploymentIndex(ctx context.Context) (*gatewayDeploymentIndex, []*domain.AIModel, error) {
+	deployments, err := s.gwModels.ListModelDeployments(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("could not list gateway model deployments: %w", err)
+	}
+	models, err := s.store.ListAIModels(ctx, "")
+	if err != nil {
+		return nil, nil, fmt.Errorf("could not list the models: %w", err)
+	}
+	return newGatewayDeploymentIndex(deployments, models, s.embedderGatewayModelName()), models, nil
+}
+
+// embedderGatewayModelName is the model name of the memory embedder's
+// gateway deployment (embedder_gateway.go), which has no ai_models row.
+func (s *Server) embedderGatewayModelName() string {
+	if s.cfg == nil {
+		return ""
+	}
+	return s.cfg.MemoryEmbeddingModel
+}
+
+// resolveGatewayDeployment finds one model's gateway deployment against
+// the current deployment list and model rows (gatewayDeploymentIndex).
+// It also returns the index for further checks.
+func (s *Server) resolveGatewayDeployment(ctx context.Context, m *domain.AIModel) (GatewayModelDeployment, deploymentMatch, string, error) {
+	ix, _, err := s.loadGatewayDeploymentIndex(ctx)
+	if err != nil {
+		return GatewayModelDeployment{}, deploymentMissing, "", err
+	}
+	dep, match, reason := ix.resolve(m)
+	return dep, match, reason, nil
 }
 
 // compensateGatewayDelete best-effort removes a gateway deployment
@@ -257,11 +292,17 @@ func writeGatewayProvisionFailure(w http.ResponseWriter, op string, err error) {
 
 // gatewayModelReconcileReport is the drift-reconcile response shape.
 type gatewayModelReconcileReport struct {
-	Registered     []string              `json:"registered"`
-	AlreadyPresent []string              `json:"already_present"`
-	Rekeyed        []string              `json:"rekeyed"`
-	Failed         []gatewayModelFailure `json:"failed"`
-	Extras         []gatewayModelExtra   `json:"extras"`
+	Registered     []string `json:"registered"`
+	AlreadyPresent []string `json:"already_present"`
+	Rekeyed        []string `json:"rekeyed"`
+	// Removed (S-437): deployments that shadowed an active model whose
+	// own deployment is known, or that a deprecated model still stored,
+	// deleted.
+	Removed []gatewayModelExtra   `json:"removed"`
+	Failed  []gatewayModelFailure `json:"failed"`
+	Extras  []gatewayModelExtra   `json:"extras"`
+	// written: the gateway changed, so it reloads.
+	written bool
 }
 
 type gatewayModelFailure struct {
@@ -269,19 +310,25 @@ type gatewayModelFailure struct {
 	Error string `json:"error"`
 }
 
-// gatewayModelExtra is a gateway deployment with no matching ACTIVE
-// registry entry. Reported, never deleted (a follow-up card owns
-// gateway-deployment deletion).
+// gatewayModelExtra is a gateway deployment: in extras one whose name
+// has no ACTIVE model (reported, never deleted), in removed one the
+// reconcile deleted.
 type gatewayModelExtra struct {
 	ModelName    string `json:"model_name"`
 	DeploymentID string `json:"deployment_id"`
 }
 
 // reconcileGatewayModels compares every ACTIVE ai_models row against
-// the gateway's model deployments: missing ones are registered (same
-// shape as create), extras are reported WITHOUT deletion. One reload is
-// triggered if anything was registered. platform_admin only, same auth
-// as the keys reconcile endpoint.
+// the gateway's model deployments, finding each model's deployment by
+// its stored id (S-437; the name only for rows without one, see
+// gatewayDeploymentIndex). Missing deployments are registered (same
+// shape as create), and so is a fresh deployment for a row without an
+// id whose deployment cannot be told apart; drifted or adopted ones are
+// rewritten; deployments that shadow a model whose own deployment is
+// known, or that a deprecated model still stores, are removed; and
+// deployments whose name has no active model are reported WITHOUT
+// deletion (extras). One reload if anything was written. platform_admin
+// only, same auth as the keys reconcile endpoint.
 func (s *Server) reconcileGatewayModels(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePlatformAdmin(w, r) {
 		return
@@ -290,39 +337,45 @@ func (s *Server) reconcileGatewayModels(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusServiceUnavailable, "gateway_unavailable", "LLM gateway is not configured; model reconcile is unavailable")
 		return
 	}
-	models, err := s.store.ListAIModels(r.Context(), domain.ResourceActive)
-	if err != nil {
-		writeStorageError(w, err)
-		return
-	}
 	deployments, err := s.gwModels.ListModelDeployments(r.Context())
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "gateway_unavailable", fmt.Sprintf("could not list gateway model deployments: %v", err))
 		return
 	}
-	byModel := make(map[string]GatewayModelDeployment, len(deployments))
-	for _, d := range deployments {
-		byModel[d.ModelName] = d
+	models, err := s.store.ListAIModels(r.Context(), "")
+	if err != nil {
+		writeStorageError(w, err)
+		return
 	}
+	ix := newGatewayDeploymentIndex(deployments, models, s.embedderGatewayModelName())
 	report := gatewayModelReconcileReport{
 		Registered:     make([]string, 0),
 		AlreadyPresent: make([]string, 0),
 		Rekeyed:        make([]string, 0),
+		Removed:        make([]gatewayModelExtra, 0),
 		Failed:         make([]gatewayModelFailure, 0),
 		Extras:         make([]gatewayModelExtra, 0),
 	}
 	for _, model := range models {
-		if dep, ok := byModel[model.ModelName]; ok {
-			delete(byModel, model.ModelName)
-			s.reconcileRegisteredGatewayModel(r, model, dep, &report)
+		if model.Status != domain.ResourceActive {
 			continue
 		}
-		s.provisionMissingGatewayModel(r, model, &report)
+		dep, match, _ := ix.resolve(model)
+		if match == deploymentMissing || match == deploymentAmbiguous {
+			// Ambiguous: nothing tells which same-name deployment is the
+			// model's, so it gets one of its own; once every active model
+			// of the name has one, the others are removed as stale.
+			s.provisionMissingGatewayModel(r, model, ix, &report)
+			continue
+		}
+		s.reconcileRegisteredGatewayModel(r, model, dep, match, ix, &report)
 	}
-	for _, d := range byModel {
+	s.removeStaleGatewayDeployments(r, ix.stale(), &report)
+	s.removeRetiredGatewayDeployments(r, ix.retiredDeployments(), &report)
+	for _, d := range ix.extras() {
 		report.Extras = append(report.Extras, gatewayModelExtra{ModelName: d.ModelName, DeploymentID: d.DeploymentID})
 	}
-	if len(report.Registered) > 0 || len(report.Rekeyed) > 0 {
+	if report.written {
 		s.reloadGateway(r.Context())
 	}
 	metadata, _ := json.Marshal(report)
@@ -330,22 +383,26 @@ func (s *Server) reconcileGatewayModels(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, report)
 }
 
-// reconcileRegisteredGatewayModel handles one ACTIVE model that
-// already has a gateway deployment: the drift check (S-303, widened to
-// key, model and base URL by S-430) rebuilds the spec from the
-// provider's CURRENT values and compares its fingerprint against the
-// one last persisted on the registry row. A mismatch, or a never-stamped
-// row, means the gateway deployment serves a stale credential or
-// endpoint the Test button (provider-direct) cannot see: rewrite it in
-// place and re-stamp. Appends the outcome to the
-// report; never aborts the pass.
-func (s *Server) reconcileRegisteredGatewayModel(r *http.Request, model *domain.AIModel, dep GatewayModelDeployment, report *gatewayModelReconcileReport) {
+// reconcileRegisteredGatewayModel handles one ACTIVE model whose
+// deployment is known (stored id, or adoptable for a row from before
+// S-437): the drift check (S-303, widened to key, model and base URL by
+// S-430) rebuilds the spec from the provider's CURRENT values and
+// compares its fingerprint against the one last persisted on the
+// registry row. A mismatch, or a never-stamped row, means the gateway
+// deployment serves a stale credential or endpoint the Test button
+// (provider-direct) cannot see: rewrite it in place and re-stamp. An
+// adoptable deployment is always rewritten: the row's fingerprint
+// records what it once wrote to some deployment of its name, not what
+// this one carries, which may be another provider's. Appends the
+// outcome to the report; never aborts the pass.
+func (s *Server) reconcileRegisteredGatewayModel(r *http.Request, model *domain.AIModel, dep GatewayModelDeployment, match deploymentMatch, ix *gatewayDeploymentIndex, report *gatewayModelReconcileReport) {
 	spec, err := s.buildGatewayModelSpec(r.Context(), s.providerForAIModel(r, model), model.ModelName, model.SupportsVision)
 	if err != nil {
 		report.Failed = append(report.Failed, gatewayModelFailure{Model: model.ModelName, Error: err.Error()})
 		return
 	}
-	if model.GatewayKeyFingerprint == spec.Fingerprint {
+	ix.claim(model, dep.DeploymentID)
+	if match == deploymentByID && model.GatewayKeyFingerprint == spec.Fingerprint {
 		report.AlreadyPresent = append(report.AlreadyPresent, model.ModelName)
 		return
 	}
@@ -353,7 +410,8 @@ func (s *Server) reconcileRegisteredGatewayModel(r *http.Request, model *domain.
 		report.Failed = append(report.Failed, gatewayModelFailure{Model: model.ModelName, Error: err.Error()})
 		return
 	}
-	if err := s.store.SetAIModelGatewayKeyFingerprint(r.Context(), model.ID, spec.Fingerprint); err != nil {
+	report.written = true
+	if err := s.store.SetAIModelGatewayDeployment(r.Context(), model.ID, dep.DeploymentID, spec.Fingerprint); err != nil {
 		report.Failed = append(report.Failed, gatewayModelFailure{Model: model.ModelName, Error: "rekeyed but fingerprint persist failed: " + err.Error()})
 		return
 	}
@@ -361,19 +419,52 @@ func (s *Server) reconcileRegisteredGatewayModel(r *http.Request, model *domain.
 }
 
 // provisionMissingGatewayModel registers an ACTIVE model that has no
-// gateway deployment yet (same shape as create) and stamps its key
-// fingerprint. Appends the outcome to the report; never aborts the pass.
-func (s *Server) provisionMissingGatewayModel(r *http.Request, model *domain.AIModel, report *gatewayModelReconcileReport) {
-	_, fp, err := s.provisionGatewayModel(r.Context(), s.providerForAIModel(r, model), model.ModelName, model.SupportsVision)
+// gateway deployment yet (same shape as create) and stores its
+// deployment id and fingerprint. Appends the outcome to the report;
+// never aborts the pass.
+func (s *Server) provisionMissingGatewayModel(r *http.Request, model *domain.AIModel, ix *gatewayDeploymentIndex, report *gatewayModelReconcileReport) {
+	depID, fp, err := s.provisionGatewayModel(r.Context(), s.providerForAIModel(r, model), model.ModelName, model.SupportsVision)
 	if err != nil {
 		report.Failed = append(report.Failed, gatewayModelFailure{Model: model.ModelName, Error: err.Error()})
 		return
 	}
-	if err := s.store.SetAIModelGatewayKeyFingerprint(r.Context(), model.ID, fp); err != nil {
+	report.written = true
+	ix.claim(model, depID)
+	if err := s.store.SetAIModelGatewayDeployment(r.Context(), model.ID, depID, fp); err != nil {
 		report.Failed = append(report.Failed, gatewayModelFailure{Model: model.ModelName, Error: "registered but fingerprint persist failed: " + err.Error()})
 		return
 	}
 	report.Registered = append(report.Registered, model.ModelName)
+}
+
+// removeStaleGatewayDeployments deletes deployments that shadow an
+// ACTIVE model whose own deployment is known (gatewayDeploymentIndex.stale).
+func (s *Server) removeStaleGatewayDeployments(r *http.Request, stale []GatewayModelDeployment, report *gatewayModelReconcileReport) {
+	for _, d := range stale {
+		if err := s.gwModels.DeleteModelDeployment(r.Context(), d.DeploymentID); err != nil {
+			report.Failed = append(report.Failed, gatewayModelFailure{Model: d.ModelName, Error: fmt.Sprintf("could not remove stale deployment %s: %v", d.DeploymentID, err)})
+			continue
+		}
+		report.written = true
+		report.Removed = append(report.Removed, gatewayModelExtra{ModelName: d.ModelName, DeploymentID: d.DeploymentID})
+	}
+}
+
+// removeRetiredGatewayDeployments deletes the deployments deprecated
+// models still store (their removal at deprecate failed) and clears the
+// rows.
+func (s *Server) removeRetiredGatewayDeployments(r *http.Request, retired []retiredDeployment, report *gatewayModelReconcileReport) {
+	for _, d := range retired {
+		if err := s.gwModels.DeleteModelDeployment(r.Context(), d.DeploymentID); err != nil {
+			report.Failed = append(report.Failed, gatewayModelFailure{Model: d.ModelName, Error: fmt.Sprintf("could not remove deployment %s of a deprecated model: %v", d.DeploymentID, err)})
+			continue
+		}
+		report.written = true
+		report.Removed = append(report.Removed, gatewayModelExtra{ModelName: d.ModelName, DeploymentID: d.DeploymentID})
+		if err := s.store.SetAIModelGatewayDeployment(r.Context(), d.modelID, "", ""); err != nil {
+			log.Printf("aimodel %s: gateway deployment %s removed but row not cleared: %v", d.modelID, d.DeploymentID, err)
+		}
+	}
 }
 
 // providerForAIModel resolves the model's provider for registration.
