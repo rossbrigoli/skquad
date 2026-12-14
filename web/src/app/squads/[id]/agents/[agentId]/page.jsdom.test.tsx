@@ -1598,6 +1598,59 @@ describe("grant modal", () => {
     ]);
     expect(env.refreshes).toContain("/agents/ag1/permissions");
   });
+
+  it("a grant whose PUT answer was lost but landed is not written again (S-385)", async () => {
+    const at = new Date().toISOString();
+    env.perms = [{ id: "g1", agent_id: "ag1", resource_type: "skill", resource_id: "sk1", created_at: at }];
+    env.registry = [
+      { id: "sk1", type: "skill", name: "Skill One", status: "active" },
+      { id: "sk2", type: "skill", name: "Skill Two", status: "active" },
+    ];
+    // The PUT is applied but its answer is lost: the re-read shows sk2.
+    env.putFailOnce = [
+      () => {
+        env.permsFresh = [...env.perms, { id: "g2", agent_id: "ag1", resource_type: "skill", resource_id: "sk2", created_at: at }];
+        return new TypeError("Failed to fetch");
+      },
+    ];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
+    const dialog = screen.getByRole("dialog");
+    await chooseOption(within(dialog).getByLabelText("Resource"), "sk2");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
+    await vi.waitFor(() => expect(env.refreshes).toContain("/agents/ag1/permissions"));
+    expect(env.puts).toHaveLength(1);
+    expect(screen.queryByText(/already holds this grant/)).toBeNull();
+  });
+
+  it("a grant that loses a race to the same grant with other constraints reports it, writing nothing (S-385)", async () => {
+    const at = new Date().toISOString();
+    env.perms = [{ id: "g1", agent_id: "ag1", resource_type: "skill", resource_id: "sk1", created_at: at }];
+    env.registry = [
+      { id: "sk1", type: "skill", name: "Skill One", status: "active" },
+      { id: "sk2", type: "skill", name: "Skill Two", status: "active" },
+    ];
+    // Another writer granted sk2 with its own constraints meanwhile: the
+    // retry finds it held, not as asked, so it is reported and kept.
+    env.putFailOnce = [
+      () => {
+        env.permsFresh = [
+          ...env.perms,
+          { id: "g2", agent_id: "ag1", resource_type: "skill", resource_id: "sk2", created_at: at, constraints: { x: 1 } },
+        ];
+        return Object.assign(new Error("changed"), { status: 412 });
+      },
+    ];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
+    const dialog = screen.getByRole("dialog");
+    await chooseOption(within(dialog).getByLabelText("Resource"), "sk2");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
+    expect(await within(dialog).findByText(/already holds this grant/)).toBeInTheDocument();
+    expect(env.puts).toHaveLength(1);
+  });
 });
 
 describe("branch coverage extras", () => {

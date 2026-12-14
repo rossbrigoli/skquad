@@ -136,6 +136,7 @@ import {
   grantEntry,
   type GrantEntry,
   revokeAgentGrant,
+  sameGrant,
   updateGrantSet,
   withAddedGrant,
   withEditedGrant,
@@ -2953,16 +2954,29 @@ function nextGrantSet(
 /**
  * nextGrantSetOnRetry (S-385): on the re-read after a lost race or a PUT
  * whose outcome was unknown, an add that finds the grant already held
- * means our own write landed (or an equal one did): keep the set as it
- * is, which updateGrantSet then leaves unwritten.
+ * exactly as asked (`wanted`) means our own write landed, or an equal one
+ * did: keep the set as it is, which updateGrantSet then leaves unwritten.
+ * A grant held with other constraints is reported, never overwritten.
  */
-function nextGrantSetOnRetry(current: AgentPermission[], retry: boolean, compute: () => GrantEntry[]): GrantEntry[] {
+function nextGrantSetOnRetry(
+  current: AgentPermission[],
+  retry: boolean,
+  wanted: GrantEntry | null,
+  compute: () => GrantEntry[],
+): GrantEntry[] {
   try {
     return compute();
   } catch (err) {
-    if (retry && err instanceof GrantAlreadyHeldError) return current.map(grantEntry);
+    const held = wanted ? current.find((p) => sameGrant(p, wanted)) : undefined;
+    if (retry && err instanceof GrantAlreadyHeldError && held && sameGrantEntry(grantEntry(held), wanted)) {
+      return current.map(grantEntry);
+    }
     throw err;
   }
+}
+
+function sameGrantEntry(a: GrantEntry, b: GrantEntry | null): boolean {
+  return b !== null && sameGrant(a, b) && JSON.stringify(a.constraints ?? null) === JSON.stringify(b.constraints ?? null);
 }
 
 function GrantModal({
@@ -3070,11 +3084,12 @@ function GrantModal({
             // anything is written; a lost race is re-read and re-applied
             // once (lib/agentGrantSet).
             const newType = selectedCandidate?.grantType ?? selectedType.sources[0].type;
+            const wanted = editing ? null : grantWithDraft(newType, resourceId, draftConstraints);
             await updateGrantSet(
               agentId,
               token,
               (fresh, retry) =>
-                nextGrantSetOnRetry(fresh, retry, () =>
+                nextGrantSetOnRetry(fresh, retry, wanted, () =>
                   nextGrantSet(fresh, editing, isRest || isGit, { type: newType, resourceId }, draftConstraints),
                 ),
               (fresh) => {

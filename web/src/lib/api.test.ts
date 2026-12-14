@@ -6,6 +6,7 @@ import {
   apiDeleteWithBody,
   apiGet,
   apiGetBlob,
+  apiGetWithETag,
   apiGetWithTotal,
   apiPatch,
   apiPost,
@@ -280,6 +281,44 @@ describe("apiGetWithTotal", () => {
     );
     await expect(apiGetWithTotal<unknown[]>("/inbox", "tok")).rejects.toThrow(ApiError);
     await expect(apiGetWithTotal<unknown[]>("/inbox", "tok")).rejects.toThrow("Bad Gateway");
+  });
+});
+
+describe("apiGetWithETag (S-385)", () => {
+  it("returns the body and the ETag header", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(jsonResponse([{ id: "g1" }], { headers: { "Content-Type": "application/json", ETag: '"v1"' } }));
+    const out = await apiGetWithETag<unknown[]>("/agents/a1/permissions", "tok");
+    expect(out).toEqual({ data: [{ id: "g1" }], etag: '"v1"' });
+    const call = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(call[0]).toBe("/api/v1/agents/a1/permissions");
+    expect(call[1].headers).toMatchObject({ Authorization: "Bearer tok" });
+  });
+
+  it("returns a null etag when the header is missing or blank, and sends no blank bearer", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse([]));
+    expect((await apiGetWithETag<unknown[]>("/x", "  ")).etag).toBeNull();
+    const headers = (fetchMock.mock.calls[0] as [string, RequestInit])[1].headers as Record<string, string>;
+    expect(headers.Authorization).toBeUndefined();
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse([], { headers: { "Content-Type": "application/json", ETag: " " } }),
+    );
+    expect((await apiGetWithETag<unknown[]>("/x", "tok")).etag).toBeNull();
+  });
+
+  it("throws ApiError with the parsed message, or the status text", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({ error: { message: "agent not found" } }, { status: 404, statusText: "Not Found" }),
+    );
+    const err = await apiGetWithETag("/x", "tok").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(404);
+    expect((err as ApiError).message).toBe("agent not found");
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("sad", { status: 502, statusText: "Bad Gateway" }));
+    await expect(apiGetWithETag("/x", "tok")).rejects.toThrow("Bad Gateway");
   });
 });
 

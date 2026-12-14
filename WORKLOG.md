@@ -3419,5 +3419,5 @@ D
   - `go test ./...` in control-plane with Postgres (pass); gosec high (0);
   - web: `tsc` (OK), `vitest` 152 files / 2152 tests (pass).
   - Negative checks: with the Postgres version check disabled, the store test fails; with the web If-Match and retry removed, 8 tests fail.
-- **Result:** the race is closed for clients that send If-Match, which the web now always does.
+- **Result:** the race is closed for clients that send If-Match, which the web now always does. CI follow-up: the web branch-coverage gate (90%) was at 89.99%. Added `apiGetWithETag` tests and page tests for the add-on-retry branch (90.18% locally). The retry now treats a held grant as done only when it equals the one asked for; otherwise the user sees "already holds this grant".
 - **Next:** PR, review. Once the new web is everywhere, the reviewer can turn on `SKQUAD_PERMISSIONS_REQUIRE_IF_MATCH`.
