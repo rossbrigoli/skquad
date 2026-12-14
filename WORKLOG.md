@@ -3311,3 +3311,7 @@ D
 - **Commands:** control-plane `go vet ./...` and `go test ./... -count=1` with `SKQUAD_TEST_DATABASE_URL`; negative runs: a stray `LoadWithoutAuth` caller (guard fails), the lookup without the repeated predicate (index test fails); `npx vitest run` (2134 tests) and `npx tsc --noEmit -p .`; `next dev` against a dummy upstream forwarded `/api/v1/squads?x=1` and the upstream saw peer 127.0.0.1; `helm lint`, every `scripts/check_*_template.sh`, names and docs-freshness checks.
 - **Result:** All pass. Skew: the chart guard only fails dev + `allowRemote` + ingress; the k3s test cluster runs OIDC. Migration 0084 is additive; 0083 is S-437's and the runner applies each migration by name, so the order of the two merges does not matter.
 - **Next:** PR, review, merge; api image for 0084 and the chart.
+- **Review follow-up (02:25 ACDT):** Sherlock's GO on the dev rewrite came with three conditions, all met:
+  - `devApiRewrites` refuses an upstream that is not http or https, with tests; a production build never checks or uses it.
+  - A live probe of `next dev -H 127.0.0.1` against a dummy upstream showed `Authorization` and `Cookie` pass through unchanged, and the server listened on 127.0.0.1 only.
+  - The docs warn that the dev server bridges to a dev-admin API and use `npm run dev -- -H 127.0.0.1` everywhere.

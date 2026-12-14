@@ -33,9 +33,10 @@ apiServer:
 EOF
 helm install skquad charts/skquad -n skquad-system --create-namespace -f skquad-local-values.yaml
 # The API serves loopback callers only: forward it, and run the web app
-# locally (it passes /api/v1 to SKQUAD_API_BASE_URL under next dev).
+# locally (it passes /api/v1 to SKQUAD_API_BASE_URL under next dev). The
+# dev server then reaches a dev-admin API: -H 127.0.0.1 keeps it local.
 kubectl -n skquad-system port-forward service/skquad-api-server 8080:80 &
-cd web && npm ci && SKQUAD_API_BASE_URL=http://127.0.0.1:8080/api/v1 npm run dev
+cd web && npm ci && SKQUAD_API_BASE_URL=http://127.0.0.1:8080/api/v1 npm run dev -- -H 127.0.0.1
 ```
 
 `helm install` and `helm upgrade` print the auth mode (and the dev-mode

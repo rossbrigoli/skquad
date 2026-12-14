@@ -12,6 +12,17 @@ describe("devApiRewrites (S-394)", () => {
     expect(devApiRewrites({ NODE_ENV: "production", SKQUAD_API_BASE_URL: "http://127.0.0.1:8080/api/v1" })).toEqual([]);
   });
 
+  it("refuses an upstream that is not http or https", () => {
+    expect(() => devApiRewrites({ NODE_ENV: "development", SKQUAD_API_BASE_URL: "file:///etc/passwd" })).toThrow(
+      /http or https/,
+    );
+    expect(() => devApiRewrites({ NODE_ENV: "development", SKQUAD_API_BASE_URL: "not a url" })).toThrow(/not a URL/);
+  });
+
+  it("never checks the upstream of a production build", () => {
+    expect(devApiRewrites({ NODE_ENV: "production", SKQUAD_API_BASE_URL: "file:///etc/passwd" })).toEqual([]);
+  });
+
   it("adds nothing without an upstream", () => {
     expect(devApiRewrites({ NODE_ENV: "development" })).toEqual([]);
     expect(devApiRewrites({ NODE_ENV: "development", SKQUAD_API_BASE_URL: "  " })).toEqual([]);

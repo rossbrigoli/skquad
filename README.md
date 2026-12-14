@@ -179,9 +179,14 @@ forwarded API, which sees a loopback caller:
 ```bash
 kubectl -n skquad-system port-forward service/skquad-api-server 8080:80 &
 cd web && npm ci
-SKQUAD_API_BASE_URL=http://127.0.0.1:8080/api/v1 npm run dev
+SKQUAD_API_BASE_URL=http://127.0.0.1:8080/api/v1 npm run dev -- -H 127.0.0.1
 # then open http://localhost:3000
 ```
+
+The dev server then passes requests to a dev-mode API, where every caller
+is a platform admin, so anyone who can reach the dev server is one too.
+`-H 127.0.0.1` keeps it on your machine; do not bind it to other addresses
+while a dev-mode API is forwarded.
 
 `apiServer.devAuth.allowRemote: true` makes the API accept callers from
 other pods too. Keep it for deliberate in-cluster development: with it,

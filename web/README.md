@@ -34,7 +34,10 @@ npm run build
   `kubectl port-forward` of the api-server) and `next dev` forwards `/api/v1`
   to it (S-394, `src/lib/devApiRewrites.ts`; never in a production build).
   Through a port-forward the API sees a loopback caller, so dev auth mode
-  works without `apiServer.devAuth.allowRemote`. Without it a bare
+  works without `apiServer.devAuth.allowRemote`. Headers and cookies pass
+  through unchanged, and only http and https upstreams are accepted. The
+  dev server then bridges to a dev-admin API, so anyone who can reach it is
+  a platform admin: run `npm run dev -- -H 127.0.0.1`. Without it a bare
   `npm run dev` serves no `/api/v1`, and the control plane sends no CORS
   headers, so a cross-origin API URL does not work from the browser either.
 - **OIDC mode** (all of `SKQUAD_OIDC_ISSUER`, `SKQUAD_OIDC_CLIENT_ID`,

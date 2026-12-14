@@ -241,9 +241,13 @@ Then reach it over loopback:
 
 ```bash
 kubectl -n skquad-system port-forward service/skquad-api-server 8080:80 &
-cd web && npm ci && SKQUAD_API_BASE_URL=http://127.0.0.1:8080/api/v1 npm run dev
+cd web && npm ci && SKQUAD_API_BASE_URL=http://127.0.0.1:8080/api/v1 npm run dev -- -H 127.0.0.1
 # open http://localhost:3000
 ```
+
+`next dev` forwards `/api/v1` to the forwarded API, which sees a loopback
+caller. Anyone who can reach the dev server is therefore a platform admin:
+keep `-H 127.0.0.1` so it listens on your machine only.
 
 Generate the token once and keep it: the control plane and the tool gateway
 read the same Secret at startup, so changing it needs a restart of both.
@@ -550,7 +554,7 @@ OpenShift works, but its security model needs explicit attention:
 | `helm template`/`upgrade` fails: `apiServer.authMode is required` | The chart has no default auth mode since S-361 (it used to default to `dev`) | Set `apiServer.authMode: oidc` (with `apiServer.oidc.*`), or `dev` with `apiServer.devAuth.acknowledgeInsecure: true` on a development install |
 | `helm template`/`upgrade` fails: `apiServer.authMode=dev makes every caller of the API a platform admin` | `authMode: dev` without the acknowledgement | Add `apiServer.devAuth.acknowledgeInsecure: true` (development only), or use `oidc` |
 | api-server exits at start: `load config: refusing to start ... SKQUAD_AUTH_MODE is required` | `SKQUAD_AUTH_MODE` unset or invalid (for example set through `apiServer.extraEnv`) | Set `apiServer.authMode` in the chart values; do not override `SKQUAD_AUTH_MODE` by hand |
-| Dev install: the UI or API answers `401 dev_auth_loopback_only` | Dev mode serves only loopback callers; the in-cluster web app and an ingress are remote | Use `kubectl port-forward` to the api-server and run the web app locally with `SKQUAD_API_BASE_URL=http://127.0.0.1:8080/api/v1 npm run dev` (§3). `apiServer.devAuth.allowRemote: true` serves other pods too, for deliberate in-cluster development only |
+| Dev install: the UI or API answers `401 dev_auth_loopback_only` | Dev mode serves only loopback callers; the in-cluster web app and an ingress are remote | Use `kubectl port-forward` to the api-server and run the web app locally with `SKQUAD_API_BASE_URL=http://127.0.0.1:8080/api/v1 npm run dev -- -H 127.0.0.1` (§3). `apiServer.devAuth.allowRemote: true` serves other pods too, for deliberate in-cluster development only |
 | `helm template`/`upgrade` fails: `apiServer.devAuth.allowRemote=true cannot be combined with ingress.enabled or ingressRoute.enabled` | Dev mode with remote callers behind the chart's ingress would make anyone who reaches the ingress a platform admin (S-394) | Drop `allowRemote` and use `kubectl port-forward`, or switch to `apiServer.authMode: oidc` |
 | Web image optimizer EACCES | `fsGroup` override removed | Keep `web.podSecurityContext.fsGroup: 65532` |
 
