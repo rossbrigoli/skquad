@@ -327,7 +327,8 @@ func (s *Server) pauseScheduledJob(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	updated, err := s.store.SetScheduledJobEnabled(r.Context(), job.ID, false, time.Time{})
+	// S-446: audited like the agent's create, resume and delete.
+	updated, err := s.store.SetScheduledJobEnabled(s.pendingAgentAuditCtx(r, currentAgent(r.Context()).Agent.ID, "scheduled_job.pause", "scheduled_job", job.ID, job.SquadID, nil), job.ID, false, time.Time{})
 	if err != nil {
 		writeStorageError(w, err)
 		return

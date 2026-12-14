@@ -66,10 +66,17 @@ func (p *PostgresStore) CreateScheduledJob(ctx context.Context, job *domain.Sche
 	if createdByType == "" {
 		createdByType = "agent"
 	}
+	// S-446: the insert and any pending audit (the agent cron tool's
+	// scheduled_job.create) commit together.
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, mapPgErr(err)
+	}
+	defer tx.Rollback(ctx)
 	var created domain.ScheduledJob
 	var spec []byte
 	var lastRunAt *time.Time
-	err := p.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO scheduled_jobs
 			(id, agent_id, squad_id, title, message, schedule_kind, schedule_spec,
 			 enabled, next_run_at, created_by_type, created_by_id)
@@ -83,6 +90,12 @@ func (p *PostgresStore) CreateScheduledJob(ctx context.Context, job *domain.Sche
 		&created.CreatedByType, &created.CreatedByID, &created.CreatedAt,
 	)
 	if err != nil {
+		return nil, mapPgErr(err)
+	}
+	if err := p.writePendingAuditsTx(ctx, tx, created.ID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, mapPgErr(err)
 	}
 	created.ScheduleSpec = json.RawMessage(spec)
@@ -120,14 +133,23 @@ func (p *PostgresStore) ListScheduledJobs(ctx context.Context, agentID string) (
 }
 
 func (p *PostgresStore) DeleteScheduledJob(ctx context.Context, id string) error {
-	tag, err := p.pool.Exec(ctx, `DELETE FROM scheduled_jobs WHERE id = $1`, id)
+	// S-446: the delete and any pending audit commit together.
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return mapPgErr(err)
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `DELETE FROM scheduled_jobs WHERE id = $1`, id)
 	if err != nil {
 		return mapPgErr(err)
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if err := p.writePendingAuditsTx(ctx, tx, id); err != nil {
+		return err
+	}
+	return mapPgErr(tx.Commit(ctx))
 }
 
 func (p *PostgresStore) ClaimDueScheduledJobs(ctx context.Context, now time.Time, limit int, claimSafetyNet time.Duration) ([]*domain.ScheduledJob, error) {
@@ -237,10 +259,17 @@ func (p *PostgresStore) SetScheduledJobEnabled(ctx context.Context, id string, e
 	if !nextRunAt.IsZero() {
 		nextArg = nextRunAt.UTC()
 	}
+	// S-446: the update and any pending audit (scheduled_job.resume)
+	// commit together.
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, mapPgErr(err)
+	}
+	defer tx.Rollback(ctx)
 	var updated domain.ScheduledJob
 	var spec []byte
 	var lastRunAt *time.Time
-	err := p.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		UPDATE scheduled_jobs
 		SET enabled = $2,
 		    next_run_at = COALESCE($3::timestamptz, next_run_at),
@@ -255,6 +284,12 @@ func (p *PostgresStore) SetScheduledJobEnabled(ctx context.Context, id string, e
 		&updated.CreatedByType, &updated.CreatedByID, &updated.CreatedAt,
 	)
 	if err != nil {
+		return nil, mapPgErr(err)
+	}
+	if err := p.writePendingAuditsTx(ctx, tx, updated.ID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, mapPgErr(err)
 	}
 	updated.ScheduleSpec = json.RawMessage(spec)
