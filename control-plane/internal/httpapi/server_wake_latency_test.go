@@ -240,3 +240,110 @@ func TestNearestRankPercentile(t *testing.T) {
 	require.Equal(t, 30.0, nearestRankPercentile(values, 0.95))
 	require.Equal(t, 30.0, nearestRankPercentile(values, 1.0))
 }
+
+// S-454: the claim body may carry wake-window segments (boot_ms, inbox_ms,
+// inbox_runs). They are stored as reported, pre_claim_ms is derived as the
+// claim delay minus the inbox drain, and segments_reported distinguishes
+// rows from segment-aware runtimes. The raw SLO fields stay untouched.
+func TestWakeLatencySegmentsRecordedOnClaim(t *testing.T) {
+	t.Parallel()
+	store := storage.NewMemoryStore()
+	crWriter := &fakeCRWriter{}
+	handler := NewWithCRWriter(testConfig(), store, crWriter)
+	squad, agent, credential := wakeFixture(t, handler, store, crWriter, "Seg Squad", "Seg Agent")
+	wakeAssignTask(t, handler, squad.ID, agent.ID, "segmented wake")
+	// The claim delay is measured from max(CR apply, container start), so
+	// the container start is taken BEFORE the sleep: the delay then covers
+	// the sleep and stays above the reported inbox time (no clamp).
+	startedAt := time.Now().UTC()
+	time.Sleep(120 * time.Millisecond)
+
+	var claimed domain.Task
+	doAgentJSON(t, handler, agent.ID, credential, http.MethodPost, pathMyTasksClaim, map[string]any{
+		"started_at": startedAt.Format(time.RFC3339Nano),
+		"boot_ms":    120.5,
+		"inbox_ms":   50.0,
+		"inbox_runs": 2,
+	}, http.StatusOK, &claimed)
+
+	events, err := store.ListWakeLatency(context.Background(), squad.ID, time.Time{}, 10)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	got := events[0]
+	require.True(t, got.SegmentsReported)
+	require.NotNil(t, got.BootMs)
+	require.InDelta(t, 120.5, *got.BootMs, 0.01)
+	require.NotNil(t, got.InboxMs)
+	require.InDelta(t, 50.0, *got.InboxMs, 0.01)
+	require.NotNil(t, got.InboxRuns)
+	require.Equal(t, 2, *got.InboxRuns)
+	require.NotNil(t, got.PreClaimMs)
+	require.InDelta(t, got.ClaimDelayMs-50.0, *got.PreClaimMs, 0.01)
+	require.GreaterOrEqual(t, *got.PreClaimMs, float64(0))
+}
+
+// Insane or missing segments never break the claim and never poison the row:
+// out-of-range values are dropped, an inbox larger than the claim delay is
+// clamped to zero, and a plain claim records segments_reported=false.
+func TestWakeLatencySegmentsInsaneOrAbsent(t *testing.T) {
+	t.Parallel()
+	store := storage.NewMemoryStore()
+	crWriter := &fakeCRWriter{}
+	handler := NewWithCRWriter(testConfig(), store, crWriter)
+
+	// Agent 1: out-of-range segments are dropped, segments_reported stays false.
+	squad1, agent1, cred1 := wakeFixture(t, handler, store, crWriter, "Seg Edge Squad A", "Seg Edge Agent A")
+	wakeAssignTask(t, handler, squad1.ID, agent1.ID, "insane segments")
+	var c1 domain.Task
+	doAgentJSON(t, handler, agent1.ID, cred1, http.MethodPost, pathMyTasksClaim, map[string]any{
+		"started_at": time.Now().UTC().Add(-time.Second).Format(time.RFC3339Nano),
+		"boot_ms":    -5.0,
+		"inbox_ms":   87_000_000.0, // beyond the one-day sanity cap
+	}, http.StatusOK, &c1)
+
+	// Agent 2: inbox larger than the claim delay is clamped to zero.
+	squad2, agent2, cred2 := wakeFixture(t, handler, store, crWriter, "Seg Edge Squad B", "Seg Edge Agent B")
+	wakeAssignTask(t, handler, squad2.ID, agent2.ID, "inbox bigger than delay")
+	var c2 domain.Task
+	doAgentJSON(t, handler, agent2.ID, cred2, http.MethodPost, pathMyTasksClaim, map[string]any{
+		"started_at": time.Now().UTC().Add(-2 * time.Second).Format(time.RFC3339Nano),
+		"inbox_ms":   10_000_000.0,
+	}, http.StatusOK, &c2)
+
+	// Agent 3: a plain claim records no segments.
+	squad3, agent3, cred3 := wakeFixture(t, handler, store, crWriter, "Seg Edge Squad C", "Seg Edge Agent C")
+	wakeAssignTask(t, handler, squad3.ID, agent3.ID, "no segments")
+	var c3 domain.Task
+	doAgentJSON(t, handler, agent3.ID, cred3, http.MethodPost, pathMyTasksClaim, map[string]any{
+		"started_at": time.Now().UTC().Add(-3 * time.Second).Format(time.RFC3339Nano),
+	}, http.StatusOK, &c3)
+
+	events, err := store.ListWakeLatency(context.Background(), "", time.Time{}, 50)
+	require.NoError(t, err)
+	byTask := map[string]*domain.WakeLatencyEvent{}
+	for _, e := range events {
+		byTask[e.TaskID] = e
+	}
+
+	insane := byTask[c1.ID]
+	require.NotNil(t, insane)
+	require.False(t, insane.SegmentsReported) // both values dropped as garbage
+	require.Nil(t, insane.BootMs)
+	require.Nil(t, insane.InboxMs)
+
+	big := byTask[c2.ID]
+	require.NotNil(t, big)
+	require.True(t, big.SegmentsReported)
+	require.NotNil(t, big.InboxMs)
+	require.Equal(t, float64(0), *big.InboxMs) // clamped: inbox cannot exceed the delay
+	require.NotNil(t, big.PreClaimMs)
+	require.InDelta(t, big.ClaimDelayMs, *big.PreClaimMs, 0.01)
+
+	plain := byTask[c3.ID]
+	require.NotNil(t, plain)
+	require.False(t, plain.SegmentsReported)
+	require.Nil(t, plain.BootMs)
+	require.Nil(t, plain.InboxMs)
+	require.Nil(t, plain.PreClaimMs)
+	require.Nil(t, plain.InboxRuns)
+}

@@ -172,6 +172,11 @@ def _wire_schema(schema: Mapping[str, object]) -> Mapping[str, object]:
 # (agent, started_at) so each container start records at most one wake.
 PROCESS_STARTED_AT = datetime.now(timezone.utc).isoformat()
 
+# S-454: monotonic twin of PROCESS_STARTED_AT. The wake loop reports
+# boot_ms = loop-start minus import, so a cold row's claim_delay can be
+# split into interpreter boot vs everything after it.
+PROCESS_IMPORTED_MONOTONIC = monotonic()
+
 # S-122: chat turns may invoke tools (the agent's loaded plugins). The loop
 # is bounded so a chatty model cannot spin forever, and recorded tool results
 # are truncated so reply payloads stay small enough for the chat history API.
@@ -1285,6 +1290,22 @@ class ControlPlaneClient:
         self.worker_id = worker_id or f"{agent_id}:{uuid.uuid4()}"
         self.started_at = started_at or PROCESS_STARTED_AT
         self._opener = opener or request.urlopen
+        # S-454 wake-window segments (per wake window, consumed by the
+        # first task-delivering claim): boot_ms is set by the wake loop when
+        # the client attaches, inbox time/runs accumulate in run_inbox_once.
+        self.wake_boot_ms: float | None = None
+        self.wake_inbox_ms = 0.0
+        self.wake_inbox_runs = 0
+        self._wake_first_claim_done = False
+
+    def note_inbox_run(self, elapsed_ms: float) -> None:
+        """S-454: accumulate one inbox run that had messages (wall time).
+
+        The inbox drain before the claim is the main confounder of
+        claim_delay_ms on warm rows, so the loop reports it separately.
+        """
+        self.wake_inbox_ms += max(0.0, elapsed_ms)
+        self.wake_inbox_runs += 1
 
     @classmethod
     def from_bootstrap(cls, config: BootstrapConfig) -> "ControlPlaneClient":
@@ -1386,10 +1407,34 @@ class ControlPlaneClient:
     def claim_task(self) -> RuntimeTask | None:
         # started_at lets the control plane attribute the wake path
         # (assign -> CR -> container start -> claim) for the S-87 SLO.
+        # S-454: the first task-delivering claim of a wake window also
+        # carries the segments (boot_ms, inbox_ms, inbox_runs) so the
+        # confounded warm-row claim delay can be split after the fact.
         body = {"started_at": self.started_at}
+        if not self._wake_first_claim_done:
+            if self.wake_boot_ms is not None:
+                body["boot_ms"] = round(self.wake_boot_ms, 1)
+            if self.wake_inbox_runs > 0:
+                body["inbox_ms"] = round(self.wake_inbox_ms, 1)
+                body["inbox_runs"] = self.wake_inbox_runs
         payload = self._json("POST", "/api/v1/agents/me/tasks/claim", body, allow_empty=True)
         if payload is None:
             return None
+        if not self._wake_first_claim_done:
+            # Distinct from the S-452 chat first-registration line: this is
+            # the task path's first claim, with its inbox accounting.
+            self._wake_first_claim_done = True
+            LOGGER.info(
+                "wake first claim segments",
+                extra={
+                    "boot_ms": body.get("boot_ms"),
+                    "inbox_ms": body.get("inbox_ms"),
+                    "inbox_runs": body.get("inbox_runs"),
+                },
+            )
+            self.wake_boot_ms = None
+            self.wake_inbox_ms = 0.0
+            self.wake_inbox_runs = 0
         return runtime_task(payload)
 
     def wait_for_work(self, timeout_seconds: float) -> bool:
@@ -4474,6 +4519,7 @@ def run_inbox_once(
     if not status.ready:
         return InboxRunResult()
     control_plane = client or ControlPlaneClient.from_bootstrap(config)
+    inbox_started = monotonic()
     messages = control_plane.list_messages()
     if not messages:
         return InboxRunResult()
@@ -4507,6 +4553,12 @@ def run_inbox_once(
             failed += 1
     control_plane.heartbeat("idle")
     result = InboxRunResult(fetched=fetched, processed=processed, failed=failed)
+    # S-454: a run that had messages is the wake-window confounder the CP
+    # wants separated out (each message is a full handler/LLM turn). Runs
+    # that found nothing cost ~one HTTP call and are not counted.
+    note = getattr(control_plane, "note_inbox_run", None)
+    if callable(note) and fetched > 0:
+        note((monotonic() - inbox_started) * 1000)
     LOGGER.info(
         "agent inbox run finished",
         extra={"fetched": fetched, "processed": processed, "failed": failed},
@@ -4529,6 +4581,10 @@ def _run_loop_iteration(
     """
     if loop_client is None and bootstrap_status(config).ready:
         loop_client = ControlPlaneClient.from_bootstrap(config)
+    if loop_client is not None and getattr(loop_client, "wake_boot_ms", None) is None:
+        # S-454: interpreter import -> wake loop start. Set once per client;
+        # consumed and cleared by the first task-delivering claim.
+        loop_client.wake_boot_ms = (monotonic() - PROCESS_IMPORTED_MONOTONIC) * 1000
     did_work = False
     if message_handler is not None:
         inbox_result = run_inbox_once(config, message_handler, loop_client, state=state)

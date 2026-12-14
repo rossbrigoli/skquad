@@ -305,6 +305,57 @@ class RuntimeBootstrapTest(unittest.TestCase):
         self.assertIsNotNone(parsed.tzinfo)
         self.assertLessEqual(abs((datetime.now(timezone.utc) - parsed).total_seconds()), 300)
 
+    def test_claim_sends_wake_segments_on_first_claim_only(self):
+        # S-454: the first task-delivering claim of a wake window carries the
+        # segments; later claims send only started_at (window consumed).
+        calls = []
+        task_payload = json.dumps({"id": "task-1", "squad_id": "squad-1", "status": "in_progress"}).encode("utf-8")
+
+        def opener(req):
+            calls.append(req)
+            return FakeResponse(200, task_payload)
+
+        client = ControlPlaneClient(
+            "http://control-plane",
+            "agent-1",
+            "credential",
+            opener=opener,
+            started_at="2026-09-22T10:00:00+00:00",
+        )
+        client.wake_boot_ms = 120.0
+        client.note_inbox_run(1500.0)
+        client.note_inbox_run(2500.0)
+
+        task = client.claim_task()
+
+        self.assertEqual(task.id, "task-1")
+        body = json.loads(calls[0].data.decode("utf-8"))
+        self.assertEqual(body["boot_ms"], 120.0)
+        self.assertEqual(body["inbox_ms"], 4000.0)
+        self.assertEqual(body["inbox_runs"], 2)
+        # Window consumed: the next claim carries no segments again.
+        client.note_inbox_run(999.0)
+        client.claim_task()
+        second = json.loads(calls[1].data.decode("utf-8"))
+        self.assertNotIn("boot_ms", second)
+        self.assertNotIn("inbox_ms", second)
+        self.assertNotIn("inbox_runs", second)
+
+    def test_claim_without_segments_sends_only_started_at(self):
+        calls = []
+
+        def opener(req):
+            calls.append(req)
+            return FakeResponse(204, b"")
+
+        client = ControlPlaneClient("http://control-plane", "agent-1", "credential", opener=opener)
+        client.claim_task()
+
+        body = json.loads(calls[0].data.decode("utf-8"))
+        self.assertNotIn("boot_ms", body)
+        self.assertNotIn("inbox_ms", body)
+        self.assertNotIn("inbox_runs", body)
+
     def test_list_endpoints_tolerate_null_payload(self):
         # Control-plane returns JSON null when there are no rows; the client
         # must yield [] rather than crashing the task loop (inbox runs before
@@ -749,6 +800,32 @@ class RuntimeBootstrapTest(unittest.TestCase):
             self.assertEqual(result.failed, 0)
             self.assertEqual(client.acked_messages, ["message-1"])
             self.assertEqual(client.heartbeats, ["busy", "idle"])
+
+    def test_run_inbox_once_notes_message_runs_on_the_wake_window(self):
+        # S-454: runs that had messages accumulate on the client (the claim
+        # delay confounder); empty runs do not.
+        with tempfile.TemporaryDirectory() as tmp:
+            config = ready_config(tmp)
+
+            class NotingClient(FakeControlPlaneClient):
+                def __init__(self, **kwargs):
+                    super().__init__(**kwargs)
+                    self.notes = []
+
+                def note_inbox_run(self, elapsed_ms):
+                    self.notes.append(elapsed_ms)
+
+            busy = NotingClient(
+                claimed_task=None,
+                messages=[fake_message("message-1", "ping")],
+            )
+            run_inbox_once(config, SuccessfulMessageHandler(), busy, max_messages=1)
+            self.assertEqual(len(busy.notes), 1)
+            self.assertGreaterEqual(busy.notes[0], 0.0)
+
+            quiet = NotingClient(claimed_task=None, messages=[])
+            run_inbox_once(config, SuccessfulMessageHandler(), quiet)
+            self.assertEqual(quiet.notes, [])
 
     def test_run_inbox_once_updates_runtime_state(self):
         with tempfile.TemporaryDirectory() as tmp:
