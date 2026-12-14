@@ -204,18 +204,8 @@ func (s *Server) listTaskToolEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	taskID, ok := canonicalUUID(chi.URLParam(r, "taskID"))
+	task, ok := s.loadSquadTask(w, r, squad.ID)
 	if !ok {
-		writeError(w, http.StatusNotFound, "not_found", msgToolEventsTaskNotFound)
-		return
-	}
-	task, err := s.store.GetTask(r.Context(), taskID)
-	if err != nil || task.SquadID != squad.ID {
-		if err != nil && !errors.Is(err, storage.ErrNotFound) {
-			writeStorageError(w, err)
-			return
-		}
-		writeError(w, http.StatusNotFound, "not_found", msgToolEventsTaskNotFound)
 		return
 	}
 	q := r.URL.Query()
@@ -235,7 +225,6 @@ func (s *Server) listTaskToolEvents(w http.ResponseWriter, r *http.Request) {
 		MissingRanges: []domain.SeqRange{},
 		Events:        []*domain.ToolEvent{},
 	}
-	var selected *domain.ToolEventsExecution
 	wanted, wantedOK := "", true
 	if raw := q.Get("execution_id"); raw != "" {
 		wanted, wantedOK = canonicalUUID(raw)
@@ -246,23 +235,10 @@ func (s *Server) listTaskToolEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range execs {
 		resp.Executions = append(resp.Executions, toolEventsExecutionView{ToolEventsExecution: execs[i], Status: toolEventsStatusView(execs[i].Status)})
-		if selected == nil && (wanted == "" || execs[i].ExecutionID == wanted) {
-			selected = &execs[i]
-		}
 	}
-	if wanted != "" && selected == nil {
-		// Older than the newest executions the list holds: look it up
-		// directly so every execution of the task stays readable.
-		x, err := s.store.GetToolEventStatus(r.Context(), task.ID, wanted)
-		if errors.Is(err, storage.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "not_found", msgToolEventsExecNotFound)
-			return
-		}
-		if err != nil {
-			writeStorageError(w, err)
-			return
-		}
-		selected = x
+	selected, ok := s.selectToolEventsExecution(w, r, task.ID, wanted, execs)
+	if !ok {
+		return
 	}
 	if selected == nil {
 		writeJSON(w, http.StatusOK, resp)
@@ -272,6 +248,52 @@ func (s *Server) listTaskToolEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// loadSquadTask reads the route's taskID: 404 unless it is a task of the
+// squad squadID.
+func (s *Server) loadSquadTask(w http.ResponseWriter, r *http.Request, squadID string) (*domain.Task, bool) {
+	taskID, ok := canonicalUUID(chi.URLParam(r, "taskID"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", msgToolEventsTaskNotFound)
+		return nil, false
+	}
+	task, err := s.store.GetTask(r.Context(), taskID)
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		writeStorageError(w, err)
+		return nil, false
+	}
+	if err != nil || task.SquadID != squadID {
+		writeError(w, http.StatusNotFound, "not_found", msgToolEventsTaskNotFound)
+		return nil, false
+	}
+	return task, true
+}
+
+// selectToolEventsExecution picks the execution to read: the first of
+// execs (the latest) when wanted is empty, else the one with that id,
+// looked up directly when it is older than the executions execs holds so
+// every execution of the task stays readable. nil with ok when the task
+// has no executions; 404 when wanted is not one of the task's.
+func (s *Server) selectToolEventsExecution(w http.ResponseWriter, r *http.Request, taskID, wanted string, execs []domain.ToolEventsExecution) (*domain.ToolEventsExecution, bool) {
+	for i := range execs {
+		if wanted == "" || execs[i].ExecutionID == wanted {
+			return &execs[i], true
+		}
+	}
+	if wanted == "" {
+		return nil, true
+	}
+	x, err := s.store.GetToolEventStatus(r.Context(), taskID, wanted)
+	if errors.Is(err, storage.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", msgToolEventsExecNotFound)
+		return nil, false
+	}
+	if err != nil {
+		writeStorageError(w, err)
+		return nil, false
+	}
+	return x, true
 }
 
 func (s *Server) fillToolEventsRead(w http.ResponseWriter, r *http.Request, resp *toolEventsReadResponse, x *domain.ToolEventsExecution, afterSeq, limit int) bool {
