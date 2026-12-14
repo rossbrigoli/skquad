@@ -144,8 +144,14 @@ func (d *Driver) ServeStream(w http.ResponseWriter, r *http.Request, req *driver
 		}
 	}
 
-	// From here on a push that passed the gate keeps the gate's audit
-	// fields on every failure (gate.failed; a nil gate returns err).
+	return d.forward(w, r, req, pol, call, gate, agentID)
+}
+
+// forward rate-limits the call, resolves the resource's credential and
+// proxies the exchange upstream. A push that passed the approval gate
+// keeps the gate's audit fields on every failure (gate.failed; a nil
+// gate returns err).
+func (d *Driver) forward(w http.ResponseWriter, r *http.Request, req *drivers.Request, pol *Policy, call *streamCall, gate *pushGate, agentID string) (*drivers.StreamResult, error) {
 	if pol.RatePerMin > 0 && !d.limits.allow(agentID+"\x00"+req.Resource, pol.RatePerMin, time.Now()) {
 		return gate.failed(w, call, drivers.Denied("rate_limited"))
 	}

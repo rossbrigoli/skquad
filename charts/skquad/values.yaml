@@ -305,6 +305,21 @@ apiServer:
     # Optional override of the embedder endpoint used for gateway
     # registration (SKQUAD_MEMORY_EMBEDDER_URL). "" → chart default.
     embedderUrl: ""
+  # ADR-0024: in-pod tool calls reach the audit trail. Agent runtimes
+  # report each tool call of a task to the api-server, which keeps them per
+  # task execution and flags executions that end with a gap. Every event is
+  # a claim by the agent pod, never verified. Both keys must be unquoted
+  # booleans; anything else fails the render.
+  toolEvents:
+    # Ingest kill switch (SKQUAD_TOOL_EVENTS_ENABLED). false: the ingest
+    # route answers 404 tool_events_disabled, runtimes stop sending, tools
+    # run unrecorded, and ended executions read "not reported".
+    enabled: true
+    # SKQUAD_TOOL_EVENTS_EXEC_FAIL_CLOSED. true: exec and process run only
+    # after the api-server has stored their start event, so while it is
+    # unreachable they are refused (other tools keep running). false: they
+    # run even when recording fails. Pinned per task execution.
+    execFailClosed: true
   databaseUrlSecret:
     name: ""
     key: database-url

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/rossbrigoli/skquad/control-plane/internal/metrics"
 	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
 )
 
@@ -20,7 +21,11 @@ import (
 // grace, i.e. cutoff = now - grace. With the default 2-minute lease and
 // 2-minute grace, a worker must miss heartbeats for ~4 minutes before its
 // task is re-queued.
-func RunExecutionReaper(ctx context.Context, store Store, interval, grace time.Duration) {
+//
+// ADR-0024 D6: every tick also runs the tool-event gap check, whether or
+// not the reap succeeded. No extra loop and no lease: the store takes each
+// execution FOR UPDATE SKIP LOCKED, so replicas never check the same one.
+func RunExecutionReaper(ctx context.Context, store Store, interval, grace time.Duration, toolEventsEnabled bool) {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
@@ -34,21 +39,48 @@ func RunExecutionReaper(ctx context.Context, store Store, interval, grace time.D
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			reaped, err := store.ReapExpiredTaskExecutions(ctx, time.Now().Add(-grace))
-			if err != nil {
-				slog.Warn("reap expired task executions", "error", err)
-				continue
-			}
-			if len(reaped) > 0 {
-				slog.Info("reaped expired task executions", "count", len(reaped), "grace", grace)
-			}
-			// S-193: every dead attempt is an "agent died mid-task" alert
-			// for the squad owner. Best-effort: a notification failure
-			// must never stop the reaper loop.
-			for _, r := range reaped {
-				notifyReapedExecution(ctx, store, r)
-			}
+			runReaperTick(ctx, store, grace, toolEventsEnabled, time.Now())
 		}
+	}
+}
+
+// runReaperTick is one reaper tick: reap expired executions, then check
+// ended executions' tool events. A reap failure is logged and never skips
+// the check.
+func runReaperTick(ctx context.Context, store Store, grace time.Duration, toolEventsEnabled bool, now time.Time) {
+	reaped, err := store.ReapExpiredTaskExecutions(ctx, now.Add(-grace))
+	if err != nil {
+		slog.Warn("reap expired task executions", "error", err)
+	} else {
+		if len(reaped) > 0 {
+			slog.Info("reaped expired task executions", "count", len(reaped), "grace", grace)
+		}
+		// S-193: every dead attempt is an "agent died mid-task" alert
+		// for the squad owner. Best-effort: a notification failure
+		// must never stop the reaper loop.
+		for _, r := range reaped {
+			notifyReapedExecution(ctx, store, r)
+		}
+	}
+	checkEndedToolEvents(ctx, store, toolEventsEnabled, now)
+}
+
+// toolEventsCheckBatch bounds the executions one tick classifies.
+const toolEventsCheckBatch = 50
+
+// checkEndedToolEvents classifies executions that ended more than the
+// grace ago (ADR-0024 D6). The store writes each verdict and, for a gap,
+// its audit row in one transaction; this only counts and logs.
+func checkEndedToolEvents(ctx context.Context, store Store, enabled bool, now time.Time) {
+	checks, err := store.CheckEndedToolEvents(ctx, now.Add(-domain.ToolEventsCheckGrace), toolEventsCheckBatch, enabled)
+	for _, c := range checks {
+		metrics.ToolEventsChecks.WithLabelValues(c.Status).Inc()
+		if c.Status == domain.ToolEventsGap {
+			slog.Info("tool events gap", "task_id", c.TaskID, "execution_id", c.ExecutionID, "reasons", c.Reasons)
+		}
+	}
+	if err != nil {
+		slog.Warn("check ended tool events", "error", err)
 	}
 }
 
