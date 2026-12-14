@@ -169,6 +169,51 @@ export type TaskDependencies = {
   dependents: TaskDependencyRef[];
 };
 
+// ADR-0024 D7: GET /squads/{id}/tasks/{tid}/tool-events. Squad owner or
+// platform admin only; shared-read users get 403 and the page hides it.
+export type ToolEventsStatus = "pending" | "complete" | "gap" | "not_reported";
+
+export type ToolEventsExecution = {
+  execution_id: string;
+  agent_id: string;
+  execution_status: string;
+  started_at: string;
+  completed_at?: string;
+  tool_events_status: ToolEventsStatus;
+  tool_events_last_seq?: number;
+};
+
+export type ToolEvent = {
+  execution_id: string;
+  seq: number;
+  kind: string;
+  tool?: string;
+  call_id?: string;
+  origin: string;
+  start_seq?: number;
+  duration_ms?: number;
+  ok?: boolean;
+  error_class?: string;
+  args_bytes?: number;
+  result_bytes?: number;
+  fields: Record<string, unknown> | null;
+  received_at: string;
+};
+
+export type TaskToolEvents = {
+  execution_id?: string;
+  executions: ToolEventsExecution[];
+  status: ToolEventsStatus;
+  reasons: string[];
+  missing_ranges: { from: number; to: number }[];
+  received: number;
+  calls: number;
+  abandoned: number;
+  invalid: number;
+  events: ToolEvent[];
+  next_after_seq?: number;
+};
+
 export type BoardPayload = {
   board: {
     id: string;

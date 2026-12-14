@@ -3475,3 +3475,11 @@ D
 - **Commands:** built api, operator, terminal-service, agent-runtime, llm-gateway and web locally (podman). Checks: `apk list -u` is empty in the Alpine images. dpkg shows the fixed versions (bookworm libc6 2.36-9+deb12u15, util-linux 2.38.1-5+deb12u4, libpam0g 1.5.2-6+deb12u3, zlib1g +deb12u1; trixie libc6 2.41-12+deb13u6, openssl 3.5.10-1~deb13u1). `prisma --version` works with `--network none` and no npm. web serves HTTP 200 on :3000 and stops on SIGTERM within the grace period. `ansible-playbook --version` works in terminal-service, and its binary starts (and refuses without its token, as designed).
 - **Result:** clears the OS and npm findings with a fix in api-server, operator, llm-gateway, terminal-service and web. browser-service gets the Ubuntu updates (dbus, libc). The scan on main after the next Images run will confirm.
 - **Left for S-441:** agent-full (npm is needed there; the bundled tar is still 7.5.22 even in npm 12.2.3), browser-service's Firefox matches (likely ESR-range false positives), the embedder bases, and agent-runtime's not-fixed/wont-fix Debian findings: ignores with reasons or base bumps, then `GATE: "true"`.
+
+## 2026-12-15 03:48 ACDT — S-417: ADR-0024 PR 3, task page tool-call badge and list (Claude Code)
+
+- Objective: show the tool calls an agent reported for a task on the task page (ADR-0024 D7, PR 3), now that S-416 is done.
+- Files changed: `web/src/lib/api.ts` (tool-event types), new `web/src/lib/toolEvents.ts` (worst status across attempts, badge text and tooltip, row summary), `web/src/app/squads/[id]/tasks/[tid]/page.tsx` (collapsed "Tool calls" section, hidden on 403 or when the task never ran; a second read for an older worst attempt), `web/src/lib/auditView.ts` (sentence for `task.tool_events_gap`), tests in `toolEvents.test.ts`, `auditView.test.ts`, `page.jsdom.test.tsx`; ADR-0024 status, `docs/implementation-status.md`. No CSS (existing chip classes).
+- Commands: `npx tsc --noEmit`; `npx vitest run --coverage` (154 files, 2161 tests, branch coverage 90.22%); `scripts/check_docs_freshness.sh`, `scripts/check_internal_names.sh`.
+- Result: PR open; web image only, reads the existing route (CP 0.2.544+ on the k3s test cluster), no chart change.
+- Next: review, merge, web pin; live check on a done task's page as the e2e user.
