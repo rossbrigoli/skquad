@@ -179,7 +179,10 @@ func (h *agentWorkHub) start() {
 
 // close stops the listener, if it was started, and waits for it.
 func (h *agentWorkHub) close() {
-	h.startOnce.Do(func() {}) // a hub never used stays unstarted
+	h.startOnce.Do(func() {
+		// Nothing to run: taking the Once here keeps a hub that was never
+		// used from starting after close.
+	})
 	if h.cancel == nil {
 		return
 	}
