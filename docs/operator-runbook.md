@@ -766,8 +766,7 @@ ignored.
 
 ### Browser Image Bumps
 
-A change to `browserService.image` or `browserService.proxyImage` changes the
-operator's env. The restarted operator updates every browser Deployment, and
+A change to `browserService.image` changes the operator's env. The restarted operator updates every browser Deployment, and
 with `Recreate` every active agent's browser restarts and drops its in-flight
 session. Agents at zero replicas only get the new template. Bump browser
 images outside heavy browsing hours. The same happens for changes to the
@@ -801,11 +800,15 @@ left to turn back to.
   reads `SKQUAD_BROWSER_SHARED_PROXY_URL`). An older operator under this
   chart fails closed: per-agent create is disabled with `error: config`
   and its browsers are removed. Pin the images and the chart together.
-- **`browserService.proxy.enabled`.** The key is gone. `true`, left in a
-  values file, changes nothing; `false` fails the render with a message,
-  because there is nothing to fall back to.
-- **Rolling back.** Pin the previous chart and images together; there is
-  no flag to flip.
+- **`browserService.proxy.enabled`.** The key is gone. `true` (or null),
+  left in a values file, changes nothing; `false` fails the render with a
+  message, because there is nothing to fall back to. Keep `true` in your
+  values for now: it is what makes a rollback safe (next bullet).
+- **Rolling back.** Pin the previous chart and images together. The S-376
+  chart defaults `browserService.proxy.enabled` to false, which brings
+  back the sidecar and the browser pods' own public 80/443 egress (the
+  bypass ADR-0027 closed), so roll back with `proxy.enabled: true` in the
+  values. Below the S-376 chart there is no shared proxy at all.
 - **Check after a rollout:**
   `kubectl -n skquad-browser get deploy,hpa,pdb -l app.kubernetes.io/component=browser-proxy`
   shows 2/2 ready and a CPU percentage on the HPA (not `<unknown>`). Then

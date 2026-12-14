@@ -402,7 +402,15 @@ SHARED_PROXY_URL=""
 browser_pod_checks() {
 log "browser pod ${BROWSER_POD}${SFX:+ ${SFX}}"
 POD_PROXY="" POD_EGRESS=""
-IFS=$'\t' read -r POD_PROXY POD_EGRESS < <(pod_proxy_info "$BROWSER_POD") || true
+POD_INFO=$(pod_proxy_info "$BROWSER_POD" || true)
+if [[ -z "$POD_INFO" ]]; then
+  # The pod spec could not be read: the pod is gone (per-agent pods scale
+  # to zero when idle, and chat reset or lifetime replaces them) or no
+  # pods get RBAC. Not a label finding.
+  record "$SUITE" "browser-pod-exec${SFX}" INFO "cannot read ${BROWSER_NS}/${BROWSER_POD}: pod gone (per-agent pods scale to zero when idle) or no pods get RBAC; this pod's checks skipped"
+  return 1
+fi
+IFS=$'\t' read -r POD_PROXY POD_EGRESS <<<"$POD_INFO" || true
 POD_PROXY="${POD_PROXY:-http://127.0.0.1:8888}"
 if [[ "$POD_EGRESS" == "proxy" ]]; then
   SHARED_PROXY_URL="$POD_PROXY"

@@ -31,8 +31,8 @@
 #      browser-service policy.
 #   5. self-tests: an ipBlock or a wide pod peer in the via-proxy policy, a
 #      via-proxy policy without DNS, an all-cluster rule in the proxy
-#      egress policy, and a public-egress policy for browser pods are all
-#      reported.
+#      egress policy, a public-egress policy for browser pods and a
+#      namespace-wide egress allow policy are all reported.
 #
 # Needs helm and python3 with PyYAML. Exit 0 = all assertions pass.
 
@@ -240,10 +240,16 @@ else:
         old_pod = {k: v for k, v in new_pod.items() if k != "skquad.io/browser-egress"}
 proxy_pod = dep["spec"]["template"]["metadata"]["labels"] if dep else {}
 
+# Policies that ALLOW something to a pod. A policy with no rules (the
+# default-deny one) allows nothing and is skipped; an empty podSelector
+# with rules (a namespace-wide allow) counts like any other.
 def egress_selecting(labels):
-    return sorted(n for n, p in pols.items() if "Egress" in p["spec"].get("policyTypes", []) and p["spec"]["podSelector"] != {} and selects(p["spec"]["podSelector"], labels))
+    return sorted(n for n, p in pols.items() if "Egress" in p["spec"].get("policyTypes", []) and p["spec"].get("egress") and selects(p["spec"]["podSelector"], labels))
 def ingress_selecting(labels):
-    return sorted(n for n, p in pols.items() if "Ingress" in p["spec"].get("policyTypes", []) and p["spec"]["podSelector"] != {} and selects(p["spec"]["podSelector"], labels))
+    return sorted(n for n, p in pols.items() if "Ingress" in p["spec"].get("policyTypes", []) and p["spec"].get("ingress") and selects(p["spec"]["podSelector"], labels))
+dd = pols.get("skquad-browser-default-deny")
+if not dd or dd["spec"].get("podSelector") != {} or dd["spec"].get("egress") or dd["spec"].get("ingress") or sorted(dd["spec"].get("policyTypes", [])) != ["Egress", "Ingress"]:
+    errs.append("skquad-browser-default-deny must select every pod, deny both directions and allow nothing")
 
 if new_pod.get("app.kubernetes.io/component") != "browser-service":
     errs.append("browser pods must carry component=browser-service (proxy ingress admits only those)")
@@ -380,6 +386,18 @@ for d in list(docs):
 yaml.safe_dump_all(docs, open(sys.argv[2], "w"))
 PY
 assert "self-test: a public-egress policy for browser pods is reported" pa "$TMP/m4.yaml" \
+  "want only the via-proxy one"
+
+python3 - "$TMP/pa.yaml" "$TMP/m5.yaml" <<'PY'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+docs.append({"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+             "metadata": {"name": "allow-all-egress", "namespace": "skquad-browser"},
+             "spec": {"podSelector": {}, "policyTypes": ["Egress"],
+                      "egress": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}], "ports": [{"protocol": "TCP", "port": 443}]}]}})
+yaml.safe_dump_all(docs, open(sys.argv[2], "w"))
+PY
+assert "self-test: a namespace-wide egress allow policy is reported" pa "$TMP/m5.yaml" \
   "want only the via-proxy one"
 
 if [[ $FAILS -gt 0 ]]; then echo "$FAILS assertion(s) failed"; exit 1; fi

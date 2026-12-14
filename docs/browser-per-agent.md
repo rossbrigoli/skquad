@@ -18,7 +18,7 @@ What this does **not** give:
 
 - **A kernel boundary.** Pods are namespaces on a shared kernel. Without Chromium's sandbox, a renderer exploit has the full RuntimeDefault syscall surface. A kernel privilege escalation from there reaches the node and everything scheduled on it. Every browser and agent pod also runs as host uid 1000.
 - **Clean state between one agent's own sessions.** A compromised renderer can outlive its session inside the agent's pod. §3.6 bounds the pod's lifetime, so this does not depend on the reaper.
-- **Proxy-only egress.** The pod still has direct egress on ports 80 and 443, as today. Native code can bypass the proxy's `deny_hosts`.
+- **Per-session host filtering against native code.** Since S-376 (ADR-0027) the pod's only egress is DNS and the shared browser-proxy, so native code cannot reach the internet around the proxy. It can still reach hosts the proxy allows but the session's `deny_hosts` (enforced in browser-service, not the proxy) would refuse.
 
 Chromium's sandbox (a Localhost seccomp profile on every node, and a readable Chromium binary) is the next step after this one, not "later". It contains a renderer inside its own pod. Optional hardening that the chart exposes without requiring it: `runtimeClassName` (gVisor or Kata), `hostUsers: false` where the k3s version supports it, and dedicated browser nodes (§5).
 

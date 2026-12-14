@@ -310,7 +310,9 @@ layers above stay. What changes with the flag on:
   `app.kubernetes.io/component: browser-service` alone, which every
   per-agent pod carries, so each pod gets the shared pod's rules: ingress
   only from tool-gateway pods on the service port, egress only to DNS and
-  public 80/443. One browser pod therefore cannot open a connection to
+  the shared browser-proxy pods on the proxy port (the egress policy also
+  keys on `skquad.io/browser-egress=proxy`; a pod without it has no
+  egress, S-433). One browser pod therefore cannot open a connection to
   another: the receiver admits only the gateway. The per-pod token is a
   second, independent barrier. `scripts/check_browser_per_agent_template.sh`
   fails CI if the allow policies stop matching per-agent pod labels.
