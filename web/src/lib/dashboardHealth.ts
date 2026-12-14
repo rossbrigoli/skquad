@@ -9,7 +9,8 @@ export type ServiceState = "healthy" | "degraded" | "down" | "stopped" | "unknow
 
 export type PlatformService = {
   id: string;
-  status: ServiceState | string;
+  /** A ServiceState value; an unknown value shows as "Unknown". */
+  status: string;
   version?: string;
   copies_ready: number;
   copies_desired: number;
@@ -35,7 +36,8 @@ export type OwnBudget = {
 };
 
 export type DashboardHealthPayload = {
-  scope: "all" | "personal" | string;
+  /** "all" or "personal"; other values read as "personal". */
+  scope: string;
   checked_at?: string;
   services: PlatformService[];
   storage?: {
@@ -74,8 +76,9 @@ export type ServiceTone = "ok" | "warn" | "bad" | "muted";
 // serviceState is the Status cell: a tone for the dot, the word, and a
 // second line when not every copy is up ("1 of 2 copies up").
 export function serviceState(svc: PlatformService): { tone: ServiceTone; label: string; detail: string } {
+  const copyWord = svc.copies_desired === 1 ? "copy" : "copies";
   const copies = svc.copies_desired > 1 || svc.copies_ready < svc.copies_desired
-    ? `${svc.copies_ready} of ${svc.copies_desired} ${svc.copies_desired === 1 ? "copy" : "copies"} up`
+    ? `${svc.copies_ready} of ${svc.copies_desired} ${copyWord} up`
     : "";
   switch (svc.status) {
     case "healthy":
@@ -236,7 +239,7 @@ export function attentionTiles(input: AttentionInputs): AttentionTile[] {
 // nearLimit: spend at or over 80% of a set monthly budget.
 export function nearLimit(budget: { monthly_budget_usd: number | null; mtd_cost: number } | null | undefined): boolean {
   const limit = budget?.monthly_budget_usd;
-  return !!limit && limit > 0 && budget!.mtd_cost >= 0.8 * limit;
+  return !!limit && limit > 0 && budget.mtd_cost >= 0.8 * limit;
 }
 
 // blockedTaskCount sums the blocked tasks of every squad in scope (GET

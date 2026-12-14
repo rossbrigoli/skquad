@@ -29,7 +29,7 @@
 // card. Against an API without /dashboard/health the new sections stay
 // hidden.
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { AuthGate } from "../../components/AuthGate";
 import { AppShell } from "../../components/AppShell";
 import { BarChart } from "../../components/BarChart";
@@ -54,6 +54,7 @@ import {
   blockedTaskCount,
   monthPace,
   nearLimit,
+  type AttentionTile,
   type DashboardHealthPayload,
 } from "../../lib/dashboardHealth";
 import {
@@ -105,6 +106,17 @@ function usageLabels(
   return { seriesNoun, rangeLabel: formatCostRangeShort(shownRange.from, shownRange.to) };
 }
 
+// budgetsNearLimit counts the budgets at or over 80% used: an admin's
+// every user's, a member their own (0 or 1).
+function budgetsNearLimit(
+  isAdmin: boolean,
+  adminUsers: AdminBudgetsPayload["users"] | undefined,
+  ownBudget: DashboardHealthPayload["budget"],
+): number {
+  if (isAdmin) return (adminUsers ?? []).filter((b) => nearLimit(b)).length;
+  return nearLimit(ownBudget) ? 1 : 0;
+}
+
 export default function DashboardPage() {
   const { data, loading, error } = useApi<DashboardPayload>("/dashboard", POLL_MS);
   const [range, setRange] = useState<DateRange>(() => ({ preset: "this-month", ...costRangeFor("this-month", new Date()) }));
@@ -127,15 +139,14 @@ export default function DashboardPage() {
   const { data: budgets } = useApi<AdminBudgetsPayload>(isAdmin ? "/admin/budgets" : "", POLL_MS);
   const { seriesNoun, rangeLabel } = usageLabels(usage, range, source);
   // Rendered on every poll, so relative times stay current.
+  // eslint-disable-next-line react-hooks/purity -- intentional: the poll re-render is what ages the times.
   const now = Date.now();
   const tiles = attentionTiles({
     isAdmin,
     blockedTasks: blockedTaskCount(data?.squads),
     agentsInError: totals.agentsError,
     health: health ?? null,
-    budgetsNearLimit: isAdmin
-      ? (budgets?.users ?? []).filter((b) => nearLimit(b)).length
-      : nearLimit(health?.budget) ? 1 : 0,
+    budgetsNearLimit: budgetsNearLimit(isAdmin, budgets?.users, health?.budget),
   });
 
   return (
@@ -169,23 +180,13 @@ export default function DashboardPage() {
                 health={health}
               />
 
-              {health ? (
-                <NeedsAttention
-                  tiles={tiles}
-                  scopeNote={isAdmin ? "Each opens the list behind it" : "In your squads · each opens the list behind it"}
-                />
-              ) : null}
-
-              {/* S-431: services beside AI providers and Storage, as on the
-                  design board. S-429: a rejected provider key shows here at a
-                  glance. */}
-              <div className={health ? "dashboard-health-grid" : undefined}>
-                {health ? <PlatformServices services={health.services} checkedAt={health.checked_at} now={now} /> : null}
-                <div className="dashboard-health-side">
-                  <ProvidersSection providers={data?.providers} providerUsage={providerUsage} currency={currency} />
-                  {health?.storage ? <StorageCard storage={health.storage} /> : null}
-                </div>
-              </div>
+              <HealthTop
+                health={health}
+                isAdmin={isAdmin}
+                tiles={tiles}
+                now={now}
+                providers={<ProvidersSection providers={data?.providers} providerUsage={providerUsage} currency={currency} />}
+              />
 
               {/* S-201: one chart, two controls: which series (Squads |
                   Agents) and which metric (Tokens | Cost). S-426: the
@@ -212,6 +213,43 @@ export default function DashboardPage() {
         </div>
       </AppShell>
     </AuthGate>
+  );
+}
+
+// HealthTop: Needs attention and the Platform services row beside AI
+// providers and Storage (S-431). Against an API without /dashboard/health
+// only the providers column remains.
+function HealthTop({
+  health,
+  isAdmin,
+  tiles,
+  now,
+  providers,
+}: {
+  readonly health: DashboardHealthPayload | null;
+  readonly isAdmin: boolean;
+  readonly tiles: readonly AttentionTile[];
+  readonly now: number;
+  readonly providers: ReactNode;
+}) {
+  if (!health) return <>{providers}</>;
+  return (
+    <>
+      <NeedsAttention
+        tiles={tiles}
+        scopeNote={isAdmin ? "Each opens the list behind it" : "In your squads · each opens the list behind it"}
+      />
+      {/* S-431: services beside AI providers and Storage, as on the
+          design board. S-429: a rejected provider key shows here at a
+          glance. */}
+      <div className="dashboard-health-grid">
+        <PlatformServices services={health.services} checkedAt={health.checked_at} now={now} />
+        <div className="dashboard-health-side">
+          {providers}
+          {health.storage ? <StorageCard storage={health.storage} /> : null}
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -350,7 +388,7 @@ function CostTile({
   );
 }
 
-type LimitBarProps = { spent: number; limit: number; noun: string };
+type LimitBarProps = { readonly spent: number; readonly limit: number; readonly noun: string };
 
 // costLimit picks the Cost card's monthly limit: the platform limit for
 // admins, the member's own budget otherwise. Null when none is set.

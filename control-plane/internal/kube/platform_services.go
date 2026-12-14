@@ -147,34 +147,61 @@ func serviceHealth(ready, desired int) string {
 }
 
 // applyPodTimes fills UpSince, Restarts and LastRestartAt from the
-// service's current pods.
+// service's current pods (S-431; per-pod parts split out to keep the
+// complexity bounded).
 func applyPodTimes(st *ServiceStatus, pods []podDoc) {
 	for _, pod := range pods {
 		if pod.Metadata.DeletionTimestamp != nil {
 			continue
 		}
-		var started *time.Time
-		ready := len(pod.Status.ContainerStatuses) > 0
-		for _, c := range pod.Status.ContainerStatuses {
-			st.Restarts += c.RestartCount
-			if t := c.LastState.Terminated; t != nil && t.FinishedAt != nil {
-				if st.LastRestartAt == nil || t.FinishedAt.After(*st.LastRestartAt) {
-					at := *t.FinishedAt
-					st.LastRestartAt = &at
-				}
-			}
-			ready = ready && c.Ready
-			if run := c.State.Running; run != nil && run.StartedAt != nil {
-				if started == nil || run.StartedAt.After(*started) {
-					at := *run.StartedAt
-					started = &at
-				}
-			}
+		st.Restarts += podRestarts(pod)
+		if t := podLastRestart(pod); t != nil && (st.LastRestartAt == nil || t.After(*st.LastRestartAt)) {
+			st.LastRestartAt = t
 		}
+		started, ready := podStarted(pod)
 		if ready && started != nil && (st.UpSince == nil || started.Before(*st.UpSince)) {
 			st.UpSince = started
 		}
 	}
+}
+
+// podRestarts is the container restart count of one pod.
+func podRestarts(pod podDoc) int {
+	n := 0
+	for _, c := range pod.Status.ContainerStatuses {
+		n += c.RestartCount
+	}
+	return n
+}
+
+// podLastRestart is when the pod's most recently terminated container
+// finished, or nil when none did.
+func podLastRestart(pod podDoc) *time.Time {
+	var latest *time.Time
+	for _, c := range pod.Status.ContainerStatuses {
+		if t := c.LastState.Terminated; t != nil && t.FinishedAt != nil {
+			if latest == nil || t.FinishedAt.After(*latest) {
+				latest = t.FinishedAt
+			}
+		}
+	}
+	return latest
+}
+
+// podStarted is when the pod's newest container start is (the current
+// copies' start) and whether every container is ready.
+func podStarted(pod podDoc) (*time.Time, bool) {
+	ready := len(pod.Status.ContainerStatuses) > 0
+	var started *time.Time
+	for _, c := range pod.Status.ContainerStatuses {
+		ready = ready && c.Ready
+		if run := c.State.Running; run != nil && run.StartedAt != nil {
+			if started == nil || run.StartedAt.After(*started) {
+				started = run.StartedAt
+			}
+		}
+	}
+	return started, ready
 }
 
 // imageVersion is the image tag ("ghcr.io/x/api:0.2.550" -> "0.2.550"),

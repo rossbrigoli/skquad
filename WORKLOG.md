@@ -3169,3 +3169,14 @@ D
 - **Result:** fresh DB ready in 24 s, restart on a migrated DB 19 s (1.103.2: 75 s fresh); idle 802 MB (1.103.2: 759 MB). Image unit tests 71 pass. End-to-end against both versions with a fake control plane: `/model/new|info|update|delete`, `/key/generate|update|delete` with the D7 `router_settings`, 403 for a model not on the key, 401 after delete, completion and forced fallback, metering payloads identical. Only difference: `/model/update` now persists `model_info` (`supports_vision`, `skquad_key_fp`); 1.103.2 ignored it. Rollback tested: 1.103.2 starts on the 1.113.2-migrated schema and serves its keys.
 - **Release notes 1.103.2 → 1.113.2:** no action-required item applies (fallbacks already lists; no `rpm`; keyless only for ollama; no OPENAI_API_KEY on the gateway; no spend-log/customer API use; `drop_params: true`).
 - **Next:** PR, Sherlock review, deploy (gateway image only; no chart change), live check of a completion and metering; close #380.
+
+## 2026-12-14 15:30 Sherlock — S-431 review fixes (Sonar gate)
+- **Objective:** clear the 15-issue Sonar scan on the PR head so main stays green after merge (same rule as S-422/#504).
+- **Files changed:**
+  - `storage/audit_query.go`: `QueryAudit` text clause split to `auditTextClause`; `::text[])` literal to `anyTextArrayCast` (S3776, S1192).
+  - `kube/platform_services.go`: `applyPodTimes` split to `podRestarts`/`podLastRestart`/`podStarted` (S3776 28→).
+  - `httpapi/dashboard_health.go`: `dashboardRecentErrors` squad names/ids split (S3776 16→).
+  - `web/dashboard/page.tsx`: `HealthTop` component (attention + services row), `budgetsNearLimit` helper, `LimitBarProps` readonly; eslint-disable with reason for the intentional `Date.now()` render input (S3776, S3358, S6759).
+  - `web/PlatformHealth.tsx`: `sub` built from two plain parts (S4624/S3358); version cell ternary (S6606).
+  - `web/lib/dashboardHealth.ts`: `status`/`scope` typed `string` with doc comments (S6571 x3); `copyWord` extracted (S3358); `nearLimit` assertion dropped (S4325).
+- **Commands:** `go vet` + `go test` (storage/kube/httpapi) pass; `tsc --noEmit` clean; `eslint` clean on the three files; full `vitest run` passes; `check_internal_names.sh` ok.

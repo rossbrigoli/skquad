@@ -345,17 +345,17 @@ func (s *Server) fillDashboardAttention(ctx context.Context, u *domain.User, isA
 func (s *Server) dashboardRecentErrors(ctx context.Context, squads []*domain.Squad, isAdmin bool) (DashboardErrors, error) {
 	out := DashboardErrors{WindowHours: int(recentErrorWindow / time.Hour), Items: []DashboardError{}}
 	names := make(map[string]string, len(squads))
+	for _, sq := range squads {
+		names[sq.ID] = sq.Name
+	}
 	q := storage.AuditQuery{
 		Actions: dashboardErrorActions,
 		Since:   time.Now().Add(-recentErrorWindow),
 		Limit:   recentErrorCountCap,
 	}
 	if !isAdmin {
-		q.SquadIDs = []string{}
-	}
-	for _, sq := range squads {
-		names[sq.ID] = sq.Name
-		if !isAdmin {
+		q.SquadIDs = make([]string, 0, len(squads))
+		for _, sq := range squads {
 			q.SquadIDs = append(q.SquadIDs, sq.ID)
 		}
 	}

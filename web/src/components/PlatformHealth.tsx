@@ -54,9 +54,9 @@ export function PlatformServices({
   readonly checkedAt?: string;
   readonly now: number;
 }) {
-  const sub = services.length > 0
-    ? `${servicesSummary(services)}${checkedAt ? ` · checked ${formatRelativeTime(checkedAt)}` : ""}`
-    : "";
+  const summary = services.length > 0 ? servicesSummary(services) : "";
+  const checked = checkedAt ? ` · checked ${formatRelativeTime(checkedAt)}` : "";
+  const sub = summary + checked;
   return (
     <section className="dashboard-section" aria-labelledby="dashboard-services">
       <div className="dashboard-section-head">
@@ -105,7 +105,7 @@ function ServiceRow({ svc, now }: { readonly svc: PlatformService; readonly now:
         </span>
         {state.detail ? <span className="service-detail">{state.detail}</span> : null}
       </td>
-      <td className="mono service-version">{svc.version || "—"}</td>
+      <td className="mono service-version">{svc.version ? svc.version : "—"}</td>
       <td className={uptime.recentRestart ? "service-uptime is-restarted" : "service-uptime"}>{uptime.text}</td>
     </tr>
   );
