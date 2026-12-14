@@ -202,7 +202,7 @@ function SquadBlock({
       <div className="dashboard-section-head squad-block-header">
         <h2 id={headingId}>{squad.name}</h2>
         <span className="count-pill mono">{plural(agents.length, "agent")}</span>
-        <Link href={`/squads/${squad.id}`} className="dashboard-section-link" aria-label={`Open squad ${squad.name}`}>
+        <Link href={`/squads/${squad.id}`} prefetch={false} className="dashboard-section-link" aria-label={`Open squad ${squad.name}`}>
           Open squad →
         </Link>
       </div>

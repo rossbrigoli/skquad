@@ -13,7 +13,7 @@ package httpapi
 // Provider liveness: the registry tracks lifecycle (active/deprecated), not
 // reachability, and nothing in llm-gateway exposes a health cache. So we run
 // a lightweight HTTP probe of each active provider's base_url with a short
-// timeout. Any HTTP response (even 4xx) means the endpoint is up; only a
+// timeout, cached per URL for providerProbeTTL (S-427). Any HTTP response (even 4xx) means the endpoint is up; only a
 // connection error/timeout marks it offline. Deprecated providers are not
 // probed.
 
@@ -830,10 +830,12 @@ func (s *Server) platformUsage(ctx context.Context, mtdStart time.Time) (*Platfo
 	return out, nil
 }
 
-// probeProviders checks each provider's endpoint concurrently. Active
-// providers get an HTTP GET with a short timeout; any HTTP response counts
-// as online. Inactive (deprecated) providers are reported offline without a
-// probe.
+// probeProviders reports each provider's endpoint liveness. Active
+// providers are probed with an HTTP GET with a short timeout (any HTTP
+// response counts as online), through the per-URL cache in
+// provider_probe_cache.go (S-427), so a dashboard read waits only for a
+// URL that was never probed. Inactive (deprecated) providers are reported
+// offline without a probe.
 func (s *Server) probeProviders(r *http.Request, providers []*domain.AIProvider) []DashboardProvider {
 	out := make([]DashboardProvider, len(providers))
 	var wg sync.WaitGroup
@@ -857,14 +859,24 @@ func (s *Server) probeProviders(r *http.Request, providers []*domain.AIProvider)
 		wg.Add(1)
 		go func(idx int, url string) {
 			defer wg.Done()
-			online, latency, probeErr := probeEndpoint(r.Context(), url)
-			out[idx].Online = online
-			out[idx].LatencyMS = latency
-			out[idx].Error = probeErr
+			res := s.probeProvider(r.Context(), url)
+			out[idx].Online = res.online
+			out[idx].LatencyMS = res.latencyMS
+			out[idx].Error = res.err
 		}(i, baseURL)
 	}
 	wg.Wait()
 	return out
+}
+
+// probeProvider answers from the probe cache. A Server built without
+// buildServer (some unit tests) has no cache and probes directly.
+func (s *Server) probeProvider(ctx context.Context, url string) probeResult {
+	if s.providerProbes == nil {
+		online, latency, probeErr := probeEndpoint(ctx, url)
+		return probeResult{online: online, latencyMS: latency, err: probeErr}
+	}
+	return s.providerProbes.get(ctx, url)
 }
 
 // probeEndpoint performs a lightweight GET and reports reachability. Any
