@@ -3557,3 +3557,12 @@ D
 - **Commands:** `npx tsc --noEmit` (OK); `npx vitest run --coverage` (153 files / 2162 tests pass, branches 90.2%). Negative checks: disabling the display, the warning or the keep-untouched logic fails 6 tests.
 - **Result:** the field, preset, warning and card display are in place. Web lint was skipped (broken on TS 7, not in CI).
 - **Next:** PR, review; then PR 4 (the drill on the k3s test cluster).
+## 2026-12-15 01:30 ACDT — S-440 CI: security scanning coverage and stale exceptions
+- **Objective:** close the gaps in CI's dependency scanning found during the 2026-12-14 Dependabot review.
+- **Files changed:**
+  - `.github/workflows/ci.yml` (Security — SCA): `govulncheck` for k8s-mcp, the one Go module left out; `npm audit` for browser-service, which ships npm dependencies in its image but was never audited. Web's `npm audit` loses its two exclusions: GitHub withdrew GHSA-vfj7-8cjw-p6xm (braces, 2026-10-23) and GHSA-fc5q-39xc-vjpf (picomatch, 2026-11-18), so they matched nothing and would only hide a future advisory with the same id. Without exclusions the step is a plain `npm audit --audit-level=high`. Removed the stale orjson comment on the agent-runtime pip-audit step: agent-runtime installs litellm without the proxy extra, so orjson is not installed (checked with `pip install --dry-run --report`).
+  - `.github/dependabot.yml`: docker updates for operator (alpine:3.22) and terminal-service (python:3.12-slim-bookworm, 3.15 pre-release ignored). Comments list the images Dependabot cannot update (base image from a build ARG; tags with no version to move) and why.
+  - `docs/ci-cd.md`: SCA row and a Dependabot coverage paragraph.
+- **Commands:** `govulncheck ./...` in k8s-mcp (no vulnerabilities); `npm audit --audit-level=high --package-lock-only` in web and browser-service (0 each); `gh api /advisories/<id>` for the two withdrawn advisories; YAML parse of both files.
+- **Result:** every Go module, npm project and Python project is scanned in CI; no exclusions left except the four orjson advisories on llm-gateway (no fixed release, re-checked 2026-12-14).
+- **Next:** PR, CI, Sherlock review. Dependabot should then open an alpine bump for the operator. S-441 adds container image scanning.
