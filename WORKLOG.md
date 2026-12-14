@@ -3498,3 +3498,14 @@ D
 - **Result:** the race is closed for clients that send If-Match, which the web now always does. CI follow-up: the web branch-coverage gate (90%) was at 89.99%. Added `apiGetWithETag` tests and page tests for the add-on-retry branch (90.18% locally). The retry now treats a held grant as done only when it equals the one asked for; otherwise the user sees "already holds this grant".
 - **Next:** PR, review. Once the new web is everywhere, the reviewer can turn on `SKQUAD_PERMISSIONS_REQUIRE_IF_MATCH`.
 - **Follow-up (2026-12-15 03:08):** in review, the reviewer asked for a counter showing when the flag can be turned on. Added `permissions_put_without_if_match_total` (control-plane `/metrics`). It counts every `PUT` that came without `If-Match`. Test: two such PUTs raise it by at least 2. Documented in `control-plane/README.md` and `docs/observability-metering.md`.
+
+## 2026-12-15 02:56 ACDT — S-392: drop the S-390 skew-shim trigger (Claude Code)
+
+- **Objective:** retire 0076's `agents_builtin_grant_defaults` trigger and its function, so that `CreateAgent` is the only place new-agent defaults are decided. The reviewer gave GO. The precondition holds: the live test env runs api-server 0.2.572 (`/api/v1/versions`), well past 0076, and no rollback past 0076 is planned.
+- **Files changed:**
+  - `control-plane/internal/storage/migrations/0086_drop_builtin_grant_defaults_trigger.sql` (new; 0085 is S-394's);
+  - `builtin_grants_test.go`: the content test pins 0086's drops instead of the trigger list; the Postgres test checks the trigger and function are gone and that a raw-inserted agent gets no grants;
+  - docs: `docs/adr/0023-per-agent-builtin-tool-grants.md` (D3 and the skew section), `docs/data-model.md`, `docs/implementation-status.md`.
+- **Commands:** `go test ./internal/storage/` with Postgres (pass). Negative check: with 0086 emptied, both tests fail.
+- **Result:** ready for PR.
+- **Next:** PR, review. The api image carries the migration.
