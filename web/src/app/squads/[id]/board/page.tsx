@@ -21,6 +21,7 @@ import {
   visibleColumns,
   type BoardColumnConfig,
 } from "../../../../lib/boardColumns";
+import { Select } from "../../../../components/Select";
 
 // S-304: the ids of a column's tasks in effective order — the
 // control-plane `position` field (lowest first = highest pickup
@@ -415,14 +416,11 @@ export function TaskCreateModal({
         </label>
         <label className="field">
           <span>Assignee</span>
-          <select value={assignee} onChange={(e) => setAssignee(e.target.value)}>
-            <option value="">— unassigned —</option>
-            {agents.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-              </option>
-            ))}
-          </select>
+          <Select
+            value={assignee}
+            onChange={setAssignee}
+            options={[{ value: "", label: "— unassigned —" }, ...agents.map((a) => ({ value: a.id, label: a.name }))]}
+          />
           {agents.length === 0 ? <span className="field-hint">No agents in this squad yet.</span> : null}
         </label>
         {/* S-235: attach an image at creation time. Thread messages need

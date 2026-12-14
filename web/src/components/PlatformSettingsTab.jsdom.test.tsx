@@ -61,6 +61,7 @@ vi.mock("../lib/api", () => ({
 }));
 
 import { PlatformSettingsTab } from "./PlatformSettingsTab";
+import { chooseOption, selectedValue } from "../test/select";
 
 beforeEach(() => {
   env.token = "tok";
@@ -86,7 +87,7 @@ describe("PlatformSettingsTab load", () => {
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     await screen.findByText("Current platform setting: 20 minute(s).");
     expect(screen.getByLabelText("Scale to zero after minutes of inactivity")).toHaveValue("20");
-    expect(screen.getByLabelText("Embedder compute runtime")).toHaveValue("cuda");
+    expect(selectedValue(screen.getByLabelText("Embedder compute runtime"))).toBe("cuda");
     expect(screen.getByText("Current platform setting: CUDA (NVIDIA).")).toBeInTheDocument();
     // Clean form → Save stays disabled.
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
@@ -96,7 +97,7 @@ describe("PlatformSettingsTab load", () => {
     env.loadResponse = {};
     render(<PlatformSettingsTab />);
     await screen.findByText("Current platform setting: 15 minute(s).");
-    expect(screen.getByLabelText("Embedder compute runtime")).toHaveValue("auto");
+    expect(selectedValue(screen.getByLabelText("Embedder compute runtime"))).toBe("auto");
   });
 
   it("load failure surfaces a role=alert error", async () => {
@@ -142,7 +143,7 @@ describe("PlatformSettingsTab save", () => {
 
   it("runtime change to auto confirms with the detection wording", async () => {
     await mount();
-    await userEvent.selectOptions(screen.getByLabelText("Embedder compute runtime"), "auto");
+    await chooseOption(screen.getByLabelText("Embedder compute runtime"), "auto");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(env.putCalls).toHaveLength(1));
     expect(env.putCalls[0].body).toEqual({ embedder_runtime: "auto" });
@@ -151,7 +152,7 @@ describe("PlatformSettingsTab save", () => {
 
   it("explicit runtime change confirms with the runtime name", async () => {
     await mount();
-    await userEvent.selectOptions(screen.getByLabelText("Embedder compute runtime"), "vulkan");
+    await chooseOption(screen.getByLabelText("Embedder compute runtime"), "vulkan");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(env.putCalls).toHaveLength(1));
     expect(env.putCalls[0].body).toEqual({ embedder_runtime: "vulkan" });
@@ -163,7 +164,7 @@ describe("PlatformSettingsTab save", () => {
     const input = screen.getByLabelText("Scale to zero after minutes of inactivity");
     await userEvent.clear(input);
     await userEvent.type(input, "45");
-    await userEvent.selectOptions(screen.getByLabelText("Embedder compute runtime"), "cpu");
+    await chooseOption(screen.getByLabelText("Embedder compute runtime"), "cpu");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(env.putCalls).toHaveLength(1));
     expect(env.putCalls[0].body).toEqual({ idle_scale_to_zero_minutes: 45, embedder_runtime: "cpu" });
@@ -194,7 +195,7 @@ describe("PlatformSettingsTab save", () => {
   it("out-of-range minutes blocks submit with the validation error", async () => {
     await mount();
     // Make the form dirty via runtime so Save is enabled while minutes are invalid.
-    await userEvent.selectOptions(screen.getByLabelText("Embedder compute runtime"), "cpu");
+    await chooseOption(screen.getByLabelText("Embedder compute runtime"), "cpu");
     const input = screen.getByLabelText("Scale to zero after minutes of inactivity");
     await userEvent.clear(input);
     await userEvent.type(input, "999");
@@ -267,7 +268,7 @@ describe("PlatformSettingsTab agent pod resources", () => {
     // Dirty the form with a valid change so Save is enabled, then make
     // the resources invalid (invalid-only changes keep Save disabled,
     // same pattern as the out-of-range minutes test above).
-    await userEvent.selectOptions(screen.getByLabelText("Embedder compute runtime"), "cpu");
+    await chooseOption(screen.getByLabelText("Embedder compute runtime"), "cpu");
     const req = screen.getByLabelText("Agent pod CPU request");
     await userEvent.clear(req);
     await userEvent.type(req, "2");
@@ -279,7 +280,7 @@ describe("PlatformSettingsTab agent pod resources", () => {
 
   it("a malformed quantity blocks submit", async () => {
     await mount();
-    await userEvent.selectOptions(screen.getByLabelText("Embedder compute runtime"), "cpu");
+    await chooseOption(screen.getByLabelText("Embedder compute runtime"), "cpu");
     const mem = screen.getByLabelText("Agent pod memory limit");
     await userEvent.clear(mem);
     await userEvent.type(mem, "512MB");
@@ -291,7 +292,7 @@ describe("PlatformSettingsTab agent pod resources", () => {
 
   it("clearing a required field blocks submit", async () => {
     await mount();
-    await userEvent.selectOptions(screen.getByLabelText("Embedder compute runtime"), "cpu");
+    await chooseOption(screen.getByLabelText("Embedder compute runtime"), "cpu");
     const memReq = screen.getByLabelText("Agent pod memory request");
     await userEvent.clear(memReq);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));

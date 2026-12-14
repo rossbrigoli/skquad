@@ -20,6 +20,7 @@ import {
   STORAGE_PRESETS,
   isValidStorageSize,
 } from "../lib/agentStorage";
+import { Select } from "./Select";
 
 // WP8 step-4 cutover: the legacy default_provider_id / default_model
 // fields are gone from this form. Model binding is done exclusively via
@@ -158,13 +159,12 @@ export function AgentFormModal({
             is the platform default agent image. */}
         <label className="field">
           <span>Flavor (toolchain)</span>
-          <select aria-label="Agent flavor" value={flavor} onChange={(e) => setFlavor(e.target.value)}>
-            {(flavors?.length ? flavors : FALLBACK_AGENT_FLAVORS).map((f) => (
-              <option key={f.name} value={f.name}>
-                {flavorLabel(f)}
-              </option>
-            ))}
-          </select>
+          <Select
+            aria-label="Agent flavor"
+            value={flavor}
+            onChange={setFlavor}
+            options={(flavors?.length ? flavors : FALLBACK_AGENT_FLAVORS).map((f) => ({ value: f.name, label: flavorLabel(f) }))}
+          />
           <span className="field-hint">
             Container toolchain profile for the agent pod. Changing it later rebuilds the agent
             with the new image; available flavors are managed by your platform admin.
@@ -212,16 +212,14 @@ export function AgentFormModal({
         {!initial?.name ? (
           <label className="field">
             <span>Primary model</span>
-            <select value={aiModelId} onChange={(e) => setAiModelId(e.target.value)}>
-              <option value="">
-                {modelsLoading ? "loading models…" : "— pick a model —"}
-              </option>
-              {(models ?? []).map((m) => (
-                <option key={m.id} value={m.id}>
-                  {modelLabel(m)}
-                </option>
-              ))}
-            </select>
+            <Select
+              value={aiModelId}
+              onChange={setAiModelId}
+              options={[
+                { value: "", label: modelsLoading ? "loading models…" : "— pick a model —" },
+                ...(models ?? []).map((m) => ({ value: m.id, label: modelLabel(m) })),
+              ]}
+            />
             <span className="field-hint">
               Required. The agent&apos;s runtime identity (credentials + gateway key) is
               provisioned automatically at creation with this model. You can rebind the model

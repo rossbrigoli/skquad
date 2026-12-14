@@ -34,6 +34,7 @@ vi.mock("../lib/grantsApi", () => ({
 }));
 
 import { SquadAccessGrantsPanel } from "./SquadAccessGrantsPanel";
+import { chooseOption } from "../test/select";
 
 const agents = [
   { id: "ag1", name: "worker", role: "builder" },
@@ -163,7 +164,7 @@ describe("create form", () => {
   it("agent path: pick agent + permissions, submit posts the grant and refreshes", async () => {
     renderPanel();
     await userEvent.click(openCreateForm());
-    await userEvent.selectOptions(screen.getByLabelText("Grantee agent"), "ag2");
+    await chooseOption(screen.getByLabelText("Grantee agent"), "ag2");
     await userEvent.click(screen.getByLabelText("Permission add_task"));
     await userEvent.click(screen.getByRole("button", { name: "Create access grant" }));
     await waitFor(() =>
@@ -180,7 +181,7 @@ describe("create form", () => {
   it("user path: switching grantee type shows the user-id input and posts user grants", async () => {
     renderPanel();
     await userEvent.click(openCreateForm());
-    await userEvent.selectOptions(screen.getByLabelText("Grantee type"), "user");
+    await chooseOption(screen.getByLabelText("Grantee type"), "user");
     await userEvent.type(screen.getByLabelText("Grantee user id"), " bob ");
     await userEvent.click(screen.getByLabelText("Permission ping"));
     await userEvent.click(screen.getByLabelText("Permission talk")); // uncheck default
@@ -205,7 +206,7 @@ describe("create form", () => {
   it("requires at least one permission", async () => {
     renderPanel();
     await userEvent.click(openCreateForm());
-    await userEvent.selectOptions(screen.getByLabelText("Grantee agent"), "ag1");
+    await chooseOption(screen.getByLabelText("Grantee agent"), "ag1");
     await userEvent.click(screen.getByLabelText("Permission talk")); // uncheck the default
     await userEvent.click(screen.getByRole("button", { name: "Create access grant" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Pick at least one permission.");
@@ -216,7 +217,7 @@ describe("create form", () => {
     env.create = vi.fn().mockRejectedValue(new Error("404 not found"));
     renderPanel();
     await userEvent.click(openCreateForm());
-    await userEvent.selectOptions(screen.getByLabelText("Grantee agent"), "ag1");
+    await chooseOption(screen.getByLabelText("Grantee agent"), "ag1");
     await userEvent.click(screen.getByRole("button", { name: "Create access grant" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("404 not found");
   });

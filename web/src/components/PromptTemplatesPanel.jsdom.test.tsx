@@ -32,6 +32,7 @@ vi.mock("../lib/auth", () => ({
 
 import { PromptTemplatesPanel } from "./PromptTemplatesPanel";
 import type { PromptTemplate } from "../lib/promptTemplates";
+import { chooseOption } from "../test/select";
 
 function tpl(id: string, name: string, overrides: Partial<PromptTemplate> = {}): PromptTemplate {
   return {
@@ -181,7 +182,7 @@ describe("create + edit modals", () => {
     expect(submit).toBeDisabled(); // content still empty
     await userEvent.type(within(dialog).getByLabelText(/Content/), "Review the diff");
     expect(submit).toBeEnabled();
-    await userEvent.selectOptions(within(dialog).getByLabelText(/Applies to/), "squad");
+    await chooseOption(within(dialog).getByLabelText(/Applies to/), "squad");
     await userEvent.type(within(dialog).getByLabelText(/Description/), "cr desc");
     await userEvent.click(submit);
     await vi.waitFor(() =>

@@ -310,6 +310,7 @@ vi.mock("../../../../../lib/api", () => ({
 }));
 
 import AgentProfilePage from "./page";
+import { chooseOption, optionLabels, selectedValue } from "../../../../../test/select";
 
 // S-390: a GET /builtin-grants view over three groups. exec is disabled
 // platform-wide; `granted` may hold names in no group (the Other bucket).
@@ -593,7 +594,7 @@ describe("S-398 settings layout", () => {
     expect(screen.getByText("All changes saved")).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("Role"), "x");
     expect(screen.getByText("1 unsaved change")).toBeInTheDocument();
-    await userEvent.selectOptions(screen.getByLabelText("Self-approve allowed"), "blocked");
+    await chooseOption(screen.getByLabelText("Self-approve allowed"), "blocked");
     expect(screen.getByText("2 unsaved changes")).toBeInTheDocument();
     // Discard puts the saved values back.
     await userEvent.click(screen.getByRole("button", { name: "Discard" }));
@@ -1105,13 +1106,13 @@ describe("configuration tab", () => {
   it("self-approve select defaults to Inherit and stays out of an untouched payload", async () => {
     render(<AgentProfilePage />);
     await openConfigTab();
-    expect(screen.getByLabelText("Self-approve allowed")).toHaveValue("inherit");
+    expect(selectedValue(screen.getByLabelText("Self-approve allowed"))).toBe("inherit");
   });
 
   it("self-approve Blocked maps to false in the PATCH payload", async () => {
     render(<AgentProfilePage />);
     await openConfigTab();
-    await userEvent.selectOptions(screen.getByLabelText("Self-approve allowed"), "blocked");
+    await chooseOption(screen.getByLabelText("Self-approve allowed"), "blocked");
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await vi.waitFor(() => expect(env.patches).toHaveLength(1));
     expect(env.patches[0].body).toMatchObject({ self_approve_allowed: false });
@@ -1120,7 +1121,7 @@ describe("configuration tab", () => {
   it("self-approve Allowed maps to true in the PATCH payload", async () => {
     render(<AgentProfilePage />);
     await openConfigTab();
-    await userEvent.selectOptions(screen.getByLabelText("Self-approve allowed"), "allowed");
+    await chooseOption(screen.getByLabelText("Self-approve allowed"), "allowed");
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await vi.waitFor(() => expect(env.patches).toHaveLength(1));
     expect(env.patches[0].body).toMatchObject({ self_approve_allowed: true });
@@ -1130,8 +1131,8 @@ describe("configuration tab", () => {
     env.agents = [agent({ self_approve_allowed: true })];
     render(<AgentProfilePage />);
     await openConfigTab();
-    expect(screen.getByLabelText("Self-approve allowed")).toHaveValue("allowed");
-    await userEvent.selectOptions(screen.getByLabelText("Self-approve allowed"), "inherit");
+    expect(selectedValue(screen.getByLabelText("Self-approve allowed"))).toBe("allowed");
+    await chooseOption(screen.getByLabelText("Self-approve allowed"), "inherit");
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await vi.waitFor(() => expect(env.patches).toHaveLength(1));
     expect(env.patches[0].body).toMatchObject({ self_approve_allowed: null });
@@ -1141,7 +1142,7 @@ describe("configuration tab", () => {
     env.agents = [agent({ self_approve_allowed: false })];
     render(<AgentProfilePage />);
     await openConfigTab();
-    expect(screen.getByLabelText("Self-approve allowed")).toHaveValue("blocked");
+    expect(selectedValue(screen.getByLabelText("Self-approve allowed"))).toBe("blocked");
   });
 
   it("no granted models shows the access notice", async () => {
@@ -1156,7 +1157,7 @@ describe("configuration tab", () => {
     render(<AgentProfilePage />);
     await openConfigTab();
     // S-398: never the raw model id.
-    expect(screen.getByRole("option", { name: "Model unavailable (current)" })).toBeInTheDocument();
+    expect(screen.getByText("Model unavailable (current)")).toBeInTheDocument();
     expect(screen.queryByText(/gone-model/)).not.toBeInTheDocument();
     expect(screen.getByText(/not granted to you or is inactive/)).toBeInTheDocument();
   });
@@ -1165,7 +1166,7 @@ describe("configuration tab", () => {
     env.agents = [agent({ ai_model_id: "gone-model", model: "legacy-large" })];
     render(<AgentProfilePage />);
     await openConfigTab();
-    expect(screen.getByRole("option", { name: "legacy-large (current)" })).toBeInTheDocument();
+    expect(screen.getByText("legacy-large (current)")).toBeInTheDocument();
   });
 
   it("prompt restore feeds the form and save includes it", async () => {
@@ -1276,9 +1277,9 @@ describe("configuration tab", () => {
     await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
     const dialog = screen.getByRole("dialog");
     const typeSel = within(dialog).getByLabelText("Resource type");
-    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "Git repos" }));
+    await chooseOption(typeSel, "Git repos");
     const resSel = within(dialog).getByLabelText("Resource");
-    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "Skquad Project Git Repo" }));
+    await chooseOption(resSel, "Skquad Project Git Repo");
     expect(within(dialog).getByText(/Resource ceiling: repos: rossbrigoli\/skquad · push: allowed/)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByLabelText("Allow push"));
     await userEvent.type(within(dialog).getByLabelText(/Push refs allow-list/), "refs/heads/feat/**");
@@ -1298,9 +1299,9 @@ describe("configuration tab", () => {
     await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
     const dialog = screen.getByRole("dialog");
     const typeSel = within(dialog).getByLabelText("Resource type");
-    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "Git repos" }));
+    await chooseOption(typeSel, "Git repos");
     const resSel = within(dialog).getByLabelText("Resource");
-    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "ReadOnly Repo" }));
+    await chooseOption(resSel, "ReadOnly Repo");
     const checkbox = within(dialog).getByLabelText("Allow push");
     expect(checkbox).toBeDisabled();
     expect(within(dialog).getByText(/ceiling blocks push/)).toBeInTheDocument();
@@ -1463,9 +1464,10 @@ describe("grant modal", () => {
     const dialog = screen.getByRole("dialog");
     const resourceSelect = within(dialog).getByLabelText("Resource");
     // Already-granted sk1 is excluded from the options.
-    expect(within(resourceSelect).getByRole("option", { name: "Skill Two" })).toBeInTheDocument();
-    expect(within(resourceSelect).queryByRole("option", { name: "Skill One" })).not.toBeInTheDocument();
-    await userEvent.selectOptions(resourceSelect, "sk2");
+    const offered = await optionLabels(resourceSelect);
+    expect(offered).toContain("Skill Two");
+    expect(offered).not.toContain("Skill One");
+    await chooseOption(resourceSelect, "sk2");
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     await vi.waitFor(() => expect(env.puts).toHaveLength(1));
     expect(env.puts[0].path).toBe("/agents/ag1/permissions");
@@ -1674,7 +1676,7 @@ describe("branch coverage extras", () => {
     await openConfigTab();
     await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
     const dialog = screen.getByRole("dialog");
-    await userEvent.selectOptions(within(dialog).getByLabelText("Resource"), "sk1");
+    await chooseOption(within(dialog).getByLabelText("Resource"), "sk1");
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     expect(await within(dialog).findByText("grant denied")).toBeInTheDocument();
   });
@@ -1737,7 +1739,7 @@ describe("branch coverage extras 2", () => {
     await userEvent.type(screen.getByPlaceholderText("e.g. implementer"), "worker");
     // The UI requires a primary model before saving.
     expect(screen.getByText("A primary model is required.")).toBeInTheDocument();
-    await userEvent.selectOptions(screen.getByLabelText("Primary model (required)"), "m1");
+    await chooseOption(screen.getByLabelText("Primary model (required)"), "m1");
     await userEvent.click(save);
     await vi.waitFor(() => expect(env.patches).toHaveLength(1));
     expect(env.patches[0].body).toEqual({
@@ -1756,9 +1758,9 @@ describe("branch coverage extras 2", () => {
     render(<AgentProfilePage />);
     await openConfigTab();
     const primary = screen.getByLabelText("Primary model (required)");
-    await userEvent.selectOptions(primary, "m2");
+    await chooseOption(primary, "m2");
     const fallback = screen.getByLabelText("Fallback model (optional)");
-    expect(fallback).toHaveValue("");
+    expect(selectedValue(fallback)).toBe("");
   });
 
   it("Enter in the composer sends the message", async () => {
@@ -1826,7 +1828,7 @@ describe("branch coverage extras 2", () => {
     await openConfigTab();
     await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
     const dialog = screen.getByRole("dialog");
-    await userEvent.selectOptions(within(dialog).getByLabelText("Resource"), "sk1");
+    await chooseOption(within(dialog).getByLabelText("Resource"), "sk1");
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     expect(await within(dialog).findByText("grant failed")).toBeInTheDocument();
   });
@@ -2009,7 +2011,7 @@ describe("grant modal: Tools category", () => {
     await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
     const dialog = screen.getByRole("dialog");
     const typeSel = within(dialog).getByLabelText("Resource type");
-    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "Tools" }));
+    await chooseOption(typeSel, "Tools");
     // Lazy: the empty-hint text sits inside the label and changes its name.
     return {
       dialog,
@@ -2022,9 +2024,7 @@ describe("grant modal: Tools category", () => {
   it("lists active mcp, ssh, web and tool resources with a type hint, hiding deprecated ones", async () => {
     toolsRegistry();
     const { resSel } = await openTools();
-    const labels = within(resSel)
-      .getAllByRole("option")
-      .map((o) => o.textContent);
+    const labels = await optionLabels(resSel);
     expect(labels).toEqual([
       "— choose one —",
       "lab-host — SSH host (ssh)",
@@ -2033,7 +2033,6 @@ describe("grant modal: Tools category", () => {
       "skquad-k8s-mcp — MCP server (mcp)",
       "team-web — web fetch (web)",
     ]);
-    expect(within(resSel).queryByRole("option", { name: /retired-mcp/ })).not.toBeInTheDocument();
   });
 
   it("grants the Web Browser as an mcp grant and preserves existing grants", async () => {
@@ -2058,8 +2057,8 @@ describe("grant modal: Tools category", () => {
     ];
     const { dialog, resSel } = await openTools();
     // Already-granted team-web is not offered again.
-    expect(within(resSel).queryByRole("option", { name: /team-web/ })).not.toBeInTheDocument();
-    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "platform-browser — Web Browser (mcp)" }));
+    expect((await optionLabels(resSel)).some((l) => l.includes("team-web"))).toBe(false);
+    await chooseOption(resSel, "platform-browser — Web Browser (mcp)");
     expect(within(dialog).getByText(/Web Browser: the agent gets the browser tool/)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     await vi.waitFor(() => expect(env.puts).toHaveLength(1));
@@ -2074,9 +2073,9 @@ describe("grant modal: Tools category", () => {
   it("grants an ssh host with its own type and warns about an MCP server with no approved tools", async () => {
     toolsRegistry();
     const { dialog, resSel } = await openTools();
-    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "skquad-k8s-mcp — MCP server (mcp)" }));
+    await chooseOption(resSel, "skquad-k8s-mcp — MCP server (mcp)");
     expect(within(dialog).getByText(/No tools approved on this MCP server yet/)).toHaveTextContent("2 pending review");
-    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "lab-host — SSH host (ssh)" }));
+    await chooseOption(resSel, "lab-host — SSH host (ssh)");
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     await vi.waitFor(() => expect(env.puts).toHaveLength(1));
     expect(env.puts[0].body).toEqual([{ resource_type: "ssh", resource_id: "ssh1" }]);
@@ -2101,10 +2100,11 @@ describe("grant modal: Tools category", () => {
     await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
     const dialog = screen.getByRole("dialog");
     const typeSel = within(dialog).getByLabelText("Resource type");
-    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "APIs" }));
+    await chooseOption(typeSel, "APIs");
     const resSel = within(dialog).getByLabelText("Resource");
-    expect(within(resSel).getByRole("option", { name: "Jira API" })).toBeInTheDocument();
-    expect(within(resSel).queryByRole("option", { name: "GitHub API" })).not.toBeInTheDocument();
+    const offered = await optionLabels(resSel);
+    expect(offered).toContain("Jira API");
+    expect(offered).not.toContain("GitHub API");
   });
 
   it("existing mcp and web grant rows show their names, the Web Browser marker, and no Edit button", async () => {
@@ -2140,7 +2140,7 @@ describe("grant modal: Tools category", () => {
       { id: "g3", agent_id: "ag1", resource_type: "ai_provider", resource_id: "p1", created_at: new Date().toISOString() },
     ];
     const { dialog, resSel } = await openTools();
-    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "platform-browser — Web Browser (mcp)" }));
+    await chooseOption(resSel, "platform-browser — Web Browser (mcp)");
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     await vi.waitFor(() => expect(env.puts).toHaveLength(1));
     expect(env.puts[0].body).toEqual([
@@ -2154,7 +2154,7 @@ describe("grant modal: Tools category", () => {
     toolsRegistry();
     env.permsGetThrow = new Error("permissions unavailable");
     const { dialog, resSel } = await openTools();
-    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "platform-browser — Web Browser (mcp)" }));
+    await chooseOption(resSel, "platform-browser — Web Browser (mcp)");
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     expect(await within(dialog).findByText(/permissions unavailable/)).toBeInTheDocument();
     expect(env.puts).toHaveLength(0);
@@ -2177,13 +2177,13 @@ describe("grant modal: Tools category", () => {
     ];
     const { dialog, resSel } = await openTools();
     const browserOpt = "platform-browser — Web Browser (mcp)";
-    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: browserOpt }));
+    await chooseOption(resSel, browserOpt);
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     expect(await within(dialog).findByText(/already holds this grant; nothing was changed/)).toBeInTheDocument();
     expect(env.puts).toHaveLength(0);
     // The held grant is no longer offered; the selection is cleared.
-    expect(within(resSel).queryByRole("option", { name: browserOpt })).not.toBeInTheDocument();
-    expect((resSel as HTMLSelectElement).value).toBe("");
+    expect(selectedValue(resSel)).toBe("");
+    expect(await optionLabels(resSel)).not.toContain(browserOpt);
   });
 
   it("says so when the agent already has every registered tool", async () => {
@@ -2200,7 +2200,7 @@ describe("grant modal: Tools category", () => {
     const { dialog } = await openTools();
     // The hint sits inside the label, so find the select by role.
     const resSel = within(dialog).getAllByRole("combobox")[1];
-    expect(within(resSel).getAllByRole("option").map((o) => o.textContent)).toEqual(["— choose one —"]);
+    expect((await optionLabels(resSel))).toEqual(["— choose one —"]);
     expect(within(dialog).getByText(/This agent already has every registered tools/)).toBeInTheDocument();
     expect(within(dialog).queryByText(/No active tools registered/)).not.toBeInTheDocument();
   });
@@ -2232,7 +2232,7 @@ describe("grant modal: Tools category", () => {
       "/registry/tools": [],
     };
     const { dialog, resSel } = await openTools();
-    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "skquad-k8s-mcp — MCP server (mcp)" }));
+    await chooseOption(resSel, "skquad-k8s-mcp — MCP server (mcp)");
     const notice = within(dialog).getByText(/2 tools approved on this MCP server/);
     expect(notice).toHaveTextContent("1 pending review.");
     expect(notice).toHaveTextContent("mcp_list shows no tools for this server");
@@ -2480,9 +2480,9 @@ describe("grants: revoke from a fresh read, active resources only", () => {
     await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
     const dialog = screen.getByRole("dialog");
     const typeSel = within(dialog).getByLabelText("Resource type");
-    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "Git repos" }));
+    await chooseOption(typeSel, "Git repos");
     const resSel = within(dialog).getByLabelText("Resource");
-    expect(within(resSel).getAllByRole("option").map((o) => o.textContent)).toEqual(["— choose one —", "Live Repo"]);
+    expect((await optionLabels(resSel))).toEqual(["— choose one —", "Live Repo"]);
   });
 
   it("a category with only deprecated resources shows the no-active hint", async () => {
@@ -2509,10 +2509,10 @@ describe("grants: revoke from a fresh read, active resources only", () => {
     await openConfigTab();
     await userEvent.click(screen.getByRole("button", { name: "Edit" }));
     const dialog = screen.getByRole("dialog");
-    const resSel = within(dialog).getByLabelText("Resource") as HTMLSelectElement;
+    const resSel = within(dialog).getByLabelText("Resource");
     expect(resSel).toBeDisabled();
-    expect(resSel.value).toBe("git2");
-    expect(within(resSel).getByRole("option", { name: "Old Repo (deprecated)" })).toBeInTheDocument();
+    expect(selectedValue(resSel)).toBe("git2");
+    expect(resSel).toHaveTextContent("Old Repo (deprecated)");
     // The ceiling resolves, so the constraints form works.
     expect(within(dialog).getByText(/Resource ceiling: repos: a\/\*/)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByLabelText("Allow push"));
@@ -2588,9 +2588,9 @@ describe("built-in tool grants (S-390)", () => {
     await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
     const dialog = screen.getByRole("dialog");
     const typeSel = within(dialog).getByLabelText("Resource type");
-    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "Tools" }));
+    await chooseOption(typeSel, "Tools");
     const resSel = within(dialog).getByLabelText("Resource");
-    expect(within(resSel).getAllByRole("option").map((o) => o.textContent)).toContain("system-web — web fetch (web)");
+    expect((await optionLabels(resSel))).toContain("system-web — web fetch (web)");
     expect(within(dialog).queryByText(/Built-in tools → Web/)).not.toBeInTheDocument();
   });
 
@@ -2929,9 +2929,9 @@ describe("built-in tool grants (S-390)", () => {
     await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
     const dialog = screen.getByRole("dialog");
     const typeSel = within(dialog).getByLabelText("Resource type");
-    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "Tools" }));
+    await chooseOption(typeSel, "Tools");
     const resSel = within(dialog).getByLabelText("Resource");
-    expect(within(resSel).getAllByRole("option").map((o) => o.textContent)).toEqual([
+    expect((await optionLabels(resSel))).toEqual([
       "— choose one —",
       "team-web — web fetch (web)",
     ]);

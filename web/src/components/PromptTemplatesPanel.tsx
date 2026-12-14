@@ -33,6 +33,7 @@ import {
   type PromptTemplateFormValues,
   type TemplateAppliesTo,
 } from "../lib/promptTemplates";
+import { Select } from "./Select";
 
 const APPLIES_LABELS: Record<TemplateAppliesTo, string> = {
   agent: "Agents",
@@ -311,11 +312,15 @@ function TemplateEditorModal({
         </label>
         <label className="field">
           <span>Applies to</span>
-          <select value={values.applies_to} onChange={(e) => setField("applies_to", e.target.value as TemplateAppliesTo)}>
-            <option value="agent">Agents</option>
-            <option value="squad">Squads</option>
-            <option value="both">Squads + Agents</option>
-          </select>
+          <Select
+            value={values.applies_to}
+            onChange={(v) => setField("applies_to", v as TemplateAppliesTo)}
+            options={[
+              { value: "agent", label: "Agents" },
+              { value: "squad", label: "Squads" },
+              { value: "both", label: "Squads + Agents" },
+            ]}
+          />
         </label>
         <label className="field">
           <span>Description</span>

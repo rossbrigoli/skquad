@@ -30,6 +30,7 @@ import {
   type BuiltinToolsList,
   type ToolFormValues,
 } from "../lib/builtinTools";
+import { Select } from "./Select";
 
 const TOOL_LABELS: Record<BuiltinToolName, string> = {
   exec: "exec — run terminal commands",
@@ -351,17 +352,12 @@ export function ToolCard({
             </label>
             <label className="field">
               <span>Provider</span>
-              <select
+              <Select
                 value={form.provider}
                 disabled={busy}
-                onChange={(e) => setField("provider", e.target.value)}
-              >
-                {SEARCH_PROVIDERS.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
+                onChange={(v) => setField("provider", v)}
+                options={SEARCH_PROVIDERS.map((p) => ({ value: p, label: p }))}
+              />
             </label>
           </>
         ) : null}

@@ -28,6 +28,7 @@ import { formatMoneyCents } from "../../lib/format";
 import { agentHref } from "../../lib/menu";
 import type { DashboardUsagePayload } from "../../lib/usage";
 import { useApi } from "../../lib/useApi";
+import { Select } from "../../components/Select";
 
 const POLL_MS = 30_000;
 
@@ -101,14 +102,11 @@ export default function AgentsPage() {
             </fieldset>
             <label>
               <span className="sr-only">Squad</span>
-              <select value={squadId} onChange={(e) => setSquadId(e.target.value)}>
-                <option value="">All squads</option>
-                {squads.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
+              <Select
+                value={squadId}
+                onChange={setSquadId}
+                options={[{ value: "", label: "All squads" }, ...squads.map((s) => ({ value: s.id, label: s.name }))]}
+              />
             </label>
             {filtered ? (
               <button

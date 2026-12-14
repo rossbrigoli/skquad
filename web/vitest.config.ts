@@ -46,6 +46,9 @@ export default defineConfig({
       include: [
         "src/lib/**/*.ts",
         "src/components/MarkdownMessage.tsx",
+        // S-436: the themed dropdown and the test helper that drives it.
+        "src/components/Select.tsx",
+        "src/test/select.ts",
         // S-246: mermaid chat renderer (jsdom behaviour suite).
         "src/components/MermaidDiagram.tsx",
         "src/components/AgentTiles.tsx",
