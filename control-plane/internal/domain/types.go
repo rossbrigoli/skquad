@@ -914,13 +914,14 @@ type AIModel struct {
 	RegisteredBy               string         `json:"registered_by"`
 	CreatedAt                  time.Time      `json:"created_at"`
 	UpdatedAt                  time.Time      `json:"updated_at,omitempty"`
-	// GatewayKeyFingerprint is the sha256 fingerprint of the provider
-	// API key last pushed to this model's LiteLLM gateway deployment
-	// (S-303). Reconcile compares it against the provider's current key
-	// to detect that a rotation has left the deployment serving a stale
-	// credential the pre-save Test button cannot see. Internal
-	// bookkeeping — never user-supplied; empty = never provisioned with a
-	// fingerprinted key.
+	// GatewayKeyFingerprint is the fingerprint of what was last written
+	// into this model's LiteLLM gateway deployment: the provider API
+	// key (S-303), and since S-430 also the LiteLLM model and base URL.
+	// Reconcile and the provider sync compare it against the provider's
+	// current values to detect a rotation or endpoint change that has
+	// not reached the deployment (the pre-save Test button cannot see
+	// it). Internal bookkeeping, never user-supplied; empty = never
+	// stamped.
 	GatewayKeyFingerprint string `json:"gateway_key_fingerprint,omitempty"`
 }
 

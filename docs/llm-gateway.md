@@ -159,22 +159,42 @@ LiteLLM stays invisible to users. The control plane owns the gateway's
 - Display-only changes (display_name, pricing, context window) never
   touch the gateway.
 
+**Deployment fingerprint (S-303, widened by S-430)**: every write of a
+deployment stamps `ai_models.gateway_key_fingerprint` with a short
+sha256 fingerprint of what it carries: the LiteLLM model (kind prefix +
+name), the base URL and the API key (never the key itself). Comparing
+it with the provider's current values shows a key rotation, a base URL
+change or a kind change that has not reached the deployment. Before
+S-430 it covered the key only, so the first model reconcile after the
+upgrade rewrites every deployment once (one gateway restart); that also
+repairs any base URL change made before S-430, which never reached the
+gateway.
+
+**Same-name deployments**: model names are unique per provider only,
+and deprecating a model leaves its deployment in the gateway, so one
+name can have several deployments. When it does (or when another
+active model shares the name), the deployment is the one whose
+`litellm_params` model and base URL match the model's provider. If
+none or several match, nothing is rewritten and the model is reported;
+the extra deployment has to be removed first.
+
 **Provider update (`PATCH /registry/ai-providers/{id}`, S-430)**: a
-change to what the deployments carry (the API key, the base URL or the
-kind) is pushed to the gateway right after the provider is saved. Every
-ACTIVE model of the provider is rewritten with `/model/update` and its
-key fingerprint re-stamped, then the gateway reloads once (§4b). With
-only the key in the request, models whose stored fingerprint already
-matches the resolved key are left alone. Best effort: the provider is
+change to what the deployments carry (setting or clearing the API key,
+the base URL or the kind) is pushed to the gateway right after the
+provider is saved. Every ACTIVE model of the provider whose fingerprint
+differs is rewritten with `/model/update` and re-stamped, then the
+gateway reloads once (§4b). A cleared key is sent as an empty
+`api_key`, because `/model/update` merges `litellm_params` and an
+absent field keeps the stored key. Best effort: the provider is
 already saved, so a gateway failure does not fail the request. The
-response carries `gateway_models` (`{"updated", "unchanged", "missing",
-"failed": [{"model", "error"}]}`; absent when the gateway is not
-configured or nothing gateway-relevant changed), the Settings page
-shows it after the save, and it is audited as
-`gateway.models.provider_sync`. A failed key rewrite keeps the old
-fingerprint and a failed base URL or kind rewrite stamps `stale`, so
-the model reconcile below repairs both. Renaming a provider never
-touches the gateway.
+response carries `gateway_models`: `{"updated", "unchanged",
+"missing", "failed": [{"model", "error"}], "ambiguous": [{"model",
+"error"}], "error"}` (`error` when the model or deployment list could
+not be read). It is absent when the gateway is not configured or
+nothing gateway-relevant changed. The Settings page shows it after the
+save, and every run is audited as `gateway.models.provider_sync`. A
+failed rewrite leaves the old fingerprint, so the model reconcile below
+repairs it. Renaming a provider never touches the gateway.
 
 **Dev mode**: when the gateway is not configured (no
 `SKQUAD_LITELLM_ADMIN_URL`/master key), provisioning is skipped with a
@@ -184,9 +204,11 @@ not routable.
 **Reconcile (`POST /api/v1/admin/gateway/models/reconcile`, platform
 admin)**: compares every ACTIVE `ai_models` row against the gateway's
 `/model/info`. Missing models are registered (same shape as create).
-A registered model whose stored key fingerprint
-(`ai_models.gateway_key_fingerprint`) differs from its provider's
-current key is rewritten in place and re-stamped (`rekeyed`, S-303).
+A registered model whose stored deployment fingerprint
+(`ai_models.gateway_key_fingerprint`, see above) differs from its
+provider's current key, base URL and kind is rewritten in place and
+re-stamped (`rekeyed`). A deployment that cannot be told apart from a
+same-name one is reported in `failed`, not guessed.
 Gateway deployments with no active registry entry are reported as
 `extras` **without being deleted** (deletion cascade is a follow-up).
 Returns `{"registered": [...], "already_present": [...], "rekeyed":

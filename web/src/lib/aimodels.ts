@@ -395,39 +395,49 @@ export function formatCascadeReport(report: CascadeReport): string {
 // S-430: a provider PATCH that changed the key, base URL or kind also
 // rewrites the provider's gateway deployments and reports the outcome in
 // gateway_models. formatProviderGatewaySync turns it into the note shown
-// after the save; "" when the save did not touch the gateway.
+// after the save; "" when the save did not touch the gateway or nothing
+// needed saying.
 export type ProviderGatewaySync = {
   updated?: string[];
   unchanged?: string[];
   missing?: string[];
   failed?: { model: string; error: string }[];
+  ambiguous?: { model: string; error: string }[];
+  error?: string;
 };
 
-function names(list: unknown): string[] {
+const RECONCILE_HINT = 'run "Reconcile gateway models" under Platform';
+
+function modelNames(list: unknown): string[] {
   if (!Array.isArray(list)) return [];
   return list
-    .map((v) => (typeof v === "string" ? v : (v as { model?: unknown })?.model))
-    .filter((v): v is string => typeof v === "string");
+    .map((v) => (typeof v === "string" ? v : (v as { model?: unknown } | null)?.model))
+    .filter((v): v is string => typeof v === "string" && v !== "");
 }
 
 export function formatProviderGatewaySync(body: unknown): string {
   const sync = (body as { gateway_models?: ProviderGatewaySync } | null)?.gateway_models;
   if (!sync || typeof sync !== "object") return "";
-  const updated = names(sync.updated);
-  const missing = names(sync.missing);
-  const failed = names(sync.failed);
+  if (typeof sync.error === "string" && sync.error !== "") {
+    return `Provider saved. WARNING: the gateway could not be updated, so its models may still use the old settings; ${RECONCILE_HINT}.`;
+  }
+  const updated = modelNames(sync.updated);
+  const failed = modelNames(sync.failed);
+  const missing = modelNames(sync.missing);
+  const ambiguous = modelNames(sync.ambiguous);
   const parts: string[] = [];
   if (updated.length > 0) {
     parts.push(`${updated.length} model(s) now use the new provider settings.`);
   }
   if (failed.length > 0) {
-    parts.push(
-      `WARNING: ${failed.length} model(s) still use the old settings (${failed.join(", ")}); run "Reconcile gateway models" under Platform.`,
-    );
+    parts.push(`WARNING: ${failed.length} model(s) still use the old settings (${failed.join(", ")}); ${RECONCILE_HINT}.`);
   }
   if (missing.length > 0) {
+    parts.push(`${missing.length} model(s) are not set up in the gateway (${missing.join(", ")}); ${RECONCILE_HINT}.`);
+  }
+  if (ambiguous.length > 0) {
     parts.push(
-      `${missing.length} model(s) are not set up in the gateway (${missing.join(", ")}); run "Reconcile gateway models" under Platform.`,
+      `WARNING: ${ambiguous.length} model(s) were not changed because the gateway has more than one model with that name (${ambiguous.join(", ")}).`,
     );
   }
   return parts.length > 0 ? `Provider saved. ${parts.join(" ")}` : "";

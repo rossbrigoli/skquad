@@ -19,45 +19,43 @@ import (
 // (gateway_models) and recorded in the audit log.
 type providerGatewaySync struct {
 	// Updated: the deployment was rewritten with the provider's current
-	// key, base URL and kind, and the key fingerprint re-stamped.
+	// key, base URL and kind, and its fingerprint re-stamped.
 	Updated []string `json:"updated"`
-	// Unchanged: only the key was edited and it resolves to the key the
-	// deployment already serves (same fingerprint).
+	// Unchanged: the deployment already carries the current values
+	// (same deployment fingerprint).
 	Unchanged []string `json:"unchanged"`
 	// Missing: the model has no gateway deployment; "Reconcile gateway
 	// models" registers it.
 	Missing []string `json:"missing"`
-	// Failed: the gateway or the registry refused; the deployment may
-	// still serve the old values. "Reconcile gateway models" retries
-	// every one of them (see gatewayFingerprintStale).
+	// Failed: the gateway or the registry refused. The stored
+	// fingerprint still describes what the deployment last got, so
+	// "Reconcile gateway models" sees the drift and retries.
 	Failed []gatewayModelFailure `json:"failed"`
+	// Ambiguous: the gateway has several deployments with the model's
+	// name and they cannot be told apart, so none was changed. Reconcile
+	// refuses too; the extra deployment has to be removed first.
+	Ambiguous []gatewayModelFailure `json:"ambiguous"`
+	// Error: the sync could not run at all (the model list or the
+	// gateway's deployment list could not be read). Reconcile repairs it.
+	Error string `json:"error,omitempty"`
 }
 
-// gatewayFingerprintStale is stamped on a model whose deployment could
-// not be rewritten after a base URL or kind change. The key fingerprint
-// alone cannot see such a change, and keyFingerprint only returns ""
-// or 16 hex characters, so this value never matches and the next model
-// reconcile rewrites the deployment from the provider's current spec.
-const gatewayFingerprintStale = "stale"
-
-// providerGatewayChange reports whether an update touches what the
-// gateway deployments carry. keyTouched: the request set or cleared the
-// key. specChanged: the kind or base URL differs, which the key
-// fingerprint cannot see, so every deployment is rewritten.
-func providerGatewayChange(before domain.AIProvider, after *domain.AIProvider, req *updateAIProviderRequest) (keyTouched, specChanged bool) {
-	keyTouched = req.APIKey != nil || req.LegacyAPIKeyRef != nil
-	specChanged = before.Kind != after.Kind || before.BaseURL != after.BaseURL
-	return keyTouched, specChanged
+// providerTouchesGateway reports whether an update changes what the
+// gateway deployments carry: the request set or cleared the key, or the
+// kind or base URL differs. A rename or a description edit does not.
+func providerTouchesGateway(before domain.AIProvider, after *domain.AIProvider, req *updateAIProviderRequest) bool {
+	return req.APIKey != nil || req.LegacyAPIKeyRef != nil ||
+		before.Kind != after.Kind || before.BaseURL != after.BaseURL
 }
 
 // syncProviderGatewayModels rewrites the gateway deployment of every
-// ACTIVE model of the provider. With specChanged false only deployments
-// whose stored key fingerprint differs from the provider's current key
-// are rewritten. Best effort: the provider update is already stored, so
-// a gateway failure is reported per model and never fails the request.
-// One gateway reload when anything was rewritten. Nil when the gateway
-// is not configured.
-func (s *Server) syncProviderGatewayModels(r *http.Request, provider *domain.AIProvider, specChanged bool) *providerGatewaySync {
+// ACTIVE model of the provider whose stored deployment fingerprint
+// differs from the provider's current key, base URL and kind. Best
+// effort: the provider update is already stored, so a gateway failure is
+// reported and never fails the request. One gateway reload when anything
+// was rewritten; audited whenever it runs. Nil when the gateway is not
+// configured.
+func (s *Server) syncProviderGatewayModels(r *http.Request, before domain.AIProvider, provider *domain.AIProvider) *providerGatewaySync {
 	if !s.gatewayModelsEnabled() {
 		return nil
 	}
@@ -67,12 +65,21 @@ func (s *Server) syncProviderGatewayModels(r *http.Request, provider *domain.AIP
 		Unchanged: make([]string, 0),
 		Missing:   make([]string, 0),
 		Failed:    make([]gatewayModelFailure, 0),
+		Ambiguous: make([]gatewayModelFailure, 0),
 	}
+	defer func() {
+		if len(out.Updated) > 0 {
+			s.reloadGateway(ctx)
+		}
+		metadata, _ := json.Marshal(map[string]any{"provider_id": provider.ID, "result": out})
+		s.recordUserAudit(r, "gateway.models.provider_sync", string(domain.ResAIProvider), provider.ID, "", metadata)
+	}()
 	all, err := s.store.ListAIModels(ctx, domain.ResourceActive)
 	if err != nil {
-		out.Failed = append(out.Failed, gatewayModelFailure{Model: "*", Error: "list models: " + err.Error()})
+		out.Error = "could not list the provider's models: " + err.Error()
 		return out
 	}
+	activeByName := activeModelNameCounts(all)
 	models := make([]*domain.AIModel, 0)
 	for _, m := range all {
 		if m.ProviderID == provider.ID {
@@ -84,55 +91,46 @@ func (s *Server) syncProviderGatewayModels(r *http.Request, provider *domain.AIP
 	}
 	deployments, err := s.gwModels.ListModelDeployments(ctx)
 	if err != nil {
-		for _, m := range models {
-			out.Failed = append(out.Failed, gatewayModelFailure{Model: m.ModelName, Error: fmt.Sprintf("could not list gateway model deployments: %v", err)})
-		}
+		out.Error = fmt.Sprintf("could not list gateway model deployments: %v", err)
 		return out
 	}
-	byModel := make(map[string]string, len(deployments))
-	for _, d := range deployments {
-		byModel[d.ModelName] = d.DeploymentID
-	}
+	byName := groupGatewayDeployments(deployments)
 	for _, m := range models {
-		s.syncOneProviderGatewayModel(r, provider, m, byModel, specChanged, out)
+		s.syncOneProviderGatewayModel(r, before, provider, m, byName[m.ModelName], activeByName[m.ModelName] > 1, out)
 	}
-	if len(out.Updated) > 0 {
-		s.reloadGateway(ctx)
-	}
-	metadata, _ := json.Marshal(map[string]any{"provider_id": provider.ID, "spec_changed": specChanged, "result": out})
-	s.recordUserAudit(r, "gateway.models.provider_sync", string(domain.ResAIProvider), provider.ID, "", metadata)
 	return out
 }
 
-func (s *Server) syncOneProviderGatewayModel(r *http.Request, provider *domain.AIProvider, m *domain.AIModel, byModel map[string]string, specChanged bool, out *providerGatewaySync) {
+func (s *Server) syncOneProviderGatewayModel(r *http.Request, before domain.AIProvider, provider *domain.AIProvider, m *domain.AIModel, deps []GatewayModelDeployment, sharedName bool, out *providerGatewaySync) {
 	spec, err := s.buildGatewayModelSpec(r.Context(), provider, m.ModelName, m.SupportsVision)
 	if err != nil {
 		out.Failed = append(out.Failed, gatewayModelFailure{Model: m.ModelName, Error: err.Error()})
 		return
 	}
-	if !specChanged && m.GatewayKeyFingerprint == spec.KeyFingerprint {
-		out.Unchanged = append(out.Unchanged, m.ModelName)
-		return
+	// The deployment may still carry the provider's previous base URL
+	// or kind, so either identity picks it out among same-name ones.
+	idents := []gatewayDeploymentIdentity{specIdentity(spec)}
+	if prev, ok := providerDeploymentIdentity(&before, m.ModelName); ok {
+		idents = append(idents, prev)
 	}
-	depID, ok := byModel[m.ModelName]
-	if !ok {
+	dep, found, ambiguous := pickGatewayDeployment(deps, sharedName, idents...)
+	switch {
+	case ambiguous != "":
+		out.Ambiguous = append(out.Ambiguous, gatewayModelFailure{Model: m.ModelName, Error: ambiguous})
+		return
+	case !found:
 		out.Missing = append(out.Missing, m.ModelName)
 		return
 	}
-	if err := s.gwModels.UpdateModelDeployment(r.Context(), depID, spec); err != nil {
-		msg := err.Error()
-		// A failed key-only rewrite leaves the old fingerprint, which
-		// already differs from the new key's. A failed spec rewrite
-		// may not, so mark the row for the next reconcile.
-		if specChanged {
-			if serr := s.store.SetAIModelGatewayKeyFingerprint(r.Context(), m.ID, gatewayFingerprintStale); serr != nil {
-				msg += "; could not mark it for reconcile: " + serr.Error()
-			}
-		}
-		out.Failed = append(out.Failed, gatewayModelFailure{Model: m.ModelName, Error: msg})
+	if m.GatewayKeyFingerprint == spec.Fingerprint {
+		out.Unchanged = append(out.Unchanged, m.ModelName)
 		return
 	}
-	if err := s.store.SetAIModelGatewayKeyFingerprint(r.Context(), m.ID, spec.KeyFingerprint); err != nil {
+	if err := s.gwModels.UpdateModelDeployment(r.Context(), dep.DeploymentID, spec); err != nil {
+		out.Failed = append(out.Failed, gatewayModelFailure{Model: m.ModelName, Error: err.Error()})
+		return
+	}
+	if err := s.store.SetAIModelGatewayKeyFingerprint(r.Context(), m.ID, spec.Fingerprint); err != nil {
 		out.Failed = append(out.Failed, gatewayModelFailure{Model: m.ModelName, Error: "updated but fingerprint persist failed: " + err.Error()})
 		return
 	}
