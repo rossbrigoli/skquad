@@ -66,7 +66,7 @@ function ResourceSelect({ pickers, value, onChange }: {
           ...[...groups.entries()].flatMap(([category, items]) =>
             items.map((r) => ({
               value: r.id,
-              label: `${r.name}${r.riskTier ? ` · ${r.riskTier} tier` : ""}`,
+              label: r.riskTier ? `${r.name} · ${r.riskTier} tier` : r.name,
               group: category,
             })),
           ),

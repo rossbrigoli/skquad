@@ -182,9 +182,10 @@ describe("Select (S-436)", () => {
       />,
     );
     await userEvent.click(trigger());
-    const items = Array.from(list().children).map((li) => li.textContent);
-    expect(items).toEqual(["— choose —", "Tools", "Tool One", "Tool Two", "Git", "Repo One"]);
-    expect(within(list()).getAllByRole("option")).toHaveLength(4);
+    const labels = (el: HTMLElement) => within(el).getAllByRole("option").map((o) => o.textContent);
+    expect(labels(within(list()).getByRole("group", { name: "Tools" }))).toEqual(["Tool One", "Tool Two"]);
+    expect(labels(within(list()).getByRole("group", { name: "Git" }))).toEqual(["Repo One"]);
+    expect(within(list()).getAllByRole("option").map((o) => o.textContent)).toEqual(["— choose —", "Tool One", "Tool Two", "Repo One"]);
   });
 
   it("does nothing while disabled", async () => {

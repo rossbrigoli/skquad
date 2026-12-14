@@ -303,9 +303,12 @@ export function Select({
   // A press in the list must not move focus off the combobox button.
   const keepFocus = (e: MouseEvent) => e.preventDefault();
 
-  const groupStarts = new Set<number>();
+  // Consecutive options of one group become one role="group" section.
+  const sections: { group?: string; items: number[] }[] = [];
   options.forEach((o, i) => {
-    if (o.group && (i === 0 || options[i - 1].group !== o.group)) groupStarts.add(i);
+    const last = sections.at(-1);
+    if (last && last.group === o.group) last.items.push(i);
+    else sections.push({ group: o.group, items: [i] });
   });
 
   const popoverStyle: CSSProperties | undefined = placement
@@ -320,52 +323,69 @@ export function Select({
 
   const rootClass = ["select", variant === "bare" ? "select-bare" : "", className ?? ""].filter(Boolean).join(" ");
 
+  // Sonar's "use the native element" rules (S6819 and friends) do not fit
+  // here: the native <select> is what this replaces, because its list
+  // cannot be themed. The roles follow the APG select-only combobox, and
+  // all keys are handled on the combobox button (aria-activedescendant).
+  const renderOption = (i: number) => {
+    const o = options[i];
+    const classes = ["select-option"];
+    if (i === selectedIndex) classes.push("selected");
+    if (i === active) classes.push("active");
+    return (
+      <div role="option" // NOSONAR: APG listbox option; keys are on the combobox
+        key={`o-${o.value}-${i}`}
+        id={optionId(i)}
+        aria-selected={i === selectedIndex}
+        aria-disabled={o.disabled || undefined}
+        data-value={o.value}
+        className={classes.join(" ")}
+        onMouseEnter={() => !o.disabled && setActive(i)}
+        onClick={() => pick(i)}
+      >
+        {o.label}
+      </div>
+    );
+  };
+
   const list = (
-    // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- keys are handled on the combobox button
-    <div
+    <div className="select-popover" // NOSONAR: mousedown only keeps focus on the combobox
       ref={popoverRef}
-      className="select-popover"
       popover={supportsPopover() ? "manual" : undefined}
       style={popoverStyle}
       onMouseDown={keepFocus}
     >
-      <ul id={listId} role="listbox" aria-label={listName || undefined} className="select-list">
-        {options.map((o, i) => {
-          const classes = ["select-option"];
-          if (i === selectedIndex) classes.push("selected");
-          if (i === active) classes.push("active");
-          return [
-            groupStarts.has(i) ? (
-              <li key={`g-${o.group}`} role="presentation" className="select-group">
-                {o.group}
-              </li>
-            ) : null,
-            // eslint-disable-next-line jsx-a11y/click-events-have-key-events -- keys are handled on the combobox button
-            <li
-              key={`o-${o.value}-${i}`}
-              id={optionId(i)}
-              role="option"
-              aria-selected={i === selectedIndex}
-              aria-disabled={o.disabled || undefined}
-              data-value={o.value}
-              className={classes.join(" ")}
-              onMouseEnter={() => !o.disabled && setActive(i)}
-              onClick={() => pick(i)}
+      <div role="listbox" // NOSONAR: APG listbox, the themed stand-in for <select>
+        id={listId}
+        aria-label={listName || undefined}
+        className="select-list"
+      >
+        {sections.map((section, k) =>
+          section.group ? (
+            <div role="group" // NOSONAR: the themed stand-in for <optgroup>
+              key={`g-${section.group}-${k}`}
+              aria-labelledby={`${baseId}-g-${k}`}
+              className="select-section"
             >
-              {o.label}
-            </li>,
-          ];
-        })}
-      </ul>
-    </div>);
+              <div id={`${baseId}-g-${k}`} className="select-group">
+                {section.group}
+              </div>
+              {section.items.map(renderOption)}
+            </div>
+          ) : (
+            section.items.map(renderOption)
+          ),
+        )}
+      </div>
+    </div>
+  );
 
   return (
     <div className={rootClass} ref={rootRef} style={style}>
-      <button
+      <button role="combobox" // NOSONAR: APG select-only combobox, the themed stand-in for <select>
         ref={triggerRef}
         id={id}
         type="button"
-        role="combobox"
         className={variant === "bare" ? "select-trigger" : "btn select-trigger"}
         aria-label={ariaLabel}
         aria-haspopup="listbox"

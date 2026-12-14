@@ -7,6 +7,9 @@
    ============================================================ */
 
 :root {
+  /* S-436: tell the browser which theme shows, so what it still draws
+     (date pickers, a datalist's suggestions, scrollbars) matches the page. */
+  color-scheme: light;
   /* --- surfaces & ink (UI v3, S-396: black and white; orange is chrome only) --- */
   --bg: #ffffff;
   --surface: #ffffff;
@@ -118,6 +121,7 @@
    2. no-JS fallback: follow the OS when no script ever set data-theme.
    ============================================================ */
 :root[data-theme="dark"] {
+    color-scheme: dark;
     --bg: #070b11;
     --surface: #0d1219;
     /* S-399: the same hues at 80% chroma, validated on this surface. */
@@ -177,6 +181,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
+    color-scheme: dark;
     --bg: #070b11;
     --surface: #0d1219;
     /* S-399: the same hues at 80% chroma, validated on this surface. */
@@ -284,23 +289,6 @@ button {
 
 :where(input[type="checkbox"], input[type="radio"]) {
   accent-color: var(--primary);
-}
-
-/* S-436: tell the browser which theme is showing, so what it still draws
-   itself (date pickers, a text field's suggestion list, scrollbars)
-   matches the page instead of the OS setting. */
-:root {
-  color-scheme: light;
-}
-
-:root[data-theme="dark"] {
-  color-scheme: dark;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) {
-    color-scheme: dark;
-  }
 }
 
 /* Machine values: IDs, costs, token counts, timestamps, lease ages. */
@@ -6551,13 +6539,11 @@ a.agent-pill:hover {
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
 }
 
-.select-list {
+.select-list,
+.select-section {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
 }
 
 .select-option {
@@ -6598,7 +6584,7 @@ a.agent-pill:hover {
   text-transform: uppercase;
 }
 
-.select-group:first-child {
+.select-list > .select-section:first-child .select-group {
   padding-top: 2px;
 }
 
