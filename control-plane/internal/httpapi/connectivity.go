@@ -119,25 +119,15 @@ func (s *Server) testProviderConnection(w http.ResponseWriter, r *http.Request) 
 	// Edit-form fallback: use the stored provider's base URL / key for
 	// whatever the form left blank.
 	if providerID := strings.TrimSpace(req.ProviderID); providerID != "" {
-		provider, err := s.store.GetAIProvider(r.Context(), providerID)
+		var err error
+		storedProvider, baseURL, apiKey, kind, err = s.applyStoredProvider(r.Context(), providerID, baseURL, apiKey, kind)
 		if err != nil {
-			writeStorageError(w, err)
-			return
-		}
-		if (baseURL == "" || baseURL == strings.TrimSpace(provider.BaseURL)) && apiKey == "" {
-			storedProvider = provider
-		}
-		kind = provider.Kind
-		if baseURL == "" {
-			baseURL = provider.BaseURL
-		}
-		if apiKey == "" {
-			key, err := s.resolveProviderKey(r.Context(), provider)
-			if err != nil {
+			if errors.Is(err, errProviderKeyResolve) {
 				writeError(w, http.StatusBadGateway, "provider_key_resolve_failed", "could not resolve the provider's stored API key")
-				return
+			} else {
+				writeStorageError(w, err)
 			}
-			apiKey = key
+			return
 		}
 	}
 	if baseURL == "" {
@@ -164,6 +154,38 @@ func (s *Server) testProviderConnection(w http.ResponseWriter, r *http.Request) 
 		LatencyMS: latency,
 		Detail:    fmt.Sprintf("credential accepted — %d model(s) visible", len(models)),
 	})
+}
+
+// errProviderKeyResolve marks a failed read of a stored provider's API key
+// during a Settings connection test; the caller maps it to a 502.
+var errProviderKeyResolve = errors.New("provider key resolve failed")
+
+// applyStoredProvider applies the edit-form fallback for a stored provider
+// (S-429): blank base_url / api_key take the stored values and the stored
+// kind is authoritative. The returned provider is non-nil only when the test
+// used the stored credential as saved (the Settings "Recheck" case), which
+// is what gates the dashboard health-cache update.
+func (s *Server) applyStoredProvider(ctx context.Context, providerID, baseURL, apiKey, kind string) (*domain.AIProvider, string, string, string, error) {
+	provider, err := s.store.GetAIProvider(ctx, providerID)
+	if err != nil {
+		return nil, baseURL, apiKey, kind, err
+	}
+	var stored *domain.AIProvider
+	if (baseURL == "" || baseURL == strings.TrimSpace(provider.BaseURL)) && apiKey == "" {
+		stored = provider
+	}
+	kind = provider.Kind
+	if baseURL == "" {
+		baseURL = provider.BaseURL
+	}
+	if apiKey == "" {
+		key, err := s.resolveProviderKey(ctx, provider)
+		if err != nil {
+			return nil, baseURL, apiKey, kind, fmt.Errorf("%w: %v", errProviderKeyResolve, err)
+		}
+		apiKey = key
+	}
+	return stored, baseURL, apiKey, kind, nil
 }
 
 // providerChatEndpoint validates the base URL and appends the given
