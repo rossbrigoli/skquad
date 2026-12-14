@@ -5,8 +5,8 @@
   [Decisions taken](#decisions-taken).
 - **Date:** 2026-12-14
 - **Implemented:** PR 1 control plane + chart (#492), PR 2 runtime (#499),
-  drain on SIGTERM (S-428, #505), local drill (#502). PR 3 (web badge and
-  list) is open.
+  drain on SIGTERM (S-428, #505), local drill (#502), PR 3 web badge and
+  list (S-417 PR 3).
 - **Deciders:** Ross, the reviewer, Claude Code
 - **Implements:** remediation plan item 2.1 ("In-pod tool calls (exec,
   files, processes) never reach the audit log. Add an agent-authenticated
