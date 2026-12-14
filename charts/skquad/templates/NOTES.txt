@@ -1,0 +1,3 @@
+{{- /* S-394: printed after helm install/upgrade. The text lives in the
+"skquad.notes" helper so scripts/check_auth_mode_template.sh can test it. */ -}}
+{{ include "skquad.notes" . }}

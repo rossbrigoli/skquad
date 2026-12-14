@@ -2,6 +2,8 @@ apiVersion: v2
 name: skquad
 description: skquad — open-source cloud-native Agentic AI platform
 type: application
-version: 0.1.1
+# 0.2.0 (S-394): breaking, apiServer.authMode has no default since S-361.
+# Release tooling does not read or rewrite this field.
+version: 0.2.0
 # appVersion tracks the Skquad release version (S-141: major.minor.build).
 appVersion: "0.1.100"

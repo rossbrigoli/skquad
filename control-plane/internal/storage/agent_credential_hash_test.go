@@ -6,6 +6,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,4 +75,47 @@ func TestMemoryAgentCredentialHashExists(t *testing.T) {
 
 func TestPostgresAgentCredentialHashExists(t *testing.T) {
 	assertAgentCredentialHashExists(t, postgresTestStore(t))
+}
+
+// S-394: the dev-auth credential lookup can use the partial index from
+// migration 0085, also with a generic plan (the parameter is unknown, so
+// only the query's own non-empty check proves the index predicate). Seq scans are
+// switched off for the check because the test table is tiny.
+func TestPostgresAgentCredentialHashLookupUsesPartialIndex(t *testing.T) {
+	store := postgresTestStore(t)
+	ctx := context.Background()
+	tx, err := store.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, stmt := range []string{
+		"SET LOCAL enable_seqscan = off",
+		"SET LOCAL plan_cache_mode = force_generic_plan",
+		"PREPARE s394_lookup(text) AS " + identityHashLookupSQL,
+	} {
+		if _, err := tx.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	defer func() { _, _ = tx.Exec(ctx, "DEALLOCATE s394_lookup") }()
+	rows, err := tx.Query(ctx, "EXPLAIN EXECUTE s394_lookup('s394-probe')")
+	if err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+	var plan []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatalf("scan plan: %v", err)
+		}
+		plan = append(plan, line)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("plan rows: %v", err)
+	}
+	if !strings.Contains(strings.Join(plan, "\n"), "agent_identities_credential_hash_idx") {
+		t.Fatalf("lookup plan does not use agent_identities_credential_hash_idx:\n%s", strings.Join(plan, "\n"))
+	}
 }
