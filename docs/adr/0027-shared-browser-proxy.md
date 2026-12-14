@@ -100,8 +100,9 @@ proxy's limits (1 CPU, 256 MiB each).
 - `client=<ip>` in every audit line, and no upstream keep-alive reuse
   across clients.
 
-The chart uses tcpSocket probes until an image with the health endpoints is
-pinned. Because older images lack the rest of D5, the S-376 proxy image is
+The chart used tcpSocket probes until an image with the health endpoints
+was pinned; S-435 switched them to httpGet `/readyz` and `/healthz` and added
+a short `preStop.sleep`. Because older images lack the rest of D5, the S-376 proxy image is
 pinned **before** the flag is turned on (runbook "Shared Browser Proxy"):
 it also runs as a sidecar, so pinning it first is safe.
 
@@ -141,8 +142,8 @@ it also runs as a sidecar, so pinning it first is safe.
 ## Follow-ups
 
 - ~~Cleanup after the new operator is pinned (D3).~~ Done in S-433.
-- httpGet probes on `/healthz` and `/readyz`, and a short `preStop.sleep`,
-  once the hardened proxy image is pinned.
+- ~~httpGet probes on `/healthz` and `/readyz`, and a short `preStop.sleep`,
+  once the hardened proxy image is pinned.~~ Done in S-435.
 - Per-agent proxy credentials: per-session attribution in shared mode and
   per-agent limits.
 - ~~DNS egress narrowed to the cluster DNS pods.~~ Done in S-434.

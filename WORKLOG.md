@@ -3263,6 +3263,14 @@ D
 - **Result:** Skew: the new chart works with the 0.2.559 operator on the cluster (it reads only the shared URL in this mode), and the new operator renders the same pod spec, so pinning it recreates nothing. Adversarial review (2 lenses + verifiers) confirmed 9 findings, all fixed: a pod gone mid-drill was a false FAIL; the shape check ignored namespace-wide allow policies (`podSelector: {}`), now caught; a null flag failed the render; the runbook's rollback advice would have reopened the bypass (the S-376 chart defaults the flag to false); and five stale doc or comment statements.
 - **Next:** Sherlock reviews and merges; the chart syncs right away (operator 0.2.559 is fine with it), then the operator pin and a drill run. Then S-435 (probes) and S-434 (DNS narrowing; needs Groot to confirm the CoreDNS pod label).
 
+## 2026-12-14 22:59 ACDT — S-435: httpGet probes and preStop sleep for the shared browser-proxy (Claude Code)
+
+- **Objective:** S-376 follow-up. The hardened proxy image (S-376 PR-1, `/healthz`, `/readyz`, graceful drain) is pinned on the k3s test cluster (0.2.559), so the chart can probe the endpoints and cover the endpoint-removal race.
+- **Files changed:** `charts/skquad/templates/browser-proxy.yaml` (readiness httpGet `/readyz`, liveness httpGet `/healthz` on the proxy port; `lifecycle.preStop.sleep` of `browserService.proxy.preStopSleepSeconds`, default 3 s, rendered on Kubernetes 1.30+ only; the render fails if `terminationGracePeriodSeconds` (40) is not above preStop + 30 s, or the sleep is not a whole number 0..10, which a review found was silently treated as 0); `values.yaml`; `scripts/check_browser_proxy_template.sh` (asserts the probes, the sleep on 1.35 and its absence on 1.29, the grace-period guard; renders pinned to Kubernetes 1.35.0 because Helm's default depends on its build); ADR-0027 (follow-up done), `browser-proxy/README.md`.
+- **Commands:** `bash scripts/check_browser_proxy_template.sh` (all pass; a negative run without the 1.29 pin fails as expected); renders on 1.35.5 and 1.29.0; grace period 33 fails, preStop 0 with grace 31 renders.
+- **Result:** Chart-only; stacked on S-433 (#516). The image already serves both paths (origin-form only, so they are not a way through the proxy). Kubelet probes reach the pod under the proxy ingress policy the same way the tcpSocket probes did (the node is admitted for probes).
+- **Next:** PR after #516 merges; on sync the proxy Deployment rolls one replica at a time (maxUnavailable 0).
+
 ## 2026-12-14 23:20 ACDT — S-434: browser and proxy DNS egress narrowed to the CoreDNS pods (Claude Code)
 
 - **Objective:** S-376 follow-up (ADR-0027, Sherlock's review). DNS to all of kube-system on 53 was the only browser-pod egress that does not pass through the shared proxy. Narrow it to the cluster DNS pods.

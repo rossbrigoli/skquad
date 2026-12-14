@@ -16,9 +16,29 @@ The component label is browser-proxy, never browser-service: the browser
 allow policies, the gateway's egress policy, the operator's sweeper and the
 drills all select browser pods by component=browser-service.
 
-Probes are tcpSocket: proxy images before S-376 have no /healthz.
+S-435: httpGet probes on the proxy port. The image (S-376, 0.2.557 or
+later) answers origin-form GET /healthz (liveness) and /readyz (readiness,
+503 once SIGTERM arrives); any other origin-form request is refused, so the
+probe paths are not a way through the proxy. A preStop sleep covers the
+endpoint-removal race: kube-proxy on other nodes may still send new
+connections for a moment after the pod starts terminating. Shutdown then
+takes preStop + 5 s (unready, tunnels still accepted) + up to 25 s drain;
+terminationGracePeriodSeconds must stay above that (checked below).
+lifecycle.preStop.sleep needs Kubernetes 1.30 or later; on older clusters
+it is not rendered.
 */ -}}
 {{- $p := .Values.browserService.proxy }}
+{{- $rawPreStop := toString ($p.preStopSleepSeconds | default 0) }}
+{{- if not (regexMatch "^[0-9]+$" $rawPreStop) }}
+{{- fail "browserService.proxy.preStopSleepSeconds must be a whole number of seconds between 0 and 10" }}
+{{- end }}
+{{- $preStop := int $rawPreStop }}
+{{- if gt $preStop 10 }}
+{{- fail "browserService.proxy.preStopSleepSeconds must be a whole number of seconds between 0 and 10" }}
+{{- end }}
+{{- if le (int $p.terminationGracePeriodSeconds) (add $preStop 30) }}
+{{- fail (printf "browserService.proxy.terminationGracePeriodSeconds (%v) must exceed preStopSleepSeconds (%d) + 30 s (5 s unready + 25 s tunnel drain)" $p.terminationGracePeriodSeconds $preStop) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -83,17 +103,25 @@ spec:
             capabilities:
               drop: [ALL]
           readinessProbe:
-            tcpSocket:
+            httpGet:
+              path: /readyz
               port: proxy
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 2
           livenessProbe:
-            tcpSocket:
+            httpGet:
+              path: /healthz
               port: proxy
             periodSeconds: 15
             timeoutSeconds: 3
             failureThreshold: 3
+          {{- if and (gt $preStop 0) (semverCompare ">=1.30-0" .Capabilities.KubeVersion.Version) }}
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ $preStop }}
+          {{- end }}
           resources:
             {{- toYaml $p.resources | nindent 12 }}
       {{- with $p.nodeSelector }}

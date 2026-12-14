@@ -962,8 +962,13 @@ browserService:
       minReplicas: 2
       maxReplicas: 6
       targetCPUUtilization: 70
+    # S-435: a short preStop sleep before SIGTERM, so connections that
+    # other nodes still route here while the endpoint is being removed are
+    # served (lifecycle.preStop.sleep, Kubernetes 1.30+; 0 = off; at most 10).
+    preStopSleepSeconds: 3
     # The proxy stops in about 30 s after SIGTERM (5 s unready, then up to
-    # 25 s for open tunnels); keep this above that.
+    # 25 s for open tunnels), after the preStop sleep; the render fails
+    # unless this is above preStopSleepSeconds + 30.
     terminationGracePeriodSeconds: 40
     nodeSelector: {}
     tolerations: []
