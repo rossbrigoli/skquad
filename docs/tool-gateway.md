@@ -657,8 +657,28 @@ ceiling:
   constraints, tool allow/deny globs, per-tool confirmation) lives in
   `shared/mcppolicy`, and the TG-8 confirmation gate in
   `shared/confirmgate`. The gateway's mcp driver enforces them, and the
-  control plane uses the same code (today for `tools_allow` wildcard
-  matching), so the two cannot drift apart.
+  control plane uses the same code (for `tools_allow` wildcard matching
+  and for the list it publishes to agents), so the two cannot drift
+  apart. One parity table, `shared/mcppolicy/paritytest/parity.json`,
+  is tested by the shared fold, by the gateway driver behind the
+  owner-confirmation gate, and by the control plane (what it sends the
+  gateway and what it publishes).
+- **Drift-pending tools are denied at the gateway (S-387):** the control
+  plane sends an mcp ceiling with its drift-pending tool names added to
+  `tools_deny`, so a pending tool stays uncallable whichever allow entry
+  would admit it (an exact name in the ceiling or grant, a ceiling PATCH
+  back to `*`, or a grant wildcard). The stored ceiling is unchanged;
+  pending clears only through approve-tools or when the tool leaves the
+  upstream server.
+- **Published list (S-387):** `GET /agents/me/resources` (and the task
+  context) carries `mcp_tools` for every mcp grant that is not a
+  browser: `{"tools": [...]}`, the snapshot names `mcp_call` can call
+  through the gateway, computed with `mcppolicy.Publish` from the bytes
+  the gateway receives. A tool the grant's own `per_tool` puts behind
+  confirmation is left out (the runtime refuses those locally). A
+  resource without a tools snapshot also gets `patterns`, the effective
+  allow entries with `*`. `tools` is authoritative even when empty;
+  older control planes omit the field.
 - **At registration:** gateway connects, enumerates tools, stores a **snapshot**
   (names + input schemas + hash). Registration fails if unreachable.
 - **Drift detection:** periodic re-enumeration (hourly + on-demand). New/changed

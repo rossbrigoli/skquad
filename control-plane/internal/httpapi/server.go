@@ -38,6 +38,7 @@ import (
 	"github.com/rossbrigoli/skquad/control-plane/internal/promptcompo"
 	"github.com/rossbrigoli/skquad/control-plane/internal/search"
 	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/rossbrigoli/skquad/shared/mcppolicy"
 )
 
 const (
@@ -5949,6 +5950,12 @@ type agentRuntimeResource struct {
 	// enables one (rest → rest_call); absent otherwise, so an ungranted
 	// agent never sees the tool name at all.
 	Tools json.RawMessage `json:"tools,omitempty"`
+	// MCPTools (S-387) is set only for an mcp grant that is not a
+	// browser: the tool names mcp_call can actually call, folded like the
+	// gateway folds them (drift-pending tools excluded). Present means
+	// authoritative, even with an empty list; absent means an older
+	// control plane or a browser grant.
+	MCPTools *mcppolicy.Published `json:"mcp_tools,omitempty"`
 }
 
 func (s *Server) agentRuntimeResource(ctx context.Context, perm *domain.AgentPermission) (agentRuntimeResource, bool, error) {
@@ -6017,6 +6024,7 @@ func (s *Server) agentRuntimeResource(ctx context.Context, perm *domain.AgentPer
 	if resource.Type == domain.ResSSH {
 		rt.Tools = sshToolSchema(resource.Name, resource.ID, resource.PolicyCeiling, perm.Constraints, resource.EndpointConfig)
 	}
+	rt.MCPTools = publishedMCPTools(resource, perm)
 	return rt, true, nil
 }
 

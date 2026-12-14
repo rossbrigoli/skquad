@@ -819,14 +819,15 @@ func gatedBaseURL(raw string) (string, bool) {
 }
 
 // newPolicyGrant is one grant as the gateway sees it, with secrets
-// stripped from config, constraints, ceiling and tools snapshot.
+// stripped from config, constraints, ceiling and tools snapshot. An mcp
+// ceiling carries the drift-pending tool names in tools_deny (S-387).
 func newPolicyGrant(perm *domain.AgentPermission, resource *domain.RegistryResource) policyGrant {
 	return policyGrant{
 		ResourceID:    resource.ID,
 		ResourceType:  string(resource.Type),
 		Config:        safeConfigJSON(resource.EndpointConfig),
 		Constraints:   safeConstraintsJSON(resource.Type, perm.Constraints),
-		Ceiling:       safeCeilingJSON(resource.Type, resource.PolicyCeiling),
+		Ceiling:       safeCeilingJSON(resource.Type, effectiveMCPCeiling(resource)),
 		RiskTier:      resource.RiskTier,
 		EgressClass:   resource.EgressClass,
 		ToolsSnapshot: safeToolsSnapshotJSON(resource.Type, resource.ToolsSnapshot),
