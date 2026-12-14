@@ -79,6 +79,19 @@ Dev mode is fenced:
 - Break-glass (`SKQUAD_BREAKGLASS_*`) is checked before the auth mode, so a
   valid break-glass token works in both modes and from any allowlisted peer.
 
+### Grant-set writes (S-385)
+
+`PUT /api/v1/agents/{id}/permissions` replaces an agent's whole grant set.
+`GET` and `PUT` answer an `ETag` (the version of the set). A `PUT` with
+`If-Match` is a compare-and-set: `412 precondition_failed` when the set
+changed since that read. `SKQUAD_PERMISSIONS_REQUIRE_IF_MATCH=true` (default
+`false`) makes `If-Match` required (`428 precondition_required` without
+it); leave it off while older web or script clients are deployed, and set
+it with `apiServer.extraEnv`.
+The counter `permissions_put_without_if_match_total` on `/metrics` counts
+`PUT`s that came without `If-Match` (also when the flag is on and they get
+`428`): turn the flag on once it stays flat.
+
 ### Kubernetes and gateways
 
 Listeners (ADR-0021, S-359):

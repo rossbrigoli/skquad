@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   SESSION_COOKIE,
   appRedirect,
+  SESSION_MAX_AGE_SECONDS,
+  SessionKeyError,
   encodeSession,
   exchangeCode,
   oidcEnabled,
@@ -61,24 +63,26 @@ export async function GET(request: NextRequest) {
     const oauthExpiry = Math.floor(Date.now() / 1000) + (tokens.expires_in ?? 300);
     const idTokenExpiry = typeof claims.exp === "number" ? claims.exp : oauthExpiry;
     const expiry = Math.min(oauthExpiry, idTokenExpiry);
-    const res = appRedirect(request, "/");
-    res.cookies.set(
-      SESSION_COOKIE,
-      encodeSession({
+    // S-405: sealed before the redirect is built; with no session key this
+    // throws SessionKeyError and no cookie is issued (fail closed, 503).
+    const sealed = await encodeSession({
         access_token: tokens.access_token,
         id_token: tokens.id_token,
         refresh_token: tokens.refresh_token,
         expiry,
         name,
         email,
-      }),
-      { ...sessionCookieOpts(), maxAge: 8 * 3600 },
-    );
+      });
+    const res = appRedirect(request, "/");
+    res.cookies.set(SESSION_COOKIE, sealed, { ...sessionCookieOpts(), maxAge: SESSION_MAX_AGE_SECONDS });
     for (const c of ["skquad_oidc_state", "skquad_oidc_verifier", "skquad_oidc_nonce"]) {
       res.cookies.set(c, "", { ...sessionCookieOpts(), path: "/auth", maxAge: 0 });
     }
     return res;
   } catch (err) {
+    if (err instanceof SessionKeyError) {
+      return NextResponse.json({ error: { message: "sign-in is unavailable: the session key is not configured" } }, { status: 503 });
+    }
     return NextResponse.json(
       { error: { message: err instanceof Error ? err.message : "callback failed" } },
       { status: 502 },

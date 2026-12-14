@@ -653,6 +653,12 @@ ceiling:
   max_args_bytes: 32768
 ```
 
+- **One fold (S-387):** the effective policy (config ∧ ceiling ∧ grant
+  constraints, tool allow/deny globs, per-tool confirmation) lives in
+  `shared/mcppolicy`, and the TG-8 confirmation gate in
+  `shared/confirmgate`. The gateway's mcp driver enforces them, and the
+  control plane uses the same code (today for `tools_allow` wildcard
+  matching), so the two cannot drift apart.
 - **At registration:** gateway connects, enumerates tools, stores a **snapshot**
   (names + input schemas + hash). Registration fails if unreachable.
 - **Drift detection:** periodic re-enumeration (hourly + on-demand). New/changed

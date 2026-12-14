@@ -67,6 +67,10 @@ type Config struct {
 	// non-loopback callers. Default false: dev mode answers only requests
 	// whose TCP peer is 127.0.0.0/8 or ::1. SKQUAD_DEV_AUTH_ALLOW_REMOTE.
 	DevAuthAllowRemote bool
+	// PermissionsRequireIfMatch (S-385) makes PUT /agents/{id}/permissions
+	// answer 428 without an If-Match header. Off by default while clients
+	// that predate the grant-set ETag are still deployed.
+	PermissionsRequireIfMatch bool
 
 	// Storage
 	DatabaseURL string // Postgres DSN
@@ -283,6 +287,7 @@ func load(checkAuth bool) (*Config, error) {
 		DevEmail:                  envOr("SKQUAD_DEV_EMAIL", "dev@skquad.local"),
 		DevName:                   envOr("SKQUAD_DEV_NAME", "Dev Admin"),
 		DevAuthAllowRemote:        envBool("SKQUAD_DEV_AUTH_ALLOW_REMOTE", false),
+		PermissionsRequireIfMatch: envBool("SKQUAD_PERMISSIONS_REQUIRE_IF_MATCH", false),
 		DatabaseURL:               os.Getenv("SKQUAD_DATABASE_URL"),
 		K8sEnabled:                envBool("SKQUAD_K8S_ENABLED", false),
 		K8sAPIBase:                envOr("SKQUAD_K8S_API_BASE", "https://kubernetes.default.svc"),

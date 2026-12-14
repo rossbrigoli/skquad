@@ -403,7 +403,7 @@ func TestEffectivePolicyDefaults(t *testing.T) {
 	require.Equal(t, AuthBearer, p.AuthKind, "bearer is the default kind")
 	require.Empty(t, p.ToolsAllow, "unset allow must default-deny")
 	require.Equal(t, DefaultMaxArgsBytes, p.MaxArgsBytes)
-	require.False(t, p.toolAllowed("anything"))
+	require.False(t, p.Allowed("anything"))
 	require.False(t, p.AllowPrivate)
 }
 
@@ -415,9 +415,9 @@ func TestEffectivePolicyFoldsTighter(t *testing.T) {
 	require.Equal(t, []string{"a", "c"}, p.ToolsAllow, "grant list wins")
 	require.Contains(t, p.ToolsDeny, "b")
 	require.Contains(t, p.ToolsDeny, "c", "deny is union: grant can add, never remove")
-	require.True(t, p.toolAllowed("a"))
-	require.False(t, p.toolAllowed("b"))
-	require.False(t, p.toolAllowed("c"), "deny wins over allow")
+	require.True(t, p.Allowed("a"))
+	require.False(t, p.Allowed("b"))
+	require.False(t, p.Allowed("c"), "deny wins over allow")
 	require.Equal(t, 500, p.MaxArgsBytes, "min cap wins")
 	require.Equal(t, 10, p.RatePerMin, "min rate wins")
 	require.False(t, p.AllowPrivate, "internal requires BOTH layers")
@@ -433,27 +433,8 @@ func TestPerToolConfirmationSticky(t *testing.T) {
 		raw(`{"per_tool":{"t":{"requires_confirmation":true}}}`),
 		raw(`{"per_tool":{"t":{"requires_confirmation":false}}}`), "")
 	require.NoError(t, err)
-	require.True(t, p.requiresConfirmation("t"), "confirmation is sticky-true across layers")
-	require.False(t, p.requiresConfirmation("other"))
-}
-
-func TestWildcardMatch(t *testing.T) {
-	cases := []struct {
-		pattern, s string
-		want       bool
-	}{
-		{"get_*", "get_issue", true},
-		{"*_delete", "row_delete", true},
-		{"*_delete", "delete_row", false},
-		{"*", "anything", true},
-		{"exact", "exact", true},
-		{"exact", "other", false},
-		{"a*b*c", "aXXbYYc", true},
-		{"a*b*c", "aXXcYY", false},
-	}
-	for _, tc := range cases {
-		require.Equal(t, tc.want, wildcardMatch(tc.pattern, tc.s), "%s vs %s", tc.pattern, tc.s)
-	}
+	require.True(t, p.RequiresConfirmation("t"), "confirmation is sticky-true across layers")
+	require.False(t, p.RequiresConfirmation("other"))
 }
 
 func TestUnsupportedAuthKindDenied(t *testing.T) {
