@@ -330,7 +330,7 @@ layers above stay. What changes with the flag on:
     (PR #434, T15: the CP resolves only a resource's own managed
     `auth_ref`) closes that path; per-agent mode must not be turned on
     with a CP image that predates it. The operator adds no new reach: its ClusterRole already
-    has cluster-wide `secrets get` and `pods/exec`.
+    has cluster-wide `secrets get` (since S-415 it no longer holds `pods/exec`).
   - **Not a kernel boundary.** Pods share the node kernel, and Chromium
     still runs without its sandbox until step 3, the sandbox (§5). A kernel
     exploit from a renderer reaches the node. `perAgent.runtimeClassName`
@@ -730,7 +730,7 @@ layers above stay. What changes with the flag on:
   fixed role to any ServiceAccount in a namespace where it may create
   RoleBindings. This moves the risk rather than removing it, but it is
   smaller than before:
-  - once its own `pods/exec` is removed, the operator cannot exec into pods;
+  - the operator holds no `pods/exec` itself, so it cannot exec into pods;
   - what it can grant is one fixed, auditable rule set;
   - each grant is a visible RoleBinding write, not a silent exec.
 

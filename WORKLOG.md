@@ -2833,6 +2833,17 @@ D
 - **Same session:** merged Dependabot #377 (alpine 3.25, control-plane), #477 (control-plane Go group, replaces #378) and #379 (agent-runtime litellm 1.112.3) with CI green on current main. #380 (llm-gateway litellm 1.112.3) fails the gateway smoke test; it moves to S-424.
 - **Next:** close #394 after merge; web image at the next deploy.
 
+## 2026-12-14 08:31 ACDT — S-415 PR B: the operator drops pods and pods/exec (Claude Code)
+
+- **Objective:** clear kubernetes:S6868 on the operator ClusterRole. Since S-415 PR A (#476) the operator binds the chart's workspace-exec ClusterRole and no longer stamps a Role that needs these rights.
+- **Change:** chart only. The operator ClusterRole loses pods get/list/delete and pods/exec create/get. Its own pod reads (browser pods) use the namespaced Role in the browser namespace. Docs updated: browser-per-agent.md and security-threat-model.md.
+- **Gate:** opened as a draft. It merges only after Sherlock confirms on the k3s test cluster that:
+  - the operator runs an image with #476;
+  - a squad's skquad-api-agent-workspace-exec RoleBinding refers to the ClusterRole;
+  - the legacy Role is gone;
+  - ArgoCD is Synced.
+- **Rollback:** this PR is chart-only, so reverting it restores the rights and is independent of any image.
+- **Commands:** `helm lint` passes; the rendered operator ClusterRole has no pods rules; the `scripts/check_*` scripts pass.
 ## 2026-12-14 10:09 ACDT — S-417 PR 1: in-pod tool-call events, control plane and chart (Claude Code)
 
 - **ADR-0024 PR 1:** migration `0078_task_tool_events.sql` (the table, plus three columns and a partial index on `task_executions`).
