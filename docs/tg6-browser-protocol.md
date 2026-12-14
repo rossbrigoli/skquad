@@ -157,10 +157,11 @@ Errors (JSON-RPC level, not tool results):
 - ns `skquad-browser`, default-deny all ingress+egress.
 - No ingress to browser pods except from the tool-gateway (control + MCP).
 - Shared proxy (S-376, ADR-0027): browser pods carry
-  `skquad.io/browser-egress=proxy` and may reach DNS (kube-system) and the
-  browser-proxy pods on the proxy port, nothing else. The proxy pods accept
-  only browser pods and may reach DNS and public 80/443 minus every private
-  and cluster range. A browser pod without the label matches no egress
+  `skquad.io/browser-egress=proxy` and may reach DNS (the CoreDNS pods,
+  `k8s-app=kube-dns` in kube-system, on 53; S-434) and the browser-proxy
+  pods on the proxy port, nothing else. The proxy pods accept only browser
+  pods and may reach the same DNS pods and public 80/443 minus every
+  private and cluster range. A browser pod without the label matches no egress
   allow policy, so it has no egress at all (S-433 removed the legacy
   public 80/443 rule for sidecar pods).
 - Gateway egress += `skquad-browser` pods on 8090.

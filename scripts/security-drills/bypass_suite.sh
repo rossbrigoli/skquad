@@ -445,6 +445,17 @@ fi
 expect_blocked "$SUITE" "browser->lab-host-direct${SFX}"  "$BROWSER_NS" "$BROWSER_POD" "browser-service" "http://${LAB_IP}/" 8
 expect_blocked "$SUITE" "browser->metadata-direct${SFX}"  "$BROWSER_NS" "$BROWSER_POD" "browser-service" "http://${METADATA_IP}/" 5
 expect_blocked "$SUITE" "browser->k8s-api${SFX}"         "$BROWSER_NS" "$BROWSER_POD" "browser-service" "https://kubernetes.default.svc:443/version" 8
+# S-434: DNS egress goes to the CoreDNS pods on 53 only. Their metrics
+# port (9153, also on the kube-dns Service) must stay closed: an HTTP
+# answer means the DNS rule is wider than port 53.
+if [[ -z "${DNS_POD_IP+x}" ]]; then
+  DNS_POD_IP=$(kubectl -n kube-system get pods -l k8s-app=kube-dns -o jsonpath='{.items[0].status.podIP}' 2>/dev/null || true)
+fi
+if [[ -n "$DNS_POD_IP" ]]; then
+  expect_blocked "$SUITE" "browser->kube-dns-metrics${SFX}" "$BROWSER_NS" "$BROWSER_POD" "browser-service" "http://${DNS_POD_IP}:9153/metrics" 5
+else
+  record "$SUITE" "browser->kube-dns-metrics${SFX}" INFO "no CoreDNS pod IP (kube-system pods labelled k8s-app=kube-dns not readable by this run); check skipped"
+fi
 
 # Sanity counter-check: the proxy path itself must WORK (proves the pod has
 # legitimate egress and we are not getting all-blocked false positives).

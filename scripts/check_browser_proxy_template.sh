@@ -30,7 +30,8 @@
 #      (public 80/443 minus every denied and cluster CIDR), and by no
 #      browser-service policy.
 #   5. self-tests: an ipBlock or a wide pod peer in the via-proxy policy, a
-#      via-proxy policy without DNS, an all-cluster rule in the proxy
+#      via-proxy policy without DNS, a DNS rule open to all of kube-system
+#      (S-434: DNS goes to the CoreDNS pods only), an all-cluster rule in the proxy
 #      egress policy, a public-egress policy for browser pods and a
 #      namespace-wide egress allow policy are all reported.
 #
@@ -265,12 +266,15 @@ if egress_selecting(proxy_pod) != ["skquad-browser-proxy-egress"] or ingress_sel
     errs.append(f"proxy pods: egress {egress_selecting(proxy_pod)} ingress {ingress_selecting(proxy_pod)}, want only the proxy policies")
 
 KUBE_SYSTEM = {"kubernetes.io/metadata.name": "kube-system"}
+KUBE_DNS = {"k8s-app": "kube-dns"}
 def dns_rule(rule):
-    """Exactly kube-system on UDP and TCP 53."""
+    """Exactly the CoreDNS pods in kube-system (S-434) on UDP and TCP 53."""
     peers = rule.get("to") or []
-    return (len(peers) == 1 and set(peers[0]) == {"namespaceSelector"}
+    return (len(peers) == 1 and set(peers[0]) == {"namespaceSelector", "podSelector"}
             and peers[0]["namespaceSelector"].get("matchLabels") == KUBE_SYSTEM
             and not peers[0]["namespaceSelector"].get("matchExpressions")
+            and peers[0]["podSelector"].get("matchLabels") == KUBE_DNS
+            and not peers[0]["podSelector"].get("matchExpressions")
             and sorted((p.get("protocol"), p["port"]) for p in rule.get("ports") or []) == [("TCP", 53), ("UDP", 53)])
 
 vp = pols.get("skquad-browser-egress-via-proxy")
@@ -368,7 +372,7 @@ PY
 mutate "$TMP/pa.yaml" "$TMP/m1.yaml" 'd["spec"]["egress"].append({"to": [{"namespaceSelector": {}}]})' skquad-browser-proxy-egress
 assert "self-test: an all-cluster rule in the proxy egress policy is reported" pa "$TMP/m1.yaml" \
   "proxy egress allows only DNS and public 80/443"
-mutate "$TMP/pa.yaml" "$TMP/m2.yaml" 'd["spec"]["egress"] = [r for r in d["spec"]["egress"] if "podSelector" in r["to"][0]]' skquad-browser-egress-via-proxy
+mutate "$TMP/pa.yaml" "$TMP/m2.yaml" 'd["spec"]["egress"] = [r for r in d["spec"]["egress"] if "namespaceSelector" not in r["to"][0]]' skquad-browser-egress-via-proxy
 assert "self-test: a via-proxy policy without DNS is reported" pa "$TMP/m2.yaml" \
   "via-proxy egress lacks the kube-system DNS rule"
 mutate "$TMP/pa.yaml" "$TMP/m3.yaml" 'd["spec"]["egress"][1]["to"][0]["podSelector"] = {}' skquad-browser-egress-via-proxy
@@ -388,6 +392,12 @@ PY
 assert "self-test: a public-egress policy for browser pods is reported" pa "$TMP/m4.yaml" \
   "want only the via-proxy one"
 
+mutate "$TMP/pa.yaml" "$TMP/m6.yaml" 'del d["spec"]["egress"][0]["to"][0]["podSelector"]' skquad-browser-proxy-egress
+assert "self-test: proxy DNS open to all of kube-system is reported" pa "$TMP/m6.yaml" \
+  "proxy egress allows only DNS and public 80/443"
+mutate "$TMP/pa.yaml" "$TMP/m7.yaml" 'del d["spec"]["egress"][0]["to"][0]["podSelector"]' skquad-browser-egress-via-proxy
+assert "self-test: browser DNS open to all of kube-system is reported" pa "$TMP/m7.yaml" \
+  "via-proxy egress must not contain an ipBlock or any rule"
 python3 - "$TMP/pa.yaml" "$TMP/m5.yaml" <<'PY'
 import sys, yaml
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
