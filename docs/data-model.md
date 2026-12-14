@@ -293,9 +293,9 @@ CREATE INDEX idx_agent_permissions_agent ON agent_permissions(agent_id);
 -- resource grant governs it). No CHECK on tool_name: reads ignore unknown
 -- names, writes validate in Go. granted_by NULL = platform-applied
 -- (backfill / new-agent defaults). The system-web agent_permissions row
--- exists iff the agent holds web_fetch here. An AFTER INSERT ON agents
--- trigger (agents_builtin_grant_defaults) also inserts the new-agent
--- defaults, for agents created by a pre-0076 control plane (skew shim).
+-- exists iff the agent holds web_fetch here. New-agent defaults are
+-- inserted by CreateAgent only (0076's skew-shim trigger
+-- agents_builtin_grant_defaults was dropped by 0086, S-392).
 CREATE TABLE agent_builtin_grants (
     agent_id   uuid NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
     tool_name  text NOT NULL,

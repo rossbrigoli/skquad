@@ -94,6 +94,7 @@ RUN chrome_dir="$(ls -d /ms-playwright/chromium-*/chrome-linux64 | head -n 1)" \
        done \
     && ls -l "$chrome_dir/chrome" "$chrome_dir/chrome_crashpad_handler" \
     && apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends tini \
     && rm -rf /var/lib/apt/lists/* \
     && chown root:root /usr/bin/tini && chmod 0111 /usr/bin/tini \

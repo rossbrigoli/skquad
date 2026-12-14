@@ -107,6 +107,12 @@ async function forward(request: NextRequest, method: string, path: string[]): Pr
     if (total !== null) {
       res.headers.set("X-Total-Count", total);
     }
+    // S-385: the ETag is the version a compare-and-set PUT sends back as
+    // If-Match (GET /agents/{id}/permissions, /builtin-grants).
+    const etag = upstream.headers.get("ETag");
+    if (etag !== null) {
+      res.headers.set("ETag", etag);
+    }
     // If we refreshed, roll the new session into the response cookie.
     // Match the cookie to the protocol the request arrived on; see requestIsHttps.
     // S-405: re-sealed on every answer, which also slides its exp.

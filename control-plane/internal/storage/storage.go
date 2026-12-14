@@ -624,6 +624,13 @@ type PermissionStore interface {
 	RevokeAgentPermission(ctx context.Context, agentID string, typ domain.ResourceType, resourceID string) error
 	ListAgentPermissions(ctx context.Context, agentID string) ([]*domain.AgentPermission, error)
 	SetAgentPermissions(ctx context.Context, agentID string, perms []domain.AgentPermission) error
+	// SetAgentPermissionsIfMatch (S-385) is SetAgentPermissions as a
+	// compare-and-set: under the agent row lock it reads the stored set and,
+	// when ifMatch is non-nil and returns false for its
+	// domain.AgentPermissionsETag, writes nothing and returns
+	// ErrPreconditionFailed. Pending audits on ctx are written in the same
+	// transaction (S-86), so they land only with the write.
+	SetAgentPermissionsIfMatch(ctx context.Context, agentID string, perms []domain.AgentPermission, ifMatch func(etag string) bool) error
 	AgentHasPermission(ctx context.Context, agentID string, typ domain.ResourceType, resourceID string) (bool, error)
 	// ListPermissionsByResource returns every agent grant pointing at one
 	// resource — the usage check behind delete warnings (S-103).
