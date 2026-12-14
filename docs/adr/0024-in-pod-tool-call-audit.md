@@ -4,6 +4,9 @@
   reviewer (v2 and D4a); policy decided by Ross. See
   [Decisions taken](#decisions-taken).
 - **Date:** 2026-12-14
+- **Implemented:** PR 1 control plane + chart (#492), PR 2 runtime (#499),
+  drain on SIGTERM (S-428, #505), local drill (#502). PR 3 (web badge and
+  list) is open.
 - **Deciders:** Ross, the reviewer, Claude Code
 - **Implements:** remediation plan item 2.1 ("In-pod tool calls (exec,
   files, processes) never reach the audit log. Add an agent-authenticated
