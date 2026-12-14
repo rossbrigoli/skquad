@@ -529,13 +529,11 @@ kubectl --namespace skquad-browser get deploy,svc,secret browser-$AGENT
 kubectl --namespace skquad-browser describe deploy browser-$AGENT
 kubectl --namespace skquad-browser describe pods -l skquad.io/browser-agent-id=$AGENT
 kubectl --namespace skquad-browser logs deploy/browser-$AGENT -c browser-service --tail=100
-# Legacy sidecar only (no shared proxy):
-kubectl --namespace skquad-browser logs deploy/browser-$AGENT -c browser-proxy --tail=100
-# Shared proxy (S-376): its audit lines carry client=<browser pod IP>.
+# The shared browser-proxy (S-376): its audit lines carry client=<browser pod IP>.
 POD_IP=$(kubectl --namespace skquad-browser get pods -l skquad.io/browser-agent-id=$AGENT -o jsonpath='{.items[0].status.podIP}')
 kubectl --namespace skquad-browser logs -l app.kubernetes.io/component=browser-proxy --tail=2000 --prefix | grep " client=$POD_IP "
-# Capacity: namespace quota (skquad-browser-per-agent-pods with the shared
-# proxy), and the squad's browser Deployments. Only those with a replica
+# Capacity: namespace quota (skquad-browser-per-agent-pods), and the
+# squad's browser Deployments. Only those with a replica
 # (not asleep) count toward maxPerSquad.
 kubectl --namespace skquad-browser describe resourcequota
 kubectl --namespace skquad-browser get deploy \
@@ -712,10 +710,9 @@ Error reasons:
 - `image`: a container is in `ImagePullBackOff`, `ErrImagePull` or
   `InvalidImageName`. Check the image tags and registry access.
 - `crashloop`: a container is in `CrashLoopBackOff`. Check the
-  `browser-service` logs, and the `browser-proxy` logs for a legacy sidecar
-  pod.
+  `browser-service` logs.
 - `config`: the operator's per-agent config is unusable (missing or short K,
-  images not set); it removes the agent's browser objects and reports this.
+  image or shared proxy URL not set); it removes the agent's browser objects and reports this.
   Also a container in `CreateContainerConfigError` or `CreateContainerError`,
   or a pod the API server refused as forbidden.
 - `unknown`: any other Deployment failure. The raw message is in
@@ -780,51 +777,43 @@ class.
 The first pod on a node pulls the browser-service image, which is large.
 Pre-pull it on the nodes to keep the chips from sitting at Starting.
 
-With the shared proxy (S-376), a `proxyImage` bump rolls only the
-browser-proxy Deployment, one replica at a time; browser pods are not
+A `proxyImage` bump rolls only the shared browser-proxy Deployment, one replica at a time; browser pods are not
 recreated. Tunnels on a replica being replaced get its drain window (about
 30 s) and are then cut, so a page load in flight may fail once.
 
 ### Shared Browser Proxy (S-376, ADR-0027)
 
-`browserService.proxy.enabled` runs one browser-proxy Deployment
-(`<release>-browser-proxy`, HPA 2–6 on CPU, PDB `maxUnavailable: 1`) in the
-browser namespace, instead of a sidecar in every browser pod. Browser pods
-labelled `skquad.io/browser-egress=proxy` may reach only DNS and the proxy.
+One browser-proxy Deployment (`<release>-browser-proxy`, HPA 2–6 on CPU,
+PDB `maxUnavailable: 1`) in the browser namespace is the only way out for
+every browser pod, shared or per-agent. Browser pods carry
+`skquad.io/browser-egress=proxy` and may reach only DNS and the proxy; the
+proxy pods may reach DNS and public 80/443 minus every private and cluster
+range. It renders whenever `browserService.enabled`.
 
-**Turning it on (k3s test cluster, per-agent mode).** Order matters: the
-proxy image before anything uses the shared proxy. Older proxy images were
-built as a one-client sidecar (no `client=` in the audit line, no header
-timeout, no drain, upstream keep-alives shared across clients).
+S-376 shipped it behind `browserService.proxy.enabled`, with a label split
+for per-agent pods an older operator had built with a proxy sidecar. S-433
+removed both once the S-376 operator was pinned: there is no sidecar mode
+left to turn back to.
 
-1. Pin a browser-proxy image with S-376 (`browserService.proxyImage`). It
-   also works as a sidecar, so this is safe with the flag off and any
-   operator. Per-agent pods are recreated once (the proxy image is in the
-   operator's env). To avoid a second recreation, do this in the same
-   values change as step 2.
-2. Set `browserService.proxy.enabled: true`. The proxy Deployment, Service,
-   HPA, PDB and policies appear, and the per-agent quota is replaced by
-   `skquad-browser-per-agent-pods`. Existing browser pods keep their sidecar
-   and their direct egress (legacy rule).
-   Check: `kubectl -n skquad-browser get deploy,hpa,pdb -l app.kubernetes.io/component=browser-proxy`
-   shows 2/2 ready and a CPU percentage on the HPA (not `<unknown>`).
-3. Pin an operator image with S-376. Every per-agent browser pod is
-   recreated once: one container, `BROWSER_PROXY` set to the proxy Service,
-   the egress label set. Check one agent's browsing, then run the bypass
-   drill as an admin (exec into browser pods and the non-peer pod):
-   `browser->internet-direct` PASS (blocked) for labelled pods,
-   `browser->proxy-allows-internet` PASS, `browser->proxy-denies-private`
-   PASS, `nonpeer->browser-proxy` PASS.
-
-In shared mode (one chart-owned browser-service pod) steps 1 and 2 are
-enough: the chart drops the sidecar and points the pod at the proxy itself.
-
-**Turning it off:** set the flag back. The shared pod gets its sidecar back
-in the same rollout. In per-agent mode the same sync deletes the proxy
-Deployment, Service and policies, while labelled pods still point at the
-proxy: their browsing fails until the restarted operator recreates each
-pod with the sidecar (one recreation). Turn it off while agents are idle,
-and check the operator rollout before relying on browsing.
+- **Upgrading from a chart before S-376.** `browserService.proxyImage` must
+  be an S-376 build (0.2.557 or later; older images were built as a
+  one-client sidecar), and the operator must be an S-376 build too (it
+  reads `SKQUAD_BROWSER_SHARED_PROXY_URL`). An older operator under this
+  chart fails closed: per-agent create is disabled with `error: config`
+  and its browsers are removed. Pin the images and the chart together.
+- **`browserService.proxy.enabled`.** The key is gone. `true`, left in a
+  values file, changes nothing; `false` fails the render with a message,
+  because there is nothing to fall back to.
+- **Rolling back.** Pin the previous chart and images together; there is
+  no flag to flip.
+- **Check after a rollout:**
+  `kubectl -n skquad-browser get deploy,hpa,pdb -l app.kubernetes.io/component=browser-proxy`
+  shows 2/2 ready and a CPU percentage on the HPA (not `<unknown>`). Then
+  run the bypass drill as an admin (exec into browser pods and the
+  non-peer pod): `browser-pod-egress-label` PASS,
+  `browser->internet-direct` PASS (blocked),
+  `browser->proxy-allows-internet` PASS, `browser->proxy-denies-private`
+  PASS, `nonpeer->browser-proxy` PASS.
 
 **Every page load fails with a navigation error while browsers show
 Online:** the proxy fleet is down or unreachable. A browser pod's readiness
@@ -847,10 +836,9 @@ Defaults under `browserService.perAgent`:
 | Key | Default | Effect |
 |---|---|---|
 | `maxPods` | `10` | ResourceQuota `pods` in the browser namespace. |
-| `memoryQuota` | `12Gi` | ResourceQuota `limits.memory`. Keep it at least `maxPods` × (browser + proxy memory limits). The CI shape check asserts this for the chart defaults only, not for your overrides. |
+| `memoryQuota` | `12Gi` | ResourceQuota `limits.memory`. Keep it at least `maxPods` × the browser memory limit. The CI shape check asserts this for the chart defaults only, not for your overrides. |
 | `maxPerSquad` | `3` | Running browser pods one squad may hold. Checked by the operator when a browser scales up from zero; asleep browsers do not count. |
 | `resources` | 1Gi memory request and limit; CPU 100m request, 1 limit | Browser container. |
-| `proxyResources` | requests 10m/64Mi, limits 500m/128Mi | Legacy proxy sidecar. It needs a memory limit, because the quota tracks `limits.memory`. Unused with the shared proxy, whose replicas are outside the per-agent quota (`browserService.proxy.resources`, at most `maxReplicas` × its limits). |
 | `idleCapMinutes` | `15` | After the agent goes idle, the browser stays up for the agent's idle timeout or this cap, whichever is shorter, then scales to zero (Asleep). |
 | `maxLifetimeHours` | `4` | A browser pod older than this is replaced once its agent is idle, and at twice this age regardless. |
 
@@ -1120,7 +1108,7 @@ the browser namespace:
   (each exec starts with the container env, and RBAC cannot restrict exec
   to the drill's wrapper or one container), and it is code execution
   inside the browser quarantine. That is more than Secret read, not less.
-- `pods/log` also covers `browser-proxy` (sidecar or shared Deployment),
+- `pods/log` also covers the shared `browser-proxy` Deployment,
   whose log shows which hosts each agent visited.
 
 So in the CronJob every exec-based browser-pod check reports INFO

@@ -89,7 +89,7 @@ Callers on the same host count as in-pod, so they get 403 on everything but
 | `BROWSER_EXECUTABLE` | `chromium` | Chromium executable path for `playwright-core`. Browsers are NOT downloaded at build time. |
 | `BROWSER_INSTANCE_ROOT` | OS tmp dir | Parent of each Chromium instance's private `inst-*` HOME/TMPDIR. |
 | `BROWSER_ACQUIRE_TIMEOUT_MS` | `30000` | Queue timeout before `browser_busy`. |
-| `BROWSER_PROXY` | `http://127.0.0.1:8888` | Egress forward proxy Chromium uses: the shared `browser-proxy` Service URL (S-376, set by the chart or the operator) or the legacy sidecar on loopback. `none` disables it: dev only, never in the quarantine deployment. |
+| `BROWSER_PROXY` | `http://127.0.0.1:8888` | Egress forward proxy Chromium uses. The chart and the operator always set it to the shared `browser-proxy` Service URL (S-376); the loopback default is for local runs (nothing listens there in the cluster, so a pod without it fails closed). `none` disables it: dev only, never in the quarantine deployment. |
 
 ## Per-agent mode
 
@@ -110,9 +110,8 @@ browser-service pod per agent that holds a browser grant (S-375). Design:
   holds `hex(HMAC-SHA256(K, "skquad-browser-pod:v1:" + agentId))`, so the
   token works for this pod only. K itself never reaches the pod.
 - **Other env from the operator:** `PORT`, `HOME=/tmp`, `NODE_ENV=production`,
-  `BROWSER_PROXY` (the shared browser-proxy Service URL, S-376, or
-  `http://127.0.0.1:<proxyPort>` for the legacy sidecar), `BROWSER_EXECUTABLE`
-  when set, and `BROWSER_AGENT_ID`.
+  `BROWSER_PROXY` (the shared browser-proxy Service URL, S-376),
+  `BROWSER_EXECUTABLE` when set, and `BROWSER_AGENT_ID`.
 - **Pinned to its agent (`BROWSER_AGENT_ID`, design §3.6).** The value must
   be a lowercase UUID, or the service refuses to start. A session create for
   any other agent gets `403 agent_mismatch`. Creates run one at a time. A
@@ -129,16 +128,16 @@ browser-service pod per agent that holds a browser grant (S-375). Design:
   at twice that regardless, and on chat reset and K rotation. Inside the pod, the
   session sweeper still applies `idle_timeout_s` and `max_session_minutes`.
 - **The gateway is the only caller.** In per-agent mode the namespace's
-  ingress and egress NetworkPolicies select on
-  `app.kubernetes.io/component: browser-service` alone, so every per-agent
-  pod gets the shared pod's rules: ingress only from tool-gateway pods on
-  the service port. Pods cannot reach each other. The in-pod caller guard
-  still applies.
-- **Same image.** The pod uses `browserService.image` (and, with the legacy
-  sidecar, `browserService.proxyImage`), with the same hardening and
-  container names (`browser-service`, `browser-proxy`) as the shared
-  Deployment. Behind the shared proxy the pod has only `browser-service`. An image bump
-  recreates every browser pod and drops in-flight sessions.
+  ingress NetworkPolicy selects on `app.kubernetes.io/component:
+  browser-service` alone, and the egress one adds the
+  `skquad.io/browser-egress=proxy` label the operator sets, so every
+  per-agent pod gets the shared pod's rules: ingress only from tool-gateway
+  pods on the service port, egress only to DNS and the shared proxy. Pods
+  cannot reach each other. The in-pod caller guard still applies.
+- **Same image.** The pod uses `browserService.image`, with the same
+  hardening and container name (`browser-service`, the only container) as
+  the shared Deployment. An image bump recreates every browser pod and
+  drops in-flight sessions.
 
 ## Test
 

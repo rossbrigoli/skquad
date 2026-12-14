@@ -7,18 +7,18 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// S-376: per-agent browser pods behind the shared browser-proxy.
+// S-376: per-agent browser pods behind the shared browser-proxy. Since
+// S-433 that is the only egress path: the per-pod sidecar is gone.
 
 const brSharedProxyURL = "http://skquad-browser-proxy.skquad-browser.svc.cluster.local:8888"
 
 func brSharedConfig() BrowserConfig {
 	cfg := brConfig()
 	cfg.SharedProxyURL = brSharedProxyURL
-	cfg.ProxyImage = ""
-	cfg.ProxyPort = 0
 	return cfg
 }
 
@@ -57,50 +57,37 @@ func TestBrowserDeploymentSpecSharedProxy(t *testing.T) {
 	}
 }
 
-func TestBrowserDeploymentSpecSidecarUnchanged(t *testing.T) {
-	t.Parallel()
-	r := &AgentReconciler{Browser: brConfig()}
-	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "browser-" + brAgentID, Namespace: brNS}}
-	r.applyBrowserDeploymentSpec(brAgent("agent-l", brAgentID, true), dep, 1, time.Now())
-
-	if _, ok := dep.Spec.Template.Labels[LabelBrowserEgress]; ok {
-		t.Fatal("legacy sidecar pods must not carry the egress label (the chart keeps their direct egress)")
-	}
-	if !reflect.DeepEqual(dep.Spec.Template.Labels, browserPodLabels(brAgentID)) {
-		t.Fatalf("legacy template labels changed: %v", dep.Spec.Template.Labels)
-	}
-	if got := browserEnv(dep)["BROWSER_PROXY"]; got != "http://127.0.0.1:8888" {
-		t.Fatalf("legacy BROWSER_PROXY = %q", got)
-	}
-}
-
-// An existing sidecar Deployment moves to the shared proxy in place: the
-// immutable selector stays byte-equal, the sidecar goes, the label comes.
-// And back again on rollback.
+// A Deployment an older operator built (proxy sidecar, loopback proxy, no
+// egress label) moves to the shared proxy in place: the immutable selector
+// stays byte-equal, the sidecar goes and the label comes.
 func TestBrowserDeploymentSidecarToSharedInPlace(t *testing.T) {
 	t.Parallel()
 	agent := brAgent("agent-m", brAgentID, true)
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "browser-" + brAgentID, Namespace: brNS}}
-	(&AgentReconciler{Browser: brConfig()}).applyBrowserDeploymentSpec(agent, dep, 1, time.Now())
+	r := &AgentReconciler{Browser: brSharedConfig()}
+	r.applyBrowserDeploymentSpec(agent, dep, 1, time.Now())
+	// Rebuild the legacy shape on top: what the S-375 operator wrote.
+	dep.Spec.Template.Labels = browserPodLabels(brAgentID)
+	dep.Spec.Template.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "BROWSER_PROXY", Value: "http://127.0.0.1:8888"}}
+	dep.Spec.Template.Spec.Containers = append(dep.Spec.Template.Spec.Containers, corev1.Container{
+		Name: "browser-proxy", Image: "skquad/browser-proxy:old",
+		Ports: []corev1.ContainerPort{{Name: "proxy", ContainerPort: 8888}},
+	})
 	before := dep.Spec.Selector.DeepCopy()
 
-	(&AgentReconciler{Browser: brSharedConfig()}).applyBrowserDeploymentSpec(agent, dep, 1, time.Now())
+	r.applyBrowserDeploymentSpec(agent, dep, 1, time.Now())
 	if !reflect.DeepEqual(before, dep.Spec.Selector) {
 		t.Fatalf("selector changed on the move: %v -> %v", before, dep.Spec.Selector)
 	}
-	if len(dep.Spec.Template.Spec.Containers) != 1 || dep.Spec.Template.Labels[LabelBrowserEgress] != browserEgressProxy {
-		t.Fatal("move to the shared proxy did not drop the sidecar or add the label")
+	cs := dep.Spec.Template.Spec.Containers
+	if len(cs) != 1 || cs[0].Name != browserContainerName {
+		t.Fatalf("move to the shared proxy kept %d containers", len(cs))
 	}
-
-	(&AgentReconciler{Browser: brConfig()}).applyBrowserDeploymentSpec(agent, dep, 1, time.Now())
-	if !reflect.DeepEqual(before, dep.Spec.Selector) {
-		t.Fatal("selector changed on rollback")
+	if dep.Spec.Template.Labels[LabelBrowserEgress] != browserEgressProxy {
+		t.Fatal("move to the shared proxy did not add the egress label")
 	}
-	if len(dep.Spec.Template.Spec.Containers) != 2 {
-		t.Fatal("rollback did not restore the sidecar")
-	}
-	if _, ok := dep.Spec.Template.Labels[LabelBrowserEgress]; ok {
-		t.Fatal("rollback kept the egress label")
+	if got := browserEnv(dep)["BROWSER_PROXY"]; got != brSharedProxyURL {
+		t.Fatalf("BROWSER_PROXY = %q after the move", got)
 	}
 }
 
@@ -182,11 +169,11 @@ func TestBrowserConfigValidateSharedProxy(t *testing.T) {
 	if _, err := canonicalSharedProxyURL("http://user:s3cret@proxy:bad"); err == nil || strings.Contains(err.Error(), "s3cret") {
 		t.Fatalf("error must not echo the URL: %v", err)
 	}
-	// Sidecar mode still needs the proxy image and port.
-	legacy := brConfig()
-	legacy.ProxyImage = ""
-	if legacy.Validate() == nil {
-		t.Fatal("sidecar mode without a proxy image must be invalid")
+	// S-433: there is no sidecar to fall back to.
+	none := brSharedConfig()
+	none.SharedProxyURL = ""
+	if err := none.Validate(); err == nil || !strings.Contains(err.Error(), "shared proxy URL is not set") {
+		t.Fatalf("no shared proxy URL: Validate() = %v, want 'not set'", err)
 	}
 }
 
@@ -196,9 +183,12 @@ func TestBrowserConfigFromEnvSharedProxy(t *testing.T) {
 		EnvBrowserNamespace:      brNS,
 		EnvBrowserPerAgent:       "true",
 		EnvBrowserServiceImage:   "svc:1",
-		EnvBrowserProxyImage:     "proxy:1",
 		EnvBrowserTokenKey:       brKey,
 		EnvBrowserSharedProxyURL: "  " + brSharedProxyURL + " ",
+		// The sidecar env an S-376 chart still rendered is ignored.
+		"SKQUAD_BROWSER_PROXY_IMAGE":     "proxy:1",
+		"SKQUAD_BROWSER_PROXY_PORT":      "not-a-port",
+		"SKQUAD_BROWSER_PROXY_RESOURCES": "{",
 	}
 	cfg, err := BrowserConfigFromEnv(func(k string) string { return base[k] })
 	if err != nil || !cfg.Enabled || cfg.SharedProxyURL != brSharedProxyURL {
@@ -215,5 +205,14 @@ func TestBrowserConfigFromEnvSharedProxy(t *testing.T) {
 	cfg, err = BrowserConfigFromEnv(func(k string) string { return base[k] })
 	if err == nil || cfg.Enabled || cfg.Namespace != brNS || cfg.SharedProxyURL != "" {
 		t.Fatalf("invalid shared proxy URL must fail closed with the namespace kept: %+v %v", cfg.Enabled, err)
+	}
+	// S-433: a chart from before S-376 (sidecar env, no proxy URL) must
+	// not get sidecar pods back: create stays off, cleanup keeps working.
+	delete(base, EnvBrowserSharedProxyURL)
+	base["SKQUAD_BROWSER_PROXY_PORT"] = "8888"
+	base["SKQUAD_BROWSER_PROXY_RESOURCES"] = `{"limits":{"memory":"128Mi"}}`
+	cfg, err = BrowserConfigFromEnv(func(k string) string { return base[k] })
+	if err == nil || !strings.Contains(err.Error(), "shared proxy URL is not set") || cfg.Enabled || cfg.Namespace != brNS {
+		t.Fatalf("no shared proxy URL must fail closed with the namespace kept: %+v %v", cfg.Enabled, err)
 	}
 }

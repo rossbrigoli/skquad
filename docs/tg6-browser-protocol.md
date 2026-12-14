@@ -124,12 +124,10 @@ Errors (JSON-RPC level, not tool results):
 
 - Forward proxy on `:8888` (HTTP CONNECT + absolute-URI GET). Chromium is
   launched with `--proxy-server=<BROWSER_PROXY>`.
-- Where it runs:
-  - With `browserService.proxy.enabled` (S-376, ADR-0027): one shared
-    Deployment and ClusterIP Service in `skquad-browser` (HPA 2–6). Every
-    browser pod's `BROWSER_PROXY` is the Service URL.
-  - Otherwise, and for per-agent pods built by an operator older than
-    S-376: a sidecar in the browser pod, on `http://127.0.0.1:8888`.
+- Where it runs (S-376, ADR-0027): one shared Deployment and ClusterIP
+  Service in `skquad-browser` (HPA 2–6). Every browser pod's
+  `BROWSER_PROXY` is the Service URL. The per-pod sidecar of earlier
+  releases is gone (S-433).
 - Uses `shared/netguard` Guard: dial-time IP pinning, blocks loopback/RFC1918/
   CGNAT/link-local/metadata/IPv6 ULA. Only ports 80/443 allowed.
 - No auth. NetworkPolicy lets only browser pods reach the proxy port.
@@ -158,13 +156,13 @@ Errors (JSON-RPC level, not tool results):
 
 - ns `skquad-browser`, default-deny all ingress+egress.
 - No ingress to browser pods except from the tool-gateway (control + MCP).
-- Shared proxy (S-376, ADR-0027): browser pods labelled
-  `skquad.io/browser-egress=proxy` may reach DNS (kube-system) and the
+- Shared proxy (S-376, ADR-0027): browser pods carry
+  `skquad.io/browser-egress=proxy` and may reach DNS (kube-system) and the
   browser-proxy pods on the proxy port, nothing else. The proxy pods accept
   only browser pods and may reach DNS and public 80/443 minus every private
-  and cluster range. Browser pods without the label (legacy sidecar) keep
-  the pod-level public 80/443-minus-private rule, which the sidecar needs
-  because it shares the pod's network namespace.
+  and cluster range. A browser pod without the label matches no egress
+  allow policy, so it has no egress at all (S-433 removed the legacy
+  public 80/443 rule for sidecar pods).
 - Gateway egress += `skquad-browser` pods on 8090.
 
 ## 8. v1 non-goals

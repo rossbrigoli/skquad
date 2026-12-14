@@ -166,12 +166,12 @@ func TestBrowserConfigRejectsInvalidRuntimeClass(t *testing.T) {
 	}
 
 	env := map[string]string{
-		EnvBrowserNamespace:    brNS,
-		EnvBrowserPerAgent:     "true",
-		EnvBrowserServiceImage: "skquad/browser-service:test",
-		EnvBrowserProxyImage:   "skquad/browser-proxy:test",
-		EnvBrowserRuntimeClass: "kata_qemu",
-		EnvBrowserTokenKey:     brKey,
+		EnvBrowserNamespace:      brNS,
+		EnvBrowserPerAgent:       "true",
+		EnvBrowserServiceImage:   "skquad/browser-service:test",
+		EnvBrowserSharedProxyURL: "http://skquad-browser-proxy.skquad-browser.svc.cluster.local:8888",
+		EnvBrowserRuntimeClass:   "kata_qemu",
+		EnvBrowserTokenKey:       brKey,
 	}
 	got, err := BrowserConfigFromEnv(func(k string) string { return env[k] })
 	if err == nil || got.Enabled {

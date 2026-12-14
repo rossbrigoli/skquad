@@ -160,7 +160,7 @@ jobs:
             context: browser-service
             dockerfile: browser-service/Dockerfile
             image: skquad-browser-service
-          # TG-6: browser egress proxy sidecar. Builds from the repo root
+          # TG-6: shared browser egress proxy (S-376). Builds from the repo root
           # because its go.mod replaces the shared module at ../shared.
           - component: browser-proxy
             context: .

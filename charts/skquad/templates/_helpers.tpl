@@ -249,14 +249,7 @@ S-375: "true" when per-agent browser pods are on (docs/browser-per-agent.md
 {{- if and .Values.browserService.enabled .Values.browserService.perAgent.enabled -}}true{{- end -}}
 {{- end -}}
 
-{{- /*
-S-376: "true" when the shared browser-proxy Deployment replaces the
-per-pod sidecar (ADR-0027).
-*/ -}}
-{{- define "skquad.browserSharedProxy" -}}
-{{- if and .Values.browserService.enabled .Values.browserService.proxy.enabled -}}true{{- end -}}
-{{- end -}}
-
+{{- /* S-376 (ADR-0027): the shared browser-proxy Deployment and Service. */ -}}
 {{- define "skquad.browserProxyName" -}}
 {{- printf "%s-browser-proxy" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}

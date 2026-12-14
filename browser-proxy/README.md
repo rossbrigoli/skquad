@@ -9,10 +9,10 @@ The only network path out of a browser pod.
   denied; a DNS answer set containing any blocked address denies the
   whole name — defeats rebinding).
 - Port allowlist: 80, 443 only.
-- No auth. It runs either as one shared Deployment behind a ClusterIP
-  Service in `skquad-browser` (S-376), or, on older charts, as a sidecar
-  on 127.0.0.1 in each browser pod. In both cases NetworkPolicy lets only
-  browser pods reach the proxy port.
+- No auth. It runs as one shared Deployment behind a ClusterIP Service in
+  `skquad-browser` (S-376, ADR-0027; HPA 2–6), and NetworkPolicy lets only
+  browser pods reach the proxy port. Charts before S-376 ran it as a
+  sidecar in each browser pod; S-433 removed that path.
 - Audit: one stdout line per decision —
   `ts=... client=<browser pod IP> target=... ip=<upstream> port=... allowed=t|f reason=...`
   (no payloads, headers or credentials). `client` traces a connection
