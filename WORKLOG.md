@@ -3576,3 +3576,10 @@ D
 - **Commands:** jq summary filters run against a sample Grype report; YAML parse. Grype itself could not run locally, so the PR run is the first real scan.
 - **Result:** the PR run (49315884565) scanned all 13 images. Fixable Critical/High: browser-service 195, llm-gateway 53, web 35, agent-full 35, embedder 26, embedder-cuda 26, terminal-service 23, operator 22; agent-runtime and api-server have Critical/High findings, none fixable yet; tool-gateway, k8s-mcp and browser-proxy are clean. Triage is on the card; #528 fixes the OS and npm findings in our own images.
 - **Next:** read the first reports, fix what a base-image bump fixes, record the rest in `.grype.yaml`, then a follow-up PR sets `GATE: "true"`.
+## 2026-12-15 02:40 ACDT — S-445 Cron: failed routine fires are never recorded on Postgres
+
+- **Objective:** found while writing the S-442 store tests. `PostgresStore.FailScheduledJobRun` passes `(id, firedAt, maxFailures, reason)` but its SQL used `$4`/`$5` and never `$3`, so Postgres refused every call (`could not determine data type of parameter $3`, 42P18). A failing routine was never counted, never auto-disabled, kept `last_run_status = running`, and was re-claimed after every claim safety-net window. The memory store is right, so the API tests never saw it.
+- **Files changed:** `control-plane/internal/storage/postgres_scheduled_jobs.go` (placeholders `$3`/`$4`); `postgres_scheduled_jobs_test.go` (new `TestPostgresFailScheduledJobRunCountsAndDisables`: one failure counts, the cap disables with the reason, `maxFailures <= 0` never disables, unknown id is not found).
+- **Commands:** `go test ./internal/storage -count=1` against a local pgvector container (`SKQUAD_TEST_DATABASE_URL`): pass. Negative run: the new test fails on the old query with 42P18.
+- **Result:** failed fires are recorded on Postgres; a routine that keeps failing stops after `maxJobFailures`.
+- **Next:** PR, Sherlock review/merge/deploy (control plane only).
