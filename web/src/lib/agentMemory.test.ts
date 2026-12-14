@@ -15,6 +15,10 @@ import {
   MEMORY_IMPORT_MAX_ITEMS,
   MEMORY_ITEM_MAX_CHARS,
   type AgentMemoryEntry,
+  countMemories,
+  filterMemories,
+  memorySource,
+  reviewLabel,
 } from "./agentMemory";
 
 function entry(overrides: Partial<AgentMemoryEntry> = {}): AgentMemoryEntry {
@@ -144,5 +148,52 @@ describe("list helpers", () => {
   it("builds the list path with a limit", () => {
     expect(buildMemoryListPath("ag-1")).toBe("/agents/ag-1/memory?limit=100");
     expect(buildMemoryListPath("ag-1", 5)).toBe("/agents/ag-1/memory?limit=5");
+  });
+});
+
+describe("S-444 memory filters and counts", () => {
+  const mk = (id: string, provenance: string, review_status: string, content: string, tags?: string[]) =>
+    ({
+      id,
+      agent_id: "a",
+      content,
+      trust_level: "trusted_user",
+      provenance,
+      review_status,
+      created_at: "2026-12-15T00:00:00Z",
+      metadata: tags ? { tags } : undefined,
+    }) as AgentMemoryEntry;
+  const entries = [
+    mk("1", "task_completion", "approved", "Deploy via ArgoCD"),
+    mk("2", "chat_reset", "pending_review", "Chat summary"),
+    mk("3", "migrated", "approved", "UTC please", ["migrated", "prefs"]),
+    mk("4", "something_new", "rejected", "odd one"),
+  ];
+
+  it("buckets entries by source", () => {
+    expect(entries.map(memorySource)).toEqual(["task", "chat", "import", "other"]);
+  });
+
+  it("names review states in plain words", () => {
+    expect(["approved", "pending_review", "rejected", "custom"].map(reviewLabel)).toEqual([
+      "Approved",
+      "Pending review",
+      "Rejected",
+      "custom",
+    ]);
+  });
+
+  it("counts by source and pending review", () => {
+    expect(countMemories(entries)).toEqual({ all: 4, task: 1, chat: 1, import: 1, other: 1, pending: 1 });
+  });
+
+  it("filters by text in content or tags, source and review state", () => {
+    const ids = (f: Parameters<typeof filterMemories>[1]) => filterMemories(entries, f).map((e) => e.id);
+    expect(ids({ query: "", source: "all", status: "all" })).toEqual(["1", "2", "3", "4"]);
+    expect(ids({ query: "argocd", source: "all", status: "all" })).toEqual(["1"]);
+    expect(ids({ query: "PREFS", source: "all", status: "all" })).toEqual(["3"]);
+    expect(ids({ query: "", source: "chat", status: "all" })).toEqual(["2"]);
+    expect(ids({ query: "", source: "all", status: "rejected" })).toEqual(["4"]);
+    expect(ids({ query: "chat", source: "task", status: "all" })).toEqual([]);
   });
 });

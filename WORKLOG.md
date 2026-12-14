@@ -3567,6 +3567,42 @@ D
 - **Result:** every Go module, npm project and Python project is scanned in CI; no exclusions left except the four orjson advisories on llm-gateway (no fixed release, re-checked 2026-12-14).
 - **Next:** PR, CI, Sherlock review. Dependabot should then open an alpine bump for the operator. S-441 adds container image scanning.
 
+## 2026-12-15 02:00 ACDT — S-441 CI: container image vulnerability scanning
+- **Objective:** scan the built images, not only the dependency manifests, so OS packages and bundled binaries from base images are covered.
+- **Files changed:**
+  - `.github/workflows/image-scan.yml` (new): a matrix over all 13 published images (`latest`, embedder `latest-cuda`), after every successful Images run on main, daily at 05:07 ACDT, on dispatch, and on PRs that change the workflow or `.grype.yaml`. Grype 0.122.1 from its release tarball, checked against a pinned SHA-256 (no third-party action, after the March 2026 trivy-action tag compromise). Scans straight from GHCR (`registry:`), caches the vulnerability database, writes a severity table plus the fixable High/Critical list to the job summary, uploads the JSON report (14 days). `GATE: "false"`: report-only until the first findings are triaged.
+  - `.grype.yaml` (new): empty ignore list and the rule for entries (reason, card, date).
+  - `docs/ci-cd.md`: Image scan paragraph.
+- **Commands:** jq summary filters run against a sample Grype report; YAML parse. Grype itself could not run locally, so the PR run is the first real scan.
+- **Result:** the PR run (49315884565) scanned all 13 images. Fixable Critical/High: browser-service 195, llm-gateway 53, web 35, agent-full 35, embedder 26, embedder-cuda 26, terminal-service 23, operator 22; agent-runtime and api-server have Critical/High findings, none fixable yet; tool-gateway, k8s-mcp and browser-proxy are clean. Triage is on the card; #528 fixes the OS and npm findings in our own images.
+- **Next:** read the first reports, fix what a base-image bump fixes, record the rest in `.grype.yaml`, then a follow-up PR sets `GATE: "true"`.
+## 2026-12-15 02:40 ACDT — S-445 Cron: failed routine fires are never recorded on Postgres
+
+- **Objective:** found while writing the S-442 store tests. `PostgresStore.FailScheduledJobRun` passes `(id, firedAt, maxFailures, reason)` but its SQL used `$4`/`$5` and never `$3`, so Postgres refused every call (`could not determine data type of parameter $3`, 42P18). A failing routine was never counted, never auto-disabled, kept `last_run_status = running`, and was re-claimed after every claim safety-net window. The memory store is right, so the API tests never saw it.
+- **Files changed:** `control-plane/internal/storage/postgres_scheduled_jobs.go` (placeholders `$3`/`$4`); `postgres_scheduled_jobs_test.go` (new `TestPostgresFailScheduledJobRunCountsAndDisables`: one failure counts, the cap disables with the reason, `maxFailures <= 0` never disables, unknown id is not found).
+- **Commands:** `go test ./internal/storage -count=1` against a local pgvector container (`SKQUAD_TEST_DATABASE_URL`): pass. Negative run: the new test fails on the old query with 42P18.
+- **Result:** failed fires are recorded on Postgres; a routine that keeps failing stops after `maxJobFailures`.
+- **Next:** PR, Sherlock review/merge/deploy (control plane only).
+## 2026-12-15 03:36 ACST — S-449 Sonar: createGrantRequest cognitive complexity
+- Objective: clear main's only new-code Sonar issue, go:S3776 on createGrantRequest (16 > 15), which #531 (S-391) added. Found by the hourly Sonar check.
+- Files changed: control-plane/internal/httpapi/grant_requests.go: new grantLookupErr(err) maps storage.ErrNotFound to errGrantRequestNotFound; createGrantRequest and loadGrantRequestAndResource use it in place of the inline nested checks. grant_requests_scope_test.go: TestGrantLookupErr.
+- Commands: go vet ./internal/httpapi; gocognit -over 13 grant_requests.go (none); gosec -severity high ./internal/httpapi (clean); go test ./... in control-plane (pass).
+- Result: no behaviour change; the same 404 and error passthrough.
+- Next: Sherlock review; the next main scan should show 0 issues.
+## 2026-12-15 02:00 ACDT — S-443 Workspace explorer on the UI v3 design system
+
+- **Objective:** Ross: in the agent page's Workspace tab, remove the first column (the folder tree, which showed a truncated agent id and an emoji glyph), make the fonts and icons bigger, use the app theme, and make the buttons match the rest of the app.
+- **Files changed:** `web/src/components/WorkspaceExplorer.tsx` — tree pane removed (navigation is the path bar plus an "Up to …" row); path bar with a home icon and the current folder marked; folder actions as standard buttons with icons (New folder, New file, Upload as primary, icon Refresh; Paste appears only while something is copied, with a notice and Clear); the list is a framed `data-table` at 14 px with 18 px folder/file icons, folders first; each row carries its own icon actions (Download, Rename or move, Copy, Delete) instead of select-then-toolbar; drag-over shows a themed drop overlay. `web/src/components/icons.tsx` — folder, file, folder-plus, file-plus, upload, download, pencil, copy, clipboard, trash, refresh, home, arrow-up. `web/src/app/globals.css` — the `.ws-*` block rewritten on theme tokens. Tests rewritten for the new layout (24).
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (151 files, 2129 tests); names gate. Local UI against the k3s API with stubbed workspace listings (the e2e user does not own the squad), light and dark: rows equal height, actions aligned, 0 page errors.
+- **Result:** UI only; no API change.
+## 2026-12-15 02:10 ACDT — S-444 Memory tab rework
+
+- **Objective:** Ross: the agent page's Memory tab "is not workable"; rework it (his words: "surprise me"). The tab had no styles at all (its `.memory-*` classes were never defined): a bare import textarea and an unstyled list.
+- **Files changed:** `web/src/components/AgentMemoryPanel.tsx` — summary strip (total, from tasks, from chats, added by you, pending review); toolbar with search over content and tags, a source filter (segmented, with counts), a review-state filter, Refresh, and "Add memories"; memory cards with a coloured source edge, review chip, relative time (absolute on hover), long text folded behind Show more, tags (the automatic "migrated" tag hidden), a link to the source task, and trust; "Show older memories" pages 50 at a time up to the API cap of 200; an empty state that explains where memories come from. The import moved into an "Add memories" dialog (same S-309 endpoint, batch id and validation). `web/src/lib/agentMemory.ts` — `memorySource`, `reviewLabel`, `countMemories`, `filterMemories`. `globals.css` — the Memory tab styles. Tests rewritten (13 panel, 4 new helper tests).
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (151 files, 2137+4 tests); names gate. Local UI against the k3s API with a stubbed memory list, light and dark: 0 page errors.
+- **Result:** UI only. Not in this card: deleting a memory and approving or rejecting entries pending review need new API endpoints (the store has neither); to be proposed to Sherlock as a follow-up.
+- **Next:** PR, CI, Sherlock review/merge/deploy, live check.
+
 ## 2026-12-15 02:54 ACDT — S-389: a ceiling update that existing grants exceed is refused (Claude Code)
 
 - **Objective:** a grant's constraints were checked against the ceiling only when the grant was written, so narrowing a ceiling left older grants wider than it. The gateway uses a grant's own lists, for example MCP `tools_allow`, as they are. The reviewer chose 409 with the conflict list and no silent shrink.
