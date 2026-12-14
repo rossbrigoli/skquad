@@ -586,6 +586,13 @@ type RegistryStore interface {
 	// gateway credentials API addresses resources by id, not type+id).
 	GetResourceByID(ctx context.Context, id string) (*domain.RegistryResource, error)
 	UpdateResource(ctx context.Context, r *domain.RegistryResource) (*domain.RegistryResource, error)
+	// UpdateResourceCheckingGrants is UpdateResource that, under the
+	// resource row lock, refuses with *CeilingConflictsError when existing
+	// grants exceed the new policy ceiling or config (S-389). Grant writes
+	// (SetAgentPermissions, GrantAgentPermission) take the same row lock
+	// and refuse with *GrantCeilingError, so neither can pass against the
+	// other's old state.
+	UpdateResourceCheckingGrants(ctx context.Context, r *domain.RegistryResource) (*domain.RegistryResource, error)
 	DeprecateResource(ctx context.Context, typ domain.ResourceType, id string) error
 	// DeleteResource hard-deletes a registry resource and revokes every agent
 	// grant that references it (S-103). Callers must surface usage to the
