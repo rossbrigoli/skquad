@@ -43,6 +43,8 @@ type migrationFile struct {
 // PostgresStore persists control-plane data in Postgres.
 type PostgresStore struct {
 	pool *pgxpool.Pool
+	// workHub holds the one LISTEN for agent work waits (S-438).
+	workHub *agentWorkHub
 }
 
 // NewPostgresStore connects to Postgres, pings it, and applies embedded
@@ -57,7 +59,10 @@ func NewPostgresStore(ctx context.Context, databaseURL string) (*PostgresStore, 
 		return nil, fmt.Errorf("postgres: ping: %w", err)
 	}
 
-	store := &PostgresStore{pool: pool}
+	store := &PostgresStore{
+		pool:    pool,
+		workHub: newAgentWorkHub(pgListenConnector(pool.Config().ConnConfig)),
+	}
 	if err := store.migrate(ctx); err != nil {
 		pool.Close()
 		return nil, err
@@ -70,8 +75,9 @@ func (p *PostgresStore) PoolStat() *pgxpool.Stat {
 	return p.pool.Stat()
 }
 
-// Close releases the database pool.
+// Close stops the agent work listener and releases the database pool.
 func (p *PostgresStore) Close() {
+	p.workHub.close()
 	p.pool.Close()
 }
 
@@ -4443,34 +4449,37 @@ func scanNotification(row scanner) (*domain.Notification, error) {
 	return &n, nil
 }
 
+// WaitForAgentWork reports whether the agent has work, waiting up to timeout
+// for some to arrive. The wait holds no database connection: it subscribes to
+// the replica's agent work listener (S-438), then checks for ready work, then
+// waits for a NOTIFY naming the agent. A resync wake (the listener
+// reconnected and may have missed notifications) runs the check again.
 func (p *PostgresStore) WaitForAgentWork(ctx context.Context, agentID string, timeout time.Duration) (bool, error) {
-	conn, err := p.pool.Acquire(ctx)
-	if err != nil {
-		return false, mapPgErr(err)
+	if timeout <= 0 {
+		return p.hasReadyWork(ctx, agentID)
 	}
-	defer conn.Release()
-
-	if _, err := conn.Exec(ctx, `LISTEN skquad_agent_work`); err != nil {
-		return false, mapPgErr(err)
-	}
-	defer func() {
-		_, _ = conn.Exec(context.Background(), `UNLISTEN skquad_agent_work`)
-	}()
+	w := p.workHub.subscribe(agentID)
+	defer p.workHub.unsubscribe(w)
 
 	available, err := p.hasReadyWork(ctx, agentID)
-	if err != nil || available || timeout <= 0 {
+	if err != nil || available {
 		return available, err
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	for {
-		notification, err := conn.Conn().WaitForNotification(waitCtx)
-		if err != nil {
-			return classifyAgentWorkWaitError(err, ctx)
-		}
-		if notification.Channel == agentWorkNotifyChannel && notification.Payload == agentID {
-			return true, nil
+		select {
+		case <-waitCtx.Done():
+			return classifyAgentWorkWaitError(waitCtx.Err(), ctx)
+		case wake := <-w.C:
+			if wake == wakeNotified {
+				return true, nil
+			}
+			available, err := p.hasReadyWork(ctx, agentID)
+			if err != nil || available {
+				return available, err
+			}
 		}
 	}
 }
