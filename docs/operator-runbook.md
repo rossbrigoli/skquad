@@ -284,6 +284,77 @@ Operational boundaries:
 - rollback is a database restore or forward-fix migration, not an automatic down
   migration.
 
+## Database Growth: Kubernetes Outbox
+
+The API server writes every squad and agent change to `kubernetes_outbox`
+before it applies it to the cluster. Applied rows are history only. Since
+S-432 the API server deletes the ones it no longer reads:
+
+- `SKQUAD_OUTBOX_RETENTION_HOURS` (default `24`): applied upserts older
+  than this are pruned, except the newest one per squad or agent.
+- `SKQUAD_OUTBOX_SWEEP_INTERVAL_SECONDS` (default `900`): how often the
+  sweep runs. One sweep deletes at most 50,000 rows, in batches of 1,000.
+- Pending and failed rows and every `delete_*` row are never pruned.
+
+Before S-432 every agent heartbeat added a row and nothing was deleted, so
+an older install can hold millions of rows. Check with:
+
+```sql
+SELECT pg_size_pretty(pg_total_relation_size('kubernetes_outbox')), count(*)
+FROM kubernetes_outbox;
+```
+
+The sweep stops further growth, but deleted rows only free space inside
+the table; the files on disk do not shrink. To give a large table's space
+back at once, note the rows that matter and truncate. `TRUNCATE` writes
+almost no WAL, so this is safe on a nearly full volume, unlike a large
+`DELETE` or `VACUUM FULL`. Run it at a quiet time.
+
+Step 1 lists the rows to keep. It reads the whole table once but takes no
+lock and needs little memory (a grouped scan, then index lookups), so it
+can run for minutes on a small Postgres without blocking anything:
+
+```sql
+SET statement_timeout = '30min';
+DROP TABLE IF EXISTS outbox_keep_ids;
+CREATE TABLE outbox_keep_ids AS
+  SELECT id FROM kubernetes_outbox
+  WHERE operation IN ('delete_agent', 'delete_squad')
+  UNION
+  SELECT k.id
+  FROM (SELECT aggregate_type, aggregate_id, max(created_at) AS newest
+        FROM kubernetes_outbox
+        WHERE status = 'applied' AND operation IN ('upsert_agent', 'upsert_squad')
+        GROUP BY 1, 2) a
+  JOIN kubernetes_outbox k
+    ON k.aggregate_type = a.aggregate_type AND k.aggregate_id = a.aggregate_id
+   AND k.created_at = a.newest;
+ANALYZE outbox_keep_ids;
+```
+
+Step 2 holds the lock only for index lookups and the truncate, so agent
+status writes pause for a moment. It also keeps every pending or failed
+row that appeared after step 1 (they are the changes not yet applied):
+
+```sql
+BEGIN;
+SET LOCAL lock_timeout = '10s';
+LOCK TABLE kubernetes_outbox IN ACCESS EXCLUSIVE MODE;
+CREATE TEMP TABLE outbox_keep ON COMMIT DROP AS
+  SELECT * FROM kubernetes_outbox WHERE id IN (SELECT id FROM outbox_keep_ids)
+  UNION ALL
+  SELECT * FROM kubernetes_outbox
+  WHERE status IN ('pending', 'failed') AND id NOT IN (SELECT id FROM outbox_keep_ids);
+TRUNCATE kubernetes_outbox;
+INSERT INTO kubernetes_outbox SELECT * FROM outbox_keep;
+COMMIT;
+DROP TABLE outbox_keep_ids;
+```
+
+An applied row written between the two steps is not kept. That is only
+history; the newest one per agent feeds the wake-latency metric, which
+fills in again at the agent's next wake.
+
 ## Ingress
 
 Ingress is disabled by default:

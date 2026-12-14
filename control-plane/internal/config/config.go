@@ -179,6 +179,8 @@ type Config struct {
 	MCPDriftScanInterval      time.Duration // TG-5 slice B2b: how often the MCP upstream drift scanner re-enumerates (default 1h)
 	NotificationSweepInterval time.Duration // S-198: how often the notification retention sweep runs (SKQUAD_NOTIFICATION_SWEEP_INTERVAL_SECONDS)
 	NotificationRetention     time.Duration // S-198: age past which READ notifications are purged (SKQUAD_NOTIFICATION_RETENTION_DAYS, default 90d)
+	OutboxSweepInterval       time.Duration // S-432: how often the outbox retention sweep runs (SKQUAD_OUTBOX_SWEEP_INTERVAL_SECONDS, default 15 min)
+	OutboxRetention           time.Duration // S-432: age past which applied outbox upserts are pruned (SKQUAD_OUTBOX_RETENTION_HOURS, default 24h)
 
 	// Agent workspace storage (S-138). Platform-admin knobs only: squad
 	// owners pick a size within [0, MaxAgentStorage]; the StorageClass is
@@ -319,6 +321,8 @@ func load(checkAuth bool) (*Config, error) {
 		MCPDriftScanInterval:      envSeconds("SKQUAD_MCP_DRIFT_SCAN_INTERVAL_SECONDS", 3600),
 		NotificationSweepInterval: envSeconds("SKQUAD_NOTIFICATION_SWEEP_INTERVAL_SECONDS", 3600),
 		NotificationRetention:     envDays("SKQUAD_NOTIFICATION_RETENTION_DAYS", 90),
+		OutboxSweepInterval:       envSeconds("SKQUAD_OUTBOX_SWEEP_INTERVAL_SECONDS", 900),
+		OutboxRetention:           envHours("SKQUAD_OUTBOX_RETENTION_HOURS", 24),
 		DefaultAgentStorageSize:   envOr("SKQUAD_DEFAULT_AGENT_STORAGE_SIZE", "2Gi"),
 		MaxAgentStorage:           envOr("SKQUAD_MAX_AGENT_STORAGE", "10Gi"),
 		StorageClass:              strings.TrimSpace(os.Getenv("SKQUAD_STORAGE_CLASS")),
@@ -632,6 +636,12 @@ func envSeconds(key string, def int) time.Duration {
 		return time.Duration(def) * time.Second
 	}
 	return time.Duration(n) * time.Second
+}
+
+// envHours reads an integer-hour setting (S-432 outbox retention), with
+// the same fallback rules as envSeconds.
+func envHours(key string, def int) time.Duration {
+	return envSeconds(key, def) * 3600
 }
 
 // envDays reads an integer-day setting (S-198 retention window) with the
