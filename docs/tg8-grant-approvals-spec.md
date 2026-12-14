@@ -87,6 +87,14 @@ Endpoints (admin/owner-scoped):
 Approval materializes the actual grant row (existing grant objects) — requests
 are workflow, grants remain the effective artifact (invariant 2).
 
+Scope validation (S-391): `requested_scope` passes the same no-escalation
+check as `PUT /agents/{id}/permissions`. Creation rejects a malformed or
+escalating scope with 400 `grant_escalation` (no auto-approve, no request
+row). Both approve steps re-check against the current ceiling and answer 409
+`grant_scope_exceeds_ceiling` without a state change, so the request stays
+pending and can be denied; materialization checks once more as defence in
+depth.
+
 ## C. Confirmation gates + standing grants — CP + gateway touchpoints
 
 - Gated operations (grant/ceiling flag `require_confirmation` for writes;
