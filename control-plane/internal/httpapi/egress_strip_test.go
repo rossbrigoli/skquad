@@ -156,7 +156,8 @@ func (f s386Fixture) seed(t *testing.T, res *domain.RegistryResource, constraint
 	if constraints != "" {
 		perm.Constraints = json.RawMessage(constraints)
 	}
-	require.NoError(t, f.store.GrantAgentPermission(ctxBackground(), perm))
+	// Planted constraints fail the ceiling check on purpose (S-389).
+	require.NoError(t, f.store.GrantAgentPermission(storage.WithUncheckedGrantWrites(ctxBackground()), perm))
 	return created
 }
 
