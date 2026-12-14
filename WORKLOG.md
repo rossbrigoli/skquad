@@ -3699,6 +3699,7 @@ D
 - Commands: tsc --noEmit; vitest (2199 pass); type-aware sonarjs (main: 4 of the 5 issues reproduced; fix: 0); docker build of the web image plus a run (GET / 200).
 - Result: no behaviour change.
 
-- CI follow-up: the Web job failed on a flaky test from #543: auth/callback route.test.ts checked that the sealed cookie does not contain "rt", which random base64url text does about 10% of the time (main's code failed 4 of 40 runs). The test now uses a long, distinctive refresh token, and passed 40 of 40 runs.
+- CI follow-up: the Web job once failed on the flaky auth/callback cookie test from #543. #561 (S-405) has since de-flaked it on main, so this PR no longer changes that test.
 - Added after main's 9fe60889 scan: docker:S6570 in browser-service/Dockerfile:109, from #558 (S-441). Sonar misread the quoted "$f" inside "$(stat ...)". The execute-only check is now `stat -c %a "$f" | grep -qx 111`, which has no nested quotes. A local shell test showed the same pass/fail as the old check for modes 111, 0111, 755, 711, 511 and 1111, and for a missing file.
+- Added after the next scan: go:S1186 in control-plane/internal/storage/agent_work_hub.go:182, from #560 (S-438). The empty func in `h.startOnce.Do(func() {})` is intentional: it takes the Once, so an unused hub never starts after close. The reason is now a comment inside the body, which is what S1186 asks for. No code change; go vet and the storage tests pass.
 - Next: Sherlock review; after merge, main's scan should show 0 issues and 0 hotspots.
