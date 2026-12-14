@@ -6,9 +6,6 @@
 // the model has none — because providers expose no capability API and
 // sending an unsupported reasoning_effort fails the whole request.
 
-/** A thinking level is any model-declared token. */
-export type ThinkingLevel = string;
-
 /** Quick-add suggestions for the registration list editor (not a limit). */
 export const THINKING_LEVEL_SUGGESTIONS = ["minimal", "low", "medium", "high"] as const;
 
@@ -16,14 +13,14 @@ export const THINKING_LEVEL_SUGGESTIONS = ["minimal", "low", "medium", "high"] a
  * unknown (model list not loaded / model not visible). */
 export const LEGACY_THINKING_LEVELS = ["low", "medium", "high"] as const;
 
-export const DEFAULT_THINKING_LEVEL: ThinkingLevel = "medium";
+export const DEFAULT_THINKING_LEVEL: string = "medium";
 
 /** Token grammar, mirroring the API: lowercase start, then lowercase
  * alphanumerics/underscore/hyphen, max 32 chars. */
 const LEVEL_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 
 /** Normalize an arbitrary value to a level token ("" → null). */
-export function asThinkingLevel(value: unknown): ThinkingLevel | null {
+export function asThinkingLevel(value: unknown): string | null {
   const v = typeof value === "string" ? value.trim().toLowerCase() : "";
   return LEVEL_RE.test(v) ? v : null;
 }
@@ -33,9 +30,10 @@ export function asThinkingLevel(value: unknown): ThinkingLevel | null {
  * thinking knob and reasoning_effort must never be sent for it. */
 export function modelThinkingLevels(
   model: { thinking_levels?: string[] | null } | null | undefined,
-): ThinkingLevel[] {
-  const raw = Array.isArray(model?.thinking_levels) ? model!.thinking_levels : [];
-  const out: ThinkingLevel[] = [];
+): string[] {
+  const raw = model?.thinking_levels;
+  const out: string[] = [];
+  if (!Array.isArray(raw)) return out;
   for (const entry of raw) {
     const level = asThinkingLevel(entry);
     if (level && !out.includes(level)) out.push(level);
@@ -46,14 +44,14 @@ export function modelThinkingLevels(
 /** The model's registered default level, if it is one of its own levels. */
 export function modelDefaultThinkingLevel(
   model: { thinking_levels?: string[] | null; default_thinking_level?: string | null } | null | undefined,
-): ThinkingLevel | null {
+): string | null {
   const levels = modelThinkingLevels(model);
   const def = asThinkingLevel(model?.default_thinking_level);
   return def && levels.includes(def) ? def : null;
 }
 
 /** Median of a levels list ("medium" for the legacy three). */
-export function defaultThinkingLevel(levels: readonly ThinkingLevel[]): ThinkingLevel {
+export function defaultThinkingLevel(levels: readonly string[]): string {
   if (levels.length === 0) return DEFAULT_THINKING_LEVEL;
   return levels[Math.floor((levels.length - 1) / 2)];
 }
@@ -64,9 +62,9 @@ export function defaultThinkingLevel(levels: readonly ThinkingLevel[]): Thinking
  * Without a model set the legacy vocabulary applies. */
 export function resolveThinkingLevel(
   value: unknown,
-  allowed?: readonly ThinkingLevel[],
-  modelDefault?: ThinkingLevel | null,
-): ThinkingLevel {
+  allowed?: readonly string[],
+  modelDefault?: string | null,
+): string {
   const level = asThinkingLevel(value);
   if (allowed && allowed.length > 0) {
     if (level && allowed.includes(level)) return level;
@@ -80,6 +78,6 @@ export function resolveThinkingLevel(
 }
 
 /** Human label for a level: first letter capitalized (xhigh → Xhigh). */
-export function thinkingLevelLabel(level: ThinkingLevel): string {
+export function thinkingLevelLabel(level: string): string {
   return level.charAt(0).toUpperCase() + level.slice(1);
 }

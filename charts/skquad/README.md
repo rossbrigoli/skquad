@@ -163,6 +163,16 @@ port 8080 answers 404 for both.
   only from `allowedNamespaces`. Every other ingress to the api-server pods
   is dropped. `apiServer.networkPolicy.extraInternalFrom` adds
   NetworkPolicyPeer entries for callers added via `extraWorkloadRoles`.
+- `terminalService.drift.ingestToken` / `ingestTokenSecret` (S-378): the
+  drift ingest bearer. With `terminalService.enabled` and
+  `terminalService.drift.enabled` the render fails unless one of them is
+  set. The drift-check CronJob and the api-server
+  (`SKQUAD_DRIFT_INGEST_TOKEN`) read the same Secret name and key. An
+  inline token is rendered into `<release>-terminal-service-drift-token`
+  in the terminal namespace and the release namespace; a pre-created
+  Secret (`ingestTokenSecret.name`) must exist in both. An
+  `apiServer.extraEnv` entry for `SKQUAD_DRIFT_INGEST_TOKEN` takes
+  precedence and the chart then adds none.
 - `toolGateway.serviceAccount.name`: the gateway's own ServiceAccount (no
   RBAC, no automounted API token). `default` or the api-server's,
   operator's or k8s-mcp's ServiceAccount fails the render: every pod
@@ -269,6 +279,9 @@ are configured through `agent.taskTimeoutSeconds`, `agent.maxLLMSteps`, and
 `agent.taskSummaryMaxChars`. The chart passes those values to the operator, and
 the operator injects the corresponding `SKQUAD_*` env vars into generated agent
 pods.
+`agent.chatMaxToolSteps` (default `"8"`, S-439) is the platform default chat
+tool budget: model steps in one chat reply. An agent's own "Chat tool budget"
+setting overrides it.
 
 ### Built-in platform tools (S-152/BT-5a, ADR-0012)
 

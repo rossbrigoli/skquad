@@ -242,6 +242,37 @@ describe("deprecate 200 report", () => {
     expect(msg).toContain("WARNING");
     expect(msg).toContain("1 key convergence failure(s)");
   });
+
+  it("mentions a gateway deployment that was kept (S-437)", () => {
+    const report: CascadeReport = {
+      model_id: "m1",
+      operation: "deprecate",
+      affected_agents: 0,
+      affected_users: [],
+      key_actions: [],
+      failures: [],
+      gateway_deployment: "kept: could not remove deployment dep-1: gateway down; the next model reconcile removes it",
+    };
+    const msg = formatCascadeReport(report);
+    expect(msg).toContain(
+      "WARNING: the model's gateway deployment was left in place: could not remove deployment dep-1: gateway down; the next model reconcile removes it.",
+    );
+  });
+
+  it("says nothing extra when the deployment was removed or there was none", () => {
+    for (const outcome of ["removed", "none", undefined]) {
+      const msg = formatCascadeReport({
+        model_id: "m1",
+        operation: "deprecate",
+        affected_agents: 0,
+        affected_users: [],
+        key_actions: [],
+        failures: [],
+        gateway_deployment: outcome,
+      });
+      expect(msg).toBe("deprecate: 0 agent(s) and 0 user(s) affected — 0 virtual key(s) converged.");
+    }
+  });
 });
 
 describe("AI Models list rendering", () => {
@@ -522,10 +553,11 @@ describe("formatProviderGatewaySync (S-430)", () => {
     expect(msg).not.toContain("500");
   });
 
-  it("names ambiguous models without promising a reconcile fix", () => {
+  it("names ambiguous models and points to the reconcile (S-437)", () => {
     const msg = formatProviderGatewaySync({ gateway_models: { ambiguous: [{ model: "gpt-x", error: "2 deployments" }] } });
-    expect(msg).toContain("another provider has an active model with the same name (gpt-x)");
-    expect(msg).not.toContain("Reconcile");
+    expect(msg).toContain("cannot be told apart from another one with the same name (gpt-x)");
+    expect(msg).toContain("Reconcile gateway models");
+    expect(msg).not.toContain("2 deployments");
   });
 
   it("ignores entries without a model name", () => {

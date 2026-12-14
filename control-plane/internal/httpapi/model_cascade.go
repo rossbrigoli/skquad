@@ -62,6 +62,10 @@ type cascadeReport struct {
 	AffectedUsers  []string           `json:"affected_users"`
 	KeyActions     []cascadeKeyAction `json:"key_actions"`
 	Failures       []cascadeFailure   `json:"failures"`
+	// GatewayDeployment (S-437, deprecate): what happened to the model's
+	// own gateway deployment: "removed", "none" or "kept: <reason>".
+	// Empty when the gateway is not configured.
+	GatewayDeployment string `json:"gateway_deployment,omitempty"`
 }
 
 func (r *cascadeReport) hasFailures() bool { return len(r.Failures) > 0 }

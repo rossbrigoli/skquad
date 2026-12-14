@@ -83,7 +83,7 @@ import { AttachmentThumbs } from "../../../../../components/AttachmentThumbs";
 import { MAX_MESSAGE_ATTACHMENTS, extractPastedImages, messageAttachments, validateImageFile, type UploadRef } from "../../../../../lib/uploads";
 import { apiUploadImage } from "../../../../../lib/api";
 import { agentStatus } from "../../../../../lib/status";
-import { resolveThinkingLevel, thinkingLevelLabel, type ThinkingLevel } from "../../../../../lib/thinking";
+import { resolveThinkingLevel, thinkingLevelLabel } from "../../../../../lib/thinking";
 import {
   agentFlavorOf,
   flavorLabel,
@@ -745,10 +745,10 @@ function AgentChatSection(props: {
   readonly llmLabel: string;
   readonly contextTokens: number | null;
   readonly contextWindow: number | null;
-  readonly thinkingLevel: ThinkingLevel;
-  readonly thinkingLevels: ThinkingLevel[];
+  readonly thinkingLevel: string;
+  readonly thinkingLevels: string[];
   readonly thinkingBusy: boolean;
-  readonly onThinkingLevelChange: (level: ThinkingLevel) => Promise<void>;
+  readonly onThinkingLevelChange: (level: string) => Promise<void>;
   readonly onSent: () => void;
   readonly taskThread: Task | null;
   readonly taskIndex: Record<string, Task>;
@@ -931,7 +931,6 @@ export default function AgentProfilePage() {
   const [previewEffective, setPreviewEffective] = useState(false);
   // Bumped after a successful config save so the form remounts with the
   // server's fresh values — no manual state reconciliation.
-  const [savedTick, setSavedTick] = useState(0);
   // S-162 actions relocated by S-169 items 9a/9b; S-304 moved both to
   // slash commands in the composer — the note states survive to report the
   // outcome of /reset and /restart.
@@ -945,7 +944,7 @@ export default function AgentProfilePage() {
   // S-294: selectable flavors for the Configuration tab's flavor picker.
   const flavorOptions = useApi<AgentFlavorsPayload>("/agent-flavors");
 
-  async function saveThinkingLevel(level: ThinkingLevel) {
+  async function saveThinkingLevel(level: string) {
     setThinkingBusy(true);
     try {
       await apiPatch(`/agents/${agentId}`, token, { thinking_level: level });
@@ -1059,7 +1058,7 @@ export default function AgentProfilePage() {
 
         {tab === "config" && agent ? (
           <AgentConfigPane
-            key={`${agentId}:${savedTick}`}
+            key={agentId}
             agent={agent}
             token={token}
             squadId={squadId}
@@ -1088,7 +1087,6 @@ export default function AgentProfilePage() {
             onPreviewEffective={() => setPreviewEffective(true)}
             onRequestDelete={() => setDeleting(true)}
             onSaved={() => {
-              setSavedTick((t) => t + 1);
               agents.refresh();
               perms.refresh();
             }}
@@ -1145,6 +1143,21 @@ function selfApproveSelectValue(selfApprove: boolean | null): "inherit" | "allow
   return selfApprove ? "allowed" : "blocked";
 }
 
+// S-439: what the Settings form last saved, and the agent's updated_at the
+// PATCH returned for it.
+type JustSaved = { readonly values: AgentConfigValues; readonly updatedAt: string };
+
+// S-439: true once the agent the page holds is at least as new as the one
+// the save returned. Compared as times: the API's timestamps trim trailing
+// zeros, so the strings do not sort. Without a stamp the saved values stay
+// the baseline.
+function agentCaughtUp(agentUpdatedAt: string | undefined, savedUpdatedAt: string): boolean {
+  const saved = Date.parse(savedUpdatedAt);
+  const current = Date.parse(agentUpdatedAt ?? "");
+  if (Number.isNaN(saved) || Number.isNaN(current)) return false;
+  return current >= saved;
+}
+
 // The values the Settings form edits and saves together (one PATCH).
 type AgentConfigValues = {
   role: string;
@@ -1156,8 +1169,9 @@ type AgentConfigValues = {
   fallback: string;
   selfApprove: boolean | null;
   turnBudget: string;
+  chatBudget: string;
   flavor: string;
-  thinking: ThinkingLevel;
+  thinking: string;
 };
 
 type UpdateConfig = (patch: Partial<AgentConfigValues>) => void;
@@ -1165,8 +1179,8 @@ type UpdateConfig = (patch: Partial<AgentConfigValues>) => void;
 // agentConfigInitials derives the form values from the saved agent.
 function agentConfigInitials(
   agent: Agent,
-  allowedThinking?: readonly ThinkingLevel[],
-  modelDefaultThinking?: ThinkingLevel | null,
+  allowedThinking?: readonly string[],
+  modelDefaultThinking?: string | null,
 ): AgentConfigValues {
   return {
     role: agent.role ?? "",
@@ -1184,6 +1198,8 @@ function agentConfigInitials(
     // S-298: per-agent task-subagent turn budget. "" = inherit the
     // platform default (128); 1..512 = explicit per-agent override.
     turnBudget: agent.task_subagent_max_turns ? String(agent.task_subagent_max_turns) : "",
+    // S-439: per-agent chat tool budget. "" = inherit the platform default.
+    chatBudget: agent.chat_max_tool_steps ? String(agent.chat_max_tool_steps) : "",
     // S-294: flavor picker. Name only; saving a change re-resolves the CR
     // image and the operator rolls the pod (the save note says so).
     flavor: agentFlavorOf(agent),
@@ -1207,6 +1223,7 @@ function agentConfigChanges(saved: AgentConfigValues, v: AgentConfigValues): str
     ["fallback model", v.fallback !== saved.fallback],
     ["self-approve", v.selfApprove !== saved.selfApprove],
     ["turn budget", v.turnBudget !== saved.turnBudget],
+    ["chat tool budget", v.chatBudget !== saved.chatBudget],
     ["flavor", v.flavor !== saved.flavor],
     ["thinking", v.thinking !== saved.thinking],
   ];
@@ -1236,6 +1253,10 @@ function agentConfigPatch(saved: AgentConfigValues, v: AgentConfigValues): Recor
   // S-298: empty sends null so the per-agent override is cleared.
   if (v.turnBudget !== saved.turnBudget) {
     body.task_subagent_max_turns = v.turnBudget.trim() === "" ? null : Number(v.turnBudget.trim());
+  }
+  // S-439: same for the chat tool budget.
+  if (v.chatBudget !== saved.chatBudget) {
+    body.chat_max_tool_steps = v.chatBudget.trim() === "" ? null : Number(v.chatBudget.trim());
   }
   if (v.thinking !== saved.thinking) body.thinking_level = v.thinking;
   return body;
@@ -1339,6 +1360,18 @@ function GeneralSettings({
             />
             <span className="field-hint">Turns for the sub-agent that runs a claimed task.</span>
           </div>
+          {/* S-439: per-agent chat tool budget. */}
+          <div className="field">
+            <label htmlFor="agent-chat-budget" className="field-label">Chat tool budget</label>
+            <UnitInput
+              id="agent-chat-budget"
+              unit="steps"
+              value={values.chatBudget}
+              onChange={(v) => update({ chatBudget: v.replace(/\D/g, "") })}
+              placeholder="Platform default"
+            />
+            <span className="field-hint">Model steps for one chat reply, 2 to 128. The last step is kept for the answer.</span>
+          </div>
         </div>
         {/* S-291 (ADR-0016 D2): per-agent self-approval override. Three
             states (inherit, allowed, blocked), so a select, not a switch. */}
@@ -1374,9 +1407,9 @@ function DefaultThinkingField({
   levels,
   onChange,
 }: {
-  readonly level: ThinkingLevel;
-  readonly levels: readonly ThinkingLevel[];
-  readonly onChange: (level: ThinkingLevel) => void;
+  readonly level: string;
+  readonly levels: readonly string[];
+  readonly onChange: (level: string) => void;
 }) {
   if (levels.length === 0) return null;
   return (
@@ -1499,9 +1532,9 @@ function AgentConfigPane({
   readonly squadId: string;
   readonly boundModelLabel: string;
   // S-438: the bound model's accepted thinking levels ([] = none).
-  readonly thinkingLevels: ThinkingLevel[];
+  readonly thinkingLevels: string[];
   // 0082: the model's registered default level (pre-selection).
-  readonly defaultThinkingLevel: ThinkingLevel | null;
+  readonly defaultThinkingLevel: string | null;
   readonly flavors: AgentFlavor[];
   readonly grants: AgentPermission[];
   readonly activityEntries: AuditEntry[];
@@ -1519,7 +1552,14 @@ function AgentConfigPane({
   readonly onRequestDelete: () => void;
   readonly onSaved: () => void;
 }) {
-  const saved = agentConfigInitials(agent, thinkingLevels, defaultThinkingLevel);
+  const fromAgent = agentConfigInitials(agent, thinkingLevels, defaultThinkingLevel);
+  // S-439: after a save the form keeps the values it saved, and they are
+  // the baseline until the page's agent list re-reads this agent. The pane
+  // used to remount on save and start again from the not-yet-refreshed
+  // agent, so the old values came back until a page reload.
+  const [justSaved, setJustSaved] = useState<JustSaved | null>(null);
+  const caughtUp = justSaved !== null && agentCaughtUp(agent.updated_at, justSaved.updatedAt);
+  const saved = justSaved && !caughtUp ? justSaved.values : fromAgent;
   // S-390: built-in grants, shared by the Built-in tools section and the
   // effective tools view's Grant action (one state, one write path).
   // Re-read when the resource grants change: a system-web change through
@@ -1563,18 +1603,31 @@ function AgentConfigPane({
     setValues((v) => ({ ...v, ...patch }));
     setSavedNote("");
   };
+  // Once the re-read agent has the saved change, it is the baseline again.
+  // Untouched since the save: take its values too, so anything the server
+  // normalised shows as stored.
+  useEffect(() => {
+    if (!caughtUp || !justSaved) return;
+    setValues((v) => (agentConfigChanges(justSaved.values, v).length === 0 ? fromAgent : v));
+    setJustSaved(null);
+    // fromAgent is derived from agent each render; caughtUp flips once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [caughtUp, justSaved]);
 
   const changes = agentConfigChanges(saved, values);
   const storageInvalid = values.storageEnabled && !isValidStorageSize(values.storageSize);
   const turnBudgetInvalid =
     values.turnBudget.trim() !== "" && (Number(values.turnBudget) < 1 || Number(values.turnBudget) > 512);
+  const chatBudgetInvalid =
+    values.chatBudget.trim() !== "" && (Number(values.chatBudget) < 2 || Number(values.chatBudget) > 128);
 
   async function saveAll() {
     setBusy(true);
     setError("");
     setSavedNote("");
     try {
-      await apiPatch(`/agents/${agent.id}`, token, agentConfigPatch(saved, values));
+      const updated = await apiPatch<Agent | null>(`/agents/${agent.id}`, token, agentConfigPatch(saved, values));
+      setJustSaved({ values, updatedAt: updated?.updated_at ?? "" });
       const rebuildNote = flavorRebuildNote(agent.flavor ?? "", values.flavor);
       setSavedNote(rebuildNote ? `Changes saved. ${rebuildNote}` : "Changes saved.");
       onSaved();
@@ -1592,11 +1645,18 @@ function AgentConfigPane({
   }
 
   const saveDisabled =
-    changes.length === 0 || busy || promptBlocked || storageInvalid || turnBudgetInvalid || values.primary === "";
+    changes.length === 0 ||
+    busy ||
+    promptBlocked ||
+    storageInvalid ||
+    turnBudgetInvalid ||
+    chatBudgetInvalid ||
+    values.primary === "";
   const saveBlockers = [
     promptBlocked ? "Fix the prompt errors before saving." : "",
     storageInvalid ? "Storage size is invalid." : "",
     turnBudgetInvalid ? "Turn budget must be between 1 and 512." : "",
+    chatBudgetInvalid ? "Chat tool budget must be between 2 and 128." : "",
     values.primary === "" ? "A primary model is required." : "",
   ].filter(Boolean);
 
@@ -1913,10 +1973,10 @@ function ThinkingControl({
   busy,
   onChange,
 }: {
-  readonly level: ThinkingLevel;
-  readonly levels: readonly ThinkingLevel[];
+  readonly level: string;
+  readonly levels: readonly string[];
   readonly busy: boolean;
-  readonly onChange: (level: ThinkingLevel) => void;
+  readonly onChange: (level: string) => void;
 }) {
   if (levels.length === 0) return null;
   return (
@@ -1977,10 +2037,10 @@ function ChatThread({
   // drawn as the thin bar on top of the composer.
   readonly contextTokens?: number | null;
   readonly contextWindow?: number | null;
-  readonly thinkingLevel: ThinkingLevel;
-  readonly thinkingLevels: ThinkingLevel[];
+  readonly thinkingLevel: string;
+  readonly thinkingLevels: string[];
   readonly thinkingBusy: boolean;
-  readonly onThinkingLevelChange: (level: ThinkingLevel) => Promise<void>;
+  readonly onThinkingLevelChange: (level: string) => Promise<void>;
   // S-185: extra content (task lists) rendered inside the chat scroll
   // area so the page itself never scrolls past the chat viewport.
   readonly footer?: ReactNode;
