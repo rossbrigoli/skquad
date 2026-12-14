@@ -353,7 +353,12 @@ platform-admin surfaces as tabs:
     Deprecate and Delete. Health is the S-180 connection probe
     (`POST /registry/ai-providers/test` with `provider_id`: the provider's
     model list with its stored key, no tokens spent). It runs once per
-    active provider when the tab opens, and again on Recheck.
+    active provider when the tab opens, and again on Recheck. Saving an
+    Edit that changes the key, base URL or API family updates the
+    provider's models in the gateway at once (S-430). A notice says how
+    many models now use the new settings, and names any that still use
+    the old ones or are not set up, pointing to "Reconcile gateway
+    models" under Platform.
   - **Models card:** one sub-header and table per provider (orphans under
     "Unassigned"): model, context window bar, "Price per 1M · in / out",
     supports ("Tools · Vision" or "Text only"), and "Used by" (agent names,

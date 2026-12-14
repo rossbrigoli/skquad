@@ -159,6 +159,23 @@ LiteLLM stays invisible to users. The control plane owns the gateway's
 - Display-only changes (display_name, pricing, context window) never
   touch the gateway.
 
+**Provider update (`PATCH /registry/ai-providers/{id}`, S-430)**: a
+change to what the deployments carry (the API key, the base URL or the
+kind) is pushed to the gateway right after the provider is saved. Every
+ACTIVE model of the provider is rewritten with `/model/update` and its
+key fingerprint re-stamped, then the gateway reloads once (§4b). With
+only the key in the request, models whose stored fingerprint already
+matches the resolved key are left alone. Best effort: the provider is
+already saved, so a gateway failure does not fail the request. The
+response carries `gateway_models` (`{"updated", "unchanged", "missing",
+"failed": [{"model", "error"}]}`; absent when the gateway is not
+configured or nothing gateway-relevant changed), the Settings page
+shows it after the save, and it is audited as
+`gateway.models.provider_sync`. A failed key rewrite keeps the old
+fingerprint and a failed base URL or kind rewrite stamps `stale`, so
+the model reconcile below repairs both. Renaming a provider never
+touches the gateway.
+
 **Dev mode**: when the gateway is not configured (no
 `SKQUAD_LITELLM_ADMIN_URL`/master key), provisioning is skipped with a
 warning log — existing dev/test flows keep working, but such models are
@@ -166,12 +183,16 @@ not routable.
 
 **Reconcile (`POST /api/v1/admin/gateway/models/reconcile`, platform
 admin)**: compares every ACTIVE `ai_models` row against the gateway's
-`/model/info`. Missing models are registered (same shape as create);
-gateway deployments with no active registry entry are reported as
+`/model/info`. Missing models are registered (same shape as create).
+A registered model whose stored key fingerprint
+(`ai_models.gateway_key_fingerprint`) differs from its provider's
+current key is rewritten in place and re-stamped (`rekeyed`, S-303).
+Gateway deployments with no active registry entry are reported as
 `extras` **without being deleted** (deletion cascade is a follow-up).
-Returns `{"registered": [...], "already_present": [...], "failed":
-[{"model", "error"}], "extras": [{"model_name", "deployment_id"}]}` and
-triggers exactly one rollout restart if anything was registered.
+Returns `{"registered": [...], "already_present": [...], "rekeyed":
+[...], "failed": [{"model", "error"}], "extras": [{"model_name",
+"deployment_id"}]}` and triggers exactly one rollout restart if
+anything was registered or rekeyed.
 Audited as `gateway.models.reconcile`.
 
 ---

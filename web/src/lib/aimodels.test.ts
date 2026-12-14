@@ -8,6 +8,7 @@ import {
   filterModelOptions,
   formFromAIModel,
   formatCascadeReport,
+  formatProviderGatewaySync,
   formatInUseMessage,
   formatMetadataResult,
   formatRate,
@@ -486,5 +487,29 @@ describe("applyProviderMetadata (S-208)", () => {
     expect(r.filled).toHaveLength(0);
     expect(r.unavailable).toContain("Context window");
     expect(formatMetadataResult(r)).toMatch(/Not available from provider/);
+  });
+});
+
+describe("formatProviderGatewaySync (S-430)", () => {
+  it("is empty when the save did not touch the gateway", () => {
+    expect(formatProviderGatewaySync({ id: "p1" })).toBe("");
+    expect(formatProviderGatewaySync(null)).toBe("");
+    expect(formatProviderGatewaySync({ gateway_models: { updated: [], unchanged: ["a"], missing: [], failed: [] } })).toBe("");
+  });
+
+  it("confirms rewritten models", () => {
+    const msg = formatProviderGatewaySync({ gateway_models: { updated: ["a", "b"], unchanged: [], missing: [], failed: [] } });
+    expect(msg).toBe("Provider saved. 2 model(s) now use the new provider settings.");
+  });
+
+  it("warns about failed and missing models by name", () => {
+    const msg = formatProviderGatewaySync({
+      gateway_models: { updated: ["a"], missing: ["c"], failed: [{ model: "b", error: "boom" }] },
+    });
+    expect(msg).toContain("1 model(s) now use");
+    expect(msg).toContain("WARNING: 1 model(s) still use the old settings (b)");
+    expect(msg).toContain("not set up in the gateway (c)");
+    expect(msg).toContain("Reconcile gateway models");
+    expect(msg).not.toContain("boom");
   });
 });

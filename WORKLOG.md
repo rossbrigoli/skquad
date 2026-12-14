@@ -3270,3 +3270,16 @@ D
 - **Commands:** `bash scripts/check_browser_proxy_template.sh` (all pass; a negative run without the 1.29 pin fails as expected); renders on 1.35.5 and 1.29.0; grace period 33 fails, preStop 0 with grace 31 renders.
 - **Result:** Chart-only; stacked on S-433 (#516). The image already serves both paths (origin-form only, so they are not a way through the proxy). Kubelet probes reach the pod under the proxy ingress policy the same way the tcpSocket probes did (the node is admitted for probes).
 - **Next:** PR after #516 merges; on sync the proxy Deployment rolls one replica at a time (maxUnavailable 0).
+
+## 2026-12-14 23:46 ACDT — S-430: a provider key rotation reaches the LLM gateway (Claude Code)
+
+- **Objective:** Rotating a provider's API key (`PATCH /registry/ai-providers/{id}`) stored the new key, but every gateway deployment built from that provider kept serving the old one until someone ran "Reconcile gateway models".
+- **Files changed:**
+  - `control-plane/internal/httpapi/provider_gateway_sync.go` (new): after a provider update that sets or clears the key, or changes the base URL or kind, every ACTIVE model of the provider is rewritten with `/model/update` and its key fingerprint re-stamped, then the gateway reloads once. Key-only changes skip models whose fingerprint already matches. Best effort: the provider is saved first, so failures are reported per model (`updated`, `unchanged`, `missing`, `failed`) and never fail the request. A failed base URL or kind rewrite stamps the fingerprint `stale`, which the key fingerprint alone could not show, so the model reconcile repairs it. Audited as `gateway.models.provider_sync`.
+  - `server.go` `updateAIProvider`: keeps a copy of the provider before the update and returns `gateway_models` with the provider.
+  - Web: `formatProviderGatewaySync` in `lib/aimodels.ts`; the provider Edit dialog passes the outcome to the AI Models tab notice ("Provider saved. 2 model(s) now use the new provider settings.", with a warning naming models that still use the old settings or are not set up, pointing to "Reconcile gateway models" under Platform).
+  - Tests: 7 Go tests (rotation re-keys and reconcile finds nothing left, same key is a no-op, base URL change rewrites, rename never touches the gateway, gateway failure reported, missing deployment reported, failed base URL change repaired by reconcile); web unit tests for the formatter and a settings-page test for the notice.
+  - Docs: `llm-gateway.md` §4a (provider update; the reconcile description now covers `rekeyed`), `web-app-ux.md`, `implementation-status.md`.
+- **Commands:** `go vet ./...` and `go test ./... -count=1 -cover` in control-plane (httpapi 79.7%); negative runs with the sync disabled (5 of 6 tests fail; rename passes as it should) and with the `stale` stamp disabled (the repair test fails); `npx tsc --noEmit -p .`; `npx vitest run` (151 files, 2128 tests pass); `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
+- **Result:** A key rotation in Settings takes effect in the gateway on save. No schema or chart change; api and web images only.
+- **Next:** Adversarial review, PR, Sherlock review and deploy; live check: rotate a provider key on the k3s test cluster and see the notice and a working chat.
