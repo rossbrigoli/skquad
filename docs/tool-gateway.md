@@ -1075,6 +1075,23 @@ creates one owner Inbox digest; further drift the same day is recorded
 (report rows) but does **not** re-notify. Day boundary is the CP's
 local-midnight window (see `drift_ingest.go`).
 
+**Chart wiring (S-378):** `terminalService.drift.enabled` (with
+`terminalService.enabled`) needs a drift ingest token; the render fails
+without `terminalService.drift.ingestTokenSecret.name` or
+`terminalService.drift.ingestToken`. One Secret name and key feeds both
+sides: the CronJob sends the token and the api-server checks it
+(`SKQUAD_DRIFT_INGEST_TOKEN`), so they cannot disagree. A secretKeyRef
+cannot cross namespaces, so an inline token is rendered into
+`<release>-terminal-service-drift-token` in both the terminal namespace
+and the release namespace, and a pre-created Secret must exist under the
+same name and key in both. If the release-namespace copy of a
+pre-created Secret is missing, the api-server still starts and the drift
+routes answer 503 `drift_ingest_unconfigured` (the bypass drill's
+`drift-runner-vs-cp` check reports it). Changing the inline token, the
+Secret name or the key rolls the api-server. Before S-378 the api-server
+got the token only through `apiServer.extraEnv`; such an entry still
+wins and the chart then adds none.
+
 #### Revert
 
 No special machinery: `git revert` the playbook PR → merge →

@@ -1060,15 +1060,17 @@ func (m *MemoryStore) DeprecateAIModel(ctx context.Context, id string) error {
 	return nil
 }
 
-// SetAIModelGatewayKeyFingerprint persists the gateway key fingerprint
-// on the model row (S-303). Mirrors the Postgres targeted update.
-func (m *MemoryStore) SetAIModelGatewayKeyFingerprint(_ context.Context, id, fingerprint string) error {
+// SetAIModelGatewayDeployment persists the gateway deployment id and
+// fingerprint on the model row (S-303, S-437). Mirrors the Postgres
+// targeted update.
+func (m *MemoryStore) SetAIModelGatewayDeployment(_ context.Context, id, deploymentID, fingerprint string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	model, ok := m.aiModels[id]
 	if !ok {
 		return ErrNotFound
 	}
+	model.GatewayDeploymentID = deploymentID
 	model.GatewayKeyFingerprint = fingerprint
 	model.UpdatedAt = time.Now().UTC()
 	return nil

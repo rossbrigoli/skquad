@@ -74,7 +74,7 @@ import {
   providerColors,
   type AIModelWithUsage,
 } from "../../lib/modelLandscape";
-import { asThinkingLevel, thinkingLevelLabel, type ThinkingLevel } from "../../lib/thinking";
+import { asThinkingLevel, thinkingLevelLabel } from "../../lib/thinking";
 import { useProviderHealth } from "../../lib/useProviderHealth";
 import type { PromptTemplate } from "../../lib/promptTemplates";
 import { Select } from "../../components/Select";
@@ -635,7 +635,7 @@ function AIModelModal({
     setNewThinkingLevel("");
   }
 
-  function removeThinkingLevel(level: ThinkingLevel) {
+  function removeThinkingLevel(level: string) {
     setValues((v) => {
       const next = v.thinking_levels.filter((l) => l !== level);
       return {

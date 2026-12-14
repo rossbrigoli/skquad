@@ -146,6 +146,11 @@ type AgentSpec struct {
 	// injected as SKQUAD_TASK_SUBAGENT_MAX_TURNS, overriding the platform
 	// default for this agent only.
 	TaskSubagentMaxTurns int `json:"taskSubagentMaxTurns,omitempty"`
+	// ChatMaxToolSteps (S-439) is the per-agent cap on model steps in one
+	// chat reply. 0/unset = inherit the platform default (the operator's
+	// own env SKQUAD_AGENT_CHAT_MAX_TOOL_STEPS, default 8). When >0 it is
+	// injected as SKQUAD_CHAT_MAX_TOOL_STEPS for this agent only.
+	ChatMaxToolSteps int `json:"chatMaxToolSteps,omitempty"`
 	// Resources (GP-0): per-flavor pod resource class resolved by the
 	// control plane from SKQUAD_AGENT_FLAVOR_RESOURCES. Flat quantity
 	// strings; any empty value falls through the S-287 chain
@@ -170,6 +175,18 @@ type AgentSpec struct {
 	// operator removes any it created.
 	Browser *AgentBrowserSpec `json:"browser,omitempty"`
 }
+
+// Agent phases reported in AgentStatus.Phase. The CRD keeps phase a free
+// string, so a new value never needs a schema change.
+const (
+	AgentPhaseReady       = "Ready"
+	AgentPhaseProgressing = "Progressing"
+	// AgentPhaseOrphaned (S-377): no Squad resource matches the agent's
+	// squadId and the squad namespace is gone or being deleted. The
+	// operator creates and deletes nothing for the agent; removing the CR
+	// is left to a person.
+	AgentPhaseOrphaned = "Orphaned"
+)
 
 // AgentBrowserSpec is the per-agent browser request (S-375). Platform
 // config (image, resources, ports) comes from the operator's environment,

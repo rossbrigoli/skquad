@@ -55,12 +55,21 @@ func (r *countingReloader) count() int {
 // gateway and a counting reloader.
 func newGWRegHarness(t *testing.T, gw *recordingGateway) (http.Handler, *storage.MemoryStore, *countingReloader) {
 	t.Helper()
+	return newGWRegHarnessWith(t, gw, nil)
+}
+
+// newGWRegHarnessWith is newGWRegHarness with a config tweak.
+func newGWRegHarnessWith(t *testing.T, gw *recordingGateway, tweak func(*config.Config)) (http.Handler, *storage.MemoryStore, *countingReloader) {
+	t.Helper()
 	server := httptest.NewServer(gw.handler())
 	t.Cleanup(server.Close)
 	cfg := testConfig()
 	cfg.AuthMode = config.AuthOIDC
 	cfg.LiteLLMAdminURL = server.URL
 	cfg.LiteLLMMasterKey = "sk-test-master"
+	if tweak != nil {
+		tweak(cfg)
+	}
 	store := storage.NewMemoryStore()
 	reloader := &countingReloader{}
 	handler := NewWithGatewayReload(cfg, store, headerOIDC{
@@ -372,7 +381,7 @@ func TestReconcileRekeysDriftedDeployment(t *testing.T) {
 	// Simulate a provider-key rotation: the stored fingerprint no longer
 	// matches what the provider key resolves to. Point the stored value at
 	// a stale fingerprint (the deployment is now serving a dead key).
-	require.NoError(t, store.SetAIModelGatewayKeyFingerprint(context.Background(), model.ID, "stale-fingerprint-0000"))
+	require.NoError(t, store.SetAIModelGatewayDeployment(context.Background(), model.ID, model.GatewayDeploymentID, "stale-fingerprint-0000"))
 	before := reloader.count()
 
 	var report gatewayModelReconcileReport
@@ -407,7 +416,7 @@ func TestReconcileRestampsLegacyDeploymentWithoutFingerprint(t *testing.T) {
 	model := createTestAIModel(t, handler, provider.ID, "legacy-model")
 
 	// Clear the stamp to simulate a pre-S-303 row.
-	require.NoError(t, store.SetAIModelGatewayKeyFingerprint(context.Background(), model.ID, ""))
+	require.NoError(t, store.SetAIModelGatewayDeployment(context.Background(), model.ID, model.GatewayDeploymentID, ""))
 	before := reloader.count()
 
 	var report gatewayModelReconcileReport

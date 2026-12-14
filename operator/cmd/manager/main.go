@@ -128,6 +128,21 @@ func managerOptions(cfg config) ctrl.Options {
 	}
 }
 
+// logBrowserConfig reports the S-375 browser config outcome: a bad or
+// missing config disables per-agent create (fail closed) but keeps
+// cleanup and the operator up; an enabled config logs its proxy mode.
+// Extracted from main for cognitive complexity (S3776).
+func logBrowserConfig(cfg controller.BrowserConfig, err error) controller.BrowserConfig {
+	if err != nil {
+		ctrl.Log.Error(err, "per-agent browser pods unavailable", "namespace", cfg.Namespace)
+		return cfg
+	}
+	if cfg.Enabled {
+		ctrl.Log.Info("per-agent browser pods enabled", "namespace", cfg.Namespace, "proxy", cfg.SharedProxyURL)
+	}
+	return cfg
+}
+
 func main() {
 	cfg := &config{}
 	opts := zap.Options{Development: true}
@@ -165,12 +180,8 @@ func main() {
 	}
 	// S-375: per-agent browser pods. A bad or missing config disables
 	// per-agent create (fail closed) but keeps cleanup and the operator up.
-	browserCfg, browserErr := controller.BrowserConfigFromEnv(os.Getenv)
-	if browserErr != nil {
-		ctrl.Log.Error(browserErr, "per-agent browser pods unavailable", "namespace", browserCfg.Namespace)
-	} else if browserCfg.Enabled {
-		ctrl.Log.Info("per-agent browser pods enabled", "namespace", browserCfg.Namespace, "proxy", browserCfg.SharedProxyURL)
-	}
+	// Logging extracted to logBrowserConfig for S3776.
+	browserCfg := logBrowserConfig(controller.BrowserConfigFromEnv(os.Getenv))
 	agentReconciler.Browser = browserCfg
 	agentReconciler.APIReader = mgr.GetAPIReader()
 	agentReconciler.Client = mgr.GetClient()
