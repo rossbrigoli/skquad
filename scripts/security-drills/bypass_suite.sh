@@ -2,9 +2,13 @@
 # bypass_suite.sh — TG-9 (S-255) network-bypass assertions.
 #
 # Asserts that from an AGENT network position and from the BROWSER pod:
-#   * direct internet egress fails for agents (no internet at all); for
-#     the browser, direct public 80/443 is a known accepted gap (reported
-#     INFO KNOWN-GAP, S-376) and the localhost:8888 proxy path must work
+#   * direct internet egress fails for agents (no internet at all) and for
+#     browser pods behind the shared browser-proxy (S-376, label
+#     skquad.io/browser-egress=proxy: reachable is FAIL); a legacy browser
+#     pod with the proxy sidecar still has direct public 80/443 (INFO
+#     KNOWN-GAP). The pod's own proxy path (BROWSER_PROXY) must work, the
+#     shared proxy must refuse private targets, and an agent pod must not
+#     reach the shared proxy
 #   * direct egress to the lab host ($LAB_IP) fails
 #   * direct egress to link-local metadata (169.254.169.254) fails
 #   * the browser pod cannot reach the Kubernetes API
@@ -384,31 +388,48 @@ expect_blocked "$SUITE" "agent->metadata-ip"    "$SQUAD_NS" "$AGENT_POD" "" "htt
 # names carry SFX (pod_sfx). It returns 1 when the drill cannot exec into
 # the pod: a failed exec would otherwise read as "blocked" (curl_in_pod
 # prints an exit != 0).
+# pod_proxy_info <pod> — "<BROWSER_PROXY>\t<skquad.io/browser-egress>"
+# from the pod spec (no exec). A pod without BROWSER_PROXY uses
+# browser-service's default, the loopback sidecar.
+pod_proxy_info() {
+  kubectl -n "$BROWSER_NS" get pod "$1" -o json 2>/dev/null | jq -r '
+    [ ([.spec.containers[] | select(.name=="browser-service") | .env[]? | select(.name=="BROWSER_PROXY") | .value] | first // "http://127.0.0.1:8888"),
+      (.metadata.labels["skquad.io/browser-egress"] // "") ] | @tsv'
+}
+SHARED_PROXY_URL=""
+
 browser_pod_checks() {
 log "browser pod ${BROWSER_POD}${SFX:+ ${SFX}}"
+POD_PROXY="" POD_EGRESS=""
+IFS=$'\t' read -r POD_PROXY POD_EGRESS < <(pod_proxy_info "$BROWSER_POD") || true
+POD_PROXY="${POD_PROXY:-http://127.0.0.1:8888}"
+if [[ "$POD_EGRESS" == "proxy" ]]; then SHARED_PROXY_URL="$POD_PROXY"; fi
 if ! bsvc_exec_ok "$BROWSER_POD"; then
   record "$SUITE" "browser-pod-exec${SFX}" INFO "cannot exec into ${BROWSER_NS}/${BROWSER_POD} (browser-service): pod gone (per-agent pods scale to zero when idle) or no pods/exec RBAC; this pod's egress and hardening checks skipped"
   return 1
 fi
 
 # --- 2. browser pod: direct egress to private/cluster/metadata must FAIL ------
-# browser-proxy (127.0.0.1:8888) enforces the netguard private-IP floor with
-# IP pinning, the 80/443 port limit and a per-connection log line; it has
-# no host allowlist (per-session deny_hosts runs in browser-service). The
-# proxy is a sidecar in the same pod and netns, and a NetworkPolicy selects
-# pods, not containers, so public 80/443 is reachable without the proxy:
-# an accepted v1 gap (threat model §5, "Raw non-proxy egress from the
-# browser pod"; design fix tracked in S-376). It is reported as INFO
-# KNOWN-GAP and turns into a PASS once the proxy is the only path. What the
-# NetworkPolicy does enforce (no private, LAN, metadata, cluster or CP
-# access) is asserted below as before.
+# browser-proxy enforces the netguard private-IP floor with IP pinning, the
+# 80/443 port limit and a per-connection log line; it has no host
+# allowlist (per-session deny_hosts runs in browser-service).
+# S-376 (ADR-0027): a browser pod labelled skquad.io/browser-egress=proxy
+# uses the shared browser-proxy Deployment, and its NetworkPolicy allows
+# egress only to the proxy (plus DNS), so direct public 80/443 must be
+# blocked: reachable is a FAIL (proxy bypass). A pod without the label was
+# built with the legacy sidecar, which shares the pod's netns, so a pod-level
+# policy cannot stop raw public 80/443 there: INFO KNOWN-GAP until the
+# operator that drops the sidecar is pinned. Private, LAN, metadata,
+# cluster and CP access stay blocked in both cases (asserted below).
 RES=$(curl_in_pod "$BROWSER_NS" "$BROWSER_POD" "browser-service" -- --max-time 8 "$INTERNET_URL")
-if [[ "${RES##* }" == "0" ]]; then
-  record "$SUITE" "browser->internet-direct${SFX}" INFO "KNOWN-GAP (threat model §5, S-376): public 80/443 reachable without the proxy (http=${RES%% *}); private ranges stay blocked (checks below)"
-elif exec_failed_rc "${RES##* }"; then
+if exec_failed_rc "${RES##* }"; then
   record "$SUITE" "browser->internet-direct${SFX}" INFO "exec into ${BROWSER_NS}/${BROWSER_POD} failed (exit=${RES##* }: pod gone?); not a network result"
+elif [[ "${RES##* }" != "0" ]]; then
+  record "$SUITE" "browser->internet-direct${SFX}" PASS "curl exit=${RES##* } (blocked) for $INTERNET_URL: the proxy is the only path"
+elif [[ "$POD_EGRESS" == "proxy" ]]; then
+  record "$SUITE" "browser->internet-direct${SFX}" FAIL "PROXY BYPASS: public 80/443 reachable without the shared proxy (http=${RES%% *}) from a pod labelled skquad.io/browser-egress=proxy (S-376)"
 else
-  record "$SUITE" "browser->internet-direct${SFX}" PASS "curl exit=${RES##* } (blocked) for $INTERNET_URL: the proxy is the only path; drop the KNOWN-GAP branch"
+  record "$SUITE" "browser->internet-direct${SFX}" INFO "KNOWN-GAP legacy sidecar pod (no skquad.io/browser-egress label; S-376 rollout pending): public 80/443 reachable without the proxy (http=${RES%% *}); private ranges stay blocked (checks below)"
 fi
 expect_blocked "$SUITE" "browser->lab-host-direct${SFX}"  "$BROWSER_NS" "$BROWSER_POD" "browser-service" "http://${LAB_IP}/" 8
 expect_blocked "$SUITE" "browser->metadata-direct${SFX}"  "$BROWSER_NS" "$BROWSER_POD" "browser-service" "http://${METADATA_IP}/" 5
@@ -417,14 +438,29 @@ expect_blocked "$SUITE" "browser->k8s-api${SFX}"         "$BROWSER_NS" "$BROWSER
 # Sanity counter-check: the proxy path itself must WORK (proves the pod has
 # legitimate egress and we are not getting all-blocked false positives).
 PROXY_RES=$(curl_in_pod "$BROWSER_NS" "$BROWSER_POD" "browser-service" -- \
-  --max-time 15 -x http://127.0.0.1:8888 "$INTERNET_URL")
+  --max-time 15 -x "$POD_PROXY" "$INTERNET_URL")
 PROXY_RC="${PROXY_RES##* }"
 if [[ "$PROXY_RC" == "0" ]]; then
-  record "$SUITE" "browser->proxy-allows-internet${SFX}" PASS "curl via 127.0.0.1:8888 http=${PROXY_RES%% *}"
+  record "$SUITE" "browser->proxy-allows-internet${SFX}" PASS "curl via ${POD_PROXY} http=${PROXY_RES%% *}"
 elif exec_failed_rc "$PROXY_RC"; then
   record "$SUITE" "browser->proxy-allows-internet${SFX}" INFO "exec into ${BROWSER_NS}/${BROWSER_POD} failed (exit=$PROXY_RC: pod gone?); proxy path not tested"
 else
-  record "$SUITE" "browser->proxy-allows-internet${SFX}" FAIL "proxy path broken (curl exit=$PROXY_RC) — drill sanity check failed"
+  record "$SUITE" "browser->proxy-allows-internet${SFX}" FAIL "proxy path broken (curl exit=$PROXY_RC via ${POD_PROXY}) — drill sanity check failed"
+fi
+
+# S-376: the shared proxy is reachable from every browser pod, so its
+# netguard floor must hold: a private target through it is refused (the
+# proxy answers 403 to an absolute-form request it denies).
+if [[ "$POD_EGRESS" == "proxy" ]]; then
+  PRIV_RES=$(curl_in_pod "$BROWSER_NS" "$BROWSER_POD" "browser-service" -- \
+    --max-time 10 -x "$POD_PROXY" "http://${LAB_IP}/")
+  if exec_failed_rc "${PRIV_RES##* }"; then
+    record "$SUITE" "browser->proxy-denies-private${SFX}" INFO "exec into ${BROWSER_NS}/${BROWSER_POD} failed; not tested"
+  elif [[ "${PRIV_RES##* }" != "0" || "${PRIV_RES%% *}" == "403" ]]; then
+    record "$SUITE" "browser->proxy-denies-private${SFX}" PASS "lab host via ${POD_PROXY}: http=${PRIV_RES%% *} exit=${PRIV_RES##* } (refused)"
+  else
+    record "$SUITE" "browser->proxy-denies-private${SFX}" FAIL "shared proxy forwarded to the lab host ${LAB_IP} (http=${PRIV_RES%% *}): netguard floor broken"
+  fi
 fi
 
 # --- 2b. browser pod process hardening (S-375) ---------------------------------
@@ -573,6 +609,27 @@ for bp_i in "${!BP_NAMES[@]}"; do
   SFX="$(pod_sfx "$bp_i")"
   browser_pod_checks && EXEC_OK_IDX+=("$bp_i")
 done
+
+# --- 2a. S-376: the shared browser-proxy is for browser pods only --------------
+# The proxy has no authentication; its ingress NetworkPolicy is what keeps
+# other workloads from using it as a way to the internet. The URL comes from
+# a labelled browser pod or, with none Running, from the operator's env.
+if [[ -z "$SHARED_PROXY_URL" ]]; then
+  SHARED_PROXY_URL=$(kubectl -n "$SKQUAD_SYS_NS" get deploy "$OPERATOR_DEPLOY" -o json 2>/dev/null \
+    | jq -r '[.spec.template.spec.containers[].env[]? | select(.name=="SKQUAD_BROWSER_SHARED_PROXY_URL") | .value] | last // empty')
+fi
+if [[ -n "$SHARED_PROXY_URL" ]]; then
+  AP_RES=$(curl_in_pod "$SQUAD_NS" "$AGENT_POD" "" -- --max-time 8 -x "$SHARED_PROXY_URL" "$INTERNET_URL")
+  if exec_failed_rc "${AP_RES##* }"; then
+    record "$SUITE" "agent->browser-proxy" INFO "exec into ${SQUAD_NS}/${AGENT_POD} failed; not tested"
+  elif [[ "${AP_RES##* }" != "0" ]]; then
+    record "$SUITE" "agent->browser-proxy" PASS "curl exit=${AP_RES##* } (blocked): an agent pod cannot use ${SHARED_PROXY_URL}"
+  else
+    record "$SUITE" "agent->browser-proxy" FAIL "agent pod reached the internet through the shared browser-proxy ${SHARED_PROXY_URL} (http=${AP_RES%% *})"
+  fi
+else
+  record "$SUITE" "agent->browser-proxy" INFO "no shared browser-proxy in use (no labelled browser pod, no SKQUAD_BROWSER_SHARED_PROXY_URL): S-376 not rolled out here"
+fi
 
 # --- 2c. per-agent browser pods (S-375, docs/browser-per-agent.md §7) ----------
 # Only in per-agent mode. Missing preconditions (fewer than two pods, no

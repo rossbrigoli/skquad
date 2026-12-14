@@ -32,6 +32,33 @@ preemptionPolicy: Never
 description: "Per-agent browser pods (S-375): rank below agent and control-plane pods, never preempt."
 ---
 {{- end }}
+{{- if include "skquad.browserSharedProxy" . }}
+{{- /*
+S-376: the shared browser-proxy replicas live in this namespace too. The
+quota is scoped to the per-agent PriorityClass so it counts browser pods
+only. Quota scopes cannot change in place, hence the new name; the old
+quota is pruned.
+*/ -}}
+{{- $pc := required "browserService.proxy.enabled with perAgent.enabled requires browserService.perAgent.priorityClass.name: the browser pod quota is scoped to it" $pa.priorityClass.name }}
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: skquad-browser-per-agent-pods
+  namespace: {{ .Values.browserService.namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: browser-service
+spec:
+  hard:
+    pods: {{ $pa.maxPods | quote }}
+    limits.memory: {{ $pa.memoryQuota | quote }}
+  scopeSelector:
+    matchExpressions:
+      - scopeName: PriorityClass
+        operator: In
+        values:
+          - {{ $pc }}
+{{- else }}
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -44,4 +71,5 @@ spec:
   hard:
     pods: {{ $pa.maxPods | quote }}
     limits.memory: {{ $pa.memoryQuota | quote }}
+{{- end }}
 {{- end }}

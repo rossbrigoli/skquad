@@ -249,6 +249,23 @@ S-375: "true" when per-agent browser pods are on (docs/browser-per-agent.md
 {{- if and .Values.browserService.enabled .Values.browserService.perAgent.enabled -}}true{{- end -}}
 {{- end -}}
 
+{{- /*
+S-376: "true" when the shared browser-proxy Deployment replaces the
+per-pod sidecar (ADR-0027).
+*/ -}}
+{{- define "skquad.browserSharedProxy" -}}
+{{- if and .Values.browserService.enabled .Values.browserService.proxy.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{- define "skquad.browserProxyName" -}}
+{{- printf "%s-browser-proxy" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- /* Chromium's proxy URL with the shared browser-proxy. */ -}}
+{{- define "skquad.browserProxyURL" -}}
+{{- printf "http://%s.%s.svc.cluster.local:%v" (include "skquad.browserProxyName" .) .Values.browserService.namespace .Values.browserService.proxyPort -}}
+{{- end -}}
+
 {{- define "skquad.browserTokenKeySecretName" -}}
 {{- required "browserService.perAgent.enabled requires browserService.perAgent.tokenKeySecret.name: a pre-created Secret in the release namespace holding K (at least 32 bytes, e.g. `openssl rand -hex 32`)" .Values.browserService.perAgent.tokenKeySecret.name -}}
 {{- end -}}

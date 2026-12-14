@@ -51,7 +51,7 @@ flowchart TB
     end
 
     subgraph Q["Quarantine namespaces (optional)"]
-        BRS["skquad-browser:<br/>browser-service or per-agent<br/>browser pods + egress proxy"]
+        BRS["skquad-browser:<br/>browser-service or per-agent<br/>browser pods → shared egress proxy"]
         TS["skquad-terminal:<br/>terminal-service + step-ca"]
     end
 

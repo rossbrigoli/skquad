@@ -39,6 +39,7 @@ added.
 | [0022](0022-per-agent-browser-pods.md) | Per-Agent Browser Pods | Accepted, implemented behind `browserService.perAgent.enabled` (default `false`) |
 | [0023](0023-per-agent-builtin-tool-grants.md) | Per-Agent Built-in Tool Grants | Accepted, phase 1 implemented (#446, #449, #448); phase 2 open |
 | [0026](0026-platform-health-surface.md) | Platform Health Surface on the Dashboard | Accepted, implemented (S-431). 0024 and 0025 are taken on open branches |
+| [0027](0027-shared-browser-proxy.md) | One Shared Browser Egress Proxy | Accepted (S-376); behind `browserService.proxy.enabled` |
 
 ### Referencing a duplicated number
 
