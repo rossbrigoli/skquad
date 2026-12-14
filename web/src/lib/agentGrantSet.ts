@@ -129,12 +129,21 @@ function retryable(err: unknown): boolean {
   return err instanceof ApiError ? err.status === 412 : true;
 }
 
+// byCodeUnit orders strings by UTF-16 code unit, as a bare .sort() does.
+// Not localeCompare: that can call two different strings equal (for
+// example a precomposed and a decomposed accent), and sameEntries needs
+// equal keys to sort next to each other.
+function byCodeUnit(x: string, y: string): number {
+  if (x < y) return -1;
+  return x > y ? 1 : 0;
+}
+
 // sameEntries compares two PUT bodies as sets.
-function sameEntries(a: readonly GrantEntry[], b: readonly GrantEntry[]): boolean {
+export function sameEntries(a: readonly GrantEntry[], b: readonly GrantEntry[]): boolean {
   const key = (e: GrantEntry) =>
     JSON.stringify([canonicalGrantType(e.resource_type), e.resource_id, e.constraints ?? null]);
-  const ka = a.map(key).sort();
-  const kb = b.map(key).sort();
+  const ka = a.map(key).sort(byCodeUnit);
+  const kb = b.map(key).sort(byCodeUnit);
   return ka.length === kb.length && ka.every((k, i) => k === kb[i]);
 }
 

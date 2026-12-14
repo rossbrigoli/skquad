@@ -37,6 +37,7 @@ import {
   grantEntry,
   readCurrentGrants,
   revokeAgentGrant,
+  sameEntries,
   sameGrant,
   withAddedGrant,
   withEditedGrant,
@@ -257,5 +258,31 @@ describe("updateGrantSet (S-385)", () => {
       updateGrantSet("ag1", "tok", (c) => withAddedGrant(c, { resource_type: "skill", resource_id: "x" })),
     ).rejects.toBeInstanceOf(GrantAlreadyHeldError);
     expect(env.puts).toEqual([]);
+  });
+});
+
+describe("sameEntries", () => {
+  const e = (resource_id: string, constraints?: Record<string, unknown>) =>
+    grantEntry(perm({ resource_id, constraints }));
+  const accent = String.fromCodePoint(0x301); // combining acute accent
+
+  it("compares as sets: order does not matter, api = rest", () => {
+    expect(sameEntries([e("b"), e("a")], [e("a"), e("b")])).toBe(true);
+    const api = grantEntry(perm({ resource_type: "api", resource_id: "r" }));
+    const rest = grantEntry(perm({ resource_type: "rest", resource_id: "r" }));
+    expect(sameEntries([api], [rest])).toBe(true);
+  });
+
+  it("is false when a member, its constraints or the count differ", () => {
+    expect(sameEntries([e("a"), e("b")], [e("a"), e("c")])).toBe(false);
+    expect(sameEntries([e("a", { x: 1 })], [e("a", { x: 2 })])).toBe(false);
+    expect(sameEntries([e("a"), e("a")], [e("a")])).toBe(false);
+  });
+
+  it("keeps precomposed and decomposed accents apart, whatever their order", () => {
+    const pre = e("caf" + String.fromCodePoint(0xe9)); // precomposed é
+    const dec = e("cafe" + accent);
+    expect(sameEntries([pre, dec, e("z")], [e("z"), dec, pre])).toBe(true);
+    expect(sameEntries([pre, pre], [pre, dec])).toBe(false);
   });
 });
