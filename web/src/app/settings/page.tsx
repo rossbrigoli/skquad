@@ -59,9 +59,8 @@ import {
   type TestResult,
 } from "../../lib/providerTest";
 import { OrganizationPromptTab } from "../../components/PromptSettingsTab";
-import { DeadLettersPanel } from "../../components/DeadLettersPanel";
-import { GrantRequestsPanel } from "../../components/GrantRequestsPanel";
-import { StandingGrantsPanel } from "../../components/StandingGrantsPanel";
+import { DiagnosticsPanel } from "../../components/DiagnosticsPanel";
+import { PermissionsPanel } from "../../components/PermissionsPanel";
 import { PlatformSettingsTab } from "../../components/PlatformSettingsTab";
 import { NotificationPreferencesPanel } from "../../components/NotificationPreferencesPanel";
 import { DeleteResourceButton } from "../../components/DeleteResourceButton";
@@ -100,6 +99,15 @@ function TestStatus({ state, result }: { readonly state: TestState; readonly res
 // admins never get the standalone providers tab (it is merged into
 // "ai-models"), non-admins never get the admin-only tabs. Extracted from
 // SettingsPage for cognitive complexity (S-126 / S3776).
+const ADMIN_ONLY_TABS: ReadonlySet<Tab> = new Set<Tab>([
+  "ai-models",
+  "users",
+  "organization",
+  "templates",
+  "diagnostics",
+  "platform",
+]);
+
 function resolveSettingsTab(tab: Tab, isAdmin: boolean): Tab {
   if (isAdmin) {
     return tab === "providers" ? "ai-models" : tab;
@@ -108,7 +116,7 @@ function resolveSettingsTab(tab: Tab, isAdmin: boolean): Tab {
   // (mirrors requirePlatformAdmin on PUT /settings/prompt).
   // S-204: the standalone built-in-tools tab is gone — built-in tools
   // are managed on the unified Resources > Tools panel.
-  return tab === "ai-models" || tab === "access" || tab === "prompt" || tab === "templates" || tab === "dead-letters" || tab === "platform" ? "providers" : tab;
+  return ADMIN_ONLY_TABS.has(tab) ? "providers" : tab;
 }
 
 function errorMessage(err: unknown, fallback: string): string {
@@ -830,7 +838,7 @@ function AIModelModal({
 // Role changes are app-managed (PATCH /users/{id}/role): the last
 // platform admin cannot be demoted (409 last_admin) and every change is
 // audited server-side.
-function AccessTab() {
+function UsersTab() {
   const { user: me } = useAuth();
   const users = useApi<AdminUser[]>("/users", 60000);
   const [selected, setSelected] = useState<AdminUser | null>(null);
@@ -839,7 +847,7 @@ function AccessTab() {
   return (
     <section>
       <div className="section-head">
-        <h2>Users &amp; access</h2>
+        <h2>Users</h2>
       </div>
       {users.error ? (
         <div className="notice error">
@@ -1241,20 +1249,18 @@ function renderTabContent(activeTab: Tab, isAdmin: boolean) {
     switch (activeTab) {
       case "ai-models":
         return <ModelHierarchyTab />;
-      case "access":
-        return <AccessTab />;
-      case "prompt":
+      case "users":
+        return <UsersTab />;
+      case "organization":
         return <OrganizationPromptTab />;
       case "templates":
         return <PromptTemplatesTab />;
-      case "dead-letters":
-        return <DeadLettersPanel />;
+      case "diagnostics":
+        return <DiagnosticsPanel />;
       case "platform":
         return <PlatformSettingsTab />;
-      case "grant-requests":
-        return <GrantRequestsPanel isAdmin={isAdmin} />;
-      case "standing-grants":
-        return <StandingGrantsPanel />;
+      case "permissions":
+        return <PermissionsPanel isAdmin />;
       case "notifications":
         return <NotificationPreferencesPanel />;
       default:
@@ -1268,11 +1274,8 @@ function renderTabContent(activeTab: Tab, isAdmin: boolean) {
     return <NotificationPreferencesPanel />;
   }
   // TG-8 slice D: owner-facing approval surfaces (server scopes by caller).
-  if (activeTab === "grant-requests") {
-    return <GrantRequestsPanel isAdmin={false} />;
-  }
-  if (activeTab === "standing-grants") {
-    return <StandingGrantsPanel />;
+  if (activeTab === "permissions") {
+    return <PermissionsPanel isAdmin={false} />;
   }
   return null;
 }

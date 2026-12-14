@@ -67,6 +67,8 @@ from .context_compaction import (
     ContextCompactor,
     context_token_limit,
 )
+from . import tool_events
+from .tool_events import ToolEventScope
 
 
 def model_context_window_cached(
@@ -1474,6 +1476,57 @@ class ControlPlaneClient:
             return None
         return json.loads(payload.decode("utf-8"))
 
+    def post_tool_events(self, path: str, body: bytes, timeout: float) -> tuple[int, Mapping[str, str], bytes]:
+        """ADR-0024: one tool-events batch (``path`` from tool_events)."""
+        return self._raw("POST", path, body, timeout)
+
+    def _raw(
+        self, method: str, path: str, body: bytes | None, timeout: float
+    ) -> tuple[int, Mapping[str, str], bytes]:
+        """Raw request returning ``(status, headers, body)`` for any HTTP
+        answer (error statuses included), with a socket timeout.
+
+        Unlike ``_json`` it never raises for a status; timeouts and
+        network errors raise (``OSError``/``URLError``/``TimeoutError``).
+        An error body that cannot be read in full raises too: callers
+        tell answers apart by their body, so a cut-short JSON 404 must not
+        pass for an older control plane's plain-text one."""
+        headers = {
+            "Authorization": f"Bearer {self.credential}",
+            "X-Skquad-Agent-ID": self.agent_id,
+            "X-Skquad-Worker-ID": self.worker_id,
+            "Accept": "application/json",
+        }
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        req = request.Request(self.base_url + path, data=body, headers=headers, method=method)
+        try:
+            with self._open_with_timeout(req, timeout) as response:
+                status = int(getattr(response, "status", 200) or 200)
+                return status, dict(getattr(response, "headers", None) or {}), response.read()
+        except error.HTTPError as exc:
+            # A failed or truncated read raises (IncompleteRead, timeout):
+            # the caller then treats it as a network error.
+            payload = exc.read() or b""
+            return int(exc.code), dict(exc.headers or {}), payload
+
+    def _open_with_timeout(self, req: request.Request, timeout: float):
+        """Call the opener with ``timeout`` when it accepts one (urlopen
+        does; test openers usually take only the request)."""
+        accepts = getattr(self, "_opener_accepts_timeout", None)
+        if accepts is None:
+            try:
+                params = inspect.signature(self._opener).parameters
+                accepts = "timeout" in params or any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+                )
+            except (TypeError, ValueError):
+                accepts = False
+            self._opener_accepts_timeout = accepts
+        if accepts:
+            return self._opener(req, timeout=timeout)
+        return self._opener(req)
+
     def _bytes(self, method: str, path: str) -> bytes:
         """Raw-bytes GET/POST against the control plane (S-200 uploads).
 
@@ -2877,6 +2930,7 @@ class LiteLLMTaskHandler:
         model: str,
         virtual_key: str,
         resources=None,
+        events: ToolEventScope | None = None,
     ) -> TaskResult:
         """S-293: run the task in a nested subagent, then review.
 
@@ -2912,6 +2966,7 @@ class LiteLLMTaskHandler:
                 ),
                 origin=f"task:{task.id}",
                 progress=self._publish_subagent_thread_snapshot,
+                events=events.with_origin(tool_events.ORIGIN_TASK_SUBAGENT) if events is not None else None,
             )
             # Re-read the workspace AFTER the subagent worked — that is
             # the state its claimed SHA has to match (I4).
@@ -2972,6 +3027,8 @@ class LiteLLMTaskHandler:
         config: BootstrapConfig,
         plugins: object,
         messages: list[dict[str, object]],
+        *,
+        events: ToolEventScope | None = None,
     ) -> ToolRoundOutcome:
         """S-183: working narration goes to the task thread BEFORE the
         tool round runs, so a long/slow tool no longer leaves the
@@ -2983,9 +3040,14 @@ class LiteLLMTaskHandler:
         """
         if content.strip() and self.thread_sink is not None:
             self.thread_sink(trim_text(content, TASK_THREAD_TURN_MAX_CHARS))
+        if events is not None:
+            return self._run_tool_calls(tool_calls, config, plugins, messages, events=events)
         return self._run_tool_calls(tool_calls, config, plugins, messages)
 
     def handle_task(self, task: RuntimeTask, config: BootstrapConfig) -> TaskResult:
+        # ADR-0024: captured once at entry and passed explicitly, so a
+        # timed-out handler thread stays on its own (closed) recorder.
+        events = tool_events.scope_for(task.execution_id)
         virtual_key, model = self._task_prerequisites(config)
 
         resources, memories = self._task_resources_and_memories(task, config)
@@ -3056,6 +3118,7 @@ class LiteLLMTaskHandler:
                 model=model,
                 virtual_key=virtual_key,
                 resources=resources,
+                events=events,
             )
         # S-263/S-161/S-183: the step loop lives in _task_loop.
         return self._task_loop(
@@ -3067,6 +3130,7 @@ class LiteLLMTaskHandler:
             config=config,
             virtual_key=virtual_key,
             task=task,
+            events=events,
         )
 
     def _task_loop(
@@ -3080,6 +3144,7 @@ class LiteLLMTaskHandler:
         config: BootstrapConfig,
         virtual_key: str,
         task: RuntimeTask,
+        events: ToolEventScope | None = None,
     ) -> TaskResult:
         last_content = ""
         last_model_used = model
@@ -3122,7 +3187,12 @@ class LiteLLMTaskHandler:
             messages.append(assistant_message(content, tool_calls))
             if not tool_calls:
                 return self._task_final_result(content, last_content, last_model_used, config)
-            round_outcome = self._run_task_tool_round(content, tool_calls, config, plugins, messages)
+            if events is not None:
+                round_outcome = self._run_task_tool_round(
+                    content, tool_calls, config, plugins, messages, events=events
+                )
+            else:
+                round_outcome = self._run_task_tool_round(content, tool_calls, config, plugins, messages)
             # S-263: a failed tool call no longer aborts the run — the
             # error is fed back to the model (see _run_tool_calls) and the
             # AGENT decides the outcome per the platform prompt. But a
@@ -3262,6 +3332,8 @@ class LiteLLMTaskHandler:
         config: BootstrapConfig,
         plugins: list[RuntimePlugin],
         messages: list[dict[str, object]],
+        *,
+        events: ToolEventScope | None = None,
     ) -> ToolRoundOutcome:
         """S-263: execute one round of tool calls and feed EVERY result —
         success or failure — back to the model as the tool message for
@@ -3280,7 +3352,12 @@ class LiteLLMTaskHandler:
         ok_count = 0
         errors: list[tuple[str, str]] = []
         for call in tool_calls:
-            result = self.invoke_tool(call, config, plugins)
+            # ADR-0024: the scope is passed only when there is one, so
+            # handlers that override invoke_tool keep working.
+            if events is not None:
+                result = self.invoke_tool(call, config, plugins, events=events)
+            else:
+                result = self.invoke_tool(call, config, plugins)
             if result.ok:
                 ok_count += 1
                 content = wrap_untrusted(result.content, "tool_result", tool=call.name)
@@ -3352,9 +3429,11 @@ class LiteLLMTaskHandler:
         call: ToolCall,
         config: BootstrapConfig,
         plugins: list[RuntimePlugin] | None = None,
+        *,
+        events: ToolEventScope | None = None,
     ) -> ToolResult:
         candidates = self.plugins if plugins is None else plugins
-        return invoke_plugin_tool(call, config, candidates)
+        return invoke_plugin_tool(call, config, candidates, events=events)
 
     def _resume_note(self, config: BootstrapConfig, task: RuntimeTask) -> str:
         """S-137: prepend the crash-resume note (rendered by the runtime at
@@ -3373,31 +3452,58 @@ def invoke_plugin_tool(
     call: ToolCall,
     config: BootstrapConfig | None,
     plugins: list[RuntimePlugin],
+    *,
+    events: ToolEventScope | None = None,
 ) -> ToolResult:
     """Invoke a tool call against the plugin list (shared by the task handler
-    and, since S-122, the chat handler)."""
+    and, since S-122, the chat handler).
+
+    ADR-0024: ``events`` is the task execution's tool-event scope (None
+    on chat and embedded paths). ``begin`` never raises; a refused token
+    (the execution ended, or a fail-closed exec/process start the control
+    plane did not store) returns a failed result without running the
+    tool. Recorder errors never change the result."""
     plugin = next(
         (item for item in plugins if wire_tool_name(item.name) == wire_tool_name(call.name)),
         None,
     )
+    token = events.begin(call, plugin) if events is not None else None
+    if token is not None and token.refused:
+        refused = ToolResult(content=token.refusal, ok=False)
+        events.end(token, refused)  # type: ignore[union-attr]
+        return refused
     if plugin is None:
-        return ToolResult(content=f"tool {call.name!r} is not available", ok=False)
+        unknown = ToolResult(content=f"tool {call.name!r} is not available", ok=False)
+        if token is not None:
+            events.end(token, unknown, error_class=tool_events.ERROR_UNKNOWN_TOOL)  # type: ignore[union-attr]
+        return unknown
+    result: ToolResult | None = None
+    error_class: str | None = None
     try:
         plugin_call = (
             call
             if call.name == plugin.name
             else ToolCall(id=call.id, name=plugin.name, arguments=call.arguments)
         )
-        result = plugin.invoke(plugin_call, config)
-        if inspect.isawaitable(result):
+        invoke_with_events = getattr(plugin, "invoke_with_events", None) if events is not None else None
+        if callable(invoke_with_events):
+            # spawn_subagent: its children are recorded under this call.
+            raw = invoke_with_events(plugin_call, config, events.child(token))  # type: ignore[union-attr]
+        else:
+            raw = plugin.invoke(plugin_call, config)
+        if inspect.isawaitable(raw):
             import asyncio
 
-            result = asyncio.run(result)
-        if isinstance(result, ToolResult):
-            return result
-        return ToolResult(content=str(result))
+            raw = asyncio.run(raw)
+        result = raw if isinstance(raw, ToolResult) else ToolResult(content=str(raw))
+        return result
     except Exception as exc:
-        return ToolResult(content=f"tool {call.name!r} failed: {exc}", ok=False)
+        error_class = tool_events.ERROR_EXCEPTION
+        result = ToolResult(content=f"tool {call.name!r} failed: {exc}", ok=False)
+        return result
+    finally:
+        if token is not None:
+            events.end(token, result, error_class=error_class)  # type: ignore[union-attr]
 
 
 # --- BT-RUNTIME: builtin-tools wiring (ADR-0012) ---------------------------
@@ -3916,6 +4022,9 @@ def _finalize_task_result(
         # row, not the thread, not the inbox. Surface the emptiness
         # explicitly instead of silently completing with nothing.
         summary = f"Agent finished this task with status {result.status}; no summary text was produced."
+    # ADR-0024: the close goes out before complete/block (which proceed
+    # either way); the self-approval retry below does not close again.
+    tool_events.close(task.execution_id, "blocked" if result.status == "blocked" else "complete")
     if result.status == "blocked":
         return control_plane.block_task(task, summary=summary)
     if workspace is not None:
@@ -3978,6 +4087,7 @@ def _block_disk_full(
         "workspace filesystem full; blocking task",
         extra={"task_id": task.id, "base": str(base), "free_bytes": free},
     )
+    tool_events.close(task.execution_id, "disk_full")
     final_task = control_plane.block_task(task, summary=summary)
     control_plane.heartbeat("idle")
     if state is not None:
@@ -3993,7 +4103,11 @@ def _fail_wake(
     *,
     timed_out: bool = False,
 ) -> RuntimeTask:
-    """Block the task, idle the heartbeat, record the failure."""
+    """Block the task, idle the heartbeat, record the failure.
+
+    ADR-0024: closes the execution's tool events first; on a timeout the
+    orphaned handler thread's later tool calls are then refused."""
+    tool_events.close(task.execution_id, "timeout" if timed_out else "error")
     final_task = control_plane.block_task(task, summary=summary)
     control_plane.heartbeat("idle")
     if state is not None:
@@ -4116,6 +4230,25 @@ def run_task_once(
     if task is None:
         control_plane.heartbeat("idle")
         return None
+    # ADR-0024: open the execution's tool-event trail (synchronous flush
+    # of at most 2 s, fail-open). Every exit below closes it: the terminal
+    # helpers with their reason, anything else with "error".
+    tool_events.open_recorder(task, control_plane)
+    try:
+        return _run_claimed_task(config, handler, control_plane, task, state)
+    finally:
+        tool_events.close(task.execution_id, "error")
+        tool_events.release(task.execution_id)
+
+
+def _run_claimed_task(
+    config: BootstrapConfig,
+    handler: TaskHandler,
+    control_plane: ControlPlaneClient,
+    task: RuntimeTask,
+    state: RuntimeState | None,
+) -> RuntimeTask:
+    """Everything ``run_task_once`` does after the claim."""
     if state is not None:
         state.task_claimed(task)
     LOGGER.info("agent task claimed", extra={"task_id": task.id, "squad_id": task.squad_id})

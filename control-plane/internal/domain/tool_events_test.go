@@ -108,12 +108,19 @@ func TestClassifyToolEventsPostCloseActivity(t *testing.T) {
 	if !slices.Contains(v.Reasons, ToolEventsReasonPostCloseActivity) {
 		t.Fatalf("above close: %+v", v)
 	}
-	// A call below the close but received after it.
+	// A start above the close's seq.
+	events = append(honestStream(2), mark(5, ToolEventStart))
+	v = ClassifyToolEvents(true, TaskExecutionCompleted, events)
+	if !slices.Contains(v.Reasons, ToolEventsReasonPostCloseActivity) {
+		t.Fatalf("start above close: %+v", v)
+	}
+	// Below the close but stored after it: the D4a start of a call that
+	// was in flight when a timed-out execution closed. Not a gap.
 	events = honestStream(2)
 	events[1].ReceivedAt = teBase.Add(time.Second)
 	v = ClassifyToolEvents(true, TaskExecutionCompleted, events)
-	if !slices.Equal(v.Reasons, []string{ToolEventsReasonPostCloseActivity}) {
-		t.Fatalf("after close: %+v", v)
+	if v.Status != ToolEventsComplete || len(v.Reasons) != 0 {
+		t.Fatalf("late below close: %+v", v)
 	}
 }
 

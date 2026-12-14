@@ -132,8 +132,8 @@ type ToolEventsVerdict struct {
 //     execution). Never a gap.
 //   - gap when any of: missing_seq (no open, or a seq in 1..min(L, cap)
 //     absent), missing_close (the execution ended without a close),
-//     post_close_activity (a start or call above the close's seq or
-//     received after it), seq_cap (L above the cap, or a start/call stored
+//     post_close_activity (a start or call above the close's seq),
+//     seq_cap (L above the cap, or a start/call stored
 //     above it).
 //   - otherwise complete.
 //
@@ -286,15 +286,21 @@ func missingSeqRanges(kinds map[int]string, upper int) ([]SeqRange, int) {
 	return ranges, missing
 }
 
-// postCloseActivity reports a start or call above the close's seq or
-// received after the close (the runtime ships in order, so an honest
-// stream never does either).
+// postCloseActivity reports a start or call above the close's seq. An
+// honest runtime never sends one: its close names last_seq after every
+// begin, and begin is refused once closed. Arrival time is not used: a
+// D4a synchronous POST that was in flight when a timed-out execution
+// closed can be stored after the close, with a seq below it, by an
+// honest runtime. A late event below the close either duplicates a row
+// the close batch stored (ignored) or fills a hole, which needs the
+// agent credential and the fence (the subverted-pod case ADR-0024 does
+// not claim to catch).
 func postCloseActivity(events []ToolEventMark, closeEv *ToolEventMark) bool {
 	for _, e := range events {
 		if e.Kind != ToolEventCall && e.Kind != ToolEventStart {
 			continue
 		}
-		if e.Seq > closeEv.Seq || e.ReceivedAt.After(closeEv.ReceivedAt) {
+		if e.Seq > closeEv.Seq {
 			return true
 		}
 	}

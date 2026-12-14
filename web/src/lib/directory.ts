@@ -37,6 +37,12 @@ export function monthToDateCost(series: UsageSeries | undefined, mtdStart: strin
   return (series.points ?? []).reduce((acc, p) => (!mtdStart || p.day >= mtdStart ? acc + (p.cost ?? 0) : acc), 0);
 }
 
+// seriesTotalCost (S-426): the cost over a series' whole window, which on
+// the dashboard is the header's date range.
+export function seriesTotalCost(series: UsageSeries | undefined): number {
+  return (series?.points ?? []).reduce((acc, p) => acc + (p.cost ?? 0), 0);
+}
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 // costCaption labels a month-to-date figure with its month, "Dec" (S-416:

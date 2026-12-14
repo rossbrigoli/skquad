@@ -775,10 +775,12 @@ type MeteringStore interface {
 	// explicit billed zero, not missing data. Like SumMeteringDaily
 	// this is a read-time rollup over the retained raw events
 	// (S-203 retention alignment: no separate rollup table).
-	SumMeteringByResource(ctx context.Context, since time.Time, resourceID, resourceType string) ([]domain.ResourceMeteringRow, error)
+	// The window is [since, until); a zero bound is open (S-426 added
+	// until for the Cost management date range).
+	SumMeteringByResource(ctx context.Context, since, until time.Time, resourceID, resourceType string) ([]domain.ResourceMeteringRow, error)
 	// SumMeteringByResourceAgent splits the same per-resource usage by
 	// calling agent (S-400). Ordered by calls, most first.
-	SumMeteringByResourceAgent(ctx context.Context, since time.Time) ([]domain.ResourceAgentUsage, error)
+	SumMeteringByResourceAgent(ctx context.Context, since, until time.Time) ([]domain.ResourceAgentUsage, error)
 }
 
 // WakeLatencyStore persists wake-path latency events (S-87). Record is

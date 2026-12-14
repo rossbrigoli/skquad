@@ -4,6 +4,7 @@ import {
   buildResourceHeatmap,
   heatLevel,
   listResourceMeteringPath,
+  meteringWindowForRange,
   parseResourceAgentRows,
   rankResources,
   resourceTypeName,
@@ -188,5 +189,21 @@ describe("S-400 resource usage by agent", () => {
     expect(resourceTypeName("ssh")).toBe("SSH host");
     expect(resourceTypeName("new_kind")).toBe("New kind");
     expect(resourceTypeName("")).toBe("Resource");
+  });
+});
+
+describe("meteringWindowForRange (S-426)", () => {
+  it("covers the inclusive UTC days with an exclusive end", () => {
+    expect(meteringWindowForRange("2026-12-01", "2026-12-31")).toEqual({
+      since: "2026-12-01T00:00:00Z",
+      until: "2027-01-01T00:00:00Z",
+    });
+    expect(meteringWindowForRange("2026-02-28", "2026-02-28").until).toBe("2026-03-01T00:00:00Z");
+  });
+
+  it("puts until on the list path", () => {
+    expect(listResourceMeteringPath("2026-12-01T00:00:00Z", undefined, true, "2026-12-08T00:00:00Z")).toBe(
+      "/metering/resources?since=2026-12-01T00%3A00%3A00Z&until=2026-12-08T00%3A00%3A00Z&include=agents",
+    );
   });
 });

@@ -208,12 +208,12 @@ describe("DashboardPage metric tiles", () => {
   it("S-416: the header range button defaults to this month and drives the usage query", async () => {
     const user = userEvent.setup();
     render(<DashboardPage />);
-    const button = screen.getByRole("button", { name: /^Cost range: / });
+    const button = screen.getByRole("button", { name: /^Date range: / });
     expect(button).toHaveAttribute("aria-expanded", "false");
     expect(env.usagePaths.at(-1)).toMatch(/^\/dashboard\/usage\?days=30&from=\d{4}-\d{2}-01&to=\d{4}-\d{2}-\d{2}$/);
 
     await user.click(button);
-    const dialog = screen.getByRole("dialog", { name: "Cost range" });
+    const dialog = screen.getByRole("dialog", { name: "Date range" });
     expect(screen.getByRole("button", { name: "This month" })).toHaveAttribute("aria-pressed", "true");
     expect(dialog).toBeInTheDocument();
 
@@ -225,7 +225,7 @@ describe("DashboardPage metric tiles", () => {
     await user.clear(to);
     await user.type(to, "2026-11-15");
     expect(env.usagePaths.at(-1)).toBe("/dashboard/usage?days=30&from=2026-11-01&to=2026-11-15");
-    expect(screen.getByRole("button", { name: "Cost range: 1 – 15 Nov 2026" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Date range: 1 – 15 Nov 2026" })).toBeInTheDocument();
 
     // A reversed range is flagged and not sent.
     await user.clear(from);
@@ -237,12 +237,12 @@ describe("DashboardPage metric tiles", () => {
   it("S-416: a preset closes the popover; Escape closes it too", async () => {
     const user = userEvent.setup();
     render(<DashboardPage />);
-    await user.click(screen.getByRole("button", { name: /^Cost range: / }));
+    await user.click(screen.getByRole("button", { name: /^Date range: / }));
     await user.click(screen.getByRole("button", { name: "Last month" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(env.usagePaths.at(-1)).toMatch(/&from=\d{4}-\d{2}-01&to=/);
 
-    await user.click(screen.getByRole("button", { name: /^Cost range: / }));
+    await user.click(screen.getByRole("button", { name: /^Date range: / }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -256,10 +256,10 @@ describe("DashboardPage chart toggles", () => {
     const series = screen.getByRole("group", { name: "Chart series" });
     expect(series).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Squads" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("last 30 days · 1 squad")).toBeInTheDocument();
+    expect(screen.getByText("1 – 31 Dec · 1 squad")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Agents" }));
     expect(screen.getByRole("button", { name: "Agents" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("last 30 days · 1 agent")).toBeInTheDocument();
+    expect(screen.getByText("1 – 31 Dec · 1 agent")).toBeInTheDocument();
   });
 
   it("S-416: the metric control flips tokens → cost", async () => {
@@ -274,10 +274,21 @@ describe("DashboardPage chart toggles", () => {
     expect(screen.getByRole("button", { name: "Tokens" })).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("S-426: the date range drives the chart note and the agent cards", async () => {
+    const user = userEvent.setup();
+    render(<DashboardPage />);
+    env.usage = { ...usagePayload, range: { from: "2026-11-01", to: "2026-11-30", cost: 1 } };
+    await user.click(screen.getByRole("button", { name: /^Date range: / }));
+    await user.click(screen.getByRole("button", { name: "Last month" }));
+    expect(await screen.findByText("1 – 30 Nov · 1 squad")).toBeInTheDocument();
+    const agentTile = screen.getByRole("link", { name: /coder/ });
+    expect(agentTile.querySelector(".agent-tile-cost")).toHaveTextContent("Nov$1.00");
+  });
+
   it("S-416: an admin's note counts all series", () => {
     env.dashboard = adminDashboard;
     render(<DashboardPage />);
-    expect(screen.getByText("last 30 days · all 1 squad")).toBeInTheDocument();
+    expect(screen.getByText("1 – 31 Dec · all 1 squad")).toBeInTheDocument();
   });
 });
 
@@ -296,12 +307,13 @@ describe("DashboardPage sections", () => {
     expect(block).not.toHaveTextContent("owner");
     expect(block.querySelector(".dashboard-section-head .chip")).toBeNull();
     expect(screen.queryByRole("heading", { name: "Squads" })).not.toBeInTheDocument();
-    // Agents render as the shared cards with the month-to-date cost (S-397:
-    // cents; the fixture has no mtd_start, so every day counts).
+    // Agents render as the shared cards with their cost over the date range
+    // (S-426: the series span the range; cents, S-397), captioned with the
+    // month for a whole month.
     const agentTile = screen.getByRole("link", { name: /coder/ });
     expect(agentTile).toHaveAttribute("href", "/squads/sq1/agents/ag1");
     expect(agentTile).toHaveClass("agent-tile", "agent-tile--running", "agent-tile--dashboard");
-    expect(agentTile.querySelector(".agent-tile-cost")).toHaveTextContent("Cost$1.00");
+    expect(agentTile.querySelector(".agent-tile-cost")).toHaveTextContent("Dec$1.00");
     // S-397: 14-day activity sparkline from the agent's daily tokens.
     expect(agentTile.querySelector(".agent-tile-spark .sr-only")).toHaveTextContent("Active on 2 of the last 14 days");
     // S-242 req 3: model line on the dashboard tile.

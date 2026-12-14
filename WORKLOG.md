@@ -2924,6 +2924,29 @@ D
 - gitResources.ts: dropped a cast TypeScript already narrows.
 - Checks: go vet, gofmt, gocognit (none over 15), gosec high, tool-gateway go test; web tsc and gitResources vitest.
 
+## 2026-12-14 10:40 ACST — S-426 UI feedback round (dashboard range, filters, settings tabs)
+- **Objective:** Ross's 12-point feedback on UI v3.
+- **Files changed:**
+  - control-plane: `/dashboard/usage` builds its axis from `from`/`to` (clipped to today; last `days` days without them), with the month-to-date squad cost computed separately. `/metering/resources` takes `until` (400 `invalid_until`); `SumMeteringByResource*` take a [since, until) window in the memory and postgres stores. `docs/api-design.md` is updated.
+  - web, dashboard: the date range drives Daily usage and the agent-card cost ("Date range" picker; caption is the month or the short range).
+  - web, agents: "Clear filter" replaces Reset.
+  - web, squads: a filter bar with search, All / Active / Idle / Error with counts, and an owner picker (`lib/squadDirectory.ts`).
+  - web, cost management: Resource usage follows the date range (`since` and `until`).
+  - web, audit: the Resource metering tab is gone; the menu item and page are "Audit trail".
+  - web, model landscape: a callback ref, so the chart measures its frame after the empty state and fills the card width.
+  - web, settings tabs: Access → Users, Prompt → Organization, Prompt templates → Templates, Dead letters → Diagnostics, Grant requests + Standing grants → Permissions. Old `?tab=` links redirect.
+  - Diagnostics (new): counters, a cause breakdown with hints that filters the list, name-based filters, bulk Replay/Delete with a summary note. The time filter now sends RFC3339; the old panel sent datetime-local values.
+  - Permissions (new): counters, merged access requests (Approve, Co-sign, Deny with reason, expandable checks), standing grants with expiry and Revoke; Request access and New standing grant are dialogs (`GrantForms.tsx`).
+  - Notifications: rebuilt with SettingsSection cards, switches and the shared save bar.
+  - Copy that pointed to "Settings → Access" now says "Settings → Users".
+  - docs: `web-app-ux.md`, `implementation-status.md`.
+- **Commands:**
+  - control-plane: `go vet ./...` is clean; `go test ./internal/httpapi/ ./internal/storage/` passes.
+  - web: `tsc` is clean; vitest passes 2064 in 147 files.
+  - The names gate is clean.
+  - Local screenshots of every changed page in both themes (local UI against the live API).
+- **Result:** All 12 items are done on `claude/S-426-ui-feedback`.
+- **Next:** PR, Sherlock review and merge, deploy web and api-server, then a live check. Skew is harmless: the new web on the old API shows a 30-day chart, and the old web ignores `until`.
 ## 2026-12-14 10:49 ACDT — S-422 Sonar findings introduced by S-417 (#492)
 
 - #492 merged with 12 go:S3776 in the CP tool-event code. Main's gate failed on new_violations again.
@@ -2949,6 +2972,24 @@ D
   - control-plane go test ./... against pgvector Postgres 16 (all pass, 42 tool-event tests).
   - go vet, gofmt, gosec high.
   - gocognit: nothing in the tool-event code is over 15.
+
+## 2026-12-14 10:53 ACDT — S-417 PR 2: tool-call events, runtime side (Claude Code)
+
+- **ADR-0024 PR 2:** `agent-runtime/skquad_runtime/tool_events.py`.
+  - A per-execution recorder numbers every tool call of a claimed task through one hook in `invoke_plugin_tool`: the task loop, task sub-agent and `spawn_subagent` children. The scope is passed explicitly, never through contextvars. Chat is unchanged.
+  - `open` is sent right after the claim. Every terminal path closes once, reporting in-flight calls as `abandoned`, before block/complete.
+  - Allowlisted fields only: `exec`/`process` audit details come via `ToolResult.details["audit"]`. No command text, output, file contents or arguments are sent.
+  - One flusher per process, in order, one batch in flight, with bounded retry. The control plane's redaction is authoritative.
+- **D4a fail-closed `exec`/`process`:**
+  - The mode is pinned by the first 200 of the execution.
+  - The start is POSTed synchronously, and the tool runs only when its seq is in `stored`/`duplicates`.
+  - Recording off (kill switch, or an older CP before the first acknowledgement) never blocks.
+  - A start still in flight at close is refused.
+- **Classifier fix (CP):** `post_close_activity` is now seq-only. An honest D4a start in flight when a timed-out execution closes can be stored after the close, below its seq. A forged event filling a hole below the close is the subverted-pod case, which is not claimed. ADR-0024 updated.
+- **Review:**
+  - One adversarial round with two lenses: 8 findings, all fixed. The main ones: an orphan's `exec` ran after the close; a 404 after the acknowledgement let `exec` run; a huge URL made a false gap.
+  - Recheck fuzz: 300 concurrency trials with no unrecorded `exec` under fail_closed, and 300 honest-runtime trials with no false gaps.
+- **Tests:** agent-runtime unittest suite 858 OK, coverage 91% (gate 80%). The contract test checks the runtime vocabulary against the CP Go source. control-plane `go test ./...` passes. gosec is clean.
 
 ## 2026-12-14 11:27 ACDT — Images: a superseded CI run no longer shows red (Claude Code)
 

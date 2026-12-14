@@ -1,16 +1,16 @@
 "use client";
 
-// S-331: creation forms for the grants surface. GrantRequestsPanel grew
-// a "Request access" form (POST /grant-requests — the workflow the
-// Inbox/agent side already feeds); StandingGrantsPanel grew a "New
-// standing grant" form (POST /standing-grants — direct pre-
-// authorization, owner/admin only). Both forms are collapsed behind a
-// toggle so the review lists stay the default view.
+// S-331: creation forms for the grants surface: "Request access" (POST
+// /grant-requests — the workflow the Inbox/agent side already feeds) and
+// "New standing grant" (POST /standing-grants — direct pre-authorization,
+// owner/admin only). S-426: both are dialogs opened from the Settings >
+// Permissions header instead of inline toggles.
 //
 // The forms stay generic: resource + agent (+ tool/scope/expiry). No CI
 // or vendor concepts leak in — same posture as the WATCH/wait_for work.
 
 import { useState } from "react";
+import { Modal, ModalForm } from "./Modal";
 import { useAuth } from "../lib/auth";
 import { useGrantPickers, type GrantPickers, type GrantResourceOption } from "../lib/grantPickers";
 import { createGrantRequest, createStandingGrant } from "../lib/grantsApi";
@@ -93,32 +93,25 @@ function AgentSelect({ pickers, value, onChange }: {
   );
 }
 
-function FormToggle({ label, open, onToggle }: {
-  readonly label: string;
-  readonly open: boolean;
-  readonly onToggle: () => void;
+// GrantRequestModal lets a user ask for an agent→resource grant. The
+// backend decides routing: BYO non-high-tier requests auto-approve, and
+// everything else lands in the owner/admin queues. onCreated gets the
+// line to show once the dialog closes.
+export function GrantRequestModal({
+  onClose,
+  onCreated,
+}: {
+  readonly onClose: () => void;
+  readonly onCreated: (note: string) => void;
 }) {
-  return (
-    <button type="button" className="btn btn-sm grant-form-toggle" aria-expanded={open} onClick={onToggle}>
-      {label}
-    </button>
-  );
-}
-
-// GrantRequestForm lets a user ask for an agent→resource grant. The
-// backend decides routing: BYO non-high-tier requests auto-approve
-// (banner says so), everything else lands in the owner/admin queues.
-export function GrantRequestForm({ onCreated }: { readonly onCreated: () => void }) {
   const pickers = useGrantPickers();
   const apiToken = useApiToken();
-  const [open, setOpen] = useState(false);
   const [resourceId, setResourceId] = useState("");
   const [agentId, setAgentId] = useState("");
   const [scope, setScope] = useState("");
   const [expiry, setExpiry] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [done, setDone] = useState("");
 
   const submit = async () => {
     if (busy) return;
@@ -144,69 +137,74 @@ export function GrantRequestForm({ onCreated }: { readonly onCreated: () => void
         ...(scope.trim() ? { requested_scope: parsedScope } : {}),
         ...(isoFromLocal(expiry) ? { expiry: isoFromLocal(expiry) } : {}),
       });
-      setDone(res.auto_approved
-        ? "Auto-approved — the grant is already in effect."
-        : `Request ${res.id ?? ""} submitted — waiting for the owner to review.`.trim());
-      setScope("");
-      setExpiry("");
-      onCreated();
+      onCreated(
+        res.auto_approved
+          ? "Access approved automatically; the grant is already in effect."
+          : "Request sent; it waits for the resource owner's decision.",
+      );
     } catch (err) {
       setError(errMessage(err, "grant request failed"));
-    } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="grant-request-form">
-      <FormToggle label="Request access" open={open} onToggle={() => setOpen((v) => !v)} />
-      {open ? (
-        <div className="grant-create-fields">
-          {pickers.error ? <div className="notice error">{pickers.error}</div> : null}
-          <ResourceSelect pickers={pickers} value={resourceId} onChange={setResourceId} />
-          <AgentSelect pickers={pickers} value={agentId} onChange={setAgentId} />
-          <label className="field">
-            <span>Requested scope (JSON, optional)</span>
-            <textarea
-              value={scope}
-              onChange={(e) => setScope(e.target.value)}
-              placeholder='{"tools_allow":["search"]}'
-              aria-label="Requested scope JSON"
-              rows={3}
-            />
-          </label>
-          <label className="field">
-            <span>Expiry (optional)</span>
-            <input type="datetime-local" value={expiry} onChange={(e) => setExpiry(e.target.value)} aria-label="Expiry" />
-          </label>
-          {error ? <div className="notice error" role="alert">{error}</div> : null}
-          {done ? <output className="notice success">{done}</output> : null}
-          <div className="confirmation-action-row">
-            <button type="button" className="btn btn-primary grant-request-submit" disabled={busy || pickers.loading} onClick={submit}>
-              Submit request
-            </button>
-          </div>
-        </div>
-      ) : null}
-    </div>
+    <Modal title="Request access" onClose={onClose}>
+      <ModalForm
+        busy={busy}
+        error={error}
+        onCancel={onClose}
+        submitLabel="Send request"
+        submitDisabled={pickers.loading}
+        onSubmit={submit}
+      >
+        <p className="modal-intro">
+          Ask for an agent to use a resource. On your own resources the grant applies at once, unless the resource is
+          high-risk or the checks flag something; other requests wait for the owner, and high-risk ones for an admin
+          too.
+        </p>
+        {pickers.error ? <div className="notice error">{pickers.error}</div> : null}
+        <ResourceSelect pickers={pickers} value={resourceId} onChange={setResourceId} />
+        <AgentSelect pickers={pickers} value={agentId} onChange={setAgentId} />
+        <label className="field">
+          <span>Requested scope (JSON, optional)</span>
+          <textarea
+            className="mono"
+            value={scope}
+            onChange={(e) => setScope(e.target.value)}
+            placeholder='{"tools_allow":["search"]}'
+            aria-label="Requested scope JSON"
+            rows={3}
+          />
+        </label>
+        <label className="field">
+          <span>Expires (optional)</span>
+          <input type="datetime-local" value={expiry} onChange={(e) => setExpiry(e.target.value)} aria-label="Expiry" />
+        </label>
+      </ModalForm>
+    </Modal>
   );
 }
 
-// StandingGrantCreateForm pre-authorizes (resource, agent, tool) until
-// an expiry — the same row the confirmation "Approve This and Future"
-// button creates, available up front. Tool suggestions come from the
-// selected resource&apos;s MCP tool snapshot when it has one.
-export function StandingGrantCreateForm({ onCreated }: { readonly onCreated: () => void }) {
+// StandingGrantModal pre-authorizes (resource, agent, tool) until an
+// expiry: the same row the confirmation "Approve This and Future" button
+// creates, available up front. Tool suggestions come from the selected
+// resource's MCP tool snapshot when it has one.
+export function StandingGrantModal({
+  onClose,
+  onCreated,
+}: {
+  readonly onClose: () => void;
+  readonly onCreated: (note: string) => void;
+}) {
   const pickers = useGrantPickers();
   const apiToken = useApiToken();
-  const [open, setOpen] = useState(false);
   const [resourceId, setResourceId] = useState("");
   const [agentId, setAgentId] = useState("");
   const [tool, setTool] = useState("");
   const [expiry, setExpiry] = useState(defaultExpiryLocal);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [done, setDone] = useState("");
 
   const selected = pickers.resources.find((r) => r.id === resourceId);
   const toolNames = selected && selected.tools.length > 0 ? selected.tools : null;
@@ -226,54 +224,53 @@ export function StandingGrantCreateForm({ onCreated }: { readonly onCreated: () 
         tool: tool.trim(),
         ...(isoFromLocal(expiry) ? { expires_at: isoFromLocal(expiry) } : {}),
       });
-      setDone(`Standing grant ${grant.id} active until ${grant.expires_at.slice(0, 10)}.`);
-      setTool("");
-      onCreated();
+      onCreated(`Standing grant active until ${grant.expires_at.slice(0, 10)}.`);
     } catch (err) {
       setError(errMessage(err, "standing grant creation failed"));
-    } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="standing-grant-create-form">
-      <FormToggle label="New standing grant" open={open} onToggle={() => setOpen((v) => !v)} />
-      {open ? (
-        <div className="grant-create-fields">
-          {pickers.error ? <div className="notice error">{pickers.error}</div> : null}
-          <ResourceSelect pickers={pickers} value={resourceId} onChange={setResourceId} />
-          <AgentSelect pickers={pickers} value={agentId} onChange={setAgentId} />
-          <label className="field">
-            <span>Tool</span>
-            <input
-              value={tool}
-              onChange={(e) => setTool(e.target.value)}
-              list="standing-grant-tool-suggestions"
-              placeholder={toolNames ? "pick or type a tool name" : "tool name as the resource exposes it"}
-              aria-label="Tool"
-            />
-            {toolNames ? (
-              <datalist id="standing-grant-tool-suggestions">
-                {toolNames.map((t) => (
-                  <option key={t} value={t} />
-                ))}
-              </datalist>
-            ) : null}
-          </label>
-          <label className="field">
-            <span>Expires</span>
-            <input type="datetime-local" value={expiry} onChange={(e) => setExpiry(e.target.value)} aria-label="Expires" />
-          </label>
-          {error ? <div className="notice error" role="alert">{error}</div> : null}
-          {done ? <output className="notice success">{done}</output> : null}
-          <div className="confirmation-action-row">
-            <button type="button" className="btn btn-primary standing-grant-create-submit" disabled={busy || pickers.loading} onClick={submit}>
-              Create standing grant
-            </button>
-          </div>
-        </div>
-      ) : null}
-    </div>
+    <Modal title="New standing grant" onClose={onClose}>
+      <ModalForm
+        busy={busy}
+        error={error}
+        onCancel={onClose}
+        submitLabel="Create grant"
+        submitDisabled={pickers.loading}
+        onSubmit={submit}
+      >
+        <p className="modal-intro">
+          Let an agent call one tool on a resource without asking each time, until the grant expires. You can revoke it
+          at any moment.
+        </p>
+        {pickers.error ? <div className="notice error">{pickers.error}</div> : null}
+        <ResourceSelect pickers={pickers} value={resourceId} onChange={setResourceId} />
+        <AgentSelect pickers={pickers} value={agentId} onChange={setAgentId} />
+        <label className="field">
+          <span>Tool</span>
+          <input
+            className="mono"
+            value={tool}
+            onChange={(e) => setTool(e.target.value)}
+            list="standing-grant-tool-suggestions"
+            placeholder={toolNames ? "pick or type a tool name" : "tool name as the resource exposes it"}
+            aria-label="Tool"
+          />
+          {toolNames ? (
+            <datalist id="standing-grant-tool-suggestions">
+              {toolNames.map((t) => (
+                <option key={t} value={t} />
+              ))}
+            </datalist>
+          ) : null}
+        </label>
+        <label className="field">
+          <span>Expires</span>
+          <input type="datetime-local" value={expiry} onChange={(e) => setExpiry(e.target.value)} aria-label="Expires" />
+        </label>
+      </ModalForm>
+    </Modal>
   );
 }

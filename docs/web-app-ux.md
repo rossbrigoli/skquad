@@ -5,19 +5,25 @@
 > As of 2026-09-26 the only UI is the v2 app in `web/` — see
 > [`UI-V2-PLAN.md`](UI-V2-PLAN.md) and
 > [`UI-REDESIGN-PROPOSAL.md`](UI-REDESIGN-PROPOSAL.md) for the current IA
-> (Dashboard · Inbox · Squads · Agents · Cost Management · Audit & Metering
+> (Dashboard · Inbox · Squads · Agents · Cost Management · Audit trail
 > (admins) · Settings · About, slim breadcrumb top bar). Since S-397 the menu
 > is flat: Squads opens the squad cards and Agents opens the Agents directory
 > (every visible agent, grouped by squad, with search and status and squad
-> filters). Both use one card grid (348 px columns, as many per row as fit),
+> filters). Since S-426 the Squads page has the same filter bar: a search
+> box (name, mission or owner), an All / Active / Idle / Error toggle with
+> counts (Error if any agent errored, Active if any is running, else Idle)
+> and an owner picker. Both use one card grid (348 px columns, as many per row as fit),
 > and the dashboard, squad Overview and Agents directory share one agent card.
 > Platform-admin surfaces live under **Settings** (AI Models / Resources /
-> Access); see §4.9 for the current shape.
+> Users / Permissions / Organization / Templates / Platform / Diagnostics /
+> Notifications); see §4.9 for the current shape.
 >
 > The dashboard (S-399) opens with four cards: Users (admins only), Squads,
 > Agents (with running and in-error counts) and Cost over a date range
 > (presets: this month, which is the default, last month, last 30 days, year
-> to date, or a custom range; the whole platform for admins). Daily usage
+> to date, or a custom range; the whole platform for admins). Since S-426
+> the same range drives the Daily usage chart (its axis is the range,
+> clipped to today) and the cost on each agent card. Daily usage
 > lists every squad or agent in scope: series with no usage in the window are
 > named under the chart, and past eight series the smallest fold into
 > "Other". Chart colours are the `--series-1..8` tokens, a palette checked for
@@ -28,7 +34,8 @@
 > lists every squad, agent, model or provider beside it, idle ones included.
 > For platform admins, Resource usage is a heatmap of calls per agent (rows)
 > and resource (columns), both with full names and resource types spelled
-> out. A ranked table follows: calls, agents, billing and cost. The Budget
+> out. A ranked table follows: calls, agents, billing and cost. Since S-426
+> both follow the page's date range (`/metering/resources?since=&until=`). The Budget
 > tab has `$` amount fields, a user table with each user's spend against their
 > budget, and one Save for the whole tab: platform limits are written first,
 > then user budgets.
@@ -297,7 +304,10 @@ Git repos, SSH hosts, Knowledge bases, Skills, Project workspaces.
 - Queryable log: filter by actor, squad, action, time range.
 - Shows who did what (user + agent actions).
 
-Current implementation (UI v3, S-402): **Audit & metering** has two tabs.
+Current implementation (UI v3, S-402; S-426): **Audit trail** is one page,
+the audit log. The Resource metering tab was removed in S-426: Cost
+management → Resource usage shows the same calls and cost for the chosen
+date range.
 
 - **Audit log:**
   - **Filter row:** a search box, Squad, Agent and Resource pickers, an All / Allowed / Denied / Pending toggle, and a time preset (Last hour, 24 hours (default), 7 days, 30 days, All time).
@@ -313,7 +323,6 @@ Current implementation (UI v3, S-402): **Audit & metering** has two tabs.
   - **Load older events:** fetches the next page by cursor and appends it.
   - **Data:** filtering and paging run on the control plane (`GET /audit?paged=1`, `GET /squads/{id}/audit?paged=1`). Against an older control plane, the page filters the latest 100 events in the browser and says so.
   - **Scope:** squad owners pick one of their squads first.
-- **Resource metering:** per-resource calls and cost (platform admins), for the selected time range. Deleted resources show a label and a copy-ID action.
 
 ### 4.8 Providers (platform admin)
 - **LLM providers** — register and deprecate the providers squads choose from:
@@ -325,7 +334,7 @@ Current implementation (UI v3, S-402): **Audit & metering** has two tabs.
 Current implementation: platform admins register and deprecate LLM providers
 here (`ProvidersSection`).
 
-### 4.9 Settings → Access (platform admin)
+### 4.9 Settings (platform admin)
 
 Current implementation (v2 app): the admin **Settings** page carries the
 platform-admin surfaces as tabs:
@@ -353,12 +362,35 @@ platform-admin surfaces as tabs:
   - Members see the provider cards read-only, with no probe.
 - **Resources** — the registry (skills, tools, APIs, knowledge bases,
   project workspaces).
-- **Access** — **Users & access**: every user appears after their first
+- **Users** (was Access; old `?tab=access` links still open it) —
+  every user appears after their first
   OIDC sign-in. Per user: **Make admin / Demote** (explicit confirm
   dialog, `(you)` marker, server-side last-admin guard surfaced as a
   readable message; changes audited as `user.role_changed`) and
   **Manage models** (per-user AI model grants; removals in use by running
   agents require an explicit force retry).
+
+- **Permissions** (S-426; replaces the Grant requests and Standing grants
+  tabs, whose old links open it; members see it too) — three counters
+  (waiting for you, active standing grants, expiring within 14 days), then
+  **Access requests**: the owner and admin queues merged, newest first, with
+  Waiting / Decided / All, Approve or Co-sign, Deny with an optional reason,
+  and an expandable row with the checks and the requested scope. Then
+  **Standing grants**: agent, resource and tool, expiry, who granted it and
+  status, with Active / Ended / All and Revoke behind a confirm dialog.
+  "Request access" and "New standing grant" open dialogs.
+- **Organization** (was Prompt) — the platform prompt; more organization
+  settings will land here.
+- **Templates** (was Prompt templates).
+- **Diagnostics** (S-426; was Dead letters) — undelivered messages between
+  agents. Counters (undelivered, last 24 hours, agents affected, top cause),
+  a cause breakdown that filters the list (each cause, such as "Provider
+  rejected the API key", carries a hint), filters by text, squad, agent,
+  message type and age, and a table with names, a plain cause over the raw
+  reason (expandable), tries, and Replay / Delete singly or in bulk. With
+  nothing undelivered it says so.
+- **Notifications** — the per-user bell alerts, grouped as Tasks, Agents and
+  Budgets, one switch per alert, saved through the shared save bar.
 
 Activate/deactivate of users is **not implemented**; role is the only
 per-user control. Platform config (OIDC, idle timeout) is operator-level

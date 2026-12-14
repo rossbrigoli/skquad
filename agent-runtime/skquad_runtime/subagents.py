@@ -164,6 +164,15 @@ class SubagentPlugin:
         ]
 
     def invoke(self, call: object, config: object) -> object:
+        return self._run(call, config, None)
+
+    def invoke_with_events(self, call: object, config: object, events: object) -> object:
+        """ADR-0024: the task path's entry; ``events`` is the scope for
+        this spawn_subagent call's children (origin ``spawn_subagent``,
+        ``parent_seq`` = this call's seq). Chat uses ``invoke``."""
+        return self._run(call, config, events)
+
+    def _run(self, call: object, config: object, events: object) -> object:
         # Late import: runtime.py owns the loop helpers and imports this
         # module lazily; a module-level cycle would break package import.
         from .runtime import (
@@ -229,7 +238,7 @@ class SubagentPlugin:
                 }
             )
             for child_call in calls:
-                child_result = invoke_plugin_tool(child_call, config, self._plugins)
+                child_result = invoke_plugin_tool(child_call, config, self._plugins, events=events)
                 thread.append(
                     {
                         "role": "tool",

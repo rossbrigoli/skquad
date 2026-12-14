@@ -181,9 +181,9 @@ describe("Resources page (admin)", () => {
     expect(screen.getByRole("button", { name: "Resources" })).toHaveAttribute("aria-current", "page");
     await user.click(screen.getByRole("button", { name: "Resources" }));
     expect(env.pushed).toEqual([]);
-    await user.click(screen.getByRole("button", { name: "Access" }));
+    await user.click(screen.getByRole("button", { name: "Users" }));
     await user.click(screen.getByRole("button", { name: "Notifications" }));
-    expect(env.pushed).toEqual(["/settings?tab=access", "/settings?tab=notifications"]);
+    expect(env.pushed).toEqual(["/settings?tab=users", "/settings?tab=notifications"]);
   });
 
   it("adds an MCP server with its own dialog, then refreshes the MCP list", async () => {

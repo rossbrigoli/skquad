@@ -46,6 +46,7 @@ import { buildStackedChart } from "../../lib/usage";
 import {
   buildResourceHeatmap,
   listResourceMeteringPath,
+  meteringWindowForRange,
   parseResourceAgentRows,
   parseResourceMeteringRows,
   rankResources,
@@ -155,7 +156,7 @@ function CostTabContent({
         />
       </section>
 
-      {isAdmin ? <ResourceMeteringSection /> : null}
+      {isAdmin ? <ResourceMeteringSection range={range} /> : null}
     </>
   );
 }
@@ -178,12 +179,21 @@ function billingLabel(row: RankedResource, money: (n: number) => string): string
   return price < 0.01 ? `$${price.toFixed(4)} / call` : `${money(price)} / call`;
 }
 
+// meteringWindow (S-426): the page's date range as a metering window, or
+// the last WINDOW_DAYS days while a custom range is incomplete.
+function meteringWindow(range: DateRange, fallbackSince: string): { since: string; until?: string; label: string } {
+  if (!rangeIsValid(range)) return { since: fallbackSince, label: `the last ${WINDOW_DAYS} days` };
+  return { ...meteringWindowForRange(range.from, range.to), label: formatCostRangeShort(range.from, range.to) };
+}
+
 // ResourceMeteringSection (S-269, S-400, S-416): which agents call which
 // resources, and what that costs. Platform-admin surface. Non-metered
-// resources bill an explicit 0 for every call.
-function ResourceMeteringSection() {
-  const since = useMemo(() => windowStartIso(new Date()), []);
-  const metering = useApi<unknown>(listResourceMeteringPath(since, undefined, true));
+// resources bill an explicit 0 for every call. S-426: it covers the page's
+// date range, like the cards and the chart.
+function ResourceMeteringSection({ range }: { readonly range: DateRange }) {
+  const fallbackSince = useMemo(() => windowStartIso(new Date()), []);
+  const span = meteringWindow(range, fallbackSince);
+  const metering = useApi<unknown>(listResourceMeteringPath(span.since, undefined, true, span.until));
   const rows = parseResourceMeteringRows(metering.data);
   const agentRows = parseResourceAgentRows(metering.data);
   const heat = buildResourceHeatmap(rows, agentRows);
@@ -200,16 +210,16 @@ function ResourceMeteringSection() {
       <div className="costs-section-intro">
         <h2 id="resource-usage-title">Resource usage</h2>
         <p>
-          How many calls each agent made to each resource in the last {WINDOW_DAYS} days. Stronger shades mean more
-          calls; empty cells mean none.
+          How many calls each agent made to each resource, {span.label}. Stronger shades mean more calls; empty cells
+          mean none.
         </p>
       </div>
       {metering.error ? <div className="notice error">{metering.error}</div> : null}
       {rows.length === 0 ? (
-        <EmptyState title="No resource usage" hint={`No registered resource was called in the last ${WINDOW_DAYS} days.`} />
+        <EmptyState title="No resource usage" hint={`No registered resource was called in ${span.label}.`} />
       ) : (
         <>
-          {heat.agents.length > 0 ? <ResourceHeatmap heat={heat} windowLabel={`last ${WINDOW_DAYS} days`} /> : null}
+          {heat.agents.length > 0 ? <ResourceHeatmap heat={heat} windowLabel={span.label} /> : null}
           <div className="table-frame">
             <table className="data-table resource-rank-table">
               <thead>

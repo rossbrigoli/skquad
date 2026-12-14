@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DashboardPayload } from "./dashboard";
 import {
+  seriesTotalCost,
   activityBars,
   agentBucket,
   agentCardFigures,
@@ -181,5 +182,21 @@ describe("agentCardFigures", () => {
     ]);
     expect(agentCardFigures("nobody", usage, index).cost).toBe(0);
     expect(agentCardFigures("a1", null, index).bars.every((b) => b.value === 0)).toBe(true);
+  });
+});
+
+describe("seriesTotalCost (S-426)", () => {
+  it("adds every point's cost, zero without a series", () => {
+    expect(seriesTotalCost(undefined)).toBe(0);
+    expect(
+      seriesTotalCost({
+        id: "a",
+        name: "A",
+        points: [
+          { day: "2026-11-01", input_tokens: 0, output_tokens: 0, tokens: 0, cost: 0.25 },
+          { day: "2026-12-01", input_tokens: 0, output_tokens: 0, tokens: 0, cost: 0.5 },
+        ],
+      }),
+    ).toBe(0.75);
   });
 });

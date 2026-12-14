@@ -1,37 +1,70 @@
 "use client";
 
-// S-199: per-user notification preferences. One checkbox per
-// notification type; everything is ON by default (no stored row).
-// Muting a type stops the control plane from filing those alerts to
-// the bell — deliveries are skipped silently, never errored.
+// S-199: per-user notification preferences. Everything is ON by default
+// (no stored row). Muting a type stops the control plane from filing those
+// alerts to the bell; deliveries are skipped silently, never errored.
+//
+// S-426: drawn like the other settings pages: titled sections (Tasks,
+// Agents, Budgets) of cards with one row per alert, a switch on the right,
+// and the shared save bar pinned to the bottom (Discard / Save).
 
 import { useEffect, useState } from "react";
+import type { NotificationType } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import {
   ALL_NOTIFICATION_TYPES,
   NOTIFICATION_PREF_OPTIONS,
   buildMutedList,
   fetchNotificationPreferences,
-  hasChanges,
   isTypeEnabled,
   saveNotificationPreferences,
   type NotificationPreferences,
 } from "../lib/notificationPrefs";
-import type { NotificationType } from "../lib/api";
+import { SettingsSaveBar, SettingsSection } from "./SettingsLayout";
+import { ToggleSwitch } from "./ToggleSwitch";
 
-function defaultEnabled(): Record<NotificationType, boolean> {
-  const map = {} as Record<NotificationType, boolean>;
-  for (const t of ALL_NOTIFICATION_TYPES) map[t] = true;
+type Enabled = Record<NotificationType, boolean>;
+
+const GROUPS: readonly { id: string; title: string; hint: string; types: readonly NotificationType[] }[] = [
+  {
+    id: "notify-tasks",
+    title: "Tasks",
+    hint: "When work on the board fails, stalls or needs you.",
+    types: ["task_blocked", "task_failed", "task_stuck"],
+  },
+  {
+    id: "notify-agents",
+    title: "Agents",
+    hint: "When an agent stops in the middle of its work.",
+    types: ["agent_died"],
+  },
+  {
+    id: "notify-budgets",
+    title: "Budgets",
+    hint: "When spending nears or reaches a monthly limit.",
+    types: ["budget_warning", "budget_stopped"],
+  },
+];
+
+const OPTION = new Map(NOTIFICATION_PREF_OPTIONS.map((o) => [o.type, o]));
+
+function enabledFrom(prefs: NotificationPreferences | null): Enabled {
+  const map = {} as Enabled;
+  for (const t of ALL_NOTIFICATION_TYPES) map[t] = isTypeEnabled(prefs, t);
   return map;
+}
+
+function changeCount(saved: Enabled, current: Enabled): number {
+  return ALL_NOTIFICATION_TYPES.filter((t) => saved[t] !== current[t]).length;
 }
 
 export function NotificationPreferencesPanel() {
   const { token } = useAuth();
-  const [prefs, setPrefs] = useState<NotificationPreferences | null>(null);
-  const [enabled, setEnabled] = useState<Record<NotificationType, boolean>>(defaultEnabled);
+  const [saved, setSaved] = useState<Enabled>(() => enabledFrom(null));
+  const [enabled, setEnabled] = useState<Enabled>(() => enabledFrom(null));
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [note, setNote] = useState("");
+  const [savedNote, setSavedNote] = useState("");
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -40,17 +73,13 @@ export function NotificationPreferencesPanel() {
     setLoading(true);
     void (async () => {
       try {
-        const loaded = await fetchNotificationPreferences(token);
+        const loaded = enabledFrom(await fetchNotificationPreferences(token));
         if (!cancelled) {
-          setPrefs(loaded);
-          const next = defaultEnabled();
-          for (const t of ALL_NOTIFICATION_TYPES) next[t] = isTypeEnabled(loaded, t);
-          setEnabled(next);
+          setSaved(loaded);
+          setEnabled(loaded);
         }
       } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? `Load failed: ${err.message}` : "Load failed.");
-        }
+        if (!cancelled) setError(err instanceof Error ? `Load failed: ${err.message}` : "Load failed.");
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -60,19 +89,14 @@ export function NotificationPreferencesPanel() {
     };
   }, [token]);
 
-  function toggle(type: NotificationType) {
-    setEnabled((e) => ({ ...e, [type]: !e[type] }));
-    setNote("");
-  }
-
   async function save() {
     setSaving(true);
     setError("");
-    setNote("");
     try {
-      const saved = await saveNotificationPreferences(token, buildMutedList(enabled));
-      setPrefs(saved);
-      setNote("Notification preferences saved.");
+      const next = enabledFrom(await saveNotificationPreferences(token, buildMutedList(enabled)));
+      setSaved(next);
+      setEnabled(next);
+      setSavedNote("Notification settings saved");
     } catch (err) {
       setError(err instanceof Error ? `Save failed: ${err.message}` : "Save failed.");
     } finally {
@@ -80,54 +104,55 @@ export function NotificationPreferencesPanel() {
     }
   }
 
-  const dirty = hasChanges(prefs, enabled);
+  const changes = changeCount(saved, enabled);
+  const onCount = ALL_NOTIFICATION_TYPES.filter((t) => enabled[t]).length;
 
   return (
-    <section>
-      <div className="section-head">
+    <div className="settings-body notify-settings">
+      <header className="notify-head">
         <h2>Notifications</h2>
-      </div>
-      <p className="field-hint" style={{ marginBottom: "var(--space-4)" }}>
-        Choose which alerts appear on the top-bar bell. Everything is on by default — uncheck a type to mute it.
-      </p>
-      {error ? <div className="notice error" role="alert">{error}</div> : null}
-      {note ? <output className="notice" aria-live="polite">{note}</output> : null}
-      {loading ? (
-        <div className="entity-list">
-          <div className="entity-row">Loading preferences…</div>
-        </div>
-      ) : (
-        <div className="entity-list">
-          {NOTIFICATION_PREF_OPTIONS.map((opt) => (
-            <div key={opt.type} className="entity-row">
-              <label className="entity-main" style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={enabled[opt.type]}
-                  onChange={() => {
-                    toggle(opt.type);
-                  }}
-                  disabled={saving}
-                />
-                <span className="entity-title">{opt.label}</span>
-                <span className="entity-meta">{opt.description}</span>
-              </label>
-            </div>
-          ))}
-        </div>
-      )}
-      <div style={{ marginTop: "var(--space-4)", display: "flex", gap: 8, alignItems: "center" }}>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={!dirty || saving || loading}
-          onClick={() => {
-            void save();
-          }}
-        >
-          {saving ? "Saving…" : "Save preferences"}
-        </button>
-      </div>
-    </section>
+        <p>
+          Alerts on the bell at the top of every page. They are all on until you turn one off; your choices apply to you
+          only. <span className="notify-count">{loading ? "" : `${onCount} of ${ALL_NOTIFICATION_TYPES.length} on`}</span>
+        </p>
+      </header>
+      {GROUPS.map((group) => (
+        <SettingsSection key={group.id} id={group.id} title={group.title} hint={group.hint}>
+          <div className="settings-card">
+            {group.types.map((type) => {
+              const opt = OPTION.get(type);
+              if (!opt) return null;
+              return (
+                <div key={type} className="settings-row">
+                  <div className="settings-row-text">
+                    <span className="settings-row-title">{opt.label}</span>
+                    <span className="settings-row-hint">{opt.description}</span>
+                  </div>
+                  <ToggleSwitch
+                    checked={enabled[type]}
+                    label={opt.label}
+                    disabled={loading || saving}
+                    onToggle={(next) => {
+                      setEnabled((e) => ({ ...e, [type]: next }));
+                      setSavedNote("");
+                    }}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </SettingsSection>
+      ))}
+      <SettingsSaveBar
+        changes={changes}
+        savedNote={savedNote}
+        blockers={[]}
+        error={error}
+        busy={saving}
+        saveDisabled={changes === 0 || saving || loading}
+        onDiscard={() => setEnabled(saved)}
+        onSave={() => void save()}
+      />
+    </div>
   );
 }
