@@ -1275,6 +1275,18 @@ type WakeLatencyEvent struct {
 	ClaimDelayMs       float64   `json:"claim_delay_ms"`
 	E2EMs              float64   `json:"e2e_ms"`
 	ColdStart          bool      `json:"cold_start"`
+	// S-454 segment fields. Additive: the claim-based SLO columns above are
+	// unchanged. Nil when the runtime did not report segments (old runtime).
+	// BootMs is interpreter-import to wake-loop start; InboxMs is wall time
+	// spent in inbox runs with messages before the first claim; InboxRuns
+	// counts those runs; PreClaimMs is claim_delay minus the inbox drain,
+	// derived control-plane side. SegmentsReported distinguishes a warm row
+	// with segments (filterable) from an old-runtime row with none.
+	BootMs            *float64 `json:"boot_ms,omitempty"`
+	InboxMs           *float64 `json:"inbox_ms,omitempty"`
+	PreClaimMs        *float64 `json:"pre_claim_ms,omitempty"`
+	InboxRuns         *int     `json:"inbox_runs,omitempty"`
+	SegmentsReported  bool     `json:"segments_reported"`
 }
 
 // AuditEntry is an append-only record of a significant action.
