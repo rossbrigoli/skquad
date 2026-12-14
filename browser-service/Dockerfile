@@ -106,7 +106,7 @@ RUN apt-get update \
     && node_bin="$(readlink -f "$(command -v node)")" \
     && for f in "$node_bin" "$chrome_dir/chrome" "$chrome_dir/chrome_crashpad_handler" /usr/bin/tini; do \
          chown root:root "$f" && chmod 0111 "$f" \
-         && test "$(stat -c %a "$f")" = 111 \
+         && stat -c %a "$f" | grep -qx 111 \
          || { echo "not execute-only: $f" >&2; exit 1; }; \
        done \
     && ls -l "$node_bin" "$chrome_dir/chrome" "$chrome_dir/chrome_crashpad_handler" /usr/bin/tini
