@@ -7,7 +7,7 @@
 // environment, matching this repo's "logic layer" test philosophy.
 
 import { ApiError, type AIProvider } from "./api";
-import { THINKING_LEVEL_OPTIONS, type ThinkingLevel } from "./thinking";
+import { asThinkingLevel, modelThinkingLevels, type ThinkingLevel } from "./thinking";
 
 // --- Types mirroring control-plane JSON (domain.AIModel, model_cascade.go) ---
 
@@ -39,7 +39,10 @@ export type AIModel = {
   supports_vision: boolean;
   // S-438: reasoning_effort values this model accepts; absent/empty =
   // the model has no thinking knob (never send reasoning_effort to it).
+  // Values are model-defined tokens (0082): GPT-6.1 Sol adds xhigh/max.
   thinking_levels?: string[] | null;
+  // 0082: which thinking_levels entry is this model's default effort.
+  default_thinking_level?: string | null;
   pricing: Partial<AIModelPricing> | null;
   long_context_threshold_tokens: number;
   status: string;
@@ -113,9 +116,11 @@ export type AIModelFormValues = {
   context_window: string;
   supports_tools: boolean;
   supports_vision: boolean;
-  // S-438: checkbox state per candidate thinking level; the payload
-  // builder emits the checked ones as an ordered thinking_levels list.
-  thinking_levels: Record<ThinkingLevel, boolean>;
+  // S-438/0082: the admin-defined ordered list of effort tokens this
+  // model accepts (empty = no thinking knob); default_thinking_level is
+  // which entry the UI pre-selects for agents without an explicit level.
+  thinking_levels: ThinkingLevel[];
+  default_thinking_level: string;
   pricing: Record<PricingRateKey, string>;
   long_context_threshold_tokens: string;
 };
@@ -138,12 +143,8 @@ export function emptyAIModelForm(): AIModelFormValues {
     supports_tools: true,
     supports_vision: false,
     // Safe default: no thinking knob until the admin declares it (S-438).
-    thinking_levels: {
-      minimal: false,
-      low: false,
-      medium: false,
-      high: false,
-    },
+    thinking_levels: [],
+    default_thinking_level: "",
     pricing: emptyPricingForm(),
     long_context_threshold_tokens: "",
   };
@@ -162,7 +163,8 @@ export function formFromAIModel(m: AIModel): AIModelFormValues {
     context_window: m.context_window ? String(m.context_window) : "",
     supports_tools: !!m.supports_tools,
     supports_vision: !!m.supports_vision,
-    thinking_levels: thinkingLevelsToFlags(m.thinking_levels),
+    thinking_levels: modelThinkingLevels(m),
+    default_thinking_level: typeof m.default_thinking_level === "string" ? m.default_thinking_level : "",
     pricing,
     long_context_threshold_tokens: m.long_context_threshold_tokens
       ? String(m.long_context_threshold_tokens)
@@ -170,28 +172,16 @@ export function formFromAIModel(m: AIModel): AIModelFormValues {
   };
 }
 
-// thinkingLevelsToFlags maps a model's thinking_levels array to the
-// registration form's checkbox state (unknown entries ignored, S-438).
-export function thinkingLevelsToFlags(
-  levels: string[] | null | undefined,
-): Record<ThinkingLevel, boolean> {
-  const flags: Record<ThinkingLevel, boolean> = {
-    minimal: false,
-    low: false,
-    medium: false,
-    high: false,
-  };
+// normalizeThinkingLevelsForm cleans the registration form's level list:
+// trimmed, lowercased, invalid tokens dropped, duplicates removed (order
+// preserved). The API re-validates; this only keeps junk out of the wire.
+export function normalizeThinkingLevelsForm(levels: ThinkingLevel[]): ThinkingLevel[] {
+  const out: ThinkingLevel[] = [];
   for (const entry of levels ?? []) {
-    const v = typeof entry === "string" ? entry.trim().toLowerCase() : "";
-    if (v in flags) flags[v as ThinkingLevel] = true;
+    const v = asThinkingLevel(entry);
+    if (v && !out.includes(v)) out.push(v);
   }
-  return flags;
-}
-
-// flagsToThinkingLevels emits the checked levels in canonical order
-// (minimal → high); the API also dedupes/normalizes server-side.
-export function flagsToThinkingLevels(flags: Record<ThinkingLevel, boolean>): string[] {
-  return THINKING_LEVEL_OPTIONS.filter((level) => flags?.[level]);
+  return out.slice(0, 8);
 }
 
 function parseRate(key: PricingRateKey, raw: string): number {
@@ -253,7 +243,8 @@ export function buildAIModelPayload(v: AIModelFormValues): Record<string, unknow
     context_window: contextWindow,
     supports_tools: !!v.supports_tools,
     supports_vision: !!v.supports_vision,
-    thinking_levels: flagsToThinkingLevels(v.thinking_levels),
+    thinking_levels: normalizeThinkingLevelsForm(v.thinking_levels),
+    default_thinking_level: normalizeThinkingLevelsForm([v.default_thinking_level ?? ""])[0] ?? "",
     pricing,
   };
   const displayName = (v.display_name ?? "").trim();
@@ -353,7 +344,9 @@ export function modelRowFields(m: AIModel, providerName?: string): AIModelRow {
       m.context_window > 0 ? `${m.context_window.toLocaleString("en-US")} tokens` : "unknown",
     tools: m.supports_tools ? "tools ✓" : "no tools",
     vision: m.supports_vision ? "vision ✓" : "no vision",
-    thinking: (m.thinking_levels?.length ?? 0) > 0 ? `thinking: ${m.thinking_levels!.join("/")}` : "no thinking",
+    thinking: (m.thinking_levels?.length ?? 0) > 0
+      ? `thinking: ${m.thinking_levels!.join("/")}${m.default_thinking_level ? ` (default ${m.default_thinking_level})` : ""}`
+      : "no thinking",
     rates: PRICING_RATE_KEYS.map((key) => ({
       key,
       label: PRICING_RATE_LABELS[key],

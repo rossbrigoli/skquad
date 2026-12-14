@@ -1032,7 +1032,7 @@ export default function AgentProfilePage() {
             llmLabel={modelInfo.label}
             contextTokens={contextTokens}
             contextWindow={modelInfo.contextWindow}
-            thinkingLevel={resolveThinkingLevel(agent?.thinking_level, modelInfo.thinkingLevels)}
+            thinkingLevel={resolveThinkingLevel(agent?.thinking_level, modelInfo.thinkingLevels, modelInfo.defaultThinkingLevel)}
             thinkingLevels={modelInfo.thinkingLevels}
             thinkingBusy={thinkingBusy}
             onThinkingLevelChange={saveThinkingLevel}
@@ -1064,6 +1064,7 @@ export default function AgentProfilePage() {
             squadId={squadId}
             boundModelLabel={modelInfo.label}
             thinkingLevels={modelInfo.thinkingLevels}
+            defaultThinkingLevel={modelInfo.defaultThinkingLevel}
             flavors={parseAgentFlavors(flavorOptions.data)}
             grants={resourceGrants}
             activityEntries={agentActivity}
@@ -1161,7 +1162,11 @@ type AgentConfigValues = {
 type UpdateConfig = (patch: Partial<AgentConfigValues>) => void;
 
 // agentConfigInitials derives the form values from the saved agent.
-function agentConfigInitials(agent: Agent, allowedThinking?: readonly ThinkingLevel[]): AgentConfigValues {
+function agentConfigInitials(
+  agent: Agent,
+  allowedThinking?: readonly ThinkingLevel[],
+  modelDefaultThinking?: ThinkingLevel | null,
+): AgentConfigValues {
   return {
     role: agent.role ?? "",
     // S-183: empty = follow the platform idle scale-to-zero setting (0).
@@ -1182,8 +1187,9 @@ function agentConfigInitials(agent: Agent, allowedThinking?: readonly ThinkingLe
     // image and the operator rolls the pod (the save note says so).
     flavor: agentFlavorOf(agent),
     // S-416: the default thinking level (the composer changes it too).
-    // S-438: resolved against the bound model's accepted levels.
-    thinking: resolveThinkingLevel(agent.thinking_level, allowedThinking),
+    // S-438/0082: resolved against the bound model's accepted levels,
+    // falling back to the model's registered default when unset.
+    thinking: resolveThinkingLevel(agent.thinking_level, allowedThinking, modelDefaultThinking),
   };
 }
 
@@ -1475,6 +1481,7 @@ function AgentConfigPane({
   squadId,
   boundModelLabel,
   thinkingLevels,
+  defaultThinkingLevel,
   flavors,
   grants,
   activityEntries,
@@ -1495,6 +1502,8 @@ function AgentConfigPane({
   readonly boundModelLabel: string;
   // S-438: the bound model's accepted thinking levels ([] = none).
   readonly thinkingLevels: ThinkingLevel[];
+  // 0082: the model's registered default level (pre-selection).
+  readonly defaultThinkingLevel: ThinkingLevel | null;
   readonly flavors: AgentFlavor[];
   readonly grants: AgentPermission[];
   readonly activityEntries: AuditEntry[];
@@ -1512,7 +1521,7 @@ function AgentConfigPane({
   readonly onRequestDelete: () => void;
   readonly onSaved: () => void;
 }) {
-  const saved = agentConfigInitials(agent, thinkingLevels);
+  const saved = agentConfigInitials(agent, thinkingLevels, defaultThinkingLevel);
   // S-390: built-in grants, shared by the Built-in tools section and the
   // effective tools view's Grant action (one state, one write path).
   // Re-read when the resource grants change: a system-web change through
