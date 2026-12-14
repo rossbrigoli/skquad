@@ -3589,3 +3589,10 @@ D
 - Commands: go vet ./internal/httpapi; gocognit -over 13 grant_requests.go (none); gosec -severity high ./internal/httpapi (clean); go test ./... in control-plane (pass).
 - Result: no behaviour change; the same 404 and error passthrough.
 - Next: Sherlock review; the next main scan should show 0 issues.
+## 2026-12-15 02:00 ACDT — S-443 Workspace explorer on the UI v3 design system
+
+- **Objective:** Ross: in the agent page's Workspace tab, remove the first column (the folder tree, which showed a truncated agent id and an emoji glyph), make the fonts and icons bigger, use the app theme, and make the buttons match the rest of the app.
+- **Files changed:** `web/src/components/WorkspaceExplorer.tsx` — tree pane removed (navigation is the path bar plus an "Up to …" row); path bar with a home icon and the current folder marked; folder actions as standard buttons with icons (New folder, New file, Upload as primary, icon Refresh; Paste appears only while something is copied, with a notice and Clear); the list is a framed `data-table` at 14 px with 18 px folder/file icons, folders first; each row carries its own icon actions (Download, Rename or move, Copy, Delete) instead of select-then-toolbar; drag-over shows a themed drop overlay. `web/src/components/icons.tsx` — folder, file, folder-plus, file-plus, upload, download, pencil, copy, clipboard, trash, refresh, home, arrow-up. `web/src/app/globals.css` — the `.ws-*` block rewritten on theme tokens. Tests rewritten for the new layout (24).
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (151 files, 2129 tests); names gate. Local UI against the k3s API with stubbed workspace listings (the e2e user does not own the squad), light and dark: rows equal height, actions aligned, 0 page errors.
+- **Result:** UI only; no API change.
+- **Next:** PR, CI, Sherlock review/merge/deploy, live check.
