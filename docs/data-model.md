@@ -597,7 +597,7 @@ squads 1—* metering
 | `metering` | Range-partition by `timestamp` (monthly). Retain raw N months; aggregate + drop older. |
 | `audit_log` | Range-partition by `timestamp` (monthly). Retain longer (compliance). |
 | `messages` | Prune `delivered`/`expired`/`dead` older than a retention window. |
-| `kubernetes_outbox` | Retain failed rows until resolved; prune applied rows after an operational window. |
+| `kubernetes_outbox` | S-432: the API server prunes applied upserts older than `SKQUAD_OUTBOX_RETENTION_HOURS` (default 24) every `SKQUAD_OUTBOX_SWEEP_INTERVAL_SECONDS` (default 900). Pending and failed rows, every `delete_*` row and the newest applied upsert per aggregate are kept. An unchanged agent status (heartbeat) enqueues at most once per 10 minutes. |
 | `agent_memory` | Retain per agent; optional pruning of low-value rows (later). |
 
 ---
