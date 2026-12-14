@@ -13,6 +13,11 @@ containers for every charted component. Pull requests build the images without
 publishing. Pushes to `main` and `v*.*.*` tags publish to GHCR. The workflow
 also mirrors to Docker Hub when Docker Hub repository secrets are configured.
 
+Publishing waits for CI on `main`: the `CI gate` job fails when the CI run
+it follows did not succeed. A CI run that concurrency cancelled because a newer
+push to `main` superseded it is the exception: the whole Images run is skipped
+rather than failed, and the newer commit's run publishes.
+
 Since S-141 the workflow opens with a `version` job that computes the release's
 semantic version (`major.minor.build`, build auto-incremented from the run
 number) and stamps it on every component image plus `SKQUAD_VERSION` /

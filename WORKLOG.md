@@ -2991,6 +2991,13 @@ D
   - Recheck fuzz: 300 concurrency trials with no unrecorded `exec` under fail_closed, and 300 honest-runtime trials with no false gaps.
 - **Tests:** agent-runtime unittest suite 858 OK, coverage 91% (gate 80%). The contract test checks the runtime vocabulary against the CP Go source. control-plane `go test ./...` passes. gosec is clean.
 
+## 2026-12-14 11:27 ACDT — Images: a superseded CI run no longer shows red (Claude Code)
+
+- **The red runs:** `images.yml`'s `CI gate` failed whenever the CI run it followed was `cancelled`. CI on main uses `concurrency: cancel-in-progress`, so merges a few seconds apart cancel the older runs. Each cancel then showed a red Images run (`2cf4ecc`, `97eb0f6`, `9ea81b5`) even though the newest commit's run published. Sherlock spotted them while pinning the gateway.
+- **The fix:** the gate job now has a job-level `if` that skips it for a `workflow_run` whose conclusion is `cancelled`. Every publishing job needs the gate, so they all skip with it. Any other non-success conclusion (`failure`, `timed_out`, …) still fails the gate red. Tag pushes and `workflow_dispatch` are unchanged.
+- **Versioning:** build numbers still come from the Images run number. A skipped run uses up a number exactly as a failed run did, so versioning is unchanged. `docs/ci-cd.md` notes the exception.
+- **Mirror:** the Docker Hub mirror step is untouched.
+
 ## 2026-12-14 11:40 ACST — S-427 No auth flashes on load; faster page loads
 - **Objective:** Ross's feedback:
   - an error banner after sign-in;
