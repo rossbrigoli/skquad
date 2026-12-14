@@ -171,6 +171,11 @@ func (w *CRWriter) UpsertAgent(ctx context.Context, agent *domain.Agent, identit
 		// SKQUAD_THINKING_LEVEL and the runtime maps it to the LLM
 		// request's reasoning_effort parameter.
 		"thinkingLevel": agent.ThinkingLevel,
+		// S-438: the bound model's accepted reasoning_effort values,
+		// comma-joined ("" = model has no thinking knob). The operator
+		// injects it as SKQUAD_MODEL_THINKING_LEVELS; the runtime only
+		// emits reasoning_effort when the agent's level is in this set.
+		"modelThinkingLevels": strings.Join(agent.ModelThinkingLevels, ","),
 		"desiredActive": agent.Status == domain.AgentBusy,
 	}
 	// S-298: per-agent task-subagent turn budget. Emitted only when set;

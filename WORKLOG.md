@@ -3192,6 +3192,31 @@ D
 - Next: Ross approves the one-off cleanup in the test cluster (Groot), then Sherlock reviews, merges and deploys api-server.
 - 2026-12-14 20:10 ACDT, follow-up: Groot's breakdown showed the bursts were not heartbeats. On 2026-12-08 one agent wrote 190,327 rows (about 20 a second, all `status=blocked`). Cause: `hasReadyWork` counted dependency-blocked to-dos, so `/agents/me/work/wait` returned at once, the S-278 claim found nothing, `syncAgentStatusFromPendingWork` re-mirrored "blocked", and the runtime looped without sleeping. Fixed in both stores (same predicate as `claimTodoTask`). Also fixed `taskDependencyRef` scanning 4 of the 5 `taskDepRefColumns` (since S-300), which made Postgres `AddTaskDependency` return an error after committing. The runbook cleanup is now two steps (lock-free id scan, then a short locked truncate), because the test-cluster Postgres has 1 CPU / 512Mi; tested on a throwaway DB including a pending row added between the steps. Keep-set on the cluster: 81 rows / 112 kB.
 
+## 2026-12-14 19:46 ACDT — S-376 PR-1: browser-proxy hardened to run as a shared Deployment (Claude Code)
+
+- **Objective:** S-376 (Ross's decision 2026-12-14): replace the per-pod browser-proxy sidecar with one shared browser-proxy Deployment (HPA 2–6) that every browser pod must use. PR-1 makes the proxy image fit for that; the chart (PR-3) and operator (PR-2) follow. Sherlock approved the design (label-split skew bridge, PriorityClass-scoped quota).
+- **Files changed:** `browser-proxy/internal/proxy/proxy.go`, new `server.go`, `server_test.go`, `proxy_test.go` (gofmt only), `cmd/browser-proxy/main.go`, `browser-proxy/README.md`.
+  - http.Server with ReadHeaderTimeout 10 s, IdleTimeout 120 s, 64 KiB headers (no Read/WriteTimeout, which would cut tunnels).
+  - Origin-form `GET /healthz` and `/readyz` (503 after SIGTERM), no audit line; absolute-form `GET http://x/healthz` still goes through the guard.
+  - `client=<ip>` in every audit line (attributes a connection to a browser pod).
+  - SIGTERM: readiness fails, tunnels still accepted for 5 s, then the listener closes, new tunnels get 503, open tunnels get 25 s, the rest are closed. `http.Server.Shutdown` does not track hijacked conns, so tunnels are tracked separately.
+  - Tunnels: per-tunnel idleness (a one-way stream stays open while bytes flow), write deadlines, half-close on a clean EOF, close both sides on idle or error.
+  - Plain-HTTP upstream keep-alives off, so no upstream connection is shared across agents.
+- **Commands:** `go vet ./...`; `go test ./... -race -count=1 -coverpkg=./...` ×3 green; coverage 76.0% → 83.0% (gate 74%). Negative checks: the delay test fails when tunnels are refused during the delay, and the one-way stream test fails when per-direction idleness is restored.
+- **Result:** Adversarial review (2 lenses + verifiers) confirmed 2 defects in the first draft, both fixed with regression tests: CONNECTs refused during the shutdown delay, and idle half-close cutting one-way streams after 120 s. Sherlock's extra ask (smuggled origin-form requests never proxied) is covered by a test.
+- **Next:** PR-2 operator shared-proxy mode, PR-3 chart + CI shape check + drill + ADR-0027. After the proxy image is pinned, a small chart PR switches the proxy probes to httpGet `/healthz`/`/readyz` with a 2–3 s `preStop.sleep`.
+
+## 2026-12-14 19:50 ACDT — S-376 PR-2: operator shared browser-proxy mode (Claude Code)
+
+- **Objective:** S-376 PR-2. Per-agent browser pods can use the shared browser-proxy Deployment instead of a sidecar. Inert until the chart sets the new env (PR-3, behind `browserService.proxy.enabled`).
+- **Files changed:** `operator/internal/controller/browser.go`, `browser_config.go`, new `browser_shared_proxy_test.go`, `operator/cmd/manager/main.go` (logs the proxy mode), `docs/browser-per-agent.md` §3.2.
+  - New env `SKQUAD_BROWSER_SHARED_PROXY_URL` (`http://host:port`; https, credentials, path, query and loopback are rejected, and an invalid value disables per-agent create like any other bad config).
+  - Set: the pod has only the `browser-service` container, `BROWSER_PROXY` is the URL, and the pod template (never the immutable selector; a cloned map) carries `skquad.io/browser-egress=proxy`, which the chart's NetworkPolicy keys on. The proxy image and port are then not required.
+  - Unset: pods are byte-identical to today.
+- **Commands:** `go vet ./...`; `go test ./... -coverpkg=./...` green, coverage 82.45% (gate 78%).
+- **Result:** Tests cover the one-container pod, the label on the template only, the selector unchanged across an in-place sidecar → shared → sidecar move, no map aliasing, URL validation, and fail-closed env parsing. The adversarial review (2 lenses + verifiers) confirmed that a trailing `/` passed validation, but Chromium drops such a proxy rule (`ERR_NO_SUPPORTED_PROXIES`). Fixed: the URL is canonicalised to `http://host:port` and the host must be a DNS name; `0.0.0.0`, `[::]`, `127.1`, `localhost.`, `*.localhost`, zones, IP literals, empty query or fragment are refused, and errors never echo the input. Docs now say that an invalid URL removes existing browsers (fail closed) and that Online does not cover the shared proxy. 24 bad URL forms tested.
+- **Next:** PR-3 chart, then rollout: Groot flips the flag, Sherlock pins the operator, and per-agent browsers are recreated once with proxy-only egress.
+
 ## 2026-12-14 20:25 ACDT — S-376 PR-3: chart shared browser-proxy Deployment, drill, ADR-0027 (Claude Code)
 
 - **Objective:** S-376 PR-3. Behind `browserService.proxy.enabled` (default false), run one browser-proxy Deployment (HPA 2–6, PDB) and let browser pods egress only through it. Ross decided the design; Sherlock approved it in architecture review with conditions, all met here: the CI check asserts the exact `DoesNotExist` key by evaluating selectors, the drill gives FAIL for labelled pods and INFO for legacy pods, a cleanup card with a deadline is filed, a DNS-narrowing card is filed, and shared pods' `component=browser-service` is asserted.

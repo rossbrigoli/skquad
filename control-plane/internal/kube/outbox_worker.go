@@ -251,6 +251,7 @@ func deriveBindingModelNames(ctx context.Context, resolver aiModelResolver, agen
 				"agent", agent.ID, "ai_model_id", id, "error", err)
 		} else {
 			agent.AIModelName = model.ModelName
+			agent.ModelThinkingLevels = model.ThinkingLevels
 		}
 	}
 	if id := strings.TrimSpace(agent.FallbackAIModelID); id != "" {

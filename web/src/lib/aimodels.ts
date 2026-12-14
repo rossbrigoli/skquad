@@ -7,6 +7,7 @@
 // environment, matching this repo's "logic layer" test philosophy.
 
 import { ApiError, type AIProvider } from "./api";
+import { THINKING_LEVEL_OPTIONS, type ThinkingLevel } from "./thinking";
 
 // --- Types mirroring control-plane JSON (domain.AIModel, model_cascade.go) ---
 
@@ -36,6 +37,9 @@ export type AIModel = {
   context_window: number;
   supports_tools: boolean;
   supports_vision: boolean;
+  // S-438: reasoning_effort values this model accepts; absent/empty =
+  // the model has no thinking knob (never send reasoning_effort to it).
+  thinking_levels?: string[] | null;
   pricing: Partial<AIModelPricing> | null;
   long_context_threshold_tokens: number;
   status: string;
@@ -109,6 +113,9 @@ export type AIModelFormValues = {
   context_window: string;
   supports_tools: boolean;
   supports_vision: boolean;
+  // S-438: checkbox state per candidate thinking level; the payload
+  // builder emits the checked ones as an ordered thinking_levels list.
+  thinking_levels: Record<ThinkingLevel, boolean>;
   pricing: Record<PricingRateKey, string>;
   long_context_threshold_tokens: string;
 };
@@ -130,6 +137,13 @@ export function emptyAIModelForm(): AIModelFormValues {
     context_window: "",
     supports_tools: true,
     supports_vision: false,
+    // Safe default: no thinking knob until the admin declares it (S-438).
+    thinking_levels: {
+      minimal: false,
+      low: false,
+      medium: false,
+      high: false,
+    },
     pricing: emptyPricingForm(),
     long_context_threshold_tokens: "",
   };
@@ -148,11 +162,36 @@ export function formFromAIModel(m: AIModel): AIModelFormValues {
     context_window: m.context_window ? String(m.context_window) : "",
     supports_tools: !!m.supports_tools,
     supports_vision: !!m.supports_vision,
+    thinking_levels: thinkingLevelsToFlags(m.thinking_levels),
     pricing,
     long_context_threshold_tokens: m.long_context_threshold_tokens
       ? String(m.long_context_threshold_tokens)
       : "",
   };
+}
+
+// thinkingLevelsToFlags maps a model's thinking_levels array to the
+// registration form's checkbox state (unknown entries ignored, S-438).
+export function thinkingLevelsToFlags(
+  levels: string[] | null | undefined,
+): Record<ThinkingLevel, boolean> {
+  const flags: Record<ThinkingLevel, boolean> = {
+    minimal: false,
+    low: false,
+    medium: false,
+    high: false,
+  };
+  for (const entry of levels ?? []) {
+    const v = typeof entry === "string" ? entry.trim().toLowerCase() : "";
+    if (v in flags) flags[v as ThinkingLevel] = true;
+  }
+  return flags;
+}
+
+// flagsToThinkingLevels emits the checked levels in canonical order
+// (minimal → high); the API also dedupes/normalizes server-side.
+export function flagsToThinkingLevels(flags: Record<ThinkingLevel, boolean>): string[] {
+  return THINKING_LEVEL_OPTIONS.filter((level) => flags?.[level]);
 }
 
 function parseRate(key: PricingRateKey, raw: string): number {
@@ -214,6 +253,7 @@ export function buildAIModelPayload(v: AIModelFormValues): Record<string, unknow
     context_window: contextWindow,
     supports_tools: !!v.supports_tools,
     supports_vision: !!v.supports_vision,
+    thinking_levels: flagsToThinkingLevels(v.thinking_levels),
     pricing,
   };
   const displayName = (v.display_name ?? "").trim();
@@ -265,6 +305,8 @@ export type AIModelRow = {
   contextWindow: string;
   tools: string;
   vision: string;
+  // S-438: "thinking: low/medium/high" or "no thinking".
+  thinking: string;
   rates: { key: PricingRateKey; label: string; value: string }[];
   longContextThreshold: string;
   status: string;
@@ -311,6 +353,7 @@ export function modelRowFields(m: AIModel, providerName?: string): AIModelRow {
       m.context_window > 0 ? `${m.context_window.toLocaleString("en-US")} tokens` : "unknown",
     tools: m.supports_tools ? "tools ✓" : "no tools",
     vision: m.supports_vision ? "vision ✓" : "no vision",
+    thinking: (m.thinking_levels?.length ?? 0) > 0 ? `thinking: ${m.thinking_levels!.join("/")}` : "no thinking",
     rates: PRICING_RATE_KEYS.map((key) => ({
       key,
       label: PRICING_RATE_LABELS[key],
