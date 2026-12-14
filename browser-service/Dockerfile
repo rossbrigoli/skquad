@@ -44,12 +44,23 @@ ENV NODE_ENV=production \
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+# S-441: the service drives Chromium only, so Playwright's bundled Firefox and
+# WebKit go (Firefox alone was 164 of the image scan's findings). npm and yarn
+# are removed at the end of the last RUN, after apt-get upgrade, which can
+# reinstall npm with the nodejs package.
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force \
+    && rm -rf /ms-playwright/firefox-* /ms-playwright/webkit-*
 
 COPY --from=build /app/dist ./dist
 
 # One RUN for the runtime hardening below (fewer layers); each step keeps
 # its reasoning.
+#
+# 0. S-441: package changes come first. apt-get upgrade can replace the
+#    nodejs package (and with it /usr/bin/node and npm), which would undo the
+#    execute-only modes set below; that happened in #528. The loop below now
+#    checks each mode and fails the build if one is not 111. npm and yarn go
+#    too: the entrypoint runs node directly.
 #
 # 1. The code default is BROWSER_EXECUTABLE=chromium (PATH lookup); expose
 #    the bundled Chromium that way.
@@ -63,7 +74,7 @@ COPY --from=build /app/dist ./dist
 #    Chromium renderer) cannot read Node's /proc/1/environ (which holds
 #    BROWSER_INTERNAL_TOKEN), memory or fds, nor ptrace it, even with
 #    kernel.yama.ptrace_scope=0. Nothing at runtime reads the binary; npm
-#    is only used above, as root, before this point. Non-dumpable alone is
+#    is only used above, as root, and is then removed. Non-dumpable alone is
 #    not enough: see the ENTRYPOINT for the two other same-uid paths into
 #    Node.
 #
@@ -81,24 +92,24 @@ COPY --from=build /app/dist ./dist
 #    Chromium and exits instead of sitting out the grace period. tini holds
 #    the container env (BROWSER_INTERNAL_TOKEN included) for the pod's
 #    lifetime, so it gets the same execute-only treatment as node.
-RUN chrome_dir="$(ls -d /ms-playwright/chromium-*/chrome-linux64 | head -n 1)" \
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends tini \
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -rf /usr/lib/node_modules/npm /usr/lib/node_modules/yarn \
+              /usr/bin/npm /usr/bin/npx /usr/bin/yarn /usr/bin/yarnpkg /root/.npm \
+    && chrome_dir="$(ls -d /ms-playwright/chromium-*/chrome-linux64 | head -n 1)" \
     && ln -sf "$chrome_dir/chrome" /usr/local/bin/chromium \
     && test -x /usr/local/bin/chromium \
     && { usermod -u 1000 pwuser && groupmod -g 1000 pwuser || true; } \
     && chown -R 1000:1000 /app \
     && node_bin="$(readlink -f "$(command -v node)")" \
-    && chown root:root "$node_bin" && chmod 0111 "$node_bin" \
-    && ls -l "$node_bin" \
-    && for f in "$chrome_dir/chrome" "$chrome_dir/chrome_crashpad_handler"; do \
-         chown root:root "$f" && chmod 0111 "$f"; \
+    && for f in "$node_bin" "$chrome_dir/chrome" "$chrome_dir/chrome_crashpad_handler" /usr/bin/tini; do \
+         chown root:root "$f" && chmod 0111 "$f" \
+         && test "$(stat -c %a "$f")" = 111 \
+         || { echo "not execute-only: $f" >&2; exit 1; }; \
        done \
-    && ls -l "$chrome_dir/chrome" "$chrome_dir/chrome_crashpad_handler" \
-    && apt-get update \
-    && apt-get upgrade -y \
-    && apt-get install -y --no-install-recommends tini \
-    && rm -rf /var/lib/apt/lists/* \
-    && chown root:root /usr/bin/tini && chmod 0111 /usr/bin/tini \
-    && ls -l /usr/bin/tini
+    && ls -l "$node_bin" "$chrome_dir/chrome" "$chrome_dir/chrome_crashpad_handler" /usr/bin/tini
 USER pwuser
 
 EXPOSE 8090
