@@ -7,7 +7,8 @@
 - **Implements:** card S-390 (PR A: control plane + docs; PR B: web; PR C:
   agent runtime)
 - **Implemented:** PR A #446, PR B #449, PR C #448 (2026-12-13). Phase 2
-  is open.
+  endpoint gates: S-390 phase 2 (2026-12-15). Filtering the prompt's tool
+  catalog per agent is still open.
 - **Amends:** [ADR-0012](0012-builtin-platform-tools.md). A built-in's
   platform flag is no longer the only gate: the agent must also hold the
   tool's grant.
@@ -317,20 +318,53 @@ as "not granted". An ungranted `web_fetch` reports `not_granted`.
 - **At PR A time: Runtime:** unchanged. It already registers only `enabled` tools and
   ignores `agent_id`.
 
-### Phase 2 (not in this PR)
+### Phase 2: endpoint gates (S-390 phase 2)
 
-These server-backed endpoints still check only their own rules, not the
-built-in grant. A runtime that does not register a tool cannot call it
-through the model, but the agent's credential can still reach the endpoint
-directly:
+Before phase 2, a runtime that did not register a tool could not call it
+through the model, but the agent's credential could still reach the
+endpoint directly. Phase 2 gates every `/agents/me` endpoint that backs
+exactly one built-in, with the rule of D5.1 (`enabled = platform flag AND
+granted`): 403 `tool_disabled` when the platform flag is off (checked
+first), then 403 `tool_not_granted` without the grant. Revocation is
+immediate for these endpoints, not "next wake". Denials are not audited,
+as for `web_search`.
 
-- `memory_search`, `cron` (scheduled jobs), `wait_for`, the `board.*`
-  transitions, the sessions reads and the messaging endpoints under
-  `/agents/me`.
+| Endpoint(s) under `/api/v1/agents/me` | Tool |
+|---|---|
+| `POST /notify-owner` | `notify_owner` |
+| `POST /inbox` | `send_inbox` |
+| `GET /memory/search` | `memory_search` |
+| `/scheduled-jobs` (create, list, get, delete, pause, resume) | `cron` |
+| `/waits` (create, list, get, delete) | `wait_for` |
+| `POST /tasks` | `board.create_task` |
+| `PATCH /tasks/:id/assignee` | `board.assign` |
+| `POST /tasks/:id/reopen`, `/unblock`, `/request-changes`, `/approve` | `board.reopen`, `board.unblock`, `board.request_changes`, `board.approve` |
+
+`GET /peers/:id/chat` (`sessions_history`, S-395) and the `web_search` and
+`web_fetch` proxies were gated before.
+
+Not gated, because the runtime's own loop calls them too: task claim,
+start, complete and block (shared with `board.claim`, `board.complete`
+and `board.block`), the reads `GET /tasks`, `/tasks/:id/context`,
+`/messages`, `/messages/history` and `/peers` (shared with the sessions
+tools and the `send_message` roster), and the plumbing (ack, fail,
+heartbeat, uploads, model, prompt, tools, workspace, thread,
+subagent-thread, tool-events, work/wait).
+
+`POST /messages` carries both the runtime's chat replies and
+`send_message`. It needs `send_message` for any message to another agent,
+except a `reply` whose `correlation_id` names a consult that this agent
+received from that same agent (by the consult's id or its correlation
+id); the control plane looks the consult up, since the body is untrusted.
+A message to the agent itself needs no grant. The correlation-chain
+budget still bounds replies.
+
+Still open after phase 2:
+
 - The composed prompt's tool catalog (S-274) is still the full platform
   set. It is awareness only and is the same for every agent. Filtering it
   per agent would change every agent's prompt ETag and the promptcompo
-  golden files, so it is left to phase 2.
+  golden files, so it has its own card.
 - The runtime's `spawn_subagent` grant handling shipped in PR C (#448). The
   runtime wires `spawn_subagent` only when `SKQUAD_SUBAGENT_ENABLED` is on
   and `/agents/me/tools` lists it enabled. It fails closed otherwise.

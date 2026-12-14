@@ -444,6 +444,10 @@ type MessageStore interface {
 	// An empty correlationID is a programming error for this caller and returns
 	// ErrInvalidInput rather than counting every uncorrelated message.
 	CountMessagesByCorrelation(ctx context.Context, correlationID string) (int, error)
+	// AgentReceivedConsult (S-390 phase 2) reports whether agentID received
+	// a consult from the agent fromAgentID whose id or correlation_id is
+	// correlationID: the reply carve-out of the send_message gate.
+	AgentReceivedConsult(ctx context.Context, agentID, fromAgentID, correlationID string) (bool, error)
 	// ResetAgentChat (S-162) archives the current chat transcript into
 	// agent memory and moves the agent's chat_reset_at boundary to now.
 	// Returns the number of messages archived and the boundary time.
