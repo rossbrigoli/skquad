@@ -3663,6 +3663,14 @@ D
 - **Result:** Control plane only. No migration, no chart change. Each replica opens one extra Postgres connection.
 - **Next:** PR (stacked on #555), CI, Sherlock review/merge/deploy, live check with the #555 metrics. Optional: pin `pool_max_conns` in the DSN (gitops, Sherlock/Groot, with Ross's go).
 
+## 2026-12-15 05:10 ACDT — S-405: de-flake the sealed session cookie test (Claude Code)
+
+- **Objective:** The Web CI job on #548 failed in `src/app/auth/callback/route.test.ts` ("expected … not to contain 'rt'"). The test's refresh token was the two letters "rt", and the sealed cookie is random-looking base64url, so it contains "rt" by chance now and then. The cookie was sealed correctly; the assertion was weak.
+- **Files changed:** `web/src/app/auth/callback/route.test.ts` — long, distinctive id and refresh token values. The test checks that neither shows in the cookie in plain text or in base64url, then that the cookie decodes to both.
+- **Commands:** `npx vitest run src/app/auth/callback/route.test.ts` 15 times, all pass; `npx tsc --noEmit`.
+- **Result:** Test only.
+- **Next:** PR, CI, Sherlock review/merge.
+
 ## 2026-12-15 02:54 ACDT — S-389: a ceiling update that existing grants exceed is refused (Claude Code)
 
 - **Objective:** a grant's constraints were checked against the ceiling only when the grant was written, so narrowing a ceiling left older grants wider than it. The gateway uses a grant's own lists, for example MCP `tools_allow`, as they are. The reviewer chose 409 with the conflict list and no silent shrink.
