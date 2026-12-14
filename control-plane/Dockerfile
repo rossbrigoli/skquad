@@ -21,7 +21,10 @@ FROM alpine:3.25
 # passes it as a build arg; local builds leave it empty ("unknown").
 ARG SKQUAD_COMMIT=""
 ENV SKQUAD_COMMIT=${SKQUAD_COMMIT}
-RUN apk add --no-cache ca-certificates \
+# S-441: take the Alpine security fixes published since the base image was
+# built (busybox, openssl, zlib); the image scan reports them otherwise.
+RUN apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates \
     && adduser -D -H -u 65532 skquad
 COPY --from=build /out/skquad-api /usr/local/bin/skquad-api
 # S-212: ship the backfill binary too so a model change can re-embed
