@@ -2298,8 +2298,15 @@ func (s *Server) updateRegistryResource(w http.ResponseWriter, r *http.Request) 
 	// change alone is validated against the effective stored snapshot so
 	// admins still cannot allowlist tools that do not exist. Runs BEFORE
 	// the field assignments below so the old config is still readable.
-	if resource.Type == domain.ResMCP && !s.mcpUpdateMaintenance(w, r, resource, &req, eff, browserResource) {
-		return
+	//
+	// S-388: a rotation re-enumeration goes through the drift machinery;
+	// driftAudit is its drift-detected entry (nil when nothing drifted),
+	// committed with the update below.
+	var driftAudit *domain.AuditEntry
+	if resource.Type == domain.ResMCP {
+		if driftAudit, ok = s.mcpUpdateMaintenance(w, r, resource, &req, &eff, browserResource); !ok {
+			return
+		}
 	}
 	commitUpdateTypedFields(resource, &req, eff)
 	if req.OwnerUserID != nil && !s.applyUpdateOwner(w, r, resource, *req.OwnerUserID) {
@@ -2308,7 +2315,9 @@ func (s *Server) updateRegistryResource(w http.ResponseWriter, r *http.Request) 
 	if !s.validateAndRotateUpdateAuth(w, r, resource, eff, &req) {
 		return
 	}
-	updated, err := s.store.UpdateResource(s.pendingUserAuditCtx(r, "registry.resource.update", string(typ), resource.ID, "", nil), resource)
+	auditCtx := storage.WithPendingAudit(r.Context(),
+		s.userAuditEntry(r, "registry.resource.update", string(typ), resource.ID, "", nil), driftAudit)
+	updated, err := s.store.UpdateResource(auditCtx, resource)
 	if err != nil {
 		writeStorageError(w, err)
 		return
@@ -2452,34 +2461,45 @@ func (s *Server) applyUpdateOwner(w http.ResponseWriter, r *http.Request, resour
 }
 
 // mcpUpdateMaintenance performs the TG-5 snapshot maintenance for an
-// mcp resource update. Returns false when the request was answered.
-func (s *Server) mcpUpdateMaintenance(w http.ResponseWriter, r *http.Request, resource *domain.RegistryResource, req *updateRegistryResourceReq, eff updateEffective, browserResource bool) bool {
+// mcp resource update. Returns ok=false when the request was answered.
+// A rotation may return the drift-detected audit entry (S-388) that the
+// caller must commit with the update; eff.ceiling then carries the
+// ceiling after the drift deny rewrite.
+func (s *Server) mcpUpdateMaintenance(w http.ResponseWriter, r *http.Request, resource *domain.RegistryResource, req *updateRegistryResourceReq, eff *updateEffective, browserResource bool) (*domain.AuditEntry, bool) {
 	mcpToken := ""
 	if req.Auth != nil {
 		fields, v := parseRestAuth("bearer", *req.Auth)
 		if len(v) > 0 {
 			writeViolations(w, invalidAuthPayloadCode, authPayloadFailedValidationMsg, v)
-			return false
+			return nil, false
 		}
 		if strings.TrimSpace(fields["token"]) == "" && !browserResource {
 			writeError(w, http.StatusBadRequest, "bad_request", "mcp rotation requires a bearer credential (auth.token)")
-			return false
+			return nil, false
 		}
 		mcpToken = fields["token"]
 	}
 	urlChanged := req.EndpointConfig != nil && mcpURLFromConfig(eff.config) != mcpURLFromConfig(resource.EndpointConfig)
 	switch {
 	case mcpToken != "" || urlChanged:
-		return s.reEnumerateMCPForUpdate(w, r, resource, eff.config, mcpToken, browserResource)
+		return s.reEnumerateMCPForUpdate(w, r, resource, eff, mcpToken, browserResource)
 	case req.PolicyCeiling != nil:
-		return validateMCPAgainstSnapshot(w, resource, eff.ceiling)
+		return nil, validateMCPAgainstSnapshot(w, resource, eff.ceiling)
 	}
-	return true
+	return nil, true
 }
 
 // reEnumerateMCPForUpdate rotates the upstream (token and/or URL) by
 // re-enumerating through the gateway and re-storing the credential.
-func (s *Server) reEnumerateMCPForUpdate(w http.ResponseWriter, r *http.Request, resource *domain.RegistryResource, newConfig json.RawMessage, mcpToken string, browserResource bool) bool {
+//
+// S-388: the fresh tool set replaces the snapshot through the drift
+// machinery (stageMCPRotationDrift), the same as the drift scan: a tool
+// that is new upstream and matched by a ceiling wildcard is marked
+// pending and the wildcard is expanded so the gateway denies it until an
+// admin approves it. The effective ceiling (the request's, when it sets
+// one) is validated against the fresh tools first, then the drift runs
+// on it; eff.ceiling carries the result.
+func (s *Server) reEnumerateMCPForUpdate(w http.ResponseWriter, r *http.Request, resource *domain.RegistryResource, eff *updateEffective, mcpToken string, browserResource bool) (*domain.AuditEntry, bool) {
 	token := mcpToken
 	if token == "" {
 		if browserResource {
@@ -2492,23 +2512,35 @@ func (s *Server) reEnumerateMCPForUpdate(w http.ResponseWriter, r *http.Request,
 			tok, err := s.mcpStoredToken(r.Context(), resource)
 			if err != nil {
 				writeError(w, http.StatusServiceUnavailable, "credentials_unavailable", "stored MCP credential could not be resolved to re-enumerate the new upstream URL")
-				return false
+				return nil, false
 			}
 			token = tok
 		}
 	}
-	resource.EndpointConfig = newConfig
-	if fail := s.snapshotMCPTools(r.Context(), resource, token); fail != nil {
-		fail.respond(w)
-		return false
+	resource.EndpointConfig = eff.config
+	fresh, fail := s.enumerateMCPUpstream(r.Context(), resource, token)
+	if fail == nil {
+		fail = mcpAllowlistFailure(eff.ceiling, fresh.Tools)
 	}
+	if fail != nil {
+		fail.respond(w)
+		return nil, false
+	}
+	resource.PolicyCeiling = eff.ceiling
+	actorType, actorID := requestAuditActor(r)
+	driftAudit, err := stageMCPRotationDrift(resource, fresh, actorType, actorID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "mcp_drift_failed", "could not apply MCP drift processing to the new tool set")
+		return nil, false
+	}
+	eff.ceiling = resource.PolicyCeiling
 	if token != browserEnumeratePlaceholder {
 		if err := s.setResourceSecret(r.Context(), resource, map[string]string{"token": token}); err != nil {
 			writeError(w, http.StatusBadGateway, "resource_secret_store_failed", "could not store the MCP credential as a Kubernetes Secret")
-			return false
+			return nil, false
 		}
 	}
-	return true
+	return driftAudit, true
 }
 
 // validateMCPAgainstSnapshot checks a ceiling-only change against the
@@ -7868,14 +7900,17 @@ func (s *Server) recordUserAudit(r *http.Request, action, resourceType, resource
 // writes it inside its transaction: a committed change always carries its
 // audit record, and an audit-write failure rolls the mutation back.
 func (s *Server) pendingUserAuditCtx(r *http.Request, action, resourceType, resourceID, squadID string, metadata json.RawMessage) context.Context {
+	return storage.WithPendingAudit(r.Context(), s.userAuditEntry(r, action, resourceType, resourceID, squadID, metadata))
+}
+
+// userAuditEntry builds the audit entry pendingUserAuditCtx attaches, for
+// handlers that commit more than one entry with a mutation.
+func (s *Server) userAuditEntry(r *http.Request, action, resourceType, resourceID, squadID string, metadata json.RawMessage) *domain.AuditEntry {
 	if len(metadata) == 0 {
 		metadata = json.RawMessage(`{}`)
 	}
-	actorType, actorID := "system", ""
-	if u := currentUser(r.Context()); u != nil {
-		actorType, actorID = "user", u.ID
-	}
-	return storage.WithPendingAudit(r.Context(), &domain.AuditEntry{
+	actorType, actorID := requestAuditActor(r)
+	return &domain.AuditEntry{
 		ActorType:    actorType,
 		ActorID:      actorID,
 		Action:       action,
@@ -7883,7 +7918,16 @@ func (s *Server) pendingUserAuditCtx(r *http.Request, action, resourceType, reso
 		ResourceID:   resourceID,
 		SquadID:      squadID,
 		Metadata:     metadata,
-	})
+	}
+}
+
+// requestAuditActor is the audit actor of a request: the signed-in user,
+// else the system.
+func requestAuditActor(r *http.Request) (actorType, actorID string) {
+	if u := currentUser(r.Context()); u != nil {
+		return "user", u.ID
+	}
+	return "system", ""
 }
 
 // pendingAgentAuditCtx is the agent-actor counterpart of pendingUserAuditCtx

@@ -3426,3 +3426,25 @@ D
 - **Commands:** `go test ./internal/storage/` with Postgres.
 - **Result:** storage tests pass on a fresh Postgres database (migrations through 0085 apply). The S-392 reservation moves to 0086.
 - **Next:** review, merge.
+
+## 2026-12-15 02:12 ACDT — S-388: MCP credential/URL rotation goes through drift processing (Claude Code)
+
+- **Objective:** A `PATCH` that rotates an MCP resource's credential or upstream URL re-enumerated the upstream and replaced the tool snapshot with no drift processing, so a tool that was new upstream and matched by a ceiling wildcard was allowed and never reviewed. Route the rotation through the same drift step as the scan.
+- **Files changed:**
+  - `control-plane/internal/httpapi/mcp_drift.go`:
+    - `applyMCPDrift` is split. The new `stageMCPDrift` diffs, applies the wildcard deny and sets pending in memory, and returns the drift-detected audit entry. `applyMCPDrift` persists it as before.
+    - `stageMCPRotationDrift` serves rotations, with trigger `rotation`. An unchanged hash only moves the timestamps.
+  - `mcp_registration.go`: `snapshotMCPTools` (registration only) is split into `enumerateMCPUpstream` and `mcpAllowlistFailure`.
+  - `server.go`:
+    - `reEnumerateMCPForUpdate` checks the effective ceiling (the request's, when the PATCH sets one) against the fresh tools, then stages the drift and hands the rewritten ceiling back to the update.
+    - `updateRegistryResource` commits the drift audit entry with the update audit in one transaction.
+    - `userAuditEntry` and `requestAuditActor` are split out of `pendingUserAuditCtx`.
+  - Tests: `mcp_rotation_drift_s388_test.go` (4):
+    - token rotation under `*`: pending, denied, drift audit with trigger rotation, update audit kept, approve clears it;
+    - URL rotation under `list_*`;
+    - an unchanged tool set records no drift;
+    - rotation plus a new ceiling (the drift runs on the request's ceiling, and an allowlist naming a missing tool is refused).
+  - Docs: `tool-gateway.md` threat table.
+- **Commands:** `go vet`, `go test ./... -count=1` in control-plane; negative run with the rotation storing the snapshot the old way (3 of the 4 tests fail; the unchanged case passes either way); names check.
+- **Result:** All pass. API image only, no schema change. This works with the MCP fold card (S-387): its pending deny union covers these pending names too.
+- **Next:** PR, review, merge, deploy.
