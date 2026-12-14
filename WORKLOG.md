@@ -3036,9 +3036,11 @@ D
     - `errProviderUnreachable` sentinel added;
     - nosec comments updated for the new caller.
   - web: the provider cards show the reason ("Auth failed · $0.00") with Settings' labels, falling back to "offline" against an older API.
+  - web, Ross's request: the AI providers section moves from the bottom of the dashboard to just under the metric cards, above Daily usage, as a one-line status strip.
   - docs: `api-design.md`.
 - **Commands:**
   - control-plane: `go vet ./...` is clean; httpapi and storage tests pass; probe, dashboard and connectivity tests pass with `-race`; gosec high reports 0 issues.
-  - web: `tsc` is clean; vitest passes 2080 in 148 files.
+  - web: `tsc` is clean; vitest passes 2081 in 148 files.
   - Names gate is clean.
+  - Local screenshots of the new dashboard order in both themes.
 - **Next:** PR; deploy web and api-server; live check.
