@@ -3752,6 +3752,30 @@ func (p *PostgresStore) CountMessagesByCorrelation(ctx context.Context, correlat
 	return count, nil
 }
 
+func (p *PostgresStore) AgentReceivedConsult(ctx context.Context, agentID, fromAgentID, correlationID string) (bool, error) {
+	if strings.TrimSpace(agentID) == "" || strings.TrimSpace(fromAgentID) == "" || strings.TrimSpace(correlationID) == "" {
+		return false, ErrInvalidInput
+	}
+	// Two probes so each can use an index: the primary key, then the
+	// receiver's inbox index (to_agent_id leads it).
+	var found bool
+	err := p.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM messages
+			WHERE id = $3::uuid AND to_agent_id = $1::uuid
+			  AND from_type = 'agent' AND from_id = $2::uuid AND type = 'consult'
+		) OR EXISTS (
+			SELECT 1 FROM messages
+			WHERE to_agent_id = $1::uuid AND correlation_id = $3::uuid
+			  AND from_type = 'agent' AND from_id = $2::uuid AND type = 'consult'
+		)
+	`, agentID, fromAgentID, correlationID).Scan(&found)
+	if err != nil {
+		return false, mapPgErr(err)
+	}
+	return found, nil
+}
+
 // ResetAgentChat (S-162) archives the current chat transcript into
 // agent_memory and moves the agent's chat_reset_at boundary to now, in
 // one transaction. Returns the number of messages archived (i.e. those

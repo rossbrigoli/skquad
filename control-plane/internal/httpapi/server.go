@@ -754,10 +754,10 @@ func (s *Server) publicRouter() http.Handler {
 			// squad only, sessions_history grant required).
 			r.Get("/peers/{agentID}/chat", s.listPeerChatHistory)
 			r.Post("/messages", s.createCurrentAgentMessage)
-			r.Post("/notify-owner", s.notifyOwnerFromAgent)
+			r.With(s.requireBuiltinTool(domain.BuiltinToolNotifyOwner)).Post("/notify-owner", s.notifyOwnerFromAgent)
 			// S-193: send_inbox builtin — agent-authored content to the
 			// squad owner's inbox (kind=agent_message).
-			r.Post("/inbox", s.sendInboxFromAgent)
+			r.With(s.requireBuiltinTool(domain.BuiltinToolSendInbox)).Post("/inbox", s.sendInboxFromAgent)
 			r.Post("/messages/{messageID}/ack", s.ackCurrentAgentMessage)
 			r.Post("/messages/{messageID}/fail", s.failCurrentAgentMessage)
 			// S-194: an agent can fetch images attached inside its own
@@ -773,34 +773,37 @@ func (s *Server) publicRouter() http.Handler {
 			// S-292 (ADR-0016 D1): board.* builtin backing endpoints —
 			// agent-driven board work, each verb a server-guarded
 			// transition (no free-form status write).
-			r.Post("/tasks", s.createMyTask)
-			r.Patch("/tasks/{taskID}/assignee", s.assignMyTask)
+			r.With(s.requireBuiltinTool(domain.BuiltinToolBoardCreateTask)).Post("/tasks", s.createMyTask)
+			r.With(s.requireBuiltinTool(domain.BuiltinToolBoardAssign)).Patch("/tasks/{taskID}/assignee", s.assignMyTask)
 			r.Get("/tasks/{taskID}/context", s.getCurrentAgentTaskContext)
 			r.Post("/tasks/{taskID}/start", s.startCurrentAgentTask)
 			r.Post("/tasks/{taskID}/complete", s.completeCurrentAgentTask)
 			r.Post("/tasks/{taskID}/block", s.blockCurrentAgentTask)
 			// S-290 (ADR-0016 D3): assignee-only reopen, in-review →
 			// in-progress with a NEW fenced execution attempt.
-			r.Post("/tasks/{taskID}/reopen", s.reopenCurrentAgentTask)
+			r.With(s.requireBuiltinTool(domain.BuiltinToolBoardReopen)).Post("/tasks/{taskID}/reopen", s.reopenCurrentAgentTask)
 			// S-341 (ADR-0016 D9): assignee-only unblock, blocked →
 			// to-do (incident-residue recovery; capped, audited, owner notified).
-			r.Post("/tasks/{taskID}/unblock", s.unblockCurrentAgentTask)
+			r.With(s.requireBuiltinTool(domain.BuiltinToolBoardUnblock)).Post("/tasks/{taskID}/unblock", s.unblockCurrentAgentTask)
 			// S-292 (ADR-0016 D1): assignee returns its own reviewed card
 			// to the pool — in-review → to-do, assignee cleared.
-			r.Post("/tasks/{taskID}/request-changes", s.requestChangesOnMyTask)
+			r.With(s.requireBuiltinTool(domain.BuiltinToolBoardRequestChanges)).Post("/tasks/{taskID}/request-changes", s.requestChangesOnMyTask)
 			// S-294 (ADR-0016 D5/D8): leader approval of others' tasks —
 			// in-review → done, gated on leader grant + leader_approval_allowed.
-			r.Post("/tasks/{taskID}/approve", s.approveTaskAsLeader)
+			r.With(s.requireBuiltinTool(domain.BuiltinToolBoardApprove)).Post("/tasks/{taskID}/approve", s.approveTaskAsLeader)
 			r.Post("/tasks/{taskID}/workspace", s.reportCurrentAgentTaskWorkspace)
 			// S-183: the runtime streams the agent's working turns into the
 			// task thread while the task runs.
 			r.Post("/tasks/{taskID}/thread", s.appendCurrentAgentTaskThread)
 			// S-330: wait_for — "wake me when an external condition is
 			// true". Agent-scoped CRUD; the poller fires the wakes.
-			r.Post("/waits", s.createWait)
-			r.Get("/waits", s.listWaits)
-			r.Get("/waits/{waitID}", s.getWait)
-			r.Delete("/waits/{waitID}", s.deleteWait)
+			r.Group(func(r chi.Router) {
+				r.Use(s.requireBuiltinTool(domain.BuiltinToolWaitFor))
+				r.Post("/waits", s.createWait)
+				r.Get("/waits", s.listWaits)
+				r.Get("/waits/{waitID}", s.getWait)
+				r.Delete("/waits/{waitID}", s.deleteWait)
+			})
 			// S-301: task-subagent live thread snapshot (replaceable view).
 			r.Post("/tasks/{taskID}/subagent-thread", s.publishCurrentAgentSubagentThread)
 			r.Post("/heartbeat", s.currentAgentHeartbeat)
@@ -813,17 +816,20 @@ func (s *Server) publicRouter() http.Handler {
 			// BT-2: built-in tools config for the runtime (ETag, ADR-0012 §2).
 			r.Get("/tools", s.getMyBuiltinTools)
 			// S-212: semantic recall over the agent's own long-term memory.
-			r.Get("/memory/search", s.searchMyAgentMemory)
+			r.With(s.requireBuiltinTool(domain.BuiltinToolMemorySearch)).Get("/memory/search", s.searchMyAgentMemory)
 			// S-281: cron builtin — scheduled jobs scoped to the calling
 			// agent (create/list/get/delete/pause/resume). The scheduler
 			// goroutine (RunScheduledJobScheduler) fires due jobs from
 			// these rows through the canonical task-wake path.
-			r.Post("/scheduled-jobs", s.createScheduledJob)
-			r.Get("/scheduled-jobs", s.listScheduledJobs)
-			r.Get("/scheduled-jobs/{jobID}", s.getScheduledJob)
-			r.Delete("/scheduled-jobs/{jobID}", s.deleteScheduledJob)
-			r.Post("/scheduled-jobs/{jobID}/pause", s.pauseScheduledJob)
-			r.Post("/scheduled-jobs/{jobID}/resume", s.resumeScheduledJob)
+			r.Group(func(r chi.Router) {
+				r.Use(s.requireBuiltinTool(domain.BuiltinToolCron))
+				r.Post("/scheduled-jobs", s.createScheduledJob)
+				r.Get("/scheduled-jobs", s.listScheduledJobs)
+				r.Get("/scheduled-jobs/{jobID}", s.getScheduledJob)
+				r.Delete("/scheduled-jobs/{jobID}", s.deleteScheduledJob)
+				r.Post("/scheduled-jobs/{jobID}/pause", s.pauseScheduledJob)
+				r.Post("/scheduled-jobs/{jobID}/resume", s.resumeScheduledJob)
+			})
 		})
 
 		// BT-2: built-in tool proxies (agent-credential auth). Keys stay
@@ -5521,6 +5527,11 @@ func (s *Server) createCurrentAgentMessage(w http.ResponseWriter, r *http.Reques
 	}
 	if !messageType.Valid() {
 		writeError(w, http.StatusBadRequest, "bad_request", msgTypeInvalid)
+		return
+	}
+	// S-390 phase 2: a new send to another agent needs send_message; a
+	// self-addressed message or a reply to a received consult does not.
+	if !s.requireSendMessageGrant(w, r, targetID, messageType, strings.TrimSpace(req.CorrelationID)) {
 		return
 	}
 	// S-PROMPT: agent-authored message content is NOT rejected for reserved

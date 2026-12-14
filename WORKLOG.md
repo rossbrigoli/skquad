@@ -3566,3 +3566,12 @@ D
 - **Commands:** `govulncheck ./...` in k8s-mcp (no vulnerabilities); `npm audit --audit-level=high --package-lock-only` in web and browser-service (0 each); `gh api /advisories/<id>` for the two withdrawn advisories; YAML parse of both files.
 - **Result:** every Go module, npm project and Python project is scanned in CI; no exclusions left except the four orjson advisories on llm-gateway (no fixed release, re-checked 2026-12-14).
 - **Next:** PR, CI, Sherlock review. Dependabot should then open an alpine bump for the operator. S-441 adds container image scanning.
+
+## 2026-12-15 04:02 ACDT — S-390: phase 2, built-in grant gates on the agent endpoints (Claude Code)
+
+- Objective: enforce the per-agent built-in grant on the server for every `/agents/me` endpoint that backs one tool, as agreed with Sherlock (endpoint table approved, option A for POST /messages).
+- Files changed: new `control-plane/internal/httpapi/builtin_tool_gates.go` (route middleware `requireBuiltinTool`, shared `builtinToolAllowed`, `requireSendMessageGrant`); `server.go` (gated routes, the messages check); storage `AgentReceivedConsult` (interface, Postgres with two index-friendly probes, memory); tests `builtin_tool_gates_test.go`, `storage/received_consult_test.go`; `scheduled_jobs_test.go` expects `tool_disabled`; ADR-0023, `docs/api-design.md`, `docs/implementation-status.md`.
+- Commands: `go test ./...` in control-plane with Postgres (all ok); negative check with the gates forced open (both gate tests fail); gocognit (no new hits); gosec high (0).
+- Result: PR open. CP image only; no migration; new agents and the 0076 backfill hold every gated tool except web/shell, so no agent loses a working tool.
+- Note: a test file named `*_s390_test.go` is silently ignored by Go (GOARCH s390 build constraint), so the new tests avoid that suffix.
+- Next: review, merge, CP pin; live check: an agent with send_message revoked gets 403 on a peer consult and still answers a consult.

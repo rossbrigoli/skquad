@@ -2944,6 +2944,21 @@ func (m *MemoryStore) CountMessagesByCorrelation(_ context.Context, correlationI
 	return count, nil
 }
 
+func (m *MemoryStore) AgentReceivedConsult(_ context.Context, agentID, fromAgentID, correlationID string) (bool, error) {
+	if strings.TrimSpace(agentID) == "" || strings.TrimSpace(fromAgentID) == "" || strings.TrimSpace(correlationID) == "" {
+		return false, ErrInvalidInput
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, msg := range m.messages {
+		if msg.ToAgentID == agentID && msg.FromType == "agent" && msg.FromID == fromAgentID &&
+			msg.Type == domain.MessageConsult && (msg.ID == correlationID || msg.CorrelationID == correlationID) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // ResetAgentChat (S-162) mirrors the Postgres implementation: archive
 // the transcript into agent memory and move the boundary to now.
 // S-212: the transcript carries its write-time embedding + model.
