@@ -3623,6 +3623,14 @@ D
 - **Commands:** podman build. `stat` shows 111 root for node, chrome, chrome_crashpad_handler and tini; `cat` of node as the runtime user fails. Chromium 159 launches through playwright-core and renders a page. No npm, npx or yarn; /ms-playwright keeps chromium, chromium_headless_shell and ffmpeg.
 - **Result:** the S-375 execute-only guarantees hold again, with a build-time check.
 - **Next:** urgent merge and deploy of browser-service; then the image scan should show browser-service with no fixable Critical/High.
+## 2026-12-15 05:15 ACDT — S-441 embedder updates and documented ignores for agent-full's npm
+- **Objective:** clear the remaining fixable Critical/High findings from the first main-branch image scan (run 49357173843) before turning the gate on.
+- **Files changed:**
+  - `embedder/Dockerfile`: `apt-get upgrade` on the llama.cpp base (Ubuntu 26.04 for Vulkan, 24.04 for CUDA: libc, openssl, curl, dbus, apt, brotli). Removes `/usr/bin/pebble`, a Go service manager in the Ubuntu 26.04 base that the embedder never runs; it has no dpkg owner, and its Go 1.26.7 stdlib had 9 High findings.
+  - `.grype.yaml`: ignores for npm's own bundled packages in agent-full (tar 7.5.22, cross-spawn 7.0.6, brace-expansion, ip-address, pacote, picomatch, sigstore), pinned to version and to `/usr/local/lib/node_modules/npm/**`. Agents need npm there, and no npm release ships fixed versions: v10.9.11, v11.21.3 and v12.2.3 all bundle tar 7.5.22 and cross-spawn 7.0.6 (checked in each tag's package-lock.json).
+- **Commands:** podman builds of both embedder variants (model download replaced by a local file): no pebble, libc6 2.43-2ubuntu2.8 / 2.39-0ubuntu8.13, libssl3t64 3.5.5-1ubuntu3.8 / 3.0.13-0ubuntu3.18, `llama-server --version` works (build 11347). The PR's image scan run applies the new `.grype.yaml` to the published images.
+- **Result:** after this and #558 (browser-service), the only Critical/High findings left are unfixed upstream (agent-runtime's Debian not-fixed/wont-fix, busybox in Alpine).
+- **Next:** after both deploy and a clean scan, set `GATE: "true"`.
 
 ## 2026-12-15 05:13 ACDT — S-389 follow-up: a failed grant write puts the request back to pending (Claude Code)
 
