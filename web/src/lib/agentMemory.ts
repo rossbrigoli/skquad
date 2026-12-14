@@ -165,3 +165,76 @@ export function memoryIsEmpty(state: { data: MemoryListResponse | null }): boole
 export function buildMemoryListPath(agentId: string, limit = 100): string {
   return `/agents/${agentId}/memory?limit=${limit}`;
 }
+
+// S-444: the Memory tab's filters and summary.
+export type MemorySource = "task" | "chat" | "import" | "other";
+export type MemorySourceFilter = MemorySource | "all";
+export type MemoryStatusFilter = "all" | "approved" | "pending_review" | "rejected";
+
+// memorySource buckets an entry by the write path that produced it.
+export function memorySource(entry: AgentMemoryEntry): MemorySource {
+  switch (entry.provenance) {
+    case "task_completion":
+      return "task";
+    case "chat_reset":
+      return "chat";
+    case "migrated":
+      return "import";
+    default:
+      return "other";
+  }
+}
+
+export const MEMORY_SOURCE_LABELS: Record<MemorySource, string> = {
+  task: "From a task",
+  chat: "From a chat",
+  import: "Added by you",
+  other: "Other",
+};
+
+// reviewLabel is the plain word for an entry's review state.
+export function reviewLabel(status: string): string {
+  switch (status) {
+    case "approved":
+      return "Approved";
+    case "pending_review":
+      return "Pending review";
+    case "rejected":
+      return "Rejected";
+    default:
+      return status;
+  }
+}
+
+export type MemoryCounts = Record<MemorySourceFilter, number> & { pending: number };
+
+// countMemories feeds the summary chips and the filter counts.
+export function countMemories(entries: readonly AgentMemoryEntry[]): MemoryCounts {
+  const counts: MemoryCounts = { all: entries.length, task: 0, chat: 0, import: 0, other: 0, pending: 0 };
+  for (const entry of entries) {
+    counts[memorySource(entry)] += 1;
+    if (entry.review_status === "pending_review") counts.pending += 1;
+  }
+  return counts;
+}
+
+// filterMemories applies the search text (content and tags, case
+// insensitive) and the source and review filters.
+export function filterMemories(
+  entries: readonly AgentMemoryEntry[],
+  filter: { readonly query: string; readonly source: MemorySourceFilter; readonly status: MemoryStatusFilter },
+): AgentMemoryEntry[] {
+  const needle = filter.query.trim().toLowerCase();
+  return entries.filter((entry) => {
+    if (filter.source !== "all" && memorySource(entry) !== filter.source) return false;
+    if (filter.status !== "all" && entry.review_status !== filter.status) return false;
+    if (needle === "") return true;
+    if (entry.content.toLowerCase().includes(needle)) return true;
+    return entryTags(entry).some((tag) => tag.toLowerCase().includes(needle));
+  });
+}
+
+// MEMORY_PAGE is how many entries one "Show more" adds; the API caps a
+// list at MEMORY_LIST_CAP.
+export const MEMORY_PAGE = 50;
+export const MEMORY_LIST_CAP = 200;
