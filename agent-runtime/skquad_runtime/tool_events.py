@@ -129,7 +129,7 @@ def refused_unavailable(tool: str) -> str:
 
 _NAME_RE = re.compile(r"[A-Za-z0-9_.:+-]{1,64}")
 _HOST_LABEL_RE = re.compile(r"[a-z0-9_-]{1,31}")
-_PORT_RE = re.compile(r"[0-9]{1,5}")
+_PORT_RE = re.compile(r"\d{1,5}", re.ASCII)
 _DIFF_FILE_PREFIXES = ("*** Add File: ", "*** Update File: ", "*** Delete File: ")
 
 
@@ -227,42 +227,66 @@ def normalise_host(netloc: str) -> str:
     1-65535. Userinfo, path-like characters, credentials and odd bytes
     give "?", so no URL path or secret text leaves the pod.
     """
-    s = netloc
+    if not _host_input_ok(netloc):
+        return PLACEHOLDER
+    s = netloc.lower()
+    if not s.startswith("[") and s.count(":") > 1:
+        # A bare IPv6 literal; the control plane stores its canonical form.
+        return s if _plain_ipv6(s) else PLACEHOLDER
+    split = _split_host(s)
+    if split is None:
+        return PLACEHOLDER
+    host, port, ipv6 = split
+    if not _port_ok(s, port):
+        return PLACEHOLDER
+    if ipv6 or _is_ip(host):
+        return s
+    return s if _host_labels_ok(host) else PLACEHOLDER
+
+
+def _host_input_ok(s: str) -> bool:
+    """Not empty or overlong, no credential, no control, space or
+    non-ASCII byte, and no userinfo, path, query, fragment or backslash."""
     if not s or len(s) > MAX_HOST_BYTES + 6 or redact_credentials(s) != s:
-        return PLACEHOLDER
+        return False
     if any(ord(ch) <= 0x20 or ord(ch) >= 0x7F for ch in s):
-        return PLACEHOLDER
-    s = s.lower()
-    if any(ch in s for ch in "@/?#\\"):
-        return PLACEHOLDER
-    host, port, ipv6 = s, "", False
+        return False
+    return not any(ch in s for ch in "@/?#\\")
+
+
+def _split_host(s: str) -> tuple[str, str, bool] | None:
+    """``(host, port, is_bracketed_ipv6)`` of a lowercased value that is
+    not a bare IPv6 literal, or None for an unclosed bracket, text after
+    it that is not a port, or a bracketed value that is not plain IPv6."""
     if s.startswith("["):
         end = s.find("]")
         if end < 0:
-            return PLACEHOLDER
+            return None
         rest = s[end + 1 :]
         if rest and not rest.startswith(":"):
-            return PLACEHOLDER
-        host, port = s[1:end], rest[1:]
-        if not _plain_ipv6(host):
-            return PLACEHOLDER
-        ipv6 = True
-    elif s.count(":") == 1:
+            return None
+        host = s[1:end]
+        return (host, rest[1:], True) if _plain_ipv6(host) else None
+    if s.count(":") == 1:
         host, port = s.split(":", 1)
-    elif s.count(":") > 1:
-        # A bare IPv6 literal; the control plane stores its canonical form.
-        return s if _plain_ipv6(s) else PLACEHOLDER
-    if port or s.endswith(":"):
-        if not _PORT_RE.fullmatch(port) or not 1 <= int(port) <= 65535:
-            return PLACEHOLDER
-    if ipv6 or _is_ip(host):
-        return s
+        return host, port, False
+    return s, "", False
+
+
+def _port_ok(s: str, port: str) -> bool:
+    """No port, or 1-65535; a trailing ':' alone is not a port."""
+    if not port and not s.endswith(":"):
+        return True
+    return bool(_PORT_RE.fullmatch(port)) and 1 <= int(port) <= 65535
+
+
+def _host_labels_ok(host: str) -> bool:
+    """A name of at most MAX_HOST_BYTES whose labels (a trailing dot
+    aside) all match ``_HOST_LABEL_RE``."""
     if not host or len(host) > MAX_HOST_BYTES:
-        return PLACEHOLDER
+        return False
     labels = (host[:-1] if host.endswith(".") else host).split(".")
-    if not all(_HOST_LABEL_RE.fullmatch(label) for label in labels):
-        return PLACEHOLDER
-    return s
+    return all(_HOST_LABEL_RE.fullmatch(label) for label in labels)
 
 
 def url_host(raw: object) -> tuple[str, bool]:
@@ -524,7 +548,7 @@ _SEND_SPLIT = "split"
 def _error_code(body: bytes) -> str:
     try:
         payload = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except ValueError:  # UnicodeDecodeError is a ValueError
         return ""
     if isinstance(payload, Mapping):
         err = payload.get("error")
@@ -536,7 +560,7 @@ def _error_code(body: bytes) -> str:
 def _ok_payload(body: bytes) -> Mapping[str, object] | None:
     try:
         payload = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except ValueError:  # UnicodeDecodeError is a ValueError
         return None
     return payload if isinstance(payload, Mapping) else None
 
@@ -557,7 +581,7 @@ def _plain_text_body(body: bytes) -> bool:
         return False
     try:
         json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except ValueError:  # UnicodeDecodeError is a ValueError
         return True
     return False
 

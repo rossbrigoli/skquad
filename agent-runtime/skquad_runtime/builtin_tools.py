@@ -259,18 +259,9 @@ class ExecTool:
         self, call: ToolCall, command: str, max_bytes: int, audit: dict[str, object] | None = None
     ) -> ToolResult:
         """S-280: detached start with yieldMs early-return on fast exit."""
-        try:
-            yield_ms = int(self.policy.get("yieldMs", DEFAULT_YIELD_MS))
-        except (TypeError, ValueError):
-            yield_ms = DEFAULT_YIELD_MS
-        raw_yield = call.arguments.get("yieldMs")
-        if raw_yield is not None:
-            try:
-                yield_ms = int(raw_yield)
-            except (TypeError, ValueError):
-                return ToolResult(content="exec: yieldMs must be an integer", ok=False)
-        if yield_ms < 0:
-            yield_ms = 0
+        yield_ms = self._yield_ms(call)
+        if yield_ms is None:
+            return ToolResult(content="exec: yieldMs must be an integer", ok=False)
         proc_tool = ProcessTool(self.policy, self.context)
         session, err = _start_background_session(
             self.context.workspace_dir,
@@ -280,23 +271,7 @@ class ExecTool:
         if err:
             return ToolResult(content=f"exec background: {err}", ok=False)
         sid = session["id"]
-        proc = _PROCESS_HANDLES.get(sid)
-        # Give a quick command its normal foreground-style result.
-        rc = None
-        if proc is not None:
-            try:
-                rc = proc.wait(timeout=max(yield_ms / 1000.0, 0.05))
-            except subprocess.TimeoutExpired:
-                rc = None
-        if rc is None:
-            _refresh_session(session)
-        else:
-            session["status"] = "exited"
-            session["exit_code"] = rc
-            _PROCESS_HANDLES.pop(sid, None)
-            sessions = _load_sessions(self.context.workspace_dir)
-            sessions[sid] = session
-            _save_sessions(self.context.workspace_dir, sessions)
+        rc = self._settle_background(session, yield_ms)
         if rc is not None:
             if audit is not None:
                 audit["exit_code"] = rc
@@ -313,6 +288,45 @@ class ExecTool:
             ),
             ok=True,
         )
+
+    def _yield_ms(self, call: ToolCall) -> int | None:
+        """The early-return window: the call's yieldMs, else the policy's,
+        else DEFAULT_YIELD_MS; never negative. None when the call's
+        yieldMs is not an integer."""
+        try:
+            yield_ms = int(self.policy.get("yieldMs", DEFAULT_YIELD_MS))
+        except (TypeError, ValueError):
+            yield_ms = DEFAULT_YIELD_MS
+        raw_yield = call.arguments.get("yieldMs")
+        if raw_yield is not None:
+            try:
+                yield_ms = int(raw_yield)
+            except (TypeError, ValueError):
+                return None
+        return max(yield_ms, 0)
+
+    def _settle_background(self, session: dict, yield_ms: int) -> int | None:
+        """Wait up to yield_ms for a quick command. Returns its exit code
+        (the session is recorded as exited), or None when it is still
+        running (the session is refreshed)."""
+        sid = session["id"]
+        proc = _PROCESS_HANDLES.get(sid)
+        rc = None
+        if proc is not None:
+            try:
+                rc = proc.wait(timeout=max(yield_ms / 1000.0, 0.05))
+            except subprocess.TimeoutExpired:
+                rc = None
+        if rc is None:
+            _refresh_session(session)
+            return None
+        session["status"] = "exited"
+        session["exit_code"] = rc
+        _PROCESS_HANDLES.pop(sid, None)
+        sessions = _load_sessions(self.context.workspace_dir)
+        sessions[sid] = session
+        _save_sessions(self.context.workspace_dir, sessions)
+        return rc
 
 
 # ---------------------------------------------------------------------------

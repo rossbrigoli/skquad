@@ -103,7 +103,7 @@ func TestConfirmationCheckStoresDisplayAndNamesAgent(t *testing.T) {
 	require.Contains(t, body, "` "+gitPushTool+" `") // inline code span around the tool
 	require.NotContains(t, body, agent.ID)
 	require.NotContains(t, body, "\x1b")
-	require.NotContains(t, body, "‮")
+	require.NotContains(t, body, "\u202e")
 }
 
 // A gateway without display (before ADR-0025) still works; unknown

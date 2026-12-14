@@ -11,6 +11,9 @@ import (
 )
 
 // Field-path constants for policy_ceiling violation fields (S1192).
+// fieldEndpointBaseURL is the violation field for endpoint_config.base_url.
+const fieldEndpointBaseURL = "endpoint_config.base_url"
+
 const (
 	ceilingHostGroupsPrefix = "policy_ceiling.host_groups."
 	ceilingEgressClassField = "policy_ceiling.egress_class"
@@ -362,9 +365,9 @@ func validateRestConfig(obj map[string]json.RawMessage) Violations {
 	}
 	var v Violations
 	var baseURL string
-	v = append(v, stringField(obj, "base_url", "endpoint_config.base_url", &baseURL, true, nil)...)
+	v = append(v, stringField(obj, "base_url", fieldEndpointBaseURL, &baseURL, true, nil)...)
 	if baseURL != "" && !validHTTPURL(baseURL) {
-		v = append(v, Violation{Field: "endpoint_config.base_url", Code: "invalid_value", Message: "base_url must be an absolute http(s) URL"})
+		v = append(v, Violation{Field: fieldEndpointBaseURL, Code: "invalid_value", Message: "base_url must be an absolute http(s) URL"})
 	}
 	var authKind string
 	v = append(v, stringField(obj, "auth_kind", "endpoint_config.auth_kind", &authKind, false, authKinds)...)
@@ -384,11 +387,11 @@ func validateGitConfig(obj map[string]json.RawMessage) Violations {
 		return v
 	}
 	var baseURL string
-	if v := stringField(obj, "base_url", "endpoint_config.base_url", &baseURL, false, nil); len(v) > 0 {
+	if v := stringField(obj, "base_url", fieldEndpointBaseURL, &baseURL, false, nil); len(v) > 0 {
 		return v
 	}
 	if baseURL != "" && !PlaceableGitBaseURL(baseURL) {
-		return Violations{{Field: "endpoint_config.base_url", Code: "invalid_value", Message: "base_url must be an absolute http(s) URL with a host name (for example https://github.com)"}}
+		return Violations{{Field: fieldEndpointBaseURL, Code: "invalid_value", Message: "base_url must be an absolute http(s) URL with a host name (for example https://github.com)"}}
 	}
 	return nil
 }

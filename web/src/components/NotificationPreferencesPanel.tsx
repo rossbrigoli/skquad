@@ -104,6 +104,11 @@ export function NotificationPreferencesPanel() {
     }
   }
 
+  const toggle = (type: NotificationType, next: boolean) => {
+    setEnabled((e) => ({ ...e, [type]: next }));
+    setSavedNote("");
+  };
+
   const changes = changeCount(saved, enabled);
   const onCount = ALL_NOTIFICATION_TYPES.filter((t) => enabled[t]).length;
 
@@ -132,10 +137,7 @@ export function NotificationPreferencesPanel() {
                     checked={enabled[type]}
                     label={opt.label}
                     disabled={loading || saving}
-                    onToggle={(next) => {
-                      setEnabled((e) => ({ ...e, [type]: next }));
-                      setSavedNote("");
-                    }}
+                    onToggle={(next) => toggle(type, next)}
                   />
                 </div>
               );

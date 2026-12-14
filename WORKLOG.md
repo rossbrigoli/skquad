@@ -3046,6 +3046,32 @@ D
   - Sherlock pinned the runtime to `0.2.546`, plus the `full` flavor digest.
   - Step 4 (a real task with `exec`, `write` and `web_fetch`) needs a model grant for the e2e user, which is pending Ross.
 
+## 2026-12-14 13:11 ACDT — S-422 Sonar round 3: findings from #495, #496, #499, #501
+
+- Main (9a67974) was red again: 20 issues and 1 hotspot (95.2% reviewed). They came from #495 (S-420 CP), #496/#501 (S-426/S-427 web) and #499 (S-417 runtime).
+- Go:
+  - ConfirmPatternProblem → confirmCharProblem + confirmSegmentProblem.
+  - "endpoint_config.base_url" is fieldEndpointBaseURL.
+  - Hotspot: confirmation_display_test wrote U+202E literally; it is now the escape "‮".
+- agent-runtime:
+  - normalise_host → _host_input_ok/_split_host/_port_ok/_host_labels_ok. Old vs new matched on 300k inputs.
+  - _invoke_background → _yield_ms + _settle_background.
+  - _handle_task_via_subagent → _announce_task_subagent + _note_uncommitted.
+  - _task_loop → _task_tool_round plus a flat error-round counter.
+  - The repeated JSON headers moved into _request_headers with JSON_CONTENT_TYPE.
+  - The port regex is now \d with re.ASCII (same matches).
+  - Dropped the redundant UnicodeDecodeError (a ValueError) from three except clauses.
+  - Three test asserts now use the specific unittest method.
+- python:S5886 on _with_audit is marked false positive in Sonar, with the reason: dataclasses.replace keeps the type, and replace() is kept so new ToolResult fields carry over.
+- web:
+  - DiagnosticsPanel → BulkBar, DeadLetterTable, DeleteDialog, Notices, useBulkRun, useIndeterminate, listView, bulkNote, plus small predicates.
+  - The dashboard's labels moved into usageLabels.
+  - NotificationPreferencesPanel's toggle handler is hoisted (nesting).
+  - Two || became orText, which keeps the empty-string fallback.
+- Checks:
+  - Go: vet, test (egresspolicy, httpapi).
+  - agent-runtime: 864 unittest pass, coverage 91%.
+  - web: tsc and vitest pass (2077 tests plus 5 new); the sonarjs rules are clean on the changed files.
 ## 2026-12-14 12:30 ACST — S-429 Dashboard provider health uses the credential check
 - **Objective:** make the dashboard's provider dots agree with Settings > AI Models. Ross saw "Auth failed" on CNTR Anthropic API and open-ai in Settings while the dashboard showed both green.
 - **Findings:**

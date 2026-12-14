@@ -108,7 +108,7 @@ class _PathsBase(unittest.TestCase):
         close = client.tool_cp.stored[closes[0]]
         self.assertEqual(close["fields"]["reason"], reason)
         self.assertEqual(close["fields"]["last_seq"], closes[0] - 1)
-        self.assertEqual(te.recorder_for(client.claimed_task.execution_id), None, "released")
+        self.assertIsNone(te.recorder_for(client.claimed_task.execution_id), "released")
         return close
 
 
@@ -178,7 +178,7 @@ class TerminalPathsTest(_PathsBase):
         run_task_once(self.config(), StaticTaskHandler(result), client)
         self.assert_open_and_one_close(client, "complete")
         self.assertEqual(client.order, ["open:", "close:complete", "complete", "complete"])
-        self.assertEqual(client.complete_calls[1]["review_needed"], True)
+        self.assertTrue(client.complete_calls[1]["review_needed"])
 
     def test_timeout_refuses_the_orphan(self):
         plugin = RecordingPlugin("read")
