@@ -2997,3 +2997,34 @@ D
 - **The fix:** the gate job now has a job-level `if` that skips it for a `workflow_run` whose conclusion is `cancelled`. Every publishing job needs the gate, so they all skip with it. Any other non-success conclusion (`failure`, `timed_out`, …) still fails the gate red. Tag pushes and `workflow_dispatch` are unchanged.
 - **Versioning:** build numbers still come from the Images run number. A skipped run uses up a number exactly as a failed run did, so versioning is unchanged. `docs/ci-cd.md` notes the exception.
 - **Mirror:** the Docker Hub mirror step is untouched.
+
+## 2026-12-14 11:40 ACST — S-427 No auth flashes on load; faster page loads
+- **Objective:** Ross's feedback:
+  - an error banner after sign-in;
+  - the login screen flashing on reload;
+  - pages taking about a second to load.
+- **Findings** (measured on the live site with the e2e user):
+  - **Login flash:** the token-mode effect ended `loading` before `/auth/config` answered. Every reload showed "Checking session…", then the token form, then the SSO chooser, and only then the app.
+  - **Error banner:** `useApi` reported "not authenticated" while the session was pending. Pages showed it until their first answer arrived.
+  - **Sequential boot:** start-up ran `/auth/config`, `/auth/session` and `/proxy/auth/me` one after another.
+  - **Live provider probes:** `GET /dashboard` probed every AI provider over the internet on each call: about 240 ms, up to the 2 s timeout. The Agents, Squads and Dashboard pages and two settings panels read it, some on a poll. `/proxy/dashboard` took 600 ms median, 3.3 s worst.
+  - **Writes on every request:** every human API request ran `UpsertUser`, which rewrote the user row even when unchanged, and an `EnsureUserDefaultBudget` insert attempt. That is two commits per call; `/proxy/auth/me` took 206 ms median against 65 ms for a Next-only route.
+  - **No client cache:** nothing was cached on the client, so each navigation refetched everything.
+  - **Prefetch contention:** each agent tile and squad card prefetched a dynamic route at load, competing with `/proxy` on the same Node server.
+- **Files changed:**
+  - control-plane:
+    - `provider_probe_cache.go`: per-URL probe cache. Results are fresh for 60 s; a stale result is served while one background probe refreshes it; a request waits only for a URL never probed.
+    - `UpsertUser` (postgres): reads by issuer and subject first and writes only for a new user or a changed email, verification or name. The role stays app-managed.
+    - `EnsureUserDefaultBudget`: a `NOT EXISTS` guard, so a user with a row costs one read.
+  - web:
+    - `auth.tsx`: `/auth/config` and `/proxy/auth/me` are fetched together. A session that can be refreshed now counts as signed in; the old `/auth/session` check said no to it. The token effect waits for the mode.
+    - `useApi`: loading rather than an error before the session; an answer cache per identity and path (`apiCache.ts`) that shows the last answer at once, refreshes it, and shares in-flight reads (`refresh()` always refetches); older answers cannot overwrite newer ones.
+    - `prefetch={false}` on tile, card and list links.
+  - docs: `api-design.md`.
+- **Commands:**
+  - control-plane: `go vet ./...` is clean; httpapi, storage and auth tests pass; httpapi dashboard/probe/auth tests pass with `-race`.
+  - storage: the full suite passes against local pgvector Postgres 16. The new upsert test fails on main's code.
+  - web: `tsc` is clean; vitest passes 2080.
+  - Names gate is clean.
+  - Local check against the live API: a reload goes "Checking session…" straight to the app in about 0.25 s, with no token form, chooser or error banner. Navigation shows cached tiles in about 0.1 s.
+- **Next:** PR; deploy web and api-server; then re-measure live.
