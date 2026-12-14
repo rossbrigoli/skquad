@@ -75,6 +75,7 @@ type Store interface {
 	BudgetStore
 	DriftStore
 	ToolEventStore
+	PlatformHealthStore
 }
 
 // DriftStore persists artifact drift-check reports (TG-11 §6.7,

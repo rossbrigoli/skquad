@@ -26,6 +26,9 @@ import (
 //     the metadata JSON, OR any of MatchIDs as the actor, the resource or
 //     metadata agent_id (the caller resolves names to MatchIDs).
 //   - Before: rows strictly older than the cursor position.
+//   - Actions: the row's action is one of them (S-431).
+//   - SquadIDs: when non-nil, the row's squad is one of them; an empty
+//     non-nil list matches nothing (a member with no squads) (S-431).
 //
 // IDs in AgentID, ResourceID, TaskID, SquadID and Before.ID must be UUIDs;
 // the HTTP layer validates them.
@@ -39,6 +42,8 @@ type AuditQuery struct {
 	Text       string
 	MatchIDs   []string
 	Before     *AuditCursor
+	Actions    []string
+	SquadIDs   []string
 	Limit      int
 }
 
@@ -85,6 +90,12 @@ func matchesAuditQuery(e *domain.AuditEntry, q AuditQuery) bool {
 // matchesAuditIDs applies the squad, resource, agent and task filters.
 func matchesAuditIDs(e *domain.AuditEntry, q AuditQuery) bool {
 	if q.SquadID != "" && e.SquadID != q.SquadID {
+		return false
+	}
+	if q.SquadIDs != nil && !slices.Contains(q.SquadIDs, e.SquadID) {
+		return false
+	}
+	if len(q.Actions) > 0 && !slices.Contains(q.Actions, e.Action) {
 		return false
 	}
 	if q.ResourceID != "" && e.ResourceID != q.ResourceID {
@@ -201,6 +212,15 @@ func (p *PostgresStore) QueryAudit(ctx context.Context, q AuditQuery) ([]*domain
 	}
 	if q.SquadID != "" {
 		where = append(where, "squad_id = "+arg(q.SquadID)+"::uuid")
+	}
+	if q.SquadIDs != nil {
+		if len(q.SquadIDs) == 0 {
+			return []*domain.AuditEntry{}, nil
+		}
+		where = append(where, "squad_id::text = ANY("+arg(q.SquadIDs)+"::text[])")
+	}
+	if len(q.Actions) > 0 {
+		where = append(where, "action = ANY("+arg(q.Actions)+"::text[])")
 	}
 	if q.AgentID != "" {
 		a := arg(q.AgentID)

@@ -35,7 +35,10 @@ CREATE TABLE users (
     name          text NOT NULL DEFAULT '',
     role          text NOT NULL DEFAULT 'user'
                   CHECK (role IN ('platform_admin', 'user')),
-    created_at    timestamptz NOT NULL DEFAULT now()
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    -- 0080 (S-431, ADR-0026): last signed-in request, written at most every
+    -- 5 minutes per user; NULL until the first request after 0080.
+    last_seen_at  timestamptz NULL
 );
 CREATE UNIQUE INDEX idx_users_oidc_subject
     ON users(oidc_issuer, oidc_subject)

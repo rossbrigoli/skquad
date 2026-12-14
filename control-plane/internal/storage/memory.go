@@ -57,6 +57,8 @@ type MemoryStore struct {
 	taskDeps    map[string]map[string]bool
 	taskExecs   map[string]*domain.TaskExecution
 	agentMemory map[string]*domain.AgentMemory
+	// lastSeen (S-431) is users.last_seen_at.
+	lastSeen map[string]time.Time
 	messages    map[string]*domain.Message
 	inbox       map[string]*domain.InboxMessage
 	// S-216: inbox attachments, keyed by attachment id. Cascade with
@@ -161,6 +163,7 @@ func NewMemoryStore() *MemoryStore {
 		taskDeps:            map[string]map[string]bool{},
 		taskExecs:           map[string]*domain.TaskExecution{},
 		agentMemory:         map[string]*domain.AgentMemory{},
+		lastSeen:            map[string]time.Time{},
 		messages:            map[string]*domain.Message{},
 		inbox:               map[string]*domain.InboxMessage{},
 		inboxAttachments:    map[string]*domain.InboxAttachment{},

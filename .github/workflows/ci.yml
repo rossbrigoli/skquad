@@ -610,6 +610,10 @@ jobs:
       # false stays false (the kill switch).
       - name: Tool-event switches chart-shape check (ADR-0024)
         run: bash scripts/check_tool_events_template.sh
+      # S-431 (ADR-0026): the dashboard's platform services: the env list
+      # and the name-pinned Deployment read RBAC, quarantine namespaces too.
+      - name: Platform services chart-shape check (S-431)
+        run: bash scripts/check_platform_services_template.sh
       - name: Render default chart
         run: helm template skquad charts/skquad --namespace skquad-system --set toolGateway.internalToken=ci-dummy --set apiServer.authMode=oidc
       - name: Render acknowledged dev-auth chart

@@ -99,6 +99,13 @@ type Config struct {
 	// picks up DB-persisted models on pod restart (docs/llm-gateway.md).
 	LLMGatewayDeployment string // SKQUAD_LLM_GATEWAY_DEPLOYMENT, default skquad-llm-gateway
 
+	// PlatformServices (S-431, ADR-0026) lists the platform's own services
+	// whose status the dashboard shows, in display order. The chart renders
+	// SKQUAD_PLATFORM_SERVICES as "id=namespace/deployment,...", listing
+	// only the services it installs. Empty hides the Platform services
+	// section.
+	PlatformServices []PlatformService
+
 	// TG-3: governed egress gateway façade. When WebFetchViaGateway is
 	// true AND ToolGatewayURL is set, POST /api/v1/tools/web_fetch is
 	// forwarded to the tool gateway (/v1/web/fetch) with the agent's
@@ -290,6 +297,7 @@ func load(checkAuth bool) (*Config, error) {
 		LiteLLMMasterKey:          os.Getenv("SKQUAD_LITELLM_MASTER_KEY"),
 		GatewayCallbackToken:      os.Getenv("SKQUAD_GATEWAY_CALLBACK_TOKEN"),
 		LLMGatewayDeployment:      envOr("SKQUAD_LLM_GATEWAY_DEPLOYMENT", "skquad-llm-gateway"),
+		PlatformServices:          parsePlatformServices(os.Getenv("SKQUAD_PLATFORM_SERVICES")),
 		ToolGatewayURL:            strings.TrimRight(strings.TrimSpace(os.Getenv("SKQUAD_TOOL_GATEWAY_URL")), "/"),
 		WebFetchViaGateway:        envBool("SKQUAD_WEBFETCH_VIA_GATEWAY", true),
 		GatewayInternalToken:      strings.TrimSpace(os.Getenv("SKQUAD_GATEWAY_INTERNAL_TOKEN")),
@@ -638,4 +646,32 @@ func envDays(key string, def int) time.Duration {
 		return time.Duration(def) * 24 * time.Hour
 	}
 	return time.Duration(n) * 24 * time.Hour
+}
+
+// PlatformService is one entry of SKQUAD_PLATFORM_SERVICES: a service id
+// the web UI names ("control-plane", "llm-gateway", ...) and the
+// Deployment that runs it.
+type PlatformService struct {
+	ID         string
+	Namespace  string
+	Deployment string
+}
+
+// parsePlatformServices parses "id=namespace/deployment,..." and skips
+// malformed entries, so a bad value hides a row rather than failing start.
+func parsePlatformServices(raw string) []PlatformService {
+	var out []PlatformService
+	for _, part := range strings.Split(raw, ",") {
+		id, target, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		namespace, deployment, ok := strings.Cut(strings.TrimSpace(target), "/")
+		id, namespace, deployment = strings.TrimSpace(id), strings.TrimSpace(namespace), strings.TrimSpace(deployment)
+		if !ok || id == "" || namespace == "" || deployment == "" {
+			continue
+		}
+		out = append(out, PlatformService{ID: id, Namespace: namespace, Deployment: deployment})
+	}
+	return out
 }

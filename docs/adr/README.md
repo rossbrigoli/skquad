@@ -38,6 +38,7 @@ added.
 | [0021](0021-cp-internal-workload-identity.md) | Internal Control-Plane API Uses Workload Identity, Not Network Topology | Accepted, implemented (N-a #453, N-b #454, N+1 #457) |
 | [0022](0022-per-agent-browser-pods.md) | Per-Agent Browser Pods | Accepted, implemented behind `browserService.perAgent.enabled` (default `false`) |
 | [0023](0023-per-agent-builtin-tool-grants.md) | Per-Agent Built-in Tool Grants | Accepted, phase 1 implemented (#446, #449, #448); phase 2 open |
+| [0026](0026-platform-health-surface.md) | Platform Health Surface on the Dashboard | Accepted, implemented (S-431). 0024 and 0025 are taken on open branches |
 
 ### Referencing a duplicated number
 
