@@ -1,12 +1,14 @@
-// S-355: jsdom behaviour tests for AgentMemoryPanel. Covers: list
-// states (loading/empty/error), truthful entry labelling, textarea
-// import success (payload + result feedback + refresh), ApiError
-// failure note, validation-gated button, and file upload parsing.
-import { render, screen, waitFor } from "@testing-library/react";
+// S-355: jsdom behaviour tests for AgentMemoryPanel. S-444 reworked the
+// tab: summary counts, search and filters, memory cards (source, review
+// state, folding, task link), "Show older memories", and the import in
+// an "Add memories" dialog (payload, result note, refresh, errors,
+// validation-gated button, file parsing).
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
+  paths: [] as string[],
   list: null as unknown,
   loading: false,
   error: "",
@@ -18,12 +20,15 @@ vi.mock("../lib/auth", () => ({
 }));
 
 vi.mock("../lib/useApi", () => ({
-  useApi: () => ({
+  useApi: (path: string) => {
+    state.paths.push(path);
+    return {
     data: state.list,
     loading: state.loading,
     error: state.error,
     refresh: state.refresh,
-  }),
+    };
+  },
 }));
 
 vi.mock("../lib/api", () => {
@@ -41,6 +46,7 @@ vi.mock("../lib/api", () => {
 });
 
 import { apiPost, ApiError } from "../lib/api";
+import { chooseOption } from "../test/select";
 import { AgentMemoryPanel } from "./AgentMemoryPanel";
 import type { AgentMemoryEntry, MemoryListResponse } from "../lib/agentMemory";
 
@@ -68,14 +74,17 @@ beforeEach(() => {
   state.loading = false;
   state.error = "";
   state.refresh.mockReset();
+  state.paths = [];
   mockedPost.mockReset();
 });
 
 describe("stored memory list", () => {
-  it("shows the empty state when nothing is stored", () => {
+  it("shows the empty state with a way to add memories", async () => {
     state.list = listResponse([]);
     render(<AgentMemoryPanel agentId="ag-1" />);
-    expect(screen.getByText(/No memories stored yet/)).toBeInTheDocument();
+    expect(screen.getByText("Nothing remembered yet")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Add memories" }));
+    expect(screen.getByRole("dialog", { name: "Add memories" })).toBeInTheDocument();
   });
 
   it("shows the error state when the list call failed", () => {
@@ -84,9 +93,9 @@ describe("stored memory list", () => {
     expect(screen.getByText(/Memory unavailable: 403 forbidden/)).toBeInTheDocument();
   });
 
-  it("labels entries truthfully by provenance, trust, review, and tags", () => {
+  it("labels each card by where it came from, its review state, trust, tags and task", () => {
     state.list = listResponse([
-      entry(),
+      entry({ metadata: { tags: ["migrated", "prefs"] } }),
       entry({
         id: "mem-2",
         content: "archived transcript…",
@@ -94,28 +103,124 @@ describe("stored memory list", () => {
         provenance: "chat_reset",
         review_status: "pending_review",
       }),
+      entry({
+        id: "mem-3",
+        content: "a task lesson",
+        trust_level: "agent_generated",
+        provenance: "task_completion",
+        review_status: "rejected",
+        squad_id: "sq-1",
+        source_task_id: "t-9",
+      }),
     ]);
     render(<AgentMemoryPanel agentId="ag-1" />);
-    expect(screen.getAllByTestId("memory-entry")).toHaveLength(2);
-    expect(screen.getByText("owner import")).toBeInTheDocument();
-    expect(screen.getByText("chat reset archive")).toBeInTheDocument();
-    expect(screen.getByText("trust: raw_model_output")).toBeInTheDocument();
-    expect(screen.getByText("review: pending_review")).toBeInTheDocument();
-    expect(screen.getByText("The user prefers UTC timestamps")).toBeInTheDocument();
+    const cards = screen.getAllByTestId("memory-entry");
+    expect(cards).toHaveLength(3);
+    expect(within(cards[0]).getByText("Added by you")).toBeInTheDocument();
+    expect(within(cards[0]).getByText("Approved")).toBeInTheDocument();
+    expect(within(cards[0]).getByText("#prefs")).toBeInTheDocument();
+    // The import's own "migrated" tag is noise to the owner.
+    expect(within(cards[0]).queryByText("#migrated")).toBeNull();
+    expect(within(cards[1]).getByText("From a chat")).toBeInTheDocument();
+    expect(within(cards[1]).getByText("Pending review")).toBeInTheDocument();
+    expect(within(cards[1]).getByText("trust: raw model output")).toBeInTheDocument();
+    expect(within(cards[2]).getByText("From a task")).toBeInTheDocument();
+    expect(within(cards[2]).getByText("Rejected")).toBeInTheDocument();
+    expect(cards[2]).toHaveClass("is-rejected");
+    expect(within(cards[2]).getByRole("link", { name: "Open the task" })).toHaveAttribute("href", "/squads/sq-1/tasks/t-9");
+  });
+
+  it("sums the memories by source and pending review", () => {
+    state.list = listResponse([
+      entry(),
+      entry({ id: "m2", provenance: "task_completion", review_status: "pending_review" }),
+      entry({ id: "m3", provenance: "task_completion" }),
+      entry({ id: "m4", provenance: "chat_reset" }),
+    ]);
+    render(<AgentMemoryPanel agentId="ag-1" />);
+    const summary = screen.getByLabelText("Memory summary");
+    const stat = (label: string) => within(summary).getByText(label).previousSibling?.textContent;
+    expect(stat("memories")).toBe("4");
+    expect(stat("From tasks")).toBe("2");
+    expect(stat("From chats")).toBe("1");
+    expect(stat("Added by you")).toBe("1");
+    expect(stat("Pending review")).toBe("1");
+  });
+
+  it("searches content and tags, filters by source and review state, and clears", async () => {
+    state.list = listResponse([
+      entry({ id: "a", content: "UTC timestamps please", metadata: { tags: ["prefs"] } }),
+      entry({ id: "b", content: "deploy via ArgoCD", provenance: "task_completion", review_status: "pending_review" }),
+      entry({ id: "c", content: "chat summary", provenance: "chat_reset" }),
+    ]);
+    render(<AgentMemoryPanel agentId="ag-1" />);
+    const search = screen.getByLabelText("Search memories");
+    await userEvent.type(search, "argocd");
+    expect(screen.getAllByTestId("memory-entry")).toHaveLength(1);
+    await userEvent.clear(search);
+    await userEvent.type(search, "PREFS");
+    expect(screen.getByText("UTC timestamps please")).toBeInTheDocument();
+    expect(screen.getAllByTestId("memory-entry")).toHaveLength(1);
+    await userEvent.clear(search);
+
+    await userEvent.click(screen.getByRole("button", { name: /^Chats/ }));
+    expect(screen.getAllByTestId("memory-entry")).toHaveLength(1);
+    expect(screen.getByText("chat summary")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /^All/ }));
+
+    await chooseOption(screen.getByRole("combobox", { name: "Review state" }), "Pending review");
+    expect(screen.getAllByTestId("memory-entry")).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: /^Chats/ }));
+    expect(screen.queryAllByTestId("memory-entry")).toHaveLength(0);
+    expect(screen.getByText("No memory matches these filters.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getAllByTestId("memory-entry")).toHaveLength(3);
+  });
+
+  it("folds long memories behind Show more", async () => {
+    const long = "x".repeat(500);
+    state.list = listResponse([entry({ content: long })]);
+    render(<AgentMemoryPanel agentId="ag-1" />);
+    const card = screen.getByTestId("memory-entry");
+    expect(card.querySelector(".memory-content")?.textContent?.length).toBeLessThan(400);
+    await userEvent.click(within(card).getByRole("button", { name: "Show more" }));
+    expect(card.querySelector(".memory-content")?.textContent).toBe(long);
+    expect(within(card).getByRole("button", { name: "Show less" })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("reads older memories a page at a time when the page is full", async () => {
+    state.list = listResponse(Array.from({ length: 50 }, (_, i) => entry({ id: `m${i}`, content: `memory ${i}` })));
+    render(<AgentMemoryPanel agentId="ag-1" />);
+    expect(state.paths.at(-1)).toBe("/agents/ag-1/memory?limit=50");
+    expect(screen.getByLabelText("Memory summary")).toHaveTextContent("50+");
+    await userEvent.click(screen.getByRole("button", { name: "Show older memories" }));
+    expect(state.paths.at(-1)).toBe("/agents/ag-1/memory?limit=100");
+  });
+
+  it("offers no older page when the list is short", () => {
+    state.list = listResponse([entry()]);
+    render(<AgentMemoryPanel agentId="ag-1" />);
+    expect(screen.queryByRole("button", { name: "Show older memories" })).toBeNull();
   });
 });
 
+async function openAddDialog() {
+  await userEvent.click(screen.getByRole("button", { name: "Add memories" }));
+  return screen.getByRole("dialog", { name: "Add memories" });
+}
+
 describe("import flow", () => {
-  it("imports textarea entries and reports the server summary", async () => {
-    state.list = listResponse([]);
+  it("imports textarea entries, closes the dialog and reports the server summary", async () => {
+    state.list = listResponse([entry()]);
     mockedPost.mockResolvedValue({ batch_id: "memory-manual", imported: 2, skipped: 1, failed: 0 });
     render(<AgentMemoryPanel agentId="ag-1" />);
+    await openAddDialog();
 
     await userEvent.type(
       screen.getByLabelText("Memory entries to import"),
       "first memory{enter}{enter}second memory",
     );
-    await userEvent.click(screen.getByRole("button", { name: /Import 2 items/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Add 2 memories" }));
 
     await waitFor(() => expect(mockedPost).toHaveBeenCalledTimes(1));
     expect(mockedPost).toHaveBeenCalledWith("/agents/ag-1/memory/import", "tok", {
@@ -126,36 +231,46 @@ describe("import flow", () => {
       ],
     });
     expect(await screen.findByText("Batch memory-manual: 2 imported · 1 skipped (already present) · 0 failed")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(state.refresh).toHaveBeenCalled();
   });
 
-  it("surfaces an ApiError message on failure", async () => {
+  it("surfaces an ApiError message on failure and keeps the dialog open", async () => {
+    state.list = listResponse([]);
     mockedPost.mockRejectedValue(new ApiError(400, "item 0: content exceeds 4000 characters"));
     render(<AgentMemoryPanel agentId="ag-1" />);
+    await openAddDialog();
 
     await userEvent.type(screen.getByLabelText("Memory entries to import"), "too big");
-    await userEvent.click(screen.getByRole("button", { name: /Import 1 item/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Add 1 memory" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Import failed: item 0: content exceeds 4000 characters",
     );
+    expect(screen.getByRole("dialog", { name: "Add memories" })).toBeInTheDocument();
     expect(state.refresh).not.toHaveBeenCalled();
   });
 
-  it("disables the button until there is at least one item", () => {
+  it("disables the add button until there is at least one item, and Cancel closes", async () => {
+    state.list = listResponse([]);
     render(<AgentMemoryPanel agentId="ag-1" />);
-    expect(screen.getByRole("button", { name: /Import 0 items/ })).toBeDisabled();
+    await openAddDialog();
+    expect(screen.getByRole("button", { name: "Add 0 memories" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("loads a JSON file and imports its items", async () => {
+    state.list = listResponse([]);
     mockedPost.mockResolvedValue({ batch_id: "memory-notes", imported: 2, skipped: 0, failed: 0 });
     render(<AgentMemoryPanel agentId="ag-1" />);
+    await openAddDialog();
 
     const file = new File(['["alpha", "beta"]'], "notes.json", { type: "application/json" });
-    await userEvent.upload(screen.getByLabelText("Upload file"), file);
+    await userEvent.upload(screen.getByLabelText("Memory file"), file);
 
     expect(await screen.findByText(/Loaded 2 items from notes.json/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: /Import 2 items/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Add 2 memories" }));
     await waitFor(() =>
       expect(mockedPost).toHaveBeenCalledWith("/agents/ag-1/memory/import", "tok", {
         batch_id: "memory-notes",
@@ -165,5 +280,14 @@ describe("import flow", () => {
         ],
       }),
     );
+  });
+
+  it("reports a file it cannot parse", async () => {
+    state.list = listResponse([]);
+    render(<AgentMemoryPanel agentId="ag-1" />);
+    await openAddDialog();
+    const file = new File(["{not json"], "bad.json", { type: "application/json" });
+    await userEvent.upload(screen.getByLabelText("Memory file"), file);
+    expect(await screen.findByRole("alert")).toHaveTextContent("bad.json: Could not parse JSON file.");
   });
 });
