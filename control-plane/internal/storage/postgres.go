@@ -65,6 +65,11 @@ func NewPostgresStore(ctx context.Context, databaseURL string) (*PostgresStore, 
 	return store, nil
 }
 
+// PoolStat reads the connection pool's statistics (chat wake step 1).
+func (p *PostgresStore) PoolStat() *pgxpool.Stat {
+	return p.pool.Stat()
+}
+
 // Close releases the database pool.
 func (p *PostgresStore) Close() {
 	p.pool.Close()

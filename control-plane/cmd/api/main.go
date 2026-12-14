@@ -22,6 +22,7 @@ import (
 	"github.com/rossbrigoli/skquad/control-plane/internal/config"
 	"github.com/rossbrigoli/skquad/control-plane/internal/httpapi"
 	"github.com/rossbrigoli/skquad/control-plane/internal/kube"
+	"github.com/rossbrigoli/skquad/control-plane/internal/metrics"
 	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
 )
 
@@ -150,6 +151,13 @@ func openStore(cfg *config.Config) (httpapi.Store, func()) {
 		os.Exit(1)
 	}
 	slog.Info("using postgres control-plane store")
+	metrics.RegisterDBPool(metrics.Registry, func() metrics.DBPoolStats {
+		st := pgStore.PoolStat()
+		return metrics.DBPoolStats{
+			Acquired: st.AcquiredConns(), Idle: st.IdleConns(), Max: st.MaxConns(),
+			Acquires: st.AcquireCount(), EmptyAcquires: st.EmptyAcquireCount(), AcquireWait: st.AcquireDuration(),
+		}
+	})
 	return pgStore, pgStore.Close
 }
 
