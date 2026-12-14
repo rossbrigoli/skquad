@@ -8,6 +8,8 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -273,4 +275,21 @@ func TestMaterializeGrantRefusesInvalidMCPScope(t *testing.T) {
 		require.NotEmpty(t, scopeErr.violations, name)
 	}
 	require.Empty(t, grantConstraintViolations(resource, json.RawMessage(`{"tools_allow":["search"]}`)))
+}
+
+// S-449: grantLookupErr keeps the 404 mapping that createGrantRequest and
+// loadGrantRequestAndResource used inline.
+func TestGrantLookupErr(t *testing.T) {
+	t.Parallel()
+	if got := grantLookupErr(storage.ErrNotFound); got != errGrantRequestNotFound {
+		t.Fatalf("ErrNotFound: got %v, want errGrantRequestNotFound", got)
+	}
+	wrapped := fmt.Errorf("get agent: %w", storage.ErrNotFound)
+	if got := grantLookupErr(wrapped); got != errGrantRequestNotFound {
+		t.Fatalf("wrapped ErrNotFound: got %v, want errGrantRequestNotFound", got)
+	}
+	other := errors.New("connection reset")
+	if got := grantLookupErr(other); got != other {
+		t.Fatalf("other error: got %v, want it unchanged", got)
+	}
 }

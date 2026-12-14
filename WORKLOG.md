@@ -3583,3 +3583,9 @@ D
 - **Commands:** `go test ./internal/storage -count=1` against a local pgvector container (`SKQUAD_TEST_DATABASE_URL`): pass. Negative run: the new test fails on the old query with 42P18.
 - **Result:** failed fires are recorded on Postgres; a routine that keeps failing stops after `maxJobFailures`.
 - **Next:** PR, Sherlock review/merge/deploy (control plane only).
+## 2026-12-15 03:36 ACST — S-449 Sonar: createGrantRequest cognitive complexity
+- Objective: clear main's only new-code Sonar issue, go:S3776 on createGrantRequest (16 > 15), which #531 (S-391) added. Found by the hourly Sonar check.
+- Files changed: control-plane/internal/httpapi/grant_requests.go: new grantLookupErr(err) maps storage.ErrNotFound to errGrantRequestNotFound; createGrantRequest and loadGrantRequestAndResource use it in place of the inline nested checks. grant_requests_scope_test.go: TestGrantLookupErr.
+- Commands: go vet ./internal/httpapi; gocognit -over 13 grant_requests.go (none); gosec -severity high ./internal/httpapi (clean); go test ./... in control-plane (pass).
+- Result: no behaviour change; the same 404 and error passthrough.
+- Next: Sherlock review; the next main scan should show 0 issues.
