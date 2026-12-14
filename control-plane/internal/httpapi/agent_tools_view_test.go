@@ -55,7 +55,8 @@ func (e toolsViewEnv) view(t *testing.T) agentToolsView {
 
 func (e toolsViewEnv) grant(t *testing.T, perms ...domain.AgentPermission) {
 	t.Helper()
-	require.NoError(t, e.store.SetAgentPermissions(context.Background(), e.agentID, perms))
+	// Fixtures may hold grants outside the ceiling (S-389 store check off).
+	require.NoError(t, e.store.SetAgentPermissions(storage.WithUncheckedGrantWrites(context.Background()), e.agentID, perms))
 }
 
 func (e toolsViewEnv) browserResource(t *testing.T, name string) *domain.RegistryResource {
