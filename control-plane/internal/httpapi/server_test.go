@@ -1287,7 +1287,7 @@ func TestRunExecutionReaperReapsLapsedLeaseAndStops(t *testing.T) {
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
-		RunExecutionReaper(runCtx, store, 10*time.Millisecond, 0)
+		RunExecutionReaper(runCtx, store, 10*time.Millisecond, 0, true)
 		close(done)
 	}()
 

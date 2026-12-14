@@ -186,7 +186,7 @@ function buildGitCeiling(
     gitReposAllowText(storedRepos) === form.reposAllow;
   const ceiling: Record<string, unknown> = {
     ...base,
-    repos_allow: reposUnchanged ? [...(storedRepos as string[])] : splitList(form.reposAllow),
+    repos_allow: reposUnchanged ? [...storedRepos] : splitList(form.reposAllow),
     allow_push: form.allowPush,
   };
   if (rate === undefined) delete ceiling.rate_per_min;

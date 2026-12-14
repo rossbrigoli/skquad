@@ -121,6 +121,12 @@ type MemoryStore struct {
 	// S-194: image uploads (chat + task attachments), mirroring the
 	// Postgres uploads table (migration 0028).
 	uploads map[string]*domain.Upload
+
+	// ADR-0024: tool events and the check's verdict per execution id,
+	// mirroring task_tool_events and the task_executions tool_events_*
+	// columns (migration 0078). A missing entry is a pending execution
+	// with no events.
+	toolEvents map[string]*memToolEvents
 }
 
 // NewMemoryStore creates an empty development store.
@@ -171,6 +177,7 @@ func NewMemoryStore() *MemoryStore {
 		parkedSystemWeb:     map[string]json.RawMessage{},
 		promptTemplates:     map[string]*domain.PromptTemplate{},
 		uploads:             map[string]*domain.Upload{},
+		toolEvents:          map[string]*memToolEvents{},
 	}
 	store.platformSettings = map[string]string{
 		domain.PlatformSettingIdleScaleToZeroSeconds: "900",
@@ -1933,6 +1940,8 @@ func (m *MemoryStore) DeleteTask(ctx context.Context, id string) error {
 	for _, deps := range m.taskDeps {
 		delete(deps, id)
 	}
+	// ADR-0024: tool events cascade with the task's executions.
+	m.dropTaskToolEventsLocked(id)
 	m.drainPendingAuditsLocked(ctx, id)
 	return nil
 }

@@ -118,6 +118,7 @@ one-way verifier hash for runtime authentication.
 | `PATCH` | `/api/v1/tasks/:id` | Update title / description / metadata. |
 | `POST` | `/api/v1/tasks/:id/move` | Move a task to a column (`{ status }`). |
 | `DELETE` | `/api/v1/tasks/:id` | Delete a task. |
+| `GET` | `/api/v1/squads/:id/tasks/:tid/tool-events?execution_id=&after_seq=&limit=` | ADR-0024 D7. Squad owner or platform admin (shared-read users get 403). 404 unless the task is in that squad and `execution_id` (default: the latest) is one of its executions, however old; the task and execution ids must be the 36-character UUID form. Returns `executions[]` (the 20 newest) with each `status` (`pending` while unchecked, `complete`, `gap`, `not_reported`), the selected execution's `status`, `reasons`, `missing_ranges`, `received`, `calls`, `abandoned`, `invalid`, `events[]` by seq after `after_seq` (default -1, at most 2147483647, else 400; `limit` default 100, at most 500) and `next_after_seq` when the page is full. Events are claims by the agent pod. |
 
 > **Agent-facing task endpoints** (used by the agent runtime, authenticated by
 > the agent's identity):
@@ -132,6 +133,7 @@ one-way verifier hash for runtime authentication.
 > | `POST` | `/api/v1/agents/me/tasks/:id/complete` | Mark a task done / in-review. Requires `{ execution_id, fencing_token }`; may include `{ summary, persist_memory }`. The summary is stored on the execution attempt atomically with the terminal task status; optional memory persistence is best-effort after that commit. |
 > | `POST` | `/api/v1/agents/me/tasks/:id/block` | Mark a task `blocked`. Requires `{ execution_id, fencing_token }`; may include `{ summary }`. |
 > | `POST` | `/api/v1/agents/me/heartbeat` | Report `idle`, `busy`, or `error`. Busy heartbeats can include `{ execution_id, fencing_token }` to extend the active task lease. |
+> | `POST` | `/api/v1/agents/me/tasks/:id/tool-events` | ADR-0024 D5. In-pod tool-call events of one execution: `{ v: 1, execution_id, fencing_token, events[] }`, at most 200 events and 256 KiB (`413 batch_too_large` / `body_too_large`); the only agent route whose decoder accepts unknown fields. Each event is validated and normalised on its own (a bad one is counted `invalid`, never fails the batch); inserts are idempotent (first write wins). `200 { stored[], duplicates[], invalid, capped, exec_mode }` (`exec_mode` `fail_closed`/`fail_open`; a `start` or `call` above seq 20,000 is counted in `capped` and listed in neither `stored` nor `duplicates`, so a fail-closed runtime refuses every `exec`/`process` call past the cap). Errors: `404 tool_events_disabled` (kill switch, body not read), `400` envelope, `408` slow body, `422 unsupported_version`, `404 execution_not_found` (unknown, other task or agent, or an `execution_id` not in the 36-character UUID form), `409 fence_mismatch`, `410 tool_events_closed` (ended and already checked), `503 store_unavailable`. No per-request audit row. |
 
 Task status values currently accepted by the API are `todo`, `in-progress`,
 `in-review`, `done`, and `blocked`. User-driven move requests reject unknown

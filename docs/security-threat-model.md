@@ -109,6 +109,13 @@
     (only permitted endpoints).
   - **Tool allow-lists** — agents can only invoke permitted tools/skills.
   - **Audit** all agent actions (LLM calls, tool calls, messages) for review.
+    In-pod tool calls of a task (`exec`, `process`, file tools, plugins)
+    are reported by the runtime per task execution and flagged `gap` when
+    the sequence has holes, lacks its close or shows activity after it
+    ([ADR-0024](adr/0024-in-pod-tool-call-audit.md)). Each event is a
+    claim by the agent pod: the trail exposes crashes, loss and clumsy
+    tampering, not a subverted pod that consistently omits calls. Chat
+    turns are not recorded yet.
   - **Content provenance** — task-context memory is labeled with trust level,
     provenance, review status, and source task. Raw completion summaries remain
     `raw_model_output` / `pending_review`; runtime prompts tell the model that
@@ -166,7 +173,9 @@
     permitted.
   - **Provenance** — plugin packages signed / checksummed (later); registry
     tracks source.
-  - **Audit** plugin invocations.
+  - **Audit** plugin invocations: a plugin call inside a task is recorded
+    like any other in-pod tool call (ADR-0024), with the same
+    agent-claim caveat as T3.
 
 ### T8. Data exfiltration (agent → external)
 - **Threat:** An agent sends confidential data to an external endpoint.
