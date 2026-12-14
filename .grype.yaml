@@ -1,0 +1,14 @@
+# Grype settings for the container image scan (S-441,
+# .github/workflows/image-scan.yml).
+#
+# Ignore a finding only when it does not apply to how we use the image or has
+# no fix we can take yet. Each entry needs a comment with the reason, the card
+# that tracks it and the date it was last checked, like the pip-audit ignores
+# in ci.yml. Example:
+#
+#   # Not reachable: <why>. Tracked in S-xxx, checked YYYY-MM-DD.
+#   - vulnerability: CVE-2026-12345
+#     package:
+#       name: libfoo
+check-for-app-update: false
+ignore: []
