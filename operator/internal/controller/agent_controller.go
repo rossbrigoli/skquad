@@ -482,6 +482,9 @@ func agentEnv(agent *skquadv1.Agent) []corev1.EnvVar {
 		// Ross's setting for the fleet). The runtime's own default stays a
 		// last-resort for pods that receive no env at all.
 		{Name: "SKQUAD_TASK_SUBAGENT_MAX_TURNS", Value: taskSubagentMaxTurns(agent, envOrDefault("SKQUAD_AGENT_TASK_SUBAGENT_MAX_TURNS", "128"))},
+		// S-439: chat tool budget (model steps per chat reply). The
+		// per-agent CR value wins; else the operator's platform default.
+		{Name: "SKQUAD_CHAT_MAX_TOOL_STEPS", Value: chatMaxToolSteps(agent, envOrDefault("SKQUAD_AGENT_CHAT_MAX_TOOL_STEPS", "8"))},
 	}...)
 	// S-139 (S-136 follow-up): tell the runtime where the workspace PVC
 	// is actually mounted so its auto-resolution matches the real mount
@@ -927,6 +930,17 @@ func envOrDefault(name string, fallback string) string {
 func taskSubagentMaxTurns(agent *skquadv1.Agent, platformDefault string) string {
 	if agent != nil && agent.Spec.TaskSubagentMaxTurns > 0 {
 		return strconv.Itoa(agent.Spec.TaskSubagentMaxTurns)
+	}
+	return platformDefault
+}
+
+// chatMaxToolSteps resolves the S-439 chat tool budget for one agent
+// pod: the per-agent CR value (spec.chatMaxToolSteps) wins when >0;
+// otherwise the supplied platform default (the operator's own
+// SKQUAD_AGENT_CHAT_MAX_TOOL_STEPS, default "8").
+func chatMaxToolSteps(agent *skquadv1.Agent, platformDefault string) string {
+	if agent != nil && agent.Spec.ChatMaxToolSteps > 0 {
+		return strconv.Itoa(agent.Spec.ChatMaxToolSteps)
 	}
 	return platformDefault
 }

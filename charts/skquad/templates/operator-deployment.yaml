@@ -61,6 +61,10 @@ spec:
               value: {{ .Values.agent.taskTimeoutSeconds | quote }}
             - name: SKQUAD_AGENT_MAX_LLM_STEPS
               value: {{ .Values.agent.maxLLMSteps | quote }}
+            # S-439: platform default chat tool budget (model steps per chat
+            # reply); an agent's own Settings value overrides it.
+            - name: SKQUAD_AGENT_CHAT_MAX_TOOL_STEPS
+              value: {{ .Values.agent.chatMaxToolSteps | default "8" | quote }}
             - name: SKQUAD_AGENT_TASK_SUMMARY_MAX_CHARS
               value: {{ .Values.agent.taskSummaryMaxChars | quote }}
             # S-147 (WP6): SKQUAD_AGENT_PROMPT_FETCH_ENABLED removed —

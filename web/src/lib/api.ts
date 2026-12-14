@@ -82,6 +82,8 @@ export type Agent = {
   // S-298: per-agent task-subagent turn budget. null/absent = inherit
   // the platform default (128).
   task_subagent_max_turns?: number | null;
+  // S-439: per-agent chat tool budget (model steps per chat reply); null = platform default.
+  chat_max_tool_steps?: number | null;
   // Durable workspace PVC (S-138). storageClass is platform-admin only
   // and intentionally absent from the tenant-facing surface.
   storage_enabled?: boolean;

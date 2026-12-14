@@ -42,11 +42,12 @@ export function OrganizationPromptTab() {
   }, [settings.data, loadedOnce]);
 
   async function save() {
-    await apiPut<OrgPromptSettings>("/settings/prompt", token, {
-      org_name: orgName.trim(),
-      org_prompt: prompt,
-    });
-    setLoadedOnce(false);
+    const body = { org_name: orgName.trim(), org_prompt: prompt };
+    const updated = await apiPut<OrgPromptSettings | null>("/settings/prompt", token, body);
+    // S-439: keep what was saved on screen. Re-running the prefill here
+    // read the not-yet-refetched settings and put the old text back.
+    setOrgName(updated?.org_name ?? body.org_name);
+    setPrompt(updated?.org_prompt ?? body.org_prompt);
     settings.refresh();
   }
 
