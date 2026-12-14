@@ -170,11 +170,21 @@ var (
 	}, []string{"status"})
 )
 
+// PermissionsPutWithoutIfMatch (S-385) counts PUT /agents/{id}/permissions
+// requests that carry no If-Match header (also those refused with 428). It
+// is the evidence for turning on SKQUAD_PERMISSIONS_REQUIRE_IF_MATCH: once
+// it stays flat, no client still writes grants without a version.
+var PermissionsPutWithoutIfMatch = prometheus.NewCounter(prometheus.CounterOpts{
+	Name: "permissions_put_without_if_match_total",
+	Help: "PUT /agents/{id}/permissions requests without an If-Match header (S-385).",
+})
+
 // ToolEventsCheckStatusValues is the finite status vocabulary.
 var ToolEventsCheckStatusValues = []string{"complete", "gap", "not_reported"}
 
 func init() {
 	Registry.MustRegister(
+		PermissionsPutWithoutIfMatch,
 		ToolEventsIngested,
 		ToolEventsChecks,
 		OutboxStaleUpsertsConverted,

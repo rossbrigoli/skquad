@@ -39,7 +39,9 @@ llm-gateway/
   runs `prisma migrate deploy` under a database lock, then serves. With the
   toolchain baked in, startup needs no internet access and takes about 20 s;
   without it every pod start downloaded Node again (about 60 s). CI checks the
-  CLI runs with no network.
+  CLI runs with no network. npm is removed from that toolchain once the CLI is
+  installed (S-441): nothing uses it at runtime, and its bundled packages were
+  most of the image scan's findings.
 - Runs on Python 3.13, not 3.14 (S-424). On 3.14, importing the generated
   Prisma client for litellm 1.113 takes about 55 s instead of 4 s, three times
   per start (proxy, toolchain check, migrate), and the pod idles at 1.3 GB.
