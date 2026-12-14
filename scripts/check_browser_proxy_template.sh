@@ -11,7 +11,11 @@
 #   2. shared mode:
 #      - Deployment component=browser-proxy, no replicas (the HPA owns it),
 #        restricted pod and container security, no SA token, no service
-#        links, CPU request and limit, memory limit, tcpSocket probes;
+#        links, CPU request and limit, memory limit, httpGet probes
+#        (/readyz readiness, /healthz liveness, on the proxy port; S-435),
+#        a preStop sleep on Kubernetes 1.30+ (none on 1.29), and a grace
+#        period above preStop + 30 s; a too-short grace period fails the
+#        render;
 #      - Service, HPA (2..6 on CPU, scale-down one pod at a time) and PDB
 #        (maxUnavailable 1) all select the proxy pods;
 #      - the shared browser-service pod has one container, BROWSER_PROXY is
@@ -49,7 +53,9 @@ python3 -c 'import yaml' 2>/dev/null || { echo "python3 with PyYAML required" >&
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
-BASE=(--set toolGateway.internalToken=x --set apiServer.authMode=oidc)
+# Pin the Kubernetes version (preStop.sleep renders only on 1.30+): the
+# default depends on the Helm build.
+BASE=(--kube-version 1.35.0 --set toolGateway.internalToken=x --set apiServer.authMode=oidc)
 BS=("${BASE[@]}" --set browserService.enabled=true --set browserService.internalToken=x)
 PA=("${BS[@]}" --set browserService.perAgent.enabled=true --set browserService.perAgent.tokenKeySecret.name=skquad-browser-k)
 
@@ -135,7 +141,7 @@ shared_dep = find("Deployment", ns=BNS, suffix="-browser-service")
 op = one("Deployment", suffix="-operator")
 op_env = env_of(op) if op else {}
 
-per_agent = mode == "pa"
+per_agent = mode.startswith("pa")
 url = None
 dep = proxy_dep[0] if len(proxy_dep) == 1 else None
 if dep is None:
@@ -159,6 +165,7 @@ else:
         errs.append("proxy pod security context is not restricted")
     if (ps.get("terminationGracePeriodSeconds") or 30) <= 30:
         errs.append("proxy terminationGracePeriodSeconds must exceed the 30 s drain")
+    pre_stop = 0
     cs = ps["containers"]
     if [c["name"] for c in cs] != ["browser-proxy"]:
         errs.append("proxy pod must have exactly the browser-proxy container")
@@ -170,9 +177,20 @@ else:
         r = c.get("resources") or {}
         if not r.get("requests", {}).get("cpu") or not r.get("limits", {}).get("cpu") or not r.get("limits", {}).get("memory"):
             errs.append("proxy container needs CPU request+limit and a memory limit (HPA, Sonar)")
-        for p in ("readinessProbe", "livenessProbe"):
-            if "tcpSocket" not in (c.get(p) or {}):
-                errs.append(f"proxy {p} must be tcpSocket (older images have no /healthz)")
+        for p, path in (("readinessProbe", "/readyz"), ("livenessProbe", "/healthz")):
+            hg = (c.get(p) or {}).get("httpGet") or {}
+            if hg.get("path") != path or hg.get("port") != "proxy" or set(c.get(p) or {}) & {"tcpSocket", "exec", "grpc"}:
+                errs.append(f"proxy {p} must be httpGet {path} on the proxy port (S-435), got {c.get(p)}")
+        sleep = (((c.get("lifecycle") or {}).get("preStop") or {}).get("sleep") or {}).get("seconds")
+        if mode.endswith("old-kube"):
+            if c.get("lifecycle"):
+                errs.append(f"Kubernetes 1.29 render must not carry lifecycle.preStop.sleep, got {c.get('lifecycle')}")
+        elif not sleep or not 1 <= sleep <= 10:
+            errs.append(f"proxy preStop.sleep must be 1..10 s on Kubernetes 1.30+, got {c.get('lifecycle')}")
+        else:
+            pre_stop = sleep
+        if (ps.get("terminationGracePeriodSeconds") or 30) <= pre_stop + 30:
+            errs.append("proxy terminationGracePeriodSeconds must exceed preStop + 30 s")
         ports = [p["containerPort"] for p in c.get("ports") or []]
         if ports != [PROXY_PORT]:
             errs.append(f"proxy container ports = {ports}")
@@ -333,12 +351,20 @@ PY
 render "$TMP/shared.yaml" "${BS[@]}"
 render "$TMP/pa.yaml" "${PA[@]}"
 render "$TMP/pa-true.yaml" "${PA[@]}" --set browserService.proxy.enabled=true
+render "$TMP/pa-old-kube.yaml" "${PA[@]}" --kube-version 1.29.0
 
 assert "shared mode: proxy objects, one-container pod, policies" shared "$TMP/shared.yaml"
 assert "per-agent mode: operator URL, no sidecar env, scoped quota, policies" pa "$TMP/pa.yaml"
 render_fails "per-agent, no PriorityClass name fails the render" \
   "requires browserService.perAgent.priorityClass.name" "${PA[@]}" \
   --set browserService.perAgent.priorityClass.create=false --set browserService.perAgent.priorityClass.name=
+assert "per-agent mode on Kubernetes 1.29: no preStop sleep" pa-old-kube "$TMP/pa-old-kube.yaml"
+render_fails "a grace period not above preStop + 30 s fails the render" \
+  "must exceed preStopSleepSeconds" "${PA[@]}" --set browserService.proxy.terminationGracePeriodSeconds=33
+render_fails "a preStop sleep that is not a whole number fails the render" \
+  "must be a whole number of seconds" "${PA[@]}" --set browserService.proxy.preStopSleepSeconds=2.5
+render_fails "a preStop sleep above 10 s fails the render" \
+  "must be a whole number of seconds" "${PA[@]}" --set browserService.proxy.preStopSleepSeconds=11
 render_fails "the removed browserService.proxy.enabled=false fails the render" \
   "browserService.proxy.enabled was removed" "${BS[@]}" --set browserService.proxy.enabled=false
 if cmp -s "$TMP/pa.yaml" "$TMP/pa-true.yaml"; then say "the removed browserService.proxy.enabled=true renders the default" PASS

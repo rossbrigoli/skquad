@@ -28,8 +28,11 @@ The only network path out of a browser pod.
 - On SIGTERM: `/readyz` returns 503 at once, but tunnels and requests
   are still served for 5 s while the Service stops routing here. Then the
   listener closes, new tunnels get 503, and open requests and tunnels get
-  25 s to finish before the rest are closed. Keep the pod's
-  `terminationGracePeriodSeconds` above 30 s.
+  25 s to finish before the rest are closed. The chart probes `/readyz`
+  and `/healthz` over httpGet and adds a short `preStop` sleep
+  (`browserService.proxy.preStopSleepSeconds`, default 3 s, Kubernetes
+  1.30+) before SIGTERM; it refuses to render unless the pod's
+  `terminationGracePeriodSeconds` is above that sleep plus 30 s.
 - Server limits: 10 s to read request headers, 120 s keep-alive idle,
   64 KiB of headers.
 - Tunnels: idleness is measured per tunnel, so a one-way stream (a long
