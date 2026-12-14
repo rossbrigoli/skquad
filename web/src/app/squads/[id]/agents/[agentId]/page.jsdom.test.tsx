@@ -502,12 +502,18 @@ describe("title + tabs", () => {
     expect(screen.queryByTestId("browser-indicator")).not.toBeInTheDocument();
   });
 
+  // The pill shows "Browser"; assistive tech reads its state from
+  // visually hidden text (S-422: no role="img").
+  const expectBrowserPill = (pill: HTMLElement, label: string) => {
+    expect(within(pill).getByText("Browser")).toHaveAttribute("aria-hidden", "true");
+    expect(within(pill).getByText(label)).toHaveClass("sr-only");
+  };
+
   it("S-416: the Browser pill reads Browser with a green or gray dot; the state is in the tooltip", () => {
     env.agents = [agent({ browser: { state: "online" } })];
     const { unmount } = render(<AgentProfilePage />);
     let browser = screen.getByTestId("browser-indicator");
-    expect(browser).toHaveTextContent(/^Browser$/);
-    expect(browser).toHaveAccessibleName("Browser online");
+    expectBrowserPill(browser, "Browser online");
     expect(browser).toHaveAttribute("title", "Browser online: dedicated browser pod ready");
     expect(browser).toHaveClass("is-online");
     unmount();
@@ -515,15 +521,14 @@ describe("title + tabs", () => {
     env.agents = [agent({ browser: { state: "asleep" } })];
     const second = render(<AgentProfilePage />);
     browser = screen.getByTestId("browser-indicator");
-    expect(browser).toHaveTextContent(/^Browser$/);
-    expect(browser).toHaveAccessibleName("Browser asleep");
+    expectBrowserPill(browser, "Browser asleep");
     expect(browser).not.toHaveClass("is-online");
     second.unmount();
 
     env.agents = [agent({ browser: { state: "error", reason: "quota" } })];
     render(<AgentProfilePage />);
     browser = screen.getByTestId("browser-indicator");
-    expect(browser).toHaveAccessibleName("Browser error");
+    expectBrowserPill(browser, "Browser error");
     expect(browser).toHaveAttribute("title", "Browser error: browser pod limit reached");
     expect(browser).not.toHaveClass("is-online");
   });
@@ -702,6 +707,10 @@ describe("chat thread", () => {
   });
 
   // S-301 follow-up: task-lifecycle markers in the main chat.
+  // A task divider is read from its visible text, "Task T-7 · <when>".
+  const taskDividers = (ref: string) =>
+    Array.from(document.querySelectorAll(".chat-task-divider")).filter((d) => d.textContent?.startsWith(`Task ${ref}`));
+
   const lifecycleMsg = (id: string, taskId: string, kind: string, ref?: number) =>
     chatMsg(id, "agent", kind, {
       payload: {
@@ -717,9 +726,8 @@ describe("chat thread", () => {
     env.tasks = [{ id: "t1", title: "lifecycle task", task_number: 7, assignee_agent_id: "ag1", status: "in-progress" }];
     env.chat = [lifecycleMsg("s1", "t1", "started", 7), lifecycleMsg("d1", "t1", "done", 7)];
     render(<AgentProfilePage />);
-    const dividers = await screen.findAllByRole("separator", { name: "Task T-7" });
-    expect(dividers).toHaveLength(1);
-    const rows = screen.getAllByRole("group", { name: "T-7 · lifecycle task" });
+    const rows = await screen.findAllByRole("article", { name: "T-7 · lifecycle task" });
+    expect(taskDividers("T-7")).toHaveLength(1);
     expect(rows).toHaveLength(1);
     // The done marker flips the row to Done, whatever the board says.
     expect(within(rows[0]).getByText("Done")).toHaveClass("chip-done");
@@ -732,7 +740,7 @@ describe("chat thread", () => {
       t1: { snapshot: { thread: [{ role: "assistant", content: "all done" }], turns: 3, steps: [] }, running: false },
     };
     render(<AgentProfilePage />);
-    const row = await screen.findByRole("group", { name: "T-7 · lifecycle task" });
+    const row = await screen.findByRole("article", { name: "T-7 · lifecycle task" });
     expect(screen.queryByRole("separator", { name: "Resize the sub-agent thread" })).not.toBeInTheDocument();
     const details = within(row).getByRole("button", { name: "Details" });
     expect(details).toHaveAttribute("aria-pressed", "false");
@@ -755,8 +763,8 @@ describe("chat thread", () => {
       t1: { snapshot: { thread: [{ role: "assistant", content: "final review" }], turns: 5, steps: ["exec"] }, running: true },
     };
     render(<AgentProfilePage />);
-    expect(await screen.findAllByRole("separator", { name: "Task T-9" })).toHaveLength(1);
-    const row = screen.getByRole("group", { name: "T-9 · delegated task" });
+    const row = await screen.findByRole("article", { name: "T-9 · delegated task" });
+    expect(taskDividers("T-9")).toHaveLength(1);
     expect(within(row).getByText("Live")).toHaveClass("chip-running");
     expect(screen.queryByText(/task subagent/)).not.toBeInTheDocument();
     await userEvent.click(within(row).getByRole("button", { name: "Details" }));
@@ -776,7 +784,7 @@ describe("chat thread", () => {
       "deadbeef-0000-1111": { snapshot: { thread: [], turns: 0, steps: [] }, running: false },
     };
     render(<AgentProfilePage />);
-    const row = await screen.findByRole("group", { name: "T-4 · old work" });
+    const row = await screen.findByRole("article", { name: "T-4 · old work" });
     expect(row.textContent).not.toContain("deadbeef");
     expect(within(row).getByText("Ended")).toBeInTheDocument();
     await userEvent.click(within(row).getByRole("button", { name: "Details" }));
@@ -791,7 +799,7 @@ describe("chat thread", () => {
     render(<AgentProfilePage />);
     expect(await screen.findByText("a working turn")).toBeInTheDocument();
     // No task divider or row for a plain working turn.
-    expect(screen.queryByRole("separator", { name: /^Task / })).not.toBeInTheDocument();
+    expect(document.querySelector(".chat-task-divider")).toBeNull();
     expect(document.querySelector(".chat-task-run")).toBeNull();
   });
 

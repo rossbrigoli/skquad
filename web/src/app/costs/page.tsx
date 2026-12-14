@@ -40,7 +40,7 @@ import { useAuth } from "../../lib/auth";
 import { isPlatformAdmin } from "../../lib/aimodels";
 import { apiGet } from "../../lib/api";
 import { costRangeFor, formatCostRangeShort } from "../../lib/dashboard";
-import { formatMoneyCents } from "../../lib/format";
+import { formatMoneyCents, orText } from "../../lib/format";
 import { ResourceHeatmap } from "../../components/ResourceHeatmap";
 import { buildStackedChart } from "../../lib/usage";
 import {
@@ -188,7 +188,7 @@ function ResourceMeteringSection() {
   const agentRows = parseResourceAgentRows(metering.data);
   const heat = buildResourceHeatmap(rows, agentRows);
   const ranked = rankResources(rows, agentRows);
-  const currency = rows.find((r) => r.currency)?.currency || "USD";
+  const currency = orText(rows.find((r) => r.currency)?.currency, "USD");
   const money = (n: number) => formatMoneyCents(n, currency);
   const most = ranked.reduce((m, r) => Math.max(m, r.calls), 0);
 

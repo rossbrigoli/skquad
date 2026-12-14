@@ -2,6 +2,7 @@
 // and the tiny context-size status bar. Kept free of React so they are unit
 // testable and reusable.
 import type { Message } from "./api";
+import { orText } from "./format";
 
 export type ChatToolCall = {
   name: string;
@@ -338,7 +339,7 @@ export function taskMarkerLabel(
   const payloadRef = typeof msg.payload?.task_ref === "string" ? msg.payload.task_ref : "";
   const payloadTitle = typeof msg.payload?.task_title === "string" ? msg.payload.task_title : "";
   const ref = task?.task_number ? `T-${task.task_number}` : payloadRef;
-  const title = task?.title || payloadTitle || "a task no longer on the board";
+  const title = orText(task?.title, orText(payloadTitle, "a task no longer on the board"));
   return { ref, title };
 }
 

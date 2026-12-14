@@ -2798,6 +2798,32 @@ D
 - **Tests:** new pushgate cases (shallow, push-cert, SHA-256, encodings, ten unreadable bodies including the `0003` panic, flush-only probe). Existing tests now use the real wire order (commands, flush, raw pack). tool-gateway `go vet` and `go test ./...` pass.
 - **Docs:** tool-gateway.md (push-ref policy).
 
+## 2026-12-14 09:09 ACDT — S-420 PR 1: gateway owner-approval gate for git pushes (Claude Code)
+
+- **ADR-0025 PR 1, gateway image only.** It does nothing until a resource carries `push_refs_confirm`, and the CP (PR 2) accepts that key only later.
+- **Gate:** inside the git driver after the commands are parsed, before rate limiting, credentials and any upstream dial. It applies to POST receive-pack only.
+  - The confirm list is the union across ceiling and grant, plus every git grant of the agent for the same normalised (host, repo).
+  - It also reads an optional snapshot field `git_gated_repos` (all resources), which the CP will fill in PR 2. Absent means the same behaviour as before.
+  - Approvals use the existing TG-8 confirmation client. Tool `git_push#<repo>#<patterns>`; the hash binds agent, repo, every (ref, old, new) and the push options.
+  - The answer is in-band: report-status `ng` lines and `remote:` side-band text, with a shell-quoted retry hint.
+- **Also fixed:**
+  - The S-342 stale-remote push answer was malformed for real git (bad band with side-band, wrong pkt length without). It is now a shared renderer.
+  - A refused push body is drained so git sees the answer.
+  - Push options are read only for gated pushes, from whichever command announces them. Each is shown on the card, and a push whose options cannot all be shown is refused.
+  - gofmt fixes in two files on main.
+- **Review:** two adversarial rounds, 13 findings. Twelve are fixed. One is documented: an upstream symref alias of a gated ref, which patterns must cover (ADR F2c).
+- **Tests:** unit tests plus real-git end-to-end tests (git 2.56, http-backend upstream). tool-gateway `go vet` and `go test ./...` pass, and `-race` passes on drivers/git and httpapi.
+- **Rollout:** this image first; then PR 2 (CP: key validation, migration 0079, gated repos in the snapshot, dedup, agent message), then PR 3 (web). Before any gateway rollback, clear `push_refs_confirm`.
+## 2026-12-14 08:52 ACDT — S-420 PR 0: git resource edit keeps ceiling keys (Claude Code)
+
+- **Bug:** editing a git resource rebuilt the ceiling from the form's three keys, and PATCH replaces the ceiling whole. So any save silently dropped `push_refs_allow` (and would drop the coming `push_refs_confirm`). It also reset `risk_tier` and `egress_class` to medium/public.
+- **Fix** (web only): on edit, the payload starts from the stored ceiling, re-read with `GET /registry/git/{id}` at save time, so a change made while the modal was open is kept. The form's own keys win. `risk_tier` and `egress_class` are left out of the PATCH, and the CP keeps the stored values. Create sends the same body as before.
+- **Also fixed:**
+  - A bad "Rate / min" crashed the modal while rendering. The preview is now non-throwing; submit still validates.
+  - A stored `repos_allow` entry containing a comma was split into extra patterns on an unchanged save.
+  - The ceiling summary now shows push refs and approval refs.
+- **Tests:** new unit and jsdom cases. Full web vitest: 2065 passed. `tsc --noEmit` is clean.
+- **Not done:** a CP-side version check on PATCH (a GET-to-PATCH window of milliseconds remains), and CP rejection of comma or whitespace in `repos_allow`. Both are follow-ups.
 ## 2026-12-14 08:25 ACDT — S-423: web jose 6.3 and next 16.5.1; hold eslint-config-next (Claude Code)
 
 - **Objective:** take the safe half of Dependabot #394. Its Web job failed at `npm ci`: eslint-config-next 16.5.1 caps its typescript peer at `<6.1.0`, and web is on TypeScript 7.0.2.
@@ -2818,3 +2844,56 @@ D
   - ArgoCD is Synced.
 - **Rollback:** this PR is chart-only, so reverting it restores the rights and is independent of any image.
 - **Commands:** `helm lint` passes; the rendered operator ClusterRole has no pods rules; the `scripts/check_*` scripts pass.
+## 2026-12-14 10:09 ACDT — S-417 PR 1: in-pod tool-call events, control plane and chart (Claude Code)
+
+- **ADR-0024 PR 1:** migration `0078_task_tool_events.sql` (the table, plus three columns and a partial index on `task_executions`).
+- **Routes:**
+  - Agent ingest `POST /api/v1/agents/me/tasks/{taskID}/tool-events`: execution, agent, task and fence checks under `FOR KEY SHARE`. Per-event validation and normalisation, so no batch can 503 on a bad event. Inserts are seq-ordered, so overlapping batches cannot deadlock. Returns stored, duplicates and `exec_mode`.
+  - Owner/admin read `GET /api/v1/squads/{squadID}/tasks/{taskID}/tool-events`.
+- **Gap check:** a reaper step that runs every tick, even when the reap fails. It uses one `FOR UPDATE SKIP LOCKED` transaction per ended execution after 2 minutes, classifies it as complete, gap or not_reported, and writes one `task.tool_events_gap` audit row per gap.
+- **Chart:** `apiServer.toolEvents.enabled` and `execFailClosed` (both default `true`). The render fails on non-booleans and `false` stays `false`. New `scripts/check_tool_events_template.sh`, wired into CI. An old CP image ignores the env.
+- **Redaction:** the CP is authoritative.
+  - Known credential shapes are checked across separators, invisible and look-alike characters and `%XX`.
+  - 32+ digit-and-letter runs are caught within a segment or across fragment-like `/` chains.
+  - Measured on about 73k real paths: none lose a directory.
+- **Review:** three adversarial rounds plus a rule round, about 30 findings, all fixed or decided. Decided: exec is refused past the 20,000-seq cap; `exit_code` keeps its sign.
+- **Commands:**
+  - control-plane `go vet` and `go test ./...` pass, also against a throwaway pgvector:pg16 (store parity, locking, migration on existing rows).
+  - `helm lint` and all 7 chart check scripts pass.
+  - The internal-names gate and docs freshness pass.
+- **Nothing sends events yet:** the runtime (PR 2) is next. Until then every execution reads `not_reported`.
+## 2026-12-14 08:29 ACDT — S-422 Sonar: findings left after S-416, and the security hotspots (Claude Code)
+
+- **Objective:** clear the 24 open issues on the main analysis (667d00b) and review the 9 unreviewed security hotspots.
+- **Issues fixed in code (22):**
+  - web, from S-416:
+    - two components under the complexity limit: ChatMessageRow (new ChatMessageHead) and the squad settings page (new BoardPolicyPanel);
+    - nested ternaries and a nested template literal removed;
+    - `||` replaced with `orText`;
+    - duplicate CSS selectors merged (nothing in between overrides them);
+    - an unused import removed;
+    - ambiguous JSX spacing fixed by wrapping the text in a span (renders the same).
+  - web ARIA roles replaced with native elements:
+    - the task row is an `<article>` with the same name;
+    - the task divider is read from its visible text;
+    - the Browser pill's state is in `sr-only` text;
+    - the chart toggles are a `<fieldset>`;
+    - the date-range popover is a native `<dialog open>`, with UA margin, inset and colour reset as in `.notif-popover`.
+  - operator: one constant for the workspace-exec RBAC name (S1192, from S-415).
+  - browser-service: the blank pinned agent id is spelled out instead of `||`.
+- **Hotspots fixed in code:**
+  - reaper.ts reads `Name:` with a line scan instead of `\s+(.*)`;
+  - makeBatchId trims dashes in one linear pass instead of `/(-+$)/`, with a test on a 100k-dash input;
+  - k8s-mcp and terminal-service Dockerfiles copy only `cmd` and `internal`, not `.`;
+  - browser-service runs `npm ci --ignore-scripts` (the lockfile has no install scripts).
+- **Hotspots to mark in Sonar:**
+  - server.ts:401 IPv6 regex: Safe, the input is already validated by net.isIPv6 (at most 45 characters).
+  - netguard.go 100.64.0.0/10: Safe, an RFC 6598 range in the SSRF denylist.
+  - tool-gateway SKQUAD_CP_INTERNAL_URL over http: Acknowledged. ADR-0021 rejected mTLS, the bearer is an audience-bound short-lived projected token, and mTLS is an open point in the threat model §7.
+- **Still open:** S6868 on the operator ClusterRole, which S-415 PR B removes after Sherlock's live check. S6868 on the workspace-exec ClusterRole is accepted with the agreed reason.
+- **Commands:**
+  - web: `tsc` is clean; vitest passes 2047.
+  - browser-service: `tsc` is clean; `npm test` passes 103.
+  - operator: `go vet` and `go test` pass.
+  - eslint-plugin-sonarjs (recommended rules) is clean on the changed files.
+  - `podman build` succeeds for k8s-mcp, terminal-service and browser-service, and the binaries start.

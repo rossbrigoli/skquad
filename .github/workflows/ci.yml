@@ -606,6 +606,10 @@ jobs:
       # ServiceAccount + projected token, api-server ingress policy (N+1).
       - name: Internal listener chart-shape check (S-359)
         run: bash scripts/check_internal_listener_template.sh
+      # ADR-0024: the tool-event switches render as booleans only, and
+      # false stays false (the kill switch).
+      - name: Tool-event switches chart-shape check (ADR-0024)
+        run: bash scripts/check_tool_events_template.sh
       - name: Render default chart
         run: helm template skquad charts/skquad --namespace skquad-system --set toolGateway.internalToken=ci-dummy --set apiServer.authMode=oidc
       - name: Render acknowledged dev-auth chart

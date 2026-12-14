@@ -211,6 +211,27 @@ func RunExecutionReaper(ctx context.Context, store Store, interval, grace time.D
 - **Logging:** structured; one line per reap event with execution id, task
   id, agent id, and lease age. Silent when there is nothing to reap.
 
+### 4.4a Tool-event gap check (ADR-0024)
+
+Since ADR-0024 every tick also runs
+`CheckEndedToolEvents(ctx, now - 2 min, 50, SKQUAD_TOOL_EVENTS_ENABLED)`,
+**whether or not the reap succeeded** (a reap error is logged and the tick
+goes on). The signature is now
+`RunExecutionReaper(ctx, store, interval, grace, toolEventsEnabled)`.
+
+- Picks executions with `status <> 'active'`, `tool_events_status = ''`
+  and `completed_at` older than the 2-minute grace (complete, block and
+  expiry alike), oldest first, at most 50 per tick.
+- One short transaction per execution: `FOR UPDATE OF e SKIP LOCKED`
+  (replicas never check the same row; no lease, no extra loop), classify
+  with `domain.ClassifyToolEvents`, write `tool_events_status`,
+  `tool_events_last_seq`, `tool_events_checked_at` and, for a gap, the
+  `task.tool_events_gap` audit row in the same transaction.
+- The ingest route holds the row `FOR KEY SHARE`, so an event never lands
+  under a verdict: it waits for the check and then gets 410.
+- Executions that ended before migration 0078 read `not_reported` and are
+  never picked. Metric: `tool_events_checks_total{status}`.
+
 ### 4.5 Lease constant
 
 `defaultTaskExecutionLease` (currently a private constant in

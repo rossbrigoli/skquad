@@ -94,7 +94,7 @@ func RenderStaleError(w http.ResponseWriter, r *http.Request, cand StaleCandidat
 	if cand.ResourceID != "" {
 		reason = "git_remote_stale"
 		newPath = "/git/" + cand.ResourceID + "/" + repo + ".git"
-			setURL := cand.SetURL
+		setURL := cand.SetURL
 		if setURL == "" {
 			setURL = newPath
 		}
@@ -118,24 +118,20 @@ func RenderStaleError(w http.ResponseWriter, r *http.Request, cand StaleCandidat
 		return
 	}
 	// receive-pack: answer with a valid report-status so the reason
-	// reaches the operator through git itself.
-	refs, _ := scanPushCommands(pushBodyReader(r))
+	// reaches the operator through git itself (inband.go: wrapped in
+	// side-band channel 1 when the client asked for it, with the hint
+	// on channel 2 as "remote:" lines).
+	cmds, _ := scanPushCommandList(pushBodyReader(r))
+	drainBody(w, r.Body)
+	caps := pushCaps(cmds)
+	msg := fmt.Sprintf("skquad: %s (%s)", reason, hint)
+	report := receivePackRefusal(commandRefs(cmds), caps, []string{msg}, msg)
 	w.Header().Set("Content-Type", "application/x-git-receive-pack-result")
 	w.WriteHeader(http.StatusOK)
-	var b strings.Builder
 	if strings.HasPrefix(r.Header.Get("X-Git-Protocol"), "version=2") {
-		b.WriteString("# v2 receive-pack responder\n")
+		_, _ = io.WriteString(w, "# v2 receive-pack responder\n")
 	}
-	b.WriteString("0009unpack ng\n")
-	if len(refs) == 0 {
-		refs = []string{"refs/heads/(unknown)"}
-	}
-	msg := fmt.Sprintf("skquad: %s (%s)", reason, hint)
-	for _, ref := range refs {
-		fmt.Fprintf(&b, "%04xng %s %s\n", 4+len("ng ")+len(ref)+1+len(msg)+1, ref, msg)
-	}
-	b.WriteString("0000")
-	_, _ = io.WriteString(w, b.String())
+	_, _ = w.Write(report)
 }
 
 // pushBodyReader decompresses r.Body when gzip'd (git always gzips
