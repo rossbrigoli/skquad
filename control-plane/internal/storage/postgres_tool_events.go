@@ -48,37 +48,45 @@ func (p *PostgresStore) RecordToolEvents(ctx context.Context, b ToolEventBatch) 
 
 	ordered, invalid, capped := storableToolEvents(b.Events)
 	res := &ToolEventsRecorded{Stored: []int{}, Duplicates: []int{}, Invalid: invalid, Capped: capped}
-	batch := &pgx.Batch{}
-	queued := []int{}
-	for _, e := range ordered {
-		batch.Queue(insertToolEventSQL,
-			b.ExecutionID, e.Seq, e.Kind, e.Tool, e.CallID, e.Origin, e.ParentSeq, e.StartSeq,
-			e.StartedAt, e.DurationMS, e.OK, e.ErrorClass, e.ArgsBytes, e.ResultBytes,
-			defaultJSON(e.Fields, "{}"))
-		queued = append(queued, e.Seq)
-	}
-	if len(queued) > 0 {
-		br := tx.SendBatch(ctx, batch)
-		for _, seq := range queued {
-			tag, err := br.Exec()
-			if err != nil {
-				_ = br.Close()
-				return nil, mapPgErr(err)
-			}
-			if tag.RowsAffected() == 1 {
-				res.Stored = append(res.Stored, seq)
-			} else {
-				res.Duplicates = append(res.Duplicates, seq)
-			}
-		}
-		if err := br.Close(); err != nil {
-			return nil, mapPgErr(err)
-		}
+	if err := insertToolEvents(ctx, tx, b.ExecutionID, ordered, res); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, mapPgErr(err)
 	}
 	return res, nil
+}
+
+// insertToolEvents inserts the events in one batch and sorts their seqs
+// into res.Stored and, for a row already there, res.Duplicates.
+func insertToolEvents(ctx context.Context, tx pgx.Tx, executionID string, ordered []*domain.ToolEvent, res *ToolEventsRecorded) error {
+	if len(ordered) == 0 {
+		return nil
+	}
+	batch := &pgx.Batch{}
+	for _, e := range ordered {
+		batch.Queue(insertToolEventSQL,
+			executionID, e.Seq, e.Kind, e.Tool, e.CallID, e.Origin, e.ParentSeq, e.StartSeq,
+			e.StartedAt, e.DurationMS, e.OK, e.ErrorClass, e.ArgsBytes, e.ResultBytes,
+			defaultJSON(e.Fields, "{}"))
+	}
+	br := tx.SendBatch(ctx, batch)
+	for _, e := range ordered {
+		tag, err := br.Exec()
+		if err != nil {
+			_ = br.Close()
+			return mapPgErr(err)
+		}
+		if tag.RowsAffected() == 1 {
+			res.Stored = append(res.Stored, e.Seq)
+		} else {
+			res.Duplicates = append(res.Duplicates, e.Seq)
+		}
+	}
+	if err := br.Close(); err != nil {
+		return mapPgErr(err)
+	}
+	return nil
 }
 
 // checkToolEventExecution applies the ADR-0024 D5 step 4 rules to the
