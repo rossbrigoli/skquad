@@ -3603,6 +3603,13 @@ D
 - **Result:** UI only. Not in this card: deleting a memory and approving or rejecting entries pending review need new API endpoints (the store has neither); to be proposed to Sherlock as a follow-up.
 - **Next:** PR, CI, Sherlock review/merge/deploy, live check.
 
+## 2026-12-15 04:16 ACST — S-451 Sonar: agentGrantSet sort without compare function
+- Objective: clear 2 CRITICAL typescript:S2871 on main, from #540 (S-385). The severity gate fails every PR's Security — SonarQube job on project-wide CRITICAL issues. Reported by the UI Enhancements session (seen on #537).
+- Files changed: web/src/lib/agentGrantSet.ts: sameEntries sorts with a new byCodeUnit comparator, the same order as a bare .sort(); sameEntries is now exported so it can be tested. agentGrantSet.test.ts: sameEntries tests, including precomposed vs decomposed accents (why not localeCompare).
+- Commands: tsc --noEmit; vitest agentGrantSet (23 pass); type-aware eslint-plugin-sonarjs: 2 no-alphabetical-sort errors on main's file, 0 on the fix.
+- Result: no behaviour change.
+- Next: Sherlock review; after merge the severity gate passes again.
+
 ## 2026-12-15 04:02 ACDT — S-390: phase 2, built-in grant gates on the agent endpoints (Claude Code)
 
 - Objective: enforce the per-agent built-in grant on the server for every `/agents/me` endpoint that backs one tool, as agreed with Sherlock (endpoint table approved, option A for POST /messages).
