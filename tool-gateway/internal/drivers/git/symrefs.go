@@ -16,11 +16,15 @@ package git
 // pattern. Pushes to repos without patterns, and pushes whose refs all
 // match a pattern directly, make no request.
 //
-// Fail closed: when the lookup cannot answer (no credential, an upstream
+// Fail closed. When the lookup cannot answer (no credential, an upstream
 // error or timeout, a response that is not a v2 ls-refs answer, or one
-// over the size bound), every unmatched ref of the push is treated as
-// gated by every pattern in scope, so the push goes to the owner instead
-// of through. The owner's display says why.
+// over the size bound) nothing is pushed and the push is refused in-band
+// as alias_check_unavailable: a transient failure the agent retries, not
+// a policy decision, so no owner approval is opened for it. When the
+// answer is deterministic but unusable (more unmatched refs than one
+// request may name, or a symref chain that loops or is too long) every
+// unmatched ref is held under every pattern for the owner, and the
+// owner's display says why.
 
 import (
 	"bytes"
@@ -59,7 +63,7 @@ type symrefLookup func(ctx context.Context, refs []string) (map[string]string, e
 func (d *Driver) upstreamSymrefs(req *drivers.Request, pol *Policy, agentID string) symrefLookup {
 	return func(ctx context.Context, refs []string) (map[string]string, error) {
 		if len(refs) > symrefMaxPrefixes {
-			return nil, errors.New("too many refs to look up")
+			return nil, errTooManyRefs
 		}
 		httpReq, client, err := d.lsRefsHTTPRequest(ctx, req, pol, agentID, refs)
 		if err != nil {
@@ -157,6 +161,10 @@ func parseLsRefs(r io.Reader) (map[string]string, error) {
 
 var errNotLsRefs = errors.New("ls-refs answer is not protocol v2")
 
+// errTooManyRefs: the push names more unmatched refs than one lookup may
+// ask about. Retrying cannot help, so the gate holds them for the owner.
+var errTooManyRefs = fmt.Errorf("more than %d refs to check", symrefMaxPrefixes)
+
 // parseLsRefLine reads one ls-refs line: its ref and symref target ("" if
 // it has none).
 func parseLsRefLine(payload []byte) (ref, target string, err error) {
@@ -192,26 +200,30 @@ func aliasChain(targets map[string]string, ref string) (chain []string, ok, deep
 
 // gateAliases extends perCmd (from matchConfirm) to the commands whose
 // ref is an upstream alias of a gated ref, and returns display notes. It
-// asks lookup only when some command is unmatched. When lookup fails,
-// every unmatched command is gated by every pattern (fail closed).
-func gateAliases(ctx context.Context, lookup symrefLookup, patterns []string, cmds []pushCommand, perCmd [][]string) ([][]string, []string) {
+// asks lookup only when some command is unmatched. A lookup that fails
+// transiently is returned as err (the caller refuses the push, nothing
+// goes upstream); one that cannot be answered for this push (too many
+// refs) gates every unmatched command by every pattern.
+func gateAliases(ctx context.Context, lookup symrefLookup, patterns []string, cmds []pushCommand, perCmd [][]string) ([][]string, []string, error) {
 	unmatched := unmatchedRefs(cmds, perCmd)
 	if len(unmatched) == 0 {
-		return perCmd, nil
+		return perCmd, nil, nil
 	}
-	var targets map[string]string
-	err := errors.New("no lookup")
-	if lookup != nil {
-		targets, err = lookup(ctx, unmatched)
+	if lookup == nil {
+		return perCmd, nil, errors.New("no upstream lookup")
 	}
-	if err != nil {
+	targets, err := lookup(ctx, unmatched)
+	if errors.Is(err, errTooManyRefs) {
 		for i := range cmds {
 			if len(perCmd[i]) == 0 {
 				perCmd[i] = append([]string(nil), patterns...)
 			}
 		}
 		return perCmd, []string{oneLine(fmt.Sprintf(
-			"could not check upstream for aliases of gated branches (%v); every ref in this push is held", err))}
+			"could not check upstream for aliases of gated branches (%v); every ref in this push is held", err))}, nil
+	}
+	if err != nil {
+		return perCmd, nil, err
 	}
 	var notes []string
 	for i, c := range cmds {
@@ -224,7 +236,7 @@ func gateAliases(ctx context.Context, lookup symrefLookup, patterns []string, cm
 			notes = append(notes, note)
 		}
 	}
-	return perCmd, notes
+	return perCmd, notes, nil
 }
 
 // unmatchedRefs is the unique refs of the commands no pattern matched.

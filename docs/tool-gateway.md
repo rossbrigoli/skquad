@@ -838,11 +838,14 @@ ceiling:
   own credential and the same egress guard as the push. A ref whose
   target matches a pattern is gated by that pattern, and the owner's
   approval card says "`master` is an alias of `main` upstream". The
-  lookup fails closed: if it cannot answer (no credential, an upstream
-  error or timeout, an answer that is not protocol v2 or is too large,
-  more than 256 unmatched refs, or a symref chain that loops or is
-  longer than 5), every unmatched ref is held under every pattern in
-  scope, and the card says why. Pushes to repos without patterns, and
+  lookup fails closed. A transient failure (no credential, an upstream
+  error or timeout, an answer that is not protocol v2 or is too large)
+  refuses the push in-band as `alias_check_unavailable`: nothing is
+  pushed, no owner approval is opened, and git tells the agent to retry
+  the same push later. A deterministic one (more than 256 unmatched
+  refs, or a symref chain that loops or is longer than 5) holds every
+  unmatched ref under every pattern in scope for the owner, and the card
+  says why. Pushes to repos without patterns, and
   pushes whose refs all match a pattern directly, make no lookup. Nor is the approver
   the owner who set the gate: the confirmation is raised on the resource
   the push went through (ADR-0025 D2), so its owner decides it. When a

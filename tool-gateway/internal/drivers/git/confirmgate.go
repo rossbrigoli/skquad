@@ -745,8 +745,12 @@ func (d *Driver) gatePush(ctx context.Context, req *drivers.Request, pol *Policy
 	g := &pushGate{gate: gateNone, commands: classifyCommands(call.commands)}
 	perCmd, _ := matchConfirm(patterns, call.commands)
 	// S-425: a ref no pattern matches may be an upstream alias of a gated
-	// ref; ask upstream (fails closed: unmatched refs are then held).
-	perCmd, notes := gateAliases(ctx, d.upstreamSymrefs(req, pol, agentID), patterns, call.commands, perCmd)
+	// ref; ask upstream. A failed lookup refuses the push (fail closed).
+	perCmd, notes, aliasErr := gateAliases(ctx, d.upstreamSymrefs(req, pol, agentID), patterns, call.commands, perCmd)
+	if aliasErr != nil {
+		g.matched = matchedPatterns(perCmd)
+		return g.aliasCheckUnavailable(call.repo, unmatchedRefs(call.commands, perCmd), aliasErr), nil
+	}
 	matched := matchedPatterns(perCmd)
 	if len(matched) == 0 {
 		return g, nil
@@ -889,6 +893,25 @@ func (g *pushGate) unavailable(repo string, gatedRefs []string) *pushGate {
 			"but the approval service could not be reached. Nothing was pushed; try again later.",
 		},
 		ng: "skquad: confirmation_unavailable",
+	}
+	return g
+}
+
+// aliasCheckUnavailable (S-425) refuses a push whose unmatched refs could
+// not be checked for upstream aliases of gated refs. It is transient, not
+// a policy decision: the agent retries the same push later; no owner
+// approval is opened.
+func (g *pushGate) aliasCheckUnavailable(repo string, refs []string, err error) *pushGate {
+	g.gate = gateUnavailable
+	g.refusal = &pushRefusal{
+		reason: "alias_check_unavailable",
+		status: http.StatusServiceUnavailable,
+		remote: []string{
+			oneLine(fmt.Sprintf("skquad could not check upstream whether %s are aliases of approval-gated branches (%v).",
+				strings.Join(refs, ", "), err)),
+			"Nothing was pushed. This is temporary, not a policy decision: retry the same push later.",
+		},
+		ng: "skquad: alias_check_unavailable",
 	}
 	return g
 }

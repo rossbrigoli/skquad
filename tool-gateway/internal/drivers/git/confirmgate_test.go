@@ -1038,13 +1038,14 @@ func TestGateKeepsAuditWithoutSpentApproval(t *testing.T) {
 
 	// S-425: an unmatched ref in a gated repo needs the alias lookup,
 	// which needs the credential. With the credential down the lookup
-	// fails closed: the push is held in-band and nothing goes upstream.
+	// fails closed: the push is refused in-band as transient and nothing
+	// goes upstream.
 	h := newGateHarness(t, &fakeConf{})
 	h.creds.err = errors.New("vault down")
 	_, res, err := h.push(t, h.grant(gatedCeiling), "", pushBody(pushCmd(zero40, sha40, "refs/heads/agent/x", "report-status")))
 	require.NoError(t, err)
 	require.NotNil(t, res)
-	require.NotEmpty(t, res.Refused)
+	require.Equal(t, "alias_check_unavailable", res.Refused)
 	require.Zero(t, h.hits.Load())
 	require.Zero(t, h.lsRefs.Load(), "no credential, no lookup request")
 

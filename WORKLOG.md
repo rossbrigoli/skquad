@@ -3359,3 +3359,11 @@ D
 - **Commands:** `go vet`, `go test ./...` in tool-gateway (pass); `gosec -severity high` (0); `gocognit -over 15` (only a test function that was already over); `scripts/check_internal_names.sh` (pass). Negative check: with `gateAliases` made a no-op, 7 tests fail.
 - **Result:** the lookup runs only when a push to a repo with `push_refs_confirm` has a ref that no pattern matches; it makes one request per push, using the resource credential and the egress guard. It fails closed: with no credential, an upstream error, a non-v2 or oversized answer, more than 256 refs, or a looping or deep chain, every unmatched ref is held under every pattern, and the card says why.
 - **Next:** PR, CI, review by the reviewer agent.
+
+## 2026-12-15 02:46 ACDT — S-425: a failed alias lookup is a transient refusal, not an owner approval (Claude Code)
+
+- **Objective:** a review point on #538. The agent must be able to tell "this ref is an alias of a gated ref" (policy, wait for the owner) from "the alias lookup failed" (transient, retry).
+- **Files changed:** `symrefs.go` (`gateAliases` returns the lookup error; `errTooManyRefs` is still held for the owner), `confirmgate.go` (`aliasCheckUnavailable`: 503, ng `skquad: alias_check_unavailable`, remote text "Nothing was pushed. This is temporary, not a policy decision: retry the same push later."), the tests, `docs/tool-gateway.md`.
+- **Commands:** `go test ./...` in tool-gateway (pass); `gosec -severity high` (0); gocognit (no new function over 15).
+- **Result:** a transient failure opens no confirmation and nothing goes upstream. More than 256 refs or a looping chain is held for the owner with the reason on the card.
+- **Next:** CI, review.
