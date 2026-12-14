@@ -62,6 +62,7 @@ vi.mock("../../lib/useApi", () => ({
 }));
 
 import SquadsPage from "./page";
+import { chooseOption, optionLabels } from "../../test/select";
 
 beforeEach(() => {
   env.user = { id: "u1", name: "Ross" };
@@ -125,7 +126,7 @@ describe("SquadsPage list states", () => {
     expect(alpha.querySelector(".squad-card-count")).toHaveTextContent("3 agents");
     expect(alpha.querySelector(".squad-card-dots .sr-only")).toHaveTextContent("1 running, 1 idle, 1 in error");
     // Only December counts towards the month-to-date cost.
-    expect(alpha.querySelector(".squad-card-cost")).toHaveTextContent("Cost, DecUSD 1.50");
+    expect(alpha.querySelector(".squad-card-cost")).toHaveTextContent("Dec$1.50");
     // The namespace is no longer shown.
     expect(alpha.textContent).not.toContain("squad-alpha");
     const beta = cards[1];
@@ -133,7 +134,7 @@ describe("SquadsPage list states", () => {
     expect(beta.textContent).toContain("Owned by Ada");
     expect(beta.querySelector(".squad-card-count")).toHaveTextContent("0 agents");
     expect(beta.querySelector(".squad-card-dots")).toBeNull();
-    expect(beta.querySelector(".squad-card-cost")).toHaveTextContent("USD 0.00");
+    expect(beta.querySelector(".squad-card-cost")).toHaveTextContent("$0.00");
   });
 
   it("admin path fetches /squads?all=true", () => {
@@ -249,5 +250,55 @@ describe("SquadsPage fallback paths", () => {
     env.squads = null;
     render(<SquadsPage />);
     expect(screen.getByText("No squads yet")).toBeInTheDocument();
+  });
+});
+
+describe("SquadsPage filter (S-426)", () => {
+  const seed = () => {
+    env.squads = [
+      { id: "sq1", name: "Alpha", mission: "ship it", owner_id: "u1" },
+      { id: "sq2", name: "Beta", mission: "watch the site", owner_id: "u7" },
+      { id: "sq3", name: "Gamma", owner_id: "u7" },
+    ];
+    env.dashboard = {
+      squads: [
+        { id: "sq1", name: "Alpha", owner_name: "Ross", agents: [{ id: "a1", squad_id: "sq1", name: "coder", status: "busy" }] },
+        { id: "sq2", name: "Beta", owner_name: "Ada", agents: [{ id: "a2", squad_id: "sq2", name: "bot", status: "error" }] },
+        { id: "sq3", name: "Gamma", owner_name: "Ada", agents: [] },
+      ],
+    };
+  };
+  const shown = () => screen.queryAllByRole("link").map((c) => c.getAttribute("href"));
+
+  it("filters by status with counts, by owner and by search, and clears", async () => {
+    seed();
+    const user = userEvent.setup();
+    render(<SquadsPage />);
+    const status = screen.getByRole("group", { name: "Status" });
+    expect(within(status).getByRole("button", { name: "All 3" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(status).getByRole("button", { name: "Active 1" })).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: "Idle 1" })).toBeInTheDocument();
+    await user.click(within(status).getByRole("button", { name: "Error 1" }));
+    expect(shown()).toEqual(["/squads/sq2"]);
+    await user.click(screen.getByRole("button", { name: "Clear filter" }));
+    expect(shown()).toEqual(["/squads/sq1", "/squads/sq2", "/squads/sq3"]);
+    expect(screen.queryByRole("button", { name: "Clear filter" })).not.toBeInTheDocument();
+
+    const owner = screen.getByRole("combobox", { name: "Owner" });
+    expect(await optionLabels(owner)).toEqual(["All owners", "You", "Ada"]);
+    await chooseOption(owner, "u7");
+    expect(shown()).toEqual(["/squads/sq2", "/squads/sq3"]);
+    expect(within(status).getByRole("button", { name: "All 2" })).toBeInTheDocument();
+
+    await user.type(screen.getByRole("searchbox", { name: "Search squads" }), "site");
+    expect(shown()).toEqual(["/squads/sq2"]);
+    await user.clear(screen.getByRole("searchbox", { name: "Search squads" }));
+    await user.type(screen.getByRole("searchbox", { name: "Search squads" }), "nothing like it");
+    expect(screen.getByText("No squads match")).toBeInTheDocument();
+  });
+
+  it("has no filter bar without squads", () => {
+    render(<SquadsPage />);
+    expect(screen.queryByRole("searchbox", { name: "Search squads" })).not.toBeInTheDocument();
   });
 });

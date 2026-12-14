@@ -9,9 +9,9 @@ import { restCeilingSummary, type RestCeiling } from "./restResources";
 import { sshCeilingSummary, type SshCeiling } from "./sshResources";
 
 // How a section adds and edits entries: a purpose-built modal (REST,
-// git, ssh), the generic registry modal, or not at all (MCP servers are
-// registered through the API; tools are configured on their own page).
-export type ResourceEditor = "rest" | "git" | "ssh" | "generic" | "none";
+// git, ssh, MCP), the generic registry modal, or not at all. MCP servers
+// are only added here; their tools are reviewed on the server's page.
+export type ResourceEditor = "rest" | "git" | "ssh" | "mcp" | "generic" | "none";
 
 export type ResourceSection = {
   readonly key: string;
@@ -45,8 +45,8 @@ export const RESOURCE_SECTIONS: readonly ResourceSection[] = [
     id: "res-mcp",
     label: "MCP servers",
     hint: "Review each server's tools, then approve the ones agents may call.",
-    addLabel: "",
-    editor: "none",
+    addLabel: "Add MCP server",
+    editor: "mcp",
   },
   {
     key: "git",
@@ -104,7 +104,6 @@ export function resourceSectionHref(key: string): string {
 // emptyLine is the one-line empty state of a section, shown in the
 // compact list of empty types at the end of the page.
 export function emptyLine(section: ResourceSection): string {
-  if (section.key === "mcp") return "None yet. MCP servers are registered through the control-plane API.";
   return `None yet. ${section.hint}`;
 }
 

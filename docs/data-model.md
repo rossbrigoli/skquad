@@ -35,7 +35,10 @@ CREATE TABLE users (
     name          text NOT NULL DEFAULT '',
     role          text NOT NULL DEFAULT 'user'
                   CHECK (role IN ('platform_admin', 'user')),
-    created_at    timestamptz NOT NULL DEFAULT now()
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    -- 0080 (S-431, ADR-0026): last signed-in request, written at most every
+    -- 5 minutes per user; NULL until the first request after 0080.
+    last_seen_at  timestamptz NULL
 );
 CREATE UNIQUE INDEX idx_users_oidc_subject
     ON users(oidc_issuer, oidc_subject)
@@ -152,6 +155,37 @@ Terminal updates store `result_status` and `result_summary` on the execution in
 the same database transaction that moves the task to `in-review`, `done`, or
 `blocked`.
 
+### task_tool_events (migration 0078, ADR-0024)
+
+In-pod tool-call events per task execution, as reported by the agent
+runtime (claims by the pod, never verified). One row per event; no command
+text, file content or URL path, only normalised names, sizes and a
+per-tool `fields` allowlist.
+
+```sql
+CREATE TABLE task_tool_events (
+    execution_id uuid NOT NULL REFERENCES task_executions(id) ON DELETE CASCADE,
+    seq          integer NOT NULL CHECK (seq >= 0),
+    kind         text NOT NULL CHECK (kind IN ('open','start','call','close')),
+    tool, call_id, error_class text NOT NULL DEFAULT '',
+    origin       text NOT NULL DEFAULT 'task',  -- task | task_subagent | spawn_subagent
+    parent_seq, start_seq, duration_ms, args_bytes, result_bytes integer,
+    started_at   timestamptz,                   -- runtime clock, display only
+    ok           boolean,
+    fields       jsonb NOT NULL DEFAULT '{}',
+    received_at  timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (execution_id, seq),
+    CHECK ((kind = 'open') = (seq = 0))
+);  -- plus a unique index: one close per execution
+```
+
+`task_executions` gains the gap check's verdict: `tool_events_status`
+(`''` pending, `complete`, `gap`, `not_reported`; rows that existed before
+0078 read `not_reported` and are never checked), `tool_events_last_seq`
+and `tool_events_checked_at`, with a partial index on the pending ended
+rows. Rows go with their task (cascade); a gap's `task.tool_events_gap`
+audit row stays. At most 20,002 rows per execution (seq cap 20,000).
+
 ---
 
 ## 4. Resource Registry
@@ -183,7 +217,7 @@ CREATE TABLE ai_models (
     supports_vision     boolean NOT NULL DEFAULT false,   -- 0031
     pricing             jsonb NOT NULL DEFAULT '{}',      -- per-1M rates + tiering
     long_context_threshold_tokens integer NOT NULL DEFAULT 0,
-    gateway_key_fingerprint text NOT NULL DEFAULT '',     -- 0068
+    gateway_key_fingerprint text NOT NULL DEFAULT '',     -- 0068; key, model and base URL since S-430
     status              text NOT NULL DEFAULT 'active'
                         CHECK (status IN ('active','deprecated')),
     registered_by       text NOT NULL DEFAULT '',
@@ -290,7 +324,47 @@ CREATE TABLE access_grants (
 );
 CREATE INDEX idx_access_grants_squad ON access_grants(squad_id);
 CREATE INDEX idx_access_grants_grantee ON access_grants(grantee_type, grantee_id);
+
+-- Owner confirmations of gated tool calls (TG-8 slice C, migration 0050;
+-- docs/tg8-grant-approvals-spec.md §C). One row per gated call, bound to
+-- args_hash; the owner denies, approves once (15-min TTL from approved_at,
+-- single use via consumed_at) or approves this and future (standing_grants).
+CREATE TABLE pending_confirmations (
+    id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    resource_id      uuid NOT NULL REFERENCES registry_resources(id) ON DELETE CASCADE,
+    agent_id         uuid NOT NULL,          -- no FK: survives agent deletion
+    tool             text NOT NULL,          -- e.g. git_push#acme/api#refs/heads/main
+    args_hash        text NOT NULL,
+    state            text NOT NULL DEFAULT 'pending'
+                     CHECK (state IN ('pending','approved_once','approved_standing','denied','expired')),
+    inbox_message_id text NULL,
+    requested_by     uuid NOT NULL REFERENCES users(id),  -- resource owner at request time
+    denied_reason    text NOT NULL DEFAULT '',
+    approved_at      timestamptz NULL,
+    consumed_at      timestamptz NULL,
+    created_at       timestamptz NOT NULL DEFAULT now(),
+    updated_at       timestamptz NOT NULL DEFAULT now(),
+    -- ADR-0025 D4.3, migration 0079: the owner-facing summary the caller
+    -- sent with the check (the git push gate lists the gated refs).
+    -- Control and format characters other than newline are replaced with a
+    -- visible <U+XXXX> marker and it is capped at 2 KiB in Go; the CHECK is
+    -- the backstop. NULL when none was sent.
+    display          text NULL CHECK (display IS NULL OR octet_length(display) <= 2048)
+);
+CREATE INDEX idx_pending_confirmations_state ON pending_confirmations(state);
+CREATE INDEX idx_pending_confirmations_call ON pending_confirmations(resource_id, tool, args_hash);
+-- 0079: /confirmation/check reuses a pending row younger than 24 h for the
+-- same (resource, agent, tool, args_hash) instead of opening a second one.
+CREATE INDEX idx_pending_confirmations_dedup
+    ON pending_confirmations(resource_id, agent_id, tool, args_hash, created_at DESC)
+    WHERE state = 'pending';
 ```
+
+Migration numbering: the runner records each file by name in
+`schema_migrations` and applies every file it has not recorded, in name
+order, so numbers may have gaps (0072) or arrive out of order: 0079 and
+0078 (ADR-0024) touch different tables, and whichever of the two a database
+lacks is applied on the next start.
 
 ---
 
@@ -523,7 +597,7 @@ squads 1—* metering
 | `metering` | Range-partition by `timestamp` (monthly). Retain raw N months; aggregate + drop older. |
 | `audit_log` | Range-partition by `timestamp` (monthly). Retain longer (compliance). |
 | `messages` | Prune `delivered`/`expired`/`dead` older than a retention window. |
-| `kubernetes_outbox` | Retain failed rows until resolved; prune applied rows after an operational window. |
+| `kubernetes_outbox` | S-432: the API server prunes applied upserts older than `SKQUAD_OUTBOX_RETENTION_HOURS` (default 24) every `SKQUAD_OUTBOX_SWEEP_INTERVAL_SECONDS` (default 900). Pending and failed rows, every `delete_*` row and the newest applied upsert per aggregate are kept. An unchanged agent status (heartbeat) enqueues at most once per 10 minutes. |
 | `agent_memory` | Retain per agent; optional pruning of low-value rows (later). |
 
 ---

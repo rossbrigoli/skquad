@@ -1,7 +1,7 @@
 // Package confirmation is the gateway-side client for the control
 // plane's TG-8 slice C internal confirmation endpoints:
 //
-//	POST {CP}/internal/v1/confirmation/check   {resource_id, agent_id, tool, args_hash}
+//	POST {CP}/internal/v1/confirmation/check   {resource_id, agent_id, tool, args_hash[, display]}
 //	POST {CP}/internal/v1/confirmation/consume {id, args_hash}
 //
 // Same trust class as /internal/v1/policy (netpol-internal, plus the
@@ -89,10 +89,21 @@ func NewEndpointClient(ep cpclient.Endpoint, timeout time.Duration) *Client {
 
 // Check asks the CP whether the call needs owner confirmation.
 func (c *Client) Check(ctx context.Context, resourceID, agentID, tool, argsHash string) (*CheckResult, error) {
-	var out CheckResult
-	if err := c.post(ctx, "/internal/v1/confirmation/check", map[string]string{
+	return c.CheckWithDisplay(ctx, resourceID, agentID, tool, argsHash, "")
+}
+
+// CheckWithDisplay is Check with the optional display text the owner
+// sees on the confirmation (ADR-0025 D4.3). An empty display is not sent,
+// so the request body is exactly Check's.
+func (c *Client) CheckWithDisplay(ctx context.Context, resourceID, agentID, tool, argsHash, display string) (*CheckResult, error) {
+	body := map[string]string{
 		"resource_id": resourceID, "agent_id": agentID, "tool": tool, "args_hash": argsHash,
-	}, &out); err != nil {
+	}
+	if display != "" {
+		body["display"] = display
+	}
+	var out CheckResult
+	if err := c.post(ctx, "/internal/v1/confirmation/check", body, &out); err != nil {
 		return nil, err
 	}
 	if out.Mode != "auto" && out.Mode != "pending" {

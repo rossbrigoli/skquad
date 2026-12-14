@@ -2726,3 +2726,573 @@ D
   - New tests: the migration test, where the fake client rejects in-place roleRef changes and the test fails without the delete step; and the missing-ClusterRole test.
   - `helm lint` passes, and the chart check scripts pass.
   - `gosec -severity high` is clean.
+
+## 2026-12-14 03:22 ACDT — S-419: optional RuntimeClass for agent pods (Claude Code)
+
+- **Card:** S-419 (remediation plan item 2.6). Agent pods are hardened but share the node kernel; a kernel exploit from the `exec` tool reaches the node.
+- **Change:**
+  - Chart value `agent.runtimeClassName` (default `""`). When set, the chart renders `SKQUAD_AGENT_RUNTIME_CLASS` on the operator, and the operator sets `runtimeClassName` on every agent pod (the netpol-guard init container runs under it too).
+  - The chart helper `skquad.runtimeClassName` trims the value and fails the render on a non-DNS-1123 name. The operator validates it again at startup and exits 1 on a bad value.
+  - `BrowserConfig.Validate` now also rejects an invalid `browserService.perAgent.runtimeClassName` (S-375 wiring unchanged).
+- **Skew:** the default render is byte-identical to origin/main. Older operator images ignore the env. The k3s values set neither RuntimeClass, so nothing changes live until a RuntimeClass is installed and the value is set.
+- **Docs:** chart README values table; installation.md "Sandboxed agent runtime (optional)"; deployment-operator.md §9.1; security-threat-model.md (T16 and the shared-kernel residual risk); implementation-status.md.
+- **Commands:**
+  - operator `gofmt`, `go vet` and `go test ./...` pass (new runtime_class_test.go and main_test.go cases).
+  - `helm lint` passes; every chart check script passes, including the new `scripts/check_runtimeclass_template.sh` (25 assertions, with `BASE_REF=origin/main` byte-identical renders). Wired into the CI helm job.
+  - Internal-names gate and its 26 tests pass; docs freshness passes.
+D
+## 2026-12-14 02:13 ACDT — S-416 UI v3: agent Settings and chat to the design canvas (Claude Code)
+
+- **Objective:** Ross reported that the live UI does not look like the design canvas. Two causes: the cluster still serves web 0.1.505 (the S-398 to S-401 work is merged but not deployed; deploy asked of Sherlock), and real gaps between the boards and the code. This first slice brings the agent Settings and chat tabs to the AgentSettings and AgentChat boards.
+- **Files changed:**
+  - Agent Settings (`app/squads/[id]/agents/[agentId]/page.tsx`):
+    - The index highlights the section in view (`lib/settingsNav.ts`), with the board's labels.
+    - General: Name shown disabled; "sec" and "turns" unit inputs.
+    - Model: primary model beside a Default thinking control (saved with the form); fallback on its own row.
+    - Workspace & browser: the workspace size in GiB beside the switch (`lib/agentStorage.ts` maps "10" ↔ "10Gi" and keeps other units as typed); a Browser row that shows the browser state and leads to the Web Browser grant.
+    - Prompt, tools & grants: one card of rows that open in place (`components/SettingsDisclosure.tsx`), each with a summary line: Agent prompt (words), Built-in tools (N of M granted), Resources (names), Effective tools, Runtime identity, Message queue (waiting and dead letters), Recent activity.
+    - One save bar pinned to the bottom: "N unsaved changes", Discard, Save changes. Form state is one object; `agentConfigChanges` and `agentConfigPatch` are pure helpers.
+    - Danger zone: red heading over a bordered card.
+  - Agent header: the robot mark instead of initials.
+  - Chat: agent replies are plain text under a name line; your own messages are a bubble on the right. A turn's tool calls fold into one "Ran N tools · names" line placed before the reply text. No emoji labels, and "delivered" is no longer shown on every reply.
+  - `components/AgentInboxPanel.tsx`: no thread or message ids on screen (the thread id is the row tooltip).
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (143 files, 2014 tests).
+- **Visual check:** `next dev` against the k3s API, both themes. Settings and chat compared side by side with the boards; the save bar sticks to the bottom; the index follows the scroll.
+- **Squad pages (second commit):**
+  - `components/SquadTabs.tsx` is now the squad header: the same mark, name and one-line mission as the agent page, then text-only underline tabs. It renders inside the content column and carries the h1, so the Overview, Board, Cost and Settings pages drop their own titles.
+  - `components/SettingsLayout.tsx`: the settings index, sections, unit input and save bar, shared by the agent and squad Settings pages.
+  - Squad Settings rebuilt on it: Board policy (caps as "per day" unit inputs, two switch rows in place of the oversized checkboxes), Leader capabilities (a table of switches), Access grants, Squad context, Danger zone; the board policy save bar counts changes and has Discard.
+  - Squad Cost drops the stale "lands in UIv2-6" note and links to Cost Management.
+- **Sidebar (third commit):** sentence-case labels ("Cost management", "Audit & metering", in breadcrumbs and page titles too); the version on the wordmark's line; the user footer shows initials, name and role ("Platform admin", not "platform_admin"); About moved into the user menu, since the board's rail ends at Settings.
+- **Other boards:** Agents, Squads, Costs, Budget, Audit, Settings AI and Resources already match their boards (S-397 to S-402, now on main); what Ross saw live is web 0.1.515, built before #466 to #468 merged.
+- **Dashboard and type (fourth commit, 2026-12-14 ACDT):** Ross pointed out the dashboard header, layout, providers and font.
+  - The font family was already right: Geist and Geist Mono load on the live site, and a side-by-side render of Google's Geist and the vendored files is identical. What differed was the type settings, now taken from the boards: 24px/600 page titles with -0.01em tracking, 12px metric labels, 28px mono figures, 500-weight 34px menu rows, an 18px wordmark.
+  - `components/DateRangePicker.tsx`: the header range button ("1 – 31 Dec 2026") with a presets popover and custom dates; it replaces the Cost card's select and the Refresh button.
+  - Cost card: the range in the corner; for admins, month-to-date spend against the platform monthly limit (`/admin/budgets`) when one is set.
+  - `components/ChartToggles.tsx`: small segmented controls for Squads | Agents and Tokens | Cost, in place of the sliding switches.
+  - Each squad is its own section (name, agent count, "Open squad →"); AI providers are one-line cards (dot, name, latency · cost; per-model usage in the hover text).
+  - Money reads "$1,234.50" (`formatMoneyCents`; other currencies keep their code); the agent card cost caption is the month ("Dec").
+- **Rebase:** #466 to #468 were squash-merged, so the S-411 and S-416 commits were replayed onto main (one comment conflict in `audit_query.go` from the S-409 scrub) and two tool-name examples renamed for the internal-names gate.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (143 files, 2016 tests); `scripts/check_internal_names.sh`; `go build ./... && go test ./internal/httpapi/`.
+- **Agent chat (fifth commit):** task runs as one divider plus a row with a state chip and a Details button (`taskMarkerViews` in `lib/chat.ts`); the sub-agent panel rebuilt to the AgentSubagent board (task box, a timeline of steps, tool tags that open their arguments and result); the Browser pill is a green or grey dot with "Browser".
+- **Audit (2026-12-14):** Ross saw the old audit page because the cluster was still on 0.1.515. Sherlock deployed main 51f7e4f (images run 568, 0.2.519) about 02:56; the live page now shows names and sentences ("skquad-e2e · platform admin · Was denied access to Minions"). The denials at the top of the log come from the test login opening squads it is not a member of.
+- **Add MCP server (sixth commit):** `components/McpServerModal.tsx` with `lib/mcpResources.ts`: name, description, server URL, access token (write-only bearer), network, and an optional fold for allowed and blocked tools, calls per minute and per-call billing. It posts the existing `/registry/mcp` shape; the control plane lists the tools while registering and saves nothing if that fails. Reachable from the Resources page (MCP section and its empty row) and `/settings/resources/mcp`.
+- **Settings tab bar (fix):** the Resources tab opened a page with no tab bar. `components/SettingsTabs.tsx` now renders on both pages under the "Settings" title (SettingsResources board); from Resources a tab opens `/settings?tab=<id>`, which the Settings page reads on load.
+- **Cost management (seventh commit):** to the Costs board.
+  - Control plane: `/costs/summary` takes optional `from`/`to` (same parsing as `/dashboard/usage`); the daily series then cover that range, ending at today at the latest, and the payload gains `range` and `last7_cost`. Without them the axis is still `days`. `docs/api-design.md` updated; Go tests for the range, a past range, bad input and the default.
+  - Web: the range button beside the title (Cost tab), tabs under it; three cards, "<Month> to date" (or the picked range with its dates in the corner), "Projected for <Month>" at the last 7 days' rate, and the platform limit with a bar (admins) or the caller's budget; the separate budget bar and the "Showing the last…" note are gone. "Daily cost" with a Squads/Agents/Models/Providers segmented control; plot and series list in one framed box, the list with an "All N squads · N days" head and a share column. Resource usage: a description, a heatmap in neutral ink shades with names only (squad and type in the tooltips), and a framed table with a calls bar, "N agents", "Not metered" or "$0.05 / call", and cost.
+  - Day labels read "14 Nov" (mono 11px) on every chart.
+  - An older control plane ignores `from`/`to`; the page then shows its 30-day series and month to date, and projects at this month's rate.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run` (146 files, 2045 tests); `scripts/check_internal_names.sh`; `go vet ./internal/httpapi/ && go test ./internal/httpapi/`.
+- **Next:** deploy of #472 once Sherlock has reviewed it; live check in both themes.
+## 2026-12-14 03:27 ACDT — S-421: git push-ref gate parser fails closed (Claude Code)
+
+- **Finding** (while designing S-420): the S-345 gate stopped at the first pkt-line that was not a ref command and returned zero refs, which `push_refs_allow` let through. Reproduced with real git 2.56 request bodies against main: a push to `refs/heads/main` from a **shallow clone** (`shallow <oid>` lines first) or a **SHA-256 repo** (64-hex ids) passed a `push_refs_allow` of `refs/heads/agent/*`. The same applied to a signed push (`push-cert`), a `Content-Encoding` other than gzip, and a non-pkt body. A pkt length of `0003` panicked (`make([]byte, -1)`).
+- **Fix** (tool-gateway `drivers/git/pushgate.go`, gateway image only, no chart or CP change):
+  - Leading `shallow` lines are skipped and SHA-1 and SHA-256 ids are both accepted.
+  - The command list must end in a flush-pkt. Anything else before it is `push_body_malformed`.
+  - `push-cert` is refused as `push_cert_unsupported`; an unknown encoding as `push_body_uninspectable`.
+  - A flush-only body (git's auth probe) still passes.
+  - The stale-remote renderer keeps its best-effort ref list.
+- **Effect on working pushes:** none expected. Real git bodies (normal, delete, tag, push options, gzip, shallow, SHA-256) all parse and forward byte-identical. The runtime never clones shallow.
+- **Tests:** new pushgate cases (shallow, push-cert, SHA-256, encodings, ten unreadable bodies including the `0003` panic, flush-only probe). Existing tests now use the real wire order (commands, flush, raw pack). tool-gateway `go vet` and `go test ./...` pass.
+- **Docs:** tool-gateway.md (push-ref policy).
+
+## 2026-12-14 09:09 ACDT — S-420 PR 1: gateway owner-approval gate for git pushes (Claude Code)
+
+- **ADR-0025 PR 1, gateway image only.** It does nothing until a resource carries `push_refs_confirm`, and the CP (PR 2) accepts that key only later.
+- **Gate:** inside the git driver after the commands are parsed, before rate limiting, credentials and any upstream dial. It applies to POST receive-pack only.
+  - The confirm list is the union across ceiling and grant, plus every git grant of the agent for the same normalised (host, repo).
+  - It also reads an optional snapshot field `git_gated_repos` (all resources), which the CP will fill in PR 2. Absent means the same behaviour as before.
+  - Approvals use the existing TG-8 confirmation client. Tool `git_push#<repo>#<patterns>`; the hash binds agent, repo, every (ref, old, new) and the push options.
+  - The answer is in-band: report-status `ng` lines and `remote:` side-band text, with a shell-quoted retry hint.
+- **Also fixed:**
+  - The S-342 stale-remote push answer was malformed for real git (bad band with side-band, wrong pkt length without). It is now a shared renderer.
+  - A refused push body is drained so git sees the answer.
+  - Push options are read only for gated pushes, from whichever command announces them. Each is shown on the card, and a push whose options cannot all be shown is refused.
+  - gofmt fixes in two files on main.
+- **Review:** two adversarial rounds, 13 findings. Twelve are fixed. One is documented: an upstream symref alias of a gated ref, which patterns must cover (ADR F2c).
+- **Tests:** unit tests plus real-git end-to-end tests (git 2.56, http-backend upstream). tool-gateway `go vet` and `go test ./...` pass, and `-race` passes on drivers/git and httpapi.
+- **Rollout:** this image first; then PR 2 (CP: key validation, migration 0079, gated repos in the snapshot, dedup, agent message), then PR 3 (web). Before any gateway rollback, clear `push_refs_confirm`.
+## 2026-12-14 08:52 ACDT — S-420 PR 0: git resource edit keeps ceiling keys (Claude Code)
+
+- **Bug:** editing a git resource rebuilt the ceiling from the form's three keys, and PATCH replaces the ceiling whole. So any save silently dropped `push_refs_allow` (and would drop the coming `push_refs_confirm`). It also reset `risk_tier` and `egress_class` to medium/public.
+- **Fix** (web only): on edit, the payload starts from the stored ceiling, re-read with `GET /registry/git/{id}` at save time, so a change made while the modal was open is kept. The form's own keys win. `risk_tier` and `egress_class` are left out of the PATCH, and the CP keeps the stored values. Create sends the same body as before.
+- **Also fixed:**
+  - A bad "Rate / min" crashed the modal while rendering. The preview is now non-throwing; submit still validates.
+  - A stored `repos_allow` entry containing a comma was split into extra patterns on an unchanged save.
+  - The ceiling summary now shows push refs and approval refs.
+- **Tests:** new unit and jsdom cases. Full web vitest: 2065 passed. `tsc --noEmit` is clean.
+- **Not done:** a CP-side version check on PATCH (a GET-to-PATCH window of milliseconds remains), and CP rejection of comma or whitespace in `repos_allow`. Both are follow-ups.
+## 2026-12-14 08:25 ACDT — S-423: web jose 6.3 and next 16.5.1; hold eslint-config-next (Claude Code)
+
+- **Objective:** take the safe half of Dependabot #394. Its Web job failed at `npm ci`: eslint-config-next 16.5.1 caps its typescript peer at `<6.1.0`, and web is on TypeScript 7.0.2.
+- **Files changed:** `web/package.json`, `web/package-lock.json` (jose ^6.3.0, locked 6.3.1; next 16.5.1; eslint-config-next stays 16.4.6); `.github/dependabot.yml` (ignore eslint-config-next 16.5.1 only).
+- **Commands:** lockfile written with npm 11 (npm 10 drops the `libc` fields); `npm ci`; `npx tsc --noEmit`; `npx vitest run` (146 files, 2045 tests); `npm run build`.
+- **Result:** all pass. `npm run lint` fails on main and on this branch alike ("typescript-eslint does not support TS 7.0"); CI does not run lint.
+- **Same session:** merged Dependabot #377 (alpine 3.25, control-plane), #477 (control-plane Go group, replaces #378) and #379 (agent-runtime litellm 1.112.3) with CI green on current main. #380 (llm-gateway litellm 1.112.3) fails the gateway smoke test; it moves to S-424.
+- **Next:** close #394 after merge; web image at the next deploy.
+
+## 2026-12-14 08:31 ACDT — S-415 PR B: the operator drops pods and pods/exec (Claude Code)
+
+- **Objective:** clear kubernetes:S6868 on the operator ClusterRole. Since S-415 PR A (#476) the operator binds the chart's workspace-exec ClusterRole and no longer stamps a Role that needs these rights.
+- **Change:** chart only. The operator ClusterRole loses pods get/list/delete and pods/exec create/get. Its own pod reads (browser pods) use the namespaced Role in the browser namespace. Docs updated: browser-per-agent.md and security-threat-model.md.
+- **Gate:** opened as a draft. It merges only after Sherlock confirms on the k3s test cluster that:
+  - the operator runs an image with #476;
+  - a squad's skquad-api-agent-workspace-exec RoleBinding refers to the ClusterRole;
+  - the legacy Role is gone;
+  - ArgoCD is Synced.
+- **Rollback:** this PR is chart-only, so reverting it restores the rights and is independent of any image.
+- **Commands:** `helm lint` passes; the rendered operator ClusterRole has no pods rules; the `scripts/check_*` scripts pass.
+## 2026-12-14 10:09 ACDT — S-417 PR 1: in-pod tool-call events, control plane and chart (Claude Code)
+
+- **ADR-0024 PR 1:** migration `0078_task_tool_events.sql` (the table, plus three columns and a partial index on `task_executions`).
+- **Routes:**
+  - Agent ingest `POST /api/v1/agents/me/tasks/{taskID}/tool-events`: execution, agent, task and fence checks under `FOR KEY SHARE`. Per-event validation and normalisation, so no batch can 503 on a bad event. Inserts are seq-ordered, so overlapping batches cannot deadlock. Returns stored, duplicates and `exec_mode`.
+  - Owner/admin read `GET /api/v1/squads/{squadID}/tasks/{taskID}/tool-events`.
+- **Gap check:** a reaper step that runs every tick, even when the reap fails. It uses one `FOR UPDATE SKIP LOCKED` transaction per ended execution after 2 minutes, classifies it as complete, gap or not_reported, and writes one `task.tool_events_gap` audit row per gap.
+- **Chart:** `apiServer.toolEvents.enabled` and `execFailClosed` (both default `true`). The render fails on non-booleans and `false` stays `false`. New `scripts/check_tool_events_template.sh`, wired into CI. An old CP image ignores the env.
+- **Redaction:** the CP is authoritative.
+  - Known credential shapes are checked across separators, invisible and look-alike characters and `%XX`.
+  - 32+ digit-and-letter runs are caught within a segment or across fragment-like `/` chains.
+  - Measured on about 73k real paths: none lose a directory.
+- **Review:** three adversarial rounds plus a rule round, about 30 findings, all fixed or decided. Decided: exec is refused past the 20,000-seq cap; `exit_code` keeps its sign.
+- **Commands:**
+  - control-plane `go vet` and `go test ./...` pass, also against a throwaway pgvector:pg16 (store parity, locking, migration on existing rows).
+  - `helm lint` and all 7 chart check scripts pass.
+  - The internal-names gate and docs freshness pass.
+- **Nothing sends events yet:** the runtime (PR 2) is next. Until then every execution reads `not_reported`.
+## 2026-12-14 08:29 ACDT — S-422 Sonar: findings left after S-416, and the security hotspots (Claude Code)
+
+- **Objective:** clear the 24 open issues on the main analysis (667d00b) and review the 9 unreviewed security hotspots.
+- **Issues fixed in code (22):**
+  - web, from S-416:
+    - two components under the complexity limit: ChatMessageRow (new ChatMessageHead) and the squad settings page (new BoardPolicyPanel);
+    - nested ternaries and a nested template literal removed;
+    - `||` replaced with `orText`;
+    - duplicate CSS selectors merged (nothing in between overrides them);
+    - an unused import removed;
+    - ambiguous JSX spacing fixed by wrapping the text in a span (renders the same).
+  - web ARIA roles replaced with native elements:
+    - the task row is an `<article>` with the same name;
+    - the task divider is read from its visible text;
+    - the Browser pill's state is in `sr-only` text;
+    - the chart toggles are a `<fieldset>`;
+    - the date-range popover is a native `<dialog open>`, with UA margin, inset and colour reset as in `.notif-popover`.
+  - operator: one constant for the workspace-exec RBAC name (S1192, from S-415).
+  - browser-service: the blank pinned agent id is spelled out instead of `||`.
+- **Hotspots fixed in code:**
+  - reaper.ts reads `Name:` with a line scan instead of `\s+(.*)`;
+  - makeBatchId trims dashes in one linear pass instead of `/(-+$)/`, with a test on a 100k-dash input;
+  - k8s-mcp and terminal-service Dockerfiles copy only `cmd` and `internal`, not `.`;
+  - browser-service runs `npm ci --ignore-scripts` (the lockfile has no install scripts).
+- **Hotspots to mark in Sonar:**
+  - server.ts:401 IPv6 regex: Safe, the input is already validated by net.isIPv6 (at most 45 characters).
+  - netguard.go 100.64.0.0/10: Safe, an RFC 6598 range in the SSRF denylist.
+  - tool-gateway SKQUAD_CP_INTERNAL_URL over http: Acknowledged. ADR-0021 rejected mTLS, the bearer is an audience-bound short-lived projected token, and mTLS is an open point in the threat model §7.
+- **Still open:** S6868 on the operator ClusterRole, which S-415 PR B removes after Sherlock's live check. S6868 on the workspace-exec ClusterRole is accepted with the agreed reason.
+- **Commands:**
+  - web: `tsc` is clean; vitest passes 2047.
+  - browser-service: `tsc` is clean; `npm test` passes 103.
+  - operator: `go vet` and `go test` pass.
+  - eslint-plugin-sonarjs (recommended rules) is clean on the changed files.
+  - `podman build` succeeds for k8s-mcp, terminal-service and browser-service, and the binaries start.
+
+## 2026-12-14 10:24 ACDT — S-420 PR 2: control plane for the git push approval gate (Claude Code)
+
+- **ADR-0025 PR 2, CP image only.** Merge only after the gateway pods run the PR 1 image (live check), because an older gateway would ignore the key the CP now accepts.
+- **Key:** `push_refs_confirm` is accepted on the git ceiling and in git grant constraints. Patterns are checked with the gateway's own rules (refs/ prefix, one `*` per segment, `**` only as the whole last segment with no other `*`, the characters git forbids, 256 bytes, 32 patterns; `main` gets the hint `refs/heads/main`). A grant may add patterns; a list it sets must keep the ceiling's (`confirm_dropped`). A CP test parses the gateway's pattern test table so the two rule sets cannot drift.
+- **Snapshot:** `git_gated_repos` lists, for an agent with a live git grant, every active git resource whose ceiling gates pushes: `{base_url, repos, push_refs_confirm}`, with the base_url stripped of user info, query and fragment, no names or ids, sorted and deduplicated, omitted when empty. A CP test checks the field names against the gateway's decoder types.
+- **Confirmations (all tools):** `/confirmation/check` takes an optional `display` (control and format characters other than newline shown as `<U+XXXX>`, capped at 2 KiB, migration 0079). A check for a call with a pending row younger than 24 h returns that id with no new row or inbox message (`confirmation.deduplicated`); an older pending row is expired. Only the check that created the row sends the inbox message; a lost one is re-sent by one later check, claimed atomically in the store once the row is 2 minutes quiet. The inbox body names the agent and shows `display` in a code block, with agent and resource names in code spans (GFM autolinks ignore backslash escapes); `GET /confirmations` returns `display` and `agent_name`.
+- **Agent message:** a decision on a `git_push#` confirmation is posted to the agent on the chat path, which wakes a scaled-to-zero agent (`confirmation.agent_notified`, with `sent_as`). The sender is the decider only when they may talk to the agent (squad owner, platform admin, `talk` grant); otherwise it is the squad owner, with no deny reason or resource name. The message never echoes the gateway's `display` or the repo, which the agent chose.
+- **Review fixes:** a grant's `refs/heads/*` no longer counts as keeping a ceiling `refs/heads/**`; a git `base_url` must be one the gateway can place (http(s), a non-empty host name after a trailing dot, a numeric port) on write, and a stored one that is not is left out of `git_gated_repos` (it held every push of every agent); tool-gateway.md states that a cross-owner gate from `git_gated_repos` is approved by the owner of the resource the push used.
+- **Migration order:** the runner applies every file it has not recorded, by name, so 0079 does not need 0078 first; checked by applying a lower file after 0079 on a scratch database.
+- **Tests:** control-plane `go vet` and `go test ./...` pass, with and without `SKQUAD_TEST_DATABASE_URL` (pgvector/pg16). tool-gateway `go test ./...` passes (unchanged). Helm lint, internal-names and docs-freshness checks pass.
+- **Docs:** tool-gateway.md, api-design.md, data-model.md, tg8-grant-approvals-spec.md, identity-security.md, implementation-status.md.
+## 2026-12-14 10:22 ACDT — S-423 (follow-up): web dev deps from #488; hold all of eslint-config-next 16.5.x (Claude Code)
+
+- **Objective:** Dependabot #488 failed the Web job the same way #394 did: it moved eslint-config-next to 16.5.0, which also caps its typescript peer at `<6.1.0`. The #482 ignore only covered 16.5.1.
+- **Files changed:** `web/package.json`, `web/package-lock.json` (@testing-library/user-event 14.6.15, @types/node 26.6.12, jsdom ^31.1.0 locked 31.3.0); `.github/dependabot.yml` (ignore eslint-config-next 16.5.x).
+- **Commands:** lockfile with npm 11; `npm ci`; `npx tsc --noEmit`; `npx vitest run` (146 files, 2067 tests); `npm run build`.
+- **Result:** all pass.
+- **Same session:** merged Dependabot #489 (agent-runtime litellm 1.113.1); #485, #486, #487 brought up to date with main for a fresh CI run.
+- **Next:** close #488 after merge.
+## 2026-12-14 10:21 ACDT — S-422 Sonar findings introduced by S-420
+
+- Main's Sonar gate failed on new_violations after S-420 (#490, #491) landed: 4 go:S3776, 1 go:S1192 in the git push approval gate, 1 typescript:S4325 in gitResources.ts.
+- confirmgate.go: pushDisplay split into gatedCommands, patternLines and renderDisplay; gatePush split out gatedPushOptions and consumeApproval; the repeated "skquad: push to ... on ..." prefix is pushRefsLine. driver.go: ServeStream hands the post-gate path (rate limit, credentials, upstream) to forward. No behaviour change; new unit tests pin the helpers' ordering, counts and denials.
+- gitResources.ts: dropped a cast TypeScript already narrows.
+- Checks: go vet, gofmt, gocognit (none over 15), gosec high, tool-gateway go test; web tsc and gitResources vitest.
+
+## 2026-12-14 10:40 ACST — S-426 UI feedback round (dashboard range, filters, settings tabs)
+- **Objective:** Ross's 12-point feedback on UI v3.
+- **Files changed:**
+  - control-plane: `/dashboard/usage` builds its axis from `from`/`to` (clipped to today; last `days` days without them), with the month-to-date squad cost computed separately. `/metering/resources` takes `until` (400 `invalid_until`); `SumMeteringByResource*` take a [since, until) window in the memory and postgres stores. `docs/api-design.md` is updated.
+  - web, dashboard: the date range drives Daily usage and the agent-card cost ("Date range" picker; caption is the month or the short range).
+  - web, agents: "Clear filter" replaces Reset.
+  - web, squads: a filter bar with search, All / Active / Idle / Error with counts, and an owner picker (`lib/squadDirectory.ts`).
+  - web, cost management: Resource usage follows the date range (`since` and `until`).
+  - web, audit: the Resource metering tab is gone; the menu item and page are "Audit trail".
+  - web, model landscape: a callback ref, so the chart measures its frame after the empty state and fills the card width.
+  - web, settings tabs: Access → Users, Prompt → Organization, Prompt templates → Templates, Dead letters → Diagnostics, Grant requests + Standing grants → Permissions. Old `?tab=` links redirect.
+  - Diagnostics (new): counters, a cause breakdown with hints that filters the list, name-based filters, bulk Replay/Delete with a summary note. The time filter now sends RFC3339; the old panel sent datetime-local values.
+  - Permissions (new): counters, merged access requests (Approve, Co-sign, Deny with reason, expandable checks), standing grants with expiry and Revoke; Request access and New standing grant are dialogs (`GrantForms.tsx`).
+  - Notifications: rebuilt with SettingsSection cards, switches and the shared save bar.
+  - Copy that pointed to "Settings → Access" now says "Settings → Users".
+  - docs: `web-app-ux.md`, `implementation-status.md`.
+- **Commands:**
+  - control-plane: `go vet ./...` is clean; `go test ./internal/httpapi/ ./internal/storage/` passes.
+  - web: `tsc` is clean; vitest passes 2064 in 147 files.
+  - The names gate is clean.
+  - Local screenshots of every changed page in both themes (local UI against the live API).
+- **Result:** All 12 items are done on `claude/S-426-ui-feedback`.
+- **Next:** PR, Sherlock review and merge, deploy web and api-server, then a live check. Skew is harmless: the new web on the old API shows a 30-day chart, and the old web ignores `until`.
+## 2026-12-14 10:49 ACDT — S-422 Sonar findings introduced by S-417 (#492)
+
+- #492 merged with 12 go:S3776 in the CP tool-event code. Main's gate failed on new_violations again.
+- domain/tool_events.go:
+  - ClassifyToolEvents → scanToolEvents + countToolCalls + abandonedStarts.
+  - ToolEventStorable → toolEventShapeOK + toolEventValuesOK.
+  - jsonbEscapesOK → jsonbUnicodeEscape.
+- httpapi/tool_events_normalise.go:
+  - redactPathToken → replaceLongRunSecrets + ownSecretSegments.
+  - pathRunCrossesSlash → slashChain (flush/addFragment/addShort).
+  - isWordLike → runEnd/hasNonHexLetter/isWordRun.
+  - normaliseURLHost → urlHostInputOK/splitURLHost/urlPortOK/hostLabelsOK.
+  - normaliseToolEvent → newToolEventBuilder/kindColumns/startedAt.
+  - callColumns → originColumn/parentSeqColumn/resultColumns.
+- httpapi/tool_events.go: listTaskToolEvents → loadSquadTask + selectToolEventsExecution.
+- storage: the memory CheckEndedToolEvents → uncheckedEndedExecsLocked + checkToolEventsLocked; the Postgres RecordToolEvents → insertToolEvents.
+- No behaviour change. A throwaway differential fuzz compared the old and new functions (not committed). The outputs were identical:
+  - 400k random paths, hosts and words for the redaction and host helpers.
+  - 200k random events for normaliseToolEvent.
+  - 300k cases for ClassifyToolEvents, ToolEventStorable and jsonbEscapesOK.
+- New unit tests cover the split helpers.
+- Checks:
+  - control-plane go test ./... against pgvector Postgres 16 (all pass, 42 tool-event tests).
+  - go vet, gofmt, gosec high.
+  - gocognit: nothing in the tool-event code is over 15.
+
+## 2026-12-14 10:53 ACDT — S-417 PR 2: tool-call events, runtime side (Claude Code)
+
+- **ADR-0024 PR 2:** `agent-runtime/skquad_runtime/tool_events.py`.
+  - A per-execution recorder numbers every tool call of a claimed task through one hook in `invoke_plugin_tool`: the task loop, task sub-agent and `spawn_subagent` children. The scope is passed explicitly, never through contextvars. Chat is unchanged.
+  - `open` is sent right after the claim. Every terminal path closes once, reporting in-flight calls as `abandoned`, before block/complete.
+  - Allowlisted fields only: `exec`/`process` audit details come via `ToolResult.details["audit"]`. No command text, output, file contents or arguments are sent.
+  - One flusher per process, in order, one batch in flight, with bounded retry. The control plane's redaction is authoritative.
+- **D4a fail-closed `exec`/`process`:**
+  - The mode is pinned by the first 200 of the execution.
+  - The start is POSTed synchronously, and the tool runs only when its seq is in `stored`/`duplicates`.
+  - Recording off (kill switch, or an older CP before the first acknowledgement) never blocks.
+  - A start still in flight at close is refused.
+- **Classifier fix (CP):** `post_close_activity` is now seq-only. An honest D4a start in flight when a timed-out execution closes can be stored after the close, below its seq. A forged event filling a hole below the close is the subverted-pod case, which is not claimed. ADR-0024 updated.
+- **Review:**
+  - One adversarial round with two lenses: 8 findings, all fixed. The main ones: an orphan's `exec` ran after the close; a 404 after the acknowledgement let `exec` run; a huge URL made a false gap.
+  - Recheck fuzz: 300 concurrency trials with no unrecorded `exec` under fail_closed, and 300 honest-runtime trials with no false gaps.
+- **Tests:** agent-runtime unittest suite 858 OK, coverage 91% (gate 80%). The contract test checks the runtime vocabulary against the CP Go source. control-plane `go test ./...` passes. gosec is clean.
+
+## 2026-12-14 11:27 ACDT — Images: a superseded CI run no longer shows red (Claude Code)
+
+- **The red runs:** `images.yml`'s `CI gate` failed whenever the CI run it followed was `cancelled`. CI on main uses `concurrency: cancel-in-progress`, so merges a few seconds apart cancel the older runs. Each cancel then showed a red Images run (`2cf4ecc`, `97eb0f6`, `9ea81b5`) even though the newest commit's run published. Sherlock spotted them while pinning the gateway.
+- **The fix:** the gate job now has a job-level `if` that skips it for a `workflow_run` whose conclusion is `cancelled`. Every publishing job needs the gate, so they all skip with it. Any other non-success conclusion (`failure`, `timed_out`, …) still fails the gate red. Tag pushes and `workflow_dispatch` are unchanged.
+- **Versioning:** build numbers still come from the Images run number. A skipped run uses up a number exactly as a failed run did, so versioning is unchanged. `docs/ci-cd.md` notes the exception.
+- **Mirror:** the Docker Hub mirror step is untouched.
+
+## 2026-12-14 11:40 ACST — S-427 No auth flashes on load; faster page loads
+- **Objective:** Ross's feedback:
+  - an error banner after sign-in;
+  - the login screen flashing on reload;
+  - pages taking about a second to load.
+- **Findings** (measured on the live site with the e2e user):
+  - **Login flash:** the token-mode effect ended `loading` before `/auth/config` answered. Every reload showed "Checking session…", then the token form, then the SSO chooser, and only then the app.
+  - **Error banner:** `useApi` reported "not authenticated" while the session was pending. Pages showed it until their first answer arrived.
+  - **Sequential boot:** start-up ran `/auth/config`, `/auth/session` and `/proxy/auth/me` one after another.
+  - **Live provider probes:** `GET /dashboard` probed every AI provider over the internet on each call: about 240 ms, up to the 2 s timeout. The Agents, Squads and Dashboard pages and two settings panels read it, some on a poll. `/proxy/dashboard` took 600 ms median, 3.3 s worst.
+  - **Writes on every request:** every human API request ran `UpsertUser`, which rewrote the user row even when unchanged, and an `EnsureUserDefaultBudget` insert attempt. That is two commits per call; `/proxy/auth/me` took 206 ms median against 65 ms for a Next-only route.
+  - **No client cache:** nothing was cached on the client, so each navigation refetched everything.
+  - **Prefetch contention:** each agent tile and squad card prefetched a dynamic route at load, competing with `/proxy` on the same Node server.
+- **Files changed:**
+  - control-plane:
+    - `provider_probe_cache.go`: per-URL probe cache. Results are fresh for 60 s; a stale result is served while one background probe refreshes it; a request waits only for a URL never probed.
+    - `UpsertUser` (postgres): reads by issuer and subject first and writes only for a new user or a changed email, verification or name. The role stays app-managed.
+    - `EnsureUserDefaultBudget`: a `NOT EXISTS` guard, so a user with a row costs one read.
+  - web:
+    - `auth.tsx`: `/auth/config` and `/proxy/auth/me` are fetched together. A session that can be refreshed now counts as signed in; the old `/auth/session` check said no to it. The token effect waits for the mode.
+    - `useApi`: loading rather than an error before the session; an answer cache per identity and path (`apiCache.ts`) that shows the last answer at once, refreshes it, and shares in-flight reads (`refresh()` always refetches); older answers cannot overwrite newer ones.
+    - `prefetch={false}` on tile, card and list links.
+  - docs: `api-design.md`.
+- **Commands:**
+  - control-plane: `go vet ./...` is clean; httpapi, storage and auth tests pass; httpapi dashboard/probe/auth tests pass with `-race`.
+  - storage: the full suite passes against local pgvector Postgres 16. The new upsert test fails on main's code.
+  - web: `tsc` is clean; vitest passes 2080.
+  - Names gate is clean.
+  - Local check against the live API: a reload goes "Checking session…" straight to the app in about 0.25 s, with no token form, chooser or error banner. Navigation shows cached tiles in about 0.1 s.
+- **Next:** PR; deploy web and api-server; then re-measure live.
+
+## 2026-12-14 12:15 ACDT — S-417: local drill for the tool-call audit (Claude Code)
+
+- **The drill:** new `scripts/security-drills/tool_events_drill.sh`, the local half of the ADR-0024 drills. It runs on one machine with no cluster.
+  - **What it starts:** a throwaway pgvector Postgres container, the control plane built from the checkout (dev auth, loopback, 2 s reaper tick), and the agent runtime against a scripted model stub.
+  - **Credentials:** generated per run and set through SQL, because the API never returns one. They are kept in mode-600 files and never printed.
+  - **Scenarios:** CP outage mid-task, wrong fence, forged event after the close, CP down at `exec` (fail-closed), and a timeout during `exec sleep`. Every run also checks that no command text or written content reaches the stored rows.
+- **Result:** 19/19 PASS.
+  - **Mutation check:** a CP with `SKQUAD_TOOL_EVENTS_EXEC_FAIL_CLOSED=false` fails three scenario-4 checks, because `exec` ran while the CP was down.
+- **Real finding:** the runtime does not drain its event queue on SIGTERM.
+  - A pod stopped while its sender backs off after a CP blip loses the tail, and the honest execution reads `gap / missing_close`. The first run showed this.
+  - Filed as **S-428**. The drill now waits for delivery before it stops the runtime.
+- **Docs:** operator runbook section "Security Drill: Tool-call Audit (ADR-0024)"; implementation-status pointers.
+- **Rollout on the k3s test cluster:**
+  - Step 3 is verified live: the read route answers 200 with `not_reported` on an old task.
+  - Sherlock pinned the runtime to `0.2.546`, plus the `full` flavor digest.
+  - Step 4 (a real task with `exec`, `write` and `web_fetch`) needs a model grant for the e2e user, which is pending Ross.
+
+## 2026-12-14 13:11 ACDT — S-422 Sonar round 3: findings from #495, #496, #499, #501
+
+- Main (9a67974) was red again: 20 issues and 1 hotspot (95.2% reviewed). They came from #495 (S-420 CP), #496/#501 (S-426/S-427 web) and #499 (S-417 runtime).
+- Go:
+  - ConfirmPatternProblem → confirmCharProblem + confirmSegmentProblem.
+  - "endpoint_config.base_url" is fieldEndpointBaseURL.
+  - Hotspot: confirmation_display_test wrote U+202E literally; it is now the escape "‮".
+- agent-runtime:
+  - normalise_host → _host_input_ok/_split_host/_port_ok/_host_labels_ok. Old vs new matched on 300k inputs.
+  - _invoke_background → _yield_ms + _settle_background.
+  - _handle_task_via_subagent → _announce_task_subagent + _note_uncommitted.
+  - _task_loop → _task_tool_round plus a flat error-round counter.
+  - The repeated JSON headers moved into _request_headers with JSON_CONTENT_TYPE.
+  - The port regex is now \d with re.ASCII (same matches).
+  - Dropped the redundant UnicodeDecodeError (a ValueError) from three except clauses.
+  - Three test asserts now use the specific unittest method.
+- python:S5886 on _with_audit is marked false positive in Sonar, with the reason: dataclasses.replace keeps the type, and replace() is kept so new ToolResult fields carry over.
+- web:
+  - DiagnosticsPanel → BulkBar, DeadLetterTable, DeleteDialog, Notices, useBulkRun, useIndeterminate, listView, bulkNote, plus small predicates.
+  - The dashboard's labels moved into usageLabels.
+  - NotificationPreferencesPanel's toggle handler is hoisted (nesting).
+  - Two || became orText, which keeps the empty-string fallback.
+- Checks:
+  - Go: vet, test (egresspolicy, httpapi).
+  - agent-runtime: 864 unittest pass, coverage 91%.
+  - web: tsc and vitest pass (2077 tests plus 5 new); the sonarjs rules are clean on the changed files.
+## 2026-12-14 12:30 ACST — S-429 Dashboard provider health uses the credential check
+- **Objective:** make the dashboard's provider dots agree with Settings > AI Models. Ross saw "Auth failed" on CNTR Anthropic API and open-ai in Settings while the dashboard showed both green.
+- **Findings:**
+  - The dashboard probe was an unauthenticated GET, so any answer, a 401 included, counted as online. Settings checks the model list with the stored key.
+  - Live check: CNTR Anthropic API and open-ai both reject their stored keys (HTTP 401/403); Halogen accepts its key. The probe headers are correct (x-api-key plus anthropic-version, and Bearer).
+  - The keys need replacing; Ross has to do that.
+- **Files changed:**
+  - control-plane:
+    - the dashboard runs `checkProviderCredential` (the model list with the stored key, 2 s timeout, its own HTTP client) through the S-427 cache, now keyed per provider;
+    - `DashboardProvider.health` gives the reason: connected, auth_failed, timeout, unreachable or provider_error;
+    - a Settings recheck of the stored provider writes its result to the cache; editing, deprecating or deleting a provider forgets its entries, including a refresh in flight;
+    - `errProviderUnreachable` sentinel added;
+    - nosec comments updated for the new caller.
+  - web: the provider cards show the reason ("Auth failed · $0.00") with Settings' labels, falling back to "offline" against an older API.
+  - web, Ross's request: the AI providers section moves from the bottom of the dashboard to just under the metric cards, above Daily usage, as a one-line status strip.
+  - docs: `api-design.md`.
+- **Commands:**
+  - control-plane: `go vet ./...` is clean; httpapi and storage tests pass; probe, dashboard and connectivity tests pass with `-race`; gosec high reports 0 issues.
+  - web: `tsc` is clean; vitest passes 2081 in 148 files.
+  - Names gate is clean.
+  - Local screenshots of the new dashboard order in both themes.
+- **Next:** PR; deploy web and api-server; live check.
+
+## 2026-12-14 13:10 ACST — S-429 Probe cache single-flight and fixed error texts (Sherlock's conditions)
+- **Objective:** meet Sherlock's two conditions for PR #503. First, concurrent dashboards must not each call a provider. Second, the error detail shown to members must not carry the provider's own words.
+- **Files changed:**
+  - control-plane `provider_probe_cache.go`: a key's first check is shared. Readers that arrive while it runs wait for it, and it runs on a context without the caller's cancellation. A caller whose request ends gets a failure for itself alone; it is not cached. `forget` also drops a first check in flight.
+  - control-plane `provider_models.go`: `providerStatusError` carries the HTTP status code only, not the provider's reason phrase.
+  - control-plane `dashboard.go`: `classifyDashboardCheckError` returns fixed texts only.
+  - Tests: the cancelled-caller test is reworked; new tests cover concurrent first readers sharing one check, forget during a first check, and the fixed error texts.
+  - docs: `api-design.md`.
+- **Commands:** `go build`/`go vet` clean; the httpapi suite passes; probe, dashboard and connectivity tests pass with `-race` (3 runs); gosec high reports 0 issues.
+- **Result:** the PR had a conflict with main, so no CI ran; main merged in.
+- **Next:** CI; Sherlock review, merge, deploy web and api-server; live check.
+
+## 2026-12-14 13:18 ACDT — S-428: the runtime drains tool events on SIGTERM (Claude Code)
+
+- **The problem:** after a CP blip, the runtime's sender backs off for up to 30 s. A pod stopped in that window lost the queued tail, so an honest execution read `gap / missing_close`. The first run of the S-417 local drill exposed this.
+- **The fix:** the runtime app now has a FastAPI lifespan that runs on SIGTERM through uvicorn.
+  - It first stops the task loop, so no new claim starts during shutdown.
+  - Then `tool_events.drain()` gives every queued event one last delivery, with the backoff ignored. One 5 s budget covers all executions, and it stops at the first failure.
+  - The backoff check is skipped inside the send lock. Otherwise a flusher send that was in flight and failed (backing off again) would cancel the drain; review found this race.
+- **What the drain does not cover:** it sends only what is already queued. An execution still running at SIGTERM, SIGKILL, node loss, or a CP still down at shutdown all still read `missing_close`. The docs say so.
+- **Tests:**
+  - 10 new unit tests, including the in-flight race. That test fails on the first version.
+  - agent-runtime: 868 OK, coverage 91%.
+- **Drill:**
+  - Scenario 1 now stops the runtime right after the execution ends. `s1-drained` passes only when the tail was still queued at the stop and the drain delivered it; otherwise it reports INFO.
+  - 21/21 PASS. Against main's runtime (no drain), `s1-drained` and `s1-complete` FAIL with `missing_close`.
+  - Correction to the previous S-417 drill entry: that run was 21/21 after review, not 19/19.
+- **Runbook:** a recovery line for a drill killed with SIGKILL (leftover `skquad-drill-pg-*` container and work dir).
+- **Also found during the step 4 check on the k3s test cluster:**
+  - Rotating an AI provider key never reaches the LiteLLM deployments until an admin runs "Reconcile gateway models". Filed as **S-430**.
+  - The recorder side of step 4 is verified live: `open`/`close` recorded through the task-subagent path, verdict `complete`, nothing leaked. The tool-call part waits for the gateway to pick up the new OpenAI key.
+
+## 2026-12-14 14:40 ACDT — S-431 Dashboard: platform health
+- **Objective:** Ross's dashboard redesign: services, storage, active users, needs attention and recent errors in place of the per-squad agent sections. Design on the canvas (DashboardHealth / DashboardHealthMember). Sherlock reviewed the architecture first: approve with changes.
+- **Files changed:**
+  - control-plane:
+    - `GET /dashboard/health` (`dashboard_health.go`): one platform-wide service-status cache (15 s, shared first read, stale while refreshing), storage, users active in the last 15 min (admins), access requests and undelivered messages, recent failures in the caller's squads, the caller's budget.
+    - `kube/platform_services.go`: status from each service's Deployment and pods; tool-neutral fields.
+    - config `SKQUAD_PLATFORM_SERVICES`.
+    - storage: migration 0080 `users.last_seen_at` (auth paths stamp it at most every 5 min: in-memory throttle plus SQL guard), `PlatformStorage`, audit query `Actions`/`SquadIDs`.
+  - chart:
+    - `skquad.platformServices` helper renders the env list.
+    - The api-server Role pins deployments get to those names and patch to the LLM gateway.
+    - The browser and terminal namespaces get a Role + RoleBinding: get on their one Deployment, plus pods list.
+    - `SKQUAD_LLM_GATEWAY_DEPLOYMENT` is set from the same helper.
+    - New CI check `scripts/check_platform_services_template.sh`.
+  - web:
+    - Dashboard order: metric cards, Needs attention, Platform services beside AI providers and Storage, Daily usage, Recent errors (restrained red).
+    - Users shows active in the last 15 min; Cost shows the month's pace.
+    - The squad sections are removed.
+    - `/agents?status=error` pre-filters.
+    - The new sections stay hidden against an API without the endpoint.
+  - docs: ADR-0026 (0024/0025 are taken on open branches), `api-design.md`, `data-model.md`.
+- **Commands:**
+  - control-plane:
+    - `go vet ./...` and `go test ./...` pass.
+    - Storage passes against local Postgres 16, including 0080.
+    - Dashboard health and cache tests pass with `-race`.
+    - gosec high: 0.
+  - chart: all chart checks pass, the new one included; `helm lint` OK.
+  - web: `tsc` clean; vitest passes 2104 in 150 files.
+  - Names gate clean.
+  - Local screenshots, admin and member, in both themes, with sample health data (the live API has no endpoint yet).
+- **Next:** PR; Sherlock review, merge, deploy (chart, then api-server + web); live check.
+## 2026-12-14 14:04 ACDT — S-424: llm-gateway on litellm 1.113.2; Python 3.13 and a baked-in Prisma toolchain (Claude Code)
+
+- **Objective:** take the litellm bump Dependabot #380 proposes (1.103.2 → 1.113.2) without the startup failure it hit in CI (smoke test never ready in 180 s).
+- **Causes found** (local podman, fresh Postgres 16):
+  - On Python 3.14, `import prisma` takes ~55 s: litellm 1.113's schema (122 models, was 81) generates a 380k-line `prisma/types.py`, and 3.14 executes it ~14x slower than 3.13 (4 s). Not a .pyc issue: compile is 1.9 s. The proxy, the toolchain check and `prisma migrate deploy` each import it: 179–194 s per start, idle RSS 1.3 GB (chart limit 1 Gi).
+  - The build installed Node for the Prisma CLI under `/root` (build runs as root); the runtime user looked under its own home, so every pod start downloaded Node again (~60 s, needs internet). Present on the current 1.103.2 image too.
+- **Files changed:** `llm-gateway/Dockerfile` (python:3.13-slim; `PRISMA_NODEENV_CACHE_DIR`; build-time `prisma --version`), `llm-gateway/pyproject.toml` (litellm[proxy]==1.113.2), `.github/dependabot.yml` (skip python 3.14 for llm-gateway), `.github/workflows/ci.yml` (offline Prisma CLI check; orjson ignore comment re-checked), `llm-gateway/README.md`, `docs/llm-gateway.md` (§9 startup, migrations, rollback).
+- **Result:** fresh DB ready in 24 s, restart on a migrated DB 19 s (1.103.2: 75 s fresh); idle 802 MB (1.103.2: 759 MB). Image unit tests 71 pass. End-to-end against both versions with a fake control plane: `/model/new|info|update|delete`, `/key/generate|update|delete` with the D7 `router_settings`, 403 for a model not on the key, 401 after delete, completion and forced fallback, metering payloads identical. Only difference: `/model/update` now persists `model_info` (`supports_vision`, `skquad_key_fp`); 1.103.2 ignored it. Rollback tested: 1.103.2 starts on the 1.113.2-migrated schema and serves its keys.
+- **Release notes 1.103.2 → 1.113.2:** no action-required item applies (fallbacks already lists; no `rpm`; keyless only for ollama; no OPENAI_API_KEY on the gateway; no spend-log/customer API use; `drop_params: true`).
+- **Next:** PR, Sherlock review, deploy (gateway image only; no chart change), live check of a completion and metering; close #380.
+
+## 2026-12-14 15:30 Sherlock — S-431 review fixes (Sonar gate)
+- **Objective:** clear the 15-issue Sonar scan on the PR head so main stays green after merge (same rule as S-422/#504).
+- **Files changed:**
+  - `storage/audit_query.go`: `QueryAudit` text clause split to `auditTextClause`; `::text[])` literal to `anyTextArrayCast` (S3776, S1192).
+  - `kube/platform_services.go`: `applyPodTimes` split to `podRestarts`/`podLastRestart`/`podStarted` (S3776 28→).
+  - `httpapi/dashboard_health.go`: `dashboardRecentErrors` squad names/ids split (S3776 16→).
+  - `web/dashboard/page.tsx`: `HealthTop` component (attention + services row), `budgetsNearLimit` helper, `LimitBarProps` readonly; eslint-disable with reason for the intentional `Date.now()` render input (S3776, S3358, S6759).
+  - `web/PlatformHealth.tsx`: `sub` built from two plain parts (S4624/S3358); version cell ternary (S6606).
+  - `web/lib/dashboardHealth.ts`: `status`/`scope` typed `string` with doc comments (S6571 x3); `copyWord` extracted (S3358); `nearLimit` assertion dropped (S4325).
+- **Commands:** `go vet` + `go test` (storage/kube/httpapi) pass; `tsc --noEmit` clean; `eslint` clean on the three files; full `vitest run` passes; `check_internal_names.sh` ok.
+
+## 2026-12-14 17:05 ACDT — S-432 Outbox growth: heartbeat throttle and retention sweep
+
+- Objective: the dashboard showed a 13.9 GB database. Groot's read-only queries found `kubernetes_outbox` at 14 GB / 4.39M rows (6.1 GB heap, 7.4 GB TOAST), created since 2026-09-01, never vacuumed; the 15 Gi Postgres volume was 96% full (679 MB free). `litellm` was 28 MB, agent memory 3 MB.
+- Cause: every agent heartbeat (40 s per running agent) calls `SetAgentStatus`, which always enqueued a full `upsert_agent` payload. Older events are coalesced to `applied`, and nothing ever deleted applied rows (docs/data-model.md planned a prune that was never built).
+- Files changed: `storage/outbox_retention.go` (new: `PruneKubernetesOutbox`, `RemirrorAgent`, the 10 min re-assert check, both stores), `storage/postgres.go` and `memory.go` (`SetAgentStatus` enqueues on a change, else at most once per 10 min), `storage/storage.go` (interface), `httpapi/outbox_retention.go` (new: sweep loop, 1000-row batches, 50 batches per sweep), `httpapi/budget_guard.go` (budget re-mirror uses `RemirrorAgent`, never throttled), `config/config.go` (`SKQUAD_OUTBOX_RETENTION_HOURS` 24, `SKQUAD_OUTBOX_SWEEP_INTERVAL_SECONDS` 900), `cmd/api/main.go`, tests, `docs/data-model.md`, `docs/operator-runbook.md` (new "Database Growth: Kubernetes Outbox" with a TRUNCATE-based one-off cleanup that writes almost no WAL). Also gofmt on `storage/memory.go` and `audit_query.go` (S-431 drift).
+- Kept by the prune: pending/failed rows, every `delete_*` row (S-377 revive check) and the newest applied upsert per aggregate (`LatestAppliedAgentUpsert`, wake latency).
+- Why throttle and not skip: the worker resolves the agent image and flavor resources at apply time, and no startup re-sync exists, so the per-heartbeat upsert was what rolled running agents onto a new image. A 10 min re-assert keeps that, about 15x fewer rows.
+- Commands: `go vet ./...`, `go test ./... -count=1`, storage suite on local Postgres, `-race` on the new httpapi tests, gosec high (0), names gate; the runbook SQL on a throwaway local DB (60,004 rows / 20 MB to the 7 kept rows / 64 kB).
+- Next: Ross approves the one-off cleanup in the test cluster (Groot), then Sherlock reviews, merges and deploys api-server.
+- 2026-12-14 20:10 ACDT, follow-up: Groot's breakdown showed the bursts were not heartbeats. On 2026-12-08 one agent wrote 190,327 rows (about 20 a second, all `status=blocked`). Cause: `hasReadyWork` counted dependency-blocked to-dos, so `/agents/me/work/wait` returned at once, the S-278 claim found nothing, `syncAgentStatusFromPendingWork` re-mirrored "blocked", and the runtime looped without sleeping. Fixed in both stores (same predicate as `claimTodoTask`). Also fixed `taskDependencyRef` scanning 4 of the 5 `taskDepRefColumns` (since S-300), which made Postgres `AddTaskDependency` return an error after committing. The runbook cleanup is now two steps (lock-free id scan, then a short locked truncate), because the test-cluster Postgres has 1 CPU / 512Mi; tested on a throwaway DB including a pending row added between the steps. Keep-set on the cluster: 81 rows / 112 kB.
+
+## 2026-12-14 19:46 ACDT — S-376 PR-1: browser-proxy hardened to run as a shared Deployment (Claude Code)
+
+- **Objective:** S-376 (Ross's decision 2026-12-14): replace the per-pod browser-proxy sidecar with one shared browser-proxy Deployment (HPA 2–6) that every browser pod must use. PR-1 makes the proxy image fit for that; the chart (PR-3) and operator (PR-2) follow. Sherlock approved the design (label-split skew bridge, PriorityClass-scoped quota).
+- **Files changed:** `browser-proxy/internal/proxy/proxy.go`, new `server.go`, `server_test.go`, `proxy_test.go` (gofmt only), `cmd/browser-proxy/main.go`, `browser-proxy/README.md`.
+  - http.Server with ReadHeaderTimeout 10 s, IdleTimeout 120 s, 64 KiB headers (no Read/WriteTimeout, which would cut tunnels).
+  - Origin-form `GET /healthz` and `/readyz` (503 after SIGTERM), no audit line; absolute-form `GET http://x/healthz` still goes through the guard.
+  - `client=<ip>` in every audit line (attributes a connection to a browser pod).
+  - SIGTERM: readiness fails, tunnels still accepted for 5 s, then the listener closes, new tunnels get 503, open tunnels get 25 s, the rest are closed. `http.Server.Shutdown` does not track hijacked conns, so tunnels are tracked separately.
+  - Tunnels: per-tunnel idleness (a one-way stream stays open while bytes flow), write deadlines, half-close on a clean EOF, close both sides on idle or error.
+  - Plain-HTTP upstream keep-alives off, so no upstream connection is shared across agents.
+- **Commands:** `go vet ./...`; `go test ./... -race -count=1 -coverpkg=./...` ×3 green; coverage 76.0% → 83.0% (gate 74%). Negative checks: the delay test fails when tunnels are refused during the delay, and the one-way stream test fails when per-direction idleness is restored.
+- **Result:** Adversarial review (2 lenses + verifiers) confirmed 2 defects in the first draft, both fixed with regression tests: CONNECTs refused during the shutdown delay, and idle half-close cutting one-way streams after 120 s. Sherlock's extra ask (smuggled origin-form requests never proxied) is covered by a test.
+- **Next:** PR-2 operator shared-proxy mode, PR-3 chart + CI shape check + drill + ADR-0027. After the proxy image is pinned, a small chart PR switches the proxy probes to httpGet `/healthz`/`/readyz` with a 2–3 s `preStop.sleep`.
+
+## 2026-12-14 19:50 ACDT — S-376 PR-2: operator shared browser-proxy mode (Claude Code)
+
+- **Objective:** S-376 PR-2. Per-agent browser pods can use the shared browser-proxy Deployment instead of a sidecar. Inert until the chart sets the new env (PR-3, behind `browserService.proxy.enabled`).
+- **Files changed:** `operator/internal/controller/browser.go`, `browser_config.go`, new `browser_shared_proxy_test.go`, `operator/cmd/manager/main.go` (logs the proxy mode), `docs/browser-per-agent.md` §3.2.
+  - New env `SKQUAD_BROWSER_SHARED_PROXY_URL` (`http://host:port`; https, credentials, path, query and loopback are rejected, and an invalid value disables per-agent create like any other bad config).
+  - Set: the pod has only the `browser-service` container, `BROWSER_PROXY` is the URL, and the pod template (never the immutable selector; a cloned map) carries `skquad.io/browser-egress=proxy`, which the chart's NetworkPolicy keys on. The proxy image and port are then not required.
+  - Unset: pods are byte-identical to today.
+- **Commands:** `go vet ./...`; `go test ./... -coverpkg=./...` green, coverage 82.45% (gate 78%).
+- **Result:** Tests cover the one-container pod, the label on the template only, the selector unchanged across an in-place sidecar → shared → sidecar move, no map aliasing, URL validation, and fail-closed env parsing. The adversarial review (2 lenses + verifiers) confirmed that a trailing `/` passed validation, but Chromium drops such a proxy rule (`ERR_NO_SUPPORTED_PROXIES`). Fixed: the URL is canonicalised to `http://host:port` and the host must be a DNS name; `0.0.0.0`, `[::]`, `127.1`, `localhost.`, `*.localhost`, zones, IP literals, empty query or fragment are refused, and errors never echo the input. Docs now say that an invalid URL removes existing browsers (fail closed) and that Online does not cover the shared proxy. 24 bad URL forms tested.
+- **Next:** PR-3 chart, then rollout: Groot flips the flag, Sherlock pins the operator, and per-agent browsers are recreated once with proxy-only egress.
+
+## 2026-12-14 20:25 ACDT — S-376 PR-3: chart shared browser-proxy Deployment, drill, ADR-0027 (Claude Code)
+
+- **Objective:** S-376 PR-3. Behind `browserService.proxy.enabled` (default false), run one browser-proxy Deployment (HPA 2–6, PDB) and let browser pods egress only through it. Ross decided the design; Sherlock approved it in architecture review with conditions, all met here: the CI check asserts the exact `DoesNotExist` key by evaluating selectors, the drill gives FAIL for labelled pods and INFO for legacy pods, a cleanup card with a deadline is filed, a DNS-narrowing card is filed, and shared pods' `component=browser-service` is asserted.
+- **Files changed:**
+  - Chart: new `templates/browser-proxy.yaml` (Deployment component=browser-proxy, no replicas, restricted, tcpSocket probes, anti-affinity, maxUnavailable 0; Service; HPA 2–6 on CPU 70% with scale-down 1 pod/5 min; PDB maxUnavailable 1); `browser-networkpolicy.yaml` (legacy public egress now `DoesNotExist` on `skquad.io/browser-egress`; new via-proxy egress, proxy ingress and proxy egress policies); `browser-service-deployment.yaml` (no sidecar, `BROWSER_PROXY`, egress label, no service links); `operator-deployment.yaml` (`SKQUAD_BROWSER_SHARED_PROXY_URL`; sidecar env kept for older operators); `browser-per-agent.yaml` (quota `skquad-browser-per-agent-pods` scoped to the browser PriorityClass); `_helpers.tpl`; `values.yaml`.
+  - CI: new `scripts/check_browser_proxy_template.sh`, run in the Helm chart job.
+  - Drill: `bypass_suite.sh` reads each pod's `BROWSER_PROXY` and egress label from the pod spec; `browser->internet-direct` is FAIL for labelled pods and INFO KNOWN-GAP for legacy sidecar pods; new `browser->proxy-denies-private` (requires the proxy's own 403 body) and `nonpeer->browser-proxy` (from the non-peer position, which has no egress policy, so only the proxy's ingress policy can block it); `agent->browser-proxy` is INFO only.
+  - Docs: new ADR-0027 and index; `tg6-browser-protocol.md` §5 and §7; `security-threat-model.md` T12 and §5 (new DNS and attribution residuals); `implementation-status.md`; `browser-per-agent.md` (quota, network policies); `operator-runbook.md` (new "Shared Browser Proxy" section: rollout, rollback, triage, audit lines); `ARCHITECTURE.md`; `browser-service/README.md`.
+- **Commands:** `helm lint`; `BASE_REF=origin/main bash scripts/check_browser_proxy_template.sh` all pass (flag-off renders byte-identical to main in shared and per-agent modes); `check_browser_per_agent_template.sh`, `check_runtimeclass_template.sh` and `check_internal_names.sh` pass; `bash -n bypass_suite.sh`.
+- **Result:** Flag off: no rendered change. Flag on: proxy objects, one-container shared pod, label-split policies, scoped quota. The adversarial review (2 lenses + verifiers) confirmed 6 findings, all fixed: the rollout order now pins the S-376 proxy image first (otherwise the old one-client sidecar image would serve every agent); `agent->browser-proxy` was vacuous (agent pods are already locked down), so a non-peer check was added; the shape check did not walk the proxy egress rules or require the via-proxy DNS and proxy rules (now exhaustive, with 4 mutation self-tests including a DoesNotExist key typo); `proxy-denies-private` accepted any 403; and the turn-off runbook text was wrong.
+- **Next:** Merge PR-1 (#509) and PR-2 (#510). Rollout on the k3s test cluster: Sherlock pins the S-376 proxy image, Groot flips `browserService.proxy.enabled` (same values change), Sherlock pins the operator (per-agent pods recreate once), then a quick live check and the bypass drill. Then S-433 cleanup and S-435 probes.
+
+## 2026-12-14 22:23 ACDT — S-376 rollout on the k3s test cluster (Claude Code, from Sherlock's report)
+
+- **Objective:** turn on the shared browser-proxy (#509, #510, #511) on the k3s test cluster.
+- **Change:** k3s-cluster `1bc2cd6` (Sherlock, applied with Groot): `browserService.proxy.enabled: true` and every skquad tag 0.2.557 → 0.2.559 (operator with `SKQUAD_BROWSER_SHARED_PROXY_URL`) in one values commit, so per-agent browser pods were recreated once. ArgoCD Synced/Healthy.
+- **Live check (Sherlock):** `skquad-browser-proxy` 2/2 ready on two nodes; HPA reads CPU (1%/70%), 2–6; PDB maxUnavailable 1; only the `skquad-browser-per-agent-pods` quota. A woken per-agent browser pod had one container, the `skquad.io/browser-egress=proxy` label and `BROWSER_PROXY` = the shared Service, and loaded a public page through the proxy.
+- **Drill (admin run of `bypass_suite.sh`):** 64 PASS, 0 FAIL. `browser->internet-direct` PASS (exit 7, blocked), `browser->proxy-allows-internet` PASS (200), `browser->proxy-denies-private` PASS (403 destination blocked), `nonpeer->browser-proxy` PASS. INFO only for checks that are by design or need a live session or the UI.
+- **Next:** S-376 to in-review (done); S-433 cleanup, S-434 DNS narrowing, S-435 probes.
+
+## 2026-12-14 22:35 ACDT — S-436 themed dropdowns replace native selects (Claude Code)
+
+- **Objective:** Ross: the native browser dropdown lists clash with the light theme. Make every dropdown look and behave like the Dashboard date range picker.
+- **Files changed:**
+  - New `web/src/components/Select.tsx`: a button (role combobox) that shows the choice and opens a themed list (listbox/option), styled like the range picker. Keyboard: arrows, Home/End, PageUp/PageDown, Enter/Space, Escape (stops there, so a modal stays open), Tab, type-ahead. Supports a placeholder, disabled options and groups (the old `<optgroup>`). The list is portalled into the nearest `<dialog>` (or body) so it stays out of the field's `<label>` (accessible name, label click-through) and stays live inside a modal; it is a `popover="manual"` element placed with `position: fixed`, so it is never clipped and flips above the button near the bottom of the screen.
+  - All 35 native `<select>`s in 20 files now use it (agents, squads, audit chips via a `bare` variant, inbox, notifications, pager, settings, agent settings and grant dialog, board, task page, diagnostics, grants, resource panels, prompt templates, platform settings, agent form).
+  - `globals.css`: `.select*` styles; toolbar width rules moved from `select` to `.select`; the audit chip focus ring now shows for keyboard focus only; `color-scheme` follows the chosen theme, so what the browser still draws (date pickers, the two datalist suggestion lists, scrollbars) matches the page.
+  - Tests: new `Select.jsdom.test.tsx` (11 cases); `web/src/test/select.ts` helpers (`chooseOption`, `pickOption`, `optionLabels`, `selectedValue`) replace `userEvent.selectOptions` in 17 test files; three assertions that would have passed vacuously against a closed list were rewritten. `vitest.config.ts` coverage includes both new files.
+  - Sonar follow-up: the list uses `div`s with the APG roles (groups are `role="group"` sections); the "use the native element" rule hits on the combobox, listbox, option and group lines carry `NOSONAR` with the reason, as `SplitHandle.tsx` does; `color-scheme` moved into the existing theme blocks (no duplicate `:root`); GrantForms label without a nested template literal.
+- **Commands:** `npx tsc --noEmit -p .`; `npx vitest run --coverage` (151 files, 2121 tests pass; Select.tsx 93% lines); `scripts/check_internal_names.sh`; Playwright against the local UI (k3s test cluster API), light and dark: agents filter, audit chips, board New task modal (Escape closes only the list, the modal stays open), agent settings (list flips up near the save bar); 0 page errors.
+- **Result:** No native dropdown list is left in the web app. The two `<datalist>` inputs (model name, tool name) stay native free-text fields; with `color-scheme` set they follow the theme.
+- **Next:** Review, merge, deploy (web image only).
+
+## 2026-12-14 22:50 ACDT — S-433: remove the legacy browser-proxy sidecar path (Claude Code)
+
+- **Objective:** ADR-0027 D3 cleanup, due within one release of the S-376 operator pin (Sherlock's review condition). The pin landed in k3s-cluster `1bc2cd6` (0.2.559) and the drill passed, so the skew bridge goes.
+- **Files changed:**
+  - Chart: `browserService.proxy.enabled` removed (an explicit boolean false fails the render; true or null is a no-op); `browser-proxy.yaml` renders whenever `browserService.enabled`; `browser-networkpolicy.yaml` drops the legacy public 80/443 policy `skquad-browser-egress` and its `DoesNotExist` split, so a browser pod without the egress label has no egress at all; `browser-service-deployment.yaml` has no sidecar; `operator-deployment.yaml` no longer renders `SKQUAD_BROWSER_PROXY_IMAGE`/`_PORT`/`_RESOURCES`; `browser-per-agent.yaml` always uses the PriorityClass-scoped `skquad-browser-per-agent-pods` quota; `perAgent.proxyResources` and the `skquad.browserSharedProxy` helper removed; comments updated.
+  - Operator: sidecar container, `ProxyImage`/`ProxyPort`/`ProxyResources` and their env removed; `SharedProxyURL` required (missing or invalid: per-agent create disabled, cleanup keeps working). Tests rewritten: one container, in-place move of a hand-built sidecar Deployment, old-chart env ignored or fail-closed.
+  - CI: `check_browser_proxy_template.sh` (legacy policy and sidecar env must be absent, unlabelled pods get no egress, the removed flag fails or is a no-op, default-deny allows nothing, new self-tests for a browser public-egress policy and a namespace-wide allow); `check_browser_per_agent_template.sh` (egress policy keys on the label, CIDR excludes on the proxy egress, quota formula without the proxy).
+  - Drill: `bypass_suite.sh` FAILs a browser pod without the egress label (`browser-pod-egress-label`); the INFO KNOWN-GAP branch is gone; a pod that disappears mid-drill is INFO, not FAIL.
+  - Docs: ADR-0027 (D3 done) and index, runbook (Shared Browser Proxy section: upgrade, rollback with `proxy.enabled: true` kept, checks), `browser-per-agent.md`, `tg6-browser-protocol.md`, `security-threat-model.md`, `implementation-status.md`, `tool-gateway.md`, READMEs; sidecar wording in browser-proxy and browser-service comments.
+- **Commands:** `go vet ./...` and `go test ./... -count=1` (operator coverage 81.9%, gate 78%; browser-proxy green); every CI check script locally (all pass); `helm lint`; renders with the flag unset, true, null, string "false" and false.
+- **Result:** Skew: the new chart works with the 0.2.559 operator on the cluster (it reads only the shared URL in this mode), and the new operator renders the same pod spec, so pinning it recreates nothing. Adversarial review (2 lenses + verifiers) confirmed 9 findings, all fixed: a pod gone mid-drill was a false FAIL; the shape check ignored namespace-wide allow policies (`podSelector: {}`), now caught; a null flag failed the render; the runbook's rollback advice would have reopened the bypass (the S-376 chart defaults the flag to false); and five stale doc or comment statements.
+- **Next:** Sherlock reviews and merges; the chart syncs right away (operator 0.2.559 is fine with it), then the operator pin and a drill run. Then S-435 (probes) and S-434 (DNS narrowing; needs Groot to confirm the CoreDNS pod label).
+
+## 2026-12-14 22:59 ACDT — S-435: httpGet probes and preStop sleep for the shared browser-proxy (Claude Code)
+
+- **Objective:** S-376 follow-up. The hardened proxy image (S-376 PR-1, `/healthz`, `/readyz`, graceful drain) is pinned on the k3s test cluster (0.2.559), so the chart can probe the endpoints and cover the endpoint-removal race.
+- **Files changed:** `charts/skquad/templates/browser-proxy.yaml` (readiness httpGet `/readyz`, liveness httpGet `/healthz` on the proxy port; `lifecycle.preStop.sleep` of `browserService.proxy.preStopSleepSeconds`, default 3 s, rendered on Kubernetes 1.30+ only; the render fails if `terminationGracePeriodSeconds` (40) is not above preStop + 30 s, or the sleep is not a whole number 0..10, which a review found was silently treated as 0); `values.yaml`; `scripts/check_browser_proxy_template.sh` (asserts the probes, the sleep on 1.35 and its absence on 1.29, the grace-period guard; renders pinned to Kubernetes 1.35.0 because Helm's default depends on its build); ADR-0027 (follow-up done), `browser-proxy/README.md`.
+- **Commands:** `bash scripts/check_browser_proxy_template.sh` (all pass; a negative run without the 1.29 pin fails as expected); renders on 1.35.5 and 1.29.0; grace period 33 fails, preStop 0 with grace 31 renders.
+- **Result:** Chart-only; stacked on S-433 (#516). The image already serves both paths (origin-form only, so they are not a way through the proxy). Kubelet probes reach the pod under the proxy ingress policy the same way the tcpSocket probes did (the node is admitted for probes).
+- **Next:** PR after #516 merges; on sync the proxy Deployment rolls one replica at a time (maxUnavailable 0).
+
+## 2026-12-14 23:20 ACDT — S-434: browser and proxy DNS egress narrowed to the CoreDNS pods (Claude Code)
+
+- **Objective:** S-376 follow-up (ADR-0027, Sherlock's review). DNS to all of kube-system on 53 was the only browser-pod egress that does not pass through the shared proxy. Narrow it to the cluster DNS pods.
+- **Live facts (Groot, read-only, via Sherlock):** the k3s CoreDNS pods carry `k8s-app=kube-dns` (2 replicas in kube-system); the `kube-dns` Service targets 53/UDP and 53/TCP, plus 9153 metrics, which must stay closed.
+- **Files changed:** `charts/skquad/templates/browser-networkpolicy.yaml` (the DNS peer of the browser via-proxy egress and of the proxy egress is now namespace kube-system AND pods `k8s-app=kube-dns`, the same peer the terminal-service policy already uses); `scripts/check_browser_proxy_template.sh` (`dns_rule` requires the pod selector; two self-tests for a DNS rule open to all of kube-system); `scripts/security-drills/bypass_suite.sh` (new `browser->kube-dns-metrics`: a CoreDNS pod's 9153 must be blocked from every browser pod; INFO when the run cannot read kube-system pods); docs: threat model §5 (DNS residual: narrowed; tunnelling through CoreDNS upstream forwarding remains), ADR-0027 (follow-up done), `tg6-browser-protocol.md` §7, `browser-per-agent.md`, `implementation-status.md`, runbook drill table.
+- **Commands:** `check_browser_proxy_template.sh`, `check_browser_per_agent_template.sh`, `check_internal_names.sh`, `check_docs_freshness.sh` pass; `bash -n bypass_suite.sh`.
+- **Result:** Chart-only plus drill. On sync both policies tighten in place; DNS keeps working because the peer matches the CoreDNS pods the kube-dns Service routes to. A cluster whose DNS pods lack `k8s-app=kube-dns` (or that uses NodeLocal DNSCache) would lose browser DNS; the terminal-service policy already assumes the same label.
+- **Review:** reviewer + verifier confirmed 2 nits, both fixed: the shape check ignored `endPort` (a port range on the DNS, proxy or public rules passed; now ports are compared exactly, with two self-tests), and the docs read the new drill check as proof of the peer narrowing (it only shows the DNS rule opens nothing but 53 on CoreDNS; the CI check enforces the peer).
+- **Next:** PR, then a live check (one agent browses, so DNS still resolves) and the drill (`browser->kube-dns-metrics` PASS).
+
+## 2026-12-14 23:46 ACDT — S-430: a provider key rotation reaches the LLM gateway (Claude Code)
+
+- **Objective:** Rotating a provider's API key (`PATCH /registry/ai-providers/{id}`) stored the new key, but every gateway deployment built from that provider kept serving the old one until someone ran "Reconcile gateway models". A base URL or kind change never reached the gateway at all, and reconcile could not see it.
+- **Files changed:**
+  - `control-plane/internal/httpapi/provider_gateway_sync.go` (new): after a provider update that sets or clears the key, or changes the base URL or kind, every ACTIVE model of the provider whose stored fingerprint differs is rewritten with `/model/update` and re-stamped, then the gateway reloads once. Best effort: the provider is saved first, so failures are reported (`updated`, `unchanged`, `missing`, `failed`, `ambiguous`, `error`) and never fail the request. Audited as `gateway.models.provider_sync` on every run.
+  - `gateway_deployments.go` (new): the deployment fingerprint now covers the LiteLLM model, the base URL and the key (S-303 hashed the key only), so reconcile repairs a failed or old base URL or kind change like a key rotation. The sync finds a model's deployment by name as the model reconcile does; when another active model (another provider) has the same name it rewrites nothing for that model and reports it, because `/model/info` cannot say which provider wrote which deployment. Reconcile keeps its name handling from before.
+  - `litellm_client.go`: `/model/update` always sends `api_key` (empty when cleared), because LiteLLM merges `litellm_params` and an absent key kept the old one.
+  - `server.go` `updateAIProvider`: keeps a copy of the provider before the update and returns `gateway_models` with the provider.
+  - Web: `formatProviderGatewaySync` in `lib/aimodels.ts`; the provider Edit dialog passes the outcome to the AI Models tab notice ("Provider saved. 2 model(s) now use the new provider settings.", with warnings naming models that still use the old settings, are not set up, or are ambiguous).
+  - Tests: 12 Go tests in `provider_gateway_sync_test.go` (rotation, same key, base URL, kind, rename, key clear, deprecated model skipped, failed update and unreadable deployment list repaired by reconcile (2 subtests), early failure audited, missing deployment, a name shared with another provider's active model left alone); the fake gateway now stores `litellm_params` per deployment with LiteLLM's merge, lists them without the key, can list extra same-name deployments and fail `/model/info`. S-303 reconcile tests updated for the new fingerprint. Web unit tests for the formatter and a settings-page test for the notice.
+  - Docs: `llm-gateway.md` §4a (deployment fingerprint, same-name deployments, provider update; reconcile now describes `rekeyed`), `web-app-ux.md`, `data-model.md`, `implementation-status.md`.
+- **Commands:** `go vet ./...` and `go test ./... -count=1 -cover` in control-plane; negative runs: sync disabled (every sync test fails except rename, which passes as it should), key-clear fix reverted (the clear test fails), key-only fingerprint (base URL, kind and repair tests fail), shared-name guard off and no reload after a write (each caught); `npx tsc --noEmit -p .`; `npx vitest run`; `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
+- **Result:** A key rotation, key clear, base URL or kind change in Settings takes effect in the gateway on save. An adversarial review (2 lenses + verifiers) confirmed 3 important findings, all fixed: a failed base URL change was only repairable on one failure path (fixed by the wider fingerprint), same-name deployments could take another provider's key, and a cleared key stayed in the gateway (explicit empty key). Two more reviews showed that handling same-name deployments inside S-430 kept trading one problem for another: matching by `litellm_params` model and base URL could still cross-write between two accounts of one vendor, and rewriting every same-name deployment changed reconcile in ways that stopped it registering or reloading where it used to. So S-430 leaves reconcile's name handling as it was and only adds the shared-name guard to the automatic sync; S-437 (deployment id per model, delete on deprecate/delete) is the real fix. Also fixed 7 nits: early failures were not audited, a `*` model name in the notice, `unchanged` hid a missing deployment, doc wording, WORKLOG count, a test message, and missing tests. No schema or chart change; api and web images only. After the deploy, the first "Reconcile gateway models" rewrites every deployment once (new fingerprint) and restarts the gateway once; that also fixes any base URL change made before S-430.
+- **Follow-up:** S-437 (track the deployment id per model; remove deployments of deprecated or deleted models; the model PATCH path still takes the first same-name deployment).
+- **Next:** PR, Sherlock review and deploy; live check: run the model reconcile once, rotate a provider key on the k3s test cluster, see the notice and a working chat.

@@ -109,3 +109,24 @@ func TestGitCeilingPushRefsAllow(t *testing.T) {
 		t.Fatalf("expected invalid_value, got %+v", v)
 	}
 }
+
+// A git base_url must be an http(s) URL with a host: the gateway refuses
+// any other one, and git_gated_repos could not place a gate on it.
+func TestGitEndpointConfigBaseURL(t *testing.T) {
+	for _, ok := range []string{`{}`, `{"base_url":"https://github.com"}`, `{"base_url":"http://gitea:3000/org"}`, `{"base_url":""}`, `{"base_url":null}`} {
+		if v := ValidateEndpointConfig("git", raw(ok)); len(v) != 0 {
+			t.Fatalf("%s rejected: %v", ok, v)
+		}
+	}
+	for _, bad := range []string{`{"base_url":"github.com/acme"}`, `{"base_url":"ftp://github.com"}`, `{"base_url":"https://"}`, `{"base_url":"::not a url"}`, `{"base_url":"https://./"}`, `{"base_url":"https://."}`, `{"base_url":"https://:443"}`, `{"base_url":"https://:0"}`, `{"base_url":"https://github.com:99999999999999999999999"}`} {
+		if v := ValidateEndpointConfig("git", raw(bad)); len(v) != 1 || v[0].Code != "invalid_value" || v[0].Field != "endpoint_config.base_url" {
+			t.Fatalf("%s accepted or wrong violation: %v", bad, v)
+		}
+	}
+	if v := ValidateEndpointConfig("git", raw(`{"base_url":7}`)); len(v) != 1 || v[0].Code != "invalid_type" {
+		t.Fatalf("non-string base_url: %v", v)
+	}
+	if v := ValidateEndpointConfig("git", raw(`{"base_url":"https://github.com","token":"x"}`)); len(v) == 0 || v[0].Code != "unknown_key" {
+		t.Fatalf("unknown git config key: %v", v)
+	}
+}

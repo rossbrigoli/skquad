@@ -170,6 +170,12 @@ type Agent struct {
 	// legacy free-text column (WP5, ADR-0010 D4).
 	AIModelName         string `json:"ai_model_name,omitempty"`
 	FallbackAIModelName string `json:"fallback_ai_model_name,omitempty"`
+	// ModelThinkingLevels is derived from the bound AI Model's
+	// thinking_levels (S-438): the reasoning_effort values the model
+	// accepts. Resolved by the outbox worker alongside AIModelName and
+	// carried onto the Agent CR so the runtime never sends reasoning_effort
+	// to a model that rejects it (Albert incident 2026-12-14).
+	ModelThinkingLevels []string `json:"model_thinking_levels,omitempty"`
 	// BrowserPod is derived at CR-apply time (outbox worker): true when
 	// per-agent browser pods are on (PlatformSettingBrowserPerAgentApplied)
 	// and the agent holds an active mcp resource whose endpoint_config
@@ -887,6 +893,17 @@ type AIModel struct {
 	// reference. Provisioned into the gateway deployment model_info so the
 	// gateway can enforce it as defense-in-depth.
 	SupportsVision bool `json:"supports_vision"`
+	// ThinkingLevels (S-438) is the ordered set of reasoning_effort values
+	// this model accepts (e.g. ["low","medium","high"]); empty = the model
+	// has no thinking knob and reasoning_effort must never be sent for it.
+	// Declared at registration because providers expose no capability API.
+	// Values are model-defined tokens (0082): GPT-6.1 Sol accepts
+	// xhigh/max, others only low/medium/high.
+	ThinkingLevels []string `json:"thinking_levels,omitempty"`
+	// DefaultThinkingLevel (0082) is which of ThinkingLevels the model
+	// registers as its default effort; "" = no default declared. The
+	// agent UI pre-selects it when an agent has no explicit level.
+	DefaultThinkingLevel string `json:"default_thinking_level"`
 	// Pricing holds the four per-1M rates (input_per_1m, cached_input_per_1m,
 	// cache_write_per_1m, output_per_1m) per ADR-0010 D8. Cost is
 	// snapshotted at metering time and never re-derived from live pricing.
@@ -897,13 +914,14 @@ type AIModel struct {
 	RegisteredBy               string         `json:"registered_by"`
 	CreatedAt                  time.Time      `json:"created_at"`
 	UpdatedAt                  time.Time      `json:"updated_at,omitempty"`
-	// GatewayKeyFingerprint is the sha256 fingerprint of the provider
-	// API key last pushed to this model's LiteLLM gateway deployment
-	// (S-303). Reconcile compares it against the provider's current key
-	// to detect that a rotation has left the deployment serving a stale
-	// credential the pre-save Test button cannot see. Internal
-	// bookkeeping — never user-supplied; empty = never provisioned with a
-	// fingerprinted key.
+	// GatewayKeyFingerprint is the fingerprint of what was last written
+	// into this model's LiteLLM gateway deployment: the provider API
+	// key (S-303), and since S-430 also the LiteLLM model and base URL.
+	// Reconcile and the provider sync compare it against the provider's
+	// current values to detect a rotation or endpoint change that has
+	// not reached the deployment (the pre-save Test button cannot see
+	// it). Internal bookkeeping, never user-supplied; empty = never
+	// stamped.
 	GatewayKeyFingerprint string `json:"gateway_key_fingerprint,omitempty"`
 }
 
@@ -1087,6 +1105,14 @@ type PendingConfirmation struct {
 	ConsumedAt   *time.Time `json:"consumed_at,omitempty"`
 	CreatedAt    time.Time  `json:"created_at"`
 	UpdatedAt    time.Time  `json:"updated_at,omitempty"`
+	// Display is the owner-facing summary the caller sent with the check
+	// (ADR-0025 D4.3; the git push gate lists the gated refs). Control
+	// and format characters other than newline are replaced with a visible
+	// <U+XXXX> marker and it is capped at 2 KiB before it is stored. Empty when the caller sent none.
+	Display string `json:"display,omitempty"`
+	// AgentName is the requesting agent's name, filled in by the API for
+	// the owner's card (not stored). Empty when the agent is gone.
+	AgentName string `json:"agent_name,omitempty"`
 }
 
 // StandingGrant is a persistent "approve this and future" decision: the

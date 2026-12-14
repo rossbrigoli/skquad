@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -38,6 +39,10 @@ var providerModelsClient = &http.Client{Timeout: providerModelsTimeout}
 // provider's API key" rather than a generic failure.
 var errProviderAuth = errors.New("provider rejected the registered credential")
 
+// errProviderUnreachable is a transport failure other than a timeout
+// (S-429: the dashboard health check tells it apart from a non-2xx).
+var errProviderUnreachable = errors.New("provider is unreachable")
+
 // fetchProviderModels calls GET {baseURL}/models with the provider's
 // registered key and returns the sorted, deduped model ids. Empty
 // apiKey omits the credential header (local providers such as ollama
@@ -55,12 +60,22 @@ func fetchProviderModels(ctx context.Context, client *http.Client, baseURL, apiK
 	if trimmed == "" {
 		return nil, errors.New("provider has no base_url configured")
 	}
+	// Anthropic's model list lives at /v1/models. skquad stores Anthropic
+	// bases WITHOUT the /v1 (the LiteLLM gateway appends it itself — a
+	// stored /v1 doubles to /v1/v1 on the chat path, Jean Claude incident
+	// 2026-12-14), so the probe must add it back. Bases that already end
+	// in /v1 are tolerated as-is (legacy registrations).
+	if strings.EqualFold(strings.TrimSpace(kind), "anthropic") && !strings.HasSuffix(trimmed, "/v1") {
+		trimmed += "/v1"
+	}
 	endpoint, err := url.Parse(trimmed + "/models")
 	if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" {
 		return nil, errors.New("provider base_url must be an absolute http/https URL")
 	}
 	// #nosec G704 -- endpoint is built from the admin-registered provider
-	// base_url on a platform-admin-only route; not attacker-controlled.
+	// base_url; not attacker-controlled. Callers are platform-admin routes
+	// and the dashboard health check (S-429), which passes the stored
+	// provider as is: no part of the URL comes from the request.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		return nil, errors.New("could not build provider model-list request")
@@ -75,9 +90,10 @@ func fetchProviderModels(ctx context.Context, client *http.Client, baseURL, apiK
 	}
 	req.Header.Set("Accept", "application/json")
 
-	// #nosec G704 -- URL is built from the admin-registered provider base_url
-	// on a platform-admin-only route; no attacker-controlled component reaches
-	// this request (same trust model as the LiteLLM admin client).
+	// #nosec G704 -- URL is built from the admin-registered provider base_url;
+	// no attacker-controlled component reaches this request, from the admin
+	// routes or the dashboard health check (same trust model as the LiteLLM
+	// admin client).
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, mapProviderTransportError(err)
@@ -103,7 +119,7 @@ func mapProviderTransportError(err error) error {
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return context.DeadlineExceeded
 	}
-	return errors.New("provider is unreachable")
+	return errProviderUnreachable
 }
 
 // providerModelsStatusError maps non-2xx provider responses to the
@@ -114,9 +130,18 @@ func providerModelsStatusError(resp *http.Response) error {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return errProviderAuth
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
-		return errors.New("provider returned " + resp.Status)
+		return providerStatusError{code: resp.StatusCode}
 	}
 	return nil
+}
+
+// providerStatusError is a non-2xx, non-auth answer. It carries the status
+// code only: the reason phrase is the provider's text (S-429: the
+// dashboard shows this to every signed-in user).
+type providerStatusError struct{ code int }
+
+func (e providerStatusError) Error() string {
+	return fmt.Sprintf("provider returned HTTP %d", e.code)
 }
 
 // parseProviderModelIDs parses the OpenAI-format model list and returns

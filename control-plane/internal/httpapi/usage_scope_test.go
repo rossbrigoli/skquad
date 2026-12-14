@@ -86,16 +86,16 @@ func TestDashboardUsageCostRange(t *testing.T) {
 	require.Equal(t, monthStart.AddDate(0, 1, -1).Format(usageDayLayout), payload.Range.To)
 	require.InDelta(t, 0.5, payload.Range.Cost, 1e-9)
 
-	// A range reaching back past the series window still counts older rows,
-	// while the 30-day series stay unchanged.
+	// S-426: a range reaching back past 30 days counts the older rows, and
+	// the series follow the range (46 days, both events).
 	from := now.AddDate(0, 0, -45).Format(usageDayLayout)
 	to := now.Format(usageDayLayout)
 	var ranged DashboardUsagePayload
 	doJSON(t, handler, http.MethodGet, pathDashboardUsage+"?from="+from+"&to="+to, nil, http.StatusOK, &ranged)
 	require.Equal(t, from, ranged.Range.From)
 	require.InDelta(t, 100.5, ranged.Range.Cost, 1e-9)
-	require.Len(t, ranged.ByAgent[0].Points, defaultUsageDays)
-	require.InDelta(t, 0.5, seriesCost(ranged.ByAgent, agent.ID), 1e-9)
+	require.Len(t, ranged.ByAgent[0].Points, 46)
+	require.InDelta(t, 100.5, seriesCost(ranged.ByAgent, agent.ID), 1e-9)
 
 	var bad map[string]map[string]string
 	doJSON(t, handler, http.MethodGet, pathDashboardUsage+"?from="+from, nil, http.StatusBadRequest, &bad)

@@ -31,6 +31,7 @@ vi.mock("../lib/api", async (importOriginal) => {
 });
 
 import { BuiltinToolConfig, DeniedPatternsEditor, ToolCard } from "./BuiltinToolConfig";
+import { optionLabels, selectedValue } from "../test/select";
 
 const execTool: BuiltinTool = {
   name: "exec",
@@ -110,7 +111,7 @@ describe("ToolCard per-tool form variants", () => {
     expect(screen.queryByLabelText(/Max output/)).not.toBeInTheDocument();
   });
 
-  it("web_search shows provider select with contract providers", () => {
+  it("web_search shows provider select with contract providers", async () => {
     render(
       <ToolCard
         tool={{ name: "web_search", enabled: true, policy: { provider: "brave", maxResults: 5 } }}
@@ -118,9 +119,9 @@ describe("ToolCard per-tool form variants", () => {
         onUpdated={vi.fn()}
       />,
     );
-    const select = screen.getByLabelText(/Provider/) as HTMLSelectElement;
-    expect(select.value).toBe("brave");
-    expect(screen.getByRole("option", { name: "perplexity" })).toBeInTheDocument();
+    const select = screen.getByLabelText(/Provider/);
+    expect(selectedValue(select)).toBe("brave");
+    expect(await optionLabels(select)).toContain("perplexity");
     expect(screen.getByLabelText(/Max results/)).toHaveValue(5);
   });
 

@@ -13,18 +13,20 @@ import (
 // Operator env for per-agent browser pods (S-375). The chart renders
 // SKQUAD_BROWSER_NAMESPACE and _NAME_PREFIX whenever the browser namespace
 // exists (cleanup), and the rest only with browserService.perAgent.enabled.
+// The sidecar env of older charts (SKQUAD_BROWSER_PROXY_IMAGE, _PORT and
+// _RESOURCES) is no longer read (S-433).
 const (
-	EnvBrowserNamespace      = "SKQUAD_BROWSER_NAMESPACE"
-	EnvBrowserPerAgent       = "SKQUAD_BROWSER_PER_AGENT"
-	EnvBrowserNamePrefix     = "SKQUAD_BROWSER_NAME_PREFIX"
-	EnvBrowserServiceImage   = "SKQUAD_BROWSER_SERVICE_IMAGE"
-	EnvBrowserProxyImage     = "SKQUAD_BROWSER_PROXY_IMAGE"
-	EnvBrowserPullPolicy     = "SKQUAD_BROWSER_IMAGE_PULL_POLICY"
-	EnvBrowserPort           = "SKQUAD_BROWSER_PORT"
-	EnvBrowserProxyPort      = "SKQUAD_BROWSER_PROXY_PORT"
-	EnvBrowserExecutable     = "SKQUAD_BROWSER_EXECUTABLE"
-	EnvBrowserResources      = "SKQUAD_BROWSER_RESOURCES"
-	EnvBrowserProxyResources = "SKQUAD_BROWSER_PROXY_RESOURCES"
+	EnvBrowserNamespace    = "SKQUAD_BROWSER_NAMESPACE"
+	EnvBrowserPerAgent     = "SKQUAD_BROWSER_PER_AGENT"
+	EnvBrowserNamePrefix   = "SKQUAD_BROWSER_NAME_PREFIX"
+	EnvBrowserServiceImage = "SKQUAD_BROWSER_SERVICE_IMAGE"
+	EnvBrowserPullPolicy   = "SKQUAD_BROWSER_IMAGE_PULL_POLICY"
+	EnvBrowserPort         = "SKQUAD_BROWSER_PORT"
+	EnvBrowserExecutable   = "SKQUAD_BROWSER_EXECUTABLE"
+	EnvBrowserResources    = "SKQUAD_BROWSER_RESOURCES"
+	// EnvBrowserSharedProxyURL (S-376): the shared browser-proxy Service
+	// URL, Chromium's only way out. Required for per-agent create.
+	EnvBrowserSharedProxyURL = "SKQUAD_BROWSER_SHARED_PROXY_URL"
 	EnvBrowserNodeSelector   = "SKQUAD_BROWSER_NODE_SELECTOR"
 	EnvBrowserTolerations    = "SKQUAD_BROWSER_TOLERATIONS"
 	EnvBrowserPriorityClass  = "SKQUAD_BROWSER_PRIORITY_CLASS"
@@ -66,7 +68,13 @@ func BrowserConfigFromEnv(getenv func(string) string) (BrowserConfig, error) {
 		return disabled(cfg, prefixErr)
 	}
 	cfg.ServiceImage = strings.TrimSpace(getenv(EnvBrowserServiceImage))
-	cfg.ProxyImage = strings.TrimSpace(getenv(EnvBrowserProxyImage))
+	if raw := strings.TrimSpace(getenv(EnvBrowserSharedProxyURL)); raw != "" {
+		canonical, err := canonicalSharedProxyURL(raw)
+		if err != nil {
+			return disabled(cfg, err)
+		}
+		cfg.SharedProxyURL = canonical
+	}
 	cfg.PullPolicy = corev1.PullPolicy(strings.TrimSpace(getenv(EnvBrowserPullPolicy)))
 	if cfg.PullPolicy == "" {
 		cfg.PullPolicy = corev1.PullIfNotPresent
@@ -97,9 +105,6 @@ func (cfg *BrowserConfig) readSizing(getenv func(string) string) error {
 	if cfg.Port, err = int32Env(getenv, EnvBrowserPort, 8090); err != nil {
 		return err
 	}
-	if cfg.ProxyPort, err = int32Env(getenv, EnvBrowserProxyPort, 8888); err != nil {
-		return err
-	}
 	maxPerSquad, err := int32Env(getenv, EnvBrowserMaxPerSquad, 3)
 	if err != nil {
 		return err
@@ -126,7 +131,6 @@ func (cfg *BrowserConfig) readScheduling(getenv func(string) string) error {
 		into any
 	}{
 		{EnvBrowserResources, &cfg.Resources},
-		{EnvBrowserProxyResources, &cfg.ProxyResources},
 		{EnvBrowserNodeSelector, &cfg.NodeSelector},
 		{EnvBrowserTolerations, &cfg.Tolerations},
 	} {

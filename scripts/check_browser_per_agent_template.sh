@@ -7,8 +7,8 @@
 #   1. browserService off (default): nothing S-375 renders — no browser
 #      Role, no SKQUAD_BROWSER_* env on the operator or CP, no quota or
 #      PriorityClass.
-#   2. browserService on, perAgent off (the k3s test cluster today): the
-#      shared browser-service Deployment and Service render, the two allow
+#   2. browserService on, perAgent off: the shared browser-service
+#      Deployment and Service render, the two browser allow
 #      NetworkPolicies select the chart's selectorLabels as before, the
 #      operator gets only SKQUAD_BROWSER_NAMESPACE and _NAME_PREFIX
 #      (cleanup) and its namespaced Role, and no per-agent env, quota or
@@ -20,12 +20,13 @@
 #        agrees with it on namespace, prefix, port and K, and K (and the
 #        gateway's previous K) come from optional secretKeyRefs, never an
 #        inline value;
-#      - the ingress and egress allow policies select on the component
-#        label alone, so they match the operator's per-agent pod labels,
-#        and the tool-gateway's egress policy reaches them on the port;
-#        egress still excludes every denied CIDR;
+#      - the ingress allow policy selects on the component label alone and
+#        the egress one on the component and S-376 egress labels, so both
+#        match the operator's per-agent pod labels, and the tool-gateway's
+#        egress policy reaches them on the port; the browser-proxy egress
+#        still excludes every denied CIDR;
 #      - a ResourceQuota caps pods and limits.memory, and the per-agent
-#        container memory limits fit maxPods times under it;
+#        browser memory limit fits maxPods times under it;
 #      - the PriorityClass renders below 0 (agent and CP pods run at 0),
 #        with preemptionPolicy Never;
 #      - the operator's Role in the browser namespace covers Services
@@ -116,13 +117,14 @@ op = deployment_env("-operator")
 cp = deployment_env("-api-server")
 gw = deployment_env("-tool-gateway")
 shared_dep = [d for d in find("Deployment", ns=BNS) if d["metadata"]["name"].endswith("-browser-service")]
-shared_svc = find("Service", ns=BNS)
+shared_svc = [s for s in find("Service", ns=BNS) if s["metadata"]["name"].endswith("-browser-service")]
 quota = find("ResourceQuota", ns=BNS)
 pclass = find("PriorityClass")
 role = [r for r in find("Role", ns=BNS) if r["metadata"]["name"].endswith("-operator-browser")]
 pols = {p["metadata"]["name"]: p for p in find("NetworkPolicy", ns=BNS)}
-ALLOW = ["skquad-browser-ingress-from-tool-gateway", "skquad-browser-egress"]
+ALLOW = ["skquad-browser-ingress-from-tool-gateway", "skquad-browser-egress-via-proxy"]
 COMPONENT = {"app.kubernetes.io/component": "browser-service"}
+EGRESS_LABEL = {"skquad.io/browser-egress": "proxy"}
 
 if mode == "off":
     if browser_env(op) or browser_env(cp) or browser_env(gw):
@@ -156,10 +158,9 @@ elif mode == "perAgent":
     want = ["SKQUAD_BROWSER_EXECUTABLE", "SKQUAD_BROWSER_IDLE_CAP_MINUTES", "SKQUAD_BROWSER_IMAGE_PULL_POLICY",
             "SKQUAD_BROWSER_MAX_LIFETIME_HOURS", "SKQUAD_BROWSER_MAX_PER_SQUAD", "SKQUAD_BROWSER_NAMESPACE",
             "SKQUAD_BROWSER_NAME_PREFIX", "SKQUAD_BROWSER_NODE_SELECTOR", "SKQUAD_BROWSER_PER_AGENT",
-            "SKQUAD_BROWSER_PORT", "SKQUAD_BROWSER_PRIORITY_CLASS", "SKQUAD_BROWSER_PROXY_IMAGE",
-            "SKQUAD_BROWSER_PROXY_PORT", "SKQUAD_BROWSER_PROXY_RESOURCES", "SKQUAD_BROWSER_RESOURCES",
-            "SKQUAD_BROWSER_RUNTIME_CLASS", "SKQUAD_BROWSER_SERVICE_IMAGE", "SKQUAD_BROWSER_TOKEN_KEY",
-            "SKQUAD_BROWSER_TOLERATIONS"]
+            "SKQUAD_BROWSER_PORT", "SKQUAD_BROWSER_PRIORITY_CLASS", "SKQUAD_BROWSER_RESOURCES",
+            "SKQUAD_BROWSER_RUNTIME_CLASS", "SKQUAD_BROWSER_SERVICE_IMAGE", "SKQUAD_BROWSER_SHARED_PROXY_URL",
+            "SKQUAD_BROWSER_TOKEN_KEY", "SKQUAD_BROWSER_TOLERATIONS"]
     if browser_env(op) != want:
         errs.append(f"operator S-375 env mismatch: missing {sorted(set(want) - set(browser_env(op)))}, "
                     f"extra {sorted(set(browser_env(op)) - set(want))}")
@@ -182,13 +183,14 @@ elif mode == "perAgent":
     ref = k.get("valueFrom", {}).get("secretKeyRef", {})
     if "value" in k or not ref.get("name") or ref.get("optional") is not True:
         errs.append("SKQUAD_BROWSER_TOKEN_KEY must come from an optional secretKeyRef, never inline")
-    for n in ALLOW:
+    for n, want_sel in zip(ALLOW, (COMPONENT, dict(COMPONENT, **EGRESS_LABEL))):
         sel = pols.get(n, {}).get("spec", {}).get("podSelector", {}).get("matchLabels", {})
-        if sel != COMPONENT:
-            errs.append(f"{n}: perAgent on must select the component label alone, got {sel}")
+        if sel != want_sel:
+            errs.append(f"{n}: perAgent on must select {want_sel}, got {sel}")
     # The operator's per-agent pod labels must be matched by both allow policies.
     pod_labels = {"app.kubernetes.io/managed-by": "skquad-operator", "app.kubernetes.io/component": "browser-service",
-                  "skquad.io/browser-mode": "per-agent", "skquad.io/browser-agent-id": "x"}
+                  "skquad.io/browser-mode": "per-agent", "skquad.io/browser-agent-id": "x",
+                  "skquad.io/browser-egress": "proxy"}
     for n in ALLOW:
         sel = pols.get(n, {}).get("spec", {}).get("podSelector", {}).get("matchLabels", {})
         if not sel or any(pod_labels.get(a) != b for a, b in sel.items()):
@@ -207,11 +209,11 @@ elif mode == "perAgent":
         errs.append("tool-gateway egress does not reach per-agent browser pods on 8090")
     if pols.get("skquad-browser-default-deny", {}).get("spec", {}).get("podSelector") != {}:
         errs.append("default-deny policy no longer selects every pod")
-    egress = pols.get("skquad-browser-egress", {}).get("spec", {}).get("egress", [])
+    egress = pols.get("skquad-browser-proxy-egress", {}).get("spec", {}).get("egress", [])
     excepts = [x for r in egress for t in r.get("to", []) for x in t.get("ipBlock", {}).get("except", [])]
     for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"):
         if cidr not in excepts:
-            errs.append(f"egress no longer excludes {cidr}")
+            errs.append(f"browser-proxy egress no longer excludes {cidr}")
     if len(quota) != 1:
         errs.append("ResourceQuota missing with perAgent on")
     else:
@@ -227,13 +229,11 @@ elif mode == "perAgent":
                         return float(q[:-len(suf)]) * mul
                 return float(q) / 1048576
             res = json.loads(op["SKQUAD_BROWSER_RESOURCES"]["value"])
-            prox = json.loads(op["SKQUAD_BROWSER_PROXY_RESOURCES"]["value"])
             b = res.get("limits", {}).get("memory")
-            p = prox.get("limits", {}).get("memory")
-            if not b or not p:
-                errs.append("browser and proxy containers both need a memory limit (the quota tracks limits.memory)")
-            elif int(hard["pods"]) * (mi(b) + mi(p)) > mi(hard["limits.memory"]):
-                errs.append("memoryQuota is below maxPods × (browser + proxy memory limits)")
+            if not b:
+                errs.append("the browser container needs a memory limit (the quota tracks limits.memory)")
+            elif int(hard["pods"]) * mi(b) > mi(hard["limits.memory"]):
+                errs.append("memoryQuota is below maxPods × the browser memory limit")
     if len(pclass) != 1 or pclass[0].get("preemptionPolicy") != "Never":
         errs.append("PriorityClass missing or able to preempt")
     elif int(pclass[0].get("value", 0)) >= 0:

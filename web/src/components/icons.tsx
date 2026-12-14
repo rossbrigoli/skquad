@@ -204,3 +204,32 @@ export function IconSquadTeam({ size = 26 }: IconProps) {
     </svg>
   );
 }
+
+// S-416: the dashboard date-range button (calendar) and its disclosure
+// chevron, drawn as on the Dashboard board.
+export function IconCalendar({ size = 14 }: IconProps) {
+  return (
+    <svg {...base(size)} strokeWidth={1.75}>
+      <rect x="3" y="5" width="18" height="16" rx="2" />
+      <path d="M3 10h18M8 3v4M16 3v4" />
+    </svg>
+  );
+}
+
+export function IconChevronDown({ size = 12 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
+
+// S-426: the directory search fields (Agents, Squads).
+export function IconSearch({ size = 14 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <circle cx="11" cy="11" r="7" />
+      <path d="m20 20-3.5-3.5" />
+    </svg>
+  );
+}

@@ -127,18 +127,21 @@ vi.mock("../../../../../components/SubagentThreadPanel", () => ({
   SubagentThreadPanel: ({
     onClose,
     title,
-    live,
+    state,
+    task,
     info,
   }: {
     onClose: () => void;
     title?: string;
-    live?: boolean;
+    state?: { label: string };
+    task?: string;
     info?: { thread?: { content: string }[] };
   }) => (
     <div data-testid="subagent-panel">
       subagent-panel
       {title ? <span>{`title:${title}`}</span> : null}
-      {live ? <span>live</span> : null}
+      {state ? <span>{`state:${state.label}`}</span> : null}
+      {task ? <span>{`task:${task}`}</span> : null}
       {(info?.thread ?? []).map((entry, idx) => (
         <span key={idx}>{`entry:${entry.content}`}</span>
       ))}
@@ -307,6 +310,7 @@ vi.mock("../../../../../lib/api", () => ({
 }));
 
 import AgentProfilePage from "./page";
+import { chooseOption, optionLabels, selectedValue } from "../../../../../test/select";
 
 // S-390: a GET /builtin-grants view over three groups. exec is disabled
 // platform-wide; `granted` may hold names in no group (the Other bucket).
@@ -369,6 +373,10 @@ function model(id: string, name: string, status = "active") {
     context_window: 8192,
     supports_tools: true,
     supports_vision: false,
+    // S-438: fixture models declare a thinking knob so the thinking
+    // controls render; capability-hidden cases set thinking_levels: [].
+    thinking_levels: ["low", "medium", "high"],
+    default_thinking_level: "medium",
     pricing: null,
     long_context_threshold_tokens: 0,
     status,
@@ -449,8 +457,13 @@ function chip(label: string): HTMLElement {
   return (el.closest(".metric-chip") ?? el.parentElement) as HTMLElement;
 }
 
+// S-416: Settings opens with its Prompt, tools & grants rows closed; the
+// tests that reach into a row open them all.
 async function openConfigTab() {
   await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+  for (const row of Array.from(document.querySelectorAll<HTMLButtonElement>(".settings-disclosure-toggle"))) {
+    if (row.getAttribute("aria-expanded") === "false") await userEvent.click(row);
+  }
 }
 
 describe("title + tabs", () => {
@@ -462,7 +475,7 @@ describe("title + tabs", () => {
     render(<AgentProfilePage />);
     expect(screen.getByRole("heading", { level: 1, name: "coder" })).toBeInTheDocument();
     const header = document.querySelector(".agent-header") as HTMLElement;
-    expect(header.querySelector(".agent-header-avatar")).toHaveTextContent("CO");
+    expect(header.querySelector(".agent-header-avatar svg")).not.toBeNull();
     expect(within(header).getByText("Running")).toHaveClass("chip-running");
     expect(header.querySelector(".agent-header-sub")).toHaveTextContent("implementer · Platform team");
     expect(within(header).getByRole("link", { name: "Platform team" })).toHaveAttribute("href", "/squads/sq1");
@@ -494,28 +507,35 @@ describe("title + tabs", () => {
     expect(screen.queryByTestId("browser-indicator")).not.toBeInTheDocument();
   });
 
-  it("S-375/S-398: the Browser pill shows online, asleep and error states", () => {
+  // The pill shows "Browser"; assistive tech reads its state from
+  // visually hidden text (S-422: no role="img").
+  const expectBrowserPill = (pill: HTMLElement, label: string) => {
+    expect(within(pill).getByText("Browser")).toHaveAttribute("aria-hidden", "true");
+    expect(within(pill).getByText(label)).toHaveClass("sr-only");
+  };
+
+  it("S-416: the Browser pill reads Browser with a green or gray dot; the state is in the tooltip", () => {
     env.agents = [agent({ browser: { state: "online" } })];
     const { unmount } = render(<AgentProfilePage />);
     let browser = screen.getByTestId("browser-indicator");
-    expect(browser).toHaveTextContent("Browser online");
-    expect(browser).toHaveAttribute("title", "dedicated browser pod ready");
+    expectBrowserPill(browser, "Browser online");
+    expect(browser).toHaveAttribute("title", "Browser online: dedicated browser pod ready");
     expect(browser).toHaveClass("is-online");
     unmount();
 
     env.agents = [agent({ browser: { state: "asleep" } })];
     const second = render(<AgentProfilePage />);
     browser = screen.getByTestId("browser-indicator");
-    expect(browser).toHaveTextContent("Browser asleep");
-    expect(browser).toHaveClass("is-asleep");
+    expectBrowserPill(browser, "Browser asleep");
+    expect(browser).not.toHaveClass("is-online");
     second.unmount();
 
     env.agents = [agent({ browser: { state: "error", reason: "quota" } })];
     render(<AgentProfilePage />);
     browser = screen.getByTestId("browser-indicator");
-    expect(browser).toHaveTextContent("Browser error");
-    expect(browser).toHaveAttribute("title", "browser pod limit reached");
-    expect(browser).toHaveClass("is-error");
+    expectBrowserPill(browser, "Browser error");
+    expect(browser).toHaveAttribute("title", "Browser error: browser pod limit reached");
+    expect(browser).not.toHaveClass("is-online");
   });
 
   it("S-398: tabs read Chat, Routines, Workspace, Memory, Settings", () => {
@@ -531,11 +551,15 @@ describe("title + tabs", () => {
     expect(screen.getByText("Agent not found")).toBeInTheDocument();
   });
 
-  it("S-398: the message queue is a collapsible section of Settings", async () => {
+  it("S-398: the message queue is a row of Settings that opens in place", async () => {
     render(<AgentProfilePage />);
-    expect(screen.queryByRole("button", { name: "Message queue" })).not.toBeInTheDocument();
-    await openConfigTab();
-    await userEvent.click(screen.getByRole("button", { name: /Message queue/ }));
+    expect(screen.queryByRole("button", { name: /Message queue/ })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const row = screen.getByRole("button", { name: /Message queue/ });
+    expect(row).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("agent-inbox")).not.toBeInTheDocument();
+    await userEvent.click(row);
+    expect(row).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByTestId("agent-inbox")).toHaveTextContent("agent-inbox:ag1");
   });
 });
@@ -549,12 +573,12 @@ describe("S-398 settings layout", () => {
     expect(links.map((a) => a.textContent)).toEqual([
       "General",
       "Model",
-      "Workspace",
-      "Agent prompt",
-      "Tools and access",
-      "Messages and activity",
+      "Workspace & browser",
+      "Prompt, tools & grants",
+      "Message queue",
       "Danger zone",
     ]);
+    expect(links[0]).toHaveAttribute("aria-current", "location");
     for (const link of links) {
       const id = link.getAttribute("href")?.slice(1) ?? "";
       expect(document.getElementById(id)).not.toBeNull();
@@ -566,10 +590,34 @@ describe("S-398 settings layout", () => {
   it("shows durable storage as a switch and the save state in the save bar", async () => {
     render(<AgentProfilePage />);
     await openConfigTab();
-    expect(screen.getByRole("switch", { name: "Durable workspace storage" })).toBeChecked();
+    expect(screen.getByRole("switch", { name: "Durable workspace" })).toBeChecked();
     expect(screen.getByText("All changes saved")).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("Role"), "x");
-    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    expect(screen.getByText("1 unsaved change")).toBeInTheDocument();
+    await chooseOption(screen.getByLabelText("Self-approve allowed"), "blocked");
+    expect(screen.getByText("2 unsaved changes")).toBeInTheDocument();
+    // Discard puts the saved values back.
+    await userEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.getByLabelText("Role")).toHaveValue("implementer");
+    expect(screen.getByText("All changes saved")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Discard" })).toBeDisabled();
+  });
+
+  it("S-416: the default thinking level saves with the form", async () => {
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    const group = screen.getByRole("group", { name: "Default thinking" });
+    await userEvent.click(within(group).getByRole("radio", { name: "High" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await vi.waitFor(() => expect(env.patches).toHaveLength(1));
+    expect(env.patches[0].body).toMatchObject({ thinking_level: "high" });
+  });
+
+  it("S-416: the closed rows say what is inside", async () => {
+    render(<AgentProfilePage />);
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.getByRole("button", { name: /Agent prompt/ })).toHaveTextContent(/\d+ words?/);
+    expect(screen.getByRole("button", { name: /Runtime identity/ })).toHaveTextContent(/Provisioned|Not provisioned/);
   });
 });
 
@@ -645,8 +693,9 @@ describe("chat thread", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Details" }));
     const panel = await screen.findByTestId("subagent-panel");
     expect(within(panel).getByText("entry:checking files")).toBeInTheDocument();
-    expect(within(panel).getByText("title:Task subagent — live task")).toBeInTheDocument();
-    expect(within(panel).getByText("live")).toBeInTheDocument();
+    expect(within(panel).getByText("title:live task")).toBeInTheDocument();
+    expect(within(panel).getByText("state:Live")).toBeInTheDocument();
+    expect(within(panel).getByText("task:live task")).toBeInTheDocument();
     await userEvent.click(within(panel).getByRole("button", { name: "close-subagent" }));
     expect(screen.queryByTestId("subagent-panel")).not.toBeInTheDocument();
   });
@@ -659,10 +708,14 @@ describe("chat thread", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Details" }));
     const panel = await screen.findByTestId("subagent-panel");
     expect(within(panel).queryByText("entry:")).not.toBeInTheDocument();
-    expect(within(panel).queryByText("live")).not.toBeInTheDocument();
+    expect(within(panel).queryByText("state:Live")).not.toBeInTheDocument();
   });
 
   // S-301 follow-up: task-lifecycle markers in the main chat.
+  // A task divider is read from its visible text, "Task T-7 · <when>".
+  const taskDividers = (ref: string) =>
+    Array.from(document.querySelectorAll(".chat-task-divider")).filter((d) => d.textContent?.startsWith(`Task ${ref}`));
+
   const lifecycleMsg = (id: string, taskId: string, kind: string, ref?: number) =>
     chatMsg(id, "agent", kind, {
       payload: {
@@ -674,71 +727,72 @@ describe("chat thread", () => {
       },
     });
 
-  it("started + done render as thin dividers with the task ref (S-301 follow-up)", async () => {
-    env.tasks = [
-      { id: "t1", title: "lifecycle task", task_number: 7, assignee_agent_id: "ag1" },
-    ];
+  it("S-416: started + done read as one divider and one Done row", async () => {
+    env.tasks = [{ id: "t1", title: "lifecycle task", task_number: 7, assignee_agent_id: "ag1", status: "in-progress" }];
     env.chat = [lifecycleMsg("s1", "t1", "started", 7), lifecycleMsg("d1", "t1", "done", 7)];
     render(<AgentProfilePage />);
-    const notes = await screen.findAllByRole("note");
-    expect(notes).toHaveLength(2);
-    expect(within(notes[0]).getByText("T-7 started")).toBeInTheDocument();
-    expect(within(notes[1]).getByText("T-7 done")).toBeInTheDocument();
+    const rows = await screen.findAllByRole("article", { name: "T-7 · lifecycle task" });
+    expect(taskDividers("T-7")).toHaveLength(1);
+    expect(rows).toHaveLength(1);
+    // The done marker flips the row to Done, whatever the board says.
+    expect(within(rows[0]).getByText("Done")).toHaveClass("chip-done");
   });
 
-  it("S-398: a finished task's marker keeps Details, which opens the thread beside a resize handle", async () => {
-    env.tasks = [{ id: "t1", title: "lifecycle task", task_number: 7, assignee_agent_id: "ag1", status: "done" }];
+  it("S-398/S-416: a finished task's row keeps Details, which opens the thread beside a resize handle", async () => {
+    env.tasks = [{ id: "t1", title: "lifecycle task", task_number: 7, assignee_agent_id: "ag1", status: "done", description: "Do the lifecycle work." }];
     env.chat = [lifecycleMsg("s1", "t1", "started", 7), lifecycleMsg("d1", "t1", "done", 7)];
     env.subagentThread = {
       t1: { snapshot: { thread: [{ role: "assistant", content: "all done" }], turns: 3, steps: [] }, running: false },
     };
     render(<AgentProfilePage />);
-    const notes = await screen.findAllByRole("note");
-    expect(screen.queryByRole("separator")).not.toBeInTheDocument();
-    await userEvent.click(within(notes[1]).getByRole("button", { name: "Details of T-7: lifecycle task" }));
+    const row = await screen.findByRole("article", { name: "T-7 · lifecycle task" });
+    expect(screen.queryByRole("separator", { name: "Resize the sub-agent thread" })).not.toBeInTheDocument();
+    const details = within(row).getByRole("button", { name: "Details" });
+    expect(details).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(details);
     const panel = await screen.findByTestId("subagent-panel");
     expect(within(panel).getByText("entry:all done")).toBeInTheDocument();
+    expect(within(panel).getByText("title:T-7 · lifecycle task")).toBeInTheDocument();
+    expect(within(panel).getByText("state:Done")).toBeInTheDocument();
+    expect(within(panel).getByText("task:Do the lifecycle work.")).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Details" })).toHaveAttribute("aria-pressed", "true");
     const handle = screen.getByRole("separator", { name: "Resize the sub-agent thread" });
     expect(handle).toHaveAttribute("aria-valuenow", "480");
     expect(document.querySelector(".chat-layout")).toHaveStyle({ "--side-width": "480px" });
   });
 
-  it("delegated marker renders a 🤖 chip whose Details opens the snapshot (S-301 follow-up)", async () => {
-    env.tasks = [
-      { id: "t1", title: "delegated task", task_number: 9, assignee_agent_id: "ag1" },
-    ];
-    env.chat = [lifecycleMsg("del", "t1", "delegated", 9)];
+  it("S-416: started then delegated draw the divider at the start and the row at the hand-off", async () => {
+    env.tasks = [{ id: "t1", title: "delegated task", task_number: 9, assignee_agent_id: "ag1", status: "in-progress" }];
+    env.chat = [lifecycleMsg("s1", "t1", "started", 9), lifecycleMsg("del", "t1", "delegated", 9)];
     env.subagentThread = {
-      t1: {
-        snapshot: {
-          thread: [{ role: "assistant", content: "final review" }],
-          turns: 5,
-          steps: ["exec"],
-        },
-        running: false,
-      },
+      t1: { snapshot: { thread: [{ role: "assistant", content: "final review" }], turns: 5, steps: ["exec"] }, running: true },
     };
     render(<AgentProfilePage />);
-    const chip = await screen.findByText("🤖 task subagent");
-    expect(within(chip.parentElement as HTMLElement).getByText("T-9 · delegated task")).toBeInTheDocument();
-    await userEvent.click(within(chip.parentElement as HTMLElement).getByRole("button", { name: "Details" }));
+    const row = await screen.findByRole("article", { name: "T-9 · delegated task" });
+    expect(taskDividers("T-9")).toHaveLength(1);
+    expect(within(row).getByText("Live")).toHaveClass("chip-running");
+    expect(screen.queryByText(/task subagent/)).not.toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "Details" }));
     const panel = await screen.findByTestId("subagent-panel");
     expect(within(panel).getByText("entry:final review")).toBeInTheDocument();
-    // Finished run: no live indicator.
-    expect(within(panel).queryByText("live")).not.toBeInTheDocument();
+    expect(within(panel).getByText("state:Live")).toBeInTheDocument();
   });
 
-  it("delegated chip for an unknown task names it without an id and still opens Details (S-301, S-398)", async () => {
+  it("S-416: a row for a task that left the board uses the marker's own ref and title, never an id", async () => {
     env.tasks = [];
-    env.chat = [lifecycleMsg("del", "deadbeef-0000-1111", "delegated")];
+    env.chat = [
+      chatMsg("del", "agent", "delegated", {
+        payload: { message: "delegated", task_id: "deadbeef-0000-1111", task_lifecycle: "delegated", task_ref: "T-4", task_title: "old work" },
+      }),
+    ];
     env.subagentThread = {
       "deadbeef-0000-1111": { snapshot: { thread: [], turns: 0, steps: [] }, running: false },
     };
     render(<AgentProfilePage />);
-    const chip = await screen.findByText("🤖 task subagent");
-    expect(within(chip.parentElement as HTMLElement).getByText("a task no longer on the board")).toBeInTheDocument();
-    expect(chip.parentElement?.textContent).not.toContain("deadbeef");
-    await userEvent.click(within(chip.parentElement as HTMLElement).getByRole("button", { name: "Details" }));
+    const row = await screen.findByRole("article", { name: "T-4 · old work" });
+    expect(row.textContent).not.toContain("deadbeef");
+    expect(within(row).getByText("Ended")).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "Details" }));
     expect(await screen.findByTestId("subagent-panel")).toBeInTheDocument();
   });
 
@@ -749,17 +803,36 @@ describe("chat thread", () => {
     env.chat = [chatMsg("c1", "agent", "a working turn", { payload: { message: "a working turn", task_id: "t1" } })];
     render(<AgentProfilePage />);
     expect(await screen.findByText("a working turn")).toBeInTheDocument();
-    // No lifecycle divider/chip for a plain working turn.
-    expect(screen.queryByRole("note")).not.toBeInTheDocument();
-    expect(screen.queryByText("🤖 task subagent")).not.toBeInTheDocument();
+    // No task divider or row for a plain working turn.
+    expect(document.querySelector(".chat-task-divider")).toBeNull();
+    expect(document.querySelector(".chat-task-run")).toBeNull();
   });
 
   it("renders user and agent rows with markdown bodies", async () => {
     env.chat = [chatMsg("c1", "user", "do the thing"), chatMsg("c2", "agent", "done!")];
     render(<AgentProfilePage />);
     expect(await screen.findByText("done!")).toBeInTheDocument();
-    expect(screen.getAllByText("You").length).toBeGreaterThan(0);
-    expect(screen.getByText("do the thing")).toBeInTheDocument();
+    // S-416: your own message is a plain bubble on the right, no name line.
+    expect(screen.queryByText("You")).not.toBeInTheDocument();
+    expect(screen.getByText("do the thing").closest(".chat-row")).toHaveClass("mine");
+    expect(screen.getByText("done!").closest(".chat-row")).toHaveClass("theirs");
+  });
+
+  it("S-416: a turn's tool calls fold into one Ran-N-tools line", async () => {
+    env.chat = [
+      chatMsg("c2", "agent", "checked", {
+        payload: {
+          message: "checked",
+          tool_calls: [
+            { name: "exec", arguments: { cmd: "ls" }, ok: true, result: "a" },
+            { name: "exec", arguments: { cmd: "pwd" }, ok: true, result: "b" },
+            { name: "web_fetch", arguments: { url: "x" }, ok: false, result: "no" },
+          ],
+        },
+      }),
+    ];
+    render(<AgentProfilePage />);
+    expect(await screen.findByText("Ran 3 tools · exec, web_fetch · 1 failed")).toBeInTheDocument();
   });
 
   it("renders plain tool calls with args detail", async () => {
@@ -772,7 +845,7 @@ describe("chat thread", () => {
       }),
     ];
     render(<AgentProfilePage />);
-    expect(await screen.getByText("🔧 exec")).toBeInTheDocument();
+    expect(await screen.getByText("exec")).toBeInTheDocument();
     expect(screen.getByText("ok")).toBeInTheDocument();
   });
 
@@ -937,6 +1010,14 @@ describe("chat thread", () => {
     expect(env.patches.length).toBe(before);
   });
 
+  it("S-438: no thinking control when the bound model has no thinking knob", async () => {
+    env.models = [{ ...model("m1", "Model One"), thinking_levels: [] }];
+    render(<AgentProfilePage />);
+    expect(screen.queryByRole("radiogroup", { name: "Thinking level" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /Settings/ }));
+    expect(screen.queryByRole("group", { name: "Default thinking" })).toBeNull();
+  });
+
   it("S-398: the composer shows the model name and context against its window", () => {
     env.chat = [chatMsg("c1", "agent", "hi", { payload: { message: "hi", context_tokens: 6144 } })];
     render(<AgentProfilePage />);
@@ -973,7 +1054,7 @@ describe("configuration tab", () => {
   it("prefills basics and saves one trimmed PATCH for the whole form", async () => {
     render(<AgentProfilePage />);
     await openConfigTab();
-    const save = screen.getByRole("button", { name: "Save configuration" });
+    const save = screen.getByRole("button", { name: "Save changes" });
     expect(save).toBeDisabled();
     const role = screen.getByDisplayValue("implementer");
     await userEvent.clear(role);
@@ -1000,7 +1081,7 @@ describe("configuration tab", () => {
     env.agents = [agent({ ai_model_id: "", fallback_ai_model_id: "" })];
     render(<AgentProfilePage />);
     await openConfigTab();
-    expect(screen.getByRole("button", { name: "Save configuration" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
     expect(screen.getByText("A primary model is required.")).toBeInTheDocument();
   });
 
@@ -1009,15 +1090,15 @@ describe("configuration tab", () => {
     await openConfigTab();
     await userEvent.clear(screen.getByLabelText("Storage size"));
     await userEvent.type(screen.getByLabelText("Storage size"), "banana");
-    expect(screen.getByRole("button", { name: "Save configuration" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
     expect(screen.getByText("Storage size is invalid.")).toBeInTheDocument();
   });
 
   it("disabling durable storage clears the size in the payload", async () => {
     render(<AgentProfilePage />);
     await openConfigTab();
-    await userEvent.click(screen.getByLabelText("Durable workspace storage"));
-    await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    await userEvent.click(screen.getByLabelText("Durable workspace"));
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await vi.waitFor(() => expect(env.patches).toHaveLength(1));
     expect(env.patches[0].body).toMatchObject({ storage_enabled: false, storage_size: "" });
   });
@@ -1025,14 +1106,14 @@ describe("configuration tab", () => {
   it("self-approve select defaults to Inherit and stays out of an untouched payload", async () => {
     render(<AgentProfilePage />);
     await openConfigTab();
-    expect(screen.getByLabelText("Self-approve allowed")).toHaveValue("inherit");
+    expect(selectedValue(screen.getByLabelText("Self-approve allowed"))).toBe("inherit");
   });
 
   it("self-approve Blocked maps to false in the PATCH payload", async () => {
     render(<AgentProfilePage />);
     await openConfigTab();
-    await userEvent.selectOptions(screen.getByLabelText("Self-approve allowed"), "blocked");
-    await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    await chooseOption(screen.getByLabelText("Self-approve allowed"), "blocked");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await vi.waitFor(() => expect(env.patches).toHaveLength(1));
     expect(env.patches[0].body).toMatchObject({ self_approve_allowed: false });
   });
@@ -1040,8 +1121,8 @@ describe("configuration tab", () => {
   it("self-approve Allowed maps to true in the PATCH payload", async () => {
     render(<AgentProfilePage />);
     await openConfigTab();
-    await userEvent.selectOptions(screen.getByLabelText("Self-approve allowed"), "allowed");
-    await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    await chooseOption(screen.getByLabelText("Self-approve allowed"), "allowed");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await vi.waitFor(() => expect(env.patches).toHaveLength(1));
     expect(env.patches[0].body).toMatchObject({ self_approve_allowed: true });
   });
@@ -1050,9 +1131,9 @@ describe("configuration tab", () => {
     env.agents = [agent({ self_approve_allowed: true })];
     render(<AgentProfilePage />);
     await openConfigTab();
-    expect(screen.getByLabelText("Self-approve allowed")).toHaveValue("allowed");
-    await userEvent.selectOptions(screen.getByLabelText("Self-approve allowed"), "inherit");
-    await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    expect(selectedValue(screen.getByLabelText("Self-approve allowed"))).toBe("allowed");
+    await chooseOption(screen.getByLabelText("Self-approve allowed"), "inherit");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await vi.waitFor(() => expect(env.patches).toHaveLength(1));
     expect(env.patches[0].body).toMatchObject({ self_approve_allowed: null });
   });
@@ -1061,7 +1142,7 @@ describe("configuration tab", () => {
     env.agents = [agent({ self_approve_allowed: false })];
     render(<AgentProfilePage />);
     await openConfigTab();
-    expect(screen.getByLabelText("Self-approve allowed")).toHaveValue("blocked");
+    expect(selectedValue(screen.getByLabelText("Self-approve allowed"))).toBe("blocked");
   });
 
   it("no granted models shows the access notice", async () => {
@@ -1076,7 +1157,7 @@ describe("configuration tab", () => {
     render(<AgentProfilePage />);
     await openConfigTab();
     // S-398: never the raw model id.
-    expect(screen.getByRole("option", { name: "Model unavailable (current)" })).toBeInTheDocument();
+    expect(screen.getByText("Model unavailable (current)")).toBeInTheDocument();
     expect(screen.queryByText(/gone-model/)).not.toBeInTheDocument();
     expect(screen.getByText(/not granted to you or is inactive/)).toBeInTheDocument();
   });
@@ -1085,14 +1166,14 @@ describe("configuration tab", () => {
     env.agents = [agent({ ai_model_id: "gone-model", model: "legacy-large" })];
     render(<AgentProfilePage />);
     await openConfigTab();
-    expect(screen.getByRole("option", { name: "legacy-large (current)" })).toBeInTheDocument();
+    expect(screen.getByText("legacy-large (current)")).toBeInTheDocument();
   });
 
   it("prompt restore feeds the form and save includes it", async () => {
     render(<AgentProfilePage />);
     await openConfigTab();
     await userEvent.click(screen.getByRole("button", { name: "stub-restore" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await vi.waitFor(() => expect(env.patches).toHaveLength(1));
     expect(env.patches[0].body).toMatchObject({ system_prompt: "restored prompt" });
   });
@@ -1104,7 +1185,7 @@ describe("configuration tab", () => {
     const role = screen.getByDisplayValue("implementer");
     await userEvent.clear(role);
     await userEvent.type(role, "changed");
-    await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("409 nope");
   });
 
@@ -1196,9 +1277,9 @@ describe("configuration tab", () => {
     await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
     const dialog = screen.getByRole("dialog");
     const typeSel = within(dialog).getByLabelText("Resource type");
-    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "Git repos" }));
+    await chooseOption(typeSel, "Git repos");
     const resSel = within(dialog).getByLabelText("Resource");
-    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "Skquad Project Git Repo" }));
+    await chooseOption(resSel, "Skquad Project Git Repo");
     expect(within(dialog).getByText(/Resource ceiling: repos: rossbrigoli\/skquad · push: allowed/)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByLabelText("Allow push"));
     await userEvent.type(within(dialog).getByLabelText(/Push refs allow-list/), "refs/heads/feat/**");
@@ -1218,9 +1299,9 @@ describe("configuration tab", () => {
     await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
     const dialog = screen.getByRole("dialog");
     const typeSel = within(dialog).getByLabelText("Resource type");
-    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "Git repos" }));
+    await chooseOption(typeSel, "Git repos");
     const resSel = within(dialog).getByLabelText("Resource");
-    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "ReadOnly Repo" }));
+    await chooseOption(resSel, "ReadOnly Repo");
     const checkbox = within(dialog).getByLabelText("Allow push");
     expect(checkbox).toBeDisabled();
     expect(within(dialog).getByText(/ceiling blocks push/)).toBeInTheDocument();
@@ -1383,9 +1464,10 @@ describe("grant modal", () => {
     const dialog = screen.getByRole("dialog");
     const resourceSelect = within(dialog).getByLabelText("Resource");
     // Already-granted sk1 is excluded from the options.
-    expect(within(resourceSelect).getByRole("option", { name: "Skill Two" })).toBeInTheDocument();
-    expect(within(resourceSelect).queryByRole("option", { name: "Skill One" })).not.toBeInTheDocument();
-    await userEvent.selectOptions(resourceSelect, "sk2");
+    const offered = await optionLabels(resourceSelect);
+    expect(offered).toContain("Skill Two");
+    expect(offered).not.toContain("Skill One");
+    await chooseOption(resourceSelect, "sk2");
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     await vi.waitFor(() => expect(env.puts).toHaveLength(1));
     expect(env.puts[0].path).toBe("/agents/ag1/permissions");
@@ -1459,7 +1541,7 @@ describe("branch coverage extras", () => {
       }),
     ];
     render(<AgentProfilePage />);
-    expect(await screen.findByText("🔧 exec")).toBeInTheDocument();
+    expect(await screen.findByText("exec")).toBeInTheDocument();
     expect(screen.getByText("failed")).toBeInTheDocument();
   });
 
@@ -1471,7 +1553,7 @@ describe("branch coverage extras", () => {
       }),
     ];
     render(<AgentProfilePage />);
-    expect((await screen.findAllByText("🔧 web_search")).length).toBe(2);
+    expect((await screen.findAllByText("web_search")).length).toBe(2);
   });
 
   it("subagent chip shows the final result text", async () => {
@@ -1594,7 +1676,7 @@ describe("branch coverage extras", () => {
     await openConfigTab();
     await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
     const dialog = screen.getByRole("dialog");
-    await userEvent.selectOptions(within(dialog).getByLabelText("Resource"), "sk1");
+    await chooseOption(within(dialog).getByLabelText("Resource"), "sk1");
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     expect(await within(dialog).findByText("grant denied")).toBeInTheDocument();
   });
@@ -1608,14 +1690,15 @@ describe("branch coverage extras", () => {
     expect(await screen.findByText("rotate failed")).toBeInTheDocument();
   });
 
-  it("storage presets set the size and clear on toggle-off", async () => {
+  it("the GiB size input sets the size", async () => {
     env.agents = [agent({ storage_enabled: false, storage_size: undefined })];
     render(<AgentProfilePage />);
     await openConfigTab();
-    await userEvent.click(screen.getByLabelText("Durable workspace storage"));
-    await userEvent.click(screen.getByRole("button", { name: "5Gi" }));
-    expect(screen.getByLabelText("Storage size")).toHaveValue("5Gi");
-    await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    await userEvent.click(screen.getByLabelText("Durable workspace"));
+    await userEvent.clear(screen.getByLabelText("Storage size"));
+    await userEvent.type(screen.getByLabelText("Storage size"), "5");
+    expect(screen.getByLabelText("Storage size")).toHaveValue("5");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await vi.waitFor(() => expect(env.patches).toHaveLength(1));
     expect(env.patches[0].body).toMatchObject({ storage_enabled: true, storage_size: "5Gi" });
   });
@@ -1623,8 +1706,8 @@ describe("branch coverage extras", () => {
   it("two-word agent name gets two-letter initials in the chat avatar", async () => {
     env.agents = [agent({ name: "Ada Lovelace" })];
     render(<AgentProfilePage />);
-    // Header avatar and the empty chat's avatar.
-    expect(await screen.findAllByText("AL")).toHaveLength(2);
+    // The empty chat's avatar (the header draws a robot mark, S-416).
+    expect(await screen.findAllByText("AL")).toHaveLength(1);
   });
 });
 
@@ -1650,13 +1733,13 @@ describe("branch coverage extras 2", () => {
     render(<AgentProfilePage />);
     await openConfigTab();
     expect(screen.getByPlaceholderText("e.g. implementer")).toHaveValue("");
-    expect(screen.getByPlaceholderText("Platform default (15 min)")).toHaveValue("");
-    const save = screen.getByRole("button", { name: "Save configuration" });
+    expect(screen.getByPlaceholderText("Platform default (900)")).toHaveValue("");
+    const save = screen.getByRole("button", { name: "Save changes" });
     expect(save).toBeDisabled();
     await userEvent.type(screen.getByPlaceholderText("e.g. implementer"), "worker");
     // The UI requires a primary model before saving.
     expect(screen.getByText("A primary model is required.")).toBeInTheDocument();
-    await userEvent.selectOptions(screen.getByLabelText("Primary model (required)"), "m1");
+    await chooseOption(screen.getByLabelText("Primary model (required)"), "m1");
     await userEvent.click(save);
     await vi.waitFor(() => expect(env.patches).toHaveLength(1));
     expect(env.patches[0].body).toEqual({
@@ -1675,9 +1758,9 @@ describe("branch coverage extras 2", () => {
     render(<AgentProfilePage />);
     await openConfigTab();
     const primary = screen.getByLabelText("Primary model (required)");
-    await userEvent.selectOptions(primary, "m2");
+    await chooseOption(primary, "m2");
     const fallback = screen.getByLabelText("Fallback model (optional)");
-    expect(fallback).toHaveValue("");
+    expect(selectedValue(fallback)).toBe("");
   });
 
   it("Enter in the composer sends the message", async () => {
@@ -1745,7 +1828,7 @@ describe("branch coverage extras 2", () => {
     await openConfigTab();
     await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
     const dialog = screen.getByRole("dialog");
-    await userEvent.selectOptions(within(dialog).getByLabelText("Resource"), "sk1");
+    await chooseOption(within(dialog).getByLabelText("Resource"), "sk1");
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     expect(await within(dialog).findByText("grant failed")).toBeInTheDocument();
   });
@@ -1777,7 +1860,7 @@ describe("branch coverage extras 2", () => {
       }),
     ];
     render(<AgentProfilePage />);
-    const chipEl = await screen.findByText("🤖 subagent");
+    const chipEl = await screen.findByText("Sub-agent");
     expect(chipEl.closest(".subagent-chip")).toHaveClass("failed");
     expect(screen.getByText("child crashed")).toBeInTheDocument();
   });
@@ -1928,7 +2011,7 @@ describe("grant modal: Tools category", () => {
     await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
     const dialog = screen.getByRole("dialog");
     const typeSel = within(dialog).getByLabelText("Resource type");
-    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "Tools" }));
+    await chooseOption(typeSel, "Tools");
     // Lazy: the empty-hint text sits inside the label and changes its name.
     return {
       dialog,
@@ -1941,9 +2024,7 @@ describe("grant modal: Tools category", () => {
   it("lists active mcp, ssh, web and tool resources with a type hint, hiding deprecated ones", async () => {
     toolsRegistry();
     const { resSel } = await openTools();
-    const labels = within(resSel)
-      .getAllByRole("option")
-      .map((o) => o.textContent);
+    const labels = await optionLabels(resSel);
     expect(labels).toEqual([
       "— choose one —",
       "lab-host — SSH host (ssh)",
@@ -1952,7 +2033,6 @@ describe("grant modal: Tools category", () => {
       "skquad-k8s-mcp — MCP server (mcp)",
       "team-web — web fetch (web)",
     ]);
-    expect(within(resSel).queryByRole("option", { name: /retired-mcp/ })).not.toBeInTheDocument();
   });
 
   it("grants the Web Browser as an mcp grant and preserves existing grants", async () => {
@@ -1977,8 +2057,8 @@ describe("grant modal: Tools category", () => {
     ];
     const { dialog, resSel } = await openTools();
     // Already-granted team-web is not offered again.
-    expect(within(resSel).queryByRole("option", { name: /team-web/ })).not.toBeInTheDocument();
-    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "platform-browser — Web Browser (mcp)" }));
+    expect((await optionLabels(resSel)).some((l) => l.includes("team-web"))).toBe(false);
+    await chooseOption(resSel, "platform-browser — Web Browser (mcp)");
     expect(within(dialog).getByText(/Web Browser: the agent gets the browser tool/)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     await vi.waitFor(() => expect(env.puts).toHaveLength(1));
@@ -1993,9 +2073,9 @@ describe("grant modal: Tools category", () => {
   it("grants an ssh host with its own type and warns about an MCP server with no approved tools", async () => {
     toolsRegistry();
     const { dialog, resSel } = await openTools();
-    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "skquad-k8s-mcp — MCP server (mcp)" }));
+    await chooseOption(resSel, "skquad-k8s-mcp — MCP server (mcp)");
     expect(within(dialog).getByText(/No tools approved on this MCP server yet/)).toHaveTextContent("2 pending review");
-    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "lab-host — SSH host (ssh)" }));
+    await chooseOption(resSel, "lab-host — SSH host (ssh)");
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     await vi.waitFor(() => expect(env.puts).toHaveLength(1));
     expect(env.puts[0].body).toEqual([{ resource_type: "ssh", resource_id: "ssh1" }]);
@@ -2020,10 +2100,11 @@ describe("grant modal: Tools category", () => {
     await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
     const dialog = screen.getByRole("dialog");
     const typeSel = within(dialog).getByLabelText("Resource type");
-    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "APIs" }));
+    await chooseOption(typeSel, "APIs");
     const resSel = within(dialog).getByLabelText("Resource");
-    expect(within(resSel).getByRole("option", { name: "Jira API" })).toBeInTheDocument();
-    expect(within(resSel).queryByRole("option", { name: "GitHub API" })).not.toBeInTheDocument();
+    const offered = await optionLabels(resSel);
+    expect(offered).toContain("Jira API");
+    expect(offered).not.toContain("GitHub API");
   });
 
   it("existing mcp and web grant rows show their names, the Web Browser marker, and no Edit button", async () => {
@@ -2059,7 +2140,7 @@ describe("grant modal: Tools category", () => {
       { id: "g3", agent_id: "ag1", resource_type: "ai_provider", resource_id: "p1", created_at: new Date().toISOString() },
     ];
     const { dialog, resSel } = await openTools();
-    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "platform-browser — Web Browser (mcp)" }));
+    await chooseOption(resSel, "platform-browser — Web Browser (mcp)");
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     await vi.waitFor(() => expect(env.puts).toHaveLength(1));
     expect(env.puts[0].body).toEqual([
@@ -2073,7 +2154,7 @@ describe("grant modal: Tools category", () => {
     toolsRegistry();
     env.permsGetThrow = new Error("permissions unavailable");
     const { dialog, resSel } = await openTools();
-    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "platform-browser — Web Browser (mcp)" }));
+    await chooseOption(resSel, "platform-browser — Web Browser (mcp)");
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     expect(await within(dialog).findByText(/permissions unavailable/)).toBeInTheDocument();
     expect(env.puts).toHaveLength(0);
@@ -2096,13 +2177,13 @@ describe("grant modal: Tools category", () => {
     ];
     const { dialog, resSel } = await openTools();
     const browserOpt = "platform-browser — Web Browser (mcp)";
-    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: browserOpt }));
+    await chooseOption(resSel, browserOpt);
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     expect(await within(dialog).findByText(/already holds this grant; nothing was changed/)).toBeInTheDocument();
     expect(env.puts).toHaveLength(0);
     // The held grant is no longer offered; the selection is cleared.
-    expect(within(resSel).queryByRole("option", { name: browserOpt })).not.toBeInTheDocument();
-    expect((resSel as HTMLSelectElement).value).toBe("");
+    expect(selectedValue(resSel)).toBe("");
+    expect(await optionLabels(resSel)).not.toContain(browserOpt);
   });
 
   it("says so when the agent already has every registered tool", async () => {
@@ -2119,7 +2200,7 @@ describe("grant modal: Tools category", () => {
     const { dialog } = await openTools();
     // The hint sits inside the label, so find the select by role.
     const resSel = within(dialog).getAllByRole("combobox")[1];
-    expect(within(resSel).getAllByRole("option").map((o) => o.textContent)).toEqual(["— choose one —"]);
+    expect((await optionLabels(resSel))).toEqual(["— choose one —"]);
     expect(within(dialog).getByText(/This agent already has every registered tools/)).toBeInTheDocument();
     expect(within(dialog).queryByText(/No active tools registered/)).not.toBeInTheDocument();
   });
@@ -2151,7 +2232,7 @@ describe("grant modal: Tools category", () => {
       "/registry/tools": [],
     };
     const { dialog, resSel } = await openTools();
-    await userEvent.selectOptions(resSel, within(resSel).getByRole("option", { name: "skquad-k8s-mcp — MCP server (mcp)" }));
+    await chooseOption(resSel, "skquad-k8s-mcp — MCP server (mcp)");
     const notice = within(dialog).getByText(/2 tools approved on this MCP server/);
     expect(notice).toHaveTextContent("1 pending review.");
     expect(notice).toHaveTextContent("mcp_list shows no tools for this server");
@@ -2399,9 +2480,9 @@ describe("grants: revoke from a fresh read, active resources only", () => {
     await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
     const dialog = screen.getByRole("dialog");
     const typeSel = within(dialog).getByLabelText("Resource type");
-    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "Git repos" }));
+    await chooseOption(typeSel, "Git repos");
     const resSel = within(dialog).getByLabelText("Resource");
-    expect(within(resSel).getAllByRole("option").map((o) => o.textContent)).toEqual(["— choose one —", "Live Repo"]);
+    expect((await optionLabels(resSel))).toEqual(["— choose one —", "Live Repo"]);
   });
 
   it("a category with only deprecated resources shows the no-active hint", async () => {
@@ -2428,10 +2509,10 @@ describe("grants: revoke from a fresh read, active resources only", () => {
     await openConfigTab();
     await userEvent.click(screen.getByRole("button", { name: "Edit" }));
     const dialog = screen.getByRole("dialog");
-    const resSel = within(dialog).getByLabelText("Resource") as HTMLSelectElement;
+    const resSel = within(dialog).getByLabelText("Resource");
     expect(resSel).toBeDisabled();
-    expect(resSel.value).toBe("git2");
-    expect(within(resSel).getByRole("option", { name: "Old Repo (deprecated)" })).toBeInTheDocument();
+    expect(selectedValue(resSel)).toBe("git2");
+    expect(resSel).toHaveTextContent("Old Repo (deprecated)");
     // The ceiling resolves, so the constraints form works.
     expect(within(dialog).getByText(/Resource ceiling: repos: a\/\*/)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByLabelText("Allow push"));
@@ -2507,9 +2588,9 @@ describe("built-in tool grants (S-390)", () => {
     await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
     const dialog = screen.getByRole("dialog");
     const typeSel = within(dialog).getByLabelText("Resource type");
-    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "Tools" }));
+    await chooseOption(typeSel, "Tools");
     const resSel = within(dialog).getByLabelText("Resource");
-    expect(within(resSel).getAllByRole("option").map((o) => o.textContent)).toContain("system-web — web fetch (web)");
+    expect((await optionLabels(resSel))).toContain("system-web — web fetch (web)");
     expect(within(dialog).queryByText(/Built-in tools → Web/)).not.toBeInTheDocument();
   });
 
@@ -2848,9 +2929,9 @@ describe("built-in tool grants (S-390)", () => {
     await userEvent.click(screen.getByRole("button", { name: "+ Grant access" }));
     const dialog = screen.getByRole("dialog");
     const typeSel = within(dialog).getByLabelText("Resource type");
-    await userEvent.selectOptions(typeSel, within(typeSel).getByRole("option", { name: "Tools" }));
+    await chooseOption(typeSel, "Tools");
     const resSel = within(dialog).getByLabelText("Resource");
-    expect(within(resSel).getAllByRole("option").map((o) => o.textContent)).toEqual([
+    expect((await optionLabels(resSel))).toEqual([
       "— choose one —",
       "team-web — web fetch (web)",
     ]);

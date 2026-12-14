@@ -78,7 +78,7 @@ describe("AdminBudgetPanel load states", () => {
     expect(await screen.findByLabelText("Default monthly budget")).toHaveValue("10");
     expect(screen.getByLabelText("Maximum per user")).toHaveValue("100");
     expect(screen.getByLabelText("Platform monthly limit")).toHaveValue("");
-    expect(screen.getByText(/Spent this month across the platform: USD 42.50/)).toBeInTheDocument();
+    expect(screen.getByText(/Spent this month across the platform: \$42\.50/)).toBeInTheDocument();
     expect(screen.getByLabelText("Monthly budget for Ada")).toHaveValue("20");
     expect(screen.getByRole("button", { name: "Save budgets" })).toBeDisabled();
     expect(screen.getByRole("status")).toHaveTextContent("All changes saved");
@@ -100,11 +100,11 @@ describe("AdminBudgetPanel user table", () => {
     const rows = screen.getAllByRole("row").slice(1);
     expect(rows).toHaveLength(3);
     expect(within(rows[0]).getByText("ada@example.com")).toBeInTheDocument();
-    expect(rows[0]).toHaveTextContent("USD 5.00");
-    expect(rows[0]).toHaveTextContent("USD 15.00 left");
+    expect(rows[0]).toHaveTextContent("$5.00");
+    expect(rows[0]).toHaveTextContent("$15.00 left");
     expect(within(rows[0]).getByRole("meter", { name: "Spend for Ada" })).toHaveAttribute("value", "25");
     expect(rows[1]).toHaveTextContent("bob@example.com");
-    expect(rows[1]).toHaveTextContent("Over by USD 4.00");
+    expect(rows[1]).toHaveTextContent("Over by $4.00");
     expect(within(rows[1]).getByRole("meter")).toHaveAttribute("value", "100");
     expect(rows[1].querySelector(".budget-spend-bar")).toHaveClass("is-over");
     expect(rows[1].querySelector(".budget-spend-bar")).toHaveAttribute("aria-hidden", "true");

@@ -30,6 +30,7 @@ vi.mock("./PromptTemplatePicker", () => ({
 
 import { AgentFormModal } from "./AgentForm";
 import type { AIModel } from "../lib/aimodels";
+import { chooseOption, selectedValue } from "../test/select";
 
 const MODELS = [
   { id: "m1", provider: "anthropic", model_name: "claude-x" },
@@ -69,7 +70,7 @@ describe("AgentFormModal create mode", () => {
     const select = screen.getByLabelText(/Primary model/);
     expect(select).toHaveValue("");
     expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
-    await userEvent.selectOptions(select, "m2");
+    await chooseOption(select, "m2");
     expect(screen.getByRole("button", { name: "Create" })).toBeEnabled();
     await userEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() =>
@@ -110,7 +111,7 @@ describe("AgentFormModal create mode", () => {
     const onSubmit = renderCreate();
     await userEvent.type(screen.getByPlaceholderText("e.g. coder-1"), " agent-9 ");
     await userEvent.type(screen.getByPlaceholderText("e.g. implementer"), " reviewer ");
-    await userEvent.selectOptions(screen.getByLabelText(/Primary model/), "m1");
+    await chooseOption(screen.getByLabelText(/Primary model/), "m1");
     await userEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() =>
       expect(onSubmit).toHaveBeenCalledWith({
@@ -139,7 +140,7 @@ describe("AgentFormModal storage", () => {
   it("toggles presets, validates the size and includes it in the payload", async () => {
     const onSubmit = renderCreate();
     await userEvent.type(screen.getByPlaceholderText("e.g. coder-1"), "a1");
-    await userEvent.selectOptions(screen.getByLabelText(/Primary model/), "m1");
+    await chooseOption(screen.getByLabelText(/Primary model/), "m1");
     const checkbox = screen.getByRole("checkbox");
     await userEvent.click(checkbox);
     const size = screen.getByLabelText("Storage size");
@@ -171,7 +172,7 @@ describe("AgentFormModal storage", () => {
       />,
     );
     await userEvent.type(screen.getByPlaceholderText("e.g. coder-1"), "dup");
-    await userEvent.selectOptions(screen.getByLabelText(/Primary model/), "m1");
+    await chooseOption(screen.getByLabelText(/Primary model/), "m1");
     await userEvent.click(screen.getByRole("button", { name: "Create" }));
     expect(await screen.findByText("name taken")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create" })).toBeEnabled();
@@ -246,9 +247,9 @@ describe("AgentFormModal flavor picker (S-294)", () => {
   it("defaults to base and submits the selected flavor name", async () => {
     const onSubmit = renderCreate();
     await userEvent.type(screen.getByPlaceholderText("e.g. coder-1"), "coder-1");
-    await userEvent.selectOptions(screen.getByLabelText(/Primary model/), "m1");
+    await chooseOption(screen.getByLabelText(/Primary model/), "m1");
     const flavor = screen.getByLabelText("Agent flavor");
-    expect(flavor).toHaveValue("base");
+    expect(selectedValue(flavor)).toBe("base");
     expect(screen.getByRole("button", { name: "Create" })).toBeEnabled();
     await userEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() =>
@@ -272,10 +273,10 @@ describe("AgentFormModal flavor picker (S-294)", () => {
       />,
     );
     await userEvent.type(screen.getByPlaceholderText("e.g. coder-1"), "coder-1");
-    await userEvent.selectOptions(screen.getByLabelText(/Primary model/), "m1");
+    await chooseOption(screen.getByLabelText(/Primary model/), "m1");
     const flavor = screen.getByLabelText("Agent flavor");
-    await userEvent.selectOptions(flavor, "node-dev");
-    expect(screen.getByRole("option", { name: "Node Dev" })).toBeInTheDocument();
+    await chooseOption(flavor, "node-dev");
+    expect(flavor).toHaveTextContent("Node Dev");
     await userEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() =>
       expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ flavor: "node-dev" })),

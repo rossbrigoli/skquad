@@ -158,13 +158,16 @@ func (p *PostgresStore) ListUserBudgets(ctx context.Context) ([]domain.UserBudge
 
 // EnsureUserDefaultBudget inserts the platform default only when the
 // user has no budget row; DO NOTHING keeps it idempotent for the
-// every-login call.
+// every-request call. The NOT EXISTS guard (S-427) makes the usual case,
+// a user who already has a row, a pure read: without it the insert is
+// attempted and its conflict still commits.
 func (p *PostgresStore) EnsureUserDefaultBudget(ctx context.Context, userID string) (bool, error) {
 	tag, err := p.pool.Exec(ctx, `
 		INSERT INTO user_budgets (user_id, monthly_budget_usd, updated_by)
 		SELECT $1::uuid, NULLIF(ps.value, '')::numeric, 'system:default'
 		FROM platform_settings ps
 		WHERE ps.key = $2 AND NULLIF(ps.value, '') IS NOT NULL
+		  AND NOT EXISTS (SELECT 1 FROM user_budgets ub WHERE ub.user_id = $1::uuid)
 		ON CONFLICT (user_id) DO NOTHING
 	`, userID, domain.PlatformSettingBudgetDefaultUSD)
 	if err != nil {

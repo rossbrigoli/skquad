@@ -6,13 +6,16 @@
 // The list is GET /squads (admins: ?all=true), joined by id to GET
 // /dashboard for agents and owner names and to GET /dashboard/usage for
 // cost; all three share the same scope.
+//
+// S-426: a filter bar like the Agents page: search (name, mission, owner),
+// status (Active, Idle, Error, with counts) and owner.
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { AuthGate } from "../../components/AuthGate";
 import { AppShell } from "../../components/AppShell";
 import { EmptyState } from "../../components/EmptyState";
-import { IconSquadTeam } from "../../components/icons";
+import { IconSearch, IconSquadTeam } from "../../components/icons";
 import { Modal, ModalForm } from "../../components/Modal";
 import { PromptTemplatePicker } from "../../components/PromptTemplatePicker";
 import { apiPost } from "../../lib/api";
@@ -21,8 +24,17 @@ import { useApi } from "../../lib/useApi";
 import type { Squad } from "../../lib/api";
 import type { DashboardPayload, DashboardSquad } from "../../lib/dashboard";
 import { agentInitials, costCaption, monthToDateCost, seriesById, squadSummary } from "../../lib/directory";
-import { formatMoneyCents, orText } from "../../lib/format";
+import { formatMoneyCents } from "../../lib/format";
+import { buildSquadDirectory, ownerNameFor, type SquadStatusFilter } from "../../lib/squadDirectory";
 import type { DashboardUsagePayload } from "../../lib/usage";
+import { Select } from "../../components/Select";
+
+const STATUSES: { id: SquadStatusFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "active", label: "Active" },
+  { id: "idle", label: "Idle" },
+  { id: "error", label: "Error" },
+];
 
 export default function SquadsPage() {
   const { token, user } = useAuth();
@@ -31,12 +43,25 @@ export default function SquadsPage() {
   const squads = useApi<Squad[]>(isAdmin ? "/squads?all=true" : "/squads");
   const dashboard = useApi<DashboardPayload>("/dashboard");
   const usage = useApi<DashboardUsagePayload>("/dashboard/usage?days=30");
-  const items = [...(squads.data ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+  const items = squads.data ?? [];
   const [creating, setCreating] = useState(false);
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState<SquadStatusFilter>("all");
+  const [ownerId, setOwnerId] = useState("");
   const dashSquads = useMemo(
     () => new Map((dashboard.data?.squads ?? []).map((sq) => [sq.id, sq])),
     [dashboard.data],
   );
+  const directory = useMemo(
+    () => buildSquadDirectory(items, dashSquads, user?.id, { query, status, ownerId }),
+    [items, dashSquads, user?.id, query, status, ownerId],
+  );
+  const filtered = query.trim() !== "" || status !== "all" || ownerId !== "";
+  const clearFilter = () => {
+    setQuery("");
+    setStatus("all");
+    setOwnerId("");
+  };
   const squadSeries = useMemo(() => seriesById(usage.data?.by_squad), [usage.data]);
   const currency = usage.data?.currency ?? "USD";
   const caption = costCaption(usage.data?.mtd_start);
@@ -53,6 +78,49 @@ export default function SquadsPage() {
           </button>
         </div>
         {squads.error ? <div className="notice error">{squads.error}</div> : null}
+        {items.length > 0 ? (
+          <div className="directory-toolbar">
+            <label className="directory-search">
+              <span className="sr-only">Search squads</span>
+              <IconSearch />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search by name, mission or owner"
+              />
+            </label>
+            <fieldset className="segmented" aria-label="Status">
+              {STATUSES.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={status === s.id ? "segmented-btn active" : "segmented-btn"}
+                  aria-pressed={status === s.id}
+                  onClick={() => setStatus(s.id)}
+                >
+                  {s.label} <span className="mono">{directory.counts[s.id]}</span>
+                </button>
+              ))}
+            </fieldset>
+            <label>
+              <span className="sr-only">Owner</span>
+              <Select
+                value={ownerId}
+                onChange={setOwnerId}
+                options={[{ value: "", label: "All owners" }, ...directory.owners.map((o) => ({ value: o.id, label: o.name }))]}
+              />
+            </label>
+            {filtered ? (
+              <button type="button" className="btn btn-sm" onClick={clearFilter}>
+                Clear filter
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {items.length > 0 && directory.squads.length === 0 ? (
+          <EmptyState title="No squads match" hint="Try another search, status or owner." />
+        ) : null}
         {!squads.loading && items.length === 0 ? (
           <EmptyState
             title="No squads yet"
@@ -65,7 +133,7 @@ export default function SquadsPage() {
           />
         ) : (
           <div className="squad-card-grid">
-            {items.map((squad) => (
+            {directory.squads.map((squad) => (
               <SquadCard
                 key={squad.id}
                 squad={squad}
@@ -96,14 +164,7 @@ export default function SquadsPage() {
   );
 }
 
-// ownerNameFor: "you" for the signed-in user's own squads, else the name
-// the dashboard resolved for the owner.
-export function ownerNameFor(squad: Squad, dash: DashboardSquad | undefined, meId: string | undefined): string {
-  if (meId && squad.owner_id === meId) return "you";
-  return orText(dash?.owner_name, "another user");
-}
-
-export function SquadCard({
+function SquadCard({
   squad,
   dash,
   ownerName,
@@ -119,7 +180,7 @@ export function SquadCard({
   const summary = squadSummary(dash);
   const mission = (squad.mission ?? "").trim();
   return (
-    <Link href={`/squads/${squad.id}`} className="squad-card">
+    <Link href={`/squads/${squad.id}`} className="squad-card" prefetch={false}>
       <span className="squad-card-head">
         <span className="squad-card-mark" aria-hidden="true">
           <IconSquadTeam size={26} />

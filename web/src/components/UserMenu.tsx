@@ -5,6 +5,7 @@
 // old Settings → Session tab. Closes on Escape (focus returns to the
 // trigger) and on outside click.
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import type { ApiUser } from "../lib/api";
 import { displayRole, initialsFor } from "../lib/usermenu";
@@ -70,6 +71,10 @@ export function UserMenu({
           {user.name && user.email ? (
             <div className="user-popover-email">{user.email}</div>
           ) : null}
+          {/* S-416: About lives here; the rail ends at Settings. */}
+          <Link href="/about" className="user-popover-link">
+            About Skquad
+          </Link>
           <button type="button" className="btn user-signout" onClick={onSignOut}>
             Sign out
           </button>
@@ -84,10 +89,26 @@ export function UserMenu({
         title="Profile and sign out"
         onClick={() => setOpen((o) => !o)}
       >
-        <span className="user-menu-name">{user.name || user.email}</span>
-        <span className="user-menu-chevron" aria-hidden="true">
-          {open ? "▾" : "▴"}
+        {/* S-416: initials, name and role, as on the Sidebar board. */}
+        <span className="user-menu-avatar" aria-hidden="true">
+          {initialsFor(user.name, user.email)}
         </span>
+        <span className="user-menu-id">
+          <span className="user-menu-name">{user.name || user.email}</span>
+          <span className="user-menu-role">{displayRole(user.role)}</span>
+        </span>
+        <svg
+          className="user-menu-chevron"
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          aria-hidden="true"
+        >
+          <path d="m7 15 5 5 5-5M7 9l5-5 5 5" />
+        </svg>
       </button>
     </div>
   );

@@ -40,8 +40,11 @@ vi.mock("../../components/AppShell", () => ({
 vi.mock("../../components/PromptSettingsTab", () => ({
   OrganizationPromptTab: () => <div data-testid="org-prompt" />,
 }));
-vi.mock("../../components/DeadLettersPanel", () => ({
-  DeadLettersPanel: () => <div data-testid="dead-letters" />,
+vi.mock("../../components/DiagnosticsPanel", () => ({
+  DiagnosticsPanel: () => <div data-testid="diagnostics" />,
+}));
+vi.mock("../../components/PermissionsPanel", () => ({
+  PermissionsPanel: (props: { isAdmin: boolean }) => <div data-testid="permissions" data-admin={String(props.isAdmin)} />,
 }));
 vi.mock("../../components/PlatformSettingsTab", () => ({
   PlatformSettingsTab: () => <div data-testid="platform-tab" />,
@@ -100,6 +103,7 @@ vi.mock("../../lib/api", async (importOriginal) => {
 });
 
 import SettingsPage from "./page";
+import { chooseOption } from "../../test/select";
 
 const MODELS = "/ai-models?include=usage";
 
@@ -144,6 +148,8 @@ beforeEach(() => {
   env.refreshed = [];
   vi.resetAllMocks();
   env.push = vi.fn();
+  // Tab switches write ?tab= into the address; start each test clean.
+  window.history.replaceState(null, "", "/settings");
   env.apiGet = vi.fn().mockResolvedValue({});
   env.apiPost = vi.fn().mockResolvedValue({});
   env.probe = vi.fn().mockResolvedValue({ ok: true, reason: "connected", latency_ms: 120 });
@@ -169,7 +175,7 @@ describe("SettingsPage member (non-admin) surface", () => {
     expect(screen.getByRole("button", { name: "AI providers" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Notifications" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "AI Models" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Access" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Users" })).not.toBeInTheDocument();
   });
 
   it("renders the read-only provider list with status chips", () => {
@@ -217,16 +223,30 @@ describe("SettingsPage admin tab dispatch", () => {
   it("switches between all admin tabs", async () => {
     const user = userEvent.setup();
     render(<SettingsPage />);
-    await user.click(screen.getByRole("button", { name: "Access" }));
-    expect(screen.getByRole("heading", { name: "Users & access" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Prompt" }));
+    await user.click(screen.getByRole("button", { name: "Users" }));
+    expect(screen.getByRole("heading", { name: "Users" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Permissions" }));
+    expect(screen.getByTestId("permissions")).toHaveAttribute("data-admin", "true");
+    await user.click(screen.getByRole("button", { name: "Organization" }));
     expect(screen.getByTestId("org-prompt")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Prompt Templates" }));
+    await user.click(screen.getByRole("button", { name: "Templates" }));
     expect(screen.getByTestId("templates-panel")).toHaveAttribute("data-count", "0");
-    await user.click(screen.getByRole("button", { name: "Dead letters" }));
-    expect(screen.getByTestId("dead-letters")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Diagnostics" }));
+    expect(screen.getByTestId("diagnostics")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Platform" }));
     expect(screen.getByTestId("platform-tab")).toBeInTheDocument();
+    // S-426: the tab bar in order, with the renamed and merged tabs.
+    expect(within(document.querySelector(".tabs") as HTMLElement).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "AI Models",
+      "Resources",
+      "Users",
+      "Permissions",
+      "Organization",
+      "Templates",
+      "Platform",
+      "Diagnostics",
+      "Notifications",
+    ]);
   });
 
   it("Resources tab navigates to the real resources route", async () => {
@@ -234,6 +254,34 @@ describe("SettingsPage admin tab dispatch", () => {
     render(<SettingsPage />);
     await user.click(screen.getByRole("button", { name: "Resources" }));
     expect(env.push).toHaveBeenCalledWith("/settings/resources");
+  });
+
+  it("opens the tab named in ?tab= and keeps the address in step", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, "", "/settings?tab=platform");
+    try {
+      render(<SettingsPage />);
+      expect(screen.getByTestId("platform-tab")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Diagnostics" }));
+      expect(window.location.search).toBe("?tab=diagnostics");
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("S-426: the old tab names still open the renamed tabs", () => {
+    for (const [legacy, testId] of [
+      ["dead-letters", "diagnostics"],
+      ["grant-requests", "permissions"],
+      ["standing-grants", "permissions"],
+      ["prompt", "org-prompt"],
+    ]) {
+      window.history.replaceState(null, "", `/settings?tab=${legacy}`);
+      const { unmount } = render(<SettingsPage />);
+      expect(screen.getByTestId(testId)).toBeInTheDocument();
+      unmount();
+    }
+    window.history.replaceState(null, "", "/");
   });
 });
 
@@ -426,6 +474,22 @@ describe("ProviderModal (register + edit + connection test)", () => {
     );
   });
 
+  it("edit shows the gateway outcome of a key rotation (S-430)", async () => {
+    const user = userEvent.setup();
+    env.apiPatch.mockResolvedValue({
+      id: "p1",
+      gateway_models: { updated: ["gpt-a"], unchanged: [], missing: [], failed: [{ model: "gpt-b", error: "x" }] },
+    });
+    render(<SettingsPage />);
+    const header = screen.getByRole("article", { name: "openai-prod" });
+    await user.click(within(header).getByRole("button", { name: "Edit" }));
+    const dialog = await screen.findByRole("dialog", { name: /Edit provider/ });
+    await user.type(within(dialog).getByLabelText(/API key/), "sk-new");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByText(/did not complete for 1 model\(s\) \(gpt-b\)/)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: /Edit provider/ })).not.toBeInTheDocument();
+  });
+
   it("failed save surfaces the error and keeps the modal open", async () => {
     const user = userEvent.setup();
     env.apiPost.mockRejectedValue(new Error("dup name"));
@@ -450,7 +514,7 @@ describe("AIModelModal register flow", () => {
     render(<SettingsPage />);
     await user.click(screen.getByRole("button", { name: "+ Register model" }));
     const dialog = await screen.findByRole("dialog", { name: "Register AI model" });
-    await user.selectOptions(within(dialog).getByLabelText(/Provider \(credential holder\)/), "p1");
+    await chooseOption(within(dialog).getByLabelText(/Provider \(credential holder\)/), "p1");
     await waitFor(() => expect(env.apiGet).toHaveBeenCalledWith("/registry/ai-providers/p1/models", "tok"));
     const datalist = await screen.findByRole("listbox", { hidden: true });
     expect(datalist).toBeInTheDocument();
@@ -466,7 +530,7 @@ describe("AIModelModal register flow", () => {
     render(<SettingsPage />);
     await user.click(screen.getByRole("button", { name: "+ Register model" }));
     const dialog = await screen.findByRole("dialog", { name: "Register AI model" });
-    await user.selectOptions(within(dialog).getByLabelText(/Provider \(credential holder\)/), "p1");
+    await chooseOption(within(dialog).getByLabelText(/Provider \(credential holder\)/), "p1");
     expect(await screen.findByText(/type the model name manually/)).toBeInTheDocument();
   });
 
@@ -479,7 +543,7 @@ describe("AIModelModal register flow", () => {
     render(<SettingsPage />);
     await user.click(screen.getByRole("button", { name: "+ Register model" }));
     const dialog = await screen.findByRole("dialog", { name: "Register AI model" });
-    await user.selectOptions(within(dialog).getByLabelText(/Provider \(credential holder\)/), "p1");
+    await chooseOption(within(dialog).getByLabelText(/Provider \(credential holder\)/), "p1");
     const nameInput = within(dialog).getByPlaceholderText(/Select a model/) as HTMLInputElement;
     await user.type(nameInput, "gpt-6-sol");
     for (const rate of within(dialog).getAllByPlaceholderText("0.00")) {
@@ -507,7 +571,7 @@ describe("AIModelModal register flow", () => {
     render(<SettingsPage />);
     await user.click(screen.getByRole("button", { name: "+ Register model" }));
     const dialog = await screen.findByRole("dialog", { name: "Register AI model" });
-    await user.selectOptions(within(dialog).getByLabelText(/Provider \(credential holder\)/), "p1");
+    await chooseOption(within(dialog).getByLabelText(/Provider \(credential holder\)/), "p1");
     await user.type(within(dialog).getByPlaceholderText(/Select a model/), "meta-model");
     await user.click(screen.getByRole("button", { name: "Fetch from provider" }));
     const ctx = within(dialog).getByPlaceholderText("200000") as HTMLInputElement;
@@ -520,7 +584,7 @@ describe("AccessTab users, roles and grants", () => {
   it("lists users with roles and marks the current user", async () => {
     render(<SettingsPage />);
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Access" }));
+    await user.click(screen.getByRole("button", { name: "Users" }));
     expect(screen.getByText("(you)")).toBeInTheDocument();
     expect(screen.getByText("ross@x.io · role platform_admin")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Demote" })).toBeInTheDocument();
@@ -530,7 +594,7 @@ describe("AccessTab users, roles and grants", () => {
   it("demote goes through confirm and PATCHes the role", async () => {
     const user = userEvent.setup();
     render(<SettingsPage />);
-    await user.click(screen.getByRole("button", { name: "Access" }));
+    await user.click(screen.getByRole("button", { name: "Users" }));
     await user.click(screen.getByRole("button", { name: "Demote" }));
     const dialog = await screen.findByRole("dialog", { name: /Demote Ross/ });
     // The self-role warning is shown in the dialog body.
@@ -543,7 +607,7 @@ describe("AccessTab users, roles and grants", () => {
     const user = userEvent.setup();
     env.apiPatch.mockRejectedValue(new ApiError(409, "last_admin", {}));
     render(<SettingsPage />);
-    await user.click(screen.getByRole("button", { name: "Access" }));
+    await user.click(screen.getByRole("button", { name: "Users" }));
     await user.click(screen.getByRole("button", { name: "Demote" }));
     const dialog = await screen.findByRole("dialog", { name: /Demote Ross/ });
     await user.click(within(dialog).getByRole("button", { name: "Demote" }));
@@ -554,7 +618,7 @@ describe("AccessTab users, roles and grants", () => {
     const user = userEvent.setup();
     setApi("/ai-models?status=active", [model, orphanModel]);
     render(<SettingsPage />);
-    await user.click(screen.getByRole("button", { name: "Access" }));
+    await user.click(screen.getByRole("button", { name: "Users" }));
     const manageBtns = screen.getAllByRole("button", { name: "Manage models" });
     await user.click(manageBtns[1]); // second row = Kim (u2)
     expect(screen.getByRole("heading", { name: /Models granted to Kim/ })).toBeInTheDocument();
@@ -578,7 +642,7 @@ describe("AccessTab users, roles and grants", () => {
       .mockRejectedValueOnce(new ApiError(409, "in use", { error: "in_use", usage }))
       .mockResolvedValueOnce({});
     render(<SettingsPage />);
-    await user.click(screen.getByRole("button", { name: "Access" }));
+    await user.click(screen.getByRole("button", { name: "Users" }));
     const manageBtns = screen.getAllByRole("button", { name: "Manage models" });
     await user.click(manageBtns[1]);
     const grantedCheck = screen.getByRole("checkbox", { name: /GPT-6 Sol/ }) as HTMLInputElement;
@@ -595,12 +659,12 @@ describe("AccessTab users, roles and grants", () => {
     const user = userEvent.setup();
     setApi("/users", []);
     const { unmount } = render(<SettingsPage />);
-    await user.click(screen.getByRole("button", { name: "Access" }));
+    await user.click(screen.getByRole("button", { name: "Users" }));
     expect(screen.getByText("No users found")).toBeInTheDocument();
     unmount();
     setApi("/users", null, { error: "db down" });
     render(<SettingsPage />);
-    await user.click(screen.getByRole("button", { name: "Access" }));
+    await user.click(screen.getByRole("button", { name: "Users" }));
     expect(screen.getByText(/Could not load users/)).toBeInTheDocument();
   });
 });

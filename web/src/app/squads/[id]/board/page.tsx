@@ -21,6 +21,7 @@ import {
   visibleColumns,
   type BoardColumnConfig,
 } from "../../../../lib/boardColumns";
+import { Select } from "../../../../components/Select";
 
 // S-304: the ids of a column's tasks in effective order — the
 // control-plane `position` field (lowest first = highest pickup
@@ -151,11 +152,11 @@ export default function SquadBoardPage() {
   return (
     <AuthGate>
       <AppShell>
-        <div className="section-head">
-          <h1 className="page-title" style={{ margin: 0 }}>
-            Board
-          </h1>
-          <div style={{ display: "flex", gap: "var(--space-2)" }}>
+        {/* S-416: the squad header (name, tabs) comes from AppShell; the
+            board's own actions sit on the right above the columns. */}
+        <div className="section-head board-toolbar">
+          <h2 className="sr-only">Board</h2>
+          <div style={{ display: "flex", gap: "var(--space-2)", marginLeft: "auto" }}>
             <button type="button" className="btn btn-sm" onClick={() => setConfiguring(true)} disabled={!squad}>
               Configure columns
             </button>
@@ -247,7 +248,7 @@ export default function SquadBoardPage() {
                                 {formatTaskRef(task)}
                               </span>
                             ) : null}
-                            <Link href={`/squads/${squadId}/tasks/${task.id}`} className="task-title-link">
+                            <Link href={`/squads/${squadId}/tasks/${task.id}`} className="task-title-link" prefetch={false}>
                               {task.title}
                             </Link>
                           </div>
@@ -415,14 +416,11 @@ export function TaskCreateModal({
         </label>
         <label className="field">
           <span>Assignee</span>
-          <select value={assignee} onChange={(e) => setAssignee(e.target.value)}>
-            <option value="">— unassigned —</option>
-            {agents.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-              </option>
-            ))}
-          </select>
+          <Select
+            value={assignee}
+            onChange={setAssignee}
+            options={[{ value: "", label: "— unassigned —" }, ...agents.map((a) => ({ value: a.id, label: a.name }))]}
+          />
           {agents.length === 0 ? <span className="field-hint">No agents in this squad yet.</span> : null}
         </label>
         {/* S-235: attach an image at creation time. Thread messages need

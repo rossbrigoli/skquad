@@ -234,7 +234,7 @@ jobs:
           name: coverage-terminal-service
           path: terminal-service/coverage.out
 
-  # S-363: browser egress proxy (netguard sidecar). Tests existed but no
+  # S-363: browser egress proxy (netguard, shared Deployment). Tests existed but no
   # CI job ran them.
   browser-proxy:
     name: Browser proxy
@@ -484,6 +484,12 @@ jobs:
           print("OK: Skquad LiteLLM callback imports")
           PY
 
+      - name: Prisma CLI is ready offline (S-424)
+        # The build must leave Node and the Prisma CLI where the runtime user
+        # looks for them; otherwise every pod start downloads them again.
+        run: |
+          docker run --rm --network none --entrypoint prisma skquad-llm-gateway-ci --version
+
       - name: Smoke test Prisma client against Postgres
         run: |
           docker run --rm -i --network host --entrypoint python \
@@ -596,12 +602,28 @@ jobs:
           bash scripts/check_fence_canary_template.sh
       - name: Per-agent browser chart-shape check (S-375)
         run: bash scripts/check_browser_per_agent_template.sh
+      # S-376 (ADR-0027): shared browser-proxy Deployment, label-split
+      # egress policies, scoped per-agent quota.
+      - name: Shared browser-proxy chart-shape check (S-376)
+        run: bash scripts/check_browser_proxy_template.sh
+      # S-419: optional agent/browser RuntimeClass; the default render must
+      # stay identical for operator images that predate it.
+      - name: Agent RuntimeClass chart-shape check (S-419)
+        run: bash scripts/check_runtimeclass_template.sh
       - name: Auth mode chart-shape check (S-361)
         run: bash scripts/check_auth_mode_template.sh
       # S-359 (ADR-0021): internal listener, TokenReview RBAC, gateway
       # ServiceAccount + projected token, api-server ingress policy (N+1).
       - name: Internal listener chart-shape check (S-359)
         run: bash scripts/check_internal_listener_template.sh
+      # ADR-0024: the tool-event switches render as booleans only, and
+      # false stays false (the kill switch).
+      - name: Tool-event switches chart-shape check (ADR-0024)
+        run: bash scripts/check_tool_events_template.sh
+      # S-431 (ADR-0026): the dashboard's platform services: the env list
+      # and the name-pinned Deployment read RBAC, quarantine namespaces too.
+      - name: Platform services chart-shape check (S-431)
+        run: bash scripts/check_platform_services_template.sh
       - name: Render default chart
         run: helm template skquad charts/skquad --namespace skquad-system --set toolGateway.internalToken=ci-dummy --set apiServer.authMode=oidc
       - name: Render acknowledged dev-auth chart
@@ -909,11 +931,11 @@ jobs:
             pip install --quiet --upgrade pip pip-audit
             pip install --quiet ./llm-gateway
             pip install --quiet --upgrade "setuptools>=83.0.0"
-            # orjson 3.13.0 (transitive via litellm[proxy]==1.103.2) carries
-            # 4 PYSEC advisories (hash-collision, heap overflows, UAF) with
-            # NO released fix as of 2026-12-11 (3.13.0 is latest; verified
-            # via OSV + PyPI). Re-check on the next litellm/orjson bump and
-            # drop these ignores then.
+            # orjson 3.13.0 (transitive via litellm[proxy], still 3.13.0 at
+            # litellm 1.113.2) carries 4 PYSEC advisories (hash-collision,
+            # heap overflows, UAF) with NO released fix as of 2026-12-14
+            # (3.13.0 is latest on PyPI; re-checked for S-424). Re-check on
+            # the next litellm/orjson bump and drop these ignores then.
             pip-audit --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
           '
       - name: npm audit web (all deps incl. dev, high+ critical)

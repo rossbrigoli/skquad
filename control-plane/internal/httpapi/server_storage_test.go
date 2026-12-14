@@ -209,11 +209,21 @@ func TestUpdateAgentThinkingLevel(t *testing.T) {
 	}, http.StatusOK, &cleared)
 	require.Empty(t, cleared.ThinkingLevel)
 
-	// Unknown levels are rejected and leave the stored value untouched.
+	// 0082: thinking levels are model-defined tokens, so any well-formed
+	// token is accepted here (membership in the bound model's list is
+	// enforced by the runtime gate, not the agent API). Malformed values
+	// are rejected and leave the stored value untouched.
 	doJSONNoBody(t, handler, http.MethodPatch, pathAgentsPrefix+agent.ID, map[string]any{
-		"thinking_level": "turbo",
+		"thinking_level": "Turbo!!",
 	}, http.StatusBadRequest)
 	var after domain.Agent
 	doJSON(t, handler, http.MethodGet, pathAgentsPrefix+agent.ID, nil, http.StatusOK, &after)
 	require.Empty(t, after.ThinkingLevel)
+
+	// A model-defined token outside the legacy vocabulary is accepted.
+	var xhigh domain.Agent
+	doJSON(t, handler, http.MethodPatch, pathAgentsPrefix+agent.ID, map[string]any{
+		"thinking_level": "xhigh",
+	}, http.StatusOK, &xhigh)
+	require.Equal(t, "xhigh", xhigh.ThinkingLevel)
 }

@@ -37,13 +37,20 @@ export function monthToDateCost(series: UsageSeries | undefined, mtdStart: strin
   return (series.points ?? []).reduce((acc, p) => (!mtdStart || p.day >= mtdStart ? acc + (p.cost ?? 0) : acc), 0);
 }
 
+// seriesTotalCost (S-426): the cost over a series' whole window, which on
+// the dashboard is the header's date range.
+export function seriesTotalCost(series: UsageSeries | undefined): number {
+  return (series?.points ?? []).reduce((acc, p) => acc + (p.cost ?? 0), 0);
+}
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-// costCaption labels a month-to-date figure: "Cost, Dec". Falls back to a
-// plain "Cost" when the server sent no month start.
+// costCaption labels a month-to-date figure with its month, "Dec" (S-416:
+// the month alone, as on the design canvas). Falls back to "Cost" when the
+// server sent no month start.
 export function costCaption(mtdStart: string | undefined): string {
   const month = Number.parseInt((mtdStart ?? "").slice(5, 7), 10);
-  return month >= 1 && month <= 12 ? `Cost, ${MONTHS[month - 1]}` : "Cost";
+  return month >= 1 && month <= 12 ? MONTHS[month - 1] : "Cost";
 }
 
 // activityBars: the agent's daily token volume over the last `n` days of

@@ -10,11 +10,12 @@
 // activity come from GET /dashboard/usage (same scope).
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AgentTile } from "../../components/AgentTiles";
 import { AppShell } from "../../components/AppShell";
 import { AuthGate } from "../../components/AuthGate";
 import { EmptyState } from "../../components/EmptyState";
+import { IconSearch } from "../../components/icons";
 import type { DashboardPayload } from "../../lib/dashboard";
 import {
   agentCardFigures,
@@ -27,6 +28,7 @@ import { formatMoneyCents } from "../../lib/format";
 import { agentHref } from "../../lib/menu";
 import type { DashboardUsagePayload } from "../../lib/usage";
 import { useApi } from "../../lib/useApi";
+import { Select } from "../../components/Select";
 
 const POLL_MS = 30_000;
 
@@ -37,21 +39,19 @@ const BUCKETS: { id: AgentBucketFilter; label: string }[] = [
   { id: "error", label: "Error" },
 ];
 
-function SearchIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-      <circle cx="11" cy="11" r="7" />
-      <path d="m20 20-3.5-3.5" />
-    </svg>
-  );
-}
-
 export default function AgentsPage() {
   const dashboard = useApi<DashboardPayload>("/dashboard", POLL_MS);
   const usage = useApi<DashboardUsagePayload>("/dashboard/usage?days=30", POLL_MS);
   const [query, setQuery] = useState("");
   const [bucket, setBucket] = useState<AgentBucketFilter>("all");
   const [squadId, setSquadId] = useState("");
+  // S-431: /agents?status=error (the dashboard's "Agents in error" tile)
+  // opens with that status filter on.
+  useEffect(() => {
+    const status = new URLSearchParams(window.location.search).get("status");
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (status === "running" || status === "idle" || status === "error") setBucket(status);
+  }, []);
 
   const directory = useMemo(
     () => buildAgentDirectory(dashboard.data, { query, bucket, squadId }),
@@ -78,7 +78,7 @@ export default function AgentsPage() {
           <div className="directory-toolbar">
             <label className="directory-search">
               <span className="sr-only">Search agents</span>
-              <SearchIcon />
+              <IconSearch />
               <input
                 type="search"
                 value={query}
@@ -102,14 +102,11 @@ export default function AgentsPage() {
             </fieldset>
             <label>
               <span className="sr-only">Squad</span>
-              <select value={squadId} onChange={(e) => setSquadId(e.target.value)}>
-                <option value="">All squads</option>
-                {squads.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
+              <Select
+                value={squadId}
+                onChange={setSquadId}
+                options={[{ value: "", label: "All squads" }, ...squads.map((s) => ({ value: s.id, label: s.name }))]}
+              />
             </label>
             {filtered ? (
               <button
@@ -121,7 +118,7 @@ export default function AgentsPage() {
                   setSquadId("");
                 }}
               >
-                Reset
+                Clear filter
               </button>
             ) : null}
           </div>
@@ -146,7 +143,7 @@ export default function AgentsPage() {
           <section key={squad.id} className="directory-group" aria-label={squad.name}>
             <div className="directory-group-head">
               <h2>
-                <Link href={`/squads/${squad.id}`}>{squad.name}</Link>
+                <Link href={`/squads/${squad.id}`} prefetch={false}>{squad.name}</Link>
               </h2>
               <span className="directory-group-meta">
                 <span className="mono">{squad.agents?.length ?? 0}</span>{" "}

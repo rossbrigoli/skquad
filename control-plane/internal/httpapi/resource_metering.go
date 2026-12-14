@@ -79,7 +79,7 @@ func (s *Server) getResourceMetering(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := s.store.SumMeteringByResource(r.Context(), since, resourceID, "")
+	rows, err := s.store.SumMeteringByResource(r.Context(), since, time.Time{}, resourceID, "")
 	if err != nil {
 		writeStorageError(w, err)
 		return
@@ -101,10 +101,27 @@ func (s *Server) getResourceMetering(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, row)
 }
 
+// parseUntilParam parses the optional ?until=<RFC3339> query param, the
+// window's exclusive end (S-426: the Cost management date range). Empty
+// means no end. Returns ok=false with a 400 already written when the
+// value is malformed.
+func parseUntilParam(w http.ResponseWriter, r *http.Request) (time.Time, bool) {
+	raw := strings.TrimSpace(r.URL.Query().Get("until"))
+	if raw == "" {
+		return time.Time{}, true
+	}
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_until", "until must be an RFC3339 timestamp")
+		return time.Time{}, false
+	}
+	return parsed, true
+}
+
 // listResourceMetering serves GET /api/v1/metering/resources
-// ?since=<RFC3339>&type=<resource type>. Returns per-resource rows
-// for every resource with recorded usage in the window, optionally
-// filtered by resource type.
+// ?since=<RFC3339>&until=<RFC3339>&type=<resource type>. Returns
+// per-resource rows for every resource with recorded usage in the
+// window [since, until), optionally filtered by resource type.
 func (s *Server) listResourceMetering(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePlatformAdmin(w, r) {
 		return
@@ -113,7 +130,11 @@ func (s *Server) listResourceMetering(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := s.store.SumMeteringByResource(r.Context(), since, "", strings.TrimSpace(r.URL.Query().Get("type")))
+	until, ok := parseUntilParam(w, r)
+	if !ok {
+		return
+	}
+	rows, err := s.store.SumMeteringByResource(r.Context(), since, until, "", strings.TrimSpace(r.URL.Query().Get("type")))
 	if err != nil {
 		writeStorageError(w, err)
 		return
@@ -123,7 +144,7 @@ func (s *Server) listResourceMetering(w http.ResponseWriter, r *http.Request) {
 	// management heatmap. It ignores ?type, so the client filters it by
 	// the resource ids in rows.
 	if strings.TrimSpace(r.URL.Query().Get("include")) == "agents" {
-		agents, err := s.store.SumMeteringByResourceAgent(r.Context(), since)
+		agents, err := s.store.SumMeteringByResourceAgent(r.Context(), since, until)
 		if err != nil {
 			writeStorageError(w, err)
 			return

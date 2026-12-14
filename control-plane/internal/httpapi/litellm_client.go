@@ -292,17 +292,16 @@ type GatewayModelSpec struct {
 	LitellmModel string
 	// APIBase is litellm_params.api_base (provider base_url). Empty → omitted.
 	APIBase string
-	// APIKey is litellm_params.api_key (resolved provider key). Empty →
-	// omitted (keyless providers such as local ollama).
+	// APIKey is litellm_params.api_key (resolved provider key). Empty:
+	// omitted on create (keyless providers such as local ollama), sent
+	// as "" on update so a cleared key replaces the stored one.
 	APIKey string
-	// KeyFingerprint is a short, non-reversible sha256 fingerprint of
-	// the provider API key baked into this deployment. It is stamped
-	// into the deployment's model_info (skquad_key_fp) so reconcile can
-	// detect that the provider's LIVE key has rotated out from under the
-	// deployment WITHOUT the gateway ever exposing the plaintext key
-	// (/model/info redacts api_key). Empty → field omitted. Computed by
-	// keyFingerprint; never the key itself.
-	KeyFingerprint string
+	// Fingerprint is gatewayDeploymentFingerprint of LitellmModel,
+	// APIBase and APIKey: what this deployment carries, never the key
+	// itself. It is persisted on the ai_models row so reconcile and the
+	// provider sync can see a rotation or endpoint change that has not
+	// reached the deployment (/model/info redacts api_key).
+	Fingerprint string
 	// SupportsVision (S-200) is written into the deployment's model_info
 	// so the gateway can gate image content parts per model. It mirrors
 	// ai_models.supports_vision.
@@ -315,12 +314,17 @@ type GatewayModelDeployment struct {
 	DeploymentID string
 }
 
-func (c *liteLLMGatewayClient) modelParamsBody(spec GatewayModelSpec) map[string]any {
+// modelParamsBody builds litellm_params. On update the key is always
+// sent: LiteLLM's /model/update merges litellm_params and keeps the
+// stored value for an absent field, so leaving out an empty key would
+// keep serving a key the admin cleared (S-430). An empty string
+// replaces it, and LiteLLM treats an empty key as no key.
+func (c *liteLLMGatewayClient) modelParamsBody(spec GatewayModelSpec, update bool) map[string]any {
 	params := map[string]any{"model": spec.LitellmModel}
 	if strings.TrimSpace(spec.APIBase) != "" {
 		params["api_base"] = spec.APIBase
 	}
-	if strings.TrimSpace(spec.APIKey) != "" {
+	if key := strings.TrimSpace(spec.APIKey); key != "" || update {
 		params["api_key"] = spec.APIKey
 	}
 	return params
@@ -352,7 +356,7 @@ func (c *liteLLMGatewayClient) modelInfoBody(spec GatewayModelSpec) map[string]a
 func (c *liteLLMGatewayClient) DeployModel(ctx context.Context, spec GatewayModelSpec) (string, error) {
 	body := map[string]any{
 		"model_name":     spec.ModelName,
-		"litellm_params": c.modelParamsBody(spec),
+		"litellm_params": c.modelParamsBody(spec, false),
 		"model_info":     c.modelInfoBody(spec),
 	}
 	payload, err := json.Marshal(body)
@@ -404,7 +408,7 @@ func (c *liteLLMGatewayClient) UpdateModelDeployment(ctx context.Context, deploy
 	info["id"] = deploymentID
 	body := map[string]any{
 		"model_name":     spec.ModelName,
-		"litellm_params": c.modelParamsBody(spec),
+		"litellm_params": c.modelParamsBody(spec, true),
 		"model_info":     info,
 	}
 	payload, err := json.Marshal(body)

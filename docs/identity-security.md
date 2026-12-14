@@ -267,6 +267,33 @@ Squad owner → "Create agent identity" (one-click)
   these inserts failed and were only logged, which silently dropped every
   `credentials.access`, `confirmation.standing_match` and
   `budget.chat_expired` row.
+- **In-pod tool calls (ADR-0024).** The tools an agent runs inside its own
+  pod during a task (`exec`, `process`, file tools, plugins, gateway tools)
+  are reported by the runtime to `POST /agents/me/tasks/{id}/tool-events`
+  and kept per task execution in `task_tool_events`, not in `audit_log`.
+  Each event is a **claim by the agent, never verified**: the pod holds the
+  credential and the fence, so a subverted pod can omit calls or lie in
+  fields. What the control plane checks is the shape of the sequence: two
+  minutes after an execution ends, a reaper step marks it `complete`, `gap`
+  or `not_reported`, and a gap writes one `task.tool_events_gap` row
+  (actor `system`, nil uuid, `metadata.actor_label: tool-events-check`).
+  No command text, file content or URL path is stored; tool names, paths
+  and hosts are normalised and pattern-redacted, so an odd-format secret
+  can still land there, visible to the squad owner and admins until the
+  task is deleted. Credential shapes are checked on the whole value with
+  `/`, `.`, `:` and invisible characters removed, before anything is
+  replaced, so a secret split across segments or labels is still caught
+  and redacts its whole token run (a path) or the whole value (`?` for a
+  tool name, `argv0` or host). A run of 32 or more token characters counts
+  as a secret only if it holds a digit and a letter, so long descriptive
+  names stay readable. In a path it is joined across `/` only over
+  segments that do not read as words (token fragments), so a split token
+  redacts its whole token run while `.../migrations/0014_....sql` stays;
+  a hit inside one segment replaces only that segment. The exact rule is
+  in [agent-runtime.md](agent-runtime.md#11-error-handling--health).
+  Paths carry no invisible, bidi or non-ASCII space characters, look-alike
+  letters and `%XX` escapes do not split a token, and an IPv6 host has
+  no zone.
 - The audit log is **retained** even after a squad/agent is deleted.
 - The **platform admin** can query the audit log (for compliance / forensics).
 
@@ -288,6 +315,7 @@ audit_log(
 | User RBAC | API server | Role + ownership checks |
 | Agent → provider/model | LLM gateway | Agent permission set |
 | Agent → registry tool (rest/web/mcp/git/ssh/browser) | Tool gateway | Agent grant + ceiling + confirmation gate ([ADR-0013, tool gateway](adr/0013-tool-gateway.md), ADR-0015) |
+| Agent → git push to a protected ref | Tool gateway git driver + control plane | `push_refs_confirm` (ceiling ∪ grant, across every git resource for the repo via the snapshot's `git_gated_repos`); owner approval through the confirmation flow (ADR-0025) |
 | Agent → built-in tool | Control plane + runtime | Per-agent built-in grant (ADR-0023) |
 | Agent → plugin (skill/tool) | Agent runtime | Plugin loader (permissions) |
 | User → agent (chat) | API server | Access grant |

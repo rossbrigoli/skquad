@@ -28,8 +28,18 @@ export type GitCeiling = {
   // the ceiling AND may be narrowed per grant; the tool-gateway enforces
   // it against the command section of every receive-pack.
   push_refs_allow?: string[];
+  // ADR-0025: refs whose push needs owner approval. The form does not
+  // edit it; an edit keeps the stored value and the summary shows it.
+  push_refs_confirm?: string[];
   rate_per_min?: number;
 };
+
+// gitReposAllowText renders a stored repos_allow list as the form's
+// textarea text. buildGitCeiling compares against the same text to tell
+// an untouched list from an edited one.
+export function gitReposAllowText(value: unknown): string {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string").join(", ") : "";
+}
 
 // S-356: grant-level git constraints — a NARROWING subset of the ceiling
 // (control-plane egresspolicy.ValidateGrant rejects anything wider).
@@ -145,28 +155,86 @@ export function validateGitForm(form: GitResourceForm, requireToken = true): str
   return null;
 }
 
-// buildGitResourcePayload builds the CP create/patch body for a git
-// resource. `includeAuth` is false on edit when no secret was re-entered
-// (patch then leaves the stored Secret untouched).
-export function buildGitResourcePayload(form: GitResourceForm, includeAuth: boolean): Record<string, unknown> {
-  const endpointConfig: GitEndpointConfig = { base_url: form.baseUrl.trim() };
+// GitResourceBase is the stored resource an edit starts from: only the
+// policy ceiling is read (ADR-0025 PR 0).
+export type GitResourceBase = { readonly policy_ceiling?: unknown };
 
-  const ceiling: GitCeiling = {
-    repos_allow: splitList(form.reposAllow),
+// buildGitCeiling folds the form into a ceiling. On edit it starts from
+// the stored ceiling, so every key the form does not edit (for example
+// push_refs_allow, or a key added later) survives: PATCH replaces the
+// ceiling whole. Keys the form owns always come from the form; a blank
+// (or, in the preview, invalid) rate removes rate_per_min.
+//
+// repos_allow: when the textarea still holds exactly the stored list's
+// text, the stored array is sent as is. Re-splitting it would turn a
+// stored entry that contains a comma (the CP accepts any non-empty
+// string) into several patterns and widen the ceiling on an unchanged
+// save.
+function buildGitCeiling(
+  form: GitResourceForm,
+  existing: GitResourceBase | null,
+  rate: number | undefined,
+): Record<string, unknown> {
+  const stored = existing?.policy_ceiling;
+  const base =
+    stored && typeof stored === "object" && !Array.isArray(stored) ? { ...(stored as Record<string, unknown>) } : {};
+  const storedRepos = base.repos_allow;
+  const reposUnchanged =
+    Array.isArray(storedRepos) &&
+    storedRepos.length > 0 &&
+    storedRepos.every((v) => typeof v === "string") &&
+    gitReposAllowText(storedRepos) === form.reposAllow;
+  const ceiling: Record<string, unknown> = {
+    ...base,
+    repos_allow: reposUnchanged ? [...storedRepos] : splitList(form.reposAllow),
     allow_push: form.allowPush,
   };
-  const rate = optionalInt(form.ratePerMin);
-  if (rate !== undefined) ceiling.rate_per_min = rate;
+  if (rate === undefined) delete ceiling.rate_per_min;
+  else ceiling.rate_per_min = rate;
+  return ceiling;
+}
+
+// gitCeilingPreview is the one-line summary of the ceiling a save would
+// send. Unlike buildGitResourcePayload it never throws: it runs on every
+// render, and a half-typed rate ("abc", "0") must not take the modal
+// down. An invalid rate shows as such; validateGitForm reports it on
+// submit.
+export function gitCeilingPreview(form: GitResourceForm, existing: GitResourceBase | null = null): string {
+  let rate: number | undefined;
+  let rateInvalid = false;
+  try {
+    rate = optionalInt(form.ratePerMin);
+  } catch {
+    rateInvalid = true;
+  }
+  return gitCeilingSummary(buildGitCeiling(form, existing, rate) as GitCeiling, { rateInvalid });
+}
+
+// buildGitResourcePayload builds the CP create/patch body for a git
+// resource. `includeAuth` is false on edit when no secret was re-entered
+// (patch then leaves the stored Secret untouched). `existing` is the
+// stored resource on edit and null (or omitted) on create. On edit the
+// body keeps the stored ceiling keys the form does not edit and omits
+// risk_tier and egress_class, so PATCH leaves them as stored. Create
+// sends the defaults (medium, public).
+export function buildGitResourcePayload(
+  form: GitResourceForm,
+  includeAuth: boolean,
+  existing: GitResourceBase | null = null,
+): Record<string, unknown> {
+  const endpointConfig: GitEndpointConfig = { base_url: form.baseUrl.trim() };
 
   const payload: Record<string, unknown> = {
     name: form.name.trim(),
     description: form.description.trim(),
     endpoint_config: endpointConfig,
-    policy_ceiling: ceiling,
-    risk_tier: "medium",
-    egress_class: "public",
+    policy_ceiling: buildGitCeiling(form, existing, optionalInt(form.ratePerMin)),
     ...meteringPayload({ metered: form.metered, pricePerCall: form.pricePerCall }),
   };
+  if (existing === null) {
+    payload.risk_tier = "medium";
+    payload.egress_class = "public";
+  }
   if (includeAuth) {
     const auth: Record<string, string> = {};
     for (const f of GIT_AUTH_FIELDS) {
@@ -179,12 +247,18 @@ export function buildGitResourcePayload(form: GitResourceForm, includeAuth: bool
 }
 
 // gitCeilingSummary renders a one-line human summary of a git ceiling
-// for read-only panels (mirrors restCeilingSummary).
-export function gitCeilingSummary(ceiling: GitCeiling | undefined): string {
+// for read-only panels (mirrors restCeilingSummary). `rateInvalid` is
+// set by the edit preview when the typed rate does not parse.
+export function gitCeilingSummary(ceiling: GitCeiling | undefined, opts: { rateInvalid?: boolean } = {}): string {
   const c = ceiling ?? {};
   const bits: string[] = [];
   bits.push(`repos: ${(c.repos_allow ?? []).join(", ") || "none (default-deny)"}`);
   bits.push(c.allow_push ? "push: allowed" : "push: read-only");
-  bits.push(c.rate_per_min ? `≤ ${c.rate_per_min}/min` : "no rate limit");
+  const pushRefs = Array.isArray(c.push_refs_allow) ? c.push_refs_allow : [];
+  if (pushRefs.length > 0) bits.push(`push refs: ${pushRefs.join(", ")}`);
+  const confirmRefs = Array.isArray(c.push_refs_confirm) ? c.push_refs_confirm : [];
+  if (confirmRefs.length > 0) bits.push(`approval for: ${confirmRefs.join(", ")}`);
+  if (opts.rateInvalid) bits.push("rate: invalid");
+  else bits.push(c.rate_per_min ? `≤ ${c.rate_per_min}/min` : "no rate limit");
   return bits.join(" · ");
 }

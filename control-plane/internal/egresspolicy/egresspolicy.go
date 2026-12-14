@@ -32,7 +32,8 @@
 //	               per_tool:{name:{requires_confirmation:bool}},
 //	               rate_per_min:int, max_args_bytes:int}
 //	git   config:  {base_url:str}
-//	git   ceiling: {repos_allow:[glob], allow_push:bool, rate_per_min:int}
+//	git   ceiling: {repos_allow:[glob], allow_push:bool, push_refs_allow:[glob],
+//	               push_refs_confirm:[ref glob], rate_per_min:int}
 //
 // endpoint_config NEVER carries secret material: credentials live in the
 // resource's auth_ref (K8s Secret) and are resolved only at call time by

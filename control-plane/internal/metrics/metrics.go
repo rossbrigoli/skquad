@@ -153,8 +153,30 @@ var OutboxStaleUpsertsConverted = prometheus.NewCounterVec(prometheus.CounterOpt
 	Help: "Kubernetes outbox upserts applied as deletes because the squad/agent row was gone, by aggregate (squad|agent).",
 }, []string{"aggregate"})
 
+// ADR-0024: in-pod tool-call audit.
+var (
+	// ToolEventsIngested counts tool events stored by the ingest route
+	// (duplicates, invalid and capped events are not counted).
+	ToolEventsIngested = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "tool_events_ingested_total",
+		Help: "In-pod tool events stored by POST /agents/me/tasks/{id}/tool-events (ADR-0024).",
+	})
+	// ToolEventsChecks counts gap-check verdicts. A rising gap rate means
+	// runtimes crash or lose events; not_reported means older runtimes,
+	// chat-path executions or the kill switch.
+	ToolEventsChecks = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "tool_events_checks_total",
+		Help: "Tool-event gap checks of ended task executions, by status (complete|gap|not_reported) (ADR-0024).",
+	}, []string{"status"})
+)
+
+// ToolEventsCheckStatusValues is the finite status vocabulary.
+var ToolEventsCheckStatusValues = []string{"complete", "gap", "not_reported"}
+
 func init() {
 	Registry.MustRegister(
+		ToolEventsIngested,
+		ToolEventsChecks,
 		OutboxStaleUpsertsConverted,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
@@ -175,5 +197,8 @@ func init() {
 	}
 	for _, result := range InternalTokenReviewResults {
 		InternalTokenReviews.WithLabelValues(result).Add(0)
+	}
+	for _, status := range ToolEventsCheckStatusValues {
+		ToolEventsChecks.WithLabelValues(status).Add(0)
 	}
 }

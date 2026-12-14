@@ -40,16 +40,26 @@ export function resourceMeteringPath(resourceId: string, since?: string): string
 }
 
 // listResourceMeteringPath builds the platform list endpoint path with
-// optional since/type filters.
-export function listResourceMeteringPath(since?: string, type?: string, includeAgents = false): string {
+// optional since/type filters and (S-426) an exclusive `until` end.
+export function listResourceMeteringPath(since?: string, type?: string, includeAgents = false, until?: string): string {
   const params = new URLSearchParams();
   if (since) params.set("since", since);
+  if (until) params.set("until", until);
   if (type) params.set("type", type);
   // S-400: the per-agent split behind the Cost management heatmap.
   if (includeAgents) params.set("include", "agents");
   const qs = params.toString();
   const suffix = qs === "" ? "" : "?" + qs;
   return `/metering/resources${suffix}`;
+}
+
+// meteringWindowForRange (S-426): the [since, until) instants that cover
+// the inclusive UTC days from..to (YYYY-MM-DD), for the Cost management
+// date range.
+export function meteringWindowForRange(from: string, to: string): { since: string; until: string } {
+  const [y, m, d] = to.split("-").map(Number);
+  const next = new Date(Date.UTC(y, m - 1, d + 1));
+  return { since: `${from}T00:00:00Z`, until: next.toISOString().replace(".000Z", "Z") };
 }
 
 function num(value: unknown, fallback = 0): number {

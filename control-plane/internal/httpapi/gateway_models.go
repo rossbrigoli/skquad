@@ -28,12 +28,11 @@ package httpapi
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/config"
@@ -100,26 +99,32 @@ func newGatewayReloader(cfg *config.Config) (*kube.GatewayReloader, error) {
 	return kube.NewGatewayReloader(cfg)
 }
 
-// keyFingerprint returns a short, non-reversible fingerprint of a
-// provider API key (sha256, first 16 hex chars). It is stamped onto
-// the gateway deployment's model_info (skquad_key_fp) so reconcile can
-// tell whether the provider's live key has rotated since the
-// deployment was last written, without ever storing or comparing the
-// key itself. Empty key → empty fingerprint (keyless providers).
-func keyFingerprint(apiKey string) string {
-	trimmed := strings.TrimSpace(apiKey)
-	if trimmed == "" {
-		return ""
+// normalizeProviderAPIBase fixes the classic base-URL mismatch that
+// 404s every call: admins naturally register Anthropic with an
+// OpenAI-style base ending in /v1, but LiteLLM builds Anthropic URLs as
+// {api_base}/v1/messages — a trailing /v1 doubles to /v1/v1/messages
+// and Anthropic answers not_found_error (Jean Claude incident,
+// 2026-12-14). Anthropic bases are normalized to the bare origin; other
+// kinds keep their path (OpenAI-compatible servers live under /v1).
+// Unparseable URLs pass through untouched (validation is elsewhere).
+func normalizeProviderAPIBase(prefix, base string) string {
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	if prefix != "anthropic" || base == "" {
+		return base
 	}
-	sum := sha256.Sum256([]byte(trimmed))
-	return hex.EncodeToString(sum[:])[:16]
+	u, err := url.Parse(base)
+	if err != nil {
+		return base
+	}
+	u.Path = strings.TrimSuffix(u.Path, "/v1")
+	return strings.TrimRight(u.String(), "/")
 }
 
 // buildGatewayModelSpec resolves the provider's kind, base_url and live
 // API key into the litellm registration shape. The key is resolved
 // through the S-155 Secret store and never logged. supportsVision (S-200)
-// is carried into the deployment model_info, alongside the key
-// fingerprint used for drift detection.
+// is carried into the deployment model_info. The deployment fingerprint
+// (key, model and base URL; S-430) is what drift detection compares.
 func (s *Server) buildGatewayModelSpec(ctx context.Context, provider *domain.AIProvider, modelName string, supportsVision bool) (GatewayModelSpec, error) {
 	prefix, ok := litellmModelPrefix(provider.Kind)
 	if !ok {
@@ -129,12 +134,14 @@ func (s *Server) buildGatewayModelSpec(ctx context.Context, provider *domain.AIP
 	if err != nil {
 		return GatewayModelSpec{}, fmt.Errorf("resolve provider %s key: %w", provider.ID, err)
 	}
+	litellmModel := prefix + "/" + modelName
+	apiBase := normalizeProviderAPIBase(prefix, provider.BaseURL)
 	return GatewayModelSpec{
 		ModelName:      modelName,
-		LitellmModel:   prefix + "/" + modelName,
-		APIBase:        strings.TrimSpace(provider.BaseURL),
+		LitellmModel:   litellmModel,
+		APIBase:        apiBase,
 		APIKey:         apiKey,
-		KeyFingerprint: keyFingerprint(apiKey),
+		Fingerprint:    gatewayDeploymentFingerprint(litellmModel, apiBase, apiKey),
 		SupportsVision: supportsVision,
 	}, nil
 }
@@ -168,7 +175,7 @@ func (s *Server) provisionGatewayModel(ctx context.Context, provider *domain.AIP
 	if err != nil {
 		return "", "", err
 	}
-	return id, spec.KeyFingerprint, nil
+	return id, spec.Fingerprint, nil
 }
 
 // updateGatewayModelDeployment converges the gateway deployment when a
@@ -192,10 +199,10 @@ func (s *Server) updateGatewayModelDeployment(ctx context.Context, oldModelName 
 	}
 	if !found {
 		_, err = s.gwModels.DeployModel(ctx, spec)
-		return spec.KeyFingerprint, err
+		return spec.Fingerprint, err
 	}
 	if oldModelName == newModelName {
-		return spec.KeyFingerprint, s.gwModels.UpdateModelDeployment(ctx, depID, spec)
+		return spec.Fingerprint, s.gwModels.UpdateModelDeployment(ctx, depID, spec)
 	}
 	newID, err := s.gwModels.DeployModel(ctx, spec)
 	if err != nil {
@@ -209,7 +216,7 @@ func (s *Server) updateGatewayModelDeployment(ctx context.Context, oldModelName 
 		}
 		return "", fmt.Errorf("delete old deployment %s for renamed model: %w", depID, err)
 	}
-	return spec.KeyFingerprint, nil
+	return spec.Fingerprint, nil
 }
 
 // compensateGatewayDelete best-effort removes a gateway deployment
@@ -324,12 +331,13 @@ func (s *Server) reconcileGatewayModels(w http.ResponseWriter, r *http.Request) 
 }
 
 // reconcileRegisteredGatewayModel handles one ACTIVE model that
-// already has a gateway deployment: the S-303 key-drift check rebuilds
-// the spec from the provider's CURRENT key and compares its
-// fingerprint against the one last persisted on the registry row. A
-// mismatch — or a never-stamped row — means the gateway deployment is
-// serving a stale credential the Test button (provider-direct) cannot
-// see: re-key it in place and re-stamp. Appends the outcome to the
+// already has a gateway deployment: the drift check (S-303, widened to
+// key, model and base URL by S-430) rebuilds the spec from the
+// provider's CURRENT values and compares its fingerprint against the
+// one last persisted on the registry row. A mismatch, or a never-stamped
+// row, means the gateway deployment serves a stale credential or
+// endpoint the Test button (provider-direct) cannot see: rewrite it in
+// place and re-stamp. Appends the outcome to the
 // report; never aborts the pass.
 func (s *Server) reconcileRegisteredGatewayModel(r *http.Request, model *domain.AIModel, dep GatewayModelDeployment, report *gatewayModelReconcileReport) {
 	spec, err := s.buildGatewayModelSpec(r.Context(), s.providerForAIModel(r, model), model.ModelName, model.SupportsVision)
@@ -337,7 +345,7 @@ func (s *Server) reconcileRegisteredGatewayModel(r *http.Request, model *domain.
 		report.Failed = append(report.Failed, gatewayModelFailure{Model: model.ModelName, Error: err.Error()})
 		return
 	}
-	if model.GatewayKeyFingerprint == spec.KeyFingerprint {
+	if model.GatewayKeyFingerprint == spec.Fingerprint {
 		report.AlreadyPresent = append(report.AlreadyPresent, model.ModelName)
 		return
 	}
@@ -345,7 +353,7 @@ func (s *Server) reconcileRegisteredGatewayModel(r *http.Request, model *domain.
 		report.Failed = append(report.Failed, gatewayModelFailure{Model: model.ModelName, Error: err.Error()})
 		return
 	}
-	if err := s.store.SetAIModelGatewayKeyFingerprint(r.Context(), model.ID, spec.KeyFingerprint); err != nil {
+	if err := s.store.SetAIModelGatewayKeyFingerprint(r.Context(), model.ID, spec.Fingerprint); err != nil {
 		report.Failed = append(report.Failed, gatewayModelFailure{Model: model.ModelName, Error: "rekeyed but fingerprint persist failed: " + err.Error()})
 		return
 	}

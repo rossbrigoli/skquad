@@ -8,6 +8,7 @@ import {
   filterModelOptions,
   formFromAIModel,
   formatCascadeReport,
+  formatProviderGatewaySync,
   formatInUseMessage,
   formatMetadataResult,
   formatRate,
@@ -79,6 +80,8 @@ describe("buildAIModelPayload", () => {
       context_window: 200000,
       supports_tools: true,
       supports_vision: false,
+      thinking_levels: [],
+      default_thinking_level: "",
       pricing: {
         input_per_1m: 2.5,
         cached_input_per_1m: 0.25,
@@ -91,7 +94,7 @@ describe("buildAIModelPayload", () => {
     expect(payload.pricing).not.toHaveProperty("long_context_threshold_tokens");
     // decodeJSON DisallowUnknownFields — no stray keys anywhere.
     expect(Object.keys(payload).sort((a, b) => a.localeCompare(b))).toEqual(
-      ["context_window", "display_name", "long_context_threshold_tokens", "model_name", "pricing", "provider_id", "supports_tools", "supports_vision"],
+      ["context_window", "default_thinking_level", "display_name", "long_context_threshold_tokens", "model_name", "pricing", "provider_id", "supports_tools", "supports_vision", "thinking_levels"],
     );
     expect(Object.keys(payload.pricing as object).sort((a, b) => a.localeCompare(b))).toEqual(
       [...PRICING_RATE_KEYS].sort((a, b) => a.localeCompare(b)),
@@ -142,6 +145,8 @@ describe("buildAIModelPayload", () => {
       context_window: 200000,
       supports_tools: true,
       supports_vision: true,
+      thinking_levels: [],
+      default_thinking_level: "",
       pricing: { input_per_1m: 2.5, cached_input_per_1m: 0.25, cache_write_per_1m: 3, output_per_1m: 15 },
       long_context_threshold_tokens: 272000,
     });
@@ -482,5 +487,48 @@ describe("applyProviderMetadata (S-208)", () => {
     expect(r.filled).toHaveLength(0);
     expect(r.unavailable).toContain("Context window");
     expect(formatMetadataResult(r)).toMatch(/Not available from provider/);
+  });
+});
+
+describe("formatProviderGatewaySync (S-430)", () => {
+  it("is empty when the save did not touch the gateway", () => {
+    expect(formatProviderGatewaySync({ id: "p1" })).toBe("");
+    expect(formatProviderGatewaySync(null)).toBe("");
+    expect(formatProviderGatewaySync({ gateway_models: { updated: [], unchanged: ["a"], missing: [], failed: [] } })).toBe("");
+  });
+
+  it("confirms rewritten models", () => {
+    const msg = formatProviderGatewaySync({ gateway_models: { updated: ["a", "b"], unchanged: [], missing: [], failed: [] } });
+    expect(msg).toBe("Provider saved. 2 model(s) now use the new provider settings.");
+  });
+
+  it("warns about failed and missing models by name", () => {
+    const msg = formatProviderGatewaySync({
+      gateway_models: { updated: ["a"], missing: ["c"], failed: [{ model: "b", error: "boom" }] },
+    });
+    expect(msg).toContain("1 model(s) now use");
+    expect(msg).toContain("WARNING: the gateway update did not complete for 1 model(s) (b)");
+    expect(msg).toContain("not set up in the gateway (c)");
+    expect(msg).toContain("Reconcile gateway models");
+    expect(msg).not.toContain("boom");
+  });
+
+  it("warns once when the sync could not run", () => {
+    const msg = formatProviderGatewaySync({
+      gateway_models: { updated: [], failed: [], error: "could not list gateway model deployments: 500" },
+    });
+    expect(msg).toContain("the gateway could not be updated");
+    expect(msg).toContain("Reconcile gateway models");
+    expect(msg).not.toContain("500");
+  });
+
+  it("names ambiguous models without promising a reconcile fix", () => {
+    const msg = formatProviderGatewaySync({ gateway_models: { ambiguous: [{ model: "gpt-x", error: "2 deployments" }] } });
+    expect(msg).toContain("another provider has an active model with the same name (gpt-x)");
+    expect(msg).not.toContain("Reconcile");
+  });
+
+  it("ignores entries without a model name", () => {
+    expect(formatProviderGatewaySync({ gateway_models: { failed: [{ model: "", error: "x" }, null] } })).toBe("");
   });
 });

@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
 import { AuthGate } from "../../components/AuthGate";
 import { AppShell } from "../../components/AppShell";
+import { SettingsTabs, settingsTabFromQuery, type SettingsTab } from "../../components/SettingsTabs";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { EmptyState } from "../../components/EmptyState";
 import { Modal, ModalForm } from "../../components/Modal";
@@ -23,6 +23,7 @@ import {
   emptyAIModelForm,
   formFromAIModel,
   formatCascadeReport,
+  formatProviderGatewaySync,
   formatInUseMessage,
   formatMetadataResult,
   applyProviderMetadata,
@@ -59,9 +60,8 @@ import {
   type TestResult,
 } from "../../lib/providerTest";
 import { OrganizationPromptTab } from "../../components/PromptSettingsTab";
-import { DeadLettersPanel } from "../../components/DeadLettersPanel";
-import { GrantRequestsPanel } from "../../components/GrantRequestsPanel";
-import { StandingGrantsPanel } from "../../components/StandingGrantsPanel";
+import { DiagnosticsPanel } from "../../components/DiagnosticsPanel";
+import { PermissionsPanel } from "../../components/PermissionsPanel";
 import { PlatformSettingsTab } from "../../components/PlatformSettingsTab";
 import { NotificationPreferencesPanel } from "../../components/NotificationPreferencesPanel";
 import { DeleteResourceButton } from "../../components/DeleteResourceButton";
@@ -74,8 +74,10 @@ import {
   providerColors,
   type AIModelWithUsage,
 } from "../../lib/modelLandscape";
+import { asThinkingLevel, thinkingLevelLabel, type ThinkingLevel } from "../../lib/thinking";
 import { useProviderHealth } from "../../lib/useProviderHealth";
 import type { PromptTemplate } from "../../lib/promptTemplates";
+import { Select } from "../../components/Select";
 
 
 // S-180: shared one-line status shown next to the pre-save Test buttons.
@@ -100,6 +102,15 @@ function TestStatus({ state, result }: { readonly state: TestState; readonly res
 // admins never get the standalone providers tab (it is merged into
 // "ai-models"), non-admins never get the admin-only tabs. Extracted from
 // SettingsPage for cognitive complexity (S-126 / S3776).
+const ADMIN_ONLY_TABS: ReadonlySet<Tab> = new Set<Tab>([
+  "ai-models",
+  "users",
+  "organization",
+  "templates",
+  "diagnostics",
+  "platform",
+]);
+
 function resolveSettingsTab(tab: Tab, isAdmin: boolean): Tab {
   if (isAdmin) {
     return tab === "providers" ? "ai-models" : tab;
@@ -108,17 +119,7 @@ function resolveSettingsTab(tab: Tab, isAdmin: boolean): Tab {
   // (mirrors requirePlatformAdmin on PUT /settings/prompt).
   // S-204: the standalone built-in-tools tab is gone — built-in tools
   // are managed on the unified Resources > Tools panel.
-  return tab === "ai-models" || tab === "access" || tab === "prompt" || tab === "templates" || tab === "dead-letters" || tab === "platform" ? "providers" : tab;
-}
-
-// TabButton: one settings tab button (S-126 / S3358: keeps the ternary
-// class logic out of the JSX tree).
-function TabButton({ active, label, onClick }: { readonly active: boolean; readonly label: string; readonly onClick: () => void }) {
-  return (
-    <button type="button" className={active ? "active" : ""} onClick={onClick}>
-      {label}
-    </button>
-  );
+  return ADMIN_ONLY_TABS.has(tab) ? "providers" : tab;
 }
 
 function errorMessage(err: unknown, fallback: string): string {
@@ -133,10 +134,9 @@ function duplicateModelMessage(err: unknown): string {
 // S-103: DeleteResourceButton moved to components/DeleteResourceButton.tsx
 // (shared with the S-204 tool configuration page).
 
-// S-117: "appearance" and "session" tabs removed — theme switching lives
-// in the top-right ThemeToggle and session details/sign-out in the
-// bottom-left UserMenu popover, both available on every page.
-type Tab = "providers" | "ai-models" | "access" | "prompt" | "templates" | "dead-letters" | "platform" | "notifications" | "grant-requests" | "standing-grants";
+// S-416: the tab list and bar live in components/SettingsTabs (shared with
+// /settings/resources).
+type Tab = SettingsTab;
 
 // S-204 follow-up: Resources is no longer an in-page tab — it lives on
 // real routes (/settings/resources + /settings/resources/<type>) so
@@ -144,8 +144,18 @@ type Tab = "providers" | "ai-models" | "access" | "prompt" | "templates" | "dead
 
 export default function SettingsPage() {
   const { user } = useAuth();
-  const router = useRouter();
   const [tab, setTab] = useState<Tab>("providers");
+  // S-416: /settings?tab=<id> opens that tab (the Resources page links
+  // back this way); switching tabs keeps the address in step.
+  useEffect(() => {
+    const fromQuery = settingsTabFromQuery(window.location.search);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (fromQuery) setTab(fromQuery);
+  }, []);
+  const selectTab = (next: Tab) => {
+    setTab(next);
+    window.history.replaceState(window.history.state, "", `/settings?tab=${next}`);
+  };
   const isAdmin = isPlatformAdmin(user?.role);
   // WP6 (S-111): AI Models + Access are admin-only surfaces. The tab
   // buttons are not rendered for non-admins at all (not just disabled),
@@ -160,7 +170,7 @@ export default function SettingsPage() {
     <AuthGate>
       <AppShell>
         <h1 className="page-title">Settings</h1>
-        <SettingsTabs activeTab={activeTab} isAdmin={isAdmin} onSelect={setTab} onOpenResources={() => router.push("/settings/resources")} />
+        <SettingsTabs activeTab={activeTab} isAdmin={isAdmin} onSelect={selectTab} />
 
         {!isAdmin ? (
           <div className="notice" style={{ marginBottom: "var(--space-4)" }}>
@@ -419,10 +429,11 @@ function ModelHierarchyTab() {
             setCreatingProvider(false);
             setEditingProvider(null);
           }}
-          onSaved={() => {
+          onSaved={(note) => {
             setCreatingProvider(false);
             setEditingProvider(null);
             providers.refresh();
+            if (note) setReport(note);
           }}
         />
       )}
@@ -605,6 +616,37 @@ function AIModelModal({
     setValues((v) => ({ ...v, [key]: value }));
   }
 
+  // 0082: draft text for the thinking-levels list editor ("add" input).
+  const [newThinkingLevel, setNewThinkingLevel] = useState("");
+
+  function addThinkingLevel() {
+    const level = asThinkingLevel(newThinkingLevel);
+    if (!level) return;
+    setValues((v) =>
+      v.thinking_levels.includes(level)
+        ? v
+        : {
+            ...v,
+            thinking_levels: [...v.thinking_levels, level].slice(0, 8),
+            // First entry added becomes the default unless one is set.
+            default_thinking_level: v.default_thinking_level || level,
+          },
+    );
+    setNewThinkingLevel("");
+  }
+
+  function removeThinkingLevel(level: ThinkingLevel) {
+    setValues((v) => {
+      const next = v.thinking_levels.filter((l) => l !== level);
+      return {
+        ...v,
+        thinking_levels: next,
+        default_thinking_level:
+          v.default_thinking_level === level ? (next[0] ?? "") : v.default_thinking_level,
+      };
+    });
+  }
+
   function setRate(key: (typeof PRICING_RATE_KEYS)[number], raw: string) {
     setValues((v) => ({ ...v, pricing: { ...v.pricing, [key]: raw } }));
   }
@@ -709,23 +751,16 @@ function AIModelModal({
         <div className="field-row">
           <label className="field">
             <span>Provider (credential holder)</span>
-            <select
+            <Select
               value={values.provider_id}
-              onChange={(e) => {
-                setField("provider_id", e.target.value);
+              placeholder="Select provider…"
+              onChange={(v) => {
+                setField("provider_id", v);
                 setField("model_name", "");
                 resetTest();
               }}
-            >
-              <option value="" disabled>
-                Select provider…
-              </option>
-              {providers.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+              options={providers.map((p) => ({ value: p.id, label: p.name }))}
+            />
           </label>
           <div className="field">
             <span>Model name</span>
@@ -790,6 +825,64 @@ function AIModelModal({
           />
           <span>Supports vision (image input)</span>
         </label>
+        {/* S-438/0082: thinking capability is declared here because
+            providers expose no capability API, and the accepted values
+            differ per model (GPT-6.1 Sol: low/medium/high/xhigh/max).
+            The admin defines the list; the radio marks the model's
+            default. Empty list = no thinking knob: reasoning_effort is
+            never sent to this model (Albert incident guard). */}
+        <fieldset className="field field-checkbox">
+          <legend>Thinking levels (reasoning effort)</legend>
+          {values.thinking_levels.length > 0 ? (
+            <ul style={{ listStyle: "none", margin: "4px 0", padding: 0 }}>
+              {values.thinking_levels.map((level) => (
+                <li key={level} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                  <input
+                    type="radio"
+                    name="model-default-thinking-level"
+                    aria-label={`Default thinking level ${level}`}
+                    checked={values.default_thinking_level === level}
+                    onChange={() => setField("default_thinking_level", level)}
+                  />
+                  <span style={{ flex: 1 }}>{thinkingLevelLabel(level)}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${level} thinking level`}
+                    onClick={() => removeThinkingLevel(level)}
+                  >
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <span className="field-hint">
+              No thinking levels — reasoning_effort is never sent to this model.
+            </span>
+          )}
+          <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
+            <input
+              type="text"
+              value={newThinkingLevel}
+              placeholder="e.g. xhigh"
+              aria-label="New thinking level"
+              onChange={(e) => setNewThinkingLevel(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addThinkingLevel();
+                }
+              }}
+            />
+            <button type="button" onClick={addThinkingLevel} disabled={!asThinkingLevel(newThinkingLevel)}>
+              Add
+            </button>
+          </div>
+          <span className="field-hint">
+            List the effort values this model accepts (lowercase tokens, max 8). The radio
+            marks the model&apos;s default thinking level.
+          </span>
+        </fieldset>
         <div className="field-row">
           {PRICING_RATE_KEYS.map((key) => (
             <label key={key} className="field">
@@ -831,7 +924,7 @@ function AIModelModal({
 // Role changes are app-managed (PATCH /users/{id}/role): the last
 // platform admin cannot be demoted (409 last_admin) and every change is
 // audited server-side.
-function AccessTab() {
+function UsersTab() {
   const { user: me } = useAuth();
   const users = useApi<AdminUser[]>("/users", 60000);
   const [selected, setSelected] = useState<AdminUser | null>(null);
@@ -840,7 +933,7 @@ function AccessTab() {
   return (
     <section>
       <div className="section-head">
-        <h2>Users &amp; access</h2>
+        <h2>Users</h2>
       </div>
       {users.error ? (
         <div className="notice error">
@@ -1083,7 +1176,8 @@ function ProviderModal({
 }: {
   readonly provider: AIProvider | null;
   readonly onClose: () => void;
-  readonly onSaved: () => void;
+  // note: the gateway outcome of an edit (S-430), shown after the save.
+  readonly onSaved: (note?: string) => void;
 }) {
   const { token } = useAuth();
   const [name, setName] = useState(provider?.name ?? "");
@@ -1163,11 +1257,12 @@ function ProviderModal({
               body.api_key = apiKey.trim();
             }
             if (provider) {
-              await apiPatch(`/registry/ai-providers/${provider.id}`, token, body);
+              const saved = await apiPatch<unknown>(`/registry/ai-providers/${provider.id}`, token, body);
+              onSaved(formatProviderGatewaySync(saved));
             } else {
               await apiPost("/registry/ai-providers", token, body);
+              onSaved();
             }
-            onSaved();
           } catch (err) {
             setError(err instanceof Error ? err.message : "save failed");
             setBusy(false);
@@ -1182,13 +1277,7 @@ function ProviderModal({
           <label className="field">
             <span>Kind</span>
             {/* S-132: dropdown of known API kinds instead of free text. */}
-            <select value={kind} onChange={(e) => setKind(e.target.value)}>
-              {kindOptionsFor(provider?.kind).map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
+            <Select value={kind} onChange={setKind} options={kindOptionsFor(provider?.kind)} />
           </label>
         </div>
         <label className="field">
@@ -1236,76 +1325,24 @@ function ProviderModal({
   );
 }
 
-// S-189/S3776: tab bar and content dispatch extracted from
-// SettingsPage; render output identical to the previous inline JSX.
-function SettingsTabs({
-  activeTab,
-  isAdmin,
-  onSelect,
-  onOpenResources,
-}: {
-  readonly activeTab: Tab;
-  readonly isAdmin: boolean;
-  readonly onSelect: (tab: Tab) => void;
-  readonly onOpenResources: () => void;
-}) {
-  return (
-    <div className="tabs">
-      {isAdmin ? (
-        <TabButton active={activeTab === "ai-models"} label="AI Models" onClick={() => onSelect("ai-models")} />
-      ) : (
-        <TabButton active={activeTab === "providers"} label="AI providers" onClick={() => onSelect("providers")} />
-      )}
-      {/* S-204 follow-up: navigates to the real Resources index. */}
-      <TabButton active={false} label="Resources" onClick={onOpenResources} />
-      {isAdmin ? <TabButton active={activeTab === "access"} label="Access" onClick={() => onSelect("access")} /> : null}
-      {isAdmin ? <TabButton active={activeTab === "prompt"} label="Prompt" onClick={() => onSelect("prompt")} /> : null}
-      {isAdmin ? (
-        <TabButton active={activeTab === "templates"} label="Prompt Templates" onClick={() => onSelect("templates")} />
-      ) : null}
-      {isAdmin ? (
-        <TabButton active={activeTab === "dead-letters"} label="Dead letters" onClick={() => onSelect("dead-letters")} />
-      ) : null}
-      {isAdmin ? <TabButton active={activeTab === "platform"} label="Platform" onClick={() => onSelect("platform")} /> : null}
-      {/* TG-8 slice D: approval-workflow surfaces. Owners decide on their own
-          resources and standing grants, so every signed-in human sees these
-          tabs (the server scopes each list to the caller). */}
-      <TabButton
-        active={activeTab === "grant-requests"}
-        label="Grant Requests"
-        onClick={() => onSelect("grant-requests")}
-      />
-      <TabButton
-        active={activeTab === "standing-grants"}
-        label="Standing Grants"
-        onClick={() => onSelect("standing-grants")}
-      />
-      {/* S-199: notification mute preferences are per-user, so every
-          signed-in human sees this tab (not admin-only). */}
-      <TabButton active={activeTab === "notifications"} label="Notifications" onClick={() => onSelect("notifications")} />
-    </div>
-  );
-}
-
+// S-189/S3776: content dispatch extracted from SettingsPage.
 function renderTabContent(activeTab: Tab, isAdmin: boolean) {
   if (isAdmin) {
     switch (activeTab) {
       case "ai-models":
         return <ModelHierarchyTab />;
-      case "access":
-        return <AccessTab />;
-      case "prompt":
+      case "users":
+        return <UsersTab />;
+      case "organization":
         return <OrganizationPromptTab />;
       case "templates":
         return <PromptTemplatesTab />;
-      case "dead-letters":
-        return <DeadLettersPanel />;
+      case "diagnostics":
+        return <DiagnosticsPanel />;
       case "platform":
         return <PlatformSettingsTab />;
-      case "grant-requests":
-        return <GrantRequestsPanel isAdmin={isAdmin} />;
-      case "standing-grants":
-        return <StandingGrantsPanel />;
+      case "permissions":
+        return <PermissionsPanel isAdmin />;
       case "notifications":
         return <NotificationPreferencesPanel />;
       default:
@@ -1319,11 +1356,8 @@ function renderTabContent(activeTab: Tab, isAdmin: boolean) {
     return <NotificationPreferencesPanel />;
   }
   // TG-8 slice D: owner-facing approval surfaces (server scopes by caller).
-  if (activeTab === "grant-requests") {
-    return <GrantRequestsPanel isAdmin={false} />;
-  }
-  if (activeTab === "standing-grants") {
-    return <StandingGrantsPanel />;
+  if (activeTab === "permissions") {
+    return <PermissionsPanel isAdmin={false} />;
   }
   return null;
 }

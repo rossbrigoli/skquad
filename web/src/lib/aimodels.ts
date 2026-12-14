@@ -7,6 +7,7 @@
 // environment, matching this repo's "logic layer" test philosophy.
 
 import { ApiError, type AIProvider } from "./api";
+import { asThinkingLevel, modelThinkingLevels, type ThinkingLevel } from "./thinking";
 
 // --- Types mirroring control-plane JSON (domain.AIModel, model_cascade.go) ---
 
@@ -36,6 +37,12 @@ export type AIModel = {
   context_window: number;
   supports_tools: boolean;
   supports_vision: boolean;
+  // S-438: reasoning_effort values this model accepts; absent/empty =
+  // the model has no thinking knob (never send reasoning_effort to it).
+  // Values are model-defined tokens (0082): GPT-6.1 Sol adds xhigh/max.
+  thinking_levels?: string[] | null;
+  // 0082: which thinking_levels entry is this model's default effort.
+  default_thinking_level?: string | null;
   pricing: Partial<AIModelPricing> | null;
   long_context_threshold_tokens: number;
   status: string;
@@ -109,6 +116,11 @@ export type AIModelFormValues = {
   context_window: string;
   supports_tools: boolean;
   supports_vision: boolean;
+  // S-438/0082: the admin-defined ordered list of effort tokens this
+  // model accepts (empty = no thinking knob); default_thinking_level is
+  // which entry the UI pre-selects for agents without an explicit level.
+  thinking_levels: ThinkingLevel[];
+  default_thinking_level: string;
   pricing: Record<PricingRateKey, string>;
   long_context_threshold_tokens: string;
 };
@@ -130,6 +142,9 @@ export function emptyAIModelForm(): AIModelFormValues {
     context_window: "",
     supports_tools: true,
     supports_vision: false,
+    // Safe default: no thinking knob until the admin declares it (S-438).
+    thinking_levels: [],
+    default_thinking_level: "",
     pricing: emptyPricingForm(),
     long_context_threshold_tokens: "",
   };
@@ -148,11 +163,25 @@ export function formFromAIModel(m: AIModel): AIModelFormValues {
     context_window: m.context_window ? String(m.context_window) : "",
     supports_tools: !!m.supports_tools,
     supports_vision: !!m.supports_vision,
+    thinking_levels: modelThinkingLevels(m),
+    default_thinking_level: typeof m.default_thinking_level === "string" ? m.default_thinking_level : "",
     pricing,
     long_context_threshold_tokens: m.long_context_threshold_tokens
       ? String(m.long_context_threshold_tokens)
       : "",
   };
+}
+
+// normalizeThinkingLevelsForm cleans the registration form's level list:
+// trimmed, lowercased, invalid tokens dropped, duplicates removed (order
+// preserved). The API re-validates; this only keeps junk out of the wire.
+export function normalizeThinkingLevelsForm(levels: ThinkingLevel[]): ThinkingLevel[] {
+  const out: ThinkingLevel[] = [];
+  for (const entry of levels ?? []) {
+    const v = asThinkingLevel(entry);
+    if (v && !out.includes(v)) out.push(v);
+  }
+  return out.slice(0, 8);
 }
 
 function parseRate(key: PricingRateKey, raw: string): number {
@@ -214,6 +243,8 @@ export function buildAIModelPayload(v: AIModelFormValues): Record<string, unknow
     context_window: contextWindow,
     supports_tools: !!v.supports_tools,
     supports_vision: !!v.supports_vision,
+    thinking_levels: normalizeThinkingLevelsForm(v.thinking_levels),
+    default_thinking_level: normalizeThinkingLevelsForm([v.default_thinking_level ?? ""])[0] ?? "",
     pricing,
   };
   const displayName = (v.display_name ?? "").trim();
@@ -265,6 +296,8 @@ export type AIModelRow = {
   contextWindow: string;
   tools: string;
   vision: string;
+  // S-438: "thinking: low/medium/high" or "no thinking".
+  thinking: string;
   rates: { key: PricingRateKey; label: string; value: string }[];
   longContextThreshold: string;
   status: string;
@@ -311,6 +344,9 @@ export function modelRowFields(m: AIModel, providerName?: string): AIModelRow {
       m.context_window > 0 ? `${m.context_window.toLocaleString("en-US")} tokens` : "unknown",
     tools: m.supports_tools ? "tools ✓" : "no tools",
     vision: m.supports_vision ? "vision ✓" : "no vision",
+    thinking: (m.thinking_levels?.length ?? 0) > 0
+      ? `thinking: ${m.thinking_levels!.join("/")}${m.default_thinking_level ? ` (default ${m.default_thinking_level})` : ""}`
+      : "no thinking",
     rates: PRICING_RATE_KEYS.map((key) => ({
       key,
       label: PRICING_RATE_LABELS[key],
@@ -354,6 +390,59 @@ export function formatCascadeReport(report: CascadeReport): string {
       ? ` — WARNING: ${failures} key convergence failure(s); retry or run the gateway key reconcile.`
       : ` — ${keys} virtual key(s) converged.`;
   return `${op}: ${agents} agent(s) and ${users} user(s) affected${tail}`;
+}
+
+// S-430: a provider PATCH that changed the key, base URL or kind also
+// rewrites the provider's gateway deployments and reports the outcome in
+// gateway_models. formatProviderGatewaySync turns it into the note shown
+// after the save; "" when the save did not touch the gateway or nothing
+// needed saying.
+export type ProviderGatewaySync = {
+  updated?: string[];
+  unchanged?: string[];
+  missing?: string[];
+  failed?: { model: string; error: string }[];
+  ambiguous?: { model: string; error: string }[];
+  error?: string;
+};
+
+const RECONCILE_HINT = 'run "Reconcile gateway models" under Platform';
+
+function modelNames(list: unknown): string[] {
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((v) => (typeof v === "string" ? v : (v as { model?: unknown } | null)?.model))
+    .filter((v): v is string => typeof v === "string" && v !== "");
+}
+
+export function formatProviderGatewaySync(body: unknown): string {
+  const sync = (body as { gateway_models?: ProviderGatewaySync } | null)?.gateway_models;
+  if (!sync || typeof sync !== "object") return "";
+  if (typeof sync.error === "string" && sync.error !== "") {
+    return `Provider saved. WARNING: the gateway could not be updated, so its models may still use the old settings; ${RECONCILE_HINT}.`;
+  }
+  const updated = modelNames(sync.updated);
+  const failed = modelNames(sync.failed);
+  const missing = modelNames(sync.missing);
+  const ambiguous = modelNames(sync.ambiguous);
+  const parts: string[] = [];
+  if (updated.length > 0) {
+    parts.push(`${updated.length} model(s) now use the new provider settings.`);
+  }
+  if (failed.length > 0) {
+    parts.push(
+      `WARNING: the gateway update did not complete for ${failed.length} model(s) (${failed.join(", ")}); ${RECONCILE_HINT}.`,
+    );
+  }
+  if (missing.length > 0) {
+    parts.push(`${missing.length} model(s) are not set up in the gateway (${missing.join(", ")}); ${RECONCILE_HINT}.`);
+  }
+  if (ambiguous.length > 0) {
+    parts.push(
+      `WARNING: ${ambiguous.length} model(s) were not changed because another provider has an active model with the same name (${ambiguous.join(", ")}).`,
+    );
+  }
+  return parts.length > 0 ? `Provider saved. ${parts.join(" ")}` : "";
 }
 
 // --- S-125: provider model dropdown helpers -------------------------

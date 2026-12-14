@@ -74,6 +74,8 @@ type Store interface {
 	UploadStore
 	BudgetStore
 	DriftStore
+	ToolEventStore
+	PlatformHealthStore
 }
 
 // DriftStore persists artifact drift-check reports (TG-11 §6.7,
@@ -222,6 +224,9 @@ type KubernetesOutboxStore interface {
 	// (created = wake requested, updated = CR written) used for wake
 	// latency attribution. ErrNotFound when none exists.
 	LatestAppliedAgentUpsert(ctx context.Context, agentID string) (*domain.KubernetesOutboxEvent, error)
+	// PruneKubernetesOutbox deletes up to limit applied upserts older than
+	// cutoff that the code no longer reads (S-432); returns rows deleted.
+	PruneKubernetesOutbox(ctx context.Context, cutoff time.Time, limit int) (int, error)
 }
 
 // UserStore persists human users.
@@ -264,7 +269,13 @@ type AgentStore interface {
 	UpdateAgent(ctx context.Context, a *domain.Agent) (*domain.Agent, error)
 	DeleteAgent(ctx context.Context, id string) error
 	ListAgents(ctx context.Context, squadID string) ([]*domain.Agent, error)
+	// SetAgentStatus sets the status. It enqueues an upsert_agent when the
+	// status changes, and otherwise at most once per
+	// AgentStatusReassertInterval (S-432).
 	SetAgentStatus(ctx context.Context, id string, status domain.AgentStatus) error
+	// RemirrorAgent always enqueues an upsert_agent for the agent's
+	// current state (S-432: the budget block/resume fan-out).
+	RemirrorAgent(ctx context.Context, id string) error
 
 	CreateAgentIdentity(ctx context.Context, i *domain.AgentIdentity) (*domain.AgentIdentity, error)
 	GetAgentIdentity(ctx context.Context, agentID string) (*domain.AgentIdentity, error)
@@ -652,12 +663,40 @@ type GrantRequestUpdate struct {
 	DeniedReason      string
 }
 
+// ConfirmationDedup is what CreateOrReusePendingConfirmation did. The
+// caller sends the owner's inbox message for ConfirmationCreated and
+// ConfirmationReclaimed, and for nothing else.
+type ConfirmationDedup int
+
+const (
+	// ConfirmationCreated: a new pending row was inserted.
+	ConfirmationCreated ConfirmationDedup = iota + 1
+	// ConfirmationReused: a fresh pending row for the call was returned.
+	ConfirmationReused
+	// ConfirmationReclaimed: as Reused, and the row's inbox message never
+	// went out; this caller holds the claim to send it.
+	ConfirmationReclaimed
+)
+
 // ConfirmationStore persists the TG-8 slice C confirmation gates and
 // standing grants (docs/tg8-grant-approvals-spec.md §C). Same
 // guarded-transition contract as GrantRequestStore: expectedFrom
 // mismatch ⇒ ErrConflict, nothing written (race-safe double-decision).
 type ConfirmationStore interface {
 	CreatePendingConfirmation(ctx context.Context, c *domain.PendingConfirmation) (*domain.PendingConfirmation, error)
+	// CreateOrReusePendingConfirmation is the deduplicating create behind
+	// /confirmation/check (ADR-0025 D4.2), atomic per call key
+	// (resource, agent, tool, args_hash). Pending rows for the key
+	// created before freshSince are moved to expired first. Then, when a
+	// pending row for the key with the same requested_by remains, the
+	// newest one is returned (ConfirmationReused); otherwise c is
+	// inserted as a new pending row, display included
+	// (ConfirmationCreated). A reused row with no inbox message whose
+	// updated_at is before renotifyBefore is claimed in the same atomic
+	// step: updated_at is set to now and ConfirmationReclaimed returned,
+	// so of any number of concurrent checks exactly one re-sends a lost
+	// owner message, and none while the first send may still be running.
+	CreateOrReusePendingConfirmation(ctx context.Context, c *domain.PendingConfirmation, freshSince, renotifyBefore time.Time) (*domain.PendingConfirmation, ConfirmationDedup, error)
 	GetPendingConfirmation(ctx context.Context, id string) (*domain.PendingConfirmation, error)
 	// ListPendingConfirmations filters by any combination of state,
 	// requesting owner, and resource. Empty filter fields mean "no
@@ -746,10 +785,12 @@ type MeteringStore interface {
 	// explicit billed zero, not missing data. Like SumMeteringDaily
 	// this is a read-time rollup over the retained raw events
 	// (S-203 retention alignment: no separate rollup table).
-	SumMeteringByResource(ctx context.Context, since time.Time, resourceID, resourceType string) ([]domain.ResourceMeteringRow, error)
+	// The window is [since, until); a zero bound is open (S-426 added
+	// until for the Cost management date range).
+	SumMeteringByResource(ctx context.Context, since, until time.Time, resourceID, resourceType string) ([]domain.ResourceMeteringRow, error)
 	// SumMeteringByResourceAgent splits the same per-resource usage by
 	// calling agent (S-400). Ordered by calls, most first.
-	SumMeteringByResourceAgent(ctx context.Context, since time.Time) ([]domain.ResourceAgentUsage, error)
+	SumMeteringByResourceAgent(ctx context.Context, since, until time.Time) ([]domain.ResourceAgentUsage, error)
 }
 
 // WakeLatencyStore persists wake-path latency events (S-87). Record is
