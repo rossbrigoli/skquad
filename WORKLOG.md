@@ -3205,3 +3205,14 @@ D
 - **Commands:** `go vet ./...`; `go test ./... -race -count=1 -coverpkg=./...` ×3 green; coverage 76.0% → 83.0% (gate 74%). Negative checks: the delay test fails when tunnels are refused during the delay, and the one-way stream test fails when per-direction idleness is restored.
 - **Result:** Adversarial review (2 lenses + verifiers) confirmed 2 defects in the first draft, both fixed with regression tests: CONNECTs refused during the shutdown delay, and idle half-close cutting one-way streams after 120 s. Sherlock's extra ask (smuggled origin-form requests never proxied) is covered by a test.
 - **Next:** PR-2 operator shared-proxy mode, PR-3 chart + CI shape check + drill + ADR-0027. After the proxy image is pinned, a small chart PR switches the proxy probes to httpGet `/healthz`/`/readyz` with a 2–3 s `preStop.sleep`.
+
+## 2026-12-14 19:50 ACDT — S-376 PR-2: operator shared browser-proxy mode (Claude Code)
+
+- **Objective:** S-376 PR-2. Per-agent browser pods can use the shared browser-proxy Deployment instead of a sidecar. Inert until the chart sets the new env (PR-3, behind `browserService.proxy.enabled`).
+- **Files changed:** `operator/internal/controller/browser.go`, `browser_config.go`, new `browser_shared_proxy_test.go`, `operator/cmd/manager/main.go` (logs the proxy mode), `docs/browser-per-agent.md` §3.2.
+  - New env `SKQUAD_BROWSER_SHARED_PROXY_URL` (`http://host:port`; https, credentials, path, query and loopback are rejected, and an invalid value disables per-agent create like any other bad config).
+  - Set: the pod has only the `browser-service` container, `BROWSER_PROXY` is the URL, and the pod template (never the immutable selector; a cloned map) carries `skquad.io/browser-egress=proxy`, which the chart's NetworkPolicy keys on. The proxy image and port are then not required.
+  - Unset: pods are byte-identical to today.
+- **Commands:** `go vet ./...`; `go test ./... -coverpkg=./...` green, coverage 82.45% (gate 78%).
+- **Result:** Tests cover the one-container pod, the label on the template only, the selector unchanged across an in-place sidecar → shared → sidecar move, no map aliasing, URL validation, and fail-closed env parsing. The adversarial review (2 lenses + verifiers) confirmed that a trailing `/` passed validation, but Chromium drops such a proxy rule (`ERR_NO_SUPPORTED_PROXIES`). Fixed: the URL is canonicalised to `http://host:port` and the host must be a DNS name; `0.0.0.0`, `[::]`, `127.1`, `localhost.`, `*.localhost`, zones, IP literals, empty query or fragment are refused, and errors never echo the input. Docs now say that an invalid URL removes existing browsers (fail closed) and that Online does not cover the shared proxy. 24 bad URL forms tested.
+- **Next:** PR-3 chart, then rollout: Groot flips the flag, Sherlock pins the operator, and per-agent browsers are recreated once with proxy-only egress.
