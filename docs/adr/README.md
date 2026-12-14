@@ -38,6 +38,7 @@ added.
 | [0021](0021-cp-internal-workload-identity.md) | Internal Control-Plane API Uses Workload Identity, Not Network Topology | Accepted, implemented (N-a #453, N-b #454, N+1 #457) |
 | [0022](0022-per-agent-browser-pods.md) | Per-Agent Browser Pods | Accepted, implemented behind `browserService.perAgent.enabled` (default `false`) |
 | [0023](0023-per-agent-builtin-tool-grants.md) | Per-Agent Built-in Tool Grants | Accepted, phase 1 implemented (#446, #449, #448); phase 2 open |
+| [0024](0024-in-pod-tool-call-audit.md) | In-Pod Tool Calls Reach the Audit Trail (Task Executions) | Accepted, implemented: CP + chart #492, runtime #499; web badge open (S-417) |
 | [0025](0025-git-push-approval-gate.md) | Owner Approval Gate for Git Pushes to Protected Refs | Accepted, implemented: gateway #491, control plane #495, web ceiling keys #490; web field and drill open (S-420) |
 | [0026](0026-platform-health-surface.md) | Platform Health Surface on the Dashboard | Accepted, implemented (S-431) |
 | [0027](0027-shared-browser-proxy.md) | One Shared Browser Egress Proxy | Accepted (S-376); flag and sidecar path removed (S-433) |
