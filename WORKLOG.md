@@ -3181,7 +3181,7 @@ D
   - `web/lib/dashboardHealth.ts`: `status`/`scope` typed `string` with doc comments (S6571 x3); `copyWord` extracted (S3358); `nearLimit` assertion dropped (S4325).
 - **Commands:** `go vet` + `go test` (storage/kube/httpapi) pass; `tsc --noEmit` clean; `eslint` clean on the three files; full `vitest run` passes; `check_internal_names.sh` ok.
 
-## 2026-12-14 20:40 ACDT — S-376 PR-1: browser-proxy hardened to run as a shared Deployment (Claude Code)
+## 2026-12-14 19:46 ACDT — S-376 PR-1: browser-proxy hardened to run as a shared Deployment (Claude Code)
 
 - **Objective:** S-376 (Ross's decision 2026-12-14): replace the per-pod browser-proxy sidecar with one shared browser-proxy Deployment (HPA 2–6) that every browser pod must use. PR-1 makes the proxy image fit for that; the chart (PR-3) and operator (PR-2) follow. Sherlock approved the design (label-split skew bridge, PriorityClass-scoped quota).
 - **Files changed:** `browser-proxy/internal/proxy/proxy.go`, new `server.go`, `server_test.go`, `proxy_test.go` (gofmt only), `cmd/browser-proxy/main.go`, `browser-proxy/README.md`.
