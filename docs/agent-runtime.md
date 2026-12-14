@@ -384,6 +384,86 @@ lifecycle hooks land in later registry/runtime slices.
   pickup).
 - **Audit** — significant actions (task start/complete, memory writes, messages)
   are reported to the control plane for the audit log.
+- **Tool-call events (ADR-0024)** — the control plane accepts the task
+  path's tool calls at `POST /api/v1/agents/me/tasks/{id}/tool-events`
+  (`v: 1`, `open` at seq 0, one `call` per call, a `start` before each
+  `exec`/`process` call, `close` carrying `last_seq`). Every 200 answers
+  `stored`, `duplicates`, `invalid`, `capped` and `exec_mode`
+  (`fail_closed` or `fail_open`). A `start` above seq 20,000 is only
+  counted in `capped`, so under `fail_closed` every `exec`/`process` call
+  past the cap is refused (the verdict shows `seq_cap`). The runtime side (recorder, flusher,
+  fail-closed `exec`/`process`) ships separately (ADR-0024 PR 2); until
+  then executions read `not_reported`. Chat turns are out of scope.
+
+  Redaction of `tool`, `argv0`, `path` and `url_host` is done by the
+  **control plane on ingest, which is authoritative**; nothing reaches
+  the table without it. The runtime only applies its existing credential
+  patterns before sending and does not reimplement the rules below:
+
+  - *Separators* are `/`, `.`, `:` and invisible characters. A path first
+    has control, format (Cf), line/paragraph separator, variation
+    selector and other default-ignorable characters (such as U+034F and
+    the Hangul fillers), U+2800 and every space but U+0020 replaced by
+    U+FFFD; that U+FFFD is a separator. In a path the joined checks also
+    read across any other non-ASCII character outside the CJK scripts (a
+    look-alike letter such as Cyrillic `е`) and a `%XX` escape of a token
+    character or separator (`%2F`, `%2B`, `%2E`; not `%20`). The stored
+    path keeps them.
+  - *Credential shapes* are the redactor's `sk-`, `Bearer`, `kb_`/`squ_`/
+    `gh[pousr]_`/`xox[baprs]_`, `github_pat_` and `AKIA` patterns. They
+    are checked on the value as is, on the value with every character
+    outside `[A-Za-z0-9+/=_-]` removed (names and hosts), and from every
+    start not preceded by a word character with the separators skipped;
+    that split form needs 20 characters after the prefix (`AKIA`: 16 upper
+    case or digits) so `kb_articles/intro` is not a token. In a path this
+    check runs first, on each token run (a maximal run of
+    `[A-Za-z0-9+/=_.:-]`, separators and escapes), before anything is
+    replaced. `Bearer` may be followed by any white space.
+  - *Long run*: 32 or more characters of `[A-Za-z0-9+/=_-]` count as a
+    secret only if they hold at least one ASCII digit and one ASCII
+    letter. For a name or host it is checked on the value and on the
+    value with the separators removed (a host without its `:port`). For a
+    path it is checked on each piece between separators, on each
+    `/`-segment with its separators removed (a last `.`-piece of 1-4
+    letters, the extension, left out), and across `/` on chains of
+    segments that may be pieces of a token. A segment is such a
+    *fragment* if it has a credential prefix or a piece (between
+    non-alphanumeric characters) that does not read as a word. A word is
+    up to 3 characters; capitals, lower case or camel case (each hump with
+    a vowel) followed by up to 5 digits (`MessageList2`, `es2015`); or
+    letter runs with a vowel split by at most two runs of up to 5 digits,
+    with a letter outside a-f (`area120tables`, `v1alpha1`). A chain is
+    consecutive fragments, with at most one short segment (up to 3
+    characters, or 8 hex digits) between two of them and one of up to 3
+    characters at either end. The segment after a credential prefix
+    always joins, and a fragment equal to the one before it starts a new
+    chain (a Go package and its file). A hit must cross a `/`.
+  - *Result*: any hit gives `?` for `tool`, `argv0` and `url_host`. In a
+    path, a credential or a long run across `/` replaces its whole token
+    run by `[REDACTED]`. A long run seen only inside one `/`-segment
+    replaces that segment and keeps the extension
+    (`tests/__pycache__/[REDACTED].pyc`). A piece that is a long run on
+    its own is replaced in place (`build/[REDACTED].log`). In a path,
+    `Bearer`, white space and a token run whose first 12 characters
+    (separators removed) are `[A-Za-z0-9_-]` become one `[REDACTED]`.
+  - Kept: `mcp:playwright:browser_navigate_back`,
+    `skquad-api-server.skquad.svc.cluster.local`,
+    `web/src/components/Chat/MessageList2.tsx`,
+    `migrations/0014_drop_legacy_llm_provider.sql`. Redacted:
+    `src/ghp_abcdefghij/klmnopqrstuvwxyz0123.txt` and
+    `3f2a9c18b07d44e0a1c2/d3e4f5a6b7c8d9e0f1a2` (whole),
+    `3f2a9c18b07d.44e0a1c2d3e4f5a6b7c8d9e0f1a2.attacker.example` (`?`).
+  - Accepted, both ways. A value with a 32+ run holding a digit and a
+    letter is redacted even when it is a name:
+    `mcp__context7__resolve-library-id` and
+    `postgres-0.postgres-headless.skquad.svc.cluster.local` give `?`, a
+    UUID segment or `0024_consult_timeout_dead_letter.sql` is replaced,
+    and `kb_` plus 10 letters is a credential shape (`kb_searcharticles`).
+    A secret is kept when no single run, segment or chain reaches 32
+    characters with a digit and a letter. That covers a token split by
+    `/` into pieces that read as words (lower-case letters only, for
+    example), a token split by a visible space, and anything shorter
+    than 32 characters.
 
 ---
 
