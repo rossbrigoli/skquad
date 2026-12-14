@@ -372,20 +372,16 @@ func TestBuiltinGrantsMigrationContent(t *testing.T) {
 	if !slices.Equal(names, domain.AllGrantableBuiltinTools()) {
 		t.Fatalf("0076 backfill list = %v, want domain.AllGrantableBuiltinTools() = %v", names, domain.AllGrantableBuiltinTools())
 	}
-	// The skew-shim trigger's list must equal the Go new-agent defaults.
-	block := regexp.MustCompile(`(?s)unnest\(ARRAY\[(.*?)\]::text\[\]\)`).FindStringSubmatch(sql)
-	if block == nil {
-		t.Fatal("0076 defaults trigger list not found")
-	}
-	var defaults []string
-	for _, v := range regexp.MustCompile(`'([a-z_.]+)'`).FindAllStringSubmatch(block[1], -1) {
-		defaults = append(defaults, v[1])
-	}
-	if !slices.Equal(defaults, domain.DefaultNewAgentBuiltinGrants()) {
-		t.Fatalf("0076 defaults trigger list = %v, want domain.DefaultNewAgentBuiltinGrants() = %v", defaults, domain.DefaultNewAgentBuiltinGrants())
-	}
-	if slices.Contains(defaults, domain.BuiltinToolWebFetch) {
-		t.Fatal("the defaults trigger derives no system-web, so its list must not hold web_fetch")
+	// The 0076 skew-shim trigger is retired by 0086 (S-392), so its list
+	// no longer has to follow the Go new-agent defaults.
+	retire := migrationSQL(t, "0086_drop_builtin_grant_defaults_trigger.sql")
+	for _, want := range []string{
+		"DROP TRIGGER IF EXISTS agents_builtin_grant_defaults ON agents;",
+		"DROP FUNCTION IF EXISTS skquad_agents_builtin_grant_defaults();",
+	} {
+		if !strings.Contains(retire, want) {
+			t.Fatalf("0086 missing %q", want)
+		}
 	}
 	for _, want := range []string{
 		"CREATE TABLE IF NOT EXISTS agent_system_web_parked",
@@ -472,19 +468,29 @@ func TestPostgresBuiltinGrantsMigrationBackfill(t *testing.T) {
 		t.Fatal("a new agent must not get system-web with web_fetch platform-enabled")
 	}
 
-	// Skew shim: an agent inserted the way a pre-0076 image does (no grant
-	// rows written by Go) still gets the new-agent defaults.
-	var oldImageAgent string
+	// S-392: 0086 retired the 0076 skew-shim trigger and its function, so
+	// an agent row inserted without Go (the way a pre-0076 image did) gets
+	// no grants: CreateAgent is the only place defaults are decided.
+	for _, q := range []string{
+		`SELECT count(*) FROM pg_trigger WHERE tgname = 'agents_builtin_grant_defaults'`,
+		`SELECT count(*) FROM pg_proc WHERE proname = 'skquad_agents_builtin_grant_defaults'`,
+	} {
+		var n int
+		if err := store.pool.QueryRow(ctx, q).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Fatalf("0086 must drop the skew shim: %s = %d", q, n)
+		}
+	}
+	var rawAgent string
 	if err := store.pool.QueryRow(ctx, `
 		INSERT INTO agents (squad_id, name, status) VALUES ($1, $2, 'idle') RETURNING id::text
-	`, fx.squad.ID, "old-image-"+fx.agent.ID[:8]).Scan(&oldImageAgent); err != nil {
+	`, fx.squad.ID, "raw-insert-"+fx.agent.ID[:8]).Scan(&rawAgent); err != nil {
 		t.Fatal(err)
 	}
-	if got := canonicalGrantsOf(t, store, oldImageAgent); !slices.Equal(got, domain.DefaultNewAgentBuiltinGrants()) {
-		t.Fatalf("old-image agent grants = %v, want the defaults", got)
-	}
-	if holdsSystemWeb(t, store, oldImageAgent) {
-		t.Fatal("the defaults trigger grants no system-web")
+	if got := canonicalGrantsOf(t, store, rawAgent); len(got) != 0 {
+		t.Fatalf("an agent inserted without CreateAgent got grants %v; the trigger must be gone", got)
 	}
 
 	// Backfill cases, re-running 0076 against agents stripped back to

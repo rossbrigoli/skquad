@@ -75,6 +75,7 @@ describe("gitFormFromResource", () => {
     expect(form.reposAllow).toBe("acme/*, ross/app");
     expect(form.allowPush).toBe(true);
     expect(form.ratePerMin).toBe("30");
+    expect(form.pushRefsConfirm).toBe("");
     expect(form.secrets).toEqual({});
   });
 
@@ -394,5 +395,99 @@ describe("GitResourceModal edit flow", () => {
     expect(screen.queryByLabelText("Access token (PAT / installation token)")).toBeNull();
     expect(env.apiPatch).not.toHaveBeenCalled();
     expect(env.apiPost).not.toHaveBeenCalled();
+  });
+});
+
+// ADR-0025 PR 3 (S-420): refs that need the owner's approval to push.
+describe("GitResourceModal approval refs", () => {
+  const confirmRow = {
+    ...gitRow,
+    policy_ceiling: { ...gitRow.policy_ceiling, push_refs_confirm: ["refs/heads/main", "refs/tags/**"] },
+  };
+
+  it("registers with the preset and warns on patterns that cover the agents' task branches", async () => {
+    const user = userEvent.setup();
+    render(<GitResourcePanel isAdmin />);
+    await user.click(screen.getByRole("button", { name: "+ Register git resource" }));
+    await user.type(screen.getByLabelText("Name"), "gh-main");
+    await user.type(screen.getByLabelText("Base URL"), "https://github.com");
+    await user.type(screen.getByLabelText("Access token (PAT / installation token)"), "ghp_fake-git-preset-DO-NOT-USE");
+    await user.type(screen.getByLabelText(/Allowed repos/), "acme/*");
+
+    await user.click(screen.getByRole("button", { name: "Add main, master, release and tag refs" }));
+    const field = screen.getByLabelText("Refs that need owner approval") as HTMLTextAreaElement;
+    expect(field.value).toBe("refs/heads/main, refs/heads/master, refs/heads/release/**, refs/tags/**");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await user.type(field, ", refs/heads/**");
+    expect(screen.getByRole("alert").textContent).toContain("refs/heads/skquad/**");
+    await user.clear(field);
+    await user.type(field, "refs/heads/main");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Register" }));
+    await waitFor(() => expect(env.apiPost).toHaveBeenCalledTimes(1));
+    const [, , body] = env.apiPost.mock.calls[0] as [string, string, Record<string, unknown>];
+    expect(body.policy_ceiling).toEqual({ repos_allow: ["acme/*"], allow_push: false, push_refs_confirm: ["refs/heads/main"] });
+  });
+
+  it("refuses a bare branch name before the save", async () => {
+    const user = userEvent.setup();
+    render(<GitResourcePanel isAdmin />);
+    await user.click(screen.getByRole("button", { name: "+ Register git resource" }));
+    await user.type(screen.getByLabelText("Name"), "gh-main");
+    await user.type(screen.getByLabelText("Base URL"), "https://github.com");
+    await user.type(screen.getByLabelText("Access token (PAT / installation token)"), "ghp_fake-git-bare-DO-NOT-USE");
+    await user.type(screen.getByLabelText(/Allowed repos/), "acme/*");
+    await user.type(screen.getByLabelText("Refs that need owner approval"), "main");
+    await user.click(screen.getByRole("button", { name: "Register" }));
+
+    expect(await screen.findByText(/must be a full ref, for example refs\/heads\/main/)).toBeInTheDocument();
+    expect(env.apiPost).not.toHaveBeenCalled();
+  });
+
+  it("prefills the stored patterns and saves an edit of them", async () => {
+    env.items = [confirmRow];
+    env.apiGet = vi.fn(async () => confirmRow);
+    const user = userEvent.setup();
+    render(<GitResourcePanel isAdmin />);
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const field = screen.getByLabelText("Refs that need owner approval") as HTMLTextAreaElement;
+    expect(field.value).toBe("refs/heads/main, refs/tags/**");
+
+    await user.clear(field);
+    await user.type(field, "refs/heads/release/**");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(env.apiPatch).toHaveBeenCalledTimes(1));
+    const [, , body] = env.apiPatch.mock.calls[0] as [string, string, Record<string, unknown>];
+    expect((body.policy_ceiling as Record<string, unknown>).push_refs_confirm).toEqual(["refs/heads/release/**"]);
+  });
+
+  it("clearing the field removes the key", async () => {
+    env.items = [confirmRow];
+    env.apiGet = vi.fn(async () => confirmRow);
+    const user = userEvent.setup();
+    render(<GitResourcePanel isAdmin />);
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.clear(screen.getByLabelText("Refs that need owner approval"));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(env.apiPatch).toHaveBeenCalledTimes(1));
+    const [, , body] = env.apiPatch.mock.calls[0] as [string, string, Record<string, unknown>];
+    expect(body.policy_ceiling).not.toHaveProperty("push_refs_confirm");
+  });
+
+  it("an untouched field keeps patterns changed elsewhere while the modal was open", async () => {
+    env.items = [confirmRow];
+    env.apiGet = vi.fn(async () => ({
+      ...confirmRow,
+      policy_ceiling: { ...confirmRow.policy_ceiling, push_refs_confirm: ["refs/heads/prod"] },
+    }));
+    const user = userEvent.setup();
+    render(<GitResourcePanel isAdmin />);
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(env.apiPatch).toHaveBeenCalledTimes(1));
+    const [, , body] = env.apiPatch.mock.calls[0] as [string, string, Record<string, unknown>];
+    expect((body.policy_ceiling as Record<string, unknown>).push_refs_confirm).toEqual(["refs/heads/prod"]);
   });
 });

@@ -138,3 +138,29 @@ updates:
     directory: /tool-gateway
     schedule:
       interval: weekly
+  # S-440: the operator was on alpine:3.22 with nothing to flag it.
+  - package-ecosystem: docker
+    directory: /operator
+    schedule:
+      interval: weekly
+  # Both stages must stay on the same Python: the runtime stage copies the
+  # ansible venv built in the first one. Dependabot bumps both FROM lines
+  # together. 3.15 is a pre-release, and Dependabot offered it before (#340).
+  - package-ecosystem: docker
+    directory: /terminal-service
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: python
+        versions: ["3.15", "3.15-slim-bookworm"]
+  # Not listed, on purpose (S-440):
+  # - browser-service, embedder and agent-runtime/flavors/full take their base
+  #   image from a build ARG (FROM ${BASE_IMAGE}), which Dependabot cannot read.
+  #   The same goes for every golang:${GO_VERSION} build stage: Go is bumped by
+  #   hand in .go-version, and CI's go-version-sync check fails if any
+  #   Dockerfile, go.mod or workflow disagrees with it.
+  # - k8s-mcp and browser-proxy run on gcr.io/distroless/static-debian12:nonroot
+  #   and web on node:22-alpine. Those tags have no version for Dependabot to
+  #   move within; every image build pulls their latest patch release. The Node
+  #   major moves with CI's setup-node version, on purpose.
+  # Container image scanning (S-441) is what catches stale packages in all of them.

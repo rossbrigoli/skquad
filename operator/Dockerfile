@@ -10,7 +10,10 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/skquad-operator ./cmd/manager
 
 FROM alpine:3.22
-RUN apk add --no-cache ca-certificates \
+# S-441: take the Alpine security fixes published since the base image was
+# built (busybox, openssl, zlib); the image scan reports them otherwise.
+RUN apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates \
     && adduser -D -H -u 65532 skquad
 COPY --from=build /out/skquad-operator /usr/local/bin/skquad-operator
 USER 65532:65532

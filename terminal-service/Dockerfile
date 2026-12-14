@@ -42,6 +42,11 @@ RUN python -m venv --copies /opt/ansible-venv \
 # securityContext (chart): read-only rootfs + nonroot. The service
 # binary itself remains a static Go build.
 FROM python:3.12-slim-bookworm
+# S-441: take the Debian security fixes published since the base image was
+# built (libc, util-linux, pam, zlib); the image scan reports them otherwise.
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/skquad-terminal-service /usr/local/bin/skquad-terminal-service
 COPY --from=ansible /opt/ansible-venv /opt/ansible-venv
 COPY --from=ansible /opt/ansible/collections /opt/ansible/collections

@@ -176,6 +176,37 @@ else
   say "self-test: a duplicated SKQUAD_AUTH_MODE is seen twice" FAIL; FAILS=$((FAILS+1))
 fi
 
+# --- S-405: the web's session-cookie keys ----------------------------------
+# SKQUAD_SESSION_KEYS comes from web.session.secretName (default: the OIDC
+# Secret when web.oidc.enabled), always optional so a missing key never
+# blocks the pod (the web then issues no session cookies: fail closed).
+render_web() { # render_web <out> [helm args...]: web Deployment only
+  local out="$1"; shift
+  helm template skquad "$CHART" --namespace "$NS" "${BASE[@]}" --set apiServer.authMode=oidc "$@" \
+    --show-only templates/web-deployment.yaml > "$out" \
+    || { echo "helm template (web) $* failed" >&2; exit 2; }
+}
+session_ref() { # session_ref <file>: "name/key/optional" of SKQUAD_SESSION_KEYS
+  awk '
+    $1 == "-" && $2 == "name:" { inref = ($3 == "SKQUAD_SESSION_KEYS"); next }
+    inref && $1 == "name:" { n = $2 }
+    inref && $1 == "key:" { k = $2 }
+    inref && $1 == "optional:" { o = $2; print n "/" k "/" o; inref = 0 }
+  ' "$1" | tr -d '"'
+}
+expect_session_ref() { # expect_session_ref <label> <file> <want>
+  local got; got="$(session_ref "$2" | paste -sd, -)"
+  if [[ "$got" == "$3" ]]; then say "$1" PASS; else say "$1" "FAIL (got '$got', want '$3')"; FAILS=$((FAILS+1)); fi
+}
+render_web "$TMP/web-oidc.yaml" --set web.oidc.enabled=true
+expect_session_ref "web oidc: session keys from the OIDC Secret, optional" "$TMP/web-oidc.yaml" "skquad-web-oidc/session-keys/true"
+render_web "$TMP/web-own.yaml" --set web.oidc.enabled=true --set web.session.secretName=sess --set web.session.keysKey=keys
+expect_session_ref "web: web.session.secretName/keysKey override" "$TMP/web-own.yaml" "sess/keys/true"
+render_web "$TMP/web-bg.yaml" --set web.session.secretName=sess
+expect_session_ref "web without oidc: keys from web.session.secretName" "$TMP/web-bg.yaml" "sess/session-keys/true"
+render_web "$TMP/web-none.yaml"
+expect_session_ref "web without oidc or a session Secret: no keys env" "$TMP/web-none.yaml" ""
+
 if (( FAILS > 0 )); then
   echo "check_auth_mode_template: $FAILS assertion(s) FAILED" >&2
   exit 1

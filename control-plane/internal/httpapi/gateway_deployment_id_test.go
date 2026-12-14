@@ -443,7 +443,10 @@ func TestUpdateAIModelRefusesAnAmbiguousDeployment(t *testing.T) {
 	forgetDeploymentID(t, store, m.ID)
 	addStrayDeployment(gw, "s437-pamb-a", "dep-left-behind", nil)
 
-	require.Equal(t, http.StatusBadGateway, doAuthRaw(t, handler, authAdmin, http.MethodPatch, pathAIModelItem+m.ID, map[string]any{"model_name": "s437-pamb-b"}).Code)
+	rec := doAuthRaw(t, handler, authAdmin, http.MethodPatch, pathAIModelItem+m.ID, map[string]any{"model_name": "s437-pamb-b"})
+	require.Equal(t, http.StatusConflict, rec.Code, "a conflict with gateway state, not a gateway failure")
+	require.Contains(t, rec.Body.String(), "gateway_deployment_ambiguous")
+	require.Contains(t, rec.Body.String(), "run the model reconcile")
 
 	require.Empty(t, deletedDeployments(gw))
 	require.Equal(t, "s437-pamb-a", getModel(t, store, m.ID).ModelName, "the registry keeps the old name")

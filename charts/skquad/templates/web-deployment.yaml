@@ -73,6 +73,17 @@ spec:
             - name: SKQUAD_OIDC_SCOPES
               value: {{ .Values.web.oidc.scopes | quote }}
             {{- end }}
+            {{- $sessionSecret := .Values.web.session.secretName | default (ternary .Values.web.oidc.secretName "" .Values.web.oidc.enabled) }}
+            {{- if $sessionSecret }}
+            # S-405: keys that seal the session cookie. Optional so the pod
+            # starts without them; the web then issues no session cookies.
+            - name: SKQUAD_SESSION_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $sessionSecret | quote }}
+                  key: {{ .Values.web.session.keysKey | quote }}
+                  optional: true
+            {{- end }}
           resources:
             {{- toYaml .Values.web.resources | nindent 12 }}
 {{- end }}

@@ -55,12 +55,22 @@ see [deploy verification](deploy-verification.md) and `scripts/deploycheck.sh`
 | Helm chart | `helm lint`, the fence canary, per-agent browser and auth mode chart-shape checks (`scripts/check_*_template.sh`), default (`authMode=oidc`) and acknowledged dev-auth renders, provider-configured gateway and IngressRoute renders (all with a dummy `toolGateway.internalToken` and an explicit `apiServer.authMode`), and a check that the render fails without that token. The auth mode check (S-361) proves the render fails without `apiServer.authMode` and for `dev` without `apiServer.devAuth.acknowledgeInsecure` |
 | Web | deterministic `npm ci`, tests with coverage, and `next build` |
 | Security — SonarQube | SonarQube analysis of every component (Go, Python, TypeScript, chart) with Go coverage from each Go job, and a Critical/High severity gate that **fails the job** (self-hosted runner; skipped for Dependabot) |
-| Security — SCA | `govulncheck` (control-plane, operator, shared, tool-gateway, browser-proxy, terminal-service), `pip-audit` (agent-runtime, llm-gateway) and `npm audit` (web, high and above) on the self-hosted runner |
+| Security — SCA | `govulncheck` (control-plane, operator, shared, tool-gateway, browser-proxy, terminal-service, k8s-mcp), `pip-audit` (agent-runtime, llm-gateway) and `npm audit` (web and browser-service, high and above, dev dependencies included) on the self-hosted runner. The only ignores are the four orjson advisories on llm-gateway, which have no fixed release; each ignore in `ci.yml` carries its reason and the date it was last checked |
 | Security — SAST (gosec) | `gosec -severity high` on every production Go module (control-plane, operator, tool-gateway, terminal-service, browser-proxy, shared, k8s-mcp) on the self-hosted runner; triaged false positives carry an inline `#nosec <rule> -- <reason>` |
 
 Every Go module and the browser service has its own test job (S-363). Before
 S-363, `terminal-service`, `browser-proxy` and `browser-service` were only
 covered by vulnerability scanning.
+
+Dependabot (`.github/dependabot.yml`) opens weekly update PRs for GitHub
+Actions, every Go module, both npm projects, both Python projects, and the base
+images of agent-runtime, llm-gateway, control-plane, tool-gateway, operator and
+terminal-service. It cannot read a base image set by a build `ARG`
+(browser-service, embedder, the agent-runtime `full` flavor, and every
+`golang:${GO_VERSION}` build stage). Images on a tag without a version to move
+(distroless `nonroot`, `node:22-alpine`) pick up their latest patch release on
+every image build. The comments in `dependabot.yml` list these cases and the
+reason for each ignore. Nothing scans the built images yet (S-441).
 
 ## Current Boundaries
 

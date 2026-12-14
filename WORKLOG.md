@@ -3465,6 +3465,108 @@ D
 - **Result:** a transient failure opens no confirmation and nothing goes upstream. More than 256 refs or a looping chain is held for the owner with the reason on the card.
 - **Next:** CI, review.
 
+## 2026-12-15 02:10 ACDT — S-441 image scan findings: OS package upgrades, no npm at runtime
+- **Objective:** fix the fixable findings from the first Grype scan (#524, run 49315884565) in the images whose Dockerfiles we own.
+- **Files changed:**
+  - `control-plane/Dockerfile`, `operator/Dockerfile`: `apk upgrade --no-cache` in the runtime stage (busybox, openssl, zlib).
+  - `llm-gateway/Dockerfile`, `agent-runtime/Dockerfile`, `terminal-service/Dockerfile` (runtime stage), `browser-service/Dockerfile`: `apt-get upgrade -y` (libc, openssl, dbus, util-linux, pam, zlib).
+  - `llm-gateway/Dockerfile`: npm and npx are removed from the Prisma Node toolchain after `prisma py fetch`. The Prisma CLI runs with node alone, and npm's bundled tar, cross-spawn etc. made up most of the image's findings. `llm-gateway/README.md` notes it.
+  - `web/Dockerfile`: the runtime stage drops npm, npx, corepack and yarn after `npm ci --omit=dev`, takes Alpine updates, and starts `node_modules/.bin/next start` directly instead of `npm run start`.
+- **Commands:** built api, operator, terminal-service, agent-runtime, llm-gateway and web locally (podman). Checks: `apk list -u` is empty in the Alpine images. dpkg shows the fixed versions (bookworm libc6 2.36-9+deb12u15, util-linux 2.38.1-5+deb12u4, libpam0g 1.5.2-6+deb12u3, zlib1g +deb12u1; trixie libc6 2.41-12+deb13u6, openssl 3.5.10-1~deb13u1). `prisma --version` works with `--network none` and no npm. web serves HTTP 200 on :3000 and stops on SIGTERM within the grace period. `ansible-playbook --version` works in terminal-service, and its binary starts (and refuses without its token, as designed).
+- **Result:** clears the OS and npm findings with a fix in api-server, operator, llm-gateway, terminal-service and web. browser-service gets the Ubuntu updates (dbus, libc). The scan on main after the next Images run will confirm.
+- **Left for S-441:** agent-full (npm is needed there; the bundled tar is still 7.5.22 even in npm 12.2.3), browser-service's Firefox matches (likely ESR-range false positives), the embedder bases, and agent-runtime's not-fixed/wont-fix Debian findings: ignores with reasons or base bumps, then `GATE: "true"`.
+
+## 2026-12-15 02:51 ACDT — S-385: compare-and-set for PUT /agents/{id}/permissions (Claude Code)
+
+- **Objective:** two writers of an agent's grant set (two tabs, a script) could race between the read and the PUT and silently drop or bring back grants. The design was agreed with the reviewer: a missing If-Match is allowed for now, 412 on a mismatch, and a flag to require it later.
+- **Files changed:**
+  - control-plane:
+    - `domain/agent_permissions_etag.go` (new): the set's version, a hash over each grant's type, resource and compacted constraints;
+    - `storage`: `SetAgentPermissionsIfMatch`, where the check runs under the agent row lock in the write's transaction and pending audits are written in it (memory and Postgres);
+    - `httpapi/server.go`: an ETag on GET and PUT; If-Match gives 412 `precondition_failed`, `*` matches any set, and the audit goes through `pendingUserAuditCtx`;
+    - `config`: `SKQUAD_PERMISSIONS_REQUIRE_IF_MATCH` (gives 428).
+  - web:
+    - `lib/api.ts`: `apiGetWithETag`;
+    - the OIDC proxy forwards `ETag`;
+    - `lib/agentGrantSet.ts`: `readGrantSet` and `updateGrantSet`, which reads, computes, PUTs with If-Match, and on a 412 or an unknown outcome re-reads and re-computes once (it never resends the old body, and writes nothing when the change is already there);
+    - the grant dialog and revoke use it.
+  - Docs: `api-design.md`, `control-plane/README.md`.
+- **Commands:**
+  - `go test ./...` in control-plane with Postgres (pass); gosec high (0);
+  - web: `tsc` (OK), `vitest` 152 files / 2152 tests (pass).
+  - Negative checks: with the Postgres version check disabled, the store test fails; with the web If-Match and retry removed, 8 tests fail.
+- **Result:** the race is closed for clients that send If-Match, which the web now always does. CI follow-up: the web branch-coverage gate (90%) was at 89.99%. Added `apiGetWithETag` tests and page tests for the add-on-retry branch (90.18% locally). The retry now treats a held grant as done only when it equals the one asked for; otherwise the user sees "already holds this grant".
+- **Next:** PR, review. Once the new web is everywhere, the reviewer can turn on `SKQUAD_PERMISSIONS_REQUIRE_IF_MATCH`.
+- **Follow-up (2026-12-15 03:08):** in review, the reviewer asked for a counter showing when the flag can be turned on. Added `permissions_put_without_if_match_total` (control-plane `/metrics`). It counts every `PUT` that came without `If-Match`. Test: two such PUTs raise it by at least 2. Documented in `control-plane/README.md` and `docs/observability-metering.md`.
+
+## 2026-12-15 02:56 ACDT — S-392: drop the S-390 skew-shim trigger (Claude Code)
+
+- **Objective:** retire 0076's `agents_builtin_grant_defaults` trigger and its function, so that `CreateAgent` is the only place new-agent defaults are decided. The reviewer gave GO. The precondition holds: the live test env runs api-server 0.2.572 (`/api/v1/versions`), well past 0076, and no rollback past 0076 is planned.
+- **Files changed:**
+  - `control-plane/internal/storage/migrations/0086_drop_builtin_grant_defaults_trigger.sql` (new; 0085 is S-394's);
+  - `builtin_grants_test.go`: the content test pins 0086's drops instead of the trigger list; the Postgres test checks the trigger and function are gone and that a raw-inserted agent gets no grants;
+  - docs: `docs/adr/0023-per-agent-builtin-tool-grants.md` (D3 and the skew section), `docs/data-model.md`, `docs/implementation-status.md`.
+- **Commands:** `go test ./internal/storage/` with Postgres (pass). Negative check: with 0086 emptied, both tests fail.
+- **Result:** ready for PR.
+- **Next:** PR, review. The api image carries the migration.
+
+## 2026-12-15 03:10 ACDT — S-405: Seal the web session cookie (Claude Code)
+
+- **Objective:** the web session cookie `skquad_v2_session` was base64url JSON with the ID token and the refresh token. Anyone who saw it (a log, a proxy, a copied profile) got a refresh token. Encrypt and authenticate it, document key rotation. Design agreed with the reviewer before coding: secretKeyRef only, optional mount, fail closed, no legacy cookies.
+- **Files changed:**
+  - `web/src/lib/oidcServer.ts`: `sessionKeys` (parses `SKQUAD_SESSION_KEYS` = `kid:base64url32[,...]`; a malformed list counts as none); async `encodeSession` (JWE `dir`/`A256GCM`, `kid`, `exp` 8 h; throws `SessionKeyError` without a key); async `decodeSession` (null without a key, on an unknown kid, tamper, expiry, or an unsealed cookie).
+  - Callback and break-glass routes seal before the redirect and answer 503 without a key; session route and `/proxy` decode, the proxy re-seals on refresh. Cookie max age is 8 h.
+  - Chart: `web.session.{secretName,keysKey}`; `web-deployment.yaml` mounts `SKQUAD_SESSION_KEYS` by optional secretKeyRef (session Secret, or the OIDC Secret when OIDC is on). `scripts/check_auth_mode_template.sh` covers it.
+  - Tests: `oidcServer.test.ts` (sealed cookie block), new `auth/callback/route.test.ts` and `auth/breakglass/route.test.ts`, proxy test mock.
+  - Docs: `operator-runbook.md` (Web Session Key: setup, deploy order, rotation, compromised key), `identity-security.md`, `security-threat-model.md` (T17), `installation.md`.
+- **Commands:** `npx tsc --noEmit` (OK); `npx vitest run --coverage` (2147 pass, branches 90.15%); `bash scripts/check_auth_mode_template.sh`, `check_docs_freshness.sh`, `check_internal_names.sh` (pass). Negative check: with the template change stashed, the auth-mode check fails 3 cases.
+- **Result:** the cookie no longer shows its tokens and cannot be changed. Without the key nobody can sign in, so the order matters: the `session-keys` entry goes into `skquad-web-oidc` before the new web image is pinned. Every user signs in once after the switch.
+- **Next:** PR, review. The cluster Secret change goes to the cluster owner before the web image pin.
+
+## 2026-12-15 03:25 ACDT — S-387 PR 1: shared MCP policy fold and confirmation gate (Claude Code)
+
+- **Objective:** first PR of the approved S-387 plan. Behaviour-neutral: move the gateway's MCP policy fold and the TG-8 confirmation-gate core into the shared module, so the control plane can later publish exactly what the gateway enforces (PR 2).
+- **Files changed:**
+  - `shared/mcppolicy` (new): `Resolve` (was `mcp.EffectivePolicy`, same code), `ToolPolicy.Allowed`, `RequiresConfirmation`, `WildcardMatch`, and `HardBlocked` (grant asks for confirmation but the gate never fires).
+  - `shared/confirmgate` (new): `Requirement(config, ceiling, tool)`, the body of the gateway's `policy.ConfirmationRequirement`.
+  - tool-gateway: `drivers/mcp/policy.go` is a thin wrapper (`Policy` is an alias, `EffectivePolicy` calls `Resolve`); `policy/confirmation.go` wraps `confirmgate`; `driver.go` uses the exported methods.
+  - control-plane: `mcpWildcardMatch` removed; `mcp_registration.go` and `mcp_drift.go` call `mcppolicy.WildcardMatch`.
+  - Docs: `docs/tool-gateway.md` §6.3, `docs/ARCHITECTURE.md`.
+- **Commands:** `go test ./...` in shared (mcppolicy 97.7%, confirmgate 100% coverage), tool-gateway and control-plane (pass); `go vet` (clean).
+- **Result:** one fold, used by both services; gateway behaviour unchanged (its existing driver and confirmation tests pass unchanged apart from the method names).
+- **Next:** PR, review; then PR 2 (CP publishes `mcp_tools`, drift-pending in `tools_deny`, runtime rendering, parity fixture).
+
+## 2026-12-15 03:27 ACDT — S-437 follow-up: ambiguous model PATCH answers 409 (Claude Code)
+
+- **Objective:** the reviewer's non-blocking nit on #521. A model PATCH whose gateway deployment cannot be told apart from a same-name one answered 502; 409 fits better, since the request conflicts with gateway state that the model reconcile resolves.
+- **Files changed:** `control-plane/internal/httpapi/gateway_models.go` (typed `ambiguousDeploymentError`; `writeGatewayProvisionFailure` answers 409 `gateway_deployment_ambiguous` for it, 502 otherwise); `gateway_deployment_id_test.go`; `docs/llm-gateway.md`.
+- **Commands:** `go test ./internal/httpapi/` (pass), `go vet` (clean).
+- **Result:** the message still points at the reconcile; real gateway failures stay 502.
+- **Next:** PR, review.
+
+## 2026-12-15 03:34 ACDT — S-420 PR 3: git push approval patterns in the web (Claude Code)
+
+- **Objective:** ADR-0025 PR 3. Until now `push_refs_confirm` could be set only through the API. The git resource form now edits it, and the owner's inbox card shows what the push would do.
+- **Files changed:**
+  - `web/src/lib/gitResources.ts`: form field `pushRefsConfirm`; the ceiling builder owns `push_refs_confirm` (an untouched stored list is sent as is; empty removes the key); `GIT_CONFIRM_PRESET`, `withConfirmPreset`, `validatePushRefsConfirm` (full ref, ≤32 patterns, ≤256 bytes; the CP checks the full grammar), `refGlobMatch` (port of the gateway's git `globMatch`), `confirmCoversAgentBranches`.
+  - `web/src/components/GitResourcePanel.tsx`: the field, the preset button, the warning on `refs/heads/skquad/**`; an untouched field takes the value stored at save time, so a change made elsewhere meanwhile survives.
+  - `web/src/components/ConfirmationDecisionCard.tsx` and `lib/grantsWorkflow.ts`: `display` in a `<pre>` (text, not markup) instead of the args hash, and the agent's name.
+  - `web/src/app/globals.css`: `.confirmation-display`.
+  - Tests: `gitResources.test.ts`, `GitResourcePanel.jsdom.test.tsx`, `ConfirmationDecisionCard.jsdom.test.tsx`.
+  - Docs: ADR-0025 status, `docs/tool-gateway.md`, `docs/implementation-status.md`.
+- **Commands:** `npx tsc --noEmit` (OK); `npx vitest run --coverage` (153 files / 2162 tests pass, branches 90.2%). Negative checks: disabling the display, the warning or the keep-untouched logic fails 6 tests.
+- **Result:** the field, preset, warning and card display are in place. Web lint was skipped (broken on TS 7, not in CI).
+- **Next:** PR, review; then PR 4 (the drill on the k3s test cluster).
+## 2026-12-15 01:30 ACDT — S-440 CI: security scanning coverage and stale exceptions
+- **Objective:** close the gaps in CI's dependency scanning found during the 2026-12-14 Dependabot review.
+- **Files changed:**
+  - `.github/workflows/ci.yml` (Security — SCA): `govulncheck` for k8s-mcp, the one Go module left out; `npm audit` for browser-service, which ships npm dependencies in its image but was never audited. Web's `npm audit` loses its two exclusions: GitHub withdrew GHSA-vfj7-8cjw-p6xm (braces, 2026-10-23) and GHSA-fc5q-39xc-vjpf (picomatch, 2026-11-18), so they matched nothing and would only hide a future advisory with the same id. Without exclusions the step is a plain `npm audit --audit-level=high`. Removed the stale orjson comment on the agent-runtime pip-audit step: agent-runtime installs litellm without the proxy extra, so orjson is not installed (checked with `pip install --dry-run --report`).
+  - `.github/dependabot.yml`: docker updates for operator (alpine:3.22) and terminal-service (python:3.12-slim-bookworm, 3.15 pre-release ignored). Comments list the images Dependabot cannot update (base image from a build ARG; tags with no version to move) and why.
+  - `docs/ci-cd.md`: SCA row and a Dependabot coverage paragraph.
+- **Commands:** `govulncheck ./...` in k8s-mcp (no vulnerabilities); `npm audit --audit-level=high --package-lock-only` in web and browser-service (0 each); `gh api /advisories/<id>` for the two withdrawn advisories; YAML parse of both files.
+- **Result:** every Go module, npm project and Python project is scanned in CI; no exclusions left except the four orjson advisories on llm-gateway (no fixed release, re-checked 2026-12-14).
+- **Next:** PR, CI, Sherlock review. Dependabot should then open an alpine bump for the operator. S-441 adds container image scanning.
+
 ## 2026-12-15 02:54 ACDT — S-389: a ceiling update that existing grants exceed is refused (Claude Code)
 
 - **Objective:** a grant's constraints were checked against the ceiling only when the grant was written, so narrowing a ceiling left older grants wider than it. The gateway uses a grant's own lists, for example MCP `tools_allow`, as they are. The reviewer chose 409 with the conflict list and no silent shrink.

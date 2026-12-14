@@ -4574,6 +4574,7 @@ func (s *Server) listAgentPermissions(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
+	writePermissionsETag(w, perms)
 	writeJSON(w, http.StatusOK, perms)
 }
 
@@ -4676,9 +4677,23 @@ func grantConstraintViolations(resource *domain.RegistryResource, constraints js
 	return egresspolicy.GrantViolations(string(resource.Type), resource.EndpointConfig, resource.PolicyCeiling, constraints)
 }
 
+// PUT /api/v1/agents/{agentID}/permissions replaces the agent's grant set.
+// S-385: If-Match with the ETag from GET /permissions makes it a
+// compare-and-set (412 precondition_failed when the set changed since);
+// "*" matches any set. Without If-Match the write goes through unless
+// SKQUAD_PERMISSIONS_REQUIRE_IF_MATCH is set (then 428).
 func (s *Server) setAgentPermissions(w http.ResponseWriter, r *http.Request) {
 	agent, ok := s.loadOwnedAgent(w, r)
 	if !ok {
+		return
+	}
+	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
+	if ifMatch == "" {
+		metrics.PermissionsPutWithoutIfMatch.Inc()
+	}
+	if ifMatch == "" && s.cfg.PermissionsRequireIfMatch {
+		writeError(w, http.StatusPreconditionRequired, "precondition_required",
+			"If-Match with the grant set's ETag (from GET /permissions) is required")
 		return
 	}
 	var req []agentPermissionRequest
@@ -4707,12 +4722,19 @@ func (s *Server) setAgentPermissions(w http.ResponseWriter, r *http.Request) {
 	if webChange != "" {
 		meta["builtin_web_fetch"] = webChange
 	}
-	metadata, _ := json.Marshal(meta)
-	if err := s.recordUserAuditRequired(r, "agent_permissions.set", "agent", agent.ID, agent.SquadID, metadata); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "failed to audit agent permission update")
-		return
+	if ifMatch != "" {
+		meta["if_match"] = true
 	}
-	if err := s.store.SetAgentPermissions(r.Context(), agent.ID, perms); err != nil {
+	metadata, _ := json.Marshal(meta)
+	// The audit entry is written in the store's transaction, so a write
+	// refused by the version check leaves none.
+	ctx := s.pendingUserAuditCtx(r, "agent_permissions.set", "agent", agent.ID, agent.SquadID, metadata)
+	if err := s.store.SetAgentPermissionsIfMatch(ctx, agent.ID, perms, permissionsIfMatch(ifMatch)); err != nil {
+		if errors.Is(err, storage.ErrPreconditionFailed) {
+			writeError(w, http.StatusPreconditionFailed, "precondition_failed",
+				"the agent's grants changed since they were read; reload them and apply the change again")
+			return
+		}
 		writeStorageError(w, err)
 		return
 	}
@@ -4721,7 +4743,25 @@ func (s *Server) setAgentPermissions(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
+	writePermissionsETag(w, current)
 	writeJSON(w, http.StatusOK, current)
+}
+
+// permissionsIfMatch is the store's version check for an If-Match header:
+// nil (no check) when the header is absent or "*" (the agent exists, so
+// any set matches), otherwise a match against the tag list.
+func permissionsIfMatch(ifMatch string) func(string) bool {
+	if ifMatch == "" || ifMatch == "*" {
+		return nil
+	}
+	return func(etag string) bool { return etagListMatches(ifMatch, etag) }
+}
+
+// writePermissionsETag sets the grant set's version (S-385) on a
+// GET or PUT /permissions answer.
+func writePermissionsETag(w http.ResponseWriter, perms []*domain.AgentPermission) {
+	w.Header().Set("ETag", `"`+domain.AgentPermissionsETag(perms)+`"`)
+	w.Header().Set("Cache-Control", "private, no-cache")
 }
 
 func (s *Server) ensureRegistryResourceExists(ctx context.Context, typ domain.ResourceType, resourceID string) error {

@@ -22,11 +22,13 @@ import type { StatusKey } from "../lib/status";
 import {
   GIT_AUTH_FIELDS,
   buildGitResourcePayload,
+  confirmCoversAgentBranches,
   emptyGitForm,
   gitCeilingPreview,
   gitCeilingSummary,
   gitReposAllowText,
   validateGitForm,
+  withConfirmPreset,
   type GitCeiling,
   type GitEndpointConfig,
   type GitResourceForm,
@@ -60,6 +62,7 @@ export function gitFormFromResource(resource: RegistryResource): GitResourceForm
     baseUrl: cfg.base_url ?? "",
     reposAllow: gitReposAllowText(ceiling.repos_allow),
     allowPush: ceiling.allow_push === true,
+    pushRefsConfirm: gitReposAllowText(ceiling.push_refs_confirm),
     ratePerMin: asNumberOpt(ceiling.rate_per_min),
     ...meteringFromResource(resource),
   };
@@ -143,6 +146,10 @@ export function GitResourceModal({
 }) {
   const { token } = useAuth();
   const [form, setForm] = useState<GitResourceForm>(() => (resource ? gitFormFromResource(resource) : emptyGitForm()));
+  // The approval patterns as prefilled: an untouched field takes the
+  // value stored at save time, so a change made elsewhere meanwhile is
+  // kept (like the keys the form does not edit).
+  const [openedConfirm] = useState(form.pushRefsConfirm);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const isEdit = resource !== null;
@@ -182,7 +189,11 @@ export function GitResourceModal({
               // so a key set meanwhile (e.g. push_refs_confirm over the
               // API) would otherwise be dropped.
               const current = await apiGet<RegistryResource>(`/registry/git/${resource.id}`, token);
-              await apiPatch(`/registry/git/${resource.id}`, token, buildGitResourcePayload(form, includeAuth, current));
+              const toSave =
+                form.pushRefsConfirm === openedConfirm
+                  ? { ...form, pushRefsConfirm: gitReposAllowText(asObject(current.policy_ceiling).push_refs_confirm) }
+                  : form;
+              await apiPatch(`/registry/git/${resource.id}`, token, buildGitResourcePayload(toSave, includeAuth, current));
             } else {
               await apiPost(`/registry/git`, token, buildGitResourcePayload(form, includeAuth));
             }
@@ -235,6 +246,33 @@ export function GitResourceModal({
             <input value={form.ratePerMin} onChange={(e) => set("ratePerMin", e.target.value)} placeholder="60" />
           </label>
         </div>
+        <label className="field">
+          <span>Refs that need owner approval to push (comma- or newline-separated)</span>
+          <textarea
+            value={form.pushRefsConfirm}
+            onChange={(e) => set("pushRefsConfirm", e.target.value)}
+            placeholder={"refs/heads/main\nrefs/tags/**"}
+            aria-label="Refs that need owner approval"
+          />
+        </label>
+        <div className="field-row">
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => set("pushRefsConfirm", withConfirmPreset(form.pushRefsConfirm))}
+          >
+            Add main, master, release and tag refs
+          </button>
+          <span className="field-hint">
+            A push to a matching ref waits until the resource owner approves it in the inbox.
+          </span>
+        </div>
+        {confirmCoversAgentBranches(form.pushRefsConfirm) ? (
+          <div className="notice warn" role="alert">
+            These patterns cover refs/heads/skquad/**, the branches agents push when they finish a task.
+            Those pushes will wait for approval too, and a task can finish without its branch being pushed.
+          </div>
+        ) : null}
         <label className="field field-checkbox">
           <input
             type="checkbox"
