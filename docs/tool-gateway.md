@@ -666,6 +666,12 @@ ceiling:
   Rationale: an upstream adding a `drop_table` tool must not silently gain
   reach through an existing grant.
 - Agent-facing tools: `mcp_list(resource_id)`, `mcp_call(resource_id, tool, args)`.
+  The runtime offers them for every mcp grant that is not a browser (a
+  browser grant is served by the `browser` built-in, S-387). `mcp_list`
+  and the prompt's resource line render the published `mcp_tools`
+  (`tools=none` when it is empty; patterns as "any tool matching …");
+  against an older control plane without the field they fall back to the
+  grant's own `tools_allow`.
 - Enforcement: tool ∈ allowlist ∧ args validate against snapshot schema ∧
   size limits; `requires_confirmation` tools return `pending_confirmation` and
   only execute after the owning human approves via the web UI (approval event
