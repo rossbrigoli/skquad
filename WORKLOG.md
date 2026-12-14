@@ -3464,3 +3464,14 @@ D
 - **Commands:** `go test ./...` in tool-gateway (pass); `gosec -severity high` (0); gocognit (no new function over 15).
 - **Result:** a transient failure opens no confirmation and nothing goes upstream. More than 256 refs or a looping chain is held for the owner with the reason on the card.
 - **Next:** CI, review.
+
+## 2026-12-15 02:10 ACDT — S-441 image scan findings: OS package upgrades, no npm at runtime
+- **Objective:** fix the fixable findings from the first Grype scan (#524, run 49315884565) in the images whose Dockerfiles we own.
+- **Files changed:**
+  - `control-plane/Dockerfile`, `operator/Dockerfile`: `apk upgrade --no-cache` in the runtime stage (busybox, openssl, zlib).
+  - `llm-gateway/Dockerfile`, `agent-runtime/Dockerfile`, `terminal-service/Dockerfile` (runtime stage), `browser-service/Dockerfile`: `apt-get upgrade -y` (libc, openssl, dbus, util-linux, pam, zlib).
+  - `llm-gateway/Dockerfile`: npm and npx are removed from the Prisma Node toolchain after `prisma py fetch`. The Prisma CLI runs with node alone, and npm's bundled tar, cross-spawn etc. made up most of the image's findings. `llm-gateway/README.md` notes it.
+  - `web/Dockerfile`: the runtime stage drops npm, npx, corepack and yarn after `npm ci --omit=dev`, takes Alpine updates, and starts `node_modules/.bin/next start` directly instead of `npm run start`.
+- **Commands:** built api, operator, terminal-service, agent-runtime, llm-gateway and web locally (podman). Checks: `apk list -u` is empty in the Alpine images. dpkg shows the fixed versions (bookworm libc6 2.36-9+deb12u15, util-linux 2.38.1-5+deb12u4, libpam0g 1.5.2-6+deb12u3, zlib1g +deb12u1; trixie libc6 2.41-12+deb13u6, openssl 3.5.10-1~deb13u1). `prisma --version` works with `--network none` and no npm. web serves HTTP 200 on :3000 and stops on SIGTERM within the grace period. `ansible-playbook --version` works in terminal-service, and its binary starts (and refuses without its token, as designed).
+- **Result:** clears the OS and npm findings with a fix in api-server, operator, llm-gateway, terminal-service and web. browser-service gets the Ubuntu updates (dbus, libc). The scan on main after the next Images run will confirm.
+- **Left for S-441:** agent-full (npm is needed there; the bundled tar is still 7.5.22 even in npm 12.2.3), browser-service's Firefox matches (likely ESR-range false positives), the embedder bases, and agent-runtime's not-fixed/wont-fix Debian findings: ignores with reasons or base bumps, then `GATE: "true"`.
