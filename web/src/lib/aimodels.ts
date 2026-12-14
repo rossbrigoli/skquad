@@ -7,7 +7,7 @@
 // environment, matching this repo's "logic layer" test philosophy.
 
 import { ApiError, type AIProvider } from "./api";
-import { asThinkingLevel, modelThinkingLevels, type ThinkingLevel } from "./thinking";
+import { asThinkingLevel, modelThinkingLevels } from "./thinking";
 
 // --- Types mirroring control-plane JSON (domain.AIModel, model_cascade.go) ---
 
@@ -119,7 +119,7 @@ export type AIModelFormValues = {
   // S-438/0082: the admin-defined ordered list of effort tokens this
   // model accepts (empty = no thinking knob); default_thinking_level is
   // which entry the UI pre-selects for agents without an explicit level.
-  thinking_levels: ThinkingLevel[];
+  thinking_levels: string[];
   default_thinking_level: string;
   pricing: Record<PricingRateKey, string>;
   long_context_threshold_tokens: string;
@@ -175,8 +175,8 @@ export function formFromAIModel(m: AIModel): AIModelFormValues {
 // normalizeThinkingLevelsForm cleans the registration form's level list:
 // trimmed, lowercased, invalid tokens dropped, duplicates removed (order
 // preserved). The API re-validates; this only keeps junk out of the wire.
-export function normalizeThinkingLevelsForm(levels: ThinkingLevel[]): ThinkingLevel[] {
-  const out: ThinkingLevel[] = [];
+export function normalizeThinkingLevelsForm(levels: string[]): string[] {
+  const out: string[] = [];
   for (const entry of levels ?? []) {
     const v = asThinkingLevel(entry);
     if (v && !out.includes(v)) out.push(v);
@@ -334,6 +334,16 @@ export function groupModelsByProvider(
   return { groups, orphans };
 }
 
+// thinkingBadge renders the model row's thinking capability cell
+// (S-438/0082). Extracted from modelRowFields: the inline form nested a
+// ternary inside a template literal (Sonar S3358/S4624).
+function thinkingBadge(m: AIModel): string {
+  const levels = m.thinking_levels ?? [];
+  if (levels.length === 0) return "no thinking";
+  const def = m.default_thinking_level ? ` (default ${m.default_thinking_level})` : "";
+  return `thinking: ${levels.join("/")}${def}`;
+}
+
 // modelRowFields is the single source of truth for what the AI Models
 // list row renders — every contract field, including all four rates.
 export function modelRowFields(m: AIModel, providerName?: string): AIModelRow {
@@ -344,9 +354,7 @@ export function modelRowFields(m: AIModel, providerName?: string): AIModelRow {
       m.context_window > 0 ? `${m.context_window.toLocaleString("en-US")} tokens` : "unknown",
     tools: m.supports_tools ? "tools ✓" : "no tools",
     vision: m.supports_vision ? "vision ✓" : "no vision",
-    thinking: (m.thinking_levels?.length ?? 0) > 0
-      ? `thinking: ${m.thinking_levels!.join("/")}${m.default_thinking_level ? ` (default ${m.default_thinking_level})` : ""}`
-      : "no thinking",
+    thinking: thinkingBadge(m),
     rates: PRICING_RATE_KEYS.map((key) => ({
       key,
       label: PRICING_RATE_LABELS[key],
