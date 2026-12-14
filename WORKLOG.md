@@ -3330,3 +3330,17 @@ D
 - **Commands:** in `operator`: `gofmt -l`, `go vet ./...`, `go test ./... -count=1` (all pass). Negative check: orphan branch disabled → 3 orphan tests fail. The work was interrupted by a reboot and finished by hand; the recovery test caught a missing condition removal, now fixed.
 - **Result:** an orphaned Agent CR shows `Orphaned` / Ready=False instead of a stale Ready, without hot retries. Nothing is deleted automatically. Operator image only; phase is a free string in the CRD, so no chart change. A per-agent browser pod of an orphaned agent is left to the browser step's own rules.
 - **Next:** review and merge; after the operator image deploys, `kubectl get agents` should show no Orphaned rows on the k3s test cluster (the two known orphans were deleted on 2026-12-12).
+
+## 2026-12-15 01:59 ACDT — S-378: the api-server gets the drift ingest token from the chart (Claude Code)
+
+- **Objective:** With `terminalService.drift.enabled` the drift-check CronJob sent a bearer the api-server never had (it only got `SKQUAD_DRIFT_INGEST_TOKEN` through a manual `apiServer.extraEnv`), so every drift report got 503 `drift_ingest_unconfigured`. Give both sides one Secret, and refuse a drift render without a token.
+- **Files changed:**
+  - `charts/skquad/templates/_helpers.tpl`: `skquad.driftEnabled` (terminal and drift on), `skquad.driftIngestTokenSecretName` (pre-created `ingestTokenSecret.name`, else `<terminal-service>-drift-token`; fails the render with no token or an empty key), `skquad.apiServerExtraEnvSetsDriftToken`.
+  - `api-server-deployment.yaml`: `SKQUAD_DRIFT_INGEST_TOKEN` from that Secret name and key (`optional: true`), only with drift on and not already set in `apiServer.extraEnv`; `checksum/drift-ingest-token` rolls the api-server when the token, name or key changes.
+  - `terminal-drift-cronjob.yaml`: uses the helper; an inline token is rendered in the terminal namespace and the release namespace (once when they are the same), because a secretKeyRef cannot cross namespaces.
+  - `values.yaml` and `charts/skquad/README.md`: the token is required with drift; a pre-created Secret must exist in both namespaces.
+  - `scripts/check_internal_listener_template.sh` case 11: inline, pre-created, same namespace, extraEnv wins, drift off, terminal only, drift without terminal, three render failures, and a self-test for an api-server pointing at another Secret.
+  - Docs: `tool-gateway.md` (chart wiring), `operator-runbook.md` (`drift-runner-vs-cp`), `security-threat-model.md`, `implementation-status.md`.
+- **Commands:** `helm lint charts/skquad`; every `scripts/check_*_template.sh`; negative run with main's CronJob template (the inline and extraEnv drift checks fail); `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
+- **Result:** All chart checks pass. Chart only, no image change, so no chart/image skew. The k3s test cluster does not enable drift, so the new render failure does not touch it.
+- **Next:** PR, review and merge; whoever turns drift on later sets `ingestTokenSecret.name` (Secret in both namespaces) or an inline token.

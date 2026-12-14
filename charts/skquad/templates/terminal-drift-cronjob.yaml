@@ -16,19 +16,26 @@ the drift-check job label. Per the §6.7 executor rules the pod gets NO
 cluster SA token.
 */ -}}
 {{- $drift := .Values.terminalService.drift -}}
+{{- /* S-378: one Secret name and key for the CronJob and the api-server
+(fails the render without a token). An inline token is rendered in the
+terminal namespace and the release namespace, since a secretKeyRef cannot
+cross namespaces; a pre-created Secret must exist in both. */ -}}
+{{- $tokenSecret := include "skquad.driftIngestTokenSecretName" . -}}
 {{- if not $drift.ingestTokenSecret.name }}
+{{- range $ns := uniq (list $.Values.terminalService.namespace $.Release.Namespace) }}
 apiVersion: v1
 kind: Secret
 metadata:
-  name: {{ include "skquad.terminalServiceName" . }}-drift-token
-  namespace: {{ .Values.terminalService.namespace }}
+  name: {{ $tokenSecret }}
+  namespace: {{ $ns }}
   labels:
-    {{- include "skquad.labels" . | nindent 4 }}
+    {{- include "skquad.labels" $ | nindent 4 }}
     app.kubernetes.io/component: terminal-service
 type: Opaque
 stringData:
   {{ $drift.ingestTokenSecret.key }}: {{ $drift.ingestToken | quote }}
 ---
+{{- end }}
 {{- end }}
 apiVersion: batch/v1
 kind: CronJob
@@ -78,7 +85,7 @@ spec:
                 - name: SKQUAD_DRIFT_INGEST_TOKEN
                   valueFrom:
                     secretKeyRef:
-                      name: {{ $drift.ingestTokenSecret.name | default (printf "%s-drift-token" (include "skquad.terminalServiceName" .)) }}
+                      name: {{ $tokenSecret }}
                       key: {{ $drift.ingestTokenSecret.key }}
                 - name: SKQUAD_DRIFT_PLAYBOOK
                   value: {{ $drift.playbook | quote }}
