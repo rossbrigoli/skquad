@@ -77,3 +77,9 @@ func TestSlashChain(t *testing.T) {
 		t.Fatalf("repeated fragment: chain = %v", c.chain)
 	}
 }
+
+func TestLetterRunOK(t *testing.T) {
+	if !letterRunOK("v", true) || letterRunOK("v", false) || !letterRunOK("alpha", false) || letterRunOK("xkcd", true) {
+		t.Error("letterRunOK")
+	}
+}

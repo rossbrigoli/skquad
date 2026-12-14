@@ -602,8 +602,7 @@ func isWordLike(piece string) bool {
 			}
 		} else {
 			nonHex = nonHex || hasNonHexLetter(run)
-			leading := i == 0 && len(run) == 1
-			if !leading && !isWordRun(run) {
+			if !letterRunOK(run, i == 0) {
 				return false
 			}
 		}
@@ -632,6 +631,12 @@ func hasNonHexLetter(run string) bool {
 		}
 	}
 	return false
+}
+
+// letterRunOK accepts a letter run of isWordLike: a single leading
+// letter (first: the run starts the piece) or a run that reads as a word.
+func letterRunOK(run string, first bool) bool {
+	return (first && len(run) == 1) || isWordRun(run)
 }
 
 // isWordRun reports a letter run that reads as a word:
