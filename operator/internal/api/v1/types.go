@@ -171,6 +171,18 @@ type AgentSpec struct {
 	Browser *AgentBrowserSpec `json:"browser,omitempty"`
 }
 
+// Agent phases reported in AgentStatus.Phase. The CRD keeps phase a free
+// string, so a new value never needs a schema change.
+const (
+	AgentPhaseReady       = "Ready"
+	AgentPhaseProgressing = "Progressing"
+	// AgentPhaseOrphaned (S-377): no Squad resource matches the agent's
+	// squadId and the squad namespace is gone or being deleted. The
+	// operator creates and deletes nothing for the agent; removing the CR
+	// is left to a person.
+	AgentPhaseOrphaned = "Orphaned"
+)
+
 // AgentBrowserSpec is the per-agent browser request (S-375). Platform
 // config (image, resources, ports) comes from the operator's environment,
 // never from the CR.

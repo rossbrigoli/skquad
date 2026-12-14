@@ -36,7 +36,7 @@ operator/
   Secrets when the Agent CR names them, passes runtime bootstrap env vars including
   the bound model name and AI model IDs, control-plane/gateway URLs, and task/inbox
   polling settings plus runtime execution limits, enables the runtime task loop, configures
-  `/healthz` and `/readyz` probes, writes basic ready status, and uses a
+  `/healthz` and `/readyz` probes, writes basic ready status (phase `Orphaned` with a `SquadNotFound` condition when the squad and its namespace are gone, S-377), and uses a
   `skquad.io/agent-cleanup` finalizer to delete the cross-namespace Deployment
   before the Agent CR is released
 - Helm CRDs for `squads.skquad.io` and `agents.skquad.io`
