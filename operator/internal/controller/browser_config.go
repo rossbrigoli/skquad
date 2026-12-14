@@ -70,7 +70,13 @@ func BrowserConfigFromEnv(getenv func(string) string) (BrowserConfig, error) {
 	}
 	cfg.ServiceImage = strings.TrimSpace(getenv(EnvBrowserServiceImage))
 	cfg.ProxyImage = strings.TrimSpace(getenv(EnvBrowserProxyImage))
-	cfg.SharedProxyURL = strings.TrimSpace(getenv(EnvBrowserSharedProxyURL))
+	if raw := strings.TrimSpace(getenv(EnvBrowserSharedProxyURL)); raw != "" {
+		canonical, err := canonicalSharedProxyURL(raw)
+		if err != nil {
+			return disabled(cfg, err)
+		}
+		cfg.SharedProxyURL = canonical
+	}
 	cfg.PullPolicy = corev1.PullPolicy(strings.TrimSpace(getenv(EnvBrowserPullPolicy)))
 	if cfg.PullPolicy == "" {
 		cfg.PullPolicy = corev1.PullIfNotPresent

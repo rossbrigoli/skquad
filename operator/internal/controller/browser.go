@@ -155,8 +155,12 @@ func (c BrowserConfig) Validate() error {
 		return fmt.Errorf("browser name prefix %q does not form a DNS label with an agent id", c.NamePrefix)
 	}
 	if c.SharedProxyURL != "" {
-		if err := validateSharedProxyURL(c.SharedProxyURL); err != nil {
+		canonical, err := canonicalSharedProxyURL(c.SharedProxyURL)
+		if err != nil {
 			return err
+		}
+		if canonical != c.SharedProxyURL {
+			return fmt.Errorf("browser shared proxy URL is not in canonical form http://host:port")
 		}
 	}
 	// S-419: a bad RuntimeClass name would leave every browser pod
@@ -234,35 +238,53 @@ func browserProxyURL(cfg BrowserConfig) string {
 	return fmt.Sprintf("http://127.0.0.1:%d", cfg.ProxyPort)
 }
 
-// validateSharedProxyURL accepts http://host:port only. A loopback host
-// would point at a sidecar that no longer exists.
-func validateSharedProxyURL(raw string) error {
+// sharedProxyHostPattern is a lowercase DNS name (the chart renders the
+// proxy Service's cluster DNS name). IP literals are not accepted.
+var sharedProxyHostPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+
+// canonicalSharedProxyURL checks a shared proxy URL and returns it as
+// http://<host>:<port>, the form Chromium's --proxy-server parser accepts
+// (it drops a rule with a trailing "/" or "?"). Only a DNS host name is
+// allowed: an IP literal or a loopback name would point at the pod itself,
+// where no proxy listens. Errors never echo the input, which could carry
+// credentials.
+func canonicalSharedProxyURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("browser shared proxy URL: %w", err)
+		return "", fmt.Errorf("browser shared proxy URL does not parse")
 	}
-	host := u.Hostname()
+	host := strings.ToLower(u.Hostname())
 	switch {
-	case u.Scheme != "http":
-		return fmt.Errorf("browser shared proxy URL must use http, got %q", u.Scheme)
+	case !strings.EqualFold(u.Scheme, "http"):
+		return "", fmt.Errorf("browser shared proxy URL must use http")
 	case u.User != nil:
-		return fmt.Errorf("browser shared proxy URL must not carry credentials")
+		return "", fmt.Errorf("browser shared proxy URL must not carry credentials")
+	case u.Opaque != "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(raw, "?#"):
+		return "", fmt.Errorf("browser shared proxy URL must be http://host:port")
 	case host == "" || u.Port() == "":
-		return fmt.Errorf("browser shared proxy URL needs a host and a port")
-	case (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "":
-		return fmt.Errorf("browser shared proxy URL must be http://host:port")
-	case strings.EqualFold(host, "localhost") || isLoopbackIP(host):
-		return fmt.Errorf("browser shared proxy URL must not be loopback")
+		return "", fmt.Errorf("browser shared proxy URL needs a host and a port")
+	case net.ParseIP(host) != nil || strings.Contains(host, "%"):
+		return "", fmt.Errorf("browser shared proxy URL host must be a DNS name, not an IP address")
+	case len(host) > 253 || !sharedProxyHostPattern.MatchString(host) || allDigits(host[strings.LastIndex(host, ".")+1:]):
+		// A numeric last label is read as IPv4 by browsers (127.1).
+		return "", fmt.Errorf("browser shared proxy URL host is not a valid DNS name")
+	case host == "localhost" || strings.HasSuffix(host, ".localhost"):
+		return "", fmt.Errorf("browser shared proxy URL must not be loopback")
 	}
-	if p, err := strconv.Atoi(u.Port()); err != nil || p <= 0 || p > 65535 {
-		return fmt.Errorf("browser shared proxy URL has an invalid port %q", u.Port())
+	port, err := strconv.Atoi(u.Port())
+	if err != nil || port <= 0 || port > 65535 {
+		return "", fmt.Errorf("browser shared proxy URL has an invalid port")
 	}
-	return nil
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(port)), nil
 }
 
-func isLoopbackIP(host string) bool {
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+func allDigits(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // browserDeploymentLabels add the agent and squad ids: the agent id maps

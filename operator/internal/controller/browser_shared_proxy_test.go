@@ -2,6 +2,7 @@ package controller
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,6 +137,19 @@ func TestBrowserConfigValidateSharedProxy(t *testing.T) {
 		"no host":     "http://:8888",
 		"garbage":     "http://%zz",
 		"opaque":      "http:proxy:8888",
+		// Review fix: every form that reaches the pod itself, and
+		// every IP literal (the chart renders a Service DNS name).
+		"unspecified":     "http://0.0.0.0:8888",
+		"unspecified v6":  "http://[::]:8888",
+		"short loopback":  "http://127.1:8888",
+		"localhost dot":   "http://localhost.:8888",
+		"sub localhost":   "http://foo.localhost:8888",
+		"public ip":       "http://93.184.216.34:8888",
+		"zone":            "http://[fe80::1%25eth0]:8888",
+		"empty query":     "http://proxy:8888?",
+		"empty fragment":  "http://proxy:8888#",
+		"encoded host":    "http://pr%C3%A9xy:8888",
+		"underscore host": "http://bad_host:8888",
 	}
 	for name, raw := range bad {
 		cfg := brSharedConfig()
@@ -143,11 +157,30 @@ func TestBrowserConfigValidateSharedProxy(t *testing.T) {
 		if cfg.Validate() == nil {
 			t.Errorf("%s (%q): Validate() = nil, want an error", name, raw)
 		}
+		if _, err := canonicalSharedProxyURL(raw); err == nil {
+			t.Errorf("%s (%q): canonicalSharedProxyURL accepted it", name, raw)
+		}
 	}
-	ok := brSharedConfig()
-	ok.SharedProxyURL = "http://skquad-browser-proxy.skquad-browser.svc.cluster.local:8888/"
-	if err := ok.Validate(); err != nil {
-		t.Fatalf("trailing slash should be accepted: %v", err)
+	// Review fix: Chromium drops a proxy rule with a trailing "/", so the
+	// URL is canonicalised before it reaches BROWSER_PROXY, and Validate
+	// refuses a non-canonical value set directly.
+	for raw, want := range map[string]string{
+		"http://skquad-browser-proxy.skquad-browser.svc.cluster.local:8888/": brSharedProxyURL,
+		"HTTP://Skquad-Browser-Proxy.skquad-browser.svc.cluster.local:08888": brSharedProxyURL,
+	} {
+		got, err := canonicalSharedProxyURL(raw)
+		if err != nil || got != want {
+			t.Errorf("canonical(%q) = %q, %v; want %q", raw, got, err, want)
+		}
+		cfg := brSharedConfig()
+		cfg.SharedProxyURL = raw
+		if cfg.Validate() == nil {
+			t.Errorf("Validate accepted the non-canonical %q", raw)
+		}
+	}
+	// Errors never echo the input (it could carry a password).
+	if _, err := canonicalSharedProxyURL("http://user:s3cret@proxy:bad"); err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("error must not echo the URL: %v", err)
 	}
 	// Sidecar mode still needs the proxy image and port.
 	legacy := brConfig()
@@ -170,6 +203,13 @@ func TestBrowserConfigFromEnvSharedProxy(t *testing.T) {
 	cfg, err := BrowserConfigFromEnv(func(k string) string { return base[k] })
 	if err != nil || !cfg.Enabled || cfg.SharedProxyURL != brSharedProxyURL {
 		t.Fatalf("shared proxy env: %+v %v", cfg.SharedProxyURL, err)
+	}
+	// The env value is canonicalised: a trailing slash would make
+	// Chromium drop the proxy rule.
+	base[EnvBrowserSharedProxyURL] = brSharedProxyURL + "/"
+	cfg, err = BrowserConfigFromEnv(func(k string) string { return base[k] })
+	if err != nil || !cfg.Enabled || cfg.SharedProxyURL != brSharedProxyURL {
+		t.Fatalf("trailing slash: want the canonical URL, got %q %v", cfg.SharedProxyURL, err)
 	}
 	base[EnvBrowserSharedProxyURL] = "http://127.0.0.1:8888"
 	cfg, err = BrowserConfigFromEnv(func(k string) string { return base[k] })
