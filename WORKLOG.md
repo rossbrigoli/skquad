@@ -3726,6 +3726,15 @@ D
 - Result: PR open; web image only, reads the existing route (CP 0.2.544+ on the k3s test cluster), no chart change.
 - Next: review, merge, web pin; live check on a done task's page as the e2e user.
 
+## 2026-12-15 04:02 ACDT — S-390: phase 2, built-in grant gates on the agent endpoints (Claude Code)
+
+- Objective: enforce the per-agent built-in grant on the server for every `/agents/me` endpoint that backs one tool, as agreed with Sherlock (endpoint table approved, option A for POST /messages).
+- Files changed: new `control-plane/internal/httpapi/builtin_tool_gates.go` (route middleware `requireBuiltinTool`, shared `builtinToolAllowed`, `requireSendMessageGrant`); `server.go` (gated routes, the messages check); storage `AgentReceivedConsult` (interface, Postgres with two index-friendly probes, memory); tests `builtin_tool_gates_test.go`, `storage/received_consult_test.go`; `scheduled_jobs_test.go` expects `tool_disabled`; ADR-0023, `docs/api-design.md`, `docs/implementation-status.md`.
+- Commands: `go test ./...` in control-plane with Postgres (all ok); negative check with the gates forced open (both gate tests fail); gocognit (no new hits); gosec high (0).
+- Result: PR open. CP image only; no migration; new agents and the 0076 backfill hold every gated tool except web/shell, so no agent loses a working tool.
+- Note: a test file named `*_s390_test.go` is silently ignored by Go (GOARCH s390 build constraint), so the new tests avoid that suffix.
+- Next: review, merge, CP pin; live check: an agent with send_message revoked gets 403 on a peer consult and still answers a consult.
+
 ## 2026-12-15 04:14 ACDT — S-387: PR 3, the runtime renders the published MCP tool list (Claude Code)
 
 - Objective: the agent runtime lists exactly what the control plane publishes for an mcp grant (`mcp_tools`, PR 2), and leaves browser grants to the browser built-in (design §3.4 and §4, approved by Sherlock).
