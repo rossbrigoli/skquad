@@ -2870,7 +2870,11 @@ func (m *MemoryStore) hasReadyWorkLocked(agentID string, now time.Time) (bool, e
 		return false, ErrNotFound
 	}
 	for _, task := range m.tasks {
-		if task.AssigneeAgentID == agentID && (task.Status == domain.TaskTodo || task.Status == domain.TaskInProgress) {
+		if task.AssigneeAgentID != agentID {
+			continue
+		}
+		// S-432: a dependency-blocked to-do is not work (S-278 claim rule).
+		if task.Status == domain.TaskInProgress || (task.Status == domain.TaskTodo && !m.taskBlockedLocked(task.ID)) {
 			return true, nil
 		}
 	}

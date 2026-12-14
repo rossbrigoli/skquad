@@ -306,35 +306,54 @@ FROM kubernetes_outbox;
 
 The sweep stops further growth, but deleted rows only free space inside
 the table; the files on disk do not shrink. To give a large table's space
-back at once, copy the rows that matter aside and truncate. `TRUNCATE`
-writes almost no WAL, so this is safe on a nearly full volume, unlike a
-large `DELETE` or `VACUUM FULL`. The lock blocks agent status writes for
-the duration of the two scans (about a minute for a few GB); run it at a
-quiet time.
+back at once, note the rows that matter and truncate. `TRUNCATE` writes
+almost no WAL, so this is safe on a nearly full volume, unlike a large
+`DELETE` or `VACUUM FULL`. Run it at a quiet time.
+
+Step 1 lists the rows to keep. It reads the whole table once but takes no
+lock and needs little memory (a grouped scan, then index lookups), so it
+can run for minutes on a small Postgres without blocking anything:
+
+```sql
+SET statement_timeout = '30min';
+DROP TABLE IF EXISTS outbox_keep_ids;
+CREATE TABLE outbox_keep_ids AS
+  SELECT id FROM kubernetes_outbox
+  WHERE operation IN ('delete_agent', 'delete_squad')
+  UNION
+  SELECT k.id
+  FROM (SELECT aggregate_type, aggregate_id, max(created_at) AS newest
+        FROM kubernetes_outbox
+        WHERE status = 'applied' AND operation IN ('upsert_agent', 'upsert_squad')
+        GROUP BY 1, 2) a
+  JOIN kubernetes_outbox k
+    ON k.aggregate_type = a.aggregate_type AND k.aggregate_id = a.aggregate_id
+   AND k.created_at = a.newest;
+ANALYZE outbox_keep_ids;
+```
+
+Step 2 holds the lock only for index lookups and the truncate, so agent
+status writes pause for a moment. It also keeps every pending or failed
+row that appeared after step 1 (they are the changes not yet applied):
 
 ```sql
 BEGIN;
 SET LOCAL lock_timeout = '10s';
-SET LOCAL work_mem = '64MB';
 LOCK TABLE kubernetes_outbox IN ACCESS EXCLUSIVE MODE;
-CREATE TEMP TABLE outbox_keep_ids ON COMMIT DROP AS
-  SELECT id FROM kubernetes_outbox
-  WHERE status IN ('pending', 'failed') OR operation IN ('delete_agent', 'delete_squad')
-  UNION ALL
-  SELECT k.id
-  FROM (SELECT DISTINCT aggregate_type, aggregate_id, operation FROM kubernetes_outbox
-        WHERE status = 'applied' AND operation IN ('upsert_agent', 'upsert_squad')) a
-  CROSS JOIN LATERAL (
-    SELECT id FROM kubernetes_outbox k
-    WHERE k.aggregate_type = a.aggregate_type AND k.aggregate_id = a.aggregate_id
-      AND k.operation = a.operation AND k.status = 'applied'
-    ORDER BY k.updated_at DESC LIMIT 1) k;
 CREATE TEMP TABLE outbox_keep ON COMMIT DROP AS
-  SELECT * FROM kubernetes_outbox WHERE id IN (SELECT id FROM outbox_keep_ids);
+  SELECT * FROM kubernetes_outbox WHERE id IN (SELECT id FROM outbox_keep_ids)
+  UNION ALL
+  SELECT * FROM kubernetes_outbox
+  WHERE status IN ('pending', 'failed') AND id NOT IN (SELECT id FROM outbox_keep_ids);
 TRUNCATE kubernetes_outbox;
 INSERT INTO kubernetes_outbox SELECT * FROM outbox_keep;
 COMMIT;
+DROP TABLE outbox_keep_ids;
 ```
+
+An applied row written between the two steps is not kept. That is only
+history; the newest one per agent feeds the wake-latency metric, which
+fills in again at the agent's next wake.
 
 ## Ingress
 

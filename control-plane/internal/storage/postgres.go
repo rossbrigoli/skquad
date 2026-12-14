@@ -4435,7 +4435,17 @@ func (p *PostgresStore) hasReadyWork(ctx context.Context, agentID string) (bool,
 			SELECT 1
 			FROM tasks
 			WHERE assignee_agent_id = $1
-			  AND status IN ($2, $3)
+			  AND (status = $3
+			       OR (status = $2
+			           -- S-432: a to-do blocked by unfinished dependencies is
+			           -- not work (claimTodoTask skips it, S-278). Counting it
+			           -- made the work wait return at once while the claim
+			           -- found nothing: a tight runtime loop.
+			           AND NOT EXISTS (
+			             SELECT 1
+			             FROM task_dependencies td
+			             JOIN tasks p ON p.id = td.depends_on_task_id
+			             WHERE td.task_id = tasks.id AND p.status <> 'done')))
 		) OR EXISTS (
 			SELECT 1
 			FROM messages
