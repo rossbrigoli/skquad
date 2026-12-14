@@ -405,8 +405,10 @@ grace applies after complete, block and expiry alike.
      ranges kept);
    - `missing_close`: the execution ended without a close; metadata
      carries `execution_status` (`expired` reads "runtime stopped");
-   - `post_close_activity`: a call above the close's seq or received
-     after the close (the flusher ships in order);
+   - `post_close_activity`: a start or call above the close's seq.
+     Arrival time is not used: a D4a synchronous POST in flight when a
+     timed-out execution closes can be stored after the close, below its
+     seq, by an honest runtime;
    - `seq_cap`: L > 20,000 or any capped event ("Gap: N calls past the
      cap not recorded").
 4. Otherwise `complete`; `tool_events_last_seq` = L.
@@ -460,7 +462,7 @@ ignore it. Grace and caps are code constants; the runtime has none (D4).
 |---|---|
 | Crash, OOM kill, eviction, `kill -9` from `exec`, pod restart on rollout | `gap`: `missing_close` (`expired`), plus unsent seqs |
 | Events lost (CP down past the retry window, queue overflow, a 400) | `gap`: `missing_seq` |
-| Forged event above or after the close (stolen credential and fence) | `gap`: `post_close_activity` |
+| Forged event above the close (stolen credential and fence) | `gap`: `post_close_activity`; a forged event filling a hole below the close is not caught (subverted-pod case) |
 | Second close, or a differing resend | ignored (first write wins) |
 | Timed-out handler thread | tools refused in-process; its LLM calls go on until its loop ends |
 | Prompt-injected model, honest runtime | every call that returns is recorded by code it does not control; `exec`/`process` are recorded before they run (D4a), so one that kills the runtime still leaves its `start`; crafted names and paths are normalised and cannot wipe a batch |
