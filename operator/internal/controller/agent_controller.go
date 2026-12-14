@@ -191,9 +191,20 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, err
 	}
 
-	namespace, err := r.squadNamespaceForAgent(ctx, &agent)
+	namespace, squadFound, err := r.findSquadNamespace(ctx, &agent)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	// S-377: with no Squad resource and no squad namespace, every create
+	// below would fail forever. Report Orphaned instead and wait.
+	if !squadFound {
+		gone, detail, err := r.squadNamespaceGone(ctx, namespace)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if gone {
+			return r.markAgentOrphaned(ctx, &agent, namespace, detail, browser)
+		}
 	}
 
 	// S-135: create-or-adopt the durable workspace PVC before the
@@ -540,9 +551,9 @@ func setAgentReadyStatus(agent *skquadv1.Agent, deployment *appsv1.Deployment, u
 	agent.Status.WorkloadNamespace = deployment.Namespace
 	agent.Status.Replicas = upd.Replicas
 	agent.Status.Ready = upd.Ready
-	agent.Status.Phase = "Progressing"
+	agent.Status.Phase = skquadv1.AgentPhaseProgressing
 	if upd.Ready {
-		agent.Status.Phase = "Ready"
+		agent.Status.Phase = skquadv1.AgentPhaseReady
 	}
 	agent.Status.Reason = upd.Reason
 	updateIdleSince(agent, time.Now)
@@ -554,6 +565,8 @@ func setAgentReadyStatus(agent *skquadv1.Agent, deployment *appsv1.Deployment, u
 		Message:            upd.Message,
 		ObservedGeneration: agent.Generation,
 	})
+	// S-377: the squad is back (or the orphan call was a stale cache).
+	removeCondition(&agent.Status.Conditions, conditionOrphaned)
 	if ws := upd.Workspace; ws != nil {
 		setCondition(&agent.Status.Conditions, metav1.Condition{
 			Type:               "WorkspaceReady",
@@ -1003,6 +1016,8 @@ func (r *AgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.mapAgentLabeledResource)).
 		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(r.mapAgentLabeledResource)).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.mapAgentResourcesConfigMap)).
+		// S-377: a Squad resource that appears wakes its orphaned agents.
+		Watches(&skquadv1.Squad{}, handler.EnqueueRequestsFromMapFunc(r.mapSquadToOrphanedAgents)).
 		Complete(r)
 }
 
@@ -1046,19 +1061,27 @@ func (r *AgentReconciler) mapAgentLabeledResource(ctx context.Context, obj clien
 }
 
 func (r *AgentReconciler) squadNamespaceForAgent(ctx context.Context, agent *skquadv1.Agent) (string, error) {
+	namespace, _, err := r.findSquadNamespace(ctx, agent)
+	return namespace, err
+}
+
+// findSquadNamespace returns the agent's squad namespace and whether a
+// Squad resource with the agent's squadId exists. Without one it falls
+// back to squad-<squadId> (agents older than Squad resources).
+func (r *AgentReconciler) findSquadNamespace(ctx context.Context, agent *skquadv1.Agent) (string, bool, error) {
 	var squads skquadv1.SquadList
 	if err := r.List(ctx, &squads, client.InNamespace(agent.Namespace)); err != nil {
-		return "", err
+		return "", false, err
 	}
 	for i := range squads.Items {
 		if squads.Items[i].Spec.SquadID == agent.Spec.SquadID {
-			return SquadNamespace(&squads.Items[i]), nil
+			return SquadNamespace(&squads.Items[i]), true, nil
 		}
 	}
 	if agent.Spec.SquadID == "" {
-		return "", fmt.Errorf("agent %s/%s has empty squadId", agent.Namespace, agent.Name)
+		return "", false, fmt.Errorf("agent %s/%s has empty squadId", agent.Namespace, agent.Name)
 	}
-	return "squad-" + agent.Spec.SquadID, nil
+	return "squad-" + agent.Spec.SquadID, false, nil
 }
 
 func agentLabels(agent *skquadv1.Agent) map[string]string {

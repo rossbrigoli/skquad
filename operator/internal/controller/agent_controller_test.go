@@ -222,9 +222,11 @@ func TestAgentReconcilerScalesInactiveAgentToZero(t *testing.T) {
 		},
 	}
 
+	// No Squad resource: the squad-<squadId> fallback, whose namespace
+	// exists (S-377: without it the agent is orphaned).
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithObjects(agent).
+		WithObjects(agent, testSquadNamespace(squadPrefix+agent.Spec.SquadID)).
 		Build()
 	reconciler := &AgentReconciler{Client: k8sClient, Scheme: scheme}
 
@@ -312,7 +314,7 @@ func TestAgentReconcilerScalesDownAfterIdleTimeout(t *testing.T) {
 
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithObjects(agent, deployment).
+		WithObjects(agent, deployment, testSquadNamespace(deployment.Namespace)).
 		Build()
 	reconciler := &AgentReconciler{Client: k8sClient, Scheme: scheme}
 
