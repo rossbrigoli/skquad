@@ -585,6 +585,10 @@ func (s *Server) approveMCPTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resource.PolicyCeiling = ceiling
+	// S-389: grants with their own tools_allow must stay inside it.
+	if !s.refuseCeilingGrantConflicts(w, r, resource) {
+		return
+	}
 	resource.MCPDriftPending = nil
 	metadata, _ := json.Marshal(map[string]any{
 		"tools_allow":     req.ToolsAllow,

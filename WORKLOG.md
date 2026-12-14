@@ -3399,3 +3399,16 @@ D
   - Visible change: the chat's tool blocks show the call-event fields (for example `argv0` and `cmd_bytes`) instead of the command.
   - Retroactive redaction of stored rows is not done here; it is Ross's call, recorded on the card.
 - **Next:** PR, review, merge, deploy (api and runtime; either order works because each side reduces on its own).
+
+## 2026-12-15 02:54 ACDT — S-389: a ceiling update that existing grants exceed is refused (Claude Code)
+
+- **Objective:** a grant's constraints were checked against the ceiling only when the grant was written, so narrowing a ceiling left older grants wider than it. The gateway uses a grant's own lists, for example MCP `tools_allow`, as they are. The reviewer chose 409 with the conflict list and no silent shrink.
+- **Files changed:**
+  - `control-plane/internal/httpapi/ceiling_conflicts.go` (new): `ceilingGrantConflicts` and `refuseCeilingGrantConflicts`, which answer 409 `ceiling_conflicts_grants` with `{agent_id, agent_name, squad_id, grant_id, violations}`;
+  - `server.go`: the registry PATCH checks when the ceiling or config changes;
+  - `mcp_drift.go`: approve-tools checks too;
+  - new tests `ceiling_conflicts_s389_test.go`;
+  - `docs/tool-gateway.md`.
+- **Commands:** `go test ./...` in control-plane (pass); gosec high (0); gocognit (`updateRegistryResource` is 15, main has 14). Negative check: with the check made a no-op, both tests fail.
+- **Result:** the ceiling can no longer move below an existing grant. The drift rewrite is unaffected.
+- **Next:** PR, review.

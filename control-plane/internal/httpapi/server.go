@@ -2302,6 +2302,10 @@ func (s *Server) updateRegistryResource(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	commitUpdateTypedFields(resource, &req, eff)
+	// S-389: a narrower ceiling must not leave wider grants behind.
+	if !s.refuseCeilingGrantConflictsOnUpdate(w, r, resource, &req) {
+		return
+	}
 	if req.OwnerUserID != nil && !s.applyUpdateOwner(w, r, resource, *req.OwnerUserID) {
 		return
 	}

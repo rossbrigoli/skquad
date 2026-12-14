@@ -1256,6 +1256,16 @@ before it auto-approves or stores a request. `approve-owner` and
 have narrowed since the request was made: they answer 409
 `grant_scope_exceeds_ceiling` with the violations, change nothing, and
 leave the request pending so its authority can deny it.
+The invariant also holds when the ceiling moves (S-389). A resource `PATCH`
+that changes `policy_ceiling` or `endpoint_config`, and `POST
+/registry/mcp/{id}/approve-tools`, check every existing grant that has
+its own constraints against the new ceiling. If any exceed it, the update
+answers 409 `ceiling_conflicts_grants` with `conflicts: [{agent_id,
+agent_name, squad_id, grant_id, violations}]` and writes nothing. Grants
+are never shrunk to fit: the admin narrows or revokes them first. Grants
+without constraints inherit the ceiling and never conflict. The MCP drift
+rewrite (wildcard deny expansion) does not run this check, because the
+names it takes out are pending and already denied at the gateway.
 
 ## 8. Grant model (full rationale: ADR-0015)
 
