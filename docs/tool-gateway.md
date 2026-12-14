@@ -1331,7 +1331,11 @@ while such a grant is being written answers 409 `ceiling_conflicts_grants`
 naming it. The handlers still check first, so most requests are answered
 before any side effect (an auth rotation, a request state change). In the
 rare race at approval the request is already `approved` when the store
-refuses the grant: no grant row is written and the approver sees the 409.
+refuses the grant: no grant row is written, the approver sees the 409,
+and the request goes back to the pending state it came from with that
+step's approval time cleared. It never reads `approved` without its
+grant and can still be approved again or denied. Any other failure of
+the grant write after approval is undone the same way.
 
 ## 8. Grant model (full rationale: ADR-0015)
 

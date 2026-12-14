@@ -107,6 +107,12 @@ func (m *MemoryStore) UpdateGrantRequestState(_ context.Context, id string, expe
 	if up.DeniedReason != "" {
 		req.DeniedReason = up.DeniedReason
 	}
+	if up.ClearOwnerApproval {
+		req.ApprovedByOwnerAt = nil
+	}
+	if up.ClearAdminApproval {
+		req.ApprovedByAdminAt = nil
+	}
 	req.UpdatedAt = time.Now().UTC()
 	return cloneGrantRequest(req), nil
 }

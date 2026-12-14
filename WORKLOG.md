@@ -3669,6 +3669,17 @@ D
 - **Files changed:** `web/src/app/auth/callback/route.test.ts` — long, distinctive id and refresh token values. The test checks that neither shows in the cookie in plain text or in base64url, then that the cookie decodes to both.
 - **Commands:** `npx vitest run src/app/auth/callback/route.test.ts` 15 times, all pass; `npx tsc --noEmit`.
 - **Result:** Test only.
+
+## 2026-12-15 05:13 ACDT — S-389 follow-up: a failed grant write puts the request back to pending (Claude Code)
+
+- **Objective:** Sherlock's follow-up from the #541 review. `approve-owner` and `approve-admin` set a grant request to `approved` before they write the grant. If the write failed (with #541, a ceiling narrowed between the handler's check and the write is refused under the resource row lock), the request read `approved` with no grant, and it could be neither denied nor approved again.
+- **Files changed:**
+  - `control-plane/internal/httpapi/grant_requests.go`: `revertGrantApproval` puts the request back to the pending state it came from and clears that step's approval time. The revert write ignores the request's cancellation; if it fails, it logs an error. The grant write's error is still returned.
+  - `internal/storage/storage.go`: `GrantRequestUpdate.ClearOwnerApproval`/`ClearAdminApproval`; the Postgres and memory stores honour them.
+  - Tests: `internal/httpapi/grant_approval_revert_test.go` (owner path, then a retry approves; admin path keeps the owner's approval, then deny works) and `internal/storage/grant_request_clear_test.go` (memory and Postgres).
+  - Docs: tool-gateway.md §7.
+- **Commands:** `go test ./...` with local Postgres. Negative check: without the revert, both handler tests fail. gocognit.
+- **Result:** Control plane only. No migration, no API shape change. Independent of #541; together they close the S-389 gap.
 - **Next:** PR, CI, Sherlock review/merge.
 ## 2026-12-15 06:30 ACDT — S-454: wake_latency segment columns + runtime inbox accounting
 - **Objective:** split the confounded warm-row claim delay without touching the existing claim-based SLO fields (additive-only per the S-452 ruling): wake_latency gains boot_ms / inbox_ms / pre_claim_ms / inbox_runs / segments_reported, and the runtime reports them on the first task-delivering claim of each wake window.

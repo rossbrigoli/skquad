@@ -679,6 +679,11 @@ type GrantRequestUpdate struct {
 	ApprovedByOwnerAt *time.Time
 	ApprovedByAdminAt *time.Time
 	DeniedReason      string
+	// ClearOwnerApproval and ClearAdminApproval set the matching
+	// approved_by_*_at back to NULL. They undo an approval whose grant
+	// write failed; they win over ApprovedByOwnerAt/ApprovedByAdminAt.
+	ClearOwnerApproval bool
+	ClearAdminApproval bool
 }
 
 // ConfirmationDedup is what CreateOrReusePendingConfirmation did. The
