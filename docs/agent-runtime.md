@@ -374,7 +374,9 @@ claim/heartbeat primitive, a handler-driven `run_task_once` execution
 primitive, a default LiteLLM/plugin handler, and permission-scoped runtime
 resource discovery. After an idle loop iteration, the runtime calls
 `GET /api/v1/agents/me/work/wait` so the control plane can wake it on
-Postgres-backed task or inbox notifications; if that wait path fails, the
+Postgres-backed task or inbox notifications (each control-plane replica holds
+one LISTEN connection for all waiting agents, S-438; a wait holds no pooled
+connection); if that wait path fails, the
 runtime falls back to sleeping for the configured interval. The runtime process
 starts the task loop when `SKQUAD_TASK_LOOP_ENABLED` is true while continuing
 to serve health/readiness probes. Dynamic importlib plugin loading is
