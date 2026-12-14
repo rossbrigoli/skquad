@@ -22,7 +22,13 @@ ARG MODEL_URL=https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main
 ARG MODEL_FILE=/models/qwen3-embed-0.6b-q8_0.gguf
 
 USER root
-RUN mkdir -p /models \
+# S-441: take the Ubuntu security fixes published since the llama.cpp image was
+# built, and remove pebble, a Go service manager the Ubuntu 26.04 base ships
+# but the embedder never runs (its Go standard library had 9 High findings).
+RUN apt-get update \
+ && apt-get upgrade -y \
+ && rm -rf /var/lib/apt/lists/* /usr/bin/pebble \
+ && mkdir -p /models \
  && curl -fsSL --retry 3 --retry-delay 5 -o "${MODEL_FILE}" "${MODEL_URL}" \
  && ls -l "${MODEL_FILE}"
 # llama.cpp images run as uid 1000 ("app"); keep that for the server process.
