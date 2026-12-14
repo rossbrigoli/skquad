@@ -185,6 +185,11 @@ func (w *CRWriter) UpsertAgent(ctx context.Context, agent *domain.Agent, identit
 	if agent.TaskSubagentMaxTurns != nil && *agent.TaskSubagentMaxTurns > 0 {
 		spec["taskSubagentMaxTurns"] = *agent.TaskSubagentMaxTurns
 	}
+	// S-439: per-agent chat tool budget, emitted only when set; absent
+	// means the operator's platform default (SKQUAD_AGENT_CHAT_MAX_TOOL_STEPS).
+	if agent.ChatMaxToolSteps != nil && *agent.ChatMaxToolSteps > 0 {
+		spec["chatMaxToolSteps"] = *agent.ChatMaxToolSteps
+	}
 	// GP-0: per-flavor pod resource class. Emitted only when the flavor
 	// has a tier configured; absent = operator platform default (S-287).
 	if res, ok := w.resolveAgentResources(agent.Flavor); ok {

@@ -27,4 +27,16 @@ describe("devApiRewrites (S-394)", () => {
     expect(devApiRewrites({ NODE_ENV: "development" })).toEqual([]);
     expect(devApiRewrites({ NODE_ENV: "development", SKQUAD_API_BASE_URL: "  " })).toEqual([]);
   });
+
+  it("trims trailing slashes in linear time", () => {
+    expect(devApiRewrites({ NODE_ENV: "development", SKQUAD_API_BASE_URL: " http://x:8080/// " })).toEqual([
+      { source: "/api/v1/:path*", destination: "http://x:8080/:path*" },
+    ]);
+    const many = "http://x" + "/".repeat(200_000) + "a";
+    const start = performance.now();
+    expect(devApiRewrites({ NODE_ENV: "development", SKQUAD_API_BASE_URL: many })[0].destination).toBe(
+      `${many}/:path*`,
+    );
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
 });

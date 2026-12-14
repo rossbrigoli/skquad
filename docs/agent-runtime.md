@@ -234,14 +234,26 @@ The shipped message handler (`LLMMessageHandler`) powers the agent chat window:
   agent-authored `reply` (correlated to the original message).
 - **Chat tool calls (S-122):** when the agent has plugins loaded, their tool
   schemas are offered to the model on the chat path too. If the model issues
-  tool calls, the handler executes them (bounded by `DEFAULT_CHAT_TOOL_STEPS`,
-  default 4) and feeds results back before producing the final reply. Every
+  tool calls, the handler executes them (bounded by the chat tool budget,
+  default 8 model steps; see below) and feeds results back before producing the final reply. Every
   invocation is recorded into the reply's `payload.tool_calls` array as
   `{name, arguments, ok, result}` (result truncated to
   `CHAT_TOOL_RESULT_MAX_CHARS`, default 500) so the web chat can render an
   expandable "what the agent did" block. A turn that exhausts the tool budget
   without a final answer is failed (retried/dead-lettered) rather than posted
   as a partial reply.
+- **Chat tool budget (S-439):** the number of model steps one chat reply may
+  take. The last step is always kept for the text answer: when the model
+  still asks for a tool there, the runtime tells it the budget is spent and
+  forces a text-only reply, so the default of 8 allows 7 tool rounds. The
+  value comes from `SKQUAD_CHAT_MAX_TOOL_STEPS` (clamped to 2..128; unset
+  falls back to 8). The operator sets it from the agent's own setting
+  (agent Settings, "Chat tool budget", 2..128, stored as
+  `agents.chat_max_tool_steps` and written to the Agent CR as
+  `spec.chatMaxToolSteps`) or, when that is empty, from its own
+  `SKQUAD_AGENT_CHAT_MAX_TOOL_STEPS` (chart `agent.chatMaxToolSteps`,
+  default `"8"`). Claimed tasks have their own budget, the task turn
+  budget (docs/subagent-task-execution.md).
 - **Context-size reporting (S-122):** the handler reads the prompt-token count
   the gateway reported for the final chat call (`usage.prompt_tokens`, with an
   `input_tokens` fallback) and stores it on the reply as

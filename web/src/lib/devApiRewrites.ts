@@ -14,7 +14,7 @@
 export type Rewrite = { source: string; destination: string };
 
 export function devApiRewrites(env: Record<string, string | undefined>): Rewrite[] {
-  const upstream = (env.SKQUAD_API_BASE_URL ?? "").trim().replace(/\/+$/, "");
+  const upstream = trimTrailingSlashes((env.SKQUAD_API_BASE_URL ?? "").trim());
   if (env.NODE_ENV !== "development" || !upstream) {
     return [];
   }
@@ -28,4 +28,13 @@ export function devApiRewrites(env: Record<string, string | undefined>): Rewrite
     throw new Error(`SKQUAD_API_BASE_URL must be an http or https URL, got ${scheme}`);
   }
   return [{ source: "/api/v1/:path*", destination: `${upstream}/:path*` }];
+}
+
+// A loop, not a regex: /\/+$/ backtracks quadratically on many slashes.
+function trimTrailingSlashes(s: string): string {
+  let end = s.length;
+  while (end > 0 && s[end - 1] === "/") {
+    end--;
+  }
+  return s.slice(0, end);
 }

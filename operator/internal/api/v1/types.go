@@ -146,6 +146,11 @@ type AgentSpec struct {
 	// injected as SKQUAD_TASK_SUBAGENT_MAX_TURNS, overriding the platform
 	// default for this agent only.
 	TaskSubagentMaxTurns int `json:"taskSubagentMaxTurns,omitempty"`
+	// ChatMaxToolSteps (S-439) is the per-agent cap on model steps in one
+	// chat reply. 0/unset = inherit the platform default (the operator's
+	// own env SKQUAD_AGENT_CHAT_MAX_TOOL_STEPS, default 8). When >0 it is
+	// injected as SKQUAD_CHAT_MAX_TOOL_STEPS for this agent only.
+	ChatMaxToolSteps int `json:"chatMaxToolSteps,omitempty"`
 	// Resources (GP-0): per-flavor pod resource class resolved by the
 	// control plane from SKQUAD_AGENT_FLAVOR_RESOURCES. Flat quantity
 	// strings; any empty value falls through the S-287 chain
