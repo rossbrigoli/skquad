@@ -36,7 +36,17 @@
 #   9. a gateway ServiceAccount other pods run as (default, api-server,
 #      operator, k8s-mcp) and a kube-apiserver audience fail the render;
 #  10. self-tests: a render whose projected audience differs from the CP's,
-#      and one whose internal port is open to every source, are reported.
+#      and one whose internal port is open to every source, are reported;
+#  11. S-378 drift ingest token: with terminal + drift enabled the
+#      api-server gets SKQUAD_DRIFT_INGEST_TOKEN from the SAME Secret name
+#      and key as the drift-check CronJob; an inline token is rendered in
+#      the terminal and the release namespace (once when they are the same)
+#      with one value; a pre-created Secret is referenced, not rendered;
+#      an apiServer.extraEnv entry wins (no duplicate variable); drift
+#      without a token (or with an empty key) fails the render; drift off
+#      (or drift on without the terminal service) leaves the api-server
+#      without the variable or the checksum. Self-test: an api-server
+#      pointing at another Secret is reported.
 #
 # Needs helm and python3 with PyYAML. Exit 0 = all assertions pass.
 
@@ -54,7 +64,8 @@ python3 -c 'import yaml' 2>/dev/null || { echo "python3 with PyYAML required" >&
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
 BASE=(--set toolGateway.internalToken=x --set apiServer.authMode=oidc)
-DRIFT=("${BASE[@]}" --set terminalService.enabled=true --set terminalService.drift.enabled=true)
+DRIFT_ON=(--set terminalService.enabled=true --set terminalService.drift.enabled=true)
+DRIFT=("${BASE[@]}" "${DRIFT_ON[@]}" --set terminalService.drift.ingestToken=drift-x)
 
 render() { # render <out> [helm args...]
   local out="$1"; shift
@@ -457,8 +468,132 @@ yaml.safe_dump_all(docs, open(sys.argv[2], "w"))
 PY
 assert "self-test: internal port open to every source is reported" bad-ingress "$TMP/badingress.yaml" expect-fail
 
+# 11. S-378: one drift ingest token Secret for the CronJob and the api-server.
+assert_drift() { # assert_drift <label> <mode> <rendered> [expect-fail]
+  local label="$1" mode="$2" file="$3" expect_fail="${4:-}"
+  local out rc
+  out="$(python3 - "$mode" "$file" "$NS" <<'PY' 2>&1
+import sys, yaml
+
+mode, path, ns = sys.argv[1], sys.argv[2], sys.argv[3]
+docs = [d for d in yaml.safe_load_all(open(path)) if d]
+errs = []
+API = "skquad-api-server"
+TOKEN_SECRET = "skquad-terminal-service-drift-token"
+term_ns = ns if mode == "same-ns" else "skquad-terminal"
+drift_on = mode not in ("off", "terminal-only", "drift-without-terminal")
+
+api = [d for d in docs if d.get("kind") == "Deployment" and d["metadata"]["name"] == API]
+if len(api) != 1:
+    print(f"expected one api-server Deployment, got {len(api)}"); sys.exit(1)
+apic = [c for c in api[0]["spec"]["template"]["spec"]["containers"] if c["name"] == "api-server"][0]
+api_tok = [e for e in apic.get("env", []) or [] if e["name"] == "SKQUAD_DRIFT_INGEST_TOKEN"]
+annot = api[0]["spec"]["template"]["metadata"].get("annotations") or {}
+crons = [d for d in docs if d.get("kind") == "CronJob" and d["metadata"]["name"].endswith("-drift-check")]
+secrets = [d for d in docs if d.get("kind") == "Secret" and d["metadata"]["name"] == TOKEN_SECRET]
+
+if not drift_on:
+    if api_tok:
+        errs.append(f"drift off: api-server must not get SKQUAD_DRIFT_INGEST_TOKEN, got {api_tok}")
+    if "checksum/drift-ingest-token" in annot:
+        errs.append("drift off: api-server must not carry checksum/drift-ingest-token")
+    if crons or secrets:
+        errs.append(f"drift off: no drift CronJob or token Secret may render ({len(crons)} CronJob, {len(secrets)} Secret)")
+    if errs:
+        print("\n".join(errs)); sys.exit(1)
+    sys.exit(0)
+
+if len(crons) != 1:
+    print(f"expected one drift-check CronJob, got {len(crons)}"); sys.exit(1)
+cc = crons[0]["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
+cron_tok = [e for e in cc.get("env", []) or [] if e["name"] == "SKQUAD_DRIFT_INGEST_TOKEN"]
+if len(cron_tok) != 1:
+    errs.append(f"drift-check CronJob must set SKQUAD_DRIFT_INGEST_TOKEN once, got {cron_tok}")
+cron_ref = (cron_tok[0].get("valueFrom") or {}).get("secretKeyRef") or {} if cron_tok else {}
+want_name = "drift-precreated" if mode == "precreated" else TOKEN_SECRET
+want_key = "bearer" if mode == "precreated" else "token"
+if (cron_ref.get("name"), cron_ref.get("key")) != (want_name, want_key):
+    errs.append(f"CronJob token ref = {cron_ref}, want {want_name}/{want_key}")
+
+if mode == "extraenv":
+    # The extraEnv entry wins and the chart adds no second one.
+    if api_tok != [{"name": "SKQUAD_DRIFT_INGEST_TOKEN", "value": "from-extra-env"}]:
+        errs.append(f"with apiServer.extraEnv the api-server must keep only that entry, got {api_tok}")
+else:
+    if len(api_tok) != 1:
+        errs.append(f"api-server must set SKQUAD_DRIFT_INGEST_TOKEN once, got {api_tok}")
+    else:
+        ref = (api_tok[0].get("valueFrom") or {}).get("secretKeyRef")
+        if not ref or "value" in api_tok[0]:
+            errs.append(f"api-server SKQUAD_DRIFT_INGEST_TOKEN must come from a secretKeyRef, got {api_tok[0]}")
+        elif (ref.get("name"), ref.get("key")) != (cron_ref.get("name"), cron_ref.get("key")):
+            errs.append(f"api-server token ref {ref.get('name')}/{ref.get('key')} != CronJob ref {cron_ref.get('name')}/{cron_ref.get('key')}")
+        elif ref.get("optional") is not True:
+            errs.append("api-server token secretKeyRef must be optional (a missing Secret must not stop the CP)")
+    if not annot.get("checksum/drift-ingest-token"):
+        errs.append("api-server must carry checksum/drift-ingest-token with drift on")
+
+if mode == "precreated":
+    if secrets or any(d.get("kind") == "Secret" and d["metadata"]["name"] == "drift-precreated" for d in docs):
+        errs.append("a pre-created ingestTokenSecret must be referenced, not rendered")
+else:
+    want_ns = sorted({term_ns, ns})
+    got_ns = sorted(d["metadata"].get("namespace") for d in secrets)
+    if got_ns != want_ns:
+        errs.append(f"token Secret namespaces = {got_ns}, want {want_ns}")
+    values = {(d.get("stringData") or {}).get("token") for d in secrets}
+    if values != {"drift-x"}:
+        errs.append(f"token Secrets must all hold the inline token, got {values}")
+    api_ns = api[0]["metadata"].get("namespace")
+    cron_ns = crons[0]["metadata"].get("namespace")
+    for want in (api_ns, cron_ns):
+        if want not in got_ns:
+            errs.append(f"no token Secret in {want}, where a pod reads it")
+
+if errs:
+    print("\n".join(errs)); sys.exit(1)
+PY
+)"; rc=$?
+  if [[ -n "$expect_fail" ]]; then
+    if [[ $rc -ne 0 ]]; then say "$label" "PASS (self-test caught it)"; else say "$label" "FAIL (self-test not caught)"; FAILS=$((FAILS+1)); fi
+    return
+  fi
+  if [[ $rc -eq 0 ]]; then say "$label" PASS; else say "$label" FAIL; echo "$out" | sed 's/^/    /'; FAILS=$((FAILS+1)); fi
+}
+
+assert_drift "drift on, inline token: one Secret for CronJob and api-server" inline "$TMP/default.yaml"
+assert_drift "drift off: api-server render has no drift token" off "$TMP/nodrift.yaml"
+render "$TMP/termonly.yaml" "${BASE[@]}" --set terminalService.enabled=true
+assert_drift "terminal on, drift off: api-server has no drift token" terminal-only "$TMP/termonly.yaml"
+render "$TMP/driftnoterm.yaml" "${BASE[@]}" --set terminalService.drift.enabled=true
+assert_drift "drift on without the terminal service renders nothing" drift-without-terminal "$TMP/driftnoterm.yaml"
+render "$TMP/driftpre.yaml" "${BASE[@]}" "${DRIFT_ON[@]}" \
+  --set terminalService.drift.ingestTokenSecret.name=drift-precreated --set terminalService.drift.ingestTokenSecret.key=bearer
+assert_drift "drift on, pre-created Secret: both sides reference it" precreated "$TMP/driftpre.yaml"
+render "$TMP/driftsame.yaml" "${DRIFT[@]}" --set terminalService.namespace="$NS"
+assert_drift "drift on, terminal namespace = release namespace: one Secret" same-ns "$TMP/driftsame.yaml"
+render "$TMP/driftextra.yaml" "${DRIFT[@]}" \
+  --set 'apiServer.extraEnv[0].name=SKQUAD_DRIFT_INGEST_TOKEN' --set 'apiServer.extraEnv[0].value=from-extra-env'
+assert_drift "apiServer.extraEnv token wins, no duplicate variable" extraenv "$TMP/driftextra.yaml"
+render_fails "drift on without a token fails the render" "needs a drift ingest token" "${BASE[@]}" "${DRIFT_ON[@]}"
+render_fails "drift on with a blank token fails the render" "needs a drift ingest token" "${BASE[@]}" "${DRIFT_ON[@]}" \
+  --set 'terminalService.drift.ingestToken=  '
+render_fails "drift on with an empty Secret key fails the render" "ingestTokenSecret.key must not be empty" "${DRIFT[@]}" \
+  --set terminalService.drift.ingestTokenSecret.key=
+python3 - "$TMP/default.yaml" "$TMP/baddrift.yaml" <<'PY'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+for d in docs:
+    if d.get("kind") == "Deployment" and d["metadata"]["name"] == "skquad-api-server":
+        for e in d["spec"]["template"]["spec"]["containers"][0]["env"]:
+            if e["name"] == "SKQUAD_DRIFT_INGEST_TOKEN":
+                e["valueFrom"]["secretKeyRef"]["name"] = "some-other-secret"
+yaml.safe_dump_all(docs, open(sys.argv[2], "w"))
+PY
+assert_drift "self-test: api-server reading another Secret is reported" inline "$TMP/baddrift.yaml" expect-fail
+
 if [[ $FAILS -ne 0 ]]; then
   echo "$FAILS check(s) failed" >&2
   exit 1
 fi
-echo "all S-359 internal-listener chart checks passed"
+echo "all S-359 internal-listener and S-378 drift-token chart checks passed"
