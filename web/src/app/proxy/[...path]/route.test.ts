@@ -208,6 +208,29 @@ describe("proxy GET response passthrough (S-226)", () => {
   });
 });
 
+// S-385: a compare-and-set PUT sends back the ETag its GET answered, so
+// the proxy copies ETag (and only that, beside the existing allowlist).
+describe("proxy ETag passthrough (S-385)", () => {
+  it("copies ETag from upstream and drops other upstream headers", async () => {
+    stubFetchWith(
+      () =>
+        new Response("[]", {
+          status: 200,
+          headers: { "Content-Type": "application/json", ETag: '"v1"', "Set-Cookie": "x=1", "X-Other": "no" },
+        }),
+    );
+    const res = await getWithCookie(["agents", "a1", "permissions"]);
+    expect(res.headers.get("ETag")).toBe('"v1"');
+    expect(res.headers.get("X-Other")).toBeNull();
+  });
+
+  it("omits ETag when upstream sends none", async () => {
+    stubFetchWith(() => new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } }));
+    const res = await getWithCookie(["agents", "a1", "permissions"]);
+    expect(res.headers.get("ETag")).toBeNull();
+  });
+});
+
 // S-267: the inbox pager reads X-Total-Count via apiGetWithTotal(); the
 // proxy must copy it from the upstream response or the pager is invisible
 // in OIDC mode (total parses as 0). Explicit allowlist — only the headers

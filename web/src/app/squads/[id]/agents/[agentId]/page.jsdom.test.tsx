@@ -65,6 +65,10 @@ const env = vi.hoisted(() => ({
   posts: [] as { path: string; body: unknown }[],
   patches: [] as { path: string; body: unknown }[],
   puts: [] as { path: string; body: unknown }[],
+  // S-385: If-Match sent with each permissions PUT, and one-shot PUT
+  // failures (a function runs, then its result is thrown).
+  putHeaders: [] as (Record<string, string> | undefined)[],
+  putFailOnce: [] as (() => unknown)[],
   deletes: [] as string[],
   postThrow: null as unknown,
   patchThrow: null as unknown,
@@ -235,6 +239,20 @@ vi.mock("../../../../../lib/useApi", () => ({
 }));
 
 vi.mock("../../../../../lib/api", () => ({
+  // S-385: the grant dialog reads the set with its version.
+  ApiError: class ApiError extends Error {
+    status: number;
+    constructor(status: number, message: string) {
+      super(message);
+      this.status = status;
+    }
+  },
+  apiGetWithETag: async (path: string) => {
+    if (path !== "/agents/ag1/permissions") return { data: {}, etag: null };
+    if (env.permsGetGate) await env.permsGetGate;
+    if (env.permsGetThrow) throw env.permsGetThrow;
+    return { data: env.permsFresh ?? env.perms, etag: '"p1"' };
+  },
   apiGet: async (path: string) => {
     // Slash-command registry (GET /agents/{id}/commands) — mirrors the
     // control-plane slash_commands.go payload.
@@ -295,6 +313,9 @@ vi.mock("../../../../../lib/api", () => ({
       return next ?? bgView(sent.tools, `e${env.builtinPuts.length + 1}`);
     }
     env.puts.push({ path, body });
+    env.putHeaders.push(opts?.headers);
+    const failOnce = env.putFailOnce.shift();
+    if (failOnce) throw failOnce();
     if (env.putError) throw env.putError;
     return {};
   },
@@ -443,6 +464,8 @@ beforeEach(() => {
   env.posts = [];
   env.patches = [];
   env.puts = [];
+  env.putHeaders = [];
+  env.putFailOnce = [];
   env.deletes = [];
   env.postThrow = null;
   env.patchThrow = null;
@@ -1275,7 +1298,34 @@ describe("configuration tab", () => {
     expect(env.puts[0].path).toBe("/agents/ag1/permissions");
     // The revoke removes the skill grant, leaving the tool grant.
     expect(env.puts[0].body).toEqual([{ resource_type: "tool", resource_id: "tl1" }]);
+    // S-385: the PUT carries the version of the read it was built from.
+    expect(env.putHeaders[0]).toEqual({ "If-Match": '"p1"' });
     expect(env.refreshes).toContain("/agents/ag1/permissions");
+  });
+
+  it("a revoke that loses a race re-reads and re-applies once (S-385)", async () => {
+    const at = new Date().toISOString();
+    env.perms = [
+      { id: "g1", agent_id: "ag1", resource_type: "skill", resource_id: "sk1", created_at: at },
+      { id: "g2", agent_id: "ag1", resource_type: "tool", resource_id: "tl1", created_at: at },
+    ];
+    // Another writer adds an mcp grant between our read and our PUT.
+    env.putFailOnce = [
+      () => {
+        env.permsFresh = [...env.perms, { id: "g3", agent_id: "ag1", resource_type: "mcp", resource_id: "m1", created_at: at }];
+        return Object.assign(new Error("the agent's grants changed"), { status: 412 });
+      },
+    ];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    await userEvent.click(within(screen.getByTestId("grant-group-skill")).getByRole("button", { name: "Revoke" }));
+    await vi.waitFor(() => expect(env.puts).toHaveLength(2));
+    // The retry is computed from the fresh read: the other writer's grant survives.
+    expect(env.puts[1].body).toEqual([
+      { resource_type: "tool", resource_id: "tl1" },
+      { resource_type: "mcp", resource_id: "m1" },
+    ]);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("empty grants show the empty state", async () => {

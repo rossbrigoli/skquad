@@ -135,9 +135,8 @@ import {
   GrantAlreadyHeldError,
   grantEntry,
   type GrantEntry,
-  putGrantSet,
-  readCurrentGrants,
   revokeAgentGrant,
+  updateGrantSet,
   withAddedGrant,
   withEditedGrant,
 } from "../../../../../lib/agentGrantSet";
@@ -405,8 +404,8 @@ function GrantedResourcesSection({
   // list. While a revoke runs, Grant, Edit and Revoke are all disabled: each
   // is a read-then-PUT of the whole set, and one whose read lands before the
   // revoke's PUT and whose PUT lands after it would restore the revoked
-  // grant. (Writers in another tab or session can still interleave; closing
-  // that needs a version / If-Match on PUT /permissions server-side.)
+  // grant. Writers in another tab or session are caught by the version
+  // check: every PUT carries If-Match from its read (S-385).
   const [revokingId, setRevokingId] = useState("");
   const revoking = revokingId !== "" || blocked;
   const [revokeError, setRevokeError] = useState("");
@@ -2951,6 +2950,21 @@ function nextGrantSet(
   return withAddedGrant(current, grantWithDraft(picked.type, picked.resourceId, draft));
 }
 
+/**
+ * nextGrantSetOnRetry (S-385): on the re-read after a lost race or a PUT
+ * whose outcome was unknown, an add that finds the grant already held
+ * means our own write landed (or an equal one did): keep the set as it
+ * is, which updateGrantSet then leaves unwritten.
+ */
+function nextGrantSetOnRetry(current: AgentPermission[], retry: boolean, compute: () => GrantEntry[]): GrantEntry[] {
+  try {
+    return compute();
+  } catch (err) {
+    if (retry && err instanceof GrantAlreadyHeldError) return current.map(grantEntry);
+    throw err;
+  }
+}
+
 function GrantModal({
   existing,
   agentId,
@@ -3051,12 +3065,22 @@ function GrantModal({
           try {
             // The PUT replaces the agent's whole grant set, so it is built
             // from a fresh read, never from the page's copy (empty while the
-            // permissions poll is loading or has failed). A failed read
-            // throws here, before anything is written (lib/agentGrantSet).
-            current = await readCurrentGrants(agentId, token);
+            // permissions poll is loading or has failed), and sent with that
+            // read's version (If-Match, S-385). A failed read throws before
+            // anything is written; a lost race is re-read and re-applied
+            // once (lib/agentGrantSet).
             const newType = selectedCandidate?.grantType ?? selectedType.sources[0].type;
-            const next = nextGrantSet(current, editing, isRest || isGit, { type: newType, resourceId }, draftConstraints);
-            await putGrantSet(agentId, token, next);
+            await updateGrantSet(
+              agentId,
+              token,
+              (fresh, retry) =>
+                nextGrantSetOnRetry(fresh, retry, () =>
+                  nextGrantSet(fresh, editing, isRest || isGit, { type: newType, resourceId }, draftConstraints),
+                ),
+              (fresh) => {
+                current = fresh;
+              },
+            );
             onGranted();
           } catch (err) {
             // The page's copy was stale and offered a grant the agent

@@ -3351,3 +3351,25 @@ D
 - **Commands:** `go test ./...` (control-plane, with a local pgvector Postgres for the storage tests; operator); `pytest tests` (877 pass; the 2 fastapi tests need a module not installed locally); `npx tsc --noEmit`; `npx vitest run` (152 files, 2138 tests); names gate; helm lint/template. The new save tests fail on the old code (5 failures) and pass with the fix. Local UI against the k3s API, light and dark: field renders, out-of-range blocks save with a reason, 0 page errors.
 - **Result:** Sherlock agreed with the design (S-298 port; keep the CRD in the same chart bump as the control plane; clamp in the runtime; no hard-coded default in the hint). Skew: old operator/runtime ignore the new env and field; the new web sends `chat_max_tool_steps` only when changed.
 - **Next:** PR, CI, Sherlock review/merge/deploy, live check.
+
+## 2026-12-15 02:51 ACDT — S-385: compare-and-set for PUT /agents/{id}/permissions (Claude Code)
+
+- **Objective:** two writers of an agent's grant set (two tabs, a script) could race between the read and the PUT and silently drop or bring back grants. The design was agreed with the reviewer: a missing If-Match is allowed for now, 412 on a mismatch, and a flag to require it later.
+- **Files changed:**
+  - control-plane:
+    - `domain/agent_permissions_etag.go` (new): the set's version, a hash over each grant's type, resource and compacted constraints;
+    - `storage`: `SetAgentPermissionsIfMatch`, where the check runs under the agent row lock in the write's transaction and pending audits are written in it (memory and Postgres);
+    - `httpapi/server.go`: an ETag on GET and PUT; If-Match gives 412 `precondition_failed`, `*` matches any set, and the audit goes through `pendingUserAuditCtx`;
+    - `config`: `SKQUAD_PERMISSIONS_REQUIRE_IF_MATCH` (gives 428).
+  - web:
+    - `lib/api.ts`: `apiGetWithETag`;
+    - the OIDC proxy forwards `ETag`;
+    - `lib/agentGrantSet.ts`: `readGrantSet` and `updateGrantSet`, which reads, computes, PUTs with If-Match, and on a 412 or an unknown outcome re-reads and re-computes once (it never resends the old body, and writes nothing when the change is already there);
+    - the grant dialog and revoke use it.
+  - Docs: `api-design.md`, `control-plane/README.md`.
+- **Commands:**
+  - `go test ./...` in control-plane with Postgres (pass); gosec high (0);
+  - web: `tsc` (OK), `vitest` 152 files / 2152 tests (pass).
+  - Negative checks: with the Postgres version check disabled, the store test fails; with the web If-Match and retry removed, 8 tests fail.
+- **Result:** the race is closed for clients that send If-Match, which the web now always does.
+- **Next:** PR, review. Once the new web is everywhere, the reviewer can turn on `SKQUAD_PERMISSIONS_REQUIRE_IF_MATCH`.
