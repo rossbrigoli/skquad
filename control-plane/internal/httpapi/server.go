@@ -4614,21 +4614,37 @@ func (s *Server) validateGrantConstraints(ctx context.Context, w http.ResponseWr
 		writeStorageError(w, err)
 		return false
 	}
-	// TG-6 slice D: browser-driver resources validate against
-	// the flat browser ceiling (tightening-only numerics, deny-
-	// hosts may only grow) instead of the plain-mcp rules.
-	var gv egresspolicy.Violations
-	if egresspolicy.IsBrowserConfig(resource.EndpointConfig) {
-		gv = egresspolicy.ValidateBrowserGrant(constraints, resource.PolicyCeiling)
-	} else {
-		gv = egresspolicy.ValidateGrant(string(resource.Type), constraints, resource.PolicyCeiling)
-	}
-	if len(gv) > 0 {
-		writeViolations(w, "grant_escalation",
-			"grant constraints exceed the resource policy ceiling (no-escalation invariant)", gv)
+	if gv := grantConstraintViolations(resource, constraints); len(gv) > 0 {
+		writeViolations(w, codeGrantEscalation, msgGrantEscalation, gv)
 		return false
 	}
 	return true
+}
+
+// Error code and message for grant constraints that fail the TG-2
+// no-escalation check. Shared by PUT /agents/{id}/permissions and
+// POST /grant-requests (S-391) so clients see one 400 shape.
+const (
+	codeGrantEscalation = "grant_escalation"
+	msgGrantEscalation  = "grant constraints exceed the resource policy ceiling (no-escalation invariant)"
+)
+
+// grantConstraintViolations checks one grant's constraints against the
+// resource's current policy_ceiling (TG-2 no-escalation invariant). Empty
+// constraints ("" or {}) inherit the ceiling and always pass. Every path
+// that writes agent_permissions.constraints runs this first: the
+// permissions PUT and grant-request materialization (S-391).
+func grantConstraintViolations(resource *domain.RegistryResource, constraints json.RawMessage) egresspolicy.Violations {
+	if len(constraints) == 0 || string(constraints) == "{}" {
+		return nil
+	}
+	// TG-6 slice D: browser-driver resources validate against
+	// the flat browser ceiling (tightening-only numerics, deny-
+	// hosts may only grow) instead of the plain-mcp rules.
+	if egresspolicy.IsBrowserConfig(resource.EndpointConfig) {
+		return egresspolicy.ValidateBrowserGrant(constraints, resource.PolicyCeiling)
+	}
+	return egresspolicy.ValidateGrant(string(resource.Type), constraints, resource.PolicyCeiling)
 }
 
 func (s *Server) setAgentPermissions(w http.ResponseWriter, r *http.Request) {

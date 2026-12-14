@@ -3351,3 +3351,16 @@ D
 - **Commands:** `go test ./...` (control-plane, with a local pgvector Postgres for the storage tests; operator); `pytest tests` (877 pass; the 2 fastapi tests need a module not installed locally); `npx tsc --noEmit`; `npx vitest run` (152 files, 2138 tests); names gate; helm lint/template. The new save tests fail on the old code (5 failures) and pass with the fix. Local UI against the k3s API, light and dark: field renders, out-of-range blocks save with a reason, 0 page errors.
 - **Result:** Sherlock agreed with the design (S-298 port; keep the CRD in the same chart bump as the control plane; clamp in the runtime; no hard-coded default in the hint). Skew: old operator/runtime ignore the new env and field; the new web sends `chat_max_tool_steps` only when changed.
 - **Next:** PR, CI, Sherlock review/merge/deploy, live check.
+
+## 2026-12-15 02:09 ACDT — S-391: grant requests validate their scope at creation and approval (Claude Code)
+
+- **Objective:** `materializeGrant` wrote a grant request's `requested_scope` into `agent_permissions.constraints` without the no-escalation check that `PUT /agents/{id}/permissions` runs, on auto-approve and on approval. Run the same check when the request is made, and again at each approval, because the ceiling may have narrowed.
+- **Files changed:**
+  - `control-plane/internal/httpapi/server.go`: the no-escalation check (`grantConstraintViolations`, browser or plain rules) is split out of `validateGrantConstraints`, with shared `grant_escalation` code and message.
+  - `grant_requests.go`: `createGrantRequest` rejects a malformed or escalating scope before routing (400 `grant_escalation`, no auto-approve grant, no request row). `approveGrantOwner` and `approveGrantAdmin` re-check against the current resource before any state change: 409 `grant_scope_exceeds_ceiling` with the violations, and the request stays pending so it can be denied. `materializeGrant` checks once more as defence in depth. An absent or `null` scope still inherits the ceiling.
+  - `egress.go`: `writeViolationsStatus` for the 409 with violations.
+  - Tests: `grant_requests_scope_test.go` (6): creation, before auto-approve, owner approval and owner hand-off to admin after a narrowed ceiling, admin approval, and materialize directly.
+  - Docs: `tool-gateway.md` (no-escalation rule), `tg8-grant-approvals-spec.md`.
+- **Commands:** `go vet`, `go test ./... -count=1` in control-plane; negative run with the check turned into a no-op (all 6 tests fail); names and docs-freshness checks.
+- **Result:** All pass. API image only, no schema change. The web's approve buttons show the API's error message for the 409.
+- **Next:** PR, review, merge, deploy.
