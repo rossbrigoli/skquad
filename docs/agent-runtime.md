@@ -239,7 +239,12 @@ The shipped message handler (`LLMMessageHandler`) powers the agent chat window:
   invocation is recorded into the reply's `payload.tool_calls` array as
   `{name, arguments, ok, result}` (result truncated to
   `CHAT_TOOL_RESULT_MAX_CHARS`, default 500) so the web chat can render an
-  expandable "what the agent did" block. A turn that exhausts the tool budget
+  expandable "what the agent did" block. S-418: `arguments` are the
+  ADR-0024 call-event fields of the tool (`tool_events.chat_tool_arguments`),
+  never the raw arguments, and result text is credential-redacted before
+  the trim (`chat_tool_text`). Subagent threads (the chat `subagent` entry
+  and the task subagent's published snapshot) follow the same rules, and
+  the control plane applies them again on write. A turn that exhausts the tool budget
   without a final answer is failed (retried/dead-lettered) rather than posted
   as a partial reply.
 - **Chat tool budget (S-439):** the number of model steps one chat reply may

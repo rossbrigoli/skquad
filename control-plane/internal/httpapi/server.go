@@ -750,6 +750,9 @@ func (s *Server) publicRouter() http.Handler {
 			// S-164: squad-peer roster so runtimes can resolve a target agent
 			// name ("Mary") for the send_message tool.
 			r.Get("/peers", s.listMySquadPeers)
+			// S-395: sessions_history reads a squad-mate's chat (same
+			// squad only, sessions_history grant required).
+			r.Get("/peers/{agentID}/chat", s.listPeerChatHistory)
 			r.Post("/messages", s.createCurrentAgentMessage)
 			r.Post("/notify-owner", s.notifyOwnerFromAgent)
 			// S-193: send_inbox builtin — agent-authored content to the
@@ -4615,21 +4618,37 @@ func (s *Server) validateGrantConstraints(ctx context.Context, w http.ResponseWr
 		writeStorageError(w, err)
 		return false
 	}
-	// TG-6 slice D: browser-driver resources validate against
-	// the flat browser ceiling (tightening-only numerics, deny-
-	// hosts may only grow) instead of the plain-mcp rules.
-	var gv egresspolicy.Violations
-	if egresspolicy.IsBrowserConfig(resource.EndpointConfig) {
-		gv = egresspolicy.ValidateBrowserGrant(constraints, resource.PolicyCeiling)
-	} else {
-		gv = egresspolicy.ValidateGrant(string(resource.Type), constraints, resource.PolicyCeiling)
-	}
-	if len(gv) > 0 {
-		writeViolations(w, "grant_escalation",
-			"grant constraints exceed the resource policy ceiling (no-escalation invariant)", gv)
+	if gv := grantConstraintViolations(resource, constraints); len(gv) > 0 {
+		writeViolations(w, codeGrantEscalation, msgGrantEscalation, gv)
 		return false
 	}
 	return true
+}
+
+// Error code and message for grant constraints that fail the TG-2
+// no-escalation check. Shared by PUT /agents/{id}/permissions and
+// POST /grant-requests (S-391) so clients see one 400 shape.
+const (
+	codeGrantEscalation = "grant_escalation"
+	msgGrantEscalation  = "grant constraints exceed the resource policy ceiling (no-escalation invariant)"
+)
+
+// grantConstraintViolations checks one grant's constraints against the
+// resource's current policy_ceiling (TG-2 no-escalation invariant). Empty
+// constraints ("" or {}) inherit the ceiling and always pass. Every path
+// that writes agent_permissions.constraints runs this first: the
+// permissions PUT and grant-request materialization (S-391).
+func grantConstraintViolations(resource *domain.RegistryResource, constraints json.RawMessage) egresspolicy.Violations {
+	if len(constraints) == 0 || string(constraints) == "{}" {
+		return nil
+	}
+	// TG-6 slice D: browser-driver resources validate against
+	// the flat browser ceiling (tightening-only numerics, deny-
+	// hosts may only grow) instead of the plain-mcp rules.
+	if egresspolicy.IsBrowserConfig(resource.EndpointConfig) {
+		return egresspolicy.ValidateBrowserGrant(constraints, resource.PolicyCeiling)
+	}
+	return egresspolicy.ValidateGrant(string(resource.Type), constraints, resource.PolicyCeiling)
 }
 
 // PUT /api/v1/agents/{agentID}/permissions replaces the agent's grant set.
@@ -5507,7 +5526,7 @@ func (s *Server) createCurrentAgentMessage(w http.ResponseWriter, r *http.Reques
 		ToAgentID:     target.ID,
 		SquadID:       target.SquadID,
 		Type:          messageType,
-		Payload:       messagePayload(req),
+		Payload:       sanitizeChatToolLog(messagePayload(req)), // S-418
 		Status:        domain.MessagePending,
 		CorrelationID: strings.TrimSpace(req.CorrelationID),
 		MaxAttempts:   req.MaxAttempts,
@@ -5976,7 +5995,7 @@ func (s *Server) deliverDelegatedMessage(w http.ResponseWriter, r *http.Request,
 		ToAgentID:     target.ID,
 		SquadID:       target.SquadID,
 		Type:          messageType,
-		Payload:       messagePayload(req),
+		Payload:       sanitizeChatToolLog(messagePayload(req)), // S-418
 		Status:        domain.MessagePending,
 		CorrelationID: strings.TrimSpace(req.CorrelationID),
 		MaxAttempts:   req.MaxAttempts,
@@ -6331,7 +6350,8 @@ func (s *Server) publishCurrentAgentSubagentThread(w http.ResponseWriter, r *htt
 		writeError(w, http.StatusForbidden, "not_assignee", "only the assigned agent can publish subagent thread snapshots")
 		return
 	}
-	if err := s.store.SaveSubagentThreadSnapshot(r.Context(), task.ID, []byte(snapshot)); err != nil {
+	// S-418: the snapshot is stored and shown; reduce its tool log.
+	if err := s.store.SaveSubagentThreadSnapshot(r.Context(), task.ID, sanitizeSubagentSnapshot([]byte(snapshot))); err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			// The run ended between turns — there is nothing left to
 			// attach the snapshot to. Best-effort for the runtime.
