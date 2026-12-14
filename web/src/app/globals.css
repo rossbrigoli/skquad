@@ -738,6 +738,9 @@ button {
   color: var(--ink);
 }
 
+/* S-455: the Workspace tab for a viewer who does not own the squad. */
+.workspace-owner-only { margin-top: var(--space-4); }
+
 .btn {
   display: inline-flex;
   align-items: center;
