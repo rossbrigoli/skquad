@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -269,7 +270,7 @@ func (s *Server) approveGrantOwner(ctx context.Context, caller *domain.User, req
 		return nil, mapGrantStoreErr(err)
 	}
 	if err := s.materializeGrant(ctx, req.AgentID, resource, req.RequesterUserID, req.RequestedScope); err != nil {
-		return nil, err
+		return nil, s.revertGrantApproval(ctx, req.ID, domain.GrantRequestPendingOwner, err)
 	}
 	s.notifyGrantOutcome(ctx, updated, "grant_approved",
 		"Grant request approved",
@@ -306,7 +307,7 @@ func (s *Server) approveGrantAdmin(ctx context.Context, caller *domain.User, req
 		return nil, mapGrantStoreErr(err)
 	}
 	if err := s.materializeGrant(ctx, req.AgentID, resource, req.RequesterUserID, req.RequestedScope); err != nil {
-		return nil, err
+		return nil, s.revertGrantApproval(ctx, req.ID, domain.GrantRequestPendingAdmin, err)
 	}
 	s.notifyGrantOutcome(ctx, updated, "grant_approved",
 		"Grant request approved",
@@ -396,6 +397,27 @@ func (s *Server) materializeGrant(ctx context.Context, agentID string, resource 
 		GrantedBy:    grantedBy,
 		Constraints:  constraints,
 	})
+}
+
+// revertGrantApproval undoes an approval whose grant write failed: the
+// request goes back to the pending state it was approved from, and that
+// step's approval time is cleared. Without it the request read "approved"
+// with no grant and could be neither denied nor approved again (a ceiling
+// narrowed between the check and the write refuses the write, S-389). The
+// write runs without the request's cancellation so a dropped client does
+// not leave the request stranded. Returns cause.
+func (s *Server) revertGrantApproval(ctx context.Context, requestID string, from domain.GrantRequestState, cause error) error {
+	up := storage.GrantRequestUpdate{State: from}
+	if from == domain.GrantRequestPendingOwner {
+		up.ClearOwnerApproval = true
+	} else {
+		up.ClearAdminApproval = true
+	}
+	if _, err := s.store.UpdateGrantRequestState(context.WithoutCancel(ctx), requestID, domain.GrantRequestApproved, up); err != nil {
+		slog.Error("grant request left approved without its grant",
+			"request_id", requestID, "error", err, "grant_error", cause)
+	}
+	return cause
 }
 
 func mapGrantStoreErr(err error) error {

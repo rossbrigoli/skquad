@@ -1280,6 +1280,12 @@ before it auto-approves or stores a request. `approve-owner` and
 have narrowed since the request was made: they answer 409
 `grant_scope_exceeds_ceiling` with the violations, change nothing, and
 leave the request pending so its authority can deny it.
+If the grant write itself fails after the request was set to `approved`
+(for example a ceiling narrowed between that check and the write, which
+the store refuses under the resource row lock), the request goes back to
+the pending state it came from and that step's approval time is cleared.
+It never reads `approved` without its grant, and can still be approved
+again or denied.
 
 ## 8. Grant model (full rationale: ADR-0015)
 

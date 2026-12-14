@@ -124,13 +124,14 @@ func (p *PostgresStore) UpdateGrantRequestState(ctx context.Context, id string, 
 	tag, err := p.pool.Exec(ctx, `
 		UPDATE grant_requests SET
 			state = $3,
-			approved_by_owner_at = COALESCE($4, approved_by_owner_at),
-			approved_by_admin_at = COALESCE($5, approved_by_admin_at),
+			approved_by_owner_at = CASE WHEN $7::boolean THEN NULL ELSE COALESCE($4, approved_by_owner_at) END,
+			approved_by_admin_at = CASE WHEN $8::boolean THEN NULL ELSE COALESCE($5, approved_by_admin_at) END,
 			denied_reason = CASE WHEN $6::text = '' THEN denied_reason ELSE $6::text END,
 			updated_at = now()
 		WHERE id = $1 AND state = $2`,
 		id, string(expectedFrom), string(up.State),
-		timeArg(up.ApprovedByOwnerAt), timeArg(up.ApprovedByAdminAt), up.DeniedReason)
+		timeArg(up.ApprovedByOwnerAt), timeArg(up.ApprovedByAdminAt), up.DeniedReason,
+		up.ClearOwnerApproval, up.ClearAdminApproval)
 	if err != nil {
 		return nil, mapPgErr(err)
 	}

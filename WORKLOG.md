@@ -3616,3 +3616,15 @@ D
 - **Commands:** `go vet ./...`; `go test ./... -count=1` with a local pgvector container: pass. Negative run: without the store change both new tests fail (missing `scheduled_job.create`).
 - **Result:** the agent's cron tool calls are audited, in the same transaction as the change. The user-facing routes were already audited (`recordUserAuditRequired`).
 - **Next:** PR, Sherlock review/merge/deploy (control plane only).
+
+## 2026-12-15 05:13 ACDT — S-389 follow-up: a failed grant write puts the request back to pending (Claude Code)
+
+- **Objective:** Sherlock's follow-up from the #541 review. `approve-owner` and `approve-admin` set a grant request to `approved` before they write the grant. If the write failed (with #541, a ceiling narrowed between the handler's check and the write is refused under the resource row lock), the request read `approved` with no grant, and it could be neither denied nor approved again.
+- **Files changed:**
+  - `control-plane/internal/httpapi/grant_requests.go`: `revertGrantApproval` puts the request back to the pending state it came from and clears that step's approval time. The revert write ignores the request's cancellation; if it fails, it logs an error. The grant write's error is still returned.
+  - `internal/storage/storage.go`: `GrantRequestUpdate.ClearOwnerApproval`/`ClearAdminApproval`; the Postgres and memory stores honour them.
+  - Tests: `internal/httpapi/grant_approval_revert_test.go` (owner path, then a retry approves; admin path keeps the owner's approval, then deny works) and `internal/storage/grant_request_clear_test.go` (memory and Postgres).
+  - Docs: tool-gateway.md §7.
+- **Commands:** `go test ./...` with local Postgres. Negative check: without the revert, both handler tests fail. gocognit.
+- **Result:** Control plane only. No migration, no API shape change. Independent of #541; together they close the S-389 gap.
+- **Next:** PR, CI, Sherlock review/merge.
