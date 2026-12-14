@@ -415,5 +415,6 @@ func TestCronAPIDisabledToolRejectsCreate(t *testing.T) {
 		"schedule": map[string]any{"kind": "every", "interval_seconds": 3600},
 	})
 	require.Equal(t, http.StatusForbidden, rec.Code)
-	require.Contains(t, rec.Body.String(), "cron_disabled")
+	// S-390 phase 2: the route gate answers first, with the shared code.
+	require.Contains(t, rec.Body.String(), "tool_disabled")
 }
