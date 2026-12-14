@@ -943,9 +943,11 @@ browserService:
   # only the proxy (plus DNS); the proxy pods get the public 80/443 egress
   # instead. A pod-level NetworkPolicy cannot separate two containers in
   # one pod, so only a separate proxy pod makes the proxy unbypassable.
-  # Safe to turn on with older images: browser pods still built by an older
-  # operator (with a sidecar, no skquad.io/browser-egress label) keep the
-  # legacy egress rule until the new operator recreates them.
+  # Pin a browser-proxy image with S-376 (proxyImage) BEFORE turning this
+  # on: older proxy images were built as a one-client sidecar. Older
+  # operator images are fine: browser pods they build (with a sidecar, no
+  # skquad.io/browser-egress label) keep the legacy egress rule until the
+  # new operator recreates them.
   proxy:
     enabled: false
     # S6864/S6870: explicit memory and ephemeral-storage limits.

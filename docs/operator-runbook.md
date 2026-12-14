@@ -721,29 +721,39 @@ recreated. Tunnels on a replica being replaced get its drain window (about
 browser namespace, instead of a sidecar in every browser pod. Browser pods
 labelled `skquad.io/browser-egress=proxy` may reach only DNS and the proxy.
 
-**Turning it on (k3s test cluster, per-agent mode):**
+**Turning it on (k3s test cluster, per-agent mode).** Order matters: the
+proxy image before anything uses the shared proxy. Older proxy images were
+built as a one-client sidecar (no `client=` in the audit line, no header
+timeout, no drain, upstream keep-alives shared across clients).
 
-1. Set `browserService.proxy.enabled: true`. The proxy Deployment, Service,
+1. Pin a browser-proxy image with S-376 (`browserService.proxyImage`). It
+   also works as a sidecar, so this is safe with the flag off and any
+   operator. Per-agent pods are recreated once (the proxy image is in the
+   operator's env). To avoid a second recreation, do this in the same
+   values change as step 2.
+2. Set `browserService.proxy.enabled: true`. The proxy Deployment, Service,
    HPA, PDB and policies appear, and the per-agent quota is replaced by
    `skquad-browser-per-agent-pods`. Existing browser pods keep their sidecar
    and their direct egress (legacy rule).
    Check: `kubectl -n skquad-browser get deploy,hpa,pdb -l app.kubernetes.io/component=browser-proxy`
    shows 2/2 ready and a CPU percentage on the HPA (not `<unknown>`).
-2. Pin an operator image with S-376. Every per-agent browser pod is
+3. Pin an operator image with S-376. Every per-agent browser pod is
    recreated once: one container, `BROWSER_PROXY` set to the proxy Service,
    the egress label set. Check one agent's browsing, then run the bypass
-   drill: `browser->internet-direct` PASS (blocked) for labelled pods,
+   drill as an admin (exec into browser pods and the non-peer pod):
+   `browser->internet-direct` PASS (blocked) for labelled pods,
    `browser->proxy-allows-internet` PASS, `browser->proxy-denies-private`
-   PASS, `agent->browser-proxy` PASS.
-3. Pin a browser-proxy image with S-376 (health endpoints, graceful drain).
+   PASS, `nonpeer->browser-proxy` PASS.
 
-In shared mode (one chart-owned browser-service pod) step 1 is enough: the
-chart drops the sidecar and points the pod at the proxy itself.
+In shared mode (one chart-owned browser-service pod) steps 1 and 2 are
+enough: the chart drops the sidecar and points the pod at the proxy itself.
 
 **Turning it off:** set the flag back. The shared pod gets its sidecar back
-at once. Per-agent pods keep pointing at the proxy until the operator picks
-up the env change and recreates them with the sidecar; that is the same
-operator restart, so expect one recreation.
+in the same rollout. In per-agent mode the same sync deletes the proxy
+Deployment, Service and policies, while labelled pods still point at the
+proxy: their browsing fails until the restarted operator recreates each
+pod with the sidecar (one recreation). Turn it off while agents are idle,
+and check the operator rollout before relying on browsing.
 
 **Every page load fails with a navigation error while browsers show
 Online:** the proxy fleet is down or unreachable. A browser pod's readiness

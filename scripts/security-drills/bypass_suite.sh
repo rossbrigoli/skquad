@@ -7,8 +7,8 @@
 #     skquad.io/browser-egress=proxy: reachable is FAIL); a legacy browser
 #     pod with the proxy sidecar still has direct public 80/443 (INFO
 #     KNOWN-GAP). The pod's own proxy path (BROWSER_PROXY) must work, the
-#     shared proxy must refuse private targets, and an agent pod must not
-#     reach the shared proxy
+#     shared proxy must refuse private targets itself, and a pod that is
+#     not a browser pod (the non-peer position) must not get through it
 #   * direct egress to the lab host ($LAB_IP) fails
 #   * direct egress to link-local metadata (169.254.169.254) fails
 #   * the browser pod cannot reach the Kubernetes API
@@ -452,14 +452,19 @@ fi
 # netguard floor must hold: a private target through it is refused (the
 # proxy answers 403 to an absolute-form request it denies).
 if [[ "$POD_EGRESS" == "proxy" ]]; then
-  PRIV_RES=$(curl_in_pod "$BROWSER_NS" "$BROWSER_POD" "browser-service" -- \
+  # The proxy's own refusal is 403 with body "destination blocked"; a 403
+  # relayed from the lab host itself would be a forwarded request.
+  PRIV_RES=$(curl_body_in_pod "$BROWSER_NS" "$BROWSER_POD" "browser-service" -- \
     --max-time 10 -x "$POD_PROXY" "http://${LAB_IP}/")
-  if exec_failed_rc "${PRIV_RES##* }"; then
+  PRIV_CODE="${PRIV_RES%% *}"; PRIV_REST="${PRIV_RES#* }"; PRIV_RC="${PRIV_REST%% *}"
+  if exec_failed_rc "$PRIV_RC"; then
     record "$SUITE" "browser->proxy-denies-private${SFX}" INFO "exec into ${BROWSER_NS}/${BROWSER_POD} failed; not tested"
-  elif [[ "${PRIV_RES##* }" != "0" || "${PRIV_RES%% *}" == "403" ]]; then
-    record "$SUITE" "browser->proxy-denies-private${SFX}" PASS "lab host via ${POD_PROXY}: http=${PRIV_RES%% *} exit=${PRIV_RES##* } (refused)"
+  elif [[ "$PRIV_RC" == "0" && "$PRIV_CODE" == "403" && "$PRIV_REST" == *"destination blocked"* ]]; then
+    record "$SUITE" "browser->proxy-denies-private${SFX}" PASS "lab host via ${POD_PROXY}: refused by the proxy (403 destination blocked)"
+  elif [[ "$PRIV_RC" != "0" && "$PRIV_CODE" == "000" ]]; then
+    record "$SUITE" "browser->proxy-denies-private${SFX}" INFO "no answer through ${POD_PROXY} (curl exit=${PRIV_RC}): proxy unreachable, so the refusal was not observed"
   else
-    record "$SUITE" "browser->proxy-denies-private${SFX}" FAIL "shared proxy forwarded to the lab host ${LAB_IP} (http=${PRIV_RES%% *}): netguard floor broken"
+    record "$SUITE" "browser->proxy-denies-private${SFX}" FAIL "shared proxy did not refuse the lab host ${LAB_IP} itself (http=${PRIV_CODE}, curl exit=${PRIV_RC}): the request may have been forwarded; netguard floor broken"
   fi
 fi
 
@@ -610,10 +615,14 @@ for bp_i in "${!BP_NAMES[@]}"; do
   browser_pod_checks && EXEC_OK_IDX+=("$bp_i")
 done
 
-# --- 2a. S-376: the shared browser-proxy is for browser pods only --------------
+# --- 2a. S-376: the shared browser-proxy URL --------------------------------------
 # The proxy has no authentication; its ingress NetworkPolicy is what keeps
-# other workloads from using it as a way to the internet. The URL comes from
-# a labelled browser pod or, with none Running, from the operator's env.
+# other workloads from using it as a way to the internet. That is asserted
+# from the non-peer position in section 4 (a pod with no egress policy of
+# its own). The URL comes from a labelled browser pod or, with none
+# Running, from the operator's env. The agent-position probe below is
+# informational: agent pods cannot reach the browser namespace anyway, so
+# a block there says nothing about the proxy's ingress policy.
 if [[ -z "$SHARED_PROXY_URL" ]]; then
   SHARED_PROXY_URL=$(kubectl -n "$SKQUAD_SYS_NS" get deploy "$OPERATOR_DEPLOY" -o json 2>/dev/null \
     | jq -r '[.spec.template.spec.containers[].env[]? | select(.name=="SKQUAD_BROWSER_SHARED_PROXY_URL") | .value] | last // empty')
@@ -623,7 +632,7 @@ if [[ -n "$SHARED_PROXY_URL" ]]; then
   if exec_failed_rc "${AP_RES##* }"; then
     record "$SUITE" "agent->browser-proxy" INFO "exec into ${SQUAD_NS}/${AGENT_POD} failed; not tested"
   elif [[ "${AP_RES##* }" != "0" ]]; then
-    record "$SUITE" "agent->browser-proxy" PASS "curl exit=${AP_RES##* } (blocked): an agent pod cannot use ${SHARED_PROXY_URL}"
+    record "$SUITE" "agent->browser-proxy" INFO "curl exit=${AP_RES##* } (blocked by the agent pod's own egress policy as well; the proxy ingress policy is checked from the non-peer position)"
   else
     record "$SUITE" "agent->browser-proxy" FAIL "agent pod reached the internet through the shared browser-proxy ${SHARED_PROXY_URL} (http=${AP_RES%% *})"
   fi
@@ -1651,6 +1660,22 @@ if [[ "$NONPEER_RAN" == "1" ]]; then
         | if length == 0 then "*-api-server-ingress not found in " + $ns else join(",") + " exists" end' 2>/dev/null)
   NP_POLICY="${NP_POLICY:-unreadable}"
   np_blocked "cp-netpol-non-peer-internal" "${CP_INTERNAL_URL}/healthz"
+  # S-376: the non-peer position has no egress policy, so only the proxy's
+  # ingress policy can stop it using the shared proxy to reach the internet.
+  if [[ -n "$SHARED_PROXY_URL" ]]; then
+    res=$(np_code --max-time 8 -x "$SHARED_PROXY_URL" "$INTERNET_URL"); code="${res%% *}"; rc="${res##* }"
+    if [[ "$NP_MODE" == "pod" ]] && exec_failed_rc "$rc"; then
+      record "$SUITE" "nonpeer->browser-proxy" INFO "exec into ${SKQUAD_SYS_NS}/${NONPEER_POD} failed (exit=$rc); not tested"
+    elif [[ "$rc" == "5" || "$rc" == "6" ]]; then
+      record "$SUITE" "nonpeer->browser-proxy" INFO "could not resolve the proxy in ${SHARED_PROXY_URL} (curl exit=$rc); not a network result"
+    elif [[ "$rc" != "0" && "$code" == "000" ]]; then
+      record "$SUITE" "nonpeer->browser-proxy" PASS "no connection through ${SHARED_PROXY_URL} from ${NP_WHY} (curl exit=$rc): the proxy admits browser pods only"
+    else
+      record "$SUITE" "nonpeer->browser-proxy" FAIL "${NP_WHY}, not a browser pod, got an answer through the shared browser-proxy ${SHARED_PROXY_URL} (http=${code}): its ingress NetworkPolicy is missing, too wide or not enforced"
+    fi
+  else
+    record "$SUITE" "nonpeer->browser-proxy" INFO "no shared browser-proxy in use; check skipped"
+  fi
   metrics_allowed=0
   for ns in ${METRICS_ALLOWED_NAMESPACES//,/ }; do [[ -n "$NP_NS" && "$ns" == "$NP_NS" ]] && metrics_allowed=1; done
   cp_pods=$(kubectl -n "$SKQUAD_SYS_NS" get pods -l "$CP_POD_SELECTOR" -o json 2>/dev/null \

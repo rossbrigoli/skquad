@@ -90,7 +90,9 @@ proxy's limits (1 CPU, 256 MiB each).
   across clients.
 
 The chart uses tcpSocket probes until an image with the health endpoints is
-pinned.
+pinned. Because older images lack the rest of D5, the S-376 proxy image is
+pinned **before** the flag is turned on (runbook "Shared Browser Proxy"):
+it also runs as a sidecar, so pinning it first is safe.
 
 ## Consequences
 
