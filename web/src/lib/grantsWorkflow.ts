@@ -52,6 +52,10 @@ export type PendingConfirmation = {
   consumed_at?: string;
   created_at: string;
   updated_at?: string;
+  // ADR-0025 D4.3: the caller's owner-facing summary (the git push gate
+  // lists the gated refs and SHAs), and the requesting agent's name.
+  display?: string;
+  agent_name?: string;
 };
 
 export type StandingGrant = {

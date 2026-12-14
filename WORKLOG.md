@@ -3464,3 +3464,17 @@ D
 - **Commands:** `go test ./...` in tool-gateway (pass); `gosec -severity high` (0); gocognit (no new function over 15).
 - **Result:** a transient failure opens no confirmation and nothing goes upstream. More than 256 refs or a looping chain is held for the owner with the reason on the card.
 - **Next:** CI, review.
+
+## 2026-12-15 03:34 ACDT — S-420 PR 3: git push approval patterns in the web (Claude Code)
+
+- **Objective:** ADR-0025 PR 3. Until now `push_refs_confirm` could be set only through the API. The git resource form now edits it, and the owner's inbox card shows what the push would do.
+- **Files changed:**
+  - `web/src/lib/gitResources.ts`: form field `pushRefsConfirm`; the ceiling builder owns `push_refs_confirm` (an untouched stored list is sent as is; empty removes the key); `GIT_CONFIRM_PRESET`, `withConfirmPreset`, `validatePushRefsConfirm` (full ref, ≤32 patterns, ≤256 bytes; the CP checks the full grammar), `refGlobMatch` (port of the gateway's git `globMatch`), `confirmCoversAgentBranches`.
+  - `web/src/components/GitResourcePanel.tsx`: the field, the preset button, the warning on `refs/heads/skquad/**`; an untouched field takes the value stored at save time, so a change made elsewhere meanwhile survives.
+  - `web/src/components/ConfirmationDecisionCard.tsx` and `lib/grantsWorkflow.ts`: `display` in a `<pre>` (text, not markup) instead of the args hash, and the agent's name.
+  - `web/src/app/globals.css`: `.confirmation-display`.
+  - Tests: `gitResources.test.ts`, `GitResourcePanel.jsdom.test.tsx`, `ConfirmationDecisionCard.jsdom.test.tsx`.
+  - Docs: ADR-0025 status, `docs/tool-gateway.md`, `docs/implementation-status.md`.
+- **Commands:** `npx tsc --noEmit` (OK); `npx vitest run --coverage` (153 files / 2162 tests pass, branches 90.2%). Negative checks: disabling the display, the warning or the keep-untouched logic fails 6 tests.
+- **Result:** the field, preset, warning and card display are in place. Web lint was skipped (broken on TS 7, not in CI).
+- **Next:** PR, review; then PR 4 (the drill on the k3s test cluster).

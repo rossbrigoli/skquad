@@ -229,9 +229,14 @@ export function ConfirmationDecisionCard({
       <div className="confirmation-card-head">
         <span className="confirmation-tool">{confirmation.tool}</span>
         <span className="confirmation-meta">
-          agent <strong>{confirmation.agent_id}</strong> · resource{" "}
-          <strong>{confirmation.resource_id}</strong> · args{" "}
-          <code>{shortArgsHash(confirmation.args_hash)}</code>
+          agent <strong>{confirmation.agent_name || confirmation.agent_id}</strong> · resource{" "}
+          <strong>{confirmation.resource_id}</strong>
+          {confirmation.display ? null : (
+            <>
+              {" "}
+              · args <code>{shortArgsHash(confirmation.args_hash)}</code>
+            </>
+          )}
         </span>
         {isDecided ? (
           <span className={confirmationDecisionChip(decidedState)}>
@@ -239,6 +244,11 @@ export function ConfirmationDecisionCard({
           </span>
         ) : null}
       </div>
+      {confirmation.display ? (
+        // ADR-0025 D4.3: what the call would do, in the caller's words
+        // (React escapes it; the CP strips control characters).
+        <pre className="confirmation-display">{confirmation.display}</pre>
+      ) : null}
       {error ? (
         <div className="notice error confirmation-toast" role="alert">
           {error}

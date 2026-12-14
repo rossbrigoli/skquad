@@ -727,7 +727,12 @@ ceiling:
   and passed `push_refs_allow`.
 - **Owner approval for protected refs (ADR-0025):** optional
   `push_refs_confirm: ["refs/heads/main", "refs/tags/**", …]` on the
-  ceiling and/or grant. The effective list is ceiling ∪ grant (a grant adds
+  ceiling and/or grant. The git resource form edits the ceiling's list,
+  with a preset (`refs/heads/main`, `refs/heads/master`,
+  `refs/heads/release/**`, `refs/tags/**`) and a warning when a pattern
+  covers `refs/heads/skquad/**` (the branches agents push when a task
+  finishes); the owner's inbox card shows the gate's `display` text and
+  the agent's name. The effective list is ceiling ∪ grant (a grant adds
   patterns, never drops the ceiling's), and it is the union over every git
   grant the agent holds that reaches the same upstream repo (host case,
   port spelling and default port, trailing slash, `.` and `..` path
