@@ -3597,14 +3597,16 @@ func (p *PostgresStore) RecordWakeLatency(ctx context.Context, e *domain.WakeLat
 		INSERT INTO wake_latency (
 			agent_id, squad_id, task_id, wake_requested_at, cr_applied_at,
 			container_started_at, claimed_at, queue_ms, scaleup_ms, claim_delay_ms,
-			e2e_ms, cold_start
+			e2e_ms, cold_start, boot_ms, inbox_ms, pre_claim_ms, inbox_runs,
+			segments_reported
 		)
-		VALUES ($1::uuid, $2::uuid, nullif($3, '')::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		VALUES ($1::uuid, $2::uuid, nullif($3, '')::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 		ON CONFLICT (agent_id, container_started_at) DO NOTHING
 		RETURNING id::text
 	`, e.AgentID, e.SquadID, e.TaskID, e.WakeRequestedAt, e.CRAppliedAt,
 		e.ContainerStartedAt, e.ClaimedAt, e.QueueMs, e.ScaleupMs, e.ClaimDelayMs,
-		e.E2EMs, e.ColdStart).Scan(&id)
+		e.E2EMs, e.ColdStart, e.BootMs, e.InboxMs, e.PreClaimMs, e.InboxRuns,
+		e.SegmentsReported).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil // duplicate wake for this container start
 	}
@@ -3621,7 +3623,8 @@ func (p *PostgresStore) ListWakeLatency(ctx context.Context, squadID string, sin
 	rows, err := p.pool.Query(ctx, `
 		SELECT id::text, agent_id::text, squad_id::text, coalesce(task_id::text, ''),
 		       wake_requested_at, cr_applied_at, container_started_at, claimed_at,
-		       queue_ms, scaleup_ms, claim_delay_ms, e2e_ms, cold_start
+		       queue_ms, scaleup_ms, claim_delay_ms, e2e_ms, cold_start,
+		       boot_ms, inbox_ms, pre_claim_ms, inbox_runs, segments_reported
 		FROM wake_latency
 		WHERE ($1 = '' OR squad_id::text = $1) AND claimed_at > $2
 		ORDER BY claimed_at DESC
@@ -3636,7 +3639,8 @@ func (p *PostgresStore) ListWakeLatency(ctx context.Context, squadID string, sin
 		e := &domain.WakeLatencyEvent{}
 		if err := rows.Scan(&e.ID, &e.AgentID, &e.SquadID, &e.TaskID, &e.WakeRequestedAt,
 			&e.CRAppliedAt, &e.ContainerStartedAt, &e.ClaimedAt, &e.QueueMs, &e.ScaleupMs,
-			&e.ClaimDelayMs, &e.E2EMs, &e.ColdStart); err != nil {
+			&e.ClaimDelayMs, &e.E2EMs, &e.ColdStart, &e.BootMs, &e.InboxMs,
+			&e.PreClaimMs, &e.InboxRuns, &e.SegmentsReported); err != nil {
 			return nil, mapPgErr(err)
 		}
 		out = append(out, e)
