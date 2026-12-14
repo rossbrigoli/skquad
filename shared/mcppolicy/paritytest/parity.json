@@ -1,0 +1,1459 @@
+{
+ "snapshot_probes": [
+  "new_tool",
+  "get_new",
+  "axbyc"
+ ],
+ "cases": [
+  {
+   "name": "plain grant uses the ceiling list",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "get_issue",
+     "list_issues"
+    ]
+   },
+   "constraints": {},
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "get_issue",
+      "list_issues"
+     ]
+    },
+    "constraints": {}
+   },
+   "callable": [
+    "get_issue",
+    "list_issues"
+   ],
+   "published": {
+    "tools": [
+     "get_issue",
+     "list_issues"
+    ]
+   }
+  },
+  {
+   "name": "grant tools_allow null falls back to the ceiling",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "get_issue"
+    ]
+   },
+   "constraints": {
+    "tools_allow": null
+   },
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "get_issue"
+     ]
+    },
+    "constraints": {
+     "tools_allow": null
+    }
+   },
+   "callable": [
+    "get_issue"
+   ],
+   "published": {
+    "tools": [
+     "get_issue"
+    ]
+   }
+  },
+  {
+   "name": "grant tools_allow [] denies everything",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "get_issue"
+    ]
+   },
+   "constraints": {
+    "tools_allow": []
+   },
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "get_issue"
+     ]
+    },
+    "constraints": {
+     "tools_allow": []
+    }
+   },
+   "callable": [],
+   "published": {
+    "tools": []
+   }
+  },
+  {
+   "name": "grant tools_allow of blanks denies everything",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "get_issue"
+    ]
+   },
+   "constraints": {
+    "tools_allow": [
+     " "
+    ]
+   },
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "get_issue"
+     ]
+    },
+    "constraints": {
+     "tools_allow": [
+      " "
+     ]
+    }
+   },
+   "callable": [],
+   "published": {
+    "tools": []
+   }
+  },
+  {
+   "name": "grant * under a * ceiling",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "*"
+    ]
+   },
+   "constraints": {
+    "tools_allow": [
+     "*"
+    ]
+   },
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "*"
+     ]
+    },
+    "constraints": {
+     "tools_allow": [
+      "*"
+     ]
+    }
+   },
+   "callable": [
+    "admin_reset",
+    "axbyc",
+    "delete_issue",
+    "get_issue",
+    "get_new",
+    "list_issues",
+    "new_tool",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "published": {
+    "tools": [
+     "admin_reset",
+     "delete_issue",
+     "get_issue",
+     "list_issues",
+     "rotate_token",
+     "team/a_b_c"
+    ]
+   }
+  },
+  {
+   "name": "grant prefix glob",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "*"
+    ]
+   },
+   "constraints": {
+    "tools_allow": [
+     "get_*"
+    ]
+   },
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "*"
+     ]
+    },
+    "constraints": {
+     "tools_allow": [
+      "get_*"
+     ]
+    }
+   },
+   "callable": [
+    "get_issue",
+    "get_new"
+   ],
+   "published": {
+    "tools": [
+     "get_issue"
+    ]
+   }
+  },
+  {
+   "name": "ceiling suffix glob",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "*_issue"
+    ]
+   },
+   "constraints": {},
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "*_issue"
+     ]
+    },
+    "constraints": {}
+   },
+   "callable": [
+    "delete_issue",
+    "get_issue"
+   ],
+   "published": {
+    "tools": [
+     "delete_issue",
+     "get_issue"
+    ]
+   }
+  },
+  {
+   "name": "grant exact name outside the ceiling wins outright",
+   "note": "grant ⊆ ceiling is checked when the grant is written (and, with S-389, re-checked under lock); the fold itself does not intersect",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "get_issue"
+    ]
+   },
+   "constraints": {
+    "tools_allow": [
+     "delete_issue"
+    ]
+   },
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "get_issue"
+     ]
+    },
+    "constraints": {
+     "tools_allow": [
+      "delete_issue"
+     ]
+    }
+   },
+   "callable": [
+    "delete_issue"
+   ],
+   "published": {
+    "tools": [
+     "delete_issue"
+    ]
+   }
+  },
+  {
+   "name": "* crosses / and a*b*c",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "team/*",
+     "a*b*c"
+    ]
+   },
+   "constraints": {},
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "team/*",
+      "a*b*c"
+     ]
+    },
+    "constraints": {}
+   },
+   "callable": [
+    "axbyc",
+    "team/a_b_c"
+   ],
+   "published": {
+    "tools": [
+     "team/a_b_c"
+    ]
+   }
+  },
+  {
+   "name": "deny is the union of both layers",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "*"
+    ],
+    "tools_deny": [
+     "admin_*"
+    ]
+   },
+   "constraints": {
+    "tools_deny": [
+     "delete_*"
+    ]
+   },
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "*"
+     ],
+     "tools_deny": [
+      "admin_*"
+     ]
+    },
+    "constraints": {
+     "tools_deny": [
+      "delete_*"
+     ]
+    }
+   },
+   "callable": [
+    "axbyc",
+    "get_issue",
+    "get_new",
+    "list_issues",
+    "new_tool",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "published": {
+    "tools": [
+     "get_issue",
+     "list_issues",
+     "rotate_token",
+     "team/a_b_c"
+    ]
+   }
+  },
+  {
+   "name": "deny beats allow",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "get_issue"
+    ],
+    "tools_deny": [
+     "get_issue"
+    ]
+   },
+   "constraints": {
+    "tools_allow": [
+     "get_issue"
+    ]
+   },
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "get_issue"
+     ],
+     "tools_deny": [
+      "get_issue"
+     ]
+    },
+    "constraints": {
+     "tools_allow": [
+      "get_issue"
+     ]
+    }
+   },
+   "callable": [],
+   "published": {
+    "tools": []
+   }
+  },
+  {
+   "name": "a non-list grant tools_allow is an invalid policy",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "*"
+    ]
+   },
+   "constraints": {
+    "tools_allow": "get_issue"
+   },
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "*"
+     ]
+    },
+    "constraints": {
+     "tools_allow": "get_issue"
+    }
+   },
+   "callable": [],
+   "published": {
+    "tools": []
+   }
+  },
+  {
+   "name": "a non-object per_tool is an invalid policy",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "*"
+    ],
+    "per_tool": "x"
+   },
+   "constraints": {},
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "*"
+     ],
+     "per_tool": "x"
+    },
+    "constraints": {}
+   },
+   "callable": [],
+   "published": {
+    "tools": []
+   }
+  },
+  {
+   "name": "a config without a url is an invalid policy",
+   "config": {
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "*"
+    ]
+   },
+   "constraints": {},
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "*"
+     ]
+    },
+    "constraints": {}
+   },
+   "callable": [],
+   "published": {
+    "tools": []
+   }
+  },
+  {
+   "name": "auth_kind none is not served",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "none"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "*"
+    ]
+   },
+   "constraints": {},
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "none"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "*"
+     ]
+    },
+    "constraints": {}
+   },
+   "callable": [],
+   "published": {
+    "tools": []
+   }
+  },
+  {
+   "name": "ceiling per_tool confirmation goes through the owner gate",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "*"
+    ],
+    "per_tool": {
+     "delete_issue": {
+      "requires_confirmation": true
+     }
+    }
+   },
+   "constraints": {},
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "*"
+     ],
+     "per_tool": {
+      "delete_issue": {
+       "requires_confirmation": true
+      }
+     }
+    },
+    "constraints": {}
+   },
+   "callable": [
+    "admin_reset",
+    "axbyc",
+    "delete_issue",
+    "get_issue",
+    "get_new",
+    "list_issues",
+    "new_tool",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "published": {
+    "tools": [
+     "admin_reset",
+     "delete_issue",
+     "get_issue",
+     "list_issues",
+     "rotate_token",
+     "team/a_b_c"
+    ]
+   }
+  },
+  {
+   "name": "grant-only per_tool confirmation is a hard block",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "*"
+    ]
+   },
+   "constraints": {
+    "per_tool": {
+     "delete_issue": {
+      "requires_confirmation": true
+     }
+    }
+   },
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "*"
+     ]
+    },
+    "constraints": {
+     "per_tool": {
+      "delete_issue": {
+       "requires_confirmation": true
+      }
+     }
+    }
+   },
+   "callable": [
+    "admin_reset",
+    "axbyc",
+    "get_issue",
+    "get_new",
+    "list_issues",
+    "new_tool",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "published": {
+    "tools": [
+     "admin_reset",
+     "get_issue",
+     "list_issues",
+     "rotate_token",
+     "team/a_b_c"
+    ]
+   }
+  },
+  {
+   "name": "per_tool confirmation in both layers is callable but not published",
+   "note": "S-387 decision 4 option ii: the runtime refuses grant per_tool tools locally",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "*"
+    ],
+    "per_tool": {
+     "delete_issue": {
+      "requires_confirmation": true
+     }
+    }
+   },
+   "constraints": {
+    "per_tool": {
+     "delete_issue": {
+      "requires_confirmation": true
+     }
+    }
+   },
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "*"
+     ],
+     "per_tool": {
+      "delete_issue": {
+       "requires_confirmation": true
+      }
+     }
+    },
+    "constraints": {
+     "per_tool": {
+      "delete_issue": {
+       "requires_confirmation": true
+      }
+     }
+    }
+   },
+   "callable": [
+    "admin_reset",
+    "axbyc",
+    "delete_issue",
+    "get_issue",
+    "get_new",
+    "list_issues",
+    "new_tool",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "published": {
+    "tools": [
+     "admin_reset",
+     "get_issue",
+     "list_issues",
+     "rotate_token",
+     "team/a_b_c"
+    ]
+   }
+  },
+  {
+   "name": "a secret-looking per_tool tool name keeps its rule (S-386)",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "*"
+    ],
+    "per_tool": {
+     "rotate_token": {
+      "requires_confirmation": true
+     }
+    }
+   },
+   "constraints": {},
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "*"
+     ],
+     "per_tool": {
+      "rotate_token": {
+       "requires_confirmation": true
+      }
+     }
+    },
+    "constraints": {}
+   },
+   "callable": [
+    "admin_reset",
+    "axbyc",
+    "delete_issue",
+    "get_issue",
+    "get_new",
+    "list_issues",
+    "new_tool",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "published": {
+    "tools": [
+     "admin_reset",
+     "delete_issue",
+     "get_issue",
+     "list_issues",
+     "rotate_token",
+     "team/a_b_c"
+    ]
+   }
+  },
+  {
+   "name": "drift pending, exact name in the ceiling (a)",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "get_issue",
+     "admin_reset"
+    ]
+   },
+   "constraints": {},
+   "drift_pending": [
+    "admin_reset"
+   ],
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "get_issue",
+      "admin_reset"
+     ],
+     "tools_deny": [
+      "admin_reset"
+     ]
+    },
+    "constraints": {}
+   },
+   "callable": [
+    "get_issue"
+   ],
+   "published": {
+    "tools": [
+     "get_issue"
+    ]
+   }
+  },
+  {
+   "name": "drift pending, exact name in the grant (a)",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "*"
+    ]
+   },
+   "constraints": {
+    "tools_allow": [
+     "admin_reset",
+     "get_issue"
+    ]
+   },
+   "drift_pending": [
+    "admin_reset"
+   ],
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "*"
+     ],
+     "tools_deny": [
+      "admin_reset"
+     ]
+    },
+    "constraints": {
+     "tools_allow": [
+      "admin_reset",
+      "get_issue"
+     ]
+    }
+   },
+   "callable": [
+    "get_issue"
+   ],
+   "published": {
+    "tools": [
+     "get_issue"
+    ]
+   }
+  },
+  {
+   "name": "drift pending under a * ceiling (b)",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "*"
+    ]
+   },
+   "constraints": {},
+   "drift_pending": [
+    "admin_reset"
+   ],
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "*"
+     ],
+     "tools_deny": [
+      "admin_reset"
+     ]
+    },
+    "constraints": {}
+   },
+   "callable": [
+    "axbyc",
+    "delete_issue",
+    "get_issue",
+    "get_new",
+    "list_issues",
+    "new_tool",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "published": {
+    "tools": [
+     "delete_issue",
+     "get_issue",
+     "list_issues",
+     "rotate_token",
+     "team/a_b_c"
+    ]
+   }
+  },
+  {
+   "name": "drift pending under a grant wildcard (c)",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "*"
+    ]
+   },
+   "constraints": {
+    "tools_allow": [
+     "admin_*",
+     "get_*"
+    ]
+   },
+   "drift_pending": [
+    "admin_reset"
+   ],
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "*"
+     ],
+     "tools_deny": [
+      "admin_reset"
+     ]
+    },
+    "constraints": {
+     "tools_allow": [
+      "admin_*",
+      "get_*"
+     ]
+    }
+   },
+   "callable": [
+    "get_issue",
+    "get_new"
+   ],
+   "published": {
+    "tools": [
+     "get_issue"
+    ]
+   }
+  },
+  {
+   "name": "drift pending merges with the ceiling's own deny",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "*"
+    ],
+    "tools_deny": [
+     "delete_issue"
+    ]
+   },
+   "constraints": {},
+   "drift_pending": [
+    "rotate_token",
+    "admin_reset"
+   ],
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "*"
+     ],
+     "tools_deny": [
+      "delete_issue",
+      "admin_reset",
+      "rotate_token"
+     ]
+    },
+    "constraints": {}
+   },
+   "callable": [
+    "axbyc",
+    "get_issue",
+    "get_new",
+    "list_issues",
+    "new_tool",
+    "team/a_b_c"
+   ],
+   "published": {
+    "tools": [
+     "get_issue",
+     "list_issues",
+     "team/a_b_c"
+    ]
+   }
+  },
+  {
+   "name": "a drift pending name with * over-denies (fails closed)",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "*"
+    ]
+   },
+   "constraints": {},
+   "drift_pending": [
+    "admin_*"
+   ],
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "*"
+     ],
+     "tools_deny": [
+      "admin_*"
+     ]
+    },
+    "constraints": {}
+   },
+   "callable": [
+    "axbyc",
+    "delete_issue",
+    "get_issue",
+    "get_new",
+    "list_issues",
+    "new_tool",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "published": {
+    "tools": [
+     "delete_issue",
+     "get_issue",
+     "list_issues",
+     "rotate_token",
+     "team/a_b_c"
+    ]
+   }
+  },
+  {
+   "name": "no snapshot publishes exact names and patterns",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "get_issue",
+     "list_*",
+     "dropped"
+    ],
+    "tools_deny": [
+     "dropped"
+    ]
+   },
+   "constraints": {},
+   "snapshot": null,
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "get_issue",
+      "list_*",
+      "dropped"
+     ],
+     "tools_deny": [
+      "dropped"
+     ]
+    },
+    "constraints": {}
+   },
+   "callable": [
+    "get_issue",
+    "list_issues"
+   ],
+   "published": {
+    "tools": [
+     "get_issue"
+    ],
+    "patterns": [
+     "list_*"
+    ]
+   },
+   "extra_probes": [
+    "get_issue",
+    "list_issues",
+    "dropped"
+   ]
+  },
+  {
+   "name": "a browser resource publishes nothing",
+   "config": {
+    "url": "http://browser.example.test",
+    "driver": "browser"
+   },
+   "ceiling": {},
+   "constraints": {},
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "http://browser.example.test",
+     "driver": "browser"
+    },
+    "ceiling": {},
+    "constraints": {}
+   },
+   "browser": true,
+   "published": null
+  },
+  {
+   "name": "a syntax-broken stored ceiling arrives as {} and denies everything",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling_raw": "{\"tools_allow\": [",
+   "constraints": {},
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {},
+    "constraints": {}
+   },
+   "callable": [],
+   "published": {
+    "tools": []
+   }
+  },
+  {
+   "name": "a syntax-broken stored constraints layer arrives as {} and falls back to the ceiling",
+   "config": {
+    "url": "https://mcp.example.test/mcp",
+    "auth_kind": "bearer"
+   },
+   "ceiling": {
+    "tools_allow": [
+     "get_issue"
+    ]
+   },
+   "constraints_raw": "{bad",
+   "snapshot": [
+    "admin_reset",
+    "delete_issue",
+    "get_issue",
+    "list_issues",
+    "rotate_token",
+    "team/a_b_c"
+   ],
+   "wire": {
+    "config": {
+     "url": "https://mcp.example.test/mcp",
+     "auth_kind": "bearer"
+    },
+    "ceiling": {
+     "tools_allow": [
+      "get_issue"
+     ]
+    },
+    "constraints": {}
+   },
+   "callable": [
+    "get_issue"
+   ],
+   "published": {
+    "tools": [
+     "get_issue"
+    ]
+   }
+  }
+ ]
+}

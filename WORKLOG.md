@@ -3745,3 +3745,11 @@ D
 - Result: PR open. CP image only; no migration; new agents and the 0076 backfill hold every gated tool except web/shell, so no agent loses a working tool.
 - Note: a test file named `*_s390_test.go` is silently ignored by Go (GOARCH s390 build constraint), so the new tests avoid that suffix.
 - Next: review, merge, CP pin; live check: an agent with send_message revoked gets 403 on a peer consult and still answers a consult.
+
+## 2026-12-15 04:09 ACDT — S-387: PR 2, published MCP tool list and drift-pending deny (Claude Code)
+
+- Objective: the CP computes, with the gateway's own fold, which MCP tools a grant can call, publishes it to the runtime as `mcp_tools`, and denies drift-pending tools at the gateway (design approved by Sherlock; decisions 2 and 4 option ii).
+- Files changed: `shared/mcppolicy/published.go` (`Publish`, `Callable`), new `shared/mcppolicy/paritytest` (embedded table, 29 cases) and `shared/mcppolicy/parity_test.go`; `tool-gateway/internal/drivers/mcp/parity_test.go` (real driver behind the TG-8 gate, upstream hits); `control-plane/internal/httpapi/mcp_published.go` (`effectiveMCPCeiling`, `publishedMCPTools`), `egress.go` (gateway ceiling), `server.go` (`mcp_tools` field), `mcp_published_test.go`; `docs/tool-gateway.md` §6.3, `docs/api-design.md`, `docs/implementation-status.md`.
+- Commands: `go test ./...` in shared, tool-gateway and control-plane (CP with Postgres): all ok; parity runs 28 cases in shared and the gateway, 29 in the CP (with the browser case); negative fixture edits fail; gocognit (no new hits), gosec high 0.
+- Result: PR open. CP image activates the pending deny with any gateway (it only uses tools_deny); old runtimes ignore `mcp_tools`. The gateway is unchanged apart from a test.
+- Next: PR 3 runtime (render `mcp_tools`, drop browser ids from mcp_list/mcp_call, tools view excludes browser), PR 4 note removal after the runtime rollout.
