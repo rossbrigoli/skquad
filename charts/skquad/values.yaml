@@ -162,6 +162,10 @@ agent:
   inboxBatchSize: "5"
   taskTimeoutSeconds: "900"
   maxLLMSteps: "8"
+  # S-439: platform default chat tool budget — model steps in one chat
+  # reply (the last is kept for the text answer, so 8 = 7 tool rounds).
+  # Each agent can override it in Settings (Chat tool budget, 2-128).
+  chatMaxToolSteps: "8"
   taskSummaryMaxChars: "4000"
   # S-147 (WP6): promptFetchEnabled removed. Agents always fetch the
   # composed four-tier prompt (platform > org > squad > agent) from the

@@ -452,6 +452,32 @@ func TestAgentEnvTaskSubagentMaxTurns(t *testing.T) {
 	}
 }
 
+// S-439: chat tool budget resolution. The per-agent CR value
+// (spec.chatMaxToolSteps) wins when >0; otherwise the operator's
+// SKQUAD_AGENT_CHAT_MAX_TOOL_STEPS applies, defaulting to 8.
+func TestAgentEnvChatMaxToolSteps(t *testing.T) {
+	env := agentEnv(&skquadv1.Agent{})
+	if got := envValue(env, "SKQUAD_CHAT_MAX_TOOL_STEPS"); got != "8" {
+		t.Fatalf("SKQUAD_CHAT_MAX_TOOL_STEPS = %q, want 8", got)
+	}
+
+	env = agentEnv(&skquadv1.Agent{Spec: skquadv1.AgentSpec{ChatMaxToolSteps: 32}})
+	if got := envValue(env, "SKQUAD_CHAT_MAX_TOOL_STEPS"); got != "32" {
+		t.Fatalf("SKQUAD_CHAT_MAX_TOOL_STEPS = %q, want 32", got)
+	}
+
+	t.Setenv("SKQUAD_AGENT_CHAT_MAX_TOOL_STEPS", "16")
+	env = agentEnv(&skquadv1.Agent{})
+	if got := envValue(env, "SKQUAD_CHAT_MAX_TOOL_STEPS"); got != "16" {
+		t.Fatalf("SKQUAD_CHAT_MAX_TOOL_STEPS = %q, want 16", got)
+	}
+
+	env = agentEnv(&skquadv1.Agent{Spec: skquadv1.AgentSpec{ChatMaxToolSteps: 40}})
+	if got := envValue(env, "SKQUAD_CHAT_MAX_TOOL_STEPS"); got != "40" {
+		t.Fatalf("SKQUAD_CHAT_MAX_TOOL_STEPS = %q, want 40 (CR wins)", got)
+	}
+}
+
 // TG-4d (S-264): the operator forwards its own SKQUAD_TOOL_GATEWAY_URL
 // (chart-injected) into agent pods so the runtime can register the
 // synthetic rest_call tool. When the operator env is empty the var must

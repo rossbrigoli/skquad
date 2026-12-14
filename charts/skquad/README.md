@@ -279,6 +279,9 @@ are configured through `agent.taskTimeoutSeconds`, `agent.maxLLMSteps`, and
 `agent.taskSummaryMaxChars`. The chart passes those values to the operator, and
 the operator injects the corresponding `SKQUAD_*` env vars into generated agent
 pods.
+`agent.chatMaxToolSteps` (default `"8"`, S-439) is the platform default chat
+tool budget: model steps in one chat reply. An agent's own "Chat tool budget"
+setting overrides it.
 
 ### Built-in platform tools (S-152/BT-5a, ADR-0012)
 

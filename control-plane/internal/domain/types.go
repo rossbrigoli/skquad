@@ -120,6 +120,12 @@ type Agent struct {
 	// (SKQUAD_TASK_SUBAGENT_MAX_TURNS); the operator injects the
 	// platform default when the CR field is unset.
 	TaskSubagentMaxTurns *int `json:"task_subagent_max_turns,omitempty"`
+	// ChatMaxToolSteps (S-439) is the per-agent cap on model steps in one
+	// chat reply (the last step is kept for the text answer). NULL (nil)
+	// = no per-agent override; the platform default (8) applies. It flows
+	// through the Agent CR (spec.chatMaxToolSteps) into the pod env
+	// (SKQUAD_CHAT_MAX_TOOL_STEPS).
+	ChatMaxToolSteps *int `json:"chat_max_tool_steps,omitempty"`
 	// StorageEnabled and StorageSize configure the agent's durable workspace
 	// PVC (S-138). They flow into the Agent CR's spec.storage via the
 	// outbox writer. StorageClass is deliberately NOT part of this surface:

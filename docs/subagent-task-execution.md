@@ -219,6 +219,10 @@ platform default). Chain: UI → `PATCH /agents/{id}` →
 `agents.task_subagent_max_turns` (nullable) → Agent CR
 `spec.taskSubagentMaxTurns` → operator → pod env.
 
+S-439: chat replies have a separate budget, the "Chat tool budget" next
+to it (2–128 model steps; empty = the platform default of 8). It does
+not affect tasks; see docs/agent-runtime.md.
+
 Kill-switch behaviour: with the feature disabled, the runtime falls back
 to today's direct task loop — this spec must not remove that path until
 the new one has survived one full release cycle.

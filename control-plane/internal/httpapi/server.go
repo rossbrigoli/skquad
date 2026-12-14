@@ -3175,6 +3175,10 @@ type createAgentRequest struct {
 	// Tri-state via raw JSON: absent/null = no override (platform
 	// default 128 applies), integer 1..512 = per-agent override.
 	TaskSubagentMaxTurns json.RawMessage `json:"task_subagent_max_turns,omitempty"`
+	// S-439: optional per-agent chat tool budget at creation. Tri-state
+	// like the turn budget: absent/null = platform default (8),
+	// integer 2..128 = per-agent override.
+	ChatMaxToolSteps json.RawMessage `json:"chat_max_tool_steps,omitempty"`
 	// WP8 (0014): legacy "default_provider_id"/"default_model" are
 	// accepted-and-discarded (decodeJSON rejects unknown fields, so
 	// they are declared as blank fields). Model selection is via the
@@ -3253,6 +3257,12 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	// S-439: same rule for the chat tool budget.
+	chatBudget, err := parseChatMaxToolSteps(req.ChatMaxToolSteps)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 
 	// S-294: resolve the flavor BEFORE creating the row — an unknown
 	// flavor must not produce a half-born agent (same rule as the model).
@@ -3278,6 +3288,8 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		DeploymentName: agentDeploymentNameFor(ownerSlug(owner), req.Name),
 		// S-298: nil = inherit the platform default (128).
 		TaskSubagentMaxTurns: turnBudget,
+		// S-439: nil = inherit the platform default (8).
+		ChatMaxToolSteps: chatBudget,
 	}
 	createCtx := s.pendingUserAuditCtx(r, "agent.create", "agent", "", squad.ID, nil)
 	if agent.SystemPrompt != "" {
@@ -3429,6 +3441,10 @@ type updateAgentRequest struct {
 	// = leave unchanged, null = clear the per-agent override (inherit
 	// the platform default of 128), integer 1..512 = set the override.
 	TaskSubagentMaxTurns json.RawMessage `json:"task_subagent_max_turns"`
+	// ChatMaxToolSteps (S-439). Same tri-state as the turn budget:
+	// absent = unchanged, null = clear (platform default of 8),
+	// integer 2..128 = set the override.
+	ChatMaxToolSteps json.RawMessage `json:"chat_max_tool_steps"`
 }
 
 // applyAgentScalarUpdates copies the non-binding scalar fields from the
@@ -3470,7 +3486,7 @@ func (s *Server) applyAgentScalarUpdates(agent *domain.Agent, req updateAgentReq
 	if err := applySelfApproveUpdate(agent, req.SelfApproveAllowed); err != nil {
 		return err
 	}
-	if err := applyTaskSubagentMaxTurnsUpdate(agent, req.TaskSubagentMaxTurns); err != nil {
+	if err := applyAgentBudgetUpdates(agent, req); err != nil {
 		return err
 	}
 	if agent.StorageEnabled && agent.StorageSize == "" {
@@ -3552,17 +3568,57 @@ func applySelfApproveUpdate(agent *domain.Agent, raw json.RawMessage) error {
 // override. Anything else is a validation error. The 512 ceiling keeps
 // a single nested run inside one wake's practical cost envelope.
 func parseTaskSubagentMaxTurns(raw json.RawMessage) (*int, error) {
+	return parseOptionalIntInRange(raw, "task_subagent_max_turns", 1, 512)
+}
+
+// parseChatMaxToolSteps decodes the S-439 per-agent chat tool budget:
+// absent/empty or null = no override (the platform default of 8
+// applies); an integer in [2, 128] = the override. 2 is the floor
+// because the last step is always kept for the text answer, so 1
+// would allow no tool call at all.
+func parseChatMaxToolSteps(raw json.RawMessage) (*int, error) {
+	return parseOptionalIntInRange(raw, "chat_max_tool_steps", 2, 128)
+}
+
+// parseOptionalIntInRange decodes a tri-state per-agent override:
+// absent/empty or null = nil (no override); an integer in [lo, hi] =
+// the override; anything else is a validation error naming field.
+func parseOptionalIntInRange(raw json.RawMessage, field string, lo, hi int) (*int, error) {
 	if len(raw) == 0 || strings.TrimSpace(string(raw)) == "null" {
 		return nil, nil
 	}
 	var n int
 	if err := json.Unmarshal(raw, &n); err != nil {
-		return nil, errors.New("task_subagent_max_turns must be an integer between 1 and 512, or null (null clears the override)")
+		return nil, fmt.Errorf("%s must be an integer between %d and %d, or null (null clears the override)", field, lo, hi)
 	}
-	if n < 1 || n > 512 {
-		return nil, errors.New("task_subagent_max_turns must be between 1 and 512")
+	if n < lo || n > hi {
+		return nil, fmt.Errorf("%s must be between %d and %d", field, lo, hi)
 	}
 	return &n, nil
+}
+
+// applyAgentBudgetUpdates stages the per-agent budgets (S-298 task turn
+// budget, S-439 chat tool budget) from a PATCH.
+func applyAgentBudgetUpdates(agent *domain.Agent, req updateAgentRequest) error {
+	if err := applyTaskSubagentMaxTurnsUpdate(agent, req.TaskSubagentMaxTurns); err != nil {
+		return err
+	}
+	return applyChatMaxToolStepsUpdate(agent, req.ChatMaxToolSteps)
+}
+
+// applyChatMaxToolStepsUpdate stages the S-439 per-agent chat tool
+// budget. Field absent = leave unchanged; null = clear the override;
+// integer = set it.
+func applyChatMaxToolStepsUpdate(agent *domain.Agent, raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	v, err := parseChatMaxToolSteps(raw)
+	if err != nil {
+		return err
+	}
+	agent.ChatMaxToolSteps = v
+	return nil
 }
 
 // applyTaskSubagentMaxTurnsUpdate stages the S-298 per-agent
