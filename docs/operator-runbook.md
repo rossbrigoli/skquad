@@ -1011,7 +1011,9 @@ a workspace PVC, an emptyDir or a ConfigMap does not count. Browser pods and
 templates may not mount any Secret but their own token, so there the Secret
 volume itself still FAILs. The operator's
 `SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH=/var/run/skquad/credentials/llm-gateway`
-is the case this covers. A path outside the container's mounts, a `..`
+is the case this covers. The operator sets that variable only when it mounts
+the virtual-key Secret, so an agent without `spec.virtualKeySecret` has
+neither. A path outside the container's mounts, a `..`
 segment, or a value that is not a plain path still FAILs. Offline tests:
 `bash scripts/security-drills/tests/secret_probe_test.sh` (also run in CI).
 

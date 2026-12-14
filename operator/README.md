@@ -33,7 +33,8 @@ operator/
   the agent Deployment, scales up from `desiredActive`, waits for
   `status.idleSince + spec.idleTimeout` before scaling inactive agents to zero,
   uses the squad agent ServiceAccount, mounts agent credential/virtual-key
-  Secrets when the Agent CR names them, passes runtime bootstrap env vars including
+  Secrets when the Agent CR names them (`SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH`
+  is set only with the virtual-key mount), passes runtime bootstrap env vars including
   the bound model name and AI model IDs, control-plane/gateway URLs, and task/inbox
   polling settings plus runtime execution limits, enables the runtime task loop, configures
   `/healthz` and `/readyz` probes, writes basic ready status (phase `Orphaned` with a `SquadNotFound` condition when the squad and its namespace are gone, S-377), and uses a

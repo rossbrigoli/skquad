@@ -923,6 +923,13 @@ type AIModel struct {
 	// it). Internal bookkeeping, never user-supplied; empty = never
 	// stamped.
 	GatewayKeyFingerprint string `json:"gateway_key_fingerprint,omitempty"`
+	// GatewayDeploymentID is the LiteLLM deployment id (model_info.id)
+	// of this model's gateway deployment (S-437). LiteLLM keys
+	// deployments by id, and a model_name can have several, so this is
+	// how update, rename, reconcile, the provider sync and removal find
+	// the model's own deployment. Empty = not known (rows from before
+	// S-437, dev mode); the name is then the fallback.
+	GatewayDeploymentID string `json:"gateway_deployment_id,omitempty"`
 }
 
 // UserModelGrant records that a user may bind an AI Model to their agents

@@ -323,7 +323,7 @@ variables:
 | `SKQUAD_IDLE_TIMEOUT` | Idle timeout string used for scale-to-zero behavior. |
 | `SKQUAD_CREDENTIALS_DIR` | Root directory for mounted agent credentials. |
 | `SKQUAD_AGENT_CREDENTIAL_PATH` | Mounted Secret directory or file for the agent credential. |
-| `SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH` | Mounted Secret directory or file for the gateway virtual key. Required when the task loop is enabled. |
+| `SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH` | Mounted Secret directory or file for the gateway virtual key. Required when the task loop is enabled. The operator sets it only when it mounts the virtual-key Secret (`spec.virtualKeySecret`); otherwise the runtime uses the default `/var/run/skquad/credentials/llm-gateway`. |
 | `SKQUAD_CONTROL_PLANE_URL` | Control-plane URL for task claim/status/heartbeat calls. |
 | `SKQUAD_LLM_GATEWAY_URL` | LLM gateway URL for model calls. |
 | `SKQUAD_TASK_LOOP_ENABLED` | Starts the runtime task loop when true. Defaults to true in the process entrypoint and is set true by the operator. |

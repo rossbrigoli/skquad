@@ -4,7 +4,7 @@ import type { AgentBrowser } from "./api";
 import type { AIModel } from "./aimodels";
 import { findModelById, modelLabel } from "./agentLlm";
 import { browserChip } from "./browserState";
-import { modelDefaultThinkingLevel, modelThinkingLevels, type ThinkingLevel } from "./thinking";
+import { modelDefaultThinkingLevel, modelThinkingLevels } from "./thinking";
 
 // formatTokensShort: "950", "42.1k", "200k", "1.2M". Whole thousands drop
 // the decimal so a context window reads "200k", not "200.0k".
@@ -75,7 +75,7 @@ export function contextUsage(tokens: number | null, window: number | null | unde
 export function agentModelInfo(
   models: readonly AIModel[] | null | undefined,
   agent: { ai_model_id?: string; model?: string } | undefined,
-): { label: string; contextWindow: number | null; thinkingLevels: ThinkingLevel[]; defaultThinkingLevel: ThinkingLevel | null } {
+): { label: string; contextWindow: number | null; thinkingLevels: string[]; defaultThinkingLevel: string | null } {
   const model = findModelById([...(models ?? [])], agent?.ai_model_id);
   if (model)
     return {

@@ -144,8 +144,10 @@ LiteLLM stays invisible to users. The control plane owns the gateway's
    A gateway failure returns **502 `gateway_provision_failed`** and **no
    registry row is written** — a model that exists in the UI but has no
    gateway deployment (the old "dead model" failure mode) cannot happen.
-4. Write the `ai_models` registry row. If that fails, the just-created
-   deployment is deleted again (compensate) and the gateway is reloaded.
+4. Write the `ai_models` registry row, with the deployment id
+   `/model/new` returned (`gateway_deployment_id`, S-437). If that
+   fails, the just-created deployment is deleted again (compensate) and
+   the gateway is reloaded.
 5. Trigger a gateway rollout restart (§4b) so the router picks it up.
 
 **Update (`PATCH /ai-models/{id}`)** — only when `provider_id` or
@@ -156,8 +158,39 @@ LiteLLM stays invisible to users. The control plane owns the gateway's
   (no window without a deployment; no reliance on rename semantics).
   If the old deployment cannot be deleted, the new one is rolled back.
 - Gateway failure → 502, the registry keeps its old working config.
+- The model's deployment is found by its stored id (see "Deployment id"
+  below). A row without an id whose deployment cannot be told apart
+  from another one of the same name is refused with 502; the reconcile
+  gives it a deployment of its own, then the PATCH works. The new
+  deployment id is stored with the row.
 - Display-only changes (display_name, pricing, context window) never
-  touch the gateway.
+  touch the gateway, and neither does a PATCH of a deprecated model.
+
+**Deprecate and delete (`POST /ai-models/{id}/deprecate`, `DELETE
+/ai-models/{id}`, S-437)**: after the registry change, the model's own
+deployment is deleted with `/model/delete` and the gateway reloads, so
+the name no longer routes to it. Best effort: the registry change
+stands either way. The deprecate response's cascade report says what
+happened in `gateway_deployment` (`"removed"`, `"none"` or `"kept:
+<reason>"`) and the Settings page mentions a kept deployment. Every run
+is audited as `gateway.models.remove` with the model name, deployment
+id and outcome. A deployment is kept when:
+
+- the delete fails. A deprecated row then keeps its id, and the next
+  reconcile removes the deployment and clears the id. After a failed
+  delete of a row, the deployment is an orphan: the reconcile removes
+  it as stale while an active model has the name, else lists it under
+  `extras`.
+- the deployment cannot be identified (a row from before S-437 that
+  shares its name with other deployments). The reconcile removes it as
+  stale once every active model of the name has a deployment of its
+  own, else it stays under `extras`.
+
+A deprecated row's id is cleared once its deployment is gone. A row
+that is already deprecated and has no id never removes anything by
+name (an ACTIVE row without one is resolved like in the reconcile
+below), and a deprecated row never removes a deployment whose id an
+active model stores.
 
 **Deployment fingerprint (S-303, widened by S-430)**: every write of a
 deployment stamps `ai_models.gateway_key_fingerprint` with a short
@@ -171,23 +204,37 @@ the first provider save that touches the key reports all of that
 provider's models as updated. The reconcile also repairs any base URL
 change made before S-430, which never reached the gateway.
 
-**Same-name deployments**: model names are unique per provider only,
-and deleting or deprecating a model leaves its deployment in the
-gateway, so one name can have several deployments, and LiteLLM routes
-the name to all of them. The provider update and the model reconcile
-find a model's deployment by name (the last one `/model/info` lists)
-and never touch the others. `/model/info` does not say which provider
-wrote a deployment (the key is redacted and unknown `model_info`
-fields are dropped), so with two ACTIVE models of the same name the
-provider update rewrites nothing for that model and reports it as
-`ambiguous`. S-437 tracks the deployment id per model and removes the
-deployments of deleted and deprecated models.
+**Deployment id (S-437)**: model names are unique per provider only,
+so one name can have several deployments (two providers serving
+`gpt-4o`, or a deployment that a deleted or deprecated model left
+behind before S-437), and LiteLLM routes the name to all of them.
+`/model/info` does not say which provider wrote a deployment (the key
+is redacted and unknown `model_info` fields are dropped), so each
+`ai_models` row stores the id of its own deployment in
+`gateway_deployment_id` (migration 0083). Create, update, the provider
+update and the reconcile find a model's deployment by that id only.
+Rows from before S-437 have no id; for them the name is a fallback.
+With no deployment of the name the model is missing. Exactly one
+deployment of the name that no model claims (a deprecated row's kept
+deployment counts as claimed) is adopted: it is rewritten with the
+model's own settings and its id stored. The row's fingerprint does not
+say whose that deployment is, so adoption always rewrites. Anything
+else (several unclaimed deployments, another ACTIVE row without an id
+of the same name, or the memory embedder's model name) is ambiguous.
+An ambiguous model's deployments are never written, because a guess
+could give one provider's key to another provider's deployment. The
+provider update reports it as `ambiguous` (or `unchanged` when the
+row's fingerprint matches, as nothing needs writing), and the model
+PATCH refuses it. The reconcile resolves it: it registers a deployment
+of the model's own and then removes the old ones as stale (except
+under the embedder's name, see the reconcile below).
 
 **Provider update (`PATCH /registry/ai-providers/{id}`, S-430)**: a
 change to what the deployments carry (setting or clearing the API key,
 the base URL or the kind) is pushed to the gateway right after the
 provider is saved. Every ACTIVE model of the provider whose fingerprint
-differs is rewritten with `/model/update` and re-stamped, then the
+differs is rewritten with `/model/update` (its own deployment, by
+stored id) and re-stamped, then the
 gateway reloads once (§4b) if any deployment was written. A cleared
 key is sent as an empty `api_key`, because `/model/update` merges `litellm_params` and an
 absent field keeps the stored key. Best effort: the provider is
@@ -208,17 +255,47 @@ not routable.
 
 **Reconcile (`POST /api/v1/admin/gateway/models/reconcile`, platform
 admin)**: compares every ACTIVE `ai_models` row against the gateway's
-`/model/info`. Missing models are registered (same shape as create).
-A registered model whose stored deployment fingerprint
-(`ai_models.gateway_key_fingerprint`, see above) differs from its
-provider's current key, base URL and kind is rewritten in place and
-re-stamped (`rekeyed`).
-Gateway deployments with no active registry entry are reported as
-`extras` **without being deleted** (deletion cascade is a follow-up).
+`/model/info`, finding each model's deployment by its stored id (see
+"Deployment id" above). Missing models are registered (same shape as
+create) and the new id is stored; a row whose stored id is gone from
+the gateway is registered again, and so is a row without an id whose
+deployment is ambiguous. A row without an id adopts its deployment
+when that is unambiguous; the deployment is rewritten (`rekeyed`). A
+registered model whose stored
+deployment fingerprint (`ai_models.gateway_key_fingerprint`, see
+above) differs from its provider's current key, base URL and kind is
+rewritten in place and re-stamped (`rekeyed`).
+Once every ACTIVE model of a name has its deployment, any other
+deployment of that name is stale (left behind before S-437, or by a
+failed delete) and is deleted (`removed`). While a model of the name
+still has no deployment (its registration failed), nothing of that
+name is deleted. A deployment a deprecated row still stores (its
+delete failed) is also deleted, and the row's id cleared.
+Deployments of a name no ACTIVE model has are reported as `extras`
+**without being deleted**, including those that models deprecated or
+deleted before S-437 left behind; remove them by hand if nothing
+should route that name. The memory embedder's deployment
+(`SKQUAD_MEMORY_EMBEDDING_MODEL`) has no `ai_models` row; a deployment
+of its name is never adopted or removed, even when a model has the
+same name, and every unclaimed deployment of that name is listed under
+`extras` for an admin to check.
 Returns `{"registered": [...], "already_present": [...], "rekeyed":
-[...], "failed": [{"model", "error"}], "extras": [{"model_name",
-"deployment_id"}]}` and triggers exactly one rollout restart if
-anything was registered or rekeyed.
+[...], "failed": [{"model", "error"}], "removed": [{"model_name",
+"deployment_id"}], "extras": [{"model_name", "deployment_id"}]}` and
+triggers exactly one rollout restart if anything was registered,
+rekeyed or removed.
+After the S-437 upgrade, the first reconcile gives every ACTIVE model
+a deployment id (adopting and rewriting where that is unambiguous,
+registering a new deployment where it is not). It removes the
+deployments that deleted and deprecated models left behind under the
+name of an ACTIVE model; those under other names are listed as
+`extras`.
+With more than one gateway replica, a create followed by a delete in
+the same pass (a rename, or a reconcile that replaces ambiguous
+deployments) can leave a replica that did not serve the create
+without the model until its periodic config sync or the rollout
+restart that follows (§4b); the rename path has always had this
+window.
 Audited as `gateway.models.reconcile`.
 
 ---
