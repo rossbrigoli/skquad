@@ -110,6 +110,34 @@ export type TokenSet = {
   [key: string]: unknown;
 };
 
+function stringClaim(v: unknown): string | undefined {
+  return typeof v === "string" ? v : undefined;
+}
+
+// sessionIdentity reads the session's display name (the name claim, else
+// preferred_username) and email from verified ID-token claims. A claim
+// that is not a string is ignored.
+export function sessionIdentity(claims: Record<string, unknown>): { name?: string; email?: string } {
+  return {
+    name: stringClaim(claims.name) ?? stringClaim(claims.preferred_username),
+    email: stringClaim(claims.email),
+  };
+}
+
+// sessionExpiry: the session must end no later than the credential we
+// actually present upstream, so take the tighter of the OAuth `expires_in`
+// (300 s when absent) and the ID token's own `exp`. Otherwise we could keep
+// sending a JWT the control-plane rejects.
+export function sessionExpiry(
+  expiresIn: number | undefined,
+  idTokenExp: unknown,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): number {
+  const oauthExpiry = nowSeconds + (expiresIn ?? 300);
+  const idTokenExpiry = typeof idTokenExp === "number" ? idTokenExp : oauthExpiry;
+  return Math.min(oauthExpiry, idTokenExpiry);
+}
+
 export async function exchangeCode(code: string, verifier: string): Promise<TokenSet> {
   const cfg = oidcConfig();
   const disc = await discover(cfg.issuer);
