@@ -1050,14 +1050,17 @@ func (p *PostgresStore) GetAgentIdentity(ctx context.Context, agentID string) (*
 	return scanAgentIdentity(row)
 }
 
+// agentCredentialHashExistsSQL backs AgentCredentialHashExists. S-394:
+// the non-empty check repeats the predicate of the partial index from migration 0084,
+// so the lookup uses it with a generic plan too.
+const agentCredentialHashExistsSQL = `SELECT EXISTS (SELECT 1 FROM agent_identities WHERE credential_hash = $1 AND credential_hash <> '')`
+
 func (p *PostgresStore) AgentCredentialHashExists(ctx context.Context, credentialHash string) (bool, error) {
 	if credentialHash == "" {
 		return false, nil
 	}
 	var exists bool
-	if err := p.pool.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM agent_identities WHERE credential_hash = $1)
-	`, credentialHash).Scan(&exists); err != nil {
+	if err := p.pool.QueryRow(ctx, agentCredentialHashExistsSQL, credentialHash).Scan(&exists); err != nil {
 		return false, mapPgErr(err)
 	}
 	return exists, nil

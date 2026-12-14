@@ -216,11 +216,14 @@ render fails:
 - `apiServer.authMode`: `oidc`, or `dev` for a development install only. `dev`
   means no login, so every caller is a platform admin; the chart also requires
   `apiServer.devAuth.acknowledgeInsecure: true` for it. Dev mode serves only
-  loopback callers (a `kubectl port-forward` to the api-server) unless
-  `apiServer.devAuth.allowRemote: true`, which the web app and any ingress
-  need. With `allowRemote: true`, any pod that can reach the API, agent pods
-  included, can send no credentials and get platform admin, so do not run
-  untrusted agents or prompts on such an install. See
+  loopback callers (a `kubectl port-forward` to the api-server; a web app run
+  locally with `next dev` and `SKQUAD_API_BASE_URL` set calls the API through
+  it) unless `apiServer.devAuth.allowRemote: true`. With `allowRemote: true`,
+  any pod that can reach the API, agent pods included, can send no
+  credentials and get platform admin, so do not run untrusted agents or
+  prompts on such an install. The render fails when `allowRemote` is combined
+  with the chart's `ingress.enabled` or `ingressRoute.enabled` (S-394): an
+  ingress needs `oidc`. See
   [Authentication mode](../charts/skquad/README.md#authentication-mode).
 
 For a dev install, inline values are enough:
@@ -232,7 +235,14 @@ apiServer:
   authMode: dev
   devAuth:
     acknowledgeInsecure: true
-    allowRemote: true
+```
+
+Then reach it over loopback:
+
+```bash
+kubectl -n skquad-system port-forward service/skquad-api-server 8080:80 &
+cd web && npm ci && SKQUAD_API_BASE_URL=http://127.0.0.1:8080/api/v1 npm run dev
+# open http://localhost:3000
 ```
 
 Generate the token once and keep it: the control plane and the tool gateway
@@ -346,8 +356,8 @@ nodes:
 ```
 
 Then `helm upgrade --install skquad charts/skquad -n skquad-system
---create-namespace -f my-values.yaml` (with the internal token and auth mode from §3; dev mode needs `apiServer.devAuth.allowRemote: true` behind an ingress) and open `http://localhost:8080` through an Ingress
-with `ingress.className: kind`.
+--create-namespace -f my-values.yaml` (with the internal token and auth mode from §3) and open `http://localhost:8080` through an Ingress
+with `ingress.className: kind`. An ingress needs `apiServer.authMode: oidc`: in dev mode the API serves loopback callers only, and the chart refuses `apiServer.devAuth.allowRemote` with its own ingress (S-394). For a dev install on kind, use the port-forward and local web app from §3 instead.
 
 ## 5. Vanilla Kubernetes (kubeadm)
 
@@ -540,7 +550,8 @@ OpenShift works, but its security model needs explicit attention:
 | `helm template`/`upgrade` fails: `apiServer.authMode is required` | The chart has no default auth mode since S-361 (it used to default to `dev`) | Set `apiServer.authMode: oidc` (with `apiServer.oidc.*`), or `dev` with `apiServer.devAuth.acknowledgeInsecure: true` on a development install |
 | `helm template`/`upgrade` fails: `apiServer.authMode=dev makes every caller of the API a platform admin` | `authMode: dev` without the acknowledgement | Add `apiServer.devAuth.acknowledgeInsecure: true` (development only), or use `oidc` |
 | api-server exits at start: `load config: refusing to start ... SKQUAD_AUTH_MODE is required` | `SKQUAD_AUTH_MODE` unset or invalid (for example set through `apiServer.extraEnv`) | Set `apiServer.authMode` in the chart values; do not override `SKQUAD_AUTH_MODE` by hand |
-| Dev install: the UI or API answers `401 dev_auth_loopback_only` | Dev mode serves only loopback callers; the web app and ingress are remote | Set `apiServer.devAuth.allowRemote: true` on the development install, or use `kubectl port-forward` to the api-server |
+| Dev install: the UI or API answers `401 dev_auth_loopback_only` | Dev mode serves only loopback callers; the in-cluster web app and an ingress are remote | Use `kubectl port-forward` to the api-server and run the web app locally with `SKQUAD_API_BASE_URL=http://127.0.0.1:8080/api/v1 npm run dev` (§3). `apiServer.devAuth.allowRemote: true` serves other pods too, for deliberate in-cluster development only |
+| `helm template`/`upgrade` fails: `apiServer.devAuth.allowRemote=true cannot be combined with ingress.enabled or ingressRoute.enabled` | Dev mode with remote callers behind the chart's ingress would make anyone who reaches the ingress a platform admin (S-394) | Drop `allowRemote` and use `kubectl port-forward`, or switch to `apiServer.authMode: oidc` |
 | Web image optimizer EACCES | `fsGroup` override removed | Keep `web.podSecurityContext.fsGroup: 65532` |
 
 ---

@@ -147,8 +147,8 @@ git clone https://github.com/rossbrigoli/skquad && cd skquad
 #  - the CP->tool-gateway internal token (the gateway calls the CP with its
 #    ServiceAccount token, not this);
 #  - the auth mode. dev means no login: every caller is a platform admin.
-#    It needs the explicit acknowledgement, and allowRemote so the web app
-#    can reach the API from its own pod. Development only.
+#    It needs the explicit acknowledgement. Dev mode serves loopback callers
+#    only, which is what kubectl port-forward gives you. Development only.
 cat > skquad-local-values.yaml <<EOF
 toolGateway:
   internalToken: "$(openssl rand -hex 32)"
@@ -156,7 +156,6 @@ apiServer:
   authMode: dev
   devAuth:
     acknowledgeInsecure: true
-    allowRemote: true
 EOF
 
 helm upgrade --install skquad charts/skquad \
@@ -173,12 +172,21 @@ Otherwise the tool gateway stays NotReady: its fence canary proves the
 gateway cannot reach pod IPs, and with the wrong CIDRs it can. See
 [installation §4](docs/installation.md#4-k3s-and-kind).
 
-Open the UI (dev mode, no login):
+Open the UI (dev mode, no login). Forward the API to your machine and run
+the web app locally (Node.js 22+); `next dev` passes `/api/v1` to the
+forwarded API, which sees a loopback caller:
 
 ```bash
-kubectl -n skquad-system port-forward service/skquad-web 3000:80
+kubectl -n skquad-system port-forward service/skquad-api-server 8080:80 &
+cd web && npm ci
+SKQUAD_API_BASE_URL=http://127.0.0.1:8080/api/v1 npm run dev
 # then open http://localhost:3000
 ```
+
+`apiServer.devAuth.allowRemote: true` makes the API accept callers from
+other pods too. Keep it for deliberate in-cluster development: with it,
+any pod that reaches the API is a platform admin, and the chart refuses it
+together with its own Ingress or IngressRoute.
 
 From there: register an AI provider (Settings → AI providers) and add its
 models (Settings → AI Models), create a squad and an agent, file a task, and
@@ -186,10 +194,10 @@ watch the operator wake the agent pod.
 
 > [!WARNING]
 > This install is development-grade: no human authentication
-> (`authMode: dev` with remote callers allowed), a bundled Postgres with a
-> known password, and a dev LiteLLM master key. With remote callers allowed,
-> any pod that reaches the API, agent pods included, is a platform admin, so
-> do not run untrusted agents or prompts on it. Before exposing skquad
+> (`authMode: dev`), a bundled Postgres with a known password, and a dev
+> LiteLLM master key. Anyone who can port-forward to the API is a platform
+> admin; with `allowRemote: true`, so is any pod that reaches it, agent pods
+> included, so do not run untrusted agents or prompts on such an install. Before exposing skquad
 > anywhere, configure OIDC (`apiServer.authMode: oidc`), externally managed
 > secrets, your own database credentials, and TLS ingress. The chart has no
 > default auth mode; see

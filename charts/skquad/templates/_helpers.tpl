@@ -336,11 +336,45 @@ oidc
 {{- end -}}
 {{- end -}}
 
-{{- /* S-361: true when dev mode may serve non-loopback callers. */ -}}
+{{- /* S-361: true when dev mode may serve non-loopback callers.
+S-394: never together with the chart's own Ingress or IngressRoute, which
+would hand platform admin to anyone who reaches the ingress. allowRemote
+is for deliberate in-cluster development only (the web app pod reaching
+the API); a laptop install uses kubectl port-forward, which is loopback. */ -}}
 {{- define "skquad.devAuthAllowRemote" -}}
 {{- if and (eq (include "skquad.apiServerAuthMode" .) "dev") (eq (dig "devAuth" "allowRemote" false .Values.apiServer | toString) "true") -}}
+{{- if or .Values.ingress.enabled .Values.ingressRoute.enabled -}}
+{{- fail "apiServer.devAuth.allowRemote=true cannot be combined with ingress.enabled or ingressRoute.enabled: in dev mode every caller is a platform admin with no login, so anyone who reaches the ingress would be one. Use kubectl port-forward (loopback, no allowRemote) or apiServer.authMode=oidc. See charts/skquad/README.md, Authentication mode." -}}
+{{- end -}}
 true
 {{- end -}}
+{{- end -}}
+
+{{- /* S-394: the text templates/NOTES.txt prints after helm install or
+upgrade. A helper so scripts/check_auth_mode_template.sh can render it
+(helm template does not render NOTES.txt). */ -}}
+{{- define "skquad.notes" -}}
+skquad {{ .Chart.AppVersion }} is installed in namespace {{ .Release.Namespace }} (chart {{ .Chart.Version }}).
+{{- if eq (include "skquad.apiServerAuthMode" .) "dev" }}
+
+WARNING: development auth mode (apiServer.authMode=dev). There is no
+login: every caller of the API is a platform admin. Development installs
+only; use apiServer.authMode=oidc anywhere else.
+{{- if include "skquad.devAuthAllowRemote" . }}
+
+apiServer.devAuth.allowRemote=true: the API accepts callers from other
+pods, so any pod that reaches it, agent pods included, is a platform
+admin. Do not run untrusted agents or prompts on this install.
+{{- else }}
+
+The API serves loopback callers only. Reach it with:
+
+  kubectl -n {{ .Release.Namespace }} port-forward service/{{ include "skquad.apiServerName" . }} 8080:80
+{{- end }}
+{{- else }}
+
+Sign-in: OIDC ({{ .Values.apiServer.oidc.issuer | default "issuer not set" }}).
+{{- end }}
 {{- end -}}
 
 {{- /* S-431 (ADR-0026): the platform services the dashboard shows, as
