@@ -3107,7 +3107,27 @@ D
 - **Result:** the PR had a conflict with main, so no CI ran; main merged in.
 - **Next:** CI; Sherlock review, merge, deploy web and api-server; live check.
 
-## 2026-12-14 15:10 ACST — S-431 Dashboard: platform health
+## 2026-12-14 13:18 ACDT — S-428: the runtime drains tool events on SIGTERM (Claude Code)
+
+- **The problem:** after a CP blip, the runtime's sender backs off for up to 30 s. A pod stopped in that window lost the queued tail, so an honest execution read `gap / missing_close`. The first run of the S-417 local drill exposed this.
+- **The fix:** the runtime app now has a FastAPI lifespan that runs on SIGTERM through uvicorn.
+  - It first stops the task loop, so no new claim starts during shutdown.
+  - Then `tool_events.drain()` gives every queued event one last delivery, with the backoff ignored. One 5 s budget covers all executions, and it stops at the first failure.
+  - The backoff check is skipped inside the send lock. Otherwise a flusher send that was in flight and failed (backing off again) would cancel the drain; review found this race.
+- **What the drain does not cover:** it sends only what is already queued. An execution still running at SIGTERM, SIGKILL, node loss, or a CP still down at shutdown all still read `missing_close`. The docs say so.
+- **Tests:**
+  - 10 new unit tests, including the in-flight race. That test fails on the first version.
+  - agent-runtime: 868 OK, coverage 91%.
+- **Drill:**
+  - Scenario 1 now stops the runtime right after the execution ends. `s1-drained` passes only when the tail was still queued at the stop and the drain delivered it; otherwise it reports INFO.
+  - 21/21 PASS. Against main's runtime (no drain), `s1-drained` and `s1-complete` FAIL with `missing_close`.
+  - Correction to the previous S-417 drill entry: that run was 21/21 after review, not 19/19.
+- **Runbook:** a recovery line for a drill killed with SIGKILL (leftover `skquad-drill-pg-*` container and work dir).
+- **Also found during the step 4 check on the k3s test cluster:**
+  - Rotating an AI provider key never reaches the LiteLLM deployments until an admin runs "Reconcile gateway models". Filed as **S-430**.
+  - The recorder side of step 4 is verified live: `open`/`close` recorded through the task-subagent path, verdict `complete`, nothing leaked. The tool-call part waits for the gateway to pick up the new OpenAI key.
+
+## 2026-12-14 14:40 ACDT — S-431 Dashboard: platform health
 - **Objective:** Ross's dashboard redesign: services, storage, active users, needs attention and recent errors in place of the per-squad agent sections. Design on the canvas (DashboardHealth / DashboardHealthMember). Sherlock reviewed the architecture first: approve with changes.
 - **Files changed:**
   - control-plane:

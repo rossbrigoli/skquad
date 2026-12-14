@@ -819,6 +819,155 @@ class FlusherTest(unittest.TestCase):
         self.assertTrue(done.is_set())
 
 
+class ShutdownDrainTest(unittest.TestCase):
+    """S-428: SIGTERM gives queued events one last delivery, backoff ignored."""
+
+    def _backing_off(self, flusher=None, execution_id=EXEC_ID):
+        clock = FakeClock()
+        cp = FakeToolEventsCP()
+        recorder = te.ToolEventRecorder(
+            task_id="task-1", execution_id=execution_id, fencing_token=FENCE, transport=cp,
+            flusher=flusher, clock=clock, rand=lambda: 1.0,
+        )
+        if flusher is not None:
+            flusher.add(recorder)
+        cp.script = [OSError("down")]
+        recorder.open()  # the open fails: queued, backing off
+        token = te.ToolEventScope(recorder).begin(call("read", path="a"), RecordingPlugin("read"))
+        recorder.end(token, ToolResult(content="x"))
+        recorder.close("complete")  # backing off: the close is not flushed
+        self.assertGreater(recorder._backoff_until, clock.now)
+        self.assertEqual(recorder.pending, 3)
+        return recorder, cp, clock
+
+    def test_drain_delivers_despite_the_backoff(self):
+        recorder, cp, clock = self._backing_off()
+        recorder.drain(clock.now + 5)
+        self.assertEqual(recorder.pending, 0)
+        self.assertEqual(cp.kinds(), [(0, "open"), (1, "call"), (2, "close")])
+
+    def test_drain_stops_at_the_first_failure(self):
+        recorder, cp, clock = self._backing_off()
+        posts = len(cp.bodies)
+        cp.script = [OSError("still down")]
+        recorder.drain(clock.now + 5)
+        self.assertEqual(len(cp.bodies), posts + 1)
+        self.assertEqual(recorder.pending, 3)
+
+    def test_drain_sends_nothing_past_the_deadline(self):
+        recorder, cp, clock = self._backing_off()
+        posts = len(cp.bodies)
+        recorder.drain(clock.now)
+        self.assertEqual(len(cp.bodies), posts)
+
+    def test_drain_survives_a_send_in_flight_that_fails(self):
+        # The flusher's send holds the send lock and fails while drain
+        # waits for it: its retry re-arms the backoff, which must not
+        # cancel the drain's own attempt.
+        recorder, cp, clock = self._backing_off()
+        in_flight = threading.Event()
+        release = threading.Event()
+
+        def hanging_failure(path, body, timeout):
+            in_flight.set()
+            release.wait(5)
+            raise OSError("still down")
+
+        cp.script = [hanging_failure]
+        posts = len(cp.bodies)
+        with recorder._lock:
+            recorder._backoff_until = 0.0
+        flusher_send = threading.Thread(target=recorder.send_once, args=(0.0, 5.0))
+        flusher_send.start()
+        self.assertTrue(in_flight.wait(5))
+        drainer = threading.Thread(target=recorder.drain, args=(clock.now + 5,))
+        drainer.start()
+        time.sleep(0.2)  # the drain is now waiting for the send lock
+        release.set()
+        flusher_send.join(5)
+        drainer.join(5)
+        # The flusher's POST failed (backing off again), then the drain's
+        # own POST delivered everything.
+        self.assertEqual(len(cp.bodies), posts + 2)
+        self.assertEqual(recorder.pending, 0)
+        self.assertEqual(cp.kinds(), [(0, "open"), (1, "call"), (2, "close")])
+
+    def test_drain_does_nothing_when_off_or_empty(self):
+        recorder, cp = make_recorder()
+        recorder.open()
+        posts = len(cp.bodies)
+        recorder.drain(recorder._clock() + 5)  # empty queue
+        self.assertEqual(len(cp.bodies), posts)
+        off, off_cp = make_recorder()
+        off_cp.script = [PLAIN_404]
+        off.open()  # a plain 404 before any ack: recording off
+        self.assertTrue(off.off)
+        posts = len(off_cp.bodies)
+        off.drain(off._clock() + 5)
+        self.assertEqual(len(off_cp.bodies), posts)
+
+    def test_module_drain_covers_every_execution(self):
+        flusher = te.ToolEventFlusher(start=False)
+        first, cp1, _ = self._backing_off(flusher, "00000000-0000-4000-8000-000000000001")
+        second, cp2, _ = self._backing_off(flusher, "00000000-0000-4000-8000-000000000002")
+        with mock.patch.object(te, "_FLUSHER", flusher):
+            te.drain(5.0)
+        self.assertEqual((first.pending, second.pending), (0, 0))
+        self.assertEqual(len(cp1.stored), 3)
+        self.assertEqual(len(cp2.stored), 3)
+
+    def test_module_drain_shares_one_deadline(self):
+        flusher = te.ToolEventFlusher(start=False)
+        first, cp1, _ = self._backing_off(flusher, "00000000-0000-4000-8000-000000000001")
+        second, cp2, _ = self._backing_off(flusher, "00000000-0000-4000-8000-000000000002")
+        wall = FakeClock()
+
+        def slow(path, body, timeout):
+            wall.now += 10  # the first execution's POST spends the whole budget
+            return cp1._ingest(body)
+
+        cp1.script = [slow]
+        posts = len(cp2.bodies)
+        with mock.patch.object(te, "_FLUSHER", flusher):
+            te.drain(5.0, clock=wall)
+        self.assertEqual(first.pending, 0)
+        self.assertEqual(len(cp2.bodies), posts)
+        self.assertEqual(second.pending, 3)
+
+    def test_module_drain_without_a_flusher_or_with_a_failing_recorder(self):
+        with mock.patch.object(te, "_FLUSHER", None):
+            te.drain(5.0)  # no execution ever recorded: nothing to do
+        flusher = te.ToolEventFlusher(start=False)
+        broken, _, _ = self._backing_off(flusher, "00000000-0000-4000-8000-000000000001")
+        healthy, cp, _ = self._backing_off(flusher, "00000000-0000-4000-8000-000000000002")
+        with mock.patch.object(te, "_FLUSHER", flusher), \
+                mock.patch.object(broken, "drain", side_effect=RuntimeError("boom")):
+            te.drain(5.0)
+        self.assertEqual(healthy.pending, 0)
+        self.assertEqual(len(cp.stored), 3)
+
+    def test_app_shutdown_drains(self):
+        from fastapi.testclient import TestClient
+        from skquad_runtime.runtime import create_app
+
+        with mock.patch.object(te, "drain") as drain:
+            with TestClient(create_app()) as client:
+                self.assertEqual(client.get("/healthz").status_code, 200)
+                drain.assert_not_called()
+        drain.assert_called_once_with()
+
+    def test_app_shutdown_stops_the_task_loop_before_draining(self):
+        from fastapi.testclient import TestClient
+        from skquad_runtime.runtime import create_app
+
+        stop = threading.Event()
+        seen = []
+        with mock.patch.object(te, "drain", side_effect=lambda: seen.append(stop.is_set())):
+            with TestClient(create_app(stop_event=stop)):
+                self.assertFalse(stop.is_set())
+        self.assertEqual(seen, [True])
+
+
 class D4aTest(unittest.TestCase):
     """Fail-closed exec/process: run only once the start is stored."""
 

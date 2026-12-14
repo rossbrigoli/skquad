@@ -54,6 +54,10 @@ QUEUE_CAP = 5000
 BACKOFF_MIN_SECONDS = 1.0
 BACKOFF_MAX_SECONDS = 30.0
 AFTER_TERMINAL_SECONDS = 90.0
+# S-428: on shutdown (SIGTERM) every queued event gets one last delivery
+# attempt, backoff ignored, within this budget (kubelet's default grace is
+# 30 s).
+SHUTDOWN_DRAIN_SECONDS = 5.0
 FLUSHER_TICK_SECONDS = 0.25
 
 KIND_OPEN = "open"
@@ -1016,7 +1020,9 @@ class ToolEventRecorder:
             size += extra
         return batch
 
-    def send_once(self, lock_wait: float = 0.0, timeout: float = POST_TIMEOUT_SECONDS) -> str | None:
+    def send_once(
+        self, lock_wait: float = 0.0, timeout: float = POST_TIMEOUT_SECONDS, *, ignore_backoff: bool = False
+    ) -> str | None:
         """Send one batch (one in flight). None when there was nothing to do.
 
         ``lock_wait`` bounds the wait for a batch already in flight;
@@ -1035,7 +1041,9 @@ class ToolEventRecorder:
             if timeout <= 0:
                 return None
             with self._lock:
-                if self._off or not self._queue or self._clock() < self._backoff_until:
+                if self._off or not self._queue:
+                    return None
+                if not ignore_backoff and self._clock() < self._backoff_until:
                     return None
                 if self._expired_locked():
                     return None
@@ -1133,6 +1141,26 @@ class ToolEventRecorder:
             if remaining <= 0:
                 return
             outcome = self.send_once(remaining, remaining)
+            if outcome is None or outcome in (_SEND_RETRY, _SEND_OFF):
+                return
+
+    def drain(self, deadline: float) -> None:
+        """Last delivery before the process exits (S-428).
+
+        Like ``flush`` but the backoff is ignored: a sender backing off
+        after a control-plane blip would otherwise lose the tail when the
+        pod stops, and the execution would read as a gap. The check is
+        skipped under the send lock, so a send in flight that fails (and
+        backs off again) while this waits for the lock cannot cancel the
+        attempt. Stops at ``deadline`` (a ``_clock`` time) or at the first
+        failure. Only queued events are sent: an execution still running
+        at shutdown has queued no close and still reads ``missing_close``.
+        """
+        while True:
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                return
+            outcome = self.send_once(remaining, remaining, ignore_backoff=True)
             if outcome is None or outcome in (_SEND_RETRY, _SEND_OFF):
                 return
 
@@ -1246,6 +1274,37 @@ class ToolEventFlusher:
 
 _FLUSHER: ToolEventFlusher | None = None
 _FLUSHER_LOCK = threading.Lock()
+
+
+def drain(timeout: float = SHUTDOWN_DRAIN_SECONDS, *, clock: Callable[[], float] = time.monotonic) -> None:
+    """Give every queued event one last delivery attempt (S-428).
+
+    Called when the runtime shuts down (SIGTERM). Shares one ``timeout``
+    across every execution, in registration order. Never raises.
+    """
+    try:
+        with _FLUSHER_LOCK:
+            owner = _FLUSHER
+        if owner is None:
+            return
+        pending = [r for r in owner.recorders() if r.pending]
+        if not pending:
+            return
+        LOGGER.info("tool events: draining on shutdown", extra={"executions": len(pending)})
+        deadline_at = clock() + timeout
+        for recorder in pending:
+            left = deadline_at - clock()
+            if left <= 0:
+                break
+            try:
+                recorder.drain(recorder._clock() + left)
+            except Exception:  # noqa: BLE001 - shutdown goes on
+                LOGGER.warning("tool events: drain failed", exc_info=True)
+        left_over = sum(r.pending for r in pending)
+        if left_over:
+            LOGGER.warning("tool events: events undelivered at shutdown", extra={"events": left_over})
+    except Exception:  # noqa: BLE001 - shutdown goes on
+        LOGGER.warning("tool events: drain failed", exc_info=True)
 
 
 def flusher() -> ToolEventFlusher:
