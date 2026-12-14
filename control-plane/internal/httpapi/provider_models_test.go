@@ -118,3 +118,24 @@ func TestFetchProviderModelsRejectsBadBaseURL(t *testing.T) {
 	_, err = fetchProviderModels(t.Context(), http.DefaultClient, "ftp://x/v1", "k", "")
 	require.Error(t, err)
 }
+
+// Jean Claude incident (2026-12-14): Anthropic bases are stored without
+// /v1 (the gateway appends it), so the model-list probe must add /v1
+// itself — a bare-origin base must still reach /v1/models, and a legacy
+// base that already ends in /v1 must not double it.
+func TestFetchProviderModelsAnthropicPath(t *testing.T) {
+	var gotPaths []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPaths = append(gotPaths, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-5-5"}]}`))
+	}))
+	defer upstream.Close()
+
+	for _, base := range []string{upstream.URL, upstream.URL + "/v1"} {
+		ids, err := fetchProviderModels(t.Context(), http.DefaultClient, base, "sk-ant-test", "anthropic")
+		require.NoError(t, err, base)
+		require.Equal(t, []string{"claude-sonnet-5-5"}, ids)
+	}
+	require.Equal(t, []string{"/v1/models", "/v1/models"}, gotPaths)
+}

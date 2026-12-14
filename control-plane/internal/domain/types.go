@@ -897,7 +897,13 @@ type AIModel struct {
 	// this model accepts (e.g. ["low","medium","high"]); empty = the model
 	// has no thinking knob and reasoning_effort must never be sent for it.
 	// Declared at registration because providers expose no capability API.
+	// Values are model-defined tokens (0082): GPT-6.1 Sol accepts
+	// xhigh/max, others only low/medium/high.
 	ThinkingLevels []string `json:"thinking_levels,omitempty"`
+	// DefaultThinkingLevel (0082) is which of ThinkingLevels the model
+	// registers as its default effort; "" = no default declared. The
+	// agent UI pre-selects it when an agent has no explicit level.
+	DefaultThinkingLevel string `json:"default_thinking_level"`
 	// Pricing holds the four per-1M rates (input_per_1m, cached_input_per_1m,
 	// cache_write_per_1m, output_per_1m) per ADR-0010 D8. Cost is
 	// snapshotted at metering time and never re-derived from live pricing.

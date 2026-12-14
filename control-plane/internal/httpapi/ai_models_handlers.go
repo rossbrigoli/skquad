@@ -163,6 +163,22 @@ func normalizeThinkingLevels(levels []string) ([]string, string) {
 	return out, ""
 }
 
+// normalizeDefaultThinkingLevel validates the model's declared default
+// effort (0082): empty is always fine (no default); otherwise the value
+// must be one of the model's thinking_levels.
+func normalizeDefaultThinkingLevel(value string, levels []string) (string, string) {
+	v := strings.ToLower(strings.TrimSpace(value))
+	if v == "" {
+		return "", ""
+	}
+	for _, l := range levels {
+		if l == v {
+			return v, ""
+		}
+	}
+	return "", "default_thinking_level must be one of thinking_levels"
+}
+
 // validateAIModelBasics runs the shared create/update request
 // validations (pricing, long-context threshold, context window). On
 // invalid input it writes the HTTP error and returns false.
@@ -210,6 +226,7 @@ func (s *Server) createAIModel(w http.ResponseWriter, r *http.Request) {
 		SupportsTools              bool            `json:"supports_tools"`
 		SupportsVision             bool            `json:"supports_vision"`
 		ThinkingLevels             []string        `json:"thinking_levels"`
+		DefaultThinkingLevel       string          `json:"default_thinking_level"`
 		Pricing                    json.RawMessage `json:"pricing"`
 		LongContextThresholdTokens *int            `json:"long_context_threshold_tokens"`
 	}
@@ -244,6 +261,11 @@ func (s *Server) createAIModel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", tlMsg)
 		return
 	}
+	defaultLevel, dtlMsg := normalizeDefaultThinkingLevel(req.DefaultThinkingLevel, thinkingLevels)
+	if dtlMsg != "" {
+		writeError(w, http.StatusBadRequest, "bad_request", dtlMsg)
+		return
+	}
 	u := currentUser(r.Context())
 	model := &domain.AIModel{
 		ProviderID:                 providerID,
@@ -253,6 +275,7 @@ func (s *Server) createAIModel(w http.ResponseWriter, r *http.Request) {
 		SupportsTools:              req.SupportsTools,
 		SupportsVision:             req.SupportsVision,
 		ThinkingLevels:             thinkingLevels,
+		DefaultThinkingLevel:       defaultLevel,
 		Pricing:                    req.Pricing,
 		LongContextThresholdTokens: threshold,
 		Status:                     domain.ResourceActive,
@@ -403,6 +426,7 @@ type updateAIModelRequest struct {
 	SupportsTools              *bool            `json:"supports_tools"`
 	SupportsVision             *bool            `json:"supports_vision"`
 	ThinkingLevels             *[]string        `json:"thinking_levels"`
+	DefaultThinkingLevel       *string          `json:"default_thinking_level"`
 	Pricing                    *json.RawMessage `json:"pricing"`
 	LongContextThresholdTokens *int             `json:"long_context_threshold_tokens"`
 }
@@ -447,6 +471,14 @@ func (s *Server) applyAIModelScalarFields(w http.ResponseWriter, r *http.Request
 			return false
 		}
 		model.ThinkingLevels = levels
+	}
+	if req.DefaultThinkingLevel != nil {
+		def, dtlMsg := normalizeDefaultThinkingLevel(*req.DefaultThinkingLevel, model.ThinkingLevels)
+		if dtlMsg != "" {
+			writeError(w, http.StatusBadRequest, "bad_request", dtlMsg)
+			return false
+		}
+		model.DefaultThinkingLevel = def
 	}
 	return true
 }

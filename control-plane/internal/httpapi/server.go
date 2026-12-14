@@ -3507,12 +3507,14 @@ func applyThinkingLevelUpdate(agent *domain.Agent, v *string) error {
 		return nil
 	}
 	level := strings.TrimSpace(*v)
-	switch level {
-	case "", "minimal", "low", "medium", "high":
-		agent.ThinkingLevel = level
-	default:
-		return errors.New("thinking_level must be one of minimal, low, medium, high (or empty to unset)")
+	// 0082: thinking levels are model-defined tokens (GPT-6.1 Sol adds
+	// xhigh/max; other providers may invent more). Format is validated
+	// here; membership in the bound model's list is enforced at the
+	// runtime gate (and in the UI, which only offers the model's set).
+	if level != "" && !thinkingLevelValuePattern.MatchString(level) {
+		return errors.New("thinking_level must be empty or a lowercase token (letters, digits, _ or -)")
 	}
+	agent.ThinkingLevel = level
 	return nil
 }
 

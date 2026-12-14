@@ -1167,18 +1167,22 @@ def request_reasoning_effort(config: "BootstrapConfig") -> str | None:
     """Resolve the reasoning_effort to send for a request, if any (S-438).
 
     The agent's thinking level only reaches the wire when the BOUND MODEL
-    declares it: a level outside the model's accepted set (or any level on
-    a model with an empty set) is dropped so LiteLLM never sees
-    reasoning_effort on a non-reasoning model. ``model_thinking_levels``
-    None (env absent, older operator) keeps the legacy behavior.
+    declares it: with a capability set present (SKQUAD_MODEL_THINKING_LEVELS,
+    0082) the level is sent verbatim iff it is in that set — levels are
+    model-defined tokens (GPT-6.1 Sol: low/medium/high/xhigh/max), so no
+    fixed vocabulary applies. A level outside the set (or any level on a
+    model with an empty set) is dropped so LiteLLM never sees
+    reasoning_effort on a model that rejects it. ``model_thinking_levels``
+    None (env absent, older operator) keeps the legacy fixed-vocabulary
+    behavior.
     """
-    effort = reasoning_effort_for(config.thinking_level)
-    if not effort:
+    level = (config.thinking_level or "").strip().lower()
+    if not level:
         return None
     allowed = config.model_thinking_levels
-    if allowed is not None and effort not in allowed:
-        return None
-    return effort
+    if allowed is not None:
+        return level if level in allowed else None
+    return reasoning_effort_for(level)
 
 
 def load_bootstrap_config(environ: Mapping[str, str] | None = None) -> BootstrapConfig:

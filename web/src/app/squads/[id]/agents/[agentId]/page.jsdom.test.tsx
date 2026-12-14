@@ -375,6 +375,7 @@ function model(id: string, name: string, status = "active") {
     // S-438: fixture models declare a thinking knob so the thinking
     // controls render; capability-hidden cases set thinking_levels: [].
     thinking_levels: ["low", "medium", "high"],
+    default_thinking_level: "medium",
     pricing: null,
     long_context_threshold_tokens: 0,
     status,

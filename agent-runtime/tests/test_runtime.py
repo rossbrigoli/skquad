@@ -2815,6 +2815,14 @@ class ThinkingLevelPassthroughTest(unittest.TestCase):
         # env absent (older operator): legacy unguarded behavior.
         self.assertEqual(rt.request_reasoning_effort(cfg("high", None)), "high")
         self.assertIsNone(rt.request_reasoning_effort(cfg("", ("low", "medium", "high"))))
+        # 0082: model-defined tokens beyond the legacy vocabulary pass
+        # through verbatim when the model declares them.
+        self.assertEqual(
+            rt.request_reasoning_effort(cfg("xhigh", ("low", "medium", "high", "xhigh", "max"))),
+            "xhigh",
+        )
+        self.assertEqual(rt.request_reasoning_effort(cfg("max", ("low", "max"))), "max")
+        self.assertIsNone(rt.request_reasoning_effort(cfg("turbo", ("low", "max"))))
 
     def test_chat_completion_drops_reasoning_effort_unsupported_by_model(self):
         with tempfile.TemporaryDirectory() as tmp:

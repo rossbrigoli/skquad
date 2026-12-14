@@ -73,7 +73,7 @@ import {
   providerColors,
   type AIModelWithUsage,
 } from "../../lib/modelLandscape";
-import { THINKING_LEVEL_OPTIONS, thinkingLevelLabel } from "../../lib/thinking";
+import { asThinkingLevel, thinkingLevelLabel, type ThinkingLevel } from "../../lib/thinking";
 import { useProviderHealth } from "../../lib/useProviderHealth";
 import type { PromptTemplate } from "../../lib/promptTemplates";
 
@@ -613,6 +613,37 @@ function AIModelModal({
     setValues((v) => ({ ...v, [key]: value }));
   }
 
+  // 0082: draft text for the thinking-levels list editor ("add" input).
+  const [newThinkingLevel, setNewThinkingLevel] = useState("");
+
+  function addThinkingLevel() {
+    const level = asThinkingLevel(newThinkingLevel);
+    if (!level) return;
+    setValues((v) =>
+      v.thinking_levels.includes(level)
+        ? v
+        : {
+            ...v,
+            thinking_levels: [...v.thinking_levels, level].slice(0, 8),
+            // First entry added becomes the default unless one is set.
+            default_thinking_level: v.default_thinking_level || level,
+          },
+    );
+    setNewThinkingLevel("");
+  }
+
+  function removeThinkingLevel(level: ThinkingLevel) {
+    setValues((v) => {
+      const next = v.thinking_levels.filter((l) => l !== level);
+      return {
+        ...v,
+        thinking_levels: next,
+        default_thinking_level:
+          v.default_thinking_level === level ? (next[0] ?? "") : v.default_thinking_level,
+      };
+    });
+  }
+
   function setRate(key: (typeof PRICING_RATE_KEYS)[number], raw: string) {
     setValues((v) => ({ ...v, pricing: { ...v.pricing, [key]: raw } }));
   }
@@ -798,35 +829,62 @@ function AIModelModal({
           />
           <span>Supports vision (image input)</span>
         </label>
-        {/* S-438: thinking capability is declared here because providers
-            expose no capability API. Unchecked model = no thinking knob:
-            the runtime never sends reasoning_effort for it (LiteLLM
-            rejects the whole request otherwise — Albert incident). */}
+        {/* S-438/0082: thinking capability is declared here because
+            providers expose no capability API, and the accepted values
+            differ per model (GPT-6.1 Sol: low/medium/high/xhigh/max).
+            The admin defines the list; the radio marks the model's
+            default. Empty list = no thinking knob: reasoning_effort is
+            never sent to this model (Albert incident guard). */}
         <fieldset className="field field-checkbox">
           <legend>Thinking levels (reasoning effort)</legend>
-          <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
-            {THINKING_LEVEL_OPTIONS.map((level) => (
-              <label
-                key={level}
-                style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}
-              >
-                <input
-                  type="checkbox"
-                  checked={values.thinking_levels[level]}
-                  onChange={(e) =>
-                    setField("thinking_levels", {
-                      ...values.thinking_levels,
-                      [level]: e.target.checked,
-                    })
-                  }
-                />
-                <span>{thinkingLevelLabel(level)}</span>
-              </label>
-            ))}
+          {values.thinking_levels.length > 0 ? (
+            <ul style={{ listStyle: "none", margin: "4px 0", padding: 0 }}>
+              {values.thinking_levels.map((level) => (
+                <li key={level} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                  <input
+                    type="radio"
+                    name="model-default-thinking-level"
+                    aria-label={`Default thinking level ${level}`}
+                    checked={values.default_thinking_level === level}
+                    onChange={() => setField("default_thinking_level", level)}
+                  />
+                  <span style={{ flex: 1 }}>{thinkingLevelLabel(level)}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${level} thinking level`}
+                    onClick={() => removeThinkingLevel(level)}
+                  >
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <span className="field-hint">
+              No thinking levels — reasoning_effort is never sent to this model.
+            </span>
+          )}
+          <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
+            <input
+              type="text"
+              value={newThinkingLevel}
+              placeholder="e.g. xhigh"
+              aria-label="New thinking level"
+              onChange={(e) => setNewThinkingLevel(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addThinkingLevel();
+                }
+              }}
+            />
+            <button type="button" onClick={addThinkingLevel} disabled={!asThinkingLevel(newThinkingLevel)}>
+              Add
+            </button>
           </div>
           <span className="field-hint">
-            Check only the effort values the model accepts. None checked = the model has no
-            thinking knob and reasoning_effort is never sent to it.
+            List the effort values this model accepts (lowercase tokens, max 8). The radio
+            marks the model&apos;s default thinking level.
           </span>
         </fieldset>
         <div className="field-row">
