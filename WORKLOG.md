@@ -3663,6 +3663,13 @@ D
 - **Result:** Control plane only. No migration, no chart change. Each replica opens one extra Postgres connection.
 - **Next:** PR (stacked on #555), CI, Sherlock review/merge/deploy, live check with the #555 metrics. Optional: pin `pool_max_conns` in the DSN (gitops, Sherlock/Groot, with Ross's go).
 
+## 2026-12-15 05:10 ACDT — S-405: de-flake the sealed session cookie test (Claude Code)
+
+- **Objective:** The Web CI job on #548 failed in `src/app/auth/callback/route.test.ts` ("expected … not to contain 'rt'"). The test's refresh token was the two letters "rt", and the sealed cookie is random-looking base64url, so it contains "rt" by chance now and then. The cookie was sealed correctly; the assertion was weak.
+- **Files changed:** `web/src/app/auth/callback/route.test.ts` — long, distinctive id and refresh token values. The test checks that neither shows in the cookie in plain text or in base64url, then that the cookie decodes to both.
+- **Commands:** `npx vitest run src/app/auth/callback/route.test.ts` 15 times, all pass; `npx tsc --noEmit`.
+- **Result:** Test only.
+
 ## 2026-12-15 05:13 ACDT — S-389 follow-up: a failed grant write puts the request back to pending (Claude Code)
 
 - **Objective:** Sherlock's follow-up from the #541 review. `approve-owner` and `approve-admin` set a grant request to `approved` before they write the grant. If the write failed (with #541, a ceiling narrowed between the handler's check and the write is refused under the resource row lock), the request read `approved` with no grant, and it could be neither denied nor approved again.
