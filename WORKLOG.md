@@ -3522,3 +3522,16 @@ D
 - **Commands:** `npx tsc --noEmit` (OK); `npx vitest run --coverage` (2147 pass, branches 90.15%); `bash scripts/check_auth_mode_template.sh`, `check_docs_freshness.sh`, `check_internal_names.sh` (pass). Negative check: with the template change stashed, the auth-mode check fails 3 cases.
 - **Result:** the cookie no longer shows its tokens and cannot be changed. Without the key nobody can sign in, so the order matters: the `session-keys` entry goes into `skquad-web-oidc` before the new web image is pinned. Every user signs in once after the switch.
 - **Next:** PR, review. The cluster Secret change goes to the cluster owner before the web image pin.
+
+## 2026-12-15 03:25 ACDT — S-387 PR 1: shared MCP policy fold and confirmation gate (Claude Code)
+
+- **Objective:** first PR of the approved S-387 plan. Behaviour-neutral: move the gateway's MCP policy fold and the TG-8 confirmation-gate core into the shared module, so the control plane can later publish exactly what the gateway enforces (PR 2).
+- **Files changed:**
+  - `shared/mcppolicy` (new): `Resolve` (was `mcp.EffectivePolicy`, same code), `ToolPolicy.Allowed`, `RequiresConfirmation`, `WildcardMatch`, and `HardBlocked` (grant asks for confirmation but the gate never fires).
+  - `shared/confirmgate` (new): `Requirement(config, ceiling, tool)`, the body of the gateway's `policy.ConfirmationRequirement`.
+  - tool-gateway: `drivers/mcp/policy.go` is a thin wrapper (`Policy` is an alias, `EffectivePolicy` calls `Resolve`); `policy/confirmation.go` wraps `confirmgate`; `driver.go` uses the exported methods.
+  - control-plane: `mcpWildcardMatch` removed; `mcp_registration.go` and `mcp_drift.go` call `mcppolicy.WildcardMatch`.
+  - Docs: `docs/tool-gateway.md` §6.3, `docs/ARCHITECTURE.md`.
+- **Commands:** `go test ./...` in shared (mcppolicy 97.7%, confirmgate 100% coverage), tool-gateway and control-plane (pass); `go vet` (clean).
+- **Result:** one fold, used by both services; gateway behaviour unchanged (its existing driver and confirmation tests pass unchanged apart from the method names).
+- **Next:** PR, review; then PR 2 (CP publishes `mcp_tools`, drift-pending in `tools_deny`, runtime rendering, parity fixture).

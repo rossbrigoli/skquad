@@ -212,10 +212,10 @@ func checkCall(ctx context.Context, pol *Policy, in *CallRequest) error {
 	if pol.AuthKind != AuthBearer {
 		return drivers.Denied("unsupported_auth_kind")
 	}
-	if !pol.toolAllowed(in.Tool) {
+	if !pol.Allowed(in.Tool) {
 		return drivers.Denied("tool_denied")
 	}
-	if pol.requiresConfirmation(in.Tool) && !drivers.ConfirmationSatisfied(ctx) {
+	if pol.RequiresConfirmation(in.Tool) && !drivers.ConfirmationSatisfied(ctx) {
 		// TG-8 slice C: the gateway gate runs BEFORE dispatch; this
 		// fail-closed denial only fires if a confirmation-required tool
 		// somehow reaches the driver without a satisfied gate decision.

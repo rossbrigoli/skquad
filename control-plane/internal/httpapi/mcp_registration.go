@@ -30,6 +30,8 @@ import (
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
 	"github.com/rossbrigoli/skquad/control-plane/internal/egresspolicy"
+
+	"github.com/rossbrigoli/skquad/shared/mcppolicy"
 )
 
 // mcpRegFailure is a registration/update failure with a pre-mapped HTTP
@@ -87,42 +89,6 @@ func mcpAllowPrivateFor(egressClass string, ceiling json.RawMessage) bool {
 	return false
 }
 
-// mcpWildcardMatch reports whether tool name s matches pattern, where
-// '*' matches any run of characters (including none) and every other
-// character must match exactly. This MIRRORS the gateway driver's
-// wildcardMatch (tool-gateway/internal/drivers/mcp/policy.go) so the
-// CP validates allowlist patterns with exactly the semantics that will
-// later be enforced at call time — no drift between "what the admin
-// allowlisted" and "what the gateway allows".
-func mcpWildcardMatch(pattern, s string) bool {
-	if !strings.Contains(pattern, "*") {
-		return pattern == s
-	}
-	parts := strings.Split(pattern, "*")
-	if !strings.HasPrefix(s, parts[0]) {
-		return false
-	}
-	s = s[len(parts[0]):]
-	last := parts[len(parts)-1]
-	if last != "" {
-		if !strings.HasSuffix(s, last) || len(s) < len(last) {
-			return false
-		}
-		s = s[:len(s)-len(last)]
-	}
-	for _, mid := range parts[1 : len(parts)-1] {
-		if mid == "" {
-			continue
-		}
-		idx := strings.Index(s, mid)
-		if idx < 0 {
-			return false
-		}
-		s = s[idx+len(mid):]
-	}
-	return true
-}
-
 // mcpAllowlistViolations validates ceiling.tools_allow against the
 // enumerated snapshot tools (see package comment). Absent/empty
 // tools_allow is legal (default-deny at call time) and yields no
@@ -178,7 +144,7 @@ func mcpAllowlistEntryViolation(entry, field string, names map[string]bool) *egr
 // least one enumerated tool name.
 func mcpWildcardEntryMatched(entry string, names map[string]bool) bool {
 	for name := range names {
-		if mcpWildcardMatch(entry, name) {
+		if mcppolicy.WildcardMatch(entry, name) {
 			return true
 		}
 	}
