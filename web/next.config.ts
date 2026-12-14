@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { devApiRewrites } from "./src/lib/devApiRewrites";
 
 // S-141: bake the release version + commit into the bundle. The Images workflow
 // passes SKQUAD_VERSION / SKQUAD_COMMIT as Docker build args; `next.env` inlines
@@ -9,6 +10,10 @@ const nextConfig: NextConfig = {
   env: {
     NEXT_PUBLIC_SKQUAD_VERSION: process.env.SKQUAD_VERSION ?? "",
     NEXT_PUBLIC_SKQUAD_COMMIT: process.env.SKQUAD_COMMIT ?? "",
+  },
+  // S-394: `next dev` only; see src/lib/devApiRewrites.ts.
+  async rewrites() {
+    return devApiRewrites(process.env);
   },
 };
 

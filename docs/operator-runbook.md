@@ -43,7 +43,8 @@ Development install with chart-managed PostgreSQL and development auth:
 # One-time: the CP->gateway internal token and the auth mode. The chart
 # requires both (the render fails without them); keep this file and reuse
 # it on upgrades. dev = no login, every caller is a platform admin; it
-# needs the acknowledgement, and allowRemote so the web app can reach it.
+# needs the acknowledgement, and serves loopback callers only (reach it
+# with kubectl port-forward; see docs/installation.md §3).
 cat > skquad-local-values.yaml <<EOF
 toolGateway:
   internalToken: "$(openssl rand -hex 32)"
@@ -51,7 +52,6 @@ apiServer:
   authMode: dev
   devAuth:
     acknowledgeInsecure: true
-    allowRemote: true
 EOF
 
 helm upgrade --install skquad charts/skquad \
