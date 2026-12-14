@@ -3448,3 +3448,19 @@ D
 - **Commands:** `go vet`, `go test ./... -count=1` in control-plane; negative run with the rotation storing the snapshot the old way (3 of the 4 tests fail; the unchanged case passes either way); names check.
 - **Result:** All pass. API image only, no schema change. This works with the MCP fold card (S-387): its pending deny union covers these pending names too.
 - **Next:** PR, review, merge, deploy.
+
+## 2026-12-15 02:35 ACDT — S-425: the push gate resolves upstream symref aliases of gated refs (Claude Code)
+
+- **Objective:** close ADR-0025 finding F2c. A push to an upstream symref such as `refs/heads/master -> refs/heads/main` moved a gated ref with no approval, because the gate matched only the command's ref names.
+- **Files changed:** `tool-gateway/internal/drivers/git/symrefs.go` (new: a protocol v2 `ls-refs` lookup with `symrefs` and `ref-prefix`, the parser, alias chains, and `gateAliases`), `confirmgate.go` (`gatePush` adds the alias matches and the display notes), `confirmgate_test.go` (the harness serves `ls-refs`; the credential-down case is now fail-closed), `symrefs_s425_test.go` (new), `docs/tool-gateway.md`.
+- **Commands:** `go vet`, `go test ./...` in tool-gateway (pass); `gosec -severity high` (0); `gocognit -over 15` (only a test function that was already over); `scripts/check_internal_names.sh` (pass). Negative check: with `gateAliases` made a no-op, 7 tests fail.
+- **Result:** the lookup runs only when a push to a repo with `push_refs_confirm` has a ref that no pattern matches; it makes one request per push, using the resource credential and the egress guard. It fails closed: with no credential, an upstream error, a non-v2 or oversized answer, more than 256 refs, or a looping or deep chain, every unmatched ref is held under every pattern, and the card says why.
+- **Next:** PR, CI, review by the reviewer agent.
+
+## 2026-12-15 02:46 ACDT — S-425: a failed alias lookup is a transient refusal, not an owner approval (Claude Code)
+
+- **Objective:** a review point on #538. The agent must be able to tell "this ref is an alias of a gated ref" (policy, wait for the owner) from "the alias lookup failed" (transient, retry).
+- **Files changed:** `symrefs.go` (`gateAliases` returns the lookup error; `errTooManyRefs` is still held for the owner), `confirmgate.go` (`aliasCheckUnavailable`: 503, ng `skquad: alias_check_unavailable`, remote text "Nothing was pushed. This is temporary, not a policy decision: retry the same push later."), the tests, `docs/tool-gateway.md`.
+- **Commands:** `go test ./...` in tool-gateway (pass); `gosec -severity high` (0); gocognit (no new function over 15).
+- **Result:** a transient failure opens no confirmation and nothing goes upstream. More than 256 refs or a looping chain is held for the owner with the reason on the card.
+- **Next:** CI, review.

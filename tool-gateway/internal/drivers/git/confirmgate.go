@@ -535,13 +535,14 @@ func pushArgsHash(resourceID, agentID, repo string, cmds []pushCommand, options 
 // option lines, or a display that would pass the cap), and the gate
 // then refuses the push rather than ask for an approval the owner
 // cannot read.
-func pushDisplay(repo, resourceID string, cmds []pushCommand, perCmd [][]string, options []string) (string, bool) {
+func pushDisplay(repo, resourceID string, cmds []pushCommand, perCmd [][]string, options []string, notes ...string) (string, bool) {
 	optLines, ok := optionLines(options)
 	if !ok {
 		return "", false
 	}
 	refs, counts := gatedCommands(cmds, perCmd)
-	head := patternLines(repo, resourceID, counts)
+	// S-425: alias notes follow the pattern lines.
+	head := append(patternLines(repo, resourceID, counts), notes...)
 	out := renderDisplay(head, optLines, refs, len(cmds)-len(refs))
 	if len(optLines) > 0 && len(out) > displayMaxBytes {
 		return "", false
@@ -726,11 +727,12 @@ type pushRefusal struct {
 
 // gatePush applies push_refs_confirm to a parsed receive-pack POST. It
 // returns nil when no pattern applies (the push and its audit are
-// exactly as without the gate). It never resolves credentials or dials
-// upstream. Only when a command matches does it read the push-option
+// exactly as without the gate). Only when a command matches does it read the push-option
 // section; an option section it cannot read, or options it cannot show
 // the owner in full, refuse the push with a denial error before the
-// approval service is asked.
+// approval service is asked. Since S-425 it may ask upstream which
+// pushed refs are symbolic refs (symrefs.go); it never forwards the push
+// while deciding.
 func (d *Driver) gatePush(ctx context.Context, req *drivers.Request, pol *Policy, call *streamCall, agentID string) (*pushGate, error) {
 	var snap *policy.Snapshot
 	if req.Agent != nil {
@@ -741,7 +743,15 @@ func (d *Driver) gatePush(ctx context.Context, req *drivers.Request, pol *Policy
 		return nil, nil
 	}
 	g := &pushGate{gate: gateNone, commands: classifyCommands(call.commands)}
-	perCmd, matched := matchConfirm(patterns, call.commands)
+	perCmd, _ := matchConfirm(patterns, call.commands)
+	// S-425: a ref no pattern matches may be an upstream alias of a gated
+	// ref; ask upstream. A failed lookup refuses the push (fail closed).
+	perCmd, notes, aliasErr := gateAliases(ctx, d.upstreamSymrefs(req, pol, agentID), patterns, call.commands, perCmd)
+	if aliasErr != nil {
+		g.matched = matchedPatterns(perCmd)
+		return g.aliasCheckUnavailable(call.repo, unmatchedRefs(call.commands, perCmd), aliasErr), nil
+	}
+	matched := matchedPatterns(perCmd)
 	if len(matched) == 0 {
 		return g, nil
 	}
@@ -753,7 +763,7 @@ func (d *Driver) gatePush(ctx context.Context, req *drivers.Request, pol *Policy
 		return nil, err
 	}
 	resourceID := req.Grant.ResourceID
-	display, ok := pushDisplay(call.repo, resourceID, call.commands, perCmd, options)
+	display, ok := pushDisplay(call.repo, resourceID, call.commands, perCmd, options, notes...)
 	if !ok {
 		return nil, drivers.Denied("push_options_undisplayable")
 	}
@@ -883,6 +893,25 @@ func (g *pushGate) unavailable(repo string, gatedRefs []string) *pushGate {
 			"but the approval service could not be reached. Nothing was pushed; try again later.",
 		},
 		ng: "skquad: confirmation_unavailable",
+	}
+	return g
+}
+
+// aliasCheckUnavailable (S-425) refuses a push whose unmatched refs could
+// not be checked for upstream aliases of gated refs. It is transient, not
+// a policy decision: the agent retries the same push later; no owner
+// approval is opened.
+func (g *pushGate) aliasCheckUnavailable(repo string, refs []string, err error) *pushGate {
+	g.gate = gateUnavailable
+	g.refusal = &pushRefusal{
+		reason: "alias_check_unavailable",
+		status: http.StatusServiceUnavailable,
+		remote: []string{
+			oneLine(fmt.Sprintf("skquad could not check upstream whether %s are aliases of approval-gated branches (%v).",
+				strings.Join(refs, ", "), err)),
+			"Nothing was pushed. This is temporary, not a policy decision: retry the same push later.",
+		},
+		ng: "skquad: alias_check_unavailable",
 	}
 	return g
 }
