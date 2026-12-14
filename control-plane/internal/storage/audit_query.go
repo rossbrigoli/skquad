@@ -273,7 +273,8 @@ func (p *PostgresStore) QueryAudit(ctx context.Context, q AuditQuery) ([]*domain
 		where = append(where, "((resource_type = 'task' AND resource_id = "+t+"::uuid) OR metadata->>'task_id' = "+t+"::text)")
 	}
 	where = append(where, auditTimeClauses(q, arg)...)
-	if clause := auditTextClause(q, arg); clause != "" {		where = append(where, clause)
+	if clause := auditTextClause(q, arg); clause != "" {
+		where = append(where, clause)
 	}
 	sql := `SELECT id::text, actor_type, actor_id::text, action, resource_type,
 		       coalesce(resource_id::text, ''), coalesce(squad_id::text, ''),

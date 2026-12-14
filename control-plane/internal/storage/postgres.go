@@ -967,6 +967,12 @@ func (p *PostgresStore) SetAgentStatus(ctx context.Context, id string, status do
 	}
 	defer tx.Rollback(ctx)
 
+	// S-432: lock the row and read the previous status, so an unchanged
+	// status (every heartbeat) enqueues only once per re-assert interval.
+	var previous string
+	if err := tx.QueryRow(ctx, `SELECT status FROM agents WHERE id = $1 FOR UPDATE`, id).Scan(&previous); err != nil {
+		return mapPgErr(err)
+	}
 	row := tx.QueryRow(ctx, `
 		UPDATE agents
 		SET status = $2, updated_at = now()
@@ -977,6 +983,15 @@ func (p *PostgresStore) SetAgentStatus(ctx context.Context, id string, status do
 	agent, err := scanAgent(row)
 	if err != nil {
 		return err
+	}
+	if previous == string(status) {
+		recent, err := agentOutboxRecentTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if recent {
+			return mapPgErr(tx.Commit(ctx))
+		}
 	}
 	if err := p.enqueueAgentOutboxTx(ctx, tx, domain.KubernetesOpUpsertAgent, agent); err != nil {
 		return err
@@ -4420,7 +4435,17 @@ func (p *PostgresStore) hasReadyWork(ctx context.Context, agentID string) (bool,
 			SELECT 1
 			FROM tasks
 			WHERE assignee_agent_id = $1
-			  AND status IN ($2, $3)
+			  AND (status = $3
+			       OR (status = $2
+			           -- S-432: a to-do blocked by unfinished dependencies is
+			           -- not work (claimTodoTask skips it, S-278). Counting it
+			           -- made the work wait return at once while the claim
+			           -- found nothing: a tight runtime loop.
+			           AND NOT EXISTS (
+			             SELECT 1
+			             FROM task_dependencies td
+			             JOIN tasks p ON p.id = td.depends_on_task_id
+			             WHERE td.task_id = tasks.id AND p.status <> 'done')))
 		) OR EXISTS (
 			SELECT 1
 			FROM messages

@@ -234,7 +234,7 @@ func (p *PostgresStore) taskDependencyRef(ctx context.Context, taskID string) (*
 	var ref domain.TaskDependencyRef
 	err := p.pool.QueryRow(ctx, `
 		SELECT `+taskDepRefColumns+`
-		FROM tasks t WHERE t.id = $1`, taskID).Scan(&ref.TaskID, &ref.TaskNumber, &ref.Title, &ref.Status)
+		FROM tasks t WHERE t.id = $1`, taskID).Scan(&ref.TaskID, &ref.TaskNumber, &ref.Title, &ref.Status, &ref.AssigneeAgentID)
 	if err != nil {
 		return nil, mapPgErr(err)
 	}
