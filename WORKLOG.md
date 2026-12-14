@@ -2898,6 +2898,17 @@ D
   - eslint-plugin-sonarjs (recommended rules) is clean on the changed files.
   - `podman build` succeeds for k8s-mcp, terminal-service and browser-service, and the binaries start.
 
+## 2026-12-14 10:24 ACDT — S-420 PR 2: control plane for the git push approval gate (Claude Code)
+
+- **ADR-0025 PR 2, CP image only.** Merge only after the gateway pods run the PR 1 image (live check), because an older gateway would ignore the key the CP now accepts.
+- **Key:** `push_refs_confirm` is accepted on the git ceiling and in git grant constraints. Patterns are checked with the gateway's own rules (refs/ prefix, one `*` per segment, `**` only as the whole last segment with no other `*`, the characters git forbids, 256 bytes, 32 patterns; `main` gets the hint `refs/heads/main`). A grant may add patterns; a list it sets must keep the ceiling's (`confirm_dropped`). A CP test parses the gateway's pattern test table so the two rule sets cannot drift.
+- **Snapshot:** `git_gated_repos` lists, for an agent with a live git grant, every active git resource whose ceiling gates pushes: `{base_url, repos, push_refs_confirm}`, with the base_url stripped of user info, query and fragment, no names or ids, sorted and deduplicated, omitted when empty. A CP test checks the field names against the gateway's decoder types.
+- **Confirmations (all tools):** `/confirmation/check` takes an optional `display` (control and format characters other than newline shown as `<U+XXXX>`, capped at 2 KiB, migration 0079). A check for a call with a pending row younger than 24 h returns that id with no new row or inbox message (`confirmation.deduplicated`); an older pending row is expired. Only the check that created the row sends the inbox message; a lost one is re-sent by one later check, claimed atomically in the store once the row is 2 minutes quiet. The inbox body names the agent and shows `display` in a code block, with agent and resource names in code spans (GFM autolinks ignore backslash escapes); `GET /confirmations` returns `display` and `agent_name`.
+- **Agent message:** a decision on a `git_push#` confirmation is posted to the agent on the chat path, which wakes a scaled-to-zero agent (`confirmation.agent_notified`, with `sent_as`). The sender is the decider only when they may talk to the agent (squad owner, platform admin, `talk` grant); otherwise it is the squad owner, with no deny reason or resource name. The message never echoes the gateway's `display` or the repo, which the agent chose.
+- **Review fixes:** a grant's `refs/heads/*` no longer counts as keeping a ceiling `refs/heads/**`; a git `base_url` must be one the gateway can place (http(s), a non-empty host name after a trailing dot, a numeric port) on write, and a stored one that is not is left out of `git_gated_repos` (it held every push of every agent); tool-gateway.md states that a cross-owner gate from `git_gated_repos` is approved by the owner of the resource the push used.
+- **Migration order:** the runner applies every file it has not recorded, by name, so 0079 does not need 0078 first; checked by applying a lower file after 0079 on a scratch database.
+- **Tests:** control-plane `go vet` and `go test ./...` pass, with and without `SKQUAD_TEST_DATABASE_URL` (pgvector/pg16). tool-gateway `go test ./...` passes (unchanged). Helm lint, internal-names and docs-freshness checks pass.
+- **Docs:** tool-gateway.md, api-design.md, data-model.md, tg8-grant-approvals-spec.md, identity-security.md, implementation-status.md.
 ## 2026-12-14 10:22 ACDT — S-423 (follow-up): web dev deps from #488; hold all of eslint-config-next 16.5.x (Claude Code)
 
 - **Objective:** Dependabot #488 failed the Web job the same way #394 did: it moved eslint-config-next to 16.5.0, which also caps its typescript peer at `<6.1.0`. The #482 ignore only covered 16.5.1.
@@ -2912,6 +2923,32 @@ D
 - confirmgate.go: pushDisplay split into gatedCommands, patternLines and renderDisplay; gatePush split out gatedPushOptions and consumeApproval; the repeated "skquad: push to ... on ..." prefix is pushRefsLine. driver.go: ServeStream hands the post-gate path (rate limit, credentials, upstream) to forward. No behaviour change; new unit tests pin the helpers' ordering, counts and denials.
 - gitResources.ts: dropped a cast TypeScript already narrows.
 - Checks: go vet, gofmt, gocognit (none over 15), gosec high, tool-gateway go test; web tsc and gitResources vitest.
+
+## 2026-12-14 10:49 ACDT — S-422 Sonar findings introduced by S-417 (#492)
+
+- #492 merged with 12 go:S3776 in the CP tool-event code. Main's gate failed on new_violations again.
+- domain/tool_events.go:
+  - ClassifyToolEvents → scanToolEvents + countToolCalls + abandonedStarts.
+  - ToolEventStorable → toolEventShapeOK + toolEventValuesOK.
+  - jsonbEscapesOK → jsonbUnicodeEscape.
+- httpapi/tool_events_normalise.go:
+  - redactPathToken → replaceLongRunSecrets + ownSecretSegments.
+  - pathRunCrossesSlash → slashChain (flush/addFragment/addShort).
+  - isWordLike → runEnd/hasNonHexLetter/isWordRun.
+  - normaliseURLHost → urlHostInputOK/splitURLHost/urlPortOK/hostLabelsOK.
+  - normaliseToolEvent → newToolEventBuilder/kindColumns/startedAt.
+  - callColumns → originColumn/parentSeqColumn/resultColumns.
+- httpapi/tool_events.go: listTaskToolEvents → loadSquadTask + selectToolEventsExecution.
+- storage: the memory CheckEndedToolEvents → uncheckedEndedExecsLocked + checkToolEventsLocked; the Postgres RecordToolEvents → insertToolEvents.
+- No behaviour change. A throwaway differential fuzz compared the old and new functions (not committed). The outputs were identical:
+  - 400k random paths, hosts and words for the redaction and host helpers.
+  - 200k random events for normaliseToolEvent.
+  - 300k cases for ClassifyToolEvents, ToolEventStorable and jsonbEscapesOK.
+- New unit tests cover the split helpers.
+- Checks:
+  - control-plane go test ./... against pgvector Postgres 16 (all pass, 42 tool-event tests).
+  - go vet, gofmt, gosec high.
+  - gocognit: nothing in the tool-event code is over 15.
 
 ## 2026-12-14 10:53 ACDT — S-417 PR 2: tool-call events, runtime side (Claude Code)
 

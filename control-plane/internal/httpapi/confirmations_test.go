@@ -209,7 +209,7 @@ func TestConfirmationStandingExpiryNoMatch(t *testing.T) {
 	s, _, res, agent, start := confServiceSetup(t)
 	ctx := context.Background()
 
-	checked, err := s.requestConfirmation(ctx, res.ID, agent.ID, "write_object", confArgsHash)
+	checked, err := s.requestConfirmation(ctx, res.ID, agent.ID, "write_object", confArgsHash, "")
 	require.NoError(t, err)
 	require.Equal(t, "pending", checked.Mode)
 
@@ -218,14 +218,14 @@ func TestConfirmationStandingExpiryNoMatch(t *testing.T) {
 	require.NoError(t, err)
 
 	// Before expiry: auto-match.
-	before, err := s.requestConfirmation(ctx, res.ID, agent.ID, "write_object", confArgsHash)
+	before, err := s.requestConfirmation(ctx, res.ID, agent.ID, "write_object", confArgsHash, "")
 	require.NoError(t, err)
 	require.Equal(t, "auto", before.Mode)
 	require.Equal(t, grant.ID, before.MatchedStandingGrantID)
 
 	// Past expiry: no match → fresh pending.
 	timeAdvance(s, 2*time.Hour)
-	after, err := s.requestConfirmation(ctx, res.ID, agent.ID, "write_object", confArgsHash)
+	after, err := s.requestConfirmation(ctx, res.ID, agent.ID, "write_object", confArgsHash, "")
 	require.NoError(t, err)
 	require.Equal(t, "pending", after.Mode)
 	require.NotEmpty(t, after.ConfirmationID)
@@ -370,7 +370,7 @@ func TestConfirmationOnceTTLExpired(t *testing.T) {
 	s, store, res, agent, _ := confServiceSetup(t)
 	ctx := context.Background()
 
-	checked, err := s.requestConfirmation(ctx, res.ID, agent.ID, "write_object", confArgsHash)
+	checked, err := s.requestConfirmation(ctx, res.ID, agent.ID, "write_object", confArgsHash, "")
 	require.NoError(t, err)
 	caller := &domain.User{ID: res.OwnerUserID, Role: domain.RoleUser}
 	approved, err := s.approveConfirmationOnce(ctx, caller, checked.ConfirmationID)
@@ -383,7 +383,7 @@ func TestConfirmationOnceTTLExpired(t *testing.T) {
 	require.True(t, inside.Allowed)
 
 	// Fresh approval, aged past the TTL: expired.
-	checked2, err := s.requestConfirmation(ctx, res.ID, agent.ID, "delete_object", confArgsHash)
+	checked2, err := s.requestConfirmation(ctx, res.ID, agent.ID, "delete_object", confArgsHash, "")
 	require.NoError(t, err)
 	_, err = s.approveConfirmationOnce(ctx, caller, checked2.ConfirmationID)
 	require.NoError(t, err)

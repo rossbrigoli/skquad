@@ -1087,6 +1087,14 @@ type PendingConfirmation struct {
 	ConsumedAt   *time.Time `json:"consumed_at,omitempty"`
 	CreatedAt    time.Time  `json:"created_at"`
 	UpdatedAt    time.Time  `json:"updated_at,omitempty"`
+	// Display is the owner-facing summary the caller sent with the check
+	// (ADR-0025 D4.3; the git push gate lists the gated refs). Control
+	// and format characters other than newline are replaced with a visible
+	// <U+XXXX> marker and it is capped at 2 KiB before it is stored. Empty when the caller sent none.
+	Display string `json:"display,omitempty"`
+	// AgentName is the requesting agent's name, filled in by the API for
+	// the owner's card (not stored). Empty when the agent is gone.
+	AgentName string `json:"agent_name,omitempty"`
 }
 
 // StandingGrant is a persistent "approve this and future" decision: the

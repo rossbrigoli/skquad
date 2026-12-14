@@ -146,75 +146,24 @@ func ClassifyToolEvents(enabled bool, executionStatus TaskExecutionStatus, event
 	}
 	v := ToolEventsVerdict{Received: len(events), Reasons: []string{}, MissingRanges: []SeqRange{}}
 
-	kinds := make(map[int]string, len(events))
-	var closeEv *ToolEventMark
-	hasOpen := false
-	highest := 0
-	for i := range events {
-		e := &events[i]
-		kinds[e.Seq] = e.Kind
-		switch e.Kind {
-		case ToolEventOpen:
-			hasOpen = true
-		case ToolEventClose:
-			if closeEv == nil || e.Seq < closeEv.Seq {
-				closeEv = e
-			}
-		case ToolEventStart, ToolEventCall:
-			if e.Seq > highest {
-				highest = e.Seq
-			}
-		}
-	}
+	scan := scanToolEvents(events)
+	pastCapStored := countToolCalls(&v, events, scan.kinds)
 
-	named := map[int]bool{}
-	pastCapStored := false
-	for i := range events {
-		e := &events[i]
-		if e.Kind != ToolEventCall && e.Kind != ToolEventStart {
-			continue
-		}
-		if e.Seq > ToolEventsSeqCap {
-			pastCapStored = true
-		}
-		if e.Kind != ToolEventCall {
-			continue
-		}
-		if e.StartSeq != nil {
-			if kinds[*e.StartSeq] != ToolEventStart {
-				v.Invalid++
-				continue
-			}
-			named[*e.StartSeq] = true
-		}
-		v.Calls++
-	}
-	for seq, kind := range kinds {
-		if kind == ToolEventStart && !named[seq] {
-			v.Abandoned++
-		}
-	}
-
-	last := highest
-	if closeEv != nil {
-		last = closeEv.Seq - 1
+	last := scan.highest
+	if scan.closeEv != nil {
+		last = scan.closeEv.Seq - 1
 	}
 	v.LastSeq = &last
 
-	reasons := map[string]bool{}
 	upper := min(last, ToolEventsSeqCap)
-	v.MissingRanges, v.Missing = missingSeqRanges(kinds, upper)
-	if !hasOpen || v.Missing > 0 {
-		reasons[ToolEventsReasonMissingSeq] = true
+	v.MissingRanges, v.Missing = missingSeqRanges(scan.kinds, upper)
+	reasons := map[string]bool{
+		ToolEventsReasonMissingSeq:        !scan.hasOpen || v.Missing > 0,
+		ToolEventsReasonMissingClose:      scan.closeEv == nil && executionStatus != TaskExecutionActive,
+		ToolEventsReasonPostCloseActivity: scan.closeEv != nil && postCloseActivity(events, scan.closeEv),
+		ToolEventsReasonSeqCap:            last > ToolEventsSeqCap || pastCapStored,
 	}
-	if closeEv == nil && executionStatus != TaskExecutionActive {
-		reasons[ToolEventsReasonMissingClose] = true
-	}
-	if closeEv != nil && postCloseActivity(events, closeEv) {
-		reasons[ToolEventsReasonPostCloseActivity] = true
-	}
-	if last > ToolEventsSeqCap || pastCapStored {
-		reasons[ToolEventsReasonSeqCap] = true
+	if reasons[ToolEventsReasonSeqCap] {
 		v.PastCap = max(last-ToolEventsSeqCap, 0)
 	}
 
@@ -232,6 +181,75 @@ func ClassifyToolEvents(enabled bool, executionStatus TaskExecutionStatus, event
 		v.Status = ToolEventsComplete
 	}
 	return v
+}
+
+// toolEventScan is one pass over an execution's events: the kind stored
+// at each seq, the first (lowest-seq) close, whether an open arrived and
+// the highest start/call seq.
+type toolEventScan struct {
+	kinds   map[int]string
+	closeEv *ToolEventMark
+	hasOpen bool
+	highest int
+}
+
+func scanToolEvents(events []ToolEventMark) toolEventScan {
+	scan := toolEventScan{kinds: make(map[int]string, len(events))}
+	for i := range events {
+		e := &events[i]
+		scan.kinds[e.Seq] = e.Kind
+		switch e.Kind {
+		case ToolEventOpen:
+			scan.hasOpen = true
+		case ToolEventClose:
+			if scan.closeEv == nil || e.Seq < scan.closeEv.Seq {
+				scan.closeEv = e
+			}
+		case ToolEventStart, ToolEventCall:
+			scan.highest = max(scan.highest, e.Seq)
+		}
+	}
+	return scan
+}
+
+// countToolCalls sets v's Calls, Invalid and Abandoned counts and
+// reports whether a start or call was stored above ToolEventsSeqCap. A
+// call naming a seq that is not a start is invalid, not a call; a start
+// no call names is abandoned.
+func countToolCalls(v *ToolEventsVerdict, events []ToolEventMark, kinds map[int]string) bool {
+	named := map[int]bool{}
+	pastCapStored := false
+	for i := range events {
+		e := &events[i]
+		if e.Kind != ToolEventCall && e.Kind != ToolEventStart {
+			continue
+		}
+		pastCapStored = pastCapStored || e.Seq > ToolEventsSeqCap
+		if e.Kind != ToolEventCall {
+			continue
+		}
+		if e.StartSeq != nil {
+			if kinds[*e.StartSeq] != ToolEventStart {
+				v.Invalid++
+				continue
+			}
+			named[*e.StartSeq] = true
+		}
+		v.Calls++
+	}
+	v.Abandoned = abandonedStarts(kinds, named)
+	return pastCapStored
+}
+
+// abandonedStarts counts the starts no call names.
+func abandonedStarts(kinds map[int]string, named map[int]bool) int {
+	n := 0
+	for seq, kind := range kinds {
+		if kind == ToolEventStart && !named[seq] {
+			n++
+		}
+	}
+	return n
 }
 
 // missingSeqRanges returns the absent seqs in 1..upper as at most
@@ -328,45 +346,54 @@ const maxInt32 = 1<<31 - 1
 // repeats the ones the table depends on, and marks start/call events past
 // ToolEventsSeqCap as capped.
 func ToolEventStorable(e *ToolEvent) string {
-	if e == nil || e.Seq < 0 || e.Seq > maxInt32 {
-		return ToolEventStorableInvalid
-	}
-	switch e.Kind {
-	case ToolEventOpen, ToolEventStart, ToolEventCall, ToolEventClose:
-	default:
-		return ToolEventStorableInvalid
-	}
-	if (e.Kind == ToolEventOpen) != (e.Seq == 0) {
-		return ToolEventStorableInvalid
-	}
-	switch e.Origin {
-	case ToolEventOriginTask, ToolEventOriginTaskSubagent, ToolEventOriginSpawnSubagent:
-	default:
-		return ToolEventStorableInvalid
-	}
-	if e.ParentSeq != nil && (*e.ParentSeq < 1 || *e.ParentSeq >= e.Seq) {
-		return ToolEventStorableInvalid
-	}
-	if e.StartSeq != nil && (e.Kind != ToolEventCall || *e.StartSeq < 0 || *e.StartSeq >= e.Seq) {
-		return ToolEventStorableInvalid
-	}
-	for _, n := range []*int{e.DurationMS, e.ArgsBytes, e.ResultBytes} {
-		if n != nil && (*n < 0 || *n > maxInt32) {
-			return ToolEventStorableInvalid
-		}
-	}
-	for _, text := range []string{e.Tool, e.CallID, e.ErrorClass} {
-		if !storableText(text) {
-			return ToolEventStorableInvalid
-		}
-	}
-	if len(e.Fields) > 0 && (!json.Valid(e.Fields) || e.Fields[0] != '{' || !utf8.Valid(e.Fields) || !jsonbEscapesOK(e.Fields)) {
+	if e == nil || !toolEventShapeOK(e) || !toolEventValuesOK(e) {
 		return ToolEventStorableInvalid
 	}
 	if (e.Kind == ToolEventStart || e.Kind == ToolEventCall) && e.Seq > ToolEventsSeqCap {
 		return ToolEventStorableCapped
 	}
 	return ToolEventStorableOK
+}
+
+// toolEventShapeOK checks the seq, kind, origin and seq references
+// against the task_tool_events CHECKs and integer columns.
+func toolEventShapeOK(e *ToolEvent) bool {
+	if e.Seq < 0 || e.Seq > maxInt32 {
+		return false
+	}
+	switch e.Kind {
+	case ToolEventOpen, ToolEventStart, ToolEventCall, ToolEventClose:
+	default:
+		return false
+	}
+	if (e.Kind == ToolEventOpen) != (e.Seq == 0) {
+		return false
+	}
+	switch e.Origin {
+	case ToolEventOriginTask, ToolEventOriginTaskSubagent, ToolEventOriginSpawnSubagent:
+	default:
+		return false
+	}
+	if e.ParentSeq != nil && (*e.ParentSeq < 1 || *e.ParentSeq >= e.Seq) {
+		return false
+	}
+	return e.StartSeq == nil || (e.Kind == ToolEventCall && *e.StartSeq >= 0 && *e.StartSeq < e.Seq)
+}
+
+// toolEventValuesOK checks the integer, text and jsonb values against
+// what their columns accept.
+func toolEventValuesOK(e *ToolEvent) bool {
+	for _, n := range []*int{e.DurationMS, e.ArgsBytes, e.ResultBytes} {
+		if n != nil && (*n < 0 || *n > maxInt32) {
+			return false
+		}
+	}
+	for _, text := range []string{e.Tool, e.CallID, e.ErrorClass} {
+		if !storableText(text) {
+			return false
+		}
+	}
+	return len(e.Fields) == 0 || (json.Valid(e.Fields) && e.Fields[0] == '{' && utf8.Valid(e.Fields) && jsonbEscapesOK(e.Fields))
 }
 
 // storableText reports whether Postgres accepts s in a text column: valid
@@ -388,23 +415,33 @@ func jsonbEscapesOK(doc []byte) bool {
 			i++ // a two-byte escape such as \\ or \"
 			continue
 		}
-		r, ok := hexEscape(doc, i)
-		if !ok || r == 0 {
+		n, ok := jsonbUnicodeEscape(doc, i)
+		if !ok {
 			return false
 		}
-		switch {
-		case r >= 0xDC00 && r <= 0xDFFF:
-			return false
-		case r >= 0xD800 && r <= 0xDBFF:
-			lo, ok := hexEscape(doc, i+6)
-			if !ok || lo < 0xDC00 || lo > 0xDFFF {
-				return false
-			}
-			i += 6
-		}
-		i += 5
+		i += n
 	}
 	return true
+}
+
+// jsonbUnicodeEscape checks the \u escape at doc[i:] (a surrogate pair
+// is one escape) and returns how many bytes past doc[i] it spans.
+func jsonbUnicodeEscape(doc []byte, i int) (int, bool) {
+	r, ok := hexEscape(doc, i)
+	if !ok || r == 0 {
+		return 0, false
+	}
+	switch {
+	case r >= 0xDC00 && r <= 0xDFFF:
+		return 0, false
+	case r >= 0xD800 && r <= 0xDBFF:
+		lo, ok := hexEscape(doc, i+6)
+		if !ok || lo < 0xDC00 || lo > 0xDFFF {
+			return 0, false
+		}
+		return 11, true
+	}
+	return 5, true
 }
 
 // hexEscape decodes the \uXXXX escape at doc[i:].
