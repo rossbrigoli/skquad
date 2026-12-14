@@ -514,10 +514,10 @@ export function listView(
   return "list";
 }
 
-// noMatchHint: messages loaded but the cause or search hid them all, or
-// the server filters matched none.
-function noMatchHint(filteredOut: boolean): string {
-  return filteredOut ? "Try another cause or search." : "Try another squad, agent, type or time.";
+// noMatchHint: with messages loaded, the cause or search hid them all;
+// with none loaded, the server filters matched none.
+function noMatchHint(loadedCount: number): string {
+  return loadedCount > 0 ? "Try another cause or search." : "Try another squad, agent, type or time.";
 }
 
 function selectionState(
@@ -634,7 +634,7 @@ export function DiagnosticsPanel() {
           ) : null}
 
           {shown.length === 0 ? (
-            <EmptyState title="No messages match" hint={noMatchHint(loaded.length > 0)} />
+            <EmptyState title="No messages match" hint={noMatchHint(loaded.length)} />
           ) : (
             <DeadLetterTable
               shown={shown}
