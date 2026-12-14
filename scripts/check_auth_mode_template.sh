@@ -15,7 +15,15 @@
 #      SKQUAD_DEV_AUTH_ALLOW_REMOTE=true;
 #   5. every successful render sets SKQUAD_AUTH_MODE exactly once. Older
 #      api-server images still default to dev when it is missing, so the
-#      chart must always set it (chart/image skew).
+#      chart must always set it (chart/image skew);
+#   6. (S-394) dev + devAuth.allowRemote=true FAILS when the chart's own
+#      Ingress (ingress.enabled) or IngressRoute (ingressRoute.enabled) is
+#      on; dev without allowRemote, and oidc, still render with them;
+#   7. (S-394) templates/NOTES.txt prints the "skquad.notes" helper: a
+#      warning in dev mode (plus the agent-pod warning with allowRemote) and
+#      nothing alarming in oidc mode. helm template does not render
+#      NOTES.txt, so the check renders the helper through a probe template
+#      in a temporary copy of the chart.
 #
 # Needs helm. Exit 0 = all assertions pass.
 
@@ -105,7 +113,62 @@ render "$TMP/dev-remote.yaml" "${DEV_ACK[@]}" --set apiServer.devAuth.allowRemot
 expect_env "dev + allowRemote: SKQUAD_AUTH_MODE=dev"          "$TMP/dev-remote.yaml" SKQUAD_AUTH_MODE dev
 expect_env "dev + allowRemote: SKQUAD_DEV_AUTH_ALLOW_REMOTE=true" "$TMP/dev-remote.yaml" SKQUAD_DEV_AUTH_ALLOW_REMOTE true
 
-# --- 5. self-test: the env reader is not vacuous ---------------------------
+# --- 6. allowRemote never with the chart's ingress (S-394) ----------------
+NO_INGRESS="cannot be combined with ingress.enabled or ingressRoute.enabled"
+render_fails "dev + allowRemote + ingress fails"            "$NO_INGRESS" "${DEV_ACK[@]}" --set apiServer.devAuth.allowRemote=true --set ingress.enabled=true
+render_fails "dev + allowRemote + ingressRoute fails"       "$NO_INGRESS" "${DEV_ACK[@]}" --set apiServer.devAuth.allowRemote=true --set ingressRoute.enabled=true
+render_fails "dev + allowRemote + both ingress kinds fails" "$NO_INGRESS" "${DEV_ACK[@]}" --set apiServer.devAuth.allowRemote=true --set ingress.enabled=true --set ingressRoute.enabled=true
+render "$TMP/dev-ingress.yaml" "${DEV_ACK[@]}" --set ingress.enabled=true --set ingressRoute.enabled=true
+expect_env "dev + ingress, loopback only: renders"            "$TMP/dev-ingress.yaml" SKQUAD_AUTH_MODE dev
+render "$TMP/oidc-ingress.yaml" --set apiServer.authMode=oidc --set apiServer.devAuth.allowRemote=true --set ingress.enabled=true --set ingressRoute.enabled=true
+expect_env "oidc + ingress + stray allowRemote: renders"      "$TMP/oidc-ingress.yaml" SKQUAD_AUTH_MODE oidc
+
+# --- 7. NOTES.txt (S-394) ---------------------------------------------------
+NOTES_FILE="$CHART/templates/NOTES.txt"
+if [[ -f "$NOTES_FILE" ]] && grep -qF 'include "skquad.notes" .' "$NOTES_FILE"; then
+  say "NOTES.txt exists and prints the skquad.notes helper" PASS
+else
+  say "NOTES.txt exists and prints the skquad.notes helper" FAIL; FAILS=$((FAILS+1))
+fi
+cp -r "$CHART" "$TMP/chart"
+cat > "$TMP/chart/templates/zz-notes-probe.yaml" <<'PROBE'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: notes-probe
+data:
+  notes: |
+    {{- include "skquad.notes" . | nindent 4 }}
+PROBE
+notes() { # notes <out> [helm args...]: the rendered NOTES text
+  local out="$1"; shift
+  helm template skquad "$TMP/chart" --namespace "$NS" "${BASE[@]}" "$@" \
+    --show-only templates/zz-notes-probe.yaml > "$out" \
+    || { echo "helm template (notes probe) $* failed" >&2; exit 2; }
+}
+expect_text() { # expect_text <label> <file> <has|lacks> <text>
+  local label="$1" file="$2" how="$3" text="$4"
+  if grep -qF -- "$text" "$file"; then [[ "$how" == has ]]; else [[ "$how" == lacks ]]; fi \
+    && say "$label" PASS \
+    || { say "$label" "FAIL (expected the notes to $how '$text')"; FAILS=$((FAILS+1)); }
+}
+DEV_WARN="WARNING: development auth mode"
+REMOTE_WARN="agent pods included"
+notes "$TMP/notes-dev.txt" "${DEV_ACK[@]}"
+expect_text "notes, dev: warning"                             "$TMP/notes-dev.txt" has "$DEV_WARN"
+expect_text "notes, dev: every caller is a platform admin"    "$TMP/notes-dev.txt" has "platform admin"
+expect_text "notes, dev: port-forward hint"                   "$TMP/notes-dev.txt" has "port-forward service/skquad-api-server"
+expect_text "notes, dev: no allowRemote warning"              "$TMP/notes-dev.txt" lacks "$REMOTE_WARN"
+notes "$TMP/notes-dev-remote.txt" "${DEV_ACK[@]}" --set apiServer.devAuth.allowRemote=true
+expect_text "notes, dev + allowRemote: warning"               "$TMP/notes-dev-remote.txt" has "$DEV_WARN"
+expect_text "notes, dev + allowRemote: agent-pod warning"     "$TMP/notes-dev-remote.txt" has "$REMOTE_WARN"
+notes "$TMP/notes-oidc.txt" --set apiServer.authMode=oidc --set apiServer.oidc.issuer=https://idp.example.test --set apiServer.devAuth.allowRemote=true
+expect_text "notes, oidc: says OIDC and the issuer"           "$TMP/notes-oidc.txt" has "Sign-in: OIDC (https://idp.example.test)."
+expect_text "notes, oidc: no warning"                         "$TMP/notes-oidc.txt" lacks "WARNING"
+expect_text "notes, oidc: no platform-admin text"             "$TMP/notes-oidc.txt" lacks "platform admin"
+expect_text "notes, oidc: no allowRemote text"                "$TMP/notes-oidc.txt" lacks "allowRemote"
+
+# --- 8. self-test: the env reader is not vacuous ---------------------------
 printf '            - name: SKQUAD_AUTH_MODE\n              value: "dev"\n            - name: SKQUAD_AUTH_MODE\n              value: "oidc"\n' > "$TMP/dup.yaml"
 if [[ "$(env_values "$TMP/dup.yaml" SKQUAD_AUTH_MODE | paste -sd, -)" == "dev,oidc" ]]; then
   say "self-test: a duplicated SKQUAD_AUTH_MODE is seen twice" PASS

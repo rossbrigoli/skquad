@@ -30,10 +30,17 @@ apiServer:
   authMode: dev
   devAuth:
     acknowledgeInsecure: true  # no login: every caller is a platform admin
-    allowRemote: true          # the web app and ingress reach the API from other pods
 EOF
 helm install skquad charts/skquad -n skquad-system --create-namespace -f skquad-local-values.yaml
+# The API serves loopback callers only: forward it, and run the web app
+# locally (it passes /api/v1 to SKQUAD_API_BASE_URL under next dev). The
+# dev server then reaches a dev-admin API: -H 127.0.0.1 keeps it local.
+kubectl -n skquad-system port-forward service/skquad-api-server 8080:80 &
+cd web && npm ci && SKQUAD_API_BASE_URL=http://127.0.0.1:8080/api/v1 npm run dev -- -H 127.0.0.1
 ```
+
+`helm install` and `helm upgrade` print the auth mode (and the dev-mode
+warning) from `templates/NOTES.txt`.
 
 ## Authentication mode
 
@@ -52,10 +59,16 @@ Dev mode has two more limits, enforced by the API server:
   whose TCP peer is `127.0.0.1` or `::1`; forwarding headers are ignored. In a
   cluster that means `kubectl port-forward` to the api-server. Anything that
   arrives through a Service or ingress, the web app included, gets
-  `401 dev_auth_loopback_only`. Set `apiServer.devAuth.allowRemote: true`
-  (rendered as `SKQUAD_DEV_AUTH_ALLOW_REMOTE=true`) to serve remote callers
-  too; the API server then logs a WARN at startup. Only do that on a
-  development cluster that nothing untrusted can reach.
+  `401 dev_auth_loopback_only`. A web app run locally with `next dev` and
+  `SKQUAD_API_BASE_URL` pointing at the forwarded port works, because it
+  calls the API through the port-forward. Set
+  `apiServer.devAuth.allowRemote: true` (rendered as
+  `SKQUAD_DEV_AUTH_ALLOW_REMOTE=true`) to serve remote callers too; the API
+  server then logs a WARN at startup. Keep it for deliberate in-cluster
+  development on a cluster that nothing untrusted can reach. The render
+  fails when it is combined with the chart's own `ingress.enabled` or
+  `ingressRoute.enabled` (S-394), since the ingress would make anyone who
+  reaches it a platform admin.
 - **Agent credentials are refused.** A request that presents agent
   credentials gets `401 agent_credentials_not_accepted` on every human route,
   whatever `allowRemote` says. Agent credentials are the `X-Skquad-Agent-ID`
@@ -82,7 +95,8 @@ Values:
 - `apiServer.devAuth.acknowledgeInsecure` (default `false`): must be `true`
   when `authMode` is `dev`.
 - `apiServer.devAuth.allowRemote` (default `false`): with `authMode: dev`,
-  renders `SKQUAD_DEV_AUTH_ALLOW_REMOTE=true`. Ignored with `oidc`.
+  renders `SKQUAD_DEV_AUTH_ALLOW_REMOTE=true`; the render fails if
+  `ingress.enabled` or `ingressRoute.enabled` is also on. Ignored with `oidc`.
 
 > [!IMPORTANT]
 > **Upgrade note (breaking).** Before S-361 the chart defaulted to
@@ -90,9 +104,10 @@ Values:
 > render on upgrade with `apiServer.authMode is required`. Set it explicitly:
 > `oidc` for real deployments, or `dev` with
 > `apiServer.devAuth.acknowledgeInsecure: true` to keep a development install
-> (add `allowRemote: true` if the web app or an ingress must reach the API,
-> as it did before). Installs that already set `authMode: oidc` need no
-> change. An api-server image older than S-361 ignores
+> (reach it with `kubectl port-forward`; `allowRemote: true` serves other
+> pods too, but not together with the chart's ingress since S-394). Installs
+> that already set `authMode: oidc` need no change. The chart version is
+> 0.2.0 from S-394 on, to mark this break. An api-server image older than S-361 ignores
 > `SKQUAD_DEV_AUTH_ALLOW_REMOTE` and serves every caller in dev mode, as before.
 
 ### Tool gateway fence canary (S-364)
