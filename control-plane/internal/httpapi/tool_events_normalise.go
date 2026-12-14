@@ -400,25 +400,9 @@ func redactPathToken(run string) string {
 	// byte, so the joined checks see only what they do not explain.
 	masked := make([]string, len(segs))
 	for i, seg := range segs {
-		masked[i] = toolEventPathRunRe.ReplaceAllStringFunc(seg, func(p string) string {
-			if isLongRunSecret(p) {
-				return " "
-			}
-			return p
-		})
+		masked[i] = replaceLongRunSecrets(seg, " ")
 	}
-	// A segment with a long-run secret of its own (separators removed) is
-	// replaced on its own below; the cross-'/' check skips it too.
-	own := make([]bool, len(segs))
-	cross := make([]string, len(segs))
-	for i := range segs {
-		body, _ := splitExtension(masked[i])
-		own[i] = hasLongRunSecret(stripPathJoiners(body, false), toolEventPathRunRe)
-		cross[i] = masked[i]
-		if own[i] {
-			cross[i] = " "
-		}
-	}
+	own, cross := ownSecretSegments(masked)
 	if pathRunCrossesSlash(cross) {
 		return toolEventRedacted
 	}
@@ -428,15 +412,38 @@ func redactPathToken(run string) string {
 		case own[i]:
 			segs[i] = toolEventRedacted + ext
 		case masked[i] != seg:
-			segs[i] = toolEventPathRunRe.ReplaceAllStringFunc(seg, func(p string) string {
-				if isLongRunSecret(p) {
-					return toolEventRedacted
-				}
-				return p
-			})
+			segs[i] = replaceLongRunSecrets(seg, toolEventRedacted)
 		}
 	}
 	return strings.Join(segs, "/")
+}
+
+// replaceLongRunSecrets replaces each path run of seg that is a
+// long-run secret on its own with repl.
+func replaceLongRunSecrets(seg, repl string) string {
+	return toolEventPathRunRe.ReplaceAllStringFunc(seg, func(p string) string {
+		if isLongRunSecret(p) {
+			return repl
+		}
+		return p
+	})
+}
+
+// ownSecretSegments marks the masked segments with a long-run secret of
+// their own (separators removed): each is replaced on its own, and the
+// cross-'/' check sees it as masked (cross).
+func ownSecretSegments(masked []string) (own []bool, cross []string) {
+	own = make([]bool, len(masked))
+	cross = make([]string, len(masked))
+	for i := range masked {
+		body, _ := splitExtension(masked[i])
+		own[i] = hasLongRunSecret(stripPathJoiners(body, false), toolEventPathRunRe)
+		cross[i] = masked[i]
+		if own[i] {
+			cross[i] = " "
+		}
+	}
+	return own, cross
 }
 
 // pathRunCrossesSlash reports a long-run secret that spans a '/' of a
@@ -455,17 +462,8 @@ func redactPathToken(run string) string {
 // "MessageList2", "site-packages", "d3-interpolate" or "v1alpha1" are
 // word-like, so they end a chain.
 func pathRunCrossesSlash(segs []string) bool {
-	var chain []string
-	var pend string
-	var pending, afterPrefix bool
-	flush := func() bool {
-		if pending && len(chain) > 0 && len(pend) <= 3 {
-			chain = append(chain, pend)
-		}
-		hit := len(chain) >= 2 && chainHasCrossingRun(chain)
-		chain, pending = chain[:0], false
-		return hit
-	}
+	var c slashChain
+	afterPrefix := false
 	for _, seg := range segs {
 		body, _ := splitExtension(seg)
 		s := stripPathJoiners(body, false)
@@ -474,32 +472,64 @@ func pathRunCrossesSlash(segs []string) bool {
 			class = segFragment
 		}
 		afterPrefix = prefix
+		var hit bool
 		switch class {
 		case segFragment:
-			if !pending && len(chain) > 0 && chain[len(chain)-1] == s {
-				if flush() {
-					return true
-				}
-			}
-			if pending && (len(chain) > 0 || len(pend) <= 3) {
-				chain = append(chain, pend)
-			}
-			pending = false
-			chain = append(chain, s)
+			hit = c.addFragment(s)
 		case segShort:
-			if pending && len(chain) > 0 {
-				if flush() {
-					return true
-				}
-			}
-			pend, pending = s, true
+			hit = c.addShort(s)
 		default:
-			if flush() {
-				return true
-			}
+			hit = c.flush()
+		}
+		if hit {
+			return true
 		}
 	}
-	return flush()
+	return c.flush()
+}
+
+// slashChain is pathRunCrossesSlash's chain of fragments, with a short
+// segment pending until the next segment says whether it joins.
+type slashChain struct {
+	chain   []string
+	pend    string
+	pending bool
+}
+
+// flush ends the chain (a pending short segment of up to 3 characters
+// joins its end) and reports a crossing long-run secret in it.
+func (c *slashChain) flush() bool {
+	if c.pending && len(c.chain) > 0 && len(c.pend) <= 3 {
+		c.chain = append(c.chain, c.pend)
+	}
+	hit := len(c.chain) >= 2 && chainHasCrossingRun(c.chain)
+	c.chain, c.pending = c.chain[:0], false
+	return hit
+}
+
+// addFragment adds a fragment. One equal to the fragment before it ends
+// the chain first; a pending short segment joins between two fragments,
+// or at the start when it is up to 3 characters.
+func (c *slashChain) addFragment(s string) bool {
+	if !c.pending && len(c.chain) > 0 && c.chain[len(c.chain)-1] == s && c.flush() {
+		return true
+	}
+	if c.pending && (len(c.chain) > 0 || len(c.pend) <= 3) {
+		c.chain = append(c.chain, c.pend)
+	}
+	c.pending = false
+	c.chain = append(c.chain, s)
+	return false
+}
+
+// addShort holds a short segment pending; a second one in a row ends the
+// chain first.
+func (c *slashChain) addShort(s string) bool {
+	if c.pending && len(c.chain) > 0 && c.flush() {
+		return true
+	}
+	c.pend, c.pending = s, true
+	return false
 }
 
 const (
@@ -564,30 +594,50 @@ func isWordLike(piece string) bool {
 	}
 	digitRuns, nonHex := 0, false
 	for i := 0; i < len(piece); {
-		j := i
-		if piece[i] >= '0' && piece[i] <= '9' {
-			for j < len(piece) && piece[j] >= '0' && piece[j] <= '9' {
-				j++
-			}
-			if digitRuns++; digitRuns > 2 || j-i > 5 {
+		j := runEnd(piece, i)
+		run := piece[i:j]
+		if isASCIIDigit(piece[i]) {
+			if digitRuns++; digitRuns > 2 || len(run) > 5 {
 				return false
 			}
 		} else {
-			for j < len(piece) && (piece[j] < '0' || piece[j] > '9') {
-				if c := piece[j] | 0x20; c > 'f' {
-					nonHex = true
-				}
-				j++
-			}
-			run := piece[i:j]
+			nonHex = nonHex || hasNonHexLetter(run)
 			leading := i == 0 && len(run) == 1
-			if !leading && (!toolEventWordRunRe.MatchString(run) || !strings.ContainsAny(run, "aeiouyAEIOUY")) {
+			if !leading && !isWordRun(run) {
 				return false
 			}
 		}
 		i = j
 	}
 	return nonHex
+}
+
+func isASCIIDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+// runEnd returns the end of the digit run or non-digit run at s[i].
+func runEnd(s string, i int) int {
+	digit := isASCIIDigit(s[i])
+	j := i
+	for j < len(s) && isASCIIDigit(s[j]) == digit {
+		j++
+	}
+	return j
+}
+
+// hasNonHexLetter reports a byte of run that folds above 'f'.
+func hasNonHexLetter(run string) bool {
+	for i := 0; i < len(run); i++ {
+		if run[i]|0x20 > 'f' {
+			return true
+		}
+	}
+	return false
+}
+
+// isWordRun reports a letter run that reads as a word:
+// toolEventWordRunRe with a vowel.
+func isWordRun(run string) bool {
+	return toolEventWordRunRe.MatchString(run) && strings.ContainsAny(run, "aeiouyAEIOUY")
 }
 
 func isHexOnly(s string) bool {
@@ -640,51 +690,20 @@ func truncateUTF8(s string, n int) string {
 // digit. Userinfo, a path, a label of 32+ characters or an IPv6 zone
 // gives "?". An IPv6 literal is stored in its canonical form.
 func normaliseURLHost(s string) string {
-	if s == "" || len(s) > toolEventMaxHost+6 || hasSecret(hostWithoutPort(s)) {
+	if !urlHostInputOK(s) {
 		return toolEventPlaceholder
-	}
-	for _, r := range s {
-		if r <= ' ' || r >= 0x7f {
-			return toolEventPlaceholder
-		}
 	}
 	s = strings.ToLower(s)
-	if strings.ContainsAny(s, `@/?#\`) {
-		return toolEventPlaceholder
-	}
-	host, port := s, ""
-	var ip6 netip.Addr
-	switch {
-	case strings.HasPrefix(s, "["):
-		end := strings.Index(s, "]")
-		if end < 0 {
-			return toolEventPlaceholder
-		}
-		host, port = s[1:end], strings.TrimPrefix(s[end+1:], ":")
-		if s[end+1:] != "" && !strings.HasPrefix(s[end+1:], ":") {
-			return toolEventPlaceholder
-		}
-		a, ok := plainIPv6(host)
-		if !ok {
-			return toolEventPlaceholder
-		}
-		ip6 = a
-	case strings.Count(s, ":") == 1:
-		host, port, _ = strings.Cut(s, ":")
-	case strings.Count(s, ":") > 1:
+	if !strings.HasPrefix(s, "[") && strings.Count(s, ":") > 1 {
 		a, ok := plainIPv6(s)
 		if !ok {
 			return toolEventPlaceholder
 		}
 		return a.String()
 	}
-	if port != "" || strings.HasSuffix(s, ":") {
-		if !toolEventPortRe.MatchString(port) {
-			return toolEventPlaceholder
-		}
-		if n, _ := strconv.Atoi(port); n < 1 || n > 65535 {
-			return toolEventPlaceholder
-		}
+	host, port, ip6, ok := splitURLHost(s)
+	if !ok || !urlPortOK(s, port) {
+		return toolEventPlaceholder
 	}
 	if ip6.IsValid() {
 		out := "[" + ip6.String() + "]"
@@ -696,15 +715,79 @@ func normaliseURLHost(s string) string {
 	if _, err := netip.ParseAddr(host); err == nil {
 		return s
 	}
-	if host == "" || len(host) > toolEventMaxHost {
+	if !hostLabelsOK(host) {
 		return toolEventPlaceholder
+	}
+	return s
+}
+
+// urlHostInputOK rejects an empty or overlong value, one the redactor
+// flags, one with a control, space or non-ASCII byte, and one with
+// userinfo, a path, a query, a fragment or a backslash.
+func urlHostInputOK(s string) bool {
+	if s == "" || len(s) > toolEventMaxHost+6 || hasSecret(hostWithoutPort(s)) {
+		return false
+	}
+	for _, r := range s {
+		if r <= ' ' || r >= 0x7f {
+			return false
+		}
+	}
+	return !strings.ContainsAny(s, `@/?#\`)
+}
+
+// splitURLHost splits a lowercased value that is not a bare IPv6 literal
+// into host and port; ip6 is set for a bracketed IPv6 literal. ok=false
+// for a bracket that is not closed, text after it that is not a port, or
+// a bracketed value that is not a plain IPv6 address.
+func splitURLHost(s string) (host, port string, ip6 netip.Addr, ok bool) {
+	if strings.HasPrefix(s, "[") {
+		end := strings.Index(s, "]")
+		if end < 0 {
+			return "", "", netip.Addr{}, false
+		}
+		rest := s[end+1:]
+		if rest != "" && !strings.HasPrefix(rest, ":") {
+			return "", "", netip.Addr{}, false
+		}
+		a, ok := plainIPv6(s[1:end])
+		if !ok {
+			return "", "", netip.Addr{}, false
+		}
+		return s[1:end], strings.TrimPrefix(rest, ":"), a, true
+	}
+	if strings.Count(s, ":") == 1 {
+		host, port, _ = strings.Cut(s, ":")
+		return host, port, netip.Addr{}, true
+	}
+	return s, "", netip.Addr{}, true
+}
+
+// urlPortOK accepts no port, or a port of 1-5 digits in 1..65535. A
+// trailing ':' with nothing after it is not a port.
+func urlPortOK(s, port string) bool {
+	if port == "" && !strings.HasSuffix(s, ":") {
+		return true
+	}
+	if !toolEventPortRe.MatchString(port) {
+		return false
+	}
+	n, _ := strconv.Atoi(port)
+	return n >= 1 && n <= 65535
+}
+
+// hostLabelsOK accepts a name of at most toolEventMaxHost bytes whose
+// labels (a trailing dot aside) all match toolEventLabelRe.
+func hostLabelsOK(host string) bool {
+	if host == "" || len(host) > toolEventMaxHost {
+		return false
 	}
 	for _, label := range strings.Split(strings.TrimSuffix(host, "."), ".") {
 		if !toolEventLabelRe.MatchString(label) {
-			return toolEventPlaceholder
+			return false
 		}
 	}
-	return s
+	return true
 }
 
 // hostWithoutPort drops a trailing ":port" (1-5 digits) after a name, an
@@ -960,16 +1043,7 @@ func normaliseToolEvent(rawJSON json.RawMessage) (*domain.ToolEvent, bool) {
 	if err := json.Unmarshal(rawJSON, &raw); err != nil || raw == nil {
 		return nil, false
 	}
-	b := &toolEventBuilder{raw: raw, fieldsOut: map[string]any{}}
-	if fr, ok := raw["fields"]; ok && string(bytes.TrimSpace(fr)) != "null" {
-		if err := json.Unmarshal(fr, &b.fieldsIn); err != nil {
-			b.normalised = true
-		}
-	}
-	if len(rawJSON) > toolEventMaxRawBytes {
-		blankStrings(raw, b.fieldsIn)
-		b.normalised = true
-	}
+	b := newToolEventBuilder(raw, len(rawJSON))
 
 	seq, st := readInt(raw["seq"])
 	if st != numOK || seq < 0 || seq > toolEventMaxInt32 {
@@ -977,45 +1051,10 @@ func normaliseToolEvent(rawJSON json.RawMessage) (*domain.ToolEvent, bool) {
 	}
 	kind, _ := readString(raw["kind"])
 	e := &domain.ToolEvent{Seq: int(seq), Kind: kind, Origin: domain.ToolEventOriginTask}
-	switch kind {
-	case domain.ToolEventOpen:
-		if seq != 0 {
-			return nil, false
-		}
-		b.fieldString("runtime_version", func(s string) string {
-			if len(s) > toolEventMaxVersion || !toolEventVersionRe.MatchString(s) {
-				return toolEventPlaceholder
-			}
-			return s
-		})
-	case domain.ToolEventClose:
-		if seq == 0 {
-			return nil, false
-		}
-		last, lst := readInt(b.fieldsIn["last_seq"])
-		if lst != numOK || last != seq-1 {
-			return nil, false
-		}
-		b.fieldsOut["last_seq"] = last
-		b.fieldString("reason", enumOr(toolEventCloseReasons, "error"))
-	case domain.ToolEventStart, domain.ToolEventCall:
-		if seq == 0 {
-			return nil, false
-		}
-		if !b.callColumns(e) {
-			return nil, false
-		}
-	default:
+	if !b.kindColumns(e, seq) {
 		return nil, false
 	}
-	if t, st := readString(raw["started_at"]); st != numMissing {
-		if ts, err := time.Parse(time.RFC3339Nano, t); st == numOK && err == nil {
-			ts = ts.UTC()
-			e.StartedAt = &ts
-		} else {
-			b.normalised = true
-		}
-	}
+	b.startedAt(e)
 	if v, _ := readBool(b.fieldsIn["normalised"]); v || b.normalised {
 		b.fieldsOut["normalised"] = true
 	}
@@ -1025,6 +1064,71 @@ func normaliseToolEvent(rawJSON json.RawMessage) (*domain.ToolEvent, bool) {
 	}
 	e.Fields = fields
 	return e, true
+}
+
+// newToolEventBuilder reads the event's fields object (one that does not
+// parse marks the event normalised) and blanks every string of an event
+// over toolEventMaxRawBytes (rawLen is its size).
+func newToolEventBuilder(raw rawToolEvent, rawLen int) *toolEventBuilder {
+	b := &toolEventBuilder{raw: raw, fieldsOut: map[string]any{}}
+	if fr, ok := raw["fields"]; ok && string(bytes.TrimSpace(fr)) != "null" {
+		if err := json.Unmarshal(fr, &b.fieldsIn); err != nil {
+			b.normalised = true
+		}
+	}
+	if rawLen > toolEventMaxRawBytes {
+		blankStrings(raw, b.fieldsIn)
+		b.normalised = true
+	}
+	return b
+}
+
+// kindColumns applies the per-kind rules. false = invalid: an unknown
+// kind, an open whose seq is not 0, another kind at seq 0, a close whose
+// last_seq is not seq-1, or an invalid start/call.
+func (b *toolEventBuilder) kindColumns(e *domain.ToolEvent, seq int64) bool {
+	switch e.Kind {
+	case domain.ToolEventOpen:
+		if seq != 0 {
+			return false
+		}
+		b.fieldString("runtime_version", func(s string) string {
+			if len(s) > toolEventMaxVersion || !toolEventVersionRe.MatchString(s) {
+				return toolEventPlaceholder
+			}
+			return s
+		})
+	case domain.ToolEventClose:
+		if seq == 0 {
+			return false
+		}
+		last, lst := readInt(b.fieldsIn["last_seq"])
+		if lst != numOK || last != seq-1 {
+			return false
+		}
+		b.fieldsOut["last_seq"] = last
+		b.fieldString("reason", enumOr(toolEventCloseReasons, "error"))
+	case domain.ToolEventStart, domain.ToolEventCall:
+		return seq != 0 && b.callColumns(e)
+	default:
+		return false
+	}
+	return true
+}
+
+// startedAt sets started_at from an RFC 3339 time; any other value marks
+// the event normalised.
+func (b *toolEventBuilder) startedAt(e *domain.ToolEvent) {
+	t, st := readString(b.raw["started_at"])
+	if st == numMissing {
+		return
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, t); st == numOK && err == nil {
+		ts = ts.UTC()
+		e.StartedAt = &ts
+	} else {
+		b.normalised = true
+	}
 }
 
 // callColumns fills the start/call columns. false = invalid.
@@ -1041,22 +1145,9 @@ func (b *toolEventBuilder) callColumns(e *domain.ToolEvent) bool {
 		e.CallID = toolEventPlaceholder
 		b.normalised = true
 	}
-	if origin, st := readString(raw["origin"]); st != numMissing {
-		switch origin {
-		case domain.ToolEventOriginTask, domain.ToolEventOriginTaskSubagent, domain.ToolEventOriginSpawnSubagent:
-			e.Origin = origin
-		default:
-			b.normalised = true
-		}
-	}
-	switch p, st := readInt(raw["parent_seq"]); {
-	case st == numOK && p > toolEventMaxInt32:
+	b.originColumn(e)
+	if !b.parentSeqColumn(e) {
 		return false
-	case st == numOK && p >= 1 && p < int64(e.Seq):
-		v := int(p)
-		e.ParentSeq = &v
-	case st != numMissing:
-		b.normalised = true
 	}
 	e.ArgsBytes = b.optInt("args_bytes", toolEventMaxInt32)
 
@@ -1069,7 +1160,44 @@ func (b *toolEventBuilder) callColumns(e *domain.ToolEvent) bool {
 		}
 		return true
 	}
+	return b.resultColumns(e)
+}
 
+// originColumn sets a known origin; any other value marks the event
+// normalised and keeps the default.
+func (b *toolEventBuilder) originColumn(e *domain.ToolEvent) {
+	origin, st := readString(b.raw["origin"])
+	if st == numMissing {
+		return
+	}
+	switch origin {
+	case domain.ToolEventOriginTask, domain.ToolEventOriginTaskSubagent, domain.ToolEventOriginSpawnSubagent:
+		e.Origin = origin
+	default:
+		b.normalised = true
+	}
+}
+
+// parentSeqColumn sets parent_seq when it is in 1..seq-1. false =
+// invalid (above int32); any other value marks the event normalised.
+func (b *toolEventBuilder) parentSeqColumn(e *domain.ToolEvent) bool {
+	switch p, st := readInt(b.raw["parent_seq"]); {
+	case st == numOK && p > toolEventMaxInt32:
+		return false
+	case st == numOK && p >= 1 && p < int64(e.Seq):
+		v := int(p)
+		e.ParentSeq = &v
+	case st != numMissing:
+		b.normalised = true
+	}
+	return true
+}
+
+// resultColumns fills a call's start_seq, duration, result size, ok and
+// error class, then its per-tool fields. false = invalid (start_seq not
+// below seq).
+func (b *toolEventBuilder) resultColumns(e *domain.ToolEvent) bool {
+	raw := b.raw
 	switch s, st := readInt(raw["start_seq"]); {
 	case st == numOK && s >= int64(e.Seq):
 		return false

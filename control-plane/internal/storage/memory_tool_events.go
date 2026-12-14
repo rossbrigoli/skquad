@@ -195,6 +195,25 @@ func (m *MemoryStore) toolEventsExecutionLocked(exec *domain.TaskExecution) doma
 func (m *MemoryStore) CheckEndedToolEvents(ctx context.Context, cutoff time.Time, limit int, enabled bool) ([]domain.ToolEventsCheck, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	pending := m.uncheckedEndedExecsLocked(cutoff)
+	out := []domain.ToolEventsCheck{}
+	for _, exec := range pending {
+		if len(out) >= limit {
+			break
+		}
+		check, err := m.checkToolEventsLocked(ctx, exec, enabled)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, check)
+	}
+	return out, nil
+}
+
+// uncheckedEndedExecsLocked returns the executions of existing tasks that
+// ended before cutoff and whose tool events are not yet classified,
+// oldest completion first.
+func (m *MemoryStore) uncheckedEndedExecsLocked(cutoff time.Time) []*domain.TaskExecution {
 	pending := []*domain.TaskExecution{}
 	for _, exec := range m.taskExecs {
 		if exec.Status == domain.TaskExecutionActive || exec.CompletedAt.IsZero() || !exec.CompletedAt.Before(cutoff) {
@@ -209,28 +228,27 @@ func (m *MemoryStore) CheckEndedToolEvents(ctx context.Context, cutoff time.Time
 		pending = append(pending, exec)
 	}
 	slices.SortFunc(pending, func(a, b *domain.TaskExecution) int { return a.CompletedAt.Compare(b.CompletedAt) })
-	out := []domain.ToolEventsCheck{}
-	for _, exec := range pending {
-		if len(out) >= limit {
-			break
-		}
-		var marks []domain.ToolEventMark
-		if enabled {
-			marks = m.toolEventMarksLocked(exec.ID)
-		}
-		v := domain.ClassifyToolEvents(enabled, exec.Status, marks)
-		st := m.toolEventsLocked(exec.ID)
-		now := time.Now().UTC()
-		st.status, st.lastSeq, st.checkedAt = v.Status, v.LastSeq, &now
-		if v.Status == domain.ToolEventsGap {
-			task := m.tasks[exec.TaskID]
-			entry, err := toolEventsGapAudit(exec.ID, exec.TaskID, exec.AgentID, task.SquadID, exec.Status, v)
-			if err != nil {
-				return out, err
-			}
-			m.drainPendingAuditsLocked(WithPendingAudit(ctx, entry), exec.TaskID)
-		}
-		out = append(out, domain.ToolEventsCheck{ExecutionID: exec.ID, TaskID: exec.TaskID, Status: v.Status, Reasons: v.Reasons})
+	return pending
+}
+
+// checkToolEventsLocked classifies one ended execution, stores the
+// verdict and, for a gap, records the audit entry.
+func (m *MemoryStore) checkToolEventsLocked(ctx context.Context, exec *domain.TaskExecution, enabled bool) (domain.ToolEventsCheck, error) {
+	var marks []domain.ToolEventMark
+	if enabled {
+		marks = m.toolEventMarksLocked(exec.ID)
 	}
-	return out, nil
+	v := domain.ClassifyToolEvents(enabled, exec.Status, marks)
+	st := m.toolEventsLocked(exec.ID)
+	now := time.Now().UTC()
+	st.status, st.lastSeq, st.checkedAt = v.Status, v.LastSeq, &now
+	if v.Status == domain.ToolEventsGap {
+		task := m.tasks[exec.TaskID]
+		entry, err := toolEventsGapAudit(exec.ID, exec.TaskID, exec.AgentID, task.SquadID, exec.Status, v)
+		if err != nil {
+			return domain.ToolEventsCheck{}, err
+		}
+		m.drainPendingAuditsLocked(WithPendingAudit(ctx, entry), exec.TaskID)
+	}
+	return domain.ToolEventsCheck{ExecutionID: exec.ID, TaskID: exec.TaskID, Status: v.Status, Reasons: v.Reasons}, nil
 }

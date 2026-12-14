@@ -2893,3 +2893,29 @@ D
 - confirmgate.go: pushDisplay split into gatedCommands, patternLines and renderDisplay; gatePush split out gatedPushOptions and consumeApproval; the repeated "skquad: push to ... on ..." prefix is pushRefsLine. driver.go: ServeStream hands the post-gate path (rate limit, credentials, upstream) to forward. No behaviour change; new unit tests pin the helpers' ordering, counts and denials.
 - gitResources.ts: dropped a cast TypeScript already narrows.
 - Checks: go vet, gofmt, gocognit (none over 15), gosec high, tool-gateway go test; web tsc and gitResources vitest.
+
+## 2026-12-14 10:49 ACDT — S-422 Sonar findings introduced by S-417 (#492)
+
+- #492 merged with 12 go:S3776 in the CP tool-event code. Main's gate failed on new_violations again.
+- domain/tool_events.go:
+  - ClassifyToolEvents → scanToolEvents + countToolCalls + abandonedStarts.
+  - ToolEventStorable → toolEventShapeOK + toolEventValuesOK.
+  - jsonbEscapesOK → jsonbUnicodeEscape.
+- httpapi/tool_events_normalise.go:
+  - redactPathToken → replaceLongRunSecrets + ownSecretSegments.
+  - pathRunCrossesSlash → slashChain (flush/addFragment/addShort).
+  - isWordLike → runEnd/hasNonHexLetter/isWordRun.
+  - normaliseURLHost → urlHostInputOK/splitURLHost/urlPortOK/hostLabelsOK.
+  - normaliseToolEvent → newToolEventBuilder/kindColumns/startedAt.
+  - callColumns → originColumn/parentSeqColumn/resultColumns.
+- httpapi/tool_events.go: listTaskToolEvents → loadSquadTask + selectToolEventsExecution.
+- storage: the memory CheckEndedToolEvents → uncheckedEndedExecsLocked + checkToolEventsLocked; the Postgres RecordToolEvents → insertToolEvents.
+- No behaviour change. A throwaway differential fuzz compared the old and new functions (not committed). The outputs were identical:
+  - 400k random paths, hosts and words for the redaction and host helpers.
+  - 200k random events for normaliseToolEvent.
+  - 300k cases for ClassifyToolEvents, ToolEventStorable and jsonbEscapesOK.
+- New unit tests cover the split helpers.
+- Checks:
+  - control-plane go test ./... against pgvector Postgres 16 (all pass, 42 tool-event tests).
+  - go vet, gofmt, gosec high.
+  - gocognit: nothing in the tool-event code is over 15.
