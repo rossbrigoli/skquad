@@ -3632,6 +3632,14 @@ D
 - **Result:** after this and #558 (browser-service), the only Critical/High findings left are unfixed upstream (agent-runtime's Debian not-fixed/wont-fix, busybox in Alpine).
 - **Next:** after both deploy and a clean scan, set `GATE: "true"`.
 
+## 2026-12-15 04:25 ACDT — S-438: measure the agent work long-poll and the DB pool (Claude Code)
+
+- **Objective:** S-438 (chat wake-on-message). Before redesigning the wake path, measure it. Agents already long-poll `GET /agents/me/work/wait`, which LISTENs on a pooled Postgres connection for up to 25–60 s. Hypothesis: with pgxpool's default size (max(4, NumCPU)), a few waiting agents hold most of the pool, so the chat message insert and other requests queue for a connection and the wait times out instead of waking. Step 1 adds the metrics that confirm or rule this out.
+- **Files changed:** `control-plane/internal/metrics/metrics.go` — `agent_work_wait_total{outcome}` and `agent_work_wait_seconds{outcome}` (work|timeout|error, zero-initialised); `RegisterDBPool` with pool gauges and counters (`db_pool_connections_acquired/idle/max`, `db_pool_acquires_total`, `db_pool_empty_acquires_total`, `db_pool_acquire_wait_seconds_total`). `internal/httpapi/server.go` — `waitCurrentAgentWork` times the wait and records the outcome. `internal/storage/postgres.go` — `PoolStat()`. `cmd/api/main.go` — registers the pool metrics for the Postgres store. Tests: `internal/httpapi/agent_work_wait_metrics_test.go`, `internal/metrics/dbpool_test.go`. Docs: `docs/observability-metering.md` §1.2.
+- **Commands:** `go test ./internal/metrics ./internal/httpapi`; `go vet`; gofmt. A throwaway local repro (pool_max_conns=2, two waiters, then a message insert) hung past 5 minutes and was stopped and deleted; that's consistent with starvation but not proof, so the live metrics decide.
+- **Result:** Metrics only; no behaviour change. The runtime already logs the long-poll fallback at warning, so no runtime change.
+- **Next:** PR, CI, Sherlock review/merge/deploy. Read the metrics on the k3s test cluster with chat traffic. If the pool is starved, step 2 (architecture consult with Sherlock): one dedicated LISTEN connection per control-plane replica that fans out to in-process waiters, instead of one pooled connection per waiting agent.
+
 ## 2026-12-15 05:10 ACDT — S-405: de-flake the sealed session cookie test (Claude Code)
 
 - **Objective:** The Web CI job on #548 failed in `src/app/auth/callback/route.test.ts` ("expected … not to contain 'rt'"). The test's refresh token was the two letters "rt", and the sealed cookie is random-looking base64url, so it contains "rt" by chance now and then. The cookie was sealed correctly; the assertion was weak.
