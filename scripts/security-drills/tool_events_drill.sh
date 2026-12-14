@@ -349,10 +349,8 @@ check() { # check <name> <task> <jq filter> <detail>
   else record "$SUITE" "$1" FAIL "$4; got $(jq -c '{status,reasons,received,calls,abandoned,invalid,events:[.events[]|{seq,kind,tool,start_seq,ok,error_class}]}' "$WORKDIR/verdict-$2.json" 2>/dev/null | head -c 600)"; fi
 }
 
-# delivered <check> <task> <n> <what>: every event reached the CP before the
-# runtime is stopped. The runtime does not drain its queue on SIGTERM, so
-# stopping it while the sender backs off (after an outage) would lose the
-# tail and read as a gap.
+# delivered <check> <task> <n> <what>: every event reached the CP, within
+# 75 s (the sender's backoff can reach 30 s after an outage).
 delivered() {
   if wait_received "$2" "$3" 75; then record "$SUITE" "$1" PASS "$4"
   else record "$SUITE" "$1" FAIL "$4: only $(jq -r '.received // 0' "$OUT") of $3 events arrived within 75 s"; fi
@@ -377,7 +375,19 @@ if has 1; then
     (( SECONDS - t0 < OUTAGE_SECONDS )) && sleep $((OUTAGE_SECONDS - (SECONDS - t0)))
     cp_start; gate s1-step2
     wait_ended "$T1" 90 || record "$SUITE" "s1-ended" FAIL "execution still active 90 s after the CP came back"
-    delivered "s1-delivered" "$T1" 5 "the events made during the outage were delivered once the CP was back"
+    # S-428: stop the runtime at once. Its sender is usually still backing
+    # off from the outage, so the tail is still queued: the SIGTERM drain
+    # must deliver it. When the sender happened to catch up first, the
+    # drain is not exercised: say so instead of passing.
+    events "$T1"; before=$(jq -r '.received // 0' "$OUT")
+    rt_stop
+    if ! wait_received "$T1" 5 75; then
+      record "$SUITE" "s1-drained" FAIL "only $(jq -r '.received // 0' "$OUT") of 5 events arrived after SIGTERM (had $before before)"
+    elif (( before < 5 )) && grep -q "tool events: draining on shutdown" "$WORKDIR/runtime.log"; then
+      record "$SUITE" "s1-drained" PASS "the SIGTERM drain delivered the tail ($before of 5 events had arrived before the stop)"
+    else
+      record "$SUITE" "s1-drained" INFO "not exercised: the sender delivered all 5 events before the stop; rerun to test the drain"
+    fi
     TASKS_RUN+=("$T1"); RT_TASKS+=("$T1")
   else
     record "$SUITE" "s1-start" FAIL "the exec start was not acknowledged before the outage"
