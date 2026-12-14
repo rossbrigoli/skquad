@@ -3296,3 +3296,26 @@ D
 - **Result:** A key rotation, key clear, base URL or kind change in Settings takes effect in the gateway on save. An adversarial review (2 lenses + verifiers) confirmed 3 important findings, all fixed: a failed base URL change was only repairable on one failure path (fixed by the wider fingerprint), same-name deployments could take another provider's key, and a cleared key stayed in the gateway (explicit empty key). Two more reviews showed that handling same-name deployments inside S-430 kept trading one problem for another: matching by `litellm_params` model and base URL could still cross-write between two accounts of one vendor, and rewriting every same-name deployment changed reconcile in ways that stopped it registering or reloading where it used to. So S-430 leaves reconcile's name handling as it was and only adds the shared-name guard to the automatic sync; S-437 (deployment id per model, delete on deprecate/delete) is the real fix. Also fixed 7 nits: early failures were not audited, a `*` model name in the notice, `unchanged` hid a missing deployment, doc wording, WORKLOG count, a test message, and missing tests. No schema or chart change; api and web images only. After the deploy, the first "Reconcile gateway models" rewrites every deployment once (new fingerprint) and restarts the gateway once; that also fixes any base URL change made before S-430.
 - **Follow-up:** S-437 (track the deployment id per model; remove deployments of deprecated or deleted models; the model PATCH path still takes the first same-name deployment).
 - **Next:** PR, Sherlock review and deploy; live check: run the model reconcile once, rotate a provider key on the k3s test cluster, see the notice and a working chat.
+
+## 2026-12-15 02:25 ACDT — S-418: the chat tool-call log carries no raw arguments (Claude Code)
+
+- **Objective:** A chat reply's `payload.tool_calls` stored each tool call's arguments in full (an exec command line, a write's content) and results trimmed but unredacted. Subagent threads did the same, including the task subagent's stored snapshot. Reduce them at write time in the runtime and again in the CP, with the ADR-0024 field rules.
+- **Files changed:**
+  - Runtime:
+    - `tool_events.py`: `chat_tool_arguments` (the ADR-0024 call-event fields of the tool, `{}` without an allowlist) and `chat_tool_text` (credential patterns redacted).
+    - `runtime.py`: the chat log uses both; result text is redacted before the 500-character trim. Config lookup is tolerant.
+    - `subagents.py`: the chat subagent thread uses both; `_trim_args` and an unused import are removed.
+    - `task_subagent.py`: the task subagent's thread and snapshot use both, with the workspace from the runner config.
+  - Control plane:
+    - `chat_tool_log.go` (new): `sanitizeChatToolLog` reduces `payload.tool_calls` (arguments with `callFields`, text with the tool-event credential regexes, names with `normaliseToolName`, other entry keys dropped, other payload keys kept). `sanitizeSubagentSnapshot` does the same for the snapshot's thread and keeps its other keys.
+    - `server.go`: applied on agent message creation (direct and delegated) and on the subagent-thread snapshot.
+  - Tests:
+    - runtime: chat handler with a secret exec command, write content and result; chat subagent thread; task subagent snapshots; the echo test now expects `{}` arguments;
+    - Go `chat_tool_log_s418_test.go` (5): an old-runtime payload, allowlisted fields kept, other payloads untouched, snapshot bookkeeping kept, and end to end through `POST /agents/me/messages`.
+  - Docs: `collaboration-messaging.md`, `agent-runtime.md`.
+- **Commands:** runtime `pytest tests` (876 pass; the 2 fastapi `ShutdownDrainTest` cases fail locally as on main); control-plane `go vet`, `go test ./... -count=1`; negative runs: raw arguments back in the runtime log (secret test fails), CP wiring removed (end-to-end test fails); names check.
+- **Result:**
+  - New rows carry no raw arguments. The runtime never rebuilds model context from stored tool logs (history replay reads only `payload.message`), so nothing downstream loses input.
+  - Visible change: the chat's tool blocks show the call-event fields (for example `argv0` and `cmd_bytes`) instead of the command.
+  - Retroactive redaction of stored rows is not done here; it is Ross's call, recorded on the card.
+- **Next:** PR, review, merge, deploy (api and runtime; either order works because each side reduces on its own).

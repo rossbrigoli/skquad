@@ -457,6 +457,35 @@ def fields_for(
     return out
 
 
+# --- chat tool-call log (S-418) ----------------------------------------------
+
+
+def chat_tool_arguments(
+    tool: object,
+    arguments: object,
+    result: object = None,
+    workspace_dir: str = "",
+) -> dict[str, object]:
+    """The ``arguments`` a chat reply's ``tool_calls`` entry may carry.
+
+    S-418: the same per-tool allowlist and normalisation as a ``call``
+    event (D3), so a chat message payload holds no more than the audit
+    trail does: ``exec`` gives its shape (``argv0``, ``cmd_bytes``, exit
+    details), ``write`` its path and byte count, and a tool without an
+    allowlist gives ``{}``. Command text, file content, URL paths and
+    free-form arguments never reach ``messages.payload``.
+    """
+    name, _ = normalise_name(tool)
+    return fields_for(KIND_CALL, name, arguments, result, workspace_dir)
+
+
+def chat_tool_text(text: object) -> str:
+    """Free text of the chat tool log (results, subagent thread entries)
+    with the credential patterns redacted. Callers trim afterwards, so a
+    cut never leaves half a token the patterns no longer match."""
+    return redact_credentials(text if isinstance(text, str) else str(text or ""))
+
+
 def _args_bytes(arguments: object) -> int:
     try:
         return _clamp(utf8_len(json.dumps(arguments, default=str, separators=(",", ":"))), 0, MAX_INT32)

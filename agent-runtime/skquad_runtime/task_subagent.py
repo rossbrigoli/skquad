@@ -55,8 +55,8 @@ from .subagents import (
     SUBAGENT_TOOL_NAME,
     _cap_thread,
     _trim,
-    _trim_args,
 )
+from .tool_events import chat_tool_arguments, chat_tool_text
 
 TASK_BRIEF_SCHEMA = "skquad.task_brief.v1"
 TASK_RESULT_SCHEMA = "skquad.task_result.v1"
@@ -573,7 +573,9 @@ def _run_child_tool_round(
                 "role": "tool",
                 "name": call.name,  # type: ignore[attr-defined]
                 "ok": ok,
-                "content": _trim(tool_content, SUBAGENT_THREAD_ITEM_MAX_CHARS),
+                # S-418: the snapshot is stored and shown; credential
+                # patterns are redacted before the trim.
+                "content": _trim(chat_tool_text(tool_content), SUBAGENT_THREAD_ITEM_MAX_CHARS),
             }
         )
         messages.append(
@@ -627,8 +629,12 @@ def run_task_subagent(
             "content": wrap_untrusted(prompt, "task_brief", origin=origin),
         },
     ]
+    # S-418: the thread is published as the stored snapshot: text is
+    # credential-redacted and tool arguments are the ADR-0024 call-event
+    # fields, never the raw arguments.
+    workspace_dir = _thread_workspace_dir()
     thread: list[dict[str, object]] = [
-        {"role": "user", "content": _trim(prompt, SUBAGENT_THREAD_ITEM_MAX_CHARS)}
+        {"role": "user", "content": _trim(chat_tool_text(prompt), SUBAGENT_THREAD_ITEM_MAX_CHARS)}
     ]
     steps: list[str] = []
     turns = 0
@@ -667,7 +673,7 @@ def run_task_subagent(
             # subagent under-reporting its own turns must not flatter the
             # cost/turn rollups.
             result = replace(result, turns_used=turns)
-            thread.append({"role": "assistant", "content": _trim(content, SUBAGENT_THREAD_ITEM_MAX_CHARS)})
+            thread.append({"role": "assistant", "content": _trim(chat_tool_text(content), SUBAGENT_THREAD_ITEM_MAX_CHARS)})
             # S-301: final snapshot carries the complete thread.
             _emit_snapshot(progress, thread, turns, steps)
             return SubagentRun(
@@ -678,9 +684,10 @@ def run_task_subagent(
         thread.append(
             {
                 "role": "assistant",
-                "content": _trim(content, SUBAGENT_THREAD_ITEM_MAX_CHARS),
+                "content": _trim(chat_tool_text(content), SUBAGENT_THREAD_ITEM_MAX_CHARS),
                 "tool_calls": [
-                    {"name": c.name, "arguments": _trim_args(c.arguments)} for c in calls
+                    {"name": c.name, "arguments": chat_tool_arguments(c.name, c.arguments, None, workspace_dir)}
+                    for c in calls
                 ],
             }
         )
@@ -736,6 +743,17 @@ def _runner_config() -> object:
     (live incident 2026-11-03, T-6). The runtime now threads the real
     config through ``configure_runner_plugins``."""
     return _RUNNER_CONFIG
+
+
+def _thread_workspace_dir() -> str:
+    """S-418: the workspace the thread's tool paths are made relative to
+    (the same base as the in-pod tool events)."""
+    from .workspace import resolve_workspace_base
+
+    try:
+        return str(resolve_workspace_base(getattr(_runner_config(), "workspace_base", None)))
+    except Exception:  # noqa: BLE001 — a path stays "<outside-workspace>" then
+        return ""
 
 
 def configure_runner_plugins(plugins: Sequence[object], config: object = None) -> None:
