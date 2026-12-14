@@ -5412,12 +5412,28 @@ type agentWorkWaitResponse struct {
 func (s *Server) waitCurrentAgentWork(w http.ResponseWriter, r *http.Request) {
 	principal := currentAgent(r.Context())
 	timeout := durationSecondsQuery(r, "timeout_seconds", 25*time.Second, 60*time.Second)
+	started := time.Now()
 	available, err := s.store.WaitForAgentWork(r.Context(), principal.Agent.ID, timeout)
+	recordAgentWorkWait(available, err, time.Since(started))
 	if err != nil {
 		writeStorageError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, agentWorkWaitResponse{WorkAvailable: available})
+}
+
+// recordAgentWorkWait counts one work long-poll by how it ended (chat
+// wake step 1).
+func recordAgentWorkWait(available bool, err error, held time.Duration) {
+	outcome := "timeout"
+	switch {
+	case err != nil:
+		outcome = "error"
+	case available:
+		outcome = "work"
+	}
+	metrics.AgentWorkWaits.WithLabelValues(outcome).Inc()
+	metrics.AgentWorkWaitSeconds.WithLabelValues(outcome).Observe(held.Seconds())
 }
 
 type messageRequest struct {
