@@ -3670,6 +3670,18 @@ D
 - **Commands:** `npx vitest run src/app/auth/callback/route.test.ts` 15 times, all pass; `npx tsc --noEmit`.
 - **Result:** Test only.
 - **Next:** PR, CI, Sherlock review/merge.
+## 2026-12-15 06:30 ACDT — S-454: wake_latency segment columns + runtime inbox accounting
+- **Objective:** split the confounded warm-row claim delay without touching the existing claim-based SLO fields (additive-only per the S-452 ruling): wake_latency gains boot_ms / inbox_ms / pre_claim_ms / inbox_runs / segments_reported, and the runtime reports them on the first task-delivering claim of each wake window.
+- **Files changed:**
+  - `control-plane/internal/storage/migrations/0087_wake_latency_segments.sql`: five nullable columns (segments_reported defaults false).
+  - `control-plane/internal/domain/types.go`: WakeLatencyEvent gains BootMs/InboxMs/PreClaimMs *float64, InboxRuns *int, SegmentsReported bool.
+  - `control-plane/internal/httpapi/server.go`: parseClaimStartedAt -> parseClaimWakeReport (same lenient contract: never breaks a claim; saneDurationMs drops negatives and >24h values); recordWakeLatency stores the segments and derives pre_claim_ms = claim_delay - inbox_ms (inbox clamped to the delay it sits inside). queue_ms/scaleup_ms/claim_delay_ms/e2e_ms unchanged.
+  - `control-plane/internal/storage/postgres.go`: insert + select carry the new columns (memory store copies the struct, no change).
+  - `agent-runtime/skquad_runtime/runtime.py`: PROCESS_IMPORTED_MONOTONIC (import-time twin of PROCESS_STARTED_AT); ControlPlaneClient wake window (wake_boot_ms/wake_inbox_ms/wake_inbox_runs, note_inbox_run); run_inbox_once times runs that had messages (empty runs are one HTTP call, not counted); _run_loop_iteration stamps boot_ms once per client; claim_task sends the segments on the first task-delivering claim only, logs "wake first claim segments" (distinct from the S-452 chat first-registration line) and resets the window.
+  - Tests: `server_wake_latency_test.go` (+2: segments stored + pre_claim derived; insane/absent segments — garbage dropped, inbox>delay clamped, plain claim reports nothing); `tests/test_runtime.py` (+3: first-claim-only segments, no-segments body, inbox run noting with empty-run exclusion).
+- **Commands:** `go build ./...`, `go vet ./...`, `go test ./internal/httpapi ./internal/storage -count=1` pass; `pytest tests/test_runtime.py` 138 pass; full runtime suite green except test_tool_events shutdown-drain (needs fastapi, absent in this local env — pre-existing, CI has it).
+- **Result:** segment data lands for new runtimes; old runtimes keep recording exactly as before (segments_reported=false), so warm rows can be filtered once data accumulates. No SLO redefinition.
+- **Next:** PR, CI, Sherlock review/merge; deploy with the next control-plane train (no operator/runtime image coupling — runtime ships with agent images).
 
 ## 2026-12-15 04:09 ACDT — S-387: PR 2, published MCP tool list and drift-pending deny (Claude Code)
 

@@ -6091,7 +6091,7 @@ func (s *Server) claimCurrentAgentTask(w http.ResponseWriter, r *http.Request) {
 	// Lenient decode: the claim body was historically ignored, so unknown
 	// fields and even malformed bodies must not break claiming — they simply
 	// mean "no started_at" (no wake-latency sample).
-	startedAt := parseClaimStartedAt(r)
+	wake := parseClaimWakeReport(r)
 	task, err := s.store.ClaimNextTask(s.pendingAgentAuditCtx(r, principal.Agent.ID, "task.claim", "task", "", principal.Agent.SquadID, nil), principal.Agent.ID, workerIDFromRequest(r, principal.Agent.ID), defaultTaskExecutionLease)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
@@ -6119,7 +6119,7 @@ func (s *Server) claimCurrentAgentTask(w http.ResponseWriter, r *http.Request) {
 			slog.Warn("agent status sync after held release failed", "task_id", task.ID, "error", err)
 		}
 	}
-	s.recordWakeLatency(r.Context(), principal.Agent, task.ID, startedAt)
+	s.recordWakeLatency(r.Context(), principal.Agent, task.ID, wake)
 	writeJSON(w, http.StatusOK, task)
 }
 
@@ -6130,7 +6130,8 @@ func (s *Server) claimCurrentAgentTask(w http.ResponseWriter, r *http.Request) {
 // recording failure never fails the claim. Deduped per (agent, container
 // start) in the store, so only the first task-delivering claim of a
 // container start records.
-func (s *Server) recordWakeLatency(ctx context.Context, agent *domain.Agent, taskID string, containerStarted time.Time) {
+func (s *Server) recordWakeLatency(ctx context.Context, agent *domain.Agent, taskID string, report claimWakeReport) {
+	containerStarted := report.StartedAt
 	if agent == nil || taskID == "" || containerStarted.IsZero() {
 		return
 	}
@@ -6171,6 +6172,27 @@ func (s *Server) recordWakeLatency(ctx context.Context, agent *domain.Agent, tas
 		E2EMs:              float64(claimed.Sub(wakeRequested).Milliseconds()),
 		ColdStart:          !containerStarted.Before(wakeRequested),
 	}
+	// S-454: store the runtime-reported segments when present. pre_claim_ms
+	// is the claim delay with the inbox drain taken out; it never redefines
+	// claim_delay_ms itself, which stays the raw wall-clock SLO number.
+	if report.BootMs != nil {
+		v := *report.BootMs
+		event.BootMs = &v
+	}
+	if report.InboxMs != nil {
+		v := *report.InboxMs
+		if v > float64(claimDelay.Milliseconds()) {
+			v = 0 // inbox cannot exceed the claim delay it sits inside
+		}
+		event.InboxMs = &v
+		pre := float64(claimDelay.Milliseconds()) - v
+		event.PreClaimMs = &pre
+	}
+	if report.InboxRuns != nil {
+		runs := *report.InboxRuns
+		event.InboxRuns = &runs
+	}
+	event.SegmentsReported = report.BootMs != nil || report.InboxMs != nil || report.InboxRuns != nil
 	if _, err := s.store.RecordWakeLatency(ctx, event); err != nil {
 		slog.Warn("wake latency recording failed", "agent_id", agent.ID, "task_id", taskID, "error", err)
 	}
@@ -6452,26 +6474,59 @@ func (s *Server) getTaskSubagentThread(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// parseClaimStartedAt leniently extracts a started_at timestamp from the
-// claim request body. Missing bodies, decode failures and unparseable values
-// all yield the zero time (no wake-latency sample).
-func parseClaimStartedAt(r *http.Request) time.Time {
+// claimWakeReport is the leniently parsed wake-path report from the claim
+// body (S-87, segmented by S-454). StartedAt zero means "no sample"; the
+// segment pointers are nil when the runtime did not send them (old runtime)
+// or carried garbage (never a claim failure).
+type claimWakeReport struct {
+	StartedAt time.Time
+	BootMs    *float64
+	InboxMs   *float64
+	InboxRuns *int
+}
+
+// parseClaimWakeReport leniently extracts the wake report from the claim
+// request body. Missing bodies, decode failures and unparseable values all
+// yield an empty report (no wake-latency sample) — claiming never breaks on
+// observability data.
+func parseClaimWakeReport(r *http.Request) claimWakeReport {
 	if r.Body == nil || r.ContentLength == 0 {
-		return time.Time{}
+		return claimWakeReport{}
 	}
 	var probe struct {
-		StartedAt string `json:"started_at"`
+		StartedAt string   `json:"started_at"`
+		BootMs    *float64 `json:"boot_ms"`
+		InboxMs   *float64 `json:"inbox_ms"`
+		InboxRuns *int     `json:"inbox_runs"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&probe); err != nil || probe.StartedAt == "" {
-		return time.Time{}
+	if err := json.NewDecoder(r.Body).Decode(&probe); err != nil {
+		return claimWakeReport{}
 	}
-	if parsed, err := time.Parse(time.RFC3339, probe.StartedAt); err == nil {
-		return parsed
+	out := claimWakeReport{}
+	if probe.StartedAt != "" {
+		if parsed, err := time.Parse(time.RFC3339, probe.StartedAt); err == nil {
+			out.StartedAt = parsed
+		} else if parsed, err := time.Parse(time.RFC3339Nano, probe.StartedAt); err == nil {
+			out.StartedAt = parsed
+		}
 	}
-	if parsed, err := time.Parse(time.RFC3339Nano, probe.StartedAt); err == nil {
-		return parsed
+	out.BootMs = saneDurationMs(probe.BootMs)
+	out.InboxMs = saneDurationMs(probe.InboxMs)
+	if probe.InboxRuns != nil && *probe.InboxRuns >= 0 {
+		runs := *probe.InboxRuns
+		out.InboxRuns = &runs
 	}
-	return time.Time{}
+	return out
+}
+
+// saneDurationMs keeps a reported duration only if it is non-negative and
+// below one day; anything else is treated as not reported.
+func saneDurationMs(v *float64) *float64 {
+	if v == nil || *v < 0 || *v > 86_400_000 {
+		return nil
+	}
+	clamped := *v
+	return &clamped
 }
 
 // taskCompletionRequest is the JSON body for completing the agent's current task.
