@@ -602,6 +602,10 @@ jobs:
           bash scripts/check_fence_canary_template.sh
       - name: Per-agent browser chart-shape check (S-375)
         run: bash scripts/check_browser_per_agent_template.sh
+      # S-376 (ADR-0027): shared browser-proxy Deployment, label-split
+      # egress policies, scoped per-agent quota.
+      - name: Shared browser-proxy chart-shape check (S-376)
+        run: bash scripts/check_browser_proxy_template.sh
       # S-419: optional agent/browser RuntimeClass; the default render must
       # stay identical for operator images that predate it.
       - name: Agent RuntimeClass chart-shape check (S-419)

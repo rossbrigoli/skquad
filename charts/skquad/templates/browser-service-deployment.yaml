@@ -8,6 +8,11 @@ TG-6 quarantine pod (docs/tg6-browser-protocol.md §4/§5/§7):
     browser-networkpolicy.yaml) therefore allows public 80/443-minus-private
     for the proxy, and netguard is the real fail-closed L7 guard.
 
+S-376 (ADR-0027), browserService.proxy.enabled: no sidecar. Chromium uses
+the shared browser-proxy Service (BROWSER_PROXY), and the egress label lets
+the NetworkPolicy limit this pod to that proxy. The label is on the
+template only, never the selector (immutable).
+
 Readiness: the service's /v1/sessions requires auth, so probes are plain TCP
 on both containers (task directive: nothing fancy).
 */ -}}
@@ -32,9 +37,15 @@ spec:
       labels:
         {{- include "skquad.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: browser-service
+        {{- if include "skquad.browserSharedProxy" . }}
+        skquad.io/browser-egress: proxy
+        {{- end }}
     spec:
       # The browser zone never talks to the Kubernetes API.
       automountServiceAccountToken: false
+      {{- if include "skquad.browserSharedProxy" . }}
+      enableServiceLinks: false
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -56,6 +67,10 @@ spec:
               value: {{ .Values.browserService.port | quote }}
             - name: POOL_SIZE
               value: {{ .Values.browserService.poolSize | quote }}
+            {{- if include "skquad.browserSharedProxy" . }}
+            - name: BROWSER_PROXY
+              value: {{ include "skquad.browserProxyURL" . | quote }}
+            {{- end }}
             - name: BROWSER_INTERNAL_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -99,6 +114,7 @@ spec:
               mountPath: /dev/shm
           resources:
             {{- toYaml .Values.browserService.resources | nindent 12 }}
+        {{- if not (include "skquad.browserSharedProxy" .) }}
         - name: browser-proxy
           image: {{ include "skquad.browserProxyImage" . | quote }}
           imagePullPolicy: {{ .Values.browserService.imagePullPolicy }}
@@ -126,6 +142,7 @@ spec:
             periodSeconds: 15
             timeoutSeconds: 3
             failureThreshold: 3
+        {{- end }}
       volumes:
         # Chromium needs a writable /tmp under a read-only rootfs.
         - name: tmp

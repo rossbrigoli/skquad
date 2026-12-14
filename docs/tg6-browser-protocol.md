@@ -3,7 +3,7 @@
 Implements docs/tool-gateway.md §5.3 + §6.4 and ADR-0014. This document is the
 single source of truth for the wire contract between the tool-gateway `browser`
 driver and the `browser-service`. Components: `browser-service/` (TypeScript),
-`browser-proxy/` (Go egress sidecar), `tool-gateway/internal/drivers/browser/`.
+`browser-proxy/` (Go egress proxy), `tool-gateway/internal/drivers/browser/`.
 
 Two modes, chosen by the chart flag `browserService.perAgent.enabled`:
 
@@ -120,14 +120,24 @@ Errors (JSON-RPC level, not tool results):
   between instances (execute-only Chromium, orphan reaping) is described
   in security-threat-model.md §5.
 
-## 5. Egress proxy (browser-proxy sidecar, Go)
+## 5. Egress proxy (browser-proxy, Go)
 
 - Forward proxy on `:8888` (HTTP CONNECT + absolute-URI GET). Chromium is
-  launched with `--proxy-server=http://127.0.0.1:8888`.
+  launched with `--proxy-server=<BROWSER_PROXY>`.
+- Where it runs:
+  - With `browserService.proxy.enabled` (S-376, ADR-0027): one shared
+    Deployment and ClusterIP Service in `skquad-browser` (HPA 2–6). Every
+    browser pod's `BROWSER_PROXY` is the Service URL.
+  - Otherwise, and for per-agent pods built by an operator older than
+    S-376: a sidecar in the browser pod, on `http://127.0.0.1:8888`.
 - Uses `shared/netguard` Guard: dial-time IP pinning, blocks loopback/RFC1918/
   CGNAT/link-local/metadata/IPv6 ULA. Only ports 80/443 allowed.
-- No auth (same-pod only; netpol ensures nothing else can reach the pod).
-- Logs one line per connection: `ts target_ip port allowed reason` (no secrets).
+- No auth. NetworkPolicy lets only browser pods reach the proxy port.
+- Logs one line per connection:
+  `ts client target ip port allowed reason` (no payloads or secrets);
+  `client` is the browser pod's IP.
+- Origin-form `GET /healthz` and `/readyz` are health probes; any other
+  origin-form request is refused. Graceful SIGTERM drain: README.
 
 ## 6. Gateway `browser` driver
 
@@ -147,11 +157,14 @@ Errors (JSON-RPC level, not tool results):
 ## 7. NetworkPolicy topology (chart)
 
 - ns `skquad-browser`, default-deny all ingress+egress.
-- Browser pod egress: DNS (kube-dns), and `skquad-system` tool-gateway ONLY
-  for nothing — actually: browser pod egress = nothing except via its own
-  localhost proxy (localhost is not policy-filtered); proxy egress = public
-  internet 80/443 (netpol: deny all pod-CIDR ranges explicitly + netguard
-  floor). No ingress to browser pod except tool-gateway (control + MCP).
+- No ingress to browser pods except from the tool-gateway (control + MCP).
+- Shared proxy (S-376, ADR-0027): browser pods labelled
+  `skquad.io/browser-egress=proxy` may reach DNS (kube-system) and the
+  browser-proxy pods on the proxy port, nothing else. The proxy pods accept
+  only browser pods and may reach DNS and public 80/443 minus every private
+  and cluster range. Browser pods without the label (legacy sidecar) keep
+  the pod-level public 80/443-minus-private rule, which the sidecar needs
+  because it shares the pod's network namespace.
 - Gateway egress += `skquad-browser` pods on 8090.
 
 ## 8. v1 non-goals

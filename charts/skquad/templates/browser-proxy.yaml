@@ -1,0 +1,167 @@
+{{- if include "skquad.browserSharedProxy" . }}
+{{- /*
+S-376 (ADR-0027): the shared browser egress proxy. Every browser pod,
+shared or per-agent, sends Chromium's traffic here (BROWSER_PROXY), and the
+NetworkPolicies in browser-networkpolicy.yaml allow browser pods egress to
+these pods only. The proxy is the only workload in the browser namespace
+with public 80/443 egress; netguard inside it is the L7 floor.
+
+The component label is browser-proxy, never browser-service: the browser
+allow policies, the gateway's egress policy, the operator's sweeper and the
+drills all select browser pods by component=browser-service.
+
+Probes are tcpSocket: proxy images before S-376 have no /healthz.
+*/ -}}
+{{- $p := .Values.browserService.proxy }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "skquad.browserProxyName" . }}
+  namespace: {{ .Values.browserService.namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: browser-proxy
+spec:
+  # No replicas: the HorizontalPodAutoscaler below owns the count.
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "skquad.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: browser-proxy
+  template:
+    metadata:
+      labels:
+        {{- include "skquad.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: browser-proxy
+    spec:
+      # S6865: the proxy never calls the Kubernetes API.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ $p.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "skquad.selectorLabels" . | nindent 20 }}
+                    app.kubernetes.io/component: browser-proxy
+      containers:
+        - name: browser-proxy
+          image: {{ include "skquad.browserProxyImage" . | quote }}
+          imagePullPolicy: {{ .Values.browserService.imagePullPolicy }}
+          ports:
+            - name: proxy
+              containerPort: {{ .Values.browserService.proxyPort }}
+              protocol: TCP
+          env:
+            - name: PORT
+              value: {{ .Values.browserService.proxyPort | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            tcpSocket:
+              port: proxy
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          livenessProbe:
+            tcpSocket:
+              port: proxy
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml $p.resources | nindent 12 }}
+      {{- with $p.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $p.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "skquad.browserProxyName" . }}
+  namespace: {{ .Values.browserService.namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: browser-proxy
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "skquad.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: browser-proxy
+  ports:
+    - name: proxy
+      port: {{ .Values.browserService.proxyPort }}
+      targetPort: proxy
+      protocol: TCP
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "skquad.browserProxyName" . }}
+  namespace: {{ .Values.browserService.namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: browser-proxy
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "skquad.browserProxyName" . }}
+  minReplicas: {{ $p.autoscaling.minReplicas }}
+  maxReplicas: {{ $p.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ $p.autoscaling.targetCPUUtilization }}
+  behavior:
+    # Removing a replica cuts the tunnels it holds: scale down one pod at a
+    # time, at most every five minutes.
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 300
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "skquad.browserProxyName" . }}
+  namespace: {{ .Values.browserService.namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: browser-proxy
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "skquad.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: browser-proxy
+{{- end }}

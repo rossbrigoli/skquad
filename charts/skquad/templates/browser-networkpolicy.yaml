@@ -19,6 +19,15 @@ Key subtlety: the proxy shares the browser pod's network namespace, so
 pod-level egress rules govern BOTH containers. Chromium → proxy is a
 localhost hop (not policy-filtered); proxy → internet must therefore be
 permitted at pod level, minus every private range we can name.
+
+S-376 (ADR-0027), browserService.proxy.enabled: the proxy is its own
+Deployment (component browser-proxy). Browser pods whose template carries
+skquad.io/browser-egress=proxy get policy (e): DNS plus the proxy pods on
+the proxy port, nothing else. The legacy public 80/443 policy (c) then
+selects only browser pods WITHOUT that label: pods an older operator built
+with a sidecar keep working until the new operator recreates them. The
+proxy pods get (f) ingress from browser pods only and (g) the public
+80/443 egress. Remove the label split once no older operator can run.
 */ -}}
 # (a) Default-deny ALL ingress + egress for the quarantine namespace.
 apiVersion: networking.k8s.io/v1
@@ -91,6 +100,11 @@ spec:
       {{- include "skquad.selectorLabels" . | nindent 6 }}
       {{- end }}
       app.kubernetes.io/component: browser-service
+    {{- if include "skquad.browserSharedProxy" . }}
+    matchExpressions:
+      - key: skquad.io/browser-egress
+        operator: DoesNotExist
+    {{- end }}
   policyTypes:
     - Egress
   egress:
@@ -122,4 +136,115 @@ spec:
           port: 80
         - protocol: TCP
           port: 443
+{{- if include "skquad.browserSharedProxy" . }}
+---
+# (e) S-376: egress from browser pods that use the shared proxy — DNS and
+# the browser-proxy pods on the proxy port. No ipBlock: such a pod has no
+# route to the internet except through the proxy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: skquad-browser-egress-via-proxy
+  namespace: {{ .Values.browserService.namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: browser-service
+spec:
+  podSelector:
+    matchLabels:
+      {{- if not (include "skquad.browserPerAgent" .) }}
+      {{- include "skquad.selectorLabels" . | nindent 6 }}
+      {{- end }}
+      app.kubernetes.io/component: browser-service
+      skquad.io/browser-egress: proxy
+  policyTypes:
+    - Egress
+  egress:
+    # kube DNS: Chromium resolves the proxy's Service name; browser-service
+    # resolves deny_hosts.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "skquad.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: browser-proxy
+      ports:
+        - protocol: TCP
+          port: {{ .Values.browserService.proxyPort }}
+---
+# (f) S-376: ingress to the proxy only from browser pods, on the proxy port.
+# The proxy has no authentication; this policy is what keeps every other
+# workload from using it as a way out.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: skquad-browser-proxy-ingress
+  namespace: {{ .Values.browserService.namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: browser-proxy
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "skquad.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: browser-proxy
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: browser-service
+      ports:
+        - protocol: TCP
+          port: {{ .Values.browserService.proxyPort }}
+---
+# (g) S-376: egress from the proxy — DNS and public 80/443 minus every
+# private range (the same except-list as (c), with `except:` once).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: skquad-browser-proxy-egress
+  namespace: {{ .Values.browserService.namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: browser-proxy
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "skquad.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: browser-proxy
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- range (concat .Values.browserService.deniedEgressCIDRs .Values.toolGateway.clusterCIDRs) }}
+              - {{ . }}
+              {{- end }}
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443
+{{- end }}
 {{- end }}

@@ -175,6 +175,13 @@ spec:
               value: {{ $pa.resources | toJson | quote }}
             - name: SKQUAD_BROWSER_PROXY_RESOURCES
               value: {{ $pa.proxyResources | toJson | quote }}
+            {{- if include "skquad.browserSharedProxy" . }}
+            # S-376: per-agent pods use the shared browser-proxy instead of a
+            # sidecar. The sidecar image, port and resources above stay:
+            # an older operator image requires them.
+            - name: SKQUAD_BROWSER_SHARED_PROXY_URL
+              value: {{ include "skquad.browserProxyURL" . | quote }}
+            {{- end }}
             - name: SKQUAD_BROWSER_NODE_SELECTOR
               value: {{ $pa.nodeSelector | toJson | quote }}
             - name: SKQUAD_BROWSER_TOLERATIONS
