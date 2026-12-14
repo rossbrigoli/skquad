@@ -126,8 +126,10 @@ updates:
       interval: weekly
     ignore:
       # litellm requires Python <3.15; 3.15-slim images can never build.
+      # 3.14 imports litellm's generated Prisma client ~14x slower than 3.13
+      # (S-424, see llm-gateway/Dockerfile); stay on 3.13 until that changes.
       - dependency-name: python
-        versions: ["3.15", "3.15-slim"]
+        versions: ["3.14", "3.14-slim", "3.15", "3.15-slim"]
   - package-ecosystem: docker
     directory: /control-plane
     schedule:

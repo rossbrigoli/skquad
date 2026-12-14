@@ -3159,3 +3159,13 @@ D
   - Names gate clean.
   - Local screenshots, admin and member, in both themes, with sample health data (the live API has no endpoint yet).
 - **Next:** PR; Sherlock review, merge, deploy (chart, then api-server + web); live check.
+## 2026-12-14 14:04 ACDT — S-424: llm-gateway on litellm 1.113.2; Python 3.13 and a baked-in Prisma toolchain (Claude Code)
+
+- **Objective:** take the litellm bump Dependabot #380 proposes (1.103.2 → 1.113.2) without the startup failure it hit in CI (smoke test never ready in 180 s).
+- **Causes found** (local podman, fresh Postgres 16):
+  - On Python 3.14, `import prisma` takes ~55 s: litellm 1.113's schema (122 models, was 81) generates a 380k-line `prisma/types.py`, and 3.14 executes it ~14x slower than 3.13 (4 s). Not a .pyc issue: compile is 1.9 s. The proxy, the toolchain check and `prisma migrate deploy` each import it: 179–194 s per start, idle RSS 1.3 GB (chart limit 1 Gi).
+  - The build installed Node for the Prisma CLI under `/root` (build runs as root); the runtime user looked under its own home, so every pod start downloaded Node again (~60 s, needs internet). Present on the current 1.103.2 image too.
+- **Files changed:** `llm-gateway/Dockerfile` (python:3.13-slim; `PRISMA_NODEENV_CACHE_DIR`; build-time `prisma --version`), `llm-gateway/pyproject.toml` (litellm[proxy]==1.113.2), `.github/dependabot.yml` (skip python 3.14 for llm-gateway), `.github/workflows/ci.yml` (offline Prisma CLI check; orjson ignore comment re-checked), `llm-gateway/README.md`, `docs/llm-gateway.md` (§9 startup, migrations, rollback).
+- **Result:** fresh DB ready in 24 s, restart on a migrated DB 19 s (1.103.2: 75 s fresh); idle 802 MB (1.103.2: 759 MB). Image unit tests 71 pass. End-to-end against both versions with a fake control plane: `/model/new|info|update|delete`, `/key/generate|update|delete` with the D7 `router_settings`, 403 for a model not on the key, 401 after delete, completion and forced fallback, metering payloads identical. Only difference: `/model/update` now persists `model_info` (`supports_vision`, `skquad_key_fp`); 1.103.2 ignored it. Rollback tested: 1.103.2 starts on the 1.113.2-migrated schema and serves its keys.
+- **Release notes 1.103.2 → 1.113.2:** no action-required item applies (fallbacks already lists; no `rpm`; keyless only for ollama; no OPENAI_API_KEY on the gateway; no spend-log/customer API use; `drop_params: true`).
+- **Next:** PR, Sherlock review, deploy (gateway image only; no chart change), live check of a completion and metering; close #380.
