@@ -6087,6 +6087,251 @@ a.agent-pill:hover {
   color: var(--ink-muted);
 }
 
+/* S-431 (ADR-0026): platform health. Services beside AI providers and
+   Storage; one column on narrow screens. */
+.dashboard-health-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.dashboard-health-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+@media (max-width: 1100px) {
+  .dashboard-health-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Needs attention: one link per count. A non-zero count takes the tone
+   (red for failures, amber for waiting); zero stays quiet. */
+.attention-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--space-3);
+}
+
+.attention-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.attention-tile:hover {
+  border-color: var(--line-strong);
+}
+
+.attention-count {
+  font-family: var(--font-mono);
+  font-size: 22px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.attention-label {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.attention-tile.is-bad {
+  border-color: color-mix(in srgb, var(--status-error) 35%, var(--line));
+  background: var(--status-error-bg);
+}
+
+.attention-tile.is-bad .attention-count {
+  color: var(--status-error);
+}
+
+.attention-tile.is-warn {
+  border-color: color-mix(in srgb, var(--status-stalled) 35%, var(--line));
+  background: var(--status-stalled-bg);
+}
+
+.attention-tile.is-warn .attention-count {
+  color: var(--status-stalled);
+}
+
+.attention-tile.is-bad .attention-label,
+.attention-tile.is-warn .attention-label {
+  color: var(--ink);
+}
+
+/* Platform services table. */
+.services-table thead th:nth-child(1) { width: 30%; }
+.services-table thead th:nth-child(2) { width: 22%; }
+.services-table thead th:nth-child(3) { width: 13%; }
+.services-table thead th:nth-child(4) { width: 35%; }
+
+.services-table tbody th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.service-name,
+.service-about,
+.service-detail {
+  display: block;
+}
+
+.service-about,
+.service-detail {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink-faint);
+}
+
+.service-detail {
+  padding-left: 12px;
+  color: var(--ink-muted);
+}
+
+.service-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.service-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.service-state.is-ok { color: var(--status-done); }
+.service-state.is-warn { color: var(--status-stalled); }
+.service-state.is-bad { color: var(--status-error); }
+.service-state.is-muted { color: var(--ink-muted); }
+
+.service-version {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.service-uptime {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.service-uptime.is-restarted {
+  color: var(--status-stalled);
+}
+
+/* Storage: two figures side by side. */
+.storage-card {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.storage-figure {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.storage-value {
+  font-size: 22px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Recent errors: a restrained red. The text keeps the normal ink; the
+   red is in the icons, the count chip, the frame and a thin line down
+   each row's left edge. */
+.recent-errors-icon,
+.recent-errors-row-icon {
+  flex: none;
+  color: var(--status-error);
+}
+
+.recent-errors-count {
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--status-error) 40%, var(--line));
+  border-radius: var(--radius-md);
+  background: var(--status-error-bg);
+  color: var(--status-error);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.table-frame.recent-errors-frame {
+  border-color: color-mix(in srgb, var(--status-error) 30%, var(--line));
+  background: color-mix(in srgb, var(--status-error-bg) 45%, var(--surface));
+}
+
+.table-frame.recent-errors-frame .data-table thead th {
+  background: transparent;
+  border-bottom-color: color-mix(in srgb, var(--status-error) 30%, var(--line));
+}
+
+.recent-errors-table thead th:nth-child(1) { width: 14%; }
+.recent-errors-table thead th:nth-child(2) { width: 46%; }
+.recent-errors-table thead th:nth-child(3) { width: 22%; }
+.recent-errors-table thead th:nth-child(4) { width: 18%; }
+
+.recent-errors-table tbody td {
+  border-bottom-color: color-mix(in srgb, var(--status-error) 15%, var(--line));
+}
+
+.recent-errors-table tbody td:first-child {
+  box-shadow: inset 2px 0 0 var(--status-error);
+}
+
+.recent-errors-when {
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.recent-errors-when .recent-errors-row-icon {
+  margin-right: 8px;
+  vertical-align: -2px;
+}
+
+.recent-errors-where {
+  color: var(--ink-muted);
+}
+
+.recent-errors-source {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: var(--radius-md);
+  background: var(--selected);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.recent-errors-none {
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+/* S-431: the Users card's active count and the Cost card's pace. */
+.metric-dot.is-active {
+  background: var(--status-done);
+}
+
+.metric-counts .is-active {
+  color: var(--status-done);
+}
+
+.metric-pace.is-over {
+  color: var(--status-stalled);
+}
+
 /* S-416: AI providers, one line each: dot, name, latency · cost. */
 .provider-tile {
   background: transparent;

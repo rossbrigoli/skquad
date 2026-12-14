@@ -119,6 +119,19 @@ describe("AgentsPage", () => {
     expect(screen.queryByRole("link", { name: /^builder/ })).not.toBeInTheDocument();
   });
 
+  it("opens with the status filter from ?status= (S-431 dashboard link)", () => {
+    window.history.replaceState(null, "", "/agents?status=error");
+    try {
+      render(<AgentsPage />);
+      const status = within(screen.getByRole("group", { name: "Status" }));
+      expect(status.getByRole("button", { name: "Error 1" })).toHaveAttribute("aria-pressed", "true");
+      expect(groupNames()).toEqual(["Platform"]);
+      expect(screen.queryByRole("link", { name: /^builder/ })).not.toBeInTheDocument();
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("searches by name, role or model and can reset every filter", async () => {
     const user = userEvent.setup();
     render(<AgentsPage />);

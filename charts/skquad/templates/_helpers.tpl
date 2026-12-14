@@ -332,3 +332,26 @@ oidc
 true
 {{- end -}}
 {{- end -}}
+
+{{- /* S-431 (ADR-0026): the platform services the dashboard shows, as
+"id=namespace/deployment,..." in display order. Only services this
+release installs are listed. The api-server's Deployment read RBAC is
+pinned to the same names. */ -}}
+{{- define "skquad.platformServices" -}}
+{{- $ns := .Release.Namespace -}}
+{{- $entries := list (printf "control-plane=%s/%s" $ns (include "skquad.apiServerName" .)) (printf "llm-gateway=%s/%s" $ns (include "skquad.llmGatewayName" .)) -}}
+{{- if .Values.toolGateway.enabled -}}
+{{- $entries = append $entries (printf "tool-gateway=%s/%s" $ns (include "skquad.toolGatewayName" .)) -}}
+{{- end -}}
+{{- if and .Values.browserService.enabled (not (include "skquad.browserPerAgent" .)) -}}
+{{- $entries = append $entries (printf "browser=%s/%s" .Values.browserService.namespace (include "skquad.browserServiceName" .)) -}}
+{{- end -}}
+{{- if .Values.terminalService.enabled -}}
+{{- $entries = append $entries (printf "terminal=%s/%s" .Values.terminalService.namespace (include "skquad.terminalServiceName" .)) -}}
+{{- end -}}
+{{- if .Values.embedder.enabled -}}
+{{- $entries = append $entries (printf "memory-embedder=%s/%s" $ns (include "skquad.embedderName" .)) -}}
+{{- end -}}
+{{- $entries = append $entries (printf "operator=%s/%s" $ns (include "skquad.operatorName" .)) -}}
+{{- join "," $entries -}}
+{{- end -}}

@@ -170,6 +170,13 @@ spec:
               value: {{ .Values.apiServer.storageClass | default "" | quote }}
             - name: SKQUAD_CONTROL_PLANE_URL
               value: {{ default (printf "http://%s.%s.svc.cluster.local" (include "skquad.apiServerName" .) .Release.Namespace) .Values.apiServer.runtimeControlPlaneUrl | quote }}
+            # S-431 (ADR-0026): the services on the dashboard, and the
+            # gateway Deployment the S-GWREG reload patches (named from
+            # the same helper as the RBAC that pins both).
+            - name: SKQUAD_PLATFORM_SERVICES
+              value: {{ include "skquad.platformServices" . | quote }}
+            - name: SKQUAD_LLM_GATEWAY_DEPLOYMENT
+              value: {{ include "skquad.llmGatewayName" . | quote }}
             - name: SKQUAD_LLM_GATEWAY_URL
               value: {{ default (printf "http://%s.%s.svc.cluster.local:%v" (include "skquad.llmGatewayName" .) .Release.Namespace .Values.llmGateway.port) .Values.apiServer.runtimeLlmGatewayUrl | quote }}
             - name: SKQUAD_LITELLM_ADMIN_URL

@@ -66,13 +66,31 @@ rules:
   # deployment changes (the litellm router only picks up DB-persisted
   # models on pod restart — see docs/llm-gateway.md). Strategic-merge
   # patch of the pod-template annotation skquad.io/gateway-reload.
+  # S-431: patch is pinned to the gateway alone.
   - apiGroups:
       - apps
     resources:
       - deployments
+    resourceNames:
+      - {{ include "skquad.llmGatewayName" . }}
+    verbs:
+      - patch
+  # S-431 (ADR-0026): read the platform services in this namespace for the
+  # dashboard's Platform services (pods list above gives their restarts).
+  # Pinned to the services' names, the LLM gateway (S-GWREG get) included.
+  - apiGroups:
+      - apps
+    resources:
+      - deployments
+    resourceNames:
+      {{- range (splitList "," (include "skquad.platformServices" .)) }}
+      {{- $target := (splitList "=" .) | last }}
+      {{- if eq (splitList "/" $target | first) $.Release.Namespace }}
+      - {{ splitList "/" $target | last }}
+      {{- end }}
+      {{- end }}
     verbs:
       - get
-      - patch
   - apiGroups:
       - skquad.io
     resources:
@@ -135,3 +153,57 @@ rules:
       # websocket upgrade (the CP exec client GETs the subresource;
       # the API server authorizes that as verb get on pods/exec).
       - get
+{{- /* S-431 (ADR-0026): the dashboard reads the quarantined browser and
+terminal services' Deployment (pinned by name) and lists their pods for
+restarts. Nothing else in those namespaces. */}}
+{{- range $svc := (list "browser" "terminal") }}
+{{- range (splitList "," (include "skquad.platformServices" $)) }}
+{{- $id := (splitList "=" .) | first }}
+{{- $target := (splitList "=" .) | last }}
+{{- if eq $id $svc }}
+{{- $ns := splitList "/" $target | first }}
+{{- $name := splitList "/" $target | last }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "skquad.apiServerName" $ }}-status
+  namespace: {{ $ns }}
+  labels:
+    {{- include "skquad.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: api-server
+rules:
+  - apiGroups:
+      - apps
+    resources:
+      - deployments
+    resourceNames:
+      - {{ $name }}
+    verbs:
+      - get
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "skquad.apiServerName" $ }}-status
+  namespace: {{ $ns }}
+  labels:
+    {{- include "skquad.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: api-server
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "skquad.apiServerName" $ }}-status
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "skquad.apiServerName" $ }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}
+{{- end }}

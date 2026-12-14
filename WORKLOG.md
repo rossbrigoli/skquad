@@ -3127,6 +3127,38 @@ D
   - Rotating an AI provider key never reaches the LiteLLM deployments until an admin runs "Reconcile gateway models". Filed as **S-430**.
   - The recorder side of step 4 is verified live: `open`/`close` recorded through the task-subagent path, verdict `complete`, nothing leaked. The tool-call part waits for the gateway to pick up the new OpenAI key.
 
+## 2026-12-14 14:40 ACDT — S-431 Dashboard: platform health
+- **Objective:** Ross's dashboard redesign: services, storage, active users, needs attention and recent errors in place of the per-squad agent sections. Design on the canvas (DashboardHealth / DashboardHealthMember). Sherlock reviewed the architecture first: approve with changes.
+- **Files changed:**
+  - control-plane:
+    - `GET /dashboard/health` (`dashboard_health.go`): one platform-wide service-status cache (15 s, shared first read, stale while refreshing), storage, users active in the last 15 min (admins), access requests and undelivered messages, recent failures in the caller's squads, the caller's budget.
+    - `kube/platform_services.go`: status from each service's Deployment and pods; tool-neutral fields.
+    - config `SKQUAD_PLATFORM_SERVICES`.
+    - storage: migration 0080 `users.last_seen_at` (auth paths stamp it at most every 5 min: in-memory throttle plus SQL guard), `PlatformStorage`, audit query `Actions`/`SquadIDs`.
+  - chart:
+    - `skquad.platformServices` helper renders the env list.
+    - The api-server Role pins deployments get to those names and patch to the LLM gateway.
+    - The browser and terminal namespaces get a Role + RoleBinding: get on their one Deployment, plus pods list.
+    - `SKQUAD_LLM_GATEWAY_DEPLOYMENT` is set from the same helper.
+    - New CI check `scripts/check_platform_services_template.sh`.
+  - web:
+    - Dashboard order: metric cards, Needs attention, Platform services beside AI providers and Storage, Daily usage, Recent errors (restrained red).
+    - Users shows active in the last 15 min; Cost shows the month's pace.
+    - The squad sections are removed.
+    - `/agents?status=error` pre-filters.
+    - The new sections stay hidden against an API without the endpoint.
+  - docs: ADR-0026 (0024/0025 are taken on open branches), `api-design.md`, `data-model.md`.
+- **Commands:**
+  - control-plane:
+    - `go vet ./...` and `go test ./...` pass.
+    - Storage passes against local Postgres 16, including 0080.
+    - Dashboard health and cache tests pass with `-race`.
+    - gosec high: 0.
+  - chart: all chart checks pass, the new one included; `helm lint` OK.
+  - web: `tsc` clean; vitest passes 2104 in 150 files.
+  - Names gate clean.
+  - Local screenshots, admin and member, in both themes, with sample health data (the live API has no endpoint yet).
+- **Next:** PR; Sherlock review, merge, deploy (chart, then api-server + web); live check.
 ## 2026-12-14 14:04 ACDT — S-424: llm-gateway on litellm 1.113.2; Python 3.13 and a baked-in Prisma toolchain (Claude Code)
 
 - **Objective:** take the litellm bump Dependabot #380 proposes (1.103.2 → 1.113.2) without the startup failure it hit in CI (smoke test never ready in 180 s).
@@ -3137,3 +3169,14 @@ D
 - **Result:** fresh DB ready in 24 s, restart on a migrated DB 19 s (1.103.2: 75 s fresh); idle 802 MB (1.103.2: 759 MB). Image unit tests 71 pass. End-to-end against both versions with a fake control plane: `/model/new|info|update|delete`, `/key/generate|update|delete` with the D7 `router_settings`, 403 for a model not on the key, 401 after delete, completion and forced fallback, metering payloads identical. Only difference: `/model/update` now persists `model_info` (`supports_vision`, `skquad_key_fp`); 1.103.2 ignored it. Rollback tested: 1.103.2 starts on the 1.113.2-migrated schema and serves its keys.
 - **Release notes 1.103.2 → 1.113.2:** no action-required item applies (fallbacks already lists; no `rpm`; keyless only for ollama; no OPENAI_API_KEY on the gateway; no spend-log/customer API use; `drop_params: true`).
 - **Next:** PR, Sherlock review, deploy (gateway image only; no chart change), live check of a completion and metering; close #380.
+
+## 2026-12-14 15:30 Sherlock — S-431 review fixes (Sonar gate)
+- **Objective:** clear the 15-issue Sonar scan on the PR head so main stays green after merge (same rule as S-422/#504).
+- **Files changed:**
+  - `storage/audit_query.go`: `QueryAudit` text clause split to `auditTextClause`; `::text[])` literal to `anyTextArrayCast` (S3776, S1192).
+  - `kube/platform_services.go`: `applyPodTimes` split to `podRestarts`/`podLastRestart`/`podStarted` (S3776 28→).
+  - `httpapi/dashboard_health.go`: `dashboardRecentErrors` squad names/ids split (S3776 16→).
+  - `web/dashboard/page.tsx`: `HealthTop` component (attention + services row), `budgetsNearLimit` helper, `LimitBarProps` readonly; eslint-disable with reason for the intentional `Date.now()` render input (S3776, S3358, S6759).
+  - `web/PlatformHealth.tsx`: `sub` built from two plain parts (S4624/S3358); version cell ternary (S6606).
+  - `web/lib/dashboardHealth.ts`: `status`/`scope` typed `string` with doc comments (S6571 x3); `copyWord` extracted (S3358); `nearLimit` assertion dropped (S4325).
+- **Commands:** `go vet` + `go test` (storage/kube/httpapi) pass; `tsc --noEmit` clean; `eslint` clean on the three files; full `vitest run` passes; `check_internal_names.sh` ok.

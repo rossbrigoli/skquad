@@ -144,6 +144,7 @@ type Store interface {
 	storage.UploadStore
 	storage.DriftStore
 	storage.ToolEventStore
+	storage.PlatformHealthStore
 }
 
 // Server owns HTTP routing and request-scoped dependencies.
@@ -184,6 +185,12 @@ type Server struct {
 	// providerProbes caches the dashboard's provider liveness probes
 	// (S-427).
 	providerProbes *providerProbeCache
+	// serviceStatuses caches the dashboard's platform service status
+	// (S-431); nil without a cluster or configured services.
+	serviceStatuses *serviceStatusCache
+	// userSeen throttles users.last_seen_at writes (S-431): user id to
+	// the time this replica last wrote it.
+	userSeen sync.Map
 	// browserStates reads per-agent browser pod state (S-375); nil when
 	// per-agent browser pods are off, and Agent.browser is omitted.
 	browserStates AgentBrowserStates
@@ -421,6 +428,9 @@ type serverDeps struct {
 	// browserStates (S-375 test seam) replaces the Agent CR reader behind
 	// Agent.browser.
 	browserStates AgentBrowserStates
+	// platformServices (S-431 test seam) replaces the Deployment reader
+	// behind GET /dashboard/health services.
+	platformServices PlatformServiceStatuses
 	// tokenReviewer (S-359 release N test seam) replaces the Kubernetes
 	// TokenReview client behind the internal listener. Non-nil always
 	// enables workload authentication with cfg.InternalAudience.
@@ -614,6 +624,7 @@ func buildServer(cfg *config.Config, store Store, deps serverDeps) *Server {
 	llmGateway, gwModels := buildLLMGateway(cfg)
 	s := &Server{cfg: cfg, store: store, oidcAuth: deps.oidcAuth, crWriter: crWriter, llmGateway: llmGateway}
 	s.providerProbes = newProviderProbeCache()
+	s.serviceStatuses = newServiceStatusCache(resolvePlatformServices(cfg, deps.platformServices))
 	// S-155: provider-key Secret store. Explicit argument wins (tests);
 	// otherwise build from in-cluster K8s config. Absent config is fine
 	// (dev); handlers surface the gap when a key is actually pasted.
@@ -832,6 +843,7 @@ func (s *Server) publicRouter() http.Handler {
 			r.Get("/versions", s.getVersions)
 
 			r.Get("/dashboard", s.getDashboard)
+			r.Get("/dashboard/health", s.getDashboardHealth)
 			// S-190: daily usage series + MTD totals for the dashboard
 			// histograms and provider usage section.
 			r.Get("/dashboard/usage", s.getDashboardUsage)
@@ -1253,6 +1265,7 @@ func (s *Server) serveDevAuth(w http.ResponseWriter, r *http.Request, next http.
 		return
 	}
 	user.Role = domain.RolePlatformAdmin
+	s.noteUserSeen(r.Context(), user.ID)
 	next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, user)))
 }
 
@@ -1313,6 +1326,7 @@ func (s *Server) serveOIDCAuth(w http.ResponseWriter, r *http.Request, next http
 	// SKQUAD_OIDC_ADMIN_GROUPS can neither re-promote an existing
 	// row nor demote one. Recovery with no usable admin is what the
 	// break-glass path is for.
+	s.noteUserSeen(r.Context(), user.ID)
 	next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, user)))
 }
 
