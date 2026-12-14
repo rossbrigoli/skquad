@@ -27,6 +27,7 @@ from skquad_runtime.runtime import ToolCall
 TASKS_PATH = "/api/v1/agents/me/tasks"
 PEERS_PATH = "/api/v1/agents/me/peers"
 HISTORY_PATH = "/api/v1/agents/me/messages/history"
+PEER_CHAT_PATH = "/api/v1/agents/me/peers/peer-1/chat"
 MODEL_PATH = "/api/v1/agents/me/model"
 
 
@@ -235,16 +236,39 @@ class SessionsHistoryTests(SessionToolTestBase):
         self.assertIn("Widget is broken", result.content)
 
     def test_agent_id_reads_chat(self):
+        # S-395: a squad-mate's chat comes from the agent route, never
+        # from the human route /agents/{id}/chat.
         result, calls = self.invoke(
             self.tool(),
             "sessions_history",
             {"agent_id": "peer-1"},
-            {"/api/v1/agents/peer-1/chat": [message()]},
+            {PEER_CHAT_PATH: {"agent_id": "peer-1", "messages": [message()], "total": 1, "limit": 50}},
         )
         self.assertTrue(result.ok, result.content)
         self.assert_get_only(calls)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].selector, PEER_CHAT_PATH + "?limit=50")
         self.assertIn("CHAT HISTORY — agent peer-1", result.content)
         self.assertIn("Ross (chat/delivered): hello there", result.content)
+        self.assertNotIn("older entries", result.content)
+
+    def test_agent_id_caps_limit_and_reports_older_entries(self):
+        result, calls = self.invoke(
+            self.tool(),
+            "sessions_history",
+            {"agent_id": "peer-1", "limit": 500},
+            {PEER_CHAT_PATH: {"agent_id": "peer-1", "messages": [message()], "total": 7, "limit": 200}},
+        )
+        self.assertTrue(result.ok, result.content)
+        self.assertEqual(calls[0].selector, PEER_CHAT_PATH + "?limit=200")
+        self.assertIn("[6 older entries not fetched (limit 200)]", result.content)
+
+    def test_agent_id_unexpected_shape_fails(self):
+        result, _ = self.invoke(
+            self.tool(), "sessions_history", {"agent_id": "peer-1"}, {PEER_CHAT_PATH: [message()]}
+        )
+        self.assertFalse(result.ok)
+        self.assertIn("unexpected shape", result.content)
 
     def test_default_reads_own_history(self):
         result, calls = self.invoke(
@@ -342,13 +366,33 @@ class SessionsHistoryTests(SessionToolTestBase):
         self.assertIn("task not assigned to you", result.content)
         self.assert_get_only(calls)
 
-    def test_404_surfaces_clean_error(self):
-        err = error.HTTPError("/api/v1/agents/ghost/chat", 404, "not found", {}, io_bytes(b""))
-        result, _ = self.invoke(
-            self.tool(), "sessions_history", {"agent_id": "ghost"}, {"/api/v1/agents/ghost/chat": err}
-        )
+    def test_404_outside_squad_surfaces_server_message(self):
+        path = "/api/v1/agents/me/peers/ghost/chat"
+        body = {"error": {"code": "not_found", "message": "agent not found in your squad"}}
+        err = error.HTTPError(path, 404, "not found", {}, io_bytes(json.dumps(body).encode()))
+        result, _ = self.invoke(self.tool(), "sessions_history", {"agent_id": "ghost"}, {path: err})
         self.assertFalse(result.ok)
         self.assertIn("HTTP 404", result.content)
+        self.assertIn("agent not found in your squad", result.content)
+
+    def test_bare_404_means_old_control_plane(self):
+        # A control plane from before S-395 has no such route: its router
+        # answers a bare 404, and the tool says so instead of "not found".
+        path = "/api/v1/agents/me/peers/peer-1/chat"
+        err = error.HTTPError(path, 404, "not found", {}, io_bytes(b"404 page not found\n"))
+        result, calls = self.invoke(self.tool(), "sessions_history", {"agent_id": "peer-1"}, {path: err})
+        self.assertFalse(result.ok)
+        self.assertIn("cannot serve another agent's chat yet", result.content)
+        self.assertEqual(len(calls), 1, "no fallback to the human route")
+
+    def test_403_not_granted_surfaces_server_message(self):
+        path = "/api/v1/agents/me/peers/peer-1/chat"
+        body = {"error": {"code": "tool_not_granted", "message": "sessions_history is not granted to this agent"}}
+        err = error.HTTPError(path, 403, "forbidden", {}, io_bytes(json.dumps(body).encode()))
+        result, _ = self.invoke(self.tool(), "sessions_history", {"agent_id": "peer-1"}, {path: err})
+        self.assertFalse(result.ok)
+        self.assertIn("HTTP 403", result.content)
+        self.assertIn("not granted", result.content)
 
 
 def io_bytes(data: bytes):

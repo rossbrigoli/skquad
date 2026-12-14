@@ -74,9 +74,16 @@ message(
   the chat handler carry extra keys in their JSON payload alongside `message`:
   `tool_calls` (array of `{name, arguments, ok, result}` — one per tool
   invocation during the turn, result truncated) and `context_tokens` (the
-  prompt-token size of the final LLM call). The control plane stores payloads
-  verbatim (JSONB, no schema change), and the web chat UI renders these for
-  tool-call visibility and the context-size status bar.
+  prompt-token size of the final LLM call). The web chat UI renders these for
+  tool-call visibility and the context-size status bar. Since S-418,
+  `arguments` holds only the ADR-0024 call-event fields of the tool (exec:
+  `argv0`, `cmd_bytes`, exit details; read/write/edit: workspace path and
+  byte count; a tool without an allowlist: `{}`), never command text, file
+  content or other free-form arguments, and `result` and a subagent thread's
+  text have credential shapes replaced with `[REDACTED]`. The runtime
+  applies this, and the control plane applies it again when it stores an
+  agent's message (keys outside these rules are dropped); other payload keys
+  are stored as sent. Rows stored before S-418 are unchanged.
 
 ---
 
@@ -220,7 +227,9 @@ send_message { "target_agent": "Mary", "message": "Can you review this diff?", "
   same-squad permission, cross-squad grant checks, delegate materialization,
   and audit behave exactly as for any sender.
 - Tool invocations land in the chat reply's `tool_calls` payload (S-122
-  mechanism), so the web chat renders the `send_message {...}` call natively.
+  mechanism), so the web chat shows the `send_message` call natively (its
+  arguments are not logged since S-418; the message itself is in the
+  recipient's chat).
 - Policy knobs: `timeoutSeconds`, `maxMessageChars` (admin-configurable via
   the Built-in Tools settings panel).
 

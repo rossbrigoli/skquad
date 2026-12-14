@@ -2108,13 +2108,74 @@ class LLMMessageHandlerTest(unittest.TestCase):
                 [
                     {
                         "name": "echo",
-                        "arguments": {"message": "hi"},
+                        # S-418: a tool without an ADR-0024 field
+                        # allowlist logs no arguments at all.
+                        "arguments": {},
                         "ok": True,
                         "result": "echo: hi",
                     }
                 ],
             )
             self.assertEqual(extra["context_tokens"], 1234)
+
+    def test_chat_tool_log_carries_no_secret_arguments(self):
+        # S-418: the tool_calls log lands in messages.payload. A command
+        # line or file content holding a secret must not reach it: exec
+        # logs only its ADR-0024 call-event fields, write its path and
+        # size, and result text has the credential patterns redacted.
+        token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+        aws = "AKIA" + "ABCDEFGHIJKLMNOP"
+
+        class FakeTool:
+            def __init__(self, name, output):
+                self.name = name
+                self.output = output
+
+            def tools(self):
+                return [{"type": "function", "function": {"name": self.name, "parameters": {"type": "object"}}}]
+
+            def invoke(self, _call, _config):
+                return self.output
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config = self._config(tmp)
+            steps = []
+
+            def completion(**kwargs):
+                steps.append(kwargs)
+                if len(steps) == 1:
+                    return fake_tool_completion(
+                        "call-1", "exec", {"command": f"curl -H 'Authorization: Bearer {token}' https://api.example.test"}
+                    )
+                if len(steps) == 2:
+                    return fake_tool_completion(
+                        "call-2", "write", {"path": "creds.env", "content": f"AWS_ACCESS_KEY_ID={aws}\n"}
+                    )
+                return {"choices": [{"message": {"content": "done"}}]}
+
+            client = FakeChatClient(claimed_task=None, messages=[])
+            handler = LLMMessageHandler(
+                completion=completion,
+                client=client,
+                plugins=[FakeTool("exec", f"HTTP 200, used token {token}"), FakeTool("write", "wrote 1 file")],
+            )
+            result = handler.handle_message(user_msg("m-1", "call the api"), config)
+
+            self.assertTrue(result.ok, result.summary)
+            extra = client.replies[0][3]
+            log = extra["tool_calls"]
+            rendered = json.dumps(log)
+            self.assertNotIn(token, rendered)
+            self.assertNotIn(aws, rendered)
+            self.assertNotIn("curl -H", rendered)
+            self.assertNotIn("AWS_ACCESS_KEY_ID", rendered)
+            exec_entry, write_entry = log
+            self.assertEqual(exec_entry["arguments"]["argv0"], "curl")
+            self.assertGreater(exec_entry["arguments"]["cmd_bytes"], 0)
+            self.assertNotIn("command", exec_entry["arguments"])
+            self.assertEqual(exec_entry["result"], "HTTP 200, used token [REDACTED]")
+            self.assertEqual(write_entry["arguments"].get("path"), "creds.env")
+            self.assertNotIn("content", write_entry["arguments"])
 
     def test_chat_without_plugins_sends_no_tools_kwarg(self):
         with tempfile.TemporaryDirectory() as tmp:
