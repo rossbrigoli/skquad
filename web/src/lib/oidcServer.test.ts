@@ -12,6 +12,8 @@ import {
   publicOrigin,
   requestIsHttps,
   sessionCookieOpts,
+  sessionExpiry,
+  sessionIdentity,
   sessionValid,
   SESSION_MAX_AGE_SECONDS,
   SessionKeyError,
@@ -364,5 +366,38 @@ describe("appRedirect", () => {
     const res = appRedirect(undefined, "/login");
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe("/login");
+  });
+});
+
+// S-453: the callback's claim and expiry logic, split out of GET /auth/callback.
+describe("sessionIdentity", () => {
+  it("prefers name, falls back to preferred_username, and reads email", () => {
+    expect(sessionIdentity({ name: "Ross", preferred_username: "ross", email: "r@x" })).toEqual({
+      name: "Ross",
+      email: "r@x",
+    });
+    expect(sessionIdentity({ preferred_username: "ross" })).toEqual({ name: "ross", email: undefined });
+  });
+
+  it("keeps an empty string name, and ignores claims that are not strings", () => {
+    expect(sessionIdentity({ name: "", preferred_username: "ross" }).name).toBe("");
+    expect(sessionIdentity({ name: 7, preferred_username: ["x"], email: true })).toEqual({
+      name: undefined,
+      email: undefined,
+    });
+  });
+});
+
+describe("sessionExpiry", () => {
+  const now = 1_000_000;
+  it("takes the tighter of expires_in and the ID token exp", () => {
+    expect(sessionExpiry(600, now + 120, now)).toBe(now + 120);
+    expect(sessionExpiry(60, now + 120, now)).toBe(now + 60);
+  });
+
+  it("defaults expires_in to 300 s and ignores a non-number exp", () => {
+    expect(sessionExpiry(undefined, undefined, now)).toBe(now + 300);
+    expect(sessionExpiry(undefined, "soon", now)).toBe(now + 300);
+    expect(sessionExpiry(0, now + 120, now)).toBe(now);
   });
 });

@@ -202,9 +202,9 @@ function keptOrSplit(stored: unknown, text: string): string[] {
   const unchanged =
     Array.isArray(stored) &&
     stored.length > 0 &&
-    stored.every((v) => typeof v === "string") &&
+    stored.every((v): v is string => typeof v === "string") &&
     gitReposAllowText(stored) === text;
-  return unchanged ? [...(stored as string[])] : splitList(text);
+  return unchanged ? [...stored] : splitList(text);
 }
 
 // ADR-0025 D1: the preset for "protect the default and release
