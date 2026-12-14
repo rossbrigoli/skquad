@@ -2310,10 +2310,7 @@ func (s *Server) updateRegistryResource(w http.ResponseWriter, r *http.Request) 
 	}
 	commitUpdateTypedFields(resource, &req, eff)
 	// S-389: a narrower ceiling must not leave wider grants behind.
-	if !s.refuseCeilingGrantConflictsOnUpdate(w, r, resource, &req) {
-		return
-	}
-	if req.OwnerUserID != nil && !s.applyUpdateOwner(w, r, resource, *req.OwnerUserID) {
+	if !s.refuseCeilingConflictsThenApplyOwner(w, r, resource, &req) {
 		return
 	}
 	if !s.validateAndRotateUpdateAuth(w, r, resource, eff, &req) {
@@ -2321,9 +2318,8 @@ func (s *Server) updateRegistryResource(w http.ResponseWriter, r *http.Request) 
 	}
 	auditCtx := storage.WithPendingAudit(r.Context(),
 		s.userAuditEntry(r, "registry.resource.update", string(typ), resource.ID, "", nil), driftAudit)
-	updated, err := s.store.UpdateResource(auditCtx, resource)
-	if err != nil {
-		writeStorageError(w, err)
+	updated, ok := s.storeResourceUpdate(w, r.WithContext(auditCtx), resource, req.touchesGrantLimits())
+	if !ok {
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
@@ -4673,17 +4669,11 @@ const (
 // constraints ("" or {}) inherit the ceiling and always pass. Every path
 // that writes agent_permissions.constraints runs this first: the
 // permissions PUT and grant-request materialization (S-391).
+//
+// The store runs the same check again under the resource row lock
+// (S-389), so this one is the fast answer, not the one that holds.
 func grantConstraintViolations(resource *domain.RegistryResource, constraints json.RawMessage) egresspolicy.Violations {
-	if len(constraints) == 0 || string(constraints) == "{}" {
-		return nil
-	}
-	// TG-6 slice D: browser-driver resources validate against
-	// the flat browser ceiling (tightening-only numerics, deny-
-	// hosts may only grow) instead of the plain-mcp rules.
-	if egresspolicy.IsBrowserConfig(resource.EndpointConfig) {
-		return egresspolicy.ValidateBrowserGrant(constraints, resource.PolicyCeiling)
-	}
-	return egresspolicy.ValidateGrant(string(resource.Type), constraints, resource.PolicyCeiling)
+	return egresspolicy.GrantViolations(string(resource.Type), resource.EndpointConfig, resource.PolicyCeiling, constraints)
 }
 
 func (s *Server) setAgentPermissions(w http.ResponseWriter, r *http.Request) {
@@ -8200,6 +8190,13 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func writeStorageError(w http.ResponseWriter, err error) {
+	// S-389: the store re-checks grant constraints under the resource row
+	// lock; a ceiling narrowed since the handler's check lands here.
+	var ceilingErr *storage.GrantCeilingError
+	if errors.As(err, &ceilingErr) {
+		writeViolations(w, codeGrantEscalation, msgGrantEscalation, ceilingErr.Violations)
+		return
+	}
 	switch {
 	case errors.Is(err, storage.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")

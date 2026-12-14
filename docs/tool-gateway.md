@@ -1280,6 +1280,22 @@ without constraints inherit the ceiling and never conflict. The MCP drift
 rewrite (wildcard deny expansion) does not run this check, because the
 names it takes out are pending and already denied at the gateway.
 
+The two checks cannot pass against each other's old state: they
+serialize on the resource row. The ceiling update checks the grants
+inside its write transaction, holding the row `FOR UPDATE`. Each grant
+write (`PUT /agents/{id}/permissions`, grant-request materialization)
+takes the row of every resource it grants with constraints `FOR SHARE`,
+in resource order, and checks the grant against the ceiling it reads
+there. Whichever commits second sees the first: a grant written while a
+narrowing is in flight is refused with the same answer as the handler's
+own check (400 `grant_escalation` for the PUT, 409
+`grant_scope_exceeds_ceiling` at approval), and a narrowing that starts
+while such a grant is being written answers 409 `ceiling_conflicts_grants`
+naming it. The handlers still check first, so most requests are answered
+before any side effect (an auth rotation, a request state change). In the
+rare race at approval the request is already `approved` when the store
+refuses the grant: no grant row is written and the approver sees the 409.
+
 ## 8. Grant model (full rationale: ADR-0015)
 
 Three parties (**"resource owner" is an attribute, not a role** — Ross Q3,

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -26,7 +27,9 @@ func setGrant(t *testing.T, store *storage.MemoryStore, agentID string, res doma
 	if constraints != "" {
 		p.Constraints = json.RawMessage(constraints)
 	}
-	require.NoError(t, store.SetAgentPermissions(context.Background(), agentID, []domain.AgentPermission{p}))
+	// The grant stands for one written under an older, wider ceiling, so
+	// the store's own check is off here.
+	require.NoError(t, store.SetAgentPermissions(storage.WithUncheckedGrantWrites(context.Background()), agentID, []domain.AgentPermission{p}))
 }
 
 func TestCeilingNarrowingRefusedWhileGrantsExceedIt(t *testing.T) {
@@ -98,4 +101,103 @@ func TestMCPApproveToolsRefusedWhileGrantsExceedIt(t *testing.T) {
 
 	rec = doRawJSON(t, handler, http.MethodPost, approvePath(res.ID), `{"tools_allow":["a","merge_pull"]}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
+// storeGrantFixture is a bare Server over a memory store with one agent
+// and one rest resource, for the store-side checks (S-389 lock).
+func storeGrantFixture(t *testing.T, ceiling string) (*Server, *storage.MemoryStore, *domain.Agent, *domain.RegistryResource) {
+	t.Helper()
+	ctx := context.Background()
+	store := storage.NewMemoryStore()
+	user, err := store.UpsertUser(ctx, &domain.User{Email: "s389-lock@example.com"})
+	require.NoError(t, err)
+	squad, err := store.CreateSquad(ctx, &domain.Squad{Name: "S389 lock", OwnerID: user.ID, Namespace: "squad-s389-lock"})
+	require.NoError(t, err)
+	agent, err := store.CreateAgent(ctx, &domain.Agent{SquadID: squad.ID, Name: "s389-lock-agent"})
+	require.NoError(t, err)
+	res, err := store.CreateResource(ctx, &domain.RegistryResource{
+		Type: domain.ResRest, Name: "s389-lock", Manifest: json.RawMessage(`{}`),
+		PolicyCeiling: json.RawMessage(ceiling), Status: domain.ResourceActive, RegisteredBy: user.ID,
+	})
+	require.NoError(t, err)
+	return &Server{store: store}, store, agent, res
+}
+
+// The handler's check ran against a ceiling that has since narrowed: the
+// store refuses under the lock, and approval answers like its own check.
+func TestMaterializeGrantRefusedWhenCeilingNarrowedAfterCheck(t *testing.T) {
+	t.Parallel()
+	s, store, agent, res := storeGrantFixture(t, `{"methods":["GET"],"egress_class":"public"}`)
+	stale := *res
+	stale.PolicyCeiling = json.RawMessage(`{"methods":["GET","POST"],"egress_class":"public"}`)
+
+	err := s.materializeGrant(context.Background(), agent.ID, &stale, "user-1", json.RawMessage(`{"methods":["POST"]}`))
+	var scopeErr *grantScopeError
+	require.ErrorAs(t, err, &scopeErr)
+	require.True(t, scopeErr.atApproval)
+	require.Equal(t, "constraints.methods", scopeErr.violations[0].Field)
+	perms, listErr := store.ListPermissionsByResource(context.Background(), domain.ResRest, res.ID)
+	require.NoError(t, listErr)
+	require.Empty(t, perms)
+
+	rec := httptest.NewRecorder()
+	writeGrantError(rec, err)
+	require.Equal(t, http.StatusConflict, rec.Code)
+	require.Contains(t, rec.Body.String(), codeGrantScopeExceedsCeiling)
+}
+
+// The permissions PUT maps the store's refusal to its own 400.
+func TestWriteStorageErrorGrantCeiling(t *testing.T) {
+	t.Parallel()
+	_, store, agent, res := storeGrantFixture(t, `{"methods":["GET"],"egress_class":"public"}`)
+	err := store.SetAgentPermissions(context.Background(), agent.ID, []domain.AgentPermission{{
+		AgentID: agent.ID, ResourceType: domain.ResRest, ResourceID: res.ID, GrantedBy: "u", Constraints: json.RawMessage(`{"methods":["POST"]}`),
+	}})
+	require.Error(t, err)
+	rec := httptest.NewRecorder()
+	writeStorageError(rec, err)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	var body struct {
+		Error      map[string]string `json:"error"`
+		Violations []map[string]any  `json:"violations"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.Equal(t, codeGrantEscalation, body.Error["code"])
+	require.Equal(t, "constraints.methods", body.Violations[0]["field"])
+}
+
+// A grant written after the handler's pre-check is caught by the store
+// check, and the answer names it like the pre-check does.
+func TestStoreResourceUpdateRefusesGrantWrittenAfterPreCheck(t *testing.T) {
+	t.Parallel()
+	s, store, agent, res := storeGrantFixture(t, `{"methods":["GET","POST"],"egress_class":"public"}`)
+	next := *res
+	next.PolicyCeiling = json.RawMessage(`{"methods":["GET"],"egress_class":"public"}`)
+	r := httptest.NewRequest(http.MethodPatch, "/", nil)
+
+	conflicts, err := s.ceilingGrantConflicts(r.Context(), &next)
+	require.NoError(t, err)
+	require.Empty(t, conflicts, "pre-check passes: no grants yet")
+	require.NoError(t, store.SetAgentPermissions(context.Background(), agent.ID, []domain.AgentPermission{{
+		AgentID: agent.ID, ResourceType: domain.ResRest, ResourceID: res.ID, GrantedBy: "u", Constraints: json.RawMessage(`{"methods":["POST"]}`),
+	}}))
+
+	rec := httptest.NewRecorder()
+	_, ok := s.storeResourceUpdate(rec, r, &next, true)
+	require.False(t, ok)
+	require.Equal(t, http.StatusConflict, rec.Code)
+	var body ceilingConflictBody
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.Equal(t, "ceiling_conflicts_grants", body.Error["code"])
+	require.Len(t, body.Conflicts, 1)
+	require.Equal(t, agent.ID, body.Conflicts[0].AgentID)
+	require.Equal(t, "s389-lock-agent", body.Conflicts[0].AgentName)
+	stored, err := store.GetResource(context.Background(), domain.ResRest, res.ID)
+	require.NoError(t, err)
+	require.Contains(t, string(stored.PolicyCeiling), "POST", "nothing written")
+
+	// Without checkGrants (no ceiling or config change) the update goes on.
+	rec = httptest.NewRecorder()
+	_, ok = s.storeResourceUpdate(rec, r, &next, false)
+	require.True(t, ok)
 }

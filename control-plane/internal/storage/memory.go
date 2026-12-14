@@ -1216,11 +1216,25 @@ func (m *MemoryStore) GetResourceByID(_ context.Context, id string) (*domain.Reg
 }
 
 func (m *MemoryStore) UpdateResource(ctx context.Context, r *domain.RegistryResource) (*domain.RegistryResource, error) {
+	return m.updateResource(ctx, r, false)
+}
+
+// UpdateResourceCheckingGrants: see the Postgres twin (S-389).
+func (m *MemoryStore) UpdateResourceCheckingGrants(ctx context.Context, r *domain.RegistryResource) (*domain.RegistryResource, error) {
+	return m.updateResource(ctx, r, true)
+}
+
+func (m *MemoryStore) updateResource(ctx context.Context, r *domain.RegistryResource, checkGrants bool) (*domain.RegistryResource, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	existing, ok := m.resources[r.ID]
 	if !ok || existing.Type != domain.CanonicalResourceType(r.Type) {
 		return nil, ErrNotFound
+	}
+	if checkGrants {
+		if conflicts := ceilingConflictsFor(r, m.permissionsByResourceLocked(existing.Type, r.ID)); len(conflicts) > 0 {
+			return nil, &CeilingConflictsError{Conflicts: conflicts}
+		}
 	}
 	for _, other := range m.resources {
 		if other.ID != r.ID && other.Type == existing.Type && strings.EqualFold(other.Name, r.Name) {
@@ -1309,11 +1323,14 @@ func (m *MemoryStore) ListResources(_ context.Context, typ domain.ResourceType) 
 	return out, nil
 }
 
-func (m *MemoryStore) GrantAgentPermission(_ context.Context, p *domain.AgentPermission) error {
+func (m *MemoryStore) GrantAgentPermission(ctx context.Context, p *domain.AgentPermission) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.agents[p.AgentID]; !ok {
 		return ErrNotFound
+	}
+	if err := m.checkGrantCeilingsLocked(ctx, []domain.AgentPermission{*p}); err != nil {
+		return err
 	}
 	key := permissionKey(p.AgentID, domain.CanonicalResourceType(p.ResourceType), p.ResourceID)
 	if _, ok := m.permissions[key]; ok {
@@ -1369,6 +1386,10 @@ func (m *MemoryStore) ListAgentPermissions(_ context.Context, agentID string) ([
 func (m *MemoryStore) ListPermissionsByResource(_ context.Context, typ domain.ResourceType, resourceID string) ([]*domain.AgentPermission, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.permissionsByResourceLocked(typ, resourceID), nil
+}
+
+func (m *MemoryStore) permissionsByResourceLocked(typ domain.ResourceType, resourceID string) []*domain.AgentPermission {
 	out := []*domain.AgentPermission{}
 	canon := domain.CanonicalResourceType(typ)
 	for _, perm := range m.permissions {
@@ -1379,14 +1400,17 @@ func (m *MemoryStore) ListPermissionsByResource(_ context.Context, typ domain.Re
 	slices.SortFunc(out, func(a, b *domain.AgentPermission) int {
 		return strings.Compare(a.AgentID, b.AgentID)
 	})
-	return out, nil
+	return out
 }
 
-func (m *MemoryStore) SetAgentPermissions(_ context.Context, agentID string, perms []domain.AgentPermission) error {
+func (m *MemoryStore) SetAgentPermissions(ctx context.Context, agentID string, perms []domain.AgentPermission) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.agents[agentID]; !ok {
 		return ErrNotFound
+	}
+	if err := m.checkGrantCeilingsLocked(ctx, perms); err != nil {
+		return err
 	}
 	// S-390: the stored system-web row before the rewrite.
 	var oldWebConstraints json.RawMessage

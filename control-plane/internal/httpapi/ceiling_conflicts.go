@@ -13,10 +13,12 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
 	"github.com/rossbrigoli/skquad/control-plane/internal/egresspolicy"
+	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
 )
 
 // ceilingGrantConflict is one grant that exceeds a proposed ceiling.
@@ -28,6 +30,59 @@ type ceilingGrantConflict struct {
 	Violations egresspolicy.Violations `json:"violations"`
 }
 
+// storeResourceUpdate writes a resource update. With checkGrants (the
+// ceiling or the config changed) the store re-checks every grant under
+// the resource row lock, which closes the gap between the check below
+// and the write: a grant written in between is caught there (S-389).
+// The request's context carries the pending audit entries.
+func (s *Server) storeResourceUpdate(w http.ResponseWriter, r *http.Request, resource *domain.RegistryResource, checkGrants bool) (*domain.RegistryResource, bool) {
+	update := s.store.UpdateResource
+	if checkGrants {
+		update = s.store.UpdateResourceCheckingGrants
+	}
+	updated, err := update(r.Context(), resource)
+	var conflictsErr *storage.CeilingConflictsError
+	switch {
+	case errors.As(err, &conflictsErr):
+		s.writeCeilingConflicts(w, r.Context(), conflictsErr.Conflicts)
+		return nil, false
+	case err != nil:
+		writeStorageError(w, err)
+		return nil, false
+	}
+	return updated, true
+}
+
+// writeCeilingConflicts answers 409 ceiling_conflicts_grants with the
+// grants named, as the pre-check does.
+func (s *Server) writeCeilingConflicts(w http.ResponseWriter, ctx context.Context, found []storage.CeilingGrantConflict) {
+	conflicts := make([]ceilingGrantConflict, 0, len(found))
+	for _, f := range found {
+		conflicts = append(conflicts, s.describeCeilingConflict(ctx, f.AgentID, f.GrantID, f.Violations))
+	}
+	writeCeilingConflictsResponse(w, conflicts)
+}
+
+// describeCeilingConflict adds the agent's name and squad, when the
+// agent can still be read.
+func (s *Server) describeCeilingConflict(ctx context.Context, agentID, grantID string, v egresspolicy.Violations) ceilingGrantConflict {
+	c := ceilingGrantConflict{AgentID: agentID, GrantID: grantID, Violations: v}
+	if agent, err := s.store.GetAgent(ctx, agentID); err == nil {
+		c.AgentName, c.SquadID = agent.Name, agent.SquadID
+	}
+	return c
+}
+
+func writeCeilingConflictsResponse(w http.ResponseWriter, conflicts []ceilingGrantConflict) {
+	writeJSON(w, http.StatusConflict, map[string]any{
+		"error": map[string]string{
+			"code":    "ceiling_conflicts_grants",
+			"message": "existing agent grants exceed the new policy ceiling; narrow or revoke them first, then update the ceiling",
+		},
+		"conflicts": conflicts,
+	})
+}
+
 // ceilingGrantConflicts lists the grants on next (with its proposed
 // ceiling and config) whose constraints exceed that ceiling.
 func (s *Server) ceilingGrantConflicts(ctx context.Context, next *domain.RegistryResource) ([]ceilingGrantConflict, error) {
@@ -37,15 +92,9 @@ func (s *Server) ceilingGrantConflicts(ctx context.Context, next *domain.Registr
 	}
 	conflicts := []ceilingGrantConflict{}
 	for _, p := range perms {
-		v := grantConstraintViolations(next, p.Constraints)
-		if len(v) == 0 {
-			continue
+		if v := grantConstraintViolations(next, p.Constraints); len(v) > 0 {
+			conflicts = append(conflicts, s.describeCeilingConflict(ctx, p.AgentID, p.ID, v))
 		}
-		c := ceilingGrantConflict{AgentID: p.AgentID, GrantID: p.ID, Violations: v}
-		if agent, err := s.store.GetAgent(ctx, p.AgentID); err == nil {
-			c.AgentName, c.SquadID = agent.Name, agent.SquadID
-		}
-		conflicts = append(conflicts, c)
 	}
 	return conflicts, nil
 }
@@ -61,13 +110,7 @@ func (s *Server) refuseCeilingGrantConflicts(w http.ResponseWriter, r *http.Requ
 	if len(conflicts) == 0 {
 		return true
 	}
-	writeJSON(w, http.StatusConflict, map[string]any{
-		"error": map[string]string{
-			"code":    "ceiling_conflicts_grants",
-			"message": "existing agent grants exceed the new policy ceiling; narrow or revoke them first, then update the ceiling",
-		},
-		"conflicts": conflicts,
-	})
+	writeCeilingConflictsResponse(w, conflicts)
 	return false
 }
 
@@ -75,8 +118,23 @@ func (s *Server) refuseCeilingGrantConflicts(w http.ResponseWriter, r *http.Requ
 // PATCH that changes the ceiling or the config (the config decides
 // browser vs plain MCP validation).
 func (s *Server) refuseCeilingGrantConflictsOnUpdate(w http.ResponseWriter, r *http.Request, next *domain.RegistryResource, req *updateRegistryResourceReq) bool {
-	if req.PolicyCeiling == nil && req.EndpointConfig == nil {
+	if !req.touchesGrantLimits() {
 		return true
 	}
 	return s.refuseCeilingGrantConflicts(w, r, next)
+}
+
+// touchesGrantLimits reports whether a resource PATCH changes what grants
+// are checked against: the ceiling, or the config (browser or plain).
+func (req *updateRegistryResourceReq) touchesGrantLimits() bool {
+	return req.PolicyCeiling != nil || req.EndpointConfig != nil
+}
+
+// refuseCeilingConflictsThenApplyOwner runs the ceiling pre-check, then a
+// requested owner change, for a resource PATCH; false when answered.
+func (s *Server) refuseCeilingConflictsThenApplyOwner(w http.ResponseWriter, r *http.Request, next *domain.RegistryResource, req *updateRegistryResourceReq) bool {
+	if !s.refuseCeilingGrantConflictsOnUpdate(w, r, next, req) {
+		return false
+	}
+	return req.OwnerUserID == nil || s.applyUpdateOwner(w, r, next, *req.OwnerUserID)
 }
