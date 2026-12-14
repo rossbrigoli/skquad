@@ -1,4 +1,4 @@
--- 0084: partial index for the dev-auth agent-credential lookup (S-394).
+-- 0085: partial index for the dev-auth agent-credential lookup (S-394).
 --
 -- In dev auth mode the control plane refuses to upgrade a request that
 -- presents an agent bearer to the dev admin (S-361). It checks the bearer's

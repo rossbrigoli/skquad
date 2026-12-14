@@ -78,7 +78,7 @@ func TestPostgresAgentCredentialHashExists(t *testing.T) {
 }
 
 // S-394: the dev-auth credential lookup can use the partial index from
-// migration 0084, also with a generic plan (the parameter is unknown, so
+// migration 0085, also with a generic plan (the parameter is unknown, so
 // only the query's own non-empty check proves the index predicate). Seq scans are
 // switched off for the check because the test table is tiny.
 func TestPostgresAgentCredentialHashLookupUsesPartialIndex(t *testing.T) {

@@ -1052,7 +1052,7 @@ func (p *PostgresStore) GetAgentIdentity(ctx context.Context, agentID string) (*
 }
 
 // identityHashLookupSQL backs AgentCredentialHashExists. S-394:
-// the non-empty check repeats the predicate of the partial index from migration 0084,
+// the non-empty check repeats the predicate of the partial index from migration 0085,
 // so the lookup uses it with a generic plan too.
 const identityHashLookupSQL = `SELECT EXISTS (SELECT 1 FROM agent_identities WHERE credential_hash = $1 AND credential_hash <> '')`
 

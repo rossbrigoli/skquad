@@ -3370,3 +3370,11 @@ D
   - `devApiRewrites` refuses an upstream that is not http or https, with tests; a production build never checks or uses it.
   - A live probe of `next dev -H 127.0.0.1` against a dummy upstream showed `Authorization` and `Cookie` pass through unchanged, and the server listened on 127.0.0.1 only.
   - The docs warn that the dev server bridges to a dev-admin API and use `npm run dev -- -H 127.0.0.1` everywhere.
+
+## 2026-12-15 02:44 ACDT — S-394: renumber the credential-hash index migration to 0085 (Claude Code)
+
+- **Objective:** keep one number per migration after main took 0084 (S-439, `0084_agent_chat_max_tool_steps.sql`). The request came from review.
+- **Files changed:** `0084_agent_identities_credential_hash_idx.sql` → `0085_agent_identities_credential_hash_idx.sql`; comments in `postgres.go` and `agent_credential_hash_test.go`; `docs/implementation-status.md`. Earlier in this PR: the dev API base URL is trimmed with a loop instead of `/\/+$/` (Sonar S5852).
+- **Commands:** `go test ./internal/storage/` with Postgres.
+- **Result:** storage tests pass on a fresh Postgres database (migrations through 0085 apply). The S-392 reservation moves to 0086.
+- **Next:** review, merge.
