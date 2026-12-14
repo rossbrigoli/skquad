@@ -26,7 +26,7 @@ vi.mock("../lib/api", () => ({
 
 const dashboard = {
   squads: [
-    { id: "sq1", name: "Alpha", agents: [{ id: "ag1", name: "Sherlock" }, { id: "ag2", name: "Groot" }] },
+    { id: "sq1", name: "Alpha", agents: [{ id: "ag1", name: "Ada" }, { id: "ag2", name: "Cleo" }] },
     { id: "sq2", name: "Beta", agents: [{ id: "ag3", name: "Bob" }] },
   ],
 };
@@ -100,7 +100,7 @@ describe("DiagnosticsPanel", () => {
 
     const rows = within(table()).getAllByRole("row").slice(1);
     expect(rows).toHaveLength(3);
-    expect(rows[1]).toHaveTextContent("to Bob from Groot");
+    expect(rows[1]).toHaveTextContent("to Bob from Cleo");
     expect(rows[1]).toHaveTextContent("Beta");
     expect(rows[1]).toHaveTextContent("Provider out of credits or rate-limited");
     expect(rows[1]).toHaveTextContent("3/3");

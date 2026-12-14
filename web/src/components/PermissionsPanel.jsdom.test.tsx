@@ -55,7 +55,7 @@ const ADMIN = "/grant-requests?mine=admin";
 const GRANTS = "/standing-grants";
 
 const dashboard = {
-  squads: [{ id: "sq1", name: "Alpha", agents: [{ id: "ag1", name: "Sherlock" }, { id: "ag2", name: "Bob" }] }],
+  squads: [{ id: "sq1", name: "Alpha", agents: [{ id: "ag1", name: "Ada" }, { id: "ag2", name: "Bob" }] }],
   resources: [
     { id: "res1", name: "Deploy API", type: "rest", status: "active" },
     { id: "res2", name: "Search MCP", type: "mcp", status: "active" },
@@ -111,7 +111,7 @@ describe("access requests", () => {
     render(<PermissionsPanel isAdmin={false} />);
     expect(env.paths).not.toContain(ADMIN);
     const row = requests().getByRole("listitem");
-    expect(row).toHaveTextContent("Sherlock→Deploy API");
+    expect(row).toHaveTextContent("Ada→Deploy API");
     expect(row).toHaveTextContent("Requested by you");
     expect(row).toHaveTextContent("high risk");
     expect(row).toHaveTextContent("Waiting for owner");
