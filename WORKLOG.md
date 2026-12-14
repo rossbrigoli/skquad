@@ -3704,6 +3704,20 @@ D
 - Added after the next scan: go:S1186 in control-plane/internal/storage/agent_work_hub.go:182, from #560 (S-438). The empty func in `h.startOnce.Do(func() {})` is intentional: it takes the Once, so an unused hub never starts after close. The reason is now a comment inside the body, which is what S1186 asks for. No code change; go vet and the storage tests pass.
 - Next: Sherlock review; after merge, main's scan should show 0 issues and 0 hotspots.
 
+## 2026-12-15 02:54 ACDT — S-389: a ceiling update that existing grants exceed is refused (Claude Code)
+
+- **Objective:** a grant's constraints were checked against the ceiling only when the grant was written, so narrowing a ceiling left older grants wider than it. The gateway uses a grant's own lists, for example MCP `tools_allow`, as they are. The reviewer chose 409 with the conflict list and no silent shrink.
+- **Files changed:**
+  - `control-plane/internal/httpapi/ceiling_conflicts.go` (new): `ceilingGrantConflicts` and `refuseCeilingGrantConflicts`, which answer 409 `ceiling_conflicts_grants` with `{agent_id, agent_name, squad_id, grant_id, violations}`;
+  - `server.go`: the registry PATCH checks when the ceiling or config changes;
+  - `mcp_drift.go`: approve-tools checks too;
+  - new tests `ceiling_conflicts_s389_test.go`;
+  - `docs/tool-gateway.md`.
+- **Commands:** `go test ./...` in control-plane (pass); gosec high (0); gocognit (`updateRegistryResource` is 15, main has 14). Negative check: with the check made a no-op, both tests fail.
+- **Result:** the ceiling can no longer move below an existing grant. The drift rewrite is unaffected.
+- **Next:** PR, review.
+- **Follow-up (2026-12-15 03:21):** in review, the reviewer asked to close the gap between the check and the write in this PR. The ceiling check and the grant writes now serialize on the resource row. `UpdateResourceCheckingGrants` checks every grant under `FOR UPDATE` in the update transaction; `SetAgentPermissions` and `GrantAgentPermission` take `FOR SHARE` on each constrained grant's resource (resource order) and re-check (`storage.GrantCeilingError`; the memory store does the same under its mutex). The validator moved to `egresspolicy.GrantViolations`. `storage.WithUncheckedGrantWrites` is a test-only opt-out for fixtures that plant invalid rows; a test fails if production code uses it. Tests: store checks (memory and Postgres), two Postgres ordering tests (each side waits for the other and then refuses), HTTP mapping. Negative checks: without `FOR SHARE` both ordering tests fail; without the in-transaction checks the Postgres tests fail. Docs: `docs/tool-gateway.md`. Residual: in the rare race at approval the request stays `approved` with no grant row (fails closed).
+
 ## 2026-12-15 04:14 ACDT — S-387: PR 3, the runtime renders the published MCP tool list (Claude Code)
 
 - Objective: the agent runtime lists exactly what the control plane publishes for an mcp grant (`mcp_tools`, PR 2), and leaves browser grants to the browser built-in (design §3.4 and §4, approved by Sherlock).
