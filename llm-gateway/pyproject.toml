@@ -4,9 +4,10 @@ version = "0.1.0"
 description = "skquad central LLM gateway (LiteLLM proxy): metering, cost, BYOM, permissions"
 requires-python = ">=3.11"
 dependencies = [
-    # Pinned exactly for deterministic rebuilds (S-220): matches the tested
-    # version running live as of 2026-10-04. Bump deliberately, not by accident.
-    "litellm[proxy]==1.103.2",
+    # Pinned exactly for deterministic rebuilds (S-220). Bump deliberately, not
+    # by accident: 1.113.2 was tested for startup time, memory, the control
+    # plane's admin calls and metering in S-424 (2026-12-14).
+    "litellm[proxy]==1.113.2",
     "prisma>=0.15",
     "psycopg[binary]>=3.1",
 ]

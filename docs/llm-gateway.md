@@ -278,6 +278,15 @@ enforcement is done by the control plane at turn admission (ADR-0017).
 
 - Run as a **Deployment** with ≥2 replicas; it is stateless.
 - **Health checks** (`/health/liveliness`, `/health/readiness`).
+- **Startup** (litellm 1.113, S-424): each pod checks the baked-in Prisma CLI,
+  takes LiteLLM's migration lock in Postgres, runs `prisma migrate deploy`, then
+  serves. That takes about 20 s, and every model change pays it once per pod
+  through the §4b rollout restart. Two pods starting together queue on the lock;
+  the second finds no pending migrations. Migrations only move forward. Rolling
+  back from 1.113.2 to 1.103.2 on a migrated `litellm` schema was tested (S-424):
+  the old image starts, reports no pending migrations, and keeps serving keys
+  issued by the new one. Test the same way before rolling back across other
+  versions.
 - **Metrics** (Prometheus): requests, tokens, cost, latency, errors, per
   provider/model.
 - **Alerts** on error rate, latency, and spend anomalies.
