@@ -6,10 +6,12 @@ name: Image scan
 # The SCA job in ci.yml only sees our dependency manifests (go.mod, package
 # lock files, pyproject), not what the base images bring in.
 #
-# Report-only for now: each job writes a summary and uploads the full Grype
-# report, and fails only when the scan itself fails. GATE below turns on the
-# failing gate (fixable High/Critical) once the first findings are fixed or
-# recorded in .grype.yaml.
+# Each job writes a summary, uploads the full Grype report, and fails on any
+# High/Critical finding that has a fix and is not ignored in .grype.yaml
+# (GATE, on since S-441 cleared the first findings, 2026-12-15). A red run
+# does not block publishing or deploys; it says an image needs a rebuild, a
+# base bump or a documented ignore. Most fixes arrive with the next image
+# build, since our Dockerfiles take OS updates at build time.
 #
 # It scans `latest`, after every Images run on main and once a day, so a CVE
 # published after an image was built still shows up. It also runs on a PR that
@@ -46,8 +48,8 @@ env:
   GRYPE_VERSION: "0.122.1"
   GRYPE_SHA256: f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538
   # "true" fails a job on any High/Critical finding that has a fix and is not
-  # ignored in .grype.yaml.
-  GATE: "false"
+  # ignored in .grype.yaml. Set "false" only to go back to report-only.
+  GATE: "true"
 
 jobs:
   scan:
