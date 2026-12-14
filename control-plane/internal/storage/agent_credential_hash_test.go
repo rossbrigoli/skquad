@@ -92,7 +92,7 @@ func TestPostgresAgentCredentialHashLookupUsesPartialIndex(t *testing.T) {
 	for _, stmt := range []string{
 		"SET LOCAL enable_seqscan = off",
 		"SET LOCAL plan_cache_mode = force_generic_plan",
-		"PREPARE s394_lookup(text) AS " + agentCredentialHashExistsSQL,
+		"PREPARE s394_lookup(text) AS " + identityHashLookupSQL,
 	} {
 		if _, err := tx.Exec(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
