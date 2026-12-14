@@ -60,6 +60,14 @@ func fetchProviderModels(ctx context.Context, client *http.Client, baseURL, apiK
 	if trimmed == "" {
 		return nil, errors.New("provider has no base_url configured")
 	}
+	// Anthropic's model list lives at /v1/models. skquad stores Anthropic
+	// bases WITHOUT the /v1 (the LiteLLM gateway appends it itself — a
+	// stored /v1 doubles to /v1/v1 on the chat path, Jean Claude incident
+	// 2026-12-14), so the probe must add it back. Bases that already end
+	// in /v1 are tolerated as-is (legacy registrations).
+	if strings.EqualFold(strings.TrimSpace(kind), "anthropic") && !strings.HasSuffix(trimmed, "/v1") {
+		trimmed += "/v1"
+	}
 	endpoint, err := url.Parse(trimmed + "/models")
 	if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" {
 		return nil, errors.New("provider base_url must be an absolute http/https URL")

@@ -526,3 +526,24 @@ func TestReconcileGatewayModelsRequiresPlatformAdmin(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 }
+
+// Jean Claude incident (2026-12-14): an Anthropic provider registered
+// with an OpenAI-style base URL ending in /v1 made LiteLLM request
+// /v1/v1/messages — every chat failed with not_found_error.
+func TestNormalizeProviderAPIBase(t *testing.T) {
+	cases := []struct{ prefix, in, want string }{
+		{"anthropic", "https://api.anthropic.com/v1", "https://api.anthropic.com"},
+		{"anthropic", "https://api.anthropic.com/v1/", "https://api.anthropic.com"},
+		{"anthropic", "https://api.anthropic.com", "https://api.anthropic.com"},
+		{"anthropic", "https://gateway.example.com/proxy/v1", "https://gateway.example.com/proxy"},
+		{"anthropic", "", ""},
+		// OpenAI-compatible servers legitimately live under /v1.
+		{"openai", "https://api.openai.com/v1", "https://api.openai.com/v1"},
+		{"openai", "http://192.168.68.137:8125/v1", "http://192.168.68.137:8125/v1"},
+	}
+	for _, c := range cases {
+		if got := normalizeProviderAPIBase(c.prefix, c.in); got != c.want {
+			t.Errorf("normalizeProviderAPIBase(%q, %q) = %q, want %q", c.prefix, c.in, got, c.want)
+		}
+	}
+}
