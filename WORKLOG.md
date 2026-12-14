@@ -3682,3 +3682,9 @@ D
 - **Commands:** `go build ./...`, `go vet ./...`, `go test ./internal/httpapi ./internal/storage -count=1` pass; `pytest tests/test_runtime.py` 138 pass; full runtime suite green except test_tool_events shutdown-drain (needs fastapi, absent in this local env — pre-existing, CI has it).
 - **Result:** segment data lands for new runtimes; old runtimes keep recording exactly as before (segments_reported=false), so warm rows can be filtered once data accumulates. No SLO redefinition.
 - **Next:** PR, CI, Sherlock review/merge; deploy with the next control-plane train (no operator/runtime image coupling — runtime ships with agent images).
+## 2026-12-15 06:20 ACDT — S-441 image scan gate on
+- **Objective:** turn on the failing gate once every image had no fixable High/Critical finding.
+- **Files changed:** `.github/workflows/image-scan.yml` (`GATE: "true"`, header comment), `docs/ci-cd.md` (gate wording).
+- **Commands:** read the scan after #559's images (run 49374074525). Fixable Critical/High: 0 in all 13 images. agent-full shows 44 ignored matches, from npm's bundled packages per `.grype.yaml`. Before S-441's fixes the totals were browser-service 195, llm-gateway 53, web 35, agent-full 35, embedder 26, embedder-cuda 26, terminal-service 23, operator 22. This PR's own scan run applies the gate to the published images.
+- **Result:** a newly fixable High/Critical finding in any published image now turns the Image scan run red. It does not block publishing or deploys.
+- **Next:** Ross to move S-441 to done after review.
