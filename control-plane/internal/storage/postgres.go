@@ -1972,7 +1972,12 @@ func (p *PostgresStore) RevokeAgentPermission(ctx context.Context, agentID strin
 }
 
 func (p *PostgresStore) ListAgentPermissions(ctx context.Context, agentID string) ([]*domain.AgentPermission, error) {
-	rows, err := p.pool.Query(ctx, `
+	return listAgentPermissionsQ(ctx, p.pool, agentID)
+}
+
+// listAgentPermissionsQ is ListAgentPermissions on a pool or a transaction.
+func listAgentPermissionsQ(ctx context.Context, q pgQuerier, agentID string) ([]*domain.AgentPermission, error) {
+	rows, err := q.Query(ctx, `
 		SELECT `+agentPermissionColumns+`
 		FROM agent_permissions
 		WHERE agent_id = $1
@@ -2020,6 +2025,10 @@ func (p *PostgresStore) ListPermissionsByResource(ctx context.Context, typ domai
 }
 
 func (p *PostgresStore) SetAgentPermissions(ctx context.Context, agentID string, perms []domain.AgentPermission) error {
+	return p.SetAgentPermissionsIfMatch(ctx, agentID, perms, nil)
+}
+
+func (p *PostgresStore) SetAgentPermissionsIfMatch(ctx context.Context, agentID string, perms []domain.AgentPermission, ifMatch func(etag string) bool) error {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return mapPgErr(err)
@@ -2035,6 +2044,17 @@ func (p *PostgresStore) SetAgentPermissions(ctx context.Context, agentID string,
 	if err != nil {
 		return mapPgErr(err)
 	}
+	// S-385: the version check runs under the agent row lock, so no other
+	// grant writer can land between it and the replace.
+	if ifMatch != nil {
+		stored, err := listAgentPermissionsQ(ctx, tx, agentID)
+		if err != nil {
+			return err
+		}
+		if !ifMatch(domain.AgentPermissionsETag(stored)) {
+			return ErrPreconditionFailed
+		}
+	}
 	oldWebConstraints, oldWebPresent, err := storedSystemWebTx(ctx, tx, agentID)
 	if err != nil {
 		return err
@@ -2048,6 +2068,9 @@ func (p *PostgresStore) SetAgentPermissions(ctx context.Context, agentID string,
 	// Grant changes (especially project_workspace) must re-sync the Agent CR so
 	// workspaceSecrets reflect the live grant set (ADR-0009).
 	if err := p.enqueueAgentOutboxTx(ctx, tx, domain.KubernetesOpUpsertAgent, agent); err != nil {
+		return err
+	}
+	if err := p.writePendingAuditsTx(ctx, tx, agentID); err != nil {
 		return err
 	}
 	return mapPgErr(tx.Commit(ctx))

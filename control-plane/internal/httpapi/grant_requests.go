@@ -175,16 +175,10 @@ func grantSnapshotFor(resource *domain.RegistryResource, scope json.RawMessage) 
 func (s *Server) createGrantRequest(ctx context.Context, caller *domain.User, resourceID, agentID string, scope json.RawMessage, expiry *time.Time) (*domain.GrantRequest, bool, error) {
 	resource, err := s.store.GetResourceByID(ctx, resourceID)
 	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil, false, errGrantRequestNotFound
-		}
-		return nil, false, err
+		return nil, false, grantLookupErr(err)
 	}
 	if _, err := s.store.GetAgent(ctx, agentID); err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil, false, errGrantRequestNotFound
-		}
-		return nil, false, err
+		return nil, false, grantLookupErr(err)
 	}
 	if resource.ID == storage.SystemWebResourceID {
 		return nil, false, errGrantSystemWeb
@@ -359,19 +353,23 @@ func (s *Server) denyGrant(ctx context.Context, caller *domain.User, requestID, 
 func (s *Server) loadGrantRequestAndResource(ctx context.Context, requestID string) (*domain.GrantRequest, *domain.RegistryResource, error) {
 	req, err := s.store.GetGrantRequest(ctx, requestID)
 	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil, nil, errGrantRequestNotFound
-		}
-		return nil, nil, err
+		return nil, nil, grantLookupErr(err)
 	}
 	resource, err := s.store.GetResourceByID(ctx, req.ResourceID)
 	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil, nil, errGrantRequestNotFound
-		}
-		return nil, nil, err
+		return nil, nil, grantLookupErr(err)
 	}
 	return req, resource, nil
+}
+
+// grantLookupErr maps a store lookup error for the grant-request flow: a
+// missing row (request, resource or agent) becomes errGrantRequestNotFound
+// (404); any other error passes through unchanged.
+func grantLookupErr(err error) error {
+	if errors.Is(err, storage.ErrNotFound) {
+		return errGrantRequestNotFound
+	}
+	return err
 }
 
 // materializeGrant writes the effective grant row (agent_permissions)

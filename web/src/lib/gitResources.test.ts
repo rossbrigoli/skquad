@@ -8,13 +8,18 @@ import { describe, expect, it } from "vitest";
 import {
   buildGitGrantConstraints,
   buildGitResourcePayload,
+  confirmCoversAgentBranches,
   emptyGitForm,
   GIT_AUTH_FIELDS,
+  GIT_CONFIRM_PRESET,
   gitCeilingPreview,
   gitCeilingSummary,
   gitGrantConstraintsLabel,
   gitReposAllowText,
+  refGlobMatch,
   validateGitForm,
+  validatePushRefsConfirm,
+  withConfirmPreset,
   type GitResourceForm,
 } from "./gitResources";
 
@@ -152,7 +157,13 @@ describe("buildGitResourcePayload on edit", () => {
 
   it("keeps stored ceiling keys the form does not edit, including unknown ones", () => {
     const payload = buildGitResourcePayload(
-      filledForm({ reposAllow: "acme/*, ross/app", allowPush: true, ratePerMin: "30", secrets: {} }),
+      filledForm({
+        reposAllow: "acme/*, ross/app",
+        allowPush: true,
+        pushRefsConfirm: "refs/heads/main",
+        ratePerMin: "30",
+        secrets: {},
+      }),
       false,
       stored,
     );
@@ -184,10 +195,11 @@ describe("buildGitResourcePayload on edit", () => {
   });
 
   it("removes rate_per_min when the form clears it", () => {
-    const ceiling = buildGitResourcePayload(filledForm({ ratePerMin: "" }), false, stored).policy_ceiling as Record<
-      string,
-      unknown
-    >;
+    const ceiling = buildGitResourcePayload(
+      filledForm({ ratePerMin: "", pushRefsConfirm: "refs/heads/main" }),
+      false,
+      stored,
+    ).policy_ceiling as Record<string, unknown>;
     expect(ceiling).not.toHaveProperty("rate_per_min");
     expect(ceiling.push_refs_confirm).toEqual(["refs/heads/main"]);
   });
@@ -263,7 +275,8 @@ describe("gitCeilingPreview", () => {
     const existing = {
       policy_ceiling: { repos_allow: ["acme/*"], push_refs_allow: ["refs/heads/agent/**"], push_refs_confirm: ["refs/heads/main"] },
     };
-    expect(gitCeilingPreview(filledForm(), existing)).toBe(
+    // The form owns push_refs_confirm (prefilled from the stored list).
+    expect(gitCeilingPreview(filledForm({ pushRefsConfirm: "refs/heads/main" }), existing)).toBe(
       "repos: acme/*, ross/app · push: read-only · push refs: refs/heads/agent/** · approval for: refs/heads/main · no rate limit",
     );
   });
@@ -334,5 +347,89 @@ describe("buildGitGrantConstraints", () => {
       allow_push: true,
       push_refs_allow: ["refs/heads/agent/**"],
     });
+  });
+});
+
+// ADR-0025 PR 3 (S-420): the form edits push_refs_confirm.
+describe("push_refs_confirm in the form", () => {
+  const stored = { policy_ceiling: { repos_allow: ["acme/*"], push_refs_confirm: ["refs/heads/main", "refs/a,b"] } };
+
+  it("sends the field's patterns on create, and none when it is empty", () => {
+    const ceiling = (form: Partial<GitResourceForm>) =>
+      buildGitResourcePayload(filledForm(form), true).policy_ceiling as Record<string, unknown>;
+    expect(ceiling({ pushRefsConfirm: "refs/heads/main\nrefs/tags/**" }).push_refs_confirm).toEqual([
+      "refs/heads/main",
+      "refs/tags/**",
+    ]);
+    expect(ceiling({ pushRefsConfirm: "  " })).not.toHaveProperty("push_refs_confirm");
+  });
+
+  it("keeps the stored list as is when the field is untouched, and removes it when cleared", () => {
+    const untouched = buildGitResourcePayload(
+      filledForm({ pushRefsConfirm: gitReposAllowText(stored.policy_ceiling.push_refs_confirm) }),
+      false,
+      stored,
+    ).policy_ceiling as Record<string, unknown>;
+    expect(untouched.push_refs_confirm).toEqual(["refs/heads/main", "refs/a,b"]);
+
+    const cleared = buildGitResourcePayload(filledForm({ pushRefsConfirm: "" }), false, stored)
+      .policy_ceiling as Record<string, unknown>;
+    expect(cleared).not.toHaveProperty("push_refs_confirm");
+
+    const edited = buildGitResourcePayload(filledForm({ pushRefsConfirm: "refs/heads/release/**" }), false, stored)
+      .policy_ceiling as Record<string, unknown>;
+    expect(edited.push_refs_confirm).toEqual(["refs/heads/release/**"]);
+  });
+
+  it("validates the patterns before a save", () => {
+    expect(validatePushRefsConfirm("")).toBeNull();
+    expect(validatePushRefsConfirm("refs/heads/main, refs/tags/**")).toBeNull();
+    expect(validatePushRefsConfirm("main")).toBe(
+      'Approval pattern "main" must be a full ref, for example refs/heads/main',
+    );
+    expect(validatePushRefsConfirm("/main")).toContain("refs/heads/main");
+    expect(validatePushRefsConfirm(Array.from({ length: 33 }, (_, i) => `refs/heads/b${i}`).join(","))).toBe(
+      "At most 32 approval patterns are allowed",
+    );
+    expect(validatePushRefsConfirm(`refs/heads/${"x".repeat(250)}`)).toContain("longer than 256 bytes");
+    expect(validateGitForm(filledForm({ pushRefsConfirm: "main" }))).toContain("must be a full ref");
+    expect(validateGitForm(filledForm({ pushRefsConfirm: "refs/heads/main" }))).toBeNull();
+  });
+
+  it("adds the preset patterns it does not hold yet", () => {
+    expect(withConfirmPreset("")).toBe(GIT_CONFIRM_PRESET.join(", "));
+    expect(withConfirmPreset("refs/heads/dev, refs/heads/main")).toBe(
+      "refs/heads/dev, refs/heads/main, refs/heads/master, refs/heads/release/**, refs/tags/**",
+    );
+    expect(withConfirmPreset(GIT_CONFIRM_PRESET.join("\n"))).toBe(GIT_CONFIRM_PRESET.join(", "));
+  });
+
+  it("matches refs like the gateway's glob", () => {
+    expect(refGlobMatch("refs/heads/main", "refs/heads/main")).toBe(true);
+    expect(refGlobMatch(" refs/heads/main ", "refs/heads/main")).toBe(true);
+    expect(refGlobMatch("refs/heads/main", "refs/heads/mainline")).toBe(false);
+    expect(refGlobMatch("refs/tags/**", "refs/tags/v1/rc")).toBe(true);
+    expect(refGlobMatch("refs/tags/**", "refs/tags/")).toBe(false);
+    expect(refGlobMatch("refs/heads/release/*", "refs/heads/release/1.2")).toBe(true);
+    expect(refGlobMatch("refs/heads/release/*", "refs/heads/release/1/2")).toBe(false);
+    expect(refGlobMatch("refs/heads/rel-*-x", "refs/heads/rel-1-x")).toBe(true);
+    expect(refGlobMatch("refs/heads/rel-*-x", "refs/heads/rel-1-y")).toBe(false);
+    expect(refGlobMatch("refs/heads/a*a", "refs/heads/a")).toBe(false);
+    expect(refGlobMatch("refs/heads/*/main", "refs/heads/x/dev")).toBe(false);
+  });
+
+  it("warns when a pattern covers the agents' task branches", () => {
+    expect(confirmCoversAgentBranches("")).toBe(false);
+    expect(confirmCoversAgentBranches(GIT_CONFIRM_PRESET.join(","))).toBe(false);
+    expect(confirmCoversAgentBranches("refs/heads/**")).toBe(true);
+    expect(confirmCoversAgentBranches("refs/heads/main, refs/heads/skquad/**")).toBe(true);
+    expect(confirmCoversAgentBranches("refs/heads/skquad/*/*")).toBe(true);
+    expect(confirmCoversAgentBranches("refs/heads/skquad/*")).toBe(false);
+  });
+
+  it("shows the field's patterns in the preview", () => {
+    expect(gitCeilingPreview(filledForm({ pushRefsConfirm: "refs/heads/main" }))).toContain(
+      "approval for: refs/heads/main",
+    );
   });
 });

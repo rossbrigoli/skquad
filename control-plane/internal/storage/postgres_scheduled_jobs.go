@@ -197,8 +197,11 @@ func (p *PostgresStore) FailScheduledJobRun(ctx context.Context, id string, fire
 	// the cap.
 	var disableExpr, reasonExpr string
 	if maxFailures > 0 {
-		disableExpr = `AND fail_count + 1 < $4`
-		reasonExpr = `CASE WHEN fail_count + 1 >= $4 THEN $5 ELSE disabled_reason END`
+		// S-445: maxFailures and reason are the 3rd and 4th arguments.
+		// The query used $4/$5 and never $3, so Postgres refused every
+		// call (42P18) and no failed fire was ever recorded.
+		disableExpr = `AND fail_count + 1 < $3`
+		reasonExpr = `CASE WHEN fail_count + 1 >= $3 THEN $4 ELSE disabled_reason END`
 	} else {
 		disableExpr = ``
 		reasonExpr = `disabled_reason`

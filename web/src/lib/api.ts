@@ -493,6 +493,35 @@ export async function apiGet<T>(path: string, token: string): Promise<T> {
   return apiRequest<T>(path, token, { method: "GET" });
 }
 
+// S-385: GET that also returns the response's ETag (the version a
+// compare-and-set PUT sends back as If-Match), or null when the server
+// sent none (older servers).
+export async function apiGetWithETag<T>(path: string, token: string): Promise<{ data: T; etag: string | null }> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (token.trim() !== "") {
+    headers.Authorization = `Bearer ${token.trim()}`;
+  }
+  const response = await fetch(`${apiBaseUrl()}${path}`, {
+    method: "GET",
+    headers,
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    let message = response.statusText;
+    let body: unknown = undefined;
+    try {
+      body = await response.json();
+      message = extractErrorMessage(body as { error?: { message?: unknown }; message?: unknown } | null) || message;
+    } catch {
+      // Keep the HTTP status text when the body is not JSON.
+    }
+    throw new ApiError(response.status, message, body);
+  }
+  const etag = response.headers.get("ETag");
+  return { data: (await response.json()) as T, etag: etag && etag.trim() !== "" ? etag : null };
+}
+
 // S-239: GET for paged listings — returns the parsed body plus the
 // server's X-Total-Count header (total items matching the filter,
 // independent of the current page). total is 0 when the header is

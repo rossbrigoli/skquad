@@ -127,3 +127,43 @@ func TestPostgresClaimDueScheduledJobsConcurrentNoDoubleFire(t *testing.T) {
 	}
 	require.Equal(t, 1, claimedOnce, "contended job must be claimed by exactly one worker")
 }
+
+// S-445 regression: FailScheduledJobRun on Postgres. The query used
+// $4/$5 for maxFailures/reason (passed as the 3rd and 4th arguments)
+// and never $3, so Postgres refused it with 42P18 and failed fires
+// were never counted, nor the job auto-disabled.
+func TestPostgresFailScheduledJobRunCountsAndDisables(t *testing.T) {
+	store := postgresTestStore(t)
+	ctx := context.Background()
+	f := newPGFixture(t, store)
+
+	job := pgDueJob(t, store, f.agent.ID, f.squad.ID, f.user.ID, "flaky", time.Now().UTC().Add(time.Hour))
+	firedAt := time.Now().UTC().Truncate(time.Microsecond)
+
+	require.NoError(t, store.FailScheduledJobRun(ctx, job.ID, firedAt, 3, "auto-disabled after 3 consecutive failures: boom"))
+	got, err := store.GetScheduledJob(ctx, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1, got.FailCount)
+	require.Equal(t, "failed", got.LastRunStatus)
+	require.True(t, got.LastRunAt.Equal(firedAt))
+	require.True(t, got.Enabled, "below the cap the job stays enabled")
+	require.Empty(t, got.DisabledReason)
+
+	require.NoError(t, store.FailScheduledJobRun(ctx, job.ID, firedAt, 3, "auto-disabled after 3 consecutive failures: boom"))
+	require.NoError(t, store.FailScheduledJobRun(ctx, job.ID, firedAt, 3, "auto-disabled after 3 consecutive failures: boom"))
+	got, err = store.GetScheduledJob(ctx, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, 3, got.FailCount)
+	require.False(t, got.Enabled, "at the cap the job is disabled")
+	require.Equal(t, "auto-disabled after 3 consecutive failures: boom", got.DisabledReason)
+
+	// maxFailures <= 0 counts without ever disabling.
+	other := pgDueJob(t, store, f.agent.ID, f.squad.ID, f.user.ID, "uncapped", time.Now().UTC().Add(time.Hour))
+	require.NoError(t, store.FailScheduledJobRun(ctx, other.ID, firedAt, 0, "unused"))
+	got, err = store.GetScheduledJob(ctx, other.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1, got.FailCount)
+	require.True(t, got.Enabled)
+
+	require.ErrorIs(t, store.FailScheduledJobRun(ctx, "00000000-0000-0000-0000-000000000000", firedAt, 3, "x"), ErrNotFound)
+}

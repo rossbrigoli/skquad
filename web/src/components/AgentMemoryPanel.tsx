@@ -1,33 +1,42 @@
 "use client";
 
-// S-355: agent "Memory" tab. Two sections:
+// S-355: agent "Memory" tab. S-444 reworks it on the UI v3 design system:
 //
-//   Import  — owner-only bulk write (S-309 endpoint). Paste text or
-//             upload a .txt/.md/.json file; entries split on blank
-//             lines (or JSON items). The batch id is derived from the
-//             file/label so retrying a failed import is idempotent.
-//   Entries — read-only list from GET /agents/{id}/memory (owner or
-//             platform admin, S-355). Rows are labelled truthfully by
-//             provenance: chat reset archives, task completions, and
-//             owner imports, with trust/review badges.
+//   Summary — what the agent remembers, by where it came from (tasks,
+//             chats, added by the owner) and how much waits for review.
+//   Toolbar — search (content and tags), a source filter, a review
+//             filter, and "Add memories", which opens the import dialog.
+//   List    — one card per memory: where it came from, its review state,
+//             when, its tags, a link to the task it came from, and long
+//             text folded behind "Show more". "Show more" at the end
+//             reads further back (the API caps a read at 200).
 //
-// The list shows every stored row — including pending_review and
-// rejected entries the agent's own semantic recall never returns —
-// because the owner is the curator and needs to see what curation is
-// pending.
+// The import (S-309 endpoint, owner only) is unchanged: paste entries
+// separated by blank lines, or load a .txt/.md/.json file. The batch id
+// comes from the file name, so retrying a failed import is idempotent.
+//
+// The list shows every stored row, including pending_review and rejected
+// entries the agent's own recall never returns, because the owner is the
+// curator and needs to see what is waiting.
 
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { apiPost, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { orText, plural } from "../lib/format";
+import { formatRelativeTime, orText, plural } from "../lib/format";
 import { useApi } from "../lib/useApi";
 import {
   buildMemoryListPath,
+  countMemories,
   entryTags,
+  filterMemories,
   makeBatchId,
-  memoryIsEmpty,
+  MEMORY_LIST_CAP,
+  MEMORY_PAGE,
+  MEMORY_SOURCE_LABELS,
+  memorySource,
   parseMemoryFile,
-  provenanceLabel,
+  reviewLabel,
   splitMemoryText,
   summarizeImportResult,
   validateImportBatch,
@@ -35,30 +44,110 @@ import {
   type MemoryImportItem,
   type MemoryImportResult,
   type MemoryListResponse,
+  type MemorySourceFilter,
+  type MemoryStatusFilter,
 } from "../lib/agentMemory";
+import { EmptyState } from "./EmptyState";
+import { Modal } from "./Modal";
+import { Select } from "./Select";
+import { IconSearch } from "./icons";
 
-function formatTime(value?: string): string {
-  if (!value) return "—";
+// A memory longer than this folds behind "Show more".
+const FOLD_CHARS = 360;
+
+const SOURCE_FILTERS: { id: MemorySourceFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "task", label: "Tasks" },
+  { id: "chat", label: "Chats" },
+  { id: "import", label: "Added by you" },
+];
+
+const STATUS_OPTIONS: { value: MemoryStatusFilter; label: string }[] = [
+  { value: "all", label: "Any review state" },
+  { value: "approved", label: "Approved" },
+  { value: "pending_review", label: "Pending review" },
+  { value: "rejected", label: "Rejected" },
+];
+
+function absoluteTime(value?: string): string {
+  if (!value) return "";
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
 }
 
-function MemoryEntryRow({ entry }: { readonly entry: AgentMemoryEntry }) {
-  const tags = entryTags(entry);
+function reviewChipClass(status: string): string {
+  if (status === "pending_review") return "chip chip-in-review";
+  if (status === "rejected") return "chip chip-error";
+  return "chip chip-done";
+}
+
+function MemoryCard({ entry }: { readonly entry: AgentMemoryEntry }) {
+  const [open, setOpen] = useState(false);
+  // "migrated" is the tag every import gets; it says nothing to the owner.
+  const tags = entryTags(entry).filter((tag) => tag !== "migrated");
+  const source = memorySource(entry);
+  const long = entry.content.length > FOLD_CHARS;
+  const shown = long && !open ? `${entry.content.slice(0, FOLD_CHARS).trimEnd()}…` : entry.content;
   return (
-    <div className="memory-entry" data-testid="memory-entry">
-      <div className="memory-entry-meta">
-        <span className="metric-chip">{provenanceLabel(entry)}</span>
-        <span className="metric-chip-sub">trust: {entry.trust_level}</span>
-        <span className="metric-chip-sub">review: {entry.review_status}</span>
+    <article
+      className={`memory-card memory-${source}${entry.review_status === "rejected" ? " is-rejected" : ""}`}
+      data-testid="memory-entry"
+    >
+      <header className="memory-card-head">
+        <span className="memory-source">{MEMORY_SOURCE_LABELS[source]}</span>
+        <span className={reviewChipClass(entry.review_status)}>{reviewLabel(entry.review_status)}</span>
+        <time className="memory-time" dateTime={entry.created_at} title={absoluteTime(entry.created_at)}>
+          {formatRelativeTime(entry.created_at)}
+        </time>
+      </header>
+      <p className="memory-content">{shown}</p>
+      {long ? (
+        <button type="button" className="memory-more" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+          {open ? "Show less" : "Show more"}
+        </button>
+      ) : null}
+      <footer className="memory-card-foot">
         {tags.map((tag) => (
-          <span key={tag} className="inbox-flag">
-            {tag}
+          <span key={tag} className="memory-tag">
+            #{tag}
           </span>
         ))}
-        <span className="memory-entry-time">{formatTime(entry.created_at)}</span>
+        {entry.source_task_id && entry.squad_id ? (
+          <Link className="memory-task-link" href={`/squads/${entry.squad_id}/tasks/${entry.source_task_id}`}>
+            Open the task
+          </Link>
+        ) : null}
+        <span className="memory-trust" title="How far the agent trusts this memory">
+          trust: {entry.trust_level.replaceAll("_", " ")}
+        </span>
+      </footer>
+    </article>
+  );
+}
+
+function MemorySummary({ entries, capped }: { readonly entries: readonly AgentMemoryEntry[]; readonly capped: boolean }) {
+  const counts = countMemories(entries);
+  const items: [string, number][] = [
+    ["From tasks", counts.task],
+    ["From chats", counts.chat],
+    ["Added by you", counts.import],
+    ["Pending review", counts.pending],
+  ];
+  return (
+    <div className="memory-summary" aria-label="Memory summary">
+      <div className="memory-stat memory-stat-main">
+        <span className="memory-stat-value">
+          {counts.all}
+          {capped ? "+" : ""}
+        </span>
+        <span className="memory-stat-label">{counts.all === 1 ? "memory" : "memories"}</span>
       </div>
-      <div className="memory-entry-content">{entry.content}</div>
+      {items.map(([label, value]) => (
+        <div key={label} className={`memory-stat${label === "Pending review" && value > 0 ? " is-pending" : ""}`}>
+          <span className="memory-stat-value">{value}</span>
+          <span className="memory-stat-label">{label}</span>
+        </div>
+      ))}
     </div>
   );
 }
@@ -68,34 +157,35 @@ function ImportMessage({ message, isError }: { readonly message: string; readonl
   if (!message) return null;
   if (isError) {
     return (
-      <p className="memory-message error" role="alert">
+      <p className="notice error" role="alert">
         {message}
       </p>
     );
   }
-  return (
-    <p className="memory-message">
-      <output>{message}</output>
-    </p>
-  );
+  return <output className="notice success memory-import-done">{message}</output>;
 }
 
-export function AgentMemoryPanel({ agentId }: { readonly agentId: string }) {
-  const { token, mode } = useAuth();
-  const list = useApi<MemoryListResponse>(buildMemoryListPath(agentId));
-  const authedToken = mode === "oidc" ? "" : token;
-
+function ImportDialog({
+  agentId,
+  token,
+  onClose,
+  onImported,
+}: {
+  readonly agentId: string;
+  readonly token: string;
+  readonly onClose: () => void;
+  readonly onImported: (summary: string) => void;
+}) {
   const [draft, setDraft] = useState("");
   const [items, setItems] = useState<MemoryImportItem[]>([]);
   const [sourceName, setSourceName] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [isError, setIsError] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
 
-  const effectiveItems: MemoryImportItem[] = items.length > 0
-    ? items
-    : splitMemoryText(draft).map((content) => ({ content, tags: ["migrated"] }));
-
+  const effectiveItems: MemoryImportItem[] =
+    items.length > 0 ? items : splitMemoryText(draft).map((content) => ({ content, tags: ["migrated"] }));
   const validationError = validateImportBatch(effectiveItems);
   const batchId = makeBatchId(orText(sourceName, "manual"));
 
@@ -129,88 +219,215 @@ export function AgentMemoryPanel({ agentId }: { readonly agentId: string }) {
     setIsError(false);
     setMessage("");
     try {
-      const result = await apiPost<MemoryImportResult>(`/agents/${agentId}/memory/import`, authedToken, {
+      const result = await apiPost<MemoryImportResult>(`/agents/${agentId}/memory/import`, token, {
         batch_id: batchId,
         items: effectiveItems.map((item) => ({ content: item.content.trim(), tags: item.tags })),
       });
-      setMessage(summarizeImportResult(result));
-      setDraft("");
-      setItems([]);
-      setSourceName("");
-      list.refresh();
+      onImported(summarizeImportResult(result));
     } catch (err) {
       setIsError(true);
       setMessage(err instanceof ApiError ? `Import failed: ${err.message}` : "Import failed.");
-    } finally {
       setBusy(false);
     }
   }
 
-  return (
-    <section className="memory-panel" style={{ marginTop: "var(--space-4, 16px)" }}>
-      <section className="memory-section" aria-label="Import memory">
-        <h3>Import memory</h3>
-        <p className="field-hint">
-          Paste entries (blank line between entries) or upload a .txt/.md/.json file. Each entry is
-          stored as trusted, approved long-term memory — max 100 entries per batch, 4000 characters
-          each. Batch id: <span className="mono">{batchId}</span> (re-sending identical content is safe).
-        </p>
-        <div className="memory-import-controls">
-          <textarea
-            aria-label="Memory entries to import"
-            rows={6}
-            value={draft}
-            placeholder={"The user prefers UTC timestamps\n\nProject deploys via ArgoCD, never kubectl apply"}
-            onChange={(e) => {
-              setDraft(e.target.value);
-              setItems([]);
-              setSourceName("");
-            }}
-          />
-          <label className="btn btn-sm memory-import-file">
-            {"Upload file"}
-            <input
-              type="file"
-              accept=".txt,.md,.json,text/plain,application/json"
-              style={{ display: "none" }}
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = "";
-                if (file) void onFile(file);
-              }}
-            />
-          </label>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={busy || validationError !== ""}
-            onClick={() => void importBatch()}
-          >
-            {busy ? "Importing…" : `Import ${plural(effectiveItems.length, "item")}`}
-          </button>
-        </div>
-        {validationError !== "" && items.length === 0 && draft.trim() !== "" ? (
-          <p className="field-hint memory-import-hint">{validationError}</p>
-        ) : null}
-        <ImportMessage message={message} isError={isError} />
-      </section>
+  const footer = (
+    <>
+      <button type="button" className="btn" onClick={onClose} disabled={busy}>
+        Cancel
+      </button>
+      <button
+        type="button"
+        className="btn btn-primary"
+        disabled={busy || validationError !== ""}
+        onClick={() => void importBatch()}
+      >
+        {busy ? "Adding…" : `Add ${effectiveItems.length} ${effectiveItems.length === 1 ? "memory" : "memories"}`}
+      </button>
+    </>
+  );
 
-      <section className="memory-section" aria-label="Stored memory">
-        <div className="section-head">
-          <h3>Stored memory</h3>
-          <button type="button" className="btn btn-sm" onClick={() => list.refresh()}>
-            Refresh
-          </button>
+  return (
+    <Modal title="Add memories" onClose={onClose} footer={footer}>
+      <p className="field-hint">
+        Write one memory per paragraph: a blank line starts the next one. They are stored as trusted and approved, so
+        the agent can recall them straight away. Up to 100 at a time, 4,000 characters each.
+      </p>
+      <label className="field">
+        <span>Memories</span>
+        <textarea
+          aria-label="Memory entries to import"
+          rows={9}
+          value={draft}
+          placeholder={"The user prefers UTC timestamps.\n\nThe project deploys through ArgoCD, never kubectl apply."}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            setItems([]);
+            setSourceName("");
+            setMessage("");
+          }}
+        />
+      </label>
+      <div className="memory-import-file">
+        <button type="button" className="btn btn-sm" onClick={() => fileRef.current?.click()}>
+          Load a file
+        </button>
+        <span className="field-hint">.txt, .md, or .json (a list of strings, or {"{\"items\": [...]}"})</span>
+        <input
+          ref={fileRef}
+          type="file"
+          aria-label="Memory file"
+          accept=".txt,.md,.json,text/plain,application/json"
+          style={{ display: "none" }}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) void onFile(file);
+          }}
+        />
+      </div>
+      {validationError !== "" && items.length === 0 && draft.trim() !== "" ? (
+        <p className="field-hint memory-import-hint">{validationError}</p>
+      ) : null}
+      <ImportMessage message={message} isError={isError} />
+    </Modal>
+  );
+}
+
+export function AgentMemoryPanel({ agentId }: { readonly agentId: string }) {
+  const { token, mode } = useAuth();
+  const [limit, setLimit] = useState(MEMORY_PAGE);
+  const list = useApi<MemoryListResponse>(buildMemoryListPath(agentId, limit));
+  const authedToken = mode === "oidc" ? "" : token;
+
+  const [query, setQuery] = useState("");
+  const [source, setSource] = useState<MemorySourceFilter>("all");
+  const [status, setStatus] = useState<MemoryStatusFilter>("all");
+  const [adding, setAdding] = useState(false);
+  const [note, setNote] = useState("");
+
+  const entries = useMemo(() => list.data?.memories ?? [], [list.data]);
+  const counts = countMemories(entries);
+  const shown = useMemo(() => filterMemories(entries, { query, source, status }), [entries, query, source, status]);
+  // A full page means there may be older memories to read.
+  const more = entries.length >= limit && limit < MEMORY_LIST_CAP;
+  const filtered = query.trim() !== "" || source !== "all" || status !== "all";
+
+  const addButton = (
+    <button type="button" className="btn btn-primary" onClick={() => setAdding(true)}>
+      Add memories
+    </button>
+  );
+
+  let body;
+  if (list.error) {
+    body = <div className="notice error">Memory unavailable: {list.error}</div>;
+  } else if (list.loading && list.data === null) {
+    body = <p className="field-hint">Loading memory…</p>;
+  } else if (entries.length === 0) {
+    body = (
+      <div className="memory-empty">
+        <EmptyState
+          title="Nothing remembered yet"
+          hint="The agent saves what it learns when it finishes a task, and keeps a summary when a chat is reset. You can also give it facts to remember now."
+        />
+        {addButton}
+      </div>
+    );
+  } else {
+    body = (
+      <>
+        <MemorySummary entries={entries} capped={more} />
+        <div className="directory-toolbar memory-toolbar">
+          <label className="directory-search">
+            <span className="sr-only">Search memories</span>
+            <IconSearch />
+            <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search memories and tags" />
+          </label>
+          <fieldset className="segmented" aria-label="Where it came from">
+            {SOURCE_FILTERS.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                className={source === s.id ? "segmented-btn active" : "segmented-btn"}
+                aria-pressed={source === s.id}
+                onClick={() => setSource(s.id)}
+              >
+                {s.label} <span className="mono">{counts[s.id]}</span>
+              </button>
+            ))}
+          </fieldset>
+          <Select
+            aria-label="Review state"
+            value={status}
+            onChange={(v) => setStatus(v as MemoryStatusFilter)}
+            options={STATUS_OPTIONS}
+          />
+          <span className="memory-toolbar-end">
+            <button type="button" className="btn btn-ghost" onClick={() => list.refresh()}>
+              Refresh
+            </button>
+            {addButton}
+          </span>
         </div>
-        {list.loading && list.data === null ? <p className="field-hint">Loading memory…</p> : null}
-        {list.error ? <p className="field-hint">Memory unavailable: {list.error}</p> : null}
-        {!list.loading && !list.error && memoryIsEmpty(list) ? (
-          <p className="field-hint">No memories stored yet — import some above, or they will accumulate as the agent works.</p>
+        {shown.length === 0 ? (
+          <div className="memory-no-match">
+            <p>No memory matches {filtered ? "these filters" : "yet"}.</p>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                setQuery("");
+                setSource("all");
+                setStatus("all");
+              }}
+            >
+              Clear filters
+            </button>
+          </div>
+        ) : (
+          <div className="memory-list">
+            {shown.map((entry) => (
+              <MemoryCard key={entry.id} entry={entry} />
+            ))}
+          </div>
+        )}
+        {more ? (
+          <div className="memory-more-row">
+            <button
+              type="button"
+              className="btn"
+              disabled={list.loading}
+              onClick={() => setLimit((l) => Math.min(l + MEMORY_PAGE, MEMORY_LIST_CAP))}
+            >
+              {list.loading ? "Loading…" : "Show older memories"}
+            </button>
+          </div>
         ) : null}
-        {(list.data?.memories ?? []).map((entry) => (
-          <MemoryEntryRow key={entry.id} entry={entry} />
-        ))}
-      </section>
+      </>
+    );
+  }
+
+  return (
+    <section className="memory-panel" aria-label="Agent memory">
+      {note ? (
+        <output className="notice success" aria-live="polite">
+          {note}
+        </output>
+      ) : null}
+      {body}
+      {adding ? (
+        <ImportDialog
+          agentId={agentId}
+          token={authedToken}
+          onClose={() => setAdding(false)}
+          onImported={(summary) => {
+            setAdding(false);
+            setNote(summary);
+            list.refresh();
+          }}
+        />
+      ) : null}
     </section>
   );
 }

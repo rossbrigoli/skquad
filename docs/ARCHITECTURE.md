@@ -204,7 +204,7 @@ flowchart TB
 | Data store | **Postgres + pgvector** | Single store for data, memory, audit, metering. |
 | Web app | **React / Next.js** (TypeScript) | Fast to build, large ecosystem. |
 | Deployment | **Helm + custom operator** | Vanilla K8s, no OLM. |
-| Tool gateway, terminal-service, browser egress proxy, k8s-mcp | **Go** | Same toolchain as the CP. The tool gateway, browser proxy and CP web_fetch share an SSRF/dial guard (`shared/netguard`). |
+| Tool gateway, terminal-service, browser egress proxy, k8s-mcp | **Go** | Same toolchain as the CP. The tool gateway, browser proxy and CP web_fetch share an SSRF/dial guard (`shared/netguard`). The gateway and the CP share the MCP policy fold (`shared/mcppolicy`) and the confirmation gate (`shared/confirmgate`). |
 | Browser service | **TypeScript + Playwright** (MCP server) | Headless Chromium in the skquad-browser quarantine namespace. |
 | Embedder | **llama.cpp** (llama-server, Qwen3-Embedding-0.6B) | CUDA/Vulkan/CPU variants, chosen per node GPU ([ADR-0013, embedder runtime selection](adr/0013-embedder-runtime-selection.md)). |
 | Metrics | **Prometheus** (cluster-provided) | The api-server exposes a dedicated metrics port; the chart ships no Prometheus. |
