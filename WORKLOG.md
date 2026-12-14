@@ -2991,6 +2991,13 @@ D
   - Recheck fuzz: 300 concurrency trials with no unrecorded `exec` under fail_closed, and 300 honest-runtime trials with no false gaps.
 - **Tests:** agent-runtime unittest suite 858 OK, coverage 91% (gate 80%). The contract test checks the runtime vocabulary against the CP Go source. control-plane `go test ./...` passes. gosec is clean.
 
+## 2026-12-14 11:27 ACDT — Images: a superseded CI run no longer shows red (Claude Code)
+
+- **The red runs:** `images.yml`'s `CI gate` failed whenever the CI run it followed was `cancelled`. CI on main uses `concurrency: cancel-in-progress`, so merges a few seconds apart cancel the older runs. Each cancel then showed a red Images run (`2cf4ecc`, `97eb0f6`, `9ea81b5`) even though the newest commit's run published. Sherlock spotted them while pinning the gateway.
+- **The fix:** the gate job now has a job-level `if` that skips it for a `workflow_run` whose conclusion is `cancelled`. Every publishing job needs the gate, so they all skip with it. Any other non-success conclusion (`failure`, `timed_out`, …) still fails the gate red. Tag pushes and `workflow_dispatch` are unchanged.
+- **Versioning:** build numbers still come from the Images run number. A skipped run uses up a number exactly as a failed run did, so versioning is unchanged. `docs/ci-cd.md` notes the exception.
+- **Mirror:** the Docker Hub mirror step is untouched.
+
 ## 2026-12-14 11:40 ACST — S-427 No auth flashes on load; faster page loads
 - **Objective:** Ross's feedback:
   - an error banner after sign-in;
@@ -3021,6 +3028,23 @@ D
   - Names gate is clean.
   - Local check against the live API: a reload goes "Checking session…" straight to the app in about 0.25 s, with no token form, chooser or error banner. Navigation shows cached tiles in about 0.1 s.
 - **Next:** PR; deploy web and api-server; then re-measure live.
+
+## 2026-12-14 12:15 ACDT — S-417: local drill for the tool-call audit (Claude Code)
+
+- **The drill:** new `scripts/security-drills/tool_events_drill.sh`, the local half of the ADR-0024 drills. It runs on one machine with no cluster.
+  - **What it starts:** a throwaway pgvector Postgres container, the control plane built from the checkout (dev auth, loopback, 2 s reaper tick), and the agent runtime against a scripted model stub.
+  - **Credentials:** generated per run and set through SQL, because the API never returns one. They are kept in mode-600 files and never printed.
+  - **Scenarios:** CP outage mid-task, wrong fence, forged event after the close, CP down at `exec` (fail-closed), and a timeout during `exec sleep`. Every run also checks that no command text or written content reaches the stored rows.
+- **Result:** 19/19 PASS.
+  - **Mutation check:** a CP with `SKQUAD_TOOL_EVENTS_EXEC_FAIL_CLOSED=false` fails three scenario-4 checks, because `exec` ran while the CP was down.
+- **Real finding:** the runtime does not drain its event queue on SIGTERM.
+  - A pod stopped while its sender backs off after a CP blip loses the tail, and the honest execution reads `gap / missing_close`. The first run showed this.
+  - Filed as **S-428**. The drill now waits for delivery before it stops the runtime.
+- **Docs:** operator runbook section "Security Drill: Tool-call Audit (ADR-0024)"; implementation-status pointers.
+- **Rollout on the k3s test cluster:**
+  - Step 3 is verified live: the read route answers 200 with `not_reported` on an old task.
+  - Sherlock pinned the runtime to `0.2.546`, plus the `full` flavor digest.
+  - Step 4 (a real task with `exec`, `write` and `web_fetch`) needs a model grant for the e2e user, which is pending Ross.
 
 ## 2026-12-14 12:30 ACST — S-429 Dashboard provider health uses the credential check
 - **Objective:** make the dashboard's provider dots agree with Settings > AI Models. Ross saw "Auth failed" on CNTR Anthropic API and open-ai in Settings while the dashboard showed both green.
