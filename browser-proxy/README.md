@@ -1,7 +1,7 @@
 # browser-proxy
 
-TG-6 egress forward-proxy sidecar (docs/tg6-browser-protocol.md §5).
-The ONLY network path out of the quarantine browser pod.
+TG-6 egress forward-proxy (docs/tg6-browser-protocol.md §5).
+The only network path out of a browser pod.
 
 - Speaks forward-proxy HTTP: `CONNECT` tunnels + absolute-URI plain GET.
 - Every dial goes through `shared/netguard`: dial-time SSRF floor with
@@ -9,10 +9,33 @@ The ONLY network path out of the quarantine browser pod.
   denied; a DNS answer set containing any blocked address denies the
   whole name — defeats rebinding).
 - Port allowlist: 80, 443 only.
-- No auth: same-pod sidecar; NetworkPolicy in `skquad-browser` ensures
-  nothing else can reach it.
+- No auth. It runs either as one shared Deployment behind a ClusterIP
+  Service in `skquad-browser` (S-376), or, on older charts, as a sidecar
+  on 127.0.0.1 in each browser pod. In both cases NetworkPolicy lets only
+  browser pods reach the proxy port.
 - Audit: one stdout line per decision —
-  `ts=... target=... ip=... port=... allowed=t|f reason=...` (no payloads).
+  `ts=... client=<browser pod IP> target=... ip=<upstream> port=... allowed=t|f reason=...`
+  (no payloads, headers or credentials). `client` traces a connection
+  back to a browser pod on the shared proxy.
+- Plain-HTTP upstream keep-alives are off, so no upstream connection is
+  reused across agents.
+
+## Health and shutdown
+
+- `GET /healthz` (liveness) and `GET /readyz` (readiness) answer only
+  origin-form requests and write no audit line. An absolute-form
+  `GET http://host/healthz` is a normal proxy request.
+- On SIGTERM: `/readyz` returns 503 at once, but tunnels and requests
+  are still served for 5 s while the Service stops routing here. Then the
+  listener closes, new tunnels get 503, and open requests and tunnels get
+  25 s to finish before the rest are closed. Keep the pod's
+  `terminationGracePeriodSeconds` above 30 s.
+- Server limits: 10 s to read request headers, 120 s keep-alive idle,
+  64 KiB of headers.
+- Tunnels: idleness is measured per tunnel, so a one-way stream (a long
+  download, SSE, a slow upload) stays open while bytes flow either way. A
+  tunnel closes after 120 s with no bytes in either direction, or when a
+  write stalls for 120 s. A clean EOF from one side half-closes the other.
 
 ## Run
 
@@ -20,7 +43,8 @@ The ONLY network path out of the quarantine browser pod.
 go run ./cmd/browser-proxy            # listens :8888 (PORT to override)
 ```
 
-Chromium flag: `--proxy-server=http://127.0.0.1:8888`.
+Chromium flag: `--proxy-server=http://<proxy host>:8888` (browser-service
+reads it from `BROWSER_PROXY`).
 
 ## Test
 

@@ -3180,3 +3180,17 @@ D
   - `web/PlatformHealth.tsx`: `sub` built from two plain parts (S4624/S3358); version cell ternary (S6606).
   - `web/lib/dashboardHealth.ts`: `status`/`scope` typed `string` with doc comments (S6571 x3); `copyWord` extracted (S3358); `nearLimit` assertion dropped (S4325).
 - **Commands:** `go vet` + `go test` (storage/kube/httpapi) pass; `tsc --noEmit` clean; `eslint` clean on the three files; full `vitest run` passes; `check_internal_names.sh` ok.
+
+## 2026-12-14 20:40 ACDT — S-376 PR-1: browser-proxy hardened to run as a shared Deployment (Claude Code)
+
+- **Objective:** S-376 (Ross's decision 2026-12-14): replace the per-pod browser-proxy sidecar with one shared browser-proxy Deployment (HPA 2–6) that every browser pod must use. PR-1 makes the proxy image fit for that; the chart (PR-3) and operator (PR-2) follow. Sherlock approved the design (label-split skew bridge, PriorityClass-scoped quota).
+- **Files changed:** `browser-proxy/internal/proxy/proxy.go`, new `server.go`, `server_test.go`, `proxy_test.go` (gofmt only), `cmd/browser-proxy/main.go`, `browser-proxy/README.md`.
+  - http.Server with ReadHeaderTimeout 10 s, IdleTimeout 120 s, 64 KiB headers (no Read/WriteTimeout, which would cut tunnels).
+  - Origin-form `GET /healthz` and `/readyz` (503 after SIGTERM), no audit line; absolute-form `GET http://x/healthz` still goes through the guard.
+  - `client=<ip>` in every audit line (attributes a connection to a browser pod).
+  - SIGTERM: readiness fails, tunnels still accepted for 5 s, then the listener closes, new tunnels get 503, open tunnels get 25 s, the rest are closed. `http.Server.Shutdown` does not track hijacked conns, so tunnels are tracked separately.
+  - Tunnels: per-tunnel idleness (a one-way stream stays open while bytes flow), write deadlines, half-close on a clean EOF, close both sides on idle or error.
+  - Plain-HTTP upstream keep-alives off, so no upstream connection is shared across agents.
+- **Commands:** `go vet ./...`; `go test ./... -race -count=1 -coverpkg=./...` ×3 green; coverage 76.0% → 83.0% (gate 74%). Negative checks: the delay test fails when tunnels are refused during the delay, and the one-way stream test fails when per-direction idleness is restored.
+- **Result:** Adversarial review (2 lenses + verifiers) confirmed 2 defects in the first draft, both fixed with regression tests: CONNECTs refused during the shutdown delay, and idle half-close cutting one-way streams after 120 s. Sherlock's extra ask (smuggled origin-form requests never proxied) is covered by a test.
+- **Next:** PR-2 operator shared-proxy mode, PR-3 chart + CI shape check + drill + ADR-0027. After the proxy image is pinned, a small chart PR switches the proxy probes to httpGet `/healthz`/`/readyz` with a 2–3 s `preStop.sleep`.

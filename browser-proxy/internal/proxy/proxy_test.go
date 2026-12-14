@@ -20,7 +20,7 @@ import (
 
 // stubResolver maps hostnames to fixed IPs (DNS-rebinding simulation).
 type stubResolver struct {
-	mu     sync.Mutex
+	mu      sync.Mutex
 	answers map[string][]string
 	calls   map[string]int
 }
