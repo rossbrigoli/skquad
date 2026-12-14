@@ -3399,3 +3399,14 @@ D
   - Visible change: the chat's tool blocks show the call-event fields (for example `argv0` and `cmd_bytes`) instead of the command.
   - Retroactive redaction of stored rows is not done here; it is Ross's call, recorded on the card.
 - **Next:** PR, review, merge, deploy (api and runtime; either order works because each side reduces on its own).
+
+## 2026-12-15 02:56 ACDT — S-392: drop the S-390 skew-shim trigger (Claude Code)
+
+- **Objective:** retire 0076's `agents_builtin_grant_defaults` trigger and its function, so that `CreateAgent` is the only place new-agent defaults are decided. The reviewer gave GO. The precondition holds: the live test env runs api-server 0.2.572 (`/api/v1/versions`), well past 0076, and no rollback past 0076 is planned.
+- **Files changed:**
+  - `control-plane/internal/storage/migrations/0086_drop_builtin_grant_defaults_trigger.sql` (new; 0085 is S-394's);
+  - `builtin_grants_test.go`: the content test pins 0086's drops instead of the trigger list; the Postgres test checks the trigger and function are gone and that a raw-inserted agent gets no grants;
+  - docs: `docs/adr/0023-per-agent-builtin-tool-grants.md` (D3 and the skew section), `docs/data-model.md`, `docs/implementation-status.md`.
+- **Commands:** `go test ./internal/storage/` with Postgres (pass). Negative check: with 0086 emptied, both tests fail.
+- **Result:** ready for PR.
+- **Next:** PR, review. The api image carries the migration.
