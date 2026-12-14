@@ -5489,7 +5489,7 @@ func (s *Server) createCurrentAgentMessage(w http.ResponseWriter, r *http.Reques
 		ToAgentID:     target.ID,
 		SquadID:       target.SquadID,
 		Type:          messageType,
-		Payload:       messagePayload(req),
+		Payload:       sanitizeChatToolLog(messagePayload(req)), // S-418
 		Status:        domain.MessagePending,
 		CorrelationID: strings.TrimSpace(req.CorrelationID),
 		MaxAttempts:   req.MaxAttempts,
@@ -5958,7 +5958,7 @@ func (s *Server) deliverDelegatedMessage(w http.ResponseWriter, r *http.Request,
 		ToAgentID:     target.ID,
 		SquadID:       target.SquadID,
 		Type:          messageType,
-		Payload:       messagePayload(req),
+		Payload:       sanitizeChatToolLog(messagePayload(req)), // S-418
 		Status:        domain.MessagePending,
 		CorrelationID: strings.TrimSpace(req.CorrelationID),
 		MaxAttempts:   req.MaxAttempts,
@@ -6313,7 +6313,8 @@ func (s *Server) publishCurrentAgentSubagentThread(w http.ResponseWriter, r *htt
 		writeError(w, http.StatusForbidden, "not_assignee", "only the assigned agent can publish subagent thread snapshots")
 		return
 	}
-	if err := s.store.SaveSubagentThreadSnapshot(r.Context(), task.ID, []byte(snapshot)); err != nil {
+	// S-418: the snapshot is stored and shown; reduce its tool log.
+	if err := s.store.SaveSubagentThreadSnapshot(r.Context(), task.ID, sanitizeSubagentSnapshot([]byte(snapshot))); err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			// The run ended between turns — there is nothing left to
 			// attach the snapshot to. Best-effort for the runtime.

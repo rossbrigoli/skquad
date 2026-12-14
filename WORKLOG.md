@@ -3376,3 +3376,26 @@ D
 - **Commands:** control-plane `go vet`, `go test ./... -count=1`; runtime `pytest tests` (877 pass; 2 `ShutdownDrainTest` cases need fastapi, which is not installed locally, and fail the same on main); negative runs: main's runtime file (6 tool tests fail), squad check off (the other-squad test fails); names check.
 - **Result:** All pass. API and runtime images. Skew: a new runtime on an old control plane gets the bare-404 message; an old runtime still gets 401 from the human route, as before.
 - **Next:** PR, review, merge, deploy (api before runtime).
+
+## 2026-12-15 02:25 ACDT — S-418: the chat tool-call log carries no raw arguments (Claude Code)
+
+- **Objective:** A chat reply's `payload.tool_calls` stored each tool call's arguments in full (an exec command line, a write's content) and results trimmed but unredacted. Subagent threads did the same, including the task subagent's stored snapshot. Reduce them at write time in the runtime and again in the CP, with the ADR-0024 field rules.
+- **Files changed:**
+  - Runtime:
+    - `tool_events.py`: `chat_tool_arguments` (the ADR-0024 call-event fields of the tool, `{}` without an allowlist) and `chat_tool_text` (credential patterns redacted).
+    - `runtime.py`: the chat log uses both; result text is redacted before the 500-character trim. Config lookup is tolerant.
+    - `subagents.py`: the chat subagent thread uses both; `_trim_args` and an unused import are removed.
+    - `task_subagent.py`: the task subagent's thread and snapshot use both, with the workspace from the runner config.
+  - Control plane:
+    - `chat_tool_log.go` (new): `sanitizeChatToolLog` reduces `payload.tool_calls` (arguments with `callFields`, text with the tool-event credential regexes, names with `normaliseToolName`, other entry keys dropped, other payload keys kept). `sanitizeSubagentSnapshot` does the same for the snapshot's thread and keeps its other keys.
+    - `server.go`: applied on agent message creation (direct and delegated) and on the subagent-thread snapshot.
+  - Tests:
+    - runtime: chat handler with a secret exec command, write content and result; chat subagent thread; task subagent snapshots; the echo test now expects `{}` arguments;
+    - Go `chat_tool_log_s418_test.go` (5): an old-runtime payload, allowlisted fields kept, other payloads untouched, snapshot bookkeeping kept, and end to end through `POST /agents/me/messages`.
+  - Docs: `collaboration-messaging.md`, `agent-runtime.md`.
+- **Commands:** runtime `pytest tests` (876 pass; the 2 fastapi `ShutdownDrainTest` cases fail locally as on main); control-plane `go vet`, `go test ./... -count=1`; negative runs: raw arguments back in the runtime log (secret test fails), CP wiring removed (end-to-end test fails); names check.
+- **Result:**
+  - New rows carry no raw arguments. The runtime never rebuilds model context from stored tool logs (history replay reads only `payload.message`), so nothing downstream loses input.
+  - Visible change: the chat's tool blocks show the call-event fields (for example `argv0` and `cmd_bytes`) instead of the command.
+  - Retroactive redaction of stored rows is not done here; it is Ross's call, recorded on the card.
+- **Next:** PR, review, merge, deploy (api and runtime; either order works because each side reduces on its own).
