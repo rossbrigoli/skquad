@@ -10,7 +10,7 @@
 // operations hit the control-plane's workspace endpoints (see
 // control-plane workspace_files.go).
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Modal } from "./Modal";
 import { EmptyState } from "./EmptyState";
@@ -247,25 +247,7 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
   return (
     <section className="ws-explorer">
       <div className="ws-bar">
-        <nav className="ws-path" aria-label="Workspace path">
-          <button type="button" className="ws-crumb ws-crumb-root" onClick={() => go("")} aria-current={cwd === "" ? "page" : undefined}>
-            <IconHome />
-            <span>workspace</span>
-          </button>
-          {crumbs.map((seg, i) => (
-            <span key={`${seg}-${i}`} className="ws-crumb-step">
-              <span className="ws-crumb-sep" aria-hidden="true">/</span>
-              <button
-                type="button"
-                className="ws-crumb"
-                aria-current={i === crumbs.length - 1 ? "page" : undefined}
-                onClick={() => go(crumbs.slice(0, i + 1).join("/"))}
-              >
-                {seg}
-              </button>
-            </span>
-          ))}
-        </nav>
+        <WsPathBar cwd={cwd} crumbs={crumbs} onGo={go} />
         <div className="ws-actions">
           {clipboard ? (
             <button type="button" className="btn" disabled={busy} onClick={() => fire(paste())}>
@@ -299,19 +281,13 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
         </div>
       </div>
 
-      {note ? <div className="notice success">{note}</div> : null}
-      {waking ? <div className="notice">The agent is asleep. Waking it up; this view refreshes by itself.</div> : null}
-      {error ? <div className="notice error">{error}</div> : null}
-      {clipboard ? (
-        <div className="notice ws-clipboard">
-          <span>
-            <strong>{clipboard.name}</strong> is copied. Open the folder you want and choose Paste.
-          </span>
-          <button type="button" className="btn btn-sm btn-ghost" onClick={() => setClipboard(null)}>
-            Clear
-          </button>
-        </div>
-      ) : null}
+      <WsNotices
+        note={note}
+        waking={waking}
+        error={error}
+        clipboard={clipboard}
+        onClearClipboard={() => setClipboard(null)}
+      />
 
       <section
         className={`table-frame ws-frame${dragging ? " dragging" : ""}`}
@@ -330,52 +306,23 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
         {entries.length === 0 && cwd === "" ? (
           <EmptyState title="Empty folder" hint="Drop files here, or use New folder and Upload above." />
         ) : (
-          <table className="data-table ws-list">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th className="num">Size</th>
-                <th>Modified</th>
-                <th className="ws-col-actions">
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {cwd === "" ? null : (
-                <tr className="ws-up" onDoubleClick={() => go(parent)}>
-                  <td colSpan={4}>
-                    <button type="button" className="ws-name" onClick={() => go(parent)}>
-                      <span className="ws-kind">
-                        <IconArrowUp />
-                      </span>
-                      <span>Up to {parent === "" ? "workspace" : crumbs[crumbs.length - 2]}</span>
-                    </button>
-                  </td>
-                </tr>
-              )}
-              {entries.map((entry) => (
-                <WsRow
-                  key={entry.name}
-                  entry={entry}
-                  busy={busy}
-                  onOpen={() => fire(openEntry(entry))}
-                  onDownload={() => fire(downloadEntry(entry.name))}
-                  onRename={() => setModal({ kind: "rename", original: entry.name })}
-                  onCopy={() => {
-                    setClipboard({ mode: "copy", path: joinWorkspacePath(cwd, entry.name), name: entry.name });
-                    setNote("");
-                  }}
-                  onDelete={() => setConfirmEntry(entry)}
-                />
-              ))}
-              {entries.length === 0 ? (
-                <tr className="ws-empty-row">
-                  <td colSpan={4}>This folder is empty. Drop files here to upload them.</td>
-                </tr>
-              ) : null}
-            </tbody>
-          </table>
+          <WsTable cwd={cwd} crumbs={crumbs} parent={parent} entries={entries} onGo={go}>
+            {(entry) => (
+              <WsRow
+                key={entry.name}
+                entry={entry}
+                busy={busy}
+                onOpen={() => fire(openEntry(entry))}
+                onDownload={() => fire(downloadEntry(entry.name))}
+                onRename={() => setModal({ kind: "rename", original: entry.name })}
+                onCopy={() => {
+                  setClipboard({ mode: "copy", path: joinWorkspacePath(cwd, entry.name), name: entry.name });
+                  setNote("");
+                }}
+                onDelete={() => setConfirmEntry(entry)}
+              />
+            )}
+          </WsTable>
         )}
         {dragging ? (
           <div className="ws-drop" aria-hidden="true">
@@ -399,11 +346,7 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
       {confirmEntry !== null ? (
         <ConfirmDialog
           title={`Delete ${confirmEntry.name}?`}
-          body={
-            confirmEntry.type === "dir"
-              ? "The folder and everything inside it will be deleted from the agent workspace."
-              : "The file will be deleted from the agent workspace."
-          }
+          body={deleteConfirmBody(confirmEntry)}
           confirmText={confirmEntry.name}
           onConfirm={async () => {
             await remove(confirmEntry);
@@ -422,6 +365,137 @@ function sortWorkspaceEntries(entries: readonly WorkspaceEntry[]): WorkspaceEntr
     if (a.type !== b.type) return a.type === "dir" ? -1 : 1;
     return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
   });
+}
+
+// WsPathBar: the breadcrumb path, from the workspace root to cwd.
+function WsPathBar({
+  cwd,
+  crumbs,
+  onGo,
+}: {
+  readonly cwd: string;
+  readonly crumbs: readonly string[];
+  readonly onGo: (dir: string) => void;
+}) {
+  return (
+    <nav className="ws-path" aria-label="Workspace path">
+      <button
+        type="button"
+        className="ws-crumb ws-crumb-root"
+        onClick={() => onGo("")}
+        aria-current={cwd === "" ? "page" : undefined}
+      >
+        <IconHome />
+        <span>workspace</span>
+      </button>
+      {crumbs.map((seg, i) => (
+        <span key={`${seg}-${i}`} className="ws-crumb-step">
+          <span className="ws-crumb-sep" aria-hidden="true">/</span>
+          <button
+            type="button"
+            className="ws-crumb"
+            aria-current={i === crumbs.length - 1 ? "page" : undefined}
+            onClick={() => onGo(crumbs.slice(0, i + 1).join("/"))}
+          >
+            {seg}
+          </button>
+        </span>
+      ))}
+    </nav>
+  );
+}
+
+// WsNotices: the success note, the waking notice, the error, and the
+// copied-entry notice with its Clear button.
+function WsNotices({
+  note,
+  waking,
+  error,
+  clipboard,
+  onClearClipboard,
+}: {
+  readonly note: string;
+  readonly waking: boolean;
+  readonly error: string;
+  readonly clipboard: Clipboard | null;
+  readonly onClearClipboard: () => void;
+}) {
+  return (
+    <>
+      {note ? <div className="notice success">{note}</div> : null}
+      {waking ? <div className="notice">The agent is asleep. Waking it up; this view refreshes by itself.</div> : null}
+      {error ? <div className="notice error">{error}</div> : null}
+      {clipboard ? (
+        <div className="notice ws-clipboard">
+          <span>
+            <strong>{clipboard.name}</strong> is copied. Open the folder you want and choose Paste.
+          </span>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={onClearClipboard}>
+            Clear
+          </button>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+// WsTable: the listing table, with an Up row below the root and an
+// empty-folder row; children renders each entry's row.
+function WsTable({
+  cwd,
+  crumbs,
+  parent,
+  entries,
+  onGo,
+  children,
+}: {
+  readonly cwd: string;
+  readonly crumbs: readonly string[];
+  readonly parent: string;
+  readonly entries: readonly WorkspaceEntry[];
+  readonly onGo: (dir: string) => void;
+  readonly children: (entry: WorkspaceEntry) => ReactNode;
+}) {
+  return (
+    <table className="data-table ws-list">
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th className="num">Size</th>
+          <th>Modified</th>
+          <th className="ws-col-actions">
+            <span className="sr-only">Actions</span>
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {cwd === "" ? null : (
+          <tr className="ws-up" onDoubleClick={() => onGo(parent)}>
+            <td colSpan={4}>
+              <button type="button" className="ws-name" onClick={() => onGo(parent)}>
+                <span className="ws-kind">
+                  <IconArrowUp />
+                </span>
+                <span>Up to {parent === "" ? "workspace" : crumbs[crumbs.length - 2]}</span>
+              </button>
+            </td>
+          </tr>
+        )}
+        {entries.map(children)}
+        {entries.length === 0 ? (
+          <tr className="ws-empty-row">
+            <td colSpan={4}>This folder is empty. Drop files here to upload them.</td>
+          </tr>
+        ) : null}
+      </tbody>
+    </table>
+  );
+}
+
+function deleteConfirmBody(entry: WorkspaceEntry): string {
+  return entry.type === "dir"
+    ? "The folder and everything inside it will be deleted from the agent workspace."
+    : "The file will be deleted from the agent workspace.";
 }
 
 function WsRow({
