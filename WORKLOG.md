@@ -3535,3 +3535,11 @@ D
 - **Commands:** `go test ./...` in shared (mcppolicy 97.7%, confirmgate 100% coverage), tool-gateway and control-plane (pass); `go vet` (clean).
 - **Result:** one fold, used by both services; gateway behaviour unchanged (its existing driver and confirmation tests pass unchanged apart from the method names).
 - **Next:** PR, review; then PR 2 (CP publishes `mcp_tools`, drift-pending in `tools_deny`, runtime rendering, parity fixture).
+
+## 2026-12-15 03:27 ACDT — S-437 follow-up: ambiguous model PATCH answers 409 (Claude Code)
+
+- **Objective:** the reviewer's non-blocking nit on #521. A model PATCH whose gateway deployment cannot be told apart from a same-name one answered 502; 409 fits better, since the request conflicts with gateway state that the model reconcile resolves.
+- **Files changed:** `control-plane/internal/httpapi/gateway_models.go` (typed `ambiguousDeploymentError`; `writeGatewayProvisionFailure` answers 409 `gateway_deployment_ambiguous` for it, 502 otherwise); `gateway_deployment_id_test.go`; `docs/llm-gateway.md`.
+- **Commands:** `go test ./internal/httpapi/` (pass), `go vet` (clean).
+- **Result:** the message still points at the reconcile; real gateway failures stay 502.
+- **Next:** PR, review.

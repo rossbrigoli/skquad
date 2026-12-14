@@ -193,7 +193,7 @@ func (s *Server) updateGatewayModelDeployment(ctx context.Context, old *domain.A
 	}
 	switch match {
 	case deploymentAmbiguous:
-		return "", "", errors.New(reason)
+		return "", "", &ambiguousDeploymentError{reason: reason}
 	case deploymentMissing:
 		id, err := s.gwModels.DeployModel(ctx, spec)
 		return id, spec.Fingerprint, err
@@ -284,8 +284,24 @@ func (s *Server) reloadGateway(ctx context.Context) {
 	}
 }
 
-// gatewayModelFailure writes the fail-loud 502 used by create/update.
+// ambiguousDeploymentError is an update refused because the model's
+// gateway deployment cannot be told apart from a same-name one. It is a
+// conflict with gateway state the model reconcile resolves, not a
+// gateway failure.
+type ambiguousDeploymentError struct{ reason string }
+
+func (e *ambiguousDeploymentError) Error() string { return e.reason }
+
+// gatewayModelFailure writes the fail-loud 502 used by create/update, or
+// 409 when the update conflicts with gateway state (an ambiguous
+// deployment, S-437).
 func writeGatewayProvisionFailure(w http.ResponseWriter, op string, err error) {
+	var ambiguous *ambiguousDeploymentError
+	if errors.As(err, &ambiguous) {
+		writeError(w, http.StatusConflict, "gateway_deployment_ambiguous",
+			fmt.Sprintf("model was NOT %s: %s; no registry row was written", op, ambiguous.reason))
+		return
+	}
 	writeError(w, http.StatusBadGateway, "gateway_provision_failed",
 		fmt.Sprintf("model was NOT %s: LiteLLM gateway deployment failed (%v); fix the gateway and retry — no registry row was written", op, err))
 }
