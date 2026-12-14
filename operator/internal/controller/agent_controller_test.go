@@ -222,9 +222,11 @@ func TestAgentReconcilerScalesInactiveAgentToZero(t *testing.T) {
 		},
 	}
 
+	// No Squad resource: the squad-<squadId> fallback, whose namespace
+	// exists (S-377: without it the agent is orphaned).
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithObjects(agent).
+		WithObjects(agent, testSquadNamespace(squadPrefix+agent.Spec.SquadID)).
 		Build()
 	reconciler := &AgentReconciler{Client: k8sClient, Scheme: scheme}
 
@@ -312,7 +314,7 @@ func TestAgentReconcilerScalesDownAfterIdleTimeout(t *testing.T) {
 
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithObjects(agent, deployment).
+		WithObjects(agent, deployment, testSquadNamespace(deployment.Namespace)).
 		Build()
 	reconciler := &AgentReconciler{Client: k8sClient, Scheme: scheme}
 
@@ -450,6 +452,32 @@ func TestAgentEnvTaskSubagentMaxTurns(t *testing.T) {
 	}
 }
 
+// S-439: chat tool budget resolution. The per-agent CR value
+// (spec.chatMaxToolSteps) wins when >0; otherwise the operator's
+// SKQUAD_AGENT_CHAT_MAX_TOOL_STEPS applies, defaulting to 8.
+func TestAgentEnvChatMaxToolSteps(t *testing.T) {
+	env := agentEnv(&skquadv1.Agent{})
+	if got := envValue(env, "SKQUAD_CHAT_MAX_TOOL_STEPS"); got != "8" {
+		t.Fatalf("SKQUAD_CHAT_MAX_TOOL_STEPS = %q, want 8", got)
+	}
+
+	env = agentEnv(&skquadv1.Agent{Spec: skquadv1.AgentSpec{ChatMaxToolSteps: 32}})
+	if got := envValue(env, "SKQUAD_CHAT_MAX_TOOL_STEPS"); got != "32" {
+		t.Fatalf("SKQUAD_CHAT_MAX_TOOL_STEPS = %q, want 32", got)
+	}
+
+	t.Setenv("SKQUAD_AGENT_CHAT_MAX_TOOL_STEPS", "16")
+	env = agentEnv(&skquadv1.Agent{})
+	if got := envValue(env, "SKQUAD_CHAT_MAX_TOOL_STEPS"); got != "16" {
+		t.Fatalf("SKQUAD_CHAT_MAX_TOOL_STEPS = %q, want 16", got)
+	}
+
+	env = agentEnv(&skquadv1.Agent{Spec: skquadv1.AgentSpec{ChatMaxToolSteps: 40}})
+	if got := envValue(env, "SKQUAD_CHAT_MAX_TOOL_STEPS"); got != "40" {
+		t.Fatalf("SKQUAD_CHAT_MAX_TOOL_STEPS = %q, want 40 (CR wins)", got)
+	}
+}
+
 // TG-4d (S-264): the operator forwards its own SKQUAD_TOOL_GATEWAY_URL
 // (chart-injected) into agent pods so the runtime can register the
 // synthetic rest_call tool. When the operator env is empty the var must
@@ -467,6 +495,91 @@ func TestAgentEnvToolGatewayURLPassthrough(t *testing.T) {
 		if item.Name == "SKQUAD_TOOL_GATEWAY_URL" {
 			t.Fatalf("SKQUAD_TOOL_GATEWAY_URL must be omitted when the operator env is empty, got %q", item.Value)
 		}
+	}
+}
+
+// S-393: SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH is set only when the
+// virtual-key Secret is mounted, and then it names that mount. Without the
+// mount the variable is omitted and the runtime uses its own default.
+func TestAgentEnvVirtualKeyPathOnlyWithMount(t *testing.T) {
+	const name = "SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH"
+
+	withKey := &skquadv1.Agent{Spec: skquadv1.AgentSpec{VirtualKeySecret: "agent-a-vk"}}
+	mounts := agentSecretVolumeMounts(withKey)
+	if len(mounts) != 1 || mounts[0].Name != volumeAgentVirtualKey {
+		t.Fatalf("mounts = %#v, want only the virtual-key mount", mounts)
+	}
+	if got := envValue(agentEnv(withKey), name); got != mounts[0].MountPath {
+		t.Fatalf("%s = %q, want the mount path %q", name, got, mounts[0].MountPath)
+	}
+
+	withoutKey := &skquadv1.Agent{Spec: skquadv1.AgentSpec{CredentialSecret: "agent-a-cred"}}
+	for _, m := range agentSecretVolumeMounts(withoutKey) {
+		if m.Name == volumeAgentVirtualKey {
+			t.Fatalf("virtual-key mount present without spec.virtualKeySecret: %#v", m)
+		}
+	}
+	for _, item := range agentEnv(withoutKey) {
+		if item.Name == name {
+			t.Fatalf("%s must be omitted without a virtual-key mount, got %q", name, item.Value)
+		}
+	}
+	// The rest of the environment is unchanged; spot-check a variable on
+	// each side of the omitted one.
+	if got := envValue(agentEnv(withoutKey), "SKQUAD_AGENT_CREDENTIAL_PATH"); got != credentialsMount+credentialSubPath {
+		t.Fatalf("SKQUAD_AGENT_CREDENTIAL_PATH = %q, want %q", got, credentialsMount+credentialSubPath)
+	}
+	if got := envValue(agentEnv(withoutKey), "SKQUAD_TASK_LOOP_ENABLED"); got != "true" {
+		t.Fatalf("SKQUAD_TASK_LOOP_ENABLED = %q, want true", got)
+	}
+}
+
+// S-393: a reconciled Deployment for an agent without spec.virtualKeySecret
+// has neither the virtual-key mount nor SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH.
+// (TestAgentReconcilerCreatesDeployment covers the case with a key.)
+func TestAgentReconcilerOmitsVirtualKeyPathWithoutSecret(t *testing.T) {
+	t.Parallel()
+
+	squad := &skquadv1.Squad{
+		ObjectMeta: metav1.ObjectMeta{Name: "squad-novk", Namespace: testNamespace},
+		Spec:       skquadv1.SquadSpec{SquadID: "39393939-3939-3939-3939-393939393939", Namespace: "squad-novk"},
+	}
+	agent := &skquadv1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "agent-novk", Namespace: testNamespace},
+		Spec: skquadv1.AgentSpec{
+			AgentID:          "39393939-0000-0000-0000-000000000001",
+			SquadID:          squad.Spec.SquadID,
+			Role:             "worker",
+			Image:            testAgentImageRef,
+			CredentialSecret: "agent-credential",
+			DesiredActive:    true,
+		},
+	}
+	k8sClient, reconciler := newAgentTestEnv(t, squad, agent)
+	for i := 0; i < 2; i++ { // the first pass only adds the finalizer
+		if _, err := reconciler.Reconcile(context.Background(), ctrl.Request{
+			NamespacedName: types.NamespacedName{Name: agent.Name, Namespace: agent.Namespace},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var deployment appsv1.Deployment
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: agent.Name, Namespace: squad.Spec.Namespace}, &deployment); err != nil {
+		t.Fatal(err)
+	}
+	container := deployment.Spec.Template.Spec.Containers[0]
+	for _, m := range container.VolumeMounts {
+		if m.Name == volumeAgentVirtualKey || m.MountPath == virtualKeyMountPath {
+			t.Fatalf("unexpected virtual-key mount: %#v", m)
+		}
+	}
+	for _, item := range container.Env {
+		if item.Name == "SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH" {
+			t.Fatalf("SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH = %q set with no virtual-key mount", item.Value)
+		}
+	}
+	if got := envValue(container.Env, "SKQUAD_AGENT_CREDENTIAL_PATH"); got != credentialsMount+credentialSubPath {
+		t.Fatalf("SKQUAD_AGENT_CREDENTIAL_PATH = %q, want %q", got, credentialsMount+credentialSubPath)
 	}
 }
 

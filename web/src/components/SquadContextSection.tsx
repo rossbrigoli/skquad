@@ -48,8 +48,12 @@ export function SquadContextSection({
 
   // S-211: one click saves BOTH the mission and the squad context.
   async function save() {
-    await apiPatch<Squad>(`/squads/${squadId}`, token, buildContextSavePayload(mission, prompt));
-    setLoadedOnce(false);
+    const payload = buildContextSavePayload(mission, prompt);
+    const updated = await apiPatch<Squad | null>(`/squads/${squadId}`, token, payload);
+    // S-439: keep what was saved on screen. Re-running the prefill here
+    // read the parent's not-yet-refetched squad and put the old text back.
+    setMission(updated?.mission ?? payload.mission);
+    setPrompt(updated?.prompt ?? payload.prompt);
     onSaved?.();
   }
 

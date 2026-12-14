@@ -299,8 +299,9 @@ export function PlatformSettingsTab() {
         <p className="field-hint">
           Repair drift between skquad's state and the LLM gateway. Reconcile keys converges every
           agent's gateway virtual key with its current grants; reconcile models registers active
-          models missing from the gateway and re-keys stale credentials. Both are idempotent and safe
-          to re-run.
+          models missing from the gateway, re-keys stale credentials, and removes gateway entries
+          left behind under an active model's name or by a deprecated model (the result lists what
+          it removed). Both are idempotent and safe to re-run.
         </p>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <button
