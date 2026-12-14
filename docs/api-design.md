@@ -226,7 +226,7 @@ never waterfalls per-squad calls.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/dashboard` | Squads (task counts, per-squad + per-agent cost, agent status), LLM provider liveness (cached per provider URL for 60 s and refreshed in the background, S-427), resource overview |
+| `GET` | `/dashboard` | Squads (task counts, per-squad + per-agent cost, agent status), LLM provider health: the stored-key credential check, with `online` and a `health` reason (S-429), cached per provider for 60 s and refreshed in the background (S-427), resource overview |
 | `GET` | `/dashboard/usage?days=30&from=&to=` | Daily token and cost series per squad and per agent, provider/model rollup, admin `platform` block (users, agents, costs), and `range`: the cost over `from`–`to` (inclusive UTC days, at most 366; both absent = the current month). With `from`/`to` the day axis, series and provider rollup cover that range, stopping at today (S-426); without them, the last `days` days |
 | `GET` | `/costs/summary?days=30&from=&to=` | Cost Management: total, month-to-date and running cost, daily series by squad, agent, model and provider, the caller's budget, `range` (the cost over `from`–`to`; both absent = the current month) and `last7_cost` (the last 7 days up to today). With `from`/`to` the daily series cover that range, ending at today at the latest; without them, the last `days` days |
 | `GET` | `/metering/resources?since=&until=&type=&include=agents` | Platform admin. Per-resource calls and cost (`rows`) over `[since, until)` (RFC3339; either may be absent; `until` added in S-426); with `include=agents`, also `agents`: calls and cost per resource and calling agent, with agent and squad names (S-400, the Cost management heatmap). `agents` ignores `type` |
@@ -241,11 +241,21 @@ models' providers.
 
 Scoping: platform admins get every squad (`"scope": "all"`); everyone else gets
 owned squads **plus** squads granted to them with the `read` action (same grant
-semantics as `GET /squads/{id}`). Provider liveness is a lightweight HTTP probe
-of each **active** provider's `base_url` (2s timeout; any HTTP answer = online,
-transport failure = offline; deprecated providers are reported inactive without a
-probe). Probes run concurrently, are bound to the request context, and all
-finish before the response is written, so none outlive the request.
+semantics as `GET /squads/{id}`). Provider health (S-429) is the credential
+check Settings > AI Models runs: each **active** provider's model list with its
+stored key (2s timeout; no tokens spent). `online` is true only when the provider
+answers 2xx with a model list, and `health` names the outcome: `connected`,
+`auth_failed` (HTTP 401/403), `timeout`, `unreachable` or `provider_error`.
+Deprecated providers are reported inactive without a check. Results are cached
+per provider for 60 s (S-427): a stale result is served while one background
+check refreshes it, so a read waits only for a provider never checked, and
+concurrent reads share that first check (at most one provider call per
+provider per TTL). The `error` detail is one of a fixed set of texts (for
+`provider_error`, at most the HTTP status code), never the provider's own
+wording, since every signed-in user reads it. A
+Settings recheck of the stored provider (`POST /registry/ai-providers/test`
+with only `provider_id`) replaces the cached result, and editing, deprecating
+or deleting a provider drops it.
 
 
 ### AI model list with usage (S-401)

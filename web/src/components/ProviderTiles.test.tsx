@@ -67,6 +67,21 @@ describe("ProviderTile (S-416 one-line card)", () => {
     expect(title).toContain("No usage in the last 30 days");
   });
 
+  it("a provider that refuses its key says Auth failed, not online (S-429)", () => {
+    const rejected: DashboardProvider = {
+      id: "p4", name: "Anthropic", kind: "anthropic", status: "active", online: false,
+      health: "auth_failed", latency_ms: 300, error: "provider rejected the API key",
+    };
+    const html = renderToStaticMarkup(createElement(ProviderTile, { provider: rejected, usageRow: undefined, currency: "USD" }));
+    expect(html).not.toContain("provider-tile--online");
+    expect(html).toContain("provider-tile-dot is-offline");
+    expect(html).toContain("Auth failed · $0.00");
+    expect(html).toContain('aria-label="Anthropic, Auth failed"');
+    expect(providerTileTitle(rejected, undefined, "USD")).toContain("Error: provider rejected the API key");
+    expect(providerTileMeta({ ...rejected, health: "unreachable" }, undefined, "USD")).toBe("Unreachable · $0.00");
+    expect(providerTileMeta({ ...rejected, health: "timeout" }, undefined, "USD")).toBe("Timed out · $0.00");
+  });
+
   it("deprecated provider is never shown as online (lifecycle beats liveness)", () => {
     const html = renderToStaticMarkup(createElement(ProviderTile, { provider: deprecated, usageRow: undefined, currency: "USD" }));
     expect(html).not.toContain("provider-tile--online");

@@ -613,7 +613,7 @@ func buildServer(cfg *config.Config, store Store, deps serverDeps) *Server {
 	}
 	llmGateway, gwModels := buildLLMGateway(cfg)
 	s := &Server{cfg: cfg, store: store, oidcAuth: deps.oidcAuth, crWriter: crWriter, llmGateway: llmGateway}
-	s.providerProbes = newProviderProbeCache(probeEndpoint)
+	s.providerProbes = newProviderProbeCache()
 	// S-155: provider-key Secret store. Explicit argument wins (tests);
 	// otherwise build from in-cluster K8s config. Absent config is fine
 	// (dev); handlers surface the gap when a key is actually pasted.
@@ -1680,6 +1680,8 @@ func (s *Server) updateAIProvider(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
+	// S-429: a new key or URL makes the dashboard's cached health stale.
+	s.providerProbes.forget(provider.ID)
 	writeJSON(w, http.StatusOK, providerJSON(updated))
 }
 
@@ -1765,6 +1767,7 @@ func (s *Server) deprecateAIProvider(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
+	s.providerProbes.forget(providerID)
 	// Best-effort: converge the virtual keys of every agent granted this
 	// provider so deprecation does not leave models reachable. The
 	// reconcile endpoint repairs anything this misses.
@@ -2599,6 +2602,7 @@ func (s *Server) deleteAIProvider(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
+	s.providerProbes.forget(providerID)
 	// S-155: drop the managed key Secret with the provider (best-effort —
 	// an orphan Secret is harmless and GC-able by label).
 	if s.providerKeys != nil {

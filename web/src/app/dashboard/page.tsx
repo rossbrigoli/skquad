@@ -148,6 +148,10 @@ export default function DashboardPage() {
                 platformBudget={budgets?.platform}
               />
 
+              {/* S-429: provider health sits right under the metrics, a
+                  one-line status strip, so a rejected key shows at a glance. */}
+              <ProvidersSection providers={data?.providers} providerUsage={providerUsage} currency={currency} />
+
               {/* S-201: one chart, two controls: which series (Squads |
                   Agents) and which metric (Tokens | Cost). S-426: the
                   window is the header's date range. */}
@@ -168,8 +172,6 @@ export default function DashboardPage() {
               </section>
 
               <SquadsSection squads={data?.squads} usage={usage} currency={currency} caption={caption} />
-
-              <ProvidersSection providers={data?.providers} providerUsage={providerUsage} currency={currency} />
             </>
           )}
         </div>
