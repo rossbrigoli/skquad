@@ -511,6 +511,12 @@ lifecycle hooks land in later registry/runtime slices.
     5xx, 408, 401, 429, a JSON 404 other than `execution_not_found`,
     timeouts and network errors back off 1 s to 30 s with jitter while the
     execution is live and for 90 s after its close, then drop and log.
+    On shutdown (SIGTERM, through uvicorn's lifespan), the task loop
+    stops claiming, and every queued event gets one last delivery attempt
+    with the backoff ignored. The attempt has 5 s in total and stops at
+    the first failure (S-428). An execution that ended before the stop,
+    even during a control-plane blip, then keeps its trail. One still
+    running at SIGTERM has queued no close and reads as `missing_close`.
     A plain-text 404 (older control plane) or `tool_events_disabled`
     before the first acknowledged batch turns recording off for the
     execution; after an acknowledgement both are retried. An empty 404,

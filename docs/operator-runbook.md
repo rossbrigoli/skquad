@@ -1088,7 +1088,7 @@ A full run takes about 4 minutes, most of it the 2-minute check grace.
 
 | Check | Meaning |
 |---|---|
-| `s1-work-during-outage`, `s1-delivered`, `s1-complete` | The CP is stopped 30 s after an `exec` start is acknowledged. The `exec` finishes and a `write` runs while it is down, and their events are delivered once it is back. Verdict `complete`, 2 calls, 5 events. |
+| `s1-work-during-outage`, `s1-drained`, `s1-complete` | The CP is stopped 30 s after an `exec` start is acknowledged. The `exec` finishes and a `write` runs while it is down. As soon as the execution ends, the runtime gets SIGTERM, and its shutdown drain (S-428) delivers the queued tail. Verdict `complete`, 2 calls, 5 events. `s1-drained` is INFO, not PASS, when the sender had already caught up before the stop, because the drain was then not exercised. |
 | `s4-refused`, `s4-not-run`, `s4-delivered`, `s4-complete`, `s4-audit-unavailable`, `s4-ran-after` | The CP is down when the model calls `exec`. The model gets the fail-closed refusal, and the command did not run: its `touch` left no file. The call is recorded once as `audit_unavailable` with its start, and the retried `exec` runs once the CP is back. Verdict `complete`. |
 | `s5-orphan-refused`, `s5-orphan-not-run`, `s5-delivered`, `s5-abandoned`, `s5-close-timeout` | A 10 s task timeout during `exec sleep 25`. One `abandoned` call, close reason `timeout`, 4 events. The orphaned thread's next `exec` is refused ("execution has ended"), does not run, and is not recorded. |
 | `s3-wrong-fence` | A batch of not-yet-stored seqs with a wrong fence gets 409 `fence_mismatch`, and `received` does not move. |
@@ -1096,10 +1096,21 @@ A full run takes about 4 minutes, most of it the 2-minute check grace.
 | `gap-audit-row` | Exactly one `task.tool_events_gap` row in the squad audit, for the forged execution only. |
 | `no-command-text` | No stored `task_tool_events` row contains the per-run marker placed in the commands and written content. This runs only when a runtime scenario (1, 4 or 5) stored rows. |
 
-The runtime does not drain its event queue on SIGTERM (S-428). A pod stopped
-while its sender is backing off after a CP blip loses the tail, which reads
-as `gap` / `missing_close`. The drill therefore waits for delivery
-(`*-delivered`) before it stops the runtime.
+On SIGTERM the runtime stops claiming tasks and gives every queued event one
+last delivery attempt (S-428). The attempt ignores the sender's backoff and
+gets 5 s in total. A pod stopped right after a task ended, even during a CP
+blip, therefore still delivers its tail.
+
+The drain sends only what is already queued, so these still read as `gap` /
+`missing_close`:
+- an execution still running at SIGTERM (no close was queued);
+- SIGKILL or node loss;
+- a CP that is still down at shutdown.
+
+If a drill run is killed with SIGKILL, its cleanup cannot run. Find the
+leftover container with `podman ps -a -f name=skquad-drill-pg-` (or
+`docker ps -a -f ...`) and remove it with `rm -f`. Also delete the
+`skquad-tool-events-drill.*` directory under `$TMPDIR`.
 
 The cluster half of the drill (delete the agent pod mid-task, then
 `gap/missing_close`; a task on the previous runtime image, then

@@ -41,7 +41,7 @@ These items are not implemented yet and must not be implied as production-ready:
 | A squad-level default AI model. Models are bound per agent (ADR-0010: primary plus fallback, validated against the owner's model grants). A squad has no default model that new agents inherit. | Not filed yet. |
 | ADR-0024 PR 3: the task page shows no tool-event badge or list yet (the trail is readable through the API). | S-417 (ADR-0024 PR 3 web). |
 | S-390 phase 2: the built-in grant is enforced only by the runtime (via `GET /agents/me/tools`), the `web_search` proxy and the gateway's system-web check. The other server-backed built-in endpoints (direct-path `web_fetch`, `memory_search`, cron, `wait_for`, `board.*`, sessions, messaging) do not check it yet, and the composed prompt's tool catalog is not filtered per agent. | S-390 phase 2 (ADR-0023). |
-| ADR-0024 follow-ups: chat turns, chat-path executions and cron runs outside tasks send no tool events (and their `exec`/`process` are not gated); events still in memory when the pod dies are lost (no PVC outbox) and show as a gap, and the runtime does not drain its queue on SIGTERM either (S-428); the task page shows no tool-event badge or list yet (PR 3). | S-417. |
+| ADR-0024 follow-ups: chat turns, chat-path executions and cron runs outside tasks send no tool events (and their `exec`/`process` are not gated); events still in memory when the pod is killed (SIGKILL, node loss) are lost (no PVC outbox) and show as a gap; on SIGTERM the runtime drains its queue for up to 5 s (S-428); the task page shows no tool-event badge or list yet (PR 3). | S-417. |
 | Richer browser UI polish and public product website. | Task board: `Create the skquad product website`. |
 
 ## Reading the Docs

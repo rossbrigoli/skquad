@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
 import json
 import base64
@@ -4567,11 +4569,26 @@ def trim_text(value: str, limit: int) -> str:
     return value[:limit].rstrip() + "\n[truncated]"
 
 
-def create_app(config: BootstrapConfig | None = None, state: RuntimeState | None = None):
+def create_app(
+    config: BootstrapConfig | None = None,
+    state: RuntimeState | None = None,
+    stop_event: threading.Event | None = None,
+):
     from fastapi import FastAPI, status
     from fastapi.responses import JSONResponse, PlainTextResponse
 
-    app = FastAPI(title="skquad agent runtime", version="0.1.0")
+    @contextlib.asynccontextmanager
+    async def lifespan(_app):
+        yield
+        # S-428: SIGTERM reaches here through uvicorn's graceful shutdown.
+        # Stop the task loop first (no new claim while draining), then give
+        # queued events (a sender backing off after a control-plane blip)
+        # one last delivery, or the ended execution reads as a gap.
+        if stop_event is not None:
+            stop_event.set()
+        await asyncio.to_thread(tool_events.drain)
+
+    app = FastAPI(title="skquad agent runtime", version="0.1.0", lifespan=lifespan)
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
@@ -4702,6 +4719,9 @@ def main() -> None:
 
     config = load_bootstrap_config()
     state = RuntimeState()
+    # Set when uvicorn shuts down (SIGTERM): the loop claims nothing new
+    # while queued tool events drain (S-428).
+    stop = threading.Event()
     if config.task_loop_enabled:
         plugins = load_runtime_plugins(config)
         worker = threading.Thread(
@@ -4710,6 +4730,7 @@ def main() -> None:
             kwargs={
                 "message_handler": LLMMessageHandler(plugins=plugins),
                 "state": state,
+                "stop_event": stop,
             },
             daemon=True,
         )
@@ -4717,4 +4738,4 @@ def main() -> None:
 
     host = os.environ.get("SKQUAD_RUNTIME_HOST", "0.0.0.0")
     port = int(os.environ.get("SKQUAD_RUNTIME_PORT", "8080"))
-    uvicorn.run(create_app(config, state), host=host, port=port)
+    uvicorn.run(create_app(config, state, stop), host=host, port=port)
