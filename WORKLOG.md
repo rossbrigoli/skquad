@@ -3617,6 +3617,13 @@ D
 - **Result:** the agent's cron tool calls are audited, in the same transaction as the change. The user-facing routes were already audited (`recordUserAuditRequired`).
 - **Next:** PR, Sherlock review/merge/deploy (control plane only).
 
+## 2026-12-15 05:05 ACDT — S-441 fix: browser-service binaries execute-only again after apt-get upgrade
+- **Objective:** undo a regression from #528. Its `apt-get upgrade` ran after the S-375 hardening in the same RUN, upgraded the nodejs package (26.14.0 to 26.15.0) and put `/usr/bin/node` back to mode 0755. A readable node binary makes the token-holding Node process dumpable again, so a same-uid Chromium renderer could read its memory and environ (`BROWSER_INTERNAL_TOKEN`). Found while checking why npm was still in the image.
+- **Files changed:** `browser-service/Dockerfile`. The hardening RUN now does the package changes first (apt-get update/upgrade, tini), removes npm and yarn (the entrypoint runs node directly), then makes node, chrome, chrome_crashpad_handler and tini root-owned and 0111, and fails the build if any mode is not 111. The npm ci RUN also removes Playwright's Firefox and WebKit builds; the service drives Chromium only, and Firefox was 164 of the image scan's findings.
+- **Commands:** podman build. `stat` shows 111 root for node, chrome, chrome_crashpad_handler and tini; `cat` of node as the runtime user fails. Chromium 159 launches through playwright-core and renders a page. No npm, npx or yarn; /ms-playwright keeps chromium, chromium_headless_shell and ffmpeg.
+- **Result:** the S-375 execute-only guarantees hold again, with a build-time check.
+- **Next:** urgent merge and deploy of browser-service; then the image scan should show browser-service with no fixable Critical/High.
+
 ## 2026-12-15 02:54 ACDT — S-389: a ceiling update that existing grants exceed is refused (Claude Code)
 
 - **Objective:** a grant's constraints were checked against the ceiling only when the grant was written, so narrowing a ceiling left older grants wider than it. The gateway uses a grant's own lists, for example MCP `tools_allow`, as they are. The reviewer chose 409 with the conflict list and no silent shrink.
