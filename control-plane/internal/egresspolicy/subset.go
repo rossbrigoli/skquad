@@ -29,6 +29,8 @@ const (
 //     ceiling allows it.
 //   - per_tool.requires_confirmation: a grant may tighten (true) but never
 //     loosen a ceiling-mandated confirmation; unknown tools are rejected.
+//   - git push_refs_confirm: a sticky union; a grant may add patterns,
+//     and a list it sets must still cover every ceiling pattern.
 //
 // Both sides are shape-validated first, so unknown keys are violations on
 // either side. Returns nil when the grant is safe.
@@ -394,6 +396,17 @@ func validateGitGrant(c, ce map[string]json.RawMessage) Violations {
 	if _, has := c["push_refs_allow"]; has {
 		if _, ceHas := ce["push_refs_allow"]; ceHas {
 			v = append(v, allowSubset("constraints.push_refs_allow", listIn(c, "push_refs_allow"), listIn(ce, "push_refs_allow"))...)
+		}
+	}
+	// ADR-0025 D1: push_refs_confirm is a sticky union (ceiling ∪
+	// grant at the gateway). A grant may add patterns (narrowing, like
+	// a growing denylist); a list it sets must be valid and keep every
+	// ceiling pattern. null is unset (the gateway reads it as no list).
+	if raw, has := c["push_refs_confirm"]; has && string(raw) != "null" {
+		if cv := validateConfirmList(c, "constraints.push_refs_confirm"); len(cv) > 0 {
+			v = append(v, cv...)
+		} else {
+			v = append(v, confirmListKept(listIn(c, "push_refs_confirm"), listIn(ce, "push_refs_confirm"))...)
 		}
 	}
 	if _, has := c["rate_per_min"]; has {

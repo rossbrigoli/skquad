@@ -92,7 +92,8 @@ are workflow, grants remain the effective artifact (invariant 2).
 - Gated operations (grant/ceiling flag `require_confirmation` for writes;
   default-on for high tier writes) produce a `pending_confirmation` Inbox
   message for the resource owner with EXACTLY 3 actions:
-  - Deny → audit + agent notified, call fails `denied_by_owner`.
+  - Deny → audit + agent notified (consume reply; git pushes also get a
+    message, see below), call fails `denied_by_owner`.
   - Approve (one-shot) → releases the single pending call (approval token
     bound to the exact call hash; TTL 15 min).
   - Approve This and Future → upsert **standing_grants** row:
@@ -101,6 +102,49 @@ are workflow, grants remain the effective artifact (invariant 2).
     FIRST and logs `matched_standing_grant=<id>` in the audit event.
 - Standing grants visible via GET /api/v1/standing-grants (owner sees own,
   admin sees all) + DELETE to revoke (effective ≤30s via gateway cache TTL).
+- **Dedup (ADR-0025 D4.2, all tools).** `/confirmation/check` for a call that
+  already has a `pending` row (same resource, agent, tool, args_hash, and the
+  same owner) created in the last 24 hours returns that row's id: no new row,
+  no second inbox message, audit `confirmation.deduplicated`. An older
+  pending row is moved to `expired` and a new one opened, so an ignored ask
+  reaches the owner again. Lookup and insert run under a per-call advisory
+  lock, so concurrent retries share one row, and only the check that created
+  the row sends the owner's inbox message. If that message never went out, a
+  later check sends it, but only once the row has been untouched for 2
+  minutes, and the same atomic step claims the re-send (it sets
+  `updated_at`), so concurrent checks never send two.
+- **Display (ADR-0025 D4.3).** The check takes an optional `display`, the
+  owner-facing summary of the call (the git push gate sends one line per
+  gated ref, push options and counts). The CP replaces control and format
+  characters other than newline with a visible `<U+XXXX>` marker (so a ref
+  with a zero-width character cannot pass for the real ref) and caps it at
+  2 KiB (cut text ends in `[truncated]`), stores it in
+  `pending_confirmations.display` (migration 0079), shows it in a code block
+  in the inbox body, and returns it with `agent_name` from
+  `GET /api/v1/confirmations`. The inbox body shows the agent's and the
+  resource's names in code spans: the inbox renders markdown with GFM
+  autolinks, and a name is chosen by its owner, who may be another user.
+- **Agent message (ADR-0025 D4.5, R3; git pushes only).** When the owner
+  denies, approves once or approves this and future a confirmation whose
+  tool starts with `git_push#`, the CP posts a message to the requesting
+  agent on the ordinary chat path (`from_type` `user`, type `consult`,
+  pending), so the runtime answers it with the LLM and an idle,
+  scaled-to-zero agent is woken (status `busy`, mirrored to the Agent CR).
+  It carries the decision, the confirmation id and the retry command
+  `git -c http.extraHeader="X-Skquad-Confirmation-Id: <id>" push origin
+  <the refspecs the held push printed>`. The runtime reads a user message
+  as an instruction from that user, so the sender must be allowed to talk to
+  the agent, as on the chat path (the agent's squad owner, a platform admin,
+  or a user with a `talk` access grant on the squad). Such a decider is the
+  sender, and a denial quotes their reason on one line. A decider who owns
+  the resource but may not talk to the agent (a TG-8 grant across owners)
+  is not: the message is sent as the squad owner, says the decision came
+  from another user, and carries no reason and no resource name. The
+  message never echoes text the agent chose (the stored `display`, its
+  push options, the repo from the request path); the agent saw the held
+  push in its `remote:` lines. Audit `confirmation.agent_notified` with
+  `sent_as` (`decider` or `squad_owner`) and `from_user_id`. Other tools
+  are not messaged; their callers learn the outcome through consume.
 
 ## D. Web UI (slice after B/C land)
 

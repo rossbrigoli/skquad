@@ -3,13 +3,16 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
@@ -146,6 +149,25 @@ type policySnapshot struct {
 	CredentialHash string        `json:"credential_hash"`
 	Generation     int           `json:"generation"`
 	Grants         []policyGrant `json:"grants"`
+	// GitGatedRepos (ADR-0025 D2) lists the push approval gates of every
+	// live git resource, granted to this agent or not, so the gateway
+	// holds a push to a gated repo even through an ungated resource for
+	// the same repo. Omitted when empty (and for an agent with no live git
+	// grant, which never reaches the git driver). Read by the gateway as
+	// tool-gateway/internal/policy.Snapshot.GitGatedRepos.
+	GitGatedRepos []gitGatedRepo `json:"git_gated_repos,omitempty"`
+}
+
+// gitGatedRepo is one git_gated_repos entry: a git resource's base_url
+// (credentials, query and fragment removed), its ceiling repos_allow
+// (globs relative to base_url) and its ceiling push_refs_confirm. No
+// resource name or id: the gateway only places the gate by (host, repo).
+// The shape is the gateway's gatedRepoShape
+// (tool-gateway/internal/drivers/git/confirmgate.go).
+type gitGatedRepo struct {
+	BaseURL         string          `json:"base_url"`
+	Repos           json.RawMessage `json:"repos"`
+	PushRefsConfirm json.RawMessage `json:"push_refs_confirm"`
 }
 
 // secretKeyDenylist: any JSON key matching one of these substrings is
@@ -658,7 +680,136 @@ func (s *Server) buildPolicySnapshot(ctx context.Context, agentID string) (*poli
 			snap.Grants = append(snap.Grants, newPolicyGrant(perm, resource))
 		}
 	}
+	if hasGitGrant(snap.Grants) {
+		gated, err := s.gitGatedRepos(ctx)
+		if err != nil {
+			return nil, err
+		}
+		snap.GitGatedRepos = gated
+	}
 	return snap, nil
+}
+
+func hasGitGrant(grants []policyGrant) bool {
+	for _, g := range grants {
+		if g.ResourceType == string(domain.ResGit) {
+			return true
+		}
+	}
+	return false
+}
+
+// gitGatedRepos is the git_gated_repos list (ADR-0025 D2): one entry per
+// active git resource whose ceiling sets a non-empty push_refs_confirm,
+// sorted and deduplicated so the snapshot (and its ETag) is stable.
+// Deprecated resources are left out like their grants; deleted ones are
+// gone from the registry. One registry read per snapshot, only for agents
+// holding a live git grant; the gateway's TTL+ETag cache bounds the rate.
+//
+// Every value the gateway cannot read gates (it reads the list fail
+// closed), so a ceiling whose push_refs_confirm or repos_allow is not a
+// list of strings is passed through as is. The one exception is a
+// base_url that is not an http(s) URL with a host: the gateway could not
+// place that entry and would gate every push of every agent holding a
+// git grant, while the resource itself can carry no push (the gateway's
+// git driver refuses such a base_url, and the API refuses to store one),
+// so its entry is left out.
+func (s *Server) gitGatedRepos(ctx context.Context) ([]gitGatedRepo, error) {
+	resources, err := s.store.ListResources(ctx, domain.ResGit)
+	if err != nil {
+		return nil, err
+	}
+	var out []gitGatedRepo
+	seen := map[string]bool{}
+	for _, res := range resources {
+		if res.Status != domain.ResourceActive {
+			continue
+		}
+		entry, ok := newGitGatedRepo(res)
+		if !ok {
+			continue
+		}
+		key, err := json.Marshal(entry)
+		if err != nil || seen[string(key)] {
+			continue
+		}
+		seen[string(key)] = true
+		out = append(out, entry)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.BaseURL != b.BaseURL {
+			return a.BaseURL < b.BaseURL
+		}
+		if ra, rb := string(a.Repos), string(b.Repos); ra != rb {
+			return ra < rb
+		}
+		return string(a.PushRefsConfirm) < string(b.PushRefsConfirm)
+	})
+	return out, nil
+}
+
+// newGitGatedRepo is res's git_gated_repos entry, or false when its
+// ceiling sets no gate (push_refs_confirm absent, null or []).
+func newGitGatedRepo(res *domain.RegistryResource) (gitGatedRepo, bool) {
+	var ceiling map[string]json.RawMessage
+	if err := json.Unmarshal(res.PolicyCeiling, &ceiling); err != nil {
+		// An unreadable ceiling cannot hold a gate the CP accepted.
+		return gitGatedRepo{}, false
+	}
+	confirm := compactJSON(ceiling["push_refs_confirm"])
+	if confirm == nil {
+		return gitGatedRepo{}, false
+	}
+	var list []string
+	if json.Unmarshal(confirm, &list) == nil && len(list) == 0 {
+		return gitGatedRepo{}, false
+	}
+	repos := compactJSON(ceiling["repos_allow"])
+	if repos == nil {
+		repos = json.RawMessage(`null`)
+	}
+	var cfg struct {
+		BaseURL string `json:"base_url"`
+	}
+	_ = json.Unmarshal(res.EndpointConfig, &cfg)
+	base, ok := gatedBaseURL(cfg.BaseURL)
+	if !ok {
+		return gitGatedRepo{}, false
+	}
+	return gitGatedRepo{BaseURL: base, Repos: repos, PushRefsConfirm: confirm}, true
+}
+
+// compactJSON is raw without insignificant whitespace, or nil when raw is
+// absent or null.
+func compactJSON(raw json.RawMessage) json.RawMessage {
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 || bytes.Equal(t, []byte("null")) {
+		return nil
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, t); err != nil {
+		return t
+	}
+	return buf.Bytes()
+}
+
+// gatedBaseURL is base_url as the gateway needs it to place a gate:
+// scheme, host, port and path. User info, query and fragment are dropped
+// (the snapshot goes to the gateway for every agent with a git grant).
+// false when base_url is not an http(s) URL with a host, the same test
+// as the gateway git driver's joinURL: such a resource serves no push.
+func gatedBaseURL(raw string) (string, bool) {
+	if !egresspolicy.PlaceableGitBaseURL(raw) {
+		return "", false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", false
+	}
+	u.User = nil
+	u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""
+	return u.String(), true
 }
 
 // newPolicyGrant is one grant as the gateway sees it, with secrets

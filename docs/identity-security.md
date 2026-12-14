@@ -315,6 +315,7 @@ audit_log(
 | User RBAC | API server | Role + ownership checks |
 | Agent → provider/model | LLM gateway | Agent permission set |
 | Agent → registry tool (rest/web/mcp/git/ssh/browser) | Tool gateway | Agent grant + ceiling + confirmation gate ([ADR-0013, tool gateway](adr/0013-tool-gateway.md), ADR-0015) |
+| Agent → git push to a protected ref | Tool gateway git driver + control plane | `push_refs_confirm` (ceiling ∪ grant, across every git resource for the repo via the snapshot's `git_gated_repos`); owner approval through the confirmation flow (ADR-0025) |
 | Agent → built-in tool | Control plane + runtime | Per-agent built-in grant (ADR-0023) |
 | Agent → plugin (skill/tool) | Agent runtime | Plugin loader (permissions) |
 | User → agent (chat) | API server | Access grant |

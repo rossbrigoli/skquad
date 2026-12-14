@@ -30,6 +30,7 @@ func (m *MemoryStore) CreatePendingConfirmation(_ context.Context, c *domain.Pen
 	defer m.mu.Unlock()
 	created := clonePendingConfirmation(c)
 	created.ID = uuid.NewString()
+	created.AgentName = ""
 	if created.State == "" {
 		created.State = domain.ConfirmationPending
 	}
@@ -38,6 +39,45 @@ func (m *MemoryStore) CreatePendingConfirmation(_ context.Context, c *domain.Pen
 	created.UpdatedAt = now
 	m.pendingConfirms[created.ID] = created
 	return clonePendingConfirmation(created), nil
+}
+
+func (m *MemoryStore) CreateOrReusePendingConfirmation(_ context.Context, c *domain.PendingConfirmation, freshSince, renotifyBefore time.Time) (*domain.PendingConfirmation, ConfirmationDedup, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var newest *domain.PendingConfirmation
+	for _, row := range m.pendingConfirms {
+		if row.State != domain.ConfirmationPending || row.ResourceID != c.ResourceID || row.AgentID != c.AgentID ||
+			row.Tool != c.Tool || row.ArgsHash != c.ArgsHash {
+			continue
+		}
+		if row.CreatedAt.Before(freshSince) {
+			row.State = domain.ConfirmationExpired
+			row.UpdatedAt = time.Now().UTC()
+			continue
+		}
+		if row.RequestedBy != c.RequestedBy {
+			continue
+		}
+		if newest == nil || row.CreatedAt.After(newest.CreatedAt) {
+			newest = row
+		}
+	}
+	if newest != nil {
+		if newest.InboxMessageID == "" && newest.UpdatedAt.Before(renotifyBefore) {
+			newest.UpdatedAt = time.Now().UTC()
+			return clonePendingConfirmation(newest), ConfirmationReclaimed, nil
+		}
+		return clonePendingConfirmation(newest), ConfirmationReused, nil
+	}
+	created := clonePendingConfirmation(c)
+	created.ID = uuid.NewString()
+	created.AgentName = ""
+	created.State = domain.ConfirmationPending
+	now := time.Now().UTC()
+	created.CreatedAt = now
+	created.UpdatedAt = now
+	m.pendingConfirms[created.ID] = created
+	return clonePendingConfirmation(created), ConfirmationCreated, nil
 }
 
 func (m *MemoryStore) GetPendingConfirmation(_ context.Context, id string) (*domain.PendingConfirmation, error) {
