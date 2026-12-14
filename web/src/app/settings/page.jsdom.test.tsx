@@ -474,6 +474,22 @@ describe("ProviderModal (register + edit + connection test)", () => {
     );
   });
 
+  it("edit shows the gateway outcome of a key rotation (S-430)", async () => {
+    const user = userEvent.setup();
+    env.apiPatch.mockResolvedValue({
+      id: "p1",
+      gateway_models: { updated: ["gpt-a"], unchanged: [], missing: [], failed: [{ model: "gpt-b", error: "x" }] },
+    });
+    render(<SettingsPage />);
+    const header = screen.getByRole("article", { name: "openai-prod" });
+    await user.click(within(header).getByRole("button", { name: "Edit" }));
+    const dialog = await screen.findByRole("dialog", { name: /Edit provider/ });
+    await user.type(within(dialog).getByLabelText(/API key/), "sk-new");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByText(/did not complete for 1 model\(s\) \(gpt-b\)/)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: /Edit provider/ })).not.toBeInTheDocument();
+  });
+
   it("failed save surfaces the error and keeps the modal open", async () => {
     const user = userEvent.setup();
     env.apiPost.mockRejectedValue(new Error("dup name"));

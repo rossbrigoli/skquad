@@ -1683,6 +1683,7 @@ func (s *Server) updateAIProvider(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	before := *provider
 	if !applyProviderFieldUpdates(w, provider, &req) {
 		return
 	}
@@ -1696,7 +1697,15 @@ func (s *Server) updateAIProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	// S-429: a new key or URL makes the dashboard's cached health stale.
 	s.providerProbes.forget(provider.ID)
-	writeJSON(w, http.StatusOK, providerJSON(updated))
+	body := providerJSON(updated)
+	// S-430: push a new key, base URL or kind to the provider's gateway
+	// deployments now, instead of waiting for a manual model reconcile.
+	if providerTouchesGateway(before, updated, &req) {
+		if sync := s.syncProviderGatewayModels(r, updated); sync != nil {
+			body["gateway_models"] = sync
+		}
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // updateAIProviderRequest is the JSON body for PUT /registry/ai-providers/{id}.

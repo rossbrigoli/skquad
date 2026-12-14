@@ -217,7 +217,7 @@ CREATE TABLE ai_models (
     supports_vision     boolean NOT NULL DEFAULT false,   -- 0031
     pricing             jsonb NOT NULL DEFAULT '{}',      -- per-1M rates + tiering
     long_context_threshold_tokens integer NOT NULL DEFAULT 0,
-    gateway_key_fingerprint text NOT NULL DEFAULT '',     -- 0068
+    gateway_key_fingerprint text NOT NULL DEFAULT '',     -- 0068; key, model and base URL since S-430
     status              text NOT NULL DEFAULT 'active'
                         CHECK (status IN ('active','deprecated')),
     registered_by       text NOT NULL DEFAULT '',

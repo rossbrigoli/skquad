@@ -23,6 +23,7 @@ import {
   emptyAIModelForm,
   formFromAIModel,
   formatCascadeReport,
+  formatProviderGatewaySync,
   formatInUseMessage,
   formatMetadataResult,
   applyProviderMetadata,
@@ -428,10 +429,11 @@ function ModelHierarchyTab() {
             setCreatingProvider(false);
             setEditingProvider(null);
           }}
-          onSaved={() => {
+          onSaved={(note) => {
             setCreatingProvider(false);
             setEditingProvider(null);
             providers.refresh();
+            if (note) setReport(note);
           }}
         />
       )}
@@ -1174,7 +1176,8 @@ function ProviderModal({
 }: {
   readonly provider: AIProvider | null;
   readonly onClose: () => void;
-  readonly onSaved: () => void;
+  // note: the gateway outcome of an edit (S-430), shown after the save.
+  readonly onSaved: (note?: string) => void;
 }) {
   const { token } = useAuth();
   const [name, setName] = useState(provider?.name ?? "");
@@ -1254,11 +1257,12 @@ function ProviderModal({
               body.api_key = apiKey.trim();
             }
             if (provider) {
-              await apiPatch(`/registry/ai-providers/${provider.id}`, token, body);
+              const saved = await apiPatch<unknown>(`/registry/ai-providers/${provider.id}`, token, body);
+              onSaved(formatProviderGatewaySync(saved));
             } else {
               await apiPost("/registry/ai-providers", token, body);
+              onSaved();
             }
-            onSaved();
           } catch (err) {
             setError(err instanceof Error ? err.message : "save failed");
             setBusy(false);

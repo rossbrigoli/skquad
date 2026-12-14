@@ -159,6 +159,48 @@ LiteLLM stays invisible to users. The control plane owns the gateway's
 - Display-only changes (display_name, pricing, context window) never
   touch the gateway.
 
+**Deployment fingerprint (S-303, widened by S-430)**: every write of a
+deployment stamps `ai_models.gateway_key_fingerprint` with a short
+sha256 fingerprint of what it carries: the LiteLLM model (kind prefix +
+name), the base URL and the API key (never the key itself). Comparing
+it with the provider's current values shows a key rotation, a base URL
+change or a kind change that has not reached the deployment. Before
+S-430 it covered the key only, so after the upgrade the first model
+reconcile rewrites every deployment once (one gateway restart), and
+the first provider save that touches the key reports all of that
+provider's models as updated. The reconcile also repairs any base URL
+change made before S-430, which never reached the gateway.
+
+**Same-name deployments**: model names are unique per provider only,
+and deleting or deprecating a model leaves its deployment in the
+gateway, so one name can have several deployments, and LiteLLM routes
+the name to all of them. The provider update and the model reconcile
+find a model's deployment by name (the last one `/model/info` lists)
+and never touch the others. `/model/info` does not say which provider
+wrote a deployment (the key is redacted and unknown `model_info`
+fields are dropped), so with two ACTIVE models of the same name the
+provider update rewrites nothing for that model and reports it as
+`ambiguous`. S-437 tracks the deployment id per model and removes the
+deployments of deleted and deprecated models.
+
+**Provider update (`PATCH /registry/ai-providers/{id}`, S-430)**: a
+change to what the deployments carry (setting or clearing the API key,
+the base URL or the kind) is pushed to the gateway right after the
+provider is saved. Every ACTIVE model of the provider whose fingerprint
+differs is rewritten with `/model/update` and re-stamped, then the
+gateway reloads once (§4b) if any deployment was written. A cleared
+key is sent as an empty `api_key`, because `/model/update` merges `litellm_params` and an
+absent field keeps the stored key. Best effort: the provider is
+already saved, so a gateway failure does not fail the request. The
+response carries `gateway_models`: `{"updated", "unchanged",
+"missing", "failed": [{"model", "error"}], "ambiguous": [{"model",
+"error"}], "error"}` (`error` when the model or deployment list could
+not be read). It is absent when the gateway is not configured or
+nothing gateway-relevant changed. The Settings page shows it after the
+save, and every run is audited as `gateway.models.provider_sync`. A
+failed rewrite leaves the old fingerprint, so the model reconcile below
+repairs it. Renaming a provider never touches the gateway.
+
 **Dev mode**: when the gateway is not configured (no
 `SKQUAD_LITELLM_ADMIN_URL`/master key), provisioning is skipped with a
 warning log — existing dev/test flows keep working, but such models are
@@ -166,12 +208,17 @@ not routable.
 
 **Reconcile (`POST /api/v1/admin/gateway/models/reconcile`, platform
 admin)**: compares every ACTIVE `ai_models` row against the gateway's
-`/model/info`. Missing models are registered (same shape as create);
-gateway deployments with no active registry entry are reported as
+`/model/info`. Missing models are registered (same shape as create).
+A registered model whose stored deployment fingerprint
+(`ai_models.gateway_key_fingerprint`, see above) differs from its
+provider's current key, base URL and kind is rewritten in place and
+re-stamped (`rekeyed`).
+Gateway deployments with no active registry entry are reported as
 `extras` **without being deleted** (deletion cascade is a follow-up).
-Returns `{"registered": [...], "already_present": [...], "failed":
-[{"model", "error"}], "extras": [{"model_name", "deployment_id"}]}` and
-triggers exactly one rollout restart if anything was registered.
+Returns `{"registered": [...], "already_present": [...], "rekeyed":
+[...], "failed": [{"model", "error"}], "extras": [{"model_name",
+"deployment_id"}]}` and triggers exactly one rollout restart if
+anything was registered or rekeyed.
 Audited as `gateway.models.reconcile`.
 
 ---
