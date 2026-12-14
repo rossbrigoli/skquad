@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
 import json
 import base64
@@ -67,6 +69,8 @@ from .context_compaction import (
     ContextCompactor,
     context_token_limit,
 )
+from . import tool_events
+from .tool_events import ToolEventScope
 
 
 def model_context_window_cached(
@@ -117,6 +121,7 @@ DEFAULT_CREDENTIALS_DIR = Path("/var/run/skquad/credentials")
 DEFAULT_AGENT_CREDENTIAL_PATH = DEFAULT_CREDENTIALS_DIR / "agent"
 DEFAULT_VIRTUAL_KEY_PATH = DEFAULT_CREDENTIALS_DIR / "llm-gateway"
 LOGGER = logging.getLogger(__name__)
+JSON_CONTENT_TYPE = "application/json"
 
 # --- provider-safe tool wire names (S-303 follow-up) ----------------------
 # OpenAI (both the Responses API and chat/completions) requires function
@@ -265,6 +270,16 @@ _PROGRESS_HINTS = (
     "checking ",
     "i need to",
 )
+
+
+def _note_uncommitted(decision, dirty: tuple[str, ...]):
+    """Name up to 10 leftover uncommitted files in a completing review
+    decision's summary, so the reviewer is not left guessing what the
+    concern refers to."""
+    return replace(
+        decision,
+        summary=decision.summary + "\n- uncommitted: " + ", ".join(dirty[:10]),
+    )
 
 
 def looks_like_progress_note(text: str) -> bool:
@@ -821,6 +836,14 @@ class BootstrapConfig:
     # CR's spec.thinkingLevel; mapped onto the LLM request's
     # reasoning_effort parameter by ``reasoning_effort_for``.
     thinking_level: str = ""
+    # S-438: the bound model's accepted reasoning_effort values
+    # (SKQUAD_MODEL_THINKING_LEVELS, comma-joined, operator-injected from
+    # the Agent CR's spec.modelThinkingLevels). None = env absent (older
+    # operator: legacy unguarded behavior); empty tuple = the model has no
+    # thinking knob, so reasoning_effort must never be sent for it —
+    # LiteLLM rejects the whole request otherwise (Albert incident,
+    # 2026-12-14: gpt-4.1-mini + reasoning_effort → UnsupportedParamsError).
+    model_thinking_levels: tuple[str, ...] | None = None
     # TG-4d (S-264): tool-gateway base URL for the synthetic rest_call
     # tool (SKQUAD_TOOL_GATEWAY_URL, operator-injected). Empty is legal:
     # the synthetic tool registration then stays fail-closed (absent).
@@ -1118,13 +1141,48 @@ class RuntimePlugin(Protocol):
 # S-178: the accepted thinking levels. Anything else (empty, typo)
 # resolves to None so the request simply omits reasoning_effort and the
 # provider default applies — a bad knob value must never break a turn.
-VALID_THINKING_LEVELS = ("low", "medium", "high")
+VALID_THINKING_LEVELS = ("minimal", "low", "medium", "high")
+
+
+def model_thinking_levels_from_env(env: Mapping[str, str]) -> tuple[str, ...] | None:
+    """Parse SKQUAD_MODEL_THINKING_LEVELS (S-438).
+
+    Absent env → None (operator predates the capability chain: keep the
+    legacy unguarded path). Present-but-empty → () meaning the bound
+    model supports no thinking knob at all.
+    """
+    if "SKQUAD_MODEL_THINKING_LEVELS" not in env:
+        return None
+    raw = env.get("SKQUAD_MODEL_THINKING_LEVELS", "")
+    return tuple(v.strip().lower() for v in raw.split(",") if v.strip())
 
 
 def reasoning_effort_for(level: str) -> str | None:
     """Map a thinking level to the OpenAI-style reasoning_effort value."""
     normalized = (level or "").strip().lower()
     return normalized if normalized in VALID_THINKING_LEVELS else None
+
+
+def request_reasoning_effort(config: "BootstrapConfig") -> str | None:
+    """Resolve the reasoning_effort to send for a request, if any (S-438).
+
+    The agent's thinking level only reaches the wire when the BOUND MODEL
+    declares it: with a capability set present (SKQUAD_MODEL_THINKING_LEVELS,
+    0082) the level is sent verbatim iff it is in that set — levels are
+    model-defined tokens (GPT-6.1 Sol: low/medium/high/xhigh/max), so no
+    fixed vocabulary applies. A level outside the set (or any level on a
+    model with an empty set) is dropped so LiteLLM never sees
+    reasoning_effort on a model that rejects it. ``model_thinking_levels``
+    None (env absent, older operator) keeps the legacy fixed-vocabulary
+    behavior.
+    """
+    level = (config.thinking_level or "").strip().lower()
+    if not level:
+        return None
+    allowed = config.model_thinking_levels
+    if allowed is not None:
+        return level if level in allowed else None
+    return reasoning_effort_for(level)
 
 
 def load_bootstrap_config(environ: Mapping[str, str] | None = None) -> BootstrapConfig:
@@ -1138,6 +1196,7 @@ def load_bootstrap_config(environ: Mapping[str, str] | None = None) -> Bootstrap
         ai_model_id=env.get("SKQUAD_AI_MODEL_ID", ""),
         fallback_model_id=env.get("SKQUAD_FALLBACK_MODEL_ID", ""),
         thinking_level=env.get("SKQUAD_THINKING_LEVEL", ""),
+        model_thinking_levels=model_thinking_levels_from_env(env),
         idle_timeout=env.get("SKQUAD_IDLE_TIMEOUT", ""),
         credentials_dir=credentials_dir,
         agent_credential_path=Path(
@@ -1449,17 +1508,24 @@ class ControlPlaneClient:
         )
         return runtime_task(payload)
 
-    def _json(self, method: str, path: str, body: object | None, allow_empty: bool = False):
-        data = None
+    def _request_headers(self, *, with_body: bool) -> dict[str, str]:
+        """The agent's auth and identity headers for a JSON exchange;
+        Content-Type only when a body is sent."""
         headers = {
             "Authorization": f"Bearer {self.credential}",
             "X-Skquad-Agent-ID": self.agent_id,
             "X-Skquad-Worker-ID": self.worker_id,
-            "Accept": "application/json",
+            "Accept": JSON_CONTENT_TYPE,
         }
+        if with_body:
+            headers["Content-Type"] = JSON_CONTENT_TYPE
+        return headers
+
+    def _json(self, method: str, path: str, body: object | None, allow_empty: bool = False):
+        data = None
+        headers = self._request_headers(with_body=body is not None)
         if body is not None:
             data = json.dumps(body).encode("utf-8")
-            headers["Content-Type"] = "application/json"
         req = request.Request(self.base_url + path, data=data, headers=headers, method=method)
         try:
             with self._opener(req) as response:
@@ -1473,6 +1539,50 @@ class ControlPlaneClient:
         if not payload and allow_empty:
             return None
         return json.loads(payload.decode("utf-8"))
+
+    def post_tool_events(self, path: str, body: bytes, timeout: float) -> tuple[int, Mapping[str, str], bytes]:
+        """ADR-0024: one tool-events batch (``path`` from tool_events)."""
+        return self._raw("POST", path, body, timeout)
+
+    def _raw(
+        self, method: str, path: str, body: bytes | None, timeout: float
+    ) -> tuple[int, Mapping[str, str], bytes]:
+        """Raw request returning ``(status, headers, body)`` for any HTTP
+        answer (error statuses included), with a socket timeout.
+
+        Unlike ``_json`` it never raises for a status; timeouts and
+        network errors raise (``OSError``/``URLError``/``TimeoutError``).
+        An error body that cannot be read in full raises too: callers
+        tell answers apart by their body, so a cut-short JSON 404 must not
+        pass for an older control plane's plain-text one."""
+        headers = self._request_headers(with_body=body is not None)
+        req = request.Request(self.base_url + path, data=body, headers=headers, method=method)
+        try:
+            with self._open_with_timeout(req, timeout) as response:
+                status = int(getattr(response, "status", 200) or 200)
+                return status, dict(getattr(response, "headers", None) or {}), response.read()
+        except error.HTTPError as exc:
+            # A failed or truncated read raises (IncompleteRead, timeout):
+            # the caller then treats it as a network error.
+            payload = exc.read() or b""
+            return int(exc.code), dict(exc.headers or {}), payload
+
+    def _open_with_timeout(self, req: request.Request, timeout: float):
+        """Call the opener with ``timeout`` when it accepts one (urlopen
+        does; test openers usually take only the request)."""
+        accepts = getattr(self, "_opener_accepts_timeout", None)
+        if accepts is None:
+            try:
+                params = inspect.signature(self._opener).parameters
+                accepts = "timeout" in params or any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+                )
+            except (TypeError, ValueError):
+                accepts = False
+            self._opener_accepts_timeout = accepts
+        if accepts:
+            return self._opener(req, timeout=timeout)
+        return self._opener(req)
 
     def _bytes(self, method: str, path: str) -> bytes:
         """Raw-bytes GET/POST against the control plane (S-200 uploads).
@@ -2005,8 +2115,9 @@ class LLMMessageHandler:
         }
         # S-178: the agent's thinking level rides every chat LLM request
         # as reasoning_effort; unset/unknown levels omit it (provider
-        # default) rather than failing the turn.
-        effort = reasoning_effort_for(config.thinking_level)
+        # default) rather than failing the turn. S-438: so do levels the
+        # bound model does not declare — sending them fails the request.
+        effort = request_reasoning_effort(config)
         if effort:
             completion_kwargs["reasoning_effort"] = effort
         return completion_kwargs
@@ -2865,6 +2976,20 @@ class LiteLLMTaskHandler:
         except Exception:  # noqa: BLE001 — observability must not break work
             pass
 
+    def _announce_task_subagent(self, attempt: int, reworks_used: int, rework_max: int) -> None:
+        """Tell the task thread a task subagent is (re)starting."""
+        if self.thread_sink is None and self.delegation_sink is None:
+            return
+        label = (
+            "Delegating this task to a task subagent"
+            if attempt == 1
+            else f"Re-spawning the task subagent (rework {reworks_used}/{rework_max})"
+        )
+        # Prefer the delegation sink (renders as a 🤖 Details
+        # chip); fall back to the plain thread sink.
+        sink = self.delegation_sink or self.thread_sink
+        sink(trim_text(label, TASK_THREAD_TURN_MAX_CHARS))
+
     def _handle_task_via_subagent(
         self,
         *,
@@ -2877,6 +3002,7 @@ class LiteLLMTaskHandler:
         model: str,
         virtual_key: str,
         resources=None,
+        events: ToolEventScope | None = None,
     ) -> TaskResult:
         """S-293: run the task in a nested subagent, then review.
 
@@ -2891,16 +3017,7 @@ class LiteLLMTaskHandler:
         brief = self._task_brief(task, resources=resources)
 
         while True:
-            if self.thread_sink is not None or self.delegation_sink is not None:
-                label = (
-                    "Delegating this task to a task subagent"
-                    if brief.attempt == 1
-                    else f"Re-spawning the task subagent (rework {reworks_used}/{rework_max})"
-                )
-                # Prefer the delegation sink (renders as a 🤖 Details
-                # chip); fall back to the plain thread sink.
-                sink = self.delegation_sink or self.thread_sink
-                sink(trim_text(label, TASK_THREAD_TURN_MAX_CHARS))
+            self._announce_task_subagent(brief.attempt, reworks_used, rework_max)
 
             run = ts.run_task_subagent(
                 brief,
@@ -2912,6 +3029,7 @@ class LiteLLMTaskHandler:
                 ),
                 origin=f"task:{task.id}",
                 progress=self._publish_subagent_thread_snapshot,
+                events=events.with_origin(tool_events.ORIGIN_TASK_SUBAGENT) if events is not None else None,
             )
             # Re-read the workspace AFTER the subagent worked — that is
             # the state its claimed SHA has to match (I4).
@@ -2931,14 +3049,7 @@ class LiteLLMTaskHandler:
                 turns_used=result.turns_used,
             )
             if dirty and decision.action == "complete":
-                # Name the leftover files in the trail so the reviewer is
-                # not left guessing what the concern refers to.
-                decision = replace(
-                    decision,
-                    summary=decision.summary
-                    + "\n- uncommitted: "
-                    + ", ".join(dirty[:10]),
-                )
+                decision = _note_uncommitted(decision, dirty)
 
             if decision.action == "rework":
                 reworks_used += 1
@@ -2965,6 +3076,20 @@ class LiteLLMTaskHandler:
                 justification=decision.justification,
             )
 
+    def _task_tool_round(
+        self,
+        content: str,
+        tool_calls: object,
+        config: BootstrapConfig,
+        plugins: object,
+        messages: list[dict[str, object]],
+        events: ToolEventScope | None,
+    ) -> ToolRoundOutcome:
+        """Run one task tool round, passing ``events`` only when set."""
+        if events is not None:
+            return self._run_task_tool_round(content, tool_calls, config, plugins, messages, events=events)
+        return self._run_task_tool_round(content, tool_calls, config, plugins, messages)
+
     def _run_task_tool_round(
         self,
         content: str,
@@ -2972,6 +3097,8 @@ class LiteLLMTaskHandler:
         config: BootstrapConfig,
         plugins: object,
         messages: list[dict[str, object]],
+        *,
+        events: ToolEventScope | None = None,
     ) -> ToolRoundOutcome:
         """S-183: working narration goes to the task thread BEFORE the
         tool round runs, so a long/slow tool no longer leaves the
@@ -2983,9 +3110,14 @@ class LiteLLMTaskHandler:
         """
         if content.strip() and self.thread_sink is not None:
             self.thread_sink(trim_text(content, TASK_THREAD_TURN_MAX_CHARS))
+        if events is not None:
+            return self._run_tool_calls(tool_calls, config, plugins, messages, events=events)
         return self._run_tool_calls(tool_calls, config, plugins, messages)
 
     def handle_task(self, task: RuntimeTask, config: BootstrapConfig) -> TaskResult:
+        # ADR-0024: captured once at entry and passed explicitly, so a
+        # timed-out handler thread stays on its own (closed) recorder.
+        events = tool_events.scope_for(task.execution_id)
         virtual_key, model = self._task_prerequisites(config)
 
         resources, memories = self._task_resources_and_memories(task, config)
@@ -3056,6 +3188,7 @@ class LiteLLMTaskHandler:
                 model=model,
                 virtual_key=virtual_key,
                 resources=resources,
+                events=events,
             )
         # S-263/S-161/S-183: the step loop lives in _task_loop.
         return self._task_loop(
@@ -3067,6 +3200,7 @@ class LiteLLMTaskHandler:
             config=config,
             virtual_key=virtual_key,
             task=task,
+            events=events,
         )
 
     def _task_loop(
@@ -3080,6 +3214,7 @@ class LiteLLMTaskHandler:
         config: BootstrapConfig,
         virtual_key: str,
         task: RuntimeTask,
+        events: ToolEventScope | None = None,
     ) -> TaskResult:
         last_content = ""
         last_model_used = model
@@ -3122,7 +3257,7 @@ class LiteLLMTaskHandler:
             messages.append(assistant_message(content, tool_calls))
             if not tool_calls:
                 return self._task_final_result(content, last_content, last_model_used, config)
-            round_outcome = self._run_task_tool_round(content, tool_calls, config, plugins, messages)
+            round_outcome = self._task_tool_round(content, tool_calls, config, plugins, messages, events)
             # S-263: a failed tool call no longer aborts the run — the
             # error is fed back to the model (see _run_tool_calls) and the
             # AGENT decides the outcome per the platform prompt. But a
@@ -3131,14 +3266,11 @@ class LiteLLMTaskHandler:
             # which EVERY tool call failed, stop with "blocked" and the
             # collected errors as evidence. Any successful tool call in
             # any round resets the counter (progress was made).
-            if round_outcome.all_failed:
-                consecutive_error_rounds += 1
-                if consecutive_error_rounds >= max_error_rounds:
-                    return self._tool_round_blocked_result(
-                        round_outcome, consecutive_error_rounds, last_model_used, config
-                    )
-            else:
-                consecutive_error_rounds = 0
+            consecutive_error_rounds = consecutive_error_rounds + 1 if round_outcome.all_failed else 0
+            if consecutive_error_rounds >= max_error_rounds:
+                return self._tool_round_blocked_result(
+                    round_outcome, consecutive_error_rounds, last_model_used, config
+                )
 
         return TaskResult(
             status="in-review",
@@ -3250,8 +3382,9 @@ class LiteLLMTaskHandler:
         }
         if tools:
             completion_kwargs["tools"] = tools
-        # S-178: same thinking-level passthrough as the chat path.
-        effort = reasoning_effort_for(config.thinking_level)
+        # S-178: same thinking-level passthrough as the chat path,
+        # gated on the bound model's capabilities (S-438).
+        effort = request_reasoning_effort(config)
         if effort:
             completion_kwargs["reasoning_effort"] = effort
         return completion_kwargs
@@ -3262,6 +3395,8 @@ class LiteLLMTaskHandler:
         config: BootstrapConfig,
         plugins: list[RuntimePlugin],
         messages: list[dict[str, object]],
+        *,
+        events: ToolEventScope | None = None,
     ) -> ToolRoundOutcome:
         """S-263: execute one round of tool calls and feed EVERY result —
         success or failure — back to the model as the tool message for
@@ -3280,7 +3415,12 @@ class LiteLLMTaskHandler:
         ok_count = 0
         errors: list[tuple[str, str]] = []
         for call in tool_calls:
-            result = self.invoke_tool(call, config, plugins)
+            # ADR-0024: the scope is passed only when there is one, so
+            # handlers that override invoke_tool keep working.
+            if events is not None:
+                result = self.invoke_tool(call, config, plugins, events=events)
+            else:
+                result = self.invoke_tool(call, config, plugins)
             if result.ok:
                 ok_count += 1
                 content = wrap_untrusted(result.content, "tool_result", tool=call.name)
@@ -3352,9 +3492,11 @@ class LiteLLMTaskHandler:
         call: ToolCall,
         config: BootstrapConfig,
         plugins: list[RuntimePlugin] | None = None,
+        *,
+        events: ToolEventScope | None = None,
     ) -> ToolResult:
         candidates = self.plugins if plugins is None else plugins
-        return invoke_plugin_tool(call, config, candidates)
+        return invoke_plugin_tool(call, config, candidates, events=events)
 
     def _resume_note(self, config: BootstrapConfig, task: RuntimeTask) -> str:
         """S-137: prepend the crash-resume note (rendered by the runtime at
@@ -3373,31 +3515,58 @@ def invoke_plugin_tool(
     call: ToolCall,
     config: BootstrapConfig | None,
     plugins: list[RuntimePlugin],
+    *,
+    events: ToolEventScope | None = None,
 ) -> ToolResult:
     """Invoke a tool call against the plugin list (shared by the task handler
-    and, since S-122, the chat handler)."""
+    and, since S-122, the chat handler).
+
+    ADR-0024: ``events`` is the task execution's tool-event scope (None
+    on chat and embedded paths). ``begin`` never raises; a refused token
+    (the execution ended, or a fail-closed exec/process start the control
+    plane did not store) returns a failed result without running the
+    tool. Recorder errors never change the result."""
     plugin = next(
         (item for item in plugins if wire_tool_name(item.name) == wire_tool_name(call.name)),
         None,
     )
+    token = events.begin(call, plugin) if events is not None else None
+    if token is not None and token.refused:
+        refused = ToolResult(content=token.refusal, ok=False)
+        events.end(token, refused)  # type: ignore[union-attr]
+        return refused
     if plugin is None:
-        return ToolResult(content=f"tool {call.name!r} is not available", ok=False)
+        unknown = ToolResult(content=f"tool {call.name!r} is not available", ok=False)
+        if token is not None:
+            events.end(token, unknown, error_class=tool_events.ERROR_UNKNOWN_TOOL)  # type: ignore[union-attr]
+        return unknown
+    result: ToolResult | None = None
+    error_class: str | None = None
     try:
         plugin_call = (
             call
             if call.name == plugin.name
             else ToolCall(id=call.id, name=plugin.name, arguments=call.arguments)
         )
-        result = plugin.invoke(plugin_call, config)
-        if inspect.isawaitable(result):
+        invoke_with_events = getattr(plugin, "invoke_with_events", None) if events is not None else None
+        if callable(invoke_with_events):
+            # spawn_subagent: its children are recorded under this call.
+            raw = invoke_with_events(plugin_call, config, events.child(token))  # type: ignore[union-attr]
+        else:
+            raw = plugin.invoke(plugin_call, config)
+        if inspect.isawaitable(raw):
             import asyncio
 
-            result = asyncio.run(result)
-        if isinstance(result, ToolResult):
-            return result
-        return ToolResult(content=str(result))
+            raw = asyncio.run(raw)
+        result = raw if isinstance(raw, ToolResult) else ToolResult(content=str(raw))
+        return result
     except Exception as exc:
-        return ToolResult(content=f"tool {call.name!r} failed: {exc}", ok=False)
+        error_class = tool_events.ERROR_EXCEPTION
+        result = ToolResult(content=f"tool {call.name!r} failed: {exc}", ok=False)
+        return result
+    finally:
+        if token is not None:
+            events.end(token, result, error_class=error_class)  # type: ignore[union-attr]
 
 
 # --- BT-RUNTIME: builtin-tools wiring (ADR-0012) ---------------------------
@@ -3916,6 +4085,9 @@ def _finalize_task_result(
         # row, not the thread, not the inbox. Surface the emptiness
         # explicitly instead of silently completing with nothing.
         summary = f"Agent finished this task with status {result.status}; no summary text was produced."
+    # ADR-0024: the close goes out before complete/block (which proceed
+    # either way); the self-approval retry below does not close again.
+    tool_events.close(task.execution_id, "blocked" if result.status == "blocked" else "complete")
     if result.status == "blocked":
         return control_plane.block_task(task, summary=summary)
     if workspace is not None:
@@ -3978,6 +4150,7 @@ def _block_disk_full(
         "workspace filesystem full; blocking task",
         extra={"task_id": task.id, "base": str(base), "free_bytes": free},
     )
+    tool_events.close(task.execution_id, "disk_full")
     final_task = control_plane.block_task(task, summary=summary)
     control_plane.heartbeat("idle")
     if state is not None:
@@ -3993,7 +4166,11 @@ def _fail_wake(
     *,
     timed_out: bool = False,
 ) -> RuntimeTask:
-    """Block the task, idle the heartbeat, record the failure."""
+    """Block the task, idle the heartbeat, record the failure.
+
+    ADR-0024: closes the execution's tool events first; on a timeout the
+    orphaned handler thread's later tool calls are then refused."""
+    tool_events.close(task.execution_id, "timeout" if timed_out else "error")
     final_task = control_plane.block_task(task, summary=summary)
     control_plane.heartbeat("idle")
     if state is not None:
@@ -4116,6 +4293,25 @@ def run_task_once(
     if task is None:
         control_plane.heartbeat("idle")
         return None
+    # ADR-0024: open the execution's tool-event trail (synchronous flush
+    # of at most 2 s, fail-open). Every exit below closes it: the terminal
+    # helpers with their reason, anything else with "error".
+    tool_events.open_recorder(task, control_plane)
+    try:
+        return _run_claimed_task(config, handler, control_plane, task, state)
+    finally:
+        tool_events.close(task.execution_id, "error")
+        tool_events.release(task.execution_id)
+
+
+def _run_claimed_task(
+    config: BootstrapConfig,
+    handler: TaskHandler,
+    control_plane: ControlPlaneClient,
+    task: RuntimeTask,
+    state: RuntimeState | None,
+) -> RuntimeTask:
+    """Everything ``run_task_once`` does after the claim."""
     if state is not None:
         state.task_claimed(task)
     LOGGER.info("agent task claimed", extra={"task_id": task.id, "squad_id": task.squad_id})
@@ -4434,11 +4630,26 @@ def trim_text(value: str, limit: int) -> str:
     return value[:limit].rstrip() + "\n[truncated]"
 
 
-def create_app(config: BootstrapConfig | None = None, state: RuntimeState | None = None):
+def create_app(
+    config: BootstrapConfig | None = None,
+    state: RuntimeState | None = None,
+    stop_event: threading.Event | None = None,
+):
     from fastapi import FastAPI, status
     from fastapi.responses import JSONResponse, PlainTextResponse
 
-    app = FastAPI(title="skquad agent runtime", version="0.1.0")
+    @contextlib.asynccontextmanager
+    async def lifespan(_app):
+        yield
+        # S-428: SIGTERM reaches here through uvicorn's graceful shutdown.
+        # Stop the task loop first (no new claim while draining), then give
+        # queued events (a sender backing off after a control-plane blip)
+        # one last delivery, or the ended execution reads as a gap.
+        if stop_event is not None:
+            stop_event.set()
+        await asyncio.to_thread(tool_events.drain)
+
+    app = FastAPI(title="skquad agent runtime", version="0.1.0", lifespan=lifespan)
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
@@ -4569,6 +4780,9 @@ def main() -> None:
 
     config = load_bootstrap_config()
     state = RuntimeState()
+    # Set when uvicorn shuts down (SIGTERM): the loop claims nothing new
+    # while queued tool events drain (S-428).
+    stop = threading.Event()
     if config.task_loop_enabled:
         plugins = load_runtime_plugins(config)
         worker = threading.Thread(
@@ -4577,6 +4791,7 @@ def main() -> None:
             kwargs={
                 "message_handler": LLMMessageHandler(plugins=plugins),
                 "state": state,
+                "stop_event": stop,
             },
             daemon=True,
         )
@@ -4584,4 +4799,4 @@ def main() -> None:
 
     host = os.environ.get("SKQUAD_RUNTIME_HOST", "0.0.0.0")
     port = int(os.environ.get("SKQUAD_RUNTIME_PORT", "8080"))
-    uvicorn.run(create_app(config, state), host=host, port=port)
+    uvicorn.run(create_app(config, state, stop), host=host, port=port)

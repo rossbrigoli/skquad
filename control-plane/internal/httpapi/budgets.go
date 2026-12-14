@@ -28,6 +28,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -519,6 +520,11 @@ type CostSummaryPayload struct {
 	// no budget set). Admin-only per-user detail lives under
 	// /admin/budgets.
 	Budget *userBudgetStatusView `json:"budget,omitempty"`
+	// S-416: the cost of the requested ?from=&to= range (the current
+	// month when neither is given), and of the last 7 days up to today,
+	// which the Costs page projects the month from.
+	Range     *UsageRangeCost `json:"range,omitempty"`
+	Last7Cost float64         `json:"last7_cost"`
 }
 
 func (s *Server) getCostSummary(w http.ResponseWriter, r *http.Request) {
@@ -530,11 +536,11 @@ func (s *Server) getCostSummary(w http.ResponseWriter, r *http.Request) {
 	isAdmin := u.Role == domain.RolePlatformAdmin
 
 	now := time.Now().UTC()
-	days := usageDaysParam(r)
-	axis := make([]string, days)
-	for i := range axis {
-		axis[i] = now.AddDate(0, 0, -(days - 1 - i)).Format(usageDayLayout)
+	rangeFrom, rangeTo, ok := costRangeParams(w, r, now)
+	if !ok {
+		return
 	}
+	axis := costSummaryAxis(r, now, rangeFrom, rangeTo)
 	mtdStart := mtdStartUTC(now)
 	mtdDay := mtdStart.Format(usageDayLayout)
 	windowStart := axis[0]
@@ -586,6 +592,10 @@ func (s *Server) getCostSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	buildCostSummary(&payload, rows, windowStart, mtdDay, scope)
 	payload.RunningCost = payload.MTDCost
+	fromDay, toDay := rangeFrom.Format(usageDayLayout), rangeTo.Format(usageDayLayout)
+	payload.Range = &UsageRangeCost{From: fromDay, To: toDay, Cost: sumRangeCost(rows, fromDay, toDay)}
+	today := now.Format(usageDayLayout)
+	payload.Last7Cost = sumRangeCost(rows, now.AddDate(0, 0, -6).Format(usageDayLayout), today)
 
 	budgetView, err := s.buildUserBudgetStatus(r, u, mtdStart)
 	if err != nil {
@@ -597,6 +607,32 @@ func (s *Server) getCostSummary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, payload)
+}
+
+// costSummaryAxis is the chart's day axis. With ?from=&to= it runs from
+// `from` to `to`, stopping at today when the range reaches past it (a
+// range wholly in the future keeps its first day). Without them it is
+// the last ?days= days, as before.
+func costSummaryAxis(r *http.Request, now, from, to time.Time) []string {
+	q := r.URL.Query()
+	if strings.TrimSpace(q.Get("from")) == "" && strings.TrimSpace(q.Get("to")) == "" {
+		days := usageDaysParam(r)
+		axis := make([]string, days)
+		for i := range axis {
+			axis[i] = now.AddDate(0, 0, -(days - 1 - i)).Format(usageDayLayout)
+		}
+		return axis
+	}
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	end := earliest(to, today)
+	if end.Before(from) {
+		end = from
+	}
+	axis := []string{}
+	for d := from; !d.After(end); d = d.AddDate(0, 0, 1) {
+		axis = append(axis, d.Format(usageDayLayout))
+	}
+	return axis
 }
 
 // buildCostSummary folds daily metering rows into the grouped daily

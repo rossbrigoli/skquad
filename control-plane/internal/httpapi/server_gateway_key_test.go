@@ -53,6 +53,49 @@ type recordingGateway struct {
 	failModelDeploy bool
 	failModelUpdate bool
 	failModelDelete bool
+	// S-430: litellm_params per deployment id as LiteLLM stores them
+	// (/model/update merges: an absent field keeps the stored value),
+	// extra same-name deployments listed by /model/info (a deprecated
+	// model's leftover, another provider's model), and a /model/info
+	// failure switch.
+	modelParams   map[string]map[string]any
+	modelShadow   []shadowDeployment
+	failModelInfo bool
+}
+
+// shadowDeployment is a gateway deployment outside modelLive's one id
+// per name (S-430).
+type shadowDeployment struct {
+	Name   string
+	ID     string
+	Params map[string]any
+}
+
+func (g *recordingGateway) storeModelParams(id string, params map[string]any, merge bool) {
+	if g.modelParams == nil {
+		g.modelParams = map[string]map[string]any{}
+	}
+	stored := g.modelParams[id]
+	if stored == nil || !merge {
+		stored = map[string]any{}
+	}
+	for k, v := range params {
+		if v != nil {
+			stored[k] = v
+		}
+	}
+	g.modelParams[id] = stored
+}
+
+// paramsOfDeployment returns the stored litellm_params of a deployment.
+func (g *recordingGateway) paramsOfDeployment(id string) map[string]any {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := map[string]any{}
+	for k, v := range g.modelParams[id] {
+		out[k] = v
+	}
+	return out
 }
 
 // canCall reports whether the virtual key identified by token is still live
@@ -131,6 +174,8 @@ func (g *recordingGateway) handleModelNew(w http.ResponseWriter, body map[string
 	id := fmt.Sprintf("dep-%d", g.seq)
 	name, _ := body["model_name"].(string)
 	g.modelLive[name] = id
+	params, _ := body["litellm_params"].(map[string]any)
+	g.storeModelParams(id, params, false)
 	g.modelDeployed = append(g.modelDeployed, body)
 	_ = json.NewEncoder(w).Encode(map[string]any{"model_info": map[string]any{"id": id}})
 }
@@ -159,6 +204,11 @@ func (g *recordingGateway) handleModelUpdate(w http.ResponseWriter, body map[str
 			break
 		}
 	}
+	for _, d := range g.modelShadow {
+		if wantID != "" && d.ID == wantID {
+			found = true
+		}
+	}
 	if !found {
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -166,6 +216,8 @@ func (g *recordingGateway) handleModelUpdate(w http.ResponseWriter, body map[str
 		})
 		return
 	}
+	params, _ := body["litellm_params"].(map[string]any)
+	g.storeModelParams(wantID, params, true)
 	g.modelUpdated = append(g.modelUpdated, body)
 	_ = json.NewEncoder(w).Encode(map[string]any{"updated": true})
 }
@@ -187,10 +239,31 @@ func (g *recordingGateway) handleModelDelete(w http.ResponseWriter, body map[str
 }
 
 // handleModelInfo serves GET /model/info from the live map (S-GWREG).
+// Like LiteLLM it returns litellm_params without the api_key.
 func (g *recordingGateway) handleModelInfo(w http.ResponseWriter) {
+	if g.failModelInfo {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	redacted := func(params map[string]any) map[string]any {
+		out := map[string]any{}
+		for k, v := range params {
+			if k != "api_key" {
+				out[k] = v
+			}
+		}
+		return out
+	}
 	data := []map[string]any{}
 	for name, id := range g.modelLive {
-		data = append(data, map[string]any{"model_name": name, "model_info": map[string]any{"id": id}})
+		data = append(data, map[string]any{"model_name": name, "litellm_params": redacted(g.modelParams[id]), "model_info": map[string]any{"id": id}})
+	}
+	for _, d := range g.modelShadow {
+		params := d.Params
+		if stored := g.modelParams[d.ID]; stored != nil {
+			params = stored
+		}
+		data = append(data, map[string]any{"model_name": d.Name, "litellm_params": redacted(params), "model_info": map[string]any{"id": d.ID}})
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 }

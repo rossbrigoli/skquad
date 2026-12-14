@@ -5,6 +5,9 @@ import {
   STORAGE_PRESETS,
   isValidStorageSize,
   storageDisplay,
+  storageInputIsGiB,
+  storageSizeFromInput,
+  storageSizeInput,
 } from "./agentStorage";
 
 describe("isValidStorageSize", () => {
@@ -41,5 +44,23 @@ describe("storageDisplay", () => {
   it("falls back to the platform default when size is missing", () => {
     expect(storageDisplay(true, "")).toBe(DEFAULT_AGENT_STORAGE_SIZE);
     expect(storageDisplay(true, undefined)).toBe(DEFAULT_AGENT_STORAGE_SIZE);
+  });
+});
+
+describe("GiB input (S-416)", () => {
+  it("shows a Gi quantity as its number and keeps other units as stored", () => {
+    expect(storageSizeInput("10Gi")).toBe("10");
+    expect(storageSizeInput("1.5Gi")).toBe("1.5");
+    expect(storageSizeInput("500Mi")).toBe("500Mi");
+  });
+  it("turns a bare number into GiB and keeps a typed unit", () => {
+    expect(storageSizeFromInput("5")).toBe("5Gi");
+    expect(storageSizeFromInput("500Mi")).toBe("500Mi");
+    expect(storageSizeFromInput("")).toBe("");
+  });
+  it("says when the GiB unit applies", () => {
+    expect(storageInputIsGiB("2Gi")).toBe(true);
+    expect(storageInputIsGiB("")).toBe(true);
+    expect(storageInputIsGiB("500Mi")).toBe(false);
   });
 });

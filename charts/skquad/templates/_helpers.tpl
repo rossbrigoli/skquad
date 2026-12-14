@@ -249,8 +249,33 @@ S-375: "true" when per-agent browser pods are on (docs/browser-per-agent.md
 {{- if and .Values.browserService.enabled .Values.browserService.perAgent.enabled -}}true{{- end -}}
 {{- end -}}
 
+{{- /* S-376 (ADR-0027): the shared browser-proxy Deployment and Service. */ -}}
+{{- define "skquad.browserProxyName" -}}
+{{- printf "%s-browser-proxy" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- /* Chromium's proxy URL with the shared browser-proxy. */ -}}
+{{- define "skquad.browserProxyURL" -}}
+{{- printf "http://%s.%s.svc.cluster.local:%v" (include "skquad.browserProxyName" .) .Values.browserService.namespace .Values.browserService.proxyPort -}}
+{{- end -}}
+
 {{- define "skquad.browserTokenKeySecretName" -}}
 {{- required "browserService.perAgent.enabled requires browserService.perAgent.tokenKeySecret.name: a pre-created Secret in the release namespace holding K (at least 32 bytes, e.g. `openssl rand -hex 32`)" .Values.browserService.perAgent.tokenKeySecret.name -}}
+{{- end -}}
+
+{{- /*
+S-419: a RuntimeClass name for operator-built pods, trimmed, or "" when
+unset. A value the API server would reject (not a DNS-1123 subdomain) fails
+the render, so a typo never reaches the operator.
+Usage: include "skquad.runtimeClassName" (list "<values path>" <value>)
+*/ -}}
+{{- define "skquad.runtimeClassName" -}}
+{{- $field := index . 0 -}}
+{{- $name := index . 1 | default "" | toString | trim -}}
+{{- if and $name (or (gt (len $name) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $name))) -}}
+{{- fail (printf "%s %q is not a valid RuntimeClass name: use the metadata.name of a RuntimeClass on the cluster (lowercase letters, digits, '-' and '.'; at most 253 characters), e.g. gvisor or kata" $field $name) -}}
+{{- end -}}
+{{- $name -}}
 {{- end -}}
 
 {{- /* TG-10: terminal-service (Terminal-as-a-Service) helpers */ -}}
@@ -316,4 +341,27 @@ oidc
 {{- if and (eq (include "skquad.apiServerAuthMode" .) "dev") (eq (dig "devAuth" "allowRemote" false .Values.apiServer | toString) "true") -}}
 true
 {{- end -}}
+{{- end -}}
+
+{{- /* S-431 (ADR-0026): the platform services the dashboard shows, as
+"id=namespace/deployment,..." in display order. Only services this
+release installs are listed. The api-server's Deployment read RBAC is
+pinned to the same names. */ -}}
+{{- define "skquad.platformServices" -}}
+{{- $ns := .Release.Namespace -}}
+{{- $entries := list (printf "control-plane=%s/%s" $ns (include "skquad.apiServerName" .)) (printf "llm-gateway=%s/%s" $ns (include "skquad.llmGatewayName" .)) -}}
+{{- if .Values.toolGateway.enabled -}}
+{{- $entries = append $entries (printf "tool-gateway=%s/%s" $ns (include "skquad.toolGatewayName" .)) -}}
+{{- end -}}
+{{- if and .Values.browserService.enabled (not (include "skquad.browserPerAgent" .)) -}}
+{{- $entries = append $entries (printf "browser=%s/%s" .Values.browserService.namespace (include "skquad.browserServiceName" .)) -}}
+{{- end -}}
+{{- if .Values.terminalService.enabled -}}
+{{- $entries = append $entries (printf "terminal=%s/%s" .Values.terminalService.namespace (include "skquad.terminalServiceName" .)) -}}
+{{- end -}}
+{{- if .Values.embedder.enabled -}}
+{{- $entries = append $entries (printf "memory-embedder=%s/%s" $ns (include "skquad.embedderName" .)) -}}
+{{- end -}}
+{{- $entries = append $entries (printf "operator=%s/%s" $ns (include "skquad.operatorName" .)) -}}
+{{- join "," $entries -}}
 {{- end -}}

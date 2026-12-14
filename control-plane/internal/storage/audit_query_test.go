@@ -128,6 +128,11 @@ func runAuditQueryContract(t *testing.T, store auditQueryStore) {
 		{"wildcard alone matches nothing extra", AuditQuery{Text: "%"}, []string{"llm.metering.ingest"}},
 		{"text via resolved ids", AuditQuery{Text: "Ross", MatchIDs: []string{user}}, []string{"access.denied", "agent_permissions.set"}},
 		{"until is exclusive", AuditQuery{Until: base.Add(time.Minute)}, []string{"task.claim"}},
+		// S-431: the dashboard's recent errors.
+		{"actions", AuditQuery{Actions: []string{"access.denied", "task.claim"}}, []string{"access.denied", "task.claim"}},
+		{"squad list", AuditQuery{SquadIDs: []string{squadA, uuid.NewString()}}, []string{"agent_permissions.set", "task.claim"}},
+		{"empty squad list matches nothing", AuditQuery{SquadIDs: []string{}}, []string{}},
+		{"actions within squads", AuditQuery{SquadIDs: []string{squadA}, Actions: []string{"task.claim"}}, []string{"task.claim"}},
 	}
 	for _, c := range cases {
 		got := actions(window(c.q))

@@ -1,17 +1,19 @@
 "use client";
 
-// S-230: AI provider tiles for the dashboard. Same tile anatomy as the
-// S-211 agent tiles (icon · body · status), reusing the shared tile CSS.
-// Each tile carries a green ONLINE indicator when the provider liveness
-// probe succeeds, and the provider's aggregated last-30-days cost across
-// all of its registered AI models (rolling window, not calendar month).
+// S-230: AI providers on the dashboard, with liveness and the provider's
+// aggregated last-30-days cost across all of its AI models.
+// S-416: one-line cards as on the Dashboard board: a status dot, the
+// provider's name, and on the right its probe latency and cost. The dot
+// is never the only signal: offline and inactive providers say so in
+// words, and the card's accessible name carries the state.
+// S-429: the state is the credential check, so a provider that answers
+// but refuses its key says "Auth failed", as Settings > AI Models does.
 
-import { IconCloud } from "./icons";
-import { providerChip, type DashboardProvider } from "../lib/dashboard";
+import { providerChip, providerStateLabel, type DashboardProvider } from "../lib/dashboard";
 import type { ProviderUsage } from "../lib/usage";
 import { formatCompact, formatMoneyCents } from "../lib/format";
 
-// providerTileClass maps liveness to the tile modifier class. Exported
+// providerTileClass maps liveness to the card's modifier class. Exported
 // so the class contract is unit-testable without rendering.
 export function providerTileClass(online: boolean): string {
   const parts = ["provider-tile"];
@@ -19,9 +21,33 @@ export function providerTileClass(online: boolean): string {
   return parts.join(" ");
 }
 
-// onlineIndicatorLabel is the tile's liveness badge text.
-export function onlineIndicatorLabel(online: boolean): string {
-  return online ? "ONLINE" : "OFFLINE";
+// providerTileMeta is the right-hand figure line: "294 ms · $388.10" for
+// a live provider, the state word in place of the latency otherwise.
+export function providerTileMeta(
+  provider: DashboardProvider,
+  usageRow: ProviderUsage | undefined,
+  currency: string,
+): string {
+  const state = providerStateLabel(provider);
+  const cost = formatMoneyCents(usageRow?.cost ?? 0, currency);
+  if (state !== "online") return `${state} · ${cost}`;
+  return provider.latency_ms ? `${provider.latency_ms} ms · ${cost}` : cost;
+}
+
+// providerTileTitle is the hover text: the usage behind the cost, per
+// model, and the probe error when there is one.
+export function providerTileTitle(provider: DashboardProvider, usageRow: ProviderUsage | undefined, currency: string): string {
+  const lines = [`${provider.name} (${provider.kind})`];
+  if (usageRow) {
+    lines.push(`Last 30 days: ${formatMoneyCents(usageRow.cost, currency)} · ${formatCompact(usageRow.tokens)} tokens`);
+    for (const m of usageRow.models ?? []) {
+      lines.push(`${m.model}: ${formatMoneyCents(m.cost, currency)} · ${formatCompact(m.tokens)} tokens`);
+    }
+  } else {
+    lines.push("No usage in the last 30 days");
+  }
+  if (provider.error) lines.push(`Error: ${provider.error}`);
+  return lines.join("\n");
 }
 
 export function ProviderTile({
@@ -34,43 +60,16 @@ export function ProviderTile({
   readonly currency: string;
 }) {
   const chip = providerChip(provider);
-  const inactive = (provider.status ?? "").toLowerCase() !== "active";
+  const online = chip.label === "online";
   return (
-    <div className={providerTileClass(provider.online && !inactive)} aria-label={`${provider.name} — ${chip.label}`}>
-      <span className="agent-tile-icon" aria-hidden="true">
-        <IconCloud size={28} />
-      </span>
-      <span className="agent-tile-body">
-        <span className="agent-tile-name">{provider.name}</span>
-        <span className="agent-tile-role">
-          {provider.kind}
-          {provider.latency_ms ? ` · ${provider.latency_ms} ms` : ""}
-          {provider.error ? ` · ${provider.error}` : ""}
-        </span>
-        <span className="agent-tile-cost mono">
-          {usageRow
-            ? `last 30 days ${formatMoneyCents(usageRow.cost, currency)} · ${formatCompact(usageRow.tokens)} tokens`
-            : "no usage in the last 30 days"}
-        </span>
-      </span>
-      <span className="agent-tile-status">
-        <span className={provider.online && !inactive ? "provider-online" : "provider-offline"}>
-          <span className="provider-online-dot" aria-hidden="true" />
-          {onlineIndicatorLabel(provider.online && !inactive)}
-        </span>
-      </span>
-      {(usageRow?.models?.length ?? 0) > 0 ? (
-        <div className="provider-models provider-tile-models">
-          {usageRow!.models.map((model) => (
-            <div key={model.model} className="provider-model">
-              <span className="mono">{model.model}</span>
-              <span className="mono">
-                {formatMoneyCents(model.cost, currency)} · {formatCompact(model.tokens)} tokens
-              </span>
-            </div>
-          ))}
-        </div>
-      ) : null}
+    <div
+      className={providerTileClass(online)}
+      aria-label={`${provider.name}, ${providerStateLabel(provider)}`}
+      title={providerTileTitle(provider, usageRow, currency)}
+    >
+      <span className={`provider-tile-dot is-${chip.label}`} aria-hidden="true" />
+      <span className="provider-tile-name">{provider.name}</span>
+      <span className="provider-tile-meta mono">{providerTileMeta(provider, usageRow, currency)}</span>
     </div>
   );
 }

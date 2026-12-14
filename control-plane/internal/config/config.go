@@ -4,6 +4,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"strconv"
@@ -98,6 +99,13 @@ type Config struct {
 	// picks up DB-persisted models on pod restart (docs/llm-gateway.md).
 	LLMGatewayDeployment string // SKQUAD_LLM_GATEWAY_DEPLOYMENT, default skquad-llm-gateway
 
+	// PlatformServices (S-431, ADR-0026) lists the platform's own services
+	// whose status the dashboard shows, in display order. The chart renders
+	// SKQUAD_PLATFORM_SERVICES as "id=namespace/deployment,...", listing
+	// only the services it installs. Empty hides the Platform services
+	// section.
+	PlatformServices []PlatformService
+
 	// TG-3: governed egress gateway façade. When WebFetchViaGateway is
 	// true AND ToolGatewayURL is set, POST /api/v1/tools/web_fetch is
 	// forwarded to the tool gateway (/v1/web/fetch) with the agent's
@@ -151,6 +159,15 @@ type Config struct {
 	// skquad-embedder.<release-ns>.svc:8080/v1.
 	MemoryEmbedderURL string
 
+	// In-pod tool-call audit (ADR-0024). ToolEventsEnabled is the ingest
+	// kill switch (off: the ingest route answers 404 tool_events_disabled
+	// and the gap check marks ended executions not_reported).
+	// ToolEventsExecFailClosed is the exec_mode the ingest returns to the
+	// runtime: true makes exec and process wait for their start event to
+	// be stored.
+	ToolEventsEnabled        bool // SKQUAD_TOOL_EVENTS_ENABLED (default true)
+	ToolEventsExecFailClosed bool // SKQUAD_TOOL_EVENTS_EXEC_FAIL_CLOSED (default true)
+
 	// Behaviour
 	DefaultIdleTimeout        time.Duration
 	ReaperInterval            time.Duration // how often the execution reaper runs
@@ -162,6 +179,8 @@ type Config struct {
 	MCPDriftScanInterval      time.Duration // TG-5 slice B2b: how often the MCP upstream drift scanner re-enumerates (default 1h)
 	NotificationSweepInterval time.Duration // S-198: how often the notification retention sweep runs (SKQUAD_NOTIFICATION_SWEEP_INTERVAL_SECONDS)
 	NotificationRetention     time.Duration // S-198: age past which READ notifications are purged (SKQUAD_NOTIFICATION_RETENTION_DAYS, default 90d)
+	OutboxSweepInterval       time.Duration // S-432: how often the outbox retention sweep runs (SKQUAD_OUTBOX_SWEEP_INTERVAL_SECONDS, default 15 min)
+	OutboxRetention           time.Duration // S-432: age past which applied outbox upserts are pruned (SKQUAD_OUTBOX_RETENTION_HOURS, default 24h)
 
 	// Agent workspace storage (S-138). Platform-admin knobs only: squad
 	// owners pick a size within [0, MaxAgentStorage]; the StorageClass is
@@ -280,6 +299,7 @@ func load(checkAuth bool) (*Config, error) {
 		LiteLLMMasterKey:          os.Getenv("SKQUAD_LITELLM_MASTER_KEY"),
 		GatewayCallbackToken:      os.Getenv("SKQUAD_GATEWAY_CALLBACK_TOKEN"),
 		LLMGatewayDeployment:      envOr("SKQUAD_LLM_GATEWAY_DEPLOYMENT", "skquad-llm-gateway"),
+		PlatformServices:          parsePlatformServices(os.Getenv("SKQUAD_PLATFORM_SERVICES")),
 		ToolGatewayURL:            strings.TrimRight(strings.TrimSpace(os.Getenv("SKQUAD_TOOL_GATEWAY_URL")), "/"),
 		WebFetchViaGateway:        envBool("SKQUAD_WEBFETCH_VIA_GATEWAY", true),
 		GatewayInternalToken:      strings.TrimSpace(os.Getenv("SKQUAD_GATEWAY_INTERNAL_TOKEN")),
@@ -289,6 +309,8 @@ func load(checkAuth bool) (*Config, error) {
 		MemoryEmbeddingsEnabled:   envBool("SKQUAD_MEMORY_EMBEDDINGS_ENABLED", false),
 		MemoryEmbeddingModel:      os.Getenv("SKQUAD_MEMORY_EMBEDDING_MODEL"),
 		MemoryEmbedderURL:         os.Getenv("SKQUAD_MEMORY_EMBEDDER_URL"),
+		ToolEventsEnabled:         envBool("SKQUAD_TOOL_EVENTS_ENABLED", true),
+		ToolEventsExecFailClosed:  envBool("SKQUAD_TOOL_EVENTS_EXEC_FAIL_CLOSED", true),
 		DefaultIdleTimeout:        envDuration("SKQUAD_DEFAULT_IDLE_TIMEOUT", 15*time.Minute),
 		ReaperInterval:            envSeconds("SKQUAD_REAPER_INTERVAL_SECONDS", 30),
 		ReaperGrace:               envSeconds("SKQUAD_REAPER_GRACE_SECONDS", 120),
@@ -299,6 +321,8 @@ func load(checkAuth bool) (*Config, error) {
 		MCPDriftScanInterval:      envSeconds("SKQUAD_MCP_DRIFT_SCAN_INTERVAL_SECONDS", 3600),
 		NotificationSweepInterval: envSeconds("SKQUAD_NOTIFICATION_SWEEP_INTERVAL_SECONDS", 3600),
 		NotificationRetention:     envDays("SKQUAD_NOTIFICATION_RETENTION_DAYS", 90),
+		OutboxSweepInterval:       envSeconds("SKQUAD_OUTBOX_SWEEP_INTERVAL_SECONDS", 900),
+		OutboxRetention:           envHours("SKQUAD_OUTBOX_RETENTION_HOURS", 24),
 		DefaultAgentStorageSize:   envOr("SKQUAD_DEFAULT_AGENT_STORAGE_SIZE", "2Gi"),
 		MaxAgentStorage:           envOr("SKQUAD_MAX_AGENT_STORAGE", "10Gi"),
 		StorageClass:              strings.TrimSpace(os.Getenv("SKQUAD_STORAGE_CLASS")),
@@ -582,6 +606,9 @@ func envBool(key string, def bool) bool {
 	}
 	b, err := strconv.ParseBool(v)
 	if err != nil {
+		// Say so: a value such as "off" silently keeping a switch at its
+		// default (for a kill switch, on) is easy to miss.
+		slog.Warn("ignoring an invalid boolean; using the default", "env", key, "default", def)
 		return def
 	}
 	return b
@@ -611,6 +638,12 @@ func envSeconds(key string, def int) time.Duration {
 	return time.Duration(n) * time.Second
 }
 
+// envHours reads an integer-hour setting (S-432 outbox retention), with
+// the same fallback rules as envSeconds.
+func envHours(key string, def int) time.Duration {
+	return envSeconds(key, def) * 3600
+}
+
 // envDays reads an integer-day setting (S-198 retention window) with the
 // same tolerance as envSeconds: unset/invalid falls back to the default.
 func envDays(key string, def int) time.Duration {
@@ -623,4 +656,32 @@ func envDays(key string, def int) time.Duration {
 		return time.Duration(def) * 24 * time.Hour
 	}
 	return time.Duration(n) * 24 * time.Hour
+}
+
+// PlatformService is one entry of SKQUAD_PLATFORM_SERVICES: a service id
+// the web UI names ("control-plane", "llm-gateway", ...) and the
+// Deployment that runs it.
+type PlatformService struct {
+	ID         string
+	Namespace  string
+	Deployment string
+}
+
+// parsePlatformServices parses "id=namespace/deployment,..." and skips
+// malformed entries, so a bad value hides a row rather than failing start.
+func parsePlatformServices(raw string) []PlatformService {
+	var out []PlatformService
+	for _, part := range strings.Split(raw, ",") {
+		id, target, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		namespace, deployment, ok := strings.Cut(strings.TrimSpace(target), "/")
+		id, namespace, deployment = strings.TrimSpace(id), strings.TrimSpace(namespace), strings.TrimSpace(deployment)
+		if !ok || id == "" || namespace == "" || deployment == "" {
+			continue
+		}
+		out = append(out, PlatformService{ID: id, Namespace: namespace, Deployment: deployment})
+	}
+	return out
 }

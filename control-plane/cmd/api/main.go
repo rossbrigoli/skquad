@@ -49,8 +49,9 @@ func main() {
 
 	// The execution reaper runs on every store (dev parity) and on every
 	// replica: its store update is conditional and idempotent.
-	go httpapi.RunExecutionReaper(context.Background(), store, cfg.ReaperInterval, cfg.ReaperGrace)
-	slog.Info("started task execution reaper", "interval", cfg.ReaperInterval, "grace", cfg.ReaperGrace)
+	go httpapi.RunExecutionReaper(context.Background(), store, cfg.ReaperInterval, cfg.ReaperGrace, cfg.ToolEventsEnabled)
+	slog.Info("started task execution reaper", "interval", cfg.ReaperInterval, "grace", cfg.ReaperGrace,
+		"tool_events_enabled", cfg.ToolEventsEnabled, "tool_events_exec_fail_closed", cfg.ToolEventsExecFailClosed)
 
 	// S-173: consult timeout/SLA. Posts synthetic consult_timeout replies
 	// for agent consults that went unanswered past their deadline. Idempotent
@@ -81,6 +82,11 @@ func main() {
 	// (S-193). Idempotent; safe on every replica.
 	go httpapi.RunNotificationRetention(context.Background(), store, cfg.NotificationSweepInterval, cfg.NotificationRetention)
 	slog.Info("started notification retention sweep", "interval", cfg.NotificationSweepInterval, "retention", cfg.NotificationRetention)
+	// S-432: outbox retention sweep. Prunes applied upsert events the
+	// code no longer reads (keeps pending/failed, delete_* and the newest
+	// applied upsert per aggregate). Idempotent; safe on every replica.
+	go httpapi.RunOutboxRetention(context.Background(), store, cfg.OutboxSweepInterval, cfg.OutboxRetention)
+	slog.Info("started outbox retention sweep", "interval", cfg.OutboxSweepInterval, "retention", cfg.OutboxRetention)
 
 	// S-281: scheduled-job (cron) scheduler. Claims due jobs atomically
 	// (SKIP LOCKED) and fires them through the canonical agent-run path

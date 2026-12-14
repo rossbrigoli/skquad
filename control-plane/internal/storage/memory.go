@@ -57,8 +57,10 @@ type MemoryStore struct {
 	taskDeps    map[string]map[string]bool
 	taskExecs   map[string]*domain.TaskExecution
 	agentMemory map[string]*domain.AgentMemory
-	messages    map[string]*domain.Message
-	inbox       map[string]*domain.InboxMessage
+	// lastSeen (S-431) is users.last_seen_at.
+	lastSeen map[string]time.Time
+	messages map[string]*domain.Message
+	inbox    map[string]*domain.InboxMessage
 	// S-216: inbox attachments, keyed by attachment id. Cascade with
 	// the message delete mirrors the Postgres ON DELETE CASCADE.
 	inboxAttachments map[string]*domain.InboxAttachment
@@ -121,6 +123,12 @@ type MemoryStore struct {
 	// S-194: image uploads (chat + task attachments), mirroring the
 	// Postgres uploads table (migration 0028).
 	uploads map[string]*domain.Upload
+
+	// ADR-0024: tool events and the check's verdict per execution id,
+	// mirroring task_tool_events and the task_executions tool_events_*
+	// columns (migration 0078). A missing entry is a pending execution
+	// with no events.
+	toolEvents map[string]*memToolEvents
 }
 
 // NewMemoryStore creates an empty development store.
@@ -155,6 +163,7 @@ func NewMemoryStore() *MemoryStore {
 		taskDeps:            map[string]map[string]bool{},
 		taskExecs:           map[string]*domain.TaskExecution{},
 		agentMemory:         map[string]*domain.AgentMemory{},
+		lastSeen:            map[string]time.Time{},
 		messages:            map[string]*domain.Message{},
 		inbox:               map[string]*domain.InboxMessage{},
 		inboxAttachments:    map[string]*domain.InboxAttachment{},
@@ -171,6 +180,7 @@ func NewMemoryStore() *MemoryStore {
 		parkedSystemWeb:     map[string]json.RawMessage{},
 		promptTemplates:     map[string]*domain.PromptTemplate{},
 		uploads:             map[string]*domain.Upload{},
+		toolEvents:          map[string]*memToolEvents{},
 	}
 	store.platformSettings = map[string]string{
 		domain.PlatformSettingIdleScaleToZeroSeconds: "900",
@@ -675,8 +685,14 @@ func (m *MemoryStore) SetAgentStatus(_ context.Context, id string, status domain
 	if !ok {
 		return ErrNotFound
 	}
+	now := time.Now().UTC()
+	unchanged := a.Status == status
 	a.Status = status
-	a.UpdatedAt = time.Now().UTC()
+	a.UpdatedAt = now
+	// S-432: an unchanged status enqueues once per re-assert interval.
+	if unchanged && m.agentOutboxRecentLocked(id, now) {
+		return nil
+	}
 	m.enqueueAgentOutboxLocked(domain.KubernetesOpUpsertAgent, a)
 	return nil
 }
@@ -1521,13 +1537,13 @@ func (m *MemoryStore) SumMeteringDaily(_ context.Context, since time.Time, squad
 // resource id for the S-269 per-resource metering API. See
 // MeteringStore for semantics; the memory mirror of the Postgres
 // read-time rollup.
-func (m *MemoryStore) SumMeteringByResource(_ context.Context, since time.Time, resourceID, resourceType string) ([]domain.ResourceMeteringRow, error) {
+func (m *MemoryStore) SumMeteringByResource(_ context.Context, since, until time.Time, resourceID, resourceType string) ([]domain.ResourceMeteringRow, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	agg := map[string]*domain.ResourceMeteringRow{}
 	for _, event := range m.metering {
-		effType, ok := m.resourceMeteringMatchLocked(event, since, resourceID, resourceType)
+		effType, ok := m.resourceMeteringMatchLocked(event, since, until, resourceID, resourceType)
 		if !ok {
 			continue
 		}
@@ -1562,13 +1578,13 @@ func (m *MemoryStore) SumMeteringByResource(_ context.Context, since time.Time, 
 
 // SumMeteringByResourceAgent mirrors the Postgres grouping by resource and
 // calling agent (S-400).
-func (m *MemoryStore) SumMeteringByResourceAgent(_ context.Context, since time.Time) ([]domain.ResourceAgentUsage, error) {
+func (m *MemoryStore) SumMeteringByResourceAgent(_ context.Context, since, until time.Time) ([]domain.ResourceAgentUsage, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	agg := map[[2]string]*domain.ResourceAgentUsage{}
 	for _, event := range m.metering {
-		if _, ok := m.resourceMeteringMatchLocked(event, since, "", ""); !ok {
+		if _, ok := m.resourceMeteringMatchLocked(event, since, until, "", ""); !ok {
 			continue
 		}
 		key := [2]string{event.ResourceID, event.AgentID}
@@ -1614,11 +1630,14 @@ func (m *MemoryStore) newResourceAgentUsageLocked(event *domain.MeteringEvent) *
 // resource-type filters to one metering event (S-269). Returns the
 // effective resource type (canonicalised when a filter was given) and
 // whether the event belongs in the per-resource aggregation.
-func (m *MemoryStore) resourceMeteringMatchLocked(event *domain.MeteringEvent, since time.Time, resourceID, resourceType string) (string, bool) {
+func (m *MemoryStore) resourceMeteringMatchLocked(event *domain.MeteringEvent, since, until time.Time, resourceID, resourceType string) (string, bool) {
 	if event.ResourceID == "" {
 		return "", false
 	}
 	if !since.IsZero() && event.Timestamp.Before(since) {
+		return "", false
+	}
+	if !until.IsZero() && !event.Timestamp.Before(until) {
 		return "", false
 	}
 	if resourceID != "" && event.ResourceID != resourceID {
@@ -1930,6 +1949,8 @@ func (m *MemoryStore) DeleteTask(ctx context.Context, id string) error {
 	for _, deps := range m.taskDeps {
 		delete(deps, id)
 	}
+	// ADR-0024: tool events cascade with the task's executions.
+	m.dropTaskToolEventsLocked(id)
 	m.drainPendingAuditsLocked(ctx, id)
 	return nil
 }
@@ -2849,7 +2870,11 @@ func (m *MemoryStore) hasReadyWorkLocked(agentID string, now time.Time) (bool, e
 		return false, ErrNotFound
 	}
 	for _, task := range m.tasks {
-		if task.AssigneeAgentID == agentID && (task.Status == domain.TaskTodo || task.Status == domain.TaskInProgress) {
+		if task.AssigneeAgentID != agentID {
+			continue
+		}
+		// S-432: a dependency-blocked to-do is not work (S-278 claim rule).
+		if task.Status == domain.TaskInProgress || (task.Status == domain.TaskTodo && !m.taskBlockedLocked(task.ID)) {
 			return true, nil
 		}
 	}

@@ -287,6 +287,12 @@ explicitly granted object — never an implicit hole.
   global per-resource cap to protect shared upstreams.
 - **Audit/metering:** every request emits an audit event (append-only store,
   existing audit pipeline) and metering sample (existing metering pipeline).
+  *As built:* the gateway's per-request audit event goes to its stdout
+  (`internal/audit`, JSON lines) only; no sink writes it to the CP's
+  `audit_log` yet. Inside a task, the runtime also reports each gateway
+  tool call as an in-pod tool event
+  ([ADR-0024](adr/0024-in-pod-tool-call-audit.md)), which is the CP-side
+  record of the call, as claimed by the agent.
 - **Fail-closed launch verification (adopted from OpenShell, 2026-10-06):**
   an agent workload must not start until the boundary is *proven*: the
   operator verifies the netpol fence is applied and the gateway path is
@@ -503,8 +509,9 @@ Full rationale in ADR-0014. Summary:
 - **Ephemeral contexts:** one browser context per (agent, task), destroyed on
   session end or idle timeout (10 min). No persistent profiles in v1.
 - **Egress quarantine:** its own default-deny netpol; egress only to public web
-  via a small forward-proxy sidecar applying the same SSRF/IP-pin guard. No
-  route to any cluster-internal address, including `skquad-system`.
+  via a forward proxy applying the same SSRF/IP-pin guard (since S-376 one
+  shared browser-proxy Deployment, ADR-0027). No route to any
+  cluster-internal address, including `skquad-system`.
 - **Session brokering:** the gateway's `browser` driver creates/binds sessions:
   `session ↔ (agent_id, task_id, resource_id)`; all browser MCP calls are
   checked against the binding. Orphan sweeper reaps leaked contexts.
@@ -706,17 +713,154 @@ ceiling:
   without branch protection (GitHub free private). Where the git host
   offers branch protection/rulesets, use them as defense-in-depth for
   non-proxy traffic.
+  **The parser fails closed (S-421).** It reads optional leading
+  `shallow <oid>` lines (pushes from a shallow clone), then the commands
+  up to the flush-pkt; SHA-1 and SHA-256 object ids are both accepted.
+  Anything else before the flush is refused as `push_body_malformed`:
+  an unknown pkt-line, a special or bad length, a missing flush, or a
+  non-pkt body. A signed push (`push-cert`) is refused as
+  `push_cert_unsupported`. A `Content-Encoding` other than none,
+  `identity` or `gzip` is refused as `push_body_uninspectable`. A
+  flush-only body (git's auth probe) carries no commands and passes.
+  These checks apply to every push, whether or not `push_refs_allow` is
+  set. Before S-421, a shallow-clone or SHA-256 push read as zero refs
+  and passed `push_refs_allow`.
+- **Owner approval for protected refs (ADR-0025):** optional
+  `push_refs_confirm: ["refs/heads/main", "refs/tags/**", …]` on the
+  ceiling and/or grant. The effective list is ceiling ∪ grant (a grant adds
+  patterns, never drops the ceiling's), and it is the union over every git
+  grant the agent holds that reaches the same upstream repo (host case,
+  port spelling and default port, trailing slash, `.` and `..` path
+  segments and `.git` folded), so a second, ungated resource for the repo
+  does not skip it while the agent also holds a live grant on the gated
+  one. The agent's own grants do not cover an agent granted only an
+  ungated resource for the repo, so the union also takes the policy
+  snapshot's optional `git_gated_repos` list, the gates of every git
+  resource whether granted to the agent or not:
+  `"git_gated_repos": [{"base_url": "https://github.com", "repos":
+  ["acme/api", "acme/*"], "push_refs_confirm": ["refs/heads/main"]}]`.
+  `repos` uses `repos_allow` glob syntax relative to `base_url`. An
+  entry counts when it reaches the pushed repo under the same
+  normalisation as a grant. Absent, `null` or `[]` changes nothing. A
+  value that is not a list, an entry that is not an object, an entry
+  whose `base_url` cannot be read (unless its `repos` is readable and it
+  lists no pattern), and an entry on the repo's host and path whose
+  `repos` is missing, not a list of strings or holds an empty glob all
+  gate every ref. The control plane accepts the key on the ceiling and
+  in grant constraints and validates every pattern to exactly what the
+  gateway matcher expresses (starts with `refs/`; at most one `*` per
+  segment; `**` only as the whole last segment and then no other `*`;
+  none of the characters git forbids below; at most 256 bytes; at most
+  32 patterns; a bare `main` is refused with the hint `refs/heads/main`).
+  A grant may add patterns; a list a grant sets must keep the ceiling's
+  (`confirm_dropped`), since the gateway unions them anyway. Keeping
+  follows the pattern grammar: a ceiling `refs/heads/**` is kept only by
+  itself or a shorter `**` such as `refs/**`, never by `refs/heads/*`,
+  which misses `refs/heads/release/1`. The control
+  plane publishes `git_gated_repos` in the snapshot of every agent that
+  holds a live git grant: one entry per active git resource whose
+  ceiling sets a non-empty `push_refs_confirm`, with that resource's
+  ceiling `repos_allow` as `repos`, its `base_url` without user info,
+  query or fragment, and no resource name or id; deprecated and deleted
+  resources are left out, entries are sorted and deduplicated so the
+  ETag is stable, and the field is omitted when empty. A ceiling value
+  the control plane cannot read is passed through so the gateway gates
+  on it. A resource whose `base_url` is not an http(s) URL with a host is
+  left out: the gateway refuses such a `base_url` for every git call, so
+  the resource carries no push, and an entry the gateway cannot place
+  would hold every push of every agent with a git grant (the API refuses
+  such a `base_url` on write). Until a control plane
+  with `git_gated_repos` is live, every git resource for a gated repo
+  must carry the key itself. A
+  gated grant whose `base_url` cannot be read gates every push. A pattern the gateway cannot parse
+  matches every ref; that includes characters git forbids in ref names
+  (`?`, `[`, `\`, `^`, `~`, `:`, `..`, `@{`, a segment starting with `.`
+  or ending in `.lock`, a trailing `.`), so a shell-style glob such as
+  `refs/tags/v?.*` gates everything rather than nothing. `push_refs_allow`
+  runs first: a ref it denies is
+  denied, never sent for approval. A `git-receive-pack` POST with any
+  matching ref is held after the command section is parsed and before rate
+  limiting, credential resolution or any upstream connection. The driver
+  asks `/internal/v1/confirmation/check` with tool
+  `git_push#<repo>#<sorted matched patterns joined by |>`, an args hash over
+  `{agent_id, repo, commands sorted by ref, push options when sent}`
+  (approve-once releases exactly those SHAs, with exactly those `-o`
+  options, for that agent) and a `display` (the control plane stores it,
+  shows it on the owner's card, and answers a retry without the header
+  for the same push with the same confirmation id instead of a second
+  inbox message): one line per matched pattern
+  with counts by kind, the push options, then the gated refs riskiest
+  first (refs under an exact pattern, then deletes, updates, creates), so
+  the agent's push order cannot bury a risky ref under the 2 KiB cap.
+  The push-option section is read only once a ref matches (a push no
+  pattern applies to is forwarded unread, exactly as before), and it is
+  read when any command line announces `push-options`, as
+  `git receive-pack` does, not only the first. An empty option
+  (`-o ""`) is an option. Each option is shown on its own line,
+  Go-quoted, and never cut: a gated push with more than 32 options or
+  more than 1 KiB of option lines is refused (`push_options_undisplayable`)
+  before any approval is asked for. The
+  answer
+  is in-band (when the owner decides, the control plane also sends the
+  agent a message with the decision, the id and the retry command, which
+  wakes an agent scaled to zero; it never echoes the `display`, see
+  `tg8-grant-approvals-spec.md` §C): `200 application/x-git-receive-pack-result` with `unpack ng`,
+  an `ng <ref> skquad: …` line per command and the instructions on
+  side-band channel 2 (`remote:` lines; the report is wrapped in channel 1
+  when the client asked for side-band). The whole held body is read first
+  (up to 2 GiB, within the 120 s driver timeout), so git shows the answer
+  for large pushes too. The agent retries with the printed command,
+  `git -c http.extraHeader="X-Skquad-Confirmation-Id: <id>" push origin
+  [-o <option>…] +<new>:<ref> <new>:<ref> :<ref> …`, which reproduces the
+  approved command list whatever the local branches are called or point
+  at (the `+` only skips git's client-side fast-forward check; the
+  approval binds the old id too). Every refspec and option holding a
+  character outside a conservative safe set is single-quoted, since git
+  allows shell metacharacters in ref names. The route passes the header to the
+  driver, which consumes it against the hash of the new body. Every other
+  outcome (denied, expired, replayed, hash mismatch, CP unreachable or no
+  confirmation client) is refused in-band and nothing goes upstream. If a
+  push whose approval was just consumed then fails at the gateway (rate
+  limit, credentials) or upstream, git is told in-band that the approval
+  was used and a new one is needed, and the audit keeps the gate fields.
+  Not closed by the gate: push options on an ungated ref that the forge
+  acts on (for example GitLab `merge_request.merge_when_pipeline_succeeds`
+  with `merge_request.target=main`) move a gated ref through the forge,
+  like a forge API merge; only forge branch protection stops those. Nor
+  are upstream symbolic refs: the gate matches the ref names in the
+  command list, but `receive-pack` updates a symref's target, and the
+  v0 advertisement does not say where a symref points. If the forge has
+  `refs/heads/master` as a symref to `refs/heads/main` (common during a
+  rename), a push to `master` moves `main` with no approval. Patterns
+  must cover every upstream symref alias of a gated ref (gate `main` and
+  `master` together), or the forge must have none. Nor is the approver
+  the owner who set the gate: the confirmation is raised on the resource
+  the push went through (ADR-0025 D2), so its owner decides it. When a
+  gate comes from another owner's resource through `git_gated_repos`
+  (alice gates `acme/api` main on her resource, bob registers his own
+  ungated resource for the same repo with his own credential), the push
+  is held, but bob approves it and alice is not asked. That gate
+  protects against the agent acting alone, not against the other
+  owner: bob's credential can push to the repo outside the platform
+  anyway, so only forge branch protection stops him. Unset keeps
+  today's behaviour exactly.
 - **Audit:** clone/fetch/push events with repo, refs requested (S-345 gate
   input), refs advanced (parsed from receive-pack report-status), agent/task
-  identity. Commit-level attribution remains via the existing
-  `skquad/<agent-id>` author-stamp convention.
+  identity. When `push_refs_confirm` applies, the `git_push` event also
+  carries `gate` (`none`, `pending`, `approved_once`, `standing`, `denied`,
+  `unavailable`), `confirmation_id`, `standing_grant_id`,
+  `matched_patterns` and the classified `commands` (create/update/delete);
+  a held push is audited as a deny with status 202. Commit-level
+  attribution remains via the existing `skquad/<agent-id>` author-stamp
+  convention.
 - **Stale remotes (S-342):** git-resource re-registration mints a new id,
   silently breaking every workspace clone that still points at the old id
   (`403 no_git_grant` with no actionable signal). The gateway now distinguishes
   this case: when the agent holds a *live* git grant whose ceiling serves the
   requested repo, the denial is `git_remote_stale` — on pushes answered as a
-  protocol-valid `report-status` (`unpack ng` + per-ref `ng` lines, so git
-  itself prints the fix), on other requests a JSON body — always with the
+  protocol-valid `report-status` (`unpack ng` + per-ref `ng` lines, wrapped
+  in side-band when the client asked for it, so git itself prints the fix),
+  on other requests a JSON body — always with the
   exact `git remote set-url origin <new-url>` command for the agent to
   self-heal. Candidates are drawn only from the calling agent's own grants;
   no cross-agent registry data is disclosed.

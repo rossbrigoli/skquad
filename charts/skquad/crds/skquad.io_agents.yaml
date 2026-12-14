@@ -85,14 +85,19 @@ spec:
                 thinkingLevel:
                   type: string
                   description: >-
-                    Per-agent reasoning effort (S-178): low, medium or high.
-                    Empty means unset (provider default). Injected into the
-                    agent runtime as SKQUAD_THINKING_LEVEL.
-                  enum:
-                    - ""
-                    - low
-                    - medium
-                    - high
+                    Per-agent reasoning effort (S-178, 0082): a model-defined
+                    token (low, medium, high, xhigh, max, ...). Empty means
+                    unset (provider default). Membership in the bound
+                    model's list is enforced by the runtime gate.
+                    Injected into the agent runtime as SKQUAD_THINKING_LEVEL.
+                  pattern: '^(|[a-z][a-z0-9_-]{0,31})$'
+                modelThinkingLevels:
+                  type: string
+                  description: >-
+                    The bound AI Model's accepted reasoning_effort values,
+                    comma-joined (S-438). Empty means the model supports no
+                    thinking knob and the runtime must omit reasoning_effort.
+                    Injected as SKQUAD_MODEL_THINKING_LEVELS.
                 taskSubagentMaxTurns:
                   type: integer
                   minimum: 1

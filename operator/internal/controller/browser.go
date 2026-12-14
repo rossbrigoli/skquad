@@ -13,6 +13,12 @@ package controller
 //   - Deployment browser-<agentId>: one replica, Recreate, the shared
 //     browser-service hardening, BROWSER_AGENT_ID pinning.
 //
+// Egress (S-376, ADR-0027). The pod has one container, and Chromium uses
+// the shared browser-proxy Deployment at SharedProxyURL. The pod template
+// carries skquad.io/browser-egress=proxy, which the chart's NetworkPolicy
+// uses to allow egress to the proxy only. The per-pod proxy sidecar is
+// gone (S-433): without a proxy URL, per-agent create stays disabled.
+//
 // Two gates. Create and scale-up need spec.browser AND the browser config
 // (the chart renders it only with per-agent mode on). Delete, scale-to-zero
 // and the orphan sweeper run whenever the browser namespace is configured,
@@ -27,8 +33,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net"
+	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,17 +55,21 @@ import (
 
 const (
 	// Browser object labels (docs/browser-per-agent.md §3.3).
-	labelComponent        = "app.kubernetes.io/component"
-	labelManagedBy        = "app.kubernetes.io/managed-by"
-	browserComponent      = "browser-service"
-	LabelBrowserMode      = "skquad.io/browser-mode"
-	browserModePerAgent   = "per-agent"
-	LabelBrowserAgentID   = "skquad.io/browser-agent-id"
-	labelSquadID          = "skquad.io/squad-id"
-	browserContainerName  = "browser-service"
-	browserProxyContainer = "browser-proxy"
-	browserTokenKey       = "token"
-	browserFieldOwner     = "skquad-operator"
+	labelComponent      = "app.kubernetes.io/component"
+	labelManagedBy      = "app.kubernetes.io/managed-by"
+	browserComponent    = "browser-service"
+	LabelBrowserMode    = "skquad.io/browser-mode"
+	browserModePerAgent = "per-agent"
+	LabelBrowserAgentID = "skquad.io/browser-agent-id"
+	// LabelBrowserEgress marks pod templates whose egress goes through the
+	// shared browser-proxy (S-376). Template only, never a selector:
+	// selectors are immutable and existing Deployments must keep theirs.
+	LabelBrowserEgress   = "skquad.io/browser-egress"
+	browserEgressProxy   = "proxy"
+	labelSquadID         = "skquad.io/squad-id"
+	browserContainerName = "browser-service"
+	browserTokenKey      = "token"
+	browserFieldOwner    = "skquad-operator"
 
 	// Pod-template annotations; a change to any of them recreates the pod.
 	annBrowserKeyFingerprint = "skquad.io/browser-key-fingerprint"
@@ -97,15 +110,16 @@ type BrowserConfig struct {
 	Enabled bool
 	// NamePrefix keeps object names DNS-1035 valid for UUIDs that start
 	// with a digit ("browser-").
-	NamePrefix        string
-	ServiceImage      string
-	ProxyImage        string
+	NamePrefix   string
+	ServiceImage string
+	// SharedProxyURL is the shared browser-proxy Service URL (S-376), in
+	// the canonical form http://host:port. Chromium's BROWSER_PROXY.
+	// Required for per-agent create.
+	SharedProxyURL    string
 	PullPolicy        corev1.PullPolicy
 	Port              int32
-	ProxyPort         int32
 	BrowserExecutable string
 	Resources         corev1.ResourceRequirements
-	ProxyResources    corev1.ResourceRequirements
 	NodeSelector      map[string]string
 	Tolerations       []corev1.Toleration
 	PriorityClassName string
@@ -127,14 +141,30 @@ func (c BrowserConfig) Validate() error {
 	switch {
 	case strings.TrimSpace(c.Namespace) == "":
 		return fmt.Errorf("browser namespace is not set")
-	case strings.TrimSpace(c.ServiceImage) == "" || strings.TrimSpace(c.ProxyImage) == "":
-		return fmt.Errorf("browser images are not set")
-	case c.Port <= 0 || c.ProxyPort <= 0:
-		return fmt.Errorf("browser ports are not set")
+	case strings.TrimSpace(c.ServiceImage) == "":
+		return fmt.Errorf("browser image is not set")
+	case c.Port <= 0:
+		return fmt.Errorf("browser port is not set")
+	case c.SharedProxyURL == "":
+		return fmt.Errorf("browser shared proxy URL is not set")
 	case len(c.Key) < minBrowserKeyLen:
 		return fmt.Errorf("browser token key is shorter than %d bytes", minBrowserKeyLen)
 	case c.NamePrefix != "" && !validBrowserNamePrefix(c.NamePrefix):
 		return fmt.Errorf("browser name prefix %q does not form a DNS label with an agent id", c.NamePrefix)
+	}
+	canonical, err := canonicalSharedProxyURL(c.SharedProxyURL)
+	if err != nil {
+		return err
+	}
+	if canonical != c.SharedProxyURL {
+		return fmt.Errorf("browser shared proxy URL is not in canonical form http://host:port")
+	}
+	// S-419: a bad RuntimeClass name would leave every browser pod
+	// uncreatable; disable per-agent create with a clear reason instead.
+	if c.RuntimeClassName != "" {
+		if err := validateRuntimeClassName(c.RuntimeClassName); err != nil {
+			return fmt.Errorf("browser %w", err)
+		}
 	}
 	return nil
 }
@@ -178,6 +208,66 @@ func browserPodLabels(agentID string) map[string]string {
 		LabelBrowserMode:    browserModePerAgent,
 		LabelBrowserAgentID: agentID,
 	}
+}
+
+// browserTemplateLabels are the pod labels plus the egress label. A new
+// map: podLabels is also the Deployment selector, which must not change.
+func browserTemplateLabels(podLabels map[string]string) map[string]string {
+	out := make(map[string]string, len(podLabels)+1)
+	for k, v := range podLabels {
+		out[k] = v
+	}
+	out[LabelBrowserEgress] = browserEgressProxy
+	return out
+}
+
+// sharedProxyHostPattern is a lowercase DNS name (the chart renders the
+// proxy Service's cluster DNS name). IP literals are not accepted.
+var sharedProxyHostPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+
+// canonicalSharedProxyURL checks a shared proxy URL and returns it as
+// http://<host>:<port>, the form Chromium's --proxy-server parser accepts
+// (it drops a rule with a trailing "/" or "?"). Only a DNS host name is
+// allowed: an IP literal or a loopback name would point at the pod itself,
+// where no proxy listens. Errors never echo the input, which could carry
+// credentials.
+func canonicalSharedProxyURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("browser shared proxy URL does not parse")
+	}
+	host := strings.ToLower(u.Hostname())
+	switch {
+	case !strings.EqualFold(u.Scheme, "http"):
+		return "", fmt.Errorf("browser shared proxy URL must use http")
+	case u.User != nil:
+		return "", fmt.Errorf("browser shared proxy URL must not carry credentials")
+	case u.Opaque != "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(raw, "?#"):
+		return "", fmt.Errorf("browser shared proxy URL must be http://host:port")
+	case host == "" || u.Port() == "":
+		return "", fmt.Errorf("browser shared proxy URL needs a host and a port")
+	case net.ParseIP(host) != nil || strings.Contains(host, "%"):
+		return "", fmt.Errorf("browser shared proxy URL host must be a DNS name, not an IP address")
+	case len(host) > 253 || !sharedProxyHostPattern.MatchString(host) || allDigits(host[strings.LastIndex(host, ".")+1:]):
+		// A numeric last label is read as IPv4 by browsers (127.1).
+		return "", fmt.Errorf("browser shared proxy URL host is not a valid DNS name")
+	case host == "localhost" || strings.HasSuffix(host, ".localhost"):
+		return "", fmt.Errorf("browser shared proxy URL must not be loopback")
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil || port <= 0 || port > 65535 {
+		return "", fmt.Errorf("browser shared proxy URL has an invalid port")
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(port)), nil
+}
+
+func allDigits(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // browserDeploymentLabels add the agent and squad ids: the agent id maps
@@ -551,7 +641,7 @@ func (r *AgentReconciler) applyBrowserDeploymentSpec(agent *skquadv1.Agent, dep 
 	dep.Spec.ProgressDeadlineSeconds = &deadline
 
 	tmpl := &dep.Spec.Template
-	tmpl.Labels = podLabels
+	tmpl.Labels = browserTemplateLabels(podLabels)
 	tmpl.Annotations = browserTemplateAnnotations(agent, cfg, tmpl.Annotations, replicas, previous, now)
 
 	spec := &tmpl.Spec
@@ -589,7 +679,7 @@ func (r *AgentReconciler) applyBrowserDeploymentSpec(agent *skquadv1.Agent, dep 
 		{Name: "POOL_SIZE", Value: "1"},
 		{Name: "BROWSER_POOL_WARM", Value: "0"},
 		{Name: "BROWSER_AGENT_ID", Value: agent.Spec.AgentID},
-		{Name: "BROWSER_PROXY", Value: fmt.Sprintf("http://127.0.0.1:%d", cfg.ProxyPort)},
+		{Name: "BROWSER_PROXY", Value: cfg.SharedProxyURL},
 		{Name: "HOME", Value: "/tmp"},
 		{Name: "BROWSER_INTERNAL_TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 			LocalObjectReference: corev1.LocalObjectReference{Name: dep.Name},
@@ -602,14 +692,6 @@ func (r *AgentReconciler) applyBrowserDeploymentSpec(agent *skquadv1.Agent, dep 
 	httpProbe := func(period int32) *corev1.Probe {
 		return &corev1.Probe{
 			ProbeHandler:     corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromString("http")}},
-			PeriodSeconds:    period,
-			TimeoutSeconds:   3,
-			FailureThreshold: 3,
-		}
-	}
-	tcpProbe := func(period int32) *corev1.Probe {
-		return &corev1.Probe{
-			ProbeHandler:     corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromString("proxy")}},
 			PeriodSeconds:    period,
 			TimeoutSeconds:   3,
 			FailureThreshold: 3,
@@ -630,17 +712,6 @@ func (r *AgentReconciler) applyBrowserDeploymentSpec(agent *skquadv1.Agent, dep 
 				{Name: "shm", MountPath: "/dev/shm"},
 			},
 			Resources: cfg.Resources,
-		},
-		{
-			Name:            browserProxyContainer,
-			Image:           cfg.ProxyImage,
-			ImagePullPolicy: cfg.PullPolicy,
-			Ports:           []corev1.ContainerPort{{Name: "proxy", ContainerPort: cfg.ProxyPort, Protocol: corev1.ProtocolTCP}},
-			Env:             []corev1.EnvVar{{Name: "PORT", Value: fmt.Sprint(cfg.ProxyPort)}},
-			SecurityContext: containerSC(),
-			ReadinessProbe:  tcpProbe(10),
-			LivenessProbe:   tcpProbe(15),
-			Resources:       cfg.ProxyResources,
 		},
 	}
 	shm := resource.MustParse("512Mi")

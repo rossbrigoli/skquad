@@ -18,7 +18,7 @@ What this does **not** give:
 
 - **A kernel boundary.** Pods are namespaces on a shared kernel. Without Chromium's sandbox, a renderer exploit has the full RuntimeDefault syscall surface. A kernel privilege escalation from there reaches the node and everything scheduled on it. Every browser and agent pod also runs as host uid 1000.
 - **Clean state between one agent's own sessions.** A compromised renderer can outlive its session inside the agent's pod. §3.6 bounds the pod's lifetime, so this does not depend on the reaper.
-- **Proxy-only egress.** The pod still has direct egress on ports 80 and 443, as today. Native code can bypass the proxy's `deny_hosts`.
+- **Per-session host filtering against native code.** Since S-376 (ADR-0027) the pod's only egress is DNS and the shared browser-proxy, so native code cannot reach the internet around the proxy. It can still reach hosts the proxy allows but the session's `deny_hosts` (enforced in browser-service, not the proxy) would refuse.
 
 Chromium's sandbox (a Localhost seccomp profile on every node, and a readable Chromium binary) is the next step after this one, not "later". It contains a renderer inside its own pod. Optional hardening that the chart exposes without requiring it: `runtimeClassName` (gVisor or Kata), `hostUsers: false` where the k3s version supports it, and dedicated browser nodes (§5).
 
@@ -88,8 +88,9 @@ When `spec.browser` is set and the squad is under its cap, the operator applies,
    - `strategy: Recreate`, like the agent Deployments. With the default RollingUpdate, a surge pod would run behind the same Service (sessions split between two pods), and at the pod quota every rollout, including Chromium security bumps, would deadlock;
    - `revisionHistoryLimit: 1`, `progressDeadlineSeconds: 120`;
    - copies the shared Deployment's hardening exactly: PSA restricted, uid 1000, RuntimeDefault seccomp, `automountServiceAccountToken: false`, read-only root, drop ALL, `/tmp` and `/dev/shm` emptyDirs, HTTP `/healthz` probes. A unit test asserts every one of these fields;
-   - containers keep the names `browser-service` and `browser-proxy`, because the drills key on them;
-   - env: `POOL_SIZE=1`, `BROWSER_POOL_WARM=0`, `BROWSER_AGENT_ID=<agentId>`, `BROWSER_PROXY=http://127.0.0.1:<proxyPort>`, and the token through `secretKeyRef`;
+   - one container, `browser-service` (the drills key on the name);
+   - env: `POOL_SIZE=1`, `BROWSER_POOL_WARM=0`, `BROWSER_AGENT_ID=<agentId>`, `BROWSER_PROXY=<shared proxy URL>`, and the token through `secretKeyRef`;
+   - **shared proxy (S-376, ADR-0027).** The operator env carries `SKQUAD_BROWSER_SHARED_PROXY_URL` (`http://<DNS name>:<port>`; IP literals, loopback names, credentials, paths and queries are refused, and the value is canonicalised because Chromium drops a proxy rule with a trailing `/`). `BROWSER_PROXY` is that URL, and the pod template (never the selector) carries `skquad.io/browser-egress=proxy`. The chart's NetworkPolicy then allows that pod egress to the shared browser-proxy only. A missing or invalid URL fails closed like any other bad config: per-agent create is disabled and every existing per-agent browser is removed (`error: config`) until it is fixed. There is no sidecar to fall back to since S-433; the sidecar env of older charts (`SKQUAD_BROWSER_PROXY_IMAGE`, `_PORT`, `_RESOURCES`) is ignored. A Deployment an older operator built with the sidecar is updated in place: the selector is unchanged, and the pod is recreated once. `Online` does not cover the proxy: if the shared proxy is down, browsers stay Online and page loads fail with `navigation_failed`;
    - pod-template annotations carry the K version id and the browser epoch (§3.6), so a change to either rolls the pod.
 
 **Ordering in reconcile.** The browser step runs before the squad-dependent steps (`squadNamespaceForAgent`, `reconcileWorkspace`, the agent Deployment), so a stuck PVC or a broken squad cannot block a revoke's cleanup.
@@ -203,7 +204,7 @@ The residual risk, a compromised renderer persisting into the same agent's later
 
 - the CP's Role has `secrets get` in the release namespace;
 - before S-381 a platform admin could point a resource's `auth_ref` at any release-namespace Secret and the plain mcp driver would send it to the resource's URL; S-381 (#434, threat model T15) closed this path: the CP resolves only a resource's own managed `auth_ref` and refuses any other ref (`auth_ref_unmanaged`);
-- the operator adds no new reach: it already has cluster-wide `secrets get` and `pods/exec`.
+- the operator adds no new reach: it already has cluster-wide `secrets get` (since S-415 it no longer holds `pods/exec`).
 
 **Alternative:** the CP mints a random token per agent and serves it to the gateway through the existing per-agent credential path (`/internal/v1/credentials`). This keeps K out of the operator, but costs a CP round trip per session create and puts the tokens in the release namespace, where `auth_ref` can resolve them. *Decision for the reviewer.*
 
@@ -219,17 +220,19 @@ With the flag on:
 - `values.yaml` gains a `browserService.perAgent` block with:
   - `namePrefix: browser-`;
   - `resources`: memory requests equal to limits (1Gi), CPU requests 100m and limits 1;
-  - `proxyResources`: requests 10m/64Mi, limits 500m/128Mi. The quota tracks `limits.memory`, and the API server rejects a container without a memory limit in such a namespace;
-  - `maxPods: 10`, `memoryQuota: 12Gi` (at least `maxPods` × the two memory limits), `maxPerSquad: 3`, `idleCapMinutes: 15`, `maxLifetimeHours: 4`;
+  - the quota tracks `limits.memory`, and the API server rejects a container without a memory limit in such a namespace (the per-pod `proxyResources` went with the sidecar, S-433);
+  - `maxPods: 10`, `memoryQuota: 12Gi` (at least `maxPods` × the browser memory limit), `maxPerSquad: 3`, `idleCapMinutes: 15`, `maxLifetimeHours: 4`;
   - `priorityClass`: a new class (`skquad-browser-low`, `preemptionPolicy: Never`), rendered by the chart. Its value is **-1**: agent and CP pods carry no PriorityClass and run at priority 0, so the planned 100 would have outranked them (PR #430 review). At -1, when the cluster is full, a pending agent or CP pod can preempt a browser pod; the agent's browser shows Starting until there is room. Kubernetes does not allow changing a PriorityClass value in place: delete the class before changing it (§9 decision 6);
   - optional `nodeSelector`, `tolerations` and `runtimeClassName`;
   - the K Secret name and key (`tokenKeySecret`). The render fails without the name. The operator reads it through an optional `secretKeyRef`, so a missing Secret disables create instead of crash-looping. The operator and gateway read K once at start, and the chart cannot see inside a pre-created Secret, so `tokenKeySecret.version` goes on their pod templates: bump it after rotating K. The restarted operator then rolls every browser pod through the K fingerprint on the pod template.
-- A `ResourceQuota` in `skquad-browser` caps pod count and `limits.memory`. Pods beyond either limit show `error: quota`.
+- A `ResourceQuota` in `skquad-browser` caps pod count and `limits.memory`. Pods beyond either limit show `error: quota`. It is `skquad-browser-per-agent-pods`, scoped to the per-agent PriorityClass (S-376, ADR-0027), so it counts browser pods only and not the 2–6 shared browser-proxy replicas. The render fails if `priorityClass.name` is empty.
 - **Network policies.** Today the gateway-ingress and egress allow policies select `selectorLabels` plus the component label. Per-agent pods do not carry `selectorLabels`, so with the flag on the two allow policies select on `app.kubernetes.io/component: browser-service` alone; the namespace holds nothing else. Per-agent pods then get the same rules as the shared pod:
   - ingress on the service port only from tool-gateway pods;
-  - egress only to DNS and to 80/443 outside RFC1918 and the cluster CIDRs.
+  - egress only to DNS (the CoreDNS pods on 53, S-434) and to the shared browser-proxy (below).
 
   Pod A therefore cannot reach pod B at the network layer, and the per-pod token is a second, independent barrier.
+
+  **Shared proxy (S-376, ADR-0027).** Every browser pod's template carries `skquad.io/browser-egress=proxy` (the operator sets it, §3.2), and the egress policy selects on it: DNS and the browser-proxy pods on the proxy port, nothing else. The browser-proxy pods (component `browser-proxy`) accept only browser pods and have the public 80/443-minus-private egress themselves. S-376 shipped behind `browserService.proxy.enabled`, with a label split that kept pods an older operator built with a sidecar on the old public 80/443 rule; S-433 removed the flag, the split, the legacy rule and the sidecar once the S-376 operator was pinned. A pod without the label now has no egress at all. Runbook: "Shared browser proxy".
 - **Eviction.** Under memory pressure kubelet ranks pods by whether their usage exceeds their memory request, then by priority, then by how far usage exceeds the request. Browser memory requests equal limits (1Gi), so a browser pod never exceeds its request. Agent pods that burst past their requests are therefore evicted before browser pods, and the PriorityClass only orders pods within the same group. This trades eviction order for no memory overcommit, and the quota counts real reservations. Pods stay Burstable because the CPU request is below the limit; that affects CPU only. Revisit if node pressure shows up in drills.
 - The operator's namespaced Role in `skquad-browser` covers Services (get, list, create, update, patch, delete) and Pods (get, list). The ClusterRole already covers Deployments and Secrets. It is rendered whenever `browserService.enabled`, so cleanup still works with the flag off.
 - The CRD gains `spec.browser` and `status.browser`. ArgoCD applies CRDs on the k3s test cluster; other installs need a manual apply, noted in the runbook.

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
 
@@ -16,13 +17,13 @@ import (
 
 const pendingConfirmationColumns = `id::text, resource_id::text, agent_id::text, tool, args_hash,
 	state, coalesce(inbox_message_id, ''), requested_by::text, denied_reason,
-	approved_at, consumed_at, created_at, updated_at`
+	approved_at, consumed_at, created_at, updated_at, coalesce(display, '')`
 
 func scanPendingConfirmation(row pgx.Row) (*domain.PendingConfirmation, error) {
 	var c domain.PendingConfirmation
 	err := row.Scan(&c.ID, &c.ResourceID, &c.AgentID, &c.Tool, &c.ArgsHash,
 		&c.State, &c.InboxMessageID, &c.RequestedBy, &c.DeniedReason,
-		&c.ApprovedAt, &c.ConsumedAt, &c.CreatedAt, &c.UpdatedAt)
+		&c.ApprovedAt, &c.ConsumedAt, &c.CreatedAt, &c.UpdatedAt, &c.Display)
 	if err != nil {
 		return nil, mapPgErr(err)
 	}
@@ -38,13 +39,85 @@ func (p *PostgresStore) CreatePendingConfirmation(ctx context.Context, c *domain
 	if c.InboxMessageID != "" {
 		inboxArg = c.InboxMessageID
 	}
-	row := p.pool.QueryRow(ctx, `
-		INSERT INTO pending_confirmations
-			(resource_id, agent_id, tool, args_hash, state, inbox_message_id, requested_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		RETURNING `+pendingConfirmationColumns,
-		c.ResourceID, c.AgentID, c.Tool, c.ArgsHash, string(state), inboxArg, c.RequestedBy)
+	row := p.pool.QueryRow(ctx, insertPendingConfirmationSQL,
+		c.ResourceID, c.AgentID, c.Tool, c.ArgsHash, string(state), inboxArg, c.RequestedBy, displayArg(c.Display))
 	return scanPendingConfirmation(row)
+}
+
+const insertPendingConfirmationSQL = `
+	INSERT INTO pending_confirmations
+		(resource_id, agent_id, tool, args_hash, state, inbox_message_id, requested_by, display)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+	RETURNING ` + pendingConfirmationColumns
+
+// displayArg stores an empty display as NULL.
+func displayArg(display string) any {
+	if display == "" {
+		return nil
+	}
+	return display
+}
+
+// CreateOrReusePendingConfirmation runs the dedup lookup, the re-send
+// claim and the insert in one transaction under an advisory lock on the
+// call key, so concurrent checks for the same call share one row and at
+// most one of them is told to send the owner's inbox message.
+func (p *PostgresStore) CreateOrReusePendingConfirmation(ctx context.Context, c *domain.PendingConfirmation, freshSince, renotifyBefore time.Time) (*domain.PendingConfirmation, ConfirmationDedup, error) {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, 0, mapPgErr(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	key := "pending_confirmation|" + c.ResourceID + "|" + c.AgentID + "|" + c.ArgsHash + "|" + c.Tool
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, key); err != nil {
+		return nil, 0, mapPgErr(err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE pending_confirmations SET state = 'expired', updated_at = now()
+		WHERE resource_id = $1 AND agent_id = $2 AND tool = $3 AND args_hash = $4
+		  AND state = 'pending' AND created_at < $5`,
+		c.ResourceID, c.AgentID, c.Tool, c.ArgsHash, freshSince); err != nil {
+		return nil, 0, mapPgErr(err)
+	}
+	existing, err := scanPendingConfirmation(tx.QueryRow(ctx, `
+		SELECT `+pendingConfirmationColumns+` FROM pending_confirmations
+		WHERE resource_id = $1 AND agent_id = $2 AND tool = $3 AND args_hash = $4
+		  AND state = 'pending' AND requested_by = $5
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1`,
+		c.ResourceID, c.AgentID, c.Tool, c.ArgsHash, c.RequestedBy))
+	switch {
+	case err == nil:
+		outcome := ConfirmationReused
+		if existing.InboxMessageID == "" && existing.UpdatedAt.Before(renotifyBefore) {
+			claimed, err := scanPendingConfirmation(tx.QueryRow(ctx, `
+				UPDATE pending_confirmations SET updated_at = now()
+				WHERE id = $1 AND state = 'pending' AND inbox_message_id IS NULL AND updated_at < $2
+				RETURNING `+pendingConfirmationColumns,
+				existing.ID, renotifyBefore))
+			switch {
+			case err == nil:
+				existing, outcome = claimed, ConfirmationReclaimed
+			case !errors.Is(err, ErrNotFound):
+				return nil, 0, err
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, 0, mapPgErr(err)
+		}
+		return existing, outcome, nil
+	case !errors.Is(err, ErrNotFound):
+		return nil, 0, err
+	}
+	created, err := scanPendingConfirmation(tx.QueryRow(ctx, insertPendingConfirmationSQL,
+		c.ResourceID, c.AgentID, c.Tool, c.ArgsHash, string(domain.ConfirmationPending), nil, c.RequestedBy, displayArg(c.Display)))
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, 0, mapPgErr(err)
+	}
+	return created, ConfirmationCreated, nil
 }
 
 func (p *PostgresStore) GetPendingConfirmation(ctx context.Context, id string) (*domain.PendingConfirmation, error) {

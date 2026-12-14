@@ -26,6 +26,9 @@ import (
 //     the metadata JSON, OR any of MatchIDs as the actor, the resource or
 //     metadata agent_id (the caller resolves names to MatchIDs).
 //   - Before: rows strictly older than the cursor position.
+//   - Actions: the row's action is one of them (S-431).
+//   - SquadIDs: when non-nil, the row's squad is one of them; an empty
+//     non-nil list matches nothing (a member with no squads) (S-431).
 //
 // IDs in AgentID, ResourceID, TaskID, SquadID and Before.ID must be UUIDs;
 // the HTTP layer validates them.
@@ -39,6 +42,8 @@ type AuditQuery struct {
 	Text       string
 	MatchIDs   []string
 	Before     *AuditCursor
+	Actions    []string
+	SquadIDs   []string
 	Limit      int
 }
 
@@ -85,6 +90,12 @@ func matchesAuditQuery(e *domain.AuditEntry, q AuditQuery) bool {
 // matchesAuditIDs applies the squad, resource, agent and task filters.
 func matchesAuditIDs(e *domain.AuditEntry, q AuditQuery) bool {
 	if q.SquadID != "" && e.SquadID != q.SquadID {
+		return false
+	}
+	if q.SquadIDs != nil && !slices.Contains(q.SquadIDs, e.SquadID) {
+		return false
+	}
+	if len(q.Actions) > 0 && !slices.Contains(q.Actions, e.Action) {
 		return false
 	}
 	if q.ResourceID != "" && e.ResourceID != q.ResourceID {
@@ -189,6 +200,44 @@ func escapeLike(s string) string {
 	return r.Replace(s)
 }
 
+// anyTextArrayCast closes an ANY(...) comparison against a text[] argument
+// (S-431: the same cast appears on several WHERE fragments).
+const anyTextArrayCast = "::text[])"
+
+// auditTextClause returns the free-text WHERE fragment for q, or "" when
+// Text is blank. arg appends the query's arguments (S-431 split from
+// QueryAudit to keep its complexity bounded).
+func auditTextClause(q AuditQuery, arg func(any) string) string {
+	text := strings.TrimSpace(q.Text)
+	if text == "" {
+		return ""
+	}
+	like := arg("%" + escapeLike(text) + "%")
+	clause := "(action ILIKE " + like + " OR resource_type ILIKE " + like + " OR metadata::text ILIKE " + like
+	if len(q.MatchIDs) > 0 {
+		ids := arg(q.MatchIDs)
+		clause += " OR actor_id::text = ANY(" + ids + anyTextArrayCast + " OR resource_id::text = ANY(" + ids + anyTextArrayCast +
+			" OR metadata->>'agent_id' = ANY(" + ids + anyTextArrayCast
+	}
+	return clause + ")"
+}
+
+// auditTimeClauses returns the time-range WHERE fragments for q
+// (S-431 split from QueryAudit to keep its complexity bounded).
+func auditTimeClauses(q AuditQuery, arg func(any) string) []string {
+	var out []string
+	if !q.Since.IsZero() {
+		out = append(out, "timestamp >= "+arg(q.Since.UTC()))
+	}
+	if !q.Until.IsZero() {
+		out = append(out, "timestamp < "+arg(q.Until.UTC()))
+	}
+	if q.Before != nil {
+		out = append(out, "(timestamp, id) < ("+arg(q.Before.Timestamp.UTC())+", "+arg(q.Before.ID)+"::uuid)")
+	}
+	return out
+}
+
 // QueryAudit implements AuditStore for Postgres.
 func (p *PostgresStore) QueryAudit(ctx context.Context, q AuditQuery) ([]*domain.AuditEntry, error) {
 	var (
@@ -202,6 +251,15 @@ func (p *PostgresStore) QueryAudit(ctx context.Context, q AuditQuery) ([]*domain
 	if q.SquadID != "" {
 		where = append(where, "squad_id = "+arg(q.SquadID)+"::uuid")
 	}
+	if q.SquadIDs != nil {
+		if len(q.SquadIDs) == 0 {
+			return []*domain.AuditEntry{}, nil
+		}
+		where = append(where, "squad_id::text = ANY("+arg(q.SquadIDs)+anyTextArrayCast)
+	}
+	if len(q.Actions) > 0 {
+		where = append(where, "action = ANY("+arg(q.Actions)+anyTextArrayCast)
+	}
 	if q.AgentID != "" {
 		a := arg(q.AgentID)
 		where = append(where, "(actor_id = "+a+"::uuid OR (resource_type = 'agent' AND resource_id = "+a+"::uuid)"+
@@ -214,24 +272,9 @@ func (p *PostgresStore) QueryAudit(ctx context.Context, q AuditQuery) ([]*domain
 		t := arg(q.TaskID)
 		where = append(where, "((resource_type = 'task' AND resource_id = "+t+"::uuid) OR metadata->>'task_id' = "+t+"::text)")
 	}
-	if !q.Since.IsZero() {
-		where = append(where, "timestamp >= "+arg(q.Since.UTC()))
-	}
-	if !q.Until.IsZero() {
-		where = append(where, "timestamp < "+arg(q.Until.UTC()))
-	}
-	if text := strings.TrimSpace(q.Text); text != "" {
-		like := arg("%" + escapeLike(text) + "%")
-		clause := "(action ILIKE " + like + " OR resource_type ILIKE " + like + " OR metadata::text ILIKE " + like
-		if len(q.MatchIDs) > 0 {
-			ids := arg(q.MatchIDs)
-			clause += " OR actor_id::text = ANY(" + ids + "::text[]) OR resource_id::text = ANY(" + ids + "::text[])" +
-				" OR metadata->>'agent_id' = ANY(" + ids + "::text[])"
-		}
-		where = append(where, clause+")")
-	}
-	if q.Before != nil {
-		where = append(where, "(timestamp, id) < ("+arg(q.Before.Timestamp.UTC())+", "+arg(q.Before.ID)+"::uuid)")
+	where = append(where, auditTimeClauses(q, arg)...)
+	if clause := auditTextClause(q, arg); clause != "" {
+		where = append(where, clause)
 	}
 	sql := `SELECT id::text, actor_type, actor_id::text, action, resource_type,
 		       coalesce(resource_id::text, ''), coalesce(squad_id::text, ''),

@@ -6,10 +6,14 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
 // Field-path constants for policy_ceiling violation fields (S1192).
+// fieldEndpointBaseURL is the violation field for endpoint_config.base_url.
+const fieldEndpointBaseURL = "endpoint_config.base_url"
+
 const (
 	ceilingHostGroupsPrefix = "policy_ceiling.host_groups."
 	ceilingEgressClassField = "policy_ceiling.egress_class"
@@ -151,6 +155,29 @@ func validHTTPURL(value string) bool {
 	return (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
 }
 
+// PlaceableGitBaseURL reports whether the tool-gateway can place a git
+// base_url (tool-gateway drivers/git parseBaseURL): an absolute http(s)
+// URL whose hostname is non-empty after dropping a trailing "." and whose
+// port, if any, is numeric. A git resource the gateway cannot place would
+// either serve nothing or, when it carries push_refs_confirm, gate every
+// push, so the control plane refuses it on write and leaves it out of the
+// policy snapshot.
+func PlaceableGitBaseURL(value string) bool {
+	u, err := url.Parse(value)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return false
+	}
+	if strings.TrimSuffix(strings.ToLower(u.Hostname()), ".") == "" {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		if _, err := strconv.Atoi(port); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func validCIDR(value string) bool {
 	_, _, err := net.ParseCIDR(value)
 	return err == nil
@@ -168,7 +195,9 @@ var (
 	// §6.3 ceiling example.
 	MCPCeilingKeys = []string{"tools_allow", "tools_deny", "per_tool", "rate_per_min", "max_args_bytes", "egress_class"}
 	GitConfigKeys  = []string{"base_url"}
-	GitCeilingKeys = []string{"repos_allow", "allow_push", "push_refs_allow", "rate_per_min"}
+	// ADR-0025 D1: push_refs_confirm (ref globs whose pushes need owner
+	// approval) is accepted on the ceiling and in grant constraints.
+	GitCeilingKeys = []string{"repos_allow", "allow_push", "push_refs_allow", "push_refs_confirm", "rate_per_min"}
 	// TG-10 ssh (Terminal-as-a-Service, §6.6): endpoint_config carries
 	// the non-secret connection shape; the private key lives in credential
 	// custody (kind "ssh_key"), never in endpoint_config.
@@ -191,7 +220,7 @@ func ValidateEndpointConfig(resourceType string, raw json.RawMessage) Violations
 	case "mcp":
 		return validateMCPConfig(obj)
 	case "git":
-		return checkUnknownKeys("endpoint_config", obj, GitConfigKeys...)
+		return validateGitConfig(obj)
 	case "ssh":
 		return validateSSHConfig(obj)
 	default:
@@ -336,9 +365,9 @@ func validateRestConfig(obj map[string]json.RawMessage) Violations {
 	}
 	var v Violations
 	var baseURL string
-	v = append(v, stringField(obj, "base_url", "endpoint_config.base_url", &baseURL, true, nil)...)
+	v = append(v, stringField(obj, "base_url", fieldEndpointBaseURL, &baseURL, true, nil)...)
 	if baseURL != "" && !validHTTPURL(baseURL) {
-		v = append(v, Violation{Field: "endpoint_config.base_url", Code: "invalid_value", Message: "base_url must be an absolute http(s) URL"})
+		v = append(v, Violation{Field: fieldEndpointBaseURL, Code: "invalid_value", Message: "base_url must be an absolute http(s) URL"})
 	}
 	var authKind string
 	v = append(v, stringField(obj, "auth_kind", "endpoint_config.auth_kind", &authKind, false, authKinds)...)
@@ -347,6 +376,24 @@ func validateRestConfig(obj map[string]json.RawMessage) Violations {
 		v = append(v, Violation{Field: "endpoint_config.header_name", Code: "invalid_value", Message: "header_name is only valid with auth_kind=api_key_header"})
 	}
 	return sortByField(v)
+}
+
+// validateGitConfig checks a git endpoint_config: no unknown keys, and a
+// base_url, when set, is an absolute http(s) URL with a host. The gateway
+// refuses any other base_url for a git call, and the snapshot's
+// git_gated_repos could not place a gate on one.
+func validateGitConfig(obj map[string]json.RawMessage) Violations {
+	if v := checkUnknownKeys("endpoint_config", obj, GitConfigKeys...); len(v) > 0 {
+		return v
+	}
+	var baseURL string
+	if v := stringField(obj, "base_url", fieldEndpointBaseURL, &baseURL, false, nil); len(v) > 0 {
+		return v
+	}
+	if baseURL != "" && !PlaceableGitBaseURL(baseURL) {
+		return Violations{{Field: fieldEndpointBaseURL, Code: "invalid_value", Message: "base_url must be an absolute http(s) URL with a host name (for example https://github.com)"}}
+	}
+	return nil
 }
 
 func validateRestCeiling(obj map[string]json.RawMessage) Violations {
@@ -447,6 +494,9 @@ func validateGitCeiling(obj map[string]json.RawMessage) Violations {
 	// (backward compatible); set = default-deny per ref at the proxy.
 	var pushRefs []string
 	v = append(v, stringListField(obj, "push_refs_allow", "policy_ceiling.push_refs_allow", &pushRefs)...)
+	// ADR-0025 D1: optional owner-approval ref globs. Unset or [] = no
+	// gate; set = every pattern must be one the gateway can match.
+	v = append(v, validateConfirmList(obj, "policy_ceiling.push_refs_confirm")...)
 	var rate int
 	v = append(v, positiveIntField(obj, "rate_per_min", ceilingRatePerMinField, &rate)...)
 	return sortByField(v)

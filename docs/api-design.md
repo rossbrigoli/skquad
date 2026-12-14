@@ -118,6 +118,7 @@ one-way verifier hash for runtime authentication.
 | `PATCH` | `/api/v1/tasks/:id` | Update title / description / metadata. |
 | `POST` | `/api/v1/tasks/:id/move` | Move a task to a column (`{ status }`). |
 | `DELETE` | `/api/v1/tasks/:id` | Delete a task. |
+| `GET` | `/api/v1/squads/:id/tasks/:tid/tool-events?execution_id=&after_seq=&limit=` | ADR-0024 D7. Squad owner or platform admin (shared-read users get 403). 404 unless the task is in that squad and `execution_id` (default: the latest) is one of its executions, however old; the task and execution ids must be the 36-character UUID form. Returns `executions[]` (the 20 newest) with each `status` (`pending` while unchecked, `complete`, `gap`, `not_reported`), the selected execution's `status`, `reasons`, `missing_ranges`, `received`, `calls`, `abandoned`, `invalid`, `events[]` by seq after `after_seq` (default -1, at most 2147483647, else 400; `limit` default 100, at most 500) and `next_after_seq` when the page is full. Events are claims by the agent pod. |
 
 > **Agent-facing task endpoints** (used by the agent runtime, authenticated by
 > the agent's identity):
@@ -132,6 +133,7 @@ one-way verifier hash for runtime authentication.
 > | `POST` | `/api/v1/agents/me/tasks/:id/complete` | Mark a task done / in-review. Requires `{ execution_id, fencing_token }`; may include `{ summary, persist_memory }`. The summary is stored on the execution attempt atomically with the terminal task status; optional memory persistence is best-effort after that commit. |
 > | `POST` | `/api/v1/agents/me/tasks/:id/block` | Mark a task `blocked`. Requires `{ execution_id, fencing_token }`; may include `{ summary }`. |
 > | `POST` | `/api/v1/agents/me/heartbeat` | Report `idle`, `busy`, or `error`. Busy heartbeats can include `{ execution_id, fencing_token }` to extend the active task lease. |
+> | `POST` | `/api/v1/agents/me/tasks/:id/tool-events` | ADR-0024 D5. In-pod tool-call events of one execution: `{ v: 1, execution_id, fencing_token, events[] }`, at most 200 events and 256 KiB (`413 batch_too_large` / `body_too_large`); the only agent route whose decoder accepts unknown fields. Each event is validated and normalised on its own (a bad one is counted `invalid`, never fails the batch); inserts are idempotent (first write wins). `200 { stored[], duplicates[], invalid, capped, exec_mode }` (`exec_mode` `fail_closed`/`fail_open`; a `start` or `call` above seq 20,000 is counted in `capped` and listed in neither `stored` nor `duplicates`, so a fail-closed runtime refuses every `exec`/`process` call past the cap). Errors: `404 tool_events_disabled` (kill switch, body not read), `400` envelope, `408` slow body, `422 unsupported_version`, `404 execution_not_found` (unknown, other task or agent, or an `execution_id` not in the 36-character UUID form), `409 fence_mismatch`, `410 tool_events_closed` (ended and already checked), `503 store_unavailable`. No per-request audit row. |
 
 Task status values currently accepted by the API are `todo`, `in-progress`,
 `in-review`, `done`, and `blocked`. User-driven move requests reject unknown
@@ -224,10 +226,11 @@ never waterfalls per-squad calls.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/dashboard` | Squads (task counts, per-squad + per-agent cost, agent status), LLM provider liveness, resource overview |
-| `GET` | `/dashboard/usage?days=30&from=&to=` | Daily token and cost series per squad and per agent, provider/model rollup, admin `platform` block (users, agents, costs), and `range`: the cost over `from`–`to` (inclusive UTC days, at most 366; both absent = the current month) |
-| `GET` | `/costs/summary?days=30` | Cost Management: total, month-to-date and running cost, daily series by squad, agent, model and provider, the caller's budget |
-| `GET` | `/metering/resources?since=&type=&include=agents` | Platform admin. Per-resource calls and cost (`rows`); with `include=agents`, also `agents`: calls and cost per resource and calling agent, with agent and squad names (S-400, the Cost management heatmap). `agents` ignores `type` |
+| `GET` | `/dashboard` | Squads (task counts, per-squad + per-agent cost, agent status), LLM provider health: the stored-key credential check, with `online` and a `health` reason (S-429), cached per provider for 60 s and refreshed in the background (S-427), resource overview |
+| `GET` | `/dashboard/usage?days=30&from=&to=` | Daily token and cost series per squad and per agent, provider/model rollup, admin `platform` block (users, agents, costs), and `range`: the cost over `from`–`to` (inclusive UTC days, at most 366; both absent = the current month). With `from`/`to` the day axis, series and provider rollup cover that range, stopping at today (S-426); without them, the last `days` days |
+| `GET` | `/dashboard/health` | Platform health ([ADR-0026](adr/0026-platform-health-surface.md), S-431), any signed-in user. `services`: `{id, status, version, copies_ready, copies_desired, up_since, restarts, last_restart_at}` in display order, `status` one of `healthy`, `degraded`, `down`, `stopped`, `unknown`; one platform-wide read every 15 s. `checked_at`: when that read ran. `storage` (omitted without a database): `database_bytes`, `memory_bytes`, `memories` (the planner's estimate, `memories_estimated: true`). `users` (platform admins only): `total`, `active` (seen in the last `window_minutes`, 15). `attention`: `access_requests` waiting for the caller (owner queue; admins also the admin queue), and for admins only `undelivered_messages` (dead letters, capped at 100). `recent_errors`: `{window_hours: 24, count, capped, items}`, failure audit rows (`llm.failure`, `llm.upstream_auth_alert`, `task.memory_persist_failed`, `task.tool_events_gap`, `agent.create_rollback`) in the caller's squads (all for admins), the newest 5 with `squad_name` and `agent_name`; `count` caps at 50. `budget`: the caller's own monthly budget status. `scope` is `all` for admins, else `personal` |
+| `GET` | `/costs/summary?days=30&from=&to=` | Cost Management: total, month-to-date and running cost, daily series by squad, agent, model and provider, the caller's budget, `range` (the cost over `from`–`to`; both absent = the current month) and `last7_cost` (the last 7 days up to today). With `from`/`to` the daily series cover that range, ending at today at the latest; without them, the last `days` days |
+| `GET` | `/metering/resources?since=&until=&type=&include=agents` | Platform admin. Per-resource calls and cost (`rows`) over `[since, until)` (RFC3339; either may be absent; `until` added in S-426); with `include=agents`, also `agents`: calls and cost per resource and calling agent, with agent and squad names (S-400, the Cost management heatmap). `agents` ignores `type` |
 | `GET` | `/resources/{id}/metering?since=` | Platform admin. One resource's calls and cost; a zero row when it has no usage |
 
 Usage series (S-399): both usage endpoints emit a series for **every** squad
@@ -239,11 +242,21 @@ models' providers.
 
 Scoping: platform admins get every squad (`"scope": "all"`); everyone else gets
 owned squads **plus** squads granted to them with the `read` action (same grant
-semantics as `GET /squads/{id}`). Provider liveness is a lightweight HTTP probe
-of each **active** provider's `base_url` (2s timeout; any HTTP answer = online,
-transport failure = offline; deprecated providers are reported inactive without a
-probe). Probes run concurrently, are bound to the request context, and all
-finish before the response is written, so none outlive the request.
+semantics as `GET /squads/{id}`). Provider health (S-429) is the credential
+check Settings > AI Models runs: each **active** provider's model list with its
+stored key (2s timeout; no tokens spent). `online` is true only when the provider
+answers 2xx with a model list, and `health` names the outcome: `connected`,
+`auth_failed` (HTTP 401/403), `timeout`, `unreachable` or `provider_error`.
+Deprecated providers are reported inactive without a check. Results are cached
+per provider for 60 s (S-427): a stale result is served while one background
+check refreshes it, so a read waits only for a provider never checked, and
+concurrent reads share that first check (at most one provider call per
+provider per TTL). The `error` detail is one of a fixed set of texts (for
+`provider_error`, at most the HTTP status code), never the provider's own
+wording, since every signed-in user reads it. A
+Settings recheck of the stored provider (`POST /registry/ai-providers/test`
+with only `provider_id`) replaces the cached result, and editing, deprecating
+or deleting a provider drops it.
 
 
 ### AI model list with usage (S-401)
@@ -324,6 +337,37 @@ yet interpreted by the control plane.
 | `POST` | `/api/v1/squads/:id/access-grants` | Grant scoped user/agent access (owner). Permissions are comma-separated `read`, `talk`, `ping`, `add_task`, `admin`, or `*`. |
 | `GET` | `/api/v1/squads/:id/access-grants` | List grants for a squad. |
 | `DELETE` | `/api/v1/access-grants/:id` | Revoke a grant (owner). |
+
+### 10.1 Owner confirmations (TG-8 slice C, ADR-0025)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/v1/confirmations?mine=true&state=pending` | Confirmations the caller decides (admins see all without `mine`). Each row carries `tool`, `args_hash`, `state`, `inbox_message_id` and, since ADR-0025, `display` (the caller's owner-facing summary, control and format characters shown as `<U+XXXX>`, at most 2 KiB; absent when none was sent) and `agent_name` (absent when the agent is gone). |
+| `POST` | `/api/v1/confirmations/:id/approve-once` | Release the one bound call (15-min TTL from approval). |
+| `POST` | `/api/v1/confirmations/:id/approve-standing` | Body `{expiry?}`; upsert a standing grant for (resource, agent, tool), default +90 days. |
+| `POST` | `/api/v1/confirmations/:id/deny` | Body `{reason?}`. |
+| `GET` / `DELETE` | `/api/v1/standing-grants[/:id]` | List (owner: own resources) / revoke. |
+
+Gateway side (internal listener only): `POST /internal/v1/confirmation/check`
+takes `{resource_id, agent_id, tool, args_hash, display?}`. A check for a
+call that already has a pending row younger than 24 hours (same resource,
+agent, tool, args_hash and owner) returns that row's id with no new row and
+no second inbox message (audit `confirmation.deduplicated`); an older pending
+row is expired and a new one opened. Concurrent checks for one call send one
+inbox message. A gateway that sends no `display` works as before. The
+owner's inbox body names the agent and shows `display` in a code block.
+When the owner decides a `git_push#…` confirmation, the agent gets a
+message with the decision, the id and the retry command (audit
+`confirmation.agent_notified`), sent as the decider when they may talk to
+the agent and otherwise as the agent's squad owner without the decider's
+reason; see `docs/tg8-grant-approvals-spec.md` §C.
+
+Git resources (`/api/v1/registry/git`) accept `push_refs_confirm` (ref globs
+under `refs/`, at most 32, each at most 256 bytes) in the ceiling and in grant
+constraints; see `docs/tool-gateway.md` §6.5. A grant may add patterns but a
+list it sets must keep the ceiling's (`confirm_dropped` otherwise; a `*`
+segment does not keep a ceiling `**`). A git `endpoint_config.base_url`, when
+set, must be an absolute http(s) URL with a host (`invalid_value`).
 
 ---
 

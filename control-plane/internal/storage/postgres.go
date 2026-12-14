@@ -344,6 +344,15 @@ func (p *PostgresStore) UpsertUser(ctx context.Context, u *domain.User) (*domain
 		`, u.Email, u.EmailVerified, u.Name, role)
 		return scanUser(row)
 	}
+	// S-427: every authenticated request comes through here, so the
+	// steady state is a read. The upsert below always rewrites the row
+	// (and commits), even when the profile is unchanged; it now runs only
+	// for a new user or a changed email, verification or name.
+	if existing, err := p.getUserByOIDC(ctx, issuer, subject); err == nil && userProfileUnchanged(existing, u) {
+		return existing, nil
+	} else if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
 	row := p.pool.QueryRow(ctx, `
 		INSERT INTO users (oidc_issuer, oidc_subject, email, email_verified, name, role)
 		VALUES (nullif($1, ''), nullif($2, ''), lower($3), $4, $5, $6)
@@ -356,6 +365,27 @@ func (p *PostgresStore) UpsertUser(ctx context.Context, u *domain.User) (*domain
 		RETURNING id::text, coalesce(oidc_issuer, ''), coalesce(oidc_subject, ''), email, email_verified, name, role, created_at
 	`, issuer, subject, u.Email, u.EmailVerified, u.Name, role)
 	return scanUser(row)
+}
+
+// getUserByOIDC reads the user bound to an OIDC issuer and subject.
+func (p *PostgresStore) getUserByOIDC(ctx context.Context, issuer, subject string) (*domain.User, error) {
+	row := p.pool.QueryRow(ctx, `
+		SELECT id::text, coalesce(oidc_issuer, ''), coalesce(oidc_subject, ''), email, email_verified, name, role, created_at
+		FROM users
+		WHERE oidc_issuer = $1 AND oidc_subject = $2
+	`, issuer, subject)
+	return scanUser(row)
+}
+
+// userProfileUnchanged reports whether the stored user already holds the
+// profile fields an OIDC upsert would write. Email is compared lowercased,
+// as the upsert stores it; a case-folding difference between Go and
+// Postgres only costs an unneeded upsert. Role is not compared: after the
+// first login it is app-managed and the upsert never changes it.
+func userProfileUnchanged(stored, incoming *domain.User) bool {
+	return stored.Email == strings.ToLower(incoming.Email) &&
+		stored.EmailVerified == incoming.EmailVerified &&
+		stored.Name == incoming.Name
 }
 
 func (p *PostgresStore) SetUserRole(ctx context.Context, id string, role domain.Role) error {
@@ -937,6 +967,12 @@ func (p *PostgresStore) SetAgentStatus(ctx context.Context, id string, status do
 	}
 	defer tx.Rollback(ctx)
 
+	// S-432: lock the row and read the previous status, so an unchanged
+	// status (every heartbeat) enqueues only once per re-assert interval.
+	var previous string
+	if err := tx.QueryRow(ctx, `SELECT status FROM agents WHERE id = $1 FOR UPDATE`, id).Scan(&previous); err != nil {
+		return mapPgErr(err)
+	}
 	row := tx.QueryRow(ctx, `
 		UPDATE agents
 		SET status = $2, updated_at = now()
@@ -947,6 +983,15 @@ func (p *PostgresStore) SetAgentStatus(ctx context.Context, id string, status do
 	agent, err := scanAgent(row)
 	if err != nil {
 		return err
+	}
+	if previous == string(status) {
+		recent, err := agentOutboxRecentTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if recent {
+			return mapPgErr(tx.Commit(ctx))
+		}
 	}
 	if err := p.enqueueAgentOutboxTx(ctx, tx, domain.KubernetesOpUpsertAgent, agent); err != nil {
 		return err
@@ -1341,7 +1386,7 @@ func (p *PostgresStore) ListAIProviders(ctx context.Context) ([]*domain.AIProvid
 const aiModelColumns = `
 	id::text, provider_id::text, display_name, model_name, context_window, supports_tools,
 	supports_vision, pricing, long_context_threshold_tokens, status, registered_by, created_at, updated_at,
-	gateway_key_fingerprint`
+	gateway_key_fingerprint, thinking_levels, default_thinking_level`
 
 // CreateAIModel registers a model under an existing provider credential.
 // The (provider_id, model_name) pair is unique (UNIQUE violation →
@@ -1360,12 +1405,12 @@ func (p *PostgresStore) CreateAIModel(ctx context.Context, model *domain.AIModel
 	txRow := tx.QueryRow(ctx, `
 		INSERT INTO ai_models (provider_id, display_name, model_name, context_window, supports_tools,
 		                     supports_vision, pricing, long_context_threshold_tokens, status, registered_by,
-		                     gateway_key_fingerprint)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		                     gateway_key_fingerprint, thinking_levels, default_thinking_level)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		RETURNING `+aiModelColumns,
 		model.ProviderID, model.DisplayName, model.ModelName, model.ContextWindow, model.SupportsTools,
 		model.SupportsVision, defaultJSON(model.Pricing, "{}"), model.LongContextThresholdTokens, defaultResourceStatus(model.Status), model.RegisteredBy,
-		model.GatewayKeyFingerprint)
+		model.GatewayKeyFingerprint, stringArrayOrEmpty(model.ThinkingLevels), model.DefaultThinkingLevel)
 	created, err := scanAIModel(txRow)
 	if err != nil {
 		return nil, err
@@ -1435,12 +1480,14 @@ func (p *PostgresStore) UpdateAIModel(ctx context.Context, model *domain.AIModel
 		    long_context_threshold_tokens = $9,
 		    status = $10,
 		    gateway_key_fingerprint = $11,
+		    thinking_levels = $12,
+		    default_thinking_level = $13,
 		    updated_at = now()
 		WHERE id = $1
 		RETURNING `+aiModelColumns,
 		model.ID, model.ProviderID, model.DisplayName, model.ModelName, model.ContextWindow, model.SupportsTools,
 		model.SupportsVision, defaultJSON(model.Pricing, "{}"), model.LongContextThresholdTokens, defaultResourceStatus(model.Status),
-		model.GatewayKeyFingerprint)
+		model.GatewayKeyFingerprint, stringArrayOrEmpty(model.ThinkingLevels), model.DefaultThinkingLevel)
 	updated, err := scanAIModel(txRow)
 	if err != nil {
 		return nil, err
@@ -2200,11 +2247,8 @@ func (p *PostgresStore) SumMeteringDaily(ctx context.Context, since time.Time, s
 // SumMeteringByResourceAgent groups resource-attributed metering by
 // resource and calling agent (S-400). Names come from LEFT JOINs so a
 // deleted agent or squad keeps its history with an empty label.
-func (p *PostgresStore) SumMeteringByResourceAgent(ctx context.Context, since time.Time) ([]domain.ResourceAgentUsage, error) {
-	var sinceArg any
-	if !since.IsZero() {
-		sinceArg = since.UTC()
-	}
+func (p *PostgresStore) SumMeteringByResourceAgent(ctx context.Context, since, until time.Time) ([]domain.ResourceAgentUsage, error) {
+	sinceArg, untilArg := optionalTimeArg(since), optionalTimeArg(until)
 	rows, err := p.pool.Query(ctx, `
 		SELECT m.resource_id::text,
 		       coalesce(m.agent_id::text, ''), coalesce(a.name, ''),
@@ -2216,9 +2260,10 @@ func (p *PostgresStore) SumMeteringByResourceAgent(ctx context.Context, since ti
 		LEFT JOIN squads s ON s.id = m.squad_id
 		WHERE m.resource_id IS NOT NULL
 		  AND ($1::timestamptz IS NULL OR m.timestamp >= $1::timestamptz)
+		  AND ($2::timestamptz IS NULL OR m.timestamp < $2::timestamptz)
 		GROUP BY 1, 2, 3, 4, 5
 		ORDER BY 6 DESC, 1, 2
-	`, sinceArg)
+	`, sinceArg, untilArg)
 	if err != nil {
 		return nil, mapPgErr(err)
 	}
@@ -2236,11 +2281,17 @@ func (p *PostgresStore) SumMeteringByResourceAgent(ctx context.Context, since ti
 	return out, rows.Err()
 }
 
-func (p *PostgresStore) SumMeteringByResource(ctx context.Context, since time.Time, resourceID, resourceType string) ([]domain.ResourceMeteringRow, error) {
-	var sinceArg any
-	if !since.IsZero() {
-		sinceArg = since.UTC()
+// optionalTimeArg is a nullable timestamptz argument: NULL for the zero
+// time (an open bound), else the time in UTC.
+func optionalTimeArg(t time.Time) any {
+	if t.IsZero() {
+		return nil
 	}
+	return t.UTC()
+}
+
+func (p *PostgresStore) SumMeteringByResource(ctx context.Context, since, until time.Time, resourceID, resourceType string) ([]domain.ResourceMeteringRow, error) {
+	sinceArg, untilArg := optionalTimeArg(since), optionalTimeArg(until)
 	var resourceArg any
 	if strings.TrimSpace(resourceID) != "" {
 		resourceArg = strings.TrimSpace(resourceID)
@@ -2267,9 +2318,10 @@ func (p *PostgresStore) SumMeteringByResource(ctx context.Context, since time.Ti
 		  AND ($1::timestamptz IS NULL OR m.timestamp >= $1::timestamptz)
 		  AND ($2::uuid IS NULL OR m.resource_id = $2::uuid)
 		  AND ($3::text = '' OR coalesce(nullif(m.resource_type, ''), coalesce(rr.type, '')) = $3::text)
+		  AND ($4::timestamptz IS NULL OR m.timestamp < $4::timestamptz)
 		GROUP BY 1, 2, 3, 4
 		ORDER BY 6 DESC, 1
-	`, sinceArg, resourceArg, typeFilter)
+	`, sinceArg, resourceArg, typeFilter, untilArg)
 	if err != nil {
 		return nil, mapPgErr(err)
 	}
@@ -4385,7 +4437,17 @@ func (p *PostgresStore) hasReadyWork(ctx context.Context, agentID string) (bool,
 			SELECT 1
 			FROM tasks
 			WHERE assignee_agent_id = $1
-			  AND status IN ($2, $3)
+			  AND (status = $3
+			       OR (status = $2
+			           -- S-432: a to-do blocked by unfinished dependencies is
+			           -- not work (claimTodoTask skips it, S-278). Counting it
+			           -- made the work wait return at once while the claim
+			           -- found nothing: a tight runtime loop.
+			           AND NOT EXISTS (
+			             SELECT 1
+			             FROM task_dependencies td
+			             JOIN tasks p ON p.id = td.depends_on_task_id
+			             WHERE td.task_id = tasks.id AND p.status <> 'done')))
 		) OR EXISTS (
 			SELECT 1
 			FROM messages
@@ -4626,6 +4688,8 @@ func scanAIModel(row scanner) (*domain.AIModel, error) {
 		&m.CreatedAt,
 		&updatedAt,
 		&m.GatewayKeyFingerprint,
+		&m.ThinkingLevels,
+		&m.DefaultThinkingLevel,
 	); err != nil {
 		return nil, mapPgErr(err)
 	}
@@ -5044,6 +5108,15 @@ func mapPgErr(err error) error {
 		return ErrConflict
 	}
 	return err
+}
+
+// stringArrayOrEmpty guards NOT NULL text[] columns: pgx encodes a nil
+// []string as NULL, which the ai_models.thinking_levels column rejects.
+func stringArrayOrEmpty(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
 }
 
 func defaultJSON(value []byte, fallback string) []byte {

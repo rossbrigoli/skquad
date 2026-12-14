@@ -34,6 +34,16 @@ llm-gateway/
   image build, and fetches the Prisma query engine into the non-root runtime
   user's cache because persistent virtual-key state requires Prisma binaries at
   proxy startup.
+- Bakes the Node runtime the Prisma CLI needs into the image
+  (`PRISMA_NODEENV_CACHE_DIR`, S-424). At startup LiteLLM checks the toolchain,
+  runs `prisma migrate deploy` under a database lock, then serves. With the
+  toolchain baked in, startup needs no internet access and takes about 20 s;
+  without it every pod start downloaded Node again (about 60 s). CI checks the
+  CLI runs with no network.
+- Runs on Python 3.13, not 3.14 (S-424). On 3.14, importing the generated
+  Prisma client for litellm 1.113 takes about 55 s instead of 4 s, three times
+  per start (proxy, toolchain check, migrate), and the pod idles at 1.3 GB.
+  Dependabot skips 3.14 for this image.
 - Uses `LITELLM_MIGRATION_DIR` for writable LiteLLM migration/baseline state at
   runtime.
 - Keeps provider credentials externalizable via environment variables or

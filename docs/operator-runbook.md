@@ -284,6 +284,77 @@ Operational boundaries:
 - rollback is a database restore or forward-fix migration, not an automatic down
   migration.
 
+## Database Growth: Kubernetes Outbox
+
+The API server writes every squad and agent change to `kubernetes_outbox`
+before it applies it to the cluster. Applied rows are history only. Since
+S-432 the API server deletes the ones it no longer reads:
+
+- `SKQUAD_OUTBOX_RETENTION_HOURS` (default `24`): applied upserts older
+  than this are pruned, except the newest one per squad or agent.
+- `SKQUAD_OUTBOX_SWEEP_INTERVAL_SECONDS` (default `900`): how often the
+  sweep runs. One sweep deletes at most 50,000 rows, in batches of 1,000.
+- Pending and failed rows and every `delete_*` row are never pruned.
+
+Before S-432 every agent heartbeat added a row and nothing was deleted, so
+an older install can hold millions of rows. Check with:
+
+```sql
+SELECT pg_size_pretty(pg_total_relation_size('kubernetes_outbox')), count(*)
+FROM kubernetes_outbox;
+```
+
+The sweep stops further growth, but deleted rows only free space inside
+the table; the files on disk do not shrink. To give a large table's space
+back at once, note the rows that matter and truncate. `TRUNCATE` writes
+almost no WAL, so this is safe on a nearly full volume, unlike a large
+`DELETE` or `VACUUM FULL`. Run it at a quiet time.
+
+Step 1 lists the rows to keep. It reads the whole table once but takes no
+lock and needs little memory (a grouped scan, then index lookups), so it
+can run for minutes on a small Postgres without blocking anything:
+
+```sql
+SET statement_timeout = '30min';
+DROP TABLE IF EXISTS outbox_keep_ids;
+CREATE TABLE outbox_keep_ids AS
+  SELECT id FROM kubernetes_outbox
+  WHERE operation IN ('delete_agent', 'delete_squad')
+  UNION
+  SELECT k.id
+  FROM (SELECT aggregate_type, aggregate_id, max(created_at) AS newest
+        FROM kubernetes_outbox
+        WHERE status = 'applied' AND operation IN ('upsert_agent', 'upsert_squad')
+        GROUP BY 1, 2) a
+  JOIN kubernetes_outbox k
+    ON k.aggregate_type = a.aggregate_type AND k.aggregate_id = a.aggregate_id
+   AND k.created_at = a.newest;
+ANALYZE outbox_keep_ids;
+```
+
+Step 2 holds the lock only for index lookups and the truncate, so agent
+status writes pause for a moment. It also keeps every pending or failed
+row that appeared after step 1 (they are the changes not yet applied):
+
+```sql
+BEGIN;
+SET LOCAL lock_timeout = '10s';
+LOCK TABLE kubernetes_outbox IN ACCESS EXCLUSIVE MODE;
+CREATE TEMP TABLE outbox_keep ON COMMIT DROP AS
+  SELECT * FROM kubernetes_outbox WHERE id IN (SELECT id FROM outbox_keep_ids)
+  UNION ALL
+  SELECT * FROM kubernetes_outbox
+  WHERE status IN ('pending', 'failed') AND id NOT IN (SELECT id FROM outbox_keep_ids);
+TRUNCATE kubernetes_outbox;
+INSERT INTO kubernetes_outbox SELECT * FROM outbox_keep;
+COMMIT;
+DROP TABLE outbox_keep_ids;
+```
+
+An applied row written between the two steps is not kept. That is only
+history; the newest one per agent feeds the wake-latency metric, which
+fills in again at the agent's next wake.
+
 ## Ingress
 
 Ingress is disabled by default:
@@ -458,10 +529,13 @@ kubectl --namespace skquad-browser get deploy,svc,secret browser-$AGENT
 kubectl --namespace skquad-browser describe deploy browser-$AGENT
 kubectl --namespace skquad-browser describe pods -l skquad.io/browser-agent-id=$AGENT
 kubectl --namespace skquad-browser logs deploy/browser-$AGENT -c browser-service --tail=100
-kubectl --namespace skquad-browser logs deploy/browser-$AGENT -c browser-proxy --tail=100
-# Capacity: namespace quota, and the squad's browser Deployments. Only
-# those with a replica (not asleep) count toward maxPerSquad.
-kubectl --namespace skquad-browser describe resourcequota skquad-browser-per-agent
+# The shared browser-proxy (S-376): its audit lines carry client=<browser pod IP>.
+POD_IP=$(kubectl --namespace skquad-browser get pods -l skquad.io/browser-agent-id=$AGENT -o jsonpath='{.items[0].status.podIP}')
+kubectl --namespace skquad-browser logs -l app.kubernetes.io/component=browser-proxy --tail=2000 --prefix | grep " client=$POD_IP "
+# Capacity: namespace quota (skquad-browser-per-agent-pods), and the
+# squad's browser Deployments. Only those with a replica
+# (not asleep) count toward maxPerSquad.
+kubectl --namespace skquad-browser describe resourcequota
 kubectl --namespace skquad-browser get deploy \
   -l skquad.io/browser-mode=per-agent,skquad.io/squad-id=<squadId>
 # Operator, gateway and CP logs.
@@ -636,9 +710,9 @@ Error reasons:
 - `image`: a container is in `ImagePullBackOff`, `ErrImagePull` or
   `InvalidImageName`. Check the image tags and registry access.
 - `crashloop`: a container is in `CrashLoopBackOff`. Check the
-  `browser-service` and `browser-proxy` logs.
+  `browser-service` logs.
 - `config`: the operator's per-agent config is unusable (missing or short K,
-  images not set); it removes the agent's browser objects and reports this.
+  image or shared proxy URL not set); it removes the agent's browser objects and reports this.
   Also a container in `CreateContainerConfigError` or `CreateContainerError`,
   or a pod the API server refused as forbidden.
 - `unknown`: any other Deployment failure. The raw message is in
@@ -692,8 +766,7 @@ ignored.
 
 ### Browser Image Bumps
 
-A change to `browserService.image` or `browserService.proxyImage` changes the
-operator's env. The restarted operator updates every browser Deployment, and
+A change to `browserService.image` changes the operator's env. The restarted operator updates every browser Deployment, and
 with `Recreate` every active agent's browser restarts and drops its in-flight
 session. Agents at zero replicas only get the new template. Bump browser
 images outside heavy browsing hours. The same happens for changes to the
@@ -703,6 +776,62 @@ class.
 The first pod on a node pulls the browser-service image, which is large.
 Pre-pull it on the nodes to keep the chips from sitting at Starting.
 
+A `proxyImage` bump rolls only the shared browser-proxy Deployment, one replica at a time; browser pods are not
+recreated. Tunnels on a replica being replaced get its drain window (about
+30 s) and are then cut, so a page load in flight may fail once.
+
+### Shared Browser Proxy (S-376, ADR-0027)
+
+One browser-proxy Deployment (`<release>-browser-proxy`, HPA 2–6 on CPU,
+PDB `maxUnavailable: 1`) in the browser namespace is the only way out for
+every browser pod, shared or per-agent. Browser pods carry
+`skquad.io/browser-egress=proxy` and may reach only DNS and the proxy; the
+proxy pods may reach DNS and public 80/443 minus every private and cluster
+range. It renders whenever `browserService.enabled`.
+
+S-376 shipped it behind `browserService.proxy.enabled`, with a label split
+for per-agent pods an older operator had built with a proxy sidecar. S-433
+removed both once the S-376 operator was pinned: there is no sidecar mode
+left to turn back to.
+
+- **Upgrading from a chart before S-376.** `browserService.proxyImage` must
+  be an S-376 build (0.2.557 or later; older images were built as a
+  one-client sidecar), and the operator must be an S-376 build too (it
+  reads `SKQUAD_BROWSER_SHARED_PROXY_URL`). An older operator under this
+  chart fails closed: per-agent create is disabled with `error: config`
+  and its browsers are removed. Pin the images and the chart together.
+- **`browserService.proxy.enabled`.** The key is gone. `true` (or null),
+  left in a values file, changes nothing; `false` fails the render with a
+  message, because there is nothing to fall back to. Keep `true` in your
+  values for now: it is what makes a rollback safe (next bullet).
+- **Rolling back.** Pin the previous chart and images together. The S-376
+  chart defaults `browserService.proxy.enabled` to false, which brings
+  back the sidecar and the browser pods' own public 80/443 egress (the
+  bypass ADR-0027 closed), so roll back with `proxy.enabled: true` in the
+  values. Below the S-376 chart there is no shared proxy at all.
+- **Check after a rollout:**
+  `kubectl -n skquad-browser get deploy,hpa,pdb -l app.kubernetes.io/component=browser-proxy`
+  shows 2/2 ready and a CPU percentage on the HPA (not `<unknown>`). Then
+  run the bypass drill as an admin (exec into browser pods and the
+  non-peer pod): `browser-pod-egress-label` PASS,
+  `browser->internet-direct` PASS (blocked),
+  `browser->proxy-allows-internet` PASS, `browser->proxy-denies-private`
+  PASS, `nonpeer->browser-proxy` PASS.
+
+**Every page load fails with a navigation error while browsers show
+Online:** the proxy fleet is down or unreachable. A browser pod's readiness
+does not include the proxy.
+
+```bash
+kubectl -n skquad-browser get deploy,hpa,pdb,pods -l app.kubernetes.io/component=browser-proxy
+kubectl -n skquad-browser logs -l app.kubernetes.io/component=browser-proxy --tail=50 --prefix
+kubectl -n skquad-browser get networkpolicy
+```
+
+**Audit lines** are `ts= client= target= ip= port= allowed= reason=`.
+`client` is the browser pod's IP: one agent in per-agent mode, every agent
+in shared mode. For HTTPS the proxy sees host and port only.
+
 ### Capacity
 
 Defaults under `browserService.perAgent`:
@@ -710,10 +839,9 @@ Defaults under `browserService.perAgent`:
 | Key | Default | Effect |
 |---|---|---|
 | `maxPods` | `10` | ResourceQuota `pods` in the browser namespace. |
-| `memoryQuota` | `12Gi` | ResourceQuota `limits.memory`. Keep it at least `maxPods` × (browser + proxy memory limits). The CI shape check asserts this for the chart defaults only, not for your overrides. |
+| `memoryQuota` | `12Gi` | ResourceQuota `limits.memory`. Keep it at least `maxPods` × the browser memory limit. The CI shape check asserts this for the chart defaults only, not for your overrides. |
 | `maxPerSquad` | `3` | Running browser pods one squad may hold. Checked by the operator when a browser scales up from zero; asleep browsers do not count. |
 | `resources` | 1Gi memory request and limit; CPU 100m request, 1 limit | Browser container. |
-| `proxyResources` | requests 10m/64Mi, limits 500m/128Mi | Proxy container. It needs a memory limit, because the quota tracks `limits.memory`. |
 | `idleCapMinutes` | `15` | After the agent goes idle, the browser stays up for the agent's idle timeout or this cap, whichever is shorter, then scales to zero (Asleep). |
 | `maxLifetimeHours` | `4` | A browser pod older than this is replaced once its agent is idle, and at twice this age regardless. |
 
@@ -846,6 +974,7 @@ checks:
 |---|---|
 | `browser-no-crashpad[...]` | No `chrome_crashpad_handler` process. Chromium runs without crashpad since S-375 step 2; a FAIL means an older image. |
 | `browser-no-orphans-killed[...]` | No `orphan_processes_killed` line in the pod's browser-service log. The reaper logs it when something left processes behind; only the count is reported. Investigate any FAIL. |
+| `browser->kube-dns-metrics[...]` | `curl` a CoreDNS pod's metrics port (9153) from the browser pod. PASS when blocked: the browser DNS rule opens no port on the CoreDNS pods but 53. It does not show that the rest of kube-system is closed (S-434); the CI shape check enforces that. INFO when the run cannot read the kube-system pods. |
 
 **Per-agent mode only:**
 
@@ -983,8 +1112,8 @@ the browser namespace:
   (each exec starts with the container env, and RBAC cannot restrict exec
   to the drill's wrapper or one container), and it is code execution
   inside the browser quarantine. That is more than Secret read, not less.
-- `pods/log` also covers `browser-proxy`, whose log shows which hosts each
-  agent visited.
+- `pods/log` also covers the shared `browser-proxy` Deployment,
+  whose log shows which hosts each agent visited.
 
 So in the CronJob every exec-based browser-pod check reports INFO
 (`browser-pod-exec`), and so do the gateway-position checks (no Secret
@@ -1058,6 +1187,63 @@ Services and records:
 
 Polling the policy endpoint needs the gateway's identity, so poll-only mode
 stops after these checks (INFO `policy-polling`) and full mode exits 2.
+
+### Security Drill: Tool-call Audit (ADR-0024)
+
+`scripts/security-drills/tool_events_drill.sh` is the local half of the
+ADR-0024 drills (S-417). It runs on one machine and touches no cluster.
+
+**What it starts:**
+- a throwaway `pgvector/pgvector:pg16` container (podman, else docker);
+- the control plane built from the checkout, with dev auth on loopback and a 2 s reaper tick;
+- the agent runtime from the checkout, driven by a scripted OpenAI-compatible model stub.
+
+Agent credentials are generated per run, written only to mode-600 files in
+the work dir, and set through SQL, because the API never returns one. The
+work dir and container are removed at exit unless `KEEP_WORKDIR=1`.
+
+**Settings:**
+| Variable | Purpose |
+|---|---|
+| `SCENARIOS` | Scenarios to run (default all; 2 and 3 run together) |
+| `RUNTIME_VENV` | Reuse an installed runtime instead of a pip install |
+| `SRC` | Tree to build from |
+| `DRILL_WORKDIR`, `KEEP_WORKDIR` | Work dir location (must be new or empty, since it is deleted at exit); keep it after the run |
+| `RESULTS_FILE` | Where results go |
+| `CONTAINER` | Container CLI |
+| `OUTAGE_SECONDS` | Scenario 1 outage (default 30) |
+
+A full run takes about 4 minutes, most of it the 2-minute check grace.
+
+| Check | Meaning |
+|---|---|
+| `s1-work-during-outage`, `s1-drained`, `s1-complete` | The CP is stopped 30 s after an `exec` start is acknowledged. The `exec` finishes and a `write` runs while it is down. As soon as the execution ends, the runtime gets SIGTERM, and its shutdown drain (S-428) delivers the queued tail. Verdict `complete`, 2 calls, 5 events. `s1-drained` is INFO, not PASS, when the sender had already caught up before the stop, because the drain was then not exercised. |
+| `s4-refused`, `s4-not-run`, `s4-delivered`, `s4-complete`, `s4-audit-unavailable`, `s4-ran-after` | The CP is down when the model calls `exec`. The model gets the fail-closed refusal, and the command did not run: its `touch` left no file. The call is recorded once as `audit_unavailable` with its start, and the retried `exec` runs once the CP is back. Verdict `complete`. |
+| `s5-orphan-refused`, `s5-orphan-not-run`, `s5-delivered`, `s5-abandoned`, `s5-close-timeout` | A 10 s task timeout during `exec sleep 25`. One `abandoned` call, close reason `timeout`, 4 events. The orphaned thread's next `exec` is refused ("execution has ended"), does not run, and is not recorded. |
+| `s3-wrong-fence` | A batch of not-yet-stored seqs with a wrong fence gets 409 `fence_mismatch`, and `received` does not move. |
+| `s2-honest-batch`, `s2-forged-stored`, `s2-gap`, `s2-closed` | An event above the close's seq, sent with the agent credential and live fence before the check, is stored. The verdict is `gap` / `post_close_activity`, and the next POST gets 410. |
+| `gap-audit-row` | Exactly one `task.tool_events_gap` row in the squad audit, for the forged execution only. |
+| `no-command-text` | No stored `task_tool_events` row contains the per-run marker placed in the commands and written content. This runs only when a runtime scenario (1, 4 or 5) stored rows. |
+
+On SIGTERM the runtime stops claiming tasks and gives every queued event one
+last delivery attempt (S-428). The attempt ignores the sender's backoff and
+gets 5 s in total. A pod stopped right after a task ended, even during a CP
+blip, therefore still delivers its tail.
+
+The drain sends only what is already queued, so these still read as `gap` /
+`missing_close`:
+- an execution still running at SIGTERM (no close was queued);
+- SIGKILL or node loss;
+- a CP that is still down at shutdown.
+
+If a drill run is killed with SIGKILL, its cleanup cannot run. Find the
+leftover container with `podman ps -a -f name=skquad-drill-pg-` (or
+`docker ps -a -f ...`) and remove it with `rm -f`. Also delete the
+`skquad-tool-events-drill.*` directory under `$TMPDIR`.
+
+The cluster half of the drill (delete the agent pod mid-task, then
+`gap/missing_close`; a task on the previous runtime image, then
+`not_reported`) needs the SRE agent's cluster access.
 
 ## Security and RBAC Notes
 

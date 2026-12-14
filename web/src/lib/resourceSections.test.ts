@@ -49,7 +49,7 @@ describe("emptyLine", () => {
     const ssh = findResourceSection("ssh")!;
     expect(emptyLine(ssh)).toBe("None yet. Governed shell access through the terminal service.");
     expect(emptyLine(findResourceSection("mcp")!)).toBe(
-      "None yet. MCP servers are registered through the control-plane API.",
+      "None yet. Review each server's tools, then approve the ones agents may call.",
     );
   });
 });

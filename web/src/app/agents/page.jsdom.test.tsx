@@ -37,6 +37,7 @@ vi.mock("../../lib/useApi", () => ({
 }));
 
 import AgentsPage from "./page";
+import { chooseOption } from "../../test/select";
 
 const dashboard = {
   scope: "owned",
@@ -102,7 +103,7 @@ describe("AgentsPage", () => {
     const builder = platform.getByRole("link", { name: /^builder/ });
     expect(builder).toHaveAttribute("href", "/squads/s1/agents/a1");
     expect(builder).toHaveClass("agent-tile");
-    expect(builder.querySelector(".agent-tile-cost")).toHaveTextContent("Cost, DecUSD 1.23");
+    expect(builder.querySelector(".agent-tile-cost")).toHaveTextContent("Dec$1.23");
     expect(builder.querySelector(".agent-tile-spark")).not.toBeNull();
   });
 
@@ -119,21 +120,34 @@ describe("AgentsPage", () => {
     expect(screen.queryByRole("link", { name: /^builder/ })).not.toBeInTheDocument();
   });
 
+  it("opens with the status filter from ?status= (S-431 dashboard link)", () => {
+    window.history.replaceState(null, "", "/agents?status=error");
+    try {
+      render(<AgentsPage />);
+      const status = within(screen.getByRole("group", { name: "Status" }));
+      expect(status.getByRole("button", { name: "Error 1" })).toHaveAttribute("aria-pressed", "true");
+      expect(groupNames()).toEqual(["Platform"]);
+      expect(screen.queryByRole("link", { name: /^builder/ })).not.toBeInTheDocument();
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("searches by name, role or model and can reset every filter", async () => {
     const user = userEvent.setup();
     render(<AgentsPage />);
     await user.type(screen.getByRole("searchbox", { name: "Search agents" }), "research");
     expect(groupNames()).toEqual(["Research"]);
     expect(screen.getByRole("button", { name: "All 1" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Reset" }));
+    await user.click(screen.getByRole("button", { name: "Clear filter" }));
     expect(groupNames()).toEqual(["Platform", "Research"]);
-    expect(screen.queryByRole("button", { name: "Reset" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear filter" })).not.toBeInTheDocument();
   });
 
   it("limits to one squad", async () => {
     const user = userEvent.setup();
     render(<AgentsPage />);
-    await user.selectOptions(screen.getByRole("combobox", { name: "Squad" }), "s2");
+    await chooseOption(screen.getByRole("combobox", { name: "Squad" }), "s2");
     expect(groupNames()).toEqual(["Research"]);
   });
 

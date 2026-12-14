@@ -28,6 +28,7 @@ import {
   notificationSeverityClass,
   unreadCount,
 } from "../../lib/notifications";
+import { Select } from "../../components/Select";
 
 function errMessage(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
@@ -242,14 +243,14 @@ export default function NotificationsPage() {
             </fieldset>
             <label className="inbox-filter">
               <span>Show</span>
-              <select
-                className="form-control"
+              <Select
                 value={unreadOnly ? "unread" : "all"}
-                onChange={(e) => changeUnreadOnly(e.target.value === "unread")}
-              >
-                <option value="all">All notifications</option>
-                <option value="unread">Unread only</option>
-              </select>
+                onChange={(v) => changeUnreadOnly(v === "unread")}
+                options={[
+                  { value: "all", label: "All notifications" },
+                  { value: "unread", label: "Unread only" },
+                ]}
+              />
             </label>
           </div>
         </div>

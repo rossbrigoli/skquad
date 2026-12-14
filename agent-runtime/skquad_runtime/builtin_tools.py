@@ -20,13 +20,14 @@ import signal
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Mapping
 from urllib import error, request
 from urllib.parse import quote
 
 from .runtime import A2A_CORRELATION, ToolCall, ToolResult
+from .tool_events import exec_audit, process_audit
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +80,15 @@ class BuiltinToolContext:
     # mcp-typed grant whose endpoint_config declares driver: "browser").
     # Empty when the agent holds no such grant — the builtin stays inert.
     browser_resource_id: str = ""
+
+
+def _with_audit(result: ToolResult, audit: Mapping[str, object]) -> ToolResult:
+    """ADR-0024 D3: attach the call's audit fields (no command text, no
+    output) for the tool-event recorder. Chat forwards only
+    ``details["subagent"]``, so these never reach the chat payload."""
+    details = dict(result.details or {})
+    details["audit"] = dict(audit)
+    return replace(result, details=details)
 
 
 def _scrubbed_env() -> dict[str, str]:
@@ -174,6 +184,12 @@ class ExecTool:
         ]
 
     def invoke(self, call: ToolCall, _config) -> ToolResult:  # noqa: ANN001
+        # ADR-0024 D3: argv0/background/cmd_bytes, then exit_code,
+        # timed_out and denied as the run reveals them.
+        audit: dict[str, object] = exec_audit(call.arguments)
+        return _with_audit(self._invoke(call, audit), audit)
+
+    def _invoke(self, call: ToolCall, audit: dict[str, object]) -> ToolResult:
         command = str(call.arguments.get("command", ""))
         if not command.strip():
             return ToolResult(content="exec: empty command", ok=False)
@@ -186,6 +202,7 @@ class ExecTool:
                 logger.warning("exec: invalid deniedPattern %r skipped", pattern)
                 continue
             if denied:
+                audit["denied"] = True
                 return ToolResult(
                     content=f"exec: command denied by policy (matched pattern: {pattern!r})",
                     ok=False,
@@ -209,7 +226,7 @@ class ExecTool:
             )
 
         if bool(call.arguments.get("background", False)):
-            return self._invoke_background(call, command, max_bytes)
+            return self._invoke_background(call, command, max_bytes, audit)
 
         try:
             proc = subprocess.run(
@@ -221,10 +238,12 @@ class ExecTool:
                 check=False,
             )
         except subprocess.TimeoutExpired:
+            audit["timed_out"] = True
             return ToolResult(content=f"exec timed out after {timeout}s", ok=False)
         except OSError as exc:
             return ToolResult(content=f"exec failed to start: {exc}", ok=False)
 
+        audit["exit_code"] = proc.returncode
         stdout = proc.stdout.decode("utf-8", errors="replace")
         stderr = proc.stderr.decode("utf-8", errors="replace")
         combined = stdout + (("\n" + stderr) if stderr else "")
@@ -236,20 +255,13 @@ class ExecTool:
             ok=proc.returncode == 0,
         )
 
-    def _invoke_background(self, call: ToolCall, command: str, max_bytes: int) -> ToolResult:
+    def _invoke_background(
+        self, call: ToolCall, command: str, max_bytes: int, audit: dict[str, object] | None = None
+    ) -> ToolResult:
         """S-280: detached start with yieldMs early-return on fast exit."""
-        try:
-            yield_ms = int(self.policy.get("yieldMs", DEFAULT_YIELD_MS))
-        except (TypeError, ValueError):
-            yield_ms = DEFAULT_YIELD_MS
-        raw_yield = call.arguments.get("yieldMs")
-        if raw_yield is not None:
-            try:
-                yield_ms = int(raw_yield)
-            except (TypeError, ValueError):
-                return ToolResult(content="exec: yieldMs must be an integer", ok=False)
-        if yield_ms < 0:
-            yield_ms = 0
+        yield_ms = self._yield_ms(call)
+        if yield_ms is None:
+            return ToolResult(content="exec: yieldMs must be an integer", ok=False)
         proc_tool = ProcessTool(self.policy, self.context)
         session, err = _start_background_session(
             self.context.workspace_dir,
@@ -259,24 +271,10 @@ class ExecTool:
         if err:
             return ToolResult(content=f"exec background: {err}", ok=False)
         sid = session["id"]
-        proc = _PROCESS_HANDLES.get(sid)
-        # Give a quick command its normal foreground-style result.
-        rc = None
-        if proc is not None:
-            try:
-                rc = proc.wait(timeout=max(yield_ms / 1000.0, 0.05))
-            except subprocess.TimeoutExpired:
-                rc = None
-        if rc is None:
-            _refresh_session(session)
-        else:
-            session["status"] = "exited"
-            session["exit_code"] = rc
-            _PROCESS_HANDLES.pop(sid, None)
-            sessions = _load_sessions(self.context.workspace_dir)
-            sessions[sid] = session
-            _save_sessions(self.context.workspace_dir, sessions)
+        rc = self._settle_background(session, yield_ms)
         if rc is not None:
+            if audit is not None:
+                audit["exit_code"] = rc
             text, truncated = _read_capped(
                 Path(self.context.workspace_dir) / session["log_path"], max_bytes
             )
@@ -290,6 +288,45 @@ class ExecTool:
             ),
             ok=True,
         )
+
+    def _yield_ms(self, call: ToolCall) -> int | None:
+        """The early-return window: the call's yieldMs, else the policy's,
+        else DEFAULT_YIELD_MS; never negative. None when the call's
+        yieldMs is not an integer."""
+        try:
+            yield_ms = int(self.policy.get("yieldMs", DEFAULT_YIELD_MS))
+        except (TypeError, ValueError):
+            yield_ms = DEFAULT_YIELD_MS
+        raw_yield = call.arguments.get("yieldMs")
+        if raw_yield is not None:
+            try:
+                yield_ms = int(raw_yield)
+            except (TypeError, ValueError):
+                return None
+        return max(yield_ms, 0)
+
+    def _settle_background(self, session: dict, yield_ms: int) -> int | None:
+        """Wait up to yield_ms for a quick command. Returns its exit code
+        (the session is recorded as exited), or None when it is still
+        running (the session is refreshed)."""
+        sid = session["id"]
+        proc = _PROCESS_HANDLES.get(sid)
+        rc = None
+        if proc is not None:
+            try:
+                rc = proc.wait(timeout=max(yield_ms / 1000.0, 0.05))
+            except subprocess.TimeoutExpired:
+                rc = None
+        if rc is None:
+            _refresh_session(session)
+            return None
+        session["status"] = "exited"
+        session["exit_code"] = rc
+        _PROCESS_HANDLES.pop(sid, None)
+        sessions = _load_sessions(self.context.workspace_dir)
+        sessions[sid] = session
+        _save_sessions(self.context.workspace_dir, sessions)
+        return rc
 
 
 # ---------------------------------------------------------------------------
@@ -638,6 +675,10 @@ class ProcessTool:
         ]
 
     def invoke(self, call: ToolCall, _config) -> ToolResult:  # noqa: ANN001
+        # ADR-0024 D3: the action and the stdin size, never the data.
+        return _with_audit(self._invoke(call), process_audit(call.arguments))
+
+    def _invoke(self, call: ToolCall) -> ToolResult:
         action = str(call.arguments.get("action", "")).strip().lower()
         if action == "list":
             return self._list()

@@ -3,6 +3,7 @@
 // it can be unit-tested without React.
 
 import type { AgentTaskBrief, MeteringSummary } from "./api";
+import { TEST_REASON_LABELS } from "./providerTest";
 import { agentStatus } from "./status";
 
 export type DashboardAgent = {
@@ -35,7 +36,12 @@ export type DashboardProvider = {
   kind?: string;
   base_url?: string;
   status: string;
+  // S-429: online means the credential check passed (the provider
+  // accepted its stored key), and health says why not when it did not:
+  // connected, auth_failed, timeout, unreachable or provider_error. An
+  // older control plane sends no health; online then only meant "answered".
   online: boolean;
+  health?: string;
   latency_ms?: number;
   error?: string;
 };
@@ -67,6 +73,17 @@ export function providerChip(provider: DashboardProvider): { label: string; clas
   return provider.online
     ? { label: "online", className: "chip chip-running" }
     : { label: "offline", className: "chip chip-error" };
+}
+
+// providerStateLabel is the word a provider card shows for its state:
+// "online", "inactive", the health check's reason ("Auth failed",
+// "Unreachable", as Settings > AI Models labels them), or "offline" from
+// an older control plane that sends no reason.
+export function providerStateLabel(provider: DashboardProvider): string {
+  const chip = providerChip(provider);
+  if (chip.label !== "offline") return chip.label;
+  const health = provider.health ?? "";
+  return TEST_REASON_LABELS[health] ?? "offline";
 }
 
 export type DashboardTotals = {
@@ -160,5 +177,26 @@ export function formatCostRange(from: string, to: string): string {
   if (a.y !== b.y) return `${a.d} ${a.m} ${a.y} – ${b.d} ${b.m} ${b.y}`;
   if (a.m !== b.m) return `${a.d} ${a.m} – ${b.d} ${b.m} ${b.y}`;
   if (a.d === b.d) return `${a.d} ${a.m} ${a.y}`;
-  return `${a.d}–${b.d} ${a.m} ${a.y}`;
+  return `${a.d} – ${b.d} ${a.m} ${a.y}`;
+}
+
+// formatCostRangeShort is the Cost card's corner label (S-416): the range
+// without its year when both ends fall in the same year, "1 – 31 Dec".
+// rangeCaption (S-426): a short label for a figure over from..to, the
+// month alone ("Nov") for a whole calendar month, else the short range
+// ("1 – 13 Dec").
+export function rangeCaption(from: string, to: string): string {
+  const [y, m, d] = from.split("-").map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const wholeMonth = d === 1 && to === `${from.slice(0, 8)}${String(last).padStart(2, "0")}`;
+  if (wholeMonth && m >= 1 && m <= 12) {
+    return new Date(Date.UTC(y, m - 1, 1)).toLocaleString("en-GB", { month: "short", timeZone: "UTC" });
+  }
+  return formatCostRangeShort(from, to);
+}
+
+export function formatCostRangeShort(from: string, to: string): string {
+  const full = formatCostRange(from, to);
+  const year = from.slice(0, 4);
+  return year.length === 4 && to.startsWith(year) && full.endsWith(` ${year}`) ? full.slice(0, -5) : full;
 }

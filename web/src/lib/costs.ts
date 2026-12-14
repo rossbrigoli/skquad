@@ -46,6 +46,11 @@ export type CostSummaryPayload = {
   by_model: UsageSeries[];
   by_provider: UsageSeries[];
   budget?: CostBudgetStatus | null;
+  // S-416: the cost over the requested from/to (the current month when
+  // none was sent) and over the last 7 days up to today. A control plane
+  // older than S-416 sends neither.
+  range?: { from: string; to: string; cost: number };
+  last7_cost?: number;
 };
 
 export type PlatformBudget = {
@@ -294,4 +299,151 @@ export function budgetSpendRatio(user: CostBudgetStatus): number | null {
   if (budget == null) return null;
   if (budget <= 0) return user.mtd_cost > 0 ? 1 : 0;
   return Math.min(1, Math.max(0, user.mtd_cost / budget));
+}
+
+// ---------------------------------------------------------------------------
+// S-416: the three cards on the Cost tab (Costs board)
+// ---------------------------------------------------------------------------
+
+const MONTH_NAMES = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+function parseDay(day: string): Date | null {
+  const [y, m, d] = day.split("-").map(Number);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return null;
+  return new Date(Date.UTC(y, m - 1, d));
+}
+
+const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+
+function daysInMonth(today: Date): number {
+  return new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 0)).getUTCDate();
+}
+
+// isWholeMonth: the range is exactly the current calendar month (UTC).
+export function isWholeMonth(from: string, to: string, today: Date): boolean {
+  const y = today.getUTCFullYear();
+  const m = today.getUTCMonth();
+  return from === isoDay(new Date(Date.UTC(y, m, 1))) && to === isoDay(new Date(Date.UTC(y, m + 1, 0)));
+}
+
+// rangeDaysSoFar: days in [from, to] up to today, inclusive (at least 0).
+export function rangeDaysSoFar(from: string, to: string, today: Date): number {
+  const a = parseDay(from);
+  const b = parseDay(to);
+  if (!a || !b) return 0;
+  const todayUtc = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()));
+  const end = b < todayUtc ? b : todayUtc;
+  return Math.max(0, Math.round((end.getTime() - a.getTime()) / 86_400_000) + 1);
+}
+
+// projectedMonthCost: month to date plus the rest of the month at the last
+// 7 days' daily rate. Without last7 (an older control plane) the rate is
+// this month's own average.
+export function projectedMonthCost(mtd: number, last7: number | undefined, today: Date): number {
+  const day = today.getUTCDate();
+  const rest = daysInMonth(today) - day;
+  const rate = last7 != null ? last7 / 7 : mtd / day;
+  return mtd + rate * rest;
+}
+
+// wholeMoney: "$984", "$1,000" (the board rounds projections and limits).
+export function wholeMoney(n: number, money: (n: number) => string): string {
+  return money(Math.round(n)).replace(/\.00$/, "");
+}
+
+export type CostCard = {
+  label: string;
+  value: string;
+  sub: string;
+  /** Short range in the card's corner, when it is not the month. */
+  aside?: string;
+  /** Spend against a limit, 0–100. */
+  meter?: { pct: number; over: boolean };
+  attention?: boolean;
+};
+
+export type CostCardsInput = {
+  summary: CostSummaryPayload;
+  range: { from: string; to: string };
+  today: Date;
+  isAdmin: boolean;
+  platform?: PlatformBudget | null;
+  money: (n: number) => string;
+  shortRange: (from: string, to: string) => string;
+};
+
+function spanCard({ summary, range, today, isAdmin, money, shortRange }: CostCardsInput): CostCard {
+  const scope = isAdmin ? "whole platform" : "your squads";
+  const shown = summary.range ?? (isWholeMonth(range.from, range.to, today) ? { ...range, cost: summary.mtd_cost } : null);
+  const from = shown?.from ?? range.from;
+  const to = shown?.to ?? range.to;
+  const value = shown ? money(shown.cost) : "—";
+  if (isWholeMonth(from, to, today)) {
+    return {
+      label: `${MONTH_NAMES[today.getUTCMonth()]} to date`,
+      value,
+      sub: `${today.getUTCDate()} of ${daysInMonth(today)} days · ${scope}`,
+    };
+  }
+  const n = rangeDaysSoFar(from, to, today);
+  return { label: "Cost", value, sub: `${n} ${n === 1 ? "day" : "days"} · ${scope}`, aside: shortRange(from, to) };
+}
+
+function projectionCard({ summary, today, money }: CostCardsInput, projected: number): CostCard {
+  return {
+    label: `Projected for ${MONTH_NAMES[today.getUTCMonth()]}`,
+    value: wholeMoney(projected, money),
+    sub: summary.last7_cost != null ? "at the last 7 days' rate" : "at this month's daily rate",
+  };
+}
+
+function projectionNote(projected: number, limit: number): string {
+  if (projected > limit) return "projection is over the limit";
+  if (projected >= limit * 0.9) return "projection is close to the limit";
+  return "projection is within the limit";
+}
+
+function limitCard({ summary, isAdmin, platform, money }: CostCardsInput, projected: number): CostCard {
+  const label = isAdmin ? "Platform limit" : "My monthly budget";
+  const limit = isAdmin ? platform?.platform_monthly_limit_usd : summary.budget?.monthly_budget_usd;
+  const spent = isAdmin ? (platform?.platform_mtd_cost ?? summary.mtd_cost) : summary.mtd_cost;
+  if (limit == null) {
+    return {
+      label,
+      value: "No limit",
+      sub: isAdmin ? "set one on the Budget tab" : "ask a platform admin to set one",
+    };
+  }
+  const pct = limit > 0 ? (spent / limit) * 100 : 100;
+  if (spent > limit) {
+    return {
+      label,
+      value: wholeMoney(limit, money),
+      sub: `${money(spent - limit)} over this month`,
+      meter: { pct: 100, over: true },
+      attention: true,
+    };
+  }
+  return {
+    label,
+    value: wholeMoney(limit, money),
+    sub: `${money(limit - spent)} left · ${projectionNote(projected, limit)}`,
+    meter: { pct: Math.min(100, pct), over: false },
+  };
+}
+
+// costCards: "<Month> to date" (or the picked range), "Projected for
+// <Month>", and the platform limit (admins) or the caller's own budget.
+export function costCards(input: CostCardsInput): CostCard[] {
+  const projected = projectedMonthCost(input.summary.mtd_cost, input.summary.last7_cost, input.today);
+  return [spanCard(input), projectionCard(input, projected), limitCard(input, projected)];
+}
+
+// costGroupNoun: "squad"/"squads" etc. for the legend head.
+export function costGroupNoun(source: CostGroupSource, count: number): string {
+  const one = source.replace(/s$/, "");
+  return count === 1 ? one : source;
 }

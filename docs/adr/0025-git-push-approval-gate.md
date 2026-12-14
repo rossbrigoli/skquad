@@ -2,6 +2,9 @@
 
 - **Status:** Accepted (2026-12-14); see [Decisions taken](#decisions-taken).
 - **Date:** 2026-12-14
+- **Implemented:** PR 0 web keeps git ceiling keys (#490), PR 1 gateway
+  gate (#491), PR 2 control plane (#495). PR 3 (web field, preset and card
+  display) and PR 4 (drill) are open.
 - **Deciders:** Ross, the reviewer, Claude Code
 - **Implements:** plan item 2.3 ("git push has no approval gate"). Card: S-420.
 - **Code references** are to commit 90b091b; implementation re-checks them.

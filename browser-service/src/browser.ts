@@ -63,14 +63,16 @@ export interface BrowserInstance {
 /**
  * SECURITY-CORE: Chromium launch options for the quarantine zone.
  *
- * All browser egress MUST flow through the netguard forward-proxy sidecar
- * (browser-proxy, docs/tg6-browser-protocol.md §5). The pod's NetworkPolicy
+ * All browser egress MUST flow through the netguard forward proxy
+ * (the shared browser-proxy Deployment, docs/tg6-browser-protocol.md §5). The pod's NetworkPolicy
  * denies direct egress, but the proxy arg is what makes Chromium USE the
  * guard (IP pinning, private-space denial, port allowlist). Without it,
  * Chromium would attempt direct connections that only the coarse netpol
  * stops — defense-in-depth requires both.
  *
- * Env BROWSER_PROXY overrides the sidecar URL (tests/dev). Setting it to
+ * Env BROWSER_PROXY is the proxy URL; the chart and the operator always set
+ * it to the shared proxy Service. The loopback default is for local runs
+ * (nothing listens there in the cluster: fail closed). Setting it to
  * the literal string 'none' disables the proxy — DEV ONLY, never in the
  * quarantine deployment.
  */
@@ -242,7 +244,7 @@ export class PlaywrightBrowserInstance implements BrowserInstance {
   }
 
   // NOTE: launch() always routes Chromium through the netguard egress
-  // sidecar (see chromiumLaunchOptions). Never add direct egress here.
+  // proxy (see chromiumLaunchOptions). Never add direct egress here.
 
   async launch(): Promise<void> {
     const { chromium } = await import('playwright-core');

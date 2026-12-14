@@ -1,14 +1,17 @@
 "use client";
 
-// S-352 (UI-5): MCP servers registry list. MCP resources were long an
-// API-only surface (TG-5 registration lives in the control-plane);
-// this panel gives them a home under Settings > Resources so the
-// per-resource detail page (enumerated tools + approval) is reachable.
+// S-352 (UI-5): MCP servers registry list, with the per-resource detail
+// page (enumerated tools + approval) one click away. S-416: platform
+// admins add a server here with the Add MCP server dialog.
 
 import Link from "next/link";
+import { useState } from "react";
+import { isPlatformAdmin } from "../lib/aimodels";
 import type { RegistryResource } from "../lib/api";
+import { useAuth } from "../lib/auth";
 import { useApi } from "../lib/useApi";
 import { EmptyState } from "./EmptyState";
+import { McpServerModal } from "./McpServerModal";
 import { StatusChip } from "./StatusChip";
 import type { StatusKey } from "../lib/status";
 import { mcpUpstreamUrl } from "../lib/resourceSections";
@@ -23,19 +26,27 @@ function lifecycleStatusChip(status: string): StatusKey {
 export { mcpUpstreamUrl };
 
 export function McpResourcePanel() {
+  const { user } = useAuth();
+  const isAdmin = isPlatformAdmin(user?.role);
   const resources = useApi<RegistryResource[]>("/registry/mcp", 60000);
+  const [adding, setAdding] = useState(false);
   const items = resources.data || [];
 
   return (
     <section>
       <div className="section-head">
         <h2>MCP servers</h2>
+        {isAdmin ? (
+          <button type="button" className="btn btn-primary" onClick={() => setAdding(true)}>
+            Add MCP server
+          </button>
+        ) : null}
       </div>
       {resources.error ? <div className="notice error">{resources.error}</div> : null}
       {items.length === 0 && !resources.loading ? (
         <EmptyState
-          title="No MCP servers registered"
-          hint="MCP servers are registered through the control-plane API (registry type 'mcp'); their enumerated tools are approved on each server's detail page."
+          title="No MCP servers yet"
+          hint="Add a server, then approve the tools agents may call on the server's page."
         />
       ) : (
         <div className="entity-list">
@@ -67,6 +78,15 @@ export function McpResourcePanel() {
           })}
         </div>
       )}
+      {adding ? (
+        <McpServerModal
+          onClose={() => setAdding(false)}
+          onSaved={() => {
+            setAdding(false);
+            resources.refresh();
+          }}
+        />
+      ) : null}
     </section>
   );
 }

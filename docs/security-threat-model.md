@@ -109,6 +109,13 @@
     (only permitted endpoints).
   - **Tool allow-lists** — agents can only invoke permitted tools/skills.
   - **Audit** all agent actions (LLM calls, tool calls, messages) for review.
+    In-pod tool calls of a task (`exec`, `process`, file tools, plugins)
+    are reported by the runtime per task execution and flagged `gap` when
+    the sequence has holes, lacks its close or shows activity after it
+    ([ADR-0024](adr/0024-in-pod-tool-call-audit.md)). Each event is a
+    claim by the agent pod: the trail exposes crashes, loss and clumsy
+    tampering, not a subverted pod that consistently omits calls. Chat
+    turns are not recorded yet.
   - **Content provenance** — task-context memory is labeled with trust level,
     provenance, review status, and source task. Raw completion summaries remain
     `raw_model_output` / `pending_review`; runtime prompts tell the model that
@@ -166,7 +173,9 @@
     permitted.
   - **Provenance** — plugin packages signed / checksummed (later); registry
     tracks source.
-  - **Audit** plugin invocations.
+  - **Audit** plugin invocations: a plugin call inside a task is recorded
+    like any other in-pod tool call (ADR-0024), with the same
+    agent-claim caveat as T3.
 
 ### T8. Data exfiltration (agent → external)
 - **Threat:** An agent sends confidential data to an external endpoint.
@@ -244,21 +253,26 @@
   the browser container itself reaches internal services or bypasses the
   egress denylist.
 - **Mitigations (defense-in-depth, three layers, TG-6 0.1.269):**
-  1. **NetworkPolicy except-list** — quarantine namespace
-     (`skquad-browser`) is default-deny all ingress+egress; browser pod
-     egress is public `80/443` with RFC1918, CGNAT, link-local and cluster
-     pod/service CIDRs excluded
+  1. **NetworkPolicy** — quarantine namespace (`skquad-browser`) is
+     default-deny all ingress+egress. Behind the shared proxy (S-376,
+     ADR-0027) a browser pod may reach only DNS and the browser-proxy
+     pods; only the proxy pods have public `80/443`, with RFC1918, CGNAT,
+     link-local and cluster pod/service CIDRs excluded
      (`browserService.deniedEgressCIDRs` + `toolGateway.clusterCIDRs`).
+     The per-pod sidecar, and with it the browser pods' own public
+     `80/443` rule, is gone since S-433.
   2. **Mandatory Chromium `--proxy-server`** — browser-service always
-     launches Chromium with `--proxy-server=http://127.0.0.1:8888` into
-     the browser-proxy sidecar; there is no supported launch path without
-     it, and the in-service navigation ceiling re-checks every subrequest
-     (host denylist, private-IP check, scheme/limits) fail-closed.
-  3. **netguard L7 floor** — the browser-proxy sidecar dials with
+     launches Chromium with `--proxy-server` (`BROWSER_PROXY`: the shared
+     proxy Service); there is no supported
+     launch path without it, and the in-service navigation ceiling
+     re-checks every subrequest (host denylist, private-IP check,
+     scheme/limits) fail-closed.
+  3. **netguard L7 floor** — browser-proxy dials with
      resolve→pin→blocklist (loopback/RFC1918/CGNAT/link-local/metadata/
      IPv6 ULA denied), ports 80/443 only.
-- **Residual:** layers 2–3 are process-level; a raw socket from the pod
-  bypasses both (see §5, first bullet).
+- **Residual:** layers 2–3 are process-level, but a raw socket from a
+  browser pod reaches nothing but DNS and the proxy (layer 1), so it
+  cannot bypass them to the internet (see §5, DNS).
 
 **Per-agent mode (S-375, `browserService.perAgent.enabled`, default
 false).** Design: [browser-per-agent.md](browser-per-agent.md). The three
@@ -296,7 +310,9 @@ layers above stay. What changes with the flag on:
   `app.kubernetes.io/component: browser-service` alone, which every
   per-agent pod carries, so each pod gets the shared pod's rules: ingress
   only from tool-gateway pods on the service port, egress only to DNS and
-  public 80/443. One browser pod therefore cannot open a connection to
+  the shared browser-proxy pods on the proxy port (the egress policy also
+  keys on `skquad.io/browser-egress=proxy`; a pod without it has no
+  egress, S-433). One browser pod therefore cannot open a connection to
   another: the receiver admits only the gateway. The per-pod token is a
   second, independent barrier. `scripts/check_browser_per_agent_template.sh`
   fails CI if the allow policies stop matching per-agent pod labels.
@@ -321,11 +337,11 @@ layers above stay. What changes with the flag on:
     (PR #434, T15: the CP resolves only a resource's own managed
     `auth_ref`) closes that path; per-agent mode must not be turned on
     with a CP image that predates it. The operator adds no new reach: its ClusterRole already
-    has cluster-wide `secrets get` and `pods/exec`.
+    has cluster-wide `secrets get` (since S-415 it no longer holds `pods/exec`).
   - **Not a kernel boundary.** Pods share the node kernel, and Chromium
     still runs without its sandbox until step 3, the sandbox (§5). A kernel
     exploit from a renderer reaches the node. `perAgent.runtimeClassName`
-    (gVisor or Kata) is optional hardening.
+    (gVisor or Kata) is optional hardening (T16).
   - Direct public 80/443 egress from the pod is unchanged (§5, first
     bullet).
   - **Flag off (the default):** one shared pod serves every agent, and
@@ -512,6 +528,36 @@ layers above stay. What changes with the flag on:
   `knowledge-bases`, `project-workspaces`) keep a free-form `auth_ref`; the
   CP does not resolve it for any gateway call.
 
+### T16. Agent pod escape through the shared node kernel
+- **Threat:** an agent's `exec` tool runs arbitrary code by design. Code
+  that exploits a Linux kernel bug escapes the container and reaches the
+  node: other squads' agent pods on it, their mounted credentials and
+  workspace volumes, and the kubelet's credentials.
+- **Status:** **partly mitigated.** The pod hardening is always on; the
+  sandboxed runtime is optional and off by default (S-419, plan item 2.6).
+- **Mitigations:**
+  - Agent pods run non-root with no privilege escalation, every
+    capability dropped, the `RuntimeDefault` seccomp profile, no
+    ServiceAccount token, and no host namespaces, `hostPath`, devices or
+    sysctls. This removes many kernel attack paths but not the kernel
+    itself.
+  - **Optional sandboxed runtime.** `agent.runtimeClassName` runs
+    every agent pod under a RuntimeClass the admin installed: gVisor puts
+    a user-space kernel between the agent and the host kernel, Kata a VM.
+    `browserService.perAgent.runtimeClassName` does the same for
+    per-agent browser pods (T12). The chart rejects an invalid name, and
+    the operator refuses to start with one, so a typo cannot silently
+    leave agents unsandboxed. See
+    [deployment-operator.md](deployment-operator.md#91-sandboxed-runtimeclass-s-419)
+    for its caveats.
+- **Residual:**
+  - With the setting off (the default), the node kernel is the boundary.
+  - The setting only takes effect once an operator image with S-419 runs;
+    an older operator ignores it (the chart syncs before images).
+    Confirm `runtimeClassName` on the agent Deployments after rollout.
+  - gVisor and Kata have their own bugs: they raise the cost of an escape,
+    they do not rule it out. Kata also depends on hardware virtualization.
+
 ---
 
 ## 4. Defense in Depth
@@ -522,7 +568,7 @@ layers above stay. What changes with the flag on:
 | **Identity** | OIDC (users), owner-created agent identities, virtual keys. |
 | **Authorization** | Two-layer RBAC (user + agent), access grants, deny-by-default, risk tiers + pre-effect grant-change linting (T13), confirmation gates / standing grants. |
 | **Data** | Scoped credentials, no raw secrets in DB, RLS (optional). |
-| **Runtime** | Plugin sandboxing, tool allow-lists, least privilege. |
+| **Runtime** | Plugin sandboxing, tool allow-lists, least privilege, hardened agent pods; optional gVisor/Kata RuntimeClass for agent and per-agent browser pods (T16). |
 | **Accountability** | Append-only audit, metering, alerts. |
 | **Resilience** | Quotas, rate limits, scale-to-zero, backpressure. |
 
@@ -530,17 +576,28 @@ layers above stay. What changes with the flag on:
 
 ## 5. Residual Risks
 
-- **Raw non-proxy egress from the browser pod (public hosts only).** The
-  quarantine netpol must allow public `80/443` at **pod** level because the
-  netguard proxy shares the browser pod's network namespace. A raw `curl`
-  from the browser container therefore reaches any **public** host directly,
-  without the proxy. The proxy has no host allowlist (per-session
-  `deny_hosts` runs in browser-service), so what a bypass loses is the
-  proxy's per-connection log line and netguard as a second private-IP
-  floor; it gains no destination the proxy would refuse. Private space is
-  excluded at L3 (since the PR #203 hotfix, deployed). Accepted for v1;
-  the drill reports it as INFO `KNOWN-GAP`. Design fix (proxy in its own
-  pod, browser egress only to it): S-376.
+- **Raw non-proxy egress from a browser pod (closed, S-376 and S-433).**
+  With the proxy as a sidecar, the netpol had to allow public `80/443` at
+  pod level, so a raw `curl` from the browser container reached any public
+  host without the proxy. The shared proxy (ADR-0027) closed it: a browser
+  pod's NetworkPolicy allows only DNS and the proxy pods, and the drill
+  reports direct public egress as FAIL. S-433 removed the sidecar path and
+  its legacy public rule, so no browser pod can have it; a browser pod
+  without the egress label has no egress at all, and the drill reports it
+  as FAIL (`browser-pod-egress-label`).
+- **DNS from browser pods.** DNS is the only egress from a browser pod
+  that does not pass through the proxy. Since S-434 it reaches only the
+  CoreDNS pods (`k8s-app=kube-dns` in kube-system) on port 53, not the
+  rest of kube-system (enforced by the CI shape check) and not their
+  metrics port (the drill checks `browser->kube-dns-metrics`). DNS tunnelling stays possible: CoreDNS
+  forwards names it does not serve to the upstream resolvers, so a
+  compromised renderer can still encode data in lookups of a domain it
+  controls. Closing that needs browser pods that resolve no external names
+  (browser-service's own deny_hosts check resolves them today).
+- **Shared proxy attribution.** The proxy's audit line records the
+  browser pod's IP. Per-agent pods map to one agent; the shared
+  browser-service pod serves every agent, so its lines are not
+  attributable per session. CONNECT lines carry host and port only.
 - **Tool-gateway private-range egress is process-level only.** The
   gateway's public-egress NetworkPolicy allows `0.0.0.0/0` on `80/443`
   excluding only `toolGateway.clusterCIDRs`. RFC1918, CGNAT and
@@ -635,9 +692,9 @@ layers above stay. What changes with the flag on:
     when the instance's processes exit. Playwright removes the profile dir
     on close and on crash, and the per-instance HOME/TMPDIR is wiped.
   - **Egress controls.** `Context.route` and the navigation ceiling run in
-    Node and the netguard proxy is opt-in per socket, so native code in
-    the renderer bypasses both and keeps only the L3 except-list (public
-    hosts reachable; see the first bullet and S-376).
+    Node and the proxy is used per socket, so native code in the renderer
+    bypasses both. Behind the shared proxy (S-376) it then reaches only
+    DNS and the proxy itself.
   - **The control API** (`/v1/sessions` create, list, delete; sweeper
     pass) needs `BROWSER_INTERNAL_TOKEN`. List returns metadata only, not
     session tokens, so the API cannot read another session's pages; a
@@ -691,12 +748,17 @@ layers above stay. What changes with the flag on:
   fixed role to any ServiceAccount in a namespace where it may create
   RoleBindings. This moves the risk rather than removing it, but it is
   smaller than before:
-  - once its own `pods/exec` is removed, the operator cannot exec into pods;
+  - the operator holds no `pods/exec` itself, so it cannot exec into pods;
   - what it can grant is one fixed, auditable rule set;
   - each grant is a visible RoleBinding write, not a silent exec.
 
   `bind` must stay `resourceNames`-scoped: unscoped `bind` on clusterroles
   would let the operator grant cluster-admin.
+- **Shared node kernel (agent pods).** By default agent pods share the node
+  kernel, so a kernel exploit from an agent's `exec` tool reaches the node
+  and every pod on it. **Mitigation:** pod hardening (always on) and, where
+  the nodes support it, `agent.runtimeClassName` with gVisor or Kata
+  (S-419, off by default; T16).
 - **Compromised control plane** — if the API server is compromised, enforcement
   is bypassed. **Mitigation:** harden the control plane, least-privilege DB
   roles, audit, and (later) external secrets manager + mTLS.

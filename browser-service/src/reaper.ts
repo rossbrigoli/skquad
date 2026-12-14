@@ -90,10 +90,21 @@ export function snapshot(procfs: ProcFs): Map<number, ProcInfo> {
       ppid: Number(/^PPid:\s+(\d+)/m.exec(status)?.[1] ?? -1),
       state: /^State:\s+(\S)/m.exec(status)?.[1] ?? '?',
       threads: Number(/^Threads:\s+(\d+)/m.exec(status)?.[1] ?? 1),
-      comm: (/^Name:\s+(.*)$/m.exec(status)?.[1] ?? '?').trim(),
+      comm: statusField(status, 'Name') ?? '?',
     });
   }
   return out;
+}
+
+/**
+ * The trimmed value of one "Key:<tab>value" line of /proc/<pid>/status,
+ * or undefined when the line is missing. A plain line scan, so the value
+ * never runs into the next line.
+ */
+function statusField(status: string, key: string): string | undefined {
+  const prefix = `${key}:`;
+  const line = status.split('\n').find((l) => l.startsWith(prefix));
+  return line?.slice(prefix.length).trim();
 }
 
 /**

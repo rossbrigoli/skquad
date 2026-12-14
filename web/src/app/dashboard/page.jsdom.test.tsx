@@ -1,7 +1,9 @@
 // S-189: jsdom behaviour tests for the Dashboard page. Covers the
-// loading empty state, admin vs member tiles, the two sliding chart
-// toggles (series + metric), squad/provider sections with their empty
-// states, and error notices for both API calls.
+// loading empty state, admin vs member tiles, the header date range, the
+// two chart controls (series + metric), provider sections with their
+// empty states, and error notices for both API calls. S-431: the platform
+// health sections (Needs attention, Platform services, Storage, Recent
+// errors) replace the per-squad agent sections.
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,11 +15,13 @@ const env = vi.hoisted(() => ({
   usageError: "",
   refresh: vi.fn(),
   usagePaths: [] as string[],
+  budgets: null as Record<string, unknown> | null,
+  health: null as Record<string, unknown> | null,
 }));
 
 vi.mock("next/link", () => ({
-  default: ({ href, className, children }: { href: string; className?: string; children: React.ReactNode }) => (
-    <a href={href} className={className}>{children}</a>
+  default: ({ href, className, children, ...rest }: { href: string; className?: string; children: React.ReactNode; "aria-label"?: string }) => (
+    <a href={href} className={className} aria-label={rest["aria-label"]}>{children}</a>
   ),
 }));
 
@@ -43,6 +47,12 @@ vi.mock("../../lib/useApi", () => ({
   useApi: (path: string) => {
     if (path === "/dashboard") {
       return { data: env.dashboard, loading: !env.dashboard && !env.error, error: env.error, refresh: env.refresh };
+    }
+    if (path === "/dashboard/health") {
+      return { data: env.health, loading: false, error: "", refresh: env.refresh };
+    }
+    if (path === "" || path === "/admin/budgets") {
+      return { data: path ? env.budgets : null, loading: false, error: "", refresh: env.refresh };
     }
     env.usagePaths.push(path);
     return { data: env.usage, loading: false, error: env.usageError, refresh: env.refresh };
@@ -120,6 +130,8 @@ beforeEach(() => {
   env.usageError = "";
   env.refresh = vi.fn();
   env.usagePaths = [];
+  env.budgets = null;
+  env.health = null;
 });
 
 describe("DashboardPage top-level states", () => {
@@ -137,11 +149,17 @@ describe("DashboardPage top-level states", () => {
     expect(screen.getByText(/Usage series unavailable: usage down/)).toBeInTheDocument();
   });
 
-  it("refresh button wires to the hook refresh", async () => {
-    const user = userEvent.setup();
+  it("S-416: the header carries the scope line and no Refresh button (the data polls)", () => {
     render(<DashboardPage />);
-    await user.click(screen.getByRole("button", { name: "Refresh" }));
-    expect(env.refresh).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("heading", { level: 1, name: "Dashboard" })).toBeInTheDocument();
+    expect(screen.getByText("Your squads and the ones shared with you")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Refresh" })).not.toBeInTheDocument();
+  });
+
+  it("S-416: an admin's scope line says platform-wide", () => {
+    env.dashboard = adminDashboard;
+    render(<DashboardPage />);
+    expect(screen.getByText("Platform-wide · you are a platform admin")).toBeInTheDocument();
   });
 });
 
@@ -158,8 +176,10 @@ describe("DashboardPage metric tiles", () => {
     expect(agents).toHaveTextContent("1 running");
     expect(agents).toHaveTextContent("1 in error");
     expect(agents).toHaveClass("attention");
-    expect(tile("Cost")).toHaveTextContent("USD 12.50");
-    expect(tile("Cost")).toHaveTextContent("1–31 Dec 2026 · your squads");
+    expect(tile("Cost")).toHaveTextContent("$12.50");
+    // S-416: the range sits in the card's corner, without the year.
+    expect(tile("Cost").querySelector(".metric-aside")).toHaveTextContent("1 – 31 Dec");
+    expect(tile("Cost").querySelector(".metric-sub")).toHaveTextContent("your squads");
   });
 
   it("S-399: an admin also sees Users, and Cost covers the whole platform", () => {
@@ -170,15 +190,41 @@ describe("DashboardPage metric tiles", () => {
     expect(tile("Cost")).toHaveTextContent("whole platform");
     expect(screen.queryByText("Platform MTD cost")).not.toBeInTheDocument();
     expect(screen.queryByText("Total cost")).not.toBeInTheDocument();
+    // No platform limit set: no bar.
+    expect(tile("Cost").querySelector(".metric-limit")).toBeNull();
   });
 
-  it("S-399: the Cost range defaults to this month and drives the usage query", async () => {
+  it("S-416: an admin sees month-to-date spend against the platform limit", () => {
+    env.dashboard = adminDashboard;
+    env.budgets = { platform: { default_monthly_usd: 10, max_usd: 100, platform_monthly_limit_usd: 1000, platform_mtd_cost: 412.8 }, users: [] };
+    render(<DashboardPage />);
+    const limit = tile("Cost").querySelector(".metric-limit") as HTMLElement;
+    expect(limit).toHaveTextContent("41% of the $1,000 platform limit");
+    expect((limit.querySelector(".metric-limit-fill") as HTMLElement).style.width).toBe("41%");
+  });
+
+  it("S-416: over the limit the bar fills and says so", () => {
+    env.dashboard = adminDashboard;
+    env.budgets = { platform: { default_monthly_usd: 10, max_usd: 100, platform_monthly_limit_usd: 50, platform_mtd_cost: 75 }, users: [] };
+    render(<DashboardPage />);
+    const limit = tile("Cost").querySelector(".metric-limit") as HTMLElement;
+    expect(limit).toHaveClass("is-over");
+    expect(limit).toHaveTextContent("Over the $50 platform limit (150%)");
+  });
+
+  it("S-416: the header range button defaults to this month and drives the usage query", async () => {
     const user = userEvent.setup();
     render(<DashboardPage />);
-    expect(screen.getByLabelText("Cost range")).toHaveValue("this-month");
+    const button = screen.getByRole("button", { name: /^Date range: / });
+    expect(button).toHaveAttribute("aria-expanded", "false");
     expect(env.usagePaths.at(-1)).toMatch(/^\/dashboard\/usage\?days=30&from=\d{4}-\d{2}-01&to=\d{4}-\d{2}-\d{2}$/);
 
-    await user.selectOptions(screen.getByLabelText("Cost range"), "custom");
+    await user.click(button);
+    const dialog = screen.getByRole("dialog", { name: "Date range" });
+    expect(screen.getByRole("button", { name: "This month" })).toHaveAttribute("aria-pressed", "true");
+    expect(dialog).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Custom range" }));
     const from = screen.getByLabelText("From");
     const to = screen.getByLabelText("To");
     await user.clear(from);
@@ -186,6 +232,7 @@ describe("DashboardPage metric tiles", () => {
     await user.clear(to);
     await user.type(to, "2026-11-15");
     expect(env.usagePaths.at(-1)).toBe("/dashboard/usage?days=30&from=2026-11-01&to=2026-11-15");
+    expect(screen.getByRole("button", { name: "Date range: 1 – 15 Nov 2026" })).toBeInTheDocument();
 
     // A reversed range is flagged and not sent.
     await user.clear(from);
@@ -193,88 +240,92 @@ describe("DashboardPage metric tiles", () => {
     expect(screen.getByText("Pick a start on or before the end.")).toBeInTheDocument();
     expect(env.usagePaths.at(-1)).toBe("/dashboard/usage?days=30");
   });
+
+  it("S-416: a preset closes the popover; Escape closes it too", async () => {
+    const user = userEvent.setup();
+    render(<DashboardPage />);
+    await user.click(screen.getByRole("button", { name: /^Date range: / }));
+    await user.click(screen.getByRole("button", { name: "Last month" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(env.usagePaths.at(-1)).toMatch(/&from=\d{4}-\d{2}-01&to=/);
+
+    await user.click(screen.getByRole("button", { name: /^Date range: / }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
 });
 
 describe("DashboardPage chart toggles", () => {
-  it("source toggle switches the chart series between squads and agents", async () => {
+  it("S-416: the series control switches the chart between squads and agents", async () => {
     const user = userEvent.setup();
     render(<DashboardPage />);
-    const sourceSwitch = screen.getByRole("switch", { name: "Chart series: squads" });
-    expect(sourceSwitch).toHaveAttribute("aria-checked", "false");
-    await user.click(sourceSwitch);
-    expect(screen.getByRole("switch", { name: "Chart series: agents" })).toHaveAttribute("aria-checked", "true");
+    const series = screen.getByRole("group", { name: "Chart series" });
+    expect(series).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Squads" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("1 – 31 Dec · 1 squad")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Agents" }));
+    expect(screen.getByRole("button", { name: "Agents" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("1 – 31 Dec · 1 agent")).toBeInTheDocument();
   });
 
-  it("mode toggle flips tokens → cost via keyboard", async () => {
+  it("S-416: the metric control flips tokens → cost", async () => {
     const user = userEvent.setup();
     render(<DashboardPage />);
-    const modeSwitch = screen.getByRole("switch", { name: "Chart metric: tokens" });
-    await user.click(modeSwitch);
-    expect(screen.getByRole("switch", { name: "Chart metric: cost" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("group", { name: "Chart metric" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cost" }));
+    expect(screen.getByRole("button", { name: "Cost" })).toHaveAttribute("aria-pressed", "true");
     // The cost formatter is now the active value formatter.
-    expect(screen.getByTestId("barchart").getAttribute("data-formatted")).toContain("USD 1234");
-    // Keyboard activation (Enter) flips it back.
-    await user.keyboard("{Enter}");
-    expect(screen.getByRole("switch", { name: "Chart metric: tokens" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByTestId("barchart").getAttribute("data-formatted")).toBe("$1,234.00");
+    await user.click(screen.getByRole("button", { name: "Tokens" }));
+    expect(screen.getByRole("button", { name: "Tokens" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("S-426: the date range drives the chart note", async () => {
+    const user = userEvent.setup();
+    render(<DashboardPage />);
+    env.usage = { ...usagePayload, range: { from: "2026-11-01", to: "2026-11-30", cost: 1 } };
+    await user.click(screen.getByRole("button", { name: /^Date range: / }));
+    await user.click(screen.getByRole("button", { name: "Last month" }));
+    expect(await screen.findByText("1 – 30 Nov · 1 squad")).toBeInTheDocument();
+  });
+
+  it("S-416: an admin's note counts all series", () => {
+    env.dashboard = adminDashboard;
+    render(<DashboardPage />);
+    expect(screen.getByText("1 – 31 Dec · all 1 squad")).toBeInTheDocument();
   });
 });
 
 describe("DashboardPage sections", () => {
-  it("S-230: renders squad blocks with tiles, running chip and 30-day cost", () => {
+  it("S-431: the per-squad agent sections are gone (the Agents and Squads pages list them)", () => {
     render(<DashboardPage />);
-    const squadLink = screen.getByRole("link", { name: "Alpha" });
-    expect(squadLink).toHaveAttribute("href", "/squads/sq1");
-    const block = squadLink.closest(".squad-block") as HTMLElement;
-    // S-399: the agent count sits next to the squad name.
-    expect(block.querySelector(".squad-block-header .page-count")).toHaveTextContent("2 agents");
-    expect(block).toHaveTextContent("2 todo · 1 in progress");
-    expect(block).toHaveTextContent("owner: Ross");
-    // S-230 req 3: a running (busy) agent puts a running chip next to the name.
-    expect(block.querySelector(".chip.chip-running")).not.toBeNull();
-    // S-230 req 1: squad block shows the rolling cost. S-242 req 2:
-    // plain amount — the "last 30 days" wording is gone from the block.
-    expect(block.querySelector(".squad-block-cost")).toHaveTextContent("USD 2.00");
-    expect(block.textContent).not.toContain("last 30 days");
-    // Agents render as the shared cards with the month-to-date cost (S-397:
-    // cents, captioned; the fixture has no mtd_start, so every day counts).
-    const agentTile = screen.getByRole("link", { name: /coder/ });
-    expect(agentTile).toHaveAttribute("href", "/squads/sq1/agents/ag1");
-    expect(agentTile).toHaveClass("agent-tile", "agent-tile--running", "agent-tile--dashboard");
-    expect(agentTile.querySelector(".agent-tile-cost")).toHaveTextContent("CostUSD 1.00");
-    // S-397: 14-day activity sparkline from the agent's daily tokens.
-    expect(agentTile.querySelector(".agent-tile-spark .sr-only")).toHaveTextContent("Active on 2 of the last 14 days");
-    // S-242 req 3: model line on the dashboard tile.
-    expect(agentTile.querySelector(".agent-tile-model")).toHaveTextContent("claude-sonnet-4.5");
-    // S-242 req 4: current task preferred over last, truncation class present.
-    const taskLine = agentTile.querySelector(".agent-tile-task");
-    expect(taskLine).toHaveTextContent("S-102 · Fix the login bug");
-    expect(agentTile.textContent).not.toContain("Old work");
-    // S-230 req 2: failed agent tile carries the red-outline modifier.
-    expect(screen.getByRole("link", { name: /broken/ })).toHaveClass("agent-tile--failed");
+    expect(screen.queryByRole("heading", { level: 2, name: "Alpha" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /coder/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("Open squad →")).not.toBeInTheDocument();
   });
 
-  it("S-230: no running chip when no agent is running", () => {
-    env.dashboard = {
-      ...memberDashboard,
-      squads: [{ ...(memberDashboard.squads as Record<string, unknown>[])[0], agents: [{ id: "ag3", squad_id: "sq1", name: "sleeper", status: "idle" }] }],
-    };
+  it("S-416: AI providers are one-line cards with latency and cost", () => {
     render(<DashboardPage />);
-    const block = screen.getByRole("link", { name: "Alpha" }).closest(".squad-block") as HTMLElement;
-    expect(block.querySelector(".chip.chip-running")).toBeNull();
-  });
-
-  it("S-230: renders provider tiles with green ONLINE indicator and 30-day cost", () => {
-    render(<DashboardPage />);
+    expect(screen.getByRole("heading", { level: 2, name: "AI providers" })).toBeInTheDocument();
     const tile = screen.getByText("OpenAI").closest(".provider-tile") as HTMLElement;
     expect(tile).toHaveClass("provider-tile--online");
-    expect(tile).toHaveTextContent("ONLINE");
-    expect(tile).toHaveTextContent("last 30 days USD 3.50 · 9K tokens");
-    expect(tile).toHaveTextContent("gpt-x");
+    expect(tile).toHaveAttribute("aria-label", "OpenAI, online");
+    expect(tile).toHaveTextContent("120 ms · $3.50");
     const offlineTile = screen.getByText("Local").closest(".provider-tile") as HTMLElement;
     expect(offlineTile).not.toHaveClass("provider-tile--online");
-    expect(offlineTile).toHaveTextContent("OFFLINE");
-    expect(offlineTile).toHaveTextContent("timeout");
-    expect(offlineTile).toHaveTextContent("no usage in the last 30 days");
+    expect(offlineTile).toHaveTextContent("offline · $0.00");
+    expect(offlineTile.getAttribute("title")).toContain("Error: timeout");
+  });
+
+  it("S-429: against an API without platform health, AI providers come right after the metric cards", () => {
+    render(<DashboardPage />);
+    const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+    expect(headings.indexOf("AI providers")).toBe(0);
+    expect(headings.indexOf("Daily usage")).toBe(1);
+    const metrics = document.querySelector(".metric-grid, .card.metric") as HTMLElement;
+    const providers = screen.getByRole("heading", { level: 2, name: "AI providers" });
+    expect(metrics.compareDocumentPosition(providers) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("S-399: the Resources section is gone", () => {
@@ -286,7 +337,6 @@ describe("DashboardPage sections", () => {
   it("empty sections fall back to EmptyState", () => {
     env.dashboard = { scope: "member", squads: [], providers: [], resources: [] };
     render(<DashboardPage />);
-    expect(screen.getByText("No squads yet")).toBeInTheDocument();
     expect(screen.getByText("No providers registered")).toBeInTheDocument();
   });
 
@@ -294,7 +344,7 @@ describe("DashboardPage sections", () => {
     env.usage = { ...usagePayload, range: undefined };
     render(<DashboardPage />);
     const cost = screen.getByText("Cost", { selector: ".metric-label" }).closest(".metric") as HTMLElement;
-    expect(cost.querySelector(".metric-value")).toHaveTextContent("USD 2.50");
+    expect(cost.querySelector(".metric-value")).toHaveTextContent("$2.50");
   });
 
   it("usage feed missing shows a placeholder cost, never a wrong figure", () => {
@@ -304,16 +354,7 @@ describe("DashboardPage sections", () => {
     expect(cost.querySelector(".metric-value")).toHaveTextContent("—");
   });
 
-  it("space key activates the sliding switch", async () => {
-    const user = userEvent.setup();
-    render(<DashboardPage />);
-    const modeSwitch = screen.getByRole("switch", { name: "Chart metric: tokens" });
-    modeSwitch.focus();
-    await user.keyboard(" ");
-    expect(screen.getByRole("switch", { name: "Chart metric: cost" })).toHaveAttribute("aria-checked", "true");
-  });
-
-  it("squad blocks without owner/agents/cost degrade gracefully", () => {
+  it("sparse squads and providers degrade gracefully", () => {
     env.dashboard = {
       scope: "member",
       squads: [{ id: "sq9", name: "Sparse" }],
@@ -321,15 +362,139 @@ describe("DashboardPage sections", () => {
       resources: [],
     };
     render(<DashboardPage />);
-    const block = screen.getByRole("link", { name: "Sparse" }).closest(".squad-block") as HTMLElement;
-    expect(block).toHaveTextContent("no agents in this squad");
-    expect(block).toHaveTextContent("0 todo");
     const tile = screen.getByText("Bare").closest(".provider-tile") as HTMLElement;
-    expect(tile).toHaveTextContent("no usage in the last 30 days");
-    expect(block.querySelector(".page-count")).toHaveTextContent("0 agents");
+    expect(tile).toHaveTextContent("inactive · $0.00");
     // No error agents → the Agents card does not ask for attention.
     const agents = screen.getByText("Agents", { selector: ".metric-label" }).closest(".metric") as HTMLElement;
     expect(agents).not.toHaveClass("attention");
     expect(agents).toHaveTextContent("0 in error");
+  });
+});
+
+const healthPayload = {
+  scope: "all",
+  checked_at: new Date(Date.now() - 20_000).toISOString(),
+  services: [
+    { id: "control-plane", status: "healthy", version: "0.2.550", copies_ready: 1, copies_desired: 1, restarts: 0, up_since: new Date(Date.now() - 2 * 3600_000 - 14 * 60_000).toISOString() },
+    { id: "browser", status: "degraded", version: "0.2.540", copies_ready: 1, copies_desired: 2, restarts: 4, last_restart_at: new Date(Date.now() - 40 * 60_000).toISOString() },
+    { id: "operator", status: "healthy", version: "0.2.550", copies_ready: 1, copies_desired: 1, restarts: 0 },
+  ],
+  storage: { database_bytes: 1.24 * 1024 ** 3, memory_bytes: 412 * 1024 ** 2, memories: 48210, memories_estimated: true },
+  users: { total: 8, active: 3, window_minutes: 15 },
+  attention: { access_requests: 1, undelivered_messages: 19 },
+  recent_errors: {
+    window_hours: 24,
+    count: 2,
+    capped: false,
+    items: [
+      { id: "e1", timestamp: new Date(Date.now() - 12 * 60_000).toISOString(), action: "llm.failure", squad_name: "Alpha", agent_name: "coder" },
+      { id: "e2", timestamp: new Date(Date.now() - 3 * 3600_000).toISOString(), action: "llm.upstream_auth_alert", squad_name: "Alpha" },
+    ],
+  },
+  budget: { monthly_budget_usd: 600, mtd_cost: 324.6 },
+};
+
+describe("DashboardPage platform health (S-431)", () => {
+  const blockedDashboard = {
+    ...adminDashboard,
+    squads: [{ ...memberDashboard.squads[0], task_counts: { todo: 2, blocked: 2 } }],
+  };
+
+  it("an admin sees the sections in the board's order", () => {
+    env.dashboard = blockedDashboard;
+    env.health = healthPayload;
+    render(<DashboardPage />);
+    const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+    expect(headings).toEqual(["Needs attention", "Platform services", "AI providers", "Storage", "Daily usage", "Recent errors"]);
+  });
+
+  it("Users counts who was active in the last 15 minutes", () => {
+    env.dashboard = adminDashboard;
+    env.health = healthPayload;
+    render(<DashboardPage />);
+    const users = screen.getByText("Users", { selector: ".metric-label" }).closest(".metric") as HTMLElement;
+    expect(users.querySelector(".metric-value")).toHaveTextContent("8");
+    expect(users).toHaveTextContent("3 active in the last 15 min");
+  });
+
+  it("Needs attention links each count to its list; non-zero counts take a tone", () => {
+    env.dashboard = blockedDashboard;
+    env.health = healthPayload;
+    env.budgets = { platform: { platform_monthly_limit_usd: null, platform_mtd_cost: 0 }, users: [
+      { user_id: "u1", monthly_budget_usd: 10, mtd_cost: 9 },
+      { user_id: "u2", monthly_budget_usd: 10, mtd_cost: 1 },
+      { user_id: "u3", monthly_budget_usd: null, mtd_cost: 50 },
+    ] };
+    render(<DashboardPage />);
+    const blocked = screen.getByRole("link", { name: "Blocked tasks: 2" });
+    expect(blocked).toHaveClass("attention-tile", "is-bad");
+    expect(screen.getByRole("link", { name: "Agents in error: 1" })).toHaveAttribute("href", "/agents?status=error");
+    expect(screen.getByRole("link", { name: "Access requests waiting for you: 1" })).toHaveAttribute("href", "/settings?tab=permissions");
+    expect(screen.getByRole("link", { name: "Users over 80% of their budget: 1" })).toHaveClass("is-warn");
+    const undelivered = screen.getByRole("link", { name: "Undelivered messages: 19" });
+    expect(undelivered).toHaveAttribute("href", "/settings?tab=diagnostics");
+  });
+
+  it("Platform services read in plain words, with no Kubernetes terms", () => {
+    env.dashboard = adminDashboard;
+    env.health = healthPayload;
+    render(<DashboardPage />);
+    const section = screen.getByRole("heading", { level: 2, name: "Platform services" }).closest("section") as HTMLElement;
+    expect(section).toHaveTextContent(/2 of 3 healthy · checked \d+ seconds ago/);
+    const rows = section.querySelectorAll("tbody tr");
+    expect(rows[0]).toHaveTextContent("Control planeAPI and scheduler");
+    expect(rows[0]).toHaveTextContent("Healthy");
+    expect(rows[0]).toHaveTextContent("2 h 14 min");
+    expect(rows[1]).toHaveTextContent("Degraded1 of 2 copies up");
+    expect(rows[1].querySelector(".service-uptime")).toHaveClass("is-restarted");
+    expect(rows[1]).toHaveTextContent("Restarted 40 min ago · 4 restarts");
+    expect(rows[2]).toHaveTextContent("Platform operatorStarts, stops and updates agents");
+    expect(section.textContent).not.toMatch(/pod|replica|deployment|namespace/i);
+  });
+
+  it("Storage shows the database and agent memory", () => {
+    env.dashboard = adminDashboard;
+    env.health = healthPayload;
+    render(<DashboardPage />);
+    const card = screen.getByRole("heading", { level: 2, name: "Storage" }).closest("section") as HTMLElement;
+    expect(card).toHaveTextContent("Database1.2 GBWhole platform");
+    expect(card).toHaveTextContent("Agent memory412 MBAbout 48,210 memories");
+  });
+
+  it("Recent errors are red, plain and link to the audit trail for admins", () => {
+    env.dashboard = adminDashboard;
+    env.health = healthPayload;
+    render(<DashboardPage />);
+    const section = screen.getByRole("heading", { level: 2, name: "Recent errors" }).closest("section") as HTMLElement;
+    expect(section).toHaveClass("has-errors");
+    expect(section.querySelector(".recent-errors-count")).toHaveTextContent("2 in the last 24 hours");
+    const rows = section.querySelectorAll("tbody tr");
+    expect(rows[0]).toHaveTextContent("12 min ago");
+    expect(rows[0]).toHaveTextContent("A model call failed");
+    expect(rows[0]).toHaveTextContent("coder · Alpha");
+    expect(rows[0]).toHaveTextContent("LLM gateway");
+    expect(rows[1]).toHaveTextContent("A provider rejected its API key");
+    expect(screen.getByRole("link", { name: "Open the audit trail →" })).toHaveAttribute("href", "/audit");
+  });
+
+  it("a member: no Users card, no admin tiles or audit link, their own budget and pace", () => {
+    env.health = {
+      ...healthPayload,
+      scope: "personal",
+      users: undefined,
+      attention: { access_requests: 0 },
+      recent_errors: { window_hours: 24, count: 0, capped: false, items: [] },
+    };
+    render(<DashboardPage />);
+    expect(screen.queryByText("Users", { selector: ".metric-label" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Undelivered messages/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Your budget is over 80% used: 0" })).not.toHaveClass("is-warn");
+    expect(screen.getByText("In your squads · each opens the list behind it")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Platform services" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Storage" })).toBeInTheDocument();
+    expect(screen.getByText("No errors in the last 24 hours.")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open the audit trail →" })).not.toBeInTheDocument();
+    const limit = screen.getByText("Cost", { selector: ".metric-label" }).closest(".metric")!.querySelector(".metric-limit") as HTMLElement;
+    expect(limit).toHaveTextContent(/^54% of your \$600 monthly budget · on pace for \$\d/);
   });
 });

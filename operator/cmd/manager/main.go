@@ -136,6 +136,18 @@ func main() {
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
+	// S-419: optional sandboxed RuntimeClass for agent pods. An invalid
+	// name stops the operator: running agents outside the sandbox the
+	// admin asked for is worse than not reconciling at all.
+	agentReconciler, err := agentReconcilerFromEnv(os.Getenv)
+	if err != nil {
+		ctrl.Log.Error(err, "invalid agent RuntimeClass setting")
+		os.Exit(1)
+	}
+	if agentReconciler.RuntimeClassName != "" {
+		ctrl.Log.Info("agent pods run under a RuntimeClass", "runtimeClassName", agentReconciler.RuntimeClassName)
+	}
+
 	managerOpts := managerOptions(*cfg)
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), managerOpts)
 	if err != nil {
@@ -157,21 +169,20 @@ func main() {
 	if browserErr != nil {
 		ctrl.Log.Error(browserErr, "per-agent browser pods unavailable", "namespace", browserCfg.Namespace)
 	} else if browserCfg.Enabled {
-		ctrl.Log.Info("per-agent browser pods enabled", "namespace", browserCfg.Namespace)
+		ctrl.Log.Info("per-agent browser pods enabled", "namespace", browserCfg.Namespace, "proxy", browserCfg.SharedProxyURL)
 	}
-	if err := (&controller.AgentReconciler{
-		Browser:   browserCfg,
-		APIReader: mgr.GetAPIReader(),
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		Recorder:  mgr.GetEventRecorderFor("skquad-agent-controller"),
-		// S-287: platform-configurable agent pod resources. The
-		// control-plane writes the admin's Settings → Platform choices
-		// into this ConfigMap; the operator reads it on every reconcile
-		// and watches it so edits converge running agents immediately.
-		ResourcesConfigMapName:      envOrDefault("SKQUAD_AGENT_RESOURCES_CONFIGMAP", "skquad-agent-resources"),
-		ResourcesConfigMapNamespace: envOrDefault("SKQUAD_NAMESPACE", "skquad"),
-	}).SetupWithManager(mgr); err != nil {
+	agentReconciler.Browser = browserCfg
+	agentReconciler.APIReader = mgr.GetAPIReader()
+	agentReconciler.Client = mgr.GetClient()
+	agentReconciler.Scheme = mgr.GetScheme()
+	agentReconciler.Recorder = mgr.GetEventRecorderFor("skquad-agent-controller")
+	// S-287: platform-configurable agent pod resources. The control-plane
+	// writes the admin's Settings → Platform choices into this ConfigMap;
+	// the operator reads it on every reconcile and watches it so edits
+	// converge running agents immediately.
+	agentReconciler.ResourcesConfigMapName = envOrDefault("SKQUAD_AGENT_RESOURCES_CONFIGMAP", "skquad-agent-resources")
+	agentReconciler.ResourcesConfigMapNamespace = envOrDefault("SKQUAD_NAMESPACE", "skquad")
+	if err := agentReconciler.SetupWithManager(mgr); err != nil {
 		ctrl.Log.Error(err, "unable to create Agent controller")
 		os.Exit(1)
 	}
@@ -303,6 +314,19 @@ func orphanPVCGCRunnable(mgr manager.Manager) manager.Runnable {
 			}
 		}
 	})
+}
+
+// agentReconcilerFromEnv builds the Agent reconciler's env-driven settings
+// that must be valid before the manager starts (S-419: the agent pod
+// RuntimeClass). main fills in the manager-bound fields afterwards. Kept
+// separate so a test pins the env-to-reconciler link: the RuntimeClass must
+// reach the reconciler, not only the startup log line.
+func agentReconcilerFromEnv(getenv func(string) string) (*controller.AgentReconciler, error) {
+	runtimeClass, err := controller.AgentRuntimeClassFromEnv(getenv)
+	if err != nil {
+		return nil, err
+	}
+	return &controller.AgentReconciler{RuntimeClassName: runtimeClass}, nil
 }
 
 func envOrDefault(name string, fallback string) string {

@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  rangeCaption,
   costRangeFor,
   dashboardTotals,
   formatCostRange,
+  formatCostRangeShort,
   providerChip,
+  providerStateLabel,
   taskCount,
   type DashboardPayload,
   type DashboardProvider,
@@ -100,10 +103,40 @@ describe("S-399 cost range", () => {
   });
 
   it("formats ranges compactly", () => {
-    expect(formatCostRange("2026-12-01", "2026-12-31")).toBe("1–31 Dec 2026");
+    expect(formatCostRange("2026-12-01", "2026-12-31")).toBe("1 – 31 Dec 2026");
     expect(formatCostRange("2026-11-14", "2026-12-13")).toBe("14 Nov – 13 Dec 2026");
     expect(formatCostRange("2025-12-01", "2026-01-13")).toBe("1 Dec 2025 – 13 Jan 2026");
     expect(formatCostRange("2026-12-13", "2026-12-13")).toBe("13 Dec 2026");
     expect(formatCostRange("bad", "2026-12-13")).toBe("bad – 2026-12-13");
+  });
+
+  it("S-416: the short label drops the year inside one year", () => {
+    expect(formatCostRangeShort("2026-12-01", "2026-12-31")).toBe("1 – 31 Dec");
+    expect(formatCostRangeShort("2026-11-14", "2026-12-13")).toBe("14 Nov – 13 Dec");
+    expect(formatCostRangeShort("2026-12-13", "2026-12-13")).toBe("13 Dec");
+    expect(formatCostRangeShort("2025-12-01", "2026-01-13")).toBe("1 Dec 2025 – 13 Jan 2026");
+  });
+});
+
+describe("rangeCaption (S-426)", () => {
+  it("names a whole calendar month, else the short range", () => {
+    expect(rangeCaption("2026-11-01", "2026-11-30")).toBe("Nov");
+    expect(rangeCaption("2026-02-01", "2026-02-28")).toBe("Feb");
+    expect(rangeCaption("2026-12-01", "2026-12-13")).toBe("1 – 13 Dec");
+    expect(rangeCaption("2026-11-14", "2026-12-13")).toBe("14 Nov – 13 Dec");
+  });
+});
+
+describe("providerStateLabel (S-429)", () => {
+  const base = { id: "p", name: "P", status: "active", online: true };
+  it("names the health check's reason when a provider is not healthy", () => {
+    expect(providerStateLabel(base)).toBe("online");
+    expect(providerStateLabel({ ...base, online: false, health: "auth_failed" })).toBe("Auth failed");
+    expect(providerStateLabel({ ...base, online: false, health: "provider_error" })).toBe("Provider error");
+  });
+  it("falls back to offline without a reason, and lifecycle still wins", () => {
+    expect(providerStateLabel({ ...base, online: false })).toBe("offline");
+    expect(providerStateLabel({ ...base, online: false, health: "something_new" })).toBe("offline");
+    expect(providerStateLabel({ ...base, status: "deprecated", online: false, health: "auth_failed" })).toBe("inactive");
   });
 });

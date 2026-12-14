@@ -975,3 +975,36 @@ func TestGetOneCallerCancelDoesNotFailOthers(t *testing.T) {
 	require.EqualValues(t, 1, calls.Load())
 	require.True(t, c.Reachable())
 }
+
+// TestGetDecodesGitGatedRepos: git_gated_repos (ADR-0025 D2) is optional
+// and kept raw. An older control plane omits it; a malformed value still
+// decodes (the git driver reads it fail-closed) instead of failing the
+// whole snapshot; unknown fields such as the CP's generation are ignored.
+func TestGetDecodesGitGatedRepos(t *testing.T) {
+	const base = `{"agent_id":"agent-1","credential_hash":"ZmFrZS1oYXNoLURPLU5PVC1VU0U=","generation":7,"grants":[]`
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"absent", base + `}`, ""},
+		{"null", base + `,"git_gated_repos":null}`, "null"},
+		{"list", base + `,"git_gated_repos":[{"base_url":"https://github.com","repos":["acme/api"],"push_refs_confirm":["refs/heads/main"]}]}`,
+			`[{"base_url":"https://github.com","repos":["acme/api"],"push_refs_confirm":["refs/heads/main"]}]`},
+		{"malformed", base + `,"git_gated_repos":"oops"}`, `"oops"`},
+		{"unknown field", base + `,"some_future_field":{"x":1}}`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			snap, err := NewClient(srv.URL, time.Minute, time.Second).Get(context.Background(), "agent-1")
+			require.NoError(t, err)
+			require.Equal(t, "agent-1", snap.AgentID)
+			require.Equal(t, tc.want, string(snap.GitGatedRepos))
+		})
+	}
+}

@@ -143,6 +143,8 @@ type Store interface {
 	storage.AgentMirrorQueue
 	storage.UploadStore
 	storage.DriftStore
+	storage.ToolEventStore
+	storage.PlatformHealthStore
 }
 
 // Server owns HTTP routing and request-scoped dependencies.
@@ -180,6 +182,15 @@ type Server struct {
 	// label through the K8s API. Built at startup when K8s connection
 	// config is present; nil elsewhere (dev). Restart while nil → 503.
 	podRestarter PodRestarter
+	// providerProbes caches the dashboard's provider liveness probes
+	// (S-427).
+	providerProbes *providerProbeCache
+	// serviceStatuses caches the dashboard's platform service status
+	// (S-431); nil without a cluster or configured services.
+	serviceStatuses *serviceStatusCache
+	// userSeen throttles users.last_seen_at writes (S-431): user id to
+	// the time this replica last wrote it.
+	userSeen sync.Map
 	// browserStates reads per-agent browser pod state (S-375); nil when
 	// per-agent browser pods are off, and Agent.browser is omitted.
 	browserStates AgentBrowserStates
@@ -417,6 +428,9 @@ type serverDeps struct {
 	// browserStates (S-375 test seam) replaces the Agent CR reader behind
 	// Agent.browser.
 	browserStates AgentBrowserStates
+	// platformServices (S-431 test seam) replaces the Deployment reader
+	// behind GET /dashboard/health services.
+	platformServices PlatformServiceStatuses
 	// tokenReviewer (S-359 release N test seam) replaces the Kubernetes
 	// TokenReview client behind the internal listener. Non-nil always
 	// enables workload authentication with cfg.InternalAudience.
@@ -609,6 +623,8 @@ func buildServer(cfg *config.Config, store Store, deps serverDeps) *Server {
 	}
 	llmGateway, gwModels := buildLLMGateway(cfg)
 	s := &Server{cfg: cfg, store: store, oidcAuth: deps.oidcAuth, crWriter: crWriter, llmGateway: llmGateway}
+	s.providerProbes = newProviderProbeCache()
+	s.serviceStatuses = newServiceStatusCache(resolvePlatformServices(cfg, deps.platformServices))
 	// S-155: provider-key Secret store. Explicit argument wins (tests);
 	// otherwise build from in-cluster K8s config. Absent config is fine
 	// (dev); handlers surface the gap when a key is actually pasted.
@@ -785,6 +801,9 @@ func (s *Server) publicRouter() http.Handler {
 			// S-301: task-subagent live thread snapshot (replaceable view).
 			r.Post("/tasks/{taskID}/subagent-thread", s.publishCurrentAgentSubagentThread)
 			r.Post("/heartbeat", s.currentAgentHeartbeat)
+			// ADR-0024: in-pod tool-call events for a task execution
+			// (lenient decoder, 256 KiB cap; see tool_events.go).
+			r.Post("/tasks/{taskID}/tool-events", s.ingestToolEvents)
 			// S-PROMPT WP2: composed effective prompt for the runtime
 			// (ETag = composition sha256, ADR-0011 D4).
 			r.Get("/prompt", s.getMyComposedPrompt)
@@ -824,6 +843,7 @@ func (s *Server) publicRouter() http.Handler {
 			r.Get("/versions", s.getVersions)
 
 			r.Get("/dashboard", s.getDashboard)
+			r.Get("/dashboard/health", s.getDashboardHealth)
 			// S-190: daily usage series + MTD totals for the dashboard
 			// histograms and provider usage section.
 			r.Get("/dashboard/usage", s.getDashboardUsage)
@@ -919,6 +939,9 @@ func (s *Server) publicRouter() http.Handler {
 			r.Get("/squads/{squadID}/audit", s.listSquadAudit)
 			r.Post("/squads/{squadID}/board/tasks", s.createTask)
 			r.Get(routeTask, s.getTask)
+			// ADR-0024 D7: a task's tool-call events and gap verdict
+			// (squad owner or platform admin).
+			r.Get("/squads/{squadID}/tasks/{taskID}/tool-events", s.listTaskToolEvents)
 			r.Get("/tasks/{taskID}/messages", s.listTaskMessages)
 			// S-301: chat task-card Details panel data source.
 			r.Get("/tasks/{taskID}/subagent-thread", s.getTaskSubagentThread)
@@ -1242,6 +1265,7 @@ func (s *Server) serveDevAuth(w http.ResponseWriter, r *http.Request, next http.
 		return
 	}
 	user.Role = domain.RolePlatformAdmin
+	s.noteUserSeen(r.Context(), user.ID)
 	next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, user)))
 }
 
@@ -1302,6 +1326,7 @@ func (s *Server) serveOIDCAuth(w http.ResponseWriter, r *http.Request, next http
 	// SKQUAD_OIDC_ADMIN_GROUPS can neither re-promote an existing
 	// row nor demote one. Recovery with no usable admin is what the
 	// break-glass path is for.
+	s.noteUserSeen(r.Context(), user.ID)
 	next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, user)))
 }
 
@@ -1658,6 +1683,7 @@ func (s *Server) updateAIProvider(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	before := *provider
 	if !applyProviderFieldUpdates(w, provider, &req) {
 		return
 	}
@@ -1669,7 +1695,17 @@ func (s *Server) updateAIProvider(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, providerJSON(updated))
+	// S-429: a new key or URL makes the dashboard's cached health stale.
+	s.providerProbes.forget(provider.ID)
+	body := providerJSON(updated)
+	// S-430: push a new key, base URL or kind to the provider's gateway
+	// deployments now, instead of waiting for a manual model reconcile.
+	if providerTouchesGateway(before, updated, &req) {
+		if sync := s.syncProviderGatewayModels(r, updated); sync != nil {
+			body["gateway_models"] = sync
+		}
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // updateAIProviderRequest is the JSON body for PUT /registry/ai-providers/{id}.
@@ -1754,6 +1790,7 @@ func (s *Server) deprecateAIProvider(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
+	s.providerProbes.forget(providerID)
 	// Best-effort: converge the virtual keys of every agent granted this
 	// provider so deprecation does not leave models reachable. The
 	// reconcile endpoint repairs anything this misses.
@@ -2588,6 +2625,7 @@ func (s *Server) deleteAIProvider(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
+	s.providerProbes.forget(providerID)
 	// S-155: drop the managed key Secret with the provider (best-effort —
 	// an orphan Secret is harmless and GC-able by label).
 	if s.providerKeys != nil {
@@ -3478,12 +3516,14 @@ func applyThinkingLevelUpdate(agent *domain.Agent, v *string) error {
 		return nil
 	}
 	level := strings.TrimSpace(*v)
-	switch level {
-	case "", "low", "medium", "high":
-		agent.ThinkingLevel = level
-	default:
-		return errors.New("thinking_level must be one of low, medium, high (or empty to unset)")
+	// 0082: thinking levels are model-defined tokens (GPT-6.1 Sol adds
+	// xhigh/max; other providers may invent more). Format is validated
+	// here; membership in the bound model's list is enforced at the
+	// runtime gate (and in the UI, which only offers the model's set).
+	if level != "" && !thinkingLevelValuePattern.MatchString(level) {
+		return errors.New("thinking_level must be empty or a lowercase token (letters, digits, _ or -)")
 	}
+	agent.ThinkingLevel = level
 	return nil
 }
 

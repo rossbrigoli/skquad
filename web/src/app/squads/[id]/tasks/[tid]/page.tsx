@@ -21,6 +21,7 @@ import { threadActorLabel, timelineActorLabel } from "../../../../../lib/actorDi
 import { formatTaskRef } from "../../../../../lib/taskRef";
 import { taskResultInfo } from "../../../../../lib/taskResult";
 import { taskStatus } from "../../../../../lib/status";
+import { Select } from "../../../../../components/Select";
 
 const MOVE_TARGETS: { status: string; label: string }[] = [
   { status: "backlog", label: "Backlog" },
@@ -189,21 +190,13 @@ export default function TaskDetailPage() {
             ))}
             <label style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
               <span className="muted">Reassign:</span>
-              <select
-                className="btn"
+              <Select
                 value={current.assignee_agent_id ?? ""}
+                placeholder="select agent…"
                 disabled={busy}
-                onChange={(e) => void reassign(e.target.value)}
-              >
-                <option value="" disabled>
-                  select agent…
-                </option>
-                {(agents.data || []).map((agent) => (
-                  <option key={agent.id} value={agent.id}>
-                    {agent.name}
-                  </option>
-                ))}
-              </select>
+                onChange={(v) => void reassign(v)}
+                options={(agents.data || []).map((agent) => ({ value: agent.id, label: agent.name }))}
+              />
             </label>
           </div>
         </section>

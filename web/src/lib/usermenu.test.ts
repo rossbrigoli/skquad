@@ -34,15 +34,15 @@ describe("initialsFor", () => {
 });
 
 describe("displayRole", () => {
-  it("passes through real roles", () => {
-    expect(displayRole("platform_admin")).toBe("platform_admin");
-    expect(displayRole("agent")).toBe("agent");
+  it("reads real roles as words", () => {
+    expect(displayRole("platform_admin")).toBe("Platform admin");
+    expect(displayRole("agent")).toBe("Agent");
   });
 
   it("defaults empty/missing roles to member", () => {
-    expect(displayRole("")).toBe("member");
-    expect(displayRole(null)).toBe("member");
-    expect(displayRole()).toBe("member");
-    expect(displayRole("   ")).toBe("member");
+    expect(displayRole("")).toBe("Member");
+    expect(displayRole(null)).toBe("Member");
+    expect(displayRole()).toBe("Member");
+    expect(displayRole("   ")).toBe("Member");
   });
 });

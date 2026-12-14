@@ -366,8 +366,8 @@ func TestReconcileRekeysDriftedDeployment(t *testing.T) {
 	model := createTestAIModel(t, handler, provider.ID, "drift-model")
 
 	// Create must have stamped the current key's fingerprint on the row.
-	wantFP := keyFingerprint("sk-fake-provider-key")
-	require.Equal(t, wantFP, model.GatewayKeyFingerprint, "create stamps the provider key fingerprint")
+	wantFP := keyedFP(t, "gwreg-drift", "sk-fake-provider-key", "drift-model")
+	require.Equal(t, wantFP, model.GatewayKeyFingerprint, "create stamps the deployment fingerprint")
 
 	// Simulate a provider-key rotation: the stored fingerprint no longer
 	// matches what the provider key resolves to. Point the stored value at
@@ -418,11 +418,12 @@ func TestReconcileRestampsLegacyDeploymentWithoutFingerprint(t *testing.T) {
 	require.Equal(t, before+1, reloader.count())
 	got, err := store.GetAIModel(context.Background(), model.ID)
 	require.NoError(t, err)
-	require.Equal(t, keyFingerprint("sk-fake-provider-key"), got.GatewayKeyFingerprint, "row stamped after reconcile")
+	require.Equal(t, keyedFP(t, "gwreg-legacy", "sk-fake-provider-key", "legacy-model"), got.GatewayKeyFingerprint, "row stamped after reconcile")
 }
 
-// S-303: a keyless provider (empty key) has an empty fingerprint on
-// both sides; reconcile must treat it as converged, not perpetual drift.
+// S-303: a keyless provider (empty key) is converged once stamped, not
+// perpetual drift. Since S-430 its fingerprint covers the model and base
+// URL, so it is not empty.
 func TestReconcileKeylessProviderNoDrift(t *testing.T) {
 	t.Parallel()
 	gw := &recordingGateway{}
@@ -434,14 +435,14 @@ func TestReconcileKeylessProviderNoDrift(t *testing.T) {
 		"base_url": "http://gwreg-keyless.invalid/v1",
 	}, http.StatusCreated, &provider)
 	model := createTestAIModel(t, handler, provider.ID, "keyless-model")
-	require.Empty(t, model.GatewayKeyFingerprint, "keyless provider yields empty fingerprint")
+	require.Equal(t, fpFor(t, "ollama", "http://gwreg-keyless.invalid/v1", "", "keyless-model"), model.GatewayKeyFingerprint, "keyless provider is stamped too")
 	before := reloader.count()
 
 	var report gatewayModelReconcileReport
 	doJSONAuth(t, handler, authAdmin, http.MethodPost, "/api/v1/admin/gateway/models/reconcile", nil, http.StatusOK, &report)
 
 	require.Contains(t, report.AlreadyPresent, "keyless-model")
-	require.Empty(t, report.Rekeyed, "empty==empty fingerprint is converged, not drift")
+	require.Empty(t, report.Rekeyed, "same fingerprint is converged, not drift")
 	require.Equal(t, before, reloader.count())
 }
 
@@ -525,4 +526,25 @@ func TestReconcileGatewayModelsRequiresPlatformAdmin(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+}
+
+// Jean Claude incident (2026-12-14): an Anthropic provider registered
+// with an OpenAI-style base URL ending in /v1 made LiteLLM request
+// /v1/v1/messages — every chat failed with not_found_error.
+func TestNormalizeProviderAPIBase(t *testing.T) {
+	cases := []struct{ prefix, in, want string }{
+		{"anthropic", "https://api.anthropic.com/v1", "https://api.anthropic.com"},
+		{"anthropic", "https://api.anthropic.com/v1/", "https://api.anthropic.com"},
+		{"anthropic", "https://api.anthropic.com", "https://api.anthropic.com"},
+		{"anthropic", "https://gateway.example.com/proxy/v1", "https://gateway.example.com/proxy"},
+		{"anthropic", "", ""},
+		// OpenAI-compatible servers legitimately live under /v1.
+		{"openai", "https://api.openai.com/v1", "https://api.openai.com/v1"},
+		{"openai", "http://192.168.68.137:8125/v1", "http://192.168.68.137:8125/v1"},
+	}
+	for _, c := range cases {
+		if got := normalizeProviderAPIBase(c.prefix, c.in); got != c.want {
+			t.Errorf("normalizeProviderAPIBase(%q, %q) = %q, want %q", c.prefix, c.in, got, c.want)
+		}
+	}
 }

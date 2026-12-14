@@ -384,6 +384,164 @@ lifecycle hooks land in later registry/runtime slices.
   pickup).
 - **Audit** — significant actions (task start/complete, memory writes, messages)
   are reported to the control plane for the audit log.
+- **Tool-call events (ADR-0024)** — the control plane accepts the task
+  path's tool calls at `POST /api/v1/agents/me/tasks/{id}/tool-events`
+  (`v: 1`, `open` at seq 0, one `call` per call, a `start` before each
+  `exec`/`process` call, `close` carrying `last_seq`). Every 200 answers
+  `stored`, `duplicates`, `invalid`, `capped` and `exec_mode`
+  (`fail_closed` or `fail_open`). A `start` above seq 20,000 is only
+  counted in `capped`, so under `fail_closed` every `exec`/`process` call
+  past the cap is refused (the verdict shows `seq_cap`). The runtime side is the next bullet.
+  Chat turns are out of scope.
+
+  Redaction of `tool`, `argv0`, `path` and `url_host` is done by the
+  **control plane on ingest, which is authoritative**; nothing reaches
+  the table without it. The runtime only applies its existing credential
+  patterns before sending and does not reimplement the rules below:
+
+  - *Separators* are `/`, `.`, `:` and invisible characters. A path first
+    has control, format (Cf), line/paragraph separator, variation
+    selector and other default-ignorable characters (such as U+034F and
+    the Hangul fillers), U+2800 and every space but U+0020 replaced by
+    U+FFFD; that U+FFFD is a separator. In a path the joined checks also
+    read across any other non-ASCII character outside the CJK scripts (a
+    look-alike letter such as Cyrillic `е`) and a `%XX` escape of a token
+    character or separator (`%2F`, `%2B`, `%2E`; not `%20`). The stored
+    path keeps them.
+  - *Credential shapes* are the redactor's `sk-`, `Bearer`, `kb_`/`squ_`/
+    `gh[pousr]_`/`xox[baprs]_`, `github_pat_` and `AKIA` patterns. They
+    are checked on the value as is, on the value with every character
+    outside `[A-Za-z0-9+/=_-]` removed (names and hosts), and from every
+    start not preceded by a word character with the separators skipped;
+    that split form needs 20 characters after the prefix (`AKIA`: 16 upper
+    case or digits) so `kb_articles/intro` is not a token. In a path this
+    check runs first, on each token run (a maximal run of
+    `[A-Za-z0-9+/=_.:-]`, separators and escapes), before anything is
+    replaced. `Bearer` may be followed by any white space.
+  - *Long run*: 32 or more characters of `[A-Za-z0-9+/=_-]` count as a
+    secret only if they hold at least one ASCII digit and one ASCII
+    letter. For a name or host it is checked on the value and on the
+    value with the separators removed (a host without its `:port`). For a
+    path it is checked on each piece between separators, on each
+    `/`-segment with its separators removed (a last `.`-piece of 1-4
+    letters, the extension, left out), and across `/` on chains of
+    segments that may be pieces of a token. A segment is such a
+    *fragment* if it has a credential prefix or a piece (between
+    non-alphanumeric characters) that does not read as a word. A word is
+    up to 3 characters; capitals, lower case or camel case (each hump with
+    a vowel) followed by up to 5 digits (`MessageList2`, `es2015`); or
+    letter runs with a vowel split by at most two runs of up to 5 digits,
+    with a letter outside a-f (`area120tables`, `v1alpha1`). A chain is
+    consecutive fragments, with at most one short segment (up to 3
+    characters, or 8 hex digits) between two of them and one of up to 3
+    characters at either end. The segment after a credential prefix
+    always joins, and a fragment equal to the one before it starts a new
+    chain (a Go package and its file). A hit must cross a `/`.
+  - *Result*: any hit gives `?` for `tool`, `argv0` and `url_host`. In a
+    path, a credential or a long run across `/` replaces its whole token
+    run by `[REDACTED]`. A long run seen only inside one `/`-segment
+    replaces that segment and keeps the extension
+    (`tests/__pycache__/[REDACTED].pyc`). A piece that is a long run on
+    its own is replaced in place (`build/[REDACTED].log`). In a path,
+    `Bearer`, white space and a token run whose first 12 characters
+    (separators removed) are `[A-Za-z0-9_-]` become one `[REDACTED]`.
+  - Kept: `mcp:playwright:browser_navigate_back`,
+    `skquad-api-server.skquad.svc.cluster.local`,
+    `web/src/components/Chat/MessageList2.tsx`,
+    `migrations/0014_drop_legacy_llm_provider.sql`. Redacted:
+    `src/ghp_abcdefghij/klmnopqrstuvwxyz0123.txt` and
+    `3f2a9c18b07d44e0a1c2/d3e4f5a6b7c8d9e0f1a2` (whole),
+    `3f2a9c18b07d.44e0a1c2d3e4f5a6b7c8d9e0f1a2.attacker.example` (`?`).
+  - Accepted, both ways. A value with a 32+ run holding a digit and a
+    letter is redacted even when it is a name:
+    `mcp__context7__resolve-library-id` and
+    `postgres-0.postgres-headless.skquad.svc.cluster.local` give `?`, a
+    UUID segment or `0024_consult_timeout_dead_letter.sql` is replaced,
+    and `kb_` plus 10 letters is a credential shape (`kb_searcharticles`).
+    A secret is kept when no single run, segment or chain reaches 32
+    characters with a digit and a letter. That covers a token split by
+    `/` into pieces that read as words (lower-case letters only, for
+    example), a token split by a visible space, and anything shorter
+    than 32 characters.
+- **Tool-call events, runtime side (ADR-0024)** —
+  `skquad_runtime/tool_events.py` reports every tool call a claimed task
+  execution makes through `invoke_plugin_tool` to
+  `POST /api/v1/agents/me/tasks/{id}/tool-events`: the task loop, task
+  subagent children (`origin: task_subagent`) and `spawn_subagent` children
+  (`origin: spawn_subagent`, `parent_seq` = the spawn call's seq). Chat
+  turns, chat-path executions and cron runs outside tasks pass no scope
+  and send nothing.
+  - *Lifecycle.* `run_task_once` opens the recorder right after the claim
+    (`open` at seq 0, flushed synchronously for at most 2 s, fail-open). The
+    prompt-fetch failure, disk-full, error, timeout and finish paths close
+    it with their reason (`error`, `disk_full`, `timeout`, `blocked`,
+    `complete`) before `block_task`/`complete_task`; any other exit closes
+    it with `error`. The close reports each call still running as an
+    `abandoned` call, then sends `close` with `last_seq` and flushes for at
+    most 5 s (skipped while backing off). After the close, `begin` is
+    refused: a timed-out handler thread keeps the scope it captured at
+    `handle_task` entry, so its later calls fail with "tool refused: this
+    task execution has ended" and are not sent. The scope is passed
+    explicitly (no contextvars or thread-locals).
+  - *Events.* One `call` per call when it returns, with a fresh 32-hex
+    `call_id` (the model's id is only logged locally), `duration_ms`,
+    `ok`, `error_class` (`tool_error`, `exception`, `unknown_tool`,
+    `denied`, `abandoned`, `audit_unavailable`), `args_bytes`,
+    `result_bytes` and the per-tool `fields` allowlist: `exec` `argv0`
+    (basename of the first shell word), `background`, `cmd_bytes`,
+    `exit_code`, `timed_out`, `denied` (the last three from
+    `ToolResult.details["audit"]`); `process` `action`, `data_bytes`;
+    `read`/`write`/`edit` a workspace-relative `path` and `bytes` (read:
+    the content returned, write: the content written, edit: the
+    replacement text); `apply_patch` `files`; `web_fetch`/`wait_for`
+    `url_host`; `browser` `action`, plus `url_host` for `open`. No command
+    text, output, file content, URL path or argument digest is sent. The
+    runtime applies its existing credential patterns (the
+    `builtin_tools` redactor) to `tool`, `argv0`, `path` and `url_host`,
+    and the control plane's host rule to `url_host` (labels of
+    `[a-z0-9_-]{1,31}`, at most 253 bytes, an IP literal, a port of
+    1-65535; anything else, such as a backslash, a non-numeric port or
+    userinfo, is `?`). An event whose JSON is over 2 KiB has every string
+    replaced by `?`, as the control plane would. It sets
+    `fields.normalised` when it replaced a value; the control plane's
+    redaction on ingest is authoritative.
+  - *Delivery.* One daemon flusher per process sends each execution's
+    queue in emission order with one batch in flight: at 50 queued events
+    or every 2 s, at most 200 events and 256 KiB per request, 5 s timeout.
+    5xx, 408, 401, 429, a JSON 404 other than `execution_not_found`,
+    timeouts and network errors back off 1 s to 30 s with jitter while the
+    execution is live and for 90 s after its close, then drop and log.
+    On shutdown (SIGTERM, through uvicorn's lifespan), the task loop
+    stops claiming, and every queued event gets one last delivery attempt
+    with the backoff ignored. The attempt has 5 s in total and stops at
+    the first failure (S-428). An execution that ended before the stop,
+    even during a control-plane blip, then keeps its trail. One still
+    running at SIGTERM has queued no close and reads as `missing_close`.
+    A plain-text 404 (older control plane) or `tool_events_disabled`
+    before the first acknowledged batch turns recording off for the
+    execution; after an acknowledgement both are retried. An empty 404,
+    a JSON 404 without a known code, or an error body that cannot be read
+    in full is retried like a network error. 404
+    `execution_not_found`, 400, 409, 410 and 422 drop the batch; 413
+    halves it. The queue holds 5,000 events and drops only `call` events
+    past that (the close's `last_seq` still exposes them as a gap).
+  - *Fail-closed `exec` and `process` (D4a).* The first 200 of an
+    execution pins its `exec_mode` (missing means `fail_open`). Unless
+    the mode is pinned `fail_open` or recording is off, the `start` and
+    every queued event go out in one synchronous POST (5 s, no retry)
+    before the tool runs, and the tool runs only when the answer lists
+    the `start` seq in `stored` or `duplicates`. Anything else (timeout,
+    network error, 5xx, 408, 413, 409, 410, a capped `start` past seq
+    20,000) refuses the call with "exec refused: the audit trail is
+    unreachable (fail-closed); retry later" and records it with
+    `error_class: audit_unavailable`. `tool_events_disabled` lets the
+    tool run, also after an acknowledgement (the kill switch); a
+    plain-text 404 lets it run only before the first acknowledgement,
+    when it turns recording off. An `exec`/`process` whose start POST is
+    still in flight when the execution closes is refused with "tool
+    refused: this task execution has ended" whatever the answer. The open
+    and close flushes count the wait for a batch already in flight
+    against their 2 s and 5 s budgets.
 
 ---
 

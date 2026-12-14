@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# TG-6 browser-proxy: netguard-pinned egress forward proxy sidecar
+# TG-6 browser-proxy: netguard-pinned shared egress forward proxy
 # (docs/tg6-browser-protocol.md §5).
 #
 # TG-6: builds from the REPOSITORY ROOT context because go.mod `replace`s

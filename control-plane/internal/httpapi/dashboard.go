@@ -10,17 +10,17 @@ package httpapi
 //     S-121 gap for the dashboard: ListSquads filters by owner only, so we
 //     enumerate all squads and keep the granted ones via UserMayAccessSquad.
 //
-// Provider liveness: the registry tracks lifecycle (active/deprecated), not
-// reachability, and nothing in llm-gateway exposes a health cache. So we run
-// a lightweight HTTP probe of each active provider's base_url with a short
-// timeout. Any HTTP response (even 4xx) means the endpoint is up; only a
-// connection error/timeout marks it offline. Deprecated providers are not
-// probed.
+// Provider health: the registry tracks lifecycle (active/deprecated), not
+// health, and nothing in llm-gateway exposes a health cache. So each active
+// provider gets the credential check Settings > AI Models runs (its model
+// list with the stored key) with a short timeout, cached per provider for
+// providerProbeTTL (S-427, S-429). A 401/403 is "auth_failed", not online.
+// Deprecated providers are not checked.
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -107,9 +107,15 @@ type DashboardProvider struct {
 	Kind      string                `json:"kind,omitempty"`
 	BaseURL   string                `json:"base_url,omitempty"`
 	Status    domain.ResourceStatus `json:"status"`
-	Online    bool                  `json:"online"`
-	LatencyMS int64                 `json:"latency_ms,omitempty"`
-	Error     string                `json:"error,omitempty"`
+	// Online is true only when the health check passed (S-429: the
+	// provider accepted its stored key; before, any answer counted).
+	Online bool `json:"online"`
+	// Health is the check's reason: connected, auth_failed, timeout,
+	// unreachable or provider_error. Empty when no check ran (inactive,
+	// or no base URL).
+	Health    string `json:"health,omitempty"`
+	LatencyMS int64  `json:"latency_ms,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
 type DashboardResource struct {
@@ -457,6 +463,8 @@ func costFromMetering(ev *domain.MeteringEvent) *DashboardCost {
 // S-190: dashboard usage series (daily histograms + MTD totals).
 //
 // GET /api/v1/dashboard/usage?days=30 powers the dashboard histograms.
+// With ?from=&to= (S-426) the day axis is that range instead, stopping at
+// today, so the histograms follow the dashboard's date range.
 // Auth scoping mirrors getDashboard: platform admins get platform-wide
 // series plus the `platform` block (total/MTD cost, user and agent
 // counts); everyone else is scoped to owned + granted squads. The day
@@ -575,11 +583,14 @@ func (s *Server) getDashboardUsage(w http.ResponseWriter, r *http.Request) {
 	isAdmin := u.Role == domain.RolePlatformAdmin
 
 	now := time.Now().UTC()
-	days := usageDaysParam(r)
-	axis := make([]string, days)
-	for i := range axis {
-		axis[i] = now.AddDate(0, 0, -(days - 1 - i)).Format(usageDayLayout)
+	rangeFrom, rangeTo, ok := costRangeParams(w, r, now)
+	if !ok {
+		return
 	}
+	// S-426: with ?from=&to= the day axis (and so every series and the
+	// provider rollup) follows the range, as /costs/summary does; without
+	// them it is the last ?days= days.
+	axis := costSummaryAxis(r, now, rangeFrom, rangeTo)
 	since, err := time.Parse(usageDayLayout, axis[0])
 	if err != nil { // unreachable: axis built from the same layout
 		writeError(w, http.StatusInternalServerError, "bad_day_axis", err.Error())
@@ -587,10 +598,6 @@ func (s *Server) getDashboardUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	mtdStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	mtdDay := mtdStart.Format(usageDayLayout)
-	rangeFrom, rangeTo, ok := costRangeParams(w, r, now)
-	if !ok {
-		return
-	}
 
 	squads, err := s.dashboardSquads(r, u.ID, isAdmin)
 	if err != nil {
@@ -624,14 +631,16 @@ func (s *Server) getDashboardUsage(w http.ResponseWriter, r *http.Request) {
 		payload.Scope = "all"
 	}
 
-	// One query covers both the series window and the Cost range.
-	rows, err := s.usageDailyRows(r.Context(), earliest(since, rangeFrom), squadIDs, isAdmin)
+	// One query covers the series window, the Cost range and the month
+	// to date.
+	rows, err := s.usageDailyRows(r.Context(), earliest(earliest(since, rangeFrom), mtdStart), squadIDs, isAdmin)
 	if err != nil {
 		writeStorageError(w, err)
 		return
 	}
 	payload.Range.Cost = sumRangeCost(rows, payload.Range.From, payload.Range.To)
-	buildUsageSeries(&payload, rowsFrom(rows, axis[0]), scope)
+	payload.SquadMTDCost = sumRangeCost(rows, mtdDay, now.Format(usageDayLayout))
+	buildUsageSeries(&payload, rowsBetween(rows, axis[0], axis[len(axis)-1]), scope)
 
 	if isAdmin {
 		platform, err := s.platformUsage(r.Context(), mtdStart)
@@ -700,11 +709,11 @@ func earliest(a, b time.Time) time.Time {
 	return a
 }
 
-// rowsFrom keeps the rows on or after day (YYYY-MM-DD).
-func rowsFrom(rows []domain.MeteringDailyRow, day string) []domain.MeteringDailyRow {
+// rowsBetween keeps the rows whose day (YYYY-MM-DD) is in [first, last].
+func rowsBetween(rows []domain.MeteringDailyRow, first, last string) []domain.MeteringDailyRow {
 	out := make([]domain.MeteringDailyRow, 0, len(rows))
 	for _, row := range rows {
-		if row.Day >= day {
+		if row.Day >= first && row.Day <= last {
 			out = append(out, row)
 		}
 	}
@@ -727,10 +736,6 @@ func buildUsageSeries(payload *DashboardUsagePayload, rows []domain.MeteringDail
 		if row.Currency != "" {
 			payload.Currency = row.Currency
 		}
-		if row.Day >= payload.MTDStart {
-			payload.SquadMTDCost += row.Cost
-		}
-
 		squad := getOrCreateSeriesAcc(squadAcc, row.SquadID, UsageSeries{ID: row.SquadID, Name: row.SquadName})
 		accumulateUsagePoint(squad, row)
 
@@ -739,8 +744,9 @@ func buildUsageSeries(payload *DashboardUsagePayload, rows []domain.MeteringDail
 		})
 		accumulateUsagePoint(agent, row)
 
-		// S-230: the provider/model rollup covers the FULL rolling window
-		// (last 30 days), not the calendar month. The old MTD-only filter
+		// S-230: the provider/model rollup covers the FULL window of the
+		// day axis (the last 30 days, or the ?from=&to= range since
+		// S-426), not the calendar month. The old MTD-only filter
 		// made every provider tile read "no usage this month" whenever the
 		// current calendar month had no spend yet.
 		accumulateProviderModel(provAcc, modelAcc, row)
@@ -830,10 +836,12 @@ func (s *Server) platformUsage(ctx context.Context, mtdStart time.Time) (*Platfo
 	return out, nil
 }
 
-// probeProviders checks each provider's endpoint concurrently. Active
-// providers get an HTTP GET with a short timeout; any HTTP response counts
-// as online. Inactive (deprecated) providers are reported offline without a
-// probe.
+// probeProviders reports each provider's endpoint liveness. Active
+// providers are probed with an HTTP GET with a short timeout (any HTTP
+// response counts as online), through the per-URL cache in
+// provider_probe_cache.go (S-427), so a dashboard read waits only for a
+// URL that was never probed. Inactive (deprecated) providers are reported
+// offline without a probe.
 func (s *Server) probeProviders(r *http.Request, providers []*domain.AIProvider) []DashboardProvider {
 	out := make([]DashboardProvider, len(providers))
 	var wg sync.WaitGroup
@@ -855,37 +863,72 @@ func (s *Server) probeProviders(r *http.Request, providers []*domain.AIProvider)
 		}
 		out[i].BaseURL = baseURL
 		wg.Add(1)
-		go func(idx int, url string) {
+		go func(idx int, provider *domain.AIProvider) {
 			defer wg.Done()
-			online, latency, probeErr := probeEndpoint(r.Context(), url)
-			out[idx].Online = online
-			out[idx].LatencyMS = latency
-			out[idx].Error = probeErr
-		}(i, baseURL)
+			res := s.providerHealth(r.Context(), provider)
+			out[idx].Online = res.online
+			out[idx].Health = res.reason
+			out[idx].LatencyMS = res.latencyMS
+			out[idx].Error = res.err
+		}(i, p)
 	}
 	wg.Wait()
 	return out
 }
 
-// probeEndpoint performs a lightweight GET and reports reachability. Any
-// HTTP status code means the endpoint answered; only transport failures or
-// the timeout count as offline.
-func probeEndpoint(ctx context.Context, url string) (online bool, latencyMS int64, probeErr string) {
-	start := time.Now()
+// providerHealth answers from the check cache. A Server built without
+// buildServer (some unit tests) has no cache and checks directly.
+func (s *Server) providerHealth(ctx context.Context, provider *domain.AIProvider) probeResult {
+	check := func(ctx context.Context) probeResult { return s.checkProviderCredential(ctx, provider) }
+	if s.providerProbes == nil {
+		return check(ctx)
+	}
+	return s.providerProbes.get(ctx, providerProbeKey(provider.ID, provider.Kind, provider.BaseURL), check)
+}
+
+// dashboardProbeClient is the dashboard's own client: the checks are
+// bounded by their context, and providerTestClient is swapped by tests.
+var dashboardProbeClient = &http.Client{}
+
+// checkProviderCredential is the dashboard's health check (S-429): the
+// provider's model list with its stored key, the same request Settings >
+// AI Models runs (POST /registry/ai-providers/test with provider_id). It
+// spends no tokens. Healthy means the provider answered 2xx with a model
+// list; a 401/403 is auth_failed, not online.
+func (s *Server) checkProviderCredential(ctx context.Context, provider *domain.AIProvider) probeResult {
 	ctx, cancel := context.WithTimeout(ctx, dashboardProbeTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	start := time.Now()
+	key, err := s.resolveProviderKey(ctx, provider)
 	if err != nil {
-		return false, 0, "invalid base_url"
+		return probeResult{reason: testReasonProviderErr, err: "could not read the stored API key",
+			latencyMS: time.Since(start).Milliseconds()}
 	}
-	resp, err := http.DefaultClient.Do(req)
+	_, err = fetchProviderModels(ctx, dashboardProbeClient, provider.BaseURL, key, provider.Kind)
 	latency := time.Since(start).Milliseconds()
-	if err != nil {
-		return false, latency, "unreachable"
+	if err == nil {
+		return probeResult{online: true, reason: testReasonConnected, latencyMS: latency}
 	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		resp.Body.Close()
-	}()
-	return true, latency, ""
+	reason, detail := classifyDashboardCheckError(err)
+	return probeResult{reason: reason, err: detail, latencyMS: latency}
+}
+
+// classifyDashboardCheckError maps a model-list failure to a health reason
+// and a short detail for the dashboard. Every signed-in user reads the
+// detail, so it is one of a fixed set of texts: never a provider's own
+// words, which can carry account or key hints.
+func classifyDashboardCheckError(err error) (reason, detail string) {
+	var status providerStatusError
+	switch {
+	case errors.Is(err, errProviderAuth):
+		return testReasonAuthFailed, "provider rejected the API key"
+	case errors.Is(err, context.DeadlineExceeded):
+		return testReasonTimeout, fmt.Sprintf("no answer within %s", dashboardProbeTimeout)
+	case errors.Is(err, errProviderUnreachable):
+		return testReasonUnreachable, "unreachable"
+	case errors.As(err, &status):
+		return testReasonProviderErr, status.Error()
+	default:
+		return testReasonProviderErr, "the provider's model list could not be read"
+	}
 }

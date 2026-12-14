@@ -149,6 +149,11 @@ type AgentReconciler struct {
 	// APIReader is an uncached reader for the per-squad browser cap
 	// (S-375). Optional: nil falls back to the cached client (tests).
 	APIReader client.Reader
+	// RuntimeClassName (S-419) is the RuntimeClass every agent pod runs
+	// under, e.g. gVisor or Kata, from SKQUAD_AGENT_RUNTIME_CLASS. Empty:
+	// the node's default runtime (the field stays unset). Validated at
+	// startup by AgentRuntimeClassFromEnv.
+	RuntimeClassName string
 }
 
 // eventf emits a warning event if a Recorder is wired; never fails a
@@ -259,6 +264,10 @@ func (r *AgentReconciler) applyAgentDeploymentSpec(ctx context.Context, agent *s
 	// terminated before a replacement starts, so two pods never race for
 	// the RWO volume (RollingUpdate could overlap).
 	deployment.Spec.Strategy = appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}
+	// S-419: optional sandboxed runtime (gVisor/Kata). Set or cleared on
+	// every reconcile, so removing the setting puts agents back on the
+	// node's default runtime. Changing it rolls every agent pod.
+	applyRuntimeClass(&deployment.Spec.Template.Spec, r.RuntimeClassName)
 	container := corev1.Container{
 		Name:  agentContainerName,
 		Image: agentImage(agent),
@@ -408,6 +417,10 @@ func agentEnv(agent *skquadv1.Agent) []corev1.EnvVar {
 		// the agent screen composer; the runtime maps it to the LLM
 		// request's reasoning_effort parameter.
 		{Name: "SKQUAD_THINKING_LEVEL", Value: agent.Spec.ThinkingLevel},
+		// S-438: the bound model's accepted reasoning_effort values
+		// (comma-joined; empty = model has no thinking knob). The runtime
+		// gates reasoning_effort on this set — the Albert incident guard.
+		{Name: "SKQUAD_MODEL_THINKING_LEVELS", Value: agent.Spec.ModelThinkingLevels},
 		{Name: "SKQUAD_RUNTIME_PORT", Value: fmt.Sprintf("%d", runtimeHTTPPort)},
 		{Name: "SKQUAD_CREDENTIALS_DIR", Value: credentialsMount},
 		{Name: "SKQUAD_AGENT_CREDENTIAL_PATH", Value: credentialsMount + "/agent"},

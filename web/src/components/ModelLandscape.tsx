@@ -6,7 +6,7 @@
 // left of the price axis (a log scale has no zero). The model tables
 // below the chart are its table view.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   dotRadius,
   formatPerMillion,
@@ -72,12 +72,16 @@ function spreadCoincident(points: Placed[]): Placed[] {
 }
 
 export function ModelLandscape({ landscape }: { readonly landscape: Landscape }) {
-  const frameRef = useRef<HTMLDivElement>(null);
+  // S-426: a callback ref, so the observer attaches when the chart first
+  // renders. The landscape loads after mount (an empty state comes first),
+  // and a mount-time ref was still null then, which left the chart at its
+  // 640px default instead of filling its card.
+  const [frame, setFrame] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(640);
   const [hover, setHover] = useState<Placed | null>(null);
 
   useEffect(() => {
-    const el = frameRef.current;
+    const el = frame;
     if (!el || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver((entries) => {
       const w = Math.round(entries[0]?.contentRect.width ?? 0);
@@ -85,7 +89,7 @@ export function ModelLandscape({ landscape }: { readonly landscape: Landscape })
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [frame]);
 
   const { points, priceDomain, contextDomain, priceTicks, contextTicks, legend, unplotted } = landscape;
   const hasFree = points.some((p) => p.free);
@@ -113,7 +117,7 @@ export function ModelLandscape({ landscape }: { readonly landscape: Landscape })
 
   return (
     <figure className="landscape" aria-label="Model landscape">
-      <div className="landscape-frame" ref={frameRef} style={{ height: HEIGHT }}>
+      <div className="landscape-frame" ref={setFrame} style={{ height: HEIGHT }}>
         <svg width={width} height={HEIGHT} className="landscape-svg">
           <title>Context window against output price per million tokens, one dot per model</title>
           <text x={0} y={6} className="landscape-tick" dominantBaseline="middle">

@@ -105,6 +105,10 @@ export function supportsLabel(m: AIModel): string[] {
   const out: string[] = [];
   if (m.supports_tools) out.push("Tools");
   if (m.supports_vision) out.push("Vision");
+  // S-438: thinking badge names the accepted effort values so the
+  // landscape shows at a glance which models have a thinking knob.
+  const levels = (m.thinking_levels ?? []).filter((l) => typeof l === "string" && l.trim() !== "");
+  if (levels.length > 0) out.push(`Thinking: ${levels.join("/")}`);
   return out;
 }
 

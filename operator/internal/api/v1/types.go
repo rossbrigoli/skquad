@@ -134,6 +134,11 @@ type AgentSpec struct {
 	// ("low"|"medium"|"high"; empty = provider default). Injected into the
 	// runtime as SKQUAD_THINKING_LEVEL.
 	ThinkingLevel string `json:"thinkingLevel,omitempty"`
+	// ModelThinkingLevels (S-438) is the bound AI Model's accepted
+	// reasoning_effort values, comma-joined ("" = no thinking knob).
+	// Injected as SKQUAD_MODEL_THINKING_LEVELS so the runtime never sends
+	// reasoning_effort to a model that rejects it.
+	ModelThinkingLevels string `json:"modelThinkingLevels,omitempty"`
 	// TaskSubagentMaxTurns (S-298) is the per-agent turn budget for the
 	// nested task-subagent that executes claimed tasks. 0/unset = inherit
 	// the platform default (the operator's own env

@@ -1,15 +1,12 @@
 {{- if and .Values.browserService.enabled (not (include "skquad.browserPerAgent" .)) }}
 {{- /*
-TG-6 quarantine pod (docs/tg6-browser-protocol.md §4/§5/§7):
-  * browser-service  — Playwright MCP + session API on :8090 (internal-token auth)
-  * browser-proxy    — netguard forward proxy on :8888; Chromium is pointed at
-    127.0.0.1:8888, and because the sidecar shares the pod network namespace
-    the localhost hop is invisible to NetworkPolicy — pod-level egress (see
-    browser-networkpolicy.yaml) therefore allows public 80/443-minus-private
-    for the proxy, and netguard is the real fail-closed L7 guard.
+TG-6 quarantine pod (docs/tg6-browser-protocol.md §4/§5/§7): browser-service,
+Playwright MCP + session API on :8090 (internal-token auth).
 
-Readiness: the service's /v1/sessions requires auth, so probes are plain TCP
-on both containers (task directive: nothing fancy).
+S-376 (ADR-0027): one container. Chromium uses the shared browser-proxy
+Service (BROWSER_PROXY, browser-proxy.yaml), and the egress label lets the
+NetworkPolicy limit this pod to that proxy. The label is on the template
+only, never the selector (immutable).
 */ -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -32,9 +29,11 @@ spec:
       labels:
         {{- include "skquad.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: browser-service
+        skquad.io/browser-egress: proxy
     spec:
       # The browser zone never talks to the Kubernetes API.
       automountServiceAccountToken: false
+      enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -56,6 +55,8 @@ spec:
               value: {{ .Values.browserService.port | quote }}
             - name: POOL_SIZE
               value: {{ .Values.browserService.poolSize | quote }}
+            - name: BROWSER_PROXY
+              value: {{ include "skquad.browserProxyURL" . | quote }}
             - name: BROWSER_INTERNAL_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -99,33 +100,6 @@ spec:
               mountPath: /dev/shm
           resources:
             {{- toYaml .Values.browserService.resources | nindent 12 }}
-        - name: browser-proxy
-          image: {{ include "skquad.browserProxyImage" . | quote }}
-          imagePullPolicy: {{ .Values.browserService.imagePullPolicy }}
-          ports:
-            - name: proxy
-              containerPort: {{ .Values.browserService.proxyPort }}
-              protocol: TCP
-          env:
-            - name: PORT
-              value: {{ .Values.browserService.proxyPort | quote }}
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: [ALL]
-          readinessProbe:
-            tcpSocket:
-              port: proxy
-            periodSeconds: 10
-            timeoutSeconds: 3
-            failureThreshold: 3
-          livenessProbe:
-            tcpSocket:
-              port: proxy
-            periodSeconds: 15
-            timeoutSeconds: 3
-            failureThreshold: 3
       volumes:
         # Chromium needs a writable /tmp under a read-only rootfs.
         - name: tmp
