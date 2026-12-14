@@ -165,6 +165,19 @@ export function formatCostRange(from: string, to: string): string {
 
 // formatCostRangeShort is the Cost card's corner label (S-416): the range
 // without its year when both ends fall in the same year, "1 – 31 Dec".
+// rangeCaption (S-426): a short label for a figure over from..to, the
+// month alone ("Nov") for a whole calendar month, else the short range
+// ("1 – 13 Dec").
+export function rangeCaption(from: string, to: string): string {
+  const [y, m, d] = from.split("-").map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const wholeMonth = d === 1 && to === `${from.slice(0, 8)}${String(last).padStart(2, "0")}`;
+  if (wholeMonth && m >= 1 && m <= 12) {
+    return new Date(Date.UTC(y, m - 1, 1)).toLocaleString("en-GB", { month: "short", timeZone: "UTC" });
+  }
+  return formatCostRangeShort(from, to);
+}
+
 export function formatCostRangeShort(from: string, to: string): string {
   const full = formatCostRange(from, to);
   const year = from.slice(0, 4);

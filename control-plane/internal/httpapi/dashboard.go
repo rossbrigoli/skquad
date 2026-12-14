@@ -457,6 +457,8 @@ func costFromMetering(ev *domain.MeteringEvent) *DashboardCost {
 // S-190: dashboard usage series (daily histograms + MTD totals).
 //
 // GET /api/v1/dashboard/usage?days=30 powers the dashboard histograms.
+// With ?from=&to= (S-426) the day axis is that range instead, stopping at
+// today, so the histograms follow the dashboard's date range.
 // Auth scoping mirrors getDashboard: platform admins get platform-wide
 // series plus the `platform` block (total/MTD cost, user and agent
 // counts); everyone else is scoped to owned + granted squads. The day
@@ -575,11 +577,14 @@ func (s *Server) getDashboardUsage(w http.ResponseWriter, r *http.Request) {
 	isAdmin := u.Role == domain.RolePlatformAdmin
 
 	now := time.Now().UTC()
-	days := usageDaysParam(r)
-	axis := make([]string, days)
-	for i := range axis {
-		axis[i] = now.AddDate(0, 0, -(days - 1 - i)).Format(usageDayLayout)
+	rangeFrom, rangeTo, ok := costRangeParams(w, r, now)
+	if !ok {
+		return
 	}
+	// S-426: with ?from=&to= the day axis (and so every series and the
+	// provider rollup) follows the range, as /costs/summary does; without
+	// them it is the last ?days= days.
+	axis := costSummaryAxis(r, now, rangeFrom, rangeTo)
 	since, err := time.Parse(usageDayLayout, axis[0])
 	if err != nil { // unreachable: axis built from the same layout
 		writeError(w, http.StatusInternalServerError, "bad_day_axis", err.Error())
@@ -587,10 +592,6 @@ func (s *Server) getDashboardUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	mtdStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	mtdDay := mtdStart.Format(usageDayLayout)
-	rangeFrom, rangeTo, ok := costRangeParams(w, r, now)
-	if !ok {
-		return
-	}
 
 	squads, err := s.dashboardSquads(r, u.ID, isAdmin)
 	if err != nil {
@@ -624,14 +625,16 @@ func (s *Server) getDashboardUsage(w http.ResponseWriter, r *http.Request) {
 		payload.Scope = "all"
 	}
 
-	// One query covers both the series window and the Cost range.
-	rows, err := s.usageDailyRows(r.Context(), earliest(since, rangeFrom), squadIDs, isAdmin)
+	// One query covers the series window, the Cost range and the month
+	// to date.
+	rows, err := s.usageDailyRows(r.Context(), earliest(earliest(since, rangeFrom), mtdStart), squadIDs, isAdmin)
 	if err != nil {
 		writeStorageError(w, err)
 		return
 	}
 	payload.Range.Cost = sumRangeCost(rows, payload.Range.From, payload.Range.To)
-	buildUsageSeries(&payload, rowsFrom(rows, axis[0]), scope)
+	payload.SquadMTDCost = sumRangeCost(rows, mtdDay, now.Format(usageDayLayout))
+	buildUsageSeries(&payload, rowsBetween(rows, axis[0], axis[len(axis)-1]), scope)
 
 	if isAdmin {
 		platform, err := s.platformUsage(r.Context(), mtdStart)
@@ -700,11 +703,11 @@ func earliest(a, b time.Time) time.Time {
 	return a
 }
 
-// rowsFrom keeps the rows on or after day (YYYY-MM-DD).
-func rowsFrom(rows []domain.MeteringDailyRow, day string) []domain.MeteringDailyRow {
+// rowsBetween keeps the rows whose day (YYYY-MM-DD) is in [first, last].
+func rowsBetween(rows []domain.MeteringDailyRow, first, last string) []domain.MeteringDailyRow {
 	out := make([]domain.MeteringDailyRow, 0, len(rows))
 	for _, row := range rows {
-		if row.Day >= day {
+		if row.Day >= first && row.Day <= last {
 			out = append(out, row)
 		}
 	}
@@ -727,10 +730,6 @@ func buildUsageSeries(payload *DashboardUsagePayload, rows []domain.MeteringDail
 		if row.Currency != "" {
 			payload.Currency = row.Currency
 		}
-		if row.Day >= payload.MTDStart {
-			payload.SquadMTDCost += row.Cost
-		}
-
 		squad := getOrCreateSeriesAcc(squadAcc, row.SquadID, UsageSeries{ID: row.SquadID, Name: row.SquadName})
 		accumulateUsagePoint(squad, row)
 
@@ -739,8 +738,9 @@ func buildUsageSeries(payload *DashboardUsagePayload, rows []domain.MeteringDail
 		})
 		accumulateUsagePoint(agent, row)
 
-		// S-230: the provider/model rollup covers the FULL rolling window
-		// (last 30 days), not the calendar month. The old MTD-only filter
+		// S-230: the provider/model rollup covers the FULL window of the
+		// day axis (the last 30 days, or the ?from=&to= range since
+		// S-426), not the calendar month. The old MTD-only filter
 		// made every provider tile read "no usage this month" whenever the
 		// current calendar month had no spend yet.
 		accumulateProviderModel(provAcc, modelAcc, row)

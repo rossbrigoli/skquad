@@ -22,7 +22,7 @@ const STATIC_LABELS: Record<string, string> = {
   dashboard: "Dashboard",
   inbox: "Inbox",
   costs: "Cost management",
-  audit: "Audit & metering",
+  audit: "Audit trail",
   settings: "Settings",
   squads: "Squads",
   agents: "Agents",

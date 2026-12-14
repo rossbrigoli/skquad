@@ -2230,11 +2230,8 @@ func (p *PostgresStore) SumMeteringDaily(ctx context.Context, since time.Time, s
 // SumMeteringByResourceAgent groups resource-attributed metering by
 // resource and calling agent (S-400). Names come from LEFT JOINs so a
 // deleted agent or squad keeps its history with an empty label.
-func (p *PostgresStore) SumMeteringByResourceAgent(ctx context.Context, since time.Time) ([]domain.ResourceAgentUsage, error) {
-	var sinceArg any
-	if !since.IsZero() {
-		sinceArg = since.UTC()
-	}
+func (p *PostgresStore) SumMeteringByResourceAgent(ctx context.Context, since, until time.Time) ([]domain.ResourceAgentUsage, error) {
+	sinceArg, untilArg := optionalTimeArg(since), optionalTimeArg(until)
 	rows, err := p.pool.Query(ctx, `
 		SELECT m.resource_id::text,
 		       coalesce(m.agent_id::text, ''), coalesce(a.name, ''),
@@ -2246,9 +2243,10 @@ func (p *PostgresStore) SumMeteringByResourceAgent(ctx context.Context, since ti
 		LEFT JOIN squads s ON s.id = m.squad_id
 		WHERE m.resource_id IS NOT NULL
 		  AND ($1::timestamptz IS NULL OR m.timestamp >= $1::timestamptz)
+		  AND ($2::timestamptz IS NULL OR m.timestamp < $2::timestamptz)
 		GROUP BY 1, 2, 3, 4, 5
 		ORDER BY 6 DESC, 1, 2
-	`, sinceArg)
+	`, sinceArg, untilArg)
 	if err != nil {
 		return nil, mapPgErr(err)
 	}
@@ -2266,11 +2264,17 @@ func (p *PostgresStore) SumMeteringByResourceAgent(ctx context.Context, since ti
 	return out, rows.Err()
 }
 
-func (p *PostgresStore) SumMeteringByResource(ctx context.Context, since time.Time, resourceID, resourceType string) ([]domain.ResourceMeteringRow, error) {
-	var sinceArg any
-	if !since.IsZero() {
-		sinceArg = since.UTC()
+// optionalTimeArg is a nullable timestamptz argument: NULL for the zero
+// time (an open bound), else the time in UTC.
+func optionalTimeArg(t time.Time) any {
+	if t.IsZero() {
+		return nil
 	}
+	return t.UTC()
+}
+
+func (p *PostgresStore) SumMeteringByResource(ctx context.Context, since, until time.Time, resourceID, resourceType string) ([]domain.ResourceMeteringRow, error) {
+	sinceArg, untilArg := optionalTimeArg(since), optionalTimeArg(until)
 	var resourceArg any
 	if strings.TrimSpace(resourceID) != "" {
 		resourceArg = strings.TrimSpace(resourceID)
@@ -2297,9 +2301,10 @@ func (p *PostgresStore) SumMeteringByResource(ctx context.Context, since time.Ti
 		  AND ($1::timestamptz IS NULL OR m.timestamp >= $1::timestamptz)
 		  AND ($2::uuid IS NULL OR m.resource_id = $2::uuid)
 		  AND ($3::text = '' OR coalesce(nullif(m.resource_type, ''), coalesce(rr.type, '')) = $3::text)
+		  AND ($4::timestamptz IS NULL OR m.timestamp < $4::timestamptz)
 		GROUP BY 1, 2, 3, 4
 		ORDER BY 6 DESC, 1
-	`, sinceArg, resourceArg, typeFilter)
+	`, sinceArg, resourceArg, typeFilter, untilArg)
 	if err != nil {
 		return nil, mapPgErr(err)
 	}

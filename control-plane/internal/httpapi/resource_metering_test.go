@@ -202,7 +202,7 @@ func TestResourceUsageIngestMath(t *testing.T) {
 	require.Equal(t, 0.0, freeIngest.Cost)
 
 	// The events landed with the resource dimension and the agent's squad.
-	rows, err := store.SumMeteringByResource(context.Background(), time.Time{}, metered.ID, "")
+	rows, err := store.SumMeteringByResource(context.Background(), time.Time{}, time.Time{}, metered.ID, "")
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.EqualValues(t, 4, rows[0].Calls)
@@ -255,4 +255,15 @@ func TestResourceMeteringListIncludesAgents(t *testing.T) {
 	require.InDelta(t, 0.2, got.Cost, 1e-9)
 
 	doJSONAuth(t, handler, authAlice, http.MethodGet, "/api/v1/metering/resources?include=agents", nil, http.StatusForbidden, &map[string]any{})
+
+	// S-426: ?until= ends the window (exclusive) for rows and agents alike.
+	var before struct {
+		Rows   []domain.ResourceMeteringRow `json:"rows"`
+		Agents []domain.ResourceAgentUsage  `json:"agents"`
+	}
+	until := now.Add(-2 * time.Hour).Format(time.RFC3339)
+	doJSONAuth(t, handler, authAdmin, http.MethodGet, "/api/v1/metering/resources?include=agents&until="+until, nil, http.StatusOK, &before)
+	require.Empty(t, before.Rows)
+	require.Empty(t, before.Agents)
+	doJSONAuth(t, handler, authAdmin, http.MethodGet, "/api/v1/metering/resources?until=yesterday", nil, http.StatusBadRequest, &map[string]any{})
 }

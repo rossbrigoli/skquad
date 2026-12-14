@@ -223,3 +223,13 @@ export function IconChevronDown({ size = 12 }: IconProps) {
     </svg>
   );
 }
+
+// S-426: the directory search fields (Agents, Squads).
+export function IconSearch({ size = 14 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <circle cx="11" cy="11" r="7" />
+      <path d="m20 20-3.5-3.5" />
+    </svg>
+  );
+}

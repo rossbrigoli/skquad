@@ -42,12 +42,13 @@ import {
   type DashboardUsagePayload,
   type UsageSeries,
 } from "../../lib/usage";
-import { agentCardFigures, costCaption, seriesById } from "../../lib/directory";
+import { activityBars, costCaption, seriesById, seriesTotalCost } from "../../lib/directory";
 import type { AdminBudgetsPayload } from "../../lib/costs";
 import {
   costRangeFor,
   dashboardTotals,
   formatCostRangeShort,
+  rangeCaption,
   type DashboardPayload,
   type DashboardSquad,
   type DashboardTotals,
@@ -95,6 +96,12 @@ export default function DashboardPage() {
   const { data: budgets } = useApi<AdminBudgetsPayload>(isAdmin ? "/admin/budgets" : "", POLL_MS);
   const seriesCount = (source === "agents" ? usage?.by_agent : usage?.by_squad)?.length ?? 0;
   const seriesNoun = plural(seriesCount, source === "agents" ? "agent" : "squad");
+  // S-426: the date range drives the whole page: the Cost card, the chart,
+  // the agent cards and the provider cards. The server's echo wins; while
+  // a custom range is incomplete the last request's range still shows.
+  const shownRange = usage?.range ?? (rangeIsValid(range) ? { from: range.from, to: range.to } : null);
+  const rangeLabel = shownRange ? formatCostRangeShort(shownRange.from, shownRange.to) : "last 30 days";
+  const caption = shownRange ? rangeCaption(shownRange.from, shownRange.to) : costCaption(usage?.mtd_start);
 
   return (
     <AuthGate>
@@ -108,7 +115,7 @@ export default function DashboardPage() {
               </span>
             ) : null}
             <div className="page-head-actions">
-              <DateRangePicker range={range} onChange={setRange} label="Cost range" />
+              <DateRangePicker range={range} onChange={setRange} label="Date range" />
             </div>
           </div>
           {error ? <div className="notice error">{error}</div> : null}
@@ -127,13 +134,13 @@ export default function DashboardPage() {
               />
 
               {/* S-201: one chart, two controls: which series (Squads |
-                  Agents) and which metric (Tokens | Cost). The window is
-                  the last 30 days. */}
+                  Agents) and which metric (Tokens | Cost). S-426: the
+                  window is the header's date range. */}
               <section className="dashboard-section" aria-labelledby="dashboard-usage">
                 <div className="dashboard-section-head">
                   <h2 id="dashboard-usage">Daily usage</h2>
                   <span className="dashboard-section-sub">
-                    last 30 days · {isAdmin ? `all ${seriesNoun}` : seriesNoun}
+                    {rangeLabel} · {isAdmin ? `all ${seriesNoun}` : seriesNoun}
                   </span>
                   <div className="chart-toggles">
                     <SourceToggle source={source} onChange={setSource} />
@@ -145,7 +152,7 @@ export default function DashboardPage() {
                 </div>
               </section>
 
-              <SquadsSection squads={data?.squads} usage={usage} currency={currency} />
+              <SquadsSection squads={data?.squads} usage={usage} currency={currency} caption={caption} />
 
               <ProvidersSection providers={data?.providers} providerUsage={providerUsage} currency={currency} />
             </>
@@ -165,10 +172,12 @@ function SquadsSection({
   squads,
   usage,
   currency,
+  caption,
 }: {
   readonly squads?: DashboardSquad[];
   readonly usage: DashboardUsagePayload | null;
   readonly currency: string;
+  readonly caption: string;
 }) {
   const agentSeries = seriesById(usage?.by_agent);
   if ((squads?.length ?? 0) === 0) {
@@ -177,7 +186,14 @@ function SquadsSection({
   return (
     <>
       {squads!.map((squad) => (
-        <SquadBlock key={squad.id} squad={squad} usage={usage} agentSeries={agentSeries} currency={currency} />
+        <SquadBlock
+          key={squad.id}
+          squad={squad}
+          usage={usage}
+          agentSeries={agentSeries}
+          currency={currency}
+          caption={caption}
+        />
       ))}
     </>
   );
@@ -188,13 +204,14 @@ function SquadBlock({
   usage,
   agentSeries,
   currency,
+  caption,
 }: {
   readonly squad: DashboardSquad;
   readonly usage: DashboardUsagePayload | null;
   readonly agentSeries: ReadonlyMap<string, UsageSeries>;
   readonly currency: string;
+  readonly caption: string;
 }) {
-  const caption = costCaption(usage?.mtd_start);
   const agents = squad.agents ?? [];
   const headingId = `dashboard-squad-${squad.id}`;
   return (
@@ -209,15 +226,17 @@ function SquadBlock({
       {agents.length > 0 ? (
         <div className="agent-tile-grid">
           {agents.map((agent) => {
-            const figures = agentCardFigures(agent.id, usage, agentSeries);
+            // S-426: the agent's cost over the date range (its series
+            // spans the range) and its last 14 days of activity in it.
+            const series = agentSeries.get(agent.id);
             return (
               <AgentTile
                 key={agent.id}
                 agent={agent}
                 href={`/squads/${squad.id}/agents/${agent.id}`}
-                costLabel={usage ? formatMoneyCents(figures.cost, currency) : undefined}
+                costLabel={usage ? formatMoneyCents(seriesTotalCost(series), currency) : undefined}
                 costCaption={caption}
-                activity={usage ? figures.bars : undefined}
+                activity={usage ? activityBars(series, usage.days ?? []) : undefined}
                 variant="dashboard"
               />
             );

@@ -1,4 +1,4 @@
-// Audit & metering page (TG-9 slice C; UI v3 S-402). Locks: admin vs
+// Audit trail page (TG-9 slice C; UI v3 S-402; S-426 dropped metering). Locks: admin vs
 // owner scoping, server-side filter paths, chips and Clear filters, the
 // five columns with names instead of ids, Load older events, the detail
 // drawer, the fallback for an older control plane, and the metering tab.
@@ -12,7 +12,6 @@ const env = vi.hoisted(() => ({
   dashboard: null as unknown,
   audit: null as unknown,
   auditError: "" as string,
-  meteringRows: [] as unknown[],
   paths: [] as string[],
   apiGet: vi.fn(),
 }));
@@ -46,7 +45,6 @@ vi.mock("../../lib/useApi", () => ({
     if (path.startsWith("/squads?all=true") || path === "/squads") return ok(env.squads);
     if (path === "/dashboard") return ok(env.dashboard);
     if (path === "") return ok(null);
-    if (path.startsWith("/metering/resources")) return ok({ rows: env.meteringRows });
     return { data: env.auditError ? null : env.audit, loading: false, error: env.auditError, refresh: vi.fn() };
   },
 }));
@@ -111,7 +109,6 @@ beforeEach(() => {
   };
   env.audit = { entries: [MATCH, GONE, CHANGE], next_cursor: "" };
   env.auditError = "";
-  env.meteringRows = [];
   env.paths = [];
   env.apiGet.mockReset();
 });
@@ -288,38 +285,11 @@ describe("owner (non-admin) scoping", () => {
   });
 });
 
-describe("resource metering tab (S-269)", () => {
-  it("renders per-resource calls and cost with readable types", async () => {
-    const user = userEvent.setup();
-    env.meteringRows = [
-      { resource_id: "res-aaaa-1111", resource_type: "rest", name: "paid-api", metered: true, calls: 4, cost: 0.2, currency: "USD", last_seen: "2026-10-16T00:00:00Z" },
-      { resource_id: "res-bbbb-2222", resource_type: "skill", name: "", metered: false, calls: 9, cost: 0, currency: "USD" },
-    ];
+describe("Audit trail page (S-426)", () => {
+  it("has no Resource metering tab and never calls the metering endpoint", () => {
     render(<AuditPage />);
-    await user.click(screen.getByRole("button", { name: "Resource metering" }));
-    expect(env.paths.some((p) => p.startsWith("/metering/resources"))).toBe(true);
-    const table = screen.getByRole("table");
-    const paid = [...within(table).getByText("paid-api").closest("tr")!.children].map((td) => td.textContent);
-    expect(paid.slice(1, 5)).toEqual(["REST resource", "yes", "4", "USD 0.2000"]);
-    const gone = within(table).getByText("Deleted resource").closest("tr")!;
-    expect(gone).not.toHaveTextContent("res-bbbb");
-    expect(gone.children[5].textContent).toBe("—");
-    // The metering tab keeps only the time range control.
-    expect(screen.queryByRole("searchbox", { name: "Search events" })).toBeNull();
-    expect(screen.getByLabelText("Time range filter")).toBeInTheDocument();
-  });
-
-  it("empty metering shows the empty state", async () => {
-    render(<AuditPage />);
-    await userEvent.click(screen.getByRole("button", { name: "Resource metering" }));
-    expect(screen.getByText("No resource usage")).toBeInTheDocument();
-  });
-
-  it("non-admins get the admin-only view and never call the endpoint", async () => {
-    env.role = "member";
-    render(<AuditPage />);
-    await userEvent.click(screen.getByRole("button", { name: "Resource metering" }));
-    expect(screen.getByText("Platform-admin view")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Audit trail" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Resource metering" })).toBeNull();
     expect(env.paths.some((p) => p.startsWith("/metering/resources"))).toBe(false);
   });
 });
