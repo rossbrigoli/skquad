@@ -3351,3 +3351,11 @@ D
 - **Commands:** `go test ./...` (control-plane, with a local pgvector Postgres for the storage tests; operator); `pytest tests` (877 pass; the 2 fastapi tests need a module not installed locally); `npx tsc --noEmit`; `npx vitest run` (152 files, 2138 tests); names gate; helm lint/template. The new save tests fail on the old code (5 failures) and pass with the fix. Local UI against the k3s API, light and dark: field renders, out-of-range blocks save with a reason, 0 page errors.
 - **Result:** Sherlock agreed with the design (S-298 port; keep the CRD in the same chart bump as the control plane; clamp in the runtime; no hard-coded default in the hint). Skew: old operator/runtime ignore the new env and field; the new web sends `chat_max_tool_steps` only when changed.
 - **Next:** PR, CI, Sherlock review/merge/deploy, live check.
+
+## 2026-12-15 02:35 ACDT — S-425: the push gate resolves upstream symref aliases of gated refs (Claude Code)
+
+- **Objective:** close ADR-0025 finding F2c. A push to an upstream symref such as `refs/heads/master -> refs/heads/main` moved a gated ref with no approval, because the gate matched only the command's ref names.
+- **Files changed:** `tool-gateway/internal/drivers/git/symrefs.go` (new: a protocol v2 `ls-refs` lookup with `symrefs` and `ref-prefix`, the parser, alias chains, and `gateAliases`), `confirmgate.go` (`gatePush` adds the alias matches and the display notes), `confirmgate_test.go` (the harness serves `ls-refs`; the credential-down case is now fail-closed), `symrefs_s425_test.go` (new), `docs/tool-gateway.md`.
+- **Commands:** `go vet`, `go test ./...` in tool-gateway (pass); `gosec -severity high` (0); `gocognit -over 15` (only a test function that was already over); `scripts/check_internal_names.sh` (pass). Negative check: with `gateAliases` made a no-op, 7 tests fail.
+- **Result:** the lookup runs only when a push to a repo with `push_refs_confirm` has a ref that no pattern matches; it makes one request per push, using the resource credential and the egress guard. It fails closed: with no credential, an upstream error, a non-v2 or oversized answer, more than 256 refs, or a looping or deep chain, every unmatched ref is held under every pattern, and the card says why.
+- **Next:** PR, CI, review by the reviewer agent.

@@ -826,14 +826,24 @@ ceiling:
   Not closed by the gate: push options on an ungated ref that the forge
   acts on (for example GitLab `merge_request.merge_when_pipeline_succeeds`
   with `merge_request.target=main`) move a gated ref through the forge,
-  like a forge API merge; only forge branch protection stops those. Nor
-  are upstream symbolic refs: the gate matches the ref names in the
-  command list, but `receive-pack` updates a symref's target, and the
-  v0 advertisement does not say where a symref points. If the forge has
-  `refs/heads/master` as a symref to `refs/heads/main` (common during a
-  rename), a push to `master` moves `main` with no approval. Patterns
-  must cover every upstream symref alias of a gated ref (gate `main` and
-  `master` together), or the forge must have none. Nor is the approver
+  like a forge API merge; only forge branch protection stops those.
+  Upstream symbolic refs are covered (S-425): `receive-pack` updates a
+  symref's target, so if the forge has `refs/heads/master` as a symref
+  to `refs/heads/main` (common during a rename), a push to `master`
+  moves `main`. When a push to a repo with `push_refs_confirm` updates
+  a ref that no pattern matches, the gateway first asks upstream which
+  of those refs are symrefs: one protocol v2 `ls-refs` request
+  (`symrefs`, one `ref-prefix` per ref, 10 s timeout, 1 MiB answer
+  bound) to the repo's `git-upload-pack` endpoint, with the resource's
+  own credential and the same egress guard as the push. A ref whose
+  target matches a pattern is gated by that pattern, and the owner's
+  approval card says "`master` is an alias of `main` upstream". The
+  lookup fails closed: if it cannot answer (no credential, an upstream
+  error or timeout, an answer that is not protocol v2 or is too large,
+  more than 256 unmatched refs, or a symref chain that loops or is
+  longer than 5), every unmatched ref is held under every pattern in
+  scope, and the card says why. Pushes to repos without patterns, and
+  pushes whose refs all match a pattern directly, make no lookup. Nor is the approver
   the owner who set the gate: the confirmation is raised on the resource
   the push went through (ADR-0025 D2), so its owner decides it. When a
   gate comes from another owner's resource through `git_gated_repos`
