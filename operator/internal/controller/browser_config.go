@@ -25,6 +25,9 @@ const (
 	EnvBrowserExecutable     = "SKQUAD_BROWSER_EXECUTABLE"
 	EnvBrowserResources      = "SKQUAD_BROWSER_RESOURCES"
 	EnvBrowserProxyResources = "SKQUAD_BROWSER_PROXY_RESOURCES"
+	// EnvBrowserSharedProxyURL (S-376): the shared browser-proxy Service
+	// URL. Set, pods have no sidecar; empty, the legacy sidecar.
+	EnvBrowserSharedProxyURL = "SKQUAD_BROWSER_SHARED_PROXY_URL"
 	EnvBrowserNodeSelector   = "SKQUAD_BROWSER_NODE_SELECTOR"
 	EnvBrowserTolerations    = "SKQUAD_BROWSER_TOLERATIONS"
 	EnvBrowserPriorityClass  = "SKQUAD_BROWSER_PRIORITY_CLASS"
@@ -67,6 +70,7 @@ func BrowserConfigFromEnv(getenv func(string) string) (BrowserConfig, error) {
 	}
 	cfg.ServiceImage = strings.TrimSpace(getenv(EnvBrowserServiceImage))
 	cfg.ProxyImage = strings.TrimSpace(getenv(EnvBrowserProxyImage))
+	cfg.SharedProxyURL = strings.TrimSpace(getenv(EnvBrowserSharedProxyURL))
 	cfg.PullPolicy = corev1.PullPolicy(strings.TrimSpace(getenv(EnvBrowserPullPolicy)))
 	if cfg.PullPolicy == "" {
 		cfg.PullPolicy = corev1.PullIfNotPresent

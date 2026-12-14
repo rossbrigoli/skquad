@@ -3180,3 +3180,14 @@ D
   - `web/PlatformHealth.tsx`: `sub` built from two plain parts (S4624/S3358); version cell ternary (S6606).
   - `web/lib/dashboardHealth.ts`: `status`/`scope` typed `string` with doc comments (S6571 x3); `copyWord` extracted (S3358); `nearLimit` assertion dropped (S4325).
 - **Commands:** `go vet` + `go test` (storage/kube/httpapi) pass; `tsc --noEmit` clean; `eslint` clean on the three files; full `vitest run` passes; `check_internal_names.sh` ok.
+
+## 2026-12-14 19:50 ACDT — S-376 PR-2: operator shared browser-proxy mode (Claude Code)
+
+- **Objective:** S-376 PR-2. Per-agent browser pods can use the shared browser-proxy Deployment instead of a sidecar. Inert until the chart sets the new env (PR-3, behind `browserService.proxy.enabled`).
+- **Files changed:** `operator/internal/controller/browser.go`, `browser_config.go`, new `browser_shared_proxy_test.go`, `operator/cmd/manager/main.go` (logs the proxy mode), `docs/browser-per-agent.md` §3.2.
+  - New env `SKQUAD_BROWSER_SHARED_PROXY_URL` (`http://host:port`; https, credentials, path, query and loopback are rejected, and an invalid value disables per-agent create like any other bad config).
+  - Set: the pod has only the `browser-service` container, `BROWSER_PROXY` is the URL, and the pod template (never the immutable selector; a cloned map) carries `skquad.io/browser-egress=proxy`, which the chart's NetworkPolicy keys on. The proxy image and port are then not required.
+  - Unset: pods are byte-identical to today.
+- **Commands:** `go vet ./...`; `go test ./... -coverpkg=./...` green, coverage 82.45% (gate 78%).
+- **Result:** Tests cover the one-container pod, the label on the template only, the selector unchanged across an in-place sidecar → shared → sidecar move, no map aliasing, URL validation (13 bad forms), and fail-closed env parsing.
+- **Next:** PR-3 chart, then rollout: Groot flips the flag, Sherlock pins the operator, and per-agent browsers are recreated once with proxy-only egress.
