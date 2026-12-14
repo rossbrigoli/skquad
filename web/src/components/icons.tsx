@@ -233,3 +233,114 @@ export function IconSearch({ size = 14 }: IconProps) {
     </svg>
   );
 }
+
+// S-443: Workspace explorer — file kinds and the file actions.
+export function IconFolder({ size = 18 }: IconProps) {
+  return (
+    <svg {...base(size)} strokeWidth={1.75}>
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    </svg>
+  );
+}
+
+export function IconFile({ size = 18 }: IconProps) {
+  return (
+    <svg {...base(size)} strokeWidth={1.75}>
+      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+      <path d="M14 3v5h5M9 13h6M9 17h4" />
+    </svg>
+  );
+}
+
+export function IconFolderPlus({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)} strokeWidth={1.75}>
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+      <path d="M12 11v6M9 14h6" />
+    </svg>
+  );
+}
+
+export function IconFilePlus({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)} strokeWidth={1.75}>
+      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+      <path d="M14 3v5h5M12 11v6M9 14h6" />
+    </svg>
+  );
+}
+
+export function IconUpload({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)} strokeWidth={1.75}>
+      <path d="M12 15V4M7 9l5-5 5 5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />
+    </svg>
+  );
+}
+
+export function IconDownload({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)} strokeWidth={1.75}>
+      <path d="M12 4v11M7 10l5 5 5-5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />
+    </svg>
+  );
+}
+
+export function IconPencil({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)} strokeWidth={1.75}>
+      <path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z" />
+      <path d="m13.5 6.5 4 4" />
+    </svg>
+  );
+}
+
+export function IconCopy({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)} strokeWidth={1.75}>
+      <rect x="8" y="8" width="12" height="12" rx="2" />
+      <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
+    </svg>
+  );
+}
+
+export function IconClipboard({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)} strokeWidth={1.75}>
+      <rect x="8" y="3" width="8" height="4" rx="1" />
+      <path d="M16 5h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2" />
+    </svg>
+  );
+}
+
+export function IconTrash({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)} strokeWidth={1.75}>
+      <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" />
+    </svg>
+  );
+}
+
+export function IconRefresh({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)} strokeWidth={1.75}>
+      <path d="M20 11a8 8 0 0 0-14.6-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5L20 16M20 20v-4h-4" />
+    </svg>
+  );
+}
+
+export function IconHome({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)} strokeWidth={1.75}>
+      <path d="M4 11 12 4l8 7M6 9.5V20h12V9.5M10 20v-5h4v5" />
+    </svg>
+  );
+}
+
+export function IconArrowUp({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)} strokeWidth={1.75}>
+      <path d="M12 19V5M6 11l6-6 6 6" />
+    </svg>
+  );
+}

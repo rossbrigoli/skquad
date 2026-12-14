@@ -1,7 +1,8 @@
 // S-332: jsdom tests for the Workspace explorer. The API module is
 // mocked, so these lock the UI wiring: listing render, navigation
-// (list + tree + breadcrumbs), upload via input and drop, download,
+// (name, up row, path bar), upload via input and drop, download,
 // create/rename/copy-paste/delete flows, and the asleep-agent notice.
+// S-443: one pane, no folder tree; each row carries its own actions.
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -52,10 +53,23 @@ function rendered() {
 }
 
 describe("WorkspaceExplorer", () => {
-  it("lists the workspace root", async () => {
+  it("lists the workspace root, folders first", async () => {
+    env.list = vi.fn().mockResolvedValue({
+      path: "/",
+      entries: [entries[1], { name: "alpha.txt", type: "file", size: 3, mtime: "" }, entries[0]],
+    });
     rendered();
     expect(await screen.findByText("beta.txt")).toBeTruthy();
     expect(env.list).toHaveBeenCalledWith("ag1", "tok", "");
+    const names = Array.from(document.querySelectorAll(".ws-name-text")).map((n) => n.textContent);
+    expect(names).toEqual(["notes", "alpha.txt", "beta.txt"]);
+  });
+
+  it("has no folder tree pane", async () => {
+    rendered();
+    await screen.findByText("beta.txt");
+    expect(screen.queryByLabelText("Workspace folder tree")).toBeNull();
+    expect(screen.queryByRole("tree")).toBeNull();
   });
 
   it("shows the asleep-agent error", async () => {
@@ -64,21 +78,34 @@ describe("WorkspaceExplorer", () => {
     expect(await screen.findByText(/no running pod/)).toBeTruthy();
   });
 
-  it("navigates into a folder on double-click and back via breadcrumb", async () => {
+  it("opens a folder from its name, goes up from the up row and home from the path bar", async () => {
+    rendered();
+    await screen.findByText("beta.txt");
+    fireEvent.click(screen.getByRole("button", { name: "notes" }));
+    await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes"));
+    fireEvent.click(within(screen.getByRole("table")).getAllByRole("button", { name: "notes" })[0]);
+    await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes/notes"));
+    fireEvent.click(screen.getByRole("button", { name: "Up to notes" }));
+    await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes"));
+    fireEvent.doubleClick(screen.getByText("Up to workspace"));
+    await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", ""));
+    fireEvent.doubleClick(screen.getByText("notes"));
+    await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes"));
+    fireEvent.click(within(screen.getByLabelText("Workspace path")).getByRole("button", { name: "workspace" }));
+    await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", ""));
+  });
+
+  it("navigates via deep path-bar segments", async () => {
     rendered();
     await screen.findByText("beta.txt");
     fireEvent.doubleClick(screen.getByText("notes"));
     await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes"));
-    fireEvent.click(screen.getByRole("button", { name: "workspace" }));
-    await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", ""));
-  });
-
-  it("expands the tree and shows subfolders", async () => {
-    rendered();
-    await screen.findByText("beta.txt");
-    fireEvent.click(screen.getByLabelText("Expand ag1"));
-    const tree = screen.getByLabelText("Workspace folder tree");
-    await waitFor(() => expect(within(tree).getByText("notes")).toBeTruthy());
+    fireEvent.doubleClick(within(screen.getByRole("table")).getByText("notes"));
+    await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes/notes"));
+    const path = screen.getByLabelText("Workspace path");
+    expect(within(path).getAllByRole("button", { name: "notes" })[1]).toHaveAttribute("aria-current", "page");
+    fireEvent.click(within(path).getAllByRole("button", { name: "notes" })[0]);
+    await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes"));
   });
 
   it("uploads a picked file into the current folder", async () => {
@@ -93,20 +120,22 @@ describe("WorkspaceExplorer", () => {
   it("uploads dropped files", async () => {
     rendered();
     await screen.findByText("beta.txt");
-    const main = document.querySelector(".ws-main") as HTMLElement;
+    const frame = document.querySelector(".ws-frame") as HTMLElement;
     const drop = new Event("drop", { bubbles: true }) as Event & { dataTransfer: DataTransfer };
     Object.defineProperty(drop, "dataTransfer", { value: { files: [new File(["y"], "dropped.txt")] } });
-    fireEvent(main, drop);
+    fireEvent(frame, drop);
     await waitFor(() => expect(env.up).toHaveBeenCalledWith("ag1", "tok", "dropped.txt", expect.any(File)));
   });
 
-  it("downloads the selected file", async () => {
+  it("downloads a file from its row action and from its name", async () => {
     rendered();
     await screen.findByText("beta.txt");
-    fireEvent.click(screen.getByText("beta.txt"));
-    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    expect(screen.queryByRole("button", { name: "Download notes" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Download beta.txt" }));
     await waitFor(() => expect(env.dl).toHaveBeenCalledWith("ag1", "tok", "beta.txt"));
     expect(env.save).toHaveBeenCalled();
+    fireEvent.click(screen.getByTitle("Download beta.txt"));
+    await waitFor(() => expect(env.dl).toHaveBeenCalledTimes(2));
   });
 
   it("creates a folder through the modal", async () => {
@@ -119,38 +148,40 @@ describe("WorkspaceExplorer", () => {
     await waitFor(() => expect(env.mkdir).toHaveBeenCalledWith("ag1", "tok", "reports"));
   });
 
-  it("renames via the modal", async () => {
+  it("renames via the row action", async () => {
     const user = userEvent.setup();
     rendered();
     await screen.findByText("beta.txt");
-    fireEvent.click(screen.getByText("beta.txt"));
-    await user.click(screen.getByRole("button", { name: "Rename / move" }));
+    await user.click(screen.getByRole("button", { name: "Rename or move beta.txt" }));
     const nameInput = screen.getByPlaceholderText("e.g. report.md");
     fireEvent.change(nameInput, { target: { value: "gamma.txt" } });
     await user.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() => expect(env.mv).toHaveBeenCalledWith("ag1", "tok", "beta.txt", "gamma.txt"));
   });
 
-  it("copies and pastes the selection", async () => {
+  it("copies from the row action, pastes from the bar, and the copy can be cleared", async () => {
     const user = userEvent.setup();
     rendered();
     await screen.findByText("beta.txt");
-    fireEvent.click(screen.getByText("beta.txt"));
-    await user.click(screen.getByRole("button", { name: "Copy" }));
+    expect(screen.queryByRole("button", { name: "Paste" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Copy beta.txt" }));
+    expect(screen.getByText(/is copied/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.queryByRole("button", { name: "Paste" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Copy beta.txt" }));
     await user.click(screen.getByRole("button", { name: "Paste" }));
     await waitFor(() => expect(env.cp).toHaveBeenCalledWith("ag1", "tok", "beta.txt", "beta.txt"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Paste" })).toBeNull());
   });
 
   it("deletes after typed confirmation", async () => {
     const user = userEvent.setup();
     rendered();
     await screen.findByText("beta.txt");
-    fireEvent.click(screen.getByText("beta.txt"));
-    await user.click(screen.getByRole("button", { name: "Delete" }));
+    await user.click(screen.getByRole("button", { name: "Delete beta.txt" }));
     const typed = await screen.findByLabelText(/to confirm/i);
     await user.type(typed, "beta.txt");
-    const deleteButtons = screen.getAllByRole("button", { name: "Delete" });
-    await user.click(deleteButtons[deleteButtons.length - 1]);
+    await user.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(env.del).toHaveBeenCalledWith("ag1", "tok", "beta.txt"));
   });
 
@@ -189,8 +220,7 @@ describe("WorkspaceExplorer", () => {
     const user = userEvent.setup();
     rendered();
     await screen.findByText("beta.txt");
-    fireEvent.click(screen.getByText("beta.txt"));
-    await user.click(screen.getByRole("button", { name: "Rename / move" }));
+    await user.click(screen.getByRole("button", { name: "Rename or move beta.txt" }));
     fireEvent.change(screen.getByPlaceholderText("e.g. report.md"), { target: { value: "gamma.txt" } });
     fireEvent.change(screen.getByLabelText(/In folder/i), { target: { value: "/sub/" } });
     await user.click(screen.getByRole("button", { name: "Apply" }));
@@ -206,20 +236,17 @@ describe("WorkspaceExplorer", () => {
     rendered();
     await screen.findByText("beta.txt");
 
-    fireEvent.click(screen.getByText("beta.txt"));
-    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    fireEvent.click(screen.getByRole("button", { name: "Download beta.txt" }));
     expect(await screen.findByText("dl boom")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy beta.txt" }));
     fireEvent.click(screen.getByRole("button", { name: "Paste" }));
     expect(await screen.findByText("cp boom")).toBeTruthy();
 
-    const deleteButtons = () => screen.getAllByRole("button", { name: "Delete" });
-    fireEvent.click(deleteButtons()[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Delete beta.txt" }));
     const typed = await screen.findByLabelText(/to confirm/i);
     await user.type(typed, "beta.txt");
-    const all = deleteButtons();
-    fireEvent.click(all[all.length - 1]);
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     expect(await screen.findByText("del boom")).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText("Upload files"), {
@@ -228,27 +255,31 @@ describe("WorkspaceExplorer", () => {
     expect(await screen.findByText("up boom")).toBeTruthy();
   });
 
-  it("lazy-loads subfolders in the tree", async () => {
-    rendered();
-    await screen.findByText("beta.txt");
-    fireEvent.click(screen.getByLabelText("Expand ag1"));
-    fireEvent.click(await screen.findByLabelText("Expand notes"));
-    await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes"));
-  });
-
   it("highlights the drop zone while dragging", () => {
     rendered();
-    const main = document.querySelector(".ws-main") as HTMLElement;
-    fireEvent.dragOver(main);
-    expect(main.className).toContain("dragging");
-    fireEvent.dragLeave(main);
-    expect(main.className).not.toContain("dragging");
+    const frame = document.querySelector(".ws-frame") as HTMLElement;
+    fireEvent.dragOver(frame);
+    expect(frame.className).toContain("dragging");
+    expect(frame.textContent).toContain("Drop to upload into workspace");
+    fireEvent.dragLeave(frame);
+    expect(frame.className).not.toContain("dragging");
   });
 
-  it("shows the empty state for an empty folder", async () => {
+  it("shows the empty state for an empty root", async () => {
     env.list = vi.fn().mockResolvedValue({ path: "/", entries: [] });
     rendered();
     expect(await screen.findByText("Empty folder")).toBeTruthy();
+  });
+
+  it("an empty subfolder keeps the up row and says it is empty", async () => {
+    env.list = vi.fn().mockImplementation((_a: string, _t: string, dir: string) =>
+      Promise.resolve({ path: "/", entries: dir === "" ? entries : [] }),
+    );
+    rendered();
+    await screen.findByText("beta.txt");
+    fireEvent.click(screen.getByRole("button", { name: "notes" }));
+    expect(await screen.findByText(/This folder is empty/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Up to workspace" })).toBeTruthy();
   });
 
   it("downloads on double-click of a file row", async () => {
@@ -264,34 +295,7 @@ describe("WorkspaceExplorer", () => {
     expect(await screen.findByText("Could not list the workspace.")).toBeTruthy();
   });
 
-  it("tolerates a failing subfolder listing in the tree", async () => {
-    env.list = vi.fn().mockImplementation((_a: string, _t: string, dir: string) =>
-      dir === "notes" ? Promise.reject(new Error("boom")) : Promise.resolve({ path: "/", entries }),
-    );
-    rendered();
-    await screen.findByText("beta.txt");
-    fireEvent.click(screen.getByLabelText("Expand ag1"));
-    fireEvent.click(await screen.findByLabelText("Expand notes"));
-    await waitFor(() => expect(env.list).toHaveBeenCalledWith("ag1", "tok", "notes"));
-  });
-
-  it("navigates via tree clicks and deep breadcrumbs", async () => {
-    rendered();
-    await screen.findByText("beta.txt");
-    // two levels deep: notes -> notes (the mock repeats entries at each level)
-    fireEvent.doubleClick(screen.getByText("notes"));
-    await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes"));
-    fireEvent.doubleClick(within(screen.getByRole("table")).getByText("notes"));
-    await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes/notes"));
-    // click the first breadcrumb segment
-    fireEvent.click(within(screen.getByLabelText("Workspace path")).getAllByText("notes")[0]);
-    await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes"));
-    // tree click on the root item jumps back to root
-    fireEvent.click(within(screen.getByLabelText("Workspace folder tree")).getByText("ag1"));
-    await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", ""));
-  });
-
-  it("supports the upload button and refresh toolbar actions", async () => {
+  it("supports the upload button and refresh actions", async () => {
     rendered();
     await screen.findByText("beta.txt");
     fireEvent.click(screen.getByRole("button", { name: "Upload" })); // opens the (hidden) file input
@@ -310,25 +314,9 @@ describe("WorkspaceExplorer", () => {
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("button", { name: "Create" })).toBeNull();
 
-    fireEvent.click(screen.getByText("beta.txt"));
-    await user.click(screen.getByRole("button", { name: "Delete" }));
+    await user.click(screen.getByRole("button", { name: "Delete beta.txt" }));
     await screen.findByLabelText(/to confirm/i);
-    const cancels = screen.getAllByRole("button", { name: "Cancel" });
-    await user.click(cancels[cancels.length - 1]);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(env.del).not.toHaveBeenCalled();
   });
-  it("navigates from the keyboard on a tree item", async () => {
-    // S6852: treeitems are focusable and Enter/Space opens the folder.
-    rendered();
-    await screen.findByText("beta.txt");
-    fireEvent.click(screen.getByLabelText("Expand ag1"));
-    const tree = screen.getByLabelText("Workspace folder tree");
-    await waitFor(() => expect(within(tree).getByText("notes")).toBeTruthy());
-    const item = within(tree).getByRole("treeitem", { name: /notes/ });
-    fireEvent.keyDown(item, { key: " " });
-    await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes"));
-    fireEvent.keyDown(item, { key: "Enter" });
-    await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes"));
-  });
 });
-
