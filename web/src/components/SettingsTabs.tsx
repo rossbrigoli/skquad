@@ -11,35 +11,46 @@ import { useRouter } from "next/navigation";
 // S-117: "appearance" and "session" tabs removed — theme switching lives
 // in the top-right ThemeToggle and session details/sign-out in the
 // bottom-left UserMenu popover, both available on every page.
+// S-426: "access" is now Users, "prompt" Organization, "dead-letters"
+// Diagnostics, and Grant Requests + Standing Grants are one Permissions
+// tab. The old ids still open the right tab (see LEGACY_TAB_IDS).
 export type SettingsTab =
   | "providers"
   | "ai-models"
-  | "access"
-  | "prompt"
+  | "users"
+  | "organization"
   | "templates"
-  | "dead-letters"
+  | "diagnostics"
   | "platform"
   | "notifications"
-  | "grant-requests"
-  | "standing-grants";
+  | "permissions";
 
 const SETTINGS_TAB_IDS: readonly SettingsTab[] = [
   "providers",
   "ai-models",
-  "access",
-  "prompt",
+  "users",
+  "organization",
   "templates",
-  "dead-letters",
+  "diagnostics",
   "platform",
   "notifications",
-  "grant-requests",
-  "standing-grants",
+  "permissions",
 ];
+
+const LEGACY_TAB_IDS: Readonly<Record<string, SettingsTab>> = {
+  access: "users",
+  prompt: "organization",
+  "dead-letters": "diagnostics",
+  "grant-requests": "permissions",
+  "standing-grants": "permissions",
+};
 
 // settingsTabFromQuery reads ?tab= (null when absent or unknown).
 export function settingsTabFromQuery(search: string): SettingsTab | null {
   const raw = new URLSearchParams(search).get("tab");
-  return raw && (SETTINGS_TAB_IDS as readonly string[]).includes(raw) ? (raw as SettingsTab) : null;
+  if (!raw) return null;
+  if ((SETTINGS_TAB_IDS as readonly string[]).includes(raw)) return raw as SettingsTab;
+  return LEGACY_TAB_IDS[raw] ?? null;
 }
 
 // TabButton: one settings tab button (S-126 / S3358: keeps the ternary
@@ -80,16 +91,16 @@ export function SettingsTabs({
           if (activeTab !== "resources") router.push("/settings/resources");
         }}
       />
-      {isAdmin ? tab("access", "Access") : null}
-      {isAdmin ? tab("prompt", "Prompt") : null}
-      {isAdmin ? tab("templates", "Prompt Templates") : null}
-      {isAdmin ? tab("dead-letters", "Dead letters") : null}
-      {isAdmin ? tab("platform", "Platform") : null}
+      {isAdmin ? tab("users", "Users") : null}
       {/* TG-8 slice D: approval-workflow surfaces. Owners decide on their own
-          resources and standing grants, so every signed-in human sees these
-          tabs (the server scopes each list to the caller). */}
-      {tab("grant-requests", "Grant Requests")}
-      {tab("standing-grants", "Standing Grants")}
+          resources and standing grants, so every signed-in human sees this
+          tab (the server scopes each list to the caller). S-426: requests
+          and standing grants share it. */}
+      {tab("permissions", "Permissions")}
+      {isAdmin ? tab("organization", "Organization") : null}
+      {isAdmin ? tab("templates", "Templates") : null}
+      {isAdmin ? tab("platform", "Platform") : null}
+      {isAdmin ? tab("diagnostics", "Diagnostics") : null}
       {/* S-199: notification mute preferences are per-user, so every
           signed-in human sees this tab (not admin-only). */}
       {tab("notifications", "Notifications")}

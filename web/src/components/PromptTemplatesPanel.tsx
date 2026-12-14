@@ -190,7 +190,7 @@ export function PromptTemplatesPanel({
   return (
     <section>
       <div className="section-head">
-        <h2>Prompt Templates</h2>
+        <h2>Prompt templates</h2>
         <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
           + New template
         </button>

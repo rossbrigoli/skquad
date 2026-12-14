@@ -40,8 +40,11 @@ vi.mock("../../components/AppShell", () => ({
 vi.mock("../../components/PromptSettingsTab", () => ({
   OrganizationPromptTab: () => <div data-testid="org-prompt" />,
 }));
-vi.mock("../../components/DeadLettersPanel", () => ({
-  DeadLettersPanel: () => <div data-testid="dead-letters" />,
+vi.mock("../../components/DiagnosticsPanel", () => ({
+  DiagnosticsPanel: () => <div data-testid="diagnostics" />,
+}));
+vi.mock("../../components/PermissionsPanel", () => ({
+  PermissionsPanel: (props: { isAdmin: boolean }) => <div data-testid="permissions" data-admin={String(props.isAdmin)} />,
 }));
 vi.mock("../../components/PlatformSettingsTab", () => ({
   PlatformSettingsTab: () => <div data-testid="platform-tab" />,
@@ -171,7 +174,7 @@ describe("SettingsPage member (non-admin) surface", () => {
     expect(screen.getByRole("button", { name: "AI providers" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Notifications" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "AI Models" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Access" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Users" })).not.toBeInTheDocument();
   });
 
   it("renders the read-only provider list with status chips", () => {
@@ -219,16 +222,30 @@ describe("SettingsPage admin tab dispatch", () => {
   it("switches between all admin tabs", async () => {
     const user = userEvent.setup();
     render(<SettingsPage />);
-    await user.click(screen.getByRole("button", { name: "Access" }));
-    expect(screen.getByRole("heading", { name: "Users & access" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Prompt" }));
+    await user.click(screen.getByRole("button", { name: "Users" }));
+    expect(screen.getByRole("heading", { name: "Users" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Permissions" }));
+    expect(screen.getByTestId("permissions")).toHaveAttribute("data-admin", "true");
+    await user.click(screen.getByRole("button", { name: "Organization" }));
     expect(screen.getByTestId("org-prompt")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Prompt Templates" }));
+    await user.click(screen.getByRole("button", { name: "Templates" }));
     expect(screen.getByTestId("templates-panel")).toHaveAttribute("data-count", "0");
-    await user.click(screen.getByRole("button", { name: "Dead letters" }));
-    expect(screen.getByTestId("dead-letters")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Diagnostics" }));
+    expect(screen.getByTestId("diagnostics")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Platform" }));
     expect(screen.getByTestId("platform-tab")).toBeInTheDocument();
+    // S-426: the tab bar in order, with the renamed and merged tabs.
+    expect(within(document.querySelector(".tabs") as HTMLElement).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "AI Models",
+      "Resources",
+      "Users",
+      "Permissions",
+      "Organization",
+      "Templates",
+      "Platform",
+      "Diagnostics",
+      "Notifications",
+    ]);
   });
 
   it("Resources tab navigates to the real resources route", async () => {
@@ -244,11 +261,26 @@ describe("SettingsPage admin tab dispatch", () => {
     try {
       render(<SettingsPage />);
       expect(screen.getByTestId("platform-tab")).toBeInTheDocument();
-      await user.click(screen.getByRole("button", { name: "Dead letters" }));
-      expect(window.location.search).toBe("?tab=dead-letters");
+      await user.click(screen.getByRole("button", { name: "Diagnostics" }));
+      expect(window.location.search).toBe("?tab=diagnostics");
     } finally {
       window.history.replaceState(null, "", "/");
     }
+  });
+
+  it("S-426: the old tab names still open the renamed tabs", () => {
+    for (const [legacy, testId] of [
+      ["dead-letters", "diagnostics"],
+      ["grant-requests", "permissions"],
+      ["standing-grants", "permissions"],
+      ["prompt", "org-prompt"],
+    ]) {
+      window.history.replaceState(null, "", `/settings?tab=${legacy}`);
+      const { unmount } = render(<SettingsPage />);
+      expect(screen.getByTestId(testId)).toBeInTheDocument();
+      unmount();
+    }
+    window.history.replaceState(null, "", "/");
   });
 });
 
@@ -535,7 +567,7 @@ describe("AccessTab users, roles and grants", () => {
   it("lists users with roles and marks the current user", async () => {
     render(<SettingsPage />);
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Access" }));
+    await user.click(screen.getByRole("button", { name: "Users" }));
     expect(screen.getByText("(you)")).toBeInTheDocument();
     expect(screen.getByText("ross@x.io · role platform_admin")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Demote" })).toBeInTheDocument();
@@ -545,7 +577,7 @@ describe("AccessTab users, roles and grants", () => {
   it("demote goes through confirm and PATCHes the role", async () => {
     const user = userEvent.setup();
     render(<SettingsPage />);
-    await user.click(screen.getByRole("button", { name: "Access" }));
+    await user.click(screen.getByRole("button", { name: "Users" }));
     await user.click(screen.getByRole("button", { name: "Demote" }));
     const dialog = await screen.findByRole("dialog", { name: /Demote Ross/ });
     // The self-role warning is shown in the dialog body.
@@ -558,7 +590,7 @@ describe("AccessTab users, roles and grants", () => {
     const user = userEvent.setup();
     env.apiPatch.mockRejectedValue(new ApiError(409, "last_admin", {}));
     render(<SettingsPage />);
-    await user.click(screen.getByRole("button", { name: "Access" }));
+    await user.click(screen.getByRole("button", { name: "Users" }));
     await user.click(screen.getByRole("button", { name: "Demote" }));
     const dialog = await screen.findByRole("dialog", { name: /Demote Ross/ });
     await user.click(within(dialog).getByRole("button", { name: "Demote" }));
@@ -569,7 +601,7 @@ describe("AccessTab users, roles and grants", () => {
     const user = userEvent.setup();
     setApi("/ai-models?status=active", [model, orphanModel]);
     render(<SettingsPage />);
-    await user.click(screen.getByRole("button", { name: "Access" }));
+    await user.click(screen.getByRole("button", { name: "Users" }));
     const manageBtns = screen.getAllByRole("button", { name: "Manage models" });
     await user.click(manageBtns[1]); // second row = Kim (u2)
     expect(screen.getByRole("heading", { name: /Models granted to Kim/ })).toBeInTheDocument();
@@ -593,7 +625,7 @@ describe("AccessTab users, roles and grants", () => {
       .mockRejectedValueOnce(new ApiError(409, "in use", { error: "in_use", usage }))
       .mockResolvedValueOnce({});
     render(<SettingsPage />);
-    await user.click(screen.getByRole("button", { name: "Access" }));
+    await user.click(screen.getByRole("button", { name: "Users" }));
     const manageBtns = screen.getAllByRole("button", { name: "Manage models" });
     await user.click(manageBtns[1]);
     const grantedCheck = screen.getByRole("checkbox", { name: /GPT-6 Sol/ }) as HTMLInputElement;
@@ -610,12 +642,12 @@ describe("AccessTab users, roles and grants", () => {
     const user = userEvent.setup();
     setApi("/users", []);
     const { unmount } = render(<SettingsPage />);
-    await user.click(screen.getByRole("button", { name: "Access" }));
+    await user.click(screen.getByRole("button", { name: "Users" }));
     expect(screen.getByText("No users found")).toBeInTheDocument();
     unmount();
     setApi("/users", null, { error: "db down" });
     render(<SettingsPage />);
-    await user.click(screen.getByRole("button", { name: "Access" }));
+    await user.click(screen.getByRole("button", { name: "Users" }));
     expect(screen.getByText(/Could not load users/)).toBeInTheDocument();
   });
 });

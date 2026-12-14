@@ -125,9 +125,9 @@ describe("AgentsPage", () => {
     await user.type(screen.getByRole("searchbox", { name: "Search agents" }), "research");
     expect(groupNames()).toEqual(["Research"]);
     expect(screen.getByRole("button", { name: "All 1" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Reset" }));
+    await user.click(screen.getByRole("button", { name: "Clear filter" }));
     expect(groupNames()).toEqual(["Platform", "Research"]);
-    expect(screen.queryByRole("button", { name: "Reset" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear filter" })).not.toBeInTheDocument();
   });
 
   it("limits to one squad", async () => {

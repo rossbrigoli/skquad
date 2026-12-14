@@ -1528,13 +1528,13 @@ func (m *MemoryStore) SumMeteringDaily(_ context.Context, since time.Time, squad
 // resource id for the S-269 per-resource metering API. See
 // MeteringStore for semantics; the memory mirror of the Postgres
 // read-time rollup.
-func (m *MemoryStore) SumMeteringByResource(_ context.Context, since time.Time, resourceID, resourceType string) ([]domain.ResourceMeteringRow, error) {
+func (m *MemoryStore) SumMeteringByResource(_ context.Context, since, until time.Time, resourceID, resourceType string) ([]domain.ResourceMeteringRow, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	agg := map[string]*domain.ResourceMeteringRow{}
 	for _, event := range m.metering {
-		effType, ok := m.resourceMeteringMatchLocked(event, since, resourceID, resourceType)
+		effType, ok := m.resourceMeteringMatchLocked(event, since, until, resourceID, resourceType)
 		if !ok {
 			continue
 		}
@@ -1569,13 +1569,13 @@ func (m *MemoryStore) SumMeteringByResource(_ context.Context, since time.Time, 
 
 // SumMeteringByResourceAgent mirrors the Postgres grouping by resource and
 // calling agent (S-400).
-func (m *MemoryStore) SumMeteringByResourceAgent(_ context.Context, since time.Time) ([]domain.ResourceAgentUsage, error) {
+func (m *MemoryStore) SumMeteringByResourceAgent(_ context.Context, since, until time.Time) ([]domain.ResourceAgentUsage, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	agg := map[[2]string]*domain.ResourceAgentUsage{}
 	for _, event := range m.metering {
-		if _, ok := m.resourceMeteringMatchLocked(event, since, "", ""); !ok {
+		if _, ok := m.resourceMeteringMatchLocked(event, since, until, "", ""); !ok {
 			continue
 		}
 		key := [2]string{event.ResourceID, event.AgentID}
@@ -1621,11 +1621,14 @@ func (m *MemoryStore) newResourceAgentUsageLocked(event *domain.MeteringEvent) *
 // resource-type filters to one metering event (S-269). Returns the
 // effective resource type (canonicalised when a filter was given) and
 // whether the event belongs in the per-resource aggregation.
-func (m *MemoryStore) resourceMeteringMatchLocked(event *domain.MeteringEvent, since time.Time, resourceID, resourceType string) (string, bool) {
+func (m *MemoryStore) resourceMeteringMatchLocked(event *domain.MeteringEvent, since, until time.Time, resourceID, resourceType string) (string, bool) {
 	if event.ResourceID == "" {
 		return "", false
 	}
 	if !since.IsZero() && event.Timestamp.Before(since) {
+		return "", false
+	}
+	if !until.IsZero() && !event.Timestamp.Before(until) {
 		return "", false
 	}
 	if resourceID != "" && event.ResourceID != resourceID {

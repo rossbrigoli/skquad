@@ -65,7 +65,7 @@ func TestMemoryStoreSumMeteringByResource(t *testing.T) {
 	recordResourceUsage(t, store, squad.ID, agent.ID, paid.ID, "rest", 0.05, now.Add(-30*time.Minute))
 	recordResourceUsage(t, store, squad.ID, agent.ID, free.ID, "skill", 0, now.Add(-2*time.Hour))
 
-	rows, err := store.SumMeteringByResource(ctx, time.Time{}, "", "")
+	rows, err := store.SumMeteringByResource(ctx, time.Time{}, time.Time{}, "", "")
 	require.NoError(t, err)
 	require.Len(t, rows, 2) // the LLM event is excluded
 
@@ -86,25 +86,36 @@ func TestMemoryStoreSumMeteringByResource(t *testing.T) {
 	require.Equal(t, 0.0, rows[1].Cost)
 
 	// since filter.
-	rows, err = store.SumMeteringByResource(ctx, now.Add(-45*time.Minute), "", "")
+	rows, err = store.SumMeteringByResource(ctx, now.Add(-45*time.Minute), time.Time{}, "", "")
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, paid.ID, rows[0].ResourceID)
 	require.EqualValues(t, 1, rows[0].Calls)
 
+	// until filter (S-426): exclusive end, so the -30m call is out.
+	rows, err = store.SumMeteringByResource(ctx, time.Time{}, now.Add(-30*time.Minute), "", "")
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.EqualValues(t, 1, rows[0].Calls)
+	require.EqualValues(t, 1, rows[1].Calls)
+	rows, err = store.SumMeteringByResource(ctx, now.Add(-90*time.Minute), now.Add(-45*time.Minute), "", "")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, paid.ID, rows[0].ResourceID)
+
 	// resourceID filter.
-	rows, err = store.SumMeteringByResource(ctx, time.Time{}, free.ID, "")
+	rows, err = store.SumMeteringByResource(ctx, time.Time{}, time.Time{}, free.ID, "")
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, free.ID, rows[0].ResourceID)
 
 	// type filter (canonical: legacy 'api' matches 'rest' rows).
-	rows, err = store.SumMeteringByResource(ctx, time.Time{}, "", "api")
+	rows, err = store.SumMeteringByResource(ctx, time.Time{}, time.Time{}, "", "api")
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, paid.ID, rows[0].ResourceID)
 
-	rows, err = store.SumMeteringByResource(ctx, time.Time{}, "", "mcp")
+	rows, err = store.SumMeteringByResource(ctx, time.Time{}, time.Time{}, "", "mcp")
 	require.NoError(t, err)
 	require.Empty(t, rows)
 }
@@ -170,7 +181,7 @@ func checkSumMeteringByResourceAgent(t *testing.T, store Store, squad *domain.Sq
 		}
 		return out
 	}
-	rows, err := store.SumMeteringByResourceAgent(ctx, now.Add(-24*time.Hour))
+	rows, err := store.SumMeteringByResourceAgent(ctx, now.Add(-24*time.Hour), time.Time{})
 	require.NoError(t, err)
 	rows = mine(rows)
 	require.Len(t, rows, 3)
@@ -187,7 +198,16 @@ func checkSumMeteringByResourceAgent(t *testing.T, store Store, squad *domain.Sq
 	require.EqualValues(t, 1, byKey[free.ID+"/"+other.ID].Calls, "the 48h-old call is before since")
 	require.Equal(t, "res-agent-two", byKey[free.ID+"/"+other.ID].AgentName)
 
-	all, err := store.SumMeteringByResourceAgent(ctx, time.Time{})
+	// S-426: until is the exclusive end; only the 48h-old call is before
+	// it, and the shared checker runs on Postgres too.
+	rows, err = store.SumMeteringByResourceAgent(ctx, now.Add(-72*time.Hour), now.Add(-24*time.Hour))
+	require.NoError(t, err)
+	rows = mine(rows)
+	require.Len(t, rows, 1)
+	require.Equal(t, free.ID, rows[0].ResourceID)
+	require.EqualValues(t, 1, rows[0].Calls)
+
+	all, err := store.SumMeteringByResourceAgent(ctx, time.Time{}, time.Time{})
 	require.NoError(t, err)
 	total := int64(0)
 	for _, r := range mine(all) {

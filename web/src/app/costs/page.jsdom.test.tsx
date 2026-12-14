@@ -128,6 +128,11 @@ describe("Cost management", () => {
     expect(within(rangeCard).getByText("Cost")).toHaveClass("metric-label");
     expect(rangeCard).toHaveTextContent("$9.50");
     expect(rangeCard).toHaveTextContent("30 days · whole platform");
+    // S-426: resource usage follows the same range.
+    expect(env.meteringPaths.at(-1)).toBe(
+      "/metering/resources?since=2026-11-01T00%3A00%3A00Z&until=2026-12-01T00%3A00%3A00Z&include=agents",
+    );
+    expect(screen.getByText(/each resource, 1 – 30 Nov\./)).toBeInTheDocument();
   });
 
   it("lists every series beside the daily chart with its share, idle ones too", async () => {

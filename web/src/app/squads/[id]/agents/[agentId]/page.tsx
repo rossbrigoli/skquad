@@ -2537,7 +2537,7 @@ function LlmBindingFields({
           {myModels.error ? <div className="notice error">{myModels.error}</div> : null}
           {noModels ? (
             <div className="notice">
-              You have no granted AI Models. Ask a platform admin to grant you models in Settings → Access before
+              You have no granted AI Models. Ask a platform admin to grant you models in Settings → Users before
               binding this agent.
             </div>
           ) : null}

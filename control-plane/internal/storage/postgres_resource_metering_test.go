@@ -43,7 +43,7 @@ func TestPostgresSumMeteringByResourceRealSchema(t *testing.T) {
 	recordResourceUsage(t, store, f.squad.ID, f.agent.ID, paid.ID, "rest", 0.05, now.Add(-time.Minute))
 	recordResourceUsage(t, store, f.squad.ID, f.agent.ID, free.ID, "skill", 0, now.Add(-2*time.Hour))
 
-	rows, err := store.SumMeteringByResource(ctx, time.Time{}, "", "")
+	rows, err := store.SumMeteringByResource(ctx, time.Time{}, time.Time{}, "", "")
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 
@@ -62,17 +62,17 @@ func TestPostgresSumMeteringByResourceRealSchema(t *testing.T) {
 	require.Equal(t, 0.0, rows[1].Cost)
 
 	// Filters.
-	rows, err = store.SumMeteringByResource(ctx, time.Time{}, free.ID, "")
+	rows, err = store.SumMeteringByResource(ctx, time.Time{}, time.Time{}, free.ID, "")
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, free.ID, rows[0].ResourceID)
 
-	rows, err = store.SumMeteringByResource(ctx, time.Time{}, "", "api") // legacy alias → rest
+	rows, err = store.SumMeteringByResource(ctx, time.Time{}, time.Time{}, "", "api") // legacy alias → rest
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, paid.ID, rows[0].ResourceID)
 
-	rows, err = store.SumMeteringByResource(ctx, now.Add(-30*time.Minute), "", "")
+	rows, err = store.SumMeteringByResource(ctx, now.Add(-30*time.Minute), time.Time{}, "", "")
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, paid.ID, rows[0].ResourceID)
