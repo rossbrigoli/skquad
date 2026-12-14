@@ -3603,6 +3603,13 @@ D
 - **Result:** UI only. Not in this card: deleting a memory and approving or rejecting entries pending review need new API endpoints (the store has neither); to be proposed to Sherlock as a follow-up.
 - **Next:** PR, CI, Sherlock review/merge/deploy, live check.
 
+## 2026-12-15 04:16 ACST — S-451 Sonar: agentGrantSet sort without compare function
+- Objective: clear 2 CRITICAL typescript:S2871 on main, from #540 (S-385). The severity gate fails every PR's Security — SonarQube job on project-wide CRITICAL issues. Reported by the UI Enhancements session (seen on #537).
+- Files changed: web/src/lib/agentGrantSet.ts: sameEntries sorts with a new byCodeUnit comparator, the same order as a bare .sort(); sameEntries is now exported so it can be tested. agentGrantSet.test.ts: sameEntries tests, including precomposed vs decomposed accents (why not localeCompare).
+- Commands: tsc --noEmit; vitest agentGrantSet (23 pass); type-aware eslint-plugin-sonarjs: 2 no-alphabetical-sort errors on main's file, 0 on the fix.
+- Result: no behaviour change.
+- Next: Sherlock review; after merge the severity gate passes again.
+
 ## 2026-12-15 04:25 ACDT — S-438: measure the agent work long-poll and the DB pool (Claude Code)
 
 - **Objective:** S-438 (chat wake-on-message). Before redesigning the wake path, measure it. Agents already long-poll `GET /agents/me/work/wait`, which LISTENs on a pooled Postgres connection for up to 25–60 s. Hypothesis: with pgxpool's default size (max(4, NumCPU)), a few waiting agents hold most of the pool, so the chat message insert and other requests queue for a connection and the wait times out instead of waking. Step 1 adds the metrics that confirm or rule this out.
