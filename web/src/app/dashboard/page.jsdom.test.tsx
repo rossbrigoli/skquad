@@ -339,6 +339,16 @@ describe("DashboardPage sections", () => {
     expect(offlineTile.getAttribute("title")).toContain("Error: timeout");
   });
 
+  it("S-429: AI providers come right after the metric cards, before Daily usage", () => {
+    render(<DashboardPage />);
+    const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+    expect(headings.indexOf("AI providers")).toBe(0);
+    expect(headings.indexOf("Daily usage")).toBe(1);
+    const metrics = document.querySelector(".metric-grid, .card.metric") as HTMLElement;
+    const providers = screen.getByRole("heading", { level: 2, name: "AI providers" });
+    expect(metrics.compareDocumentPosition(providers) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("S-399: the Resources section is gone", () => {
     render(<DashboardPage />);
     expect(screen.queryByText("deploy-skill")).not.toBeInTheDocument();
