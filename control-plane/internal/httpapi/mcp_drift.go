@@ -10,6 +10,11 @@
 //     only when the CP→gateway enumerate path is configured)
 //   - POST /api/v1/registry/mcp/{id}/approve-tools (admin re-approval)
 //
+// A credential or upstream URL rotation (PATCH on the resource) also
+// re-enumerates; since S-388 it replaces the snapshot through the same
+// stageMCPDrift step, so it cannot admit new tools past review either.
+// Only first registration stores a snapshot without drift processing.
+//
 // THE DRIFT-DENY MECHANISM (how a newly-added tool cannot silently
 // widen reach):
 //
@@ -65,6 +70,10 @@ const (
 	mcpAuditDriftDetected = "registry.mcp.drift_detected"
 	mcpAuditToolsApproved = "registry.mcp.tools_approved"
 )
+
+// mcpDriftTriggerRotation is the drift-detected audit trigger for a
+// credential or upstream URL rotation (S-388).
+const mcpDriftTriggerRotation = "rotation"
 
 // mcpToolNameset maps tool name → tool info.
 func mcpToolIndex(tools []MCPToolInfo) map[string]MCPToolInfo {
@@ -320,18 +329,9 @@ func checkMCPResourceDrift(
 	if err != nil {
 		return nil, fmt.Errorf("mcp drift check: %w", err)
 	}
-	now := time.Now().UTC()
-	outcome := &mcpDriftOutcome{
-		Hash:         fresh.Hash,
-		OldHash:      resource.ToolsHash,
-		Added:        []string{},
-		Removed:      []string{},
-		ChangedTools: []string{},
-		DriftPending: []string{},
-	}
+	outcome := newMCPDriftOutcome(resource, fresh)
 	if fresh.Hash == resource.ToolsHash {
-		resource.ToolsEnumeratedAt = &now
-		resource.MCPDriftCheckedAt = &now
+		markMCPToolsChecked(resource)
 		if _, err := store.UpdateResource(ctx, resource); err != nil {
 			return nil, fmt.Errorf("mcp drift check: persist: %w", err)
 		}
@@ -344,11 +344,32 @@ func checkMCPResourceDrift(
 	return outcome, nil
 }
 
-// applyMCPDrift diffs freshly enumerated tools against the stored snapshot,
-// applies the wildcard-deny mechanism, updates the resource snapshot/hash/pending
-// fields, and persists it with a drift-detected audit entry. The outcome struct is
-// mutated in place. Extracted from checkMCPResourceDrift to keep each function's
-// cognitive complexity within limits (S-268 / S3776).
+// newMCPDriftOutcome is the empty outcome for one drift check of resource
+// against the fresh enumeration.
+func newMCPDriftOutcome(resource *domain.RegistryResource, fresh *MCPEnumerateResult) *mcpDriftOutcome {
+	return &mcpDriftOutcome{
+		Hash:         fresh.Hash,
+		OldHash:      resource.ToolsHash,
+		Added:        []string{},
+		Removed:      []string{},
+		ChangedTools: []string{},
+		DriftPending: []string{},
+	}
+}
+
+// markMCPToolsChecked stamps an unchanged re-enumeration: only the
+// enumerated/checked times move.
+func markMCPToolsChecked(resource *domain.RegistryResource) {
+	now := time.Now().UTC()
+	resource.ToolsEnumeratedAt = &now
+	resource.MCPDriftCheckedAt = &now
+}
+
+// applyMCPDrift stages the drift on the resource (stageMCPDrift) and
+// persists it with the drift-detected audit entry in one transaction.
+// The outcome struct is mutated in place. Extracted from
+// checkMCPResourceDrift to keep each function's cognitive complexity
+// within limits (S-268 / S3776).
 func applyMCPDrift(
 	ctx context.Context,
 	store Store,
@@ -357,6 +378,30 @@ func applyMCPDrift(
 	outcome *mcpDriftOutcome,
 	actorType, actorID string,
 ) error {
+	entry, err := stageMCPDrift(resource, fresh, outcome, actorType, actorID, triggerFor(actorType))
+	if err != nil {
+		return err
+	}
+	if _, err := store.UpdateResource(storage.WithPendingAudit(ctx, entry), resource); err != nil {
+		return fmt.Errorf("mcp drift check: persist drift: %w", err)
+	}
+	return nil
+}
+
+// stageMCPDrift diffs freshly enumerated tools against the stored
+// snapshot, applies the wildcard-deny mechanism, and updates the
+// resource's snapshot/hash/pending/ceiling fields in memory. It persists
+// nothing: it returns the drift-detected audit entry, which the caller
+// must commit together with the resource update. Shared by the drift
+// check (re-enumerate endpoint and periodic scan) and by credential/URL
+// rotation (S-388), so every path that replaces the snapshot after
+// registration gives new tools the same pending semantics.
+func stageMCPDrift(
+	resource *domain.RegistryResource,
+	fresh *MCPEnumerateResult,
+	outcome *mcpDriftOutcome,
+	actorType, actorID, trigger string,
+) (*domain.AuditEntry, error) {
 	now := time.Now().UTC()
 	oldTools, _ := mcpSnapshotTools(resource.ToolsSnapshot)
 	added, removed, changedTools := diffMCPTools(oldTools, fresh.Tools)
@@ -373,7 +418,7 @@ func applyMCPDrift(
 	// the added tools immediately.
 	ceiling, didExpand, err := mcpApplyWildcardDeny(allowEntries, oldTools, newlyMatched, resource.PolicyCeiling)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if didExpand {
 		resource.PolicyCeiling = ceiling
@@ -382,7 +427,7 @@ func applyMCPDrift(
 
 	snapshot, err := json.Marshal(fresh.Tools)
 	if err != nil {
-		return fmt.Errorf("mcp drift check: snapshot encode: %w", err)
+		return nil, fmt.Errorf("mcp drift check: snapshot encode: %w", err)
 	}
 	resource.ToolsSnapshot = snapshot
 	resource.ToolsHash = fresh.Hash
@@ -393,7 +438,7 @@ func applyMCPDrift(
 	if len(pendingList) > 0 {
 		pj, err := json.Marshal(pendingList)
 		if err != nil {
-			return fmt.Errorf("mcp drift check: pending encode: %w", err)
+			return nil, fmt.Errorf("mcp drift check: pending encode: %w", err)
 		}
 		resource.MCPDriftPending = pj
 	} else {
@@ -410,15 +455,26 @@ func applyMCPDrift(
 		"allow_rewritten": outcome.AllowRewritten,
 		"resource_name":   resource.Name,
 		"review_required": len(outcome.DriftPending) > 0,
-		"trigger":         triggerFor(actorType),
+		"trigger":         trigger,
 	})
-	auditCtx := storage.WithPendingAudit(ctx, storage.NewAuditEntry(
+	return storage.NewAuditEntry(
 		actorType, actorID, mcpAuditDriftDetected, string(domain.ResMCP), resource.ID, "", metadata,
-	))
-	if _, err := store.UpdateResource(auditCtx, resource); err != nil {
-		return fmt.Errorf("mcp drift check: persist drift: %w", err)
+	), nil
+}
+
+// stageMCPRotationDrift is the drift step of a credential or URL
+// rotation (S-388): the fresh enumeration replaces the snapshot through
+// the same machinery as the drift check, so a tool that is new upstream
+// and matched by a ceiling wildcard is pending and denied until an admin
+// approves it. An unchanged hash only moves the enumerated/checked times
+// and returns no audit entry. Otherwise it returns the drift-detected
+// entry (trigger "rotation") that the caller commits with the update.
+func stageMCPRotationDrift(resource *domain.RegistryResource, fresh *MCPEnumerateResult, actorType, actorID string) (*domain.AuditEntry, error) {
+	if fresh.Hash == resource.ToolsHash {
+		markMCPToolsChecked(resource)
+		return nil, nil
 	}
-	return nil
+	return stageMCPDrift(resource, fresh, newMCPDriftOutcome(resource, fresh), actorType, actorID, mcpDriftTriggerRotation)
 }
 
 func triggerFor(actorType string) string {

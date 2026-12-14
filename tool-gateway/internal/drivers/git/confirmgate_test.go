@@ -595,12 +595,44 @@ type gateHarness struct {
 	hits  atomic.Int64
 	body  atomic.Pointer[string] // the last body upstream received
 	up    *httptest.Server
+	// S-425: the upstream answers protocol v2 ls-refs from symrefs
+	// (ref -> target); lsRefs counts those requests (not in hits) and
+	// lsRefsFail makes them answer 500.
+	symrefs    map[string]string
+	lsRefs     atomic.Int64
+	lsRefsFail atomic.Bool
+	lsRefsBody atomic.Pointer[string]
+}
+
+// serveLsRefs answers a protocol v2 ls-refs request: every ref asked
+// for by ref-prefix that is in h.symrefs, as a symref line.
+func (h *gateHarness) serveLsRefs(w http.ResponseWriter, r *http.Request) {
+	h.lsRefs.Add(1)
+	b, _ := io.ReadAll(r.Body)
+	got := string(b)
+	h.lsRefsBody.Store(&got)
+	if h.lsRefsFail.Load() || r.Header.Get("Git-Protocol") != "version=2" || r.Header.Get("Authorization") == "" {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	var out strings.Builder
+	for ref, target := range h.symrefs {
+		if strings.Contains(got, "ref-prefix "+ref+"\n") {
+			out.WriteString(pkt(sha40 + " " + ref + " symref-target:" + target + "\n"))
+		}
+	}
+	w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+	_, _ = w.Write([]byte(out.String() + "0000"))
 }
 
 func newGateHarness(t *testing.T, conf *fakeConf) *gateHarness {
 	t.Helper()
 	h := &gateHarness{creds: bearerCreds(), conf: conf}
 	h.up = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/git-upload-pack") && strings.Contains(r.Header.Get("Git-Protocol"), "version=2") {
+			h.serveLsRefs(w, r)
+			return
+		}
 		h.hits.Add(1)
 		b, _ := io.ReadAll(r.Body)
 		got := string(b)
@@ -988,7 +1020,6 @@ func TestGateKeepsAuditWithoutSpentApproval(t *testing.T) {
 		conf       *fakeConf
 		wantGate   string
 	}{
-		{"not gated", pushBody(pushCmd(zero40, sha40, "refs/heads/agent/x", "report-status")), &fakeConf{}, gateNone},
 		{"standing on check", mainPush("report-status"),
 			&fakeConf{check: &confirmation.CheckResult{Mode: "auto", MatchedStandingGrantID: "sg-1"}}, gateStanding},
 	} {
@@ -1005,10 +1036,23 @@ func TestGateKeepsAuditWithoutSpentApproval(t *testing.T) {
 		})
 	}
 
-	// No push_refs_confirm in scope: exactly as before (no result).
+	// S-425: an unmatched ref in a gated repo needs the alias lookup,
+	// which needs the credential. With the credential down the lookup
+	// fails closed: the push is refused in-band as transient and nothing
+	// goes upstream.
 	h := newGateHarness(t, &fakeConf{})
 	h.creds.err = errors.New("vault down")
-	_, res, err := h.push(t, h.grant(`{"repos_allow":["acme/*"],"allow_push":true}`), "", mainPush("report-status"))
+	_, res, err := h.push(t, h.grant(gatedCeiling), "", pushBody(pushCmd(zero40, sha40, "refs/heads/agent/x", "report-status")))
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.Equal(t, "alias_check_unavailable", res.Refused)
+	require.Zero(t, h.hits.Load())
+	require.Zero(t, h.lsRefs.Load(), "no credential, no lookup request")
+
+	// No push_refs_confirm in scope: exactly as before (no result).
+	h = newGateHarness(t, &fakeConf{})
+	h.creds.err = errors.New("vault down")
+	_, res, err = h.push(t, h.grant(`{"repos_allow":["acme/*"],"allow_push":true}`), "", mainPush("report-status"))
 	require.ErrorIs(t, err, drivers.ErrDenied)
 	require.Nil(t, res)
 }

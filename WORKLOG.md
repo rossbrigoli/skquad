@@ -3400,6 +3400,71 @@ D
   - Retroactive redaction of stored rows is not done here; it is Ross's call, recorded on the card.
 - **Next:** PR, review, merge, deploy (api and runtime; either order works because each side reduces on its own).
 
+## 2026-12-15 02:07 ACDT — S-394: dev auth follow-ups after S-361 (Claude Code)
+
+- **Objective:** The six follow-ups from the S-361 review: (a) a laptop quickstart that does not need `allowRemote`, (b) refuse dev + `allowRemote` with the chart's ingress, (c) NOTES.txt, (d) chart version 0.2.0, (e) partial index for the dev-auth credential lookup, (f) a guard that only `cmd/embed-backfill` calls `config.LoadWithoutAuth`.
+- **Files changed:**
+  - (a) `web/src/lib/devApiRewrites.ts` (new) and `web/next.config.ts`: under `next dev` only, with `SKQUAD_API_BASE_URL` set, `/api/v1` is forwarded to it. A `kubectl port-forward` of the api-server then gives the API a loopback caller, so the UI works in dev mode without `allowRemote`. Before this a bare `npm run dev` had no `/api/v1`, and the in-cluster web app needed an ingress plus `allowRemote`. Quickstarts in `README.md`, `charts/skquad/README.md`, `docs/installation.md` (§3, kind, troubleshooting) and `docs/operator-runbook.md` drop `allowRemote` and use the port-forward and the local web app; `web/README.md` explains the rewrite.
+  - (b) `_helpers.tpl` `skquad.devAuthAllowRemote`: the render fails with `allowRemote` and `ingress.enabled` or `ingressRoute.enabled`.
+  - (c) `templates/NOTES.txt` prints the new `skquad.notes` helper: the auth mode; in dev mode a warning, the port-forward command, and the agent-pod warning with `allowRemote`; in OIDC mode the issuer.
+  - (d) `Chart.yaml` version 0.1.1 → 0.2.0. No workflow or script reads or rewrites it; no pod template carries the `helm.sh/chart` label, so nothing rolls.
+  - (e) Migration `0084_agent_identities_credential_hash_idx.sql` (partial index `WHERE credential_hash <> ''`); the lookup SQL is now a constant that repeats the predicate so a generic plan can use the index.
+  - (f) `control-plane/internal/config/load_without_auth_guard_test.go` parses the module and fails on any other caller.
+  - `scripts/check_auth_mode_template.sh` cases 6–7 (guard and notes); docs: `implementation-status.md` (also the stale "migrations through 0079"), `control-plane/README.md`.
+- **Commands:** control-plane `go vet ./...` and `go test ./... -count=1` with `SKQUAD_TEST_DATABASE_URL`; negative runs: a stray `LoadWithoutAuth` caller (guard fails), the lookup without the repeated predicate (index test fails); `npx vitest run` (2134 tests) and `npx tsc --noEmit -p .`; `next dev` against a dummy upstream forwarded `/api/v1/squads?x=1` and the upstream saw peer 127.0.0.1; `helm lint`, every `scripts/check_*_template.sh`, names and docs-freshness checks.
+- **Result:** All pass. Skew: the chart guard only fails dev + `allowRemote` + ingress; the k3s test cluster runs OIDC. Migration 0084 is additive; 0083 is S-437's and the runner applies each migration by name, so the order of the two merges does not matter.
+- **Next:** PR, review, merge; api image for 0084 and the chart.
+- **Review follow-up (02:25 ACDT):** Sherlock's GO on the dev rewrite came with three conditions, all met:
+  - `devApiRewrites` refuses an upstream that is not http or https, with tests; a production build never checks or uses it.
+  - A live probe of `next dev -H 127.0.0.1` against a dummy upstream showed `Authorization` and `Cookie` pass through unchanged, and the server listened on 127.0.0.1 only.
+  - The docs warn that the dev server bridges to a dev-admin API and use `npm run dev -- -H 127.0.0.1` everywhere.
+
+## 2026-12-15 02:44 ACDT — S-394: renumber the credential-hash index migration to 0085 (Claude Code)
+
+- **Objective:** keep one number per migration after main took 0084 (S-439, `0084_agent_chat_max_tool_steps.sql`). The request came from review.
+- **Files changed:** `0084_agent_identities_credential_hash_idx.sql` → `0085_agent_identities_credential_hash_idx.sql`; comments in `postgres.go` and `agent_credential_hash_test.go`; `docs/implementation-status.md`. Earlier in this PR: the dev API base URL is trimmed with a loop instead of `/\/+$/` (Sonar S5852).
+- **Commands:** `go test ./internal/storage/` with Postgres.
+- **Result:** storage tests pass on a fresh Postgres database (migrations through 0085 apply). The S-392 reservation moves to 0086.
+- **Next:** review, merge.
+
+## 2026-12-15 02:12 ACDT — S-388: MCP credential/URL rotation goes through drift processing (Claude Code)
+
+- **Objective:** A `PATCH` that rotates an MCP resource's credential or upstream URL re-enumerated the upstream and replaced the tool snapshot with no drift processing, so a tool that was new upstream and matched by a ceiling wildcard was allowed and never reviewed. Route the rotation through the same drift step as the scan.
+- **Files changed:**
+  - `control-plane/internal/httpapi/mcp_drift.go`:
+    - `applyMCPDrift` is split. The new `stageMCPDrift` diffs, applies the wildcard deny and sets pending in memory, and returns the drift-detected audit entry. `applyMCPDrift` persists it as before.
+    - `stageMCPRotationDrift` serves rotations, with trigger `rotation`. An unchanged hash only moves the timestamps.
+  - `mcp_registration.go`: `snapshotMCPTools` (registration only) is split into `enumerateMCPUpstream` and `mcpAllowlistFailure`.
+  - `server.go`:
+    - `reEnumerateMCPForUpdate` checks the effective ceiling (the request's, when the PATCH sets one) against the fresh tools, then stages the drift and hands the rewritten ceiling back to the update.
+    - `updateRegistryResource` commits the drift audit entry with the update audit in one transaction.
+    - `userAuditEntry` and `requestAuditActor` are split out of `pendingUserAuditCtx`.
+  - Tests: `mcp_rotation_drift_s388_test.go` (4):
+    - token rotation under `*`: pending, denied, drift audit with trigger rotation, update audit kept, approve clears it;
+    - URL rotation under `list_*`;
+    - an unchanged tool set records no drift;
+    - rotation plus a new ceiling (the drift runs on the request's ceiling, and an allowlist naming a missing tool is refused).
+  - Docs: `tool-gateway.md` threat table.
+- **Commands:** `go vet`, `go test ./... -count=1` in control-plane; negative run with the rotation storing the snapshot the old way (3 of the 4 tests fail; the unchanged case passes either way); names check.
+- **Result:** All pass. API image only, no schema change. This works with the MCP fold card (S-387): its pending deny union covers these pending names too.
+- **Next:** PR, review, merge, deploy.
+
+## 2026-12-15 02:35 ACDT — S-425: the push gate resolves upstream symref aliases of gated refs (Claude Code)
+
+- **Objective:** close ADR-0025 finding F2c. A push to an upstream symref such as `refs/heads/master -> refs/heads/main` moved a gated ref with no approval, because the gate matched only the command's ref names.
+- **Files changed:** `tool-gateway/internal/drivers/git/symrefs.go` (new: a protocol v2 `ls-refs` lookup with `symrefs` and `ref-prefix`, the parser, alias chains, and `gateAliases`), `confirmgate.go` (`gatePush` adds the alias matches and the display notes), `confirmgate_test.go` (the harness serves `ls-refs`; the credential-down case is now fail-closed), `symrefs_s425_test.go` (new), `docs/tool-gateway.md`.
+- **Commands:** `go vet`, `go test ./...` in tool-gateway (pass); `gosec -severity high` (0); `gocognit -over 15` (only a test function that was already over); `scripts/check_internal_names.sh` (pass). Negative check: with `gateAliases` made a no-op, 7 tests fail.
+- **Result:** the lookup runs only when a push to a repo with `push_refs_confirm` has a ref that no pattern matches; it makes one request per push, using the resource credential and the egress guard. It fails closed: with no credential, an upstream error, a non-v2 or oversized answer, more than 256 refs, or a looping or deep chain, every unmatched ref is held under every pattern, and the card says why.
+- **Next:** PR, CI, review by the reviewer agent.
+
+## 2026-12-15 02:46 ACDT — S-425: a failed alias lookup is a transient refusal, not an owner approval (Claude Code)
+
+- **Objective:** a review point on #538. The agent must be able to tell "this ref is an alias of a gated ref" (policy, wait for the owner) from "the alias lookup failed" (transient, retry).
+- **Files changed:** `symrefs.go` (`gateAliases` returns the lookup error; `errTooManyRefs` is still held for the owner), `confirmgate.go` (`aliasCheckUnavailable`: 503, ng `skquad: alias_check_unavailable`, remote text "Nothing was pushed. This is temporary, not a policy decision: retry the same push later."), the tests, `docs/tool-gateway.md`.
+- **Commands:** `go test ./...` in tool-gateway (pass); `gosec -severity high` (0); gocognit (no new function over 15).
+- **Result:** a transient failure opens no confirmation and nothing goes upstream. More than 256 refs or a looping chain is held for the owner with the reason on the card.
+- **Next:** CI, review.
+
 ## 2026-12-15 02:54 ACDT — S-389: a ceiling update that existing grants exceed is refused (Claude Code)
 
 - **Objective:** a grant's constraints were checked against the ceiling only when the grant was written, so narrowing a ceiling left older grants wider than it. The gateway uses a grant's own lists, for example MCP `tools_allow`, as they are. The reviewer chose 409 with the conflict list and no silent shrink.
