@@ -46,8 +46,14 @@ func TestPostgresOutboxCoalescesSupersededEvents(t *testing.T) {
 	f := newPGFixture(t, store)
 	ctx := context.Background()
 
+	// S-432: alternate the status, since an unchanged status no longer
+	// enqueues inside the re-assert interval.
 	for i := 0; i < 5; i++ {
-		if err := store.SetAgentStatus(ctx, f.agent.ID, domain.AgentBusy); err != nil {
+		status := domain.AgentBusy
+		if i%2 == 1 {
+			status = domain.AgentIdle
+		}
+		if err := store.SetAgentStatus(ctx, f.agent.ID, status); err != nil {
 			t.Fatalf("set agent status %d: %v", i, err)
 		}
 	}

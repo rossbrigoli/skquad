@@ -402,7 +402,9 @@ func (s *Server) remirrorUserAgents(ctx context.Context, userID string) {
 			continue
 		}
 		for _, agent := range agents {
-			if err := s.store.SetAgentStatus(ctx, agent.ID, agent.Status); err != nil {
+			// S-432: RemirrorAgent always re-applies the CR; SetAgentStatus
+			// with an unchanged status would be throttled.
+			if err := s.store.RemirrorAgent(ctx, agent.ID); err != nil {
 				log.Printf("budget-enforce: remirror agent %s failed: %v", agent.ID, err)
 			}
 		}

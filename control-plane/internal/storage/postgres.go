@@ -967,6 +967,12 @@ func (p *PostgresStore) SetAgentStatus(ctx context.Context, id string, status do
 	}
 	defer tx.Rollback(ctx)
 
+	// S-432: lock the row and read the previous status, so an unchanged
+	// status (every heartbeat) enqueues only once per re-assert interval.
+	var previous string
+	if err := tx.QueryRow(ctx, `SELECT status FROM agents WHERE id = $1 FOR UPDATE`, id).Scan(&previous); err != nil {
+		return mapPgErr(err)
+	}
 	row := tx.QueryRow(ctx, `
 		UPDATE agents
 		SET status = $2, updated_at = now()
@@ -977,6 +983,15 @@ func (p *PostgresStore) SetAgentStatus(ctx context.Context, id string, status do
 	agent, err := scanAgent(row)
 	if err != nil {
 		return err
+	}
+	if previous == string(status) {
+		recent, err := agentOutboxRecentTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if recent {
+			return mapPgErr(tx.Commit(ctx))
+		}
 	}
 	if err := p.enqueueAgentOutboxTx(ctx, tx, domain.KubernetesOpUpsertAgent, agent); err != nil {
 		return err
