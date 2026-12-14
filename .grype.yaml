@@ -4,11 +4,53 @@
 # Ignore a finding only when it does not apply to how we use the image or has
 # no fix we can take yet. Each entry needs a comment with the reason, the card
 # that tracks it and the date it was last checked, like the pip-audit ignores
-# in ci.yml. Example:
-#
-#   # Not reachable: <why>. Tracked in S-xxx, checked YYYY-MM-DD.
-#   - vulnerability: CVE-2026-12345
-#     package:
-#       name: libfoo
+# in ci.yml. Pin the package version and location, so an ignore stops matching
+# once the package changes and any new finding shows again.
 check-for-app-update: false
-ignore: []
+ignore:
+  # npm's own bundled packages in the agent-full image. Agents run npm there,
+  # so npm stays. No npm release ships fixed versions: v10.9.11, v11.21.3 and
+  # v12.2.3 all bundle tar 7.5.22 and cross-spawn 7.0.6 (checked in each tag's
+  # package-lock.json). Most tar fixes are in tar 8, a major npm has not
+  # taken. Re-check on the next Node 22 or npm release.
+  # S-441, checked 2026-12-15.
+  - package:
+      name: tar
+      version: 7.5.22
+      type: npm
+      location: /usr/local/lib/node_modules/npm/**
+  - package:
+      name: cross-spawn
+      version: 7.0.6
+      type: npm
+      location: /usr/local/lib/node_modules/npm/**
+  - package:
+      name: brace-expansion
+      version: 2.0.2
+      type: npm
+      location: /usr/local/lib/node_modules/npm/**
+  - package:
+      name: ip-address
+      version: 10.1.0
+      type: npm
+      location: /usr/local/lib/node_modules/npm/**
+  - package:
+      name: pacote
+      version: 19.0.2
+      type: npm
+      location: /usr/local/lib/node_modules/npm/**
+  - package:
+      name: pacote
+      version: 20.0.1
+      type: npm
+      location: /usr/local/lib/node_modules/npm/**
+  - package:
+      name: picomatch
+      version: 4.0.3
+      type: npm
+      location: /usr/local/lib/node_modules/npm/**
+  - package:
+      name: sigstore
+      version: 3.1.0
+      type: npm
+      location: /usr/local/lib/node_modules/npm/**
