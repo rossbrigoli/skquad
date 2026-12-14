@@ -61,7 +61,9 @@ func (c *providerProbeCache) get(ctx context.Context, url string) probeResult {
 	if ok {
 		if c.now().Sub(cached.at) >= c.ttl && !c.refreshing[url] {
 			c.refreshing[url] = true
-			go c.refresh(url)
+			// The refresh outlives the request that noticed the stale
+			// entry: keep the request's values, drop its cancellation.
+			go c.refresh(context.WithoutCancel(ctx), url)
 		}
 		c.mu.Unlock()
 		return cached
@@ -77,10 +79,11 @@ func (c *providerProbeCache) get(ctx context.Context, url string) probeResult {
 	return res
 }
 
-// refresh re-probes url detached from any request: the request that
-// noticed the stale entry has usually finished by the time this runs.
-func (c *providerProbeCache) refresh(url string) {
-	ctx, cancel := context.WithTimeout(context.Background(), dashboardProbeTimeout)
+// refresh re-probes url on a context without the request's cancellation:
+// the request that noticed the stale entry has usually finished by the
+// time this runs. The probe timeout still bounds it.
+func (c *providerProbeCache) refresh(parent context.Context, url string) {
+	ctx, cancel := context.WithTimeout(parent, dashboardProbeTimeout)
 	defer cancel()
 	res := c.run(ctx, url)
 	c.mu.Lock()
