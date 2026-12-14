@@ -914,8 +914,11 @@ func (s *Server) checkProviderCredential(ctx context.Context, provider *domain.A
 }
 
 // classifyDashboardCheckError maps a model-list failure to a health reason
-// and a short detail for the dashboard.
+// and a short detail for the dashboard. Every signed-in user reads the
+// detail, so it is one of a fixed set of texts: never a provider's own
+// words, which can carry account or key hints.
 func classifyDashboardCheckError(err error) (reason, detail string) {
+	var status providerStatusError
 	switch {
 	case errors.Is(err, errProviderAuth):
 		return testReasonAuthFailed, "provider rejected the API key"
@@ -923,7 +926,9 @@ func classifyDashboardCheckError(err error) (reason, detail string) {
 		return testReasonTimeout, fmt.Sprintf("no answer within %s", dashboardProbeTimeout)
 	case errors.Is(err, errProviderUnreachable):
 		return testReasonUnreachable, "unreachable"
+	case errors.As(err, &status):
+		return testReasonProviderErr, status.Error()
 	default:
-		return testReasonProviderErr, err.Error()
+		return testReasonProviderErr, "the provider's model list could not be read"
 	}
 }

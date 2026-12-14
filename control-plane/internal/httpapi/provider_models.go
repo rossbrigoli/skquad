@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -121,9 +122,18 @@ func providerModelsStatusError(resp *http.Response) error {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return errProviderAuth
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
-		return errors.New("provider returned " + resp.Status)
+		return providerStatusError{code: resp.StatusCode}
 	}
 	return nil
+}
+
+// providerStatusError is a non-2xx, non-auth answer. It carries the status
+// code only: the reason phrase is the provider's text (S-429: the
+// dashboard shows this to every signed-in user).
+type providerStatusError struct{ code int }
+
+func (e providerStatusError) Error() string {
+	return fmt.Sprintf("provider returned HTTP %d", e.code)
 }
 
 // parseProviderModelIDs parses the OpenAI-format model list and returns

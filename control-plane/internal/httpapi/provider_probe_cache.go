@@ -19,6 +19,9 @@ import (
 // request only waits when a key has never been checked (the first
 // dashboard read after start-up, or a provider just edited). The
 // dashboard's health badge can therefore lag reality by about one TTL.
+// Each key has at most one check running: readers that arrive while a
+// key's first check runs wait for that check, so concurrent dashboards
+// never call a provider more than once per key per TTL.
 //
 // S-429: the check is the credential check (the provider's model list
 // with its stored key, as Settings > AI Models runs it), not a bare GET,
@@ -44,14 +47,22 @@ type providerProbeCache struct {
 	mu         sync.Mutex
 	entries    map[string]probeResult
 	refreshing map[string]bool
+	first      map[string]*probeCall // a key's first check, while it runs
 	ttl        time.Duration
 	now        func() time.Time
+}
+
+// probeCall is one running first check; done closes once res is set.
+type probeCall struct {
+	done chan struct{}
+	res  probeResult
 }
 
 func newProviderProbeCache() *providerProbeCache {
 	return &providerProbeCache{
 		entries:    map[string]probeResult{},
 		refreshing: map[string]bool{},
+		first:      map[string]*probeCall{},
 		ttl:        providerProbeTTL,
 		now:        time.Now,
 	}
@@ -66,7 +77,8 @@ func providerProbeKey(providerID, kind, baseURL string) string {
 
 // get returns the check result for key. A cached result is returned at
 // once; when it is stale a background refresh runs check (at most one per
-// key). With no cached result it runs check inline, bound to ctx.
+// key). With no cached result the caller waits for the key's first check,
+// starting it if none runs, or until ctx ends.
 func (c *providerProbeCache) get(ctx context.Context, key string, check providerCheck) probeResult {
 	c.mu.Lock()
 	cached, ok := c.entries[key]
@@ -80,15 +92,40 @@ func (c *providerProbeCache) get(ctx context.Context, key string, check provider
 		c.mu.Unlock()
 		return cached
 	}
+	call, running := c.first[key]
+	if !running {
+		call = &probeCall{done: make(chan struct{})}
+		c.first[key] = call
+		// Shared by every waiter, so the caller that started it must not
+		// cancel it: a cancelled request would otherwise hand the others
+		// a failure for a healthy provider.
+		go c.runFirst(context.WithoutCancel(ctx), key, call, check)
+	}
 	c.mu.Unlock()
 
-	res := c.run(ctx, check)
-	// A cancelled request must not cache a failure for a healthy
-	// provider: keep the answer for this caller only.
-	if ctx.Err() == nil {
-		c.put(key, res)
+	select {
+	case <-call.done:
+		return call.res
+	case <-ctx.Done():
+		// Not cached: only this caller sees it.
+		return probeResult{reason: testReasonTimeout, err: "request ended before the check finished", at: c.now()}
 	}
-	return res
+}
+
+// runFirst runs a key's first check and caches it, unless forget dropped
+// the call meanwhile (the provider was edited).
+func (c *providerProbeCache) runFirst(parent context.Context, key string, call *probeCall, check providerCheck) {
+	ctx, cancel := context.WithTimeout(parent, dashboardProbeTimeout)
+	defer cancel()
+	res := c.run(ctx, check)
+	c.mu.Lock()
+	if c.first[key] == call {
+		c.entries[key] = res
+		delete(c.first, key)
+	}
+	call.res = res
+	c.mu.Unlock()
+	close(call.done)
 }
 
 // refresh re-runs check on a context without the request's cancellation:
@@ -127,7 +164,7 @@ func (c *providerProbeCache) put(key string, res probeResult) {
 }
 
 // forget drops every entry of one provider (after an edit, a delete or a
-// deprecation), including a refresh in flight.
+// deprecation), including a check in flight: its result is not cached.
 func (c *providerProbeCache) forget(providerID string) {
 	if c == nil {
 		return
@@ -142,6 +179,11 @@ func (c *providerProbeCache) forget(providerID string) {
 	for key := range c.refreshing {
 		if strings.HasPrefix(key, prefix) {
 			delete(c.refreshing, key)
+		}
+	}
+	for key := range c.first {
+		if strings.HasPrefix(key, prefix) {
+			delete(c.first, key)
 		}
 	}
 	c.mu.Unlock()

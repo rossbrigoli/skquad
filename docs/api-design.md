@@ -248,7 +248,11 @@ answers 2xx with a model list, and `health` names the outcome: `connected`,
 `auth_failed` (HTTP 401/403), `timeout`, `unreachable` or `provider_error`.
 Deprecated providers are reported inactive without a check. Results are cached
 per provider for 60 s (S-427): a stale result is served while one background
-check refreshes it, so a read waits only for a provider never checked. A
+check refreshes it, so a read waits only for a provider never checked, and
+concurrent reads share that first check (at most one provider call per
+provider per TTL). The `error` detail is one of a fixed set of texts (for
+`provider_error`, at most the HTTP status code), never the provider's own
+wording, since every signed-in user reads it. A
 Settings recheck of the stored provider (`POST /registry/ai-providers/test`
 with only `provider_id`) replaces the cached result, and editing, deprecating
 or deleting a provider drops it.

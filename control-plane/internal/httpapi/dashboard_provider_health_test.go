@@ -5,6 +5,7 @@ package httpapi
 // replaces the cached result, and an edit forgets it.
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -82,4 +83,25 @@ func TestDashboardProviderHealthFollowsRecheckAndEdit(t *testing.T) {
 	edited := health()
 	require.False(t, edited.Online)
 	require.Equal(t, testReasonAuthFailed, edited.Health)
+}
+
+// Every signed-in user reads the dashboard's detail, so it never carries
+// the provider's own words.
+func TestClassifyDashboardCheckErrorUsesFixedTexts(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		err    error
+		reason string
+		detail string
+	}{
+		{errProviderAuth, testReasonAuthFailed, "provider rejected the API key"},
+		{errProviderUnreachable, testReasonUnreachable, "unreachable"},
+		{providerStatusError{code: 503}, testReasonProviderErr, "provider returned HTTP 503"},
+		{errors.New("account acct_123 suspended for key sk-abc"), testReasonProviderErr, "the provider's model list could not be read"},
+	}
+	for _, tc := range cases {
+		reason, detail := classifyDashboardCheckError(tc.err)
+		require.Equal(t, tc.reason, reason)
+		require.Equal(t, tc.detail, detail)
+	}
 }

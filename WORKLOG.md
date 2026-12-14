@@ -3044,3 +3044,15 @@ D
   - Names gate is clean.
   - Local screenshots of the new dashboard order in both themes.
 - **Next:** PR; deploy web and api-server; live check.
+
+## 2026-12-14 13:10 ACST — S-429 Probe cache single-flight and fixed error texts (Sherlock's conditions)
+- **Objective:** meet Sherlock's two conditions for PR #503. First, concurrent dashboards must not each call a provider. Second, the error detail shown to members must not carry the provider's own words.
+- **Files changed:**
+  - control-plane `provider_probe_cache.go`: a key's first check is shared. Readers that arrive while it runs wait for it, and it runs on a context without the caller's cancellation. A caller whose request ends gets a failure for itself alone; it is not cached. `forget` also drops a first check in flight.
+  - control-plane `provider_models.go`: `providerStatusError` carries the HTTP status code only, not the provider's reason phrase.
+  - control-plane `dashboard.go`: `classifyDashboardCheckError` returns fixed texts only.
+  - Tests: the cancelled-caller test is reworked; new tests cover concurrent first readers sharing one check, forget during a first check, and the fixed error texts.
+  - docs: `api-design.md`.
+- **Commands:** `go build`/`go vet` clean; the httpapi suite passes; probe, dashboard and connectivity tests pass with `-race` (3 runs); gosec high reports 0 issues.
+- **Result:** the PR had a conflict with main, so no CI ran; main merged in.
+- **Next:** CI; Sherlock review, merge, deploy web and api-server; live check.

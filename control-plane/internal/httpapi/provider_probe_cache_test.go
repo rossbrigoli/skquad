@@ -105,7 +105,9 @@ func TestProviderProbeCacheServesStaleResultAndRefreshesInBackground(t *testing.
 	require.Equal(t, int32(2), fc.calls.Load())
 }
 
-func TestProviderProbeCacheDoesNotCacheCancelledCheck(t *testing.T) {
+// A caller whose request ends gets a failure for itself alone; the shared
+// first check carries on and caches the provider's real answer.
+func TestProviderProbeCacheCancelledCallerDoesNotCacheFailure(t *testing.T) {
 	t.Parallel()
 	fc := &fakeCheck{gate: make(chan struct{})}
 	c, _ := newTestProbeCache()
@@ -117,10 +119,51 @@ func TestProviderProbeCacheDoesNotCacheCancelledCheck(t *testing.T) {
 	require.False(t, res.online)
 
 	close(fc.gate)
-	fc.gate = nil
 	res = c.get(context.Background(), key, fc.check)
-	require.True(t, res.online, "a cancelled request's failure was not cached")
-	require.Equal(t, int32(2), fc.calls.Load())
+	require.True(t, res.online, "the cancelled caller's failure was not cached")
+	require.Equal(t, int32(1), fc.calls.Load(), "the later reader shared the first check")
+}
+
+// S-429: readers that arrive while a key's first check runs wait for it,
+// so a burst of dashboards calls the provider once.
+func TestProviderProbeCacheConcurrentFirstReadersShareOneCheck(t *testing.T) {
+	t.Parallel()
+	fc := &fakeCheck{gate: make(chan struct{})}
+	c, _ := newTestProbeCache()
+	key := providerProbeKey("p1", "openai", "https://api.example.test")
+
+	const readers = 20
+	results := make(chan probeResult, readers)
+	for range readers {
+		go func() { results <- c.get(context.Background(), key, fc.check) }()
+	}
+	require.Eventually(t, func() bool { return fc.calls.Load() == 1 }, time.Second, 5*time.Millisecond)
+	close(fc.gate)
+	for range readers {
+		require.True(t, (<-results).online)
+	}
+	require.Equal(t, int32(1), fc.calls.Load())
+}
+
+// A provider edited while its first check runs: the old configuration's
+// answer still reaches the waiters but is not cached.
+func TestProviderProbeCacheForgetDropsFirstCheckInFlight(t *testing.T) {
+	t.Parallel()
+	fc := &fakeCheck{gate: make(chan struct{})}
+	c, _ := newTestProbeCache()
+	key := providerProbeKey("p1", "openai", "https://api.example.test")
+
+	done := make(chan probeResult, 1)
+	go func() { done <- c.get(context.Background(), key, fc.check) }()
+	require.Eventually(t, func() bool { return fc.calls.Load() == 1 }, time.Second, 5*time.Millisecond)
+
+	c.forget("p1")
+	close(fc.gate)
+	require.True(t, (<-done).online)
+	c.mu.Lock()
+	_, cached := c.entries[key]
+	c.mu.Unlock()
+	require.False(t, cached, "the old configuration's first check was not cached")
 }
 
 // S-429: editing a provider forgets its entries, and a refresh that was
