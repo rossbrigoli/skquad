@@ -197,10 +197,34 @@ const browserEnumeratePlaceholder = "skquad-browser-in-cluster"
 // snapshotMCPTools runs the gateway enumeration for an MCP resource and
 // stamps the snapshot fields onto the (unsaved) resource. It does NOT
 // persist — callers persist via CreateResource/UpdateResource so the
-// snapshot lands atomically with the rest of the row.
+// snapshot lands atomically with the rest of the row. Registration only:
+// a later re-enumeration (rotation, drift check) goes through the drift
+// machinery so new tools are reviewed (S-388).
 func (s *Server) snapshotMCPTools(ctx context.Context, resource *domain.RegistryResource, bearerToken string) *mcpRegFailure {
+	res, fail := s.enumerateMCPUpstream(ctx, resource, bearerToken)
+	if fail != nil {
+		return fail
+	}
+	if fail := mcpAllowlistFailure(resource.PolicyCeiling, res.Tools); fail != nil {
+		return fail
+	}
+	snapshot, err := json.Marshal(res.Tools)
+	if err != nil {
+		return &mcpRegFailure{status: http.StatusInternalServerError, code: "snapshot_encode_failed", message: "could not encode the MCP tool snapshot"}
+	}
+	resource.ToolsSnapshot = snapshot
+	resource.ToolsHash = res.Hash
+	now := time.Now().UTC()
+	resource.ToolsEnumeratedAt = &now
+	return nil
+}
+
+// enumerateMCPUpstream runs one gateway enumeration for the resource's
+// current endpoint_config and maps failures to the registration error
+// taxonomy. It changes nothing on the resource.
+func (s *Server) enumerateMCPUpstream(ctx context.Context, resource *domain.RegistryResource, bearerToken string) (*MCPEnumerateResult, *mcpRegFailure) {
 	if s.mcpEnumerate == nil {
-		return &mcpRegFailure{
+		return nil, &mcpRegFailure{
 			status:  http.StatusServiceUnavailable,
 			code:    "gateway_unavailable",
 			message: "MCP registration requires the tool gateway (set SKQUAD_TOOL_GATEWAY_URL and SKQUAD_GATEWAY_INTERNAL_TOKEN)",
@@ -216,7 +240,7 @@ func (s *Server) snapshotMCPTools(ctx context.Context, resource *domain.Registry
 	// S-375: per-agent mode pins a browser resource's tools; it has no
 	// shared upstream to reach.
 	if upstream == "" && !usesPinnedBrowserTools(s.mcpEnumerate, resource) {
-		return &mcpRegFailure{status: http.StatusBadRequest, code: "bad_request", message: "mcp endpoint_config.url is required"}
+		return nil, &mcpRegFailure{status: http.StatusBadRequest, code: "bad_request", message: "mcp endpoint_config.url is required"}
 	}
 	res, err := enumerateResource(ctx, s.mcpEnumerate, resource, upstream, bearerToken, mcpAllowPrivateFor(resource.EgressClass, resource.PolicyCeiling))
 	if err != nil {
@@ -232,9 +256,15 @@ func (s *Server) snapshotMCPTools(ctx context.Context, resource *domain.Registry
 				status = http.StatusServiceUnavailable
 			}
 		}
-		return &mcpRegFailure{status: status, code: code, message: "could not enumerate MCP upstream (" + code + ")"}
+		return nil, &mcpRegFailure{status: status, code: code, message: "could not enumerate MCP upstream (" + code + ")"}
 	}
-	if v := mcpAllowlistViolations(resource.PolicyCeiling, res.Tools); len(v) > 0 {
+	return res, nil
+}
+
+// mcpAllowlistFailure rejects a ceiling whose tools_allow names a tool
+// (or a wildcard matching no tool) outside the enumerated set.
+func mcpAllowlistFailure(ceiling json.RawMessage, tools []MCPToolInfo) *mcpRegFailure {
+	if v := mcpAllowlistViolations(ceiling, tools); len(v) > 0 {
 		return &mcpRegFailure{
 			status:     http.StatusBadRequest,
 			code:       "invalid_tool_allowlist",
@@ -242,14 +272,6 @@ func (s *Server) snapshotMCPTools(ctx context.Context, resource *domain.Registry
 			violations: v,
 		}
 	}
-	snapshot, err := json.Marshal(res.Tools)
-	if err != nil {
-		return &mcpRegFailure{status: http.StatusInternalServerError, code: "snapshot_encode_failed", message: "could not encode the MCP tool snapshot"}
-	}
-	resource.ToolsSnapshot = snapshot
-	resource.ToolsHash = res.Hash
-	now := time.Now().UTC()
-	resource.ToolsEnumeratedAt = &now
 	return nil
 }
 

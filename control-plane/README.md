@@ -59,7 +59,8 @@ Dev mode is fenced:
 - `SKQUAD_DEV_AUTH_ALLOW_REMOTE=true` (default `false`; an unparseable value
   counts as `false`) lifts the loopback limit. The server then logs a louder
   WARN at startup, because any caller that can reach the API is a platform
-  admin. The chart sets it from `apiServer.devAuth.allowRemote`.
+  admin. The chart sets it from `apiServer.devAuth.allowRemote`, and refuses
+  it together with the chart's own Ingress or IngressRoute (S-394).
 - A request that presents agent credentials is never given the dev
   principal, with or without the flag. Agent credentials are the
   `X-Skquad-Agent-ID` header, or a bearer (scheme matched case-insensitively)
