@@ -24,10 +24,16 @@ import (
 //
 //	{"error":{"code":"...","message":"..."},"violations":[{field,code,message}]}
 func writeViolations(w http.ResponseWriter, code string, message string, violations egresspolicy.Violations) {
+	writeViolationsStatus(w, http.StatusBadRequest, code, message, violations)
+}
+
+// writeViolationsStatus is writeViolations with another status, for a
+// stored document that fails validation now (409, S-391).
+func writeViolationsStatus(w http.ResponseWriter, status int, code string, message string, violations egresspolicy.Violations) {
 	if violations == nil {
 		violations = egresspolicy.Violations{}
 	}
-	writeJSON(w, http.StatusBadRequest, map[string]any{
+	writeJSON(w, status, map[string]any{
 		"error":      map[string]string{"code": code, "message": message},
 		"violations": violations,
 	})
