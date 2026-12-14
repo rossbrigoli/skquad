@@ -588,8 +588,8 @@ layers above stay. What changes with the flag on:
 - **DNS from browser pods.** DNS is the only egress from a browser pod
   that does not pass through the proxy. Since S-434 it reaches only the
   CoreDNS pods (`k8s-app=kube-dns` in kube-system) on port 53, not the
-  rest of kube-system and not their metrics port (the drill checks
-  `browser->kube-dns-metrics`). DNS tunnelling stays possible: CoreDNS
+  rest of kube-system (enforced by the CI shape check) and not their
+  metrics port (the drill checks `browser->kube-dns-metrics`). DNS tunnelling stays possible: CoreDNS
   forwards names it does not serve to the upstream resolvers, so a
   compromised renderer can still encode data in lookups of a domain it
   controls. Closing that needs browser pods that resolve no external names
