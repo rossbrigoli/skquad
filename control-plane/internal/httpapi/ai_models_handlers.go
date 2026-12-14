@@ -15,6 +15,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -132,6 +133,36 @@ func (s *Server) isDuplicateAIModelName(ctx context.Context, providerID, modelNa
 	return false, nil
 }
 
+// thinkingLevelValuePattern accepts a thinking-effort token: lowercase
+// letter start, then lowercase alphanumerics/underscore/hyphen (S-438).
+var thinkingLevelValuePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+
+// normalizeThinkingLevels cleans a registration thinking_levels list:
+// trimmed, lowercased, deduplicated (order preserved), empties dropped.
+// An empty result is valid and means "model supports no thinking knob".
+// Returns (nil, message) on invalid input.
+func normalizeThinkingLevels(levels []string) ([]string, string) {
+	out := make([]string, 0, len(levels))
+	seen := make(map[string]bool, len(levels))
+	for _, raw := range levels {
+		v := strings.ToLower(strings.TrimSpace(raw))
+		if v == "" {
+			continue
+		}
+		if !thinkingLevelValuePattern.MatchString(v) {
+			return nil, "thinking_levels entries must be lowercase tokens (letters, digits, _ or -)"
+		}
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	if len(out) > 8 {
+		return nil, "thinking_levels accepts at most 8 values"
+	}
+	return out, ""
+}
+
 // validateAIModelBasics runs the shared create/update request
 // validations (pricing, long-context threshold, context window). On
 // invalid input it writes the HTTP error and returns false.
@@ -178,6 +209,7 @@ func (s *Server) createAIModel(w http.ResponseWriter, r *http.Request) {
 		ContextWindow              int             `json:"context_window"`
 		SupportsTools              bool            `json:"supports_tools"`
 		SupportsVision             bool            `json:"supports_vision"`
+		ThinkingLevels             []string        `json:"thinking_levels"`
 		Pricing                    json.RawMessage `json:"pricing"`
 		LongContextThresholdTokens *int            `json:"long_context_threshold_tokens"`
 	}
@@ -207,6 +239,11 @@ func (s *Server) createAIModel(w http.ResponseWriter, r *http.Request) {
 	if req.LongContextThresholdTokens != nil {
 		threshold = *req.LongContextThresholdTokens
 	}
+	thinkingLevels, tlMsg := normalizeThinkingLevels(req.ThinkingLevels)
+	if tlMsg != "" {
+		writeError(w, http.StatusBadRequest, "bad_request", tlMsg)
+		return
+	}
 	u := currentUser(r.Context())
 	model := &domain.AIModel{
 		ProviderID:                 providerID,
@@ -215,6 +252,7 @@ func (s *Server) createAIModel(w http.ResponseWriter, r *http.Request) {
 		ContextWindow:              req.ContextWindow,
 		SupportsTools:              req.SupportsTools,
 		SupportsVision:             req.SupportsVision,
+		ThinkingLevels:             thinkingLevels,
 		Pricing:                    req.Pricing,
 		LongContextThresholdTokens: threshold,
 		Status:                     domain.ResourceActive,
@@ -364,6 +402,7 @@ type updateAIModelRequest struct {
 	ContextWindow              *int             `json:"context_window"`
 	SupportsTools              *bool            `json:"supports_tools"`
 	SupportsVision             *bool            `json:"supports_vision"`
+	ThinkingLevels             *[]string        `json:"thinking_levels"`
 	Pricing                    *json.RawMessage `json:"pricing"`
 	LongContextThresholdTokens *int             `json:"long_context_threshold_tokens"`
 }
@@ -400,6 +439,14 @@ func (s *Server) applyAIModelScalarFields(w http.ResponseWriter, r *http.Request
 	}
 	if req.SupportsVision != nil {
 		model.SupportsVision = *req.SupportsVision
+	}
+	if req.ThinkingLevels != nil {
+		levels, tlMsg := normalizeThinkingLevels(*req.ThinkingLevels)
+		if tlMsg != "" {
+			writeError(w, http.StatusBadRequest, "bad_request", tlMsg)
+			return false
+		}
+		model.ThinkingLevels = levels
 	}
 	return true
 }

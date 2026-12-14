@@ -2782,6 +2782,81 @@ class ThinkingLevelPassthroughTest(unittest.TestCase):
             self.assertTrue(result.ok)
             self.assertNotIn("reasoning_effort", seen)
 
+    # S-438: reasoning_effort must only reach the wire when the BOUND
+    # MODEL declares the level (Albert incident: gpt-4.1-mini +
+    # reasoning_effort → LiteLLM UnsupportedParamsError).
+
+    def test_model_thinking_levels_env_parsing(self):
+        base = {"SKQUAD_AGENT_ID": "a", "SKQUAD_SQUAD_ID": "s"}
+        self.assertIsNone(rt.model_thinking_levels_from_env(dict(base)))
+        self.assertEqual(rt.model_thinking_levels_from_env({**base, "SKQUAD_MODEL_THINKING_LEVELS": ""}), ())
+        self.assertEqual(
+            rt.model_thinking_levels_from_env({**base, "SKQUAD_MODEL_THINKING_LEVELS": " Low , medium ,,high "}),
+            ("low", "medium", "high"),
+        )
+
+    def test_request_reasoning_effort_gates_on_model_capability(self):
+        import dataclasses
+
+        def cfg(level, allowed):
+            config = rt.load_bootstrap_config(
+                {
+                    "SKQUAD_AGENT_ID": "a",
+                    "SKQUAD_SQUAD_ID": "s",
+                    "SKQUAD_TASK_LOOP_ENABLED": "false",
+                    "SKQUAD_THINKING_LEVEL": level,
+                }
+            )
+            return dataclasses.replace(config, model_thinking_levels=allowed)
+
+        self.assertEqual(rt.request_reasoning_effort(cfg("high", ("low", "high"))), "high")
+        self.assertIsNone(rt.request_reasoning_effort(cfg("high", ("low", "medium"))))
+        self.assertIsNone(rt.request_reasoning_effort(cfg("high", ())))
+        # env absent (older operator): legacy unguarded behavior.
+        self.assertEqual(rt.request_reasoning_effort(cfg("high", None)), "high")
+        self.assertIsNone(rt.request_reasoning_effort(cfg("", ("low", "medium", "high"))))
+
+    def test_chat_completion_drops_reasoning_effort_unsupported_by_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            credential = Path(tmp) / "agent"
+            credential.write_text("credential", encoding="utf-8")
+            virtual = Path(tmp) / "llm-gateway"
+            virtual.write_text("virtual-key", encoding="utf-8")
+            seen = {}
+
+            def fake_completion(**kwargs):
+                seen.update(kwargs)
+                return fake_completion_response("ok")
+
+            def run(levels_env):
+                env = {
+                    "SKQUAD_AGENT_ID": "agent-1",
+                    "SKQUAD_SQUAD_ID": "squad-1",
+                    "SKQUAD_AGENT_CREDENTIAL_PATH": str(credential),
+                    "SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH": str(virtual),
+                    "SKQUAD_LLM_GATEWAY_URL": "http://llm-gateway:4000",
+                    "SKQUAD_DEFAULT_MODEL": "gpt-4.1-mini",
+                    "SKQUAD_TASK_LOOP_ENABLED": "false",
+                    "SKQUAD_THINKING_LEVEL": "high",
+                }
+                if levels_env is not None:
+                    env["SKQUAD_MODEL_THINKING_LEVELS"] = levels_env
+                config = rt.load_bootstrap_config(env)
+                seen.clear()
+                client = FakeChatClient(claimed_task=None, messages=[])
+                handler = rt.LLMMessageHandler(completion=fake_completion, client=client)
+                result = handler.handle_message(user_msg("m-1", "hi"), config)
+                self.assertTrue(result.ok)
+
+            run("")  # model declares no thinking knob → param omitted
+            self.assertNotIn("reasoning_effort", seen)
+            run("low,medium")  # 'high' not accepted by the model → omitted
+            self.assertNotIn("reasoning_effort", seen)
+            run("low,medium,high")  # accepted → sent
+            self.assertEqual(seen["reasoning_effort"], "high")
+            run(None)  # older operator without the env → legacy behavior
+            self.assertEqual(seen["reasoning_effort"], "high")
+
     def test_task_completion_carries_reasoning_effort(self):
         with tempfile.TemporaryDirectory() as tmp:
             virtual_key = Path(tmp) / "llm-gateway"

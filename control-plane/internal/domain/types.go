@@ -170,6 +170,12 @@ type Agent struct {
 	// legacy free-text column (WP5, ADR-0010 D4).
 	AIModelName         string `json:"ai_model_name,omitempty"`
 	FallbackAIModelName string `json:"fallback_ai_model_name,omitempty"`
+	// ModelThinkingLevels is derived from the bound AI Model's
+	// thinking_levels (S-438): the reasoning_effort values the model
+	// accepts. Resolved by the outbox worker alongside AIModelName and
+	// carried onto the Agent CR so the runtime never sends reasoning_effort
+	// to a model that rejects it (Albert incident 2026-12-14).
+	ModelThinkingLevels []string `json:"model_thinking_levels,omitempty"`
 	// BrowserPod is derived at CR-apply time (outbox worker): true when
 	// per-agent browser pods are on (PlatformSettingBrowserPerAgentApplied)
 	// and the agent holds an active mcp resource whose endpoint_config
@@ -887,6 +893,11 @@ type AIModel struct {
 	// reference. Provisioned into the gateway deployment model_info so the
 	// gateway can enforce it as defense-in-depth.
 	SupportsVision bool `json:"supports_vision"`
+	// ThinkingLevels (S-438) is the ordered set of reasoning_effort values
+	// this model accepts (e.g. ["low","medium","high"]); empty = the model
+	// has no thinking knob and reasoning_effort must never be sent for it.
+	// Declared at registration because providers expose no capability API.
+	ThinkingLevels []string `json:"thinking_levels,omitempty"`
 	// Pricing holds the four per-1M rates (input_per_1m, cached_input_per_1m,
 	// cache_write_per_1m, output_per_1m) per ADR-0010 D8. Cost is
 	// snapshotted at metering time and never re-derived from live pricing.

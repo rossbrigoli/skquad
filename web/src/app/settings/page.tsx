@@ -73,6 +73,7 @@ import {
   providerColors,
   type AIModelWithUsage,
 } from "../../lib/modelLandscape";
+import { THINKING_LEVEL_OPTIONS, thinkingLevelLabel } from "../../lib/thinking";
 import { useProviderHealth } from "../../lib/useProviderHealth";
 import type { PromptTemplate } from "../../lib/promptTemplates";
 
@@ -797,6 +798,37 @@ function AIModelModal({
           />
           <span>Supports vision (image input)</span>
         </label>
+        {/* S-438: thinking capability is declared here because providers
+            expose no capability API. Unchecked model = no thinking knob:
+            the runtime never sends reasoning_effort for it (LiteLLM
+            rejects the whole request otherwise — Albert incident). */}
+        <fieldset className="field field-checkbox">
+          <legend>Thinking levels (reasoning effort)</legend>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+            {THINKING_LEVEL_OPTIONS.map((level) => (
+              <label
+                key={level}
+                style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}
+              >
+                <input
+                  type="checkbox"
+                  checked={values.thinking_levels[level]}
+                  onChange={(e) =>
+                    setField("thinking_levels", {
+                      ...values.thinking_levels,
+                      [level]: e.target.checked,
+                    })
+                  }
+                />
+                <span>{thinkingLevelLabel(level)}</span>
+              </label>
+            ))}
+          </div>
+          <span className="field-hint">
+            Check only the effort values the model accepts. None checked = the model has no
+            thinking knob and reasoning_effort is never sent to it.
+          </span>
+        </fieldset>
         <div className="field-row">
           {PRICING_RATE_KEYS.map((key) => (
             <label key={key} className="field">

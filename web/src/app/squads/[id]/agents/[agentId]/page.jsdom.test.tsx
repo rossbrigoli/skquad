@@ -372,6 +372,9 @@ function model(id: string, name: string, status = "active") {
     context_window: 8192,
     supports_tools: true,
     supports_vision: false,
+    // S-438: fixture models declare a thinking knob so the thinking
+    // controls render; capability-hidden cases set thinking_levels: [].
+    thinking_levels: ["low", "medium", "high"],
     pricing: null,
     long_context_threshold_tokens: 0,
     status,
@@ -1003,6 +1006,14 @@ describe("chat thread", () => {
     const before = env.patches.length;
     await userEvent.click(within(group).getByRole("radio", { name: "Medium" }));
     expect(env.patches.length).toBe(before);
+  });
+
+  it("S-438: no thinking control when the bound model has no thinking knob", async () => {
+    env.models = [{ ...model("m1", "Model One"), thinking_levels: [] }];
+    render(<AgentProfilePage />);
+    expect(screen.queryByRole("radiogroup", { name: "Thinking level" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /Settings/ }));
+    expect(screen.queryByRole("group", { name: "Default thinking" })).toBeNull();
   });
 
   it("S-398: the composer shows the model name and context against its window", () => {

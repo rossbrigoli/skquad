@@ -417,6 +417,10 @@ func agentEnv(agent *skquadv1.Agent) []corev1.EnvVar {
 		// the agent screen composer; the runtime maps it to the LLM
 		// request's reasoning_effort parameter.
 		{Name: "SKQUAD_THINKING_LEVEL", Value: agent.Spec.ThinkingLevel},
+		// S-438: the bound model's accepted reasoning_effort values
+		// (comma-joined; empty = model has no thinking knob). The runtime
+		// gates reasoning_effort on this set — the Albert incident guard.
+		{Name: "SKQUAD_MODEL_THINKING_LEVELS", Value: agent.Spec.ModelThinkingLevels},
 		{Name: "SKQUAD_RUNTIME_PORT", Value: fmt.Sprintf("%d", runtimeHTTPPort)},
 		{Name: "SKQUAD_CREDENTIALS_DIR", Value: credentialsMount},
 		{Name: "SKQUAD_AGENT_CREDENTIAL_PATH", Value: credentialsMount + "/agent"},

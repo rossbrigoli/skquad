@@ -3508,10 +3508,10 @@ func applyThinkingLevelUpdate(agent *domain.Agent, v *string) error {
 	}
 	level := strings.TrimSpace(*v)
 	switch level {
-	case "", "low", "medium", "high":
+	case "", "minimal", "low", "medium", "high":
 		agent.ThinkingLevel = level
 	default:
-		return errors.New("thinking_level must be one of low, medium, high (or empty to unset)")
+		return errors.New("thinking_level must be one of minimal, low, medium, high (or empty to unset)")
 	}
 	return nil
 }

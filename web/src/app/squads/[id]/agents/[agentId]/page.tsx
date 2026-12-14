@@ -83,7 +83,7 @@ import { AttachmentThumbs } from "../../../../../components/AttachmentThumbs";
 import { MAX_MESSAGE_ATTACHMENTS, extractPastedImages, messageAttachments, validateImageFile, type UploadRef } from "../../../../../lib/uploads";
 import { apiUploadImage } from "../../../../../lib/api";
 import { agentStatus } from "../../../../../lib/status";
-import { THINKING_LEVELS, resolveThinkingLevel, thinkingLevelLabel, type ThinkingLevel } from "../../../../../lib/thinking";
+import { resolveThinkingLevel, thinkingLevelLabel, type ThinkingLevel } from "../../../../../lib/thinking";
 import {
   agentFlavorOf,
   flavorLabel,
@@ -745,6 +745,7 @@ function AgentChatSection(props: {
   readonly contextTokens: number | null;
   readonly contextWindow: number | null;
   readonly thinkingLevel: ThinkingLevel;
+  readonly thinkingLevels: ThinkingLevel[];
   readonly thinkingBusy: boolean;
   readonly onThinkingLevelChange: (level: ThinkingLevel) => Promise<void>;
   readonly onSent: () => void;
@@ -760,7 +761,7 @@ function AgentChatSection(props: {
 }) {
   const {
     agent, agentId, squadId, token, messages, chatNote, llmLabel, contextTokens, contextWindow,
-    thinkingLevel, thinkingBusy, onThinkingLevelChange, onSent,
+    thinkingLevel, thinkingLevels, thinkingBusy, onThinkingLevelChange, onSent,
     taskThread, taskIndex, live, stalled, onOpenTaskThread, onCloseSidePanel,
     onSlashReset, onSlashRestart, onSlashWake,
   } = props;
@@ -781,6 +782,7 @@ function AgentChatSection(props: {
         contextTokens={contextTokens}
         contextWindow={contextWindow}
         thinkingLevel={thinkingLevel}
+        thinkingLevels={thinkingLevels}
         thinkingBusy={thinkingBusy}
         onThinkingLevelChange={onThinkingLevelChange}
         sidePanel={
@@ -1030,7 +1032,8 @@ export default function AgentProfilePage() {
             llmLabel={modelInfo.label}
             contextTokens={contextTokens}
             contextWindow={modelInfo.contextWindow}
-            thinkingLevel={resolveThinkingLevel(agent?.thinking_level)}
+            thinkingLevel={resolveThinkingLevel(agent?.thinking_level, modelInfo.thinkingLevels)}
+            thinkingLevels={modelInfo.thinkingLevels}
             thinkingBusy={thinkingBusy}
             onThinkingLevelChange={saveThinkingLevel}
             onSent={() => chat.refresh()}
@@ -1060,6 +1063,7 @@ export default function AgentProfilePage() {
             token={token}
             squadId={squadId}
             boundModelLabel={modelInfo.label}
+            thinkingLevels={modelInfo.thinkingLevels}
             flavors={parseAgentFlavors(flavorOptions.data)}
             grants={resourceGrants}
             activityEntries={agentActivity}
@@ -1157,7 +1161,7 @@ type AgentConfigValues = {
 type UpdateConfig = (patch: Partial<AgentConfigValues>) => void;
 
 // agentConfigInitials derives the form values from the saved agent.
-function agentConfigInitials(agent: Agent): AgentConfigValues {
+function agentConfigInitials(agent: Agent, allowedThinking?: readonly ThinkingLevel[]): AgentConfigValues {
   return {
     role: agent.role ?? "",
     // S-183: empty = follow the platform idle scale-to-zero setting (0).
@@ -1178,7 +1182,8 @@ function agentConfigInitials(agent: Agent): AgentConfigValues {
     // image and the operator rolls the pod (the save note says so).
     flavor: agentFlavorOf(agent),
     // S-416: the default thinking level (the composer changes it too).
-    thinking: resolveThinkingLevel(agent.thinking_level),
+    // S-438: resolved against the bound model's accepted levels.
+    thinking: resolveThinkingLevel(agent.thinking_level, allowedThinking),
   };
 }
 
@@ -1357,19 +1362,24 @@ function GeneralSettings({
   );
 }
 
-// S-416: the default thinking level as a segmented control of native radios.
+// S-416: the default thinking level as a segmented control of native
+// radios. S-438: only the bound model's accepted levels are offered; an
+// empty list means the model has no thinking knob, so the field is hidden.
 function DefaultThinkingField({
   level,
+  levels,
   onChange,
 }: {
   readonly level: ThinkingLevel;
+  readonly levels: readonly ThinkingLevel[];
   readonly onChange: (level: ThinkingLevel) => void;
 }) {
+  if (levels.length === 0) return null;
   return (
     <fieldset className="field">
       <legend>Default thinking</legend>
       <div className="segmented settings-segmented">
-        {THINKING_LEVELS.map((l) => (
+        {levels.map((l) => (
           <label key={l} className={level === l ? "segmented-btn active" : "segmented-btn"}>
             <input
               type="radio"
@@ -1464,6 +1474,7 @@ function AgentConfigPane({
   token,
   squadId,
   boundModelLabel,
+  thinkingLevels,
   flavors,
   grants,
   activityEntries,
@@ -1482,6 +1493,8 @@ function AgentConfigPane({
   readonly token: string;
   readonly squadId: string;
   readonly boundModelLabel: string;
+  // S-438: the bound model's accepted thinking levels ([] = none).
+  readonly thinkingLevels: ThinkingLevel[];
   readonly flavors: AgentFlavor[];
   readonly grants: AgentPermission[];
   readonly activityEntries: AuditEntry[];
@@ -1499,7 +1512,7 @@ function AgentConfigPane({
   readonly onRequestDelete: () => void;
   readonly onSaved: () => void;
 }) {
-  const saved = agentConfigInitials(agent);
+  const saved = agentConfigInitials(agent, thinkingLevels);
   // S-390: built-in grants, shared by the Built-in tools section and the
   // effective tools view's Grant action (one state, one write path).
   // Re-read when the resource grants change: a system-web change through
@@ -1603,7 +1616,7 @@ function AgentConfigPane({
                   update(id === values.fallback ? { primary: id, fallback: "" } : { primary: id });
                 }}
                 onFallbackChange={(id) => update({ fallback: id })}
-                aside={<DefaultThinkingField level={values.thinking} onChange={(l) => update({ thinking: l })} />}
+                aside={<DefaultThinkingField level={values.thinking} levels={thinkingLevels} onChange={(l) => update({ thinking: l })} />}
               />
             </div>
           </SettingsSection>
@@ -1883,22 +1896,28 @@ function ContextLabel({ tokens, window }: { readonly tokens: number | null; read
   );
 }
 
-// S-398: thinking level as a three-way segmented control (was a select).
+// S-398: thinking level as a segmented control (was a select). S-438:
+// the options are the BOUND MODEL's accepted effort values — an empty
+// list (model has no thinking knob) hides the control entirely, so the
+// runtime can never be handed a reasoning_effort the provider rejects.
 function ThinkingControl({
   level,
+  levels,
   busy,
   onChange,
 }: {
   readonly level: ThinkingLevel;
+  readonly levels: readonly ThinkingLevel[];
   readonly busy: boolean;
   readonly onChange: (level: ThinkingLevel) => void;
 }) {
+  if (levels.length === 0) return null;
   return (
     <div className="composer-thinking" role="radiogroup" aria-label="Thinking level" title="How hard the agent thinks">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
         <path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2" />
       </svg>
-      {THINKING_LEVELS.map((l) => (
+      {levels.map((l) => (
         <label key={l} className={level === l ? "composer-thinking-option active" : "composer-thinking-option"}>
           <input
             type="radio"
@@ -1926,6 +1945,7 @@ function ChatThread({
   contextTokens = null,
   contextWindow = null,
   thinkingLevel,
+  thinkingLevels,
   thinkingBusy,
   onThinkingLevelChange,
   footer,
@@ -1951,6 +1971,7 @@ function ChatThread({
   readonly contextTokens?: number | null;
   readonly contextWindow?: number | null;
   readonly thinkingLevel: ThinkingLevel;
+  readonly thinkingLevels: ThinkingLevel[];
   readonly thinkingBusy: boolean;
   readonly onThinkingLevelChange: (level: ThinkingLevel) => Promise<void>;
   // S-185: extra content (task lists) rendered inside the chat scroll
@@ -2343,6 +2364,7 @@ function ChatThread({
           </span>
           <ThinkingControl
             level={thinkingLevel}
+            levels={thinkingLevels}
             busy={thinkingBusy}
             onChange={(level) => {
               onThinkingLevelChange(level).catch(() => setError("could not save thinking level"));

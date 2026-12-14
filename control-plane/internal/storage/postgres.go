@@ -1386,7 +1386,7 @@ func (p *PostgresStore) ListAIProviders(ctx context.Context) ([]*domain.AIProvid
 const aiModelColumns = `
 	id::text, provider_id::text, display_name, model_name, context_window, supports_tools,
 	supports_vision, pricing, long_context_threshold_tokens, status, registered_by, created_at, updated_at,
-	gateway_key_fingerprint`
+	gateway_key_fingerprint, thinking_levels`
 
 // CreateAIModel registers a model under an existing provider credential.
 // The (provider_id, model_name) pair is unique (UNIQUE violation →
@@ -1405,12 +1405,12 @@ func (p *PostgresStore) CreateAIModel(ctx context.Context, model *domain.AIModel
 	txRow := tx.QueryRow(ctx, `
 		INSERT INTO ai_models (provider_id, display_name, model_name, context_window, supports_tools,
 		                     supports_vision, pricing, long_context_threshold_tokens, status, registered_by,
-		                     gateway_key_fingerprint)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		                     gateway_key_fingerprint, thinking_levels)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		RETURNING `+aiModelColumns,
 		model.ProviderID, model.DisplayName, model.ModelName, model.ContextWindow, model.SupportsTools,
 		model.SupportsVision, defaultJSON(model.Pricing, "{}"), model.LongContextThresholdTokens, defaultResourceStatus(model.Status), model.RegisteredBy,
-		model.GatewayKeyFingerprint)
+		model.GatewayKeyFingerprint, stringArrayOrEmpty(model.ThinkingLevels))
 	created, err := scanAIModel(txRow)
 	if err != nil {
 		return nil, err
@@ -1480,12 +1480,13 @@ func (p *PostgresStore) UpdateAIModel(ctx context.Context, model *domain.AIModel
 		    long_context_threshold_tokens = $9,
 		    status = $10,
 		    gateway_key_fingerprint = $11,
+		    thinking_levels = $12,
 		    updated_at = now()
 		WHERE id = $1
 		RETURNING `+aiModelColumns,
 		model.ID, model.ProviderID, model.DisplayName, model.ModelName, model.ContextWindow, model.SupportsTools,
 		model.SupportsVision, defaultJSON(model.Pricing, "{}"), model.LongContextThresholdTokens, defaultResourceStatus(model.Status),
-		model.GatewayKeyFingerprint)
+		model.GatewayKeyFingerprint, stringArrayOrEmpty(model.ThinkingLevels))
 	updated, err := scanAIModel(txRow)
 	if err != nil {
 		return nil, err
@@ -4686,6 +4687,7 @@ func scanAIModel(row scanner) (*domain.AIModel, error) {
 		&m.CreatedAt,
 		&updatedAt,
 		&m.GatewayKeyFingerprint,
+		&m.ThinkingLevels,
 	); err != nil {
 		return nil, mapPgErr(err)
 	}
@@ -5104,6 +5106,15 @@ func mapPgErr(err error) error {
 		return ErrConflict
 	}
 	return err
+}
+
+// stringArrayOrEmpty guards NOT NULL text[] columns: pgx encodes a nil
+// []string as NULL, which the ai_models.thinking_levels column rejects.
+func stringArrayOrEmpty(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
 }
 
 func defaultJSON(value []byte, fallback string) []byte {
