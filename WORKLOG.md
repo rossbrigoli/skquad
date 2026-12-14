@@ -3464,3 +3464,16 @@ D
 - **Commands:** `go test ./...` in tool-gateway (pass); `gosec -severity high` (0); gocognit (no new function over 15).
 - **Result:** a transient failure opens no confirmation and nothing goes upstream. More than 256 refs or a looping chain is held for the owner with the reason on the card.
 - **Next:** CI, review.
+
+## 2026-12-15 03:25 ACDT — S-387 PR 1: shared MCP policy fold and confirmation gate (Claude Code)
+
+- **Objective:** first PR of the approved S-387 plan. Behaviour-neutral: move the gateway's MCP policy fold and the TG-8 confirmation-gate core into the shared module, so the control plane can later publish exactly what the gateway enforces (PR 2).
+- **Files changed:**
+  - `shared/mcppolicy` (new): `Resolve` (was `mcp.EffectivePolicy`, same code), `ToolPolicy.Allowed`, `RequiresConfirmation`, `WildcardMatch`, and `HardBlocked` (grant asks for confirmation but the gate never fires).
+  - `shared/confirmgate` (new): `Requirement(config, ceiling, tool)`, the body of the gateway's `policy.ConfirmationRequirement`.
+  - tool-gateway: `drivers/mcp/policy.go` is a thin wrapper (`Policy` is an alias, `EffectivePolicy` calls `Resolve`); `policy/confirmation.go` wraps `confirmgate`; `driver.go` uses the exported methods.
+  - control-plane: `mcpWildcardMatch` removed; `mcp_registration.go` and `mcp_drift.go` call `mcppolicy.WildcardMatch`.
+  - Docs: `docs/tool-gateway.md` §6.3, `docs/ARCHITECTURE.md`.
+- **Commands:** `go test ./...` in shared (mcppolicy 97.7%, confirmgate 100% coverage), tool-gateway and control-plane (pass); `go vet` (clean).
+- **Result:** one fold, used by both services; gateway behaviour unchanged (its existing driver and confirmation tests pass unchanged apart from the method names).
+- **Next:** PR, review; then PR 2 (CP publishes `mcp_tools`, drift-pending in `tools_deny`, runtime rendering, parity fixture).

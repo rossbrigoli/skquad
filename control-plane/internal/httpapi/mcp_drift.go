@@ -63,6 +63,8 @@ import (
 	"github.com/rossbrigoli/skquad/control-plane/internal/config"
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
 	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+
+	"github.com/rossbrigoli/skquad/shared/mcppolicy"
 )
 
 // Audit actions for the drift surface (admin review events).
@@ -151,10 +153,10 @@ func mcpCeilingToolsAllow(ceiling json.RawMessage) []string {
 
 // mcpAllowedByEntries reports whether tool name matches any allow
 // entry (exact or wildcard) using the same semantics the gateway
-// enforces at call time (mcpWildcardMatch mirrors drivers/mcp).
+// enforces at call time (shared/mcppolicy, the fold the gateway runs).
 func mcpAllowedByEntries(entries []string, name string) bool {
 	for _, e := range entries {
-		if mcpWildcardMatch(e, name) {
+		if mcppolicy.WildcardMatch(e, name) {
 			return true
 		}
 	}
@@ -180,7 +182,7 @@ func mcpExpandWildcardsForDrift(entries []string, oldNames []string, pending map
 		}
 		var matched []string
 		for _, n := range oldNames {
-			if mcpWildcardMatch(e, n) {
+			if mcppolicy.WildcardMatch(e, n) {
 				matched = append(matched, n)
 			}
 		}
@@ -193,7 +195,7 @@ func mcpExpandWildcardsForDrift(entries []string, oldNames []string, pending map
 
 func anyPendingMatch(pattern string, pending map[string]bool) bool {
 	for name := range pending {
-		if mcpWildcardMatch(pattern, name) {
+		if mcppolicy.WildcardMatch(pattern, name) {
 			return true
 		}
 	}
