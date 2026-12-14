@@ -3028,3 +3028,20 @@ D
   - Names gate is clean.
   - Local check against the live API: a reload goes "Checking session…" straight to the app in about 0.25 s, with no token form, chooser or error banner. Navigation shows cached tiles in about 0.1 s.
 - **Next:** PR; deploy web and api-server; then re-measure live.
+
+## 2026-12-14 12:15 ACDT — S-417: local drill for the tool-call audit (Claude Code)
+
+- **The drill:** new `scripts/security-drills/tool_events_drill.sh`, the local half of the ADR-0024 drills. It runs on one machine with no cluster.
+  - **What it starts:** a throwaway pgvector Postgres container, the control plane built from the checkout (dev auth, loopback, 2 s reaper tick), and the agent runtime against a scripted model stub.
+  - **Credentials:** generated per run and set through SQL, because the API never returns one. They are kept in mode-600 files and never printed.
+  - **Scenarios:** CP outage mid-task, wrong fence, forged event after the close, CP down at `exec` (fail-closed), and a timeout during `exec sleep`. Every run also checks that no command text or written content reaches the stored rows.
+- **Result:** 19/19 PASS.
+  - **Mutation check:** a CP with `SKQUAD_TOOL_EVENTS_EXEC_FAIL_CLOSED=false` fails three scenario-4 checks, because `exec` ran while the CP was down.
+- **Real finding:** the runtime does not drain its event queue on SIGTERM.
+  - A pod stopped while its sender backs off after a CP blip loses the tail, and the honest execution reads `gap / missing_close`. The first run showed this.
+  - Filed as **S-428**. The drill now waits for delivery before it stops the runtime.
+- **Docs:** operator runbook section "Security Drill: Tool-call Audit (ADR-0024)"; implementation-status pointers.
+- **Rollout on the k3s test cluster:**
+  - Step 3 is verified live: the read route answers 200 with `not_reported` on an old task.
+  - Sherlock pinned the runtime to `0.2.546`, plus the `full` flavor digest.
+  - Step 4 (a real task with `exec`, `write` and `web_fetch`) needs a model grant for the e2e user, which is pending Ross.
