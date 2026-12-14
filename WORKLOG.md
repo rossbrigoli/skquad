@@ -2886,3 +2886,10 @@ D
   - operator: `go vet` and `go test` pass.
   - eslint-plugin-sonarjs (recommended rules) is clean on the changed files.
   - `podman build` succeeds for k8s-mcp, terminal-service and browser-service, and the binaries start.
+
+## 2026-12-14 10:21 ACDT — S-422 Sonar findings introduced by S-420
+
+- Main's Sonar gate failed on new_violations after S-420 (#490, #491) landed: 4 go:S3776, 1 go:S1192 in the git push approval gate, 1 typescript:S4325 in gitResources.ts.
+- confirmgate.go: pushDisplay split into gatedCommands, patternLines and renderDisplay; gatePush split out gatedPushOptions and consumeApproval; the repeated "skquad: push to ... on ..." prefix is pushRefsLine. driver.go: ServeStream hands the post-gate path (rate limit, credentials, upstream) to forward. No behaviour change; new unit tests pin the helpers' ordering, counts and denials.
+- gitResources.ts: dropped a cast TypeScript already narrows.
+- Checks: go vet, gofmt, gocognit (none over 15), gosec high, tool-gateway go test; web tsc and gitResources vitest.
