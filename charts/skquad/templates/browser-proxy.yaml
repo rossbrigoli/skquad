@@ -28,9 +28,13 @@ lifecycle.preStop.sleep needs Kubernetes 1.30 or later; on older clusters
 it is not rendered.
 */ -}}
 {{- $p := .Values.browserService.proxy }}
-{{- $preStop := int ($p.preStopSleepSeconds | default 0) }}
-{{- if or (lt $preStop 0) (gt $preStop 10) }}
-{{- fail "browserService.proxy.preStopSleepSeconds must be between 0 and 10" }}
+{{- $rawPreStop := toString ($p.preStopSleepSeconds | default 0) }}
+{{- if not (regexMatch "^[0-9]+$" $rawPreStop) }}
+{{- fail "browserService.proxy.preStopSleepSeconds must be a whole number of seconds between 0 and 10" }}
+{{- end }}
+{{- $preStop := int $rawPreStop }}
+{{- if gt $preStop 10 }}
+{{- fail "browserService.proxy.preStopSleepSeconds must be a whole number of seconds between 0 and 10" }}
 {{- end }}
 {{- if le (int $p.terminationGracePeriodSeconds) (add $preStop 30) }}
 {{- fail (printf "browserService.proxy.terminationGracePeriodSeconds (%v) must exceed preStopSleepSeconds (%d) + 30 s (5 s unready + 25 s tunnel drain)" $p.terminationGracePeriodSeconds $preStop) }}

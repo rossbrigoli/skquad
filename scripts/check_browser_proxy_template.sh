@@ -361,6 +361,10 @@ render_fails "per-agent, no PriorityClass name fails the render" \
 assert "per-agent mode on Kubernetes 1.29: no preStop sleep" pa-old-kube "$TMP/pa-old-kube.yaml"
 render_fails "a grace period not above preStop + 30 s fails the render" \
   "must exceed preStopSleepSeconds" "${PA[@]}" --set browserService.proxy.terminationGracePeriodSeconds=33
+render_fails "a preStop sleep that is not a whole number fails the render" \
+  "must be a whole number of seconds" "${PA[@]}" --set browserService.proxy.preStopSleepSeconds=2.5
+render_fails "a preStop sleep above 10 s fails the render" \
+  "must be a whole number of seconds" "${PA[@]}" --set browserService.proxy.preStopSleepSeconds=11
 render_fails "the removed browserService.proxy.enabled=false fails the render" \
   "browserService.proxy.enabled was removed" "${BS[@]}" --set browserService.proxy.enabled=false
 if cmp -s "$TMP/pa.yaml" "$TMP/pa-true.yaml"; then say "the removed browserService.proxy.enabled=true renders the default" PASS
