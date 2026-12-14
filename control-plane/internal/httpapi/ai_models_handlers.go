@@ -464,6 +464,14 @@ func (s *Server) applyAIModelScalarFields(w http.ResponseWriter, r *http.Request
 	if req.SupportsVision != nil {
 		model.SupportsVision = *req.SupportsVision
 	}
+	return applyAIModelThinkingFields(w, req, model)
+}
+
+// applyAIModelThinkingFields validates and applies the thinking_levels /
+// default_thinking_level pair (0082). Extracted for cognitive
+// complexity (S3776); the default must be a member of the levels list,
+// so both are applied together here.
+func applyAIModelThinkingFields(w http.ResponseWriter, req updateAIModelRequest, model *domain.AIModel) bool {
 	if req.ThinkingLevels != nil {
 		levels, tlMsg := normalizeThinkingLevels(*req.ThinkingLevels)
 		if tlMsg != "" {
