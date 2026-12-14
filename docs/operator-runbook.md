@@ -974,6 +974,7 @@ checks:
 |---|---|
 | `browser-no-crashpad[...]` | No `chrome_crashpad_handler` process. Chromium runs without crashpad since S-375 step 2; a FAIL means an older image. |
 | `browser-no-orphans-killed[...]` | No `orphan_processes_killed` line in the pod's browser-service log. The reaper logs it when something left processes behind; only the count is reported. Investigate any FAIL. |
+| `browser->kube-dns-metrics[...]` | `curl` a CoreDNS pod's metrics port (9153) from the browser pod. PASS when blocked: the browser DNS rule opens no port on the CoreDNS pods but 53. It does not show that the rest of kube-system is closed (S-434); the CI shape check enforces that. INFO when the run cannot read the kube-system pods. |
 
 **Per-agent mode only:**
 

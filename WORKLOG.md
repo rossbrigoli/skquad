@@ -3271,6 +3271,16 @@ D
 - **Result:** Chart-only; stacked on S-433 (#516). The image already serves both paths (origin-form only, so they are not a way through the proxy). Kubelet probes reach the pod under the proxy ingress policy the same way the tcpSocket probes did (the node is admitted for probes).
 - **Next:** PR after #516 merges; on sync the proxy Deployment rolls one replica at a time (maxUnavailable 0).
 
+## 2026-12-14 23:20 ACDT — S-434: browser and proxy DNS egress narrowed to the CoreDNS pods (Claude Code)
+
+- **Objective:** S-376 follow-up (ADR-0027, Sherlock's review). DNS to all of kube-system on 53 was the only browser-pod egress that does not pass through the shared proxy. Narrow it to the cluster DNS pods.
+- **Live facts (Groot, read-only, via Sherlock):** the k3s CoreDNS pods carry `k8s-app=kube-dns` (2 replicas in kube-system); the `kube-dns` Service targets 53/UDP and 53/TCP, plus 9153 metrics, which must stay closed.
+- **Files changed:** `charts/skquad/templates/browser-networkpolicy.yaml` (the DNS peer of the browser via-proxy egress and of the proxy egress is now namespace kube-system AND pods `k8s-app=kube-dns`, the same peer the terminal-service policy already uses); `scripts/check_browser_proxy_template.sh` (`dns_rule` requires the pod selector; two self-tests for a DNS rule open to all of kube-system); `scripts/security-drills/bypass_suite.sh` (new `browser->kube-dns-metrics`: a CoreDNS pod's 9153 must be blocked from every browser pod; INFO when the run cannot read kube-system pods); docs: threat model §5 (DNS residual: narrowed; tunnelling through CoreDNS upstream forwarding remains), ADR-0027 (follow-up done), `tg6-browser-protocol.md` §7, `browser-per-agent.md`, `implementation-status.md`, runbook drill table.
+- **Commands:** `check_browser_proxy_template.sh`, `check_browser_per_agent_template.sh`, `check_internal_names.sh`, `check_docs_freshness.sh` pass; `bash -n bypass_suite.sh`.
+- **Result:** Chart-only plus drill. On sync both policies tighten in place; DNS keeps working because the peer matches the CoreDNS pods the kube-dns Service routes to. A cluster whose DNS pods lack `k8s-app=kube-dns` (or that uses NodeLocal DNSCache) would lose browser DNS; the terminal-service policy already assumes the same label.
+- **Review:** reviewer + verifier confirmed 2 nits, both fixed: the shape check ignored `endPort` (a port range on the DNS, proxy or public rules passed; now ports are compared exactly, with two self-tests), and the docs read the new drill check as proof of the peer narrowing (it only shows the DNS rule opens nothing but 53 on CoreDNS; the CI check enforces the peer).
+- **Next:** PR, then a live check (one agent browses, so DNS still resolves) and the drill (`browser->kube-dns-metrics` PASS).
+
 ## 2026-12-14 23:46 ACDT — S-430: a provider key rotation reaches the LLM gateway (Claude Code)
 
 - **Objective:** Rotating a provider's API key (`PATCH /registry/ai-providers/{id}`) stored the new key, but every gateway deployment built from that provider kept serving the old one until someone ran "Reconcile gateway models". A base URL or kind change never reached the gateway at all, and reconcile could not see it.

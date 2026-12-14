@@ -118,9 +118,10 @@ it also runs as a sidecar, so pinning it first is safe.
 - **Shared component.** One agent's heavy browsing can load the proxy for
   others; the HPA and the scale-down policy cover normal load. There are no
   per-agent limits yet.
-- **DNS.** DNS to kube-system is now the only way out of a browser pod
-  that does not pass through the proxy. Narrowing it to the DNS pods is a
-  follow-up.
+- **DNS.** DNS is now the only way out of a browser pod that does not
+  pass through the proxy. S-434 narrowed it to the CoreDNS pods on port 53;
+  tunnelling through CoreDNS's upstream forwarding remains (threat model
+  §5).
 - **Health.** A browser pod's own readiness no longer says anything about
   its proxy. If the proxy fleet is down, every page load fails with a
   navigation error while browsers report ready.
@@ -145,4 +146,4 @@ it also runs as a sidecar, so pinning it first is safe.
   once the hardened proxy image is pinned.~~ Done in S-435.
 - Per-agent proxy credentials: per-session attribution in shared mode and
   per-agent limits.
-- DNS egress narrowed to the cluster DNS pods.
+- ~~DNS egress narrowed to the cluster DNS pods.~~ Done in S-434.
