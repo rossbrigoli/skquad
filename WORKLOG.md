@@ -3352,6 +3352,54 @@ D
 - **Result:** Sherlock agreed with the design (S-298 port; keep the CRD in the same chart bump as the control plane; clamp in the runtime; no hard-coded default in the hint). Skew: old operator/runtime ignore the new env and field; the new web sends `chat_max_tool_steps` only when changed.
 - **Next:** PR, CI, Sherlock review/merge/deploy, live check.
 
+## 2026-12-15 02:09 ACDT — S-391: grant requests validate their scope at creation and approval (Claude Code)
+
+- **Objective:** `materializeGrant` wrote a grant request's `requested_scope` into `agent_permissions.constraints` without the no-escalation check that `PUT /agents/{id}/permissions` runs, on auto-approve and on approval. Run the same check when the request is made, and again at each approval, because the ceiling may have narrowed.
+- **Files changed:**
+  - `control-plane/internal/httpapi/server.go`: the no-escalation check (`grantConstraintViolations`, browser or plain rules) is split out of `validateGrantConstraints`, with shared `grant_escalation` code and message.
+  - `grant_requests.go`: `createGrantRequest` rejects a malformed or escalating scope before routing (400 `grant_escalation`, no auto-approve grant, no request row). `approveGrantOwner` and `approveGrantAdmin` re-check against the current resource before any state change: 409 `grant_scope_exceeds_ceiling` with the violations, and the request stays pending so it can be denied. `materializeGrant` checks once more as defence in depth. An absent or `null` scope still inherits the ceiling.
+  - `egress.go`: `writeViolationsStatus` for the 409 with violations.
+  - Tests: `grant_requests_scope_test.go` (6): creation, before auto-approve, owner approval and owner hand-off to admin after a narrowed ceiling, admin approval, and materialize directly.
+  - Docs: `tool-gateway.md` (no-escalation rule), `tg8-grant-approvals-spec.md`.
+- **Commands:** `go vet`, `go test ./... -count=1` in control-plane; negative run with the check turned into a no-op (all 6 tests fail); names and docs-freshness checks.
+- **Result:** All pass. API image only, no schema change. The web's approve buttons show the API's error message for the 409.
+- **Next:** PR, review, merge, deploy.
+
+## 2026-12-15 02:15 ACDT — S-395: sessions_history reads a squad-mate's chat through an agent route (Claude Code)
+
+- **Objective:** `sessions_history` with `agent_id` called the human route `GET /agents/{id}/chat` with the agent's credential and always got 401. Add an agent route guarded by squad membership and the `sessions_history` built-in grant, without loosening human auth.
+- **Files changed:**
+  - `control-plane/internal/httpapi/peer_chat_history.go` (new): `GET /api/v1/agents/me/peers/{agentID}/chat?limit=` returns the newest `limit` messages (default 50, max 200, oldest first) with `total`. It answers 403 `tool_disabled` when the platform flag is off and 403 `tool_not_granted` without the grant. An unknown agent and one of another squad get the same 404. Held task-thread messages are left out and sender names resolved, as on the human route. `server.go` registers the route.
+  - `agent-runtime/skquad_runtime/builtin_tools.py`: `SessionsHistoryTool` calls the new route with the limit (capped at 200) and notes older entries it did not fetch. A bare 404 (a control plane without the route) gets a clear "cannot serve another agent's chat yet" error and no fallback to the human route.
+  - Tests: `peer_chat_history_test.go` (5: same squad, limit and cap, other squad 404, not granted 403, platform off 403); runtime `test_session_tools_s282.py` (the route and limit, cap with older-entries note, unexpected shape, 404 with the server message, bare 404, 403).
+  - Docs: `api-design.md` (agent route table).
+- **Commands:** control-plane `go vet`, `go test ./... -count=1`; runtime `pytest tests` (877 pass; 2 `ShutdownDrainTest` cases need fastapi, which is not installed locally, and fail the same on main); negative runs: main's runtime file (6 tool tests fail), squad check off (the other-squad test fails); names check.
+- **Result:** All pass. API and runtime images. Skew: a new runtime on an old control plane gets the bare-404 message; an old runtime still gets 401 from the human route, as before.
+- **Next:** PR, review, merge, deploy (api before runtime).
+
+## 2026-12-15 02:25 ACDT — S-418: the chat tool-call log carries no raw arguments (Claude Code)
+
+- **Objective:** A chat reply's `payload.tool_calls` stored each tool call's arguments in full (an exec command line, a write's content) and results trimmed but unredacted. Subagent threads did the same, including the task subagent's stored snapshot. Reduce them at write time in the runtime and again in the CP, with the ADR-0024 field rules.
+- **Files changed:**
+  - Runtime:
+    - `tool_events.py`: `chat_tool_arguments` (the ADR-0024 call-event fields of the tool, `{}` without an allowlist) and `chat_tool_text` (credential patterns redacted).
+    - `runtime.py`: the chat log uses both; result text is redacted before the 500-character trim. Config lookup is tolerant.
+    - `subagents.py`: the chat subagent thread uses both; `_trim_args` and an unused import are removed.
+    - `task_subagent.py`: the task subagent's thread and snapshot use both, with the workspace from the runner config.
+  - Control plane:
+    - `chat_tool_log.go` (new): `sanitizeChatToolLog` reduces `payload.tool_calls` (arguments with `callFields`, text with the tool-event credential regexes, names with `normaliseToolName`, other entry keys dropped, other payload keys kept). `sanitizeSubagentSnapshot` does the same for the snapshot's thread and keeps its other keys.
+    - `server.go`: applied on agent message creation (direct and delegated) and on the subagent-thread snapshot.
+  - Tests:
+    - runtime: chat handler with a secret exec command, write content and result; chat subagent thread; task subagent snapshots; the echo test now expects `{}` arguments;
+    - Go `chat_tool_log_s418_test.go` (5): an old-runtime payload, allowlisted fields kept, other payloads untouched, snapshot bookkeeping kept, and end to end through `POST /agents/me/messages`.
+  - Docs: `collaboration-messaging.md`, `agent-runtime.md`.
+- **Commands:** runtime `pytest tests` (876 pass; the 2 fastapi `ShutdownDrainTest` cases fail locally as on main); control-plane `go vet`, `go test ./... -count=1`; negative runs: raw arguments back in the runtime log (secret test fails), CP wiring removed (end-to-end test fails); names check.
+- **Result:**
+  - New rows carry no raw arguments. The runtime never rebuilds model context from stored tool logs (history replay reads only `payload.message`), so nothing downstream loses input.
+  - Visible change: the chat's tool blocks show the call-event fields (for example `argv0` and `cmd_bytes`) instead of the command.
+  - Retroactive redaction of stored rows is not done here; it is Ross's call, recorded on the card.
+- **Next:** PR, review, merge, deploy (api and runtime; either order works because each side reduces on its own).
+
 ## 2026-12-15 02:12 ACDT — S-388: MCP credential/URL rotation goes through drift processing (Claude Code)
 
 - **Objective:** A `PATCH` that rotates an MCP resource's credential or upstream URL re-enumerated the upstream and replaced the tool snapshot with no drift processing, so a tool that was new upstream and matched by a ceiling wildcard was allowed and never reviewed. Route the rotation through the same drift step as the scan.
