@@ -547,8 +547,12 @@ def _run_child_tool_round(
     messages: "list[dict[str, object]]",
     thread: "list[dict[str, object]]",
     steps: "list[str]",
+    events: object = None,
 ) -> None:
-    """Execute one round of the subagent's tool calls, appending results."""
+    """Execute one round of the subagent's tool calls, appending results.
+
+    ADR-0024: ``events`` is the task execution's tool-event scope with
+    origin ``task_subagent`` (None when the execution is not recorded)."""
     from .runtime import invoke_plugin_tool, wrap_untrusted
 
     for call in calls:
@@ -558,7 +562,9 @@ def _run_child_tool_round(
             tool_content = f"tool {call.name!r} is not available to task subagents"  # type: ignore[attr-defined]
             ok = False
         else:
-            tool_result = invoke_plugin_tool(call, _runner_config(), _runner_plugins())  # type: ignore[arg-type]
+            tool_result = invoke_plugin_tool(
+                call, _runner_config(), _runner_plugins(), events=events  # type: ignore[arg-type]
+            )
             tool_content = tool_result.content
             ok = tool_result.ok
         steps.append(call.name)  # type: ignore[attr-defined]
@@ -593,6 +599,7 @@ def run_task_subagent(
     max_turns: int | None = None,
     environ: Mapping[str, str] | None = None,
     progress: Callable[[Mapping[str, object]], None] | None = None,
+    events: object = None,
 ) -> SubagentRun:
     """Run one task-subagent to a TaskResult.
 
@@ -677,7 +684,7 @@ def run_task_subagent(
                 ],
             }
         )
-        _run_child_tool_round(calls, messages, thread, steps)
+        _run_child_tool_round(calls, messages, thread, steps, events)
         # S-301: one snapshot per completed turn — the Details panel
         # polls the replaceable view instead of a message flood.
         _emit_snapshot(progress, thread, turns, steps)

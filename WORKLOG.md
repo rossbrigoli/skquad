@@ -2972,3 +2972,21 @@ D
   - control-plane go test ./... against pgvector Postgres 16 (all pass, 42 tool-event tests).
   - go vet, gofmt, gosec high.
   - gocognit: nothing in the tool-event code is over 15.
+
+## 2026-12-14 10:53 ACDT — S-417 PR 2: tool-call events, runtime side (Claude Code)
+
+- **ADR-0024 PR 2:** `agent-runtime/skquad_runtime/tool_events.py`.
+  - A per-execution recorder numbers every tool call of a claimed task through one hook in `invoke_plugin_tool`: the task loop, task sub-agent and `spawn_subagent` children. The scope is passed explicitly, never through contextvars. Chat is unchanged.
+  - `open` is sent right after the claim. Every terminal path closes once, reporting in-flight calls as `abandoned`, before block/complete.
+  - Allowlisted fields only: `exec`/`process` audit details come via `ToolResult.details["audit"]`. No command text, output, file contents or arguments are sent.
+  - One flusher per process, in order, one batch in flight, with bounded retry. The control plane's redaction is authoritative.
+- **D4a fail-closed `exec`/`process`:**
+  - The mode is pinned by the first 200 of the execution.
+  - The start is POSTed synchronously, and the tool runs only when its seq is in `stored`/`duplicates`.
+  - Recording off (kill switch, or an older CP before the first acknowledgement) never blocks.
+  - A start still in flight at close is refused.
+- **Classifier fix (CP):** `post_close_activity` is now seq-only. An honest D4a start in flight when a timed-out execution closes can be stored after the close, below its seq. A forged event filling a hole below the close is the subverted-pod case, which is not claimed. ADR-0024 updated.
+- **Review:**
+  - One adversarial round with two lenses: 8 findings, all fixed. The main ones: an orphan's `exec` ran after the close; a 404 after the acknowledgement let `exec` run; a huge URL made a false gap.
+  - Recheck fuzz: 300 concurrency trials with no unrecorded `exec` under fail_closed, and 300 honest-runtime trials with no false gaps.
+- **Tests:** agent-runtime unittest suite 858 OK, coverage 91% (gate 80%). The contract test checks the runtime vocabulary against the CP Go source. control-plane `go test ./...` passes. gosec is clean.
