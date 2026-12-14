@@ -72,6 +72,39 @@ describe("join + visibility", () => {
   });
 });
 
+// ADR-0025 D4.3 (S-420 PR 3): the caller's summary and the agent's name.
+describe("display and agent name", () => {
+  it("shows the display text instead of the args hash, and the agent's name", async () => {
+    const display =
+      'acme/api via "github-acme": update refs/heads/main 3f2a9c1..8b07d44 (matched refs/heads/main)\n+1 more ref';
+    env.confirmations = [pendingConf({ tool: "git_push#acme/api", display, agent_name: "Mary" })];
+    const { container } = render(<ConfirmationDecisionCard messageId="m1" />);
+    await screen.findByRole("button", { name: "Approve" });
+    const pre = container.querySelector("pre.confirmation-display");
+    expect(pre?.textContent).toBe(display);
+    expect(screen.getByText("Mary")).toBeInTheDocument();
+    expect(screen.queryByText(/abcdef123456…/)).toBeNull();
+    expect(screen.queryByText("ag1")).toBeNull();
+  });
+
+  it("renders display as text, never as markup", async () => {
+    env.confirmations = [pendingConf({ display: "<img src=x onerror=alert(1)> refs/heads/main" })];
+    const { container } = render(<ConfirmationDecisionCard messageId="m1" />);
+    await screen.findByRole("button", { name: "Approve" });
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("pre.confirmation-display")?.textContent).toContain("<img src=x");
+  });
+
+  it("falls back to the agent id and the hash without them", async () => {
+    env.confirmations = [pendingConf({ agent_name: "" })];
+    const { container } = render(<ConfirmationDecisionCard messageId="m1" />);
+    await screen.findByRole("button", { name: "Approve" });
+    expect(screen.getByText("ag1")).toBeInTheDocument();
+    expect(screen.getByText(/abcdef123456…/)).toBeInTheDocument();
+    expect(container.querySelector("pre.confirmation-display")).toBeNull();
+  });
+});
+
 describe("approve one-shot", () => {
   it("calls approve-once and flips to the decided badge with buttons gone", async () => {
     env.confirmations = [pendingConf()];

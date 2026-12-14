@@ -28,8 +28,8 @@ export type GitCeiling = {
   // the ceiling AND may be narrowed per grant; the tool-gateway enforces
   // it against the command section of every receive-pack.
   push_refs_allow?: string[];
-  // ADR-0025: refs whose push needs owner approval. The form does not
-  // edit it; an edit keeps the stored value and the summary shows it.
+  // ADR-0025: refs whose push needs owner approval (S-420 PR 3: edited
+  // in the form, same glob grammar as push_refs_allow).
   push_refs_confirm?: string[];
   rate_per_min?: number;
 };
@@ -86,6 +86,8 @@ export type GitResourceForm = {
   baseUrl: string;
   reposAllow: string;
   allowPush: boolean;
+  // ADR-0025: ref patterns whose push waits for the owner's approval.
+  pushRefsConfirm: string;
   ratePerMin: string;
   // S-269: optional per-resource metering (see lib/meteringFields).
   metered: boolean;
@@ -100,6 +102,7 @@ export function emptyGitForm(): GitResourceForm {
     baseUrl: "",
     reposAllow: "",
     allowPush: false,
+    pushRefsConfirm: "",
     ratePerMin: "",
     metered: false,
     pricePerCall: "",
@@ -145,6 +148,8 @@ export function validateGitForm(form: GitResourceForm, requireToken = true): str
       if ((form.secrets[f.field] ?? "").trim() === "") return `${f.label} is required`;
     }
   }
+  const confirmError = validatePushRefsConfirm(form.pushRefsConfirm);
+  if (confirmError) return confirmError;
   try {
     optionalInt(form.ratePerMin);
   } catch (err) {
@@ -178,20 +183,104 @@ function buildGitCeiling(
   const stored = existing?.policy_ceiling;
   const base =
     stored && typeof stored === "object" && !Array.isArray(stored) ? { ...(stored as Record<string, unknown>) } : {};
-  const storedRepos = base.repos_allow;
-  const reposUnchanged =
-    Array.isArray(storedRepos) &&
-    storedRepos.length > 0 &&
-    storedRepos.every((v) => typeof v === "string") &&
-    gitReposAllowText(storedRepos) === form.reposAllow;
   const ceiling: Record<string, unknown> = {
     ...base,
-    repos_allow: reposUnchanged ? [...storedRepos] : splitList(form.reposAllow),
+    repos_allow: keptOrSplit(base.repos_allow, form.reposAllow),
     allow_push: form.allowPush,
   };
+  const confirm = keptOrSplit(base.push_refs_confirm, form.pushRefsConfirm);
+  if (confirm.length === 0) delete ceiling.push_refs_confirm;
+  else ceiling.push_refs_confirm = confirm;
   if (rate === undefined) delete ceiling.rate_per_min;
   else ceiling.rate_per_min = rate;
   return ceiling;
+}
+
+// keptOrSplit returns the stored list as is when the field still holds
+// exactly its text (see buildGitCeiling), and the split field otherwise.
+function keptOrSplit(stored: unknown, text: string): string[] {
+  const unchanged =
+    Array.isArray(stored) &&
+    stored.length > 0 &&
+    stored.every((v) => typeof v === "string") &&
+    gitReposAllowText(stored) === text;
+  return unchanged ? [...(stored as string[])] : splitList(text);
+}
+
+// ADR-0025 D1: the preset for "protect the default and release
+// branches and tags". There is no default-branch token, so both common
+// default names are listed.
+export const GIT_CONFIRM_PRESET: readonly string[] = [
+  "refs/heads/main",
+  "refs/heads/master",
+  "refs/heads/release/**",
+  "refs/tags/**",
+];
+
+// withConfirmPreset adds the preset patterns the field does not hold yet,
+// keeping the ones it has (in order).
+export function withConfirmPreset(text: string): string {
+  const current = splitList(text);
+  const added = GIT_CONFIRM_PRESET.filter((p) => !current.includes(p));
+  return [...current, ...added].join(", ");
+}
+
+// Limits from the control plane's push_refs_confirm validation
+// (ADR-0025 D1); the control plane checks the full grammar on save.
+const MAX_CONFIRM_PATTERNS = 32;
+const MAX_CONFIRM_PATTERN_BYTES = 256;
+
+// validatePushRefsConfirm catches the common mistakes before the save:
+// a bare branch name, too many patterns, an over-long pattern.
+export function validatePushRefsConfirm(text: string): string | null {
+  const patterns = splitList(text);
+  if (patterns.length > MAX_CONFIRM_PATTERNS) {
+    return `At most ${MAX_CONFIRM_PATTERNS} approval patterns are allowed`;
+  }
+  for (const p of patterns) {
+    if (!p.startsWith("refs/")) {
+      return `Approval pattern "${p}" must be a full ref, for example refs/heads/${p.replace(/^\/+/, "")}`;
+    }
+    if (new TextEncoder().encode(p).length > MAX_CONFIRM_PATTERN_BYTES) {
+      return `Approval pattern "${p.slice(0, 40)}…" is longer than ${MAX_CONFIRM_PATTERN_BYTES} bytes`;
+    }
+  }
+  return null;
+}
+
+// refGlobMatch mirrors the gateway's git globMatch
+// (tool-gateway/internal/drivers/git/policy.go): a trailing "**" matches
+// one or more characters after its literal prefix; otherwise "*" matches
+// within one path segment and the segment counts must agree.
+export function refGlobMatch(pattern: string, ref: string): boolean {
+  const p = pattern.trim();
+  if (p === ref) return true;
+  if (p.endsWith("**")) {
+    const prefix = p.slice(0, -2);
+    return ref.startsWith(prefix) && ref.length > prefix.length;
+  }
+  if (!p.includes("*")) return false;
+  const psegs = p.split("/");
+  const rsegs = ref.split("/");
+  if (psegs.length !== rsegs.length) return false;
+  return psegs.every((seg, i) => starSegmentMatch(seg, rsegs[i]));
+}
+
+function starSegmentMatch(pattern: string, seg: string): boolean {
+  if (!pattern.includes("*")) return pattern === seg;
+  const star = pattern.indexOf("*");
+  const head = pattern.slice(0, star);
+  const tail = pattern.slice(star + 1);
+  return seg.startsWith(head) && seg.endsWith(tail) && seg.length >= head.length + tail.length;
+}
+
+// A task's finalize step pushes skquad/<agent>/<task> (ADR-0025 D5).
+const AGENT_BRANCH_SAMPLE = "refs/heads/skquad/agent/task";
+
+// confirmCoversAgentBranches reports whether a pattern would hold the
+// pushes agents make when they finish a task; the form warns then.
+export function confirmCoversAgentBranches(text: string): boolean {
+  return splitList(text).some((p) => refGlobMatch(p, AGENT_BRANCH_SAMPLE));
 }
 
 // gitCeilingPreview is the one-line summary of the ceiling a save would
