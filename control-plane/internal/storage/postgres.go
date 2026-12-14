@@ -1737,6 +1737,18 @@ func (p *PostgresStore) GetResourceByID(ctx context.Context, id string) (*domain
 }
 
 func (p *PostgresStore) UpdateResource(ctx context.Context, resource *domain.RegistryResource) (*domain.RegistryResource, error) {
+	return p.updateResource(ctx, resource, false)
+}
+
+// UpdateResourceCheckingGrants is UpdateResource for a change to the
+// policy ceiling or the endpoint config: under the row lock it checks
+// every grant on the resource against the new values and refuses with
+// *CeilingConflictsError when any exceeds them (S-389).
+func (p *PostgresStore) UpdateResourceCheckingGrants(ctx context.Context, resource *domain.RegistryResource) (*domain.RegistryResource, error) {
+	return p.updateResource(ctx, resource, true)
+}
+
+func (p *PostgresStore) updateResource(ctx context.Context, resource *domain.RegistryResource, checkGrants bool) (*domain.RegistryResource, error) {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return nil, mapPgErr(err)
@@ -1755,6 +1767,11 @@ func (p *PostgresStore) UpdateResource(ctx context.Context, resource *domain.Reg
 	`, domain.CanonicalResourceType(resource.Type), resource.ID).Scan(&before.Status, &before.AuthRef, &before.Manifest, &before.EndpointConfig)
 	if err != nil {
 		return nil, mapPgErr(err)
+	}
+	if checkGrants {
+		if err := checkResourceGrantsTx(ctx, tx, resource); err != nil {
+			return nil, err
+		}
 	}
 
 	txRow := tx.QueryRow(ctx, `
@@ -1944,6 +1961,9 @@ func (p *PostgresStore) GrantAgentPermission(ctx context.Context, perm *domain.A
 		return mapPgErr(err)
 	}
 	defer tx.Rollback(ctx)
+	if err := checkGrantCeilingsTx(ctx, tx, []domain.AgentPermission{*perm}); err != nil {
+		return err
+	}
 	tag, err := tx.Exec(ctx, `
 		INSERT INTO agent_permissions (agent_id, resource_type, resource_id, granted_by, constraints)
 		VALUES ($1, $2, $3, $4, $5)
@@ -2013,7 +2033,11 @@ func listAgentPermissionsQ(ctx context.Context, q pgQuerier, agentID string) ([]
 // ListPermissionsByResource returns every agent grant pointing at one
 // resource — the usage check behind delete warnings (S-103).
 func (p *PostgresStore) ListPermissionsByResource(ctx context.Context, typ domain.ResourceType, resourceID string) ([]*domain.AgentPermission, error) {
-	rows, err := p.pool.Query(ctx, `
+	return listPermissionsByResource(ctx, p.pool, typ, resourceID)
+}
+
+func listPermissionsByResource(ctx context.Context, q pgQuerier, typ domain.ResourceType, resourceID string) ([]*domain.AgentPermission, error) {
+	rows, err := q.Query(ctx, `
 		SELECT `+agentPermissionColumns+`
 		FROM agent_permissions
 		WHERE resource_type = $1 AND resource_id = $2
@@ -2065,6 +2089,11 @@ func (p *PostgresStore) SetAgentPermissionsIfMatch(ctx context.Context, agentID 
 		if !ifMatch(domain.AgentPermissionsETag(stored)) {
 			return ErrPreconditionFailed
 		}
+	}
+	// S-389: re-check every constrained grant against its resource's
+	// ceiling under FOR SHARE, so a ceiling update cannot land between.
+	if err := checkGrantCeilingsTx(ctx, tx, perms); err != nil {
+		return err
 	}
 	oldWebConstraints, oldWebPresent, err := storedSystemWebTx(ctx, tx, agentID)
 	if err != nil {

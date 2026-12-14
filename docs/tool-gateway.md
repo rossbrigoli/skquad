@@ -1280,12 +1280,36 @@ before it auto-approves or stores a request. `approve-owner` and
 have narrowed since the request was made: they answer 409
 `grant_scope_exceeds_ceiling` with the violations, change nothing, and
 leave the request pending so its authority can deny it.
-If the grant write itself fails after the request was set to `approved`
-(for example a ceiling narrowed between that check and the write, which
-the store refuses under the resource row lock), the request goes back to
-the pending state it came from and that step's approval time is cleared.
-It never reads `approved` without its grant, and can still be approved
-again or denied.
+The invariant also holds when the ceiling moves (S-389). A resource `PATCH`
+that changes `policy_ceiling` or `endpoint_config`, and `POST
+/registry/mcp/{id}/approve-tools`, check every existing grant that has
+its own constraints against the new ceiling. If any exceed it, the update
+answers 409 `ceiling_conflicts_grants` with `conflicts: [{agent_id,
+agent_name, squad_id, grant_id, violations}]` and writes nothing. Grants
+are never shrunk to fit: the admin narrows or revokes them first. Grants
+without constraints inherit the ceiling and never conflict. The MCP drift
+rewrite (wildcard deny expansion) does not run this check, because the
+names it takes out are pending and already denied at the gateway.
+
+The two checks cannot pass against each other's old state: they
+serialize on the resource row. The ceiling update checks the grants
+inside its write transaction, holding the row `FOR UPDATE`. Each grant
+write (`PUT /agents/{id}/permissions`, grant-request materialization)
+takes the row of every resource it grants with constraints `FOR SHARE`,
+in resource order, and checks the grant against the ceiling it reads
+there. Whichever commits second sees the first: a grant written while a
+narrowing is in flight is refused with the same answer as the handler's
+own check (400 `grant_escalation` for the PUT, 409
+`grant_scope_exceeds_ceiling` at approval), and a narrowing that starts
+while such a grant is being written answers 409 `ceiling_conflicts_grants`
+naming it. The handlers still check first, so most requests are answered
+before any side effect (an auth rotation, a request state change). In the
+rare race at approval the request is already `approved` when the store
+refuses the grant: no grant row is written, the approver sees the 409,
+and the request goes back to the pending state it came from with that
+step's approval time cleared. It never reads `approved` without its
+grant and can still be approved again or denied. Any other failure of
+the grant write after approval is undone the same way.
 
 ## 8. Grant model (full rationale: ADR-0015)
 

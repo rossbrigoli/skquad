@@ -390,13 +390,20 @@ func (s *Server) materializeGrant(ctx context.Context, agentID string, resource 
 	if len(constraints) == 0 {
 		constraints = json.RawMessage(`{}`)
 	}
-	return s.store.GrantAgentPermission(ctx, &domain.AgentPermission{
+	err := s.store.GrantAgentPermission(ctx, &domain.AgentPermission{
 		AgentID:      agentID,
 		ResourceType: resource.Type,
 		ResourceID:   resource.ID,
 		GrantedBy:    grantedBy,
 		Constraints:  constraints,
 	})
+	// S-389: the store re-checks under the resource row lock; a ceiling
+	// narrowed since the check above answers like it (409 at approval).
+	var ceilingErr *storage.GrantCeilingError
+	if errors.As(err, &ceilingErr) {
+		return &grantScopeError{violations: ceilingErr.Violations, atApproval: true}
+	}
+	return err
 }
 
 // revertGrantApproval undoes an approval whose grant write failed: the
