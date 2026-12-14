@@ -2833,6 +2833,35 @@ D
 - **Same session:** merged Dependabot #377 (alpine 3.25, control-plane), #477 (control-plane Go group, replaces #378) and #379 (agent-runtime litellm 1.112.3) with CI green on current main. #380 (llm-gateway litellm 1.112.3) fails the gateway smoke test; it moves to S-424.
 - **Next:** close #394 after merge; web image at the next deploy.
 
+## 2026-12-14 08:31 ACDT — S-415 PR B: the operator drops pods and pods/exec (Claude Code)
+
+- **Objective:** clear kubernetes:S6868 on the operator ClusterRole. Since S-415 PR A (#476) the operator binds the chart's workspace-exec ClusterRole and no longer stamps a Role that needs these rights.
+- **Change:** chart only. The operator ClusterRole loses pods get/list/delete and pods/exec create/get. Its own pod reads (browser pods) use the namespaced Role in the browser namespace. Docs updated: browser-per-agent.md and security-threat-model.md.
+- **Gate:** opened as a draft. It merges only after Sherlock confirms on the k3s test cluster that:
+  - the operator runs an image with #476;
+  - a squad's skquad-api-agent-workspace-exec RoleBinding refers to the ClusterRole;
+  - the legacy Role is gone;
+  - ArgoCD is Synced.
+- **Rollback:** this PR is chart-only, so reverting it restores the rights and is independent of any image.
+- **Commands:** `helm lint` passes; the rendered operator ClusterRole has no pods rules; the `scripts/check_*` scripts pass.
+## 2026-12-14 10:09 ACDT — S-417 PR 1: in-pod tool-call events, control plane and chart (Claude Code)
+
+- **ADR-0024 PR 1:** migration `0078_task_tool_events.sql` (the table, plus three columns and a partial index on `task_executions`).
+- **Routes:**
+  - Agent ingest `POST /api/v1/agents/me/tasks/{taskID}/tool-events`: execution, agent, task and fence checks under `FOR KEY SHARE`. Per-event validation and normalisation, so no batch can 503 on a bad event. Inserts are seq-ordered, so overlapping batches cannot deadlock. Returns stored, duplicates and `exec_mode`.
+  - Owner/admin read `GET /api/v1/squads/{squadID}/tasks/{taskID}/tool-events`.
+- **Gap check:** a reaper step that runs every tick, even when the reap fails. It uses one `FOR UPDATE SKIP LOCKED` transaction per ended execution after 2 minutes, classifies it as complete, gap or not_reported, and writes one `task.tool_events_gap` audit row per gap.
+- **Chart:** `apiServer.toolEvents.enabled` and `execFailClosed` (both default `true`). The render fails on non-booleans and `false` stays `false`. New `scripts/check_tool_events_template.sh`, wired into CI. An old CP image ignores the env.
+- **Redaction:** the CP is authoritative.
+  - Known credential shapes are checked across separators, invisible and look-alike characters and `%XX`.
+  - 32+ digit-and-letter runs are caught within a segment or across fragment-like `/` chains.
+  - Measured on about 73k real paths: none lose a directory.
+- **Review:** three adversarial rounds plus a rule round, about 30 findings, all fixed or decided. Decided: exec is refused past the 20,000-seq cap; `exit_code` keeps its sign.
+- **Commands:**
+  - control-plane `go vet` and `go test ./...` pass, also against a throwaway pgvector:pg16 (store parity, locking, migration on existing rows).
+  - `helm lint` and all 7 chart check scripts pass.
+  - The internal-names gate and docs freshness pass.
+- **Nothing sends events yet:** the runtime (PR 2) is next. Until then every execution reads `not_reported`.
 ## 2026-12-14 08:29 ACDT — S-422 Sonar: findings left after S-416, and the security hotspots (Claude Code)
 
 - **Objective:** clear the 24 open issues on the main analysis (667d00b) and review the 9 unreviewed security hotspots.
@@ -2868,3 +2897,36 @@ D
   - operator: `go vet` and `go test` pass.
   - eslint-plugin-sonarjs (recommended rules) is clean on the changed files.
   - `podman build` succeeds for k8s-mcp, terminal-service and browser-service, and the binaries start.
+
+## 2026-12-14 10:22 ACDT — S-423 (follow-up): web dev deps from #488; hold all of eslint-config-next 16.5.x (Claude Code)
+
+- **Objective:** Dependabot #488 failed the Web job the same way #394 did: it moved eslint-config-next to 16.5.0, which also caps its typescript peer at `<6.1.0`. The #482 ignore only covered 16.5.1.
+- **Files changed:** `web/package.json`, `web/package-lock.json` (@testing-library/user-event 14.6.15, @types/node 26.6.12, jsdom ^31.1.0 locked 31.3.0); `.github/dependabot.yml` (ignore eslint-config-next 16.5.x).
+- **Commands:** lockfile with npm 11; `npm ci`; `npx tsc --noEmit`; `npx vitest run` (146 files, 2067 tests); `npm run build`.
+- **Result:** all pass.
+- **Same session:** merged Dependabot #489 (agent-runtime litellm 1.113.1); #485, #486, #487 brought up to date with main for a fresh CI run.
+- **Next:** close #488 after merge.
+## 2026-12-14 10:21 ACDT — S-422 Sonar findings introduced by S-420
+
+- Main's Sonar gate failed on new_violations after S-420 (#490, #491) landed: 4 go:S3776, 1 go:S1192 in the git push approval gate, 1 typescript:S4325 in gitResources.ts.
+- confirmgate.go: pushDisplay split into gatedCommands, patternLines and renderDisplay; gatePush split out gatedPushOptions and consumeApproval; the repeated "skquad: push to ... on ..." prefix is pushRefsLine. driver.go: ServeStream hands the post-gate path (rate limit, credentials, upstream) to forward. No behaviour change; new unit tests pin the helpers' ordering, counts and denials.
+- gitResources.ts: dropped a cast TypeScript already narrows.
+- Checks: go vet, gofmt, gocognit (none over 15), gosec high, tool-gateway go test; web tsc and gitResources vitest.
+
+## 2026-12-14 10:53 ACDT — S-417 PR 2: tool-call events, runtime side (Claude Code)
+
+- **ADR-0024 PR 2:** `agent-runtime/skquad_runtime/tool_events.py`.
+  - A per-execution recorder numbers every tool call of a claimed task through one hook in `invoke_plugin_tool`: the task loop, task sub-agent and `spawn_subagent` children. The scope is passed explicitly, never through contextvars. Chat is unchanged.
+  - `open` is sent right after the claim. Every terminal path closes once, reporting in-flight calls as `abandoned`, before block/complete.
+  - Allowlisted fields only: `exec`/`process` audit details come via `ToolResult.details["audit"]`. No command text, output, file contents or arguments are sent.
+  - One flusher per process, in order, one batch in flight, with bounded retry. The control plane's redaction is authoritative.
+- **D4a fail-closed `exec`/`process`:**
+  - The mode is pinned by the first 200 of the execution.
+  - The start is POSTed synchronously, and the tool runs only when its seq is in `stored`/`duplicates`.
+  - Recording off (kill switch, or an older CP before the first acknowledgement) never blocks.
+  - A start still in flight at close is refused.
+- **Classifier fix (CP):** `post_close_activity` is now seq-only. An honest D4a start in flight when a timed-out execution closes can be stored after the close, below its seq. A forged event filling a hole below the close is the subverted-pod case, which is not claimed. ADR-0024 updated.
+- **Review:**
+  - One adversarial round with two lenses: 8 findings, all fixed. The main ones: an orphan's `exec` ran after the close; a 404 after the acknowledgement let `exec` run; a huge URL made a false gap.
+  - Recheck fuzz: 300 concurrency trials with no unrecorded `exec` under fail_closed, and 300 honest-runtime trials with no false gaps.
+- **Tests:** agent-runtime unittest suite 858 OK, coverage 91% (gate 80%). The contract test checks the runtime vocabulary against the CP Go source. control-plane `go test ./...` passes. gosec is clean.

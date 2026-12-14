@@ -76,10 +76,10 @@ updates:
     schedule:
       interval: weekly
     ignore:
-      # 16.5.1 caps its typescript peer at <6.1.0 and web is on TypeScript 7,
-      # so npm ci fails (S-423). Later releases still come through.
+      # 16.5.x caps its typescript peer at <6.1.0 and web is on TypeScript 7,
+      # so npm ci fails (S-423). 16.6 and later still come through.
       - dependency-name: eslint-config-next
-        versions: ["16.5.1"]
+        versions: ["16.5.x"]
     groups:
       npm:
         patterns:

@@ -74,6 +74,7 @@ type Store interface {
 	UploadStore
 	BudgetStore
 	DriftStore
+	ToolEventStore
 }
 
 // DriftStore persists artifact drift-check reports (TG-11 §6.7,

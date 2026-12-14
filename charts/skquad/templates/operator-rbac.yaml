@@ -102,30 +102,13 @@ rules:
   # operator never reads volume contents; it only manages claim
   # lifecycle in squad namespaces.
   #
-  # WS-NS: operator images before S-415 stamp skquad-api-agent-workspace-exec
-  # Roles granting the api-server pods get/list/delete + pods/exec
-  # create. Kubernetes' escalation guard requires the operator itself to
-  # hold what it stamps — hence these pod rights on the operator. From
-  # S-415 the operator binds the chart's ClusterRole of the same name
-  # instead (bind rule below). These rights stay until that operator image
-  # is live (chart/image skew), then a chart-only change removes them.
-  - apiGroups:
-      - ""
-    resources:
-      - pods
-    verbs:
-      - get
-      - list
-      - delete
-  - apiGroups:
-      - ""
-    resources:
-      - pods/exec
-    verbs:
-      - create
-      # websocket upgrade (the CP exec client GETs the subresource;
-      # the API server authorizes that as verb get on pods/exec).
-      - get
+  # S-415: no pods or pods/exec here. The api-server's workspace-exec
+  # rights come from the chart's skquad-api-agent-workspace-exec
+  # ClusterRole, which the operator only binds (bind rule below). Older
+  # operator images stamped a per-namespace Role instead and needed these
+  # rights themselves (Kubernetes' escalation guard). The operator's own
+  # pod reads (browser pods) use the namespaced Role in the browser
+  # namespace.
   - apiGroups:
       - ""
     resources:
