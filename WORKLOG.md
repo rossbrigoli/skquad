@@ -3602,3 +3602,11 @@ D
 - **Commands:** `npx tsc --noEmit`; `npx vitest run` (151 files, 2137+4 tests); names gate. Local UI against the k3s API with a stubbed memory list, light and dark: 0 page errors.
 - **Result:** UI only. Not in this card: deleting a memory and approving or rejecting entries pending review need new API endpoints (the store has neither); to be proposed to Sherlock as a follow-up.
 - **Next:** PR, CI, Sherlock review/merge/deploy, live check.
+
+## 2026-12-15 04:09 ACDT — S-387: PR 2, published MCP tool list and drift-pending deny (Claude Code)
+
+- Objective: the CP computes, with the gateway's own fold, which MCP tools a grant can call, publishes it to the runtime as `mcp_tools`, and denies drift-pending tools at the gateway (design approved by Sherlock; decisions 2 and 4 option ii).
+- Files changed: `shared/mcppolicy/published.go` (`Publish`, `Callable`), new `shared/mcppolicy/paritytest` (embedded table, 29 cases) and `shared/mcppolicy/parity_test.go`; `tool-gateway/internal/drivers/mcp/parity_test.go` (real driver behind the TG-8 gate, upstream hits); `control-plane/internal/httpapi/mcp_published.go` (`effectiveMCPCeiling`, `publishedMCPTools`), `egress.go` (gateway ceiling), `server.go` (`mcp_tools` field), `mcp_published_test.go`; `docs/tool-gateway.md` §6.3, `docs/api-design.md`, `docs/implementation-status.md`.
+- Commands: `go test ./...` in shared, tool-gateway and control-plane (CP with Postgres): all ok; parity runs 28 cases in shared and the gateway, 29 in the CP (with the browser case); negative fixture edits fail; gocognit (no new hits), gosec high 0.
+- Result: PR open. CP image activates the pending deny with any gateway (it only uses tools_deny); old runtimes ignore `mcp_tools`. The gateway is unchanged apart from a test.
+- Next: PR 3 runtime (render `mcp_tools`, drop browser ids from mcp_list/mcp_call, tools view excludes browser), PR 4 note removal after the runtime rollout.
