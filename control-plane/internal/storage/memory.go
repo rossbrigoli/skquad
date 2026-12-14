@@ -1415,13 +1415,7 @@ func (m *MemoryStore) SetAgentPermissions(ctx context.Context, agentID string, p
 func (m *MemoryStore) SetAgentPermissionsIfMatch(ctx context.Context, agentID string, perms []domain.AgentPermission, ifMatch func(etag string) bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.agents[agentID]; !ok {
-		return ErrNotFound
-	}
-	if ifMatch != nil && !ifMatch(domain.AgentPermissionsETag(m.agentPermissionsLocked(agentID))) {
-		return ErrPreconditionFailed
-	}
-	if err := m.checkGrantCeilingsLocked(ctx, perms); err != nil {
+	if err := m.checkPermissionsWriteLocked(ctx, agentID, perms, ifMatch); err != nil {
 		return err
 	}
 	// S-390: the stored system-web row before the rewrite.
@@ -1466,6 +1460,19 @@ func (m *MemoryStore) SetAgentPermissionsIfMatch(ctx context.Context, agentID st
 	m.enqueueAgentOutboxLocked(domain.KubernetesOpUpsertAgent, m.agents[agentID])
 	m.drainPendingAuditsLocked(ctx, agentID)
 	return nil
+}
+
+// checkPermissionsWriteLocked runs the checks a grant-set replace needs
+// before it writes: the agent exists, the S-385 version matches, and each
+// constrained grant fits its resource's ceiling (S-389).
+func (m *MemoryStore) checkPermissionsWriteLocked(ctx context.Context, agentID string, perms []domain.AgentPermission, ifMatch func(etag string) bool) error {
+	if _, ok := m.agents[agentID]; !ok {
+		return ErrNotFound
+	}
+	if ifMatch != nil && !ifMatch(domain.AgentPermissionsETag(m.agentPermissionsLocked(agentID))) {
+		return ErrPreconditionFailed
+	}
+	return m.checkGrantCeilingsLocked(ctx, perms)
 }
 
 func (m *MemoryStore) AgentHasPermission(_ context.Context, agentID string, typ domain.ResourceType, resourceID string) (bool, error) {
