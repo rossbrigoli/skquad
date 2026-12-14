@@ -94,6 +94,7 @@ vi.mock("../../lib/api", async (importOriginal) => {
 
 import InboxPage from "./page";
 import type { InboxMessage } from "../../lib/api";
+import { chooseOption, optionLabels, selectedValue } from "../../test/select";
 
 const now = () => new Date().toISOString();
 
@@ -171,7 +172,7 @@ describe("list rendering", () => {
     render(<InboxPage />);
     await screen.findByRole("heading", { name: "Inbox — 1 new" });
     expect(env.getCalls).toContain("/inbox?limit=25");
-    await userEvent.selectOptions(screen.getByLabelText("Show"), "Unread only");
+    await chooseOption(screen.getByLabelText("Show"), "Unread only");
     await vi.waitFor(() => expect(env.getCalls).toContain("/inbox?unread=true&limit=25"));
   });
 });
@@ -349,7 +350,7 @@ describe("bulk actions", () => {
     render(<InboxPage />);
     await userEvent.click(await screen.findByRole("checkbox", { name: "Select message: Subject m1" }));
     expect(screen.getByText("1 selected")).toBeInTheDocument();
-    await userEvent.selectOptions(screen.getByLabelText("Show"), "Unread only");
+    await chooseOption(screen.getByLabelText("Show"), "Unread only");
     expect(screen.getByRole("button", { name: "Mark 0 selected as read" })).toBeDisabled();
   });
 });
@@ -375,10 +376,11 @@ describe("admin user filter", () => {
     expect(env.getCalls).toContain("/users");
     const userSelect = screen.getByLabelText("User");
     // The admin's own id is filtered out of the options.
-    expect(within(userSelect).getByRole("option", { name: "My inbox" })).toBeInTheDocument();
-    expect(within(userSelect).getByRole("option", { name: "Other Human" })).toBeInTheDocument();
-    expect(within(userSelect).queryByRole("option", { name: "Me" })).not.toBeInTheDocument();
-    await userEvent.selectOptions(userSelect, "u2");
+    const userChoices = await optionLabels(userSelect);
+    expect(userChoices).toContain("My inbox");
+    expect(userChoices).toContain("Other Human");
+    expect(userChoices).not.toContain("Me");
+    await chooseOption(userSelect, "u2");
     await vi.waitFor(() => expect(env.getCalls).toContain("/inbox?user_id=u2&limit=25"));
     // Switching users also exits any open reading view back to the list.
     expect(screen.getByRole("checkbox", { name: "Select all visible messages" })).toBeInTheDocument();
@@ -395,8 +397,7 @@ describe("paging (S-239)", () => {
     render(<InboxPage />);
     await screen.findByText("Subject m1");
     expect(env.getCalls.filter((c) => c.startsWith("/inbox"))).toEqual(["/inbox?limit=25"]);
-    const sizeSelect = screen.getByLabelText("Items per page") as HTMLSelectElement;
-    expect(sizeSelect.value).toBe("25");
+    expect(selectedValue(screen.getByLabelText("Items per page"))).toBe("25");
   });
 
   it("shows the count summary for the current window", async () => {
@@ -411,7 +412,7 @@ describe("paging (S-239)", () => {
     await screen.findByText("Subject m0");
     await userEvent.click(screen.getByRole("button", { name: "Next page" }));
     await vi.waitFor(() => expect(env.getCalls).toContain("/inbox?limit=25&offset=25"));
-    await userEvent.selectOptions(screen.getByLabelText("Items per page"), "10");
+    await chooseOption(screen.getByLabelText("Items per page"), "10");
     await vi.waitFor(() => expect(env.getCalls).toContain("/inbox?limit=10"));
     // Reset to page 1: the newest inbox call carries no offset.
     const lastInbox = env.getCalls.filter((c) => c.startsWith("/inbox")).at(-1);
@@ -450,7 +451,7 @@ describe("paging (S-239)", () => {
     await screen.findByText("Subject m0");
     await userEvent.click(screen.getByRole("button", { name: "Next page" }));
     await vi.waitFor(() => expect(env.getCalls).toContain("/inbox?limit=25&offset=25"));
-    await userEvent.selectOptions(screen.getByLabelText("Show"), "Unread only");
+    await chooseOption(screen.getByLabelText("Show"), "Unread only");
     await vi.waitFor(() =>
       expect(env.getCalls.filter((c) => c.startsWith("/inbox")).at(-1)).toBe(
         "/inbox?unread=true&limit=25",

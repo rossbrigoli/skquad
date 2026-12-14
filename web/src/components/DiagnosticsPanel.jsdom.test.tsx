@@ -40,6 +40,7 @@ vi.mock("../lib/useApi", () => ({
 }));
 
 import { DiagnosticsPanel } from "./DiagnosticsPanel";
+import { chooseOption, optionLabels } from "../test/select";
 
 const hoursAgo = (h: number) => new Date(Date.now() - h * 3600000).toISOString();
 
@@ -126,13 +127,12 @@ describe("DiagnosticsPanel", () => {
   it("sends the squad, agent, type and time filters to the server by name", async () => {
     env.letters = [dl("m1")];
     render(<DiagnosticsPanel />);
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Squad" }), "Beta");
+    await chooseOption(screen.getByRole("combobox", { name: "Squad" }), "Beta");
     expect(lastPath()).toContain("squad=sq2");
-    const agents = within(screen.getByRole("combobox", { name: "Agent" })).getAllByRole("option");
-    expect(agents.map((o) => o.textContent)).toEqual(["All agents", "Bob"]);
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Agent" }), "Bob");
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Message type" }), "delegate");
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Time" }), "Last 7 days");
+    expect(await optionLabels(screen.getByRole("combobox", { name: "Agent" }))).toEqual(["All agents", "Bob"]);
+    await chooseOption(screen.getByRole("combobox", { name: "Agent" }), "Bob");
+    await chooseOption(screen.getByRole("combobox", { name: "Message type" }), "delegate");
+    await chooseOption(screen.getByRole("combobox", { name: "Time" }), "Last 7 days");
     const path = lastPath();
     expect(path).toContain("agent=ag3");
     expect(path).toContain("type=delegate");

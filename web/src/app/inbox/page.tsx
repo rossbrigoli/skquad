@@ -66,6 +66,7 @@ import {
   isUnread,
   unreadCount,
 } from "../../lib/notifications";
+import { Select } from "../../components/Select";
 
 type UserFilter = { mode: "own" } | { mode: "user"; userId: string };
 
@@ -180,37 +181,26 @@ function InboxControls(props: InboxControlsProps) {
       {/* S-207 req 1: restyled to the platform field standard. */}
       <label className="inbox-filter">
         <span>Show</span>
-        <select
-          className="form-control"
+        <Select
           value={unreadOnly ? "unread" : "all"}
-          onChange={(e) => onChangeUnread(e.target.value === "unread")}
-        >
-          <option value="all">All messages</option>
-          <option value="unread">Unread only</option>
-        </select>
+          onChange={(v) => onChangeUnread(v === "unread")}
+          options={[
+            { value: "all", label: "All messages" },
+            { value: "unread", label: "Unread only" },
+          ]}
+        />
       </label>
       {isAdmin ? (
         <label className="inbox-filter">
           <span>User</span>
-          <select
-            className="form-control"
+          <Select
             value={filter.mode === "user" ? filter.userId : "own"}
-            onChange={(e) => {
-              const v = e.target.value;
-              onChangeUserFilter(
-                v === "own" ? { mode: "own" } : { mode: "user", userId: v },
-              );
-            }}
-          >
-            <option value="own">My inbox</option>
-            {users
-              .filter((u) => u.id !== currentUserId)
-              .map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name || u.email}
-                </option>
-              ))}
-          </select>
+            onChange={(v) => onChangeUserFilter(v === "own" ? { mode: "own" } : { mode: "user", userId: v })}
+            options={[
+              { value: "own", label: "My inbox" },
+              ...users.filter((u) => u.id !== currentUserId).map((u) => ({ value: u.id, label: u.name || u.email })),
+            ]}
+          />
         </label>
       ) : null}
     </div>

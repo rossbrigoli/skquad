@@ -44,6 +44,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { EmptyState } from "./EmptyState";
 import { IconSearch } from "./icons";
 import { MetricTile } from "./MetricTile";
+import { Select } from "./Select";
 
 type DeadLettersResponse = { dead_letters?: InboxMessageRow[] };
 
@@ -187,46 +188,35 @@ function FilterBar({
       </label>
       <label>
         <span className="sr-only">Squad</span>
-        <select value={filters.squad} onChange={(e) => onChange({ squad: e.target.value, agent: "" })}>
-          <option value="">All squads</option>
-          {squads.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
-          ))}
-        </select>
+        <Select
+          value={filters.squad}
+          onChange={(v) => onChange({ squad: v, agent: "" })}
+          options={[{ value: "", label: "All squads" }, ...squads.map((s) => ({ value: s.id, label: s.name }))]}
+        />
       </label>
       <label>
         <span className="sr-only">Agent</span>
-        <select value={filters.agent} onChange={(e) => onChange({ agent: e.target.value })}>
-          <option value="">All agents</option>
-          {agents.map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.name}
-            </option>
-          ))}
-        </select>
+        <Select
+          value={filters.agent}
+          onChange={(v) => onChange({ agent: v })}
+          options={[{ value: "", label: "All agents" }, ...agents.map((a) => ({ value: a.id, label: a.name }))]}
+        />
       </label>
       <label>
         <span className="sr-only">Message type</span>
-        <select value={filters.type} onChange={(e) => onChange({ type: e.target.value })}>
-          <option value="">All types</option>
-          {MESSAGE_TYPES.map((t) => (
-            <option key={t} value={t}>
-              {t}
-            </option>
-          ))}
-        </select>
+        <Select
+          value={filters.type}
+          onChange={(v) => onChange({ type: v })}
+          options={[{ value: "", label: "All types" }, ...MESSAGE_TYPES.map((t) => ({ value: t, label: t }))]}
+        />
       </label>
       <label>
         <span className="sr-only">Time</span>
-        <select value={filters.window} onChange={(e) => onChange({ window: e.target.value as DiagnosticsWindow })}>
-          {DIAGNOSTICS_WINDOWS.map((w) => (
-            <option key={w.id} value={w.id}>
-              {w.label}
-            </option>
-          ))}
-        </select>
+        <Select
+          value={filters.window}
+          onChange={(v) => onChange({ window: v as DiagnosticsWindow })}
+          options={DIAGNOSTICS_WINDOWS.map((w) => ({ value: w.id, label: w.label }))}
+        />
       </label>
       {dirty ? (
         <button type="button" className="btn btn-sm" onClick={() => onChange(NO_FILTERS)}>

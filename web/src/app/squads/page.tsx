@@ -27,6 +27,7 @@ import { agentInitials, costCaption, monthToDateCost, seriesById, squadSummary }
 import { formatMoneyCents } from "../../lib/format";
 import { buildSquadDirectory, ownerNameFor, type SquadStatusFilter } from "../../lib/squadDirectory";
 import type { DashboardUsagePayload } from "../../lib/usage";
+import { Select } from "../../components/Select";
 
 const STATUSES: { id: SquadStatusFilter; label: string }[] = [
   { id: "all", label: "All" },
@@ -104,14 +105,11 @@ export default function SquadsPage() {
             </fieldset>
             <label>
               <span className="sr-only">Owner</span>
-              <select value={ownerId} onChange={(e) => setOwnerId(e.target.value)}>
-                <option value="">All owners</option>
-                {directory.owners.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.name}
-                  </option>
-                ))}
-              </select>
+              <Select
+                value={ownerId}
+                onChange={setOwnerId}
+                options={[{ value: "", label: "All owners" }, ...directory.owners.map((o) => ({ value: o.id, label: o.name }))]}
+              />
             </label>
             {filtered ? (
               <button type="button" className="btn btn-sm" onClick={clearFilter}>

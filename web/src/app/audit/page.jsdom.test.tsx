@@ -50,6 +50,7 @@ vi.mock("../../lib/useApi", () => ({
 }));
 
 import AuditPage from "./page";
+import { chooseOption } from "../../test/select";
 
 const MATCH = {
   id: "1",
@@ -159,11 +160,11 @@ describe("audit log (admin)", () => {
   it("sends filters to the server and shows removable chips", async () => {
     const user = userEvent.setup();
     render(<AuditPage />);
-    await user.selectOptions(screen.getByLabelText("Squad filter"), "s1");
+    await chooseOption(screen.getByLabelText("Squad filter"), "s1");
     expect(lastParams().get("squad_id")).toBe("s1");
-    await user.selectOptions(screen.getByLabelText("Agent filter"), "ag1");
+    await chooseOption(screen.getByLabelText("Agent filter"), "ag1");
     expect(lastParams().get("agent_id")).toBe("ag1");
-    await user.selectOptions(screen.getByLabelText("Resource filter"), "res-1");
+    await chooseOption(screen.getByLabelText("Resource filter"), "res-1");
     expect(lastParams().get("resource_id")).toBe("res-1");
     const denied = screen.getByRole("radio", { name: "Denied" });
     await user.click(denied);
@@ -171,7 +172,7 @@ describe("audit log (admin)", () => {
     expect(lastParams().get("decision")).toBe("deny");
     await user.type(screen.getByRole("searchbox", { name: "Search events" }), "merge");
     expect(lastParams().get("q")).toBe("merge");
-    await user.selectOptions(screen.getByLabelText("Time range filter"), "all");
+    await chooseOption(screen.getByLabelText("Time range filter"), "all");
     expect(lastParams().has("since")).toBe(false);
 
     for (const chip of ["Squad: Alpha Squad", "Agent: release-manager", "Resource: ticketboard", "Decision: Denied", "Search: merge", "All time"]) {
@@ -275,7 +276,7 @@ describe("owner (non-admin) scoping", () => {
     const user = userEvent.setup();
     env.role = "member";
     render(<AuditPage />);
-    await user.selectOptions(screen.getByLabelText("Squad filter"), "s1");
+    await chooseOption(screen.getByLabelText("Squad filter"), "s1");
     expect(auditPaths().at(-1)?.startsWith("/squads/s1/audit?paged=1")).toBe(true);
     expect(screen.queryByText("Squad: Alpha Squad")).toBeNull();
     await user.click(screen.getByRole("radio", { name: "Pending" }));

@@ -3237,6 +3237,19 @@ D
 - **Drill (admin run of `bypass_suite.sh`):** 64 PASS, 0 FAIL. `browser->internet-direct` PASS (exit 7, blocked), `browser->proxy-allows-internet` PASS (200), `browser->proxy-denies-private` PASS (403 destination blocked), `nonpeer->browser-proxy` PASS. INFO only for checks that are by design or need a live session or the UI.
 - **Next:** S-376 to in-review (done); S-433 cleanup, S-434 DNS narrowing, S-435 probes.
 
+## 2026-12-14 22:35 ACDT — S-436 themed dropdowns replace native selects (Claude Code)
+
+- **Objective:** Ross: the native browser dropdown lists clash with the light theme. Make every dropdown look and behave like the Dashboard date range picker.
+- **Files changed:**
+  - New `web/src/components/Select.tsx`: a button (role combobox) that shows the choice and opens a themed list (listbox/option), styled like the range picker. Keyboard: arrows, Home/End, PageUp/PageDown, Enter/Space, Escape (stops there, so a modal stays open), Tab, type-ahead. Supports a placeholder, disabled options and groups (the old `<optgroup>`). The list is portalled into the nearest `<dialog>` (or body) so it stays out of the field's `<label>` (accessible name, label click-through) and stays live inside a modal; it is a `popover="manual"` element placed with `position: fixed`, so it is never clipped and flips above the button near the bottom of the screen.
+  - All 35 native `<select>`s in 20 files now use it (agents, squads, audit chips via a `bare` variant, inbox, notifications, pager, settings, agent settings and grant dialog, board, task page, diagnostics, grants, resource panels, prompt templates, platform settings, agent form).
+  - `globals.css`: `.select*` styles; toolbar width rules moved from `select` to `.select`; the audit chip focus ring now shows for keyboard focus only; `color-scheme` follows the chosen theme, so what the browser still draws (date pickers, the two datalist suggestion lists, scrollbars) matches the page.
+  - Tests: new `Select.jsdom.test.tsx` (11 cases); `web/src/test/select.ts` helpers (`chooseOption`, `pickOption`, `optionLabels`, `selectedValue`) replace `userEvent.selectOptions` in 17 test files; three assertions that would have passed vacuously against a closed list were rewritten. `vitest.config.ts` coverage includes both new files.
+  - Sonar follow-up: the list uses `div`s with the APG roles (groups are `role="group"` sections); the "use the native element" rule hits on the combobox, listbox, option and group lines carry `NOSONAR` with the reason, as `SplitHandle.tsx` does; `color-scheme` moved into the existing theme blocks (no duplicate `:root`); GrantForms label without a nested template literal.
+- **Commands:** `npx tsc --noEmit -p .`; `npx vitest run --coverage` (151 files, 2121 tests pass; Select.tsx 93% lines); `scripts/check_internal_names.sh`; Playwright against the local UI (k3s test cluster API), light and dark: agents filter, audit chips, board New task modal (Escape closes only the list, the modal stays open), agent settings (list flips up near the save bar); 0 page errors.
+- **Result:** No native dropdown list is left in the web app. The two `<datalist>` inputs (model name, tool name) stay native free-text fields; with `color-scheme` set they follow the theme.
+- **Next:** Review, merge, deploy (web image only).
+
 ## 2026-12-14 22:50 ACDT — S-433: remove the legacy browser-proxy sidecar path (Claude Code)
 
 - **Objective:** ADR-0027 D3 cleanup, due within one release of the S-376 operator pin (Sherlock's review condition). The pin landed in k3s-cluster `1bc2cd6` (0.2.559) and the drill passed, so the skew bridge goes.

@@ -88,6 +88,7 @@ vi.mock("../../lib/api", async (importOriginal) => {
 
 import NotificationsPage from "./page";
 import type { AppNotification } from "../../lib/api";
+import { chooseOption } from "../../test/select";
 
 const now = () => new Date().toISOString();
 
@@ -148,7 +149,7 @@ describe("list rendering", () => {
     render(<NotificationsPage />);
     await screen.findByRole("heading", { name: "Notifications — 1 new" });
     expect(env.getCalls).toContain("/notifications?limit=25");
-    await userEvent.selectOptions(screen.getByLabelText("Show"), "Unread only");
+    await chooseOption(screen.getByLabelText("Show"), "Unread only");
     await vi.waitFor(() =>
       expect(env.getCalls).toContain("/notifications?unread=true&limit=25"),
     );
@@ -269,7 +270,7 @@ describe("links and edge paths", () => {
     env.notifications = [notif("a")];
     render(<NotificationsPage />);
     await screen.findByText("Task T-a failed");
-    await userEvent.selectOptions(screen.getByLabelText("Items per page"), "10");
+    await chooseOption(screen.getByLabelText("Items per page"), "10");
     await vi.waitFor(() => expect(env.getCalls).toContain("/notifications?limit=10"));
   });
 

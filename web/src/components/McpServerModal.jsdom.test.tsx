@@ -14,6 +14,7 @@ vi.mock("../lib/auth", () => ({
 }));
 
 import { McpServerModal } from "./McpServerModal";
+import { chooseOption } from "../test/select";
 
 beforeEach(() => {
   env.apiPost = vi.fn(async () => ({ id: "m9", name: "linear" }));
@@ -42,7 +43,7 @@ describe("McpServerModal", () => {
     const onSaved = vi.fn();
     render(<McpServerModal onClose={vi.fn()} onSaved={onSaved} />);
     await fillRequired(user);
-    await user.selectOptions(screen.getByLabelText("Network"), "internal");
+    await chooseOption(screen.getByLabelText("Network"), "internal");
     await user.click(screen.getByRole("button", { name: "Add server" }));
     expect(env.apiPost).toHaveBeenCalledWith(
       "/registry/mcp",

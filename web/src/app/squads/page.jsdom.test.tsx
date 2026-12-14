@@ -62,6 +62,7 @@ vi.mock("../../lib/useApi", () => ({
 }));
 
 import SquadsPage from "./page";
+import { chooseOption, optionLabels } from "../../test/select";
 
 beforeEach(() => {
   env.user = { id: "u1", name: "Ross" };
@@ -284,8 +285,8 @@ describe("SquadsPage filter (S-426)", () => {
     expect(screen.queryByRole("button", { name: "Clear filter" })).not.toBeInTheDocument();
 
     const owner = screen.getByRole("combobox", { name: "Owner" });
-    expect(within(owner).getAllByRole("option").map((o) => o.textContent)).toEqual(["All owners", "You", "Ada"]);
-    await user.selectOptions(owner, "u7");
+    expect(await optionLabels(owner)).toEqual(["All owners", "You", "Ada"]);
+    await chooseOption(owner, "u7");
     expect(shown()).toEqual(["/squads/sq2", "/squads/sq3"]);
     expect(within(status).getByRole("button", { name: "All 2" })).toBeInTheDocument();
 

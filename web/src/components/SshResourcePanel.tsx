@@ -33,6 +33,7 @@ import {
   type SshEndpointConfig,
   type SshResourceForm,
 } from "../lib/sshResources";
+import { Select } from "./Select";
 
 function asObject(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -231,10 +232,14 @@ export function SshResourceModal({
         </label>
         <label className="field">
           <span>Auth mode</span>
-          <select value={form.authMode} onChange={(e) => set("authMode", e.target.value === "static_key" ? "static_key" : "ca")}>
-            <option value="ca">CA — short-lived certs (no secret stored)</option>
-            <option value="static_key">Static key — BYO PEM (write-only custody)</option>
-          </select>
+          <Select
+            value={form.authMode}
+            onChange={(v) => set("authMode", v === "static_key" ? "static_key" : "ca")}
+            options={[
+              { value: "ca", label: "CA — short-lived certs (no secret stored)" },
+              { value: "static_key", label: "Static key — BYO PEM (write-only custody)" },
+            ]}
+          />
         </label>
         {form.authMode === "static_key"
           ? SSH_AUTH_FIELDS.map((f) => (

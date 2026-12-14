@@ -28,6 +28,7 @@ import {
   type AccessGrant,
 } from "../lib/grantsWorkflow";
 import type { Agent } from "../lib/api";
+import { Select } from "./Select";
 
 function errMessage(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
@@ -216,36 +217,31 @@ function AccessGrantCreateForm({
         <div className="grant-create-fields">
           <label className="field">
             <span>Grantee type</span>
-            <select
+            <Select
               value={granteeType}
-              onChange={(e) => {
-                setGranteeType(e.target.value === "user" ? "user" : "agent");
+              onChange={(v) => {
+                setGranteeType(v === "user" ? "user" : "agent");
                 setDone("");
               }}
               aria-label="Grantee type"
-            >
-              <option value="agent">Agent</option>
-              <option value="user">User</option>
-            </select>
+              options={[
+                { value: "agent", label: "Agent" },
+                { value: "user", label: "User" },
+              ]}
+            />
           </label>
           {granteeType === "agent" ? (
             <label className="field">
               <span>Agent</span>
-              <select
+              <Select
                 value={agentId}
-                onChange={(e) => {
-                  setAgentId(e.target.value);
+                onChange={(v) => {
+                  setAgentId(v);
                   setDone("");
                 }}
                 aria-label="Grantee agent"
-              >
-                <option value="">— choose an agent —</option>
-                {agents.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
+                options={[{ value: "", label: "— choose an agent —" }, ...agents.map((a) => ({ value: a.id, label: a.name }))]}
+              />
               {agents.length === 0 ? <span className="field-hint">No agents in this squad yet.</span> : null}
             </label>
           ) : (

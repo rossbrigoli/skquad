@@ -17,6 +17,7 @@ import {
 } from "../lib/mcpResources";
 import { IconChevronDown } from "./icons";
 import { Modal, ModalForm } from "./Modal";
+import { Select } from "./Select";
 
 export function McpServerModal({
   onClose,
@@ -106,10 +107,14 @@ export function McpServerModal({
         </div>
         <label className="field">
           <span>Network</span>
-          <select value={form.network} onChange={(e) => set("network", e.target.value as McpServerForm["network"])}>
-            <option value="public">Public internet</option>
-            <option value="internal">Private network (inside the cluster)</option>
-          </select>
+          <Select
+            value={form.network}
+            onChange={(v) => set("network", v as McpServerForm["network"])}
+            options={[
+              { value: "public", label: "Public internet" },
+              { value: "internal", label: "Private network (inside the cluster)" },
+            ]}
+          />
         </label>
 
         <div className={limitsOpen ? "modal-disclosure is-open" : "modal-disclosure"}>
