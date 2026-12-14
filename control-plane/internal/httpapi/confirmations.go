@@ -51,6 +51,17 @@ const (
 	// argsHashDisplayLen: how much of the args hash the owner-facing
 	// inbox message shows.
 	argsHashDisplayLen = 12
+	// confirmationPendingFresh (ADR-0025 D4.2): a check for the same call
+	// (resource, agent, tool, args_hash) while a pending row younger than
+	// this exists returns that row's id, with no new row and no second
+	// inbox message. An older pending row is expired and a new one asked
+	// for, so an ignored request eventually reaches the owner again.
+	confirmationPendingFresh = 24 * time.Hour
+	// confirmationRenotifyAfter: a deduplicated check re-sends the owner's
+	// inbox message only for a pending row with none that has not been
+	// touched for this long, so it never races the first ask's own send
+	// (or another re-send) and a lost message still goes out.
+	confirmationRenotifyAfter = 2 * time.Minute
 )
 
 // Service-level sentinels mapped to HTTP codes by the handlers.
@@ -96,11 +107,16 @@ type ConfirmationConsumeResult struct {
 // requestConfirmation runs the §C check: standing-first, then create
 // pending row + owner inbox message.
 //
+// ADR-0025 D4.2: a check for a call that already has a fresh pending row
+// (same resource, agent, tool, args_hash and owner) returns that row's id
+// without a new row or inbox message, and audits confirmation.deduplicated.
+// display is the caller's owner-facing summary, already normalised.
+//
 // S-359 PR-1: the agent must hold an active grant on the resource (the
 // /policy snapshot source) BEFORE anything else — an ungranted pair
 // gets errConfirmationNotGranted with no standing-grant match, no
 // pending row and no owner inbox message (only a denial audit row).
-func (s *Server) requestConfirmation(ctx context.Context, resourceID, agentID, tool, argsHash string) (*ConfirmationCheckResult, error) {
+func (s *Server) requestConfirmation(ctx context.Context, resourceID, agentID, tool, argsHash, display string) (*ConfirmationCheckResult, error) {
 	if _, _, err := s.activeGrantFor(ctx, agentID, resourceID); err != nil {
 		if errors.Is(err, errGrantNotHeld) {
 			s.auditConfirmationNotGranted(ctx, resourceID, agentID, tool)
@@ -112,7 +128,8 @@ func (s *Server) requestConfirmation(ctx context.Context, resourceID, agentID, t
 	if err != nil {
 		return nil, confirmationLookupError(err)
 	}
-	if _, err := s.store.GetAgent(ctx, agentID); err != nil {
+	agent, err := s.store.GetAgent(ctx, agentID)
+	if err != nil {
 		return nil, confirmationLookupError(err)
 	}
 	now := s.confirmationTime()
@@ -138,20 +155,31 @@ func (s *Server) requestConfirmation(ctx context.Context, resourceID, agentID, t
 		return nil, errConfirmationNoOwner
 	}
 
-	created, err := s.store.CreatePendingConfirmation(ctx, &domain.PendingConfirmation{
+	row, outcome, err := s.store.CreateOrReusePendingConfirmation(ctx, &domain.PendingConfirmation{
 		ResourceID:  resource.ID,
 		AgentID:     agentID,
 		Tool:        tool,
 		ArgsHash:    argsHash,
 		State:       domain.ConfirmationPending,
 		RequestedBy: resource.OwnerUserID,
-	})
+		Display:     display,
+	}, now.Add(-confirmationPendingFresh), now.Add(-confirmationRenotifyAfter))
 	if err != nil {
 		return nil, err
 	}
-
-	created = s.notifyConfirmationOwner(ctx, resource, created, agentID, tool, argsHash)
-	return &ConfirmationCheckResult{Mode: "pending", ConfirmationID: created.ID}, nil
+	if outcome != storage.ConfirmationCreated {
+		s.auditConfirmation(ctx, "system", uuid.Nil.String(), "confirmation.deduplicated", resourceID, map[string]any{
+			"confirmation_id": row.ID, "agent_id": agentID, "tool": truncateAuditField(tool),
+		})
+	}
+	// The owner's inbox message is best-effort. The store says who sends
+	// it: the check that created the row, or the one check that claimed a
+	// row whose message never went out (ConfirmationReclaimed), so
+	// concurrent checks for one call send one message.
+	if outcome == storage.ConfirmationCreated || outcome == storage.ConfirmationReclaimed {
+		row = s.notifyConfirmationOwner(ctx, resource, row, agent)
+	}
+	return &ConfirmationCheckResult{Mode: "pending", ConfirmationID: row.ID}, nil
 }
 
 // confirmationLookupError maps a missing resource or agent to
@@ -167,15 +195,18 @@ func confirmationLookupError(err error) error {
 // the confirmation. Best-effort like every other inbox emit in this
 // codebase: a failed notification must not fail the workflow row that
 // already committed, so it returns the confirmation as it stands. The
-// 3-action payload: resource name, tool, args_hash prefix, created.
-func (s *Server) notifyConfirmationOwner(ctx context.Context, resource *domain.RegistryResource, created *domain.PendingConfirmation, agentID, tool, argsHash string) *domain.PendingConfirmation {
+// 3-action payload: agent name, tool, resource name, the caller's display
+// (ADR-0025 D4.3, escaped for the markdown renderer), args_hash prefix,
+// created.
+func (s *Server) notifyConfirmationOwner(ctx context.Context, resource *domain.RegistryResource, created *domain.PendingConfirmation, agent *domain.Agent) *domain.PendingConfirmation {
+	tool := trimRunes(oneLineText(created.Tool), confirmationToolShownMax)
 	msg, err := s.store.CreateInboxMessage(ctx, &domain.InboxMessage{
 		UserID:  resource.OwnerUserID,
 		Kind:    domain.InboxActionRequired,
-		Message: fmt.Sprintf("Confirmation required: %s on %s", tool, resource.Name),
-		Subject: fmt.Sprintf("Approve %s on %s?", tool, resource.Name),
-		Body: fmt.Sprintf("Agent %s wants to run %s on resource %s (args %s). Created %s. Actions: deny, approve once (single call, 15-min TTL), approve this and future (standing grant).",
-			agentID, tool, resource.Name, shortArgsHash(argsHash), created.CreatedAt.Format(time.RFC3339)),
+		Message: trimRunes(fmt.Sprintf("Confirmation required: %s on %s", tool, resource.Name), maxInboxSubjectChars),
+		Subject: trimRunes(fmt.Sprintf("Approve %s on %s?", tool, resource.Name), maxInboxSubjectChars),
+		Body: confirmationInboxBody(confirmationAgentLabel(agent, created.AgentID), created.Tool, resource.Name,
+			created.Display, created.ArgsHash, created.CreatedAt),
 	})
 	if err != nil {
 		return created
@@ -214,6 +245,7 @@ func (s *Server) approveConfirmationOnce(ctx context.Context, caller *domain.Use
 	s.auditConfirmation(ctx, "user", caller.ID, "confirmation.approve_once", resource.ID, map[string]any{
 		"confirmation_id": conf.ID, "agent_id": conf.AgentID, "tool": conf.Tool,
 	})
+	s.notifyConfirmationAgent(ctx, caller, updated, resource, confirmationDecision{state: domain.ConfirmationApprovedOnce})
 	return updated, nil
 }
 
@@ -258,6 +290,7 @@ func (s *Server) approveConfirmationStanding(ctx context.Context, caller *domain
 		"confirmation_id": conf.ID, "agent_id": conf.AgentID, "tool": conf.Tool,
 		"standing_grant_id": grant.ID, "expires_at": expiresAt.Format(time.RFC3339),
 	})
+	s.notifyConfirmationAgent(ctx, caller, updated, resource, confirmationDecision{state: domain.ConfirmationApprovedStanding, expiresAt: expiresAt})
 	return updated, grant, nil
 }
 
@@ -267,6 +300,7 @@ func (s *Server) approveConfirmationStanding(ctx context.Context, caller *domain
 // outcome message to the deciding owner's record (mirror of slice B's
 // grant_denied pattern; the inbox is user-only in v1, so the agent's
 // visible channel is the consume reply — deviation noted in WORKLOG).
+// ADR-0025 R3: a git push denial is also sent to the agent as a message.
 func (s *Server) denyConfirmation(ctx context.Context, caller *domain.User, confID, reason string) (*domain.PendingConfirmation, error) {
 	conf, resource, err := s.loadConfirmationAndResource(ctx, confID)
 	if err != nil {
@@ -297,10 +331,12 @@ func (s *Server) denyConfirmation(ctx context.Context, caller *domain.User, conf
 		UserID:  conf.RequestedBy,
 		Kind:    domain.InboxKind("confirmation_denied"),
 		Message: "Confirmation denied",
-		Subject: fmt.Sprintf("Denied: %s on %s", conf.Tool, resource.Name),
+		Subject: trimRunes(fmt.Sprintf("Denied: %s on %s", oneLineText(conf.Tool), resource.Name), maxInboxSubjectChars),
 		Body: fmt.Sprintf("You denied confirmation %s for agent %s running %s (args %s): %s",
-			conf.ID, conf.AgentID, conf.Tool, shortArgsHash(conf.ArgsHash), reason),
+			conf.ID, markdownName(s.confirmationAgentName(ctx, conf.AgentID)), markdownInlineCode(trimRunes(conf.Tool, confirmationToolShownMax)),
+			markdownInlineCode(shortArgsHash(conf.ArgsHash)), reason),
 	})
+	s.notifyConfirmationAgent(ctx, caller, updated, resource, confirmationDecision{state: domain.ConfirmationDenied, reason: reason})
 	return updated, nil
 }
 
@@ -518,14 +554,19 @@ func writeConfirmationError(w http.ResponseWriter, err error) {
 // same as /policy and /credentials).
 // agent_id must be a UUID (400 invalid_agent_id) holding an active
 // grant on resource_id (403 resource_not_granted, no side effects).
-// Request:  {resource_id, agent_id, tool, args_hash}
+// Request:  {resource_id, agent_id, tool, args_hash, display?}
 // Response: {mode: "auto"|"pending", confirmation_id?, matched_standing_grant_id?}
+// display (ADR-0025 D4.3, optional) is the owner-facing summary; control
+// and format characters other than newline become a visible <U+XXXX>
+// marker and it is capped at 2 KiB.
+// A caller that sends none (gateways before ADR-0025) is unchanged.
 func (s *Server) confirmationCheckHandler(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ResourceID string `json:"resource_id"`
 		AgentID    string `json:"agent_id"`
 		Tool       string `json:"tool"`
 		ArgsHash   string `json:"args_hash"`
+		Display    string `json:"display"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -539,7 +580,8 @@ func (s *Server) confirmationCheckHandler(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid_agent_id", "agent_id must be a well-formed UUID")
 		return
 	}
-	result, err := s.requestConfirmation(r.Context(), req.ResourceID, req.AgentID, req.Tool, req.ArgsHash)
+	result, err := s.requestConfirmation(r.Context(), req.ResourceID, req.AgentID, req.Tool, req.ArgsHash,
+		normalizeConfirmationDisplay(req.Display))
 	if err != nil {
 		writeConfirmationError(w, err)
 		return
@@ -586,7 +628,30 @@ func (s *Server) listConfirmationsHandler(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "internal", "failed to list confirmations")
 		return
 	}
+	// ADR-0025 D4.3: the card names the agent, not only its id.
+	names := map[string]string{}
+	for _, c := range confs {
+		name, ok := names[c.AgentID]
+		if !ok {
+			name = s.confirmationAgentName(r.Context(), c.AgentID)
+			if name == c.AgentID {
+				name = ""
+			}
+			names[c.AgentID] = name
+		}
+		c.AgentName = name
+	}
 	writeJSON(w, http.StatusOK, confs)
+}
+
+// confirmationAgentName is the agent's name, or its id when the agent
+// cannot be read (deleted agents keep their confirmation rows).
+func (s *Server) confirmationAgentName(ctx context.Context, agentID string) string {
+	agent, err := s.store.GetAgent(ctx, agentID)
+	if err != nil {
+		return agentID
+	}
+	return confirmationAgentLabel(agent, agentID)
 }
 
 // approveConfirmationOnceHandler handles POST /api/v1/confirmations/{confID}/approve-once.

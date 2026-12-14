@@ -327,6 +327,37 @@ yet interpreted by the control plane.
 | `GET` | `/api/v1/squads/:id/access-grants` | List grants for a squad. |
 | `DELETE` | `/api/v1/access-grants/:id` | Revoke a grant (owner). |
 
+### 10.1 Owner confirmations (TG-8 slice C, ADR-0025)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/v1/confirmations?mine=true&state=pending` | Confirmations the caller decides (admins see all without `mine`). Each row carries `tool`, `args_hash`, `state`, `inbox_message_id` and, since ADR-0025, `display` (the caller's owner-facing summary, control and format characters shown as `<U+XXXX>`, at most 2 KiB; absent when none was sent) and `agent_name` (absent when the agent is gone). |
+| `POST` | `/api/v1/confirmations/:id/approve-once` | Release the one bound call (15-min TTL from approval). |
+| `POST` | `/api/v1/confirmations/:id/approve-standing` | Body `{expiry?}`; upsert a standing grant for (resource, agent, tool), default +90 days. |
+| `POST` | `/api/v1/confirmations/:id/deny` | Body `{reason?}`. |
+| `GET` / `DELETE` | `/api/v1/standing-grants[/:id]` | List (owner: own resources) / revoke. |
+
+Gateway side (internal listener only): `POST /internal/v1/confirmation/check`
+takes `{resource_id, agent_id, tool, args_hash, display?}`. A check for a
+call that already has a pending row younger than 24 hours (same resource,
+agent, tool, args_hash and owner) returns that row's id with no new row and
+no second inbox message (audit `confirmation.deduplicated`); an older pending
+row is expired and a new one opened. Concurrent checks for one call send one
+inbox message. A gateway that sends no `display` works as before. The
+owner's inbox body names the agent and shows `display` in a code block.
+When the owner decides a `git_push#…` confirmation, the agent gets a
+message with the decision, the id and the retry command (audit
+`confirmation.agent_notified`), sent as the decider when they may talk to
+the agent and otherwise as the agent's squad owner without the decider's
+reason; see `docs/tg8-grant-approvals-spec.md` §C.
+
+Git resources (`/api/v1/registry/git`) accept `push_refs_confirm` (ref globs
+under `refs/`, at most 32, each at most 256 bytes) in the ceiling and in grant
+constraints; see `docs/tool-gateway.md` §6.5. A grant may add patterns but a
+list it sets must keep the ceiling's (`confirm_dropped` otherwise; a `*`
+segment does not keep a ceiling `**`). A git `endpoint_config.base_url`, when
+set, must be an absolute http(s) URL with a host (`invalid_value`).
+
 ---
 
 ## 11. Metering

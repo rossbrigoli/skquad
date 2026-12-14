@@ -321,7 +321,47 @@ CREATE TABLE access_grants (
 );
 CREATE INDEX idx_access_grants_squad ON access_grants(squad_id);
 CREATE INDEX idx_access_grants_grantee ON access_grants(grantee_type, grantee_id);
+
+-- Owner confirmations of gated tool calls (TG-8 slice C, migration 0050;
+-- docs/tg8-grant-approvals-spec.md §C). One row per gated call, bound to
+-- args_hash; the owner denies, approves once (15-min TTL from approved_at,
+-- single use via consumed_at) or approves this and future (standing_grants).
+CREATE TABLE pending_confirmations (
+    id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    resource_id      uuid NOT NULL REFERENCES registry_resources(id) ON DELETE CASCADE,
+    agent_id         uuid NOT NULL,          -- no FK: survives agent deletion
+    tool             text NOT NULL,          -- e.g. git_push#acme/api#refs/heads/main
+    args_hash        text NOT NULL,
+    state            text NOT NULL DEFAULT 'pending'
+                     CHECK (state IN ('pending','approved_once','approved_standing','denied','expired')),
+    inbox_message_id text NULL,
+    requested_by     uuid NOT NULL REFERENCES users(id),  -- resource owner at request time
+    denied_reason    text NOT NULL DEFAULT '',
+    approved_at      timestamptz NULL,
+    consumed_at      timestamptz NULL,
+    created_at       timestamptz NOT NULL DEFAULT now(),
+    updated_at       timestamptz NOT NULL DEFAULT now(),
+    -- ADR-0025 D4.3, migration 0079: the owner-facing summary the caller
+    -- sent with the check (the git push gate lists the gated refs).
+    -- Control and format characters other than newline are replaced with a
+    -- visible <U+XXXX> marker and it is capped at 2 KiB in Go; the CHECK is
+    -- the backstop. NULL when none was sent.
+    display          text NULL CHECK (display IS NULL OR octet_length(display) <= 2048)
+);
+CREATE INDEX idx_pending_confirmations_state ON pending_confirmations(state);
+CREATE INDEX idx_pending_confirmations_call ON pending_confirmations(resource_id, tool, args_hash);
+-- 0079: /confirmation/check reuses a pending row younger than 24 h for the
+-- same (resource, agent, tool, args_hash) instead of opening a second one.
+CREATE INDEX idx_pending_confirmations_dedup
+    ON pending_confirmations(resource_id, agent_id, tool, args_hash, created_at DESC)
+    WHERE state = 'pending';
 ```
+
+Migration numbering: the runner records each file by name in
+`schema_migrations` and applies every file it has not recorded, in name
+order, so numbers may have gaps (0072) or arrive out of order: 0079 and
+0078 (ADR-0024) touch different tables, and whichever of the two a database
+lacks is applied on the next start.
 
 ---
 
