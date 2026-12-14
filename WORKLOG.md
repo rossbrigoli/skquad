@@ -3616,3 +3616,11 @@ D
 - **Commands:** `go vet ./...`; `go test ./... -count=1` with a local pgvector container: pass. Negative run: without the store change both new tests fail (missing `scheduled_job.create`).
 - **Result:** the agent's cron tool calls are audited, in the same transaction as the change. The user-facing routes were already audited (`recordUserAuditRequired`).
 - **Next:** PR, Sherlock review/merge/deploy (control plane only).
+
+## 2026-12-15 05:10 ACDT — S-405: de-flake the sealed session cookie test (Claude Code)
+
+- **Objective:** The Web CI job on #548 failed in `src/app/auth/callback/route.test.ts` ("expected … not to contain 'rt'"). The test's refresh token was the two letters "rt", and the sealed cookie is random-looking base64url, so it contains "rt" by chance now and then. The cookie was sealed correctly; the assertion was weak.
+- **Files changed:** `web/src/app/auth/callback/route.test.ts` — long, distinctive id and refresh token values. The test checks that neither shows in the cookie in plain text or in base64url, then that the cookie decodes to both.
+- **Commands:** `npx vitest run src/app/auth/callback/route.test.ts` 15 times, all pass; `npx tsc --noEmit`.
+- **Result:** Test only.
+- **Next:** PR, CI, Sherlock review/merge.
