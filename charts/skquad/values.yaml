@@ -559,6 +559,18 @@ web:
     secretName: "skquad-web-oidc"
     clientSecretKey: "client-secret"
     scopes: "openid profile email offline_access"
+  # S-405: the session cookie (ID token + refresh token) is a JWE sealed
+  # with SKQUAD_SESSION_KEYS = "kid:base64url-32-bytes[,kid:key...]" (the
+  # first key seals, every listed key opens). The web refuses to issue a
+  # session cookie (OIDC sign-in and break-glass answer 503) until the key
+  # exists, so create it before rolling a web image with S-405:
+  #   printf 'k1:%s' "$(head -c32 /dev/urandom | basenc --base64url | tr -d '=')"
+  # Rotate by prepending a new kid, then drop the old one after 8 hours.
+  # The env is mounted optional, so a missing key never blocks the pod.
+  session:
+    # Secret holding the keys. Empty: web.oidc.secretName (set the key there).
+    secretName: ""
+    keysKey: "session-keys"
 
 ingress:
   enabled: false

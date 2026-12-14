@@ -181,6 +181,57 @@ Operating rules:
   (`oidc_issuer='local'`, `oidc_subject='breakglass'`). Disable the feature
   via the ConfigMap when the crisis is over.
 
+## Web Session Key (S-405)
+
+The web app seals its session cookie (ID token and refresh token) as a JWE
+with a key from `SKQUAD_SESSION_KEYS`. Without a key it issues no session:
+OIDC sign-in and web break-glass sign-in answer 503, and every existing
+cookie counts as signed out. The env var is mounted `optional: true`, so a
+missing key never blocks the pod from starting.
+
+The value is a comma-separated list of `kid:key` entries. The key is 32
+random bytes in unpadded base64url; the kid is 1–32 of `A-Z a-z 0-9 . _ -`.
+The first entry seals new cookies; every entry opens them. A malformed list
+counts as no key at all (fail closed). Generate one entry with:
+
+```bash
+printf 'k1:%s' "$(head -c32 /dev/urandom | basenc --base64url | tr -d '=')"
+```
+
+Where the chart reads it: the key `web.session.keysKey` (default
+`session-keys`) in the Secret `web.session.secretName`, or, when that is
+empty and `web.oidc.enabled` is true, in the OIDC Secret
+`web.oidc.secretName` (default `skquad-web-oidc`). With OIDC off and no
+`web.session.secretName`, there is no key, so web break-glass sign-in stays
+unavailable.
+
+**First deploy (order matters).** Add the `session-keys` entry to the Secret
+*before* the web image with S-405 rolls out. Under GitOps the chart change
+can land before the image (the env ref is optional, so the old image ignores
+it), but the new image without the key means nobody can sign in. Every
+user signs in once after the new image starts, because cookies from older
+versions are not sealed and are refused.
+
+**Changing the Secret does not roll the web pod.** Restart it after an edit:
+
+```bash
+kubectl --namespace skquad-system rollout restart deployment/skquad-web
+```
+
+**Rotation.**
+
+1. Generate a new entry and put it *first*: `k2:<new>,k1:<old>`. Restart
+   the web. New and refreshed cookies are sealed with `k2`; `k1` cookies
+   still open.
+2. Wait at least 8 hours (the cookie lifetime). A `k1` cookie that is still
+   in use is re-sealed with `k2` on its next refresh through `/proxy`.
+3. Remove the old entry: `k2:<new>`. Restart the web. Any cookie still
+   sealed with `k1` now counts as signed out.
+
+**Compromised key.** Replace the whole list with a new single entry and
+restart. Every session ends at once and users sign in again. Also rotate
+the IdP client secret if the Secret itself leaked.
+
 ## Upgrade
 
 Render and lint before upgrading:

@@ -248,7 +248,9 @@ non-local deployment you must at minimum:
 
 - `apiServer.authMode: oidc` + `apiServer.oidc.{issuer,audience,adminGroups}`
   and `web.oidc.{enabled,clientId,redirectUrl}` (client secret in the
-  Secret named by `web.oidc.secretName`, key `client-secret`);
+  Secret named by `web.oidc.secretName`, key `client-secret`, and the
+  session cookie key in the same Secret, key `session-keys`: see
+  [operator-runbook.md, Web Session Key](operator-runbook.md#web-session-key-s-405));
 - `postgres.existingSecret` + `apiServer.databaseUrlSecret.name` pointing at
   externally managed credentials (SealedSecret/SOPS/ESO), or bring your own
   PostgreSQL and set `postgres.enabled: false` with

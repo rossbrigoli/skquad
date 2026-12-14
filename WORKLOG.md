@@ -3399,3 +3399,16 @@ D
   - Visible change: the chat's tool blocks show the call-event fields (for example `argv0` and `cmd_bytes`) instead of the command.
   - Retroactive redaction of stored rows is not done here; it is Ross's call, recorded on the card.
 - **Next:** PR, review, merge, deploy (api and runtime; either order works because each side reduces on its own).
+
+## 2026-12-15 03:10 ACDT — S-405: Seal the web session cookie (Claude Code)
+
+- **Objective:** the web session cookie `skquad_v2_session` was base64url JSON with the ID token and the refresh token. Anyone who saw it (a log, a proxy, a copied profile) got a refresh token. Encrypt and authenticate it, document key rotation. Design agreed with the reviewer before coding: secretKeyRef only, optional mount, fail closed, no legacy cookies.
+- **Files changed:**
+  - `web/src/lib/oidcServer.ts`: `sessionKeys` (parses `SKQUAD_SESSION_KEYS` = `kid:base64url32[,...]`; a malformed list counts as none); async `encodeSession` (JWE `dir`/`A256GCM`, `kid`, `exp` 8 h; throws `SessionKeyError` without a key); async `decodeSession` (null without a key, on an unknown kid, tamper, expiry, or an unsealed cookie).
+  - Callback and break-glass routes seal before the redirect and answer 503 without a key; session route and `/proxy` decode, the proxy re-seals on refresh. Cookie max age is 8 h.
+  - Chart: `web.session.{secretName,keysKey}`; `web-deployment.yaml` mounts `SKQUAD_SESSION_KEYS` by optional secretKeyRef (session Secret, or the OIDC Secret when OIDC is on). `scripts/check_auth_mode_template.sh` covers it.
+  - Tests: `oidcServer.test.ts` (sealed cookie block), new `auth/callback/route.test.ts` and `auth/breakglass/route.test.ts`, proxy test mock.
+  - Docs: `operator-runbook.md` (Web Session Key: setup, deploy order, rotation, compromised key), `identity-security.md`, `security-threat-model.md` (T17), `installation.md`.
+- **Commands:** `npx tsc --noEmit` (OK); `npx vitest run --coverage` (2147 pass, branches 90.15%); `bash scripts/check_auth_mode_template.sh`, `check_docs_freshness.sh`, `check_internal_names.sh` (pass). Negative check: with the template change stashed, the auth-mode check fails 3 cases.
+- **Result:** the cookie no longer shows its tokens and cannot be changed. Without the key nobody can sign in, so the order matters: the `session-keys` entry goes into `skquad-web-oidc` before the new web image is pinned. Every user signs in once after the switch.
+- **Next:** PR, review. The cluster Secret change goes to the cluster owner before the web image pin.
