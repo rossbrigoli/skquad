@@ -358,8 +358,15 @@ platform-admin surfaces as tabs:
     models in the gateway at once (S-430). A notice says how many models
     now use the new settings, and names any that still use the old ones
     or are not set up, pointing to "Reconcile gateway models" under
-    Platform. A model that another provider also serves under the same
-    name is named as not changed.
+    Platform. A model registered before S-437 whose gateway entry cannot
+    be told apart from another one of the same name is named as not
+    changed, pointing to the same reconcile, which gives it an entry of
+    its own.
+  - **Deprecating a model** also removes it from the gateway (S-437). The
+    notice after Deprecate warns only when the model's gateway entry
+    had to be left in place, with the reason and what will remove it.
+    The Platform tab's "Reconcile gateway models" says that it also
+    removes gateway entries left behind, and its result lists them.
   - **Models card:** one sub-header and table per provider (orphans under
     "Unassigned"): model, context window bar, "Price per 1M · in / out",
     supports ("Tools · Vision" or "Text only"), and "Used by" (agent names,
