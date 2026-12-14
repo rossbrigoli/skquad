@@ -13,7 +13,7 @@ package httpapi
 //   - users: total and active in the last 15 minutes. Platform admins only;
 //     for a member it would only ever count themselves.
 //   - attention: access requests waiting for the caller; for admins also
-//     undelivered messages and agent changes that failed to apply.
+//     undelivered messages.
 //   - recent_errors: failure audit rows of the last 24 hours in the
 //     caller's squads (every squad for admins), newest first.
 //   - budget: the caller's own monthly budget status.
@@ -48,7 +48,7 @@ const (
 	recentErrorWindow   = 24 * time.Hour
 	recentErrorShown    = 5
 	recentErrorCountCap = 50
-	// attentionCountCap caps the admin-only list counts.
+	// attentionCountCap caps the undelivered messages count.
 	attentionCountCap = 100
 )
 
@@ -215,11 +215,10 @@ type DashboardUsers struct {
 }
 
 // DashboardAttention holds the server-side Needs attention counts. The
-// admin-only ones are omitted for members.
+// admin-only one is omitted for members.
 type DashboardAttention struct {
 	AccessRequests      int  `json:"access_requests"`
 	UndeliveredMessages *int `json:"undelivered_messages,omitempty"`
-	AgentChangesFailed  *int `json:"agent_changes_failed,omitempty"`
 }
 
 // DashboardError is one Recent errors row.
@@ -338,13 +337,6 @@ func (s *Server) fillDashboardAttention(ctx context.Context, u *domain.User, isA
 	}
 	undelivered := len(dead)
 	payload.Attention.UndeliveredMessages = &undelivered
-
-	failed, err := s.store.ListKubernetesOutbox(ctx, domain.KubernetesOutboxFailed, attentionCountCap)
-	if err != nil {
-		return err
-	}
-	agentChanges := len(failed)
-	payload.Attention.AgentChangesFailed = &agentChanges
 	return nil
 }
 

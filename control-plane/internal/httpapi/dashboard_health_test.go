@@ -74,7 +74,6 @@ func TestDashboardHealthAdmin(t *testing.T) {
 	require.Equal(t, 15, payload.Users.WindowMinutes)
 	require.GreaterOrEqual(t, payload.Users.Total, 1)
 	require.NotNil(t, payload.Attention.UndeliveredMessages)
-	require.NotNil(t, payload.Attention.AgentChangesFailed)
 
 	require.Equal(t, 24, payload.RecentErrors.WindowHours)
 	require.Equal(t, 2, payload.RecentErrors.Count, "failures in the window only; access.denied is not an error")
@@ -121,7 +120,6 @@ func TestDashboardHealthMemberScope(t *testing.T) {
 	require.Len(t, payload.Services, 1, "members see the platform services")
 	require.Nil(t, payload.Users, "the Users card is admin-only")
 	require.Nil(t, payload.Attention.UndeliveredMessages)
-	require.Nil(t, payload.Attention.AgentChangesFailed)
 	require.Equal(t, 1, payload.RecentErrors.Count, "only the member's own squads")
 	require.Equal(t, "Mine", payload.RecentErrors.Items[0].SquadName)
 }

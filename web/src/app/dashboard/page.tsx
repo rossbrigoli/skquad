@@ -20,16 +20,23 @@
 // are small segmented controls, each squad is its own section headed by
 // its name, an agent count and "Open squad →", and AI providers are
 // one-line cards.
+//
+// S-431 (ADR-0026): the dashboard answers "is the platform healthy, and
+// what needs attention" (GET /dashboard/health). The per-squad agent
+// sections are gone (the Agents and Squads pages list them). New: Needs
+// attention, Platform services beside AI providers and Storage, Recent
+// errors, active users on the Users card and the month's pace on the Cost
+// card. Against an API without /dashboard/health the new sections stay
+// hidden.
 
 import { useState } from "react";
-import Link from "next/link";
 import { AuthGate } from "../../components/AuthGate";
 import { AppShell } from "../../components/AppShell";
 import { BarChart } from "../../components/BarChart";
 import { EmptyState } from "../../components/EmptyState";
 import { MetricTile } from "../../components/MetricTile";
-import { AgentTile } from "../../components/AgentTiles";
 import { ProviderTilesGrid } from "../../components/ProviderTiles";
+import { NeedsAttention, PlatformServices, RecentErrors, StorageCard } from "../../components/PlatformHealth";
 import { ModeToggle, SourceToggle } from "../../components/ChartToggles";
 import { DateRangePicker, rangeIsValid, type DateRange } from "../../components/DateRangePicker";
 import { useApi } from "../../lib/useApi";
@@ -40,17 +47,20 @@ import {
   type ChartMode,
   type ChartSource,
   type DashboardUsagePayload,
-  type UsageSeries,
 } from "../../lib/usage";
-import { activityBars, costCaption, seriesById, seriesTotalCost } from "../../lib/directory";
 import type { AdminBudgetsPayload } from "../../lib/costs";
+import {
+  attentionTiles,
+  blockedTaskCount,
+  monthPace,
+  nearLimit,
+  type DashboardHealthPayload,
+} from "../../lib/dashboardHealth";
 import {
   costRangeFor,
   dashboardTotals,
   formatCostRangeShort,
-  rangeCaption,
   type DashboardPayload,
-  type DashboardSquad,
   type DashboardTotals,
 } from "../../lib/dashboard";
 
@@ -78,25 +88,21 @@ function buildUsageCharts(usage: DashboardUsagePayload | null, mode: ChartMode):
 }
 
 // usageLabels names the chart's series ("3 squads") and the shown range.
-// S-426: the date range drives the whole page: the Cost card, the chart,
-// the agent cards and the provider cards. The server's echo wins; while
+// S-426: the date range drives the whole page: the Cost card, the chart
+// and the provider cards. The server's echo wins; while
 // a custom range is incomplete the last request's range still shows.
 function usageLabels(
   usage: DashboardUsagePayload | null | undefined,
   range: DateRange,
   source: ChartSource,
-): { seriesNoun: string; rangeLabel: string; caption: string } {
+): { seriesNoun: string; rangeLabel: string } {
   const seriesCount = (source === "agents" ? usage?.by_agent : usage?.by_squad)?.length ?? 0;
   const seriesNoun = plural(seriesCount, source === "agents" ? "agent" : "squad");
   const shownRange = usage?.range ?? (rangeIsValid(range) ? { from: range.from, to: range.to } : null);
   if (!shownRange) {
-    return { seriesNoun, rangeLabel: "last 30 days", caption: costCaption(usage?.mtd_start) };
+    return { seriesNoun, rangeLabel: "last 30 days" };
   }
-  return {
-    seriesNoun,
-    rangeLabel: formatCostRangeShort(shownRange.from, shownRange.to),
-    caption: rangeCaption(shownRange.from, shownRange.to),
-  };
+  return { seriesNoun, rangeLabel: formatCostRangeShort(shownRange.from, shownRange.to) };
 }
 
 export default function DashboardPage() {
@@ -104,6 +110,9 @@ export default function DashboardPage() {
   const [range, setRange] = useState<DateRange>(() => ({ preset: "this-month", ...costRangeFor("this-month", new Date()) }));
   const rangeQuery = rangeIsValid(range) ? `&from=${range.from}&to=${range.to}` : "";
   const { data: usage, error: usageError } = useApi<DashboardUsagePayload>(`/dashboard/usage?days=30${rangeQuery}`, POLL_MS);
+  // S-431: platform health. An older API answers 404: the new sections
+  // stay hidden and no error shows.
+  const { data: health } = useApi<DashboardHealthPayload>("/dashboard/health", POLL_MS);
   const [mode, setMode] = useState<ChartMode>("tokens");
   const [source, setSource] = useState<ChartSource>("squads");
   const totals = dashboardTotals(data);
@@ -116,7 +125,18 @@ export default function DashboardPage() {
   // S-416: the platform monthly limit under the Cost card (admins only;
   // the endpoint is platform_admin-only on the server too).
   const { data: budgets } = useApi<AdminBudgetsPayload>(isAdmin ? "/admin/budgets" : "", POLL_MS);
-  const { seriesNoun, rangeLabel, caption } = usageLabels(usage, range, source);
+  const { seriesNoun, rangeLabel } = usageLabels(usage, range, source);
+  // Rendered on every poll, so relative times stay current.
+  const now = Date.now();
+  const tiles = attentionTiles({
+    isAdmin,
+    blockedTasks: blockedTaskCount(data?.squads),
+    agentsInError: totals.agentsError,
+    health: health ?? null,
+    budgetsNearLimit: isAdmin
+      ? (budgets?.users ?? []).filter((b) => nearLimit(b)).length
+      : nearLimit(health?.budget) ? 1 : 0,
+  });
 
   return (
     <AuthGate>
@@ -136,7 +156,7 @@ export default function DashboardPage() {
           {error ? <div className="notice error">{error}</div> : null}
           {usageError ? <div className="notice error">Usage series unavailable: {usageError}</div> : null}
           {loading && !data ? (
-            <EmptyState title="Loading your dashboard…" hint="Aggregating squads, agents, costs and providers." />
+            <EmptyState title="Loading your dashboard…" hint="Checking services, squads, costs and providers." />
           ) : (
             <>
               <MetricGrid
@@ -146,11 +166,26 @@ export default function DashboardPage() {
                 currency={currency}
                 range={range}
                 platformBudget={budgets?.platform}
+                health={health}
               />
 
-              {/* S-429: provider health sits right under the metrics, a
-                  one-line status strip, so a rejected key shows at a glance. */}
-              <ProvidersSection providers={data?.providers} providerUsage={providerUsage} currency={currency} />
+              {health ? (
+                <NeedsAttention
+                  tiles={tiles}
+                  scopeNote={isAdmin ? "Each opens the list behind it" : "In your squads · each opens the list behind it"}
+                />
+              ) : null}
+
+              {/* S-431: services beside AI providers and Storage, as on the
+                  design board. S-429: a rejected provider key shows here at a
+                  glance. */}
+              <div className={health ? "dashboard-health-grid" : undefined}>
+                {health ? <PlatformServices services={health.services} checkedAt={health.checked_at} now={now} /> : null}
+                <div className="dashboard-health-side">
+                  <ProvidersSection providers={data?.providers} providerUsage={providerUsage} currency={currency} />
+                  {health?.storage ? <StorageCard storage={health.storage} /> : null}
+                </div>
+              </div>
 
               {/* S-201: one chart, two controls: which series (Squads |
                   Agents) and which metric (Tokens | Cost). S-426: the
@@ -171,98 +206,12 @@ export default function DashboardPage() {
                 </div>
               </section>
 
-              <SquadsSection squads={data?.squads} usage={usage} currency={currency} caption={caption} />
+              {health ? <RecentErrors errors={health.recent_errors} showAuditLink={isAdmin} now={now} /> : null}
             </>
           )}
         </div>
       </AppShell>
     </AuthGate>
-  );
-}
-
-// S-189/S3776: the list sections extracted from DashboardPage.
-// S-230: each squad's agents are the SAME tiles used on the squad Overview
-// screen (S-211), with the month's cost on every tile.
-// S-416: each squad is its own section, headed by its name, an agent count
-// and an "Open squad →" link, as on the Dashboard board.
-function SquadsSection({
-  squads,
-  usage,
-  currency,
-  caption,
-}: {
-  readonly squads?: DashboardSquad[];
-  readonly usage: DashboardUsagePayload | null;
-  readonly currency: string;
-  readonly caption: string;
-}) {
-  const agentSeries = seriesById(usage?.by_agent);
-  if ((squads?.length ?? 0) === 0) {
-    return <EmptyState title="No squads yet" hint="Create a squad to see it here with its agents and costs." />;
-  }
-  return (
-    <>
-      {squads!.map((squad) => (
-        <SquadBlock
-          key={squad.id}
-          squad={squad}
-          usage={usage}
-          agentSeries={agentSeries}
-          currency={currency}
-          caption={caption}
-        />
-      ))}
-    </>
-  );
-}
-
-function SquadBlock({
-  squad,
-  usage,
-  agentSeries,
-  currency,
-  caption,
-}: {
-  readonly squad: DashboardSquad;
-  readonly usage: DashboardUsagePayload | null;
-  readonly agentSeries: ReadonlyMap<string, UsageSeries>;
-  readonly currency: string;
-  readonly caption: string;
-}) {
-  const agents = squad.agents ?? [];
-  const headingId = `dashboard-squad-${squad.id}`;
-  return (
-    <section className="dashboard-section squad-block" aria-labelledby={headingId}>
-      <div className="dashboard-section-head squad-block-header">
-        <h2 id={headingId}>{squad.name}</h2>
-        <span className="count-pill mono">{plural(agents.length, "agent")}</span>
-        <Link href={`/squads/${squad.id}`} prefetch={false} className="dashboard-section-link" aria-label={`Open squad ${squad.name}`}>
-          Open squad →
-        </Link>
-      </div>
-      {agents.length > 0 ? (
-        <div className="agent-tile-grid">
-          {agents.map((agent) => {
-            // S-426: the agent's cost over the date range (its series
-            // spans the range) and its last 14 days of activity in it.
-            const series = agentSeries.get(agent.id);
-            return (
-              <AgentTile
-                key={agent.id}
-                agent={agent}
-                href={`/squads/${squad.id}/agents/${agent.id}`}
-                costLabel={usage ? formatMoneyCents(seriesTotalCost(series), currency) : undefined}
-                costCaption={caption}
-                activity={usage ? activityBars(series, usage.days ?? []) : undefined}
-                variant="dashboard"
-              />
-            );
-          })}
-        </div>
-      ) : (
-        <div className="entity-meta">No agents in this squad yet.</div>
-      )}
-    </section>
   );
 }
 
@@ -291,7 +240,8 @@ function ProvidersSection({
 }
 
 // S-189/S3776: the tiles grid extracted from DashboardPage (cognitive
-// complexity split).
+// complexity split). S-431: Users shows who was active in the last 15
+// minutes (admins only, from /dashboard/health).
 function MetricGrid({
   totals,
   isAdmin,
@@ -299,6 +249,7 @@ function MetricGrid({
   currency,
   range,
   platformBudget,
+  health,
 }: {
   readonly totals: DashboardTotals;
   readonly isAdmin: boolean;
@@ -306,10 +257,26 @@ function MetricGrid({
   readonly currency: string;
   readonly range: DateRange;
   readonly platformBudget?: AdminBudgetsPayload["platform"];
+  readonly health: DashboardHealthPayload | null;
 }) {
+  const users = health?.users;
   return (
     <div className="metric-grid">
-      {isAdmin && usage?.platform ? <MetricTile label="Users" value={usage.platform.users} sub="on the platform" /> : null}
+      {isAdmin && users ? (
+        <MetricTile
+          label="Users"
+          value={users.total}
+          sub={
+            <span className="metric-counts">
+              <span className={users.active > 0 ? "is-active" : undefined}>
+                <span className="metric-dot is-active" aria-hidden="true" />
+                {users.active} active in the last {users.window_minutes} min
+              </span>
+            </span>
+          }
+        />
+      ) : null}
+      {isAdmin && !users && usage?.platform ? <MetricTile label="Users" value={usage.platform.users} sub="on the platform" /> : null}
       <MetricTile label="Squads" value={totals.squads} sub={isAdmin ? "all squads" : "owned and shared with you"} />
       <MetricTile
         label="Agents"
@@ -328,26 +295,37 @@ function MetricGrid({
           </span>
         }
       />
-      <CostTile usage={usage} currency={currency} isAdmin={isAdmin} range={range} platformBudget={platformBudget} />
+      <CostTile
+        usage={usage}
+        currency={currency}
+        isAdmin={isAdmin}
+        range={range}
+        platformBudget={platformBudget}
+        ownBudget={health?.budget ?? undefined}
+      />
     </div>
   );
 }
 
 // CostTile: cost over the header's date range, which shows in the card's
 // corner. Admins see the whole platform; the server applies the same scope
-// as the rest of the dashboard.
+// as the rest of the dashboard. For "This month" the bar shows the monthly
+// limit (the platform's for admins, the member's own budget otherwise) and
+// S-431 adds where the month is heading at the current pace.
 function CostTile({
   usage,
   currency,
   isAdmin,
   range,
   platformBudget,
+  ownBudget,
 }: {
   readonly usage: DashboardUsagePayload | null;
   readonly currency: string;
   readonly isAdmin: boolean;
   readonly range: DateRange;
   readonly platformBudget?: AdminBudgetsPayload["platform"];
+  readonly ownBudget?: DashboardHealthPayload["budget"];
 }) {
   // A control plane older than S-399 sends no range; for "This month" its
   // month-to-date figure is the same number.
@@ -357,35 +335,59 @@ function CostTile({
   const from = shown?.from ?? range.from;
   const to = shown?.to ?? range.to;
   // The limit is monthly, so the bar shows only for "This month".
-  const limit = range.preset === "this-month" ? platformBudget?.platform_monthly_limit_usd : null;
+  const thisMonth = range.preset === "this-month";
+  const limitBar = thisMonth ? costLimit(isAdmin, platformBudget, ownBudget) : null;
   const scope = isAdmin ? "whole platform" : "your squads";
   return (
     <MetricTile
       label="Cost"
       value={shown ? formatMoneyCents(shown.cost, currency) : "—"}
-      sub={limit ? undefined : scope}
+      sub={limitBar ? undefined : scope}
       action={from && to ? <span className="metric-aside">{formatCostRangeShort(from, to)}</span> : undefined}
     >
-      {limit && platformBudget ? <PlatformLimitBar spent={platformBudget.platform_mtd_cost} limit={limit} /> : null}
+      {limitBar ? <LimitBar {...limitBar} /> : null}
     </MetricTile>
   );
 }
 
-// PlatformLimitBar: month-to-date spend against the platform monthly
-// limit, "41% of the $1,000 platform limit" (Dashboard board).
-function PlatformLimitBar({ spent, limit }: { readonly spent: number; readonly limit: number }) {
+type LimitBarProps = { spent: number; limit: number; noun: string };
+
+// costLimit picks the Cost card's monthly limit: the platform limit for
+// admins, the member's own budget otherwise. Null when none is set.
+function costLimit(
+  isAdmin: boolean,
+  platformBudget?: AdminBudgetsPayload["platform"],
+  ownBudget?: DashboardHealthPayload["budget"],
+): LimitBarProps | null {
+  if (isAdmin) {
+    const limit = platformBudget?.platform_monthly_limit_usd;
+    return limit && platformBudget ? { spent: platformBudget.platform_mtd_cost, limit, noun: "platform limit" } : null;
+  }
+  const limit = ownBudget?.monthly_budget_usd;
+  return limit && ownBudget ? { spent: ownBudget.mtd_cost, limit, noun: "monthly budget" } : null;
+}
+
+// LimitBar: month-to-date spend against a monthly limit, "41% of the
+// $1,000 platform limit · on pace for $918" (Dashboard board). The pace
+// turns amber when it would pass the limit.
+function LimitBar({ spent, limit, noun }: LimitBarProps) {
   const pct = Math.round((spent / limit) * 100);
   const amount = formatMoneyCents(limit).replace(/\.00$/, "");
   const over = spent > limit;
+  const pace = monthPace(spent, new Date());
+  const paceOver = pace > limit;
+  const paceText = `on pace for ${formatMoneyCents(pace).replace(/\.00$/, "")}`;
+  const whose = noun === "platform limit" ? "the" : "your";
   return (
     <div className={over ? "metric-limit is-over" : "metric-limit"}>
       <div className="metric-limit-track" aria-hidden="true">
         <div className="metric-limit-fill" style={{ width: `${Math.min(100, pct)}%` }} />
       </div>
       <span className="metric-sub">
-        {over ? `Over the ${amount} platform limit (${pct}%)` : `${pct}% of the ${amount} platform limit`}
+        {over ? `Over ${whose} ${amount} ${noun} (${pct}%)` : `${pct}% of ${whose} ${amount} ${noun}`}
+        {" · "}
+        <span className={paceOver ? "metric-pace is-over" : "metric-pace"}>{paceText}</span>
       </span>
     </div>
   );
 }
-

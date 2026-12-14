@@ -3106,3 +3106,36 @@ D
 - **Commands:** `go build`/`go vet` clean; the httpapi suite passes; probe, dashboard and connectivity tests pass with `-race` (3 runs); gosec high reports 0 issues.
 - **Result:** the PR had a conflict with main, so no CI ran; main merged in.
 - **Next:** CI; Sherlock review, merge, deploy web and api-server; live check.
+
+## 2026-12-14 15:10 ACST — S-431 Dashboard: platform health
+- **Objective:** Ross's dashboard redesign: services, storage, active users, needs attention and recent errors in place of the per-squad agent sections. Design on the canvas (DashboardHealth / DashboardHealthMember). Sherlock reviewed the architecture first: approve with changes.
+- **Files changed:**
+  - control-plane:
+    - `GET /dashboard/health` (`dashboard_health.go`): one platform-wide service-status cache (15 s, shared first read, stale while refreshing), storage, users active in the last 15 min (admins), access requests and undelivered messages, recent failures in the caller's squads, the caller's budget.
+    - `kube/platform_services.go`: status from each service's Deployment and pods; tool-neutral fields.
+    - config `SKQUAD_PLATFORM_SERVICES`.
+    - storage: migration 0080 `users.last_seen_at` (auth paths stamp it at most every 5 min: in-memory throttle plus SQL guard), `PlatformStorage`, audit query `Actions`/`SquadIDs`.
+  - chart:
+    - `skquad.platformServices` helper renders the env list.
+    - The api-server Role pins deployments get to those names and patch to the LLM gateway.
+    - The browser and terminal namespaces get a Role + RoleBinding: get on their one Deployment, plus pods list.
+    - `SKQUAD_LLM_GATEWAY_DEPLOYMENT` is set from the same helper.
+    - New CI check `scripts/check_platform_services_template.sh`.
+  - web:
+    - Dashboard order: metric cards, Needs attention, Platform services beside AI providers and Storage, Daily usage, Recent errors (restrained red).
+    - Users shows active in the last 15 min; Cost shows the month's pace.
+    - The squad sections are removed.
+    - `/agents?status=error` pre-filters.
+    - The new sections stay hidden against an API without the endpoint.
+  - docs: ADR-0026 (0024/0025 are taken on open branches), `api-design.md`, `data-model.md`.
+- **Commands:**
+  - control-plane:
+    - `go vet ./...` and `go test ./...` pass.
+    - Storage passes against local Postgres 16, including 0080.
+    - Dashboard health and cache tests pass with `-race`.
+    - gosec high: 0.
+  - chart: all chart checks pass, the new one included; `helm lint` OK.
+  - web: `tsc` clean; vitest passes 2104 in 150 files.
+  - Names gate clean.
+  - Local screenshots, admin and member, in both themes, with sample health data (the live API has no endpoint yet).
+- **Next:** PR; Sherlock review, merge, deploy (chart, then api-server + web); live check.

@@ -126,7 +126,7 @@ squad.
 | Storage | yes | yes |
 | Users card | yes | no (it would only count themselves) |
 | Access requests waiting | owner and admin queues | owner queue |
-| Undelivered messages, agent changes not applied | yes | no |
+| Undelivered messages | yes | no |
 | Recent errors | every squad | their squads |
 | Budget | platform limit and pace | their own budget and pace |
 

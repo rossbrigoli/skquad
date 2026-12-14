@@ -10,7 +10,7 @@
 // activity come from GET /dashboard/usage (same scope).
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AgentTile } from "../../components/AgentTiles";
 import { AppShell } from "../../components/AppShell";
 import { AuthGate } from "../../components/AuthGate";
@@ -44,6 +44,13 @@ export default function AgentsPage() {
   const [query, setQuery] = useState("");
   const [bucket, setBucket] = useState<AgentBucketFilter>("all");
   const [squadId, setSquadId] = useState("");
+  // S-431: /agents?status=error (the dashboard's "Agents in error" tile)
+  // opens with that status filter on.
+  useEffect(() => {
+    const status = new URLSearchParams(window.location.search).get("status");
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (status === "running" || status === "idle" || status === "error") setBucket(status);
+  }, []);
 
   const directory = useMemo(
     () => buildAgentDirectory(dashboard.data, { query, bucket, squadId }),
