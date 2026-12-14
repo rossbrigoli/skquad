@@ -3566,3 +3566,13 @@ D
 - **Commands:** `govulncheck ./...` in k8s-mcp (no vulnerabilities); `npm audit --audit-level=high --package-lock-only` in web and browser-service (0 each); `gh api /advisories/<id>` for the two withdrawn advisories; YAML parse of both files.
 - **Result:** every Go module, npm project and Python project is scanned in CI; no exclusions left except the four orjson advisories on llm-gateway (no fixed release, re-checked 2026-12-14).
 - **Next:** PR, CI, Sherlock review. Dependabot should then open an alpine bump for the operator. S-441 adds container image scanning.
+
+## 2026-12-15 02:00 ACDT — S-441 CI: container image vulnerability scanning
+- **Objective:** scan the built images, not only the dependency manifests, so OS packages and bundled binaries from base images are covered.
+- **Files changed:**
+  - `.github/workflows/image-scan.yml` (new): a matrix over all 13 published images (`latest`, embedder `latest-cuda`), after every successful Images run on main, daily at 05:07 ACDT, on dispatch, and on PRs that change the workflow or `.grype.yaml`. Grype 0.122.1 from its release tarball, checked against a pinned SHA-256 (no third-party action, after the March 2026 trivy-action tag compromise). Scans straight from GHCR (`registry:`), caches the vulnerability database, writes a severity table plus the fixable High/Critical list to the job summary, uploads the JSON report (14 days). `GATE: "false"`: report-only until the first findings are triaged.
+  - `.grype.yaml` (new): empty ignore list and the rule for entries (reason, card, date).
+  - `docs/ci-cd.md`: Image scan paragraph.
+- **Commands:** jq summary filters run against a sample Grype report; YAML parse. Grype itself could not run locally, so the PR run is the first real scan.
+- **Result:** the PR run (49315884565) scanned all 13 images. Fixable Critical/High: browser-service 195, llm-gateway 53, web 35, agent-full 35, embedder 26, embedder-cuda 26, terminal-service 23, operator 22; agent-runtime and api-server have Critical/High findings, none fixable yet; tool-gateway, k8s-mcp and browser-proxy are clean. Triage is on the card; #528 fixes the OS and npm findings in our own images.
+- **Next:** read the first reports, fix what a base-image bump fixes, record the rest in `.grype.yaml`, then a follow-up PR sets `GATE: "true"`.

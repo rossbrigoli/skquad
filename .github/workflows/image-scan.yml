@@ -1,0 +1,167 @@
+name: Image scan
+
+# S-441: scan the published container images for known vulnerabilities in OS
+# packages and bundled binaries (the Node toolchain in the LLM gateway image,
+# the Playwright base of browser-service, the llama.cpp base of the embedder).
+# The SCA job in ci.yml only sees our dependency manifests (go.mod, package
+# lock files, pyproject), not what the base images bring in.
+#
+# Report-only for now: each job writes a summary and uploads the full Grype
+# report, and fails only when the scan itself fails. GATE below turns on the
+# failing gate (fixable High/Critical) once the first findings are fixed or
+# recorded in .grype.yaml.
+#
+# It scans `latest`, after every Images run on main and once a day, so a CVE
+# published after an image was built still shows up. It also runs on a PR that
+# changes this workflow or .grype.yaml, to try the change.
+
+on:
+  workflow_run:
+    workflows: ["Images"]
+    types: [completed]
+    branches: [main]
+  schedule:
+    # 05:07 ACDT (18:37 UTC). Odd minute to avoid the cron herd.
+    - cron: "37 18 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/image-scan.yml
+      - .grype.yaml
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: image-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GHCR_NAMESPACE: rossbrigoli
+  # Grype is a pinned release binary checked against a pinned SHA-256, not a
+  # third-party action: in March 2026 attackers moved the tags of
+  # aquasecurity/trivy-action and setup-trivy to code that stole CI secrets.
+  # To bump: take the linux_amd64 line from the release's checksums.txt.
+  GRYPE_VERSION: "0.122.1"
+  GRYPE_SHA256: f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538
+  # "true" fails a job on any High/Critical finding that has a fix and is not
+  # ignored in .grype.yaml.
+  GATE: "false"
+
+jobs:
+  scan:
+    name: Scan ${{ matrix.image }}${{ matrix.tag_suffix }}
+    # After an Images run, scan only when it published.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: skquad-api-server
+          - image: skquad-tool-gateway
+          - image: skquad-k8s-mcp
+          - image: skquad-operator
+          - image: skquad-agent-runtime
+          - image: skquad-agent-full
+          - image: skquad-llm-gateway
+          - image: skquad-web
+          - image: skquad-embedder
+          - image: skquad-embedder
+            tag_suffix: -cuda
+          - image: skquad-terminal-service
+          - image: skquad-browser-service
+          - image: skquad-browser-proxy
+    env:
+      IMAGE_REF: ghcr.io/rossbrigoli/${{ matrix.image }}:latest${{ matrix.tag_suffix }}
+      REPORT_NAME: ${{ matrix.image }}${{ matrix.tag_suffix }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Grype
+        run: |
+          set -euo pipefail
+          tarball="grype_${GRYPE_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL --retry 3 -o "/tmp/$tarball" \
+            "https://github.com/anchore/grype/releases/download/v${GRYPE_VERSION}/$tarball"
+          echo "${GRYPE_SHA256}  /tmp/$tarball" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf "/tmp/$tarball" -C "$HOME/.local/bin" grype
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Cache the vulnerability database
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/grype/db
+          # Restored from the newest earlier run; Grype downloads a newer
+          # database on start when this one is out of date.
+          key: grype-db-${{ github.run_id }}
+          restore-keys: grype-db-
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Scan
+        run: |
+          set -euo pipefail
+          grype version | head -2
+          # registry: pulls the image layers straight from GHCR, using the
+          # login above, without the Docker daemon.
+          grype "registry:${IMAGE_REF}" --config .grype.yaml \
+            --output table --output "json=/tmp/${REPORT_NAME}.json"
+
+      - name: Summary
+        if: always()
+        run: |
+          set -euo pipefail
+          report="/tmp/${REPORT_NAME}.json"
+          if [ ! -s "$report" ]; then
+            echo "### ${IMAGE_REF}: no report (the scan failed)" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          jq -r --arg ref "$IMAGE_REF" '
+            [.matches[] | {sev: .vulnerability.severity,
+                           fixed: (.vulnerability.fix.state == "fixed")}] as $m
+            | (["### \($ref)", "", "| Severity | Total | Fix available |", "|---|---|---|"]
+               + [["Critical", "High", "Medium", "Low", "Negligible", "Unknown"][] as $s
+                  | "| \($s) | \([$m[] | select(.sev == $s)] | length) | \([$m[] | select(.sev == $s and .fixed)] | length) |"])
+            | join("\n")' "$report" >> "$GITHUB_STEP_SUMMARY"
+          jq -r '
+            [.matches[]
+             | select((.vulnerability.severity == "Critical" or .vulnerability.severity == "High")
+                      and .vulnerability.fix.state == "fixed")
+             | "| \(.vulnerability.severity) | \(.vulnerability.id) | \(.artifact.name) \(.artifact.version) | \(.artifact.type) | \(.vulnerability.fix.versions | join(", ")) |"]
+            | unique | .[]' "$report" > /tmp/fixable.md
+          count=$(wc -l < /tmp/fixable.md)
+          {
+            echo
+            if [ "$count" -gt 0 ]; then
+              echo "**$count fixable High/Critical finding(s):**"
+              echo
+              echo "| Severity | Id | Package | Type | Fixed in |"
+              echo "|---|---|---|---|---|"
+              head -50 /tmp/fixable.md
+              [ "$count" -le 50 ] || echo "| | … and $((count - 50)) more in the report artifact | | | |"
+            else
+              echo "No fixable High/Critical findings."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$GATE" = "true" ] && [ "$count" -gt 0 ]; then
+            echo "::error::$count fixable High/Critical finding(s) in ${IMAGE_REF}"
+            exit 1
+          fi
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: grype-${{ env.REPORT_NAME }}
+          path: /tmp/${{ env.REPORT_NAME }}.json
+          retention-days: 14
+          if-no-files-found: ignore
