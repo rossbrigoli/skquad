@@ -4662,6 +4662,9 @@ func (s *Server) setAgentPermissions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
+	if ifMatch == "" {
+		metrics.PermissionsPutWithoutIfMatch.Inc()
+	}
 	if ifMatch == "" && s.cfg.PermissionsRequireIfMatch {
 		writeError(w, http.StatusPreconditionRequired, "precondition_required",
 			"If-Match with the grant set's ETag (from GET /permissions) is required")

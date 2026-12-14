@@ -11,9 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/rossbrigoli/skquad/control-plane/internal/metrics"
 	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
 )
 
@@ -40,6 +42,13 @@ func putPermissions(t *testing.T, h http.Handler, agentID, ifMatch, body string)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
+}
+
+func putsWithoutIfMatch(t *testing.T) float64 {
+	t.Helper()
+	var m dto.Metric
+	require.NoError(t, metrics.PermissionsPutWithoutIfMatch.Write(&m))
+	return m.GetCounter().GetValue()
 }
 
 var webGrantBody = `[{"resource_type":"web","resource_id":"` + storage.SystemWebResourceID + `"}]`
@@ -113,7 +122,8 @@ func TestPermissionsWithoutIfMatch(t *testing.T) {
 	e := newGrantsEnv(t, nil)
 	agentID, _ := agentWithCredential(t, e.handler, e.fw, "NoMatch Squad", "NoMatch Agent")
 
-	// Default: allowed while older clients are deployed.
+	// Default: allowed while older clients are deployed, and counted.
+	before := putsWithoutIfMatch(t)
 	rec := putPermissions(t, e.handler, agentID, "", webGrantBody)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.NotEmpty(t, rec.Header().Get("ETag"))
@@ -124,6 +134,8 @@ func TestPermissionsWithoutIfMatch(t *testing.T) {
 	strict := newTestServer(cfg, e.store, serverDeps{crWriter: e.fw})
 	rec = putPermissions(t, strict, agentID, "", `[]`)
 	require.Equal(t, http.StatusPreconditionRequired, rec.Code, rec.Body.String())
+	// Both header-less PUTs are counted (the 428 one too); versioned ones are not.
+	require.GreaterOrEqual(t, putsWithoutIfMatch(t)-before, 2.0)
 	held, etag := getPermissions(t, strict, agentID)
 	require.Len(t, held, 1, "nothing written")
 	rec = putPermissions(t, strict, agentID, etag, `[]`)

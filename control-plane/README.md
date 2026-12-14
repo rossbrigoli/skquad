@@ -87,6 +87,9 @@ changed since that read. `SKQUAD_PERMISSIONS_REQUIRE_IF_MATCH=true` (default
 `false`) makes `If-Match` required (`428 precondition_required` without
 it); leave it off while older web or script clients are deployed, and set
 it with `apiServer.extraEnv`.
+The counter `permissions_put_without_if_match_total` on `/metrics` counts
+`PUT`s that came without `If-Match` (also when the flag is on and they get
+`428`): turn the flag on once it stays flat.
 
 ### Kubernetes and gateways
 
