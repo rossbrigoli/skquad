@@ -76,12 +76,13 @@ db_pool_empty_acquires_total             # checkouts that found no free connecti
 db_pool_acquire_wait_seconds_total       # time spent waiting for a free connection
 ```
 
-> Each open work long-poll holds one pooled connection while it LISTENs.
+> Work long-polls hold no pooled connection (S-438): each control-plane
+> replica keeps one LISTEN on its own connection (`application_name`
+> `skquad-agent-work-listener`) and fans notifications out to its waiters.
 > If `db_pool_connections_acquired` sits at `db_pool_connections_max` and
-> `db_pool_empty_acquires_total` climbs while agents are waiting, the
-> long-polls are starving other requests: a chat message insert then waits
-> for a connection, and the agent's wait ends in `timeout` or `error` instead
-> of `work`.
+> `db_pool_empty_acquires_total` climbs, something else holds the pool; the
+> long-polls no longer can. A client that disconnects mid-wait counts as
+> `outcome="error"` (expect some during deploys).
 
 > The `budget_check_errors_total` alert rule (sustained non-zero =
 > outage-driven blocking) is specified in ADR-0017 and lives in the
