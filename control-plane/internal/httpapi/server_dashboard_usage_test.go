@@ -240,3 +240,49 @@ func TestDashboardUsageUnauthenticated(t *testing.T) {
 	doJSON(t, handler, http.MethodGet, pathDashboardUsage, nil, http.StatusUnauthorized, &body)
 	require.Equal(t, "unauthorized", body["error"]["code"])
 }
+
+// S-426: with ?from=&to= the day axis, the series and the provider rollup
+// follow the range; the month-to-date figure still covers this month.
+func TestDashboardUsageRangeDrivesAxis(t *testing.T) {
+	t.Parallel()
+
+	store := storage.NewMemoryStore()
+	handler := New(testConfig(), store)
+	squad, agent := dashboardFixture(t, handler, "", "Range Squad", []string{"todo"}, 0, 0)
+	prov := registerProvider(t, handler, "", "Range Provider", "http://range.invalid")
+
+	meterNow(t, store, squad, agent, prov, "gpt-r", 10*24*time.Hour, 100, 50, 0.4)
+	meterNow(t, store, squad, agent, prov, "gpt-r", 20*24*time.Hour, 100, 50, 7.0)
+	meterNow(t, store, squad, agent, prov, "gpt-r", 0, 100, 50, 0.6)
+
+	now := time.Now().UTC()
+	from := now.AddDate(0, 0, -12).Format(usageDayLayout)
+	to := now.AddDate(0, 0, -8).Format(usageDayLayout)
+	var payload DashboardUsagePayload
+	doJSON(t, handler, http.MethodGet, pathDashboardUsage+"?days=30&from="+from+"&to="+to, nil, http.StatusOK, &payload)
+
+	require.Len(t, payload.Days, 5)
+	require.Equal(t, from, payload.Days[0])
+	require.Equal(t, to, payload.Days[4])
+	require.Len(t, payload.BySquad, 1)
+	require.Len(t, payload.BySquad[0].Points, 5)
+	inRange := 0.0
+	for _, p := range payload.BySquad[0].Points {
+		inRange += p.Cost
+	}
+	require.InDelta(t, 0.4, inRange, 1e-9)
+	require.InDelta(t, 0.4, payload.Range.Cost, 1e-9)
+	require.Len(t, payload.Providers, 1)
+	require.InDelta(t, 0.4, payload.Providers[0].Cost, 1e-9)
+	// Today's event is always in this month's figure.
+	require.GreaterOrEqual(t, payload.SquadMTDCost, 0.6-1e-9)
+
+	// A range reaching past today stops the axis at today.
+	future := now.AddDate(0, 0, 5).Format(usageDayLayout)
+	doJSON(t, handler, http.MethodGet, pathDashboardUsage+"?from="+from+"&to="+future, nil, http.StatusOK, &payload)
+	require.Len(t, payload.Days, 13)
+	require.Equal(t, now.Format(usageDayLayout), payload.Days[12])
+
+	var bad map[string]map[string]string
+	doJSON(t, handler, http.MethodGet, pathDashboardUsage+"?from="+to+"&to="+from, nil, http.StatusBadRequest, &bad)
+}

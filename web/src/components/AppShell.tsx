@@ -37,10 +37,10 @@ const tailNav = [
   { href: "/settings", label: "Settings", Icon: IconSettings },
 ];
 
-// TG-9 slice C: platform admins get the Audit & Metering drill-down in
+// TG-9 slice C: platform admins get the Audit trail drill-down in
 // the rail (mirrors the backend: GET /audit is admin-only). Squad owners
 // reach the same page squad-scoped via direct link / squad pages.
-const AUDIT_NAV_ITEM = { href: "/audit", label: "Audit & metering", Icon: IconAudit };
+const AUDIT_NAV_ITEM = { href: "/audit", label: "Audit trail", Icon: IconAudit };
 
 export function tailNavForRole(role: string | undefined | null) {
   return role === "platform_admin"

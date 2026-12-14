@@ -2868,3 +2868,27 @@ D
   - operator: `go vet` and `go test` pass.
   - eslint-plugin-sonarjs (recommended rules) is clean on the changed files.
   - `podman build` succeeds for k8s-mcp, terminal-service and browser-service, and the binaries start.
+
+## 2026-12-14 10:40 ACST — S-426 UI feedback round (dashboard range, filters, settings tabs)
+- **Objective:** Ross's 12-point feedback on UI v3.
+- **Files changed:**
+  - control-plane: `/dashboard/usage` builds its axis from `from`/`to` (clipped to today; last `days` days without them), with the month-to-date squad cost computed separately. `/metering/resources` takes `until` (400 `invalid_until`); `SumMeteringByResource*` take a [since, until) window in the memory and postgres stores. `docs/api-design.md` is updated.
+  - web, dashboard: the date range drives Daily usage and the agent-card cost ("Date range" picker; caption is the month or the short range).
+  - web, agents: "Clear filter" replaces Reset.
+  - web, squads: a filter bar with search, All / Active / Idle / Error with counts, and an owner picker (`lib/squadDirectory.ts`).
+  - web, cost management: Resource usage follows the date range (`since` and `until`).
+  - web, audit: the Resource metering tab is gone; the menu item and page are "Audit trail".
+  - web, model landscape: a callback ref, so the chart measures its frame after the empty state and fills the card width.
+  - web, settings tabs: Access → Users, Prompt → Organization, Prompt templates → Templates, Dead letters → Diagnostics, Grant requests + Standing grants → Permissions. Old `?tab=` links redirect.
+  - Diagnostics (new): counters, a cause breakdown with hints that filters the list, name-based filters, bulk Replay/Delete with a summary note. The time filter now sends RFC3339; the old panel sent datetime-local values.
+  - Permissions (new): counters, merged access requests (Approve, Co-sign, Deny with reason, expandable checks), standing grants with expiry and Revoke; Request access and New standing grant are dialogs (`GrantForms.tsx`).
+  - Notifications: rebuilt with SettingsSection cards, switches and the shared save bar.
+  - Copy that pointed to "Settings → Access" now says "Settings → Users".
+  - docs: `web-app-ux.md`, `implementation-status.md`.
+- **Commands:**
+  - control-plane: `go vet ./...` is clean; `go test ./internal/httpapi/ ./internal/storage/` passes.
+  - web: `tsc` is clean; vitest passes 2064 in 147 files.
+  - The names gate is clean.
+  - Local screenshots of every changed page in both themes (local UI against the live API).
+- **Result:** All 12 items are done on `claude/S-426-ui-feedback`.
+- **Next:** PR, Sherlock review and merge, deploy web and api-server, then a live check. Skew is harmless: the new web on the old API shows a 30-day chart, and the old web ignores `until`.

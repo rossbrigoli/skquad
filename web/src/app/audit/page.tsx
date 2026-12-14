@@ -1,6 +1,6 @@
 "use client";
 
-// Audit & metering (TG-9 slice C; UI v3 S-402).
+// Audit trail (TG-9 slice C; UI v3 S-402).
 //
 // Audit log: one row of filter controls (search, squad, agent, resource,
 // decision, time preset), removable chips with Clear filters, and a table
@@ -10,7 +10,9 @@
 // the reply is a plain array: the page then filters the fetched window in
 // the browser and offers no Load older.
 //
-// Resource metering: per-resource calls and cost (S-269), platform admins.
+// S-426: the Resource metering tab is gone; Cost management > Resource
+// usage shows the same per-resource calls and cost, by agent. The page is
+// now "Audit trail" in the menu.
 //
 // Scoping mirrors the backend: platform admins query every squad (squad
 // optional); squad owners pick one of their squads.
@@ -37,7 +39,6 @@ import {
   onParty,
   parseAuditPage,
   rangeSince,
-  resourceTypeLabel,
   whoParty,
   type AuditQueryFilters,
   type AuditRange,
@@ -45,14 +46,7 @@ import {
   type Party,
   type Segment,
 } from "../../lib/auditView";
-import {
-  listResourceMeteringPath,
-  parseResourceMeteringRows,
-  resourceMeteringTotals,
-} from "../../lib/resourceMetering";
-import { formatMoney, formatRelativeTime, orText } from "../../lib/format";
-
-type Tab = "log" | "metering";
+import { orText } from "../../lib/format";
 
 type Option = { id: string; name: string };
 
@@ -317,77 +311,6 @@ function EventDetail({ entry, onClose }: { readonly entry: AuditView; readonly o
   );
 }
 
-function ResourceMeteringPanel({ since, isAdmin }: { readonly since: string; readonly isAdmin: boolean }) {
-  if (!isAdmin) {
-    return (
-      <EmptyState
-        title="Platform-admin view"
-        hint="Per-resource metering (calls and cost per registered resource) is restricted to platform admins."
-      />
-    );
-  }
-  return <ResourceMeteringTable since={since} />;
-}
-
-function ResourceMeteringTable({ since }: { readonly since: string }) {
-  const metering = useApi<unknown>(listResourceMeteringPath(since || undefined));
-  const rows = parseResourceMeteringRows(metering.data);
-  const totals = resourceMeteringTotals(rows);
-
-  if (metering.loading && !metering.data) {
-    return <EmptyState title="Loading metering…" hint="Fetching per-resource usage rollups." />;
-  }
-  if (metering.error) {
-    return <div className="notice error">{metering.error}</div>;
-  }
-  if (rows.length === 0) {
-    return <EmptyState title="No resource usage" hint="No metered resource activity in this window." />;
-  }
-  return (
-    <>
-      <p className="entity-meta">
-        {totals.calls} calls across {totals.resources} resources ·{" "}
-        <span className="mono">{formatMoney(totals.cost, totals.currency || "USD")}</span> billed
-        (non-metered resources bill an explicit 0 per call).
-      </p>
-      <div className="panel-card audit-card">
-        <table className="data-table audit-table">
-          <thead>
-            <tr>
-              <th scope="col">Resource</th>
-              <th scope="col">Type</th>
-              <th scope="col">Metered</th>
-              <th scope="col">Calls</th>
-              <th scope="col">Cost</th>
-              <th scope="col">Last seen</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.resourceId}>
-                <td>
-                  {row.name || (
-                    <>
-                      <span className="entity-meta">Deleted resource</span> <CopyId id={row.resourceId} label="resource" />
-                    </>
-                  )}
-                </td>
-                <td>{resourceTypeLabel(row.resourceType)}</td>
-                <td>{row.metered ? "yes" : "no"}</td>
-                <td>{row.calls}</td>
-                <td className="mono">{formatMoney(row.cost, row.currency || "USD")}</td>
-                <td className="mono" title={row.lastSeen}>
-                  {row.lastSeen ? formatRelativeTime(row.lastSeen) : "—"}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </>
-  );
-}
-
 type Chip = { key: keyof AuditQueryFilters; label: string };
 
 // The active filters as removable chips (the default time range is not one).
@@ -582,7 +505,6 @@ type Older = { path: string; entries: AuditView[]; cursor: string; loading: bool
 export default function AuditPage() {
   const { user, token } = useAuth();
   const isAdmin = isPlatformAdmin(user?.role);
-  const [tab, setTab] = useState<Tab>("log");
   const [filters, setFilters] = useState<AuditQueryFilters>({ ...DEFAULT_AUDIT_FILTERS });
   // The time preset is anchored when the filters change, so the query
   // path does not move on every render.
@@ -615,7 +537,7 @@ export default function AuditPage() {
   );
 
   const path = buildAuditQueryPath(filters, isAdmin, anchor);
-  const audit = useApi<unknown>(tab === "log" ? path : "");
+  const audit = useApi<unknown>(path);
   const page = parseAuditPage(audit.data);
 
   // Legacy control plane: filter the fetched window in the browser.
@@ -653,28 +575,18 @@ export default function AuditPage() {
   return (
     <AuthGate>
       <AppShell>
-        <h1 className="page-title">Audit &amp; metering</h1>
-        <div className="tabs">
-          <button type="button" className={tab === "log" ? "active" : ""} onClick={() => setTab("log")}>
-            Audit log
-          </button>
-          <button type="button" className={tab === "metering" ? "active" : ""} onClick={() => setTab("metering")}>
-            Resource metering
-          </button>
-        </div>
+        <h1 className="page-title">Audit trail</h1>
 
         <div className="audit-filters" role="search" aria-label="Audit filters">
           <div className="audit-filter-row">
-            {tab === "log" ? (
-              <LogFilters
-                filters={filters}
-                isAdmin={isAdmin}
-                squads={squadOptions}
-                agents={agentOptions}
-                resources={resourceOptions}
-                onChange={updateFilters}
-              />
-            ) : null}
+            <LogFilters
+              filters={filters}
+              isAdmin={isAdmin}
+              squads={squadOptions}
+              agents={agentOptions}
+              resources={resourceOptions}
+              onChange={updateFilters}
+            />
             <div className="audit-range">
               <FilterSelect
                 label=""
@@ -685,7 +597,7 @@ export default function AuditPage() {
               />
             </div>
           </div>
-          {tab === "log" && !needsSquad ? (
+          {!needsSquad ? (
             <FilterSummary
               count={entries.length}
               more={Boolean(nextCursor)}
@@ -696,26 +608,22 @@ export default function AuditPage() {
           ) : null}
         </div>
 
-        {tab === "metering" ? (
-          <ResourceMeteringPanel since={rangeSince(filters.range, anchor)} isAdmin={isAdmin} />
-        ) : (
-          <AuditLog
-            needsSquad={needsSquad}
-            loading={audit.loading && !audit.data}
-            error={audit.error}
-            filtered={chips.length > 0}
-            legacy={page.legacy}
-            entries={entries}
-            selected={selected}
-            onSelect={setSelected}
-            hasMore={Boolean(nextCursor)}
-            olderLoading={olderHere?.loading ?? false}
-            olderError={olderHere?.error ?? ""}
-            onLoadOlder={() => {
-              void loadOlder();
-            }}
-          />
-        )}
+        <AuditLog
+          needsSquad={needsSquad}
+          loading={audit.loading && !audit.data}
+          error={audit.error}
+          filtered={chips.length > 0}
+          legacy={page.legacy}
+          entries={entries}
+          selected={selected}
+          onSelect={setSelected}
+          hasMore={Boolean(nextCursor)}
+          olderLoading={olderHere?.loading ?? false}
+          olderError={olderHere?.error ?? ""}
+          onLoadOlder={() => {
+            void loadOlder();
+          }}
+        />
       </AppShell>
     </AuthGate>
   );

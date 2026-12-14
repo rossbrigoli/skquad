@@ -230,7 +230,7 @@ export function AgentFormModal({
             {(models ?? []).length === 0 && !modelsLoading ? (
               <p className="field-hint" style={{ color: "var(--danger, #c0392b)" }}>
                 You have no granted AI models — ask a platform admin to grant you one in
-                Settings → Access before creating an agent.
+                Settings → Users before creating an agent.
               </p>
             ) : null}
           </label>

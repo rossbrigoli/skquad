@@ -374,7 +374,7 @@ func TestS359ResourceUsageCountAndTimestampBounds(t *testing.T) {
 		return internalCall(t, handler, http.MethodPost, pathUsage, body)
 	}
 	calls := func() int64 {
-		rows, err := store.SumMeteringByResource(context.Background(), time.Time{}, res.ID, "")
+		rows, err := store.SumMeteringByResource(context.Background(), time.Time{}, time.Time{}, res.ID, "")
 		require.NoError(t, err)
 		if len(rows) == 0 {
 			return 0

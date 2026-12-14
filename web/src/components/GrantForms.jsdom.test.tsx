@@ -1,7 +1,7 @@
-// S-331: jsdom tests for the grant creation forms. Locks: the collapsed
-// toggle, required-field validation, scope-JSON validation, the
-// auto-approved vs pending banners, the standing-grant submit body
-// (incl. tool datalist from the resource snapshot), and refresh-on-create.
+// S-331: jsdom tests for the grant creation forms. Locks: required-field
+// validation, scope-JSON validation, the auto-approved vs pending notes,
+// the standing-grant submit body (incl. tool datalist from the resource
+// snapshot), and the created callback. S-426: both forms are dialogs.
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ const env = vi.hoisted(() => ({
   createRequest: vi.fn(),
   createGrant: vi.fn(),
   onCreated: vi.fn(),
+  onClose: vi.fn(),
 }));
 
 vi.mock("../lib/auth", () => ({
@@ -33,7 +34,7 @@ vi.mock("../lib/grantsApi", () => ({
   createStandingGrant: (...args: unknown[]) => env.createGrant(...args),
 }));
 
-import { GrantRequestForm, StandingGrantCreateForm } from "./GrantForms";
+import { GrantRequestModal, StandingGrantModal } from "./GrantForms";
 
 beforeEach(() => {
   env.createRequest = vi.fn().mockResolvedValue({ id: "gr1", state: "pending_owner" });
@@ -42,77 +43,82 @@ beforeEach(() => {
     expires_at: "2027-03-01T00:00:00Z", created_by: "u1", created_at: "2026-12-04T00:00:00Z",
   });
   env.onCreated = vi.fn();
+  env.onClose = vi.fn();
 });
 
-describe("GrantRequestForm", () => {
-  it("is collapsed until toggled, then shows resource groups and agents", async () => {
-    render(<GrantRequestForm onCreated={env.onCreated} />);
-    expect(screen.queryByLabelText("Requested scope JSON")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Request access" }));
-    const resource = await screen.findByLabelText("Resource") as HTMLSelectElement;
+const openRequest = () => render(<GrantRequestModal onClose={env.onClose} onCreated={env.onCreated} />);
+const openGrant = () => render(<StandingGrantModal onClose={env.onClose} onCreated={env.onCreated} />);
+
+describe("GrantRequestModal", () => {
+  it("is a dialog with resource groups and agents", async () => {
+    openRequest();
+    expect(screen.getByRole("dialog", { name: "Request access" })).toBeInTheDocument();
+    const resource = (await screen.findByLabelText("Resource")) as HTMLSelectElement;
     expect(resource.querySelector("optgroup[label='Tools']")).not.toBeNull();
     expect(screen.getByText("Tool One · high tier", { selector: "option" })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: "worker (squad-a)" })).toBeInTheDocument();
   });
 
   it("requires resource and agent before submitting", async () => {
-    render(<GrantRequestForm onCreated={env.onCreated} />);
-    await userEvent.click(screen.getByRole("button", { name: "Request access" }));
-    await userEvent.click(screen.getByRole("button", { name: "Submit request" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Pick a resource and an agent.");
+    openRequest();
+    await userEvent.click(screen.getByRole("button", { name: "Send request" }));
+    expect(await screen.findByText("Pick a resource and an agent.")).toBeInTheDocument();
     expect(env.createRequest).not.toHaveBeenCalled();
   });
 
   it("rejects invalid scope JSON", async () => {
-    render(<GrantRequestForm onCreated={env.onCreated} />);
-    await userEvent.click(screen.getByRole("button", { name: "Request access" }));
+    openRequest();
     await userEvent.selectOptions(screen.getByLabelText("Resource"), "res1");
     await userEvent.selectOptions(screen.getByLabelText("Agent"), "ag1");
     fireEvent.change(screen.getByLabelText("Requested scope JSON"), { target: { value: "{not json}" } });
-    await userEvent.click(screen.getByRole("button", { name: "Submit request" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("valid JSON");
+    await userEvent.click(screen.getByRole("button", { name: "Send request" }));
+    expect(await screen.findByText(/valid JSON/)).toBeInTheDocument();
     expect(env.createRequest).not.toHaveBeenCalled();
   });
 
   it("submits a pending request and reports owner review", async () => {
-    render(<GrantRequestForm onCreated={env.onCreated} />);
-    await userEvent.click(screen.getByRole("button", { name: "Request access" }));
+    openRequest();
     await userEvent.selectOptions(screen.getByLabelText("Resource"), "res1");
     await userEvent.selectOptions(screen.getByLabelText("Agent"), "ag1");
     fireEvent.change(screen.getByLabelText("Requested scope JSON"), { target: { value: '{"tools_allow":["search"]}' } });
-    await userEvent.click(screen.getByRole("button", { name: "Submit request" }));
-    await waitFor(() => expect(env.createRequest).toHaveBeenCalledWith("tok", {
-      resource_id: "res1",
-      agent_id: "ag1",
-      requested_scope: { tools_allow: ["search"] },
-    }));
-    expect(await screen.findByRole("status")).toHaveTextContent("gr1 submitted");
-    expect(env.onCreated).toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Send request" }));
+    await waitFor(() =>
+      expect(env.createRequest).toHaveBeenCalledWith("tok", {
+        resource_id: "res1",
+        agent_id: "ag1",
+        requested_scope: { tools_allow: ["search"] },
+      }),
+    );
+    await waitFor(() => expect(env.onCreated).toHaveBeenCalledWith(expect.stringContaining("owner's decision")));
   });
 
-  it("shows the auto-approved banner when the backend skips the workflow", async () => {
+  it("reports an automatic approval when the backend skips the workflow", async () => {
     env.createRequest = vi.fn().mockResolvedValue({ auto_approved: true, state: "approved" });
-    render(<GrantRequestForm onCreated={env.onCreated} />);
-    await userEvent.click(screen.getByRole("button", { name: "Request access" }));
+    openRequest();
     await userEvent.selectOptions(screen.getByLabelText("Resource"), "res1");
     await userEvent.selectOptions(screen.getByLabelText("Agent"), "ag1");
-    await userEvent.click(screen.getByRole("button", { name: "Submit request" }));
-    expect(await screen.findByRole("status")).toHaveTextContent("Auto-approved");
+    await userEvent.click(screen.getByRole("button", { name: "Send request" }));
+    await waitFor(() => expect(env.onCreated).toHaveBeenCalledWith(expect.stringContaining("approved automatically")));
+  });
+
+  it("Cancel closes without sending", async () => {
+    openRequest();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(env.onClose).toHaveBeenCalled();
+    expect(env.createRequest).not.toHaveBeenCalled();
   });
 });
 
-describe("StandingGrantCreateForm", () => {
+describe("StandingGrantModal", () => {
   it("requires resource, agent and tool", async () => {
-    render(<StandingGrantCreateForm onCreated={env.onCreated} />);
-    await userEvent.click(screen.getByRole("button", { name: "New standing grant" }));
-    await userEvent.click(screen.getByRole("button", { name: "Create standing grant" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("required");
+    openGrant();
+    await userEvent.click(screen.getByRole("button", { name: "Create grant" }));
+    expect(await screen.findByText(/required/)).toBeInTheDocument();
     expect(env.createGrant).not.toHaveBeenCalled();
   });
 
   it("offers tool suggestions from the selected resource snapshot", async () => {
-    render(<StandingGrantCreateForm onCreated={env.onCreated} />);
-    await userEvent.click(screen.getByRole("button", { name: "New standing grant" }));
+    openGrant();
     await userEvent.selectOptions(screen.getByLabelText("Resource"), "res1");
     // jsdom keeps <datalist> options out of the a11y tree — assert the DOM.
     const tool = screen.getByLabelText("Tool");
@@ -121,30 +127,28 @@ describe("StandingGrantCreateForm", () => {
     expect(names).toEqual(["deploy", "rollback"]);
   });
 
-  it("submits with the default expiry and refreshes the list", async () => {
-    render(<StandingGrantCreateForm onCreated={env.onCreated} />);
-    await userEvent.click(screen.getByRole("button", { name: "New standing grant" }));
+  it("submits with the default expiry and reports the end date", async () => {
+    openGrant();
     await userEvent.selectOptions(screen.getByLabelText("Resource"), "res1");
     await userEvent.selectOptions(screen.getByLabelText("Agent"), "ag1");
     await userEvent.type(screen.getByLabelText("Tool"), "deploy");
-    await userEvent.click(screen.getByRole("button", { name: "Create standing grant" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create grant" }));
     await waitFor(() => {
       const [, body] = env.createGrant.mock.calls[0] as [string, Record<string, string>];
       expect(body).toMatchObject({ resource_id: "res1", agent_id: "ag1", tool: "deploy" });
       expect(body.expires_at).toBeTruthy(); // prefilled +90d default
     });
-    expect(await screen.findByRole("status")).toHaveTextContent("sg1 active until 2027-03-01");
-    expect(env.onCreated).toHaveBeenCalled();
+    await waitFor(() => expect(env.onCreated).toHaveBeenCalledWith("Standing grant active until 2027-03-01."));
   });
 
   it("surfaces server errors (e.g. 403 non-owner)", async () => {
     env.createGrant = vi.fn().mockRejectedValue(new Error("forbidden"));
-    render(<StandingGrantCreateForm onCreated={env.onCreated} />);
-    await userEvent.click(screen.getByRole("button", { name: "New standing grant" }));
+    openGrant();
     await userEvent.selectOptions(screen.getByLabelText("Resource"), "res1");
     await userEvent.selectOptions(screen.getByLabelText("Agent"), "ag1");
     await userEvent.type(screen.getByLabelText("Tool"), "deploy");
-    await userEvent.click(screen.getByRole("button", { name: "Create standing grant" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("forbidden");
+    await userEvent.click(screen.getByRole("button", { name: "Create grant" }));
+    expect(await screen.findByText("forbidden")).toBeInTheDocument();
+    expect(env.onCreated).not.toHaveBeenCalled();
   });
 });

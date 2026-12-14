@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  rangeCaption,
   costRangeFor,
   dashboardTotals,
   formatCostRange,
@@ -113,5 +114,14 @@ describe("S-399 cost range", () => {
     expect(formatCostRangeShort("2026-11-14", "2026-12-13")).toBe("14 Nov – 13 Dec");
     expect(formatCostRangeShort("2026-12-13", "2026-12-13")).toBe("13 Dec");
     expect(formatCostRangeShort("2025-12-01", "2026-01-13")).toBe("1 Dec 2025 – 13 Jan 2026");
+  });
+});
+
+describe("rangeCaption (S-426)", () => {
+  it("names a whole calendar month, else the short range", () => {
+    expect(rangeCaption("2026-11-01", "2026-11-30")).toBe("Nov");
+    expect(rangeCaption("2026-02-01", "2026-02-28")).toBe("Feb");
+    expect(rangeCaption("2026-12-01", "2026-12-13")).toBe("1 – 13 Dec");
+    expect(rangeCaption("2026-11-14", "2026-12-13")).toBe("14 Nov – 13 Dec");
   });
 });
