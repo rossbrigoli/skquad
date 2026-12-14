@@ -59,8 +59,8 @@ type MemoryStore struct {
 	agentMemory map[string]*domain.AgentMemory
 	// lastSeen (S-431) is users.last_seen_at.
 	lastSeen map[string]time.Time
-	messages    map[string]*domain.Message
-	inbox       map[string]*domain.InboxMessage
+	messages map[string]*domain.Message
+	inbox    map[string]*domain.InboxMessage
 	// S-216: inbox attachments, keyed by attachment id. Cascade with
 	// the message delete mirrors the Postgres ON DELETE CASCADE.
 	inboxAttachments map[string]*domain.InboxAttachment
@@ -685,8 +685,14 @@ func (m *MemoryStore) SetAgentStatus(_ context.Context, id string, status domain
 	if !ok {
 		return ErrNotFound
 	}
+	now := time.Now().UTC()
+	unchanged := a.Status == status
 	a.Status = status
-	a.UpdatedAt = time.Now().UTC()
+	a.UpdatedAt = now
+	// S-432: an unchanged status enqueues once per re-assert interval.
+	if unchanged && m.agentOutboxRecentLocked(id, now) {
+		return nil
+	}
 	m.enqueueAgentOutboxLocked(domain.KubernetesOpUpsertAgent, a)
 	return nil
 }
@@ -2864,7 +2870,11 @@ func (m *MemoryStore) hasReadyWorkLocked(agentID string, now time.Time) (bool, e
 		return false, ErrNotFound
 	}
 	for _, task := range m.tasks {
-		if task.AssigneeAgentID == agentID && (task.Status == domain.TaskTodo || task.Status == domain.TaskInProgress) {
+		if task.AssigneeAgentID != agentID {
+			continue
+		}
+		// S-432: a dependency-blocked to-do is not work (S-278 claim rule).
+		if task.Status == domain.TaskInProgress || (task.Status == domain.TaskTodo && !m.taskBlockedLocked(task.ID)) {
 			return true, nil
 		}
 	}

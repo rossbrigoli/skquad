@@ -224,6 +224,9 @@ type KubernetesOutboxStore interface {
 	// (created = wake requested, updated = CR written) used for wake
 	// latency attribution. ErrNotFound when none exists.
 	LatestAppliedAgentUpsert(ctx context.Context, agentID string) (*domain.KubernetesOutboxEvent, error)
+	// PruneKubernetesOutbox deletes up to limit applied upserts older than
+	// cutoff that the code no longer reads (S-432); returns rows deleted.
+	PruneKubernetesOutbox(ctx context.Context, cutoff time.Time, limit int) (int, error)
 }
 
 // UserStore persists human users.
@@ -266,7 +269,13 @@ type AgentStore interface {
 	UpdateAgent(ctx context.Context, a *domain.Agent) (*domain.Agent, error)
 	DeleteAgent(ctx context.Context, id string) error
 	ListAgents(ctx context.Context, squadID string) ([]*domain.Agent, error)
+	// SetAgentStatus sets the status. It enqueues an upsert_agent when the
+	// status changes, and otherwise at most once per
+	// AgentStatusReassertInterval (S-432).
 	SetAgentStatus(ctx context.Context, id string, status domain.AgentStatus) error
+	// RemirrorAgent always enqueues an upsert_agent for the agent's
+	// current state (S-432: the budget block/resume fan-out).
+	RemirrorAgent(ctx context.Context, id string) error
 
 	CreateAgentIdentity(ctx context.Context, i *domain.AgentIdentity) (*domain.AgentIdentity, error)
 	GetAgentIdentity(ctx context.Context, agentID string) (*domain.AgentIdentity, error)
