@@ -76,6 +76,7 @@ import {
 import { THINKING_LEVEL_OPTIONS, thinkingLevelLabel } from "../../lib/thinking";
 import { useProviderHealth } from "../../lib/useProviderHealth";
 import type { PromptTemplate } from "../../lib/promptTemplates";
+import { Select } from "../../components/Select";
 
 
 // S-180: shared one-line status shown next to the pre-save Test buttons.
@@ -717,23 +718,16 @@ function AIModelModal({
         <div className="field-row">
           <label className="field">
             <span>Provider (credential holder)</span>
-            <select
+            <Select
               value={values.provider_id}
-              onChange={(e) => {
-                setField("provider_id", e.target.value);
+              placeholder="Select provider…"
+              onChange={(v) => {
+                setField("provider_id", v);
                 setField("model_name", "");
                 resetTest();
               }}
-            >
-              <option value="" disabled>
-                Select provider…
-              </option>
-              {providers.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+              options={providers.map((p) => ({ value: p.id, label: p.name }))}
+            />
           </label>
           <div className="field">
             <span>Model name</span>
@@ -1221,13 +1215,7 @@ function ProviderModal({
           <label className="field">
             <span>Kind</span>
             {/* S-132: dropdown of known API kinds instead of free text. */}
-            <select value={kind} onChange={(e) => setKind(e.target.value)}>
-              {kindOptionsFor(provider?.kind).map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
+            <Select value={kind} onChange={setKind} options={kindOptionsFor(provider?.kind)} />
           </label>
         </div>
         <label className="field">

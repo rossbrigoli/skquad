@@ -41,6 +41,7 @@ vi.mock("./DeleteResourceButton", () => ({
 }));
 
 import { SshResourcePanel, sshFormFromResource } from "./SshResourcePanel";
+import { chooseOption } from "../test/select";
 
 const sshRow = {
   id: "s1",
@@ -165,7 +166,7 @@ describe("SshResourceModal register flow", () => {
     await user.click(screen.getByRole("button", { name: "+ Register ssh resource" }));
 
     expect(screen.queryByLabelText(/Static private key/)).not.toBeInTheDocument();
-    await user.selectOptions(screen.getByLabelText("Auth mode"), "static_key");
+    await chooseOption(screen.getByLabelText("Auth mode"), "static_key");
     expect(screen.getByLabelText(/Static private key/)).toBeInTheDocument();
 
     await user.type(screen.getByLabelText("Name"), "prod-hosts");

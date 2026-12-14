@@ -21,6 +21,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AuthGate } from "../../components/AuthGate";
 import { AppShell } from "../../components/AppShell";
 import { EmptyState } from "../../components/EmptyState";
+import { Select } from "../../components/Select";
 import { useAuth } from "../../lib/auth";
 import { isPlatformAdmin } from "../../lib/aimodels";
 import { useApi } from "../../lib/useApi";
@@ -75,16 +76,8 @@ function ClockIcon() {
   );
 }
 
-function Chevron() {
-  return (
-    <svg className="filter-select-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-      <path d="m6 9 6 6 6-6" />
-    </svg>
-  );
-}
-
-// FilterSelect is a native select dressed as the canvas filter button:
-// a muted label, the current value and a chevron.
+// FilterSelect is the themed dropdown (S-436) dressed as the canvas
+// filter button: a muted label, the current value and a chevron.
 function FilterSelect({
   label,
   value,
@@ -100,28 +93,21 @@ function FilterSelect({
   readonly onChange: (id: string) => void;
   readonly icon?: React.ReactNode;
 }) {
-  // Size the select to the shown value (a native select sizes to its
-  // longest option); the chevron sits in the 18px right padding.
-  const shown = options.find((o) => o.id === value)?.name ?? anyLabel ?? "";
-  const width = `calc(${Math.min(Math.max(shown.length, 3), 22)}ch + 18px)`;
+  const choices = [
+    ...(anyLabel === undefined ? [] : [{ value: "", label: anyLabel }]),
+    ...options.map((o) => ({ value: o.id, label: o.name })),
+  ];
   return (
     <label className="filter-select">
       {icon}
       {label ? <span className="filter-select-label">{label}</span> : null}
-      <select
+      <Select
+        variant="bare"
         value={value}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={onChange}
+        options={choices}
         aria-label={`${label || "Time range"} filter`}
-        style={{ width }}
-      >
-        {anyLabel !== undefined ? <option value="">{anyLabel}</option> : null}
-        {options.map((o) => (
-          <option key={o.id} value={o.id}>
-            {o.name}
-          </option>
-        ))}
-      </select>
-      <Chevron />
+      />
     </label>
   );
 }

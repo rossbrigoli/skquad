@@ -141,6 +141,7 @@ import {
   withAddedGrant,
   withEditedGrant,
 } from "../../../../../lib/agentGrantSet";
+import { Select } from "../../../../../components/Select";
 
 // S3776 extractions from AgentProfilePage — presentation split, no behavior change.
 
@@ -1301,13 +1302,12 @@ function GeneralSettings({
               allowlist (chart agentFlavors). */}
           <label className="field">
             <span>Flavor (toolchain)</span>
-            <select aria-label="Agent flavor" value={values.flavor} onChange={(e) => update({ flavor: e.target.value })}>
-              {(flavors.length ? flavors : [{ name: values.flavor }]).map((f) => (
-                <option key={f.name} value={f.name}>
-                  {flavorLabel(f)}
-                </option>
-              ))}
-            </select>
+            <Select
+              aria-label="Agent flavor"
+              value={values.flavor}
+              onChange={(v) => update({ flavor: v })}
+              options={(flavors.length ? flavors : [{ name: values.flavor }]).map((f) => ({ value: f.name, label: flavorLabel(f) }))}
+            />
             <span className="field-hint">Saving a change rebuilds the agent pod.</span>
           </label>
           <div className="field">
@@ -1343,19 +1343,17 @@ function GeneralSettings({
             </label>
             <span className="settings-row-hint">Whether the agent may approve its own work, overriding the squad default.</span>
           </div>
-          <select
+          <Select
             id="agent-self-approve"
             aria-label="Self-approve allowed"
             value={selfApproveSelectValue(values.selfApprove)}
-            onChange={(e) => {
-              const next = e.target.value;
-              update({ selfApprove: next === "inherit" ? null : next === "allowed" });
-            }}
-          >
-            <option value="inherit">Inherit (squad default)</option>
-            <option value="allowed">Allowed</option>
-            <option value="blocked">Blocked</option>
-          </select>
+            onChange={(next) => update({ selfApprove: next === "inherit" ? null : next === "allowed" })}
+            options={[
+              { value: "inherit", label: "Inherit (squad default)" },
+              { value: "allowed", label: "Allowed" },
+              { value: "blocked", label: "Blocked" },
+            ]}
+          />
         </div>
       </div>
     </SettingsSection>
@@ -2570,15 +2568,16 @@ function LlmBindingFields({
           <label htmlFor="agent-primary-model" className="field-label">
             Primary model (required)
           </label>
-          <select id="agent-primary-model" value={primary} onChange={(e) => onPrimaryChange(e.target.value)}>
-            <option value="">— choose a model —</option>
-            {primaryOpts.models.map((m) => (
-              <option key={m.id} value={m.id}>
-                {modelLabel(m)}
-              </option>
-            ))}
-            {primaryOpts.staleCurrent ? <option value={primary}>{`${currentLabel} (current)`}</option> : null}
-          </select>
+          <Select
+            id="agent-primary-model"
+            value={primary}
+            onChange={onPrimaryChange}
+            options={[
+              { value: "", label: "— choose a model —" },
+              ...primaryOpts.models.map((m) => ({ value: m.id, label: modelLabel(m) })),
+              ...(primaryOpts.staleCurrent ? [{ value: primary, label: `${currentLabel} (current)` }] : []),
+            ]}
+          />
           <span className="field-hint">
             {primaryOpts.staleCurrent
               ? "This model is not granted to you or is inactive. Keep it, or pick another model to rebind."
@@ -2592,14 +2591,12 @@ function LlmBindingFields({
           <label htmlFor="agent-fallback-model" className="field-label">
             Fallback model (optional)
           </label>
-          <select id="agent-fallback-model" value={fallback} onChange={(e) => onFallbackChange(e.target.value)}>
-            <option value="">— none —</option>
-            {fallbackOpts.map((m) => (
-              <option key={m.id} value={m.id}>
-                {modelLabel(m)}
-              </option>
-            ))}
-          </select>
+          <Select
+            id="agent-fallback-model"
+            value={fallback}
+            onChange={onFallbackChange}
+            options={[{ value: "", label: "— none —" }, ...fallbackOpts.map((m) => ({ value: m.id, label: modelLabel(m) }))]}
+          />
           <span className="field-hint">
             {primary && fallbackOpts.length === 0 && !myModels.loading
               ? "No other granted model available for fallback."
@@ -3006,31 +3003,24 @@ function GrantModal({
       >
         <label className="field">
           <span>Resource type</span>
-          <select
+          <Select
             disabled={isEdit}
             value={String(typeIdx)}
-            onChange={(e) => {
-              setTypeIdx(Number(e.target.value));
+            onChange={(v) => {
+              setTypeIdx(Number(v));
               setResourceId("");
             }}
-          >
-            {GRANT_CATEGORIES.map((t, i) => (
-              <option key={t.key} value={String(i)}>
-                {t.label}
-              </option>
-            ))}
-          </select>
+            options={GRANT_CATEGORIES.map((t, i) => ({ value: String(i), label: t.label }))}
+          />
         </label>
         <label className="field">
           <span>Resource</span>
-          <select disabled={isEdit} value={resourceId} onChange={(e) => setResourceId(e.target.value)}>
-            <option value="">— choose one —</option>
-            {offered.map((c) => (
-              <option key={`${c.grantType}:${c.resource.id}`} value={c.resource.id}>
-                {c.label}
-              </option>
-            ))}
-          </select>
+          <Select
+            disabled={isEdit}
+            value={resourceId}
+            onChange={setResourceId}
+            options={[{ value: "", label: "— choose one —" }, ...offered.map((c) => ({ value: c.resource.id, label: c.label }))]}
+          />
           <GrantResourceHints
             category={selectedType}
             error={resourcesError}

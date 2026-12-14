@@ -37,6 +37,7 @@ import {
   reconcileGatewayModels,
   savePlatformSettingsChanges,
 } from "../lib/platformSettings";
+import { Select } from "./Select";
 
 // describeSaved renders the post-save confirmation for the keys that
 // were actually sent.
@@ -236,22 +237,17 @@ export function PlatformSettingsTab() {
         </p>
         <label className="field" style={{ marginBottom: 0 }}>
           <span>Runtime</span>
-          <select
+          <Select
             aria-label="Embedder compute runtime"
             value={form.embedderRuntime}
-            onChange={(e) => {
-              setForm((f) => ({ ...f, embedderRuntime: e.target.value as PlatformSettingsFormValues["embedderRuntime"] }));
+            onChange={(v) => {
+              setForm((f) => ({ ...f, embedderRuntime: v as PlatformSettingsFormValues["embedderRuntime"] }));
               setNote("");
               setError("");
             }}
             disabled={loading || saving}
-          >
-            {EMBEDDER_RUNTIMES.map((r) => (
-              <option key={r} value={r}>
-                {RUNTIME_LABELS[r]}
-              </option>
-            ))}
-          </select>
+            options={EMBEDDER_RUNTIMES.map((r) => ({ value: r, label: RUNTIME_LABELS[r] }))}
+          />
         </label>
         {current !== null ? (
           <p className="metric-chip-sub">Current platform setting: {RUNTIME_LABELS[current.embedderRuntime]}.</p>

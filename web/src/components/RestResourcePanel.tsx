@@ -32,6 +32,7 @@ import {
   type RestEndpointConfig,
   type RestResourceForm,
 } from "../lib/restResources";
+import { Select } from "./Select";
 
 function asObject(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -249,13 +250,11 @@ export function RestResourceModal({
         <div className="field-row">
           <label className="field">
             <span>Auth kind</span>
-            <select value={form.authKind} onChange={(e) => set("authKind", e.target.value as RestAuthKind)}>
-              {REST_AUTH_KINDS.map((k) => (
-                <option key={k} value={k}>
-                  {k}
-                </option>
-              ))}
-            </select>
+            <Select
+              value={form.authKind}
+              onChange={(v) => set("authKind", v as RestAuthKind)}
+              options={REST_AUTH_KINDS.map((k) => ({ value: k, label: k }))}
+            />
           </label>
           {form.authKind === "api_key_header" ? (
             <label className="field">
@@ -312,10 +311,14 @@ export function RestResourceModal({
           </label>
           <label className="field">
             <span>Egress class</span>
-            <select value={form.egressClass} onChange={(e) => set("egressClass", e.target.value as "public" | "internal")}>
-              <option value="public">public</option>
-              <option value="internal">internal</option>
-            </select>
+            <Select
+              value={form.egressClass}
+              onChange={(v) => set("egressClass", v as "public" | "internal")}
+              options={[
+                { value: "public", label: "public" },
+                { value: "internal", label: "internal" },
+              ]}
+            />
           </label>
         </div>
         <label className="field field-checkbox">

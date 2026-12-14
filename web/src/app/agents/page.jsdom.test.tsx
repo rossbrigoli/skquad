@@ -37,6 +37,7 @@ vi.mock("../../lib/useApi", () => ({
 }));
 
 import AgentsPage from "./page";
+import { chooseOption } from "../../test/select";
 
 const dashboard = {
   scope: "owned",
@@ -146,7 +147,7 @@ describe("AgentsPage", () => {
   it("limits to one squad", async () => {
     const user = userEvent.setup();
     render(<AgentsPage />);
-    await user.selectOptions(screen.getByRole("combobox", { name: "Squad" }), "s2");
+    await chooseOption(screen.getByRole("combobox", { name: "Squad" }), "s2");
     expect(groupNames()).toEqual(["Research"]);
   });
 

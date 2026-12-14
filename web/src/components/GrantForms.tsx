@@ -14,6 +14,7 @@ import { Modal, ModalForm } from "./Modal";
 import { useAuth } from "../lib/auth";
 import { useGrantPickers, type GrantPickers, type GrantResourceOption } from "../lib/grantPickers";
 import { createGrantRequest, createStandingGrant } from "../lib/grantsApi";
+import { Select } from "./Select";
 
 function errMessage(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
@@ -56,19 +57,21 @@ function ResourceSelect({ pickers, value, onChange }: {
   return (
     <label className="field">
       <span>Resource</span>
-      <select value={value} onChange={(e) => onChange(e.target.value)} aria-label="Resource">
-        <option value="">— choose a resource —</option>
-        {[...groups.entries()].map(([category, items]) => (
-          <optgroup key={category} label={category}>
-            {items.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name}
-                {r.riskTier ? ` · ${r.riskTier} tier` : ""}
-              </option>
-            ))}
-          </optgroup>
-        ))}
-      </select>
+      <Select
+        value={value}
+        onChange={onChange}
+        aria-label="Resource"
+        options={[
+          { value: "", label: "— choose a resource —" },
+          ...[...groups.entries()].flatMap(([category, items]) =>
+            items.map((r) => ({
+              value: r.id,
+              label: `${r.name}${r.riskTier ? ` · ${r.riskTier} tier` : ""}`,
+              group: category,
+            })),
+          ),
+        ]}
+      />
     </label>
   );
 }
@@ -81,14 +84,15 @@ function AgentSelect({ pickers, value, onChange }: {
   return (
     <label className="field">
       <span>Agent</span>
-      <select value={value} onChange={(e) => onChange(e.target.value)} aria-label="Agent">
-        <option value="">— choose an agent —</option>
-        {pickers.agents.map((a) => (
-          <option key={a.id} value={a.id}>
-            {a.name} ({a.squadName})
-          </option>
-        ))}
-      </select>
+      <Select
+        value={value}
+        onChange={onChange}
+        aria-label="Agent"
+        options={[
+          { value: "", label: "— choose an agent —" },
+          ...pickers.agents.map((a) => ({ value: a.id, label: `${a.name} (${a.squadName})` })),
+        ]}
+      />
     </label>
   );
 }

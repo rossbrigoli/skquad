@@ -286,9 +286,21 @@ button {
   accent-color: var(--primary);
 }
 
-/* Native date pickers draw their own icon; match it to the theme. */
-:root[data-theme="dark"] :where(input[type="date"], input[type="datetime-local"], input[type="time"]) {
+/* S-436: tell the browser which theme is showing, so what it still draws
+   itself (date pickers, a text field's suggestion list, scrollbars)
+   matches the page instead of the OS setting. */
+:root {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
   color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+  }
 }
 
 /* Machine values: IDs, costs, token counts, timestamps, lease ages. */
@@ -3918,7 +3930,7 @@ a.agent-pill:hover {
   color: var(--ink-muted);
 }
 
-.settings-row select {
+.settings-row .select {
   flex: none;
   width: auto;
   min-width: 200px;
@@ -5169,7 +5181,7 @@ a.agent-pill:hover {
   color: var(--ink-muted);
 }
 
-.inbox-filter select {
+.inbox-filter .select {
   min-width: 140px;
 }
 
@@ -5205,7 +5217,7 @@ a.agent-pill:hover {
   color: var(--ink-muted);
 }
 
-.pager-size select {
+.pager-size .select {
   min-width: 80px;
 }
 
@@ -6442,6 +6454,154 @@ a.agent-pill:hover {
   border-top: 1px solid var(--line);
 }
 
+/* S-436: the themed dropdown (components/Select.tsx). The button and its
+   list copy the date-range picker above, so every dropdown in the app
+   matches the theme instead of opening the browser's own list. */
+.select {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.select-trigger {
+  display: inline-flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0 10px 0 12px;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-align: left;
+}
+
+.select-trigger:focus-visible {
+  outline: 2px solid var(--accent-soft);
+  border-color: var(--focus);
+}
+
+.select-trigger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.select-trigger:disabled:hover {
+  background: var(--surface);
+}
+
+.select-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-placeholder {
+  color: var(--ink-faint);
+}
+
+.select-chevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--ink-muted);
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+.select-trigger[aria-expanded="true"] .select-chevron {
+  transform: rotate(180deg);
+}
+
+/* In a form field the dropdown spans the column like the text inputs. */
+.field .select {
+  display: flex;
+  width: 100%;
+}
+
+/* "bare": no button chrome, for a dropdown inside a styled chip
+   (.filter-select on the audit page). */
+.select-bare .select-trigger {
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.select-bare .select-trigger:focus-visible {
+  outline: none;
+}
+
+.select-popover {
+  /* popover="manual": drop the UA centring (inset: 0; margin: auto) and
+     Canvas colours; Select.tsx sets top/bottom/left from the button. */
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: 80;
+  max-width: min(480px, calc(100vw - 16px));
+  overflow-y: auto;
+  padding: var(--space-2);
+  color: var(--ink);
+  background: var(--surface-raised, var(--surface));
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+}
+
+.select-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.select-option {
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 4px var(--space-2);
+  border-radius: var(--radius-md);
+  color: var(--ink-muted);
+  font-size: var(--text-sm);
+  line-height: 1.35;
+  cursor: pointer;
+  user-select: none;
+}
+
+.select-option.active {
+  background: var(--surface-sunken);
+  color: var(--ink);
+}
+
+.select-option.selected {
+  background: var(--selected);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.select-option[aria-disabled="true"] {
+  color: var(--ink-faint);
+  cursor: default;
+}
+
+.select-group {
+  padding: var(--space-2) var(--space-2) 2px;
+  color: var(--ink-faint);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.select-group:first-child {
+  padding-top: 2px;
+}
+
 /* S-204 follow-up: Resources index page (/settings/resources). */
 .page-subtitle {
   margin: 0 0 var(--space-4);
@@ -7131,28 +7291,12 @@ a.agent-pill:hover {
   cursor: pointer;
 }
 .filter-select:hover { border-color: var(--ink-faint); }
-.filter-select:focus-within { outline: 2px solid var(--focus, var(--accent)); outline-offset: 1px; }
+.filter-select:has(:focus-visible) { outline: 2px solid var(--focus, var(--accent)); outline-offset: 1px; }
 .filter-select > svg:first-child { color: var(--ink-muted); }
 .filter-select-label { color: var(--ink-muted); }
-.filter-select select {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  padding: 0 18px 0 0;
-  margin-right: -18px;
+.filter-select .select {
   height: 100%;
   max-width: 180px;
-  text-overflow: ellipsis;
-  cursor: pointer;
-  outline: none;
-  box-shadow: none;
-}
-.filter-select select option { color: var(--ink); background: var(--surface); }
-.filter-select-chevron {
-  color: var(--ink-muted);
-  pointer-events: none;
 }
 .audit-range { margin-left: auto; }
 .audit-summary {

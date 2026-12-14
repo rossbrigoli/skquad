@@ -35,6 +35,7 @@ vi.mock("../lib/grantsApi", () => ({
 }));
 
 import { GrantRequestModal, StandingGrantModal } from "./GrantForms";
+import { chooseOption, optionLabels } from "../test/select";
 
 beforeEach(() => {
   env.createRequest = vi.fn().mockResolvedValue({ id: "gr1", state: "pending_owner" });
@@ -53,10 +54,12 @@ describe("GrantRequestModal", () => {
   it("is a dialog with resource groups and agents", async () => {
     openRequest();
     expect(screen.getByRole("dialog", { name: "Request access" })).toBeInTheDocument();
-    const resource = (await screen.findByLabelText("Resource")) as HTMLSelectElement;
-    expect(resource.querySelector("optgroup[label='Tools']")).not.toBeNull();
-    expect(screen.getByText("Tool One · high tier", { selector: "option" })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "worker (squad-a)" })).toBeInTheDocument();
+    const resource = await screen.findByLabelText("Resource");
+    await userEvent.click(resource);
+    expect(screen.getByText("Tools", { selector: ".select-group" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Tool One · high tier" })).toBeInTheDocument();
+    await userEvent.click(resource);
+    expect(await optionLabels(screen.getByLabelText("Agent"))).toContain("worker (squad-a)");
   });
 
   it("requires resource and agent before submitting", async () => {
@@ -68,8 +71,8 @@ describe("GrantRequestModal", () => {
 
   it("rejects invalid scope JSON", async () => {
     openRequest();
-    await userEvent.selectOptions(screen.getByLabelText("Resource"), "res1");
-    await userEvent.selectOptions(screen.getByLabelText("Agent"), "ag1");
+    await chooseOption(screen.getByLabelText("Resource"), "res1");
+    await chooseOption(screen.getByLabelText("Agent"), "ag1");
     fireEvent.change(screen.getByLabelText("Requested scope JSON"), { target: { value: "{not json}" } });
     await userEvent.click(screen.getByRole("button", { name: "Send request" }));
     expect(await screen.findByText(/valid JSON/)).toBeInTheDocument();
@@ -78,8 +81,8 @@ describe("GrantRequestModal", () => {
 
   it("submits a pending request and reports owner review", async () => {
     openRequest();
-    await userEvent.selectOptions(screen.getByLabelText("Resource"), "res1");
-    await userEvent.selectOptions(screen.getByLabelText("Agent"), "ag1");
+    await chooseOption(screen.getByLabelText("Resource"), "res1");
+    await chooseOption(screen.getByLabelText("Agent"), "ag1");
     fireEvent.change(screen.getByLabelText("Requested scope JSON"), { target: { value: '{"tools_allow":["search"]}' } });
     await userEvent.click(screen.getByRole("button", { name: "Send request" }));
     await waitFor(() =>
@@ -95,8 +98,8 @@ describe("GrantRequestModal", () => {
   it("reports an automatic approval when the backend skips the workflow", async () => {
     env.createRequest = vi.fn().mockResolvedValue({ auto_approved: true, state: "approved" });
     openRequest();
-    await userEvent.selectOptions(screen.getByLabelText("Resource"), "res1");
-    await userEvent.selectOptions(screen.getByLabelText("Agent"), "ag1");
+    await chooseOption(screen.getByLabelText("Resource"), "res1");
+    await chooseOption(screen.getByLabelText("Agent"), "ag1");
     await userEvent.click(screen.getByRole("button", { name: "Send request" }));
     await waitFor(() => expect(env.onCreated).toHaveBeenCalledWith(expect.stringContaining("approved automatically")));
   });
@@ -119,7 +122,7 @@ describe("StandingGrantModal", () => {
 
   it("offers tool suggestions from the selected resource snapshot", async () => {
     openGrant();
-    await userEvent.selectOptions(screen.getByLabelText("Resource"), "res1");
+    await chooseOption(screen.getByLabelText("Resource"), "res1");
     // jsdom keeps <datalist> options out of the a11y tree — assert the DOM.
     const tool = screen.getByLabelText("Tool");
     expect(tool).toHaveAttribute("list", "standing-grant-tool-suggestions");
@@ -129,8 +132,8 @@ describe("StandingGrantModal", () => {
 
   it("submits with the default expiry and reports the end date", async () => {
     openGrant();
-    await userEvent.selectOptions(screen.getByLabelText("Resource"), "res1");
-    await userEvent.selectOptions(screen.getByLabelText("Agent"), "ag1");
+    await chooseOption(screen.getByLabelText("Resource"), "res1");
+    await chooseOption(screen.getByLabelText("Agent"), "ag1");
     await userEvent.type(screen.getByLabelText("Tool"), "deploy");
     await userEvent.click(screen.getByRole("button", { name: "Create grant" }));
     await waitFor(() => {
@@ -144,8 +147,8 @@ describe("StandingGrantModal", () => {
   it("surfaces server errors (e.g. 403 non-owner)", async () => {
     env.createGrant = vi.fn().mockRejectedValue(new Error("forbidden"));
     openGrant();
-    await userEvent.selectOptions(screen.getByLabelText("Resource"), "res1");
-    await userEvent.selectOptions(screen.getByLabelText("Agent"), "ag1");
+    await chooseOption(screen.getByLabelText("Resource"), "res1");
+    await chooseOption(screen.getByLabelText("Agent"), "ag1");
     await userEvent.type(screen.getByLabelText("Tool"), "deploy");
     await userEvent.click(screen.getByRole("button", { name: "Create grant" }));
     expect(await screen.findByText("forbidden")).toBeInTheDocument();

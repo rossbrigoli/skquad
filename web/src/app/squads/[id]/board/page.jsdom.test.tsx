@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { TaskCreateModal } from "./page";
 import * as api from "../../../../lib/api";
+import { pickOption } from "../../../../test/select";
 
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
@@ -83,13 +84,13 @@ describe("attach image (requirement 6)", () => {
     renderModal();
     const attach = screen.getByRole("button", { name: /Attach image/ });
     expect(attach).toBeDisabled();
-    fireEvent.change(screen.getByLabelText(/Assignee/), { target: { value: "a1" } });
+    pickOption(screen.getByLabelText(/Assignee/), "a1");
     expect(screen.getByRole("button", { name: /Attach image/ })).toBeEnabled();
   });
 
   it("uploads the picked file and posts it to the new task's thread on submit", async () => {
     renderModal();
-    fireEvent.change(screen.getByLabelText(/Assignee/), { target: { value: "a1" } });
+    pickOption(screen.getByLabelText(/Assignee/), "a1");
     fireEvent.change(document.querySelector('input[type="file"]')!, {
       target: { files: [new File(["data"], "shot.png", { type: "image/png" })] },
     });
@@ -118,7 +119,7 @@ describe("attach image (requirement 6)", () => {
 
   it("rejects non-image files client-side", () => {
     renderModal();
-    fireEvent.change(screen.getByLabelText(/Assignee/), { target: { value: "a1" } });
+    pickOption(screen.getByLabelText(/Assignee/), "a1");
     fireEvent.change(document.querySelector('input[type="file"]')!, {
       target: { files: [new File(["data"], "notes.txt", { type: "text/plain" })] },
     });

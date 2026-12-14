@@ -1,5 +1,7 @@
 "use client";
 
+import { Select } from "./Select";
+
 // S-239: shared list pager. Page navigation plus an items-per-page
 // selector (default 25), styled with the platform's existing controls
 // (btn btn-small + form-control) so it reads like the rest of the UI.
@@ -33,18 +35,12 @@ export function Pager({ page, pageSize, total, onPageChange, onPageSizeChange }:
       <div className="pager-controls">
         <label className="pager-size">
           <span>Items per page</span>
-          <select
-            className="form-control"
-            value={pageSize}
+          <Select
+            value={String(pageSize)}
             aria-label="Items per page"
-            onChange={(e) => onPageSizeChange(Number(e.target.value))}
-          >
-            {PAGE_SIZE_CHOICES.map((n) => (
-              <option key={n} value={n}>
-                {n}
-              </option>
-            ))}
-          </select>
+            onChange={(v) => onPageSizeChange(Number(v))}
+            options={PAGE_SIZE_CHOICES.map((n) => ({ value: String(n), label: String(n) }))}
+          />
         </label>
         <button
           type="button"

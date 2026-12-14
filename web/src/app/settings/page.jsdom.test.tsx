@@ -103,6 +103,7 @@ vi.mock("../../lib/api", async (importOriginal) => {
 });
 
 import SettingsPage from "./page";
+import { chooseOption } from "../../test/select";
 
 const MODELS = "/ai-models?include=usage";
 
@@ -497,7 +498,7 @@ describe("AIModelModal register flow", () => {
     render(<SettingsPage />);
     await user.click(screen.getByRole("button", { name: "+ Register model" }));
     const dialog = await screen.findByRole("dialog", { name: "Register AI model" });
-    await user.selectOptions(within(dialog).getByLabelText(/Provider \(credential holder\)/), "p1");
+    await chooseOption(within(dialog).getByLabelText(/Provider \(credential holder\)/), "p1");
     await waitFor(() => expect(env.apiGet).toHaveBeenCalledWith("/registry/ai-providers/p1/models", "tok"));
     const datalist = await screen.findByRole("listbox", { hidden: true });
     expect(datalist).toBeInTheDocument();
@@ -513,7 +514,7 @@ describe("AIModelModal register flow", () => {
     render(<SettingsPage />);
     await user.click(screen.getByRole("button", { name: "+ Register model" }));
     const dialog = await screen.findByRole("dialog", { name: "Register AI model" });
-    await user.selectOptions(within(dialog).getByLabelText(/Provider \(credential holder\)/), "p1");
+    await chooseOption(within(dialog).getByLabelText(/Provider \(credential holder\)/), "p1");
     expect(await screen.findByText(/type the model name manually/)).toBeInTheDocument();
   });
 
@@ -526,7 +527,7 @@ describe("AIModelModal register flow", () => {
     render(<SettingsPage />);
     await user.click(screen.getByRole("button", { name: "+ Register model" }));
     const dialog = await screen.findByRole("dialog", { name: "Register AI model" });
-    await user.selectOptions(within(dialog).getByLabelText(/Provider \(credential holder\)/), "p1");
+    await chooseOption(within(dialog).getByLabelText(/Provider \(credential holder\)/), "p1");
     const nameInput = within(dialog).getByPlaceholderText(/Select a model/) as HTMLInputElement;
     await user.type(nameInput, "gpt-6-sol");
     for (const rate of within(dialog).getAllByPlaceholderText("0.00")) {
@@ -554,7 +555,7 @@ describe("AIModelModal register flow", () => {
     render(<SettingsPage />);
     await user.click(screen.getByRole("button", { name: "+ Register model" }));
     const dialog = await screen.findByRole("dialog", { name: "Register AI model" });
-    await user.selectOptions(within(dialog).getByLabelText(/Provider \(credential holder\)/), "p1");
+    await chooseOption(within(dialog).getByLabelText(/Provider \(credential holder\)/), "p1");
     await user.type(within(dialog).getByPlaceholderText(/Select a model/), "meta-model");
     await user.click(screen.getByRole("button", { name: "Fetch from provider" }));
     const ctx = within(dialog).getByPlaceholderText("200000") as HTMLInputElement;
