@@ -1123,8 +1123,21 @@ terminalService:
     # the api-server ingress policy admits the drift pods on the internal
     # port only.
     controlPlaneURL: ""
-    # Bearer token for POST /internal/v1/drift-reports (must match the
-    # CP's SKQUAD_DRIFT_INGEST_TOKEN). SECRET: prefer the SealedSecret.
+    # Bearer token for POST /internal/v1/drift-reports. REQUIRED when
+    # enabled (S-378: the render fails without ingestToken or
+    # ingestTokenSecret.name). The chart uses ONE Secret (name + key) for
+    # both sides: the drift-check CronJob sends it and the api-server gets
+    # it as SKQUAD_DRIFT_INGEST_TOKEN, so the two always match.
+    #  - ingestTokenSecret.name set (recommended): a pre-created
+    #    (Sealed)Secret. A secretKeyRef cannot cross namespaces, so create
+    #    it under the same name and key in BOTH terminalService.namespace
+    #    and the release namespace. Leave ingestToken "".
+    #  - otherwise: the inline ingestToken (dev; e.g. `openssl rand -hex
+    #    32`) is rendered into <release>-terminal-service-drift-token in
+    #    both namespaces.
+    # If apiServer.extraEnv already sets SKQUAD_DRIFT_INGEST_TOKEN (the
+    # pre-S-378 workaround), the chart keeps that entry and adds none.
+    # SECRET: prefer the SealedSecret.
     ingestToken: ""
     ingestTokenSecret:
       name: ""

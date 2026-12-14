@@ -303,6 +303,48 @@ Usage: include "skquad.runtimeClassName" (list "<values path>" <value>)
 {{- end -}}
 {{- end -}}
 
+{{- /*
+S-378: drift detection is on only when the terminal service is on too
+(the drift CronJob lives in its namespace). "true" or "".
+*/ -}}
+{{- define "skquad.driftEnabled" -}}
+{{- if and .Values.terminalService.enabled .Values.terminalService.drift.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{- /*
+S-378: the ONE Secret (name and key) that holds the drift ingest token.
+The drift-check CronJob sends it and the api-server checks it
+(SKQUAD_DRIFT_INGEST_TOKEN on both sides). terminalService.drift.
+ingestTokenSecret.name names a pre-created Secret; otherwise the chart
+renders <terminal-service>-drift-token from the inline ingestToken.
+Only call it with drift enabled: with neither a Secret name nor an
+inline token the render fails, because the runner would refuse to start
+and the CP would answer 503 drift_ingest_unconfigured.
+*/ -}}
+{{- define "skquad.driftIngestTokenSecretName" -}}
+{{- $d := .Values.terminalService.drift -}}
+{{- $secret := $d.ingestTokenSecret | default dict -}}
+{{- if not (or (trim (toString ($secret.name | default ""))) (trim (toString ($d.ingestToken | default "")))) -}}
+{{- fail "terminalService.drift.enabled needs a drift ingest token: set terminalService.drift.ingestTokenSecret.name to a pre-created Secret (recommended) or terminalService.drift.ingestToken inline" -}}
+{{- end -}}
+{{- if not (trim (toString ($secret.key | default ""))) -}}
+{{- fail "terminalService.drift.ingestTokenSecret.key must not be empty" -}}
+{{- end -}}
+{{- $secret.name | default (printf "%s-drift-token" (include "skquad.terminalServiceName" .)) -}}
+{{- end -}}
+
+{{- /*
+S-378: "true" when apiServer.extraEnv already sets
+SKQUAD_DRIFT_INGEST_TOKEN (the manual workaround before S-378). The
+chart then keeps that entry and adds none of its own, so the pod never
+gets the variable twice.
+*/ -}}
+{{- define "skquad.apiServerExtraEnvSetsDriftToken" -}}
+{{- range .Values.apiServer.extraEnv | default list -}}
+{{- if and (kindIs "map" .) (eq (toString (get . "name")) "SKQUAD_DRIFT_INGEST_TOKEN") -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
 
 {{- /* MIG-7: scoped k8s/gitops MCP server helpers */ -}}
 {{- define "skquad.k8sMcpName" -}}
