@@ -78,12 +78,16 @@ The **Image scan** workflow (`.github/workflows/image-scan.yml`, S-441) runs
 CVEs published after an image was built. It sees what the dependency scanners
 cannot: OS packages and binaries that come with the base images. Each job
 writes a severity table and the fixable High/Critical findings to the run
-summary and keeps the full JSON report as an artifact for 14 days. It is
-report-only for now: setting `GATE: "true"` in the workflow fails a job on any
-fixable High/Critical finding. Findings that do not apply or cannot be fixed
-yet go in `.grype.yaml`, each with a reason, a card and the date it was last
-checked. Grype is a release binary pinned by version and SHA-256, not a
-third-party action. A PR that changes the workflow or `.grype.yaml` runs it too.
+summary and keeps the full JSON report as an artifact for 14 days. A job
+fails on any High/Critical finding that has a fix and is not ignored
+(`GATE: "true"` since 2026-12-15, after S-441 brought every image to zero).
+A red scan does not block publishing or deploys; it means an image needs a
+rebuild, a base image bump or a documented ignore. The Dockerfiles take OS
+security updates at build time, so a rebuild fixes most findings. Findings
+that do not apply or cannot be fixed yet go in `.grype.yaml`, each with a
+reason, a card and the date it was last checked. Grype is a release binary
+pinned by version and SHA-256, not a third-party action. A PR that changes the
+workflow or `.grype.yaml` runs it too.
 
 ## Current Boundaries
 
