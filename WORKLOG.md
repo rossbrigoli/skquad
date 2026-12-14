@@ -3045,3 +3045,38 @@ D
   - Step 3 is verified live: the read route answers 200 with `not_reported` on an old task.
   - Sherlock pinned the runtime to `0.2.546`, plus the `full` flavor digest.
   - Step 4 (a real task with `exec`, `write` and `web_fetch`) needs a model grant for the e2e user, which is pending Ross.
+
+## 2026-12-14 12:30 ACST — S-429 Dashboard provider health uses the credential check
+- **Objective:** make the dashboard's provider dots agree with Settings > AI Models. Ross saw "Auth failed" on CNTR Anthropic API and open-ai in Settings while the dashboard showed both green.
+- **Findings:**
+  - The dashboard probe was an unauthenticated GET, so any answer, a 401 included, counted as online. Settings checks the model list with the stored key.
+  - Live check: CNTR Anthropic API and open-ai both reject their stored keys (HTTP 401/403); Halogen accepts its key. The probe headers are correct (x-api-key plus anthropic-version, and Bearer).
+  - The keys need replacing; Ross has to do that.
+- **Files changed:**
+  - control-plane:
+    - the dashboard runs `checkProviderCredential` (the model list with the stored key, 2 s timeout, its own HTTP client) through the S-427 cache, now keyed per provider;
+    - `DashboardProvider.health` gives the reason: connected, auth_failed, timeout, unreachable or provider_error;
+    - a Settings recheck of the stored provider writes its result to the cache; editing, deprecating or deleting a provider forgets its entries, including a refresh in flight;
+    - `errProviderUnreachable` sentinel added;
+    - nosec comments updated for the new caller.
+  - web: the provider cards show the reason ("Auth failed · $0.00") with Settings' labels, falling back to "offline" against an older API.
+  - web, Ross's request: the AI providers section moves from the bottom of the dashboard to just under the metric cards, above Daily usage, as a one-line status strip.
+  - docs: `api-design.md`.
+- **Commands:**
+  - control-plane: `go vet ./...` is clean; httpapi and storage tests pass; probe, dashboard and connectivity tests pass with `-race`; gosec high reports 0 issues.
+  - web: `tsc` is clean; vitest passes 2081 in 148 files.
+  - Names gate is clean.
+  - Local screenshots of the new dashboard order in both themes.
+- **Next:** PR; deploy web and api-server; live check.
+
+## 2026-12-14 13:10 ACST — S-429 Probe cache single-flight and fixed error texts (Sherlock's conditions)
+- **Objective:** meet Sherlock's two conditions for PR #503. First, concurrent dashboards must not each call a provider. Second, the error detail shown to members must not carry the provider's own words.
+- **Files changed:**
+  - control-plane `provider_probe_cache.go`: a key's first check is shared. Readers that arrive while it runs wait for it, and it runs on a context without the caller's cancellation. A caller whose request ends gets a failure for itself alone; it is not cached. `forget` also drops a first check in flight.
+  - control-plane `provider_models.go`: `providerStatusError` carries the HTTP status code only, not the provider's reason phrase.
+  - control-plane `dashboard.go`: `classifyDashboardCheckError` returns fixed texts only.
+  - Tests: the cancelled-caller test is reworked; new tests cover concurrent first readers sharing one check, forget during a first check, and the fixed error texts.
+  - docs: `api-design.md`.
+- **Commands:** `go build`/`go vet` clean; the httpapi suite passes; probe, dashboard and connectivity tests pass with `-race` (3 runs); gosec high reports 0 issues.
+- **Result:** the PR had a conflict with main, so no CI ran; main merged in.
+- **Next:** CI; Sherlock review, merge, deploy web and api-server; live check.

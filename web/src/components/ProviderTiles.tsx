@@ -6,8 +6,10 @@
 // provider's name, and on the right its probe latency and cost. The dot
 // is never the only signal: offline and inactive providers say so in
 // words, and the card's accessible name carries the state.
+// S-429: the state is the credential check, so a provider that answers
+// but refuses its key says "Auth failed", as Settings > AI Models does.
 
-import { providerChip, type DashboardProvider } from "../lib/dashboard";
+import { providerChip, providerStateLabel, type DashboardProvider } from "../lib/dashboard";
 import type { ProviderUsage } from "../lib/usage";
 import { formatCompact, formatMoneyCents } from "../lib/format";
 
@@ -26,9 +28,9 @@ export function providerTileMeta(
   usageRow: ProviderUsage | undefined,
   currency: string,
 ): string {
-  const chip = providerChip(provider);
+  const state = providerStateLabel(provider);
   const cost = formatMoneyCents(usageRow?.cost ?? 0, currency);
-  if (chip.label !== "online") return `${chip.label} · ${cost}`;
+  if (state !== "online") return `${state} · ${cost}`;
   return provider.latency_ms ? `${provider.latency_ms} ms · ${cost}` : cost;
 }
 
@@ -62,7 +64,7 @@ export function ProviderTile({
   return (
     <div
       className={providerTileClass(online)}
-      aria-label={`${provider.name}, ${chip.label}`}
+      aria-label={`${provider.name}, ${providerStateLabel(provider)}`}
       title={providerTileTitle(provider, usageRow, currency)}
     >
       <span className={`provider-tile-dot is-${chip.label}`} aria-hidden="true" />

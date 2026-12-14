@@ -44,11 +44,24 @@ func dashboardFixture(t *testing.T, handler http.Handler, bearer, squadName stri
 func TestDashboardAdminSeesAllWithAggregates(t *testing.T) {
 	t.Parallel()
 
-	// Live provider: any HTTP answer counts as online.
+	// Live provider: answers the model list (S-429: the dashboard runs the
+	// credential check, so only a 2xx model list counts as healthy).
 	live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound) // 404 still proves the endpoint answers
+		if r.URL.Path != "/models" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"m1"}]}`))
 	}))
 	t.Cleanup(live.Close)
+
+	// Rejecting provider: answers, but refuses the key. Before S-429 the
+	// dashboard showed this one as online.
+	rejecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(rejecting.Close)
 
 	// Dead provider: closed listener → connection refused → offline.
 	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -78,6 +91,9 @@ func TestDashboardAdminSeesAllWithAggregates(t *testing.T) {
 	}, http.StatusCreated)
 	doJSONNoBody(t, handler, http.MethodPost, "/api/v1/registry/ai-providers", map[string]any{
 		"name": deadProviderName, "kind": "openai", "base_url": deadURL,
+	}, http.StatusCreated)
+	doJSONNoBody(t, handler, http.MethodPost, "/api/v1/registry/ai-providers", map[string]any{
+		"name": "Rejecting Provider", "kind": "openai", "base_url": rejecting.URL,
 	}, http.StatusCreated)
 	doJSONNoBody(t, handler, http.MethodPost, "/api/v1/registry/skills", map[string]any{
 		"name": "Deploy Skill", "description": "ships things",
@@ -110,14 +126,19 @@ func TestDashboardAdminSeesAllWithAggregates(t *testing.T) {
 	require.Equal(t, 1, beta.TaskCounts["todo"])
 	require.Len(t, beta.Agents, 1)
 
-	require.Len(t, payload.Providers, 2)
+	require.Len(t, payload.Providers, 3)
 	provByName := map[string]DashboardProvider{}
 	for _, p := range payload.Providers {
 		provByName[p.Name] = p
 	}
 	require.True(t, provByName["Live Provider"].Online)
+	require.Equal(t, testReasonConnected, provByName["Live Provider"].Health)
 	require.False(t, provByName[deadProviderName].Online)
+	require.Equal(t, testReasonUnreachable, provByName[deadProviderName].Health)
 	require.Equal(t, "unreachable", provByName[deadProviderName].Error)
+	require.False(t, provByName["Rejecting Provider"].Online)
+	require.Equal(t, testReasonAuthFailed, provByName["Rejecting Provider"].Health)
+	require.Equal(t, "provider rejected the API key", provByName["Rejecting Provider"].Error)
 
 	require.Len(t, payload.Resources, 1)
 	require.Equal(t, "Deploy Skill", payload.Resources[0].Name)
