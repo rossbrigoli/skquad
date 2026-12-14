@@ -7,7 +7,7 @@
 // grants. A write built from such a copy silently revokes grants. If the
 // fresh read fails, the helpers throw before anything is written.
 
-import { apiGet, apiPut, type AgentPermission } from "./api";
+import { ApiError, apiGetWithETag, apiPut, type AgentPermission } from "./api";
 import { canonicalGrantType } from "./grantCategories";
 
 // GrantEntry is one element of the PUT body.
@@ -83,30 +83,92 @@ function permissionsPath(agentId: string): string {
   return `/agents/${agentId}/permissions`;
 }
 
-// readCurrentGrants is the fresh read every PUT is built from. ai_provider
+// GrantSet is a fresh read of the grant set and its version (S-385):
+// etag is null when the server sends none (older control planes).
+export type GrantSet = { grants: AgentPermission[]; etag: string | null };
+
+// readGrantSet is the fresh read every PUT is built from. ai_provider
 // rows are legacy (WP2): the CP rejects them on PUT, so they are dropped
 // here as the page drops them. Throws, with "nothing was changed", when
 // the read fails or returns something that is not a list.
-export async function readCurrentGrants(agentId: string, token: string): Promise<AgentPermission[]> {
-  let fresh: unknown;
+export async function readGrantSet(agentId: string, token: string): Promise<GrantSet> {
+  let fresh: { data: unknown; etag: string | null };
   try {
-    fresh = await apiGet<AgentPermission[]>(permissionsPath(agentId), token);
+    fresh = await apiGetWithETag<AgentPermission[]>(permissionsPath(agentId), token);
   } catch (err) {
     const why = err instanceof Error && err.message ? `: ${err.message}` : "";
     throw new Error(`could not load this agent's current grants${why}; nothing was changed`);
   }
-  if (!Array.isArray(fresh)) throw new Error("could not load this agent's current grants; nothing was changed");
-  return (fresh as AgentPermission[]).filter((p) => p.resource_type !== "ai_provider");
+  if (!Array.isArray(fresh.data)) throw new Error("could not load this agent's current grants; nothing was changed");
+  return {
+    grants: (fresh.data as AgentPermission[]).filter((p) => p.resource_type !== "ai_provider"),
+    etag: fresh.etag,
+  };
 }
 
-// putGrantSet writes the whole grant set.
-export async function putGrantSet(agentId: string, token: string, next: readonly GrantEntry[]): Promise<void> {
-  await apiPut(permissionsPath(agentId), token, next);
+// readCurrentGrants is readGrantSet without the version.
+export async function readCurrentGrants(agentId: string, token: string): Promise<AgentPermission[]> {
+  return (await readGrantSet(agentId, token)).grants;
+}
+
+// putGrantSet writes the whole grant set. With etag it is a
+// compare-and-set: the CP answers 412 when the set changed since that read.
+export async function putGrantSet(
+  agentId: string,
+  token: string,
+  next: readonly GrantEntry[],
+  etag?: string | null,
+): Promise<void> {
+  await apiPut(permissionsPath(agentId), token, next, etag ? { headers: { "If-Match": etag } } : undefined);
+}
+
+// retryable: the set changed under us (412), or the PUT's outcome is
+// unknown (no HTTP answer: network drop, abort). Any other HTTP error is
+// final.
+function retryable(err: unknown): boolean {
+  return err instanceof ApiError ? err.status === 412 : true;
+}
+
+// sameEntries compares two PUT bodies as sets.
+function sameEntries(a: readonly GrantEntry[], b: readonly GrantEntry[]): boolean {
+  const key = (e: GrantEntry) =>
+    JSON.stringify([canonicalGrantType(e.resource_type), e.resource_id, e.constraints ?? null]);
+  const ka = a.map(key).sort();
+  const kb = b.map(key).sort();
+  return ka.length === kb.length && ka.every((k, i) => k === kb[i]);
+}
+
+// updateGrantSet is the one read-modify-write for an agent's grants:
+// fresh read, compute the next set from it, PUT with If-Match. When the
+// set changed meanwhile (412) or the PUT's outcome is unknown, it reads
+// again and computes again once, never resending the old body: compute
+// sees the write that won (or our own, if it landed) and decides afresh.
+// On that retry, a next set equal to the stored one means the change is
+// already there, so nothing is written. compute may throw (for example
+// GrantAlreadyHeldError); retry tells it this is the second read; onRead
+// sees each fresh read, so a caller can show the latest set.
+export async function updateGrantSet(
+  agentId: string,
+  token: string,
+  compute: (current: AgentPermission[], retry: boolean) => GrantEntry[],
+  onRead?: (current: AgentPermission[]) => void,
+): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    const { grants, etag } = await readGrantSet(agentId, token);
+    onRead?.(grants);
+    const next = compute(grants, attempt > 0);
+    if (attempt > 0 && sameEntries(next, grants.map(grantEntry))) return;
+    try {
+      await putGrantSet(agentId, token, next, etag);
+      return;
+    } catch (err) {
+      if (attempt > 0 || !retryable(err)) throw err;
+    }
+  }
 }
 
 // revokeAgentGrant removes one grant: fresh read, drop the target, PUT the
 // rest. A grant added since the caller last loaded the list survives.
 export async function revokeAgentGrant(agentId: string, token: string, target: GrantKey): Promise<void> {
-  const current = await readCurrentGrants(agentId, token);
-  await putGrantSet(agentId, token, withoutGrant(current, target));
+  await updateGrantSet(agentId, token, (current) => withoutGrant(current, target));
 }
