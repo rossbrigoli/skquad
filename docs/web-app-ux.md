@@ -192,6 +192,18 @@ UI v3 layout (S-398):
   Send. A sub-agent thread opens to the right of the chat; a drag handle
   resizes it (panel ≥ 320 px, chat ≥ 380 px, width remembered per browser).
   Task markers keep a Details button after the task is done.
+- **Routines** (S-442): one card per scheduled job with its name (the
+  title, else the first line of the instructions), the schedule in words
+  where it can ("Weekdays at 09:00", "Every 6 hours", "Once, <time>") with
+  the cron expression and time zone beside it, an Active / Paused / Stopped
+  chip, next and last run, and who set it up. Edit, Pause or Resume, and
+  Delete sit on each card. "New routine" opens one dialog for create and
+  edit: name, instructions, and when it runs (Repeat every N minutes, hours
+  or days; On a schedule, a cron expression with presets and a time zone;
+  or Once, at a local date and time), with a "Runs:" preview. An edit sends
+  only the changed fields and never pauses or resumes. Refusals are worded
+  per error code (routines switched off, too many active routines, schedule
+  not accepted).
 - **Settings:** a section index (General, Model, Workspace, Agent prompt,
   Tools and access, Messages and activity, Danger zone) beside framed
   sections. General, Model, Workspace and the prompt save together through
