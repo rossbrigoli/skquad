@@ -1304,7 +1304,7 @@ different hats per resource.
 | Credential exfil to agent | Secrets only in vault; gateway injects at call time; responses scrubbed of `authorization`/`set-cookie` headers before returning to agent |
 | Secret material leaking through the policy document or runtime resource view | Schemas forbid secrets in config/ceiling/constraints; the CP also strips secret-looking keys on emit, schema-aware so tool, group and parameter NAMES survive while only reader-needed structure passes under a secret-looking name (§5.1 item 5, S-386) |
 | Prompt injection via fetched/MCP/browser content | Existing untrusted-wrapping (WP3); browser extracts marked untrusted; no auto-execution of fetched content |
-| MCP upstream tool drift (new malicious tool) | Snapshot + deny-by-default + admin review event |
+| MCP upstream tool drift (new malicious tool) | Snapshot + deny-by-default + admin review event. Every re-enumeration after registration goes through the same drift step: the drift scan, `POST /registry/mcp/{id}/re-enumerate`, and a credential or upstream URL rotation (`PATCH`, S-388; audit `registry.mcp.drift_detected` with trigger `rotation`). A tool that is new upstream and matched by a ceiling wildcard is pending and denied until `approve-tools` |
 | Browser exploit / drive-by | Quarantine namespace, ephemeral contexts, no internal routes, no persistent state, seccomp/read-only rootfs |
 | Gateway compromise | Gateway holds no long-lived secrets; per-call vault reads are scoped+audited; minimal image; netpol limits lateral movement (cannot reach CP DB, Postgres, etc.) |
 | Agent bypasses gateway | Netpol default-deny; bypass tests in CI (direct connect attempts must fail) |

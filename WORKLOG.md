@@ -3296,3 +3296,25 @@ D
 - **Result:** A key rotation, key clear, base URL or kind change in Settings takes effect in the gateway on save. An adversarial review (2 lenses + verifiers) confirmed 3 important findings, all fixed: a failed base URL change was only repairable on one failure path (fixed by the wider fingerprint), same-name deployments could take another provider's key, and a cleared key stayed in the gateway (explicit empty key). Two more reviews showed that handling same-name deployments inside S-430 kept trading one problem for another: matching by `litellm_params` model and base URL could still cross-write between two accounts of one vendor, and rewriting every same-name deployment changed reconcile in ways that stopped it registering or reloading where it used to. So S-430 leaves reconcile's name handling as it was and only adds the shared-name guard to the automatic sync; S-437 (deployment id per model, delete on deprecate/delete) is the real fix. Also fixed 7 nits: early failures were not audited, a `*` model name in the notice, `unchanged` hid a missing deployment, doc wording, WORKLOG count, a test message, and missing tests. No schema or chart change; api and web images only. After the deploy, the first "Reconcile gateway models" rewrites every deployment once (new fingerprint) and restarts the gateway once; that also fixes any base URL change made before S-430.
 - **Follow-up:** S-437 (track the deployment id per model; remove deployments of deprecated or deleted models; the model PATCH path still takes the first same-name deployment).
 - **Next:** PR, Sherlock review and deploy; live check: run the model reconcile once, rotate a provider key on the k3s test cluster, see the notice and a working chat.
+
+## 2026-12-15 02:12 ACDT — S-388: MCP credential/URL rotation goes through drift processing (Claude Code)
+
+- **Objective:** A `PATCH` that rotates an MCP resource's credential or upstream URL re-enumerated the upstream and replaced the tool snapshot with no drift processing, so a tool that was new upstream and matched by a ceiling wildcard was allowed and never reviewed. Route the rotation through the same drift step as the scan.
+- **Files changed:**
+  - `control-plane/internal/httpapi/mcp_drift.go`:
+    - `applyMCPDrift` is split. The new `stageMCPDrift` diffs, applies the wildcard deny and sets pending in memory, and returns the drift-detected audit entry. `applyMCPDrift` persists it as before.
+    - `stageMCPRotationDrift` serves rotations, with trigger `rotation`. An unchanged hash only moves the timestamps.
+  - `mcp_registration.go`: `snapshotMCPTools` (registration only) is split into `enumerateMCPUpstream` and `mcpAllowlistFailure`.
+  - `server.go`:
+    - `reEnumerateMCPForUpdate` checks the effective ceiling (the request's, when the PATCH sets one) against the fresh tools, then stages the drift and hands the rewritten ceiling back to the update.
+    - `updateRegistryResource` commits the drift audit entry with the update audit in one transaction.
+    - `userAuditEntry` and `requestAuditActor` are split out of `pendingUserAuditCtx`.
+  - Tests: `mcp_rotation_drift_s388_test.go` (4):
+    - token rotation under `*`: pending, denied, drift audit with trigger rotation, update audit kept, approve clears it;
+    - URL rotation under `list_*`;
+    - an unchanged tool set records no drift;
+    - rotation plus a new ceiling (the drift runs on the request's ceiling, and an allowlist naming a missing tool is refused).
+  - Docs: `tool-gateway.md` threat table.
+- **Commands:** `go vet`, `go test ./... -count=1` in control-plane; negative run with the rotation storing the snapshot the old way (3 of the 4 tests fail; the unchanged case passes either way); names check.
+- **Result:** All pass. API image only, no schema change. This works with the MCP fold card (S-387): its pending deny union covers these pending names too.
+- **Next:** PR, review, merge, deploy.
