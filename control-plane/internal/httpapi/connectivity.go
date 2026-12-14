@@ -34,6 +34,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
 )
 
 // providerTestTimeout bounds every S-180 upstream call so a hung
@@ -110,6 +112,10 @@ func (s *Server) testProviderConnection(w http.ResponseWriter, r *http.Request) 
 	// is authoritative whenever we have one; the form-supplied kind is
 	// only used for brand-new (unsaved) providers.
 	kind := strings.TrimSpace(req.Kind)
+	// S-429: a recheck of the provider as stored (Settings > AI Models
+	// "Recheck": provider_id only) also refreshes the dashboard's cached
+	// health; a test of form values that are not saved yet does not.
+	var storedProvider *domain.AIProvider
 	// Edit-form fallback: use the stored provider's base URL / key for
 	// whatever the form left blank.
 	if providerID := strings.TrimSpace(req.ProviderID); providerID != "" {
@@ -117,6 +123,9 @@ func (s *Server) testProviderConnection(w http.ResponseWriter, r *http.Request) 
 		if err != nil {
 			writeStorageError(w, err)
 			return
+		}
+		if (baseURL == "" || baseURL == strings.TrimSpace(provider.BaseURL)) && apiKey == "" {
+			storedProvider = provider
 		}
 		kind = provider.Kind
 		if baseURL == "" {
@@ -141,6 +150,9 @@ func (s *Server) testProviderConnection(w http.ResponseWriter, r *http.Request) 
 	start := time.Now()
 	models, err := fetchProviderModels(ctx, providerTestClient, baseURL, apiKey, kind)
 	latency := time.Since(start).Milliseconds()
+	if storedProvider != nil {
+		s.rememberProviderHealth(storedProvider, err, latency)
+	}
 	if err != nil {
 		reason, detail := classifyProviderTestError(err)
 		writeTestResult(w, testResult{OK: false, Reason: reason, LatencyMS: latency, Detail: detail})
@@ -374,4 +386,15 @@ func (s *Server) testModelRoundTrip(w http.ResponseWriter, r *http.Request) {
 	}
 	writeTestResult(w, testResult{OK: true, Reason: testReasonConnected, LatencyMS: latency,
 		Detail: fmt.Sprintf("model %q round-trip OK (PONG)", modelName)})
+}
+
+// rememberProviderHealth stores a stored-configuration recheck as the
+// dashboard's current health for the provider (S-429), so the dashboard
+// agrees with Settings right after a Recheck.
+func (s *Server) rememberProviderHealth(provider *domain.AIProvider, err error, latencyMS int64) {
+	res := probeResult{online: err == nil, reason: testReasonConnected, latencyMS: latencyMS}
+	if err != nil {
+		res.reason, res.err = classifyDashboardCheckError(err)
+	}
+	s.providerProbes.put(providerProbeKey(provider.ID, provider.Kind, provider.BaseURL), res)
 }

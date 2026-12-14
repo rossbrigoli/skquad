@@ -6,6 +6,7 @@ import {
   formatCostRange,
   formatCostRangeShort,
   providerChip,
+  providerStateLabel,
   taskCount,
   type DashboardPayload,
   type DashboardProvider,
@@ -123,5 +124,19 @@ describe("rangeCaption (S-426)", () => {
     expect(rangeCaption("2026-02-01", "2026-02-28")).toBe("Feb");
     expect(rangeCaption("2026-12-01", "2026-12-13")).toBe("1 – 13 Dec");
     expect(rangeCaption("2026-11-14", "2026-12-13")).toBe("14 Nov – 13 Dec");
+  });
+});
+
+describe("providerStateLabel (S-429)", () => {
+  const base = { id: "p", name: "P", status: "active", online: true };
+  it("names the health check's reason when a provider is not healthy", () => {
+    expect(providerStateLabel(base)).toBe("online");
+    expect(providerStateLabel({ ...base, online: false, health: "auth_failed" })).toBe("Auth failed");
+    expect(providerStateLabel({ ...base, online: false, health: "provider_error" })).toBe("Provider error");
+  });
+  it("falls back to offline without a reason, and lifecycle still wins", () => {
+    expect(providerStateLabel({ ...base, online: false })).toBe("offline");
+    expect(providerStateLabel({ ...base, online: false, health: "something_new" })).toBe("offline");
+    expect(providerStateLabel({ ...base, status: "deprecated", online: false, health: "auth_failed" })).toBe("inactive");
   });
 });

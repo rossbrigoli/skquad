@@ -10,17 +10,17 @@ package httpapi
 //     S-121 gap for the dashboard: ListSquads filters by owner only, so we
 //     enumerate all squads and keep the granted ones via UserMayAccessSquad.
 //
-// Provider liveness: the registry tracks lifecycle (active/deprecated), not
-// reachability, and nothing in llm-gateway exposes a health cache. So we run
-// a lightweight HTTP probe of each active provider's base_url with a short
-// timeout, cached per URL for providerProbeTTL (S-427). Any HTTP response (even 4xx) means the endpoint is up; only a
-// connection error/timeout marks it offline. Deprecated providers are not
-// probed.
+// Provider health: the registry tracks lifecycle (active/deprecated), not
+// health, and nothing in llm-gateway exposes a health cache. So each active
+// provider gets the credential check Settings > AI Models runs (its model
+// list with the stored key) with a short timeout, cached per provider for
+// providerProbeTTL (S-427, S-429). A 401/403 is "auth_failed", not online.
+// Deprecated providers are not checked.
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -107,9 +107,15 @@ type DashboardProvider struct {
 	Kind      string                `json:"kind,omitempty"`
 	BaseURL   string                `json:"base_url,omitempty"`
 	Status    domain.ResourceStatus `json:"status"`
-	Online    bool                  `json:"online"`
-	LatencyMS int64                 `json:"latency_ms,omitempty"`
-	Error     string                `json:"error,omitempty"`
+	// Online is true only when the health check passed (S-429: the
+	// provider accepted its stored key; before, any answer counted).
+	Online bool `json:"online"`
+	// Health is the check's reason: connected, auth_failed, timeout,
+	// unreachable or provider_error. Empty when no check ran (inactive,
+	// or no base URL).
+	Health    string `json:"health,omitempty"`
+	LatencyMS int64  `json:"latency_ms,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
 type DashboardResource struct {
@@ -857,47 +863,67 @@ func (s *Server) probeProviders(r *http.Request, providers []*domain.AIProvider)
 		}
 		out[i].BaseURL = baseURL
 		wg.Add(1)
-		go func(idx int, url string) {
+		go func(idx int, provider *domain.AIProvider) {
 			defer wg.Done()
-			res := s.probeProvider(r.Context(), url)
+			res := s.providerHealth(r.Context(), provider)
 			out[idx].Online = res.online
+			out[idx].Health = res.reason
 			out[idx].LatencyMS = res.latencyMS
 			out[idx].Error = res.err
-		}(i, baseURL)
+		}(i, p)
 	}
 	wg.Wait()
 	return out
 }
 
-// probeProvider answers from the probe cache. A Server built without
-// buildServer (some unit tests) has no cache and probes directly.
-func (s *Server) probeProvider(ctx context.Context, url string) probeResult {
+// providerHealth answers from the check cache. A Server built without
+// buildServer (some unit tests) has no cache and checks directly.
+func (s *Server) providerHealth(ctx context.Context, provider *domain.AIProvider) probeResult {
+	check := func(ctx context.Context) probeResult { return s.checkProviderCredential(ctx, provider) }
 	if s.providerProbes == nil {
-		online, latency, probeErr := probeEndpoint(ctx, url)
-		return probeResult{online: online, latencyMS: latency, err: probeErr}
+		return check(ctx)
 	}
-	return s.providerProbes.get(ctx, url)
+	return s.providerProbes.get(ctx, providerProbeKey(provider.ID, provider.Kind, provider.BaseURL), check)
 }
 
-// probeEndpoint performs a lightweight GET and reports reachability. Any
-// HTTP status code means the endpoint answered; only transport failures or
-// the timeout count as offline.
-func probeEndpoint(ctx context.Context, url string) (online bool, latencyMS int64, probeErr string) {
-	start := time.Now()
+// dashboardProbeClient is the dashboard's own client: the checks are
+// bounded by their context, and providerTestClient is swapped by tests.
+var dashboardProbeClient = &http.Client{}
+
+// checkProviderCredential is the dashboard's health check (S-429): the
+// provider's model list with its stored key, the same request Settings >
+// AI Models runs (POST /registry/ai-providers/test with provider_id). It
+// spends no tokens. Healthy means the provider answered 2xx with a model
+// list; a 401/403 is auth_failed, not online.
+func (s *Server) checkProviderCredential(ctx context.Context, provider *domain.AIProvider) probeResult {
 	ctx, cancel := context.WithTimeout(ctx, dashboardProbeTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	start := time.Now()
+	key, err := s.resolveProviderKey(ctx, provider)
 	if err != nil {
-		return false, 0, "invalid base_url"
+		return probeResult{reason: testReasonProviderErr, err: "could not read the stored API key",
+			latencyMS: time.Since(start).Milliseconds()}
 	}
-	resp, err := http.DefaultClient.Do(req)
+	_, err = fetchProviderModels(ctx, dashboardProbeClient, provider.BaseURL, key, provider.Kind)
 	latency := time.Since(start).Milliseconds()
-	if err != nil {
-		return false, latency, "unreachable"
+	if err == nil {
+		return probeResult{online: true, reason: testReasonConnected, latencyMS: latency}
 	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		resp.Body.Close()
-	}()
-	return true, latency, ""
+	reason, detail := classifyDashboardCheckError(err)
+	return probeResult{reason: reason, err: detail, latencyMS: latency}
+}
+
+// classifyDashboardCheckError maps a model-list failure to a health reason
+// and a short detail for the dashboard.
+func classifyDashboardCheckError(err error) (reason, detail string) {
+	switch {
+	case errors.Is(err, errProviderAuth):
+		return testReasonAuthFailed, "provider rejected the API key"
+	case errors.Is(err, context.DeadlineExceeded):
+		return testReasonTimeout, fmt.Sprintf("no answer within %s", dashboardProbeTimeout)
+	case errors.Is(err, errProviderUnreachable):
+		return testReasonUnreachable, "unreachable"
+	default:
+		return testReasonProviderErr, err.Error()
+	}
 }

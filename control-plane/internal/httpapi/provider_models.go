@@ -38,6 +38,10 @@ var providerModelsClient = &http.Client{Timeout: providerModelsTimeout}
 // provider's API key" rather than a generic failure.
 var errProviderAuth = errors.New("provider rejected the registered credential")
 
+// errProviderUnreachable is a transport failure other than a timeout
+// (S-429: the dashboard health check tells it apart from a non-2xx).
+var errProviderUnreachable = errors.New("provider is unreachable")
+
 // fetchProviderModels calls GET {baseURL}/models with the provider's
 // registered key and returns the sorted, deduped model ids. Empty
 // apiKey omits the credential header (local providers such as ollama
@@ -60,7 +64,9 @@ func fetchProviderModels(ctx context.Context, client *http.Client, baseURL, apiK
 		return nil, errors.New("provider base_url must be an absolute http/https URL")
 	}
 	// #nosec G704 -- endpoint is built from the admin-registered provider
-	// base_url on a platform-admin-only route; not attacker-controlled.
+	// base_url; not attacker-controlled. Callers are platform-admin routes
+	// and the dashboard health check (S-429), which passes the stored
+	// provider as is: no part of the URL comes from the request.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		return nil, errors.New("could not build provider model-list request")
@@ -75,9 +81,10 @@ func fetchProviderModels(ctx context.Context, client *http.Client, baseURL, apiK
 	}
 	req.Header.Set("Accept", "application/json")
 
-	// #nosec G704 -- URL is built from the admin-registered provider base_url
-	// on a platform-admin-only route; no attacker-controlled component reaches
-	// this request (same trust model as the LiteLLM admin client).
+	// #nosec G704 -- URL is built from the admin-registered provider base_url;
+	// no attacker-controlled component reaches this request, from the admin
+	// routes or the dashboard health check (same trust model as the LiteLLM
+	// admin client).
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, mapProviderTransportError(err)
@@ -103,7 +110,7 @@ func mapProviderTransportError(err error) error {
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return context.DeadlineExceeded
 	}
-	return errors.New("provider is unreachable")
+	return errProviderUnreachable
 }
 
 // providerModelsStatusError maps non-2xx provider responses to the

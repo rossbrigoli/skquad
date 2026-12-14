@@ -3021,3 +3021,24 @@ D
   - Names gate is clean.
   - Local check against the live API: a reload goes "Checking session…" straight to the app in about 0.25 s, with no token form, chooser or error banner. Navigation shows cached tiles in about 0.1 s.
 - **Next:** PR; deploy web and api-server; then re-measure live.
+
+## 2026-12-14 12:30 ACST — S-429 Dashboard provider health uses the credential check
+- **Objective:** make the dashboard's provider dots agree with Settings > AI Models. Ross saw "Auth failed" on CNTR Anthropic API and open-ai in Settings while the dashboard showed both green.
+- **Findings:**
+  - The dashboard probe was an unauthenticated GET, so any answer, a 401 included, counted as online. Settings checks the model list with the stored key.
+  - Live check: CNTR Anthropic API and open-ai both reject their stored keys (HTTP 401/403); Halogen accepts its key. The probe headers are correct (x-api-key plus anthropic-version, and Bearer).
+  - The keys need replacing; Ross has to do that.
+- **Files changed:**
+  - control-plane:
+    - the dashboard runs `checkProviderCredential` (the model list with the stored key, 2 s timeout, its own HTTP client) through the S-427 cache, now keyed per provider;
+    - `DashboardProvider.health` gives the reason: connected, auth_failed, timeout, unreachable or provider_error;
+    - a Settings recheck of the stored provider writes its result to the cache; editing, deprecating or deleting a provider forgets its entries, including a refresh in flight;
+    - `errProviderUnreachable` sentinel added;
+    - nosec comments updated for the new caller.
+  - web: the provider cards show the reason ("Auth failed · $0.00") with Settings' labels, falling back to "offline" against an older API.
+  - docs: `api-design.md`.
+- **Commands:**
+  - control-plane: `go vet ./...` is clean; httpapi and storage tests pass; probe, dashboard and connectivity tests pass with `-race`; gosec high reports 0 issues.
+  - web: `tsc` is clean; vitest passes 2080 in 148 files.
+  - Names gate is clean.
+- **Next:** PR; deploy web and api-server; live check.
