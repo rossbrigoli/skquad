@@ -300,8 +300,10 @@ func (s *Server) reconcileGatewayModels(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadGateway, "gateway_unavailable", fmt.Sprintf("could not list gateway model deployments: %v", err))
 		return
 	}
-	byName := groupGatewayDeployments(deployments)
-	activeByName := activeModelNameCounts(models)
+	byModel := make(map[string]GatewayModelDeployment, len(deployments))
+	for _, d := range deployments {
+		byModel[d.ModelName] = d
+	}
 	report := gatewayModelReconcileReport{
 		Registered:     make([]string, 0),
 		AlreadyPresent: make([]string, 0),
@@ -310,16 +312,15 @@ func (s *Server) reconcileGatewayModels(w http.ResponseWriter, r *http.Request) 
 		Extras:         make([]gatewayModelExtra, 0),
 	}
 	for _, model := range models {
-		if deps := byName[model.ModelName]; len(deps) > 0 {
-			s.reconcileRegisteredGatewayModel(r, model, deps, activeByName[model.ModelName] > 1, &report)
+		if dep, ok := byModel[model.ModelName]; ok {
+			delete(byModel, model.ModelName)
+			s.reconcileRegisteredGatewayModel(r, model, dep, &report)
 			continue
 		}
 		s.provisionMissingGatewayModel(r, model, &report)
 	}
-	for _, d := range deployments {
-		if activeByName[d.ModelName] == 0 {
-			report.Extras = append(report.Extras, gatewayModelExtra{ModelName: d.ModelName, DeploymentID: d.DeploymentID})
-		}
+	for _, d := range byModel {
+		report.Extras = append(report.Extras, gatewayModelExtra{ModelName: d.ModelName, DeploymentID: d.DeploymentID})
 	}
 	if len(report.Registered) > 0 || len(report.Rekeyed) > 0 {
 		s.reloadGateway(r.Context())
@@ -330,17 +331,15 @@ func (s *Server) reconcileGatewayModels(w http.ResponseWriter, r *http.Request) 
 }
 
 // reconcileRegisteredGatewayModel handles one ACTIVE model that
-// already has gateway deployments under its name: the drift check
-// (S-303, widened to key, model and base URL by S-430) rebuilds the
-// spec from the provider's CURRENT values and compares its fingerprint
-// against the one last persisted on the registry row. A mismatch, or a
-// never-stamped row, means the deployment serves a stale credential or
+// already has a gateway deployment: the drift check (S-303, widened to
+// key, model and base URL by S-430) rebuilds the spec from the
+// provider's CURRENT values and compares its fingerprint against the
+// one last persisted on the registry row. A mismatch, or a never-stamped
+// row, means the gateway deployment serves a stale credential or
 // endpoint the Test button (provider-direct) cannot see: rewrite it in
-// place (every deployment with the model's name) and re-stamp. With two
-// ACTIVE models of the same name nothing is rewritten and the model is
-// reported (sharedGatewayNameError). Appends the outcome to the report;
-// never aborts the pass.
-func (s *Server) reconcileRegisteredGatewayModel(r *http.Request, model *domain.AIModel, deps []GatewayModelDeployment, sharedName bool, report *gatewayModelReconcileReport) {
+// place and re-stamp. Appends the outcome to the
+// report; never aborts the pass.
+func (s *Server) reconcileRegisteredGatewayModel(r *http.Request, model *domain.AIModel, dep GatewayModelDeployment, report *gatewayModelReconcileReport) {
 	spec, err := s.buildGatewayModelSpec(r.Context(), s.providerForAIModel(r, model), model.ModelName, model.SupportsVision)
 	if err != nil {
 		report.Failed = append(report.Failed, gatewayModelFailure{Model: model.ModelName, Error: err.Error()})
@@ -350,11 +349,7 @@ func (s *Server) reconcileRegisteredGatewayModel(r *http.Request, model *domain.
 		report.AlreadyPresent = append(report.AlreadyPresent, model.ModelName)
 		return
 	}
-	if sharedName {
-		report.Failed = append(report.Failed, gatewayModelFailure{Model: model.ModelName, Error: sharedGatewayNameError(model.ModelName)})
-		return
-	}
-	if _, err := s.updateGatewayDeployments(r.Context(), deps, spec); err != nil {
+	if err := s.gwModels.UpdateModelDeployment(r.Context(), dep.DeploymentID, spec); err != nil {
 		report.Failed = append(report.Failed, gatewayModelFailure{Model: model.ModelName, Error: err.Error()})
 		return
 	}

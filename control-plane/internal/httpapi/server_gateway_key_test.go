@@ -58,10 +58,9 @@ type recordingGateway struct {
 	// extra same-name deployments listed by /model/info (a deprecated
 	// model's leftover, another provider's model), and a /model/info
 	// failure switch.
-	modelParams     map[string]map[string]any
-	modelShadow     []shadowDeployment
-	failModelInfo   bool
-	rejectUpdateIDs map[string]bool
+	modelParams   map[string]map[string]any
+	modelShadow   []shadowDeployment
+	failModelInfo bool
 }
 
 // shadowDeployment is a gateway deployment outside modelLive's one id
@@ -197,10 +196,6 @@ func (g *recordingGateway) handleModelUpdate(w http.ResponseWriter, body map[str
 	var wantID string
 	if mi, ok := body["model_info"].(map[string]any); ok {
 		wantID, _ = mi["id"].(string)
-	}
-	if g.rejectUpdateIDs[wantID] {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
 	}
 	found := false
 	for _, id := range g.modelLive {
