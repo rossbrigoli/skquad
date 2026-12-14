@@ -453,7 +453,10 @@ layers above stay. What changes with the flag on:
     tool-gateway pod holds its token too. Pod-IP binding of tokens is
     deferred (ADR-0021).
   - The drift routes rely on a static bearer (the drift ingest token) plus
-    the NetworkPolicy.
+    the NetworkPolicy. The chart reads it from one Secret name and key on
+    both sides (drift-check CronJob and api-server, S-378); a Secret it
+    renders from an inline token exists in the terminal and the release
+    namespace.
   - With `apiServer.networkPolicy.enabled=false`, or a CNI that does not
     enforce NetworkPolicy, any pod can reach `:8081`; the application
     checks above still refuse it.

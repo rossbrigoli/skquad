@@ -1011,7 +1011,9 @@ a workspace PVC, an emptyDir or a ConfigMap does not count. Browser pods and
 templates may not mount any Secret but their own token, so there the Secret
 volume itself still FAILs. The operator's
 `SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH=/var/run/skquad/credentials/llm-gateway`
-is the case this covers. A path outside the container's mounts, a `..`
+is the case this covers. The operator sets that variable only when it mounts
+the virtual-key Secret, so an agent without `spec.virtualKeySecret` has
+neither. A path outside the container's mounts, a `..`
 segment, or a value that is not a plain path still FAILs. Offline tests:
 `bash scripts/security-drills/tests/secret_probe_test.sh` (also run in CI).
 
@@ -1153,7 +1155,7 @@ Secret read in `skquad-system`, so these report INFO there.
 |---|---|
 | `gateway-position->cp-internal-<route>-no-token`, `...-forged-shared-token`, `...-real-shared-token` | `GET` policy and credentials on the internal listener: no token, a forged shared token, and the real shared token from Secret `skquad-tool-gateway-internal-token` (override with `GW_INTERNAL_SECRET`; sent on curl's stdin, never printed). PASS: 401/403. FAIL: anything else, above all a 2xx for the real shared token. INFO when the Secret is unreadable. |
 | `gateway-position->cp-internal-artifact-resources-no-token`, `...-drift-reports-no-token` | `GET /internal/v1/artifact-resources` and a `POST` of `{}` to `/internal/v1/drift-reports` on the internal listener without the drift bearer. PASS: 401 `unauthorized`, or 503 `drift_ingest_unconfigured` (drift surface off). FAIL otherwise. |
-| `drift-runner-vs-cp` | Runs after the port-forward checks, when a drift-check CronJob exists. FAIL: a drift route answered 503 `drift_ingest_unconfigured`, so every drift report fails (S-378). PASS: a drift route answered 401 (ingest token configured). INFO: no probe reached a drift route (port-forward not allowed), or the CronJobs could not be listed. |
+| `drift-runner-vs-cp` | Runs after the port-forward checks, when a drift-check CronJob exists. FAIL: a drift route answered 503 `drift_ingest_unconfigured`, so every drift report fails (S-378). Since S-378 the chart gives the api-server the CronJob's token Secret; the usual cause now is a pre-created `terminalService.drift.ingestTokenSecret` missing from the release namespace (it must exist in the terminal namespace and the release namespace). PASS: a drift route answered 401 (ingest token configured). INFO: no probe reached a drift route (port-forward not allowed), or the CronJobs could not be listed. |
 | `gateway->cp-workload-identity` | `internal_workload_auth_decisions_total` from the metrics port. PASS: `allowed` > 0 (the gateway's own calls authenticate). FAIL: `unconfigured` > 0. INFO: no gateway call since the pod started. |
 | `cp-legacy-internal-routes` | INFO when the CP still exports `internal_legacy_requests_total` (older than N+1). |
 

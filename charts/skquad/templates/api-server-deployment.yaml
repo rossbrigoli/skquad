@@ -45,6 +45,12 @@ spec:
         checksum/breakglass-secret: {{ include (print $.Template.BasePath "/breakglass-secret.yaml") . | sha256sum | quote }}
         # S-152/BT-5a: roll the api-server when the search provider keys change.
         checksum/search-secret: {{ include (print $.Template.BasePath "/search-secret.yaml") . | sha256sum | quote }}
+        {{- if include "skquad.driftEnabled" . }}
+        # S-378: roll the api-server when the drift ingest token (inline
+        # value) or the Secret it comes from changes, so the CP checks
+        # the token the drift-check CronJob sends.
+        checksum/drift-ingest-token: {{ printf "%s/%s/%s" (include "skquad.driftIngestTokenSecretName" .) .Values.terminalService.drift.ingestTokenSecret.key (toString (.Values.terminalService.drift.ingestToken | default "")) | sha256sum | quote }}
+        {{- end }}
         # S-321 (WP3R-3): /metrics is served by the api-server (ADR-0017).
         # Scrape annotations let a cluster Prometheus (standard kubernetes-pods
         # scrape job) pick up the budget series without extra config.
@@ -204,6 +210,25 @@ spec:
                   name: {{ include "skquad.gatewayInternalTokenSecretName" . }}
                   key: {{ .Values.toolGateway.internalTokenSecret.key }}
                   optional: true
+            {{- if and (include "skquad.driftEnabled" .) (not (include "skquad.apiServerExtraEnvSetsDriftToken" .)) }}
+            # S-378: the drift ingest bearer the CP checks on the drift
+            # routes, from the same Secret name and key as the drift-check
+            # CronJob (terminal-drift-cronjob.yaml). Rendered only with
+            # terminalService.enabled and terminalService.drift.enabled;
+            # the render fails there without a token. Optional, like the
+            # other secret inputs above: if a pre-created Secret is missing
+            # in this namespace the CP still starts and the drift routes
+            # answer 503 drift_ingest_unconfigured (the bypass drill's
+            # drift-runner-vs-cp check reports it). Skipped when
+            # apiServer.extraEnv sets the variable itself. Older images
+            # read the same variable.
+            - name: SKQUAD_DRIFT_INGEST_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "skquad.driftIngestTokenSecretName" . }}
+                  key: {{ .Values.terminalService.drift.ingestTokenSecret.key }}
+                  optional: true
+            {{- end }}
             - name: SKQUAD_MEMORY_EMBEDDINGS_ENABLED
               value: {{ .Values.apiServer.memoryEmbeddings.enabled | quote }}
             - name: SKQUAD_MEMORY_EMBEDDING_MODEL

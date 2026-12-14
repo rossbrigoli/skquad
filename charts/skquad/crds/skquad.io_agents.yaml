@@ -107,6 +107,16 @@ spec:
                     injected as SKQUAD_TASK_SUBAGENT_MAX_TURNS; when absent the
                     platform default (operator env
                     SKQUAD_AGENT_TASK_SUBAGENT_MAX_TURNS, default 128) applies.
+                chatMaxToolSteps:
+                  type: integer
+                  minimum: 2
+                  maximum: 128
+                  description: >-
+                    Per-agent chat tool budget (S-439): model steps in one chat
+                    reply, the last kept for the text answer. When set it is
+                    injected as SKQUAD_CHAT_MAX_TOOL_STEPS; when absent the
+                    platform default (operator env
+                    SKQUAD_AGENT_CHAT_MAX_TOOL_STEPS, default 8) applies.
                 resourceCpuRequest:
                   type: string
                   description: >-

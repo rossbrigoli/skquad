@@ -37,6 +37,9 @@ const (
 	// (S-126 / S1192: single source of truth).
 	volumeAgentCredential = "agent-credential" // #nosec G101 -- Kubernetes volume name, not a credential value.
 	volumeAgentVirtualKey = "agent-virtual-key"
+	// virtualKeyMountPath is where the virtual-key Secret is mounted, and
+	// the value of SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH when it is (S-393).
+	virtualKeyMountPath = credentialsMount + "/llm-gateway" // #nosec G101 -- mount path, not a credential
 	// workspaceVolumeName is the pod volume backing the per-agent durable
 	// workspace PVC (S-135).
 	workspaceVolumeName       = "workspace"
@@ -188,9 +191,20 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, err
 	}
 
-	namespace, err := r.squadNamespaceForAgent(ctx, &agent)
+	namespace, squadFound, err := r.findSquadNamespace(ctx, &agent)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	// S-377: with no Squad resource and no squad namespace, every create
+	// below would fail forever. Report Orphaned instead and wait.
+	if !squadFound {
+		gone, detail, err := r.squadNamespaceGone(ctx, namespace)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if gone {
+			return r.markAgentOrphaned(ctx, &agent, namespace, detail, browser)
+		}
 	}
 
 	// S-135: create-or-adopt the durable workspace PVC before the
@@ -424,7 +438,16 @@ func agentEnv(agent *skquadv1.Agent) []corev1.EnvVar {
 		{Name: "SKQUAD_RUNTIME_PORT", Value: fmt.Sprintf("%d", runtimeHTTPPort)},
 		{Name: "SKQUAD_CREDENTIALS_DIR", Value: credentialsMount},
 		{Name: "SKQUAD_AGENT_CREDENTIAL_PATH", Value: credentialsMount + "/agent"},
-		{Name: "SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH", Value: credentialsMount + "/llm-gateway"},
+	}
+	// S-393: name the virtual-key path only when the operator mounts that
+	// Secret (agentSecretVolumeMounts). Without the mount the variable
+	// would point at nothing, and the security drill FAILs a secret-like
+	// path env that is outside every Secret mount. The runtime falls back
+	// to the same default path when the variable is absent.
+	if agent.Spec.VirtualKeySecret != "" {
+		env = append(env, corev1.EnvVar{Name: "SKQUAD_LLM_GATEWAY_VIRTUAL_KEY_PATH", Value: virtualKeyMountPath})
+	}
+	env = append(env, []corev1.EnvVar{
 		{Name: "SKQUAD_CONTROL_PLANE_URL", Value: agent.Spec.ControlPlaneURL},
 		{Name: "SKQUAD_LLM_GATEWAY_URL", Value: agent.Spec.LLMGatewayURL},
 		{Name: "SKQUAD_TASK_LOOP_ENABLED", Value: "true"},
@@ -459,7 +482,10 @@ func agentEnv(agent *skquadv1.Agent) []corev1.EnvVar {
 		// Ross's setting for the fleet). The runtime's own default stays a
 		// last-resort for pods that receive no env at all.
 		{Name: "SKQUAD_TASK_SUBAGENT_MAX_TURNS", Value: taskSubagentMaxTurns(agent, envOrDefault("SKQUAD_AGENT_TASK_SUBAGENT_MAX_TURNS", "128"))},
-	}
+		// S-439: chat tool budget (model steps per chat reply). The
+		// per-agent CR value wins; else the operator's platform default.
+		{Name: "SKQUAD_CHAT_MAX_TOOL_STEPS", Value: chatMaxToolSteps(agent, envOrDefault("SKQUAD_AGENT_CHAT_MAX_TOOL_STEPS", "8"))},
+	}...)
 	// S-139 (S-136 follow-up): tell the runtime where the workspace PVC
 	// is actually mounted so its auto-resolution matches the real mount
 	// even when spec.storage.mountPath is non-default. Only injected when
@@ -528,9 +554,9 @@ func setAgentReadyStatus(agent *skquadv1.Agent, deployment *appsv1.Deployment, u
 	agent.Status.WorkloadNamespace = deployment.Namespace
 	agent.Status.Replicas = upd.Replicas
 	agent.Status.Ready = upd.Ready
-	agent.Status.Phase = "Progressing"
+	agent.Status.Phase = skquadv1.AgentPhaseProgressing
 	if upd.Ready {
-		agent.Status.Phase = "Ready"
+		agent.Status.Phase = skquadv1.AgentPhaseReady
 	}
 	agent.Status.Reason = upd.Reason
 	updateIdleSince(agent, time.Now)
@@ -542,6 +568,8 @@ func setAgentReadyStatus(agent *skquadv1.Agent, deployment *appsv1.Deployment, u
 		Message:            upd.Message,
 		ObservedGeneration: agent.Generation,
 	})
+	// S-377: the squad is back (or the orphan call was a stale cache).
+	removeCondition(&agent.Status.Conditions, conditionOrphaned)
 	if ws := upd.Workspace; ws != nil {
 		setCondition(&agent.Status.Conditions, metav1.Condition{
 			Type:               "WorkspaceReady",
@@ -906,6 +934,17 @@ func taskSubagentMaxTurns(agent *skquadv1.Agent, platformDefault string) string 
 	return platformDefault
 }
 
+// chatMaxToolSteps resolves the S-439 chat tool budget for one agent
+// pod: the per-agent CR value (spec.chatMaxToolSteps) wins when >0;
+// otherwise the supplied platform default (the operator's own
+// SKQUAD_AGENT_CHAT_MAX_TOOL_STEPS, default "8").
+func chatMaxToolSteps(agent *skquadv1.Agent, platformDefault string) string {
+	if agent != nil && agent.Spec.ChatMaxToolSteps > 0 {
+		return strconv.Itoa(agent.Spec.ChatMaxToolSteps)
+	}
+	return platformDefault
+}
+
 // maxAgentStorage parses the platform per-agent storage cap from
 // SKQUAD_MAX_AGENT_STORAGE; invalid or unset falls back to 10Gi (the
 // same default the control-plane API enforces, S-139).
@@ -991,6 +1030,8 @@ func (r *AgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.mapAgentLabeledResource)).
 		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(r.mapAgentLabeledResource)).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.mapAgentResourcesConfigMap)).
+		// S-377: a Squad resource that appears wakes its orphaned agents.
+		Watches(&skquadv1.Squad{}, handler.EnqueueRequestsFromMapFunc(r.mapSquadToOrphanedAgents)).
 		Complete(r)
 }
 
@@ -1034,19 +1075,27 @@ func (r *AgentReconciler) mapAgentLabeledResource(ctx context.Context, obj clien
 }
 
 func (r *AgentReconciler) squadNamespaceForAgent(ctx context.Context, agent *skquadv1.Agent) (string, error) {
+	namespace, _, err := r.findSquadNamespace(ctx, agent)
+	return namespace, err
+}
+
+// findSquadNamespace returns the agent's squad namespace and whether a
+// Squad resource with the agent's squadId exists. Without one it falls
+// back to squad-<squadId> (agents older than Squad resources).
+func (r *AgentReconciler) findSquadNamespace(ctx context.Context, agent *skquadv1.Agent) (string, bool, error) {
 	var squads skquadv1.SquadList
 	if err := r.List(ctx, &squads, client.InNamespace(agent.Namespace)); err != nil {
-		return "", err
+		return "", false, err
 	}
 	for i := range squads.Items {
 		if squads.Items[i].Spec.SquadID == agent.Spec.SquadID {
-			return SquadNamespace(&squads.Items[i]), nil
+			return SquadNamespace(&squads.Items[i]), true, nil
 		}
 	}
 	if agent.Spec.SquadID == "" {
-		return "", fmt.Errorf("agent %s/%s has empty squadId", agent.Namespace, agent.Name)
+		return "", false, fmt.Errorf("agent %s/%s has empty squadId", agent.Namespace, agent.Name)
 	}
-	return "squad-" + agent.Spec.SquadID, nil
+	return "squad-" + agent.Spec.SquadID, false, nil
 }
 
 func agentLabels(agent *skquadv1.Agent) map[string]string {
@@ -1225,7 +1274,7 @@ func agentSecretVolumeMounts(agent *skquadv1.Agent) []corev1.VolumeMount {
 	if agent.Spec.VirtualKeySecret != "" {
 		mounts = append(mounts, corev1.VolumeMount{
 			Name:      volumeAgentVirtualKey,
-			MountPath: credentialsMount + "/llm-gateway",
+			MountPath: virtualKeyMountPath,
 			ReadOnly:  true,
 		})
 	}

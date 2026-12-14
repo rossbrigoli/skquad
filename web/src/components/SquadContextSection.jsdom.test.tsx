@@ -100,6 +100,23 @@ describe("SquadContextSection prefill + save", () => {
     expect(onSaved).toHaveBeenCalled();
   });
 
+  it("S-439: the saved text stays while the parent still holds the old squad", async () => {
+    const user = userEvent.setup();
+    env.apiPatch = vi.fn().mockResolvedValue({ ...env.squad, mission: "new mission", prompt: "new context" });
+    const view = render(<SquadContextSection squad={env.squad as never} onSaved={env.refresh} />);
+    await waitFor(() => expect(screen.getByLabelText(/Mission/)).toHaveValue("ship it"));
+    await user.clear(screen.getByLabelText(/Mission/));
+    await user.type(screen.getByLabelText(/Mission/), "new mission ");
+    await user.clear(screen.getByLabelText("tier-editor"));
+    await user.type(screen.getByLabelText("tier-editor"), "new context");
+    await user.click(screen.getByRole("button", { name: "Save context" }));
+    await vi.waitFor(() => expect(env.refresh).toHaveBeenCalled());
+    // The refetch has not landed: the parent re-renders with the old squad.
+    view.rerender(<SquadContextSection squad={{ ...env.squad } as never} onSaved={env.refresh} />);
+    expect(screen.getByLabelText(/Mission/)).toHaveValue("new mission");
+    expect(screen.getByLabelText("tier-editor")).toHaveValue("new context");
+  });
+
   it("restore from revisions replaces the editor content", async () => {
     const user = userEvent.setup();
     render(<SquadContextSection squad={env.squad as never} />);

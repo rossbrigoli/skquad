@@ -175,6 +175,8 @@ PROCESS_STARTED_AT = datetime.now(timezone.utc).isoformat()
 # S-122: chat turns may invoke tools (the agent's loaded plugins). The loop
 # is bounded so a chatty model cannot spin forever, and recorded tool results
 # are truncated so reply payloads stay small enough for the chat history API.
+# S-439: this is the last-resort default; the per-agent Settings value or
+# the platform default arrives as SKQUAD_CHAT_MAX_TOOL_STEPS.
 DEFAULT_CHAT_TOOL_STEPS = 8
 
 # S-195: maximum *interim* (progress) replies a single chat turn may
@@ -816,6 +818,10 @@ class BootstrapConfig:
     plugin_modules: tuple[str, ...]
     enabled_plugins: tuple[str, ...]
     workspace_enabled: bool = True
+    # S-439: model steps per chat reply (the last is kept for the text
+    # answer). The operator injects the per-agent value or the platform
+    # default as SKQUAD_CHAT_MAX_TOOL_STEPS.
+    chat_max_tool_steps: int = DEFAULT_CHAT_TOOL_STEPS
     workspaces_dir: str = DEFAULT_WORKSPACES_DIR
     # Empty means "auto-resolve": prefer the per-agent PVC mount
     # (SKQUAD_WORKSPACE_MOUNT_PATH, default /workspace) and fall back to
@@ -1215,6 +1221,7 @@ def load_bootstrap_config(environ: Mapping[str, str] | None = None) -> Bootstrap
         task_timeout_seconds=env_float(env, "SKQUAD_TASK_TIMEOUT_SECONDS", 900.0),
         heartbeat_interval_seconds=env_float(env, "SKQUAD_HEARTBEAT_INTERVAL_SECONDS", 40.0),
         max_llm_steps=env_int(env, "SKQUAD_MAX_LLM_STEPS", 8),
+        chat_max_tool_steps=chat_max_tool_steps_from_env(env),
         max_consecutive_tool_errors=env_int(env, "SKQUAD_MAX_CONSECUTIVE_TOOL_ERRORS", 3),
         task_summary_max_chars=env_int(env, "SKQUAD_TASK_SUMMARY_MAX_CHARS", 4000),
         plugin_modules=parse_csv(env.get("SKQUAD_PLUGIN_MODULES", "")),
@@ -4612,6 +4619,20 @@ def env_float(environ: Mapping[str, str], name: str, default: float) -> float:
     return value
 
 
+# S-439: bounds for the chat tool budget, matching the API and CRD range.
+# 2 is the floor because the last step is always kept for the text answer.
+MIN_CHAT_TOOL_STEPS = 2
+MAX_CHAT_TOOL_STEPS = 128
+
+
+def chat_max_tool_steps_from_env(environ: Mapping[str, str]) -> int:
+    """S-439: SKQUAD_CHAT_MAX_TOOL_STEPS clamped to [2, 128]; unset or
+    malformed falls back to DEFAULT_CHAT_TOOL_STEPS. The API and CRD
+    already enforce the range, so this only guards a hand-set pod env."""
+    value = env_int(environ, "SKQUAD_CHAT_MAX_TOOL_STEPS", DEFAULT_CHAT_TOOL_STEPS)
+    return max(MIN_CHAT_TOOL_STEPS, min(MAX_CHAT_TOOL_STEPS, value))
+
+
 def env_int(environ: Mapping[str, str], name: str, default: int) -> int:
     try:
         value = int(environ.get(name, ""))
@@ -4797,7 +4818,9 @@ def main() -> None:
             target=run_task_loop,
             args=(config, LiteLLMTaskHandler(plugins=plugins, max_steps=config.max_llm_steps)),
             kwargs={
-                "message_handler": LLMMessageHandler(plugins=plugins),
+                "message_handler": LLMMessageHandler(
+                    plugins=plugins, max_tool_steps=config.chat_max_tool_steps
+                ),
                 "state": state,
                 "stop_event": stop,
             },

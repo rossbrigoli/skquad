@@ -173,6 +173,12 @@ func (g *recordingGateway) handleModelNew(w http.ResponseWriter, body map[string
 	g.seq++
 	id := fmt.Sprintf("dep-%d", g.seq)
 	name, _ := body["model_name"].(string)
+	// LiteLLM keys deployments by id: a second deployment with the same
+	// name does not replace the first (S-437). Keep the earlier one
+	// listed.
+	if prev, ok := g.modelLive[name]; ok {
+		g.modelShadow = append(g.modelShadow, shadowDeployment{Name: name, ID: prev})
+	}
 	g.modelLive[name] = id
 	params, _ := body["litellm_params"].(map[string]any)
 	g.storeModelParams(id, params, false)
@@ -235,6 +241,13 @@ func (g *recordingGateway) handleModelDelete(w http.ResponseWriter, body map[str
 			delete(g.modelLive, name)
 		}
 	}
+	kept := g.modelShadow[:0]
+	for _, d := range g.modelShadow {
+		if d.ID != id {
+			kept = append(kept, d)
+		}
+	}
+	g.modelShadow = kept
 	_ = json.NewEncoder(w).Encode(map[string]any{"deleted": true})
 }
 

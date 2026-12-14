@@ -68,6 +68,8 @@ const env = vi.hoisted(() => ({
   deletes: [] as string[],
   postThrow: null as unknown,
   patchThrow: null as unknown,
+  // S-439: what the agent PATCH answers (the control plane returns the agent).
+  patchResponse: {} as unknown,
   putError: null as unknown,
   refreshes: [] as string[],
   push: vi.fn(),
@@ -274,7 +276,7 @@ vi.mock("../../../../../lib/api", () => ({
   apiPatch: async (path: string, _token: string, body: unknown) => {
     env.patches.push({ path, body });
     if (env.patchThrow) throw env.patchThrow;
-    return {};
+    return env.patchResponse;
   },
   apiPut: async (path: string, _token: string, body: unknown, opts?: { headers?: Record<string, string> }) => {
     if (path === "/agents/ag1/builtin-grants") {
@@ -444,6 +446,7 @@ beforeEach(() => {
   env.deletes = [];
   env.postThrow = null;
   env.patchThrow = null;
+  env.patchResponse = {};
   env.putError = null;
   env.refreshes = [];
   env.push = vi.fn();
@@ -1075,6 +1078,74 @@ describe("configuration tab", () => {
       flavor: "base",
     });
     expect(env.refreshes).toContain("/agents/ag1/permissions");
+  });
+
+  it("S-439: a saved value stays on screen while the agent list re-reads", async () => {
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    const role = screen.getByDisplayValue("implementer");
+    await userEvent.clear(role);
+    await userEvent.type(role, "senior implementer");
+    const save = screen.getByRole("button", { name: "Save changes" });
+    await userEvent.click(save);
+    await vi.waitFor(() => expect(env.patches).toHaveLength(1));
+    // The page still holds the old agent (its re-read has not landed):
+    // the form shows the saved value and has nothing left to save.
+    expect(await screen.findByText("Changes saved.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Role")).toHaveValue("senior implementer");
+    expect(save).toBeDisabled();
+  });
+
+  it("S-439: once the re-read agent has the change, the form follows it", async () => {
+    env.agents = [agent({ updated_at: "2026-12-15T01:00:00Z" })];
+    env.patchResponse = agent({ role: "senior implementer", updated_at: "2026-12-15T01:05:00.5Z" });
+    const view = render(<AgentProfilePage />);
+    await openConfigTab();
+    const role = screen.getByDisplayValue("implementer");
+    await userEvent.clear(role);
+    await userEvent.type(role, "senior implementer");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await vi.waitFor(() => expect(env.patches).toHaveLength(1));
+    // An older poll answer must not bring the old value back.
+    view.rerender(<AgentProfilePage />);
+    expect(screen.getByLabelText("Role")).toHaveValue("senior implementer");
+    env.agents = [agent({ role: "senior implementer", updated_at: "2026-12-15T01:05:00.5Z" })];
+    view.rerender(<AgentProfilePage />);
+    await vi.waitFor(() => expect(screen.getByLabelText("Role")).toHaveValue("senior implementer"));
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    // A later edit counts against the re-read agent.
+    await userEvent.type(screen.getByLabelText("Role"), "!");
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+  });
+
+  it("S-439: the chat tool budget saves, clears and is range-checked", async () => {
+    env.agents = [agent({ chat_max_tool_steps: 12 })];
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    const field = screen.getByLabelText("Chat tool budget");
+    expect(field).toHaveValue("12");
+    await userEvent.clear(field);
+    await userEvent.type(field, "1");
+    expect(screen.getByText("Chat tool budget must be between 2 and 128.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    await userEvent.type(field, "6");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await vi.waitFor(() => expect(env.patches).toHaveLength(1));
+    expect(env.patches[0].body).toMatchObject({ chat_max_tool_steps: 16 });
+    await userEvent.clear(field);
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await vi.waitFor(() => expect(env.patches).toHaveLength(2));
+    expect(env.patches[1].body).toMatchObject({ chat_max_tool_steps: null });
+  });
+
+  it("S-439: an untouched chat tool budget stays out of the payload", async () => {
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    expect(screen.getByLabelText("Chat tool budget")).toHaveValue("");
+    await userEvent.type(screen.getByLabelText("Role"), "x");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await vi.waitFor(() => expect(env.patches).toHaveLength(1));
+    expect(env.patches[0].body).not.toHaveProperty("chat_max_tool_steps");
   });
 
   it("agent without a primary model blocks save with a reason", async () => {
