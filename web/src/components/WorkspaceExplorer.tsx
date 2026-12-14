@@ -1,17 +1,34 @@
 "use client";
 
-// S-332: Workspace explorer — a Windows-Explorer-style browser over the
-// agent pod's /workspace volume. Left pane is a lazy directory tree,
-// right pane lists the current folder (name / size / modified) with a
-// toolbar and breadcrumbs. Squad owners can: navigate, create folders
-// and files, upload (button or drag-drop), download, rename/move,
-// copy/paste, and delete. All operations hit the control-plane's
-// workspace endpoints (see control-plane workspace_files.go).
+// S-332: Workspace explorer — a file browser over the agent pod's
+// /workspace volume. S-443: one pane on the UI v3 design system. A path
+// bar with the folder actions, then the current folder as a framed table
+// (name / size / modified) whose rows carry their own actions. The
+// folder tree pane is gone: the path bar and the up row navigate.
+// Squad owners can: navigate, create folders and files, upload (button
+// or drag-drop), download, rename/move, copy/paste, and delete. All
+// operations hit the control-plane's workspace endpoints (see
+// control-plane workspace_files.go).
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Modal } from "./Modal";
 import { EmptyState } from "./EmptyState";
+import {
+  IconArrowUp,
+  IconClipboard,
+  IconCopy,
+  IconDownload,
+  IconFile,
+  IconFilePlus,
+  IconFolder,
+  IconFolderPlus,
+  IconHome,
+  IconPencil,
+  IconRefresh,
+  IconTrash,
+  IconUpload,
+} from "./icons";
 import {
   AgentWakingError,
   copyWorkspace,
@@ -62,10 +79,7 @@ function fire(p: Promise<unknown>): void {
 export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string; readonly token: string }) {
   const [cwd, setCwd] = useState("");
   const [entries, setEntries] = useState<readonly WorkspaceEntry[]>([]);
-  const [selected, setSelected] = useState<WorkspaceEntry | null>(null);
   const [clipboard, setClipboard] = useState<Clipboard | null>(null);
-  const [treeOpen, setTreeOpen] = useState<Record<string, boolean>>({});
-  const [treeCache, setTreeCache] = useState<Record<string, readonly WorkspaceEntry[]>>({});
   const [modal, setModal] = useState<ModalState>(null);
   const [confirmEntry, setConfirmEntry] = useState<WorkspaceEntry | null>(null);
   const [note, setNote] = useState("");
@@ -84,8 +98,7 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
       for (let attempt = 0; ; attempt++) {
         try {
           const listing = await listWorkspace(agentId, token, dir);
-          setEntries(listing.entries ?? []);
-          setTreeCache((prev) => ({ ...prev, [dir]: listing.entries ?? [] }));
+          setEntries(sortWorkspaceEntries(listing.entries ?? []));
           setError("");
           setWaking(false);
           return;
@@ -116,9 +129,8 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
     fire(load(cwd));
   }, [cwd, load]);
 
-  // Navigation always clears the selection (kept out of the effect).
   const go = (dir: string) => {
-    setSelected(null);
+    setNote("");
     setCwd(dir);
   };
 
@@ -127,23 +139,9 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
     setError("");
   };
 
-  const toggleTree = async (dir: string) => {
-    const open = !treeOpen[dir];
-    setTreeOpen((prev) => ({ ...prev, [dir]: open }));
-    if (open && treeCache[dir] === undefined) {
-      try {
-        const listing = await listWorkspace(agentId, token, dir);
-        setTreeCache((prev) => ({ ...prev, [dir]: listing.entries ?? [] }));
-      } catch {
-        setTreeCache((prev) => ({ ...prev, [dir]: [] }));
-      }
-    }
-  };
-
   const openEntry = async (entry: WorkspaceEntry) => {
     if (entry.type === "dir") {
       go(joinWorkspacePath(cwd, entry.name));
-      setTreeOpen((prev) => ({ ...prev, [joinWorkspacePath(cwd, entry.name)]: true }));
       return;
     }
     await downloadEntry(entry.name);
@@ -235,7 +233,6 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
     try {
       await deleteWorkspace(agentId, token, joinWorkspacePath(cwd, entry.name));
       noteOk(`Deleted ${entry.name}.`);
-      setSelected(null);
       await load(cwd);
     } catch (err) {
       setError(errMsg(err, `Could not delete ${entry.name}.`));
@@ -245,156 +242,149 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
   };
 
   const crumbs = workspaceCrumbs(cwd);
+  const parent = crumbs.slice(0, -1).join("/");
 
   return (
-    <section className="panel ws-explorer">
-      <div className="ws-layout">
-        <nav className="ws-tree" aria-label="Workspace folder tree">
-          <WsTreePane
-            rootLabel={agentId.length > 10 ? `${agentId.slice(0, 8)}…` : agentId}
-            cwd={cwd}
-            treeOpen={treeOpen}
-            treeCache={treeCache}
-            onToggle={(dir) => fire(toggleTree(dir))}
-            onOpen={(dir) => go(dir)}
-          />
+    <section className="ws-explorer">
+      <div className="ws-bar">
+        <nav className="ws-path" aria-label="Workspace path">
+          <button type="button" className="ws-crumb ws-crumb-root" onClick={() => go("")} aria-current={cwd === "" ? "page" : undefined}>
+            <IconHome />
+            <span>workspace</span>
+          </button>
+          {crumbs.map((seg, i) => (
+            <span key={`${seg}-${i}`} className="ws-crumb-step">
+              <span className="ws-crumb-sep" aria-hidden="true">/</span>
+              <button
+                type="button"
+                className="ws-crumb"
+                aria-current={i === crumbs.length - 1 ? "page" : undefined}
+                onClick={() => go(crumbs.slice(0, i + 1).join("/"))}
+              >
+                {seg}
+              </button>
+            </span>
+          ))}
         </nav>
-        <section
-          className={`ws-main${dragging ? " dragging" : ""}`}
-          aria-label="Workspace files — drop files here to upload"
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragging(false);
-            fire(uploadFiles(Array.from(e.dataTransfer.files)));
-          }}
-        >
-          <div className="ws-toolbar">
-            <div className="ws-crumbs" aria-label="Workspace path">
-              <button type="button" className="ws-crumb" onClick={() => go("")}>
-                workspace
-              </button>
-              {crumbs.map((seg, i) => (
-                <span key={`${seg}-${i}`}>
-                  <span aria-hidden="true"> / </span>
-                  <button
-                    type="button"
-                    className="ws-crumb"
-                    onClick={() => go(crumbs.slice(0, i + 1).join("/"))}
-                  >
-                    {seg}
-                  </button>
-                </span>
-              ))}
-            </div>
-            <div className="ws-actions">
-              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setModal({ kind: "newFolder" })}>
-                New folder
-              </button>
-              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setModal({ kind: "newFile" })}>
-                New file
-              </button>
-              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => uploadRef.current?.click()}>
-                Upload
-              </button>
-              <input
-                ref={uploadRef}
-                type="file"
-                multiple
-                style={{ display: "none" }}
-                aria-label="Upload files"
-                onChange={(e) => fire(uploadFiles(Array.from(e.target.files ?? [])))}
-              />
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={selected === null || selected.type !== "file" || busy}
-                onClick={() => {
-                  if (selected !== null) {
-                    fire(downloadEntry(selected.name));
-                  }
-                }}
-              >
-                Download
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={selected === null || busy}
-                onClick={() => selected !== null && setModal({ kind: "rename", original: selected.name })}
-              >
-                Rename / move
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={selected === null || busy}
-                onClick={() =>
-                  selected !== null &&
-                  setClipboard({ mode: "copy", path: joinWorkspacePath(cwd, selected.name), name: selected.name })
-                }
-              >
-                Copy
-              </button>
-              <button type="button" className="btn btn-sm" disabled={clipboard === null || busy} onClick={() => fire(paste())}>
-                Paste
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-danger"
-                disabled={selected === null || busy}
-                onClick={() => selected !== null && setConfirmEntry(selected)}
-              >
-                Delete
-              </button>
-              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => fire(load(cwd))}>
-                Refresh
-              </button>
-            </div>
-          </div>
-
-          {note ? <div className="notice success">{note}</div> : null}
-          {waking ? <div className="notice">Agent is asleep — waking it up, this view refreshes automatically…</div> : null}
-          {error ? <div className="notice error">{error}</div> : null}
-          {clipboard ? <div className="notice">Clipboard: {clipboard.name} — Paste copies it here.</div> : null}
-
-          {entries.length === 0 ? (
-            <EmptyState title="Empty folder" hint="Drop files here, or use New folder / Upload above." />
-          ) : (
-            <table className="ws-list">
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Size</th>
-                  <th>Modified</th>
-                </tr>
-              </thead>
-              <tbody>
-                {entries.map((entry) => (
-                  <tr
-                    key={entry.name}
-                    className={selected?.name === entry.name ? "selected" : ""}
-                    onClick={() => setSelected(entry)}
-                    onDoubleClick={() => fire(openEntry(entry))}
-                  >
-                    <td>
-                      <span aria-hidden="true">{entry.type === "dir" ? "📁 " : "📄 "}</span>
-                      <span>{entry.name}</span>
-                    </td>
-                    <td>{entry.type === "dir" ? "—" : formatWorkspaceSize(entry.size)}</td>
-                    <td>{formatWorkspaceMtime(entry.mtime)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          <p className="ws-hint">Double-click a folder to open it; double-click a file to download it. Drop files anywhere in this pane to upload.</p>
-        </section>
+        <div className="ws-actions">
+          {clipboard ? (
+            <button type="button" className="btn" disabled={busy} onClick={() => fire(paste())}>
+              <IconClipboard />
+              Paste
+            </button>
+          ) : null}
+          <button type="button" className="btn btn-ghost ws-icon-btn" disabled={busy} onClick={() => fire(load(cwd))} aria-label="Refresh" title="Refresh">
+            <IconRefresh />
+          </button>
+          <button type="button" className="btn" disabled={busy} onClick={() => setModal({ kind: "newFolder" })}>
+            <IconFolderPlus />
+            New folder
+          </button>
+          <button type="button" className="btn" disabled={busy} onClick={() => setModal({ kind: "newFile" })}>
+            <IconFilePlus />
+            New file
+          </button>
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => uploadRef.current?.click()}>
+            <IconUpload />
+            Upload
+          </button>
+          <input
+            ref={uploadRef}
+            type="file"
+            multiple
+            style={{ display: "none" }}
+            aria-label="Upload files"
+            onChange={(e) => fire(uploadFiles(Array.from(e.target.files ?? [])))}
+          />
+        </div>
       </div>
+
+      {note ? <div className="notice success">{note}</div> : null}
+      {waking ? <div className="notice">The agent is asleep. Waking it up; this view refreshes by itself.</div> : null}
+      {error ? <div className="notice error">{error}</div> : null}
+      {clipboard ? (
+        <div className="notice ws-clipboard">
+          <span>
+            <strong>{clipboard.name}</strong> is copied. Open the folder you want and choose Paste.
+          </span>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => setClipboard(null)}>
+            Clear
+          </button>
+        </div>
+      ) : null}
+
+      <section
+        className={`table-frame ws-frame${dragging ? " dragging" : ""}`}
+        aria-label="Workspace files — drop files here to upload"
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          fire(uploadFiles(Array.from(e.dataTransfer.files)));
+        }}
+      >
+        {entries.length === 0 && cwd === "" ? (
+          <EmptyState title="Empty folder" hint="Drop files here, or use New folder and Upload above." />
+        ) : (
+          <table className="data-table ws-list">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th className="num">Size</th>
+                <th>Modified</th>
+                <th className="ws-col-actions">
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {cwd === "" ? null : (
+                <tr className="ws-up" onDoubleClick={() => go(parent)}>
+                  <td colSpan={4}>
+                    <button type="button" className="ws-name" onClick={() => go(parent)}>
+                      <span className="ws-kind">
+                        <IconArrowUp />
+                      </span>
+                      <span>Up to {parent === "" ? "workspace" : crumbs[crumbs.length - 2]}</span>
+                    </button>
+                  </td>
+                </tr>
+              )}
+              {entries.map((entry) => (
+                <WsRow
+                  key={entry.name}
+                  entry={entry}
+                  busy={busy}
+                  onOpen={() => fire(openEntry(entry))}
+                  onDownload={() => fire(downloadEntry(entry.name))}
+                  onRename={() => setModal({ kind: "rename", original: entry.name })}
+                  onCopy={() => {
+                    setClipboard({ mode: "copy", path: joinWorkspacePath(cwd, entry.name), name: entry.name });
+                    setNote("");
+                  }}
+                  onDelete={() => setConfirmEntry(entry)}
+                />
+              ))}
+              {entries.length === 0 ? (
+                <tr className="ws-empty-row">
+                  <td colSpan={4}>This folder is empty. Drop files here to upload them.</td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        )}
+        {dragging ? (
+          <div className="ws-drop" aria-hidden="true">
+            <IconUpload size={22} />
+            Drop to upload into {cwd === "" ? "workspace" : crumbs[crumbs.length - 1]}
+          </div>
+        ) : null}
+      </section>
+      <p className="ws-hint">Open a folder or download a file by clicking its name. Drop files anywhere on the list to upload them here.</p>
 
       {modal !== null ? (
         <WsModalForm
@@ -426,64 +416,68 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
   );
 }
 
-function WsTreePane({
-  rootLabel,
-  cwd,
-  treeOpen,
-  treeCache,
-  onToggle,
+// sortWorkspaceEntries lists folders first, then files, each by name.
+function sortWorkspaceEntries(entries: readonly WorkspaceEntry[]): WorkspaceEntry[] {
+  return [...entries].sort((a, b) => {
+    if (a.type !== b.type) return a.type === "dir" ? -1 : 1;
+    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  });
+}
+
+function WsRow({
+  entry,
+  busy,
   onOpen,
+  onDownload,
+  onRename,
+  onCopy,
+  onDelete,
 }: {
-  readonly rootLabel: string;
-  readonly cwd: string;
-  readonly treeOpen: Record<string, boolean>;
-  readonly treeCache: Record<string, readonly WorkspaceEntry[]>;
-  readonly onToggle: (dir: string) => void;
-  readonly onOpen: (dir: string) => void;
+  readonly entry: WorkspaceEntry;
+  readonly busy: boolean;
+  readonly onOpen: () => void;
+  readonly onDownload: () => void;
+  readonly onRename: () => void;
+  readonly onCopy: () => void;
+  readonly onDelete: () => void;
 }) {
-  const renderDir = (dir: string, label: string, depth: number): React.ReactNode => {
-    const open = treeOpen[dir] ?? false;
-    const children = treeCache[dir] ?? [];
-    const dirs = children.filter((e) => e.type === "dir");
-    return (
-      <div key={`${dir}|${label}`}>
-        <div
-          className={`ws-tree-item${cwd === dir ? " active" : ""}`}
-          style={{ paddingLeft: `${8 + depth * 14}px` }}
-          role="treeitem"
-          aria-expanded={open}
-          aria-selected={cwd === dir}
-          tabIndex={0}
-          onClick={() => onOpen(dir)}
-          onKeyDown={(e) => {
-            // S6852/S1082: treeitems must be focusable and keyboard-operable.
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              onOpen(dir);
-            }
-          }}
+  const isDir = entry.type === "dir";
+  return (
+    <tr onDoubleClick={onOpen}>
+      <td className="ws-name-cell">
+        <button
+          type="button"
+          className="ws-name"
+          onClick={onOpen}
+          title={isDir ? `Open ${entry.name}` : `Download ${entry.name}`}
         >
-          <button
-            type="button"
-            className="ws-tree-toggle"
-            aria-label={open ? `Collapse ${label}` : `Expand ${label}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggle(dir);
-            }}
-          >
-            {open ? "▾" : "▸"}
+          <span className={`ws-kind${isDir ? " is-dir" : ""}`}>{isDir ? <IconFolder /> : <IconFile />}</span>
+          <span className="ws-name-text">{entry.name}</span>
+        </button>
+      </td>
+      <td className="num ws-meta">{isDir ? "—" : formatWorkspaceSize(entry.size)}</td>
+      <td className="ws-meta">{formatWorkspaceMtime(entry.mtime)}</td>
+      <td className="ws-col-actions">
+        <div className="ws-row-actions">
+          {/* Folders have no download: a spacer keeps the columns aligned. */}
+          {isDir ? <span className="ws-icon-spacer" aria-hidden="true" /> : (
+            <button type="button" className="btn btn-ghost ws-icon-btn" disabled={busy} onClick={onDownload} aria-label={`Download ${entry.name}`} title="Download">
+              <IconDownload />
+            </button>
+          )}
+          <button type="button" className="btn btn-ghost ws-icon-btn" disabled={busy} onClick={onRename} aria-label={`Rename or move ${entry.name}`} title="Rename or move">
+            <IconPencil />
           </button>
-          <span aria-hidden="true">📁 </span>
-          <span className="ws-tree-label">{label}</span>
+          <button type="button" className="btn btn-ghost ws-icon-btn" disabled={busy} onClick={onCopy} aria-label={`Copy ${entry.name}`} title="Copy">
+            <IconCopy />
+          </button>
+          <button type="button" className="btn btn-ghost ws-icon-btn ws-danger" disabled={busy} onClick={onDelete} aria-label={`Delete ${entry.name}`} title="Delete">
+            <IconTrash />
+          </button>
         </div>
-        {open
-          ? dirs.map((child) => renderDir(joinWorkspacePath(dir, child.name), child.name, depth + 1))
-          : null}
-      </div>
-    );
-  };
-  return <div role="tree" aria-label="folders">{renderDir("", rootLabel, 0)}</div>;
+      </td>
+    </tr>
+  );
 }
 
 function modalTitle(modal: Exclude<ModalState, null>): string {
