@@ -222,6 +222,22 @@ func auditTextClause(q AuditQuery, arg func(any) string) string {
 	return clause + ")"
 }
 
+// auditTimeClauses returns the time-range WHERE fragments for q
+// (S-431 split from QueryAudit to keep its complexity bounded).
+func auditTimeClauses(q AuditQuery, arg func(any) string) []string {
+	var out []string
+	if !q.Since.IsZero() {
+		out = append(out, "timestamp >= "+arg(q.Since.UTC()))
+	}
+	if !q.Until.IsZero() {
+		out = append(out, "timestamp < "+arg(q.Until.UTC()))
+	}
+	if q.Before != nil {
+		out = append(out, "(timestamp, id) < ("+arg(q.Before.Timestamp.UTC())+", "+arg(q.Before.ID)+"::uuid)")
+	}
+	return out
+}
+
 // QueryAudit implements AuditStore for Postgres.
 func (p *PostgresStore) QueryAudit(ctx context.Context, q AuditQuery) ([]*domain.AuditEntry, error) {
 	var (
@@ -256,17 +272,8 @@ func (p *PostgresStore) QueryAudit(ctx context.Context, q AuditQuery) ([]*domain
 		t := arg(q.TaskID)
 		where = append(where, "((resource_type = 'task' AND resource_id = "+t+"::uuid) OR metadata->>'task_id' = "+t+"::text)")
 	}
-	if !q.Since.IsZero() {
-		where = append(where, "timestamp >= "+arg(q.Since.UTC()))
-	}
-	if !q.Until.IsZero() {
-		where = append(where, "timestamp < "+arg(q.Until.UTC()))
-	}
-	if clause := auditTextClause(q, arg); clause != "" {
-		where = append(where, clause)
-	}
-	if q.Before != nil {
-		where = append(where, "(timestamp, id) < ("+arg(q.Before.Timestamp.UTC())+", "+arg(q.Before.ID)+"::uuid)")
+	where = append(where, auditTimeClauses(q, arg)...)
+	if clause := auditTextClause(q, arg); clause != "" {		where = append(where, clause)
 	}
 	sql := `SELECT id::text, actor_type, actor_id::text, action, resource_type,
 		       coalesce(resource_id::text, ''), coalesce(squad_id::text, ''),

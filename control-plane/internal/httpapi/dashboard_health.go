@@ -367,22 +367,28 @@ func (s *Server) dashboardRecentErrors(ctx context.Context, squads []*domain.Squ
 	out.Capped = len(rows) >= recentErrorCountCap
 	agentNames := map[string]string{}
 	for _, row := range rows[:min(len(rows), recentErrorShown)] {
-		item := DashboardError{
-			ID: row.ID, Timestamp: row.Timestamp, Action: row.Action,
-			SquadID: row.SquadID, SquadName: names[row.SquadID],
-			ResourceType: row.ResourceType, ResourceID: row.ResourceID,
-		}
-		if item.SquadName == "" && row.SquadID != "" {
-			if sq, err := s.store.GetSquad(ctx, row.SquadID); err == nil && sq != nil {
-				item.SquadName = sq.Name
-			}
-		}
-		if row.ResourceType == "agent" && row.ResourceID != "" {
-			item.AgentName = s.dashboardAgentName(ctx, agentNames, row.ResourceID)
-		}
-		out.Items = append(out.Items, item)
+		out.Items = append(out.Items, s.dashboardErrorItem(ctx, row, names, agentNames))
 	}
 	return out, nil
+}
+
+// dashboardErrorItem maps one audit row to a Recent errors row, resolving
+// the squad and agent names (S-431 split from dashboardRecentErrors).
+func (s *Server) dashboardErrorItem(ctx context.Context, row *domain.AuditEntry, names, agentNames map[string]string) DashboardError {
+	item := DashboardError{
+		ID: row.ID, Timestamp: row.Timestamp, Action: row.Action,
+		SquadID: row.SquadID, SquadName: names[row.SquadID],
+		ResourceType: row.ResourceType, ResourceID: row.ResourceID,
+	}
+	if item.SquadName == "" && row.SquadID != "" {
+		if sq, err := s.store.GetSquad(ctx, row.SquadID); err == nil && sq != nil {
+			item.SquadName = sq.Name
+		}
+	}
+	if row.ResourceType == "agent" && row.ResourceID != "" {
+		item.AgentName = s.dashboardAgentName(ctx, agentNames, row.ResourceID)
+	}
+	return item
 }
 
 // dashboardAgentName resolves an agent's name once per request.
