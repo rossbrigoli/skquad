@@ -203,7 +203,7 @@ The residual risk, a compromised renderer persisting into the same agent's later
 
 - the CP's Role has `secrets get` in the release namespace;
 - before S-381 a platform admin could point a resource's `auth_ref` at any release-namespace Secret and the plain mcp driver would send it to the resource's URL; S-381 (#434, threat model T15) closed this path: the CP resolves only a resource's own managed `auth_ref` and refuses any other ref (`auth_ref_unmanaged`);
-- the operator adds no new reach: it already has cluster-wide `secrets get` and `pods/exec`.
+- the operator adds no new reach: it already has cluster-wide `secrets get` (since S-415 it no longer holds `pods/exec`).
 
 **Alternative:** the CP mints a random token per agent and serves it to the gateway through the existing per-agent credential path (`/internal/v1/credentials`). This keeps K out of the operator, but costs a CP round trip per session create and puts the tokens in the release namespace, where `auth_ref` can resolve them. *Decision for the reviewer.*
 
