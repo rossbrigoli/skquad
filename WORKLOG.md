@@ -3624,3 +3624,25 @@ D
 - **Commands:** `go test ./internal/metrics ./internal/httpapi`; `go vet`; gofmt. A throwaway local repro (pool_max_conns=2, two waiters, then a message insert) hung past 5 minutes and was stopped and deleted; that's consistent with starvation but not proof, so the live metrics decide.
 - **Result:** Metrics only; no behaviour change. The runtime already logs the long-poll fallback at warning, so no runtime change.
 - **Next:** PR, CI, Sherlock review/merge/deploy. Read the metrics on the k3s test cluster with chat traffic. If the pool is starved, step 2 (architecture consult with Sherlock): one dedicated LISTEN connection per control-plane replica that fans out to in-process waiters, instead of one pooled connection per waiting agent.
+
+## 2026-12-15 05:08 ACDT — S-438: one LISTEN per replica for agent work waits (Claude Code)
+
+- **Objective:** S-438 step 2, the design agreed with Sherlock. `GET /agents/me/work/wait` held a pooled Postgres connection for the whole long-poll. No `pool_max_conns` is set anywhere, so the pool defaults to max(4, NumCPU), and a few waiting agents could starve the insert that should wake them.
+- **Files changed:**
+  - `control-plane/internal/storage/agent_work_hub.go` (new): `agentWorkHub`, one LISTEN skquad_agent_work per replica.
+    - Its own connection outside the pool, with `application_name` skquad-agent-work-listener and reconnect with backoff (100 ms to 5 s).
+    - Fan-out map agentID → set of waiters; each waiter has a non-blocking buffered channel and unsubscribes in a defer.
+    - Each time the LISTEN comes (back) up, every waiter gets a resync wake and re-checks for work, so a NOTIFY lost in the gap doesn't strand it until its timeout.
+    - Starts on first use and stops in `Close`.
+  - `postgres.go`: `WaitForAgentWork` subscribes, then checks readiness, then waits for a notify (returns work) or a resync (checks again). It holds no connection while it waits; timeout ≤ 0 is just the readiness check.
+  - Tests: `agent_work_hub_test.go` (fake source: fan-out per agent, reconnect resync after refused connects, unsubscribe, non-blocking send, unused hub never connects) and `agent_work_hub_pg_test.go`:
+    - three waiters on a 2-connection pool hold 0 pooled connections, and a message insert still wakes its agent at once;
+    - the listener session is killed and the message is written while the reconnect is held at a gate; the wait still returns work after the resync.
+  - Docs: observability-metering.md, agent-runtime.md, api-design.md.
+- **Commands:**
+  - Hub and wait tests: `go test -race -count=10` with local Postgres, all pass.
+  - Negative check: with the old wait, the third waiter never gets a pooled connection, so the test fails.
+  - Full `go test ./...` with Postgres.
+  - gocognit, gosec high.
+- **Result:** Control plane only. No migration, no chart change. Each replica opens one extra Postgres connection.
+- **Next:** PR (stacked on #555), CI, Sherlock review/merge/deploy, live check with the #555 metrics. Optional: pin `pool_max_conns` in the DSN (gitops, Sherlock/Groot, with Ross's go).
