@@ -180,13 +180,16 @@ export type GatewayKeysResult = {
 };
 
 // GatewayModelsResult mirrors gatewayModelReconcileReport: which models
-// were registered/re-keyed, which failed, and gateway deployments with
-// no matching ACTIVE model (extras — reported, never auto-deleted).
+// were registered/re-keyed, which failed, stale duplicate deployments of
+// an active model's name that were removed (S-437), and gateway
+// deployments with no matching ACTIVE model (extras — reported, never
+// auto-deleted).
 export type GatewayModelsResult = {
   registered?: string[];
   already_present?: string[];
   rekeyed?: string[];
   failed?: { model?: string; error?: string }[];
+  removed?: { model_name?: string; deployment_id?: string }[];
   extras?: { model_name?: string; deployment_id?: string }[];
 };
 
@@ -229,10 +232,16 @@ export function formatGatewayModelsResult(r: GatewayModelsResult): string {
   const rekeyed = Array.isArray(r.rekeyed) ? r.rekeyed : [];
   const already = Array.isArray(r.already_present) ? r.already_present : [];
   const failed = Array.isArray(r.failed) ? r.failed : [];
+  const removed = Array.isArray(r.removed) ? r.removed : [];
   const extras = Array.isArray(r.extras) ? r.extras : [];
   let text =
     `Gateway models: ${registered.length} registered, ${rekeyed.length} re-keyed, ` +
     `${already.length} already present.`;
+  if (removed.length > 0) {
+    text += ` Removed ${removed.length} stale gateway deployment(s): ${removed
+      .map((e) => e.model_name ?? e.deployment_id ?? "unknown")
+      .join(", ")}.`;
+  }
   if (failed.length > 0) {
     text += ` ${formatFailureList(
       failed.map((f) => ({ who: f.model ?? "unknown model", error: f.error ?? "unknown error" })),

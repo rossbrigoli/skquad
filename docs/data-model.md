@@ -218,6 +218,7 @@ CREATE TABLE ai_models (
     pricing             jsonb NOT NULL DEFAULT '{}',      -- per-1M rates + tiering
     long_context_threshold_tokens integer NOT NULL DEFAULT 0,
     gateway_key_fingerprint text NOT NULL DEFAULT '',     -- 0068; key, model and base URL since S-430
+    gateway_deployment_id text NOT NULL DEFAULT '',       -- 0083 (S-437); LiteLLM model_info.id of the model's own deployment; '' = not known yet
     status              text NOT NULL DEFAULT 'active'
                         CHECK (status IN ('active','deprecated')),
     registered_by       text NOT NULL DEFAULT '',

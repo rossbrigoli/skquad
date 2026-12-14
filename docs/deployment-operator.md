@@ -173,6 +173,17 @@ When the operator sees an `Agent` CR:
    finalizer and explicitly deletes the agent Deployment in the squad namespace
    before releasing the Agent CR. This avoids relying on invalid cross-namespace
    owner references.
+6. **Orphaned agents (S-377):** when no `Squad` CR has the agent's `squadId`
+   and the squad namespace does not exist or is being deleted (checked with
+   an uncached read), the operator sets phase `Orphaned`, `Ready=False` and
+   an `Orphaned` condition (reason `SquadNotFound`), emits one warning event,
+   and looks again every 10 minutes. It creates and deletes nothing for the
+   agent; deleting the Agent CR is left to a person (the finalizer still
+   comes off normally). A `Squad` CR that appears with the agent's
+   `squadId` wakes it at once and the condition is removed. An agent whose
+   squad namespace still exists without a `Squad` CR (agents older than
+   Squad CRs) is reconciled as before. Phase is a free string in the CRD, so
+   no schema change.
 
 ---
 

@@ -83,7 +83,7 @@ import { AttachmentThumbs } from "../../../../../components/AttachmentThumbs";
 import { MAX_MESSAGE_ATTACHMENTS, extractPastedImages, messageAttachments, validateImageFile, type UploadRef } from "../../../../../lib/uploads";
 import { apiUploadImage } from "../../../../../lib/api";
 import { agentStatus } from "../../../../../lib/status";
-import { resolveThinkingLevel, thinkingLevelLabel, type ThinkingLevel } from "../../../../../lib/thinking";
+import { resolveThinkingLevel, thinkingLevelLabel } from "../../../../../lib/thinking";
 import {
   agentFlavorOf,
   flavorLabel,
@@ -745,10 +745,10 @@ function AgentChatSection(props: {
   readonly llmLabel: string;
   readonly contextTokens: number | null;
   readonly contextWindow: number | null;
-  readonly thinkingLevel: ThinkingLevel;
-  readonly thinkingLevels: ThinkingLevel[];
+  readonly thinkingLevel: string;
+  readonly thinkingLevels: string[];
   readonly thinkingBusy: boolean;
-  readonly onThinkingLevelChange: (level: ThinkingLevel) => Promise<void>;
+  readonly onThinkingLevelChange: (level: string) => Promise<void>;
   readonly onSent: () => void;
   readonly taskThread: Task | null;
   readonly taskIndex: Record<string, Task>;
@@ -945,7 +945,7 @@ export default function AgentProfilePage() {
   // S-294: selectable flavors for the Configuration tab's flavor picker.
   const flavorOptions = useApi<AgentFlavorsPayload>("/agent-flavors");
 
-  async function saveThinkingLevel(level: ThinkingLevel) {
+  async function saveThinkingLevel(level: string) {
     setThinkingBusy(true);
     try {
       await apiPatch(`/agents/${agentId}`, token, { thinking_level: level });
@@ -1157,7 +1157,7 @@ type AgentConfigValues = {
   selfApprove: boolean | null;
   turnBudget: string;
   flavor: string;
-  thinking: ThinkingLevel;
+  thinking: string;
 };
 
 type UpdateConfig = (patch: Partial<AgentConfigValues>) => void;
@@ -1165,8 +1165,8 @@ type UpdateConfig = (patch: Partial<AgentConfigValues>) => void;
 // agentConfigInitials derives the form values from the saved agent.
 function agentConfigInitials(
   agent: Agent,
-  allowedThinking?: readonly ThinkingLevel[],
-  modelDefaultThinking?: ThinkingLevel | null,
+  allowedThinking?: readonly string[],
+  modelDefaultThinking?: string | null,
 ): AgentConfigValues {
   return {
     role: agent.role ?? "",
@@ -1374,9 +1374,9 @@ function DefaultThinkingField({
   levels,
   onChange,
 }: {
-  readonly level: ThinkingLevel;
-  readonly levels: readonly ThinkingLevel[];
-  readonly onChange: (level: ThinkingLevel) => void;
+  readonly level: string;
+  readonly levels: readonly string[];
+  readonly onChange: (level: string) => void;
 }) {
   if (levels.length === 0) return null;
   return (
@@ -1499,9 +1499,9 @@ function AgentConfigPane({
   readonly squadId: string;
   readonly boundModelLabel: string;
   // S-438: the bound model's accepted thinking levels ([] = none).
-  readonly thinkingLevels: ThinkingLevel[];
+  readonly thinkingLevels: string[];
   // 0082: the model's registered default level (pre-selection).
-  readonly defaultThinkingLevel: ThinkingLevel | null;
+  readonly defaultThinkingLevel: string | null;
   readonly flavors: AgentFlavor[];
   readonly grants: AgentPermission[];
   readonly activityEntries: AuditEntry[];
@@ -1913,10 +1913,10 @@ function ThinkingControl({
   busy,
   onChange,
 }: {
-  readonly level: ThinkingLevel;
-  readonly levels: readonly ThinkingLevel[];
+  readonly level: string;
+  readonly levels: readonly string[];
   readonly busy: boolean;
-  readonly onChange: (level: ThinkingLevel) => void;
+  readonly onChange: (level: string) => void;
 }) {
   if (levels.length === 0) return null;
   return (
@@ -1977,10 +1977,10 @@ function ChatThread({
   // drawn as the thin bar on top of the composer.
   readonly contextTokens?: number | null;
   readonly contextWindow?: number | null;
-  readonly thinkingLevel: ThinkingLevel;
-  readonly thinkingLevels: ThinkingLevel[];
+  readonly thinkingLevel: string;
+  readonly thinkingLevels: string[];
   readonly thinkingBusy: boolean;
-  readonly onThinkingLevelChange: (level: ThinkingLevel) => Promise<void>;
+  readonly onThinkingLevelChange: (level: string) => Promise<void>;
   // S-185: extra content (task lists) rendered inside the chat scroll
   // area so the page itself never scrolls past the chat viewport.
   readonly footer?: ReactNode;

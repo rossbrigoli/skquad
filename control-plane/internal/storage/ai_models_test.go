@@ -740,3 +740,73 @@ func pgcleanup(t *testing.T, store *PostgresStore, user *domain.User, provider *
 		}
 	}
 }
+
+// S-437: the gateway deployment id and fingerprint round-trip through
+// create, SetAIModelGatewayDeployment and a full UpdateAIModel, so a
+// metadata edit never drops the stored deployment id.
+func assertAIModelGatewayDeploymentRoundTrip(t *testing.T, store Store, model *domain.AIModel) {
+	t.Helper()
+	ctx := context.Background()
+
+	got, err := store.GetAIModel(ctx, model.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.GatewayDeploymentID != "" {
+		t.Fatalf("new model gateway_deployment_id = %q, want empty", got.GatewayDeploymentID)
+	}
+
+	if err := store.SetAIModelGatewayDeployment(ctx, model.ID, "dep-1", "fp-1"); err != nil {
+		t.Fatalf("set gateway deployment: %v", err)
+	}
+	got, err = store.GetAIModel(ctx, model.ID)
+	if err != nil {
+		t.Fatalf("get after set: %v", err)
+	}
+	if got.GatewayDeploymentID != "dep-1" || got.GatewayKeyFingerprint != "fp-1" {
+		t.Fatalf("after set: id=%q fp=%q", got.GatewayDeploymentID, got.GatewayKeyFingerprint)
+	}
+
+	got.DisplayName = "Renamed " + got.DisplayName
+	updated, err := store.UpdateAIModel(ctx, got)
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if updated.GatewayDeploymentID != "dep-1" {
+		t.Fatalf("update dropped gateway_deployment_id: %q", updated.GatewayDeploymentID)
+	}
+
+	updated.GatewayDeploymentID = "dep-2"
+	if _, err := store.UpdateAIModel(ctx, updated); err != nil {
+		t.Fatalf("update id: %v", err)
+	}
+	got, err = store.GetAIModel(ctx, model.ID)
+	if err != nil || got.GatewayDeploymentID != "dep-2" {
+		t.Fatalf("after update id: %v %q", err, got.GatewayDeploymentID)
+	}
+
+	if err := store.SetAIModelGatewayDeployment(ctx, model.ID, "", ""); err != nil {
+		t.Fatalf("clear gateway deployment: %v", err)
+	}
+	got, err = store.GetAIModel(ctx, model.ID)
+	if err != nil || got.GatewayDeploymentID != "" || got.GatewayKeyFingerprint != "" {
+		t.Fatalf("after clear: %v %+v", err, got)
+	}
+
+	if err := store.SetAIModelGatewayDeployment(ctx, uuid.NewString(), "x", "y"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("set on unknown model err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestMemoryAIModelGatewayDeploymentRoundTrip(t *testing.T) {
+	store := NewMemoryStore()
+	_, _, _, model := seedAIModelFixture(t, store)
+	assertAIModelGatewayDeploymentRoundTrip(t, store, model)
+}
+
+func TestPostgresAIModelGatewayDeploymentRoundTrip(t *testing.T) {
+	store := postgresTestStore(t)
+	user, _, provider, model := seedAIModelFixture(t, store)
+	t.Cleanup(pgcleanup(t, store, user, provider, model))
+	assertAIModelGatewayDeploymentRoundTrip(t, store, model)
+}

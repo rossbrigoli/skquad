@@ -279,6 +279,18 @@ describe("formatGatewayModelsResult", () => {
     expect(text).toContain("1 extra gateway deployment(s) left as-is: ghost.");
   });
 
+  it("lists stale deployments the reconcile removed (S-437)", () => {
+    const text = formatGatewayModelsResult({
+      registered: [],
+      rekeyed: [],
+      already_present: ["gpt"],
+      removed: [{ model_name: "gpt", deployment_id: "d-old" }, { deployment_id: "d-x" }],
+    });
+    expect(text).toBe(
+      "Gateway models: 0 registered, 0 re-keyed, 1 already present. Removed 2 stale gateway deployment(s): gpt, d-x.",
+    );
+  });
+
   it("tolerates a missing body", () => {
     expect(formatGatewayModelsResult({})).toBe("Gateway models: 0 registered, 0 re-keyed, 0 already present.");
   });

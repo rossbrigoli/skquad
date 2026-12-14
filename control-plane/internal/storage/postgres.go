@@ -1386,7 +1386,7 @@ func (p *PostgresStore) ListAIProviders(ctx context.Context) ([]*domain.AIProvid
 const aiModelColumns = `
 	id::text, provider_id::text, display_name, model_name, context_window, supports_tools,
 	supports_vision, pricing, long_context_threshold_tokens, status, registered_by, created_at, updated_at,
-	gateway_key_fingerprint, thinking_levels, default_thinking_level`
+	gateway_key_fingerprint, thinking_levels, default_thinking_level, gateway_deployment_id`
 
 // CreateAIModel registers a model under an existing provider credential.
 // The (provider_id, model_name) pair is unique (UNIQUE violation →
@@ -1405,12 +1405,12 @@ func (p *PostgresStore) CreateAIModel(ctx context.Context, model *domain.AIModel
 	txRow := tx.QueryRow(ctx, `
 		INSERT INTO ai_models (provider_id, display_name, model_name, context_window, supports_tools,
 		                     supports_vision, pricing, long_context_threshold_tokens, status, registered_by,
-		                     gateway_key_fingerprint, thinking_levels, default_thinking_level)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		                     gateway_key_fingerprint, thinking_levels, default_thinking_level, gateway_deployment_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		RETURNING `+aiModelColumns,
 		model.ProviderID, model.DisplayName, model.ModelName, model.ContextWindow, model.SupportsTools,
 		model.SupportsVision, defaultJSON(model.Pricing, "{}"), model.LongContextThresholdTokens, defaultResourceStatus(model.Status), model.RegisteredBy,
-		model.GatewayKeyFingerprint, stringArrayOrEmpty(model.ThinkingLevels), model.DefaultThinkingLevel)
+		model.GatewayKeyFingerprint, stringArrayOrEmpty(model.ThinkingLevels), model.DefaultThinkingLevel, model.GatewayDeploymentID)
 	created, err := scanAIModel(txRow)
 	if err != nil {
 		return nil, err
@@ -1482,12 +1482,13 @@ func (p *PostgresStore) UpdateAIModel(ctx context.Context, model *domain.AIModel
 		    gateway_key_fingerprint = $11,
 		    thinking_levels = $12,
 		    default_thinking_level = $13,
+		    gateway_deployment_id = $14,
 		    updated_at = now()
 		WHERE id = $1
 		RETURNING `+aiModelColumns,
 		model.ID, model.ProviderID, model.DisplayName, model.ModelName, model.ContextWindow, model.SupportsTools,
 		model.SupportsVision, defaultJSON(model.Pricing, "{}"), model.LongContextThresholdTokens, defaultResourceStatus(model.Status),
-		model.GatewayKeyFingerprint, stringArrayOrEmpty(model.ThinkingLevels), model.DefaultThinkingLevel)
+		model.GatewayKeyFingerprint, stringArrayOrEmpty(model.ThinkingLevels), model.DefaultThinkingLevel, model.GatewayDeploymentID)
 	updated, err := scanAIModel(txRow)
 	if err != nil {
 		return nil, err
@@ -1501,16 +1502,17 @@ func (p *PostgresStore) UpdateAIModel(ctx context.Context, model *domain.AIModel
 	return updated, nil
 }
 
-// SetAIModelGatewayKeyFingerprint persists the fingerprint of the
-// provider key last pushed to the model's gateway deployment (S-303).
-// Targeted single-column update so reconcile can re-stamp without the
-// full UpdateAIModel semantics (provider re-check, audit writes).
-func (p *PostgresStore) SetAIModelGatewayKeyFingerprint(ctx context.Context, id, fingerprint string) error {
+// SetAIModelGatewayDeployment persists the gateway deployment id (S-437)
+// and the fingerprint of what was last written into it (S-303, S-430).
+// Targeted update so reconcile and the provider sync can re-stamp
+// without the full UpdateAIModel semantics (provider re-check, audit
+// writes).
+func (p *PostgresStore) SetAIModelGatewayDeployment(ctx context.Context, id, deploymentID, fingerprint string) error {
 	tag, err := p.pool.Exec(ctx, `
 		UPDATE ai_models
-		SET gateway_key_fingerprint = $2, updated_at = now()
+		SET gateway_deployment_id = $2, gateway_key_fingerprint = $3, updated_at = now()
 		WHERE id = $1
-	`, id, fingerprint)
+	`, id, deploymentID, fingerprint)
 	if err != nil {
 		return mapPgErr(err)
 	}
@@ -4690,6 +4692,7 @@ func scanAIModel(row scanner) (*domain.AIModel, error) {
 		&m.GatewayKeyFingerprint,
 		&m.ThinkingLevels,
 		&m.DefaultThinkingLevel,
+		&m.GatewayDeploymentID,
 	); err != nil {
 		return nil, mapPgErr(err)
 	}
