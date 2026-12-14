@@ -156,6 +156,13 @@ type Agent struct {
 	// created before S-261 keep '' forever and the operator falls back to
 	// the legacy agent-<cr-name>-workspace derivation — no renames.
 	WorkspacePVCName string `json:"workspace_pvc_name,omitempty"`
+	// WakeRequestedAt (S-452) is the insert time of the outbox event that
+	// triggered this CR write. The outbox worker stamps it from the event's
+	// created_at; the CR writer mirrors it onto the Agent CR as the
+	// skquad.io/wake-requested-at annotation so the operator can report
+	// insert->decision latency on its scale-decision log line. Never
+	// persisted on the agent row — outbox-apply-time metadata only.
+	WakeRequestedAt *time.Time `json:"wake_requested_at,omitempty"`
 	// ChatResetAt (S-162) marks the instant the user reset the chat
 	// thread. Messages created at or before it are excluded from the
 	// chat history and the runtime context; the transcript is archived

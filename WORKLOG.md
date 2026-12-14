@@ -1,5 +1,19 @@
 # WORKLOG
 
+## 2026-12-15 (sherlock) S-452 — structured logging for the cold-wake chain
+
+- objective: make every hop of a cold chat wake observable (Botioc step-1 spec). (1) Operator: one structured line per scale decision with trigger source, pending-work age at decision, outcome, insert->decision latency — previously ZERO decision lines at any level. (2) Runtime: first work/wait registration line so the Ready->first-poll hop is observable. (3) agent_work_wait_total untouched; no NOTIFY changes. LiteLLM cost-map pin deliberately NOT bundled (runtime env via gitops, held for Ross); noted in PR description only.
+- files changed:
+  - `control-plane/internal/domain/types.go` — Agent gains `WakeRequestedAt *time.Time` (outbox-apply-time metadata, never persisted on the row).
+  - `control-plane/internal/kube/outbox_worker.go` — `upsertAgentFromOutbox` takes `eventCreatedAt`, stamps `payload.Agent.WakeRequestedAt` (UTC) before UpsertAgent; call site passes `event.CreatedAt` (the insert time — same source wake_latency uses for wake_requested_at).
+  - `control-plane/internal/kube/cr_writer.go` — new const `wakeRequestedAtAnnotation` (`skquad.io/wake-requested-at`); UpsertAgent stamps it (RFC3339Nano) on the Agent CR metadata ONLY when desiredActive=true and the stamp is present — operator treats missing as "age unknown", never an error.
+  - `operator/internal/controller/agent_scale_decision_s452.go` (new) — `scaleDecisionFields`: pure fn, emits nil in steady state; on transition carries agent, workload_namespace, outcome (scale-up|scale-down), trigger (wake-desiredActive|workspace-lease|idle-timeout|inactive), replicas_from/to, and wake_requested_at + pending_work_age_ms + insert_to_decision_ms from the annotation (equal by construction; documented).
+  - `operator/internal/controller/agent_controller.go` — capture pre-mutate replicas inside the CreateOrUpdate closure; after success log `agent scale decision` via log.FromContext when fields != nil.
+  - `agent-runtime/skquad_runtime/runtime.py` — `run_task_loop` logs `agent work-wait registration` exactly once per pod on the first idle hop (registered_at, process_started_at, poll_interval_seconds).
+  - Tests: `control-plane/internal/kube/cr_writer_wake_s452_test.go` (new: stamp on active, omit on inactive/unstamped ×3, outbox propagation incl. zero-time no-op); `operator/internal/controller/agent_scale_decision_s452_test.go` (new: steady-state silent ×3, wake-up full field set, unusable-annotation degradation ×3, scale-down triggers idle-timeout vs inactive); `agent-runtime/tests/test_runtime.py` (+test_task_loop_logs_first_work_wait_registration_once: 3 idle waits, exactly 1 registration record with extra fields). Existing budget-test call sites updated for the new signature.
+- command/test run: `go vet ./... && go test ./...` control-plane green; same for operator green; `python3 -m pytest tests/` agent-runtime: 885 passed + 2 pre-existing failures (test_tool_events ShutdownDrain — ModuleNotFoundError fastapi, fails identically on clean main; environment gap, not this change).
+- result: cold-wake chain observable end to end: CP stamps insert time -> CR annotation -> operator decision line with age/latency -> runtime first-registration. Evidence base: 2026-12-14 17:45:43Z capture (/tmp/wake-capture/ on lab).
+
 ## 2026-12-09  T-53 — All Notifications page + bigger bell popover
 
 - objective: (1) the bell popover was too small to read notification text; (2) add an "All notifications" link in the popover to a full notifications page with mark-all-read, per-row/selected delete, and delete-all.

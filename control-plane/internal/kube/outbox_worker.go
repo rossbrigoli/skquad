@@ -288,7 +288,7 @@ func applyOutboxEvent(ctx context.Context, store storage.KubernetesOutboxStore, 
 			return fmt.Errorf("outbox event %s missing agent payload", event.ID)
 		}
 		return applyUpsertGuarded(ctx, store, domain.KubernetesAggregateAgent, payload.Agent.ID,
-			func() error { return upsertAgentFromOutbox(ctx, store, writer, &payload) },
+			func() error { return upsertAgentFromOutbox(ctx, store, writer, &payload, event.CreatedAt) },
 			func() error { return writer.DeleteAgent(ctx, payload.Agent) })
 	case domain.KubernetesOpDeleteAgent:
 		if payload.Agent == nil {
@@ -383,7 +383,7 @@ func applyUpsertGuarded(ctx context.Context, store storage.KubernetesOutboxStore
 // upsertAgentFromOutbox enriches the agent payload with workspace grant
 // secrets and bound model names before writing the CR. Extracted from
 // applyOutboxEvent for cognitive complexity (S-126 / S3776).
-func upsertAgentFromOutbox(ctx context.Context, store storage.KubernetesOutboxStore, writer outboxWriter, payload *domain.KubernetesOutboxPayload) error {
+func upsertAgentFromOutbox(ctx context.Context, store storage.KubernetesOutboxStore, writer outboxWriter, payload *domain.KubernetesOutboxPayload, eventCreatedAt time.Time) error {
 	// S-375: write the live agent row, not the enqueue-time snapshot. A
 	// fan-out (grant, resource or mode change) that read the agent before
 	// a newer status change committed would otherwise supersede that
@@ -442,6 +442,13 @@ func upsertAgentFromOutbox(ctx context.Context, store storage.KubernetesOutboxSt
 		} else if blocked {
 			payload.Agent.IdleTimeoutSec = 0
 		}
+	}
+	// S-452: carry this event's insert time into the CR writer so the Agent
+	// CR can mirror it as skquad.io/wake-requested-at — the operator's
+	// scale-decision line derives insert->decision latency from it.
+	if !eventCreatedAt.IsZero() {
+		utc := eventCreatedAt.UTC()
+		payload.Agent.WakeRequestedAt = &utc
 	}
 	return writer.UpsertAgent(ctx, payload.Agent, payload.Identity)
 }

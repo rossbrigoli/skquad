@@ -4574,6 +4574,7 @@ def run_task_loop(
     loop_client = client
     consecutive_failures = 0
     max_backoff_seconds = 60.0
+    work_wait_registered = False  # S-452: one first-registration line per pod
     while not stop_requested(stop_event):
         try:
             did_work, loop_client = _run_loop_iteration(
@@ -4593,8 +4594,21 @@ def run_task_loop(
                 state.loop_failed(str(exc))
             sleeper(backoff)
             continue
-        if not did_work and _wait_for_work(loop_client, interval, state):
-            continue
+        if not did_work:
+            # S-452: the first work/wait registration marks the Ready->first-
+            # poll hop of a cold wake; before this it was only inferable.
+            if not work_wait_registered:
+                work_wait_registered = True
+                LOGGER.info(
+                    "agent work-wait registration",
+                    extra={
+                        "registered_at": datetime.now(timezone.utc).isoformat(),
+                        "process_started_at": PROCESS_STARTED_AT,
+                        "poll_interval_seconds": interval,
+                    },
+                )
+            if _wait_for_work(loop_client, interval, state):
+                continue
         sleeper(interval)
 
 

@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	skquadv1 "github.com/rossbrigoli/skquad/operator/internal/api/v1"
@@ -218,15 +219,28 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		ObjectMeta: metav1.ObjectMeta{Name: deploymentNameFor(&agent), Namespace: namespace},
 	}
 	replicas := desiredReplicas(&agent, deployment, time.Now)
+	// S-452: capture the pre-mutate replica count inside the closure —
+	// CreateOrUpdate fetches the live Deployment before calling mutate, so
+	// this is the actual current state the decision moves away from.
+	prevReplicas := int32(-1)
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, deployment, func() error {
 		// Recompute inside the closure: CreateOrUpdate fetches the current
 		// Deployment first, and desiredReplicas depends on its current
 		// spec.replicas (idle scale-down logic).
+		prevReplicas = 0
+		if deployment.Spec.Replicas != nil {
+			prevReplicas = *deployment.Spec.Replicas
+		}
 		replicas = r.applyAgentDeploymentSpec(ctx, &agent, deployment)
 		return nil
 	})
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	// S-452: one structured line per actual scale transition (silent in
+	// steady state) so cold-wake hops are observable end to end.
+	if fields := scaleDecisionFields(&agent, namespace, prevReplicas, replicas, time.Now()); fields != nil {
+		log.FromContext(ctx).Info("agent scale decision", fields...)
 	}
 
 	// S-104: Ready must derive from observed cluster state (secrets present,
