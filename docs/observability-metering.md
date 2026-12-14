@@ -61,6 +61,9 @@ turns_rejected_budget_total{source,site}   # site=send|wake|chokepoint
 budget_check_errors_total{site}           # site=admission|crsync
 budget_overrun_dollars{source}           # histogram
 budget_fanout_remirror_duration_seconds  # histogram
+
+# Grant-set writes (S-385, control-plane /metrics)
+permissions_put_without_if_match_total   # PUT /agents/{id}/permissions without If-Match
 ```
 
 > The `budget_check_errors_total` alert rule (sustained non-zero =

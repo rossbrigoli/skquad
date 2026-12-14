@@ -1351,6 +1351,11 @@ func (m *MemoryStore) ListAgentPermissions(_ context.Context, agentID string) ([
 	if _, ok := m.agents[agentID]; !ok {
 		return nil, ErrNotFound
 	}
+	return m.agentPermissionsLocked(agentID), nil
+}
+
+// agentPermissionsLocked is the agent's grants, sorted; m.mu must be held.
+func (m *MemoryStore) agentPermissionsLocked(agentID string) []*domain.AgentPermission {
 	out := []*domain.AgentPermission{}
 	for _, perm := range m.permissions {
 		if perm.AgentID == agentID {
@@ -1363,7 +1368,7 @@ func (m *MemoryStore) ListAgentPermissions(_ context.Context, agentID string) ([
 		}
 		return strings.Compare(a.ResourceID, b.ResourceID)
 	})
-	return out, nil
+	return out
 }
 
 func (m *MemoryStore) ListPermissionsByResource(_ context.Context, typ domain.ResourceType, resourceID string) ([]*domain.AgentPermission, error) {
@@ -1382,11 +1387,18 @@ func (m *MemoryStore) ListPermissionsByResource(_ context.Context, typ domain.Re
 	return out, nil
 }
 
-func (m *MemoryStore) SetAgentPermissions(_ context.Context, agentID string, perms []domain.AgentPermission) error {
+func (m *MemoryStore) SetAgentPermissions(ctx context.Context, agentID string, perms []domain.AgentPermission) error {
+	return m.SetAgentPermissionsIfMatch(ctx, agentID, perms, nil)
+}
+
+func (m *MemoryStore) SetAgentPermissionsIfMatch(ctx context.Context, agentID string, perms []domain.AgentPermission, ifMatch func(etag string) bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.agents[agentID]; !ok {
 		return ErrNotFound
+	}
+	if ifMatch != nil && !ifMatch(domain.AgentPermissionsETag(m.agentPermissionsLocked(agentID))) {
+		return ErrPreconditionFailed
 	}
 	// S-390: the stored system-web row before the rewrite.
 	var oldWebConstraints json.RawMessage
@@ -1428,6 +1440,7 @@ func (m *MemoryStore) SetAgentPermissions(_ context.Context, agentID string, per
 	// Grant changes (especially project_workspace) must re-sync the Agent CR so
 	// workspaceSecrets reflect the live grant set (ADR-0009).
 	m.enqueueAgentOutboxLocked(domain.KubernetesOpUpsertAgent, m.agents[agentID])
+	m.drainPendingAuditsLocked(ctx, agentID)
 	return nil
 }
 

@@ -3,7 +3,7 @@ import { SESSION_COOKIE, decodeSession, sessionValid } from "../../../lib/oidcSe
 
 // GET /auth/session — client-side probe: is there a valid UI session?
 export async function GET(request: NextRequest) {
-  const session = decodeSession(request.cookies.get(SESSION_COOKIE)?.value);
+  const session = await decodeSession(request.cookies.get(SESSION_COOKIE)?.value);
   if (!session || !sessionValid(session)) {
     return NextResponse.json({ authenticated: false }, { status: 401 });
   }

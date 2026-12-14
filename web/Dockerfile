@@ -25,7 +25,15 @@ ENV NODE_ENV=production \
     PORT=3000
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+# S-441: after installing the app's dependencies, drop the package managers
+# the runtime never uses (npm, npx, corepack, yarn): npm's bundled packages
+# (tar, cross-spawn, ...) were most of the image scan's findings for web. The
+# container starts `next` directly instead of through `npm run start`.
+RUN npm ci --omit=dev && npm cache clean --force \
+    && apk upgrade --no-cache \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+              /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+              /opt/yarn-v* /usr/local/bin/yarn /usr/local/bin/yarnpkg /root/.npm
 
 COPY --from=build /app/.next ./.next
 COPY --from=build /app/src ./src
@@ -37,4 +45,4 @@ RUN addgroup -S skquad -g 65532 \
 
 USER 65532:65532
 EXPOSE 3000
-CMD ["npm", "run", "start"]
+CMD ["node_modules/.bin/next", "start"]
