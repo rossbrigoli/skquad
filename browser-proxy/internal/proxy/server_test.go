@@ -477,7 +477,7 @@ func TestIdleTunnelClosed(t *testing.T) {
 	waitTunnels(t, p, 0)
 }
 
-// Sherlock (S-376 review): origin-form requests must never be proxied,
+// S-376 architecture review: origin-form requests must never be proxied,
 // whatever the Host header says; only the two health paths answer.
 func TestSmuggledOriginFormNotProxied(t *testing.T) {
 	var buf bytes.Buffer
