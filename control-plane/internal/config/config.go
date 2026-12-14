@@ -4,6 +4,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"strconv"
@@ -151,6 +152,15 @@ type Config struct {
 	// skquad-embedder.<release-ns>.svc:8080/v1.
 	MemoryEmbedderURL string
 
+	// In-pod tool-call audit (ADR-0024). ToolEventsEnabled is the ingest
+	// kill switch (off: the ingest route answers 404 tool_events_disabled
+	// and the gap check marks ended executions not_reported).
+	// ToolEventsExecFailClosed is the exec_mode the ingest returns to the
+	// runtime: true makes exec and process wait for their start event to
+	// be stored.
+	ToolEventsEnabled        bool // SKQUAD_TOOL_EVENTS_ENABLED (default true)
+	ToolEventsExecFailClosed bool // SKQUAD_TOOL_EVENTS_EXEC_FAIL_CLOSED (default true)
+
 	// Behaviour
 	DefaultIdleTimeout        time.Duration
 	ReaperInterval            time.Duration // how often the execution reaper runs
@@ -289,6 +299,8 @@ func load(checkAuth bool) (*Config, error) {
 		MemoryEmbeddingsEnabled:   envBool("SKQUAD_MEMORY_EMBEDDINGS_ENABLED", false),
 		MemoryEmbeddingModel:      os.Getenv("SKQUAD_MEMORY_EMBEDDING_MODEL"),
 		MemoryEmbedderURL:         os.Getenv("SKQUAD_MEMORY_EMBEDDER_URL"),
+		ToolEventsEnabled:         envBool("SKQUAD_TOOL_EVENTS_ENABLED", true),
+		ToolEventsExecFailClosed:  envBool("SKQUAD_TOOL_EVENTS_EXEC_FAIL_CLOSED", true),
 		DefaultIdleTimeout:        envDuration("SKQUAD_DEFAULT_IDLE_TIMEOUT", 15*time.Minute),
 		ReaperInterval:            envSeconds("SKQUAD_REAPER_INTERVAL_SECONDS", 30),
 		ReaperGrace:               envSeconds("SKQUAD_REAPER_GRACE_SECONDS", 120),
@@ -582,6 +594,9 @@ func envBool(key string, def bool) bool {
 	}
 	b, err := strconv.ParseBool(v)
 	if err != nil {
+		// Say so: a value such as "off" silently keeping a switch at its
+		// default (for a kill switch, on) is easy to miss.
+		slog.Warn("ignoring an invalid boolean; using the default", "env", key, "default", def)
 		return def
 	}
 	return b

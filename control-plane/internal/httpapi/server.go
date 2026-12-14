@@ -143,6 +143,7 @@ type Store interface {
 	storage.AgentMirrorQueue
 	storage.UploadStore
 	storage.DriftStore
+	storage.ToolEventStore
 }
 
 // Server owns HTTP routing and request-scoped dependencies.
@@ -785,6 +786,9 @@ func (s *Server) publicRouter() http.Handler {
 			// S-301: task-subagent live thread snapshot (replaceable view).
 			r.Post("/tasks/{taskID}/subagent-thread", s.publishCurrentAgentSubagentThread)
 			r.Post("/heartbeat", s.currentAgentHeartbeat)
+			// ADR-0024: in-pod tool-call events for a task execution
+			// (lenient decoder, 256 KiB cap; see tool_events.go).
+			r.Post("/tasks/{taskID}/tool-events", s.ingestToolEvents)
 			// S-PROMPT WP2: composed effective prompt for the runtime
 			// (ETag = composition sha256, ADR-0011 D4).
 			r.Get("/prompt", s.getMyComposedPrompt)
@@ -919,6 +923,9 @@ func (s *Server) publicRouter() http.Handler {
 			r.Get("/squads/{squadID}/audit", s.listSquadAudit)
 			r.Post("/squads/{squadID}/board/tasks", s.createTask)
 			r.Get(routeTask, s.getTask)
+			// ADR-0024 D7: a task's tool-call events and gap verdict
+			// (squad owner or platform admin).
+			r.Get("/squads/{squadID}/tasks/{taskID}/tool-events", s.listTaskToolEvents)
 			r.Get("/tasks/{taskID}/messages", s.listTaskMessages)
 			// S-301: chat task-card Details panel data source.
 			r.Get("/tasks/{taskID}/subagent-thread", s.getTaskSubagentThread)

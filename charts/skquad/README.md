@@ -292,6 +292,31 @@ pods.
   keys `brave-api-key` and/or `perplexity-api-key`. The default provider
   (duckduckgo) needs no key, so both refs are `optional: true`.
 
+### In-pod tool-call audit (ADR-0024)
+
+Agent runtimes report every tool call of a task to the api-server
+(`POST /api/v1/agents/me/tasks/{id}/tool-events`). The api-server keeps the
+events per task execution and, two minutes after an execution ends, flags it
+`complete`, `gap` or `not_reported`; a gap also writes one
+`task.tool_events_gap` audit row. Events are claims by the agent pod, never
+verified.
+
+- `apiServer.toolEvents.enabled` (default `true`): `SKQUAD_TOOL_EVENTS_ENABLED`.
+  `false` is the kill switch: the ingest route answers
+  `404 tool_events_disabled`, runtimes stop sending, and ended executions
+  read `not_reported`.
+- `apiServer.toolEvents.execFailClosed` (default `true`):
+  `SKQUAD_TOOL_EVENTS_EXEC_FAIL_CLOSED`. With `true`, `exec` and `process`
+  run only after the api-server has stored their start event, so they are
+  refused while it is unreachable; other tools keep running. With `false`
+  they run even when recording fails. The mode is pinned per task execution.
+
+Both render as quoted booleans, so `false` stays `false`. Anything but an
+unquoted `true`/`false` (for example `"off"` or `--set-string ...=false`)
+fails the render: the api-server would read it as the default, `true`,
+and leave the kill switch on. `scripts/check_tool_events_template.sh`
+checks both in CI. An api-server image older than ADR-0024 ignores them.
+
 ### Sandboxed agent runtime (S-419)
 
 Agent pods are hardened (non-root, all capabilities dropped,

@@ -152,6 +152,37 @@ Terminal updates store `result_status` and `result_summary` on the execution in
 the same database transaction that moves the task to `in-review`, `done`, or
 `blocked`.
 
+### task_tool_events (migration 0078, ADR-0024)
+
+In-pod tool-call events per task execution, as reported by the agent
+runtime (claims by the pod, never verified). One row per event; no command
+text, file content or URL path, only normalised names, sizes and a
+per-tool `fields` allowlist.
+
+```sql
+CREATE TABLE task_tool_events (
+    execution_id uuid NOT NULL REFERENCES task_executions(id) ON DELETE CASCADE,
+    seq          integer NOT NULL CHECK (seq >= 0),
+    kind         text NOT NULL CHECK (kind IN ('open','start','call','close')),
+    tool, call_id, error_class text NOT NULL DEFAULT '',
+    origin       text NOT NULL DEFAULT 'task',  -- task | task_subagent | spawn_subagent
+    parent_seq, start_seq, duration_ms, args_bytes, result_bytes integer,
+    started_at   timestamptz,                   -- runtime clock, display only
+    ok           boolean,
+    fields       jsonb NOT NULL DEFAULT '{}',
+    received_at  timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (execution_id, seq),
+    CHECK ((kind = 'open') = (seq = 0))
+);  -- plus a unique index: one close per execution
+```
+
+`task_executions` gains the gap check's verdict: `tool_events_status`
+(`''` pending, `complete`, `gap`, `not_reported`; rows that existed before
+0078 read `not_reported` and are never checked), `tool_events_last_seq`
+and `tool_events_checked_at`, with a partial index on the pending ended
+rows. Rows go with their task (cascade); a gap's `task.tool_events_gap`
+audit row stays. At most 20,002 rows per execution (seq cap 20,000).
+
 ---
 
 ## 4. Resource Registry

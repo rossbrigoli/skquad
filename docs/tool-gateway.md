@@ -287,6 +287,12 @@ explicitly granted object — never an implicit hole.
   global per-resource cap to protect shared upstreams.
 - **Audit/metering:** every request emits an audit event (append-only store,
   existing audit pipeline) and metering sample (existing metering pipeline).
+  *As built:* the gateway's per-request audit event goes to its stdout
+  (`internal/audit`, JSON lines) only; no sink writes it to the CP's
+  `audit_log` yet. Inside a task, the runtime also reports each gateway
+  tool call as an in-pod tool event
+  ([ADR-0024](adr/0024-in-pod-tool-call-audit.md)), which is the CP-side
+  record of the call, as claimed by the agent.
 - **Fail-closed launch verification (adopted from OpenShell, 2026-10-06):**
   an agent workload must not start until the boundary is *proven*: the
   operator verifies the netpol fence is applied and the gateway path is

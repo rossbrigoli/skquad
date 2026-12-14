@@ -14,6 +14,13 @@
 > `maxMessageChars`. See
 > [`collaboration-messaging.md`](../collaboration-messaging.md) §10.
 
+> **Amended by [ADR-0024](0024-in-pod-tool-call-audit.md) (2026-12-14):**
+> "denial recorded" for `deniedPatterns` used to mean only the tool result
+> the model sees. On the task path the denial is now recorded as an in-pod
+> tool event (`exec` call with `fields.denied = true`, no command text) once
+> the runtime reports tool events (ADR-0024 PR 2; the control plane accepts
+> them from PR 1). Chat turns still record nothing.
+
 ## Context
 
 Tools in Skquad today come from external plugin modules loaded via

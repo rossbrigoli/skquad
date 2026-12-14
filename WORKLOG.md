@@ -2833,6 +2833,35 @@ D
 - **Same session:** merged Dependabot #377 (alpine 3.25, control-plane), #477 (control-plane Go group, replaces #378) and #379 (agent-runtime litellm 1.112.3) with CI green on current main. #380 (llm-gateway litellm 1.112.3) fails the gateway smoke test; it moves to S-424.
 - **Next:** close #394 after merge; web image at the next deploy.
 
+## 2026-12-14 08:31 ACDT — S-415 PR B: the operator drops pods and pods/exec (Claude Code)
+
+- **Objective:** clear kubernetes:S6868 on the operator ClusterRole. Since S-415 PR A (#476) the operator binds the chart's workspace-exec ClusterRole and no longer stamps a Role that needs these rights.
+- **Change:** chart only. The operator ClusterRole loses pods get/list/delete and pods/exec create/get. Its own pod reads (browser pods) use the namespaced Role in the browser namespace. Docs updated: browser-per-agent.md and security-threat-model.md.
+- **Gate:** opened as a draft. It merges only after Sherlock confirms on the k3s test cluster that:
+  - the operator runs an image with #476;
+  - a squad's skquad-api-agent-workspace-exec RoleBinding refers to the ClusterRole;
+  - the legacy Role is gone;
+  - ArgoCD is Synced.
+- **Rollback:** this PR is chart-only, so reverting it restores the rights and is independent of any image.
+- **Commands:** `helm lint` passes; the rendered operator ClusterRole has no pods rules; the `scripts/check_*` scripts pass.
+## 2026-12-14 10:09 ACDT — S-417 PR 1: in-pod tool-call events, control plane and chart (Claude Code)
+
+- **ADR-0024 PR 1:** migration `0078_task_tool_events.sql` (the table, plus three columns and a partial index on `task_executions`).
+- **Routes:**
+  - Agent ingest `POST /api/v1/agents/me/tasks/{taskID}/tool-events`: execution, agent, task and fence checks under `FOR KEY SHARE`. Per-event validation and normalisation, so no batch can 503 on a bad event. Inserts are seq-ordered, so overlapping batches cannot deadlock. Returns stored, duplicates and `exec_mode`.
+  - Owner/admin read `GET /api/v1/squads/{squadID}/tasks/{taskID}/tool-events`.
+- **Gap check:** a reaper step that runs every tick, even when the reap fails. It uses one `FOR UPDATE SKIP LOCKED` transaction per ended execution after 2 minutes, classifies it as complete, gap or not_reported, and writes one `task.tool_events_gap` audit row per gap.
+- **Chart:** `apiServer.toolEvents.enabled` and `execFailClosed` (both default `true`). The render fails on non-booleans and `false` stays `false`. New `scripts/check_tool_events_template.sh`, wired into CI. An old CP image ignores the env.
+- **Redaction:** the CP is authoritative.
+  - Known credential shapes are checked across separators, invisible and look-alike characters and `%XX`.
+  - 32+ digit-and-letter runs are caught within a segment or across fragment-like `/` chains.
+  - Measured on about 73k real paths: none lose a directory.
+- **Review:** three adversarial rounds plus a rule round, about 30 findings, all fixed or decided. Decided: exec is refused past the 20,000-seq cap; `exit_code` keeps its sign.
+- **Commands:**
+  - control-plane `go vet` and `go test ./...` pass, also against a throwaway pgvector:pg16 (store parity, locking, migration on existing rows).
+  - `helm lint` and all 7 chart check scripts pass.
+  - The internal-names gate and docs freshness pass.
+- **Nothing sends events yet:** the runtime (PR 2) is next. Until then every execution reads `not_reported`.
 ## 2026-12-14 08:29 ACDT — S-422 Sonar: findings left after S-416, and the security hotspots (Claude Code)
 
 - **Objective:** clear the 24 open issues on the main analysis (667d00b) and review the 9 unreviewed security hotspots.
@@ -2880,3 +2909,43 @@ D
 - **Migration order:** the runner applies every file it has not recorded, by name, so 0079 does not need 0078 first; checked by applying a lower file after 0079 on a scratch database.
 - **Tests:** control-plane `go vet` and `go test ./...` pass, with and without `SKQUAD_TEST_DATABASE_URL` (pgvector/pg16). tool-gateway `go test ./...` passes (unchanged). Helm lint, internal-names and docs-freshness checks pass.
 - **Docs:** tool-gateway.md, api-design.md, data-model.md, tg8-grant-approvals-spec.md, identity-security.md, implementation-status.md.
+## 2026-12-14 10:22 ACDT — S-423 (follow-up): web dev deps from #488; hold all of eslint-config-next 16.5.x (Claude Code)
+
+- **Objective:** Dependabot #488 failed the Web job the same way #394 did: it moved eslint-config-next to 16.5.0, which also caps its typescript peer at `<6.1.0`. The #482 ignore only covered 16.5.1.
+- **Files changed:** `web/package.json`, `web/package-lock.json` (@testing-library/user-event 14.6.15, @types/node 26.6.12, jsdom ^31.1.0 locked 31.3.0); `.github/dependabot.yml` (ignore eslint-config-next 16.5.x).
+- **Commands:** lockfile with npm 11; `npm ci`; `npx tsc --noEmit`; `npx vitest run` (146 files, 2067 tests); `npm run build`.
+- **Result:** all pass.
+- **Same session:** merged Dependabot #489 (agent-runtime litellm 1.113.1); #485, #486, #487 brought up to date with main for a fresh CI run.
+- **Next:** close #488 after merge.
+## 2026-12-14 10:21 ACDT — S-422 Sonar findings introduced by S-420
+
+- Main's Sonar gate failed on new_violations after S-420 (#490, #491) landed: 4 go:S3776, 1 go:S1192 in the git push approval gate, 1 typescript:S4325 in gitResources.ts.
+- confirmgate.go: pushDisplay split into gatedCommands, patternLines and renderDisplay; gatePush split out gatedPushOptions and consumeApproval; the repeated "skquad: push to ... on ..." prefix is pushRefsLine. driver.go: ServeStream hands the post-gate path (rate limit, credentials, upstream) to forward. No behaviour change; new unit tests pin the helpers' ordering, counts and denials.
+- gitResources.ts: dropped a cast TypeScript already narrows.
+- Checks: go vet, gofmt, gocognit (none over 15), gosec high, tool-gateway go test; web tsc and gitResources vitest.
+
+## 2026-12-14 10:49 ACDT — S-422 Sonar findings introduced by S-417 (#492)
+
+- #492 merged with 12 go:S3776 in the CP tool-event code. Main's gate failed on new_violations again.
+- domain/tool_events.go:
+  - ClassifyToolEvents → scanToolEvents + countToolCalls + abandonedStarts.
+  - ToolEventStorable → toolEventShapeOK + toolEventValuesOK.
+  - jsonbEscapesOK → jsonbUnicodeEscape.
+- httpapi/tool_events_normalise.go:
+  - redactPathToken → replaceLongRunSecrets + ownSecretSegments.
+  - pathRunCrossesSlash → slashChain (flush/addFragment/addShort).
+  - isWordLike → runEnd/hasNonHexLetter/isWordRun.
+  - normaliseURLHost → urlHostInputOK/splitURLHost/urlPortOK/hostLabelsOK.
+  - normaliseToolEvent → newToolEventBuilder/kindColumns/startedAt.
+  - callColumns → originColumn/parentSeqColumn/resultColumns.
+- httpapi/tool_events.go: listTaskToolEvents → loadSquadTask + selectToolEventsExecution.
+- storage: the memory CheckEndedToolEvents → uncheckedEndedExecsLocked + checkToolEventsLocked; the Postgres RecordToolEvents → insertToolEvents.
+- No behaviour change. A throwaway differential fuzz compared the old and new functions (not committed). The outputs were identical:
+  - 400k random paths, hosts and words for the redaction and host helpers.
+  - 200k random events for normaliseToolEvent.
+  - 300k cases for ClassifyToolEvents, ToolEventStorable and jsonbEscapesOK.
+- New unit tests cover the split helpers.
+- Checks:
+  - control-plane go test ./... against pgvector Postgres 16 (all pass, 42 tool-event tests).
+  - go vet, gofmt, gosec high.
+  - gocognit: nothing in the tool-event code is over 15.
