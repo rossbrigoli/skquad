@@ -5,6 +5,8 @@ package storage
 // atomic claim: the write lock is held across select-and-mark, so two
 // concurrent ClaimDueScheduledJobs calls can never hand the same job
 // to both claimants (the memory analogue of FOR UPDATE SKIP LOCKED).
+// S-446: create, pause/resume and delete drain pending audits under the
+// same lock, as the Postgres store writes them in the same transaction.
 
 import (
 	"context"
@@ -26,7 +28,7 @@ func cloneScheduledJob(j *domain.ScheduledJob) *domain.ScheduledJob {
 	return &out
 }
 
-func (m *MemoryStore) CreateScheduledJob(_ context.Context, job *domain.ScheduledJob) (*domain.ScheduledJob, error) {
+func (m *MemoryStore) CreateScheduledJob(ctx context.Context, job *domain.ScheduledJob) (*domain.ScheduledJob, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	created := cloneScheduledJob(job)
@@ -41,6 +43,7 @@ func (m *MemoryStore) CreateScheduledJob(_ context.Context, job *domain.Schedule
 	}
 	m.scheduledJobs[created.ID] = created
 	m.scheduledJobOrder = append(m.scheduledJobOrder, created.ID)
+	m.drainPendingAuditsLocked(ctx, created.ID) // S-446
 	return cloneScheduledJob(created), nil
 }
 
@@ -66,7 +69,7 @@ func (m *MemoryStore) ListScheduledJobs(_ context.Context, agentID string) ([]*d
 	return jobs, nil
 }
 
-func (m *MemoryStore) DeleteScheduledJob(_ context.Context, id string) error {
+func (m *MemoryStore) DeleteScheduledJob(ctx context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.scheduledJobs[id]; !ok {
@@ -79,6 +82,7 @@ func (m *MemoryStore) DeleteScheduledJob(_ context.Context, id string) error {
 			break
 		}
 	}
+	m.drainPendingAuditsLocked(ctx, id) // S-446
 	return nil
 }
 
@@ -158,7 +162,7 @@ func (m *MemoryStore) FailScheduledJobRun(_ context.Context, id string, firedAt 
 	return nil
 }
 
-func (m *MemoryStore) SetScheduledJobEnabled(_ context.Context, id string, enabled bool, nextRunAt time.Time) (*domain.ScheduledJob, error) {
+func (m *MemoryStore) SetScheduledJobEnabled(ctx context.Context, id string, enabled bool, nextRunAt time.Time) (*domain.ScheduledJob, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	job, ok := m.scheduledJobs[id]
@@ -173,5 +177,6 @@ func (m *MemoryStore) SetScheduledJobEnabled(_ context.Context, id string, enabl
 		job.FailCount = 0
 		job.DisabledReason = ""
 	}
+	m.drainPendingAuditsLocked(ctx, id) // S-446
 	return cloneScheduledJob(job), nil
 }
