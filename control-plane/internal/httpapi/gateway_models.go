@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/config"
@@ -115,6 +116,27 @@ func keyFingerprint(apiKey string) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
+// normalizeProviderAPIBase fixes the classic base-URL mismatch that
+// 404s every call: admins naturally register Anthropic with an
+// OpenAI-style base ending in /v1, but LiteLLM builds Anthropic URLs as
+// {api_base}/v1/messages — a trailing /v1 doubles to /v1/v1/messages
+// and Anthropic answers not_found_error (Jean Claude incident,
+// 2026-12-14). Anthropic bases are normalized to the bare origin; other
+// kinds keep their path (OpenAI-compatible servers live under /v1).
+// Unparseable URLs pass through untouched (validation is elsewhere).
+func normalizeProviderAPIBase(prefix, base string) string {
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	if prefix != "anthropic" || base == "" {
+		return base
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		return base
+	}
+	u.Path = strings.TrimSuffix(u.Path, "/v1")
+	return strings.TrimRight(u.String(), "/")
+}
+
 // buildGatewayModelSpec resolves the provider's kind, base_url and live
 // API key into the litellm registration shape. The key is resolved
 // through the S-155 Secret store and never logged. supportsVision (S-200)
@@ -132,7 +154,7 @@ func (s *Server) buildGatewayModelSpec(ctx context.Context, provider *domain.AIP
 	return GatewayModelSpec{
 		ModelName:      modelName,
 		LitellmModel:   prefix + "/" + modelName,
-		APIBase:        strings.TrimSpace(provider.BaseURL),
+		APIBase:        normalizeProviderAPIBase(prefix, provider.BaseURL),
 		APIKey:         apiKey,
 		KeyFingerprint: keyFingerprint(apiKey),
 		SupportsVision: supportsVision,
