@@ -90,8 +90,11 @@ export function AgentTile({
   const status = agentStatus(agent);
   const taskLine = agentTaskLine(agent);
   const hasFoot = Boolean(agent.model) || Boolean(costLabel) || Boolean(activity);
+  // S-427: no prefetch. A page of tiles prefetched one dynamic route each,
+  // all at load time on the same server that answers /proxy, which slowed
+  // the page's own data. Links in other lists and cards do the same.
   return (
-    <Link href={href} className={agentTileClass(status, variant)} aria-label={`${agent.name}, ${status}`}>
+    <Link href={href} prefetch={false} className={agentTileClass(status, variant)} aria-label={`${agent.name}, ${status}`}>
       <span className="agent-tile-head">
         <span className="agent-tile-avatar" aria-hidden="true">
           {agentInitials(agent.name)}

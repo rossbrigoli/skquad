@@ -181,6 +181,9 @@ type Server struct {
 	// label through the K8s API. Built at startup when K8s connection
 	// config is present; nil elsewhere (dev). Restart while nil → 503.
 	podRestarter PodRestarter
+	// providerProbes caches the dashboard's provider liveness probes
+	// (S-427).
+	providerProbes *providerProbeCache
 	// browserStates reads per-agent browser pod state (S-375); nil when
 	// per-agent browser pods are off, and Agent.browser is omitted.
 	browserStates AgentBrowserStates
@@ -610,6 +613,7 @@ func buildServer(cfg *config.Config, store Store, deps serverDeps) *Server {
 	}
 	llmGateway, gwModels := buildLLMGateway(cfg)
 	s := &Server{cfg: cfg, store: store, oidcAuth: deps.oidcAuth, crWriter: crWriter, llmGateway: llmGateway}
+	s.providerProbes = newProviderProbeCache(probeEndpoint)
 	// S-155: provider-key Secret store. Explicit argument wins (tests);
 	// otherwise build from in-cluster K8s config. Absent config is fine
 	// (dev); handlers surface the gap when a key is actually pasted.

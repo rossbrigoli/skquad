@@ -40,48 +40,63 @@ async function detectAuthMode(): Promise<AuthMode> {
   return "token";
 }
 
+// S-427: the signed-in user in OIDC mode, asked for alongside the mode.
+// The proxy answers 401 without a usable session, and it refreshes an
+// expired access token on the way, so a session that can be refreshed
+// counts as signed in (the old /auth/session probe said no to it).
+type OidcProbe = { user: ApiUser | null; error: string };
+
+async function probeOidcUser(): Promise<OidcProbe> {
+  try {
+    const res = await fetch("/proxy/auth/me", {
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    });
+    if (res.ok) return { user: (await res.json()) as ApiUser, error: "" };
+    // 401: not signed in. 501: not an OIDC deployment. Neither is an error.
+    if (res.status === 401 || res.status === 501) return { user: null, error: "" };
+    return { user: null, error: `session check failed (${res.status})` };
+  } catch (err) {
+    return { user: null, error: err instanceof Error ? err.message : "session check failed" };
+  }
+}
+
 export function TokenProvider({ children }: { readonly children: ReactNode }) {
   const [token, setToken] = useState("");
   const [user, setUser] = useState<ApiUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [mode, setMode] = useState<AuthMode>("token");
+  // S-427: the mode is unknown until /auth/config answers. The token-mode
+  // effect waits for it; it used to run at once with an empty token and end
+  // loading, which flashed the token form and then the SSO chooser on every
+  // reload before the session was even checked.
+  const [modeKnown, setModeKnown] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
 
-    async function bootstrapOidc() {
-      setApiBaseOverride("/proxy");
-      try {
-        const res = await fetch("/auth/session", { cache: "no-store", credentials: "same-origin" });
-        if (res.ok) {
-          const me = await apiGet<ApiUser>("/auth/me", "");
-          if (!cancelled) {
-            setUser(me);
-            setError("");
-            setLoading(false);
-          }
-          return;
-        }
-      } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : "session check failed");
-      }
-      // Not signed in. Do NOT auto-redirect: the login screen presents a
-      // chooser (SSO vs break-glass) instead of firing the user straight at the
-      // IdP, which also keeps an unreachable Dex from producing a redirect loop.
-      if (!cancelled) {
-        setLoading(false);
-      }
-    }
-
     async function bootstrap() {
-      const detected = await detectAuthMode();
+      // One round trip: the mode and the OIDC user are asked for together
+      // (in token mode the user probe gets a 501 and is ignored).
+      const [detected, probe] = await Promise.all([detectAuthMode(), probeOidcUser()]);
       if (cancelled) return;
-      setMode(detected);
       if (detected === "oidc") {
-        await bootstrapOidc();
+        setApiBaseOverride("/proxy");
+        // Not signed in: no auto-redirect. The login screen presents a
+        // chooser (SSO vs break-glass) instead of firing the user straight
+        // at the IdP, which also keeps an unreachable Dex from producing a
+        // redirect loop.
+        setUser(probe.user);
+        setError(probe.error);
+        setMode("oidc");
+        setModeKnown(true);
+        setLoading(false);
         return;
       }
+      setMode("token");
+      setModeKnown(true);
       // Token (dev) mode — read localStorage post-hydration to avoid SSR mismatch.
       setToken(window.localStorage.getItem(TOKEN_KEY) ?? "");
     }
@@ -93,7 +108,7 @@ export function TokenProvider({ children }: { readonly children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (mode !== "token") return;
+    if (!modeKnown || mode !== "token") return;
     let cancelled = false;
     const run = async () => {
       if (!token) {
@@ -123,7 +138,7 @@ export function TokenProvider({ children }: { readonly children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [token, mode]);
+  }, [token, mode, modeKnown]);
 
   const persistToken = useCallback((next: string) => {
     window.localStorage.setItem(TOKEN_KEY, next);

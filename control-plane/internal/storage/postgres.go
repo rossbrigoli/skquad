@@ -344,6 +344,15 @@ func (p *PostgresStore) UpsertUser(ctx context.Context, u *domain.User) (*domain
 		`, u.Email, u.EmailVerified, u.Name, role)
 		return scanUser(row)
 	}
+	// S-427: every authenticated request comes through here, so the
+	// steady state is a read. The upsert below always rewrites the row
+	// (and commits), even when the profile is unchanged; it now runs only
+	// for a new user or a changed email, verification or name.
+	if existing, err := p.getUserByOIDC(ctx, issuer, subject); err == nil && userProfileUnchanged(existing, u) {
+		return existing, nil
+	} else if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
 	row := p.pool.QueryRow(ctx, `
 		INSERT INTO users (oidc_issuer, oidc_subject, email, email_verified, name, role)
 		VALUES (nullif($1, ''), nullif($2, ''), lower($3), $4, $5, $6)
@@ -356,6 +365,27 @@ func (p *PostgresStore) UpsertUser(ctx context.Context, u *domain.User) (*domain
 		RETURNING id::text, coalesce(oidc_issuer, ''), coalesce(oidc_subject, ''), email, email_verified, name, role, created_at
 	`, issuer, subject, u.Email, u.EmailVerified, u.Name, role)
 	return scanUser(row)
+}
+
+// getUserByOIDC reads the user bound to an OIDC issuer and subject.
+func (p *PostgresStore) getUserByOIDC(ctx context.Context, issuer, subject string) (*domain.User, error) {
+	row := p.pool.QueryRow(ctx, `
+		SELECT id::text, coalesce(oidc_issuer, ''), coalesce(oidc_subject, ''), email, email_verified, name, role, created_at
+		FROM users
+		WHERE oidc_issuer = $1 AND oidc_subject = $2
+	`, issuer, subject)
+	return scanUser(row)
+}
+
+// userProfileUnchanged reports whether the stored user already holds the
+// profile fields an OIDC upsert would write. Email is compared lowercased,
+// as the upsert stores it; a case-folding difference between Go and
+// Postgres only costs an unneeded upsert. Role is not compared: after the
+// first login it is app-managed and the upsert never changes it.
+func userProfileUnchanged(stored, incoming *domain.User) bool {
+	return stored.Email == strings.ToLower(incoming.Email) &&
+		stored.EmailVerified == incoming.EmailVerified &&
+		stored.Name == incoming.Name
 }
 
 func (p *PostgresStore) SetUserRole(ctx context.Context, id string, role domain.Role) error {

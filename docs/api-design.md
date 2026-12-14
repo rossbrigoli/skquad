@@ -226,7 +226,7 @@ never waterfalls per-squad calls.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/dashboard` | Squads (task counts, per-squad + per-agent cost, agent status), LLM provider liveness, resource overview |
+| `GET` | `/dashboard` | Squads (task counts, per-squad + per-agent cost, agent status), LLM provider liveness (cached per provider URL for 60 s and refreshed in the background, S-427), resource overview |
 | `GET` | `/dashboard/usage?days=30&from=&to=` | Daily token and cost series per squad and per agent, provider/model rollup, admin `platform` block (users, agents, costs), and `range`: the cost over `from`–`to` (inclusive UTC days, at most 366; both absent = the current month). With `from`/`to` the day axis, series and provider rollup cover that range, stopping at today (S-426); without them, the last `days` days |
 | `GET` | `/costs/summary?days=30&from=&to=` | Cost Management: total, month-to-date and running cost, daily series by squad, agent, model and provider, the caller's budget, `range` (the cost over `from`–`to`; both absent = the current month) and `last7_cost` (the last 7 days up to today). With `from`/`to` the daily series cover that range, ending at today at the latest; without them, the last `days` days |
 | `GET` | `/metering/resources?since=&until=&type=&include=agents` | Platform admin. Per-resource calls and cost (`rows`) over `[since, until)` (RFC3339; either may be absent; `until` added in S-426); with `include=agents`, also `agents`: calls and cost per resource and calling agent, with agent and squad names (S-400, the Cost management heatmap). `agents` ignores `type` |

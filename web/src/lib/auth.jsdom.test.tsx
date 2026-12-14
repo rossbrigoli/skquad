@@ -1,7 +1,8 @@
 // S-189: jsdom behaviour tests for the auth provider (previously ~22%
 // statements / 5% branches). Covers: token-mode bootstrap from
 // localStorage, /auth/me success + failure, setToken persistence,
-// logout in both modes, OIDC session bootstrap, config fallback, and
+// logout in both modes, OIDC session bootstrap (S-427: /auth/config and
+// /proxy/auth/me together), config fallback, and
 // the useAuth guard outside the provider.
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -161,30 +162,62 @@ describe("TokenProvider — token mode", () => {
 });
 
 describe("TokenProvider — OIDC mode", () => {
-  it("bootstraps the session and resolves the user without a token", async () => {
+  function status(code: number, body: unknown = {}) {
+    return { ok: code >= 200 && code < 300, status: code, json: async () => body };
+  }
+
+  it("asks for the mode and the user together and signs in from /proxy/auth/me", async () => {
     const fetchMock = route({
       "/auth/config": json({ mode: "oidc" }),
-      "/auth/session": json({ ok: true }),
-      "/auth/me": json({ id: "oidc-1", name: "SSO User" }),
+      "/proxy/auth/me": json({ id: "oidc-1", name: "SSO User" }),
     });
     vi.stubGlobal("fetch", fetchMock);
     const { result } = renderHook(() => useAuth(), { wrapper });
     await waitFor(() => expect(result.current.user?.name).toBe("SSO User"));
     expect(result.current.mode).toBe<AuthMode>("oidc");
     expect(result.current.token).toBe("");
-    expect(result.current.user?.name).toBe("SSO User");
     expect(result.current.authed).toBe(true);
-    // API calls go through the /proxy base in OIDC mode.
-    const meCall = fetchMock.mock.calls.find((c) => String(c[0]).includes("/auth/me"));
-    expect(String(meCall?.[0])).toContain("/proxy/auth/me");
+    expect(result.current.loading).toBe(false);
+    // S-427: two requests in all, no /auth/session round trip.
+    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(urls).toEqual(expect.arrayContaining(["/auth/config", "/proxy/auth/me"]));
+    expect(urls.some((u) => u.includes("/auth/session"))).toBe(false);
+    expect(urls).toHaveLength(2);
   });
 
-  it("stays signed out when the session check fails", async () => {
+  it("never reports a signed-out state before the session answer (S-427)", async () => {
+    let resolveMe: (v: ReturnType<typeof json>) => void = () => {};
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/auth/config")) return json({ mode: "oidc" });
+      if (url.includes("/proxy/auth/me")) return new Promise((res) => { resolveMe = res; });
+      return json({}, false);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const seen: Array<{ loading: boolean; authed: boolean }> = [];
+    const { result } = renderHook(
+      () => {
+        const value = useAuth();
+        seen.push({ loading: value.loading, authed: value.authed });
+        return value;
+      },
+      { wrapper },
+    );
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(result.current.loading).toBe(true);
+    resolveMe(json({ id: "oidc-2", name: "Later" }));
+    await waitFor(() => expect(result.current.user?.id).toBe("oidc-2"));
+    // Loading only ever ends signed in: the login screen never flashed.
+    expect(seen.filter((s) => !s.loading).every((s) => s.authed)).toBe(true);
+  });
+
+  it("stays signed out without an error when the proxy answers 401", async () => {
     vi.stubGlobal(
       "fetch",
       route({
         "/auth/config": json({ mode: "oidc" }),
-        "/auth/session": json({}, false),
+        "/proxy/auth/me": status(401),
       }),
     );
     const { result } = renderHook(() => useAuth(), { wrapper });
@@ -194,6 +227,20 @@ describe("TokenProvider — OIDC mode", () => {
     });
     expect(result.current.user).toBeNull();
     expect(result.current.authed).toBe(false);
+    expect(result.current.error).toBe("");
+  });
+
+  it("reports other session answers as an error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      route({
+        "/auth/config": json({ mode: "oidc" }),
+        "/proxy/auth/me": status(502),
+      }),
+    );
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.error).toBe("session check failed (502)"));
+    expect(result.current.user).toBeNull();
   });
 
   it("records session network errors", async () => {
@@ -201,8 +248,7 @@ describe("TokenProvider — OIDC mode", () => {
       "fetch",
       route({
         "/auth/config": json({ mode: "oidc" }),
-        "/auth/session": new Error("dex unreachable"),
-        "/auth/me": json({}, false),
+        "/proxy/auth/me": new Error("dex unreachable"),
       }),
     );
     const { result } = renderHook(() => useAuth(), { wrapper });
@@ -215,7 +261,7 @@ describe("TokenProvider — OIDC mode", () => {
       "fetch",
       route({
         "/auth/config": json({ mode: "oidc" }),
-        "/auth/session": "plain-string-failure",
+        "/proxy/auth/me": "plain-string-failure",
       }),
     );
     const { result } = renderHook(() => useAuth(), { wrapper });
@@ -233,14 +279,33 @@ describe("TokenProvider — OIDC mode", () => {
       "fetch",
       route({
         "/auth/config": json({ mode: "oidc" }),
-        "/auth/session": json({ ok: true }),
-        "/auth/me": json({ id: "oidc-1" }),
+        "/proxy/auth/me": json({ id: "oidc-1" }),
       }),
     );
     const { result } = renderHook(() => useAuth(), { wrapper });
     await waitFor(() => expect(result.current.user?.id).toBe("oidc-1"));
     result.current.logout();
     expect(assign).toHaveBeenCalledWith("/auth/logout");
+  });
+});
+
+describe("TokenProvider — token mode waits for the mode (S-427)", () => {
+  it("keeps loading until /auth/config answers, even with no saved token", async () => {
+    let resolveConfig: (v: ReturnType<typeof json>) => void = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/auth/config")) return new Promise((res) => { resolveConfig = res; });
+        return { ok: false, status: 501, json: async () => ({}) };
+      }),
+    );
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(result.current.loading).toBe(true);
+    resolveConfig(json({ mode: "token" }));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.authed).toBe(false);
   });
 });
 
@@ -274,13 +339,12 @@ describe("TokenProvider — cancellation", () => {
     expect(result.current.user).toBeNull();
   });
 
-  it("ignores /auth/session resolution after unmount (OIDC mode)", async () => {
-    let resolveSession: (v: ReturnType<typeof json>) => void = () => {};
+  it("ignores the session answer after unmount (OIDC mode)", async () => {
+    let resolveMe: (v: ReturnType<typeof json>) => void = () => {};
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/auth/config")) return json({ mode: "oidc" });
-      if (url.includes("/auth/session")) return new Promise((res) => { resolveSession = res; });
-      if (url.includes("/auth/me")) return json({ id: "oidc-late", name: "late", email: "l@x" });
+      if (url.includes("/proxy/auth/me")) return new Promise((res) => { resolveMe = res; });
       return json({}, false);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -288,17 +352,17 @@ describe("TokenProvider — cancellation", () => {
     const { unmount, result } = renderHook(() => useAuth(), { wrapper });
     await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(1));
     unmount();
-    resolveSession(json({ ok: true }));
+    resolveMe(json({ id: "oidc-late", name: "late", email: "l@x" }));
     await new Promise((r) => setTimeout(r, 0));
     expect(result.current.user).toBeNull();
   });
 
   it("ignores session errors arriving after unmount", async () => {
-    let rejectSession: (e: Error) => void = () => {};
+    let rejectMe: (e: Error) => void = () => {};
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/auth/config")) return json({ mode: "oidc" });
-      if (url.includes("/auth/session")) return new Promise((_res, rej) => { rejectSession = rej; });
+      if (url.includes("/proxy/auth/me")) return new Promise((_res, rej) => { rejectMe = rej; });
       return json({}, false);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -306,7 +370,7 @@ describe("TokenProvider — cancellation", () => {
     const { unmount, result } = renderHook(() => useAuth(), { wrapper });
     await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(1));
     unmount();
-    rejectSession(new Error("late network failure"));
+    rejectMe(new Error("late network failure"));
     await new Promise((r) => setTimeout(r, 0));
     expect(result.current.error).toBe("");
   });

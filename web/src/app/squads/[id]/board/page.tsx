@@ -247,7 +247,7 @@ export default function SquadBoardPage() {
                                 {formatTaskRef(task)}
                               </span>
                             ) : null}
-                            <Link href={`/squads/${squadId}/tasks/${task.id}`} className="task-title-link">
+                            <Link href={`/squads/${squadId}/tasks/${task.id}`} className="task-title-link" prefetch={false}>
                               {task.title}
                             </Link>
                           </div>

@@ -16,7 +16,7 @@ export function EntityRow({
   readonly trailing?: ReactNode;
 }) {
   return (
-    <Link href={href} className="entity-row">
+    <Link href={href} className="entity-row" prefetch={false}>
       <div className="entity-main">
         <span className="entity-title">{title}</span>
         {meta ? <span className="entity-meta">{meta}</span> : null}

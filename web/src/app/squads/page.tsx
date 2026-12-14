@@ -182,7 +182,7 @@ function SquadCard({
   const summary = squadSummary(dash);
   const mission = (squad.mission ?? "").trim();
   return (
-    <Link href={`/squads/${squad.id}`} className="squad-card">
+    <Link href={`/squads/${squad.id}`} className="squad-card" prefetch={false}>
       <span className="squad-card-head">
         <span className="squad-card-mark" aria-hidden="true">
           <IconSquadTeam size={26} />

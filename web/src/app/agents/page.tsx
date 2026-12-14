@@ -138,7 +138,7 @@ export default function AgentsPage() {
           <section key={squad.id} className="directory-group" aria-label={squad.name}>
             <div className="directory-group-head">
               <h2>
-                <Link href={`/squads/${squad.id}`}>{squad.name}</Link>
+                <Link href={`/squads/${squad.id}`} prefetch={false}>{squad.name}</Link>
               </h2>
               <span className="directory-group-meta">
                 <span className="mono">{squad.agents?.length ?? 0}</span>{" "}

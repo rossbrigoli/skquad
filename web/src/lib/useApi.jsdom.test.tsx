@@ -1,6 +1,6 @@
 // S-189: jsdom behaviour tests for useApi (previously excluded from
-// coverage as "needs a DOM env"). Covers: empty-path skip, unauthenticated
-// gate (token + oidc modes), success, error mapping, visibility-gated
+// coverage as "needs a DOM env"). Covers: empty-path skip, waiting for the
+// session (token + oidc modes), the S-427 cache, success, error mapping, visibility-gated
 // polling, and refresh().
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -44,12 +44,19 @@ describe("useApi", () => {
     expect(mockedGet).not.toHaveBeenCalled();
   });
 
-  it("errors with 'not authenticated' when token mode has no token", async () => {
+  it("waits quietly while signed out, then fetches once the session lands (S-427)", async () => {
     auth.token = "";
-    const { result } = renderHook(() => useApi<{ ok: boolean }>("/x"));
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.error).toBe("not authenticated");
+    mockedGet.mockResolvedValue({ ok: true });
+    const { result, rerender } = renderHook(() => useApi<{ ok: boolean }>("/x"));
+    await new Promise((r) => setTimeout(r, 10));
+    // Loading, never an error banner, before the session is known.
+    expect(result.current).toMatchObject({ loading: true, error: "", data: null });
     expect(mockedGet).not.toHaveBeenCalled();
+
+    auth.token = "tok";
+    rerender();
+    await waitFor(() => expect(result.current.data).toEqual({ ok: true }));
+    expect(result.current.error).toBe("");
   });
 
   it("treats OIDC mode as authed via user, fetching with an empty bearer", async () => {
@@ -169,5 +176,79 @@ describe("useApi", () => {
     rerender({ p: "" });
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.data).toBeNull();
+  });
+
+  describe("cache (S-427)", () => {
+    it("shows a path's last answer at once on the next mount, then refreshes it", async () => {
+      mockedGet.mockResolvedValueOnce("first");
+      const first = renderHook(() => useApi<string>("/cached"));
+      await waitFor(() => expect(first.result.current.data).toBe("first"));
+      first.unmount();
+
+      let release: (v: string) => void = () => {};
+      mockedGet.mockImplementationOnce(() => new Promise((r) => (release = r)));
+      const second = renderHook(() => useApi<string>("/cached"));
+      // First render, before any effect: the cached answer, not a spinner.
+      expect(second.result.current).toMatchObject({ data: "first", loading: false, error: "" });
+      await act(async () => release("second"));
+      expect(second.result.current.data).toBe("second");
+      expect(mockedGet).toHaveBeenCalledTimes(2);
+    });
+
+    it("shares one request between two readers of a path", async () => {
+      let release: (v: string) => void = () => {};
+      mockedGet.mockImplementationOnce(() => new Promise((r) => (release = r)));
+      const a = renderHook(() => useApi<string>("/shared"));
+      const b = renderHook(() => useApi<string>("/shared"));
+      await act(async () => release("one"));
+      expect(a.result.current.data).toBe("one");
+      expect(b.result.current.data).toBe("one");
+      expect(mockedGet).toHaveBeenCalledTimes(1);
+    });
+
+    it("refresh() never joins a read that was already in flight", async () => {
+      mockedGet.mockResolvedValueOnce("before");
+      const { result } = renderHook(() => useApi<string>("/r"));
+      await waitFor(() => expect(result.current.data).toBe("before"));
+
+      // Another reader starts a slow read; then this one refreshes (after a write).
+      let releaseSlow: (v: string) => void = () => {};
+      mockedGet.mockImplementationOnce(() => new Promise((r) => (releaseSlow = r)));
+      const other = renderHook(() => useApi<string>("/r"));
+      mockedGet.mockResolvedValueOnce("after");
+      act(() => result.current.refresh());
+      await waitFor(() => expect(result.current.data).toBe("after"));
+      expect(mockedGet).toHaveBeenCalledTimes(3);
+
+      // The slow, older answer lands last and does not replace the cache.
+      await act(async () => releaseSlow("stale"));
+      other.unmount();
+      mockedGet.mockImplementationOnce(() => new Promise(() => {}));
+      const later = renderHook(() => useApi<string>("/r"));
+      expect(later.result.current.data).toBe("after");
+    });
+
+    it("keeps each signed-in identity's answers apart", async () => {
+      mockedGet.mockResolvedValueOnce("for tok");
+      const first = renderHook(() => useApi<string>("/me-only"));
+      await waitFor(() => expect(first.result.current.data).toBe("for tok"));
+      first.unmount();
+
+      auth.token = "someone-else";
+      mockedGet.mockImplementationOnce(() => new Promise(() => {}));
+      const second = renderHook(() => useApi<string>("/me-only"));
+      expect(second.result.current).toMatchObject({ data: null, loading: true });
+    });
+
+    it("drops an older answer that lands after a newer one", async () => {
+      let releaseOld: (v: string) => void = () => {};
+      mockedGet.mockImplementationOnce(() => new Promise((r) => (releaseOld = r)));
+      const { result } = renderHook(() => useApi<string>("/race"));
+      mockedGet.mockResolvedValueOnce("new");
+      act(() => result.current.refresh());
+      await waitFor(() => expect(result.current.data).toBe("new"));
+      await act(async () => releaseOld("old"));
+      expect(result.current.data).toBe("new");
+    });
   });
 });

@@ -69,7 +69,7 @@ export function ActivityFeed({
         );
         const side = <span className="entity-meta">{formatRelativeTime(entry.timestamp)}</span>;
         return href ? (
-          <Link key={entry.id} href={href} className="entity-row">
+          <Link key={entry.id} href={href} className="entity-row" prefetch={false}>
             {body}
             <div className="entity-side">{side}</div>
           </Link>
