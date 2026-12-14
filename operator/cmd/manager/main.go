@@ -169,11 +169,7 @@ func main() {
 	if browserErr != nil {
 		ctrl.Log.Error(browserErr, "per-agent browser pods unavailable", "namespace", browserCfg.Namespace)
 	} else if browserCfg.Enabled {
-		proxyMode := "sidecar"
-		if browserCfg.SharedProxyURL != "" {
-			proxyMode = "shared " + browserCfg.SharedProxyURL
-		}
-		ctrl.Log.Info("per-agent browser pods enabled", "namespace", browserCfg.Namespace, "proxy", proxyMode)
+		ctrl.Log.Info("per-agent browser pods enabled", "namespace", browserCfg.Namespace, "proxy", browserCfg.SharedProxyURL)
 	}
 	agentReconciler.Browser = browserCfg
 	agentReconciler.APIReader = mgr.GetAPIReader()

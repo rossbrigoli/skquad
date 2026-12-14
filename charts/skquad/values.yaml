@@ -877,14 +877,13 @@ toolGateway:
   tolerations: []
 
 # TG-6: Browser Service quarantine zone (docs/tg6-browser-protocol.md §7).
-# One pod, two containers: browser-service (Playwright, :8090) + browser-proxy
-# (netguard forward proxy sidecar, :8888). Lives in its own namespace
-# (skquad-browser) with default-deny ingress+egress; only the tool-gateway may
-# reach :8090, and pod egress is DNS + public-internet-80/443-minus-private
-# (the proxy sidecar shares the pod netns, so localhost is netpol-invisible;
-# netguard inside the proxy is the real fail-closed L7 floor — the netpol here
-# is deliberately coarse). With browserService.proxy.enabled (S-376) the proxy
-# is a separate Deployment instead, and browser pods may reach only it.
+# Browser pods (browser-service: Playwright, :8090) and the shared
+# browser-proxy Deployment (netguard forward proxy, :8888; S-376, ADR-0027)
+# live in their own namespace (skquad-browser) with default-deny
+# ingress+egress. Only the tool-gateway may reach :8090; browser pods may
+# reach only DNS and the proxy; the proxy may reach DNS and
+# public-internet-80/443-minus-private (netguard inside the proxy is the
+# real fail-closed L7 floor — the netpol here is deliberately coarse).
 browserService:
   enabled: false
   namespace: skquad-browser
@@ -926,9 +925,9 @@ browserService:
     limits:
       cpu: "2"
       memory: 3Gi
-  # Coarse egress exclusion list for the quarantine pod (public 80/443 only,
-  # minus every private range we can name). toolGateway.clusterCIDRs is
-  # appended automatically. netguard remains the fail-closed floor at L7.
+  # Coarse egress exclusion list for the browser-proxy pods (public 80/443
+  # only, minus every private range we can name). toolGateway.clusterCIDRs
+  # is appended automatically. netguard remains the fail-closed floor at L7.
   deniedEgressCIDRs:
     - 10.0.0.0/8        # RFC1918
     - 172.16.0.0/12     # RFC1918
@@ -937,19 +936,16 @@ browserService:
     - 169.254.0.0/16    # link-local
   nodeSelector: {}
   tolerations: []
-  # S-376 (ADR-0027): one shared browser-proxy Deployment instead of a
-  # proxy sidecar in every browser pod. With it on, browser pods (shared
-  # and per-agent) lose their direct public 80/443 egress and may reach
-  # only the proxy (plus DNS); the proxy pods get the public 80/443 egress
-  # instead. A pod-level NetworkPolicy cannot separate two containers in
-  # one pod, so only a separate proxy pod makes the proxy unbypassable.
-  # Pin a browser-proxy image with S-376 (proxyImage) BEFORE turning this
-  # on: older proxy images were built as a one-client sidecar. Older
-  # operator images are fine: browser pods they build (with a sidecar, no
-  # skquad.io/browser-egress label) keep the legacy egress rule until the
-  # new operator recreates them.
+  # S-376 (ADR-0027): one shared browser-proxy Deployment (proxyImage,
+  # proxyPort) for every browser pod, shared and per-agent. Browser pods
+  # may reach only the proxy (plus DNS); the proxy pods get the public
+  # 80/443 egress. A pod-level NetworkPolicy cannot separate two
+  # containers in one pod, so only a separate proxy pod makes the proxy
+  # unbypassable. Always on since S-433 removed the per-pod sidecar: the
+  # old browserService.proxy.enabled key is gone, and setting it to false
+  # fails the render. proxyImage must be an S-376 build (0.2.557 or later);
+  # older images were built as a one-client sidecar.
   proxy:
-    enabled: false
     # S6864/S6870: explicit memory and ephemeral-storage limits.
     # S6892/S6897: explicit CPU request and limit. The HPA scales on CPU
     # utilisation against the request.
@@ -989,22 +985,13 @@ browserService:
       limits:
         cpu: "1"
         memory: 1Gi
-    # The quota below tracks limits.memory, so the API server rejects any
-    # container without a memory limit: the proxy needs one too. Eviction
-    # order under memory pressure: docs/browser-per-agent.md §5.
-    proxyResources:
-      requests:
-        cpu: 10m
-        memory: 64Mi
-      limits:
-        cpu: 500m
-        memory: 128Mi
+    # The quota below tracks limits.memory, so the API server rejects a
+    # browser container without a memory limit. Eviction order under
+    # memory pressure: docs/browser-per-agent.md §5.
     # ResourceQuota on pod count and limits.memory. Keep memoryQuota >=
-    # maxPods × (browser + proxy memory limits); a pod past either cap
-    # shows `error: quota`. With browserService.proxy.enabled the quota is
-    # scoped to the PriorityClass below, so it counts only per-agent
-    # browser pods and not the shared proxy replicas, and the proxy
-    # sidecar's limit no longer applies.
+    # maxPods × the browser memory limit; a pod past either cap shows
+    # `error: quota`. The quota is scoped to the PriorityClass below, so it
+    # counts only per-agent browser pods, not the shared proxy replicas.
     maxPods: 10
     memoryQuota: 12Gi
     # Browser Deployments one squad may hold (checked by the operator).

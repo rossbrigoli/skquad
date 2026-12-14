@@ -161,27 +161,18 @@ spec:
               value: "true"
             - name: SKQUAD_BROWSER_SERVICE_IMAGE
               value: {{ include "skquad.browserServiceImage" . | quote }}
-            - name: SKQUAD_BROWSER_PROXY_IMAGE
-              value: {{ include "skquad.browserProxyImage" . | quote }}
             - name: SKQUAD_BROWSER_IMAGE_PULL_POLICY
               value: {{ .Values.browserService.imagePullPolicy | quote }}
             - name: SKQUAD_BROWSER_PORT
               value: {{ .Values.browserService.port | quote }}
-            - name: SKQUAD_BROWSER_PROXY_PORT
-              value: {{ .Values.browserService.proxyPort | quote }}
             - name: SKQUAD_BROWSER_EXECUTABLE
               value: {{ .Values.browserService.browserExecutable | quote }}
             - name: SKQUAD_BROWSER_RESOURCES
               value: {{ $pa.resources | toJson | quote }}
-            - name: SKQUAD_BROWSER_PROXY_RESOURCES
-              value: {{ $pa.proxyResources | toJson | quote }}
-            {{- if include "skquad.browserSharedProxy" . }}
-            # S-376: per-agent pods use the shared browser-proxy instead of a
-            # sidecar. The sidecar image, port and resources above stay:
-            # an older operator image requires them.
+            # S-376: per-agent pods send Chromium's traffic to the shared
+            # browser-proxy; it is their only way out (S-433).
             - name: SKQUAD_BROWSER_SHARED_PROXY_URL
               value: {{ include "skquad.browserProxyURL" . | quote }}
-            {{- end }}
             - name: SKQUAD_BROWSER_NODE_SELECTOR
               value: {{ $pa.nodeSelector | toJson | quote }}
             - name: SKQUAD_BROWSER_TOLERATIONS

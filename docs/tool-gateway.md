@@ -509,8 +509,9 @@ Full rationale in ADR-0014. Summary:
 - **Ephemeral contexts:** one browser context per (agent, task), destroyed on
   session end or idle timeout (10 min). No persistent profiles in v1.
 - **Egress quarantine:** its own default-deny netpol; egress only to public web
-  via a small forward-proxy sidecar applying the same SSRF/IP-pin guard. No
-  route to any cluster-internal address, including `skquad-system`.
+  via a forward proxy applying the same SSRF/IP-pin guard (since S-376 one
+  shared browser-proxy Deployment, ADR-0027). No route to any
+  cluster-internal address, including `skquad-system`.
 - **Session brokering:** the gateway's `browser` driver creates/binds sessions:
   `session ↔ (agent_id, task_id, resource_id)`; all browser MCP calls are
   checked against the binding. Orphan sweeper reaps leaked contexts.

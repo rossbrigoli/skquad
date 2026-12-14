@@ -1,6 +1,6 @@
 # ADR-0027: One Shared Browser Egress Proxy
 
-**Status:** Accepted (2026-12-14, S-376; decided by the platform owner, architecture reviewed by the platform reviewer before the chart change)
+**Status:** Accepted (2026-12-14, S-376; decided by the platform owner, architecture reviewed by the platform reviewer before the chart change). D3 cleanup done (S-433): the flag, the label split, the legacy policy and the sidecar path are gone.
 
 ## Context
 
@@ -68,6 +68,17 @@ The split is temporary. A cleanup change, due no later than one release
 after the new operator is pinned, removes the legacy policy, the operator's
 sidecar path and the sidecar env.
 
+**Done (S-433, 2026-12-14).** The S-376 operator was pinned on the k3s test
+cluster at 0.2.559, and the bypass drill passed. The cleanup removed the
+legacy policy and its `DoesNotExist` split, the operator's sidecar path and
+the `SKQUAD_BROWSER_PROXY_IMAGE`, `_PORT` and `_RESOURCES` env,
+`perAgent.proxyResources`, the shared Deployment's sidecar, and the
+`browserService.proxy.enabled` flag (`false` now fails the render). A
+browser pod without the egress label matches no egress allow policy, so it
+has no egress at all, and the drill reports it as FAIL. An operator
+rollback below the S-376 build no longer degrades to the legacy rule: that
+operator finds no sidecar env and fails closed (per-agent create disabled).
+
 ### D4. The per-agent quota counts browser pods only
 
 The per-agent ResourceQuota (`pods`, `limits.memory`) was namespace-wide,
@@ -128,7 +139,7 @@ it also runs as a sidecar, so pinning it first is safe.
 
 ## Follow-ups
 
-- Cleanup after the new operator is pinned (D3).
+- ~~Cleanup after the new operator is pinned (D3).~~ Done in S-433.
 - httpGet probes on `/healthz` and `/readyz`, and a short `preStop.sleep`,
   once the hardened proxy image is pinned.
 - Per-agent proxy credentials: per-session attribution in shared mode and

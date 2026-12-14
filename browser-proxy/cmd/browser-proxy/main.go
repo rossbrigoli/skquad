@@ -1,7 +1,6 @@
 // Command browser-proxy is the TG-6 browser egress forward-proxy
 // (docs/tg6-browser-protocol.md §5). It runs as a shared Deployment in the
-// browser namespace (or, on older charts, as a sidecar beside
-// browser-service); Chromium points at it via --proxy-server.
+// browser namespace (S-376); Chromium points at it via --proxy-server.
 package main
 
 import (

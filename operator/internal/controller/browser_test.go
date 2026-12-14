@@ -32,10 +32,10 @@ func brConfig() BrowserConfig {
 		Enabled:      true,
 		NamePrefix:   "browser-",
 		ServiceImage: "skquad/browser-service:test",
-		ProxyImage:   "skquad/browser-proxy:test",
-		PullPolicy:   corev1.PullIfNotPresent,
-		Port:         8090,
-		ProxyPort:    8888,
+		// S-376: the shared browser-proxy Service (canonical form).
+		SharedProxyURL: "http://skquad-browser-proxy.skquad-browser.svc.cluster.local:8888",
+		PullPolicy:     corev1.PullIfNotPresent,
+		Port:           8090,
 		Resources: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
 			Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
@@ -120,8 +120,9 @@ func TestBrowserConfigValidate(t *testing.T) {
 	t.Parallel()
 	cases := map[string]func(*BrowserConfig){
 		"namespace": func(c *BrowserConfig) { c.Namespace = "" },
-		"images":    func(c *BrowserConfig) { c.ProxyImage = "" },
-		"ports":     func(c *BrowserConfig) { c.Port = 0 },
+		"image":     func(c *BrowserConfig) { c.ServiceImage = " " },
+		"port":      func(c *BrowserConfig) { c.Port = 0 },
+		"proxy URL": func(c *BrowserConfig) { c.SharedProxyURL = "" },
 		"short key": func(c *BrowserConfig) { c.Key = []byte("short") },
 		"empty key": func(c *BrowserConfig) { c.Key = nil },
 	}
@@ -179,8 +180,8 @@ func TestBrowserDeploymentSpecHardening(t *testing.T) {
 	if ps.PriorityClassName != "skquad-browser-low" {
 		t.Fatalf("priorityClassName = %q", ps.PriorityClassName)
 	}
-	if len(ps.Containers) != 2 || ps.Containers[0].Name != "browser-service" || ps.Containers[1].Name != "browser-proxy" {
-		t.Fatal("containers must be browser-service and browser-proxy (the drills key on the names)")
+	if len(ps.Containers) != 1 || ps.Containers[0].Name != "browser-service" {
+		t.Fatal("the only container must be browser-service (no proxy sidecar since S-376; the drills key on the name)")
 	}
 	for _, c := range ps.Containers {
 		sc := c.SecurityContext
@@ -199,7 +200,7 @@ func TestBrowserDeploymentSpecHardening(t *testing.T) {
 	for _, e := range svc.Env {
 		env[e.Name] = e
 	}
-	for k, v := range map[string]string{"POOL_SIZE": "1", "BROWSER_POOL_WARM": "0", "BROWSER_AGENT_ID": brAgentID, "BROWSER_PROXY": "http://127.0.0.1:8888", "HOME": "/tmp", "PORT": "8090"} {
+	for k, v := range map[string]string{"POOL_SIZE": "1", "BROWSER_POOL_WARM": "0", "BROWSER_AGENT_ID": brAgentID, "BROWSER_PROXY": "http://skquad-browser-proxy.skquad-browser.svc.cluster.local:8888", "HOME": "/tmp", "PORT": "8090"} {
 		if env[k].Value != v {
 			t.Fatalf("env %s = %q, want %q", k, env[k].Value, v)
 		}
@@ -668,7 +669,7 @@ func TestBrowserConfigFromEnv(t *testing.T) {
 		EnvBrowserNamespace:      brNS,
 		EnvBrowserPerAgent:       "true",
 		EnvBrowserServiceImage:   "svc:1",
-		EnvBrowserProxyImage:     "proxy:1",
+		EnvBrowserSharedProxyURL: "http://proxy.skquad-browser.svc:8888",
 		EnvBrowserTokenKey:       brKey,
 		EnvBrowserResources:      `{"requests":{"memory":"1Gi"},"limits":{"memory":"1Gi"}}`,
 		EnvBrowserNodeSelector:   `{"skquad.io/browser":"true"}`,
@@ -682,7 +683,7 @@ func TestBrowserConfigFromEnv(t *testing.T) {
 	if err != nil || !cfg.Enabled {
 		t.Fatalf("full env: %+v %v", cfg, err)
 	}
-	if cfg.Port != 8090 || cfg.ProxyPort != 8888 || cfg.NamePrefix != "browser-" || cfg.MaxPerSquad != 2 ||
+	if cfg.Port != 8090 || cfg.SharedProxyURL != "http://proxy.skquad-browser.svc:8888" || cfg.NamePrefix != "browser-" || cfg.MaxPerSquad != 2 ||
 		cfg.IdleCap != 10*time.Minute || cfg.MaxLifetime != 6*time.Hour || cfg.NodeSelector["skquad.io/browser"] != "true" ||
 		len(cfg.Tolerations) != 1 || cfg.Resources.Limits.Memory().String() != "1Gi" || cfg.PullPolicy != corev1.PullIfNotPresent {
 		t.Fatalf("parsed config = %+v", cfg)
@@ -693,6 +694,7 @@ func TestBrowserConfigFromEnv(t *testing.T) {
 		"bad port":      func(m map[string]string) { m[EnvBrowserPort] = "http" },
 		"bad resources": func(m map[string]string) { m[EnvBrowserResources] = "{" },
 		"no image":      func(m map[string]string) { delete(m, EnvBrowserServiceImage) },
+		"no proxy URL":  func(m map[string]string) { delete(m, EnvBrowserSharedProxyURL) },
 	} {
 		m := map[string]string{}
 		for k, v := range full {
@@ -716,13 +718,11 @@ func TestBrowserConfigFromChartDefaults(t *testing.T) {
 		EnvBrowserPerAgent:       "true",
 		EnvBrowserNamePrefix:     "browser-",
 		EnvBrowserServiceImage:   "ghcr.io/rossbrigoli/skquad-browser-service:0.1.0",
-		EnvBrowserProxyImage:     "ghcr.io/rossbrigoli/skquad-browser-proxy:0.1.0",
+		EnvBrowserSharedProxyURL: "http://skquad-browser-proxy.skquad-browser.svc.cluster.local:8888",
 		EnvBrowserPullPolicy:     "IfNotPresent",
 		EnvBrowserPort:           "8090",
-		EnvBrowserProxyPort:      "8888",
 		EnvBrowserExecutable:     "",
 		EnvBrowserResources:      `{"limits":{"cpu":"1","memory":"1Gi"},"requests":{"cpu":"100m","memory":"1Gi"}}`,
-		EnvBrowserProxyResources: `{"limits":{"cpu":"500m","memory":"128Mi"},"requests":{"cpu":"10m","memory":"64Mi"}}`,
 		EnvBrowserNodeSelector:   "{}",
 		EnvBrowserTolerations:    "[]",
 		EnvBrowserPriorityClass:  "skquad-browser-low",
@@ -743,8 +743,8 @@ func TestBrowserConfigFromChartDefaults(t *testing.T) {
 	if got := cfg.Resources.Limits.Memory().String(); got != "1Gi" {
 		t.Fatalf("browser memory limit = %s", got)
 	}
-	if got := cfg.ProxyResources.Limits.Memory().String(); got != "128Mi" {
-		t.Fatalf("proxy memory limit = %s", got)
+	if cfg.SharedProxyURL != chart[EnvBrowserSharedProxyURL] {
+		t.Fatalf("shared proxy URL = %q", cfg.SharedProxyURL)
 	}
 	if len(cfg.NodeSelector) != 0 || len(cfg.Tolerations) != 0 {
 		t.Fatalf("empty selector/tolerations parsed as %v %v", cfg.NodeSelector, cfg.Tolerations)
@@ -803,7 +803,7 @@ func TestBrowserConfigPrefixWithModeOff(t *testing.T) {
 		}
 		on := map[string]string{
 			EnvBrowserNamespace: brNS, EnvBrowserPerAgent: "true", EnvBrowserNamePrefix: bad,
-			EnvBrowserServiceImage: "s:1", EnvBrowserProxyImage: "p:1", EnvBrowserTokenKey: brKey,
+			EnvBrowserServiceImage: "s:1", EnvBrowserSharedProxyURL: "http://proxy:8888", EnvBrowserTokenKey: brKey,
 		}
 		cfg, err = BrowserConfigFromEnv(env(on))
 		if err == nil || cfg.Enabled || cfg.NamePrefix != defaultBrowserNamePrefix {

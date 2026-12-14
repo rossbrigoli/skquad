@@ -3,11 +3,12 @@
 TG-6 quarantine NetworkPolicy topology (docs/tg6-browser-protocol.md §7).
 
 COARSE-BY-DESIGN: NetworkPolicy is L3/L4 only. The real egress guard is
-netguard inside the browser-proxy sidecar (dial-time IP pinning, private/
+netguard inside the shared browser-proxy (dial-time IP pinning, private/
 loopback/CGNAT/link-local/metadata/ULA denial, ports 80/443 only) plus the
 in-service navigation ceiling (§4). This policy's job is to make the
-quarantine namespace default-deny and keep the blast radius off private
-space — netguard remains the fail-closed floor at L7.
+quarantine namespace default-deny, keep browser pods off everything but
+the proxy, and keep the proxy off private space — netguard remains the
+fail-closed floor at L7.
 
 S-375 per-agent mode: operator-created browser pods carry the component
 label but not the chart's selectorLabels, so with perAgent.enabled the two
@@ -15,19 +16,14 @@ allow policies select on the component label alone (the namespace holds
 nothing else). Every per-agent pod gets the shared pod's rules, so pod A
 cannot reach pod B at L3; the per-pod token is a second barrier.
 
-Key subtlety: the proxy shares the browser pod's network namespace, so
-pod-level egress rules govern BOTH containers. Chromium → proxy is a
-localhost hop (not policy-filtered); proxy → internet must therefore be
-permitted at pod level, minus every private range we can name.
-
-S-376 (ADR-0027), browserService.proxy.enabled: the proxy is its own
-Deployment (component browser-proxy). Browser pods whose template carries
-skquad.io/browser-egress=proxy get policy (e): DNS plus the proxy pods on
-the proxy port, nothing else. The legacy public 80/443 policy (c) then
-selects only browser pods WITHOUT that label: pods an older operator built
-with a sidecar keep working until the new operator recreates them. The
-proxy pods get (f) ingress from browser pods only and (g) the public
-80/443 egress. Remove the label split once no older operator can run.
+S-376 (ADR-0027): the proxy is its own Deployment (component
+browser-proxy), so a pod-level policy can tell Chromium from the proxy.
+Browser pods carry skquad.io/browser-egress=proxy and get policy (c): DNS
+plus the proxy pods on the proxy port, nothing else. The proxy pods get
+(d) ingress from browser pods only and (e) public 80/443 egress minus
+every private range. A browser pod without the egress label (none should
+exist since S-433 removed the per-pod sidecar) matches no egress allow
+policy, so default-deny leaves it with no egress at all: fail closed.
 */ -}}
 # (a) Default-deny ALL ingress + egress for the quarantine namespace.
 apiVersion: networking.k8s.io/v1
@@ -77,70 +73,9 @@ spec:
         - protocol: TCP
           port: {{ .Values.browserService.port }}
 ---
-# (c)+(d) Egress from browser pods:
-#   1. DNS only to kube-system (the service must resolve deny_hosts and the
-#      proxy must resolve targets).
-#   2. Public internet 80/443 — required because the proxy sidecar shares
-#      this pod's network namespace — with EVERY private range explicitly
-#      excluded: RFC1918, CGNAT, link-local, plus the cluster pod/service
-#      CIDRs from toolGateway.clusterCIDRs. Direct-to-private from this pod
-#      is impossible at L3; netguard re-checks at dial time regardless.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: skquad-browser-egress
-  namespace: {{ .Values.browserService.namespace }}
-  labels:
-    {{- include "skquad.labels" . | nindent 4 }}
-    app.kubernetes.io/component: browser-service
-spec:
-  podSelector:
-    matchLabels:
-      {{- if not (include "skquad.browserPerAgent" .) }}
-      {{- include "skquad.selectorLabels" . | nindent 6 }}
-      {{- end }}
-      app.kubernetes.io/component: browser-service
-    {{- if include "skquad.browserSharedProxy" . }}
-    matchExpressions:
-      - key: skquad.io/browser-egress
-        operator: DoesNotExist
-    {{- end }}
-  policyTypes:
-    - Egress
-  egress:
-    # kube DNS
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-      ports:
-        - protocol: UDP
-          port: 53
-        - protocol: TCP
-          port: 53
-    # Public internet for the proxy sidecar, minus all private ranges.
-    # NOTE (TG-9 drill finding 2, fixed 2026-10-07): the `except:` key must
-    # appear ONCE with all CIDRs under it. The previous template emitted
-    # `except:` per loop iteration — duplicate YAML keys collapsed to the
-    # LAST one only (10.43.0.0/16), leaving RFC1918/CGNAT/link-local
-    # reachable from the quarantine pod. Do not move the range inside except.
-    - to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
-            except:
-              {{- range (concat .Values.browserService.deniedEgressCIDRs .Values.toolGateway.clusterCIDRs) }}
-              - {{ . }}
-              {{- end }}
-      ports:
-        - protocol: TCP
-          port: 80
-        - protocol: TCP
-          port: 443
-{{- if include "skquad.browserSharedProxy" . }}
----
-# (e) S-376: egress from browser pods that use the shared proxy — DNS and
-# the browser-proxy pods on the proxy port. No ipBlock: such a pod has no
-# route to the internet except through the proxy.
+# (c) S-376: egress from browser pods — DNS and the browser-proxy pods on
+# the proxy port. No ipBlock: a browser pod has no route to the internet
+# except through the proxy.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -180,7 +115,7 @@ spec:
         - protocol: TCP
           port: {{ .Values.browserService.proxyPort }}
 ---
-# (f) S-376: ingress to the proxy only from browser pods, on the proxy port.
+# (d) S-376: ingress to the proxy only from browser pods, on the proxy port.
 # The proxy has no authentication; this policy is what keeps every other
 # workload from using it as a way out.
 apiVersion: networking.k8s.io/v1
@@ -207,8 +142,9 @@ spec:
         - protocol: TCP
           port: {{ .Values.browserService.proxyPort }}
 ---
-# (g) S-376: egress from the proxy — DNS and public 80/443 minus every
-# private range (the same except-list as (c), with `except:` once).
+# (e) S-376: egress from the proxy — DNS and public 80/443 minus every
+# private range: RFC1918, CGNAT, link-local, plus the cluster pod/service
+# CIDRs from toolGateway.clusterCIDRs.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -234,6 +170,11 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
+    # NOTE (TG-9 drill finding 2, fixed 2026-10-07): the `except:` key must
+    # appear ONCE with all CIDRs under it. A template that emitted `except:`
+    # per loop iteration collapsed to the LAST CIDR only (duplicate YAML
+    # keys), leaving RFC1918/CGNAT/link-local reachable. Do not move the
+    # range inside except.
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
@@ -246,5 +187,4 @@ spec:
           port: 80
         - protocol: TCP
           port: 443
-{{- end }}
 {{- end }}

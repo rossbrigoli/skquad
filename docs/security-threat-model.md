@@ -254,26 +254,25 @@
   egress denylist.
 - **Mitigations (defense-in-depth, three layers, TG-6 0.1.269):**
   1. **NetworkPolicy** — quarantine namespace (`skquad-browser`) is
-     default-deny all ingress+egress. With the shared proxy (S-376,
-     ADR-0027, `browserService.proxy.enabled`) a browser pod may reach
-     only DNS and the browser-proxy pods; only the proxy pods have public
-     `80/443`, with RFC1918, CGNAT, link-local and cluster pod/service
-     CIDRs excluded (`browserService.deniedEgressCIDRs` +
-     `toolGateway.clusterCIDRs`). A browser pod with the legacy sidecar
-     has that public `80/443`-minus-private rule itself.
+     default-deny all ingress+egress. Behind the shared proxy (S-376,
+     ADR-0027) a browser pod may reach only DNS and the browser-proxy
+     pods; only the proxy pods have public `80/443`, with RFC1918, CGNAT,
+     link-local and cluster pod/service CIDRs excluded
+     (`browserService.deniedEgressCIDRs` + `toolGateway.clusterCIDRs`).
+     The per-pod sidecar, and with it the browser pods' own public
+     `80/443` rule, is gone since S-433.
   2. **Mandatory Chromium `--proxy-server`** — browser-service always
      launches Chromium with `--proxy-server` (`BROWSER_PROXY`: the shared
-     proxy Service, or the sidecar on 127.0.0.1); there is no supported
+     proxy Service); there is no supported
      launch path without it, and the in-service navigation ceiling
      re-checks every subrequest (host denylist, private-IP check,
      scheme/limits) fail-closed.
   3. **netguard L7 floor** — browser-proxy dials with
      resolve→pin→blocklist (loopback/RFC1918/CGNAT/link-local/metadata/
      IPv6 ULA denied), ports 80/443 only.
-- **Residual:** with the shared proxy, a raw socket from a browser pod
-  reaches nothing but DNS and the proxy. With the legacy sidecar, layers
-  2–3 are process-level and a raw socket bypasses both (see §5, first
-  bullet).
+- **Residual:** layers 2–3 are process-level, but a raw socket from a
+  browser pod reaches nothing but DNS and the proxy (layer 1), so it
+  cannot bypass them to the internet (see §5, DNS).
 
 **Per-agent mode (S-375, `browserService.perAgent.enabled`, default
 false).** Design: [browser-per-agent.md](browser-per-agent.md). The three
@@ -311,7 +310,9 @@ layers above stay. What changes with the flag on:
   `app.kubernetes.io/component: browser-service` alone, which every
   per-agent pod carries, so each pod gets the shared pod's rules: ingress
   only from tool-gateway pods on the service port, egress only to DNS and
-  public 80/443. One browser pod therefore cannot open a connection to
+  the shared browser-proxy pods on the proxy port (the egress policy also
+  keys on `skquad.io/browser-egress=proxy`; a pod without it has no
+  egress, S-433). One browser pod therefore cannot open a connection to
   another: the receiver admits only the gateway. The per-pod token is a
   second, independent barrier. `scripts/check_browser_per_agent_template.sh`
   fails CI if the allow policies stop matching per-agent pod labels.
@@ -575,21 +576,17 @@ layers above stay. What changes with the flag on:
 
 ## 5. Residual Risks
 
-- **Raw non-proxy egress from a browser pod with the legacy sidecar
-  (public hosts only).** Closed for browser pods behind the shared proxy
-  (S-376, ADR-0027): their NetworkPolicy allows only DNS and the proxy
-  pods, and the drill reports direct public egress from them as FAIL.
-  It remains for pods that still carry the sidecar (chart flag
-  `browserService.proxy.enabled` off, or per-agent pods built by an
-  operator older than S-376): the netpol must allow public `80/443` at
-  **pod** level because the sidecar shares the pod's network namespace, so
-  a raw `curl` from the browser container reaches any **public** host
-  without the proxy. What a bypass loses is the proxy's per-connection log
-  line and netguard as a second private-IP floor; it gains no destination
-  the proxy would refuse. Private space is excluded at L3 (since the PR
-  #203 hotfix). The drill reports it as INFO `KNOWN-GAP` for such pods.
-- **DNS from browser pods (shared proxy).** DNS to kube-system is the only
-  egress from a shared-proxy browser pod that does not pass through the
+- **Raw non-proxy egress from a browser pod (closed, S-376 and S-433).**
+  With the proxy as a sidecar, the netpol had to allow public `80/443` at
+  pod level, so a raw `curl` from the browser container reached any public
+  host without the proxy. The shared proxy (ADR-0027) closed it: a browser
+  pod's NetworkPolicy allows only DNS and the proxy pods, and the drill
+  reports direct public egress as FAIL. S-433 removed the sidecar path and
+  its legacy public rule, so no browser pod can have it; a browser pod
+  without the egress label has no egress at all, and the drill reports it
+  as FAIL (`browser-pod-egress-label`).
+- **DNS from browser pods.** DNS to kube-system is the only
+  egress from a browser pod that does not pass through the
   proxy, so DNS tunnelling is the remaining covert channel. Narrowing it
   to the cluster DNS pods is a follow-up.
 - **Shared proxy attribution.** The proxy's audit line records the
@@ -692,8 +689,7 @@ layers above stay. What changes with the flag on:
   - **Egress controls.** `Context.route` and the navigation ceiling run in
     Node and the proxy is used per socket, so native code in the renderer
     bypasses both. Behind the shared proxy (S-376) it then reaches only
-    DNS and the proxy itself; with the legacy sidecar it keeps the L3
-    except-list (public hosts reachable; see the first bullet).
+    DNS and the proxy itself.
   - **The control API** (`/v1/sessions` create, list, delete; sweeper
     pass) needs `BROWSER_INTERNAL_TOKEN`. List returns metadata only, not
     session tokens, so the API cannot read another session's pages; a

@@ -234,7 +234,7 @@ jobs:
           name: coverage-terminal-service
           path: terminal-service/coverage.out
 
-  # S-363: browser egress proxy (netguard sidecar). Tests existed but no
+  # S-363: browser egress proxy (netguard, shared Deployment). Tests existed but no
   # CI job ran them.
   browser-proxy:
     name: Browser proxy

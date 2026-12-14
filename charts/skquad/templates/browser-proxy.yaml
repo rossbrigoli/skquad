@@ -1,4 +1,10 @@
-{{- if include "skquad.browserSharedProxy" . }}
+{{- if .Values.browserService.enabled }}
+{{- /* S-433: the flag is gone. Only an explicit boolean false fails (a
+null, the usual way to drop a key, and true are no-ops). */ -}}
+{{- $flag := get .Values.browserService.proxy "enabled" }}
+{{- if and (kindIs "bool" $flag) (not $flag) }}
+{{- fail "browserService.proxy.enabled was removed (S-433): the shared browser-proxy is the only browser egress path, and there is no per-pod sidecar to fall back to. Set it to true or drop it. Keep it true while a rollback to an S-376 chart is possible: that chart defaults it to false, which brings the sidecar back." }}
+{{- end }}
 {{- /*
 S-376 (ADR-0027): the shared browser egress proxy. Every browser pod,
 shared or per-agent, sends Chromium's traffic here (BROWSER_PROXY), and the
