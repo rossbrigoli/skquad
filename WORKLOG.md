@@ -3364,3 +3364,15 @@ D
 - **Commands:** `go vet`, `go test ./... -count=1` in control-plane; negative run with the check turned into a no-op (all 6 tests fail); names and docs-freshness checks.
 - **Result:** All pass. API image only, no schema change. The web's approve buttons show the API's error message for the 409.
 - **Next:** PR, review, merge, deploy.
+
+## 2026-12-15 02:15 ACDT — S-395: sessions_history reads a squad-mate's chat through an agent route (Claude Code)
+
+- **Objective:** `sessions_history` with `agent_id` called the human route `GET /agents/{id}/chat` with the agent's credential and always got 401. Add an agent route guarded by squad membership and the `sessions_history` built-in grant, without loosening human auth.
+- **Files changed:**
+  - `control-plane/internal/httpapi/peer_chat_history.go` (new): `GET /api/v1/agents/me/peers/{agentID}/chat?limit=` returns the newest `limit` messages (default 50, max 200, oldest first) with `total`. It answers 403 `tool_disabled` when the platform flag is off and 403 `tool_not_granted` without the grant. An unknown agent and one of another squad get the same 404. Held task-thread messages are left out and sender names resolved, as on the human route. `server.go` registers the route.
+  - `agent-runtime/skquad_runtime/builtin_tools.py`: `SessionsHistoryTool` calls the new route with the limit (capped at 200) and notes older entries it did not fetch. A bare 404 (a control plane without the route) gets a clear "cannot serve another agent's chat yet" error and no fallback to the human route.
+  - Tests: `peer_chat_history_test.go` (5: same squad, limit and cap, other squad 404, not granted 403, platform off 403); runtime `test_session_tools_s282.py` (the route and limit, cap with older-entries note, unexpected shape, 404 with the server message, bare 404, 403).
+  - Docs: `api-design.md` (agent route table).
+- **Commands:** control-plane `go vet`, `go test ./... -count=1`; runtime `pytest tests` (877 pass; 2 `ShutdownDrainTest` cases need fastapi, which is not installed locally, and fail the same on main); negative runs: main's runtime file (6 tool tests fail), squad check off (the other-squad test fails); names check.
+- **Result:** All pass. API and runtime images. Skew: a new runtime on an old control plane gets the bare-404 message; an old runtime still gets 401 from the human route, as before.
+- **Next:** PR, review, merge, deploy (api before runtime).

@@ -750,6 +750,9 @@ func (s *Server) publicRouter() http.Handler {
 			// S-164: squad-peer roster so runtimes can resolve a target agent
 			// name ("Mary") for the send_message tool.
 			r.Get("/peers", s.listMySquadPeers)
+			// S-395: sessions_history reads a squad-mate's chat (same
+			// squad only, sessions_history grant required).
+			r.Get("/peers/{agentID}/chat", s.listPeerChatHistory)
 			r.Post("/messages", s.createCurrentAgentMessage)
 			r.Post("/notify-owner", s.notifyOwnerFromAgent)
 			// S-193: send_inbox builtin — agent-authored content to the
