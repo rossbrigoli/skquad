@@ -33,6 +33,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/rossbrigoli/skquad/control-plane/internal/egresspolicy"
 	"github.com/rossbrigoli/skquad/control-plane/internal/grantlint"
 	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
 )
@@ -60,6 +61,47 @@ var (
 	// approved on its own.
 	errGrantSystemWeb = errors.New("system-web follows the web_fetch built-in grant; grant web_fetch via PUT /agents/{id}/builtin-grants instead")
 )
+
+// Error code and message for an approval refused because the stored
+// requested_scope no longer fits the resource's current policy_ceiling
+// (S-391). The request stays pending so its authority can deny it.
+const (
+	codeGrantScopeExceedsCeiling = "grant_scope_exceeds_ceiling"
+	msgGrantScopeExceedsCeiling  = "the requested scope exceeds the resource's current policy ceiling (no-escalation invariant); the request stays pending: deny it, or ask for a new request with a narrower scope"
+)
+
+// grantScopeError carries the no-escalation violations of a request's
+// requested_scope (S-391). atApproval selects the answer: at creation the
+// caller's input is wrong (400 grant_escalation, the same shape as
+// PUT /agents/{id}/permissions); at approval the stored request no longer
+// fits a ceiling that narrowed since (409 grant_scope_exceeds_ceiling).
+type grantScopeError struct {
+	violations egresspolicy.Violations
+	atApproval bool
+}
+
+func (e *grantScopeError) Error() string {
+	return "grant request scope violates the policy ceiling: " + e.violations.Error()
+}
+
+// normalizeRequestedScope maps an absent or JSON-null scope to nil so it
+// inherits the ceiling, and is stored as {} once materialized.
+func normalizeRequestedScope(scope json.RawMessage) json.RawMessage {
+	trimmed := strings.TrimSpace(string(scope))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	return scope
+}
+
+// checkRequestedScope runs the PUT /agents/{id}/permissions no-escalation
+// check on a grant request's scope against the resource as it is now.
+func checkRequestedScope(resource *domain.RegistryResource, scope json.RawMessage, atApproval bool) error {
+	if v := grantConstraintViolations(resource, normalizeRequestedScope(scope)); len(v) > 0 {
+		return &grantScopeError{violations: v, atApproval: atApproval}
+	}
+	return nil
+}
 
 // lintGrant runs the injected linter on the proposed grant snapshot. A
 // nil linter (grantlint not wired at build time) yields no findings —
@@ -147,6 +189,13 @@ func (s *Server) createGrantRequest(ctx context.Context, caller *domain.User, re
 	if resource.ID == storage.SystemWebResourceID {
 		return nil, false, errGrantSystemWeb
 	}
+	// S-391: the same no-escalation check as PUT /agents/{id}/permissions,
+	// before routing, so neither the auto-approve grant nor a request row
+	// is written for a malformed or escalating scope.
+	scope = normalizeRequestedScope(scope)
+	if err := checkRequestedScope(resource, scope, false); err != nil {
+		return nil, false, err
+	}
 	tier := resource.RiskTier
 	if tier == "" {
 		tier = "low"
@@ -202,6 +251,13 @@ func (s *Server) approveGrantOwner(ctx context.Context, caller *domain.User, req
 	if req.State != domain.GrantRequestPendingOwner {
 		return nil, errGrantTransitionInvalid
 	}
+	// S-391: the ceiling may have narrowed since the request was made.
+	// Refuse before any state change so the request stays pending_owner
+	// and can still be denied. High tier is checked here too, so an owner
+	// never hands an escalating scope to the admin step.
+	if err := checkRequestedScope(resource, req.RequestedScope, true); err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
 	up := storage.GrantRequestUpdate{ApprovedByOwnerAt: &now}
 	if req.Tier == "high" {
@@ -241,6 +297,11 @@ func (s *Server) approveGrantAdmin(ctx context.Context, caller *domain.User, req
 	}
 	if req.State != domain.GrantRequestPendingAdmin {
 		return nil, errGrantTransitionInvalid
+	}
+	// S-391: re-check against the current ceiling before any state change;
+	// on failure the request stays pending_admin and can be denied.
+	if err := checkRequestedScope(resource, req.RequestedScope, true); err != nil {
+		return nil, err
 	}
 	now := time.Now().UTC()
 	updated, err := s.store.UpdateGrantRequestState(ctx, req.ID, domain.GrantRequestPendingAdmin, storage.GrantRequestUpdate{
@@ -320,7 +381,13 @@ func (s *Server) materializeGrant(ctx context.Context, agentID string, resource 
 		// Defense in depth: the approve paths refuse earlier.
 		return errGrantSystemWeb
 	}
-	constraints := scope
+	constraints := normalizeRequestedScope(scope)
+	// Defense in depth (S-391): every caller checks the scope earlier,
+	// against the same resource, before any state change. This keeps the
+	// no-escalation invariant if a new caller forgets to.
+	if err := checkRequestedScope(resource, constraints, true); err != nil {
+		return err
+	}
 	if len(constraints) == 0 {
 		constraints = json.RawMessage(`{}`)
 	}
@@ -414,6 +481,15 @@ func findingsSummaryForMessage(findings []domain.GrantLintFinding) string {
 // ── HTTP handlers ────────────────────────────────────────────────────────
 
 func writeGrantError(w http.ResponseWriter, err error) {
+	var scopeErr *grantScopeError
+	if errors.As(err, &scopeErr) {
+		if scopeErr.atApproval {
+			writeViolationsStatus(w, http.StatusConflict, codeGrantScopeExceedsCeiling, msgGrantScopeExceedsCeiling, scopeErr.violations)
+			return
+		}
+		writeViolations(w, codeGrantEscalation, msgGrantEscalation, scopeErr.violations)
+		return
+	}
 	switch {
 	case errors.Is(err, errGrantRequestNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())

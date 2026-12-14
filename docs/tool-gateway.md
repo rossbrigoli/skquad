@@ -1231,6 +1231,14 @@ Validation rule (the **no-escalation invariant**, enforced in CP code, tested
 exhaustively): a grant's `constraints` must be a subset of the resource's
 `policy_ceiling` (methods ⊆, tools ⊆, rates ≤, sizes ≤,
 `egress_class` equal). Reject with structured error listing violations.
+Every path that writes a grant's constraints runs the same check: `PUT
+/agents/{id}/permissions` and the grant-request workflow (S-391). `POST
+/grant-requests` answers 400 `grant_escalation` (same shape as the PUT)
+before it auto-approves or stores a request. `approve-owner` and
+`approve-admin` re-check against the ceiling as it is then, because it may
+have narrowed since the request was made: they answer 409
+`grant_scope_exceeds_ceiling` with the violations, change nothing, and
+leave the request pending so its authority can deny it.
 
 ## 8. Grant model (full rationale: ADR-0015)
 
