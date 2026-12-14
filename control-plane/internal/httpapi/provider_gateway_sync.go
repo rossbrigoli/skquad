@@ -31,9 +31,10 @@ type providerGatewaySync struct {
 	// fingerprint still describes what the deployment last got, so
 	// "Reconcile gateway models" sees the drift and retries.
 	Failed []gatewayModelFailure `json:"failed"`
-	// Ambiguous: another ACTIVE model has the same name, so its
-	// deployment cannot be told apart and was not changed (S-437 tracks
-	// the deployment id per model).
+	// Ambiguous: the model has no recorded deployment id (a row from
+	// before S-437) and its name has several unclaimed deployments, or
+	// another such model shares the name, so the deployment cannot be
+	// told apart and nothing was changed (gatewayDeploymentIndex).
 	Ambiguous []gatewayModelFailure `json:"ambiguous"`
 	// Error: the sync could not run at all (the model list or the
 	// gateway's deployment list could not be read). Reconcile repairs it.
@@ -54,8 +55,9 @@ func providerTouchesGateway(before domain.AIProvider, after *domain.AIProvider, 
 // syncProviderGatewayModels rewrites the gateway deployment of every
 // ACTIVE model of the provider whose stored deployment fingerprint
 // differs from the provider's current key, base URL and kind. The
-// deployment is found by name as the model reconcile finds it; a name
-// shared with another ACTIVE model is reported, not rewritten. Best
+// deployment is found by the model's stored id, as in the model
+// reconcile (gatewayDeploymentIndex); an ambiguous one is reported, not
+// rewritten. Best
 // effort: the provider update is already stored, so a gateway failure is
 // reported and never fails the request. One gateway reload when anything
 // was rewritten; audited whenever it runs. Nil when the gateway is not
@@ -84,7 +86,6 @@ func (s *Server) syncProviderGatewayModels(r *http.Request, provider *domain.AIP
 		out.Error = "could not list the provider's models: " + err.Error()
 		return out
 	}
-	activeByName := activeModelNameCounts(all)
 	models := make([]*domain.AIModel, 0)
 	for _, m := range all {
 		if m.ProviderID == provider.ID {
@@ -99,16 +100,21 @@ func (s *Server) syncProviderGatewayModels(r *http.Request, provider *domain.AIP
 		out.Error = fmt.Sprintf("could not list gateway model deployments: %v", err)
 		return out
 	}
-	byName := gatewayDeploymentsByName(deployments)
+	rows, err := s.store.ListAIModels(ctx, "")
+	if err != nil {
+		out.Error = "could not list the models: " + err.Error()
+		return out
+	}
+	ix := newGatewayDeploymentIndex(deployments, rows, s.embedderGatewayModelName())
 	for _, m := range models {
-		s.syncOneProviderGatewayModel(r, provider, m, byName, activeByName[m.ModelName] > 1, out)
+		s.syncOneProviderGatewayModel(r, provider, m, ix, out)
 	}
 	return out
 }
 
-func (s *Server) syncOneProviderGatewayModel(r *http.Request, provider *domain.AIProvider, m *domain.AIModel, byName map[string]GatewayModelDeployment, sharedName bool, out *providerGatewaySync) {
-	dep, ok := byName[m.ModelName]
-	if !ok {
+func (s *Server) syncOneProviderGatewayModel(r *http.Request, provider *domain.AIProvider, m *domain.AIModel, ix *gatewayDeploymentIndex, out *providerGatewaySync) {
+	dep, match, reason := ix.resolve(m)
+	if match == deploymentMissing {
 		out.Missing = append(out.Missing, m.ModelName)
 		return
 	}
@@ -117,12 +123,19 @@ func (s *Server) syncOneProviderGatewayModel(r *http.Request, provider *domain.A
 		out.Failed = append(out.Failed, gatewayModelFailure{Model: m.ModelName, Error: err.Error()})
 		return
 	}
-	if m.GatewayKeyFingerprint == spec.Fingerprint {
-		out.Unchanged = append(out.Unchanged, m.ModelName)
+	if match == deploymentAmbiguous {
+		if m.GatewayKeyFingerprint == spec.Fingerprint {
+			out.Unchanged = append(out.Unchanged, m.ModelName)
+			return
+		}
+		out.Ambiguous = append(out.Ambiguous, gatewayModelFailure{Model: m.ModelName, Error: reason})
 		return
 	}
-	if sharedName {
-		out.Ambiguous = append(out.Ambiguous, gatewayModelFailure{Model: m.ModelName, Error: sharedGatewayNameError(m.ModelName)})
+	// An adoptable deployment (a row from before S-437) is always
+	// rewritten, whatever the row's fingerprint says: it records what the
+	// row once wrote to some deployment of its name, not this one.
+	if match == deploymentByID && m.GatewayKeyFingerprint == spec.Fingerprint {
+		out.Unchanged = append(out.Unchanged, m.ModelName)
 		return
 	}
 	if err := s.gwModels.UpdateModelDeployment(r.Context(), dep.DeploymentID, spec); err != nil {
@@ -130,7 +143,7 @@ func (s *Server) syncOneProviderGatewayModel(r *http.Request, provider *domain.A
 		return
 	}
 	out.written = true
-	if err := s.store.SetAIModelGatewayKeyFingerprint(r.Context(), m.ID, spec.Fingerprint); err != nil {
+	if err := s.store.SetAIModelGatewayDeployment(r.Context(), m.ID, dep.DeploymentID, spec.Fingerprint); err != nil {
 		out.Failed = append(out.Failed, gatewayModelFailure{Model: m.ModelName, Error: "updated but fingerprint persist failed: " + err.Error()})
 		return
 	}

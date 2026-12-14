@@ -85,6 +85,10 @@ export type CascadeReport = {
   affected_users: string[];
   key_actions: CascadeKeyAction[];
   failures: CascadeFailure[];
+  // S-437 (deprecate): what happened to the model's own gateway
+  // deployment: "removed", "none" or "kept: <reason>". Absent when the
+  // gateway is not configured.
+  gateway_deployment?: string;
 };
 
 export type AdminUser = {
@@ -397,7 +401,16 @@ export function formatCascadeReport(report: CascadeReport): string {
     failures > 0
       ? ` — WARNING: ${failures} key convergence failure(s); retry or run the gateway key reconcile.`
       : ` — ${keys} virtual key(s) converged.`;
-  return `${op}: ${agents} agent(s) and ${users} user(s) affected${tail}`;
+  return `${op}: ${agents} agent(s) and ${users} user(s) affected${tail}${gatewayDeploymentNote(report.gateway_deployment)}`;
+}
+
+// gatewayDeploymentNote adds a line only when the model's gateway
+// deployment could not be removed: "removed" and "none" need no mention.
+// The server's reason says what happens to it next.
+function gatewayDeploymentNote(outcome: string | undefined): string {
+  if (!outcome?.startsWith("kept")) return "";
+  const reason = outcome.replace(/^kept:\s*/, "");
+  return ` WARNING: the model's gateway deployment was left in place: ${reason}.`;
 }
 
 // S-430: a provider PATCH that changed the key, base URL or kind also
@@ -447,7 +460,7 @@ export function formatProviderGatewaySync(body: unknown): string {
   }
   if (ambiguous.length > 0) {
     parts.push(
-      `WARNING: ${ambiguous.length} model(s) were not changed because another provider has an active model with the same name (${ambiguous.join(", ")}).`,
+      `WARNING: ${ambiguous.length} model(s) were not changed because their gateway entry cannot be told apart from another one with the same name (${ambiguous.join(", ")}); ${RECONCILE_HINT}, which gives each model an entry of its own.`,
     );
   }
   return parts.length > 0 ? `Provider saved. ${parts.join(" ")}` : "";
