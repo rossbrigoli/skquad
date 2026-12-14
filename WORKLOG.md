@@ -3609,6 +3609,13 @@ D
 - Commands: tsc --noEmit; vitest agentGrantSet (23 pass); type-aware eslint-plugin-sonarjs: 2 no-alphabetical-sort errors on main's file, 0 on the fix.
 - Result: no behaviour change.
 - Next: Sherlock review; after merge the severity gate passes again.
+## 2026-12-15 03:40 ACDT — S-446 Audit: the agent's own cron tool calls reach the audit log
+
+- **Objective:** found during S-442, confirmed by Sherlock. The agent-facing routes under `/agents/me/scheduled-jobs` queued `scheduled_job.create` / `.resume` / `.delete` as pending audits, but no scheduled-job store method drained them (memory or Postgres), so routines an agent created, resumed or deleted with its cron tool left no audit row. The agent's pause had no audit at all.
+- **Files changed:** `control-plane/internal/storage/postgres_scheduled_jobs.go` (create, pause/resume and delete run in a transaction and write pending audits with the row, via `writePendingAuditsTx`; a failed write, such as an unknown id, writes none); `memory_scheduled_jobs.go` (the same through `drainPendingAuditsLocked` under the lock); `httpapi/scheduled_jobs.go` (agent pause queues `scheduled_job.pause`). Tests: `httpapi/scheduled_jobs_audit_s446_test.go` (create, pause, resume and delete through the agent API each leave one audit with the agent as actor, the job as resource and the squad), `storage/postgres_scheduled_jobs_s446_test.go` (the same on Postgres, plus no audit for writes on an unknown id).
+- **Commands:** `go vet ./...`; `go test ./... -count=1` with a local pgvector container: pass. Negative run: without the store change both new tests fail (missing `scheduled_job.create`).
+- **Result:** the agent's cron tool calls are audited, in the same transaction as the change. The user-facing routes were already audited (`recordUserAuditRequired`).
+- **Next:** PR, Sherlock review/merge/deploy (control plane only).
 
 ## 2026-12-15 04:14 ACDT — S-387: PR 3, the runtime renders the published MCP tool list (Claude Code)
 
