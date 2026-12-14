@@ -3464,3 +3464,11 @@ D
 - **Commands:** `go test ./...` in tool-gateway (pass); `gosec -severity high` (0); gocognit (no new function over 15).
 - **Result:** a transient failure opens no confirmation and nothing goes upstream. More than 256 refs or a looping chain is held for the owner with the reason on the card.
 - **Next:** CI, review.
+
+## 2026-12-15 03:27 ACDT — S-437 follow-up: ambiguous model PATCH answers 409 (Claude Code)
+
+- **Objective:** the reviewer's non-blocking nit on #521. A model PATCH whose gateway deployment cannot be told apart from a same-name one answered 502; 409 fits better, since the request conflicts with gateway state that the model reconcile resolves.
+- **Files changed:** `control-plane/internal/httpapi/gateway_models.go` (typed `ambiguousDeploymentError`; `writeGatewayProvisionFailure` answers 409 `gateway_deployment_ambiguous` for it, 502 otherwise); `gateway_deployment_id_test.go`; `docs/llm-gateway.md`.
+- **Commands:** `go test ./internal/httpapi/` (pass), `go vet` (clean).
+- **Result:** the message still points at the reconcile; real gateway failures stay 502.
+- **Next:** PR, review.

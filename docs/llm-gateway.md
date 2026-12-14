@@ -160,7 +160,9 @@ LiteLLM stays invisible to users. The control plane owns the gateway's
 - Gateway failure → 502, the registry keeps its old working config.
 - The model's deployment is found by its stored id (see "Deployment id"
   below). A row without an id whose deployment cannot be told apart
-  from another one of the same name is refused with 502; the reconcile
+  from another one of the same name is refused with 409
+  `gateway_deployment_ambiguous` (a conflict with gateway state, not a
+  gateway failure; before S-437's follow-up it was 502); the reconcile
   gives it a deployment of its own, then the PATCH works. The new
   deployment id is stored with the row.
 - Display-only changes (display_name, pricing, context window) never
