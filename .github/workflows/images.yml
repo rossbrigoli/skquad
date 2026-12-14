@@ -27,6 +27,11 @@ env:
 jobs:
   gate:
     name: CI gate
+    # A CI run on main that concurrency cancelled (a newer push superseded
+    # it) publishes nothing and is not a failure: skip the gate, and with it
+    # every job that needs it, so the run does not show red. The superseding
+    # run publishes. Any other non-success conclusion still fails below.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-latest
     steps:
       - name: Require a successful CI run
