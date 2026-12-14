@@ -33,7 +33,15 @@
   data and can change without changing the user's stable identity.
 - If the token includes `email_verified=false`, authentication is rejected.
 - The web app keeps the IdP-issued ID token in its HttpOnly session cookie
-  and forwards it as a bearer through its `/proxy`; the API server does not
+  and forwards it as a bearer through its `/proxy`. The cookie also holds the
+  refresh token, so it is sealed (S-405): a JWE (`dir` + `A256GCM`) under a
+  key from `SKQUAD_SESSION_KEYS`, with an 8-hour `exp`. Whoever sees the
+  cookie (a log, a proxy, a copied browser profile) cannot read the tokens or
+  change them. Without a key the web issues no session (sign-in answers 503)
+  and treats every cookie as signed out; unsealed cookies from older web
+  versions are refused, so users sign in again once. Key setup and rotation:
+  [operator-runbook.md, Web Session Key](operator-runbook.md#web-session-key-s-405).
+  The API server does not
   issue its own user tokens (break-glass excepted, §2.1). The token carries
   identity (issuer + subject, email, groups); the role is read from the user row.
 - The API server validates the token on every request (authN) and then applies

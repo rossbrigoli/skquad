@@ -16,12 +16,13 @@ const state = vi.hoisted(() => ({ oidcEnabled: true }));
 
 vi.mock("../../../lib/oidcServer", () => ({
   SESSION_COOKIE: "skquad_session",
+  SESSION_MAX_AGE_SECONDS: 8 * 3600,
   apiBearer: () => "bearer-token",
   decodeSession: (v: string | undefined) =>
     v === "valid"
       ? { access_token: "a", expiry: 9_999_999_999, name: "t", email: "e@x.io" }
       : null,
-  encodeSession: () => "encoded",
+  encodeSession: async () => "encoded",
   oidcEnabled: () => state.oidcEnabled,
   refreshTokens: async () => {
     throw new Error("not in this test");

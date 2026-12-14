@@ -10,7 +10,7 @@
 //   SKQUAD_OIDC_SCOPES        default "openid profile email offline_access"
 
 import { NextResponse } from "next/server";
-import { createRemoteJWKSet, jwtVerify } from "jose";
+import { EncryptJWT, createRemoteJWKSet, jwtDecrypt, jwtVerify } from "jose";
 import { createHash, randomBytes } from "node:crypto";
 
 export type OidcConfig = {
@@ -214,17 +214,84 @@ export function sessionCookieOpts() {
   };
 }
 
-export function encodeSession(s: Session): string {
-  return Buffer.from(JSON.stringify(s), "utf8").toString("base64url");
+// --- Sealed session cookie (S-405) -------------------------------------------
+// The cookie carries the ID token and the refresh token, so it is encrypted
+// and authenticated: a compact JWE (alg "dir", enc "A256GCM") with the key id
+// in the protected header and an `exp` claim that jwtDecrypt enforces.
+//
+// Keys come from SKQUAD_SESSION_KEYS: "kid:base64url-32-bytes[,kid:key...]".
+// The first key encrypts; every listed key decrypts, so a rotation adds the
+// new key first, keeps the old one until the cookies it sealed have expired
+// (SESSION_MAX_AGE_SECONDS), then drops it. Fail closed: with no usable key,
+// encodeSession throws (no cookie is issued, in any mode) and decodeSession
+// returns null. Cookies from before S-405 (plain base64url JSON) are not
+// accepted: the user signs in again.
+export const SESSION_MAX_AGE_SECONDS = 8 * 3600;
+const SESSION_KID_RE = /^[A-Za-z0-9._-]{1,32}$/;
+
+export class SessionKeyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SessionKeyError";
+  }
 }
 
-export function decodeSession(raw: string | undefined): Session | null {
+type SessionKey = { kid: string; key: Uint8Array };
+
+// sessionKeys parses SKQUAD_SESSION_KEYS. Throws SessionKeyError when it is
+// unset or any entry is malformed (a half-valid list is refused whole).
+export function sessionKeys(raw = process.env.SKQUAD_SESSION_KEYS): SessionKey[] {
+  const entries = (raw ?? "").split(",").map((e) => e.trim()).filter((e) => e !== "");
+  if (entries.length === 0) {
+    throw new SessionKeyError("SKQUAD_SESSION_KEYS is not set: refusing to issue or read session cookies");
+  }
+  const seen = new Set<string>();
+  return entries.map((entry, i) => {
+    const sep = entry.indexOf(":");
+    const kid = sep > 0 ? entry.slice(0, sep) : "";
+    if (!SESSION_KID_RE.test(kid) || seen.has(kid)) {
+      throw new SessionKeyError(`SKQUAD_SESSION_KEYS entry ${i + 1}: needs a unique key id ([A-Za-z0-9._-], at most 32) before ':'`);
+    }
+    seen.add(kid);
+    const key = new Uint8Array(Buffer.from(entry.slice(sep + 1), "base64url"));
+    if (key.length !== 32) {
+      throw new SessionKeyError(`SKQUAD_SESSION_KEYS entry ${kid}: the key must be 32 bytes, base64url`);
+    }
+    return { kid, key };
+  });
+}
+
+export async function encodeSession(s: Session): Promise<string> {
+  const [current] = sessionKeys();
+  return new EncryptJWT({ s })
+    .setProtectedHeader({ alg: "dir", enc: "A256GCM", kid: current.kid })
+    .setIssuedAt()
+    .setExpirationTime(Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_SECONDS)
+    .encrypt(current.key);
+}
+
+export async function decodeSession(raw: string | undefined): Promise<Session | null> {
   if (!raw) return null;
+  let keys: SessionKey[];
   try {
-    const parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"));
+    keys = sessionKeys();
+  } catch {
+    return null;
+  }
+  try {
+    const { payload } = await jwtDecrypt(
+      raw,
+      (header) => {
+        const match = keys.find((k) => k.kid === header.kid);
+        if (!match) throw new Error("unknown session key id");
+        return match.key;
+      },
+      { keyManagementAlgorithms: ["dir"], contentEncryptionAlgorithms: ["A256GCM"], requiredClaims: ["exp"] },
+    );
+    const parsed = payload.s as Record<string, unknown> | undefined;
     const bearer = typeof parsed?.id_token === "string" ? parsed.id_token : parsed?.access_token;
     if (typeof bearer === "string" && bearer !== "" && typeof parsed?.expiry === "number") {
-      return parsed as Session;
+      return parsed as unknown as Session;
     }
     return null;
   } catch {

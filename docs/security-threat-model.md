@@ -561,6 +561,33 @@ layers above stay. What changes with the flag on:
   - gVisor and Kata have their own bugs: they raise the cost of an escape,
     they do not rule it out. Kata also depends on hardware virtualization.
 
+### T17. Session cookie read outside the browser
+- **Threat:** the web session cookie holds the user's ID token and
+  refresh token. It is HttpOnly, so page scripts cannot read it, but a log
+  line, a proxy, a support capture or a copied browser profile can. A
+  readable cookie hands over a refresh token: long-lived access as that
+  user, including a platform admin.
+- **Status:** **mitigated (S-405).**
+- **Mitigations:**
+  - The cookie is a JWE (`dir` + `A256GCM`): encrypted and authenticated
+    under a key from `SKQUAD_SESSION_KEYS` (a Secret, mounted by
+    `secretKeyRef`, never a literal in values). A copied cookie shows no
+    tokens; a changed one does not open.
+  - The JWE carries `exp` (8 hours, the cookie's max age) and the key's
+    `kid`. An expired cookie or one sealed with a key no longer listed
+    counts as signed out.
+  - Fail closed: with no key, or a malformed key list, the web issues no
+    session (sign-in answers 503) and opens no cookie (`/proxy` answers
+    401).
+  - Unsealed cookies from older web versions are refused, never upgraded.
+  - Rotation keeps more than one key open at a time
+    (`operator-runbook.md`, Web Session Key).
+- **Residual:** a stolen sealed cookie still works as a session from
+  another browser until it expires (8 hours), or until its key is removed
+  or the IdP revokes the refresh token. Sealing protects the tokens'
+  contents, not against replay of the whole cookie. Anyone who can read
+  the Secret can open every cookie.
+
 ---
 
 ## 4. Defense in Depth

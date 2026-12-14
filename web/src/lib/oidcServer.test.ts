@@ -13,6 +13,9 @@ import {
   requestIsHttps,
   sessionCookieOpts,
   sessionValid,
+  SESSION_MAX_AGE_SECONDS,
+  SessionKeyError,
+  sessionKeys,
   type Session,
 } from "./oidcServer";
 
@@ -56,54 +59,102 @@ describe("apiBearer", () => {
   });
 });
 
-describe("session cookie encode/decode", () => {
-  it("round-trips a full session", () => {
-    const s: Session = {
-      access_token: "a",
-      id_token: "b",
-      refresh_token: "c",
-      expiry: 123_456,
-      name: "Ross",
-      email: "ross@example.com",
-    };
-    expect(decodeSession(encodeSession(s))).toEqual(s);
+describe("sealed session cookie (S-405)", () => {
+  const key = (byte: number) => Buffer.alloc(32, byte).toString("base64url");
+  const full: Session = {
+    access_token: "a",
+    id_token: "b",
+    refresh_token: "c",
+    expiry: 123_456,
+    name: "Ross",
+    email: "ross@example.com",
+  };
+  const withKeys = (value: string | undefined) => {
+    if (value === undefined) delete process.env.SKQUAD_SESSION_KEYS;
+    else process.env.SKQUAD_SESSION_KEYS = value;
+  };
+  afterEach(() => {
+    delete process.env.SKQUAD_SESSION_KEYS;
+    vi.useRealTimers();
   });
 
-  it("accepts a session carrying only an ID token", () => {
-    const raw = Buffer.from(
-      JSON.stringify({ id_token: "b", expiry: 123_456 }),
-      "utf8",
-    ).toString("base64url");
-    const s = decodeSession(raw);
-    expect(s).not.toBeNull();
-    expect(apiBearer(s as Session)).toBe("b");
+  it("round-trips a full session and hides the tokens", async () => {
+    withKeys(`k1:${key(1)}`);
+    const raw = await encodeSession(full);
+    expect(raw.split(".")).toHaveLength(5); // compact JWE
+    for (const secret of ["refresh", '"c"', "ross@example.com"]) {
+      expect(Buffer.from(raw.replaceAll(".", ""), "base64url").toString("latin1")).not.toContain(secret);
+    }
+    const header = JSON.parse(Buffer.from(raw.split(".")[0], "base64url").toString("utf8"));
+    expect(header).toMatchObject({ alg: "dir", enc: "A256GCM", kid: "k1" });
+    expect(await decodeSession(raw)).toEqual(full);
   });
 
-  it("rejects payloads with no usable bearer", () => {
-    const raw = Buffer.from(JSON.stringify({ expiry: 123_456 }), "utf8").toString(
-      "base64url",
-    );
-    expect(decodeSession(raw)).toBeNull();
+  it("fails closed without keys: no cookie is issued and none is read", async () => {
+    withKeys(`k1:${key(1)}`);
+    const raw = await encodeSession(full);
+    withKeys(undefined);
+    await expect(encodeSession(full)).rejects.toBeInstanceOf(SessionKeyError);
+    expect(await decodeSession(raw)).toBeNull();
   });
 
-  it("rejects payloads with a non-numeric expiry", () => {
-    const raw = Buffer.from(
-      JSON.stringify({ id_token: "b", expiry: "soon" }),
-      "utf8",
-    ).toString("base64url");
-    expect(decodeSession(raw)).toBeNull();
+  it("refuses a malformed key list whole", async () => {
+    for (const bad of ["nokid", `:${key(1)}`, "k1:short", `k1:${key(1)},k1:${key(2)}`, `bad kid:${key(1)}`]) {
+      withKeys(bad);
+      expect(() => sessionKeys(), bad).toThrow(SessionKeyError);
+      await expect(encodeSession(full), bad).rejects.toBeInstanceOf(SessionKeyError);
+    }
   });
 
-  it("rejects garbage that is not base64url JSON", () => {
-    expect(decodeSession("not-a-session")).toBeNull();
-    expect(decodeSession(undefined)).toBeNull();
-    expect(decodeSession("")).toBeNull();
+  it("rotates: the first key seals, every listed key opens, a dropped key no longer does", async () => {
+    withKeys(`old:${key(1)}`);
+    const sealedOld = await encodeSession(full);
+    withKeys(`new:${key(2)},old:${key(1)}`);
+    expect(await decodeSession(sealedOld)).toEqual(full);
+    const sealedNew = await encodeSession(full);
+    expect(JSON.parse(Buffer.from(sealedNew.split(".")[0], "base64url").toString("utf8")).kid).toBe("new");
+    withKeys(`new:${key(2)}`);
+    expect(await decodeSession(sealedOld)).toBeNull();
+    expect(await decodeSession(sealedNew)).toEqual(full);
   });
 
-  it("is not encryption: base64url is reversible (documented limitation)", () => {
-    const s: Session = { access_token: "a", id_token: "b", expiry: 1 };
-    // httpOnly keeps it away from JS; it is not confidential at rest.
-    expect(JSON.parse(Buffer.from(encodeSession(s), "base64url").toString("utf8")).id_token).toBe("b");
+  it("rejects a cookie sealed with another key under the same id, or tampered", async () => {
+    withKeys(`k1:${key(1)}`);
+    const raw = await encodeSession(full);
+    withKeys(`k1:${key(9)}`);
+    expect(await decodeSession(raw)).toBeNull();
+    withKeys(`k1:${key(1)}`);
+    const parts = raw.split(".");
+    parts[3] = (parts[3][0] === "A" ? "B" : "A") + parts[3].slice(1);
+    expect(await decodeSession(parts.join("."))).toBeNull();
+  });
+
+  it("enforces exp: a cookie older than the session lifetime is refused", async () => {
+    withKeys(`k1:${key(1)}`);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-15T00:00:00Z"));
+    const raw = await encodeSession(full);
+    vi.setSystemTime(new Date(Date.parse("2026-12-15T00:00:00Z") + (SESSION_MAX_AGE_SECONDS - 60) * 1000));
+    expect(await decodeSession(raw)).toEqual(full);
+    vi.setSystemTime(new Date(Date.parse("2026-12-15T00:00:00Z") + (SESSION_MAX_AGE_SECONDS + 60) * 1000));
+    expect(await decodeSession(raw)).toBeNull();
+  });
+
+  it("does not accept pre-S-405 plain cookies", async () => {
+    withKeys(`k1:${key(1)}`);
+    const plain = Buffer.from(JSON.stringify(full), "utf8").toString("base64url");
+    expect(await decodeSession(plain)).toBeNull();
+  });
+
+  it("rejects payloads with no usable bearer or a non-numeric expiry, and garbage", async () => {
+    withKeys(`k1:${key(1)}`);
+    expect(await decodeSession(await encodeSession({ expiry: 1 } as Session))).toBeNull();
+    expect(await decodeSession(await encodeSession({ id_token: "b", expiry: "soon" } as unknown as Session))).toBeNull();
+    const idOnly = await decodeSession(await encodeSession({ id_token: "b", expiry: 1 } as Session));
+    expect(apiBearer(idOnly as Session)).toBe("b");
+    expect(await decodeSession("not-a-session")).toBeNull();
+    expect(await decodeSession(undefined)).toBeNull();
+    expect(await decodeSession("")).toBeNull();
   });
 });
 
