@@ -3742,3 +3742,11 @@ D
 - Commands: `go test ./...` in shared, tool-gateway and control-plane (CP with Postgres): all ok; parity runs 28 cases in shared and the gateway, 29 in the CP (with the browser case); negative fixture edits fail; gocognit (no new hits), gosec high 0.
 - Result: PR open. CP image activates the pending deny with any gateway (it only uses tools_deny); old runtimes ignore `mcp_tools`. The gateway is unchanged apart from a test.
 - Next: PR 3 runtime (render `mcp_tools`, drop browser ids from mcp_list/mcp_call, tools view excludes browser), PR 4 note removal after the runtime rollout.
+
+## 2026-12-15 04:14 ACDT — S-387: PR 3, the runtime renders the published MCP tool list (Claude Code)
+
+- Objective: the agent runtime lists exactly what the control plane publishes for an mcp grant (`mcp_tools`, PR 2), and leaves browser grants to the browser built-in (design §3.4 and §4, approved by Sherlock).
+- Files changed: `agent-runtime/skquad_runtime/runtime.py` (`McpToolsView`, `mcp_tools_view`, `is_browser_resource`, `RuntimeResource.mcp_tools`, prompt line with `tools=none` and `tool_patterns`), `synthetic_tools.py` (`McpListing`, browser grants out of `granted_mcp_resources`, authoritative empty message, pattern lines); new `tests/test_mcp_published_tools.py`; control-plane `agent_tools_view.go` (a browser grant adds no mcp_list/mcp_call) and its tests; `docs/tool-gateway.md` §6.3, `docs/api-design.md`.
+- Commands: runtime `unittest discover` (900 run; only the two `fastapi`-import tests error locally, fastapi is not installed here); control-plane `go test ./internal/httpapi/`.
+- Result: PR open. Without `mcp_tools` (older CP) the runtime renders as before. Works in either order with PR 2.
+- Next: PR 4 removes the "Known limitation" note (CP tools view and web) once the runtime is rolled out.

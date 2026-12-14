@@ -916,6 +916,17 @@ class RuntimeTask:
 
 
 @dataclass(frozen=True)
+class McpToolsView:
+    """S-387: the tools an mcp grant can call, as the control plane
+    published them (agentRuntimeResource.MCPTools), folded the way the
+    gateway folds the policy. ``tools`` is authoritative even when empty;
+    ``patterns`` is set only when the resource has no tools snapshot."""
+
+    tools: tuple[str, ...] = ()
+    patterns: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class RuntimeResource:
     resource_type: str
     resource_id: str
@@ -936,6 +947,10 @@ class RuntimeResource:
     # builtin uses it to recognize the managed browser resource
     # (`driver: "browser"` on an mcp-typed grant, ADR-0014).
     endpoint_config: Mapping[str, object] = field(default_factory=dict)
+    # S-387: the published mcp tool list. None when the control plane is
+    # older or the grant is a browser; mcp_list then falls back to the
+    # grant's own constraints.tools_allow.
+    mcp_tools: McpToolsView | None = None
 
 
 @dataclass(frozen=True)
@@ -1734,7 +1749,46 @@ def runtime_resource(payload: Mapping[str, object]) -> RuntimeResource:
         tools=tools,
         constraints=constraints,
         endpoint_config=endpoint_config,
+        mcp_tools=mcp_tools_view(payload.get("mcp_tools")),
     )
+
+
+def _clean_names(raw: object) -> tuple[str, ...]:
+    """Non-empty, de-duplicated strings of a JSON list, in order."""
+    if not isinstance(raw, list):
+        return ()
+    names: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        name = item.strip()
+        if name and name not in names:
+            names.append(name)
+    return tuple(names)
+
+
+def mcp_tools_view(raw: object) -> McpToolsView | None:
+    """S-387: parse the published ``mcp_tools`` field. A field that is
+    absent or not an object reads as absent (older control plane), so the
+    caller falls back to the grant's tools_allow."""
+    if not isinstance(raw, Mapping):
+        return None
+    return McpToolsView(
+        tools=_clean_names(raw.get("tools")),
+        patterns=_clean_names(raw.get("patterns")),
+    )
+
+
+def is_browser_resource(resource: object) -> bool:
+    """An mcp-typed resource whose endpoint_config declares the TG-6
+    browser driver (case-insensitive), as the gateway decides
+    (egresspolicy.IsBrowserConfig)."""
+    if getattr(resource, "resource_type", "") != "mcp":
+        return False
+    cfg = getattr(resource, "endpoint_config", None)
+    if not isinstance(cfg, Mapping):
+        return False
+    return str(cfg.get("driver", "") or "").strip().lower() == "browser"
 
 
 def runtime_memory(payload: Mapping[str, object]) -> RuntimeMemory:
@@ -3755,13 +3809,7 @@ def browser_resource_id(resources: list) -> str:
     fails closed without any network activity.
     """
     for resource in resources:
-        if getattr(resource, "resource_type", "") != "mcp":
-            continue
-        cfg = getattr(resource, "endpoint_config", None)
-        if not isinstance(cfg, Mapping):
-            continue
-        driver = str(cfg.get("driver", "") or "").strip().lower()
-        if driver == "browser" and getattr(resource, "resource_id", ""):
+        if is_browser_resource(resource) and getattr(resource, "resource_id", ""):
             return str(resource.resource_id)
     return ""
 
@@ -3879,17 +3927,28 @@ def resource_prompt_line(resource: RuntimeResource) -> str:
             bits.append(f"methods=[{','.join(methods)}]")
         if path_allow:
             bits.append(f"paths=[{','.join(path_allow)}]")
-    # TG-5 slice C: mcp resources surface the grant id and the allowed
-    # tool names (constraints.tools_allow) so the model can address the
-    # synthetic mcp_list / mcp_call tools. Compact, names only.
-    if resource.resource_type == "mcp":
+    # TG-5 slice C / S-387: mcp resources surface the grant id and the
+    # tool names mcp_call can call, so the model can address the
+    # synthetic mcp_list / mcp_call tools. Compact, names only. A browser
+    # grant is served by the browser built-in, not mcp_call: no id.
+    if resource.resource_type == "mcp" and not is_browser_resource(resource):
         bits.append(f"id={resource.resource_id}")
-        allowed = resource.constraints.get("tools_allow")
-        if isinstance(allowed, list):
-            names = [str(t).strip() for t in allowed if str(t).strip()]
-            if names:
-                bits.append(f"tools=[{','.join(names)}]")
+        bits.extend(_mcp_prompt_tools(resource))
     return "- " + " | ".join(bits)
+
+
+def _mcp_prompt_tools(resource: RuntimeResource) -> list[str]:
+    """The tools part of an mcp resource's prompt line: the published
+    list when the control plane sent one (``tools=none`` when it is
+    empty), else the grant's own tools_allow (older control plane)."""
+    view = resource.mcp_tools
+    if view is None:
+        names = _clean_names(resource.constraints.get("tools_allow"))
+        return [f"tools=[{','.join(names)}]"] if names else []
+    out = [f"tools=[{','.join(view.tools)}]" if view.tools else "tools=none"]
+    if view.patterns:
+        out.append(f"tool_patterns=[{','.join(view.patterns)}]")
+    return out
 
 
 def _rest_tool_constraints(resource: RuntimeResource) -> Mapping[str, object]:

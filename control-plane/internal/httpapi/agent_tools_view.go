@@ -150,7 +150,7 @@ type agentToolsView struct {
 type agentGrantFacts struct {
 	browser bool // mcp grant on an active driver=browser resource
 	web     bool // active web grant
-	mcp     bool // any active mcp grant (browser included)
+	mcp     bool // active mcp grant that is not a browser (S-387)
 	// mcpUnlisted: an active non-browser mcp grant whose own constraints
 	// carry no tools_allow entries; mcp_list shows nothing for it.
 	mcpUnlisted bool
@@ -384,10 +384,14 @@ func isGrantToolType(t domain.ResourceType) bool {
 func (f *agentGrantFacts) absorb(rt agentRuntimeResource) {
 	switch domain.CanonicalResourceType(rt.ResourceType) {
 	case domain.ResMCP:
-		f.mcp = true
+		// S-387: the browser built-in serves a browser grant; the runtime
+		// offers mcp_list/mcp_call only for the other mcp grants.
 		if egresspolicy.IsBrowserConfig(rt.EndpointConfig) {
 			f.browser = true
-		} else if !grantListsMcpTools(rt.Constraints) {
+			break
+		}
+		f.mcp = true
+		if !grantListsMcpTools(rt.Constraints) {
 			f.mcpUnlisted = true
 		}
 	case domain.ResWeb:
