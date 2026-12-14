@@ -126,7 +126,7 @@ one-way verifier hash for runtime authentication.
 > | Method | Path | Description |
 > |--------|------|-------------|
 > | `GET` | `/api/v1/agents/me/tasks` | Tasks assigned to this agent. |
-> | `GET` | `/api/v1/agents/me/resources` | Active registry resources granted to this agent; secret refs are not returned. |
+> | `GET` | `/api/v1/agents/me/resources` | Active registry resources granted to this agent; secret refs are not returned. An mcp grant that is not a browser carries `mcp_tools: {tools[], patterns[]?}` (S-387): the tool names `mcp_call` can call through the gateway, drift-pending tools excluded; `patterns` only when the resource has no tools snapshot. |
 > | `POST` | `/api/v1/agents/me/tasks/claim` | Claim the next assigned `todo` task or an assigned `in-progress` task whose prior execution lease has expired. Returns task fields plus `execution_id`, `worker_id`, `fencing_token`, and `lease_expires_at`. |
 > | `GET` | `/api/v1/agents/me/tasks/:id/context` | Return task-scoped context for an assigned task: task metadata, granted active resource descriptors, recent scoped memory, and payload limits. |
 > | `POST` | `/api/v1/agents/me/tasks/:id/start` | Mark a task `in-progress` (context reset). |
