@@ -143,6 +143,11 @@ them (ADR-0030 D2).
   plugin, and expects it to fail. Agent egress is not switched on for any
   squad until it passes. If it fails: per-node nftables rules that drop
   spoofed pod sources, or a network plugin change.
+  Two things make a spoof hard even without the plugin's help: agent and
+  browser pods drop every capability, so they cannot open the raw sockets
+  a forged source address needs, and the proxy serves only completed TCP
+  connections, whose handshake reply goes to the real owner of the
+  address, not to the forger.
 - An informer, not a call to the control plane's internal API: the
   proxy keeps working while the control plane restarts, and the squad's
   host list already lives on the Squad resource.
