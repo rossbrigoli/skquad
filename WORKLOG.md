@@ -4147,6 +4147,20 @@ D
 - Commands: `go test -race ./...` with the local Postgres test DB, gofmt, gocognit, gosec high, names and docs checks.
 - Result: all pass. Flag A finding: the web proxy forwards the response ETag but drops a browser `If-None-Match`, so 304s need a proxy change in PR 4b-2; the etag is also in the body.
 - Next: PR 4b-2 (web: chat card, Inbox card shows the stored outcome with who and when, exec scope choice, proxy `If-None-Match`).
+
+## 2026-12-16 02:43 ACDT — S-477 PR 3: the agent page shows replies as they stream in
+- Objective: the browser half of ADR-0031: follow the chat stream on the agent page and draw the reply being written, with the stored reply still the record.
+- Files changed:
+  - web/src/lib/chatStream.ts (new): the reducer for live turns (snapshot, delta, tool, done, ended, gap; seq checks, so a missed event turns into a gap), the view helper (interim replies stay visible until the chat has them; a finished reply stays until the chat has its message id), liveMarkdown (hides the runtime's status marker even half-written; a mermaid fence shows as code until the stored reply draws it), "Thought for N s", and useChatStream: an EventSource on /proxy/agents/{id}/chat/stream while the page is visible, OIDC mode only (EventSource cannot send a bearer token); a 45 s watchdog on any event, pings included; a refused stream (404 off, 403, 503, a sign-in page) backs off for 5 min; idle turns dropped after 3 min.
+  - web/src/components/LiveReply.tsx (new): the bubble: folded reasoning ("Thinking…"), tool lines (running, ✓, ✗), markdown text and a caret.
+  - agents/[agentId]/page.tsx: the chat poll runs every 30 s while the stream is healthy, 10 s otherwise; a done or ended event reads the chat at once; live replies replace the typing indicator; a stored reply shows "Thought for N s" from payload.thinking_ms. ChatThreadTail and useLiveReplies keep ChatThread under Sonar's complexity limit.
+  - globals.css: live bubble styles, placed after the typing indicator (not at the end of the file).
+  - vitest.config.ts: LiveReply.tsx in coverage.
+- Commands: vitest --coverage (164 files, 2360 tests, 91.11% branches; chatStream.ts 100% lines); tsc; sonarjs cognitive-complexity on the changed files; names and docs gates.
+- Local browser check: `next start` (webpack build) with the API stubbed in Playwright and a local SSE server streaming a turn word by word. Reasoning folded, the tool went from running to ✓, the text grew word by word, the status marker never showed; on done the page read the chat and the stored reply (with "Thought for 4 s") replaced the live bubble, with no page errors.
+- Also on #605 (f7d7e41b): Sonar's five S3776 findings were split into helpers, and an interim reply now clears the hub's tool lines (the stored interim reply carries them).
+- Result: ready for review. Works against #605's endpoint; with streaming off, the page sees a 404, backs off and polls every 10 s as before.
+- Next: Sherlock review; merge after #605.
 ## 2026-12-16 01:15 ACDT — S-457: admins can set the exec approval wait and minimum tier (Claude Code)
 
 - Objective: found while preparing the ADR-0028 drill. The exec policy validator refused `approvalWaitSeconds`, which the runtime reads, so the documented wait could not be set. The exec card sent only three keys, and a policy PATCH replaces the whole policy, so saving it dropped a `minTier` set through the API.
