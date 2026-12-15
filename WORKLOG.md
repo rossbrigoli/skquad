@@ -3944,6 +3944,20 @@ D
 - **Board:** the Kanbunny card create still returns 500. I'll create the card when it recovers.
 - **Next:** PR, CI, Sherlock review, runtime image deploy (agent pods need a restart), then Ross can run a new tidy-up.
 
+## 2026-12-15 11:19 ACDT — S-457: ADR-0028 draft, risk tiers for exec (Claude Code)
+- Objective: remediation plan item 2.4. Design before code: `exec` gets low/medium/high tiers and an optional command allowlist, matched on parsed argv and run without a shell.
+- Files changed: `docs/adr/0028-exec-risk-tiers.md` (new, Proposed), `docs/adr/README.md`.
+- Commands: `scripts/check_internal_names.sh`.
+- Result: draft PR for review; three open questions listed in the ADR.
+- Next: Sherlock's review and Ross's decisions on the questions, then PR 1 (CP storage/API).
+
+## 2026-12-15 13:58 ACDT — S-457: Ross accepts ADR-0028 and adds approval in the chat (Claude Code)
+- Objective: record Ross's acceptance of ADR-0028 and his requirement that an exec approval can be answered in the chat as well as the Inbox, with the other place then showing the outcome instead of the options.
+- Files changed: `docs/adr/0028-exec-risk-tiers.md` (status Accepted; new D5; `process` moves to D6; PR split names the chat card), `docs/adr/README.md` (status).
+- Commands: `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
+- Result: ADR accepted. The reviewer has not yet commented on D5.
+- Next: the reviewer reviews D5; then PR 1 (control-plane storage/API, `minTier`).
+
 ## 2026-12-15 19:46 ACDT — S-457: ADR-0028 PR 1, exec tier storage, API and platform floor (Claude Code)
 - Objective: first ADR-0028 PR. The control plane stores and validates each agent's exec tier and command allowlist, and sends the effective tier to the runtime. Ross accepted ADR-0028 on 2026-12-15.
 - Files changed: `control-plane/internal/storage/migrations/0089_agent_exec_settings.sql`; `internal/domain/exec_tiers.go` (tiers, validation, interpreter warnings, effective tier, etag); `internal/domain/builtin_tools.go` (exec policy `minTier`); `internal/storage/exec_settings.go` (Postgres via auditedTx, memory store); `internal/httpapi/exec_settings_handlers.go` (GET/PUT `/agents/:id/exec-settings`); `builtin_tools_handlers.go` (exec policy on `/agents/me/tools` carries `tier` and `allowedCommands`); tests in domain, storage and httpapi; `docs/api-design.md`, `docs/implementation-status.md`. ADR-0028 D1 amended in #569 (settings table instead of a grant column).
