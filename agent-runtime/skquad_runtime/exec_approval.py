@@ -163,7 +163,15 @@ class ExecApprover:
         while True:
             res = self._consume(conf_id, argv)
             if res.get("allowed") is True:
-                return Approval(mode=str(res.get("mode") or "once"), confirmation_id=conf_id)
+                mode = str(res.get("mode") or "once")
+                if mode not in ("once", "standing"):
+                    # A release this runtime does not understand: fail closed.
+                    return Approval(
+                        mode="error",
+                        confirmation_id=conf_id,
+                        error=f"exec: refused: the control plane released the command in an unknown mode ({mode!r}); nothing ran",
+                    )
+                return Approval(mode=mode, confirmation_id=conf_id)
             reason = str(res.get("reason", ""))
             if reason in _REASK_REASONS:
                 return None
