@@ -3862,3 +3862,21 @@ D
 - **Tests:** `tests/test_memory_plan_s461.py` (19 tests; `memory_plan.py` at 100% coverage), covering the parse, the offer, read/submit, the error paths, the client call, and the task path with and without the block. The full suite passes apart from 2 ShutdownDrain tests, which need fastapi (not installed locally; CI installs it).
 - **Docs:** implementation-status runtime row. The protocol is in PR 1's ADR-0023 addendum and `memory-semantic-search.md`.
 - **Next:** PR, CI, Sherlock review. Deploy the runtime image after PR 1. Before PR 1 deploys, no task context carries the block, so the tool never appears. Then PR 3 (Memory tab UI).
+
+## 2026-12-15 13:12 ACDT — S-461 Memory tidy-up, PR 3 of 3: the Memory tab
+
+- **Ask:** the owner starts a tidy-up from the Memory tab, reviews the agent's plan, and applies only what they tick.
+- **Change:** a new `web/src/components/MemoryTidyUp.tsx` card sits under the memory summary. It has four states:
+  - **Idle:** "Tidy up", with a confirm because it runs a task with the agent's model.
+  - **Planning:** polls every 5 s, links the task, and offers Stop.
+  - **Ready:** a one-line proposal with the token estimate, plus Review and Discard.
+  - **Failed or expired:** the reason stays for a day, with Try again and Dismiss.
+- **Review dialog:** one checkbox per change. Merges show the new text and fold the memories they replace. A change whose memories changed since the plan was made is shown but cannot be ticked. There are Tick all and Untick all. Apply sends the unticked changes as `skip`, and the panel note reports what was removed, added and skipped.
+- **Helpers:** pure functions in `web/src/lib/memoryTidyUp.ts`. The card is hidden unless the memory list says `compaction_supported` and there are 2 or more memories.
+- **Merged entries:** provenance `compact` shows as "From a tidy-up", with a Tidied filter that appears only when such entries exist.
+- **Checks:**
+  - Tests: `MemoryTidyUp.jsdom.test.tsx` (14) and `memoryTidyUp.test.ts` (11), plus updated panel and lib tests.
+  - vitest: 159 files and 2268 tests, with 90.73% branches overall; `MemoryTidyUp.tsx` is at 100% lines and 97.7% branches.
+  - tsc and the names gate pass.
+- **Docs:** `web-app-ux.md` Memory bullet.
+- **Next:** this is stacked on #572 (S-447). Rebase onto main after it merges. Web deploy only. It needs #575 for the routes (until then the card stays hidden) and #576 for the agent's tool.

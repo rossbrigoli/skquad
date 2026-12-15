@@ -22,7 +22,8 @@ vi.mock("../lib/auth", () => ({
 
 vi.mock("../lib/useApi", () => ({
   useApi: (path: string) => {
-    state.paths.push(path);
+    // Only the memory list: the tidy-up card's own calls are not counted.
+    if (path.includes("/memory?")) state.paths.push(path);
     return {
     data: state.list,
     loading: state.loading,
@@ -100,6 +101,22 @@ describe("stored memory list", () => {
     render(<AgentMemoryPanel agentId="ag-1" canAdd={false} />);
     expect(screen.getAllByTestId("memory-entry")).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "Add memories" })).not.toBeInTheDocument();
+  });
+
+  it("S-461: offers a tidy-up when the server supports it, and a Tidied filter for merged memories", async () => {
+    state.list = { memories: [entry(), entry({ id: "mem-2", provenance: "compact", content: "Merged" })], compaction_supported: true };
+    render(<AgentMemoryPanel agentId="ag-1" />);
+    expect(screen.getByRole("region", { name: "Tidy up memory" })).toBeInTheDocument();
+    expect(screen.getByText("From a tidy-up")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Tidied 1" }));
+    expect(screen.getAllByTestId("memory-entry")).toHaveLength(1);
+  });
+
+  it("S-461: no tidy-up without server support, and no Tidied filter without merged memories", () => {
+    state.list = listResponse([entry(), entry({ id: "mem-2" })]);
+    render(<AgentMemoryPanel agentId="ag-1" />);
+    expect(screen.queryByRole("region", { name: "Tidy up memory" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Tidied/ })).not.toBeInTheDocument();
   });
 
   it("shows the error state when the list call failed", () => {

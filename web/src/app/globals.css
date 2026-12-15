@@ -8936,6 +8936,7 @@ a.agent-pill:hover {
 .memory-card.memory-task { border-left-color: var(--accent); }
 .memory-card.memory-chat { border-left-color: var(--status-running); }
 .memory-card.memory-import { border-left-color: var(--status-done); }
+.memory-card.memory-tidied { border-left-color: var(--status-todo); }
 .memory-card-head {
   display: flex;
   align-items: center;
@@ -9012,6 +9013,65 @@ a.agent-pill:hover {
 .memory-empty .empty-state { padding: 0; }
 .memory-more-row { display: flex; justify-content: center; }
 .memory-import-file { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; margin-bottom: var(--space-3); }
+/* S-461: "Tidy up memory" card and the plan review. */
+.memory-tidy {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+.memory-tidy-planning { border-color: var(--status-running); }
+.memory-tidy-ready { border-color: var(--accent); background: var(--accent-soft); }
+.memory-tidy-failed { border-color: var(--status-warning); }
+.memory-tidy-text { flex: 1 1 22rem; margin: 0; font-size: var(--text-sm); color: var(--ink-muted); }
+.memory-tidy-text strong { color: var(--ink); }
+.memory-tidy-actions { display: inline-flex; align-items: center; gap: var(--space-2); margin-left: auto; }
+.memory-tidy-error { flex-basis: 100%; margin: 0; }
+.tidy-review-head { margin: 0 0 var(--space-1); font-weight: 600; color: var(--ink); }
+.tidy-review-bulk { display: flex; gap: var(--space-2); margin: var(--space-2) 0; }
+.tidy-review-discard { margin-right: auto; }
+.tidy-op-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.tidy-op {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--status-error);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+.tidy-op-merge { border-left-color: var(--accent); }
+.tidy-op-check { display: inline-flex; align-items: center; gap: var(--space-2); font-weight: 600; color: var(--ink); }
+.tidy-op-reason { margin: 0; font-size: var(--text-sm); color: var(--ink-muted); }
+.tidy-op-new,
+.tidy-op-old {
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border-left: 3px solid var(--line-strong);
+  background: var(--surface-sunken);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tidy-op-new { border-left-color: var(--accent); color: var(--ink); }
+.tidy-op-old { color: var(--ink-muted); }
+.tidy-op-gone { font-style: italic; }
+.tidy-op-sources { font-size: var(--text-sm); }
+.tidy-op-sources summary { cursor: pointer; color: var(--ink-muted); }
+.tidy-op-sources .tidy-op-old { margin-top: var(--space-1); }
+.tidy-op-stale { margin: 0; }
 .memory-import-file .field-hint { margin: 0; }
 @media (max-width: 900px) {
   .memory-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
