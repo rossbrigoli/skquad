@@ -59,6 +59,7 @@ type Store interface {
 	AIModelStore
 	PermissionStore
 	BuiltinGrantStore
+	ExecSettingsStore
 	GrantStore
 	GrantRequestStore
 	ConfirmationStore

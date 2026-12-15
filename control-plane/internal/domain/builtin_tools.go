@@ -248,6 +248,9 @@ func ValidateBuiltinPolicy(name string, policy json.RawMessage) []string {
 			"timeoutSeconds": requirePositiveInt,
 			"maxOutputBytes": requirePositiveInt,
 			"deniedPatterns": requireRegexList,
+			// S-457 (ADR-0028): the platform floor for every agent's
+			// exec tier. Unset means no floor.
+			"minTier": requireExecTier,
 		}
 	case BuiltinToolWebFetch:
 		allowed = map[string]func(string, json.RawMessage) []string{
@@ -404,6 +407,17 @@ func requireRegexList(key string, val json.RawMessage) []string {
 		}
 	}
 	return errs
+}
+
+func requireExecTier(key string, val json.RawMessage) []string {
+	var s string
+	if err := json.Unmarshal(val, &s); err != nil {
+		return []string{fmt.Sprintf("%s must be a string", key)}
+	}
+	if !IsExecTier(s) {
+		return []string{fmt.Sprintf("%s must be one of: low, medium, high", key)}
+	}
+	return nil
 }
 
 func requireSearchProvider(key string, val json.RawMessage) []string {

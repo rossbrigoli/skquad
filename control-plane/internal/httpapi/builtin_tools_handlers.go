@@ -208,7 +208,14 @@ func (s *Server) getMyBuiltinTools(w http.ResponseWriter, r *http.Request) {
 		if domain.IsGrantableBuiltinTool(t.Name) {
 			enabled = enabled && granted[t.Name]
 		}
-		views = append(views, builtinToolAgentView{Name: t.Name, Enabled: enabled, Policy: normalizePolicy(t.Policy)})
+		policy := normalizePolicy(t.Policy)
+		if t.Name == domain.BuiltinToolExec {
+			if policy, err = s.myExecRuntimePolicy(r, principal.Agent.ID, t.Policy); err != nil {
+				writeStorageError(w, err)
+				return
+			}
+		}
+		views = append(views, builtinToolAgentView{Name: t.Name, Enabled: enabled, Policy: policy})
 	}
 	body, err := json.Marshal(map[string]any{"agent_id": principal.Agent.ID, "tools": views})
 	if err != nil {
@@ -226,6 +233,16 @@ func (s *Server) getMyBuiltinTools(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
+}
+
+// myExecRuntimePolicy is the exec policy the runtime receives: the
+// platform policy plus the agent's effective tier and allowlist (S-457).
+func (s *Server) myExecRuntimePolicy(r *http.Request, agentID string, policy json.RawMessage) (json.RawMessage, error) {
+	settings, err := s.store.GetAgentExecSettings(r.Context(), agentID)
+	if err != nil {
+		return nil, err
+	}
+	return execRuntimePolicy(policy, settings)
 }
 
 // --- Search proxy ----------------------------------------------------------
