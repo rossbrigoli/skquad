@@ -137,6 +137,7 @@ type Store interface {
 	storage.PromptTemplateStore
 	storage.BuiltinToolStore
 	storage.ScheduledJobStore
+	storage.MemoryCompactionStore
 	storage.WaitStore
 	storage.PlatformSettingsStore
 	storage.BudgetStore
@@ -818,6 +819,10 @@ func (s *Server) publicRouter() http.Handler {
 			r.Get("/tools", s.getMyBuiltinTools)
 			// S-212: semantic recall over the agent's own long-term memory.
 			r.With(s.requireBuiltinTool(domain.BuiltinToolMemorySearch)).Get("/memory/search", s.searchMyAgentMemory)
+			// S-461: memory_plan task protocol (not a grantable built-in;
+			// authorized by plan -> task -> agent, see memory_compaction.go).
+			r.Get("/memory/compactions/{planID}/entries", s.listMyCompactionEntries)
+			r.Post("/memory/compactions/{planID}/batches", s.submitMyCompactionBatch)
 			// S-281: cron builtin — scheduled jobs scoped to the calling
 			// agent (create/list/get/delete/pause/resume). The scheduler
 			// goroutine (RunScheduledJobScheduler) fires due jobs from
@@ -926,6 +931,12 @@ func (s *Server) publicRouter() http.Handler {
 			r.Get("/agents/{agentID}/memory", s.listAgentMemory)
 			// S-447: delete one memory (owner or admin; audited with its content).
 			r.Delete("/agents/{agentID}/memory/{memoryID}", s.deleteAgentMemory)
+			// S-461: memory maintenance (owner or admin; see memory_compaction.go).
+			r.Post("/agents/{agentID}/memory/compactions", s.startMemoryCompaction)
+			r.Get("/agents/{agentID}/memory/compactions", s.listMemoryCompactions)
+			r.Get("/agents/{agentID}/memory/compactions/{planID}", s.getMemoryCompaction)
+			r.Post("/agents/{agentID}/memory/compactions/{planID}/apply", s.applyMemoryCompaction)
+			r.Post("/agents/{agentID}/memory/compactions/{planID}/discard", s.discardMemoryCompaction)
 			r.Post("/agents/{agentID}/wake", s.wakeAgent)
 			// Composer autocomplete: discoverable slash commands (see
 			// slash_commands.go — the registry is the source of truth).
@@ -5343,6 +5354,9 @@ type agentTaskContext struct {
 	Resources []agentRuntimeResource `json:"resources"`
 	Memory    []*domain.AgentMemory  `json:"memory"`
 	Limits    map[string]int         `json:"limits"`
+	// MemoryCompaction (S-461) is set only on a memory tidy-up task: the
+	// runtime offers memory_plan for exactly that plan.
+	MemoryCompaction *taskMemoryCompaction `json:"memory_compaction,omitempty"`
 }
 
 func (s *Server) getCurrentAgentTaskContext(w http.ResponseWriter, r *http.Request) {
@@ -5368,9 +5382,10 @@ func (s *Server) getCurrentAgentTaskContext(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, agentTaskContext{
-		Task:      task,
-		Resources: resources,
-		Memory:    memories,
+		Task:             task,
+		Resources:        resources,
+		Memory:           memories,
+		MemoryCompaction: s.taskCompactionContext(r, task),
 		Limits: map[string]int{
 			"memory_limit":              memoryLimit,
 			"memory_content_chars":      maxAgentMemoryContentChars,

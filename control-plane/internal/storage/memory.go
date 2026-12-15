@@ -57,6 +57,10 @@ type MemoryStore struct {
 	taskDeps    map[string]map[string]bool
 	taskExecs   map[string]*domain.TaskExecution
 	agentMemory map[string]*domain.AgentMemory
+	// S-461: memory compaction plans and their batches ("plan:seq" ->
+	// payload sha). Allocated on first use.
+	compactionPlans   map[string]*domain.MemoryCompactionPlan
+	compactionBatches map[string]string
 	// lastSeen (S-431) is users.last_seen_at.
 	lastSeen map[string]time.Time
 	messages map[string]*domain.Message

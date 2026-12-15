@@ -24,6 +24,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
 )
 
 const (
@@ -54,6 +56,18 @@ func (s *Server) deleteAgentMemory(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
+	ctx := s.pendingUserAuditCtx(r, auditMemoryDelete, "agent", agent.ID, agent.SquadID, memoryDeleteAuditMetadata(memory, nil))
+	if err := s.store.DeleteAgentMemory(ctx, agent.ID, memory.ID); err != nil {
+		writeStorageError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// memoryDeleteAuditMetadata is the memory.delete audit metadata for one
+// removed memory (S-447), plus any extra fields (S-461: plan_id, op_id,
+// merged_into). The text is capped; see memoryDeleteAuditContentCap.
+func memoryDeleteAuditMetadata(memory *domain.AgentMemory, extra map[string]any) json.RawMessage {
 	content, truncated := capAuditContent(memory.Content, memoryDeleteAuditContentCap)
 	fields := map[string]any{
 		"memory_id":      memory.ID,
@@ -67,15 +81,13 @@ func (s *Server) deleteAgentMemory(w http.ResponseWriter, r *http.Request) {
 		fields["content_truncated"] = true
 		fields["content_bytes"] = len(memory.Content)
 	}
-	metadata, err := json.Marshal(fields)
+	for k, v := range extra {
+		fields[k] = v
+	}
+	raw, err := json.Marshal(fields)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "could not build the audit entry")
-		return
+		// Only plain strings, numbers and booleans go in: unreachable.
+		return json.RawMessage(`{}`)
 	}
-	ctx := s.pendingUserAuditCtx(r, auditMemoryDelete, "agent", agent.ID, agent.SquadID, metadata)
-	if err := s.store.DeleteAgentMemory(ctx, agent.ID, memory.ID); err != nil {
-		writeStorageError(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	return raw
 }

@@ -3887,3 +3887,20 @@ D
 - Commands: tsc; vitest (full suite; the existing MemoryTidyUp jsdom tests check "Apply 0 changes", "Apply 1 change" and "Apply 2 changes"); type-aware sonarjs clean.
 - Result: no behaviour change.
 - Next: Sherlock review.
+
+## 2026-12-15 12:57 ACDT — S-461 Memory tidy-up, PR 1 of 3: control plane
+
+- **Objective:** Ross, 2026-12-15: memory maintenance that removes noise and reduces volume (tokens). Design agreed with Sherlock (agent task plus a task-protocol `memory_plan` tool plus a plan table; apply revalidates; batched plans; merged entries keep their source ids), with his five changes: one open plan per agent in the schema, embed before the apply transaction, guarded status changes, a real batch constraint, and plans that close when their task dies. PR 1 is the control plane. PR 2 is the runtime tool; PR 3 is the Memory tab.
+- **Files changed:**
+  - Migration `0088_memory_compaction_plans.sql`: `memory_compaction_plans` (partial unique index: one planning/ready plan per agent) and `memory_compaction_batches` (primary key plan+seq).
+  - `domain/memory_compaction.go`: states, op kinds, limits (500 ops a plan, 100 a batch, 20 sources a merge, 7-day TTL), `ValidateCompactionOps`, `EstimateTokens` (chars/4).
+  - `storage/memory_compaction.go` (contract, batch and apply types, shared checks), `storage/postgres_memory_compaction.go`, `storage/memory_memory_compaction.go`.
+  - `httpapi/memory_compaction.go`: owner routes (start, list, get with sources, apply, discard) and the agent's task-protocol routes (entries, batches). The task context gets `memory_compaction`; the memory list gets `compaction_supported`. `httpapi/memory_delete.go` factors out `memoryDeleteAuditMetadata`, so tidy-up deletes audit the same S-447 fields plus plan, op and `merged_into`.
+  - Docs: ADR-0023 addendum ("task-protocol tools"), `docs/memory-semantic-search.md`, `docs/implementation-status.md` (also fixes "migrations through 0086" to 0088).
+- **Tests:**
+  - `httpapi/memory_compaction_s461_test.go`: end to end (start → task and busy agent → one open plan → context block → paged entries → batches with replay, seq conflict and overlap → final with tokens → review with sources → apply with audits and merged entry → no second apply); revalidation plus unticked ops; protocol scoping (task not running, another agent, a plain task's context, a stranger, an admin, discard); lazy closing (task in review, blocked, expiry, task grace); fewer than two memories; batch validation; the support flag.
+  - `storage/postgres_memory_compaction_s461_test.go`: the same rules on Postgres.
+  - `domain/memory_compaction_test.go`.
+- **Commands:** `go vet ./...`; `go test ./... -count=1` with a local pgvector container; names gate.
+- **Result:** the control plane can run a tidy-up end to end. Nothing calls it until PR 2 (runtime) and PR 3 (web).
+- **Next:** stacked on #572 (S-447): rebase when it merges, then PR, CI, Sherlock review. Then PR 2 (runtime `memory_plan`) and PR 3 (Memory tab).

@@ -404,3 +404,23 @@ Still open after phase 2:
   an off/on toggle would silently widen the grant to the resource
   ceiling, which the web UI elsewhere refuses to do
   (`GrantAlreadyHeldError`).
+
+## Addendum (S-461, 2026-12-15): task-protocol tools
+
+Some agent tools are not built-ins in the sense of this ADR: they exist
+only inside a workflow the control plane starts, and they are authorized
+by that workflow's state, not by a platform flag and a per-agent grant.
+Call them **task-protocol tools**. The first is `memory_plan` (S-461,
+memory tidy-up): the owner starts a tidy-up, the control plane opens a
+plan and gives the agent a task, and the agent's runtime offers
+`memory_plan` only on that task (the task context carries
+`memory_compaction.plan_id`). Every call is checked plan → task → agent:
+the plan must be this agent's and still planning, and its task must be
+this agent's and in progress. `POST /agents/me/tasks/{id}/tool-events`
+(ADR-0024) is the same kind of task-scoped agent route.
+
+A task-protocol tool deliberately has no `builtin_tools_config` row, no
+group in `BuiltinToolGroups` and no grant. Do not "fix" the missing
+grant: a grant models a standing capability, and "this agent has a
+tidy-up task running" is state, not identity. Task-scoped authorization
+is narrower than any grant could be.

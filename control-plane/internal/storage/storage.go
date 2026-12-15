@@ -70,6 +70,7 @@ type Store interface {
 	PromptTemplateStore
 	BuiltinToolStore
 	ScheduledJobStore
+	MemoryCompactionStore
 	WaitStore
 	UploadStore
 	BudgetStore
