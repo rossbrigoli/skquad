@@ -26,7 +26,7 @@ from typing import Mapping
 from urllib import error, request
 from urllib.parse import quote, urlencode
 
-from . import exec_tiers
+from . import exec_approval, exec_tiers
 from .runtime import A2A_CORRELATION, ToolCall, ToolResult
 from .tool_events import exec_audit, process_audit
 
@@ -218,6 +218,15 @@ class ExecTool:
                     ok=False,
                 )
 
+        # ADR-0028 D3: at tier high, a command off the list runs once the
+        # owner approves it. The denylist above has already passed (an
+        # approval never lifts it) and the wait does not count against
+        # the exec timeout.
+        if decision.needs_approval:
+            refused = self._approve(decision, audit)
+            if refused is not None:
+                return refused
+
         timeout = int(self.policy.get("timeoutSeconds", 60))
         max_bytes = int(self.policy.get("maxOutputBytes", 65536))
         # The working directory may not exist yet: chat runs (and agents
@@ -265,6 +274,31 @@ class ExecTool:
             content=f"exit code: {proc.returncode}\n{combined}",
             ok=proc.returncode == 0,
         )
+
+    def _approve(self, decision: exec_tiers.ExecDecision, audit: dict[str, object]) -> ToolResult | None:
+        """Ask for and wait on the owner's approval; a ToolResult when the
+        command must not run."""
+        argv = decision.argv or []
+        program = decision.executable or ""
+        approval = exec_approval.ExecApprover(
+            self.context.control_plane_url, self.context.agent_id, self.context.agent_credential, self.policy
+        ).obtain(argv, program)
+        audit["approval"] = approval.mode
+        if not approval.allowed:
+            audit["denied"] = True
+            return ToolResult(content=approval.error, ok=False)
+        # The owner approved this path: resolve it again now and run it
+        # only if it is still the same program.
+        if exec_tiers.resolve_program(argv[0], self.context.workspace_dir) != program:
+            audit["denied"] = True
+            return ToolResult(
+                content=(
+                    f"exec: refused: {argv[0]!r} no longer resolves to {program}, the program the "
+                    "owner approved; nothing ran"
+                ),
+                ok=False,
+            )
+        return None
 
     def _invoke_background(
         self,

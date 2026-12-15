@@ -3998,3 +3998,11 @@ D
 - Commands: `go test -race ./...` (control plane, with the local Postgres test DB), gosec high (0 issues), gocognit, `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
 - Result: all tests pass. Users have no disabled state, so flag D is "the squad owner cannot be loaded → 409 no_decider" (a guard: `squads.owner_id` is a NOT NULL FK). Platform admins cannot decide or revoke exec approvals.
 - Next: PR 3b (runtime ask and wait: denylist first, no shell, trusted PATH re-resolved at run time, one ask per args hash, wait outside the exec timeout); PR 4a/4b web.
+
+## 2026-12-15 23:05 ACDT — S-457: ADR-0028 PR 3b, runtime asks the owner at tier high (Claude Code)
+
+- Objective: the runtime half of the `high` approval round trip, to the approved design (flags B and C, notes 3 and 5). Stacked on #589.
+- Files changed: `agent-runtime/skquad_runtime/exec_approval.py` (ask, poll consume every 3 s up to `approvalWaitSeconds`, per-argv serialisation, re-ask after a used approval, refusal texts); `exec_tiers.py` (`needs_approval` for unlisted commands at high, program must resolve); `builtin_tools.py` (approval after the denylist, program re-resolved before running, `approval` audit field); `tool_events.py` and the CP normaliser (`approval` field); tests `test_exec_approval.py` (fake control plane), `test_exec_tiers.py`, `test_tool_events.py`, normaliser test; docs agent-runtime.md, ADR-0028 notes, implementation-status.
+- Commands: runtime `unittest discover` with coverage (970 OK; exec_approval.py 94%), mutations (no re-resolve, no re-ask: both caught), `go test` normaliser, names and docs checks.
+- Result: at `high` an unlisted command runs once the squad owner approves it; with no answer in time nothing runs and the error names the confirmation.
+- Next: Sherlock review; PR 4 (web form, approval card), PR 5 drill.

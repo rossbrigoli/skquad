@@ -245,3 +245,16 @@ reviewer's design review of 2026-12-15:
 - The gateway's internal check and consume refuse `system-exec` rows, and
   grant requests and direct grants on it are refused
   (`system_exec_not_grantable`; `exec` is not a grantable type).
+
+**PR 3b (runtime, S-457).** `skquad_runtime/exec_approval.py`. At `high`
+an unlisted command must still be plain words with a resolvable program;
+the denylist runs first, so the owner is never asked about a command the
+policy refuses. The runtime asks, then polls consume every 3 s for up to
+`approvalWaitSeconds` (exec policy, default 300). No answer in time:
+nothing runs, and the tool error names the confirmation so the agent can
+run the same command later. Asks for one argv are serialised in the
+runtime; a single-use approval another call consumed sends the call back
+to ask again (bounded). The program is resolved again right before the
+approved argv runs and must be the path the owner saw; for a path the
+agent can write, the owner approves the path, not its contents. The wait
+is outside `timeoutSeconds`. Call events carry `approval`.
