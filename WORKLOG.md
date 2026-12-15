@@ -4173,6 +4173,13 @@ D
 - Result: ready for review once #604 is in. With the switch off nothing changes.
 - Next: PR 2b, the runtime publisher (needs the parity and usage checks before it can be switched on).
 
+## 2026-12-16 01:27 ACDT — S-457: ADR-0028 PR 5, the exec tiers drill (Claude Code)
+
+- Objective: a local security drill for exec risk tiers and the owner's approval, like the ADR-0024 drill.
+- Files changed: `scripts/security-drills/exec_tiers_drill.sh` (five scenarios: medium refusals, approve once / ask again / deny, standing family, forged agent calls, no answer); ADR-0028 "Drill (PR 5)"; lib.sh comment.
+- Commands: `SRC=<main + #602> exec_tiers_drill.sh` with a reused runtime venv.
+- Result: 42 PASS, 0 FAIL in about 40 s. The first run showed the runtime stops a run after 3 failed tool rounds (`SKQUAD_MAX_CONSECUTIVE_TOOL_ERRORS`; the drill sets 50) and that scenarios must wait for a run to end before the next task is claimed. Preparing it found the approvalWaitSeconds and minTier gaps fixed in #602.
+- Next: the k3s test cluster part after the deploy (trusted PATH is root-owned in the agent image; a live medium agent refuses a pipe).
 ## 2026-12-16 01:15 ACDT — S-457: admins can set the exec approval wait and minimum tier (Claude Code)
 
 - Objective: found while preparing the ADR-0028 drill. The exec policy validator refused `approvalWaitSeconds`, which the runtime reads, so the documented wait could not be set. The exec card sent only three keys, and a policy PATCH replaces the whole policy, so saving it dropped a `minTier` set through the API.

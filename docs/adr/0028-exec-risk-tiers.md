@@ -189,6 +189,41 @@ of its own. `exec` with `background: true` goes through the same checks.
 - `medium` breaks agents whose work needs pipes or redirection. That is the
   point; owners choose it per agent.
 
+## Drill (PR 5)
+
+`scripts/security-drills/exec_tiers_drill.sh` runs on one machine like the
+ADR-0024 drill: a throwaway Postgres container, the control plane and the
+agent runtime built from the tree, and a scripted model stub. Run it with
+`SRC=<tree>`; it needs PR 1 to 3, and scenario 5 needs a control plane
+that accepts `approvalWaitSeconds`. Exit 0 means every check passed.
+
+1. `medium`: a listed command runs; an unlisted one, a `;` chain, `$(…)`,
+   a `PATH=` prefix, a workspace script named like the listed program and
+   a symlink of that name to another program are all refused, none of
+   them ran, and every call event carries `tier: medium`.
+2. `high`, approve once: the owner sees the exact argv waiting and
+   nothing runs before the answer. Approve once runs it once. The same
+   command asks again; denied with a reason, it does not run, and the
+   model sees the reason. Call events carry `approval: once` and `denied`.
+3. `high`, standing family: approving `ls -a <path>` for the family
+   stores an `exec*ls -a *` grant. Another `ls -a` path runs without
+   asking (`approval: standing`); `ls -l` still asks.
+4. Forged calls with the agent credential: consuming an approval with
+   another argv (`args_hash_mismatch`), another agent consuming it (404),
+   reusing a consumed approval (`denied_replayed`), consuming after the
+   tier dropped to `medium` (`exec_tier_changed`), asking at `medium`
+   (409), an argv with a bidi control (400), the 11th waiting command
+   (429; asking again for one already waiting reuses it) and a grant
+   request for `system-exec` (409) are all refused, and nothing ran.
+5. Nobody answers: with `approvalWaitSeconds: 4` the call ends refused
+   with "waiting for the owner's approval … nothing ran" within seconds.
+
+First run, 2026-12-16: 42 checks passed. Preparing it found that the
+control plane refused `approvalWaitSeconds` and that saving the exec page
+dropped `minTier` (fixed in #602). Still to do on the k3s test cluster
+after the deploy: the agent image's trusted `PATH` directories are
+root-owned, and a live `medium` agent refuses a pipe from the chat.
+
 ## Review (reviewer, 2026-12-15)
 
 Design approved in principle. Answers to the open questions:
