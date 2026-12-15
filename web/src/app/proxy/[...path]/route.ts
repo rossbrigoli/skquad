@@ -100,10 +100,13 @@ function upstreamHeaders(
   // S-390 (ADR-0023 D4): explicit request-header allowlist, as for the
   // response side (bufferedResponse). If-Match carries the version a
   // compare-and-set write was built from (PUT /agents/{id}/builtin-grants
-  // answers 428 without it).
-  const ifMatch = request.headers.get("If-Match");
-  if (ifMatch !== null && ifMatch.trim() !== "") {
-    headers["If-Match"] = ifMatch;
+  // answers 428 without it). If-None-Match (ADR-0028 D5) is the version a
+  // polled GET already has (GET /agents/{id}/confirmations answers 304).
+  for (const name of ["If-Match", "If-None-Match"]) {
+    const value = request.headers.get(name);
+    if (value !== null && value.trim() !== "") {
+      headers[name] = value;
+    }
   }
   return headers;
 }

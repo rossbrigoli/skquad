@@ -4173,6 +4173,14 @@ D
 - Result: ready for review once #604 is in. With the switch off nothing changes.
 - Next: PR 2b, the runtime publisher (needs the parity and usage checks before it can be switched on).
 
+
+## 2026-12-16 02:48 ACDT — S-457: ADR-0028 PR 4b-2, approval cards in the chat and the Inbox (Claude Code)
+
+- Objective: the web half of D5 (#599), on top of #597.
+- Files changed: `ChatApprovalCard`, the shared `ConfirmationActions` (exec exact/family scope), `ConfirmationDecisionCard` (any state through `inbox_message_id`, outcome with who and when, 409 shows the winner), `useAgentConfirmations` (ETag polling with the body-etag fallback, 3 s / 10 s, 404 hides), `placeByTime`, `apiGetIfChanged`, the proxy's `If-None-Match`, agent page wiring, styles and tests; docs web-app-ux, ADR-0028 note, implementation-status.
+- Commands: `npx vitest run` (163 files, 2356 tests), `tsc --noEmit`; main merged twice (S-474 chat helpers, the S-477 proxy test).
+- Result: approved in review; the two review notes are in.
+- Next: deploy with #597, #602 and #592, check it live, then the drill's cluster part.
 ## 2026-12-16 03:43 ACDT — S-477: D6 path checks on the k3s test cluster; the page's stream back-off escalates
 - Objective: run the ADR-0031 D6 checks through Cloudflare once #605 was deployed (0.2.649) and the cluster operator turned chatStreaming on; fix what they found.
 - Results (Playwright through Cloudflare Access → Tunnel → Traefik → Next.js /proxy → api-server):
