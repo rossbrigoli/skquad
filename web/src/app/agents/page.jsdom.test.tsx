@@ -9,6 +9,35 @@ const env = vi.hoisted(() => ({
   dashboard: null as unknown,
   usage: null as unknown,
   error: "",
+  paths: [] as string[],
+  apiPost: null as unknown as import("vitest").Mock<(...args: unknown[]) => Promise<unknown>>,
+  refresh: null as unknown as import("vitest").Mock<() => void>,
+}));
+
+vi.mock("../../lib/auth", () => ({ useAuth: () => ({ token: "tok", mode: "token" }) }));
+
+vi.mock("../../lib/api", () => ({
+  apiPost: (...args: unknown[]) => env.apiPost(...args),
+}));
+
+// S-476: the create dialog is stubbed; AgentForm has its own tests.
+vi.mock("../../components/AgentForm", () => ({
+  AgentFormModal: (p: {
+    title: string;
+    modelsLoading?: boolean;
+    onSubmit: (v: unknown) => Promise<void>;
+    onClose: () => void;
+  }) => (
+    <div role="dialog" aria-label={p.title}>
+      {p.modelsLoading ? "loading models" : "models ready"}
+      <button type="button" onClick={() => void p.onSubmit({ name: "new-one" })}>
+        Create
+      </button>
+      <button type="button" onClick={p.onClose}>
+        Cancel
+      </button>
+    </div>
+  ),
 }));
 
 vi.mock("next/link", () => ({
@@ -29,10 +58,12 @@ vi.mock("../../components/AppShell", () => ({
 
 vi.mock("../../lib/useApi", () => ({
   useApi: (path: string) => {
+    env.paths.push(path);
     let data: unknown = null;
+    if (path === "/models/me") data = [];
     if (path === "/dashboard") data = env.dashboard;
     if (path.startsWith("/dashboard/usage")) data = env.usage;
-    return { data, loading: false, error: path === "/dashboard" ? env.error : "", refresh: vi.fn() };
+    return { data, loading: false, error: path === "/dashboard" ? env.error : "", refresh: env.refresh };
   },
 }));
 
@@ -85,6 +116,9 @@ beforeEach(() => {
   env.dashboard = dashboard;
   env.usage = usage;
   env.error = "";
+  env.paths = [];
+  env.apiPost = vi.fn().mockResolvedValue({});
+  env.refresh = vi.fn();
 });
 
 function groupNames() {
@@ -172,5 +206,29 @@ describe("AgentsPage", () => {
     render(<AgentsPage />);
     expect(screen.getByText("boom")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /^builder/ }).querySelector(".agent-tile-cost")).toBeNull();
+  });
+
+  it("S-476: each squad section has a New agent button that creates the agent in that squad", async () => {
+    render(<AgentsPage />);
+    // Nothing for the dialog is fetched until it opens.
+    expect(env.paths).not.toContain("/models/me");
+    const research = within(screen.getByRole("region", { name: "Research" }));
+    await userEvent.click(research.getByRole("button", { name: "New agent in Research" }));
+    const dialog = screen.getByRole("dialog", { name: "New agent in Research" });
+    expect(dialog).toHaveTextContent("models ready");
+    expect(env.paths).toContain("/models/me");
+    expect(env.paths).toContain("/agent-flavors");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+    expect(env.apiPost).toHaveBeenCalledWith("/squads/s2/agents", "tok", { name: "new-one" });
+    expect(env.refresh).toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("S-476: closing the dialog creates nothing", async () => {
+    render(<AgentsPage />);
+    await userEvent.click(screen.getByRole("button", { name: "New agent in Platform" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(env.apiPost).not.toHaveBeenCalled();
   });
 });

@@ -133,11 +133,7 @@ export function AgentFormModal({
             autoFocus={!nameLocked}
             readOnly={nameLocked}
           />
-          {nameLocked && (
-            <small className="field-hint">
-              Agent names cannot be renamed after creation — the Kubernetes deployment name is derived from it.
-            </small>
-          )}
+          {nameLocked && <small className="field-hint">An agent&apos;s name cannot change after it is created.</small>}
         </label>
         <div className="field-row">
           <label className="field">
@@ -145,12 +141,12 @@ export function AgentFormModal({
             <input value={role} onChange={(e) => setRole(e.target.value)} placeholder="e.g. implementer" />
           </label>
           <label className="field">
-            <span>Idle timeout (sec)</span>
+            <span>Idle timeout (seconds)</span>
             <input
               value={idleTimeout}
               onChange={(e) => setIdleTimeout(e.target.value.replace(/\D/g, ""))}
               inputMode="numeric"
-              placeholder="Platform default (15 min)"
+              placeholder="Platform default"
             />
           </label>
         </div>
@@ -166,31 +162,36 @@ export function AgentFormModal({
             options={(flavors?.length ? flavors : FALLBACK_AGENT_FLAVORS).map((f) => ({ value: f.name, label: flavorLabel(f) }))}
           />
           <span className="field-hint">
-            Container toolchain profile for the agent pod. Changing it later rebuilds the agent
-            with the new image; available flavors are managed by your platform admin.
+            The tools installed where the agent works. Changing it later rebuilds the agent; your
+            platform admin decides which flavors are offered.
           </span>
         </label>
-        {!initial?.name ? (
-          <PromptTemplatePicker
-            target="agent"
-            currentPrompt={systemPrompt}
-            onApply={(content) => setSystemPrompt(content)}
-          />
-        ) : null}
-        <label className="field">
-          <span>Agent prompt (layer 4 — your agent&rsquo;s identity and personality)</span>
+        {/* S-476: the template picker sits on the prompt's label row
+            instead of floating above it. */}
+        <div className="field">
+          <div className="field-label-row">
+            <label htmlFor="agent-form-prompt">Agent prompt</label>
+            {!initial?.name ? (
+              <PromptTemplatePicker
+                target="agent"
+                currentPrompt={systemPrompt}
+                onApply={(content) => setSystemPrompt(content)}
+              />
+            ) : null}
+          </div>
           <textarea
+            id="agent-form-prompt"
             className="prompt-tall"
             value={systemPrompt}
             onChange={(e) => setSystemPrompt(e.target.value)}
-            placeholder="Persona and operating instructions for this agent"
+            placeholder="Who this agent is and how it works"
           />
           <span className="field-hint">
-            Cannot relax the platform, organization, or squad layers above it. Template variables
-            like {"{{agent.name}}"} or {"{{squad.name}}"} are substituted at compose time; reserved
-            &lt;skquad_…&gt; delimiters are rejected.
+            The agent&apos;s identity and way of working. It cannot relax the platform, organization
+            or squad prompts. Variables like {"{{agent.name}}"} and {"{{squad.name}}"} are filled in;
+            &lt;skquad_…&gt; tags are not allowed.
           </span>
-        </label>
+        </div>
         {promptCheck ? (
           <TokenMeter
             tokens={promptCheck.tokens}
@@ -221,59 +222,65 @@ export function AgentFormModal({
               ]}
             />
             <span className="field-hint">
-              Required. The agent&apos;s runtime identity (credentials + gateway key) is
-              provisioned automatically at creation with this model. You can rebind the model
-              or add a fallback later on the agent&apos;s Configuration tab.
+              Required. The agent&apos;s access to the model is set up when it is created. You can
+              change the model or add a fallback later on the agent&apos;s Configuration tab.
             </span>
             {(models ?? []).length === 0 && !modelsLoading ? (
-              <p className="field-hint" style={{ color: "var(--danger, #c0392b)" }}>
-                You have no granted AI models — ask a platform admin to grant you one in
-                Settings → Users before creating an agent.
-              </p>
+              <span className="field-error" role="alert">
+                You have no granted AI models. Ask a platform admin to grant you one in Settings →
+                Users before creating an agent.
+              </span>
             ) : null}
           </label>
         ) : null}
-        <div className="field">
-          <label className="field-checkbox">
+        {/* S-476: durable storage is a switch row like the agent page's
+            Configuration tab; the size presets appear when it is on. */}
+        <div className="field agent-form-storage">
+          <div className="switch-row">
+            <div className="settings-row-text">
+              <label htmlFor="agent-form-storage" className="settings-row-title">
+                Durable workspace storage
+              </label>
+              <span className="settings-row-hint">
+                Keep the agent&apos;s workspace across restarts. The platform caps the size.
+              </span>
+            </div>
             <input
+              id="agent-form-storage"
               type="checkbox"
+              role="switch"
+              className="switch-input"
               checked={storageEnabled}
               onChange={(e) => setStorageEnabled(e.target.checked)}
             />
-            <span>Durable workspace storage</span>
-          </label>
+          </div>
           {storageEnabled ? (
-            <>
-              <div style={{ display: "flex", gap: "0.4rem", marginTop: "0.5rem", flexWrap: "wrap" }}>
+            <div className="storage-size-row">
+              <fieldset className="segmented" aria-label="Storage size presets">
                 {STORAGE_PRESETS.map((preset) => (
                   <button
                     key={preset}
                     type="button"
-                    className={`btn btn-sm${storageSize === preset ? " btn-primary" : ""}`}
+                    className={storageSize === preset ? "segmented-btn active" : "segmented-btn"}
+                    aria-pressed={storageSize === preset}
                     onClick={() => setStorageSize(preset)}
                   >
                     {preset}
                   </button>
                 ))}
-              </div>
+              </fieldset>
               <input
+                className="storage-size-input"
                 value={storageSize}
                 onChange={(e) => setStorageSize(e.target.value)}
-                placeholder="custom, e.g. 3Gi"
-                style={{ marginTop: "0.5rem" }}
+                placeholder="e.g. 3Gi"
                 aria-label="Storage size"
               />
               {!isValidStorageSize(storageSize) ? (
-                <p className="field-hint" style={{ color: "var(--danger, #c0392b)" }}>
-                  Must be a positive quantity like 1Gi, 2Gi or 500M.
-                </p>
+                <span className="field-error">Must be a positive quantity like 1Gi, 2Gi or 500M.</span>
               ) : null}
-            </>
+            </div>
           ) : null}
-          <p className="field-hint">
-            Durable workspace storage that survives restarts. The platform caps the maximum size;
-            the storage class is managed by your platform admin.
-          </p>
         </div>
       </ModalForm>
     </Modal>
