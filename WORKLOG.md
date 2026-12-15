@@ -3958,6 +3958,13 @@ D
 - Result: ADR accepted. The reviewer has not yet commented on D5.
 - Next: the reviewer reviews D5; then PR 1 (control-plane storage/API, `minTier`).
 
+## 2026-12-15 19:46 ACDT — S-457: ADR-0028 PR 1, exec tier storage, API and platform floor (Claude Code)
+- Objective: first ADR-0028 PR. The control plane stores and validates each agent's exec tier and command allowlist, and sends the effective tier to the runtime. Ross accepted ADR-0028 on 2026-12-15.
+- Files changed: `control-plane/internal/storage/migrations/0089_agent_exec_settings.sql`; `internal/domain/exec_tiers.go` (tiers, validation, interpreter warnings, effective tier, etag); `internal/domain/builtin_tools.go` (exec policy `minTier`); `internal/storage/exec_settings.go` (Postgres via auditedTx, memory store); `internal/httpapi/exec_settings_handlers.go` (GET/PUT `/agents/:id/exec-settings`); `builtin_tools_handlers.go` (exec policy on `/agents/me/tools` carries `tier` and `allowedCommands`); tests in domain, storage and httpapi; `docs/api-design.md`, `docs/implementation-status.md`. ADR-0028 D1 amended in #569 (settings table instead of a grant column).
+- Commands: `go test ./...` (control-plane, with Postgres in a local pgvector container), gofmt, gocognit ≤15, gosec high, `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
+- Result: all pass. Nothing is enforced yet; runtimes ignore the new keys until PR 2.
+- Next: PR, Sherlock review; then PR 2 (runtime enforcement of medium).
+
 ## 2026-12-15 21:29 ACDT — S-467: http-proxy caller rules, ADR-0029 PR 1 (Claude Code)
 
 - Objective: first build step of ADR-0029. The shared browser-proxy decides per connection by the caller's pod: browser pods keep any public host, agent pods get only their squad's egress host list, anything else is refused. Off by default.
@@ -3965,4 +3972,5 @@ D
 - Commands: `go test ./... -race`, `go vet`, gofmt, gocognit, gosec (browser-proxy); `scripts/check_browser_proxy_template.sh`, `check_browser_per_agent_template.sh`, `check_netpol_guard_template.sh`, `check_platform_services_template.sh`, `check_internal_names.sh`, `check_docs_freshness.sh`; default `helm template` diffed against main (one comment line differs).
 - Result: all pass. A mutation that skipped the refusal failed the proxy tests. CI SCA then flagged golang.org/x/net v0.62.0 (GO-2026-7051, GO-2026-7052, pulled in by client-go); raised to v0.64.0, as the other modules use; govulncheck clean. Sherlock approved with one required item, bytes per direction in the audit (ADR-0029 D4): a tunnel now writes a `reason=closed bytes_up= bytes_down=` line when it ends, and `reason=forwarded` carries body bytes; proxy tests switched to the goroutine-safe audit buffer; README notes that start-up fails closed. Nothing changes on the k3s test cluster until `callerRules.enabled` is set with the API server CIDRs (Groot), after this image is deployed.
 - Next: Sherlock review; then the rename to http-proxy in skquad-egress (D7), squad host lists in the CP API and operator, HTTPS_PROXY for agent pods, proxy ingress for agent pods, and the spoofing drill before agent egress is on.
+
 
