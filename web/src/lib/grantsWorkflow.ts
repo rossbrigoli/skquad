@@ -56,7 +56,51 @@ export type PendingConfirmation = {
   // lists the gated refs and SHAs), and the requesting agent's name.
   display?: string;
   agent_name?: string;
+  // ADR-0028 D3: the argv an exec confirmation is bound to.
+  exec_argv?: string[];
+  // ADR-0028 D5: who answered and when (absent before an answer, for an
+  // expired row and when that user was deleted).
+  decided_by_name?: string;
+  decided_at?: string;
 };
+
+// ADR-0028 D5: one row of GET /agents/{id}/confirmations, the agent's
+// chat. Anyone who can read the agent gets state, tool and outcome; the
+// command text, argv, args hash and deny reason come only with can_decide.
+export type AgentConfirmation = {
+  id: string;
+  resource_id: string;
+  resource_name?: string;
+  agent_id: string;
+  tool: string;
+  state: ConfirmationState;
+  can_decide: boolean;
+  created_at: string;
+  decided_at?: string;
+  decided_by_name?: string;
+  display?: string;
+  exec_argv?: string[];
+  args_hash?: string;
+  denied_reason?: string;
+};
+
+export type AgentConfirmationsResponse = {
+  agent_id: string;
+  confirmations: AgentConfirmation[];
+  etag?: string;
+};
+
+// The standing-approval scope for an exec confirmation (ADR-0028 D3):
+// the exact argv, or its family (the program and its first argument,
+// with any further arguments).
+export type ExecStandingScope = "exact" | "family";
+
+// execFamilyLabel names the family a standing approval would cover, or
+// "" when the argv has no family (a one-word command).
+export function execFamilyLabel(argv: readonly string[] | null | undefined): string {
+  if (!argv || argv.length < 2) return "";
+  return `${argv[0]} ${argv[1]} …`;
+}
 
 export type StandingGrant = {
   id: string;
@@ -140,9 +184,9 @@ export function confirmationIsPending(state: ConfirmationState): boolean {
 export function confirmationDecisionLabel(state: ConfirmationState): string {
   switch (state) {
     case "approved_once":
-      return "Approved (one-shot)";
+      return "Approved once";
     case "approved_standing":
-      return "Approved — standing grant";
+      return "Approved this and future";
     case "denied":
       return "Denied";
     case "expired":
@@ -150,6 +194,19 @@ export function confirmationDecisionLabel(state: ConfirmationState): string {
     default:
       return "";
   }
+}
+
+// confirmationOutcomeText: the answer in one line, with who and when when
+// known, e.g. "Approved once by Ross Brigoli, 3m ago".
+export function confirmationOutcomeText(
+  c: { state: ConfirmationState; decided_by_name?: string; decided_at?: string },
+  relative: (iso: string) => string,
+): string {
+  const label = confirmationDecisionLabel(c.state);
+  if (!label) return "";
+  const by = c.decided_by_name ? ` by ${c.decided_by_name}` : "";
+  const at = c.decided_at ? `, ${relative(c.decided_at)}` : "";
+  return `${label}${by}${at}`;
 }
 
 export function confirmationDecisionChip(state: ConfirmationState): string {

@@ -192,6 +192,18 @@ UI v3 layout (S-398):
   Send. A sub-agent thread opens to the right of the chat; a drag handle
   resizes it (panel ≥ 320 px, chat ≥ 380 px, width remembered per browser).
   Task markers keep a Details button after the task is done.
+  **Approval requests** (ADR-0028 D5, S-457) sit in the thread where the
+  agent asked: "<agent> asks to run a command" (or push to a repository,
+  or use a resource), what it would run, and Deny (with a reason) /
+  Approve / Approve This and Future for whoever may answer. Approve This
+  and Future on a command also picks "Only this exact command" or "Any
+  `git push …` command" (no family for a one-word command). The same
+  question is in the owner's Inbox; whichever is answered first wins, and
+  the other shows the answer, who gave it and when. Answering a card the
+  other place already answered reloads it with the winning answer. Other
+  readers see what was asked and the outcome, not the command text.
+  Polled every 3 s while one waits, else every 10 s, with the last ETag
+  (304 when nothing changed); hidden on a control plane without the route.
 - **Routines** (S-442): one card per scheduled job with its name (the
   title, else the first line of the instructions), the schedule in words
   where it can ("Weekdays at 09:00", "Every 6 hours", "Once, <time>") with
