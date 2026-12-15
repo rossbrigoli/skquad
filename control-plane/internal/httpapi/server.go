@@ -807,6 +807,13 @@ func (s *Server) publicRouter() http.Handler {
 				r.Get("/waits/{waitID}", s.getWait)
 				r.Delete("/waits/{waitID}", s.deleteWait)
 			})
+			// ADR-0028 D3: at tier high, the owner's approval for a
+			// command off the agent's allowed list (exec_confirmations.go).
+			r.Group(func(r chi.Router) {
+				r.Use(s.requireBuiltinTool(domain.BuiltinToolExec))
+				r.Post("/exec/confirmations", s.requestMyExecConfirmation)
+				r.Post("/exec/confirmations/{confID}/consume", s.consumeMyExecConfirmation)
+			})
 			// S-301: task-subagent live thread snapshot (replaceable view).
 			r.Post("/tasks/{taskID}/subagent-thread", s.publishCurrentAgentSubagentThread)
 			r.Post("/heartbeat", s.currentAgentHeartbeat)

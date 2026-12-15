@@ -21,6 +21,7 @@ package httpapi
 // protected until its runtime reports the tier (ADR-0028 Consequences).
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -50,7 +51,12 @@ type execSettingsView struct {
 // execMinTier reads the platform floor from the exec policy; "" when the
 // tool has no config row, no policy or no minTier.
 func (s *Server) execMinTier(r *http.Request) (string, error) {
-	cfg, err := s.store.GetBuiltinTool(r.Context(), domain.BuiltinToolExec)
+	return s.execMinTierCtx(r.Context())
+}
+
+// execMinTierCtx is execMinTier for callers without a request.
+func (s *Server) execMinTierCtx(ctx context.Context) (string, error) {
+	cfg, err := s.store.GetBuiltinTool(ctx, domain.BuiltinToolExec)
 	if errors.Is(err, storage.ErrNotFound) || (err == nil && cfg == nil) {
 		return "", nil
 	}

@@ -61,6 +61,9 @@ var (
 	// the agent's web_fetch built-in grant and is never requested or
 	// approved on its own.
 	errGrantSystemWeb = errors.New("system-web follows the web_fetch built-in grant; grant web_fetch via PUT /agents/{id}/builtin-grants instead")
+	// errGrantSystemExec (ADR-0028): system-exec only anchors exec
+	// confirmations and standing grants; nobody holds a grant on it.
+	errGrantSystemExec = errors.New("system-exec cannot be granted; grant the exec built-in tool and set its tier on PUT /agents/{id}/exec-settings")
 )
 
 // Error code and message for an approval refused because the stored
@@ -181,8 +184,8 @@ func (s *Server) createGrantRequest(ctx context.Context, caller *domain.User, re
 	if _, err := s.store.GetAgent(ctx, agentID); err != nil {
 		return nil, false, grantLookupErr(err)
 	}
-	if resource.ID == storage.SystemWebResourceID {
-		return nil, false, errGrantSystemWeb
+	if err := systemResourceGrantErr(resource); err != nil {
+		return nil, false, err
 	}
 	// S-391: the same no-escalation check as PUT /agents/{id}/permissions,
 	// before routing, so neither the auto-approve grant nor a request row
@@ -240,8 +243,8 @@ func (s *Server) approveGrantOwner(ctx context.Context, caller *domain.User, req
 	if caller.ID != resource.OwnerUserID && caller.Role != domain.RolePlatformAdmin {
 		return nil, errGrantRequestForbidden
 	}
-	if resource.ID == storage.SystemWebResourceID {
-		return nil, errGrantSystemWeb // before any state change
+	if err := systemResourceGrantErr(resource); err != nil {
+		return nil, err // before any state change
 	}
 	if req.State != domain.GrantRequestPendingOwner {
 		return nil, errGrantTransitionInvalid
@@ -287,8 +290,8 @@ func (s *Server) approveGrantAdmin(ctx context.Context, caller *domain.User, req
 	if err != nil {
 		return nil, err
 	}
-	if resource.ID == storage.SystemWebResourceID {
-		return nil, errGrantSystemWeb // before any state change
+	if err := systemResourceGrantErr(resource); err != nil {
+		return nil, err // before any state change
 	}
 	if req.State != domain.GrantRequestPendingAdmin {
 		return nil, errGrantTransitionInvalid
@@ -376,9 +379,9 @@ func grantLookupErr(err error) error {
 // materializeGrant writes the effective grant row (agent_permissions)
 // with the request's scope as constraints.
 func (s *Server) materializeGrant(ctx context.Context, agentID string, resource *domain.RegistryResource, grantedBy string, scope json.RawMessage) error {
-	if resource.ID == storage.SystemWebResourceID {
+	if err := systemResourceGrantErr(resource); err != nil {
 		// Defense in depth: the approve paths refuse earlier.
-		return errGrantSystemWeb
+		return err
 	}
 	constraints := normalizeRequestedScope(scope)
 	// Defense in depth (S-391): every caller checks the scope earlier,
@@ -526,6 +529,8 @@ func writeGrantError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "invalid_transition", err.Error())
 	case errors.Is(err, errGrantSystemWeb):
 		writeError(w, http.StatusConflict, codeSystemWebFollowsWebFetch, err.Error())
+	case errors.Is(err, errGrantSystemExec):
+		writeError(w, http.StatusConflict, "system_exec_not_grantable", err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, "internal", "grant request failed")
 	}
@@ -639,4 +644,17 @@ func (s *Server) listGrantRequestsHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, reqs)
+}
+
+// systemResourceGrantErr refuses grant requests on the system resources:
+// system-web follows the web_fetch built-in grant, and system-exec (or
+// any resource of type exec) is never granted (ADR-0028).
+func systemResourceGrantErr(resource *domain.RegistryResource) error {
+	switch {
+	case resource.ID == storage.SystemWebResourceID:
+		return errGrantSystemWeb
+	case resource.ID == storage.SystemExecResourceID || resource.Type == domain.ResExec:
+		return errGrantSystemExec
+	}
+	return nil
 }
