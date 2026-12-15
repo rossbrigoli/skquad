@@ -1,6 +1,7 @@
 # ADR-0031: Streaming Chat Replies to the Browser over SSE
 
-- **Status:** Proposed (draft for Ross's review)
+- **Status:** Proposed. Reviewed by the reviewer 2026-12-16: approve with
+  changes; the changes are applied below (marked "Review").
 - **Date:** 2026-12-16
 - **Deciders:** Ross, the reviewer, Claude Code
 - **Card:** S-477.
@@ -73,45 +74,78 @@ One stream per open agent page, covering **every turn of that agent** (not
 one per turn), so the page also sees turns it did not start (another tab,
 a wake from a task, a routine).
 
-Events (all `data:` JSON; `id:` = `<turn>:<seq>`):
+Events (all `data:` JSON; `id:` = `<turn>:<seq>`). There is **no replay**:
+the endpoint accepts `Last-Event-ID` on reconnect and ignores it; a page
+that reconnects mid-turn gets a `snapshot` instead (Review).
 
 | event | data | when |
 |---|---|---|
 | `snapshot` | `{turn, text, reasoning, step, tools[]}` | on connect, for a turn already in progress |
 | `delta` | `{turn, seq, text?, reasoning?}` | new tokens (appended) |
-| `tool` | `{turn, step, name, state: "started"\|"finished", ok?}` | a tool call in the turn starts or ends |
+| `tool` | `{turn, seq, step, name, state: "started"\|"finished", ok?}` | a tool call in the turn starts or ends |
 | `done` | `{turn, message_id}` | the final reply row is stored |
 | `ended` | `{turn, reason: "cancelled"\|"failed"}` | the turn stopped without a reply |
 | `gap` | `{turn}` | this replica missed part of the turn (D3) |
 | comment `: ping` | | every 15 s, keeps proxies from closing the connection |
 
 Visibility is the chat history's rule (`listAgentChatMessages`,
-`server.go` ~5862): squad owner and platform admins. Other users get 403
-(they do not see agent replies in history either).
+`server.go` ~5862): squad owner and platform admins. Other users get 403.
+Today a non-owner squad member sees only their own user messages in an
+agent's chat, never an agent reply (`server.go` ~5881-5889); whether squad
+members should read agent chat at all is a product decision for a
+separate card, not part of this ADR (Review).
 
-The server closes a stream after 15 minutes; `EventSource` reconnects with
-a fresh proxy session, so an expired login cannot keep a stream open.
+The server closes a stream after 15 minutes plus a random 0-3 minutes
+(jitter, so many pages do not reconnect at once); `EventSource` reconnects
+through a fresh proxy session, so an expired login cannot keep a stream
+open.
+
+**Connection limits (Review):** at most 256 concurrent streams per
+api-server replica and 4 per agent per user. Past either limit the
+endpoint answers 503 and the page falls back to polling (D5).
 
 ### D2. Runtime: stream from the model, publish in batches
 
 - The chat loop calls `completion(..., stream=True,
   stream_options={"include_usage": True})` and iterates the chunks. At the
   end of each step it rebuilds the full response with
-  `litellm.stream_chunk_builder(chunks, messages)`, so tool-call parsing,
-  usage, `context_tokens`, interim replies (S-195) and the final reply are
-  unchanged. Tool calls are still executed only after the step completes.
+  `litellm.stream_chunk_builder(chunks, messages)` (litellm 1.113.2 is
+  pinned). Tool calls are still executed only after the step completes.
+- **That the rebuilt response equals the non-streamed one is an
+  assumption until tested (Review).** Streamed tool-call reassembly
+  (parallel calls, per-chunk `index`, `arguments` split across chunks) is
+  where chunk builders break, and a silent mismatch corrupts tool
+  execution. **PR 2 exit criterion:** a parity test runs the same prompt
+  set with and without `stream=True` against **every provider the gateway
+  routes** (Anthropic Messages, OpenAI, the self-hosted llama.cpp server)
+  and compares `content`, `tool_calls` (count, names, parsed arguments,
+  order), `usage` and `context_tokens`. A provider that fails parity keeps
+  non-streamed calls (D6 `chatStreaming.disabledModels`).
 - A per-turn **publisher** (background thread, best effort, like the
   S-183 thread sink) sends batches every ~150 ms or 400 characters:
   `POST /api/v1/agents/me/chat/stream`
-  `{turn, seq, events: [{type: "delta", text, reasoning}, {type: "tool", ...}]}`.
-  `turn` is the correlation id of the user's message (the id the final
-  reply already carries). A failed publish is dropped and logged; it never
-  fails or slows the turn.
+  `{turn, events: [{seq, type: "delta", text, reasoning}, {seq, type: "tool", ...}]}`.
+  **Every event has its own `seq`**, contiguous per turn, and no event
+  carries more than 2,000 characters of text (longer deltas become several
+  events), so no event is ever split later (D3). `turn` is the id of the
+  user's chat message (the correlation id the final reply already
+  carries). A failed publish is dropped and logged; it never fails or
+  slows the turn.
+- **Flush before reply (Review):** before posting the final reply (or an
+  S-195 interim reply), the runtime flushes the turn's pending events,
+  waiting at most 1 s, so `done` does not overtake the tail of the live
+  text. If the flush times out, the reply is posted anyway (the stored
+  message replaces the bubble).
 - Reasoning (`delta.reasoning_content`, when the model sends it under the
-  agent's thinking level) is published as `reasoning`, shown folded.
+  agent's thinking level) is published as `reasoning`, shown folded while
+  the turn runs. **It is live only and not stored (Review):** the final
+  reply stores only `thinking_ms` (how long the model reasoned), and after
+  `done` the fold becomes a one-line "Thought for 12 s". Reasoning is
+  unredacted model text, the same posture as replies (D7).
 - **Cancel gets faster:** the S-175 cancel check also runs every ~1 s
-  while chunks arrive, and closes the model stream (stops spending tokens
-  mid-answer, not only at step boundaries).
+  while chunks arrive. On cancel the runtime **explicitly closes** the
+  stream's underlying HTTP response (breaking out of the iterator alone
+  leaves the upstream generating and spending tokens) (Review).
 - If a provider refuses `stream=True`, the runtime falls back to the
   non-streamed call for that turn (the reply still arrives as today).
 - Tasks are out of scope (their threads keep the S-183 working-turn posts);
@@ -120,11 +154,24 @@ a fresh proxy session, so an expired login cannot keep a stream open.
 
 ### D3. Control plane: fan out with NOTIFY, keep live turns in memory
 
-- `POST /api/v1/agents/me/chat/stream` (agent token; an agent can only
-  publish its own turns; body cap 64 KiB; ≤ 20 requests/s per agent,
-  excess answered 429 and dropped by the runtime) validates and issues
-  `NOTIFY skquad_chat_stream, '<json>'`, splitting events so each payload
-  stays under Postgres's 8,000-byte limit. No table write.
+- `POST /api/v1/agents/me/chat/stream` (agent token; body cap 64 KiB;
+  ≤ 20 requests/s per agent, excess answered 429 and dropped by the
+  runtime) validates and issues `NOTIFY skquad_chat_stream, '<json>'`. No
+  table write.
+- **The turn must be live (Review):** `turn` must name a user chat message
+  addressed to the calling agent that is still unanswered (the same rule
+  S-175 cancel uses: not acked, cancelled or dead). Anything else is 409 and
+  dropped, so a buggy agent cannot paint over an older turn or another
+  agent's. The check is cached per replica for 5 s per turn.
+- **No fragments (Review):** events are packed whole into NOTIFY payloads
+  of at most 4 KiB; an event is never split across payloads (the runtime's
+  2,000-character cap per event keeps every event well under that). Since
+  every event has its own `seq`, a lost payload is always a visible gap.
+- **Ordering guarantee this design relies on (Review):** Postgres delivers
+  a NOTIFY at commit, and on one listener connection in commit order. So
+  `done` can never announce a reply row that is not yet visible, and
+  events reach each hub in the order they were published, without extra
+  machinery.
 - Each replica runs a **chat stream hub** modelled on `agentWorkHub`
   (`control-plane/internal/storage/agent_work_hub.go`): its own LISTEN
   connection outside the pool, reconnect with backoff, fan-out to the
@@ -135,7 +182,7 @@ a fresh proxy session, so an expired login cannot keep a stream open.
   after its last event. Memory bound: 256 KiB per turn, 64 live turns per
   replica; past that the turn stops streaming and the page waits for the
   final reply.
-- **Gaps:** `seq` is contiguous per turn. If a replica's LISTEN was down
+- **Gaps:** `seq` is contiguous per turn (one per event). If a replica's LISTEN was down
   and it sees a jump, it sends `gap` for that turn and stops streaming it;
   the page shows "…" and waits for `done`. (A reconnect is rare; correctness
   never depends on the stream, only on the stored final reply.)
@@ -154,8 +201,8 @@ adds the login token. That route waits for the whole response today.
 
 In `web/src/app/proxy/[...path]/route.ts`, when the upstream answers
 `text/event-stream`, return `new Response(upstream.body, …)` with
-`Content-Type: text/event-stream`, `Cache-Control: no-cache, no-transform`
-and `X-Accel-Buffering: no`, and pass the browser request's `AbortSignal`
+`Content-Type: text/event-stream` and `Cache-Control: no-cache, no-transform`,
+and pass the browser request's `AbortSignal`
 to the upstream `fetch` so a closed tab closes the api-server stream. Every
 other response keeps today's byte-exact buffered path. Session handling is
 unchanged (the stream is authorised once, at connect).
@@ -171,6 +218,12 @@ unchanged (the stream is authorised once, at connect).
 - On `done` the page refreshes the chat and the stored message replaces
   the live bubble. On `gap`, `ended` or a lost stream it falls back to
   today's polling.
+- **Safety nets against a silent stall (Review):** a proxy can hold a
+  stream open with nothing flowing; no error fires and `EventSource` never
+  reconnects. So (a) a **watchdog**: no event and no ping for 45 s → the
+  page closes the stream and opens a new one; and (b) while a stream is
+  healthy the chat poll continues at **30 s** instead of 10 s (back to
+  10 s whenever there is no stream).
 - If the stream endpoint answers 404 (older control plane) or the flag is
   off, the page behaves exactly as today.
 
@@ -181,21 +234,31 @@ unchanged (the stream is authorised once, at connect).
   runtime does not stream, the control plane answers the stream endpoint
   with 404, and the web never opens a stream.
 - Order: control plane + web first (endpoints exist, flag off), then the
-  runtime image, then flip the flag on the k3s test cluster (Groot).
+  runtime image, then flip the flag on the k3s test cluster (cluster operator).
+- `chatStreaming.disabledModels` (list of model names, empty by default):
+  models whose provider failed the D2 parity or D7 usage check keep
+  non-streamed calls.
 - PR 1 lands the stream endpoint with pings only (D1, D4, no runtime
-  change). It verifies the whole browser → Cloudflare → tunnel → Next.js →
-  api-server path on the k3s test cluster before anything else is built:
-  events must arrive one by one, and an idle stream must survive past
-  100 s with pings.
+  change). It verifies the whole path on the k3s test cluster before
+  anything else is built: browser → Cloudflare Access → Cloudflare Tunnel
+  → **Traefik** (the k3s ingress; it does not buffer by default, so the
+  check is that it really does not) → Next.js `/proxy` → api-server.
+  Checks: events arrive one by one; an idle stream survives past 100 s
+  with pings; closing the tab ends the api-server stream (abort
+  propagation); an Access session that expires mid-stream leaves the page
+  able to recover (the stream ends and the reconnect either succeeds or
+  falls back to polling).
 
 ### D7. Metering, audit and limits
 
 - The gateway's metering callback (`llm-gateway/skquad_litellm_callbacks.py`,
   `async_log_success_event`) runs once per call on the assembled stream, so
-  `llm.metering.ingest` keeps one row per model call. PR 2 checks that the
-  self-hosted provider returns usage on streamed calls
-  (`include_usage`); if not, LiteLLM's token count is used and the row is
-  marked estimated.
+  `llm.metering.ingest` keeps one row per model call.
+- **Usage on streamed calls is a hard check before PR 2 (Review):** each
+  provider, including the self-hosted llama.cpp server, must return usage
+  under `include_usage`. Estimated usage is not accepted for metering: a
+  provider that does not return it keeps non-streamed calls
+  (`chatStreaming.disabledModels`).
 - Stream publishes are not audited (they are copies of text that is stored
   and audited as the final reply). `message.send` for the final reply stays.
 - The streamed text is the same text the final reply stores; nothing is
@@ -228,17 +291,23 @@ unchanged (the stream is authorised once, at connect).
 3. **Partial text in a Postgres table** (UNLOGGED, upsert per batch, read
    by each replica): survives LISTEN gaps, but writes several times a
    second per turn on the small Postgres, and still needs NOTIFY to avoid
-   polling. NOTIFY + memory is lighter; the stored final reply covers gaps.
+   polling. NOTIFY + memory is lighter; snapshot-on-connect covers the
+   common gap (a page that connects late) and the stored final reply
+   covers the rest. If that ever proves insufficient, the next step is a
+   hub-to-hub snapshot request, not a table (Review).
 4. **One long streamed POST from the runtime** (chunked NDJSON, "Streamable
    HTTP" upstream): fewer requests, but harder in the runtime's stdlib HTTP
    client and on retries; batches of ~150 ms are enough.
 5. **Stream on the send itself** (the POST of the chat message answers
    with an event stream for that reply, the Streamable HTTP pattern):
-   simpler to reason about and no separate connection per page. But a
-   reload mid-reply loses the live view, and replies the page did not
-   start (another tab, a task, a routine, an S-195 follow-up) never
-   stream. The per-page stream (D1) covers those; the runtime and
-   control-plane parts are the same either way. Open for review.
+   no separate connection per page. Rejected (Review): it holds the
+   message-bearing POST open for the whole turn (90-130 s on measured
+   multi-tool turns); any hop that cuts it leaves the browser unable to
+   tell whether the message was accepted, so it needs an idempotency key
+   to retry safely. Separating submit (fast POST) from observe (GET SSE)
+   makes retries safe by construction. It also does not remove the NOTIFY
+   hub (the runtime still publishes to whichever replica). And a reload
+   mid-reply, or a reply the page did not start, never streams.
 6. **Sticky routing** of runtime and browser to one replica: depends on
    ingress features and breaks on a pod restart; NOTIFY already works
    across replicas.
@@ -250,14 +319,15 @@ unchanged (the stream is authorised once, at connect).
 | PR | Scope |
 |---|---|
 | 1 | CP stream endpoint with pings + chart flag; web proxy passthrough (D4); live check of the Cloudflare path on the k3s test cluster |
-| 2 | Runtime streaming + publisher + faster cancel (D2); CP publish endpoint, NOTIFY hub, snapshots, `done`/`ended` (D3); metering check (D7) |
-| 3 | Web live bubble, thinking fold, tool lines, fallbacks (D5) |
-| 4 | Flip the flag on the k3s test cluster (Groot), live checks, docs |
+| 2 | Runtime streaming + publisher + flush-before-reply + faster cancel (D2); CP publish endpoint, live-turn check, NOTIFY hub, snapshots, `done`/`ended` (D3). Exit: provider parity test (D2) and usage check (D7) pass, or the provider is listed in `disabledModels` |
+| 3 | Web live bubble, thinking fold, tool lines, watchdog, 30 s safety poll, fallbacks (D5) |
+| 4 | Flip the flag on the k3s test cluster (cluster operator), live checks, docs |
 
-## Open questions for review
+## Resolved questions
 
-1. Should users who are not the squad owner or an admin see the live
-   reply to **their own** message? History hides agent replies from them
-   today; D1 keeps that rule.
-2. Show the model's reasoning ("Thinking") folded by default, or not at all?
-3. Stream task threads too (later), or chat only?
+1. **Non-owner squad members and the live reply:** unchanged (D1). They
+   see no agent replies in history today; changing that is a separate
+   product card.
+2. **Showing reasoning:** folded while live; not stored; after `done` a
+   one-line "Thought for N s" from `thinking_ms` (D2).
+3. **Task threads:** chat only; the same publisher can serve tasks later.
