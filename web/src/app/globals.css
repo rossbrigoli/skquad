@@ -738,6 +738,9 @@ button {
   color: var(--ink);
 }
 
+/* S-455: the Workspace tab for a viewer who does not own the squad. */
+.workspace-owner-only { margin-top: var(--space-4); }
+
 /* ---------------------------------------------------------------------
    S-442 — agent page → Routines tab: routine cards and the routine
    dialog (create and edit).

@@ -3762,6 +3762,15 @@ D
 - Result: PR open. Without `mcp_tools` (older CP) the runtime renders as before. Works in either order with PR 2.
 - Next: PR 4 removes the "Known limitation" note (CP tools view and web) once the runtime is rolled out.
 
+## 2026-12-15 04:25 ACDT — S-455 Agent page: Workspace and Memory for an admin who is not the squad owner
+
+- **Objective:** found in the live check of S-443/S-444 on 0.2.596 as the e2e platform admin. The workspace file API and memory import are squad-owner only (admins get 403). The Workspace tab then showed "you do not own this squad" above an "Empty folder" state with New folder, New file and Upload enabled; the Memory tab offered Add memories and labelled imported entries "Added by you".
+- **Files changed:** `web/src/app/squads/[id]/agents/[agentId]/page.tsx` (`ownsSquad` from the squad's `owner_id` and the signed-in user; unknown counts as owning; a non-owner gets a notice instead of the explorer, and the Memory panel without Add), `web/src/components/AgentMemoryPanel.tsx` (`canAdd` prop; source label "Imported"), `web/src/lib/agentMemory.ts` (label), `web/src/app/globals.css` (notice spacing). Tests: two page tests (owner vs non-owner admin), one panel test (`canAdd={false}`), label updates.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run --coverage` (155 files, 2198 tests, branches 90.39%); names gate. Local screenshots were not possible: since S-405 the session cookie is encrypted with cluster-only keys, so a copied cookie no longer logs in to a local dev server.
+- **Result:** a platform admin viewing someone else's agent sees what they can use. No API change.
+- **Review follow-up (rebased on 72181abf, after S-453 split the Memory panel and Workspace explorer):** the Add button reaches the new `MemoryToolbar` through its `addButton` prop; the owner-only notice moved into `WsNotices`, and `WorkspaceExplorer` takes `ownerOnly` (no listing call, no toolbar or table); the page decides ownership only once the squad list is in, so a non-owner never sees write buttons while it loads. Tests: an explorer `ownerOnly` test and a page test for the loading state. `npx vitest run --coverage` (156 files, 2218 tests, branches 90.5%); names gate.
+- **Next:** PR, CI, Sherlock review/merge/deploy (web only), live check as the e2e admin on a squad it does not own.
+
 ## 2026-12-15 03:05 ACDT — S-442 Routines: create and edit from the agent page
 
 - **Objective:** Ross: the agent page's Routines tab has no way to add, edit or delete a routine. Delete existed but only on rows, and create and edit had no API for users. Design agreed with Sherlock on the card.
