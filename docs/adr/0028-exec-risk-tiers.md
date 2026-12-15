@@ -1,6 +1,6 @@
 # ADR-0028: Risk Tiers and a Command Allowlist for `exec`
 
-- **Status:** Proposed (draft for review)
+- **Status:** Accepted (Ross, 2026-12-15)
 - **Date:** 2026-12-15
 - **Deciders:** Ross, the reviewer, Claude Code
 - **Implements:** remediation plan item 2.4 ("`exec` is one switch, on or
@@ -122,7 +122,31 @@ Tiers reduce what a *prompt-injected but honest* runtime does; they do not
 contain a compromised pod. That is the job of 2.6 (sandbox runtime class)
 and the network policy.
 
-### D5. `process` follows `exec`
+### D5. The owner answers in the Inbox or in the chat (Ross, 2026-12-15)
+
+A `high`-tier approval request reaches the owner in two places:
+
+- the **Inbox**, as today for every TG-8 confirmation;
+- the **chat** with the agent, as an options card under the agent's
+  message (Deny / Approve once / Approve this and future), when the
+  request comes from a chat run.
+
+Both show the **same** pending confirmation (one row, one id), so the first
+answer wins and the store refuses a second one (the existing
+pending-only state move, S-456). Once it is answered:
+
+- the place where the owner did **not** answer stops showing the options
+  and shows the outcome instead, e.g. "Approved", "Approved, and future
+  calls like it" or "Denied", with who answered and when;
+- the place where the owner answered shows the same outcome.
+
+This needs the confirmation to carry the chat it came from (the
+conversation or run id the runtime already sends with its calls), and the
+chat view to load pending and answered confirmations for that chat. A
+confirmation that expires shows "Expired" in both places. Approving in the
+chat uses the same API, RBAC and audit as the Inbox; only the place differs.
+
+### D6. `process` follows `exec`
 
 `process` (S-280) only manages sessions `exec` started, so it needs no tier
 of its own. `exec` with `background: true` goes through the same checks.
@@ -132,7 +156,7 @@ of its own. `exec` with `background: true` goes through the same checks.
 - One migration (settings column, `system-exec` resource), CP grant API and
   web form changes, a runtime change. Rough split: PR 1 CP storage/API +
   docs; PR 2 runtime enforcement (`medium`); PR 3 confirmation round trip
-  (`high`); PR 4 web; PR 5 security drill.
+  (`high`); PR 4 web (grant form, and the approval card in the Inbox and the chat, D5); PR 5 security drill.
 - Old runtimes ignore the settings and keep `low` behaviour; the control
   plane must not present a `medium`/`high` agent as protected until its
   runtime reports the tier in tool events (same skew rule as S-387).
@@ -151,4 +175,5 @@ Design approved in principle. Answers to the open questions:
 Amendments folded in above: interpreter warning (D2), trusted `PATH` and
 `realpath` (D2), pending-confirmation cap and dedup (D3).
 
-Still Ross's decision: accepting this ADR before PR 1 starts.
+Ross accepted the ADR on 2026-12-15 and added D5 (answering in the chat
+as well as the Inbox). The reviewer has not yet commented on D5.
