@@ -9244,6 +9244,7 @@ a.agent-pill:hover {
 }
 .ws-loader-hint {
   font-size: var(--text-sm);
+}
 
 /* S-472: the model dialog's thinking-levels editor. A column like any
    .field: one row per level (default radio, label, Remove), then the
