@@ -310,21 +310,29 @@ function runEndsDone(later: readonly TaskLifecycle[]): boolean {
 export function taskMarkerViews(sorted: readonly Message[]): Map<string, TaskMarkerView> {
   const views = new Map<string, TaskMarkerView>();
   const openRuns = new Set<string>();
+  // Runs that already drew their row: a re-spawned task sub-agent (a
+  // rework round) posts another "delegated" and must not add a second row.
+  const rowDrawn = new Set<string>();
   sorted.forEach((msg, i) => {
     const kind = chatTaskLifecycle(msg);
     if (!kind) return;
     const taskId = chatTaskId(msg) ?? "";
     const later = laterLifecycle(sorted, i, taskId);
     if (kind === "started") {
-      views.set(msg.id, { divider: true, row: later[0] !== "delegated", done: runEndsDone(later) });
+      const row = later[0] !== "delegated";
+      views.set(msg.id, { divider: true, row, done: runEndsDone(later) });
       openRuns.add(taskId);
+      rowDrawn.delete(taskId);
+      if (row) rowDrawn.add(taskId);
     } else if (kind === "delegated") {
-      views.set(msg.id, { divider: !openRuns.has(taskId), row: true, done: runEndsDone(later) });
+      views.set(msg.id, { divider: !openRuns.has(taskId), row: !rowDrawn.has(taskId), done: runEndsDone(later) });
       openRuns.add(taskId);
+      rowDrawn.add(taskId);
     } else {
       const open = openRuns.has(taskId);
       views.set(msg.id, { divider: !open, row: !open, done: true });
       openRuns.delete(taskId);
+      rowDrawn.delete(taskId);
     }
   });
   return views;

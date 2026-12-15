@@ -25,6 +25,15 @@
   --series-8: #ec4647;
   --series-other: #a3a3a3;
   --surface-sunken: #f5f5f5;
+  /* Chat and markdown: links read as links (blue + underline; orange
+     stays chrome), code stands off its background, and your own
+     messages sit in a tinted bubble. */
+  --link: #0b63c9;
+  --link-hover: #084c9a;
+  --code-bg: #f0f1f3;
+  --code-line: #dfe2e6;
+  --chat-mine-bg: #eef4fb;
+  --chat-mine-line: #d5e2f1;
   --ink: #0a0a0a;
   --ink-muted: #525252;
   --ink-faint: #737373;
@@ -135,6 +144,12 @@
     --series-8: #dc706e;
     --series-other: #5b6573;
     --surface-sunken: #0a0f15;
+    --link: #6cb0ff;
+    --link-hover: #9cc9ff;
+    --code-bg: #19212c;
+    --code-line: #2c3540;
+    --chat-mine-bg: #122133;
+    --chat-mine-line: #213a56;
     --ink: #eef2f6;
     --ink-muted: #949ca7;
     --ink-faint: #7a838f;
@@ -195,6 +210,12 @@
     --series-8: #dc706e;
     --series-other: #5b6573;
     --surface-sunken: #0a0f15;
+    --link: #6cb0ff;
+    --link-hover: #9cc9ff;
+    --code-bg: #19212c;
+    --code-line: #2c3540;
+    --chat-mine-bg: #122133;
+    --chat-mine-line: #213a56;
     --ink: #eef2f6;
     --ink-muted: #949ca7;
     --ink-faint: #7a838f;
@@ -1736,7 +1757,12 @@ select,
   border-bottom: 1px solid var(--line);
   background: var(--surface);
   overflow-x: auto;
+  /* The tabs' -1px bottom margin (the active underline sits on the
+     border) overflows by a pixel, and overflow-x: auto turns that into a
+     vertical scrollbar. Hide the bar; narrow screens still scroll. */
+  scrollbar-width: none;
 }
+.squad-tabs::-webkit-scrollbar { display: none; }
 
 .squad-tab {
   display: inline-block;
@@ -2172,8 +2198,8 @@ button.squad-tab.active {
 }
 
 .chat-row.mine .chat-bubble {
-  background: var(--surface-sunken);
-  border: 1px solid var(--line);
+  background: var(--chat-mine-bg);
+  border: 1px solid var(--chat-mine-line);
   border-radius: var(--radius-lg);
   padding: 10px 14px;
   line-height: 1.5;
@@ -2282,19 +2308,32 @@ button.squad-tab.active {
   margin: 2px 0;
 }
 
+.chat-markdown a {
+  color: var(--link);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--link) 45%, transparent);
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+.chat-markdown a:hover {
+  color: var(--link-hover);
+  text-decoration-color: currentColor;
+}
+
 .chat-markdown code {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  background: var(--surface-sunken);
-  border: 1px solid var(--line);
+  background: var(--code-bg);
+  border: 1px solid var(--code-line);
   border-radius: var(--radius-sm);
   padding: 1px 4px;
   overflow-wrap: anywhere;
 }
 
 .chat-markdown pre {
-  background: var(--surface-sunken);
-  border: 1px solid var(--line);
+  background: var(--code-bg);
+  border: 1px solid var(--code-line);
   border-radius: var(--radius-md);
   padding: var(--space-2) var(--space-3);
   margin: var(--space-2) 0;
