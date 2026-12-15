@@ -4147,3 +4147,11 @@ D
 - Commands: `go test -race ./...` with the local Postgres test DB, gofmt, gocognit, gosec high, names and docs checks.
 - Result: all pass. Flag A finding: the web proxy forwards the response ETag but drops a browser `If-None-Match`, so 304s need a proxy change in PR 4b-2; the etag is also in the body.
 - Next: PR 4b-2 (web: chat card, Inbox card shows the stored outcome with who and when, exec scope choice, proxy `If-None-Match`).
+
+## 2026-12-16 02:48 ACDT — S-457: ADR-0028 PR 4b-2, approval cards in the chat and the Inbox (Claude Code)
+
+- Objective: the web half of D5 (#599), on top of #597.
+- Files changed: `ChatApprovalCard`, the shared `ConfirmationActions` (exec exact/family scope), `ConfirmationDecisionCard` (any state through `inbox_message_id`, outcome with who and when, 409 shows the winner), `useAgentConfirmations` (ETag polling with the body-etag fallback, 3 s / 10 s, 404 hides), `placeByTime`, `apiGetIfChanged`, the proxy's `If-None-Match`, agent page wiring, styles and tests; docs web-app-ux, ADR-0028 note, implementation-status.
+- Commands: `npx vitest run` (163 files, 2356 tests), `tsc --noEmit`; main merged twice (S-474 chat helpers, the S-477 proxy test).
+- Result: approved in review; the two review notes are in.
+- Next: deploy with #597, #602 and #592, check it live, then the drill's cluster part.
