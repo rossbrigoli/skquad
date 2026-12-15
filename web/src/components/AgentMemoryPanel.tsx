@@ -166,6 +166,13 @@ function ImportMessage({ message, isError }: { readonly message: string; readonl
   return <output className="notice success memory-import-done">{message}</output>;
 }
 
+// emptyMemoryHint: the empty state's hint. The "give it facts" line shows
+// only to someone who can add memories (S-455).
+export function emptyMemoryHint(canAdd: boolean): string {
+  const base = "The agent saves what it learns when it finishes a task, and keeps a summary when a chat is reset.";
+  return canAdd ? `${base} You can also give it facts to remember now.` : base;
+}
+
 function ImportDialog({
   agentId,
   token,
@@ -427,7 +434,7 @@ export function AgentMemoryPanel({
       <div className="memory-empty">
         <EmptyState
           title="Nothing remembered yet"
-          hint={`The agent saves what it learns when it finishes a task, and keeps a summary when a chat is reset.${canAdd ? " You can also give it facts to remember now." : ""}`}
+          hint={emptyMemoryHint(canAdd)}
         />
         {addButton}
       </div>
