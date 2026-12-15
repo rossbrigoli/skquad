@@ -610,7 +610,10 @@ describe("AccessTab users, roles and grants", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Users" }));
     expect(screen.getByText("(you)")).toBeInTheDocument();
-    expect(screen.getByText("ross@x.io · role platform_admin")).toBeInTheDocument();
+    // S-475: the role is a tag in words, the email its own line.
+    expect(screen.getByText("ross@x.io")).toBeInTheDocument();
+    expect(screen.getAllByText("Platform admin")[0]).toHaveClass("tag");
+    expect(screen.getByText("Member")).toHaveClass("tag");
     expect(screen.getByRole("button", { name: "Demote" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Make admin" })).toBeInTheDocument();
   });
@@ -645,7 +648,8 @@ describe("AccessTab users, roles and grants", () => {
     await user.click(screen.getByRole("button", { name: "Users" }));
     const manageBtns = screen.getAllByRole("button", { name: "Manage models" });
     await user.click(manageBtns[1]); // second row = Kim (u2)
-    expect(screen.getByRole("heading", { name: /Models granted to Kim/ })).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog", { name: /Models for Kim/ });
+    expect(within(dialog).getByText("1 of 2 granted")).toBeInTheDocument();
     const orphanCheck = screen.getByRole("checkbox", { name: /Orphan/ }) as HTMLInputElement;
     expect(orphanCheck.checked).toBe(false);
     await user.click(orphanCheck);
@@ -654,7 +658,9 @@ describe("AccessTab users, roles and grants", () => {
     await waitFor(() =>
       expect(env.apiPut).toHaveBeenCalledWith("/users/u2/models", "tok", { model_ids: ["m1", "m2"] }),
     );
-    expect(await screen.findByText("Grants saved and virtual keys converged.")).toBeInTheDocument();
+    // Save closes the dialog and says so on the Users tab.
+    expect(await screen.findByText(/Model access saved for Kim/)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: /Models for Kim/ })).not.toBeInTheDocument();
   });
 
   it("grant removal blocked by in_use requires the force confirm", async () => {
