@@ -9310,12 +9310,12 @@ a.agent-pill:hover {
 }
 
 /* ADR-0028 (S-457): the agent's command access (Settings → Command access). */
-.segmented-btn[aria-disabled="true"] {
+.segmented-btn:has(> input:disabled) {
   opacity: 0.45;
   cursor: not-allowed;
 }
 
-.segmented-btn[aria-disabled="true"]:hover {
+.segmented-btn:has(> input:disabled):hover {
   background: transparent;
   color: var(--ink-muted);
 }

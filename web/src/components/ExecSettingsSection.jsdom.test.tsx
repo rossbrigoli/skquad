@@ -14,7 +14,13 @@ vi.mock("../lib/api", async (importOriginal) => {
   return { ...mod, apiPut: (...args: unknown[]) => env.apiPut(...args) };
 });
 
-import { ExecSettingsSection } from "./ExecSettingsSection";
+import {
+  CommandAccessDisclosure,
+  ExecSettingsLoadError,
+  ExecSettingsSection,
+  MinTierHint,
+  TierPicker,
+} from "./ExecSettingsSection";
 
 function view(over: Record<string, unknown> = {}): ExecSettingsView {
   return parseExecSettingsView({
@@ -44,7 +50,7 @@ beforeEach(() => {
 describe("ExecSettingsSection", () => {
   it("shows the tier, its explanation and the list", () => {
     renderSection(state());
-    expect(screen.getByRole("radio", { name: "Medium" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "Medium" })).toBeChecked();
     expect(screen.getByText(/Runs only the commands listed below/)).toBeInTheDocument();
     expect(screen.getByLabelText("Allowed commands")).toHaveValue("git status");
     expect(screen.getByRole("button", { name: "Save" })).toHaveAttribute("aria-disabled", "true");
@@ -86,7 +92,7 @@ describe("ExecSettingsSection", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(screen.getByRole("alert")).toHaveTextContent(/your edits were kept/);
     expect(s.reload).toHaveBeenCalled();
-    expect(screen.getByRole("radio", { name: "Low" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "Low" })).toBeChecked();
   });
 
   it("shows a refusal from the control plane", async () => {
@@ -102,12 +108,12 @@ describe("ExecSettingsSection", () => {
     const s = state({ view: view({ tier: "low", min_tier: "medium", effective_tier: "medium" }) });
     renderSection(s);
     const low = screen.getByRole("radio", { name: "Low" });
-    expect(low).toHaveAttribute("aria-disabled", "true");
+    expect(low).toBeDisabled();
     expect(screen.getByTestId("exec-min-tier")).toHaveTextContent("The platform requires at least Medium. This agent runs at Medium.");
     const user = userEvent.setup();
     await user.click(screen.getByRole("radio", { name: "High" }));
     await user.click(low);
-    expect(screen.getByRole("radio", { name: "High" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "High" })).toBeChecked();
   });
 
   it("says when the agent does not hold exec, preferring the grants' answer", () => {
@@ -129,7 +135,7 @@ describe("ExecSettingsSection", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("radio", { name: "High" }));
     await user.click(screen.getByRole("button", { name: "Discard changes" }));
-    expect(screen.getByRole("radio", { name: "Medium" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "Medium" })).toBeChecked();
   });
 
   it("hides on an older control plane and explains other load errors", async () => {
@@ -141,5 +147,74 @@ describe("ExecSettingsSection", () => {
     rerender(<ExecSettingsSection agentId="a1" token="tok" settings={s} />);
     await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
     expect(s.reload).toHaveBeenCalled();
+  });
+});
+
+// S-478: the parts split out of the section for Sonar's complexity limit.
+describe("ExecSettingsLoadError", () => {
+  it("offers Retry except for a non-owner", async () => {
+    const reload = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(<ExecSettingsLoadError error="x" status={403} reload={reload} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Only the squad owner can see and change this agent's command access.",
+    );
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    rerender(<ExecSettingsLoadError error="boom" status={500} reload={reload} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not load this agent's command access: boom");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("TierPicker", () => {
+  it("checks the tier, disables those below the minimum, and reports picks", async () => {
+    const onPick = vi.fn();
+    render(<TierPicker tier="medium" minTier="medium" saving={false} describedBy="h" onPick={onPick} />);
+    expect(screen.getByRole("radio", { name: "Medium" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Low" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: "High" })).toBeEnabled();
+    expect(screen.getByRole("radio", { name: "Low" }).closest("label")).toHaveAttribute(
+      "title",
+      "The platform requires at least Medium",
+    );
+    await userEvent.setup().click(screen.getByRole("radio", { name: "High" }));
+    expect(onPick).toHaveBeenCalledWith("high");
+  });
+
+  it("disables every tier while saving", () => {
+    render(<TierPicker tier="low" minTier="" saving describedBy="h" onPick={vi.fn()} />);
+    for (const name of ["Low", "Medium", "High"]) expect(screen.getByRole("radio", { name })).toBeDisabled();
+  });
+});
+
+describe("CommandAccessDisclosure", () => {
+  it("shows the section under Command access with its summary", () => {
+    render(<CommandAccessDisclosure agentId="a1" token="tok" settings={state()} />);
+    expect(screen.getByText("Command access")).toBeTruthy();
+    expect(screen.getByText("Medium · 1 command")).toBeTruthy();
+  });
+
+  it("renders nothing on an older control plane (404)", () => {
+    const { container } = render(
+      <CommandAccessDisclosure
+        agentId="a1"
+        token="tok"
+        settings={state({ view: null, error: "not found", errorStatus: 404 })}
+      />,
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe("MinTierHint", () => {
+  it("says nothing without a minimum, else names it and whether it raises the tier", () => {
+    const { container, rerender } = render(<MinTierHint minTier="" raised={false} />);
+    expect(container).toBeEmptyDOMElement();
+    rerender(<MinTierHint minTier="high" raised={false} />);
+    expect(screen.getByTestId("exec-min-tier")).toHaveTextContent(/^The platform requires at least High\.$/);
+    rerender(<MinTierHint minTier="high" raised />);
+    expect(screen.getByTestId("exec-min-tier")).toHaveTextContent(
+      "The platform requires at least High. This agent runs at High.",
+    );
   });
 });
