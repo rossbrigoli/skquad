@@ -804,6 +804,10 @@ type ConfirmationFilter struct {
 	State       string
 	RequestedBy string
 	ResourceID  string
+	// AgentID and ArgsHash (ADR-0028 D3): one agent's confirmations, and
+	// those bound to one argv.
+	AgentID  string
+	ArgsHash string
 }
 
 // ConfirmationUpdate carries the mutable fields of one confirmation

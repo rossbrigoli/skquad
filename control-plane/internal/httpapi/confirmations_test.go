@@ -214,7 +214,7 @@ func TestConfirmationStandingExpiryNoMatch(t *testing.T) {
 	require.Equal(t, "pending", checked.Mode)
 
 	expiry := start.Add(1 * time.Hour)
-	_, grant, err := s.approveConfirmationStanding(ctx, &domain.User{ID: res.OwnerUserID, Role: domain.RoleUser}, checked.ConfirmationID, &expiry)
+	_, grant, err := s.approveConfirmationStanding(ctx, &domain.User{ID: res.OwnerUserID, Role: domain.RoleUser}, checked.ConfirmationID, &expiry, "")
 	require.NoError(t, err)
 
 	// Before expiry: auto-match.

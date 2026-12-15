@@ -207,3 +207,41 @@ as well as the Inbox). The reviewer reviewed D5 the same day: the chat key is
 TG-8 confirmations (`exec` first), task-originated confirmations show in the
 chat too, and first-answer-wins needs nothing new (the S-456 pending-only
 state move enforces it). Folded in above.
+
+## Implementation notes
+
+**PR 3a (control plane, S-457).** The D3 round trip as built, with the
+reviewer's design review of 2026-12-15:
+
+- Migration 0090 adds the `exec` resource type, the `system-exec` row
+  (`736b7175-6164-4000-8000-000000000003`) and
+  `pending_confirmations.exec_argv` (the argv the owner approves).
+- `POST /agents/me/exec/confirmations {argv, program}` (agents holding the
+  `exec` built-in) answers, in order: `auto` (a live standing grant covers
+  the argv), `approved` (an unconsumed `approved_once` row for the same
+  argv inside its 15-minute TTL, so an agent that stopped waiting uses the
+  answer), or `pending` (created or reused, the owner notified once). It
+  refuses an effective tier other than `high` (409), a squad with no owner
+  that can be loaded (409), and an 11th pending ask (429, audited; an ask
+  matching a pending row is reused, not counted).
+- `POST /agents/me/exec/confirmations/{id}/consume {argv}` releases the
+  agent's own row only (another agent's is 404). An approval is used only
+  while the effective tier is still `high` (`exec_tier_changed`, the
+  approval stays unclaimed).
+- The decider is the owner of the agent's squad, read at decision time;
+  `platform_admin` does not decide or revoke (the same owner-only rule as
+  `exec-settings`). If the squad's owner changes, a pending row stays in
+  the old owner's list, that owner is refused, and the row expires.
+- Argv and program are checked before anything is stored: printable
+  Unicode only (no control, format, bidi or line-separator characters),
+  at most 64 words of 1 KiB and 4 KiB in all; the program is an absolute
+  path of at most 1 KiB. The owner sees `Run: <shell-quoted argv>` and
+  `Program: <resolved path>`.
+- Standing grants keep their scope in the tool string:
+  `exec=<shell-quoted argv>` (exact, the default) or
+  `exec*<argv0> <arg1> *` (family, chosen by the owner with
+  `approve-standing {"scope":"family"}`; not offered for a one-word argv).
+  Encoding, matching and display share `domain/exec_confirm.go`.
+- The gateway's internal check and consume refuse `system-exec` rows, and
+  grant requests and direct grants on it are refused
+  (`system_exec_not_grantable`; `exec` is not a grantable type).
