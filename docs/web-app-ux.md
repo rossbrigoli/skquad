@@ -222,6 +222,23 @@ UI v3 layout (S-398):
   There are no review states in the UI. Delete (owner or platform admin)
   asks for a confirm that quotes the memory; the agent forgets it at once,
   and the audit log keeps the text, who deleted it and when (S-447).
+  **Tidy up memory** (S-461, owner or platform admin, shown only when the
+  memory list says `compaction_supported` and there are at least two
+  memories) is a card under the summary. It has four states:
+  - Idle: "Tidy up" asks first, because the tidy-up runs as a task with
+    the agent's model.
+  - Planning: the card checks back every 5 s, links the task, and offers
+    Stop.
+  - Ready: it shows the proposal and the token estimate, with Review and
+    Discard. Review lists each change (remove, or merge with the new text
+    and the memories it replaces) with a checkbox. A change whose memories
+    changed since the plan was made cannot be ticked. Apply sends the
+    unticked ones as `skip`, and the note reports what was removed, added
+    and skipped.
+  - Failed or expired: the card shows why for a day, with Try again and
+    Dismiss.
+
+  Merged entries show as "From a tidy-up", with a Tidied filter.
 - **No raw ids:** a model the viewer cannot see is named from the admin
   model lookup or the agent's model name; prompt revisions show the saver's
   name (`saved_by_display`), not a user id or content hash.

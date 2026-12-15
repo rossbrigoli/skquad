@@ -18,6 +18,9 @@
 // S-447: no review states in the UI (a memory is a memory). Delete makes
 // the agent forget one memory; the owner or a platform admin can do it,
 // and the server audits it with the memory's text, the user and the time.
+//
+// S-461: "Tidy up memory" (MemoryTidyUp) sits under the summary. Merged
+// entries from an applied tidy-up show as "From a tidy-up".
 
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
@@ -51,6 +54,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { EmptyState } from "./EmptyState";
 import { Modal } from "./Modal";
 import { IconSearch, IconTrash } from "./icons";
+import { MemoryTidyUp } from "./MemoryTidyUp";
 
 // A memory longer than this folds behind "Show more".
 const FOLD_CHARS = 360;
@@ -60,6 +64,7 @@ const SOURCE_FILTERS: { id: MemorySourceFilter; label: string }[] = [
   { id: "task", label: "Tasks" },
   { id: "chat", label: "Chats" },
   { id: "import", label: "Imported" },
+  { id: "tidied", label: "Tidied" },
 ];
 
 // memoryExcerpt shortens a memory for a label or the delete confirm.
@@ -362,7 +367,7 @@ function MemoryToolbar({
         <input type="search" value={query} onChange={(e) => onQuery(e.target.value)} placeholder="Search memories and tags" />
       </label>
       <fieldset className="segmented" aria-label="Where it came from">
-        {SOURCE_FILTERS.map((s) => (
+        {SOURCE_FILTERS.filter((s) => s.id !== "tidied" || counts.tidied > 0 || source === "tidied").map((s) => (
           <button
             key={s.id}
             type="button"
@@ -467,6 +472,16 @@ export function AgentMemoryPanel({
     body = (
       <>
         <MemorySummary entries={entries} capped={more} />
+        <MemoryTidyUp
+          agentId={agentId}
+          token={authedToken}
+          supported={list.data?.compaction_supported === true}
+          memoryCount={entries.length}
+          onApplied={(summary) => {
+            setNote(summary);
+            list.refresh();
+          }}
+        />
         <MemoryToolbar
           query={query}
           onQuery={setQuery}

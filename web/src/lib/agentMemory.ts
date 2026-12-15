@@ -12,7 +12,8 @@
 //
 // Entry labels mirror the real write paths: provenance "chat_reset"
 // (chat reset archives the transcript), "task_completion" (agent
-// persist_memory) and "migrated" (owner import, trusted_user/approved).
+// persist_memory), "migrated" (owner import, trusted_user/approved) and
+// "compact" (a merged entry from an applied tidy-up, S-461).
 
 import { apiDelete, type ApiState } from "./api";
 
@@ -30,7 +31,8 @@ export type AgentMemoryEntry = {
   created_at: string;
 };
 
-export type MemoryListResponse = { memories: AgentMemoryEntry[] };
+// compaction_supported (S-461): the control plane offers memory tidy-up.
+export type MemoryListResponse = { memories: AgentMemoryEntry[]; compaction_supported?: boolean };
 
 export type MemoryImportItem = { content: string; tags?: string[] };
 
@@ -145,6 +147,8 @@ export function provenanceLabel(entry: AgentMemoryEntry): string {
       return "task completion";
     case "migrated":
       return "owner import";
+    case "compact":
+      return "tidy-up merge";
     default:
       return entry.provenance;
   }
@@ -168,7 +172,7 @@ export function buildMemoryListPath(agentId: string, limit = 100): string {
 }
 
 // S-444: the Memory tab's filters and summary.
-export type MemorySource = "task" | "chat" | "import" | "other";
+export type MemorySource = "task" | "chat" | "import" | "tidied" | "other";
 export type MemorySourceFilter = MemorySource | "all";
 
 // memorySource buckets an entry by the write path that produced it.
@@ -180,6 +184,8 @@ export function memorySource(entry: AgentMemoryEntry): MemorySource {
       return "chat";
     case "migrated":
       return "import";
+    case "compact":
+      return "tidied";
     default:
       return "other";
   }
@@ -190,6 +196,7 @@ export const MEMORY_SOURCE_LABELS: Record<MemorySource, string> = {
   chat: "From a chat",
   // S-455: neutral wording; the viewer may be an admin, not the importer.
   import: "Imported",
+  tidied: "From a tidy-up",
   other: "Other",
 };
 
@@ -197,7 +204,7 @@ export type MemoryCounts = Record<MemorySourceFilter, number>;
 
 // countMemories feeds the summary chips and the filter counts.
 export function countMemories(entries: readonly AgentMemoryEntry[]): MemoryCounts {
-  const counts: MemoryCounts = { all: entries.length, task: 0, chat: 0, import: 0, other: 0 };
+  const counts: MemoryCounts = { all: entries.length, task: 0, chat: 0, import: 0, tidied: 0, other: 0 };
   for (const entry of entries) {
     counts[memorySource(entry)] += 1;
   }
