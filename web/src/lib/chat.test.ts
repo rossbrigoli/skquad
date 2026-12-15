@@ -523,6 +523,21 @@ describe("S-416 task runs in the chat", () => {
     expect(views.get("3")).toEqual({ divider: true, row: true, done: false });
   });
 
+  it("a re-spawned task sub-agent (rework round) adds no second row", () => {
+    const views = taskMarkerViews([
+      marker("1", "t", "started"),
+      marker("2", "t", "delegated"),
+      marker("3", "t", "delegated"),
+      marker("4", "t", "done"),
+      marker("5", "t", "started"),
+      marker("6", "t", "delegated"),
+    ]);
+    expect(views.get("2")).toEqual({ divider: false, row: true, done: true });
+    expect(views.get("3")).toEqual({ divider: false, row: false, done: true });
+    // The next run draws its own row again.
+    expect(views.get("6")).toEqual({ divider: false, row: true, done: false });
+  });
+
   it("a lone done or delegation draws both divider and row", () => {
     expect(taskMarkerViews([marker("1", "t", "done")]).get("1")).toEqual({ divider: true, row: true, done: true });
     expect(taskMarkerViews([marker("1", "t", "delegated")]).get("1")).toEqual({ divider: true, row: true, done: false });

@@ -3905,9 +3905,29 @@ D
 - **Result:** the control plane can run a tidy-up end to end. Nothing calls it until PR 2 (runtime) and PR 3 (web).
 - **Next:** stacked on #572 (S-447): rebase when it merges, then PR, CI, Sherlock review. Then PR 2 (runtime `memory_plan`) and PR 3 (Memory tab).
 
+## 2026-12-15 20:10 ACDT — S-468 Agent page polish: tab scrollbar, chat colours, duplicate task row
+
+- **Ask (Ross, after the first live tidy-up, T-59):**
+  - remove the scrollbar at the right end of the agent tab bar;
+  - make chat links obvious;
+  - make code blocks visible in dark mode;
+  - give your own messages a slightly different background;
+  - explain why the tidy-up showed three boxes.
+- **Tab bar:** `.squad-tabs` has `overflow-x: auto`, and each tab's `-1px` bottom margin (the active underline over the border) overflows by 1px. That turns into a vertical scrollbar. Clipping it would cut the underline, so the scrollbar is hidden instead (`scrollbar-width: none` plus the WebKit rule). Narrow screens still scroll sideways.
+- **Chat colours:** new tokens in the light, dark and system-dark blocks:
+  - `--link` / `--link-hover`: blue and underlined, because orange stays chrome.
+  - `--code-bg` / `--code-line`: dark code is `#19212c` on a `#070b11` page, where it was `#0a0f15`.
+  - `--chat-mine-bg` / `--chat-mine-line`: a soft blue tint for your own bubble.
+  - Text contrast is 5.2:1 or more everywhere.
+- **Duplicate row:** T-59's chat had one `started` and two `delegated` markers, because the task sub-agent was re-spawned for a rework round 4 minutes in. `taskMarkerViews` drew a row at every `delegated` marker. Now there is one row per run, and the next run draws its own. The third box, "Working on", is the agent's live-status panel above the composer, by design.
+- **Checks:** a new `chat.test.ts` case; vitest 159 files and 2273 tests, 90.73% branches; tsc; the names gate. I rendered `globals.css` with sample chat markup in light and dark and looked at both.
+- **Board:** the Kanbunny card create returns 500 (reads work). I'll create the card when it recovers.
+- **Next:** PR, CI, Sherlock review, web deploy, live check.
+
 ## 2026-12-15 19:46 ACDT — S-457: ADR-0028 PR 1, exec tier storage, API and platform floor (Claude Code)
 - Objective: first ADR-0028 PR. The control plane stores and validates each agent's exec tier and command allowlist, and sends the effective tier to the runtime. Ross accepted ADR-0028 on 2026-12-15.
 - Files changed: `control-plane/internal/storage/migrations/0089_agent_exec_settings.sql`; `internal/domain/exec_tiers.go` (tiers, validation, interpreter warnings, effective tier, etag); `internal/domain/builtin_tools.go` (exec policy `minTier`); `internal/storage/exec_settings.go` (Postgres via auditedTx, memory store); `internal/httpapi/exec_settings_handlers.go` (GET/PUT `/agents/:id/exec-settings`); `builtin_tools_handlers.go` (exec policy on `/agents/me/tools` carries `tier` and `allowedCommands`); tests in domain, storage and httpapi; `docs/api-design.md`, `docs/implementation-status.md`. ADR-0028 D1 amended in #569 (settings table instead of a grant column).
 - Commands: `go test ./...` (control-plane, with Postgres in a local pgvector container), gofmt, gocognit ≤15, gosec high, `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
 - Result: all pass. Nothing is enforced yet; runtimes ignore the new keys until PR 2.
 - Next: PR, Sherlock review; then PR 2 (runtime enforcement of medium).
+
