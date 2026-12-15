@@ -178,12 +178,15 @@ func (p *Proxy) audit(client, who, target, ip string, port int, allowed bool, re
 		time.Now().UTC().Format(time.RFC3339), client, who, target, ip, port, flag, reason)
 }
 
+// carried is the bytes a connection or request moved: up is client to
+// upstream, down is upstream to client (ADR-0029 D4).
+type carried struct{ up, down int64 }
+
 // auditDone writes the line for a connection or request that has ended,
-// with the bytes it carried: up is client to upstream, down is upstream
-// to client (ADR-0029 D4).
-func (p *Proxy) auditDone(client, who, target, ip string, port int, reason string, up, down int64) {
+// with the bytes it carried.
+func (p *Proxy) auditDone(client, who, target, ip string, port int, reason string, bytes carried) {
 	p.logger.Printf("ts=%s client=%s%s target=%s ip=%s port=%d allowed=t reason=%s bytes_up=%d bytes_down=%d",
-		time.Now().UTC().Format(time.RFC3339), client, who, target, ip, port, reason, up, down)
+		time.Now().UTC().Format(time.RFC3339), client, who, target, ip, port, reason, bytes.up, bytes.down)
 }
 
 // checkCaller applies the caller rules. It returns the audit fields for
@@ -275,7 +278,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	p.audit(client, who, host, conn.RemoteAddr().String(), port, true, "connected")
 	up, down := p.pipe(clientConn, conn)
-	p.auditDone(client, who, host, conn.RemoteAddr().String(), port, "closed", up, down)
+	p.auditDone(client, who, host, conn.RemoteAddr().String(), port, "closed", carried{up, down})
 }
 
 // track registers an open tunnel. It returns false once DrainTunnels has
@@ -402,7 +405,7 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 	copyForwardHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
 	down, _ := io.Copy(w, resp.Body)
-	p.auditDone(client, who, r.URL.Hostname(), "", port, "forwarded", upBody.count(), down)
+	p.auditDone(client, who, r.URL.Hostname(), "", port, "forwarded", carried{upBody.count(), down})
 }
 
 // countingReader counts the bytes read through it.

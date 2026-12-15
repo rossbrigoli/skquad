@@ -4068,4 +4068,8 @@ D
   - tests/test_memory_plan_s461.py: assertTrue in place of assertEqual(x, True).
 - Commands: cognitive_complexity (19 -> 14, matching Sonar's 19 on main; no function in runtime.py over 15); python 3.11 unittest discover: 934 tests OK.
 - Result: no behaviour change (the cap still skips asking the plugins once reached).
+- Rebased 2026-12-15 onto 52ba2b3b and folded in main's two new findings:
+  - go:S107 browser-proxy/internal/proxy/proxy.go auditDone (8 params): the byte counts go in one `carried{up, down}` value; the audit line is unchanged. New audit_s471_test.go checks the line.
+  - Hotspot "bidirectional character" in control-plane/internal/httpapi/exec_confirmations_test.go: the literal U+202E (and the U+200B next to it) are now `\u202e` / `\u200b` escapes; same runes, so the test is unchanged.
+  - Commands: go vet + go test (browser-proxy proxy pkg; control-plane TestExecConfirmRejectsBadArgv).
 - Next: Sherlock review.
