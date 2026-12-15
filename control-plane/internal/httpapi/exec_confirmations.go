@@ -67,7 +67,7 @@ func (s *Server) execEffectiveTier(ctx context.Context, agentID string) (string,
 }
 
 // execSquadOwner is the user who decides the agent's exec confirmations:
-// the owner of its squad, who must still exist (Sherlock's review, flag D).
+// the owner of its squad, who must still exist (design review, flag D).
 func (s *Server) execSquadOwner(ctx context.Context, agent *domain.Agent) (string, error) {
 	squad, err := s.store.GetSquad(ctx, agent.SquadID)
 	if err != nil {
@@ -292,7 +292,7 @@ func confirmationUnapprovedOutcome(conf *domain.PendingConfirmation) *Confirmati
 // agentID on resource. system-exec: only the owner of the agent's squad,
 // read now. An owner change between the ask and the decision leaves the
 // row in the old owner's list while this check refuses them, so it
-// expires; do not loosen this check to "fix" that (Sherlock's review,
+// expires; do not loosen this check to "fix" that (the design review,
 // flag D). Every other resource: its owner attribute or platform_admin.
 func (s *Server) confirmationAuthority(ctx context.Context, caller *domain.User, resource *domain.RegistryResource, agentID string) error {
 	if resource.ID != storage.SystemExecResourceID {

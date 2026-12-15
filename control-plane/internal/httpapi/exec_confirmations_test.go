@@ -423,7 +423,7 @@ func (e *execConfEnv) mustAskAs(t *testing.T, agentID, token string) Confirmatio
 }
 
 // A squad without an owner who can be loaded has nobody to decide, so
-// the ask is refused (Sherlock's review, flag D). squads.owner_id is a
+// the ask is refused (design review, flag D). squads.owner_id is a
 // NOT NULL foreign key, so this is a guard, reached here directly.
 func TestExecConfirmNoDecider(t *testing.T) {
 	t.Parallel()

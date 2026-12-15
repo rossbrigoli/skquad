@@ -105,8 +105,8 @@ func TestValidateExecProgram(t *testing.T) {
 }
 
 // The hash binds every confirmation and approval to its argv: a change to
-// its encoding would orphan stored rows, so it is pinned (Sherlock's
-// review, note 1).
+// its encoding would orphan stored rows, so it is pinned (design review,
+// note 1).
 func TestExecArgsHashVector(t *testing.T) {
 	t.Parallel()
 	const want = "7055ad9c88d67e6eec71a5ed537caf4eeebfcacd4a0e00b3ab65fd0329e8198d"

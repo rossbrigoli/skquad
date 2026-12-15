@@ -57,7 +57,7 @@ const (
 // and the chat, so newlines, other control characters (C0, C1), format
 // characters such as bidi overrides and zero-width marks, and line or
 // paragraph separators are refused: the control plane does not trust the
-// runtime to have filtered them (Sherlock's review, flag A).
+// runtime to have filtered them (design review, flag A).
 func execPrintable(s string) bool {
 	if !utf8.ValidString(s) {
 		return false
