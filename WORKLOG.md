@@ -4089,3 +4089,11 @@ D
 - Commands: `npx vitest run --coverage` (2274 pass, 90.84% branches), `npx tsc --noEmit -p .`, `scripts/check_internal_names.sh`; static render of Users, the grant dialog, Templates and Platform in dark and light.
 - Result: all pass. The hint size change applies to every form's `.field-hint`, which also helps the New agent dialog (S-476).
 - Next: Sherlock review; S-476.
+
+## 2026-12-15 23:54 ACDT — S-476: New agent from the Agents page; New agent dialog tidy-up (Claude Code)
+
+- Objective: Ross's items 10 and 11. The Agents page had no way to create an agent; the New agent dialog had misaligned parts, 11px hints and a native checkbox for durable storage that sat apart from its label.
+- Files changed: `web/src/app/agents/page.tsx` ("+ New agent" at the right of each squad section's head; opens `AgentFormModal` titled "New agent in <squad>", loads `/models/me` and `/agent-flavors` only while open, posts to that squad, refreshes the dashboard); `components/AgentForm.tsx` (template picker on the prompt's label row; durable storage as a switch row with title and hint, size presets as a segmented control and a 120px custom box when on; copy without Kubernetes/pod/container/image words; the no-models warning is a `.field-error` alert; idle timeout placeholder no longer claims 15 min); `app/squads/[id]/page.tsx` (its New agent dialog now gets the flavor list, it only offered Base); `globals.css` (field hints 13px muted, identical to S-475's change; `.field-label-row`, `.switch-row`, `.field input.switch-input` keeps the switch size inside a field, readable `.field .field-error`, `.directory-group-action`); tests for the Agents page create flow, the label row and the switch.
+- Commands: `npx vitest run --coverage` (2277 pass, 90.86% branches), `npx tsc --noEmit -p .`, `scripts/check_internal_names.sh`; static render of the dialog and the Agents page in dark and light.
+- Result: all pass. The `.field-hint` hunk is byte-identical to S-475's, so the two branches merge cleanly in either order.
+- Next: Sherlock review; S-477 streaming evaluation.
