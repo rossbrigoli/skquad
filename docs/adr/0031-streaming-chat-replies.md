@@ -1,0 +1,250 @@
+# ADR-0031: Streaming Chat Replies to the Browser over SSE
+
+- **Status:** Proposed (draft for Ross's review)
+- **Date:** 2026-12-16
+- **Deciders:** Ross, the reviewer, Claude Code
+- **Card:** S-477.
+- **Builds on:** [ADR-0001](0001-agent-runtime.md) (runtime + LiteLLM),
+  [ADR-0002](0002-llm-gateway.md) (LiteLLM proxy gateway),
+  [ADR-0004](0004-message-bus.md) (Postgres message bus), S-438 (the
+  `skquad_agent_work` LISTEN/NOTIFY hub), S-175 (chat cancel), S-195
+  (interim progress replies).
+- **Code references** are to main at 0396fc80.
+
+## Context
+
+A chat turn today reaches the browser in one piece, after it has finished:
+
+```
+browser ──POST /agents/{id}/chat──▶ control plane ──NOTIFY skquad_agent_work──▶ runtime (long-poll)
+runtime ──completion() per tool step, blocking──▶ LLM gateway (LiteLLM proxy) ──▶ model
+runtime ──POST /agents/me/messages (type=reply)──▶ control plane (row in messages)
+browser ──GET /agents/{id}/chat every 10 s──▶ control plane
+```
+
+- The runtime calls `litellm.completion(**kwargs)` without `stream`, once
+  per tool step (`agent-runtime/skquad_runtime/runtime.py`,
+  `_complete_with_tools`, ~line 2532). Nothing is visible until the
+  final reply (or an S-195 interim reply) is posted.
+- The agent page polls chat every 10 s
+  (`web/src/app/squads/[id]/agents/[agentId]/page.tsx`, `useApi(... /chat, 10000)`),
+  so a finished reply can sit unseen for up to 10 s.
+- Measured on recent turns of one agent on the k3s test cluster (audit `llm.metering.ingest` rows): a
+  no-tool turn of one model call took 36 s for 16,842 input / 161 output
+  tokens; another took 29 s for 15,567 / 415. Multi-tool turns took 90-130 s.
+  Most of the wait comes before the first output token (the self-hosted
+  model reading a ~16k-token prompt, or a wake-up), and during tool steps
+  the user sees nothing.
+
+Ross wants the reply to appear token by token as the model writes it, the
+way Claude Code's chat does, carried over a streaming HTTP transport (SSE
+or Streamable HTTP).
+
+Constraints that shape the design:
+
+1. **Two api-server replicas** (`charts/skquad/values.yaml`,
+   `replicas.apiServer: 2`). The runtime's writes and the browser's
+   stream can land on different replicas, so a turn's live text cannot
+   live in one process's memory alone.
+2. **The web's `/proxy` route buffers** every response
+   (`web/src/app/proxy/[...path]/route.ts`: `await upstream.arrayBuffer()`),
+   so a stream would arrive in one piece.
+3. **The path to the browser has proxies in it:** browser → Cloudflare
+   edge (Access) → Cloudflare Tunnel → ingress → web pod (Next.js) →
+   api-server. Each hop must pass an event stream without holding it back
+   or cutting an idle connection.
+4. **Small Postgres** (1 CPU / 512Mi). No per-token table writes.
+5. **Chart/image skew:** the cluster takes the chart from main before the
+   images, so the new behaviour must be off until switched on, and each
+   side must work with the other side's old version.
+
+## Decision
+
+### D1. Transport to the browser: Server-Sent Events
+
+`GET /api/v1/agents/{agentID}/chat/stream` answers `text/event-stream`.
+SSE because the flow is one way (server → browser), it is plain HTTP
+(passes Cloudflare, cookies and the existing proxy auth), and the browser's
+`EventSource` reconnects on its own with `Last-Event-ID`. MCP's
+"Streamable HTTP" is SSE on the response of a POST, which adds nothing
+here; WebSockets add a second protocol through every hop for no gain.
+
+One stream per open agent page, covering **every turn of that agent** (not
+one per turn), so the page also sees turns it did not start (another tab,
+a wake from a task, a routine).
+
+Events (all `data:` JSON; `id:` = `<turn>:<seq>`):
+
+| event | data | when |
+|---|---|---|
+| `snapshot` | `{turn, text, reasoning, step, tools[]}` | on connect, for a turn already in progress |
+| `delta` | `{turn, seq, text?, reasoning?}` | new tokens (appended) |
+| `tool` | `{turn, step, name, state: "started"\|"finished", ok?}` | a tool call in the turn starts or ends |
+| `done` | `{turn, message_id}` | the final reply row is stored |
+| `ended` | `{turn, reason: "cancelled"\|"failed"}` | the turn stopped without a reply |
+| `gap` | `{turn}` | this replica missed part of the turn (D3) |
+| comment `: ping` | | every 15 s, keeps proxies from closing the connection |
+
+Visibility is the chat history's rule (`listAgentChatMessages`,
+`server.go` ~5862): squad owner and platform admins. Other users get 403
+(they do not see agent replies in history either).
+
+The server closes a stream after 15 minutes; `EventSource` reconnects with
+a fresh proxy session, so an expired login cannot keep a stream open.
+
+### D2. Runtime: stream from the model, publish in batches
+
+- The chat loop calls `completion(..., stream=True,
+  stream_options={"include_usage": True})` and iterates the chunks. At the
+  end of each step it rebuilds the full response with
+  `litellm.stream_chunk_builder(chunks, messages)`, so tool-call parsing,
+  usage, `context_tokens`, interim replies (S-195) and the final reply are
+  unchanged. Tool calls are still executed only after the step completes.
+- A per-turn **publisher** (background thread, best effort, like the
+  S-183 thread sink) sends batches every ~150 ms or 400 characters:
+  `POST /api/v1/agents/me/chat/stream`
+  `{turn, seq, events: [{type: "delta", text, reasoning}, {type: "tool", ...}]}`.
+  `turn` is the correlation id of the user's message (the id the final
+  reply already carries). A failed publish is dropped and logged; it never
+  fails or slows the turn.
+- Reasoning (`delta.reasoning_content`, when the model sends it under the
+  agent's thinking level) is published as `reasoning`, shown folded.
+- **Cancel gets faster:** the S-175 cancel check also runs every ~1 s
+  while chunks arrive, and closes the model stream (stops spending tokens
+  mid-answer, not only at step boundaries).
+- If a provider refuses `stream=True`, the runtime falls back to the
+  non-streamed call for that turn (the reply still arrives as today).
+- Tasks are out of scope (their threads keep the S-183 working-turn posts);
+  the same publisher can serve them later.
+- Off unless `SKQUAD_CHAT_STREAMING=1` (chart value, D6).
+
+### D3. Control plane: fan out with NOTIFY, keep live turns in memory
+
+- `POST /api/v1/agents/me/chat/stream` (agent token; an agent can only
+  publish its own turns; body cap 64 KiB; ≤ 20 requests/s per agent,
+  excess answered 429 and dropped by the runtime) validates and issues
+  `NOTIFY skquad_chat_stream, '<json>'`, splitting events so each payload
+  stays under Postgres's 8,000-byte limit. No table write.
+- Each replica runs a **chat stream hub** modelled on `agentWorkHub`
+  (`control-plane/internal/storage/agent_work_hub.go`): its own LISTEN
+  connection outside the pool, reconnect with backoff, fan-out to the
+  in-process SSE subscribers of that agent.
+- Each hub keeps the **text so far of live turns** it has seen (all
+  replicas receive every NOTIFY), so a page that connects mid-turn gets a
+  `snapshot`. A turn is dropped from memory on `done`/`ended`, or 2 minutes
+  after its last event. Memory bound: 256 KiB per turn, 64 live turns per
+  replica; past that the turn stops streaming and the page waits for the
+  final reply.
+- **Gaps:** `seq` is contiguous per turn. If a replica's LISTEN was down
+  and it sees a jump, it sends `gap` for that turn and stops streaming it;
+  the page shows "…" and waits for `done`. (A reconnect is rare; correctness
+  never depends on the stream, only on the stored final reply.)
+- When the runtime stores the final reply (`POST /agents/me/messages`,
+  `type=reply`, with a correlation id), the control plane NOTIFYs `done`
+  with the message id, so the page fetches it at once instead of waiting
+  for the next poll. Cancel and failed-turn closures emit `ended`.
+
+### D4. Web proxy: pass event streams straight through
+
+In `web/src/app/proxy/[...path]/route.ts`, when the upstream answers
+`text/event-stream`, return `new Response(upstream.body, …)` with
+`Content-Type: text/event-stream`, `Cache-Control: no-cache, no-transform`
+and `X-Accel-Buffering: no`, and pass the browser request's `AbortSignal`
+to the upstream `fetch` so a closed tab closes the api-server stream. Every
+other response keeps today's byte-exact buffered path. Session handling is
+unchanged (the stream is authorised once, at connect).
+
+### D5. Chat page: a live bubble
+
+- The agent page opens one `EventSource` on `/proxy/agents/{id}/chat/stream`
+  while it is visible, and closes it when hidden.
+- A live turn renders as an agent bubble that grows with `delta` (same
+  markdown renderer, status-marker stripping as in S-474), a folded
+  "Thinking" section for `reasoning`, and a line per tool call
+  ("Searching the web…", ✓/✗).
+- On `done` the page refreshes the chat and the stored message replaces
+  the live bubble. On `gap`, `ended` or a lost stream it falls back to
+  today's polling.
+- If the stream endpoint answers 404 (older control plane) or the flag is
+  off, the page behaves exactly as today.
+
+### D6. Rollout and switches
+
+- Chart: `chatStreaming.enabled` (default **false**) sets
+  `SKQUAD_CHAT_STREAMING` on agent pods and the api-server. With it off the
+  runtime does not stream, the control plane answers the stream endpoint
+  with 404, and the web never opens a stream.
+- Order: control plane + web first (endpoints exist, flag off), then the
+  runtime image, then flip the flag on the k3s test cluster (Groot).
+- PR 1 lands the stream endpoint with pings only (D1, D4, no runtime
+  change). It verifies the whole browser → Cloudflare → tunnel → Next.js →
+  api-server path on the k3s test cluster before anything else is built:
+  events must arrive one by one, and an idle stream must survive past
+  100 s with pings.
+
+### D7. Metering, audit and limits
+
+- The gateway's metering callback (`llm-gateway/skquad_litellm_callbacks.py`,
+  `async_log_success_event`) runs once per call on the assembled stream, so
+  `llm.metering.ingest` keeps one row per model call. PR 2 checks that the
+  self-hosted provider returns usage on streamed calls
+  (`include_usage`); if not, LiteLLM's token count is used and the row is
+  marked estimated.
+- Stream publishes are not audited (they are copies of text that is stored
+  and audited as the final reply). `message.send` for the final reply stays.
+- The streamed text is the same text the final reply stores; nothing is
+  redacted from replies today, so the stream bypasses no filter. If reply
+  redaction is ever added, it must also run in the publisher.
+
+## Consequences
+
+- The reply, the model's thinking and each tool step appear as they
+  happen; the stored final message is unchanged, so history, audit,
+  memory and tasks are unaffected.
+- **Not faster to the first word.** Time before the first token (prompt
+  reading on the model server, waking) is unchanged; on the measured turns
+  that is most of the wait. Prompt/prefix caching on the model server and
+  a smaller prompt are separate work.
+- The `done` event removes the up-to-10 s poll delay for the final reply.
+- New moving parts: one LISTEN connection per replica (as S-438), one SSE
+  connection per open agent page through Next.js, a background publisher
+  thread per streamed turn. Postgres load is NOTIFYs only (a few per
+  second per live turn).
+- The stream is best effort by design: any failure falls back to the
+  current behaviour.
+
+## Alternatives considered
+
+1. **Faster polling of a "live text" endpoint** (no streaming): simpler and
+   proxy-proof, but not token streaming; rejected by Ross.
+2. **WebSockets:** two-way not needed; harder through Cloudflare Access and
+   the Next.js proxy; no gain over SSE.
+3. **Partial text in a Postgres table** (UNLOGGED, upsert per batch, read
+   by each replica): survives LISTEN gaps, but writes several times a
+   second per turn on the small Postgres, and still needs NOTIFY to avoid
+   polling. NOTIFY + memory is lighter; the stored final reply covers gaps.
+4. **One long streamed POST from the runtime** (chunked NDJSON, "Streamable
+   HTTP" upstream): fewer requests, but harder in the runtime's stdlib HTTP
+   client and on retries; batches of ~150 ms are enough.
+5. **Sticky routing** of runtime and browser to one replica: depends on
+   ingress features and breaks on a pod restart; NOTIFY already works
+   across replicas.
+6. **Browser talks to the gateway directly:** exposes the model path and
+   keys; no.
+
+## Delivery plan
+
+| PR | Scope |
+|---|---|
+| 1 | CP stream endpoint with pings + chart flag; web proxy passthrough (D4); live check of the Cloudflare path on the k3s test cluster |
+| 2 | Runtime streaming + publisher + faster cancel (D2); CP publish endpoint, NOTIFY hub, snapshots, `done`/`ended` (D3); metering check (D7) |
+| 3 | Web live bubble, thinking fold, tool lines, fallbacks (D5) |
+| 4 | Flip the flag on the k3s test cluster (Groot), live checks, docs |
+
+## Open questions for review
+
+1. Should users who are not the squad owner or an admin see the live
+   reply to **their own** message? History hides agent replies from them
+   today; D1 keeps that rule.
+2. Show the model's reasoning ("Thinking") folded by default, or not at all?
+3. Stream task threads too (later), or chat only?
