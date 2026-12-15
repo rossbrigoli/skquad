@@ -448,6 +448,14 @@ type AgentMemoryStore interface {
 	// batch is atomic: any invalid item fails the call with no partial
 	// writes.
 	ImportAgentMemory(ctx context.Context, memories []*domain.AgentMemory) (int, error)
+	// GetAgentMemory (S-447) returns one memory of the agent, or
+	// ErrNotFound when the id is unknown or belongs to another agent.
+	GetAgentMemory(ctx context.Context, agentID, memoryID string) (*domain.AgentMemory, error)
+	// DeleteAgentMemory (S-447) removes one memory of the agent and
+	// writes the context's pending audit in the same transaction.
+	// ErrNotFound (and no audit) when the id is unknown or belongs to
+	// another agent.
+	DeleteAgentMemory(ctx context.Context, agentID, memoryID string) error
 }
 
 // MemorySearchHit is one ranked result of SearchAgentMemory.

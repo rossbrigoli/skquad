@@ -210,6 +210,11 @@ UI v3 layout (S-398):
   one save bar, which pins to the bottom of the view only while there are
   unsaved changes; tools, grants and identity act immediately. The message
   queue and recent activity are collapsibles under Messages and activity.
+- **Memory:** a summary by source (tasks, chats, imported), search, a
+  source filter, Add memories (squad owner only), and one card per memory.
+  There are no review states in the UI. Delete (owner or platform admin)
+  asks for a confirm that quotes the memory; the agent forgets it at once,
+  and the audit log keeps the text, who deleted it and when (S-447).
 - **No raw ids:** a model the viewer cannot see is named from the admin
   model lookup or the agent's model name; prompt revisions show the saver's
   name (`saved_by_display`), not a user id or content hash.

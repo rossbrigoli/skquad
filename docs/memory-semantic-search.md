@@ -19,6 +19,13 @@
 Embedding failure never fails the write — the row lands without a vector and
 the backfill catches it.
 
+**Delete (S-447):** the squad owner or a platform admin removes one memory
+with `DELETE /agents/{id}/memory/{memoryID}`. The `memory.delete` audit
+(user as actor, the memory's text, provenance, trust level, source task and
+save time) commits in the same transaction as the delete. The delete is
+hard, so the audit is the only copy left; its text is capped at 8 KB, with
+`content_truncated` and the full `content_bytes` when it was cut.
+
 **Backfill safety net:** `embed-backfill` re-embeds rows whose
 `embedding_model` differs from the configured model (including NULL). Runs
 as a Helm post-install/post-upgrade Job when

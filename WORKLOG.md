@@ -3819,3 +3819,16 @@ D
 - Commands: tsc; vitest (full suite); type-aware sonarjs (clean); git merge-tree against #572 (clean) and #566 (no conflict in this file).
 - Result: no behaviour change; the same hint text either way.
 - Next: Sherlock review.
+
+## 2026-12-15 11:27 ACDT — S-447 Memory: delete an entry from the Memory tab, audited
+
+- **Objective:** Ross, 2026-12-15: no approve/reject for memories ("a memory is a memory"), but a way to delete one so the agent forgets it, audited clearly: what was deleted, by whom, when.
+- **Files changed:**
+  - Control plane: `storage/storage.go` (`GetAgentMemory`, `DeleteAgentMemory` on `AgentMemoryStore`), `storage/postgres_memory_delete.go` and `storage/memory_memory_delete.go` (delete scoped to the agent; pending audit written in the same transaction / under the lock; unknown, foreign or malformed id → `ErrNotFound`, no audit), `httpapi/memory_delete.go` (`DELETE /agents/{id}/memory/{memoryID}`, owner or platform admin; `memory.delete` audit with the user as actor and the memory's text, provenance, trust level, source task and save time; the text is capped at 8 KB on a character boundary, with `content_truncated` and `content_bytes` when cut, because the hard delete leaves the audit as the only copy), `httpapi/server.go` (route).
+  - Web: `AgentMemoryPanel.tsx` (Delete on each card; `ConfirmDialog` quoting the memory; "Memory deleted" note and refresh; review chips, the review filter and the pending-review count removed; import text no longer says "approved"), `lib/agentMemory.ts` (`deleteAgentMemory`; no review filter or label), `ConfirmDialog.tsx` (optional `children` under the body), `globals.css`.
+  - Docs: `docs/memory-semantic-search.md`, `docs/web-app-ux.md`.
+- **Tests:** `httpapi/memory_delete_s447_test.go` (delete + audit content; second delete 404 with no new audit; the content cap on multi-byte text; foreign, unknown and malformed ids 404 with no audit; stranger 403, owner and non-owner admin allowed, audit names each user), `storage/postgres_memory_delete_s447_test.go` (Postgres scoping and same-transaction audit). Web: two panel tests (delete with quote, refresh and note; cancel, API error and network error), helper test for the delete path.
+- **Commands:** `go vet ./...`; `go test ./... -count=1` with a local pgvector container; `npx tsc --noEmit`; `npx vitest run --coverage` (156 files, 2220 tests, branches 90.49%); names gate.
+- **Result:** the owner or an admin can make an agent forget one memory, and the audit log records exactly what was forgotten. `review_status` stays in the table; prompt and search behaviour are unchanged.
+- **Design:** agreed with Sherlock 2026-12-15: cap the audited text (done); keep the `rejected` exclusion in recall; dropping the runtime's review tag from the prompt is a separate card, coordinated with the Cybersecurity session.
+- **Next:** PR, CI, Sherlock review/merge/deploy (control plane and web, no migration), live check.

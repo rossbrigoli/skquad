@@ -8910,7 +8910,6 @@ a.agent-pill:hover {
 }
 .memory-stat-main .memory-stat-value { font-size: var(--text-2xl); }
 .memory-stat-label { font-size: var(--text-sm); color: var(--ink-muted); }
-.memory-stat.is-pending .memory-stat-value { color: var(--status-in-review); }
 .memory-toolbar { margin-bottom: 0; }
 .memory-toolbar .directory-search { flex: 1 1 240px; }
 .memory-toolbar-end { display: inline-flex; gap: var(--space-2); margin-left: auto; }
@@ -8933,7 +8932,6 @@ a.agent-pill:hover {
 .memory-card.memory-task { border-left-color: var(--accent); }
 .memory-card.memory-chat { border-left-color: var(--status-running); }
 .memory-card.memory-import { border-left-color: var(--status-done); }
-.memory-card.is-rejected .memory-content { color: var(--ink-muted); text-decoration: line-through; }
 .memory-card-head {
   display: flex;
   align-items: center;
@@ -8942,6 +8940,21 @@ a.agent-pill:hover {
 }
 .memory-source { font-size: var(--text-sm); font-weight: 600; color: var(--ink); }
 .memory-time { margin-left: auto; font-size: var(--text-sm); color: var(--ink-muted); white-space: nowrap; }
+/* S-447: Delete on each memory card, and the quoted memory in its confirm. */
+.memory-delete { padding: 4px 6px; color: var(--ink-muted); }
+.memory-delete:hover:not(:disabled) { color: var(--status-error); background: var(--status-error-bg); }
+.memory-delete-quote {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--line-strong);
+  background: var(--surface-sunken);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 14rem;
+  overflow: auto;
+}
 .memory-content {
   margin: 0;
   font-size: var(--text-md);
