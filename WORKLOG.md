@@ -3924,6 +3924,26 @@ D
 - **Board:** the Kanbunny card create returns 500 (reads work). I'll create the card when it recovers.
 - **Next:** PR, CI, Sherlock review, web deploy, live check.
 
+## 2026-12-15 20:28 ACDT — S-469 a memory tidy-up runs directly and is reminded to submit its plan
+
+- **Bug (from Ross):** the tidy-up on the agent "Sherlock" (task T-59) ran for 15 minutes, then blocked with nothing changed. Its plan was marked failed with 0 ops.
+- **Cause:** with task sub-agent mode on (S-293), the tidy-up ran inside the sub-agent. Each attempt made one tool call: it read the 58 memories. Then it wrote "Now submitting the tidy-up plan: 29 drops and 2 merges" as text and never called `memory_plan` submit. The sub-agent contract wants a final `task_result` JSON block. With none there, it ran two rework rounds (about 4 and 8 minutes), then blocked the task. The control plane then closed the plan.
+- **Fix:** in `agent-runtime`:
+  - A tidy-up task skips the task sub-agent and runs in the plain task loop. Its result comes from the plan the tool submits, not from a JSON block.
+  - The task loop asks the plugins for a `pending_reminder()`. If the model ends its turn with text while a tool still waits for a call, the loop adds that reminder as a user message and goes on, at most 2 times. `MemoryPlanTool` gives one until a final batch (or a ready plan) is in, or the plan was closed.
+  - A tidy-up gets at least 16 LLM steps; the default is 8.
+  - The read results now say what to do next: after the last page, call submit with `final` true.
+- **Checks:** 5 new tests in `test_memory_plan_s461.py` (27 in the file):
+  - a reminder followed by a submit;
+  - reminders capped at 2;
+  - other tasks still end on the first text;
+  - a tidy-up gets more than 8 steps;
+  - a tidy-up skips the sub-agent.
+
+  The full runtime suite passes, except the 2 known ShutdownDrain errors caused by fastapi missing locally. `memory_plan.py` is at 100% coverage and all new `runtime.py` lines are covered. The names gate passes.
+- **Board:** the Kanbunny card create still returns 500. I'll create the card when it recovers.
+- **Next:** PR, CI, Sherlock review, runtime image deploy (agent pods need a restart), then Ross can run a new tidy-up.
+
 ## 2026-12-15 19:46 ACDT — S-457: ADR-0028 PR 1, exec tier storage, API and platform floor (Claude Code)
 - Objective: first ADR-0028 PR. The control plane stores and validates each agent's exec tier and command allowlist, and sends the effective tier to the runtime. Ross accepted ADR-0028 on 2026-12-15.
 - Files changed: `control-plane/internal/storage/migrations/0089_agent_exec_settings.sql`; `internal/domain/exec_tiers.go` (tiers, validation, interpreter warnings, effective tier, etag); `internal/domain/builtin_tools.go` (exec policy `minTier`); `internal/storage/exec_settings.go` (Postgres via auditedTx, memory store); `internal/httpapi/exec_settings_handlers.go` (GET/PUT `/agents/:id/exec-settings`); `builtin_tools_handlers.go` (exec policy on `/agents/me/tools` carries `tier` and `allowedCommands`); tests in domain, storage and httpapi; `docs/api-design.md`, `docs/implementation-status.md`. ADR-0028 D1 amended in #569 (settings table instead of a grant column).
