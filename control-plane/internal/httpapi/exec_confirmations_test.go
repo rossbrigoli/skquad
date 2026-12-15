@@ -349,8 +349,8 @@ func TestExecConfirmRejectsBadArgv(t *testing.T) {
 		"nul":        {"git", "a\x00b"},
 		"newline":    {"git", "a\nb"},
 		"escape":     {"git", "\x1b[2J"},
-		"bidi":       {"git", "‮"},
-		"zero-width": {"git", "​"},
+		"bidi":       {"git", "\u202e"},
+		"zero-width": {"git", "\u200b"},
 		"too many":   many,
 		"too long":   {"git", strings.Repeat("a", domain.MaxExecConfirmArgBytes+1)},
 	} {

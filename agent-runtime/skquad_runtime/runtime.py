@@ -3423,7 +3423,7 @@ class LiteLLMTaskHandler:
             tool_calls = parse_tool_calls(message)
             messages.append(assistant_message(content, tool_calls))
             if not tool_calls:
-                reminder = pending_tool_reminder(plugins) if reminders < MAX_TOOL_REMINDERS else ""
+                reminder = next_tool_reminder(plugins, reminders)
                 if not reminder:
                     return self._task_final_result(content, last_content, last_model_used, config)
                 # S-461: the model described work it has not done (T-59:
@@ -3441,7 +3441,7 @@ class LiteLLMTaskHandler:
             # which EVERY tool call failed, stop with "blocked" and the
             # collected errors as evidence. Any successful tool call in
             # any round resets the counter (progress was made).
-            consecutive_error_rounds = consecutive_error_rounds + 1 if round_outcome.all_failed else 0
+            consecutive_error_rounds = error_streak(consecutive_error_rounds, round_outcome.all_failed)
             if consecutive_error_rounds >= max_error_rounds:
                 return self._tool_round_blocked_result(
                     round_outcome, consecutive_error_rounds, last_model_used, config
@@ -4178,6 +4178,20 @@ def pending_tool_reminder(plugins: Sequence[object]) -> str:
             if isinstance(text, str) and text.strip():
                 return text
     return ""
+
+
+def next_tool_reminder(plugins: Sequence[object], reminders_sent: int) -> str:
+    """S-461: the reminder to send next, or "" once MAX_TOOL_REMINDERS
+    have been sent or when no tool is waiting on unfinished work."""
+    if reminders_sent >= MAX_TOOL_REMINDERS:
+        return ""
+    return pending_tool_reminder(plugins)
+
+
+def error_streak(streak: int, all_failed: bool) -> int:
+    """S-263: the count of consecutive tool rounds in which every call
+    failed; a round with any successful call resets it to 0."""
+    return streak + 1 if all_failed else 0
 
 
 def int_value(value: object) -> int:
