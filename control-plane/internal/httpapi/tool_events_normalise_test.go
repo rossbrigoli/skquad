@@ -133,6 +133,15 @@ func TestNormaliseToolEventCallFields(t *testing.T) {
 	if _, ok := f["normalised"]; ok {
 		t.Fatal("dropping unknown keys must not set normalised")
 	}
+	// ADR-0028 D4: the tier is kept; an unknown one becomes the placeholder.
+	f = eventFields(t, mustNormalise(t, callJSON("exec", `{"argv0":"go","tier":"medium","denied":true}`)))
+	if f["tier"] != "medium" || f["denied"] != true {
+		t.Fatalf("exec tier: %v", f)
+	}
+	f = eventFields(t, mustNormalise(t, callJSON("exec", `{"tier":"root"}`)))
+	if f["tier"] != toolEventPlaceholder || f["normalised"] != true {
+		t.Fatalf("unknown exec tier: %v", f)
+	}
 	// A signal-killed process keeps its negative exit code.
 	f = eventFields(t, mustNormalise(t, callJSON("exec", `{"exit_code":-9}`)))
 	if f["exit_code"] != float64(-9) {
