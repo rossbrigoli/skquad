@@ -88,6 +88,15 @@ func TestSquadReconcilerCreatesNamespace(t *testing.T) {
 	if got := namespace.Labels["skquad.io/squad-id"]; got != squad.Spec.SquadID {
 		t.Fatalf("namespace squad label = %q, want %q", got, squad.Spec.SquadID)
 	}
+	// ADR-0030 D5: Pod Security "restricted" is reported, not yet enforced.
+	for _, key := range []string{podSecurityAuditLabel, podSecurityWarnLabel} {
+		if got := namespace.Labels[key]; got != podSecurityRestricted {
+			t.Fatalf("namespace label %s = %q, want restricted", key, got)
+		}
+	}
+	if _, ok := namespace.Labels["pod-security.kubernetes.io/enforce"]; ok {
+		t.Fatal("the operator must not enforce Pod Security yet")
+	}
 
 	var serviceAccount corev1.ServiceAccount
 	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: agentServiceAccountName, Namespace: squad.Spec.Namespace}, &serviceAccount); err != nil {
@@ -268,6 +277,8 @@ func verifySquadEgressPolicies(t *testing.T, k8sClient client.Client, squad *skq
 	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: platformEgressPolicyName, Namespace: squad.Spec.Namespace}, &platformPolicy); err != nil {
 		t.Fatal(err)
 	}
+	// ADR-0030 D3: only agent pods reach the platform.
+	requireAgentPodSelector(t, platformPolicy.Spec.PodSelector, platformEgressPolicyName)
 	if got := platformPolicy.Spec.Egress[0].To[0].NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"]; got != squad.Namespace {
 		t.Fatalf("platform egress namespace = %q, want %q", got, squad.Namespace)
 	}
@@ -439,6 +450,8 @@ func TestSquadReconcilerGrantedEgressPolicy(t *testing.T) {
 	if len(policy.Spec.Egress) != 2 {
 		t.Fatalf("granted egress rules = %d, want 2", len(policy.Spec.Egress))
 	}
+	// ADR-0030 D3: the squad's CIDR grants are for its agent pods only.
+	requireAgentPodSelector(t, policy.Spec.PodSelector, grantedEgressPolicyName)
 	first := policy.Spec.Egress[0]
 	firstPeer := first.To[0].IPBlock
 	if firstPeer == nil || firstPeer.CIDR != "93.184.215.208/29" {
@@ -530,5 +543,14 @@ func TestSquadReconcilerInvalidGrantedEgressFailsClosed(t *testing.T) {
 		if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: grantedEgressPolicyName, Namespace: squad.Spec.Namespace}, &policy); err == nil {
 			t.Fatalf("%s: granted egress policy was created despite invalid grant", name)
 		}
+	}
+}
+
+// requireAgentPodSelector fails unless sel selects exactly the agent pods
+// (ADR-0030 D2/D3): never all pods, never browser pods.
+func requireAgentPodSelector(t *testing.T, sel metav1.LabelSelector, policy string) {
+	t.Helper()
+	if len(sel.MatchExpressions) != 0 || len(sel.MatchLabels) != 1 || sel.MatchLabels[agentPodNameLabel] != agentPodName {
+		t.Fatalf("%s pod selector = %#v, want only %s=%s", policy, sel, agentPodNameLabel, agentPodName)
 	}
 }

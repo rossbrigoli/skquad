@@ -1098,10 +1098,23 @@ func (r *AgentReconciler) findSquadNamespace(ctx context.Context, agent *skquadv
 	return "squad-" + agent.Spec.SquadID, false, nil
 }
 
+// agentPodNameLabel and agentPodName mark a pod as an agent pod. The
+// squad network policies select agent pods by this label (ADR-0030 D2,
+// D3), so it is set only here, and browser pods never carry it.
+const (
+	agentPodNameLabel = "app.kubernetes.io/name"
+	agentPodName      = "skquad-agent"
+)
+
+// agentPodSelector selects the agent pods in a squad namespace.
+func agentPodSelector() metav1.LabelSelector {
+	return metav1.LabelSelector{MatchLabels: map[string]string{agentPodNameLabel: agentPodName}}
+}
+
 func agentLabels(agent *skquadv1.Agent) map[string]string {
 	return map[string]string{
 		"app.kubernetes.io/managed-by": managedBy,
-		"app.kubernetes.io/name":       "skquad-agent",
+		agentPodNameLabel:              agentPodName,
 		LabelAgentID:                   agent.Spec.AgentID,
 		"skquad.io/squad-id":           agent.Spec.SquadID,
 	}

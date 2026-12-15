@@ -111,7 +111,11 @@ When the operator sees a `Squad` CR:
      and platform egress back to the API server, LLM gateway and tool
      gateway pods in the control-plane namespace by pod selector. Granted external resources
      are rendered from `spec.operatingModel.egress.allow[]` into the
-     `allow-granted-egress` policy (see §9).
+     `allow-granted-egress` policy (see §9). Platform and granted egress
+     select agent pods only (`app.kubernetes.io/name: skquad-agent`,
+     ADR-0030 D3); default deny and DNS select every pod.
+   - **Pod Security labels** — `pod-security.kubernetes.io/audit` and
+     `warn` set to `restricted` (ADR-0030 D5); not yet `enforce`.
    - **ResourceQuota** — cap CPU/memory per squad (configurable).
    - **ServiceAccount** — for the squad's agents.
    - **Secret writer RBAC** — a namespace-local Role/RoleBinding allows the
@@ -328,10 +332,13 @@ over an internal-only hostname (e.g. `*.example.internal`).
 ## 9. Network Policies & Isolation
 
 - **Squad namespaces** are **default-deny**; egress allowed only to:
-  - **DNS** (`kube-system`, UDP/TCP 53).
+  - **DNS** (`kube-system`, UDP/TCP 53), for every pod.
   - The **API server**, **LLM gateway** and **tool gateway** pods in the
-    control-plane namespace (named port `http`).
-  - **Permitted resource endpoints** (git hosts, KBs) — as granted, via the
+    control-plane namespace (named port `http`), for **agent pods only**
+    (`app.kubernetes.io/name: skquad-agent`). Pod roles come from labels
+    only the operator sets, and the operator is the only creator of pods in
+    squad namespaces (ADR-0030 D2).
+  - **Permitted resource endpoints** (git hosts, KBs), for agent pods only — as granted, via the
     `allow-granted-egress` policy rendered from the squad's
     `spec.operatingModel.egress.allow[]`:
 
