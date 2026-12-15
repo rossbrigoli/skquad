@@ -831,22 +831,26 @@ function AIModelModal({
             The admin defines the list; the radio marks the model's
             default. Empty list = no thinking knob: reasoning_effort is
             never sent to this model (Albert incident guard). */}
-        <fieldset className="field field-checkbox">
+        <fieldset className="field thinking-levels-field">
           <legend>Thinking levels (reasoning effort)</legend>
           {values.thinking_levels.length > 0 ? (
-            <ul style={{ listStyle: "none", margin: "4px 0", padding: 0 }}>
+            <ul className="thinking-level-list">
               {values.thinking_levels.map((level) => (
-                <li key={level} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-                  <input
-                    type="radio"
-                    name="model-default-thinking-level"
-                    aria-label={`Default thinking level ${level}`}
-                    checked={values.default_thinking_level === level}
-                    onChange={() => setField("default_thinking_level", level)}
-                  />
-                  <span style={{ flex: 1 }}>{thinkingLevelLabel(level)}</span>
+                <li key={level} className="thinking-level-item">
+                  <label className="thinking-level-default">
+                    <input
+                      type="radio"
+                      name="model-default-thinking-level"
+                      aria-label={`Default thinking level ${level}`}
+                      checked={values.default_thinking_level === level}
+                      onChange={() => setField("default_thinking_level", level)}
+                    />
+                    <span>{thinkingLevelLabel(level)}</span>
+                  </label>
+                  {values.default_thinking_level === level ? <span className="tag">Default</span> : null}
                   <button
                     type="button"
+                    className="btn btn-sm btn-ghost"
                     aria-label={`Remove ${level} thinking level`}
                     onClick={() => removeThinkingLevel(level)}
                   >
@@ -860,7 +864,7 @@ function AIModelModal({
               No thinking levels — reasoning_effort is never sent to this model.
             </span>
           )}
-          <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
+          <div className="thinking-level-add">
             <input
               type="text"
               value={newThinkingLevel}
@@ -874,13 +878,18 @@ function AIModelModal({
                 }
               }}
             />
-            <button type="button" onClick={addThinkingLevel} disabled={!asThinkingLevel(newThinkingLevel)}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={addThinkingLevel}
+              disabled={!asThinkingLevel(newThinkingLevel)}
+            >
               Add
             </button>
           </div>
           <span className="field-hint">
-            List the effort values this model accepts (lowercase tokens, max 8). The radio
-            marks the model&apos;s default thinking level.
+            List the effort values this model accepts, in order (lowercase, max 8). Pick the
+            radio of the level to use by default.
           </span>
         </fieldset>
         <div className="field-row">
