@@ -4225,3 +4225,11 @@ D
 - Commands: `npx tsc --noEmit`; `npx vitest run src/components src/lib src/app/inbox "src/app/squads/[id]/agents"` (2145 pass); chat.test.ts 60 pass.
 - Result: PR open; no behaviour change.
 - Next: deploy of #599/#602/#603 and the live check.
+
+## 2026-12-16 04:54 ACDT — S-457: exec tiers live on the k3s test cluster (Claude Code)
+
+- Objective: step 2 of the S-457 plan: check the 0.2.653 deploy (#599, #602, #603) live, and the drill's cluster part.
+- Files changed: docs/adr/0028-exec-risk-tiers.md (Drill: live results), docs/implementation-status.md (exec row: PR 5 done).
+- Commands: /versionz → 0.2.653 (bf6f0292). As the e2e user: created squad s457-live-check and agent "runner" on gpt-4.1-mini (granted the model to the e2e user), granted exec, then via /proxy: PUT exec-settings medium [ls,wc,echo] → chat "ls / | wc -l"; PUT high [ls] → chat "uname -a" → GET /agents/:id/confirmations and /confirmations?mine=true&inbox_message_id=… → approve-once → second approve-once (409) → chat again → deny with reason. Agent image PATH ownership checked by the reviewer on the image (no cluster change).
+- Result: all as designed: pipe refused at medium; approval asked at high, same request in chat and Inbox, the outcome with decider shows in the Inbox lookup, 409 on a second answer, ran with approval=once; asked again next time; denial reason reached the agent; 304 on ETag repeat through the proxy. PATH dirs root:root 755, not writable by uid 65532.
+- Next: browser look at the two cards (the test squad is kept for it); then ADR-0029/0030.

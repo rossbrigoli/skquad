@@ -220,9 +220,26 @@ that accepts `approvalWaitSeconds`. Exit 0 means every check passed.
 
 First run, 2026-12-16: 42 checks passed. Preparing it found that the
 control plane refused `approvalWaitSeconds` and that saving the exec page
-dropped `minTier` (fixed in #602). Still to do on the k3s test cluster
-after the deploy: the agent image's trusted `PATH` directories are
-root-owned, and a live `medium` agent refuses a pipe from the chat.
+dropped `minTier` (fixed in #602).
+
+On the k3s test cluster, 2026-12-16, release 0.2.653 (a throwaway squad
+with one agent on a small model):
+
+- Every directory on the agent container's `PATH` is `root:root 755`, and
+  the agent user (uid 65532) cannot write to `/bin` or `/usr/local/bin`
+  even on a writable root filesystem (checked on the agent image).
+- At `medium` with `ls`, `wc` and `echo` listed, `ls / | wc -l` from the
+  chat is refused with the "no shell" text, and nothing runs.
+- At `high` with only `ls` listed, `uname -a` asks for approval. The
+  agent's chat list and the Inbox lookup by message show the same
+  request. Approving it once from the chat's API shows up in the Inbox
+  lookup as `approved_once` with who and when. A second answer gets 409
+  (the card reloads), and the command runs with `approval: once`.
+- Asking again asks again (once is not remembered). A denial with a
+  reason reaches the agent as "the owner denied this command: <reason>;
+  nothing ran".
+- A repeat poll of the chat list with its ETag gets 304 through the web
+  proxy.
 
 ## Review (reviewer, 2026-12-15)
 
