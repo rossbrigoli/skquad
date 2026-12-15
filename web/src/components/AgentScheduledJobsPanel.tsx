@@ -102,6 +102,69 @@ function nextRun(job: ScheduledJob, status: RoutineStatus, schedulingOn: boolean
   return schedulingOn ? formatTime(job.next_run_at) : "When scheduling is back on";
 }
 
+// RoutineNotice: why a routine is not running, when the scheduler
+// stopped it (failures) or its one-off time passed while scheduling was
+// off (S-460).
+function RoutineNotice({ job, status }: { readonly job: ScheduledJob; readonly status: RoutineStatus }) {
+  if (status === "auto-disabled") {
+    const reason = failureReason(job);
+    return (
+      <div className="notice warn routine-stopped">
+        Stopped after {job.fail_count} failed {job.fail_count === 1 ? "run" : "runs"}.
+        {reason ? <> Last error: {reason}.</> : null} Switch it on to try again; edit it first if the instructions or
+        schedule need fixing.
+      </div>
+    );
+  }
+  if (status === "missed") {
+    return (
+      <div className="notice warn routine-stopped">
+        Its time passed while scheduling was off, so it did not run. Edit it to give it a new time.
+      </div>
+    );
+  }
+  return null;
+}
+
+// RoutineSwitch: the routine's own Enabled switch (pause/resume). A
+// finished or missed one-off has no time left to run, so it has none:
+// edit it to give it a new time. While scheduling is off the server
+// refuses to switch a routine on, so that direction is locked.
+function RoutineSwitch({
+  job,
+  name,
+  status,
+  busy,
+  schedulingOn,
+  onPause,
+  onResume,
+}: {
+  readonly job: ScheduledJob;
+  readonly name: string;
+  readonly status: RoutineStatus;
+  readonly busy: boolean;
+  readonly schedulingOn: boolean;
+  readonly onPause: (job: ScheduledJob) => void;
+  readonly onResume: (job: ScheduledJob) => void;
+}) {
+  if (status === "done" || status === "missed") return null;
+  const offLocked = !schedulingOn && !job.enabled;
+  return (
+    <span className="routine-enabled" title={offLocked ? "Scheduling is off for the platform" : undefined}>
+      <span className="routine-enabled-label" aria-hidden="true">
+        Enabled
+      </span>
+      <ToggleSwitch
+        checked={job.enabled}
+        label={`Enabled: ${name}`}
+        disabled={busy || offLocked}
+        focusableWhenDisabled
+        onToggle={(on) => (on ? onResume(job) : onPause(job))}
+      />
+    </span>
+  );
+}
+
 function RoutineCard({
   job,
   busyId,
@@ -121,16 +184,10 @@ function RoutineCard({
 }) {
   const status = jobStatus(job);
   const chip = status === "active" && !schedulingOn ? ON_HOLD_CHIP : STATUS_CHIP[status];
-  // A finished or missed one-off has no time left to run: edit it to give
-  // it a new time, then switch it on.
-  const canSwitch = status !== "done" && status !== "missed";
-  // While scheduling is off the server refuses to switch a routine on.
-  const switchLocked = busyId === job.id || (!schedulingOn && !job.enabled);
   const busy = busyId === job.id;
   const schedule = routineSchedule(job);
   const name = routineName(job);
   const excerpt = messageExcerpt(job);
-  const reason = failureReason(job);
   return (
     <article className={`routine-card is-${status}`} data-testid="routine" aria-label={name}>
       <div className="routine-glyph" aria-hidden="true">
@@ -160,37 +217,21 @@ function RoutineCard({
             <dd>{job.created_by_type === "user" ? "A person" : "The agent"}</dd>
           </div>
         </dl>
-        {status === "auto-disabled" ? (
-          <div className="notice warn routine-stopped">
-            Stopped after {job.fail_count} failed {job.fail_count === 1 ? "run" : "runs"}.
-            {reason ? <> Last error: {reason}.</> : null} Switch it on to try again; edit it first if the instructions or
-            schedule need fixing.
-          </div>
-        ) : null}
-        {status === "missed" ? (
-          <div className="notice warn routine-stopped">
-            Its time passed while scheduling was off, so it did not run. Edit it to give it a new time.
-          </div>
-        ) : null}
+        <RoutineNotice job={job} status={status} />
       </div>
       <div className="routine-actions">
         <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onEdit(job)} aria-label={`Edit ${name}`}>
           Edit
         </button>
-        {canSwitch ? (
-          <span className="routine-enabled" title={switchLocked && !busy ? "Scheduling is off for the platform" : undefined}>
-            <span className="routine-enabled-label" aria-hidden="true">
-              Enabled
-            </span>
-            <ToggleSwitch
-              checked={job.enabled}
-              label={`Enabled: ${name}`}
-              disabled={switchLocked}
-              focusableWhenDisabled
-              onToggle={(on) => (on ? onResume(job) : onPause(job))}
-            />
-          </span>
-        ) : null}
+        <RoutineSwitch
+          job={job}
+          name={name}
+          status={status}
+          busy={busy}
+          schedulingOn={schedulingOn}
+          onPause={onPause}
+          onResume={onResume}
+        />
         <button
           type="button"
           className="btn btn-sm btn-danger"
@@ -517,10 +558,10 @@ export function AgentScheduledJobsPanel({ agentId }: { readonly agentId: string 
         ) : null}
       </div>
       {schedulingOn ? null : (
-        <div className="notice warn routines-off" role="status">
+        <output className="notice warn routines-off" aria-live="polite">
           Scheduling is turned off for the whole platform, so no routine runs. The routines that are enabled start again at
           their next time when a platform admin turns scheduling back on; runs missed meanwhile are skipped.
-        </div>
+        </output>
       )}
       {note ? (
         <output className={note.error ? "notice error" : "notice success"} aria-live="polite">
