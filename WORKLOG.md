@@ -3911,3 +3911,10 @@ D
 - Commands: `scripts/check_internal_names.sh`.
 - Result: draft ADR. Decisions: a second browser-proxy Deployment in allow-list mode; per-squad host list with registry presets; caller identity from pod and Squad informers; operator sets HTTPS_PROXY/NO_PROXY; public CIDR grants refused and later dropped; rename to egress-proxy later. Three open questions for the reviewer.
 - Next: reviewer review, then Ross accepts; PR 1 proxy allow-list mode.
+
+## 2026-12-15 21:10 ACDT — S-467 / S-468 (browser namespace): one shared http-proxy; browser pods in the squad namespace (Claude Code)
+- Objective: Ross's decisions on 2026-12-15: reuse the one browser-proxy for agents too (no second Deployment), rename it `http-proxy`, and run per-agent browser pods in the squad's namespace, since they belong to the squad and the operator creates and labels every pod there.
+- Files changed: `docs/adr/0029-agent-egress-proxy.md` (one shared proxy with rules per caller: browser → any public host, agent → its squad's list, anything else refused; why our own code rather than Squid or Smokescreen; rename order), `docs/adr/0030-browser-pods-in-squad-namespace.md` (new: role labels set by the operator, role-scoped squad policies, squad quota covers browsers, Pod Security restricted on squad namespaces, Secrets, migration), `docs/adr/README.md`.
+- Commands: `scripts/check_internal_names.sh`.
+- Result: both ADRs Proposed; the reviewer has not yet seen the changes. Card S-468 is the board's number; #582 used S-468 without a card.
+- Next: reviewer review, then Ross accepts; then build.

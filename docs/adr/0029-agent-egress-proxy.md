@@ -1,12 +1,15 @@
-# ADR-0029: Agent Egress Through an Allow-Listed Proxy
+# ADR-0029: One Shared `http-proxy` for Agent and Browser Egress
 
 - **Status:** Proposed (draft for review)
 - **Date:** 2026-12-15
 - **Deciders:** Ross, the reviewer, Claude Code
 - **Card:** S-467
 - **Extends:** [ADR-0027](0027-shared-browser-proxy.md) (shared browser
-  proxy), [ADR-0013](0013-tool-gateway.md) (tool gateway),
-  `docs/deployment-operator.md` §9 (squad network policies).
+  proxy, which this renames and widens), [ADR-0013](0013-tool-gateway.md)
+  (tool gateway), `docs/deployment-operator.md` §9 (squad network
+  policies).
+- **Goes with:** [ADR-0030](0030-browser-pods-in-squad-namespace.md)
+  (per-agent browser pods in the squad namespace).
 - **Code references** are to main at b28bda23.
 
 ## Context
@@ -29,7 +32,9 @@ Ross set three rules on 2026-12-15:
    Traffic an agent can steer (its destination or its content) goes through
    a governed path.
 2. Agents do not talk TCP directly to services on the internet.
-3. Reuse the existing browser-proxy rather than add a new component.
+3. Reuse the existing browser-proxy rather than add a new component: one
+   shared proxy, renamed `http-proxy`, for browsers and agents alike.
+4. Browser pods belong to the squad and run in its namespace (ADR-0030).
 
 ## Decision
 
@@ -39,37 +44,53 @@ Ross set three rules on 2026-12-15:
 |---|---|---|
 | HTTP APIs, web fetch/search, MCP, git driver | tool gateway | every request; credentials injected server-side; per-call approval |
 | SSH to hosts | terminal-service, via the gateway | every command; credentials stay in the service |
-| Build tools over HTTP(S): package registries, `git` over HTTPS | agent egress proxy (D2) | caller, host, port, bytes per connection |
+| Build tools over HTTP(S): package registries, `git` over HTTPS | `http-proxy` (D2) | caller, host, port, bytes per connection |
+| Browser page loads | `http-proxy` (D2) | caller, host, port, bytes per connection |
 | Anything else to the internet | **refused** | — |
 
 A new need takes the most governed path that fits. A new protocol with
 credentials (a database, a message broker) gets its own service, like
 terminal-service, on its own card.
 
-### D2. A second deployment of browser-proxy, in allow-list mode
+### D2. One shared `http-proxy`, with rules per caller
 
-The same binary and image as the browser proxy, run as a **separate**
-Deployment and Service (`<release>-agent-egress-proxy`) in a namespace of
-its own, `skquad-egress` (like `skquad-browser` for the browser proxy),
-with `PROXY_MODE=allowlist`.
+browser-proxy becomes `http-proxy`: the same code, one shared Deployment
+and Service, moved from `skquad-browser` to a namespace of its own,
+`skquad-egress`. It decides per connection from who is calling (D4):
 
-- `PROXY_MODE` has **no default**: the binary refuses to start without
-  `open` or `allowlist`, so a missing setting can never run the agents'
-  proxy in open mode. The chart sets `PROXY_MODE=open` on the browser
-  proxy first; images before agent mode ignore the variable, so the chart
-  change is safe ahead of the image (chart/image skew).
+| Caller | Rule |
+|---|---|
+| browser pod (`app.kubernetes.io/component: browser-service`), in a squad namespace (ADR-0030) or the shared browser in `skquad-browser` | any public host, as today (the gateway already decided which page opens) |
+| agent pod (`app.kubernetes.io/name: skquad-agent`) in a squad namespace | only the hosts on its squad's list (D3) |
+| anything else, or a caller it cannot identify | **refused** |
 
 - It keeps everything browser-proxy does today: forward-proxy HTTP
   (`CONNECT` + absolute-URI GET), the `shared/netguard` floor (public
   addresses only, DNS-rebinding defence, dial-time IP pinning), ports 80
-  and 443 only, graceful shutdown, one audit line per decision.
-- It adds a host allow-list per squad (D3) and caller identity (D4).
-- Two Deployments, not one: browsers may reach any public host (the
-  gateway already decided which page opens), agents only their squad's
-  hosts. Separate Deployments keep a hostile page's browser pod off the
-  agents' proxy, and a configuration slip cannot give agents the browser's
-  open mode.
-- The browser deployment does not change.
+  and 443 only, graceful shutdown, one audit line per decision, the HPA.
+- Refusal is the default: a caller is served only when the proxy has
+  positively identified it as a browser or an agent. There is no "open"
+  fallback for an unknown caller.
+- One Deployment, not two (Ross, 2026-12-15). The caller rules, not
+  separate processes, keep agents off the browser's "any public host"
+  rule, so the rule table is pinned by tests, and the drill checks it from
+  both kinds of pod. A busy browser and the agents share capacity; the HPA
+  covers it.
+
+**Why our own code, not an off-the-shelf proxy.** Every candidate still
+needs the platform part written for it: caller → squad → allowed hosts.
+
+- Squid has good access rules and logs, but keys them on client IPs in a
+  config file; pod IPs change all the time, so the config would be
+  regenerated and reloaded constantly, and it would not share our netguard.
+- Smokescreen (Stripe) is the closest fit (a Go egress proxy with SSRF
+  protection and per-client host lists), but it is a library whose
+  caller-to-role mapping you write yourself, which is the same code.
+- Envoy is heavy to configure for this; tinyproxy has no per-caller rules.
+
+Our proxy is about 600 lines with tests and shares netguard with
+`web_fetch` and the tool gateway. A third-party proxy would add an image to
+mirror and track for security fixes, and a second address guard.
 
 ### D3. The allow-list is per squad, owner-set, with presets
 
@@ -94,10 +115,13 @@ with `PROXY_MODE=allowlist`.
 ### D4. Caller identity from the pod, not from a credential
 
 The proxy maps the client IP to a pod with a read-only informer on Pods
-(agent pods only, by label) and to its squad with an informer on Squads.
-Read-only RBAC: `get/list/watch` on pods and squads.
+(agent and browser pods, by label) and the pod's namespace to its squad
+with an informer on Squads. Read-only RBAC: `get/list/watch` on pods and
+squads. The pod's role label decides the rule (D2); the operator creates
+every pod in a squad namespace and sets these labels, and its tests pin
+them (ADR-0030 D2).
 
-- An IP that maps to no agent pod, or to more than one, is refused.
+- An IP that maps to no known pod, or to more than one, is refused.
 - The audit line carries squad, agent, host, port, resolved IP, bytes in
   each direction, allowed or denied, and the reason.
 - Not chosen: the agent's credential in the proxy URL
@@ -115,20 +139,20 @@ Read-only RBAC: `get/list/watch` on pods and squads.
 - Pod IP reuse: an IP freed by a deleted pod can be reassigned. The
   informer drops the old pod on deletion, and a new pod is only matched
   once it is Running, so a stale mapping lasts seconds at most and still
-  points to an agent pod.
+  points to a pod the operator created.
 
 ### D5. Operator wiring
 
 For a squad with a non-empty `egress.hosts`:
 
 - agent pods get `HTTPS_PROXY`, `HTTP_PROXY` (and lower-case twins) set to
-  the agent proxy Service, and `NO_PROXY` made of DNS suffixes and names
+  the `http-proxy` Service, and `NO_PROXY` made of DNS suffixes and names
   only (`.svc`, `.cluster.local`, `localhost`, the platform Service
   names), so the runtime's own calls to the API server, LLM gateway and
   tool gateway never go through the proxy. No CIDRs: tools disagree on
   whether `NO_PROXY` accepts them, and the runtime calls the platform by
   name;
-- `allow-skquad-platform-egress` gains the agent proxy Service port.
+- the squad's `allow-http-proxy-egress` policy selects them (ADR-0030 D3).
 
 A squad with no hosts gets neither, so nothing changes for it.
 
@@ -145,12 +169,16 @@ Rule 2 applies to the existing `egress.allow[]` CIDR grants:
   it. The condition's message names the release that stops rendering
   public grants, so the owner knows the deadline.
 
-### D7. Naming
+### D7. The rename to `http-proxy`
 
-The image stays `browser-proxy` for now. Renaming it to `egress-proxy`
-touches the image build workflow and the chart in a fixed order (chart
-before image, `docs/ci-cd.md`), so the reviewer does it as a separate
-change once agent mode ships.
+The service, image, chart component and docs become `http-proxy`. The
+image name is set in the image build workflow, which the reviewer changes;
+the order respects chart/image skew (the chart syncs from main before the
+image is built, `docs/ci-cd.md`):
+
+1. the build publishes the image under both names for a release;
+2. the chart switches to `http-proxy` and the new namespace;
+3. the old name stops being published.
 
 ## Consequences
 
@@ -166,25 +194,31 @@ change once agent mode ships.
   for HTTPS. Package-aware caching proxies (Verdaccio, a PyPI proxy,
   Athens) would see package names and versions and could block known-bad
   ones; they are a later option, not part of this ADR.
-- **Chart and image skew.** The chart renders the agent proxy behind a
-  values flag (`agentEgressProxy.enabled`, default `false`) until an image
-  with allow-list mode is published; the operator wires agent pods only
-  when the proxy Service exists.
-- **Rough split.** PR 1 proxy allow-list mode and informers; PR 2 chart
-  (Deployment, Service, RBAC, network policies; flag off); PR 3 control
-  plane API and operator wiring, including D6; PR 4 web (squad settings,
-  presets, warnings); PR 5 drill on the k3s test cluster (an agent pod
-  reaches an allowed registry through the proxy, and cannot reach another
-  host directly or through the proxy).
+- **Chart and image skew.** Agent rules ship in the proxy image before the
+  operator points any agent at it; browsers keep working throughout,
+  because a browser caller gets today's rule.
+- **Rough split.** PR 1 proxy caller rules and informers (browsers keep
+  today's behaviour); PR 2 the rename and the move to `skquad-egress`
+  (with the reviewer, D7); PR 3 control plane API and operator wiring,
+  including D6; PR 4 web (squad settings, presets, warnings); PR 5 drill on
+  the k3s test cluster: an agent pod reaches an allowed registry through
+  the proxy and cannot reach another host directly or through it; a
+  browser pod reaches a public site; an unknown pod is refused. ADR-0030's
+  PRs interleave with these.
 
 ## Review (reviewer, 2026-12-15)
 
-Approved with five amendments, folded in above: `PROXY_MODE` has no
-default (D2); the source-IP anti-spoofing assumption and its drill check
+Approved with five amendments, folded in above: no default open mode
+(D2; the first draft's `PROXY_MODE` became "refused unless identified"
+when Ross chose one shared proxy); the source-IP anti-spoofing assumption and its drill check
 (D4); the containment check for D6; the warning condition names the
 removal release (D6); `NO_PROXY` by DNS suffix and name only (D5).
 Answers to the open questions: the informer over the control plane API
 (D4); the D6 timing as proposed; a dedicated `skquad-egress` namespace
 (D2).
+
+Ross, 2026-12-15, after the review: one shared proxy instead of two
+Deployments, renamed `http-proxy`; browser pods move into the squad
+namespace (ADR-0030). The reviewer has not yet reviewed these changes.
 
 Still Ross's decision: accepting this ADR before PR 1 starts.

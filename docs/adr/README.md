@@ -42,7 +42,8 @@ added.
 | [0025](0025-git-push-approval-gate.md) | Owner Approval Gate for Git Pushes to Protected Refs | Accepted, implemented: gateway #491, control plane #495, web ceiling keys #490; web field and drill open (S-420) |
 | [0026](0026-platform-health-surface.md) | Platform Health Surface on the Dashboard | Accepted, implemented (S-431) |
 | [0027](0027-shared-browser-proxy.md) | One Shared Browser Egress Proxy | Accepted (S-376); flag and sidecar path removed (S-433) |
-| [0029](0029-agent-egress-proxy.md) | Agent Egress Through an Allow-Listed Proxy | Proposed (S-467) |
+| [0029](0029-agent-egress-proxy.md) | One Shared `http-proxy` for Agent and Browser Egress | Proposed (S-467) |
+| [0030](0030-browser-pods-in-squad-namespace.md) | Per-Agent Browser Pods Run in the Squad's Namespace | Proposed (S-468 browser namespace) |
 
 ### Referencing a duplicated number
 
