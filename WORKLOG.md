@@ -3880,3 +3880,10 @@ D
   - tsc and the names gate pass.
 - **Docs:** `web-app-ux.md` Memory bullet.
 - **Next:** this is stacked on #572 (S-447). Rebase onto main after it merges. Web deploy only. It needs #575 for the routes (until then the card stays hidden) and #576 for the agent's tool.
+
+## 2026-12-15 14:36 ACDT — S-466 Sonar: MemoryTidyUp nested ternary after S-461
+- Objective: clear the one issue in main d359c05c's own scan (gate ERROR): typescript:S3358 at MemoryTidyUp.tsx:244, from #577 (S-461 3/3). Found by the hourly Sonar check.
+- Files changed: web/src/components/MemoryTidyUp.tsx: a changeNoun const takes the inner ternary out of the Apply button label.
+- Commands: tsc; vitest (full suite; the existing MemoryTidyUp jsdom tests check "Apply 0 changes", "Apply 1 change" and "Apply 2 changes"); type-aware sonarjs clean.
+- Result: no behaviour change.
+- Next: Sherlock review.
