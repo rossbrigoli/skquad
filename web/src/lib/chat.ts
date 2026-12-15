@@ -434,7 +434,11 @@ export function placeByTime<T extends { created_at: string }>(
   let i = 0;
   for (const item of ordered) {
     const at = Date.parse(item.created_at);
-    while (i < sorted.length && !(Date.parse(sorted[i].created_at ?? "") > at)) i++;
+    // A message is passed over unless it is known to be newer than the
+    // item: an unparseable time on either side counts as "not newer".
+    const notNewer = (msgAt: number) =>
+      Number.isNaN(msgAt) || Number.isNaN(at) || msgAt <= at;
+    while (i < sorted.length && notNewer(Date.parse(sorted[i].created_at ?? ""))) i++;
     if (i < sorted.length) {
       const list = before.get(sorted[i].id) ?? [];
       list.push(item);

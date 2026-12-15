@@ -21,7 +21,8 @@ import { ConfirmationActions } from "./ConfirmationActions";
 function requestPhrase(c: AgentConfirmation): string {
   if (c.tool.startsWith("exec#")) return "run a command";
   if (c.tool.startsWith("git_push#")) return "push to a repository";
-  return `use ${c.resource_name || c.tool}`;
+  // The server omits an empty resource name, so ?? covers it.
+  return `use ${c.resource_name ?? c.tool}`;
 }
 
 export function ChatApprovalCard({

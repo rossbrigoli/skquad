@@ -170,24 +170,22 @@ export function ConfirmationActions({
   const [error, setError] = useState("");
   const [form, setForm] = useState<"" | "deny" | "standing">("");
 
-  const run: Run = async (answer, action) => {
+  const run: Run = (answer, action) => {
     if (busy) return;
     setBusy(true);
     setError("");
     setForm("");
     onOptimistic(answer);
-    try {
-      onDecided(await action());
-    } catch (err) {
-      onOptimistic("");
-      if (err instanceof ApiError && err.status === 409) {
-        onConflict();
-      } else {
-        setError(errMessage(err, "decision failed"));
-      }
-    } finally {
-      setBusy(false);
-    }
+    action()
+      .then(onDecided, (err: unknown) => {
+        onOptimistic("");
+        if (err instanceof ApiError && err.status === 409) {
+          onConflict();
+        } else {
+          setError(errMessage(err, "decision failed"));
+        }
+      })
+      .finally(() => setBusy(false));
   };
 
   const approveStanding = (expiryIso: string, scope?: ExecStandingScope) =>

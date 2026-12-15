@@ -4217,3 +4217,11 @@ D
 - Files changed: control-plane/internal/httpapi/chat_stream.go (subscribe first; unsubscribe stays deferred, so a failed write costs nothing); chat_stream_publish_test.go (the fixture checks the hub already follows the agent once the stream says it is open).
 - Commands: go test -race -count=5 on the chat stream tests (pass). With the old order the new check did not fail in 20 runs (the window is tiny), so it states the rule rather than reproducing the race.
 - Result: ready for review.
+
+## 2026-12-16 04:37 ACDT — S-457: Sonar fixes in the approval cards (Claude Code)
+
+- Objective: clear the 5 Sonar issues from #599 (7939b34d) that the Code Quality session reported.
+- Files changed: web/src/components/ConfirmationDecisionCard.tsx (load returns void; no `void` operator), ConfirmationActions.tsx (run is a plain function with a promise chain, so no async function where void is expected), web/src/lib/chat.ts (placeByTime uses `<=` with explicit NaN handling, same behaviour), ChatApprovalCard.tsx (`??`; the server omits an empty resource_name), chat.test.ts (unreadable item time goes to tail).
+- Commands: `npx tsc --noEmit`; `npx vitest run src/components src/lib src/app/inbox "src/app/squads/[id]/agents"` (2145 pass); chat.test.ts 60 pass.
+- Result: PR open; no behaviour change.
+- Next: deploy of #599/#602/#603 and the live check.
