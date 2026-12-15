@@ -234,6 +234,16 @@ func RegisterDBPool(reg prometheus.Registerer, read func() DBPoolStats) {
 	)
 }
 
+// AuditWriteFailures (S-456) counts audit entries that could not be
+// written by the paths that still record after the fact: denials,
+// observations and changes to systems outside the database. Changes stored
+// in the database write their audit entry in the same transaction instead,
+// so they fail rather than land here. Any increase is worth a look.
+var AuditWriteFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "audit_write_failures_total",
+	Help: "Audit entries that could not be written after the fact, by action (S-456).",
+}, []string{"action"})
+
 // ToolEventsCheckStatusValues is the finite status vocabulary.
 var ToolEventsCheckStatusValues = []string{"complete", "gap", "not_reported"}
 
@@ -254,6 +264,7 @@ func init() {
 		InternalTokenReviews,
 		AgentWorkWaits,
 		AgentWorkWaitSeconds,
+		AuditWriteFailures,
 	)
 	InitBudgetSeries()
 	for _, outcome := range AgentWorkWaitOutcomes {

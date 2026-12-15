@@ -60,6 +60,17 @@ func (p *PostgresStore) ImportAgentMemory(ctx context.Context, memories []*domai
 		}
 		imported += int(tag.RowsAffected())
 	}
+	// S-456: a pending audit entry commits with the import and records
+	// what it actually did.
+	annotatePendingAudits(ctx, "imported", imported)
+	annotatePendingAudits(ctx, "skipped", len(memories)-imported)
+	agentID := ""
+	if len(memories) > 0 {
+		agentID = memories[0].AgentID
+	}
+	if err := p.writePendingAuditsTx(ctx, tx, agentID); err != nil {
+		return 0, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, mapPgErr(err)
 	}

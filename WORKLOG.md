@@ -3297,7 +3297,6 @@ D
 - **Follow-up:** S-437 (track the deployment id per model; remove deployments of deprecated or deleted models; the model PATCH path still takes the first same-name deployment).
 - **Next:** PR, Sherlock review and deploy; live check: run the model reconcile once, rotate a provider key on the k3s test cluster, see the notice and a working chat.
 
-
 ## 2026-12-15 01:16 ACDT — S-437: each model owns its gateway deployment by id (Claude Code)
 - **Objective:** S-430 follow-up, design agreed with Sherlock on the card. LiteLLM keys deployments by id and routes a name to every deployment with it, but skquad found a model's deployment by name. Model names are unique per provider only, and deprecate/delete never removed deployments, so one name could have several, and a write could reach the wrong one. Store the id per model, find deployments by id, remove them with the model.
 - **Files changed:**
@@ -3640,7 +3639,6 @@ D
 - **Result:** Metrics only; no behaviour change. The runtime already logs the long-poll fallback at warning, so no runtime change.
 - **Next:** PR, CI, Sherlock review/merge/deploy. Read the metrics on the k3s test cluster with chat traffic. If the pool is starved, step 2 (architecture consult with Sherlock): one dedicated LISTEN connection per control-plane replica that fans out to in-process waiters, instead of one pooled connection per waiting agent.
 
-
 ## 2026-12-15 05:08 ACDT — S-438: one LISTEN per replica for agent work waits (Claude Code)
 
 - **Objective:** S-438 step 2, the design agreed with Sherlock. `GET /agents/me/work/wait` held a pooled Postgres connection for the whole long-poll. No `pool_max_conns` is set anywhere, so the pool defaults to max(4, NumCPU), and a few waiting agents could starve the insert that should wake them.
@@ -3770,6 +3768,13 @@ D
 - **Result:** a platform admin viewing someone else's agent sees what they can use. No API change.
 - **Review follow-up (rebased on 72181abf, after S-453 split the Memory panel and Workspace explorer):** the Add button reaches the new `MemoryToolbar` through its `addButton` prop; the owner-only notice moved into `WsNotices`, and `WorkspaceExplorer` takes `ownerOnly` (no listing call, no toolbar or table); the page decides ownership only once the squad list is in, so a non-owner never sees write buttons while it loads. Tests: an explorer `ownerOnly` test and a page test for the loading state. `npx vitest run --coverage` (156 files, 2218 tests, branches 90.5%); names gate.
 - **Next:** PR, CI, Sherlock review/merge/deploy (web only), live check as the e2e admin on a squad it does not own.
+
+## 2026-12-15 11:11 ACDT — S-456: audit entries commit with the change they record (Claude Code)
+- Objective: remediation plan item 2.2. Changes stored in the database write their audit entry in the same transaction (the S-86 pattern), so a failed audit write fails the change; the writes that stay after the fact are logged and counted instead of dropped.
+- Files changed: `control-plane/internal/storage/` (`auditedTx`, `annotatePendingAudits`, `HasPendingAudits`; transactional `CreateGrant`, `RevokeGrant`, `SetUserRole`, `SetUserBudget`, `UpdateConfirmationState`, `UpsertStandingGrant`, `RevokeStandingGrant`, `ReplayDeadMessage`, `ImportAgentMemory`; new `UpdatePlatformBudgets` and `ApproveConfirmationStanding`, both one transaction), `control-plane/internal/httpapi/` (grants, role, budgets, confirmations, standing grants, dead-letter replay, memory import attach pending entries; per-agent credential set/delete audit first and refuse on failure, with `_failed` follow-ups; `noteAuditWriteFailure` for after-the-fact writes), `control-plane/internal/metrics/metrics.go` (`audit_write_failures_total{action}`), tests `storage/audit_transaction_s456_test.go`, `httpapi/audit_s456_test.go`, `server_test.go`; docs `identity-security.md` §8, `observability-metering.md`, `implementation-status.md`.
+- Commands: `go test ./...` in control-plane against a local pgvector Postgres (all pass); gocognit ≤15, gosec high, gofmt, `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
+- Result: every converted method fails and leaves nothing behind when its audit insert is rejected (Postgres, NUL-byte entry), and commits exactly one entry otherwise (both stores). Approving a confirmation with a standing grant is now one transaction, which also closes the gap where the confirmation could be approved without its grant. Inventory: 64 call sites were already transactional, about 25 were after the fact.
+- Next: PR, review by Sherlock. Watch `audit_write_failures_total` after the deploy; it should stay at zero.
 
 ## 2026-12-15 03:05 ACDT — S-442 Routines: create and edit from the agent page
 

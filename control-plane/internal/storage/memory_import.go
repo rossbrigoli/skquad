@@ -41,7 +41,7 @@ func (m *MemoryStore) validateImportItem(memory *domain.AgentMemory) error {
 // ImportAgentMemory (S-309) inserts pre-built memory items, skipping
 // any whose (agent_id, batch_id, content_sha256) triple already
 // exists. Returns the count of rows actually inserted.
-func (m *MemoryStore) ImportAgentMemory(_ context.Context, memories []*domain.AgentMemory) (int, error) {
+func (m *MemoryStore) ImportAgentMemory(ctx context.Context, memories []*domain.AgentMemory) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// Validate everything first, then insert: an invalid item fails the
@@ -70,6 +70,13 @@ func (m *MemoryStore) ImportAgentMemory(_ context.Context, memories []*domain.Ag
 		m.agentMemory[created.ID] = created
 		imported++
 	}
+	annotatePendingAudits(ctx, "imported", imported)
+	annotatePendingAudits(ctx, "skipped", len(memories)-imported)
+	agentID := ""
+	if len(memories) > 0 {
+		agentID = memories[0].AgentID
+	}
+	m.drainPendingAuditsLocked(ctx, agentID)
 	return imported, nil
 }
 

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
@@ -48,6 +49,31 @@ func DrainPendingAudits(ctx context.Context) []*domain.AuditEntry {
 	out := list.entries
 	list.entries = nil
 	return out
+}
+
+// annotatePendingAudits adds key=value to the metadata of every pending
+// entry (S-456). A store calls it inside its transaction when the handler
+// could not know the value in advance, such as the id of an upserted row.
+// Metadata that is not a JSON object is left as it is.
+func annotatePendingAudits(ctx context.Context, key string, value any) {
+	list, ok := ctx.Value(pendingAuditKey{}).(*PendingAudits)
+	if !ok || list == nil {
+		return
+	}
+	list.mu.Lock()
+	defer list.mu.Unlock()
+	for _, e := range list.entries {
+		md := map[string]any{}
+		if len(e.Metadata) > 0 {
+			if err := json.Unmarshal(e.Metadata, &md); err != nil {
+				continue
+			}
+		}
+		md[key] = value
+		if b, err := json.Marshal(md); err == nil {
+			e.Metadata = b
+		}
+	}
 }
 
 // NewAuditEntry is a small builder so httpapi call sites stay readable.

@@ -115,9 +115,18 @@ func (m *MemoryStore) ListPendingConfirmations(_ context.Context, f Confirmation
 	return out, nil
 }
 
-func (m *MemoryStore) UpdateConfirmationState(_ context.Context, id string, expectedFrom domain.ConfirmationState, up ConfirmationUpdate) (*domain.PendingConfirmation, error) {
+func (m *MemoryStore) UpdateConfirmationState(ctx context.Context, id string, expectedFrom domain.ConfirmationState, up ConfirmationUpdate) (*domain.PendingConfirmation, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	c, err := m.updateConfirmationStateLocked(id, expectedFrom, up)
+	if err != nil {
+		return nil, err
+	}
+	m.drainPendingAuditsLocked(ctx, c.ResourceID)
+	return clonePendingConfirmation(c), nil
+}
+
+func (m *MemoryStore) updateConfirmationStateLocked(id string, expectedFrom domain.ConfirmationState, up ConfirmationUpdate) (*domain.PendingConfirmation, error) {
 	c, ok := m.pendingConfirms[id]
 	if !ok {
 		return nil, ErrNotFound
@@ -139,7 +148,22 @@ func (m *MemoryStore) UpdateConfirmationState(_ context.Context, id string, expe
 		c.DeniedReason = up.DeniedReason
 	}
 	c.UpdatedAt = time.Now().UTC()
-	return clonePendingConfirmation(c), nil
+	return c, nil
+}
+
+func (m *MemoryStore) ApproveConfirmationStanding(ctx context.Context, id string, approvedAt time.Time, g *domain.StandingGrant) (*domain.PendingConfirmation, *domain.StandingGrant, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, err := m.updateConfirmationStateLocked(id, domain.ConfirmationPending, ConfirmationUpdate{
+		State: domain.ConfirmationApprovedStanding, ApprovedAt: &approvedAt,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	grant := m.upsertStandingGrantLocked(g)
+	annotatePendingAudits(ctx, "standing_grant_id", grant.ID)
+	m.drainPendingAuditsLocked(ctx, c.ResourceID)
+	return clonePendingConfirmation(c), cloneStandingGrant(grant), nil
 }
 
 func (m *MemoryStore) FindLiveStandingGrant(_ context.Context, resourceID, agentID, tool string, now time.Time) (*domain.StandingGrant, error) {
@@ -156,21 +180,28 @@ func (m *MemoryStore) FindLiveStandingGrant(_ context.Context, resourceID, agent
 	return nil, ErrNotFound
 }
 
-func (m *MemoryStore) UpsertStandingGrant(_ context.Context, g *domain.StandingGrant) (*domain.StandingGrant, error) {
+func (m *MemoryStore) UpsertStandingGrant(ctx context.Context, g *domain.StandingGrant) (*domain.StandingGrant, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	grant := m.upsertStandingGrantLocked(g)
+	annotatePendingAudits(ctx, "standing_grant_id", grant.ID)
+	m.drainPendingAuditsLocked(ctx, grant.ResourceID)
+	return cloneStandingGrant(grant), nil
+}
+
+func (m *MemoryStore) upsertStandingGrantLocked(g *domain.StandingGrant) *domain.StandingGrant {
 	for _, existing := range m.standingGrants {
 		if existing.RevokedAt == nil && existing.ResourceID == g.ResourceID && existing.AgentID == g.AgentID && existing.Tool == g.Tool {
 			existing.ExpiresAt = g.ExpiresAt
 			existing.CreatedBy = g.CreatedBy
-			return cloneStandingGrant(existing), nil
+			return existing
 		}
 	}
 	created := cloneStandingGrant(g)
 	created.ID = uuid.NewString()
 	created.CreatedAt = time.Now().UTC()
 	m.standingGrants[created.ID] = created
-	return cloneStandingGrant(created), nil
+	return created
 }
 
 func (m *MemoryStore) GetStandingGrant(_ context.Context, id string) (*domain.StandingGrant, error) {
@@ -208,7 +239,7 @@ func (m *MemoryStore) ListStandingGrants(_ context.Context, f StandingGrantFilte
 	return out, nil
 }
 
-func (m *MemoryStore) RevokeStandingGrant(_ context.Context, id string, at time.Time) (*domain.StandingGrant, error) {
+func (m *MemoryStore) RevokeStandingGrant(ctx context.Context, id string, at time.Time) (*domain.StandingGrant, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	g, ok := m.standingGrants[id]
@@ -216,5 +247,6 @@ func (m *MemoryStore) RevokeStandingGrant(_ context.Context, id string, at time.
 		return nil, ErrNotFound
 	}
 	g.RevokedAt = &at
+	m.drainPendingAuditsLocked(ctx, g.ResourceID)
 	return cloneStandingGrant(g), nil
 }

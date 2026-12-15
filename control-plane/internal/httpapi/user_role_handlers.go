@@ -63,19 +63,14 @@ func (s *Server) setUserRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.store.SetUserRole(r.Context(), userID, role); err != nil {
-		writeStorageError(w, err)
-		return
-	}
-
 	metadata, _ := json.Marshal(map[string]string{
 		"old_role": string(target.Role),
 		"new_role": string(role),
 	})
-	if err := s.recordUserAuditRequired(r, "user.role_changed", "user", userID, "", metadata); err != nil {
-		// Fail closed: compensate by restoring the previous role.
-		_ = s.store.SetUserRole(r.Context(), userID, target.Role)
-		writeError(w, http.StatusInternalServerError, "internal", "audit write failed; role change rolled back")
+	// S-456: the audit entry commits with the role change, or neither does.
+	ctx := s.pendingUserAuditCtx(r, "user.role_changed", "user", userID, "", metadata)
+	if err := s.store.SetUserRole(ctx, userID, role); err != nil {
+		writeStorageError(w, err)
 		return
 	}
 
