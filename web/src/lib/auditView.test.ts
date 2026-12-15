@@ -173,6 +173,18 @@ describe("describeAudit", () => {
     expect(describeAuditText(drift)).toBe("Found tool changes (2 new) on browser");
   });
 
+  it("describes a tool-call record gap (S-417)", () => {
+    const gap = view({
+      action: "task.tool_events_gap",
+      resource_type: "task",
+      resource_name: "Fix the login bug",
+      metadata: { reasons: ["missing_seq"], missing_ranges: [{ from: 2, to: 4 }, { from: 7, to: 7 }, { from: 9 }, null] },
+    });
+    expect(describeAuditText(gap)).toBe("Found unrecorded tool calls on task Fix the login bug (4 missing)");
+    const closeOnly = view({ action: "task.tool_events_gap", resource_type: "task", metadata: { reasons: ["missing_close"] } });
+    expect(describeAuditText(closeOnly)).toBe("Found unrecorded tool calls on a task");
+  });
+
   it("falls back to fixed sentences and a readable action", () => {
     expect(describeAuditText(view({ action: "message.ack" }))).toBe("Acknowledged a message");
     expect(describeAuditText(view({ action: "something.new_thing" }))).toBe("Something new thing");

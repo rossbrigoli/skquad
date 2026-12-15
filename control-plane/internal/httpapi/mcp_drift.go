@@ -643,6 +643,10 @@ func (s *Server) approveMCPTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resource.PolicyCeiling = ceiling
+	// S-389: grants with their own tools_allow must stay inside it.
+	if !s.refuseCeilingGrantConflicts(w, r, resource) {
+		return
+	}
 	resource.MCPDriftPending = nil
 	metadata, _ := json.Marshal(map[string]any{
 		"tools_allow":     req.ToolsAllow,
@@ -650,9 +654,8 @@ func (s *Server) approveMCPTools(w http.ResponseWriter, r *http.Request) {
 		"resource_name":   resource.Name,
 	})
 	auditCtx := s.pendingUserAuditCtx(r, mcpAuditToolsApproved, string(domain.ResMCP), resource.ID, "", metadata)
-	updated, err := s.store.UpdateResource(auditCtx, resource)
-	if err != nil {
-		writeStorageError(w, err)
+	updated, ok := s.storeResourceUpdate(w, r.WithContext(auditCtx), resource, true)
+	if !ok {
 		return
 	}
 	attachMCPDrift(updated)

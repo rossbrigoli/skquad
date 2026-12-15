@@ -657,8 +657,28 @@ ceiling:
   constraints, tool allow/deny globs, per-tool confirmation) lives in
   `shared/mcppolicy`, and the TG-8 confirmation gate in
   `shared/confirmgate`. The gateway's mcp driver enforces them, and the
-  control plane uses the same code (today for `tools_allow` wildcard
-  matching), so the two cannot drift apart.
+  control plane uses the same code (for `tools_allow` wildcard matching
+  and for the list it publishes to agents), so the two cannot drift
+  apart. One parity table, `shared/mcppolicy/paritytest/parity.json`,
+  is tested by the shared fold, by the gateway driver behind the
+  owner-confirmation gate, and by the control plane (what it sends the
+  gateway and what it publishes).
+- **Drift-pending tools are denied at the gateway (S-387):** the control
+  plane sends an mcp ceiling with its drift-pending tool names added to
+  `tools_deny`, so a pending tool stays uncallable whichever allow entry
+  would admit it (an exact name in the ceiling or grant, a ceiling PATCH
+  back to `*`, or a grant wildcard). The stored ceiling is unchanged;
+  pending clears only through approve-tools or when the tool leaves the
+  upstream server.
+- **Published list (S-387):** `GET /agents/me/resources` (and the task
+  context) carries `mcp_tools` for every mcp grant that is not a
+  browser: `{"tools": [...]}`, the snapshot names `mcp_call` can call
+  through the gateway, computed with `mcppolicy.Publish` from the bytes
+  the gateway receives. A tool the grant's own `per_tool` puts behind
+  confirmation is left out (the runtime refuses those locally). A
+  resource without a tools snapshot also gets `patterns`, the effective
+  allow entries with `*`. `tools` is authoritative even when empty;
+  older control planes omit the field.
 - **At registration:** gateway connects, enumerates tools, stores a **snapshot**
   (names + input schemas + hash). Registration fails if unreachable.
 - **Drift detection:** periodic re-enumeration (hourly + on-demand). New/changed
@@ -666,6 +686,12 @@ ceiling:
   Rationale: an upstream adding a `drop_table` tool must not silently gain
   reach through an existing grant.
 - Agent-facing tools: `mcp_list(resource_id)`, `mcp_call(resource_id, tool, args)`.
+  The runtime offers them for every mcp grant that is not a browser (a
+  browser grant is served by the `browser` built-in, S-387). `mcp_list`
+  and the prompt's resource line render the published `mcp_tools`
+  (`tools=none` when it is empty; patterns as "any tool matching …");
+  against an older control plane without the field they fall back to the
+  grant's own `tools_allow`.
 - Enforcement: tool ∈ allowlist ∧ args validate against snapshot schema ∧
   size limits; `requires_confirmation` tools return `pending_confirmation` and
   only execute after the owning human approves via the web UI (approval event
@@ -1280,6 +1306,36 @@ before it auto-approves or stores a request. `approve-owner` and
 have narrowed since the request was made: they answer 409
 `grant_scope_exceeds_ceiling` with the violations, change nothing, and
 leave the request pending so its authority can deny it.
+The invariant also holds when the ceiling moves (S-389). A resource `PATCH`
+that changes `policy_ceiling` or `endpoint_config`, and `POST
+/registry/mcp/{id}/approve-tools`, check every existing grant that has
+its own constraints against the new ceiling. If any exceed it, the update
+answers 409 `ceiling_conflicts_grants` with `conflicts: [{agent_id,
+agent_name, squad_id, grant_id, violations}]` and writes nothing. Grants
+are never shrunk to fit: the admin narrows or revokes them first. Grants
+without constraints inherit the ceiling and never conflict. The MCP drift
+rewrite (wildcard deny expansion) does not run this check, because the
+names it takes out are pending and already denied at the gateway.
+
+The two checks cannot pass against each other's old state: they
+serialize on the resource row. The ceiling update checks the grants
+inside its write transaction, holding the row `FOR UPDATE`. Each grant
+write (`PUT /agents/{id}/permissions`, grant-request materialization)
+takes the row of every resource it grants with constraints `FOR SHARE`,
+in resource order, and checks the grant against the ceiling it reads
+there. Whichever commits second sees the first: a grant written while a
+narrowing is in flight is refused with the same answer as the handler's
+own check (400 `grant_escalation` for the PUT, 409
+`grant_scope_exceeds_ceiling` at approval), and a narrowing that starts
+while such a grant is being written answers 409 `ceiling_conflicts_grants`
+naming it. The handlers still check first, so most requests are answered
+before any side effect (an auth rotation, a request state change). In the
+rare race at approval the request is already `approved` when the store
+refuses the grant: no grant row is written, the approver sees the 409,
+and the request goes back to the pending state it came from with that
+step's approval time cleared. It never reads `approved` without its
+grant and can still be approved again or denied. Any other failure of
+the grant write after approval is undone the same way.
 
 ## 8. Grant model (full rationale: ADR-0015)
 

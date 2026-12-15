@@ -172,6 +172,11 @@ def _wire_schema(schema: Mapping[str, object]) -> Mapping[str, object]:
 # (agent, started_at) so each container start records at most one wake.
 PROCESS_STARTED_AT = datetime.now(timezone.utc).isoformat()
 
+# S-454: monotonic twin of PROCESS_STARTED_AT. The wake loop reports
+# boot_ms = loop-start minus import, so a cold row's claim_delay can be
+# split into interpreter boot vs everything after it.
+PROCESS_IMPORTED_MONOTONIC = monotonic()
+
 # S-122: chat turns may invoke tools (the agent's loaded plugins). The loop
 # is bounded so a chatty model cannot spin forever, and recorded tool results
 # are truncated so reply payloads stay small enough for the chat history API.
@@ -911,6 +916,17 @@ class RuntimeTask:
 
 
 @dataclass(frozen=True)
+class McpToolsView:
+    """S-387: the tools an mcp grant can call, as the control plane
+    published them (agentRuntimeResource.MCPTools), folded the way the
+    gateway folds the policy. ``tools`` is authoritative even when empty;
+    ``patterns`` is set only when the resource has no tools snapshot."""
+
+    tools: tuple[str, ...] = ()
+    patterns: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class RuntimeResource:
     resource_type: str
     resource_id: str
@@ -931,6 +947,10 @@ class RuntimeResource:
     # builtin uses it to recognize the managed browser resource
     # (`driver: "browser"` on an mcp-typed grant, ADR-0014).
     endpoint_config: Mapping[str, object] = field(default_factory=dict)
+    # S-387: the published mcp tool list. None when the control plane is
+    # older or the grant is a browser; mcp_list then falls back to the
+    # grant's own constraints.tools_allow.
+    mcp_tools: McpToolsView | None = None
 
 
 @dataclass(frozen=True)
@@ -1285,6 +1305,22 @@ class ControlPlaneClient:
         self.worker_id = worker_id or f"{agent_id}:{uuid.uuid4()}"
         self.started_at = started_at or PROCESS_STARTED_AT
         self._opener = opener or request.urlopen
+        # S-454 wake-window segments (per wake window, consumed by the
+        # first task-delivering claim): boot_ms is set by the wake loop when
+        # the client attaches, inbox time/runs accumulate in run_inbox_once.
+        self.wake_boot_ms: float | None = None
+        self.wake_inbox_ms = 0.0
+        self.wake_inbox_runs = 0
+        self._wake_first_claim_done = False
+
+    def note_inbox_run(self, elapsed_ms: float) -> None:
+        """S-454: accumulate one inbox run that had messages (wall time).
+
+        The inbox drain before the claim is the main confounder of
+        claim_delay_ms on warm rows, so the loop reports it separately.
+        """
+        self.wake_inbox_ms += max(0.0, elapsed_ms)
+        self.wake_inbox_runs += 1
 
     @classmethod
     def from_bootstrap(cls, config: BootstrapConfig) -> "ControlPlaneClient":
@@ -1386,10 +1422,34 @@ class ControlPlaneClient:
     def claim_task(self) -> RuntimeTask | None:
         # started_at lets the control plane attribute the wake path
         # (assign -> CR -> container start -> claim) for the S-87 SLO.
+        # S-454: the first task-delivering claim of a wake window also
+        # carries the segments (boot_ms, inbox_ms, inbox_runs) so the
+        # confounded warm-row claim delay can be split after the fact.
         body = {"started_at": self.started_at}
+        if not self._wake_first_claim_done:
+            if self.wake_boot_ms is not None:
+                body["boot_ms"] = round(self.wake_boot_ms, 1)
+            if self.wake_inbox_runs > 0:
+                body["inbox_ms"] = round(self.wake_inbox_ms, 1)
+                body["inbox_runs"] = self.wake_inbox_runs
         payload = self._json("POST", "/api/v1/agents/me/tasks/claim", body, allow_empty=True)
         if payload is None:
             return None
+        if not self._wake_first_claim_done:
+            # Distinct from the S-452 chat first-registration line: this is
+            # the task path's first claim, with its inbox accounting.
+            self._wake_first_claim_done = True
+            LOGGER.info(
+                "wake first claim segments",
+                extra={
+                    "boot_ms": body.get("boot_ms"),
+                    "inbox_ms": body.get("inbox_ms"),
+                    "inbox_runs": body.get("inbox_runs"),
+                },
+            )
+            self.wake_boot_ms = None
+            self.wake_inbox_ms = 0.0
+            self.wake_inbox_runs = 0
         return runtime_task(payload)
 
     def wait_for_work(self, timeout_seconds: float) -> bool:
@@ -1689,7 +1749,46 @@ def runtime_resource(payload: Mapping[str, object]) -> RuntimeResource:
         tools=tools,
         constraints=constraints,
         endpoint_config=endpoint_config,
+        mcp_tools=mcp_tools_view(payload.get("mcp_tools")),
     )
+
+
+def _clean_names(raw: object) -> tuple[str, ...]:
+    """Non-empty, de-duplicated strings of a JSON list, in order."""
+    if not isinstance(raw, list):
+        return ()
+    names: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        name = item.strip()
+        if name and name not in names:
+            names.append(name)
+    return tuple(names)
+
+
+def mcp_tools_view(raw: object) -> McpToolsView | None:
+    """S-387: parse the published ``mcp_tools`` field. A field that is
+    absent or not an object reads as absent (older control plane), so the
+    caller falls back to the grant's tools_allow."""
+    if not isinstance(raw, Mapping):
+        return None
+    return McpToolsView(
+        tools=_clean_names(raw.get("tools")),
+        patterns=_clean_names(raw.get("patterns")),
+    )
+
+
+def is_browser_resource(resource: object) -> bool:
+    """An mcp-typed resource whose endpoint_config declares the TG-6
+    browser driver (case-insensitive), as the gateway decides
+    (egresspolicy.IsBrowserConfig)."""
+    if getattr(resource, "resource_type", "") != "mcp":
+        return False
+    cfg = getattr(resource, "endpoint_config", None)
+    if not isinstance(cfg, Mapping):
+        return False
+    return str(cfg.get("driver", "") or "").strip().lower() == "browser"
 
 
 def runtime_memory(payload: Mapping[str, object]) -> RuntimeMemory:
@@ -3710,13 +3809,7 @@ def browser_resource_id(resources: list) -> str:
     fails closed without any network activity.
     """
     for resource in resources:
-        if getattr(resource, "resource_type", "") != "mcp":
-            continue
-        cfg = getattr(resource, "endpoint_config", None)
-        if not isinstance(cfg, Mapping):
-            continue
-        driver = str(cfg.get("driver", "") or "").strip().lower()
-        if driver == "browser" and getattr(resource, "resource_id", ""):
+        if is_browser_resource(resource) and getattr(resource, "resource_id", ""):
             return str(resource.resource_id)
     return ""
 
@@ -3834,17 +3927,28 @@ def resource_prompt_line(resource: RuntimeResource) -> str:
             bits.append(f"methods=[{','.join(methods)}]")
         if path_allow:
             bits.append(f"paths=[{','.join(path_allow)}]")
-    # TG-5 slice C: mcp resources surface the grant id and the allowed
-    # tool names (constraints.tools_allow) so the model can address the
-    # synthetic mcp_list / mcp_call tools. Compact, names only.
-    if resource.resource_type == "mcp":
+    # TG-5 slice C / S-387: mcp resources surface the grant id and the
+    # tool names mcp_call can call, so the model can address the
+    # synthetic mcp_list / mcp_call tools. Compact, names only. A browser
+    # grant is served by the browser built-in, not mcp_call: no id.
+    if resource.resource_type == "mcp" and not is_browser_resource(resource):
         bits.append(f"id={resource.resource_id}")
-        allowed = resource.constraints.get("tools_allow")
-        if isinstance(allowed, list):
-            names = [str(t).strip() for t in allowed if str(t).strip()]
-            if names:
-                bits.append(f"tools=[{','.join(names)}]")
+        bits.extend(_mcp_prompt_tools(resource))
     return "- " + " | ".join(bits)
+
+
+def _mcp_prompt_tools(resource: RuntimeResource) -> list[str]:
+    """The tools part of an mcp resource's prompt line: the published
+    list when the control plane sent one (``tools=none`` when it is
+    empty), else the grant's own tools_allow (older control plane)."""
+    view = resource.mcp_tools
+    if view is None:
+        names = _clean_names(resource.constraints.get("tools_allow"))
+        return [f"tools=[{','.join(names)}]"] if names else []
+    out = [f"tools=[{','.join(view.tools)}]" if view.tools else "tools=none"]
+    if view.patterns:
+        out.append(f"tool_patterns=[{','.join(view.patterns)}]")
+    return out
 
 
 def _rest_tool_constraints(resource: RuntimeResource) -> Mapping[str, object]:
@@ -4474,6 +4578,7 @@ def run_inbox_once(
     if not status.ready:
         return InboxRunResult()
     control_plane = client or ControlPlaneClient.from_bootstrap(config)
+    inbox_started = monotonic()
     messages = control_plane.list_messages()
     if not messages:
         return InboxRunResult()
@@ -4507,6 +4612,12 @@ def run_inbox_once(
             failed += 1
     control_plane.heartbeat("idle")
     result = InboxRunResult(fetched=fetched, processed=processed, failed=failed)
+    # S-454: a run that had messages is the wake-window confounder the CP
+    # wants separated out (each message is a full handler/LLM turn). Runs
+    # that found nothing cost ~one HTTP call and are not counted.
+    note = getattr(control_plane, "note_inbox_run", None)
+    if callable(note) and fetched > 0:
+        note((monotonic() - inbox_started) * 1000)
     LOGGER.info(
         "agent inbox run finished",
         extra={"fetched": fetched, "processed": processed, "failed": failed},
@@ -4529,6 +4640,10 @@ def _run_loop_iteration(
     """
     if loop_client is None and bootstrap_status(config).ready:
         loop_client = ControlPlaneClient.from_bootstrap(config)
+    if loop_client is not None and getattr(loop_client, "wake_boot_ms", None) is None:
+        # S-454: interpreter import -> wake loop start. Set once per client;
+        # consumed and cleared by the first task-delivering claim.
+        loop_client.wake_boot_ms = (monotonic() - PROCESS_IMPORTED_MONOTONIC) * 1000
     did_work = False
     if message_handler is not None:
         inbox_result = run_inbox_once(config, message_handler, loop_client, state=state)

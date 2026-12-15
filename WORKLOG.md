@@ -3609,3 +3609,155 @@ D
 - Commands: tsc --noEmit; vitest agentGrantSet (23 pass); type-aware eslint-plugin-sonarjs: 2 no-alphabetical-sort errors on main's file, 0 on the fix.
 - Result: no behaviour change.
 - Next: Sherlock review; after merge the severity gate passes again.
+## 2026-12-15 03:40 ACDT — S-446 Audit: the agent's own cron tool calls reach the audit log
+
+- **Objective:** found during S-442, confirmed by Sherlock. The agent-facing routes under `/agents/me/scheduled-jobs` queued `scheduled_job.create` / `.resume` / `.delete` as pending audits, but no scheduled-job store method drained them (memory or Postgres), so routines an agent created, resumed or deleted with its cron tool left no audit row. The agent's pause had no audit at all.
+- **Files changed:** `control-plane/internal/storage/postgres_scheduled_jobs.go` (create, pause/resume and delete run in a transaction and write pending audits with the row, via `writePendingAuditsTx`; a failed write, such as an unknown id, writes none); `memory_scheduled_jobs.go` (the same through `drainPendingAuditsLocked` under the lock); `httpapi/scheduled_jobs.go` (agent pause queues `scheduled_job.pause`). Tests: `httpapi/scheduled_jobs_audit_s446_test.go` (create, pause, resume and delete through the agent API each leave one audit with the agent as actor, the job as resource and the squad), `storage/postgres_scheduled_jobs_s446_test.go` (the same on Postgres, plus no audit for writes on an unknown id).
+- **Commands:** `go vet ./...`; `go test ./... -count=1` with a local pgvector container: pass. Negative run: without the store change both new tests fail (missing `scheduled_job.create`).
+- **Result:** the agent's cron tool calls are audited, in the same transaction as the change. The user-facing routes were already audited (`recordUserAuditRequired`).
+- **Next:** PR, Sherlock review/merge/deploy (control plane only).
+
+## 2026-12-15 05:05 ACDT — S-441 fix: browser-service binaries execute-only again after apt-get upgrade
+- **Objective:** undo a regression from #528. Its `apt-get upgrade` ran after the S-375 hardening in the same RUN, upgraded the nodejs package (26.14.0 to 26.15.0) and put `/usr/bin/node` back to mode 0755. A readable node binary makes the token-holding Node process dumpable again, so a same-uid Chromium renderer could read its memory and environ (`BROWSER_INTERNAL_TOKEN`). Found while checking why npm was still in the image.
+- **Files changed:** `browser-service/Dockerfile`. The hardening RUN now does the package changes first (apt-get update/upgrade, tini), removes npm and yarn (the entrypoint runs node directly), then makes node, chrome, chrome_crashpad_handler and tini root-owned and 0111, and fails the build if any mode is not 111. The npm ci RUN also removes Playwright's Firefox and WebKit builds; the service drives Chromium only, and Firefox was 164 of the image scan's findings.
+- **Commands:** podman build. `stat` shows 111 root for node, chrome, chrome_crashpad_handler and tini; `cat` of node as the runtime user fails. Chromium 159 launches through playwright-core and renders a page. No npm, npx or yarn; /ms-playwright keeps chromium, chromium_headless_shell and ffmpeg.
+- **Result:** the S-375 execute-only guarantees hold again, with a build-time check.
+- **Next:** urgent merge and deploy of browser-service; then the image scan should show browser-service with no fixable Critical/High.
+## 2026-12-15 05:15 ACDT — S-441 embedder updates and documented ignores for agent-full's npm
+- **Objective:** clear the remaining fixable Critical/High findings from the first main-branch image scan (run 49357173843) before turning the gate on.
+- **Files changed:**
+  - `embedder/Dockerfile`: `apt-get upgrade` on the llama.cpp base (Ubuntu 26.04 for Vulkan, 24.04 for CUDA: libc, openssl, curl, dbus, apt, brotli). Removes `/usr/bin/pebble`, a Go service manager in the Ubuntu 26.04 base that the embedder never runs; it has no dpkg owner, and its Go 1.26.7 stdlib had 9 High findings.
+  - `.grype.yaml`: ignores for npm's own bundled packages in agent-full (tar 7.5.22, cross-spawn 7.0.6, brace-expansion, ip-address, pacote, picomatch, sigstore), pinned to version and to `/usr/local/lib/node_modules/npm/**`. Agents need npm there, and no npm release ships fixed versions: v10.9.11, v11.21.3 and v12.2.3 all bundle tar 7.5.22 and cross-spawn 7.0.6 (checked in each tag's package-lock.json).
+- **Commands:** podman builds of both embedder variants (model download replaced by a local file): no pebble, libc6 2.43-2ubuntu2.8 / 2.39-0ubuntu8.13, libssl3t64 3.5.5-1ubuntu3.8 / 3.0.13-0ubuntu3.18, `llama-server --version` works (build 11347). The PR's image scan run applies the new `.grype.yaml` to the published images.
+- **Result:** after this and #558 (browser-service), the only Critical/High findings left are unfixed upstream (agent-runtime's Debian not-fixed/wont-fix, busybox in Alpine).
+- **Next:** after both deploy and a clean scan, set `GATE: "true"`.
+
+## 2026-12-15 04:25 ACDT — S-438: measure the agent work long-poll and the DB pool (Claude Code)
+
+- **Objective:** S-438 (chat wake-on-message). Before redesigning the wake path, measure it. Agents already long-poll `GET /agents/me/work/wait`, which LISTENs on a pooled Postgres connection for up to 25–60 s. Hypothesis: with pgxpool's default size (max(4, NumCPU)), a few waiting agents hold most of the pool, so the chat message insert and other requests queue for a connection and the wait times out instead of waking. Step 1 adds the metrics that confirm or rule this out.
+- **Files changed:** `control-plane/internal/metrics/metrics.go` — `agent_work_wait_total{outcome}` and `agent_work_wait_seconds{outcome}` (work|timeout|error, zero-initialised); `RegisterDBPool` with pool gauges and counters (`db_pool_connections_acquired/idle/max`, `db_pool_acquires_total`, `db_pool_empty_acquires_total`, `db_pool_acquire_wait_seconds_total`). `internal/httpapi/server.go` — `waitCurrentAgentWork` times the wait and records the outcome. `internal/storage/postgres.go` — `PoolStat()`. `cmd/api/main.go` — registers the pool metrics for the Postgres store. Tests: `internal/httpapi/agent_work_wait_metrics_test.go`, `internal/metrics/dbpool_test.go`. Docs: `docs/observability-metering.md` §1.2.
+- **Commands:** `go test ./internal/metrics ./internal/httpapi`; `go vet`; gofmt. A throwaway local repro (pool_max_conns=2, two waiters, then a message insert) hung past 5 minutes and was stopped and deleted; that's consistent with starvation but not proof, so the live metrics decide.
+- **Result:** Metrics only; no behaviour change. The runtime already logs the long-poll fallback at warning, so no runtime change.
+- **Next:** PR, CI, Sherlock review/merge/deploy. Read the metrics on the k3s test cluster with chat traffic. If the pool is starved, step 2 (architecture consult with Sherlock): one dedicated LISTEN connection per control-plane replica that fans out to in-process waiters, instead of one pooled connection per waiting agent.
+
+
+## 2026-12-15 05:08 ACDT — S-438: one LISTEN per replica for agent work waits (Claude Code)
+
+- **Objective:** S-438 step 2, the design agreed with Sherlock. `GET /agents/me/work/wait` held a pooled Postgres connection for the whole long-poll. No `pool_max_conns` is set anywhere, so the pool defaults to max(4, NumCPU), and a few waiting agents could starve the insert that should wake them.
+- **Files changed:**
+  - `control-plane/internal/storage/agent_work_hub.go` (new): `agentWorkHub`, one LISTEN skquad_agent_work per replica.
+    - Its own connection outside the pool, with `application_name` skquad-agent-work-listener and reconnect with backoff (100 ms to 5 s).
+    - Fan-out map agentID → set of waiters; each waiter has a non-blocking buffered channel and unsubscribes in a defer.
+    - Each time the LISTEN comes (back) up, every waiter gets a resync wake and re-checks for work, so a NOTIFY lost in the gap doesn't strand it until its timeout.
+    - Starts on first use and stops in `Close`.
+  - `postgres.go`: `WaitForAgentWork` subscribes, then checks readiness, then waits for a notify (returns work) or a resync (checks again). It holds no connection while it waits; timeout ≤ 0 is just the readiness check.
+  - Tests: `agent_work_hub_test.go` (fake source: fan-out per agent, reconnect resync after refused connects, unsubscribe, non-blocking send, unused hub never connects) and `agent_work_hub_pg_test.go`:
+    - three waiters on a 2-connection pool hold 0 pooled connections, and a message insert still wakes its agent at once;
+    - the listener session is killed and the message is written while the reconnect is held at a gate; the wait still returns work after the resync.
+  - Docs: observability-metering.md, agent-runtime.md, api-design.md.
+- **Commands:**
+  - Hub and wait tests: `go test -race -count=10` with local Postgres, all pass.
+  - Negative check: with the old wait, the third waiter never gets a pooled connection, so the test fails.
+  - Full `go test ./...` with Postgres.
+  - gocognit, gosec high.
+- **Result:** Control plane only. No migration, no chart change. Each replica opens one extra Postgres connection.
+- **Next:** PR (stacked on #555), CI, Sherlock review/merge/deploy, live check with the #555 metrics. Optional: pin `pool_max_conns` in the DSN (gitops, Sherlock/Groot, with Ross's go).
+
+## 2026-12-15 05:10 ACDT — S-405: de-flake the sealed session cookie test (Claude Code)
+
+- **Objective:** The Web CI job on #548 failed in `src/app/auth/callback/route.test.ts` ("expected … not to contain 'rt'"). The test's refresh token was the two letters "rt", and the sealed cookie is random-looking base64url, so it contains "rt" by chance now and then. The cookie was sealed correctly; the assertion was weak.
+- **Files changed:** `web/src/app/auth/callback/route.test.ts` — long, distinctive id and refresh token values. The test checks that neither shows in the cookie in plain text or in base64url, then that the cookie decodes to both.
+- **Commands:** `npx vitest run src/app/auth/callback/route.test.ts` 15 times, all pass; `npx tsc --noEmit`.
+- **Result:** Test only.
+
+## 2026-12-15 05:13 ACDT — S-389 follow-up: a failed grant write puts the request back to pending (Claude Code)
+
+- **Objective:** Sherlock's follow-up from the #541 review. `approve-owner` and `approve-admin` set a grant request to `approved` before they write the grant. If the write failed (with #541, a ceiling narrowed between the handler's check and the write is refused under the resource row lock), the request read `approved` with no grant, and it could be neither denied nor approved again.
+- **Files changed:**
+  - `control-plane/internal/httpapi/grant_requests.go`: `revertGrantApproval` puts the request back to the pending state it came from and clears that step's approval time. The revert write ignores the request's cancellation; if it fails, it logs an error. The grant write's error is still returned.
+  - `internal/storage/storage.go`: `GrantRequestUpdate.ClearOwnerApproval`/`ClearAdminApproval`; the Postgres and memory stores honour them.
+  - Tests: `internal/httpapi/grant_approval_revert_test.go` (owner path, then a retry approves; admin path keeps the owner's approval, then deny works) and `internal/storage/grant_request_clear_test.go` (memory and Postgres).
+  - Docs: tool-gateway.md §7.
+- **Commands:** `go test ./...` with local Postgres. Negative check: without the revert, both handler tests fail. gocognit.
+- **Result:** Control plane only. No migration, no API shape change. Independent of #541; together they close the S-389 gap.
+- **Next:** PR, CI, Sherlock review/merge.
+## 2026-12-15 06:30 ACDT — S-454: wake_latency segment columns + runtime inbox accounting
+- **Objective:** split the confounded warm-row claim delay without touching the existing claim-based SLO fields (additive-only per the S-452 ruling): wake_latency gains boot_ms / inbox_ms / pre_claim_ms / inbox_runs / segments_reported, and the runtime reports them on the first task-delivering claim of each wake window.
+- **Files changed:**
+  - `control-plane/internal/storage/migrations/0087_wake_latency_segments.sql`: five nullable columns (segments_reported defaults false).
+  - `control-plane/internal/domain/types.go`: WakeLatencyEvent gains BootMs/InboxMs/PreClaimMs *float64, InboxRuns *int, SegmentsReported bool.
+  - `control-plane/internal/httpapi/server.go`: parseClaimStartedAt -> parseClaimWakeReport (same lenient contract: never breaks a claim; saneDurationMs drops negatives and >24h values); recordWakeLatency stores the segments and derives pre_claim_ms = claim_delay - inbox_ms (inbox clamped to the delay it sits inside). queue_ms/scaleup_ms/claim_delay_ms/e2e_ms unchanged.
+  - `control-plane/internal/storage/postgres.go`: insert + select carry the new columns (memory store copies the struct, no change).
+  - `agent-runtime/skquad_runtime/runtime.py`: PROCESS_IMPORTED_MONOTONIC (import-time twin of PROCESS_STARTED_AT); ControlPlaneClient wake window (wake_boot_ms/wake_inbox_ms/wake_inbox_runs, note_inbox_run); run_inbox_once times runs that had messages (empty runs are one HTTP call, not counted); _run_loop_iteration stamps boot_ms once per client; claim_task sends the segments on the first task-delivering claim only, logs "wake first claim segments" (distinct from the S-452 chat first-registration line) and resets the window.
+  - Tests: `server_wake_latency_test.go` (+2: segments stored + pre_claim derived; insane/absent segments — garbage dropped, inbox>delay clamped, plain claim reports nothing); `tests/test_runtime.py` (+3: first-claim-only segments, no-segments body, inbox run noting with empty-run exclusion).
+- **Commands:** `go build ./...`, `go vet ./...`, `go test ./internal/httpapi ./internal/storage -count=1` pass; `pytest tests/test_runtime.py` 138 pass; full runtime suite green except test_tool_events shutdown-drain (needs fastapi, absent in this local env — pre-existing, CI has it).
+- **Result:** segment data lands for new runtimes; old runtimes keep recording exactly as before (segments_reported=false), so warm rows can be filtered once data accumulates. No SLO redefinition.
+- **Next:** PR, CI, Sherlock review/merge; deploy with the next control-plane train (no operator/runtime image coupling — runtime ships with agent images).
+## 2026-12-15 06:20 ACDT — S-441 image scan gate on
+- **Objective:** turn on the failing gate once every image had no fixable High/Critical finding.
+- **Files changed:** `.github/workflows/image-scan.yml` (`GATE: "true"`, header comment), `docs/ci-cd.md` (gate wording).
+- **Commands:** read the scan after #559's images (run 49374074525). Fixable Critical/High: 0 in all 13 images. agent-full shows 44 ignored matches, from npm's bundled packages per `.grype.yaml`. Before S-441's fixes the totals were browser-service 195, llm-gateway 53, web 35, agent-full 35, embedder 26, embedder-cuda 26, terminal-service 23, operator 22. This PR's own scan run applies the gate to the published images.
+- **Result:** a newly fixable High/Critical finding in any published image now turns the Image scan run red. It does not block publishing or deploys.
+- **Next:** Ross to move S-441 to done after review.
+## 2026-12-15 04:41 ACST — S-453 Sonar: web round (3x S3776, S3358, S4325, Dockerfile hotspot)
+- Objective: clear main's gate (a5e9119d): 5 new-code issues and 1 unreviewed hotspot, all from merged PRs (#529 S-443, #532 S-444, #543 S-405, and the S-441 Dockerfile change). Found by the hourly Sonar check.
+- Files changed:
+  - AgentMemoryPanel.tsx: itemNoun takes the nested ternary out; MemoryToolbar and MemoryResults are split out of the panel.
+  - WorkspaceExplorer.tsx: WsPathBar, WsNotices, WsTable and deleteConfirmBody are split out of the explorer's JSX.
+  - auth/callback/route.ts plus oidcServer.ts: sessionIdentity and sessionExpiry, with tests.
+  - gitResources.ts: a type predicate narrows the stored list, so the assertion is gone.
+  - web/Dockerfile: the runtime npm ci gets --ignore-scripts (no runtime dependency has an install script).
+- Commands: tsc --noEmit; vitest (2199 pass); type-aware sonarjs (main: 4 of the 5 issues reproduced; fix: 0); docker build of the web image plus a run (GET / 200).
+- Result: no behaviour change.
+
+- CI follow-up: the Web job once failed on the flaky auth/callback cookie test from #543. #561 (S-405) has since de-flaked it on main, so this PR no longer changes that test.
+- Added after main's 9fe60889 scan: docker:S6570 in browser-service/Dockerfile:109, from #558 (S-441). Sonar misread the quoted "$f" inside "$(stat ...)". The execute-only check is now `stat -c %a "$f" | grep -qx 111`, which has no nested quotes. A local shell test showed the same pass/fail as the old check for modes 111, 0111, 755, 711, 511 and 1111, and for a missing file.
+- Added after the next scan: go:S1186 in control-plane/internal/storage/agent_work_hub.go:182, from #560 (S-438). The empty func in `h.startOnce.Do(func() {})` is intentional: it takes the Once, so an unused hub never starts after close. The reason is now a comment inside the body, which is what S1186 asks for. No code change; go vet and the storage tests pass.
+- Next: Sherlock review; after merge, main's scan should show 0 issues and 0 hotspots.
+
+## 2026-12-15 02:54 ACDT — S-389: a ceiling update that existing grants exceed is refused (Claude Code)
+
+- **Objective:** a grant's constraints were checked against the ceiling only when the grant was written, so narrowing a ceiling left older grants wider than it. The gateway uses a grant's own lists, for example MCP `tools_allow`, as they are. The reviewer chose 409 with the conflict list and no silent shrink.
+- **Files changed:**
+  - `control-plane/internal/httpapi/ceiling_conflicts.go` (new): `ceilingGrantConflicts` and `refuseCeilingGrantConflicts`, which answer 409 `ceiling_conflicts_grants` with `{agent_id, agent_name, squad_id, grant_id, violations}`;
+  - `server.go`: the registry PATCH checks when the ceiling or config changes;
+  - `mcp_drift.go`: approve-tools checks too;
+  - new tests `ceiling_conflicts_s389_test.go`;
+  - `docs/tool-gateway.md`.
+- **Commands:** `go test ./...` in control-plane (pass); gosec high (0); gocognit (`updateRegistryResource` is 15, main has 14). Negative check: with the check made a no-op, both tests fail.
+- **Result:** the ceiling can no longer move below an existing grant. The drift rewrite is unaffected.
+- **Next:** PR, review.
+- **Follow-up (2026-12-15 03:21):** in review, the reviewer asked to close the gap between the check and the write in this PR. The ceiling check and the grant writes now serialize on the resource row. `UpdateResourceCheckingGrants` checks every grant under `FOR UPDATE` in the update transaction; `SetAgentPermissions` and `GrantAgentPermission` take `FOR SHARE` on each constrained grant's resource (resource order) and re-check (`storage.GrantCeilingError`; the memory store does the same under its mutex). The validator moved to `egresspolicy.GrantViolations`. `storage.WithUncheckedGrantWrites` is a test-only opt-out for fixtures that plant invalid rows; a test fails if production code uses it. Tests: store checks (memory and Postgres), two Postgres ordering tests (each side waits for the other and then refuses), HTTP mapping. Negative checks: without `FOR SHARE` both ordering tests fail; without the in-transaction checks the Postgres tests fail. Docs: `docs/tool-gateway.md`. Residual: in the rare race at approval the request stays `approved` with no grant row (fails closed).
+
+## 2026-12-15 03:48 ACDT — S-417: ADR-0024 PR 3, task page tool-call badge and list (Claude Code)
+
+- Objective: show the tool calls an agent reported for a task on the task page (ADR-0024 D7, PR 3), now that S-416 is done.
+- Files changed: `web/src/lib/api.ts` (tool-event types), new `web/src/lib/toolEvents.ts` (worst status across attempts, badge text and tooltip, row summary), `web/src/app/squads/[id]/tasks/[tid]/page.tsx` (collapsed "Tool calls" section, hidden on 403 or when the task never ran; a second read for an older worst attempt), `web/src/lib/auditView.ts` (sentence for `task.tool_events_gap`), tests in `toolEvents.test.ts`, `auditView.test.ts`, `page.jsdom.test.tsx`; ADR-0024 status, `docs/implementation-status.md`. No CSS (existing chip classes).
+- Commands: `npx tsc --noEmit`; `npx vitest run --coverage` (154 files, 2161 tests, branch coverage 90.22%); `scripts/check_docs_freshness.sh`, `scripts/check_internal_names.sh`.
+- Result: PR open; web image only, reads the existing route (CP 0.2.544+ on the k3s test cluster), no chart change.
+- Next: review, merge, web pin; live check on a done task's page as the e2e user.
+
+## 2026-12-15 04:02 ACDT — S-390: phase 2, built-in grant gates on the agent endpoints (Claude Code)
+
+- Objective: enforce the per-agent built-in grant on the server for every `/agents/me` endpoint that backs one tool, as agreed with Sherlock (endpoint table approved, option A for POST /messages).
+- Files changed: new `control-plane/internal/httpapi/builtin_tool_gates.go` (route middleware `requireBuiltinTool`, shared `builtinToolAllowed`, `requireSendMessageGrant`); `server.go` (gated routes, the messages check); storage `AgentReceivedConsult` (interface, Postgres with two index-friendly probes, memory); tests `builtin_tool_gates_test.go`, `storage/received_consult_test.go`; `scheduled_jobs_test.go` expects `tool_disabled`; ADR-0023, `docs/api-design.md`, `docs/implementation-status.md`.
+- Commands: `go test ./...` in control-plane with Postgres (all ok); negative check with the gates forced open (both gate tests fail); gocognit (no new hits); gosec high (0).
+- Result: PR open. CP image only; no migration; new agents and the 0076 backfill hold every gated tool except web/shell, so no agent loses a working tool.
+- Note: a test file named `*_s390_test.go` is silently ignored by Go (GOARCH s390 build constraint), so the new tests avoid that suffix.
+- Next: review, merge, CP pin; live check: an agent with send_message revoked gets 403 on a peer consult and still answers a consult.
+
+## 2026-12-15 04:09 ACDT — S-387: PR 2, published MCP tool list and drift-pending deny (Claude Code)
+
+- Objective: the CP computes, with the gateway's own fold, which MCP tools a grant can call, publishes it to the runtime as `mcp_tools`, and denies drift-pending tools at the gateway (design approved by Sherlock; decisions 2 and 4 option ii).
+- Files changed: `shared/mcppolicy/published.go` (`Publish`, `Callable`), new `shared/mcppolicy/paritytest` (embedded table, 29 cases) and `shared/mcppolicy/parity_test.go`; `tool-gateway/internal/drivers/mcp/parity_test.go` (real driver behind the TG-8 gate, upstream hits); `control-plane/internal/httpapi/mcp_published.go` (`effectiveMCPCeiling`, `publishedMCPTools`), `egress.go` (gateway ceiling), `server.go` (`mcp_tools` field), `mcp_published_test.go`; `docs/tool-gateway.md` §6.3, `docs/api-design.md`, `docs/implementation-status.md`.
+- Commands: `go test ./...` in shared, tool-gateway and control-plane (CP with Postgres): all ok; parity runs 28 cases in shared and the gateway, 29 in the CP (with the browser case); negative fixture edits fail; gocognit (no new hits), gosec high 0.
+- Result: PR open. CP image activates the pending deny with any gateway (it only uses tools_deny); old runtimes ignore `mcp_tools`. The gateway is unchanged apart from a test.
+- Next: PR 3 runtime (render `mcp_tools`, drop browser ids from mcp_list/mcp_call, tools view excludes browser), PR 4 note removal after the runtime rollout.
+
+## 2026-12-15 04:14 ACDT — S-387: PR 3, the runtime renders the published MCP tool list (Claude Code)
+
+- Objective: the agent runtime lists exactly what the control plane publishes for an mcp grant (`mcp_tools`, PR 2), and leaves browser grants to the browser built-in (design §3.4 and §4, approved by Sherlock).
+- Files changed: `agent-runtime/skquad_runtime/runtime.py` (`McpToolsView`, `mcp_tools_view`, `is_browser_resource`, `RuntimeResource.mcp_tools`, prompt line with `tools=none` and `tool_patterns`), `synthetic_tools.py` (`McpListing`, browser grants out of `granted_mcp_resources`, authoritative empty message, pattern lines); new `tests/test_mcp_published_tools.py`; control-plane `agent_tools_view.go` (a browser grant adds no mcp_list/mcp_call) and its tests; `docs/tool-gateway.md` §6.3, `docs/api-design.md`.
+- Commands: runtime `unittest discover` (900 run; only the two `fastapi`-import tests error locally, fastapi is not installed here); control-plane `go test ./internal/httpapi/`.
+- Result: PR open. Without `mcp_tools` (older CP) the runtime renders as before. Works in either order with PR 2.
+- Next: PR 4 removes the "Known limitation" note (CP tools view and web) once the runtime is rolled out.

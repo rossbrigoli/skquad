@@ -15,7 +15,8 @@ import { useApi } from "../../../../../lib/useApi";
 import { agentNeedsSetup, assigneeOption } from "../../../../../lib/agentLlm";
 import { agentHref } from "../../../../../lib/menu";
 import { useAuth } from "../../../../../lib/auth";
-import { apiDelete, apiGet, apiPatch, apiPost, apiUploadImage, type Agent, type AuditEntry, type Message, type Task, type TaskDependencies, type TaskDependencyRef } from "../../../../../lib/api";
+import { apiDelete, apiGet, apiPatch, apiPost, apiUploadImage, type Agent, type AuditEntry, type Message, type Task, type TaskDependencies, type TaskDependencyRef, type TaskToolEvents } from "../../../../../lib/api";
+import { eventSummary, toolEventsBadge, worstExecution } from "../../../../../lib/toolEvents";
 import { messageAttachments, validateImageFile } from "../../../../../lib/uploads";
 import { formatRelativeTime, leaseState, messageText } from "../../../../../lib/format";
 import { threadActorLabel, timelineActorLabel } from "../../../../../lib/actorDisplay";
@@ -202,6 +203,9 @@ export default function TaskDetailPage() {
         attachInputRef={attachInputRef}
         onAttach={(file) => void attachImage(file)}
       />
+
+      {/* S-417 (ADR-0024 D7): tool calls the agent reported, with a gap badge. */}
+      <ToolEventsSection squadId={squadId} taskId={taskId} />
 
       {/* S-235: status timeline is collapsible (expanded by default;
           session-persisted via the shared Collapsible pattern). */}
@@ -672,5 +676,63 @@ function DepRow({
         </button>
       ) : null}
     </div>
+  );
+}
+
+// S-417 (ADR-0024 D7): the tool calls the agent's runtime reported for
+// this task. The badge shows the worst status across the task's attempts;
+// the collapsed list shows the latest attempt's events. Hidden when the
+// read fails (shared-read users get 403) or the task has never run.
+function ToolEventsSection({ squadId, taskId }: { readonly squadId: string; readonly taskId: string }) {
+  const base = `/squads/${squadId}/tasks/${taskId}/tool-events`;
+  const latest = useApi<TaskToolEvents>(base, 30000);
+  const read = latest.data;
+  const worst = read && !latest.error ? worstExecution(read.executions) : null;
+  const earlier = !!worst && worst.execution_id !== read?.execution_id;
+  // The worst attempt is an older one: read it too, for its counts.
+  const other = useApi<TaskToolEvents>(earlier && worst ? `${base}?execution_id=${encodeURIComponent(worst.execution_id)}&limit=1` : "", 30000);
+  if (!read || latest.error || !worst) return null;
+  const badgeRead = earlier ? other.data : read;
+  const badge = badgeRead ? toolEventsBadge(badgeRead, earlier) : null;
+  return (
+    <Collapsible
+      id={`task-tool-events-${taskId}`}
+      title={
+        <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+          Tool calls
+          {badge ? (
+            <span className={`chip ${badge.chip}`} title={badge.title}>
+              {badge.label}
+            </span>
+          ) : null}
+        </span>
+      }
+    >
+      <p className="muted" style={{ margin: "0 0 var(--space-2)" }}>
+        Reported by the agent&apos;s runtime for the latest attempt. Arguments and output are not stored.
+      </p>
+      {read.events.length === 0 ? (
+        <EmptyState title="No tool calls reported" hint="The latest attempt reported no tool-call events." />
+      ) : (
+        <div className="entity-list">
+          {read.events.map((event) => {
+            const row = eventSummary(event);
+            return (
+              <div key={event.seq} className="entity-row">
+                <div className="entity-main">
+                  <span className="entity-title">{row.title}</span>
+                  {row.meta ? <span className="entity-meta">{row.meta}</span> : null}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {read.next_after_seq === undefined ? null : (
+        <p className="muted" style={{ margin: "var(--space-2) 0 0" }}>
+          Showing the first {read.events.length} events.
+        </p>
+      )}
+    </Collapsible>
   );
 }

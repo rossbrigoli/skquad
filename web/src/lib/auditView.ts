@@ -467,6 +467,16 @@ const DESCRIBERS: Record<string, (ctx: DescribeContext) => Segment[]> = {
   "rest.credential.agent_set": ({ ref }) => [{ text: "Set a per-agent credential on " }, ...ref],
   "rest.credential.agent_delete": ({ ref }) => [{ text: "Removed a per-agent credential from " }, ...ref],
   "registry.mcp.drift_detected": describeDrift,
+  // S-417 (ADR-0024 D6): the check found a gap in a task's tool-call record.
+  "task.tool_events_gap": ({ entry, meta }) => {
+    const ranges = Array.isArray(meta.missing_ranges) ? meta.missing_ranges : [];
+    const missing = ranges.reduce((n: number, r: unknown) => {
+      const { from, to } = (r ?? {}) as { from?: unknown; to?: unknown };
+      return typeof from === "number" && typeof to === "number" && to >= from ? n + to - from + 1 : n;
+    }, 0);
+    const detail = missing > 0 ? ` (${missing} missing)` : "";
+    return [{ text: "Found unrecorded tool calls on " }, ...refSegments(entry, "task"), { text: detail }];
+  },
   "resource.usage.ingest": ({ meta, ref }) => {
     const calls = typeof meta.calls === "number" && meta.calls > 1 ? ` · ${meta.calls} calls` : "";
     return [{ text: "Called " }, ...ref, { text: calls }];

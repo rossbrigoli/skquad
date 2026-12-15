@@ -449,6 +449,10 @@ type MessageStore interface {
 	// An empty correlationID is a programming error for this caller and returns
 	// ErrInvalidInput rather than counting every uncorrelated message.
 	CountMessagesByCorrelation(ctx context.Context, correlationID string) (int, error)
+	// AgentReceivedConsult (S-390 phase 2) reports whether agentID received
+	// a consult from the agent fromAgentID whose id or correlation_id is
+	// correlationID: the reply carve-out of the send_message gate.
+	AgentReceivedConsult(ctx context.Context, agentID, fromAgentID, correlationID string) (bool, error)
 	// ResetAgentChat (S-162) archives the current chat transcript into
 	// agent memory and moves the agent's chat_reset_at boundary to now.
 	// Returns the number of messages archived and the boundary time.
@@ -587,6 +591,13 @@ type RegistryStore interface {
 	// gateway credentials API addresses resources by id, not type+id).
 	GetResourceByID(ctx context.Context, id string) (*domain.RegistryResource, error)
 	UpdateResource(ctx context.Context, r *domain.RegistryResource) (*domain.RegistryResource, error)
+	// UpdateResourceCheckingGrants is UpdateResource that, under the
+	// resource row lock, refuses with *CeilingConflictsError when existing
+	// grants exceed the new policy ceiling or config (S-389). Grant writes
+	// (SetAgentPermissions, GrantAgentPermission) take the same row lock
+	// and refuse with *GrantCeilingError, so neither can pass against the
+	// other's old state.
+	UpdateResourceCheckingGrants(ctx context.Context, r *domain.RegistryResource) (*domain.RegistryResource, error)
 	DeprecateResource(ctx context.Context, typ domain.ResourceType, id string) error
 	// DeleteResource hard-deletes a registry resource and revokes every agent
 	// grant that references it (S-103). Callers must surface usage to the
@@ -673,6 +684,11 @@ type GrantRequestUpdate struct {
 	ApprovedByOwnerAt *time.Time
 	ApprovedByAdminAt *time.Time
 	DeniedReason      string
+	// ClearOwnerApproval and ClearAdminApproval set the matching
+	// approved_by_*_at back to NULL. They undo an approval whose grant
+	// write failed; they win over ApprovedByOwnerAt/ApprovedByAdminAt.
+	ClearOwnerApproval bool
+	ClearAdminApproval bool
 }
 
 // ConfirmationDedup is what CreateOrReusePendingConfirmation did. The

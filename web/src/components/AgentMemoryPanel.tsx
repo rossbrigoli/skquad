@@ -19,7 +19,7 @@
 // entries the agent's own recall never returns, because the owner is the
 // curator and needs to see what is waiting.
 
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { apiPost, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -43,6 +43,7 @@ import {
   type AgentMemoryEntry,
   type MemoryImportItem,
   type MemoryImportResult,
+  type MemoryCounts,
   type MemoryListResponse,
   type MemorySourceFilter,
   type MemoryStatusFilter,
@@ -232,6 +233,7 @@ function ImportDialog({
     }
   }
 
+  const itemNoun = effectiveItems.length === 1 ? "memory" : "memories";
   const footer = (
     <>
       <button type="button" className="btn" onClick={onClose} disabled={busy}>
@@ -243,7 +245,7 @@ function ImportDialog({
         disabled={busy || validationError !== ""}
         onClick={() => void importBatch()}
       >
-        {busy ? <Loading>Adding…</Loading> : `Add ${effectiveItems.length} ${effectiveItems.length === 1 ? "memory" : "memories"}`}
+        {busy ? <Loading>Adding…</Loading> : `Add ${effectiveItems.length} ${itemNoun}`}
       </button>
     </>
   );
@@ -295,6 +297,94 @@ function ImportDialog({
   );
 }
 
+// MemoryToolbar: search, the source filter with its counts, the review
+// state filter, Refresh and Add memories.
+function MemoryToolbar({
+  query,
+  onQuery,
+  source,
+  onSource,
+  status,
+  onStatus,
+  counts,
+  onRefresh,
+  addButton,
+}: {
+  readonly query: string;
+  readonly onQuery: (q: string) => void;
+  readonly source: MemorySourceFilter;
+  readonly onSource: (s: MemorySourceFilter) => void;
+  readonly status: MemoryStatusFilter;
+  readonly onStatus: (s: MemoryStatusFilter) => void;
+  readonly counts: MemoryCounts;
+  readonly onRefresh: () => void;
+  readonly addButton: ReactNode;
+}) {
+  return (
+    <div className="directory-toolbar memory-toolbar">
+      <label className="directory-search">
+        <span className="sr-only">Search memories</span>
+        <IconSearch />
+        <input type="search" value={query} onChange={(e) => onQuery(e.target.value)} placeholder="Search memories and tags" />
+      </label>
+      <fieldset className="segmented" aria-label="Where it came from">
+        {SOURCE_FILTERS.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            className={source === s.id ? "segmented-btn active" : "segmented-btn"}
+            aria-pressed={source === s.id}
+            onClick={() => onSource(s.id)}
+          >
+            {s.label} <span className="mono">{counts[s.id]}</span>
+          </button>
+        ))}
+      </fieldset>
+      <Select
+        aria-label="Review state"
+        value={status}
+        onChange={(v) => onStatus(v as MemoryStatusFilter)}
+        options={STATUS_OPTIONS}
+      />
+      <span className="memory-toolbar-end">
+        <button type="button" className="btn btn-ghost" onClick={onRefresh}>
+          Refresh
+        </button>
+        {addButton}
+      </span>
+    </div>
+  );
+}
+
+// MemoryResults: the filtered cards, or a no-match note with Clear filters.
+function MemoryResults({
+  shown,
+  filtered,
+  onClear,
+}: {
+  readonly shown: readonly AgentMemoryEntry[];
+  readonly filtered: boolean;
+  readonly onClear: () => void;
+}) {
+  if (shown.length === 0) {
+    return (
+      <div className="memory-no-match">
+        <p>No memory matches {filtered ? "these filters" : "yet"}.</p>
+        <button type="button" className="btn btn-sm" onClick={onClear}>
+          Clear filters
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="memory-list">
+      {shown.map((entry) => (
+        <MemoryCard key={entry.id} entry={entry} />
+      ))}
+    </div>
+  );
+}
+
 export function AgentMemoryPanel({ agentId }: { readonly agentId: string }) {
   const { token, mode } = useAuth();
   const [limit, setLimit] = useState(MEMORY_PAGE);
@@ -339,60 +429,26 @@ export function AgentMemoryPanel({ agentId }: { readonly agentId: string }) {
     body = (
       <>
         <MemorySummary entries={entries} capped={more} />
-        <div className="directory-toolbar memory-toolbar">
-          <label className="directory-search">
-            <span className="sr-only">Search memories</span>
-            <IconSearch />
-            <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search memories and tags" />
-          </label>
-          <fieldset className="segmented" aria-label="Where it came from">
-            {SOURCE_FILTERS.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                className={source === s.id ? "segmented-btn active" : "segmented-btn"}
-                aria-pressed={source === s.id}
-                onClick={() => setSource(s.id)}
-              >
-                {s.label} <span className="mono">{counts[s.id]}</span>
-              </button>
-            ))}
-          </fieldset>
-          <Select
-            aria-label="Review state"
-            value={status}
-            onChange={(v) => setStatus(v as MemoryStatusFilter)}
-            options={STATUS_OPTIONS}
-          />
-          <span className="memory-toolbar-end">
-            <button type="button" className="btn btn-ghost" onClick={() => list.refresh()}>
-              Refresh
-            </button>
-            {addButton}
-          </span>
-        </div>
-        {shown.length === 0 ? (
-          <div className="memory-no-match">
-            <p>No memory matches {filtered ? "these filters" : "yet"}.</p>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                setQuery("");
-                setSource("all");
-                setStatus("all");
-              }}
-            >
-              Clear filters
-            </button>
-          </div>
-        ) : (
-          <div className="memory-list">
-            {shown.map((entry) => (
-              <MemoryCard key={entry.id} entry={entry} />
-            ))}
-          </div>
-        )}
+        <MemoryToolbar
+          query={query}
+          onQuery={setQuery}
+          source={source}
+          onSource={setSource}
+          status={status}
+          onStatus={setStatus}
+          counts={counts}
+          onRefresh={() => list.refresh()}
+          addButton={addButton}
+        />
+        <MemoryResults
+          shown={shown}
+          filtered={filtered}
+          onClear={() => {
+            setQuery("");
+            setSource("all");
+            setStatus("all");
+          }}
+        />
         {more ? (
           <div className="memory-more-row">
             <button

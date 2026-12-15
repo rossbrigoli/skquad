@@ -64,7 +64,25 @@ budget_fanout_remirror_duration_seconds  # histogram
 
 # Grant-set writes (S-385, control-plane /metrics)
 permissions_put_without_if_match_total   # PUT /agents/{id}/permissions without If-Match
+
+# Agent work long-poll and DB pool (chat wake, control-plane /metrics)
+agent_work_wait_total{outcome}           # GET /agents/me/work/wait; outcome=work|timeout|error
+agent_work_wait_seconds{outcome}         # histogram: how long the long-poll held the request
+db_pool_connections_acquired             # pooled Postgres connections in use
+db_pool_connections_idle
+db_pool_connections_max                  # pool_max_conns
+db_pool_acquires_total
+db_pool_empty_acquires_total             # checkouts that found no free connection
+db_pool_acquire_wait_seconds_total       # time spent waiting for a free connection
 ```
+
+> Work long-polls hold no pooled connection (S-438): each control-plane
+> replica keeps one LISTEN on its own connection (`application_name`
+> `skquad-agent-work-listener`) and fans notifications out to its waiters.
+> If `db_pool_connections_acquired` sits at `db_pool_connections_max` and
+> `db_pool_empty_acquires_total` climbs, something else holds the pool; the
+> long-polls no longer can. A client that disconnects mid-wait counts as
+> `outcome="error"` (expect some during deploys).
 
 > The `budget_check_errors_total` alert rule (sustained non-zero =
 > outage-driven blocking) is specified in ADR-0017 and lives in the

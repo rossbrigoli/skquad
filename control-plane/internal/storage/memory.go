@@ -1244,11 +1244,25 @@ func (m *MemoryStore) GetResourceByID(_ context.Context, id string) (*domain.Reg
 }
 
 func (m *MemoryStore) UpdateResource(ctx context.Context, r *domain.RegistryResource) (*domain.RegistryResource, error) {
+	return m.updateResource(ctx, r, false)
+}
+
+// UpdateResourceCheckingGrants: see the Postgres twin (S-389).
+func (m *MemoryStore) UpdateResourceCheckingGrants(ctx context.Context, r *domain.RegistryResource) (*domain.RegistryResource, error) {
+	return m.updateResource(ctx, r, true)
+}
+
+func (m *MemoryStore) updateResource(ctx context.Context, r *domain.RegistryResource, checkGrants bool) (*domain.RegistryResource, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	existing, ok := m.resources[r.ID]
 	if !ok || existing.Type != domain.CanonicalResourceType(r.Type) {
 		return nil, ErrNotFound
+	}
+	if checkGrants {
+		if conflicts := ceilingConflictsFor(r, m.permissionsByResourceLocked(existing.Type, r.ID)); len(conflicts) > 0 {
+			return nil, &CeilingConflictsError{Conflicts: conflicts}
+		}
 	}
 	for _, other := range m.resources {
 		if other.ID != r.ID && other.Type == existing.Type && strings.EqualFold(other.Name, r.Name) {
@@ -1337,11 +1351,14 @@ func (m *MemoryStore) ListResources(_ context.Context, typ domain.ResourceType) 
 	return out, nil
 }
 
-func (m *MemoryStore) GrantAgentPermission(_ context.Context, p *domain.AgentPermission) error {
+func (m *MemoryStore) GrantAgentPermission(ctx context.Context, p *domain.AgentPermission) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.agents[p.AgentID]; !ok {
 		return ErrNotFound
+	}
+	if err := m.checkGrantCeilingsLocked(ctx, []domain.AgentPermission{*p}); err != nil {
+		return err
 	}
 	key := permissionKey(p.AgentID, domain.CanonicalResourceType(p.ResourceType), p.ResourceID)
 	if _, ok := m.permissions[key]; ok {
@@ -1402,6 +1419,10 @@ func (m *MemoryStore) agentPermissionsLocked(agentID string) []*domain.AgentPerm
 func (m *MemoryStore) ListPermissionsByResource(_ context.Context, typ domain.ResourceType, resourceID string) ([]*domain.AgentPermission, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.permissionsByResourceLocked(typ, resourceID), nil
+}
+
+func (m *MemoryStore) permissionsByResourceLocked(typ domain.ResourceType, resourceID string) []*domain.AgentPermission {
 	out := []*domain.AgentPermission{}
 	canon := domain.CanonicalResourceType(typ)
 	for _, perm := range m.permissions {
@@ -1412,7 +1433,7 @@ func (m *MemoryStore) ListPermissionsByResource(_ context.Context, typ domain.Re
 	slices.SortFunc(out, func(a, b *domain.AgentPermission) int {
 		return strings.Compare(a.AgentID, b.AgentID)
 	})
-	return out, nil
+	return out
 }
 
 func (m *MemoryStore) SetAgentPermissions(ctx context.Context, agentID string, perms []domain.AgentPermission) error {
@@ -1422,11 +1443,8 @@ func (m *MemoryStore) SetAgentPermissions(ctx context.Context, agentID string, p
 func (m *MemoryStore) SetAgentPermissionsIfMatch(ctx context.Context, agentID string, perms []domain.AgentPermission, ifMatch func(etag string) bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.agents[agentID]; !ok {
-		return ErrNotFound
-	}
-	if ifMatch != nil && !ifMatch(domain.AgentPermissionsETag(m.agentPermissionsLocked(agentID))) {
-		return ErrPreconditionFailed
+	if err := m.checkPermissionsWriteLocked(ctx, agentID, perms, ifMatch); err != nil {
+		return err
 	}
 	// S-390: the stored system-web row before the rewrite.
 	var oldWebConstraints json.RawMessage
@@ -1470,6 +1488,19 @@ func (m *MemoryStore) SetAgentPermissionsIfMatch(ctx context.Context, agentID st
 	m.enqueueAgentOutboxLocked(domain.KubernetesOpUpsertAgent, m.agents[agentID])
 	m.drainPendingAuditsLocked(ctx, agentID)
 	return nil
+}
+
+// checkPermissionsWriteLocked runs the checks a grant-set replace needs
+// before it writes: the agent exists, the S-385 version matches, and each
+// constrained grant fits its resource's ceiling (S-389).
+func (m *MemoryStore) checkPermissionsWriteLocked(ctx context.Context, agentID string, perms []domain.AgentPermission, ifMatch func(etag string) bool) error {
+	if _, ok := m.agents[agentID]; !ok {
+		return ErrNotFound
+	}
+	if ifMatch != nil && !ifMatch(domain.AgentPermissionsETag(m.agentPermissionsLocked(agentID))) {
+		return ErrPreconditionFailed
+	}
+	return m.checkGrantCeilingsLocked(ctx, perms)
 }
 
 func (m *MemoryStore) AgentHasPermission(_ context.Context, agentID string, typ domain.ResourceType, resourceID string) (bool, error) {
@@ -2970,6 +3001,21 @@ func (m *MemoryStore) CountMessagesByCorrelation(_ context.Context, correlationI
 		}
 	}
 	return count, nil
+}
+
+func (m *MemoryStore) AgentReceivedConsult(_ context.Context, agentID, fromAgentID, correlationID string) (bool, error) {
+	if strings.TrimSpace(agentID) == "" || strings.TrimSpace(fromAgentID) == "" || strings.TrimSpace(correlationID) == "" {
+		return false, ErrInvalidInput
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, msg := range m.messages {
+		if msg.ToAgentID == agentID && msg.FromType == "agent" && msg.FromID == fromAgentID &&
+			msg.Type == domain.MessageConsult && (msg.ID == correlationID || msg.CorrelationID == correlationID) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // ResetAgentChat (S-162) mirrors the Postgres implementation: archive

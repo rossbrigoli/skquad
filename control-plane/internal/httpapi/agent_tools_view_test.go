@@ -55,7 +55,8 @@ func (e toolsViewEnv) view(t *testing.T) agentToolsView {
 
 func (e toolsViewEnv) grant(t *testing.T, perms ...domain.AgentPermission) {
 	t.Helper()
-	require.NoError(t, e.store.SetAgentPermissions(context.Background(), e.agentID, perms))
+	// Fixtures may hold grants outside the ceiling (S-389 store check off).
+	require.NoError(t, e.store.SetAgentPermissions(storage.WithUncheckedGrantWrites(context.Background()), e.agentID, perms))
 }
 
 func (e toolsViewEnv) browserResource(t *testing.T, name string) *domain.RegistryResource {
@@ -65,6 +66,18 @@ func (e toolsViewEnv) browserResource(t *testing.T, name string) *domain.Registr
 		Name:           name,
 		Manifest:       json.RawMessage(`{}`),
 		EndpointConfig: json.RawMessage(`{"url":"http://browser.svc:8090/mcp","driver":"browser"}`),
+	})
+	require.NoError(t, err)
+	return res
+}
+
+func (e toolsViewEnv) mcpResource(t *testing.T, name string) *domain.RegistryResource {
+	t.Helper()
+	res, err := e.store.CreateResource(context.Background(), &domain.RegistryResource{
+		Type:           domain.ResMCP,
+		Name:           name,
+		Manifest:       json.RawMessage(`{}`),
+		EndpointConfig: json.RawMessage(`{"url":"https://mcp.example.test/mcp"}`),
 	})
 	require.NoError(t, err)
 	return res
@@ -179,10 +192,9 @@ func TestAgentToolsViewBrowserGate(t *testing.T) {
 	b = builtinByName(v, domain.BuiltinToolBrowser)
 	require.True(t, b.Available)
 	require.Empty(t, b.Reason)
-	// A browser grant is an mcp grant: the runtime also registers mcp_list/mcp_call.
-	require.Equal(t, []string{"mcp_list", "mcp_call"}, grantToolNames(v))
-	require.True(t, v.GrantTools[0].Available)
-	require.Empty(t, v.GrantTools[0].Note, "the browser's surface is the browser tool, not mcp_list")
+	// S-387: a browser grant is served by the browser built-in; the
+	// runtime does not offer mcp_list/mcp_call for it.
+	require.Empty(t, grantToolNames(v))
 
 	// A deprecated browser resource drops off the wake surface.
 	require.NoError(t, e.store.DeprecateResource(context.Background(), domain.ResMCP, res.ID))
@@ -251,6 +263,12 @@ func TestAgentToolsViewWithoutGateway(t *testing.T) {
 	b := builtinByName(v, domain.BuiltinToolBrowser)
 	require.False(t, b.Available)
 	require.Equal(t, toolReasonGatewayNotConfigured, b.Reason)
+	require.Empty(t, v.GrantTools, "a browser grant adds no mcp tools (S-387)")
+
+	// A plain mcp grant lists mcp_list/mcp_call, unavailable without a gateway.
+	plain := e.mcpResource(t, "plain-mcp")
+	e.grant(t, domain.AgentPermission{ResourceType: domain.ResMCP, ResourceID: plain.ID})
+	v = e.view(t)
 	require.Len(t, v.GrantTools, 2)
 	for _, g := range v.GrantTools {
 		require.False(t, g.Available)

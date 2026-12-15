@@ -38,6 +38,7 @@ import (
 	"github.com/rossbrigoli/skquad/control-plane/internal/promptcompo"
 	"github.com/rossbrigoli/skquad/control-plane/internal/search"
 	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/rossbrigoli/skquad/shared/mcppolicy"
 )
 
 const (
@@ -754,10 +755,10 @@ func (s *Server) publicRouter() http.Handler {
 			// squad only, sessions_history grant required).
 			r.Get("/peers/{agentID}/chat", s.listPeerChatHistory)
 			r.Post("/messages", s.createCurrentAgentMessage)
-			r.Post("/notify-owner", s.notifyOwnerFromAgent)
+			r.With(s.requireBuiltinTool(domain.BuiltinToolNotifyOwner)).Post("/notify-owner", s.notifyOwnerFromAgent)
 			// S-193: send_inbox builtin — agent-authored content to the
 			// squad owner's inbox (kind=agent_message).
-			r.Post("/inbox", s.sendInboxFromAgent)
+			r.With(s.requireBuiltinTool(domain.BuiltinToolSendInbox)).Post("/inbox", s.sendInboxFromAgent)
 			r.Post("/messages/{messageID}/ack", s.ackCurrentAgentMessage)
 			r.Post("/messages/{messageID}/fail", s.failCurrentAgentMessage)
 			// S-194: an agent can fetch images attached inside its own
@@ -773,34 +774,37 @@ func (s *Server) publicRouter() http.Handler {
 			// S-292 (ADR-0016 D1): board.* builtin backing endpoints —
 			// agent-driven board work, each verb a server-guarded
 			// transition (no free-form status write).
-			r.Post("/tasks", s.createMyTask)
-			r.Patch("/tasks/{taskID}/assignee", s.assignMyTask)
+			r.With(s.requireBuiltinTool(domain.BuiltinToolBoardCreateTask)).Post("/tasks", s.createMyTask)
+			r.With(s.requireBuiltinTool(domain.BuiltinToolBoardAssign)).Patch("/tasks/{taskID}/assignee", s.assignMyTask)
 			r.Get("/tasks/{taskID}/context", s.getCurrentAgentTaskContext)
 			r.Post("/tasks/{taskID}/start", s.startCurrentAgentTask)
 			r.Post("/tasks/{taskID}/complete", s.completeCurrentAgentTask)
 			r.Post("/tasks/{taskID}/block", s.blockCurrentAgentTask)
 			// S-290 (ADR-0016 D3): assignee-only reopen, in-review →
 			// in-progress with a NEW fenced execution attempt.
-			r.Post("/tasks/{taskID}/reopen", s.reopenCurrentAgentTask)
+			r.With(s.requireBuiltinTool(domain.BuiltinToolBoardReopen)).Post("/tasks/{taskID}/reopen", s.reopenCurrentAgentTask)
 			// S-341 (ADR-0016 D9): assignee-only unblock, blocked →
 			// to-do (incident-residue recovery; capped, audited, owner notified).
-			r.Post("/tasks/{taskID}/unblock", s.unblockCurrentAgentTask)
+			r.With(s.requireBuiltinTool(domain.BuiltinToolBoardUnblock)).Post("/tasks/{taskID}/unblock", s.unblockCurrentAgentTask)
 			// S-292 (ADR-0016 D1): assignee returns its own reviewed card
 			// to the pool — in-review → to-do, assignee cleared.
-			r.Post("/tasks/{taskID}/request-changes", s.requestChangesOnMyTask)
+			r.With(s.requireBuiltinTool(domain.BuiltinToolBoardRequestChanges)).Post("/tasks/{taskID}/request-changes", s.requestChangesOnMyTask)
 			// S-294 (ADR-0016 D5/D8): leader approval of others' tasks —
 			// in-review → done, gated on leader grant + leader_approval_allowed.
-			r.Post("/tasks/{taskID}/approve", s.approveTaskAsLeader)
+			r.With(s.requireBuiltinTool(domain.BuiltinToolBoardApprove)).Post("/tasks/{taskID}/approve", s.approveTaskAsLeader)
 			r.Post("/tasks/{taskID}/workspace", s.reportCurrentAgentTaskWorkspace)
 			// S-183: the runtime streams the agent's working turns into the
 			// task thread while the task runs.
 			r.Post("/tasks/{taskID}/thread", s.appendCurrentAgentTaskThread)
 			// S-330: wait_for — "wake me when an external condition is
 			// true". Agent-scoped CRUD; the poller fires the wakes.
-			r.Post("/waits", s.createWait)
-			r.Get("/waits", s.listWaits)
-			r.Get("/waits/{waitID}", s.getWait)
-			r.Delete("/waits/{waitID}", s.deleteWait)
+			r.Group(func(r chi.Router) {
+				r.Use(s.requireBuiltinTool(domain.BuiltinToolWaitFor))
+				r.Post("/waits", s.createWait)
+				r.Get("/waits", s.listWaits)
+				r.Get("/waits/{waitID}", s.getWait)
+				r.Delete("/waits/{waitID}", s.deleteWait)
+			})
 			// S-301: task-subagent live thread snapshot (replaceable view).
 			r.Post("/tasks/{taskID}/subagent-thread", s.publishCurrentAgentSubagentThread)
 			r.Post("/heartbeat", s.currentAgentHeartbeat)
@@ -813,17 +817,20 @@ func (s *Server) publicRouter() http.Handler {
 			// BT-2: built-in tools config for the runtime (ETag, ADR-0012 §2).
 			r.Get("/tools", s.getMyBuiltinTools)
 			// S-212: semantic recall over the agent's own long-term memory.
-			r.Get("/memory/search", s.searchMyAgentMemory)
+			r.With(s.requireBuiltinTool(domain.BuiltinToolMemorySearch)).Get("/memory/search", s.searchMyAgentMemory)
 			// S-281: cron builtin — scheduled jobs scoped to the calling
 			// agent (create/list/get/delete/pause/resume). The scheduler
 			// goroutine (RunScheduledJobScheduler) fires due jobs from
 			// these rows through the canonical task-wake path.
-			r.Post("/scheduled-jobs", s.createScheduledJob)
-			r.Get("/scheduled-jobs", s.listScheduledJobs)
-			r.Get("/scheduled-jobs/{jobID}", s.getScheduledJob)
-			r.Delete("/scheduled-jobs/{jobID}", s.deleteScheduledJob)
-			r.Post("/scheduled-jobs/{jobID}/pause", s.pauseScheduledJob)
-			r.Post("/scheduled-jobs/{jobID}/resume", s.resumeScheduledJob)
+			r.Group(func(r chi.Router) {
+				r.Use(s.requireBuiltinTool(domain.BuiltinToolCron))
+				r.Post("/scheduled-jobs", s.createScheduledJob)
+				r.Get("/scheduled-jobs", s.listScheduledJobs)
+				r.Get("/scheduled-jobs/{jobID}", s.getScheduledJob)
+				r.Delete("/scheduled-jobs/{jobID}", s.deleteScheduledJob)
+				r.Post("/scheduled-jobs/{jobID}/pause", s.pauseScheduledJob)
+				r.Post("/scheduled-jobs/{jobID}/resume", s.resumeScheduledJob)
+			})
 		})
 
 		// BT-2: built-in tool proxies (agent-credential auth). Keys stay
@@ -2309,7 +2316,8 @@ func (s *Server) updateRegistryResource(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	commitUpdateTypedFields(resource, &req, eff)
-	if req.OwnerUserID != nil && !s.applyUpdateOwner(w, r, resource, *req.OwnerUserID) {
+	// S-389: a narrower ceiling must not leave wider grants behind.
+	if !s.refuseCeilingConflictsThenApplyOwner(w, r, resource, &req) {
 		return
 	}
 	if !s.validateAndRotateUpdateAuth(w, r, resource, eff, &req) {
@@ -2317,9 +2325,8 @@ func (s *Server) updateRegistryResource(w http.ResponseWriter, r *http.Request) 
 	}
 	auditCtx := storage.WithPendingAudit(r.Context(),
 		s.userAuditEntry(r, "registry.resource.update", string(typ), resource.ID, "", nil), driftAudit)
-	updated, err := s.store.UpdateResource(auditCtx, resource)
-	if err != nil {
-		writeStorageError(w, err)
+	updated, ok := s.storeResourceUpdate(w, r.WithContext(auditCtx), resource, req.touchesGrantLimits())
+	if !ok {
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
@@ -4676,17 +4683,11 @@ const (
 // constraints ("" or {}) inherit the ceiling and always pass. Every path
 // that writes agent_permissions.constraints runs this first: the
 // permissions PUT and grant-request materialization (S-391).
+//
+// The store runs the same check again under the resource row lock
+// (S-389), so this one is the fast answer, not the one that holds.
 func grantConstraintViolations(resource *domain.RegistryResource, constraints json.RawMessage) egresspolicy.Violations {
-	if len(constraints) == 0 || string(constraints) == "{}" {
-		return nil
-	}
-	// TG-6 slice D: browser-driver resources validate against
-	// the flat browser ceiling (tightening-only numerics, deny-
-	// hosts may only grow) instead of the plain-mcp rules.
-	if egresspolicy.IsBrowserConfig(resource.EndpointConfig) {
-		return egresspolicy.ValidateBrowserGrant(constraints, resource.PolicyCeiling)
-	}
-	return egresspolicy.ValidateGrant(string(resource.Type), constraints, resource.PolicyCeiling)
+	return egresspolicy.GrantViolations(string(resource.Type), resource.EndpointConfig, resource.PolicyCeiling, constraints)
 }
 
 // PUT /api/v1/agents/{agentID}/permissions replaces the agent's grant set.
@@ -5417,12 +5418,28 @@ type agentWorkWaitResponse struct {
 func (s *Server) waitCurrentAgentWork(w http.ResponseWriter, r *http.Request) {
 	principal := currentAgent(r.Context())
 	timeout := durationSecondsQuery(r, "timeout_seconds", 25*time.Second, 60*time.Second)
+	started := time.Now()
 	available, err := s.store.WaitForAgentWork(r.Context(), principal.Agent.ID, timeout)
+	recordAgentWorkWait(available, err, time.Since(started))
 	if err != nil {
 		writeStorageError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, agentWorkWaitResponse{WorkAvailable: available})
+}
+
+// recordAgentWorkWait counts one work long-poll by how it ended (chat
+// wake step 1).
+func recordAgentWorkWait(available bool, err error, held time.Duration) {
+	outcome := "timeout"
+	switch {
+	case err != nil:
+		outcome = "error"
+	case available:
+		outcome = "work"
+	}
+	metrics.AgentWorkWaits.WithLabelValues(outcome).Inc()
+	metrics.AgentWorkWaitSeconds.WithLabelValues(outcome).Observe(held.Seconds())
 }
 
 type messageRequest struct {
@@ -5527,6 +5544,11 @@ func (s *Server) createCurrentAgentMessage(w http.ResponseWriter, r *http.Reques
 	}
 	if !messageType.Valid() {
 		writeError(w, http.StatusBadRequest, "bad_request", msgTypeInvalid)
+		return
+	}
+	// S-390 phase 2: a new send to another agent needs send_message; a
+	// self-addressed message or a reply to a received consult does not.
+	if !s.requireSendMessageGrant(w, r, targetID, messageType, strings.TrimSpace(req.CorrelationID)) {
 		return
 	}
 	// S-PROMPT: agent-authored message content is NOT rejected for reserved
@@ -5934,6 +5956,12 @@ type agentRuntimeResource struct {
 	// enables one (rest → rest_call); absent otherwise, so an ungranted
 	// agent never sees the tool name at all.
 	Tools json.RawMessage `json:"tools,omitempty"`
+	// MCPTools (S-387) is set only for an mcp grant that is not a
+	// browser: the tool names mcp_call can actually call, folded like the
+	// gateway folds them (drift-pending tools excluded). Present means
+	// authoritative, even with an empty list; absent means an older
+	// control plane or a browser grant.
+	MCPTools *mcppolicy.Published `json:"mcp_tools,omitempty"`
 }
 
 func (s *Server) agentRuntimeResource(ctx context.Context, perm *domain.AgentPermission) (agentRuntimeResource, bool, error) {
@@ -6002,6 +6030,7 @@ func (s *Server) agentRuntimeResource(ctx context.Context, perm *domain.AgentPer
 	if resource.Type == domain.ResSSH {
 		rt.Tools = sshToolSchema(resource.Name, resource.ID, resource.PolicyCeiling, perm.Constraints, resource.EndpointConfig)
 	}
+	rt.MCPTools = publishedMCPTools(resource, perm)
 	return rt, true, nil
 }
 
@@ -6073,7 +6102,7 @@ func (s *Server) claimCurrentAgentTask(w http.ResponseWriter, r *http.Request) {
 	// Lenient decode: the claim body was historically ignored, so unknown
 	// fields and even malformed bodies must not break claiming — they simply
 	// mean "no started_at" (no wake-latency sample).
-	startedAt := parseClaimStartedAt(r)
+	wake := parseClaimWakeReport(r)
 	task, err := s.store.ClaimNextTask(s.pendingAgentAuditCtx(r, principal.Agent.ID, "task.claim", "task", "", principal.Agent.SquadID, nil), principal.Agent.ID, workerIDFromRequest(r, principal.Agent.ID), defaultTaskExecutionLease)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
@@ -6101,7 +6130,7 @@ func (s *Server) claimCurrentAgentTask(w http.ResponseWriter, r *http.Request) {
 			slog.Warn("agent status sync after held release failed", "task_id", task.ID, "error", err)
 		}
 	}
-	s.recordWakeLatency(r.Context(), principal.Agent, task.ID, startedAt)
+	s.recordWakeLatency(r.Context(), principal.Agent, task.ID, wake)
 	writeJSON(w, http.StatusOK, task)
 }
 
@@ -6112,7 +6141,8 @@ func (s *Server) claimCurrentAgentTask(w http.ResponseWriter, r *http.Request) {
 // recording failure never fails the claim. Deduped per (agent, container
 // start) in the store, so only the first task-delivering claim of a
 // container start records.
-func (s *Server) recordWakeLatency(ctx context.Context, agent *domain.Agent, taskID string, containerStarted time.Time) {
+func (s *Server) recordWakeLatency(ctx context.Context, agent *domain.Agent, taskID string, report claimWakeReport) {
+	containerStarted := report.StartedAt
 	if agent == nil || taskID == "" || containerStarted.IsZero() {
 		return
 	}
@@ -6153,6 +6183,27 @@ func (s *Server) recordWakeLatency(ctx context.Context, agent *domain.Agent, tas
 		E2EMs:              float64(claimed.Sub(wakeRequested).Milliseconds()),
 		ColdStart:          !containerStarted.Before(wakeRequested),
 	}
+	// S-454: store the runtime-reported segments when present. pre_claim_ms
+	// is the claim delay with the inbox drain taken out; it never redefines
+	// claim_delay_ms itself, which stays the raw wall-clock SLO number.
+	if report.BootMs != nil {
+		v := *report.BootMs
+		event.BootMs = &v
+	}
+	if report.InboxMs != nil {
+		v := *report.InboxMs
+		if v > float64(claimDelay.Milliseconds()) {
+			v = 0 // inbox cannot exceed the claim delay it sits inside
+		}
+		event.InboxMs = &v
+		pre := float64(claimDelay.Milliseconds()) - v
+		event.PreClaimMs = &pre
+	}
+	if report.InboxRuns != nil {
+		runs := *report.InboxRuns
+		event.InboxRuns = &runs
+	}
+	event.SegmentsReported = report.BootMs != nil || report.InboxMs != nil || report.InboxRuns != nil
 	if _, err := s.store.RecordWakeLatency(ctx, event); err != nil {
 		slog.Warn("wake latency recording failed", "agent_id", agent.ID, "task_id", taskID, "error", err)
 	}
@@ -6434,26 +6485,59 @@ func (s *Server) getTaskSubagentThread(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// parseClaimStartedAt leniently extracts a started_at timestamp from the
-// claim request body. Missing bodies, decode failures and unparseable values
-// all yield the zero time (no wake-latency sample).
-func parseClaimStartedAt(r *http.Request) time.Time {
+// claimWakeReport is the leniently parsed wake-path report from the claim
+// body (S-87, segmented by S-454). StartedAt zero means "no sample"; the
+// segment pointers are nil when the runtime did not send them (old runtime)
+// or carried garbage (never a claim failure).
+type claimWakeReport struct {
+	StartedAt time.Time
+	BootMs    *float64
+	InboxMs   *float64
+	InboxRuns *int
+}
+
+// parseClaimWakeReport leniently extracts the wake report from the claim
+// request body. Missing bodies, decode failures and unparseable values all
+// yield an empty report (no wake-latency sample) — claiming never breaks on
+// observability data.
+func parseClaimWakeReport(r *http.Request) claimWakeReport {
 	if r.Body == nil || r.ContentLength == 0 {
-		return time.Time{}
+		return claimWakeReport{}
 	}
 	var probe struct {
-		StartedAt string `json:"started_at"`
+		StartedAt string   `json:"started_at"`
+		BootMs    *float64 `json:"boot_ms"`
+		InboxMs   *float64 `json:"inbox_ms"`
+		InboxRuns *int     `json:"inbox_runs"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&probe); err != nil || probe.StartedAt == "" {
-		return time.Time{}
+	if err := json.NewDecoder(r.Body).Decode(&probe); err != nil {
+		return claimWakeReport{}
 	}
-	if parsed, err := time.Parse(time.RFC3339, probe.StartedAt); err == nil {
-		return parsed
+	out := claimWakeReport{}
+	if probe.StartedAt != "" {
+		if parsed, err := time.Parse(time.RFC3339, probe.StartedAt); err == nil {
+			out.StartedAt = parsed
+		} else if parsed, err := time.Parse(time.RFC3339Nano, probe.StartedAt); err == nil {
+			out.StartedAt = parsed
+		}
 	}
-	if parsed, err := time.Parse(time.RFC3339Nano, probe.StartedAt); err == nil {
-		return parsed
+	out.BootMs = saneDurationMs(probe.BootMs)
+	out.InboxMs = saneDurationMs(probe.InboxMs)
+	if probe.InboxRuns != nil && *probe.InboxRuns >= 0 {
+		runs := *probe.InboxRuns
+		out.InboxRuns = &runs
 	}
-	return time.Time{}
+	return out
+}
+
+// saneDurationMs keeps a reported duration only if it is non-negative and
+// below one day; anything else is treated as not reported.
+func saneDurationMs(v *float64) *float64 {
+	if v == nil || *v < 0 || *v > 86_400_000 {
+		return nil
+	}
+	clamped := *v
+	return &clamped
 }
 
 // taskCompletionRequest is the JSON body for completing the agent's current task.
@@ -8242,6 +8326,13 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func writeStorageError(w http.ResponseWriter, err error) {
+	// S-389: the store re-checks grant constraints under the resource row
+	// lock; a ceiling narrowed since the handler's check lands here.
+	var ceilingErr *storage.GrantCeilingError
+	if errors.As(err, &ceilingErr) {
+		writeViolations(w, codeGrantEscalation, msgGrantEscalation, ceilingErr.Violations)
+		return
+	}
 	switch {
 	case errors.Is(err, storage.ErrInvalidAgentManager):
 		writeError(w, http.StatusBadRequest, "invalid_agent_manager", "Choose a manager from the same squad.")

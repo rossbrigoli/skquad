@@ -34,7 +34,14 @@ from typing import Callable, Mapping
 from urllib import error, request
 from urllib.parse import quote
 
-from .runtime import BootstrapConfig, RuntimeResource, ToolCall, ToolResult, read_secret_value
+from .runtime import (
+    BootstrapConfig,
+    RuntimeResource,
+    ToolCall,
+    ToolResult,
+    is_browser_resource,
+    read_secret_value,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -326,37 +333,52 @@ def build_rest_call_tools(
 
 
 def granted_mcp_resources(resources: list[RuntimeResource]) -> list[RuntimeResource]:
-    """MCP resources the agent holds a grant for (TG-5 slice C).
-
-    The wake surface carries no per-resource ``tools`` array for mcp (the
-    CP publishes typed tool schemas only for rest); the allowed-tool list
-    is derived from the grant's effective ``constraints.tools_allow``
-    (the canonical CP field, validated against the enumerated snapshot
-    at registration/ceiling-change time — mcp_registration.go).
+    """MCP resources the agent holds a grant for (TG-5 slice C), browser
+    grants excluded (S-387): the browser built-in serves those, with its
+    session handling and browser_starting retries.
     """
     return [
         resource
         for resource in resources
-        if resource.resource_type == "mcp" and resource.resource_id
+        if resource.resource_type == "mcp"
+        and resource.resource_id
+        and not is_browser_resource(resource)
     ]
 
 
-def _mcp_allowed_tool_names(resource: RuntimeResource) -> tuple[str, ...]:
-    """Allowed tool names from the grant's ``constraints.tools_allow``.
+class McpListing:
+    """What mcp_list shows for one resource. ``authoritative`` is True
+    when the control plane published the list (S-387 ``mcp_tools``): an
+    empty list then means no tool is callable."""
 
-    Entries may be exact names or wildcard patterns (validated against
-    the CP's registration-time snapshot); the runtime renders them
-    verbatim — wildcard resolution stays the gateway's job.
+    __slots__ = ("names", "patterns", "authoritative")
+
+    def __init__(self, names: tuple[str, ...], patterns: tuple[str, ...] = (), authoritative: bool = False) -> None:
+        self.names = names
+        self.patterns = patterns
+        self.authoritative = authoritative
+
+
+def _mcp_allowed_tool_names(resource: RuntimeResource) -> McpListing:
+    """The tools mcp_list shows for a resource.
+
+    S-387: the control plane's published ``mcp_tools`` when present (the
+    gateway's own fold over ceiling, grant and drift state). Otherwise
+    (an older control plane) the grant's ``constraints.tools_allow``,
+    rendered verbatim; wildcard resolution stays the gateway's job.
     """
+    view = resource.mcp_tools
+    if view is not None:
+        return McpListing(view.tools, view.patterns, authoritative=True)
     raw = resource.constraints.get("tools_allow")
     if not isinstance(raw, list):
-        return ()
+        return McpListing(())
     names: list[str] = []
     for item in raw:
         name = str(item).strip()
         if name and name not in names:
             names.append(name)
-    return tuple(names)
+    return McpListing(tuple(names))
 
 
 def _mcp_confirmation_map(resources: list[RuntimeResource]) -> dict[str, set[str]]:
@@ -381,7 +403,7 @@ class McpListTool:
 
     name = MCP_LIST_TOOL_NAME
 
-    def __init__(self, tools_by_resource: Mapping[str, tuple[str, ...]]) -> None:
+    def __init__(self, tools_by_resource: Mapping[str, McpListing]) -> None:
         self.tools_by_resource = tools_by_resource
 
     def tools(self) -> list[Mapping[str, object]]:
@@ -418,8 +440,13 @@ class McpListTool:
         resource_id = str(args.get("resource_id", ""))
         if resource_id not in self.tools_by_resource:
             return ToolResult(content=RESOURCE_NOT_GRANTED, ok=False)
-        names = self.tools_by_resource[resource_id]
-        if not names:
+        listing = self.tools_by_resource[resource_id]
+        if not listing.names and not listing.patterns:
+            if listing.authoritative:
+                return ToolResult(
+                    content=f"resource {resource_id}: no tools are callable on this resource",
+                    ok=True,
+                )
             return ToolResult(
                 content=(
                     f"resource {resource_id}: no allowed tools published "
@@ -429,11 +456,16 @@ class McpListTool:
             )
         # Descriptions are not carried on the agent wake surface (the CP
         # keeps the enumerated snapshot admin-side); names only, compact.
-        lines = "\n".join(f"- {name}" for name in names)
+        lines = [f"- {name}" for name in listing.names]
+        lines += [f"- any tool matching {pattern}" for pattern in listing.patterns]
         logger.info(
-            "mcp_list: resource=%s allowed_tools=%d", resource_id, len(names)
+            "mcp_list: resource=%s allowed_tools=%d patterns=%d",
+            resource_id,
+            len(listing.names),
+            len(listing.patterns),
         )
-        return ToolResult(content=f"allowed tools for {resource_id}:\n{lines}", ok=True)
+        body = "\n".join(lines)
+        return ToolResult(content=f"allowed tools for {resource_id}:\n{body}", ok=True)
 
 
 class McpCallTool:

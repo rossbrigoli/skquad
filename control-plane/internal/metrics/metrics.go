@@ -14,6 +14,8 @@
 package metrics
 
 import (
+	"time"
+
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 )
@@ -179,6 +181,59 @@ var PermissionsPutWithoutIfMatch = prometheus.NewCounter(prometheus.CounterOpts{
 	Help: "PUT /agents/{id}/permissions requests without an If-Match header (S-385).",
 })
 
+// Agent work wait (chat wake-on-message, step 1: measure). The idle
+// runtime long-polls GET /agents/me/work/wait; these say how each wait
+// ended and how long it held the request.
+//
+// outcome: "work" (work was ready at once or arrived while waiting),
+// "timeout" (nothing arrived), "error" (the wait failed; the runtime then
+// sleeps a full interval).
+var (
+	AgentWorkWaits = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "agent_work_wait_total",
+		Help: "Agent work long-polls by outcome (work|timeout|error).",
+	}, []string{"outcome"})
+	AgentWorkWaitSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "agent_work_wait_seconds",
+		Help:    "How long an agent work long-poll held the request, by outcome (work|timeout|error).",
+		Buckets: []float64{0.05, 0.25, 1, 2.5, 5, 10, 20, 30, 45, 60},
+	}, []string{"outcome"})
+)
+
+// AgentWorkWaitOutcomes is the finite outcome vocabulary.
+var AgentWorkWaitOutcomes = []string{"work", "timeout", "error"}
+
+// DBPoolStats is one reading of the Postgres connection pool.
+type DBPoolStats struct {
+	Acquired, Idle, Max int32
+	// Acquires counts every connection checkout; EmptyAcquires those that
+	// found no free connection and had to wait; AcquireWait is the total
+	// time spent waiting for one.
+	Acquires, EmptyAcquires int64
+	AcquireWait             time.Duration
+}
+
+// RegisterDBPool exposes the pool readings read() returns (chat wake
+// step 1): every idle agent's work long-poll holds one pooled connection
+// while it waits, so a pool smaller than the number of waiting agents
+// makes every other request queue for a connection.
+func RegisterDBPool(reg prometheus.Registerer, read func() DBPoolStats) {
+	reg.MustRegister(
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "db_pool_connections_acquired", Help: "Pooled Postgres connections in use."},
+			func() float64 { return float64(read().Acquired) }),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "db_pool_connections_idle", Help: "Pooled Postgres connections idle."},
+			func() float64 { return float64(read().Idle) }),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "db_pool_connections_max", Help: "Pool size limit (pool_max_conns)."},
+			func() float64 { return float64(read().Max) }),
+		prometheus.NewCounterFunc(prometheus.CounterOpts{Name: "db_pool_acquires_total", Help: "Connection checkouts from the pool."},
+			func() float64 { return float64(read().Acquires) }),
+		prometheus.NewCounterFunc(prometheus.CounterOpts{Name: "db_pool_empty_acquires_total", Help: "Checkouts that found no free connection and waited for one."},
+			func() float64 { return float64(read().EmptyAcquires) }),
+		prometheus.NewCounterFunc(prometheus.CounterOpts{Name: "db_pool_acquire_wait_seconds_total", Help: "Total time spent waiting for a free pooled connection."},
+			func() float64 { return read().AcquireWait.Seconds() }),
+	)
+}
+
 // ToolEventsCheckStatusValues is the finite status vocabulary.
 var ToolEventsCheckStatusValues = []string{"complete", "gap", "not_reported"}
 
@@ -197,8 +252,13 @@ func init() {
 		BudgetFanoutRemirrorDuration,
 		InternalWorkloadAuthDecisions,
 		InternalTokenReviews,
+		AgentWorkWaits,
+		AgentWorkWaitSeconds,
 	)
 	InitBudgetSeries()
+	for _, outcome := range AgentWorkWaitOutcomes {
+		AgentWorkWaits.WithLabelValues(outcome).Add(0)
+	}
 	for _, aggregate := range []string{"squad", "agent"} {
 		OutboxStaleUpsertsConverted.WithLabelValues(aggregate).Add(0)
 	}

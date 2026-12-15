@@ -29,7 +29,10 @@ COPY package.json package-lock.json ./
 # the runtime never uses (npm, npx, corepack, yarn): npm's bundled packages
 # (tar, cross-spawn, ...) were most of the image scan's findings for web. The
 # container starts `next` directly instead of through `npm run start`.
-RUN npm ci --omit=dev && npm cache clean --force \
+# --ignore-scripts: no runtime dependency has an install script (only the
+# dev-only fsevents does), so this changes nothing today and keeps a
+# future dependency's install script out of the runtime image.
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force \
     && apk upgrade --no-cache \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
               /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \

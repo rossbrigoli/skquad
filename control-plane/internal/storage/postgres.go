@@ -43,6 +43,8 @@ type migrationFile struct {
 // PostgresStore persists control-plane data in Postgres.
 type PostgresStore struct {
 	pool *pgxpool.Pool
+	// workHub holds the one LISTEN for agent work waits (S-438).
+	workHub *agentWorkHub
 }
 
 // NewPostgresStore connects to Postgres, pings it, and applies embedded
@@ -57,7 +59,10 @@ func NewPostgresStore(ctx context.Context, databaseURL string) (*PostgresStore, 
 		return nil, fmt.Errorf("postgres: ping: %w", err)
 	}
 
-	store := &PostgresStore{pool: pool}
+	store := &PostgresStore{
+		pool:    pool,
+		workHub: newAgentWorkHub(pgListenConnector(pool.Config().ConnConfig)),
+	}
 	if err := store.migrate(ctx); err != nil {
 		pool.Close()
 		return nil, err
@@ -65,8 +70,14 @@ func NewPostgresStore(ctx context.Context, databaseURL string) (*PostgresStore, 
 	return store, nil
 }
 
-// Close releases the database pool.
+// PoolStat reads the connection pool's statistics (chat wake step 1).
+func (p *PostgresStore) PoolStat() *pgxpool.Stat {
+	return p.pool.Stat()
+}
+
+// Close stops the agent work listener and releases the database pool.
 func (p *PostgresStore) Close() {
+	p.workHub.close()
 	p.pool.Close()
 }
 
@@ -1778,6 +1789,18 @@ func (p *PostgresStore) GetResourceByID(ctx context.Context, id string) (*domain
 }
 
 func (p *PostgresStore) UpdateResource(ctx context.Context, resource *domain.RegistryResource) (*domain.RegistryResource, error) {
+	return p.updateResource(ctx, resource, false)
+}
+
+// UpdateResourceCheckingGrants is UpdateResource for a change to the
+// policy ceiling or the endpoint config: under the row lock it checks
+// every grant on the resource against the new values and refuses with
+// *CeilingConflictsError when any exceeds them (S-389).
+func (p *PostgresStore) UpdateResourceCheckingGrants(ctx context.Context, resource *domain.RegistryResource) (*domain.RegistryResource, error) {
+	return p.updateResource(ctx, resource, true)
+}
+
+func (p *PostgresStore) updateResource(ctx context.Context, resource *domain.RegistryResource, checkGrants bool) (*domain.RegistryResource, error) {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return nil, mapPgErr(err)
@@ -1796,6 +1819,11 @@ func (p *PostgresStore) UpdateResource(ctx context.Context, resource *domain.Reg
 	`, domain.CanonicalResourceType(resource.Type), resource.ID).Scan(&before.Status, &before.AuthRef, &before.Manifest, &before.EndpointConfig)
 	if err != nil {
 		return nil, mapPgErr(err)
+	}
+	if checkGrants {
+		if err := checkResourceGrantsTx(ctx, tx, resource); err != nil {
+			return nil, err
+		}
 	}
 
 	txRow := tx.QueryRow(ctx, `
@@ -1985,6 +2013,9 @@ func (p *PostgresStore) GrantAgentPermission(ctx context.Context, perm *domain.A
 		return mapPgErr(err)
 	}
 	defer tx.Rollback(ctx)
+	if err := checkGrantCeilingsTx(ctx, tx, []domain.AgentPermission{*perm}); err != nil {
+		return err
+	}
 	tag, err := tx.Exec(ctx, `
 		INSERT INTO agent_permissions (agent_id, resource_type, resource_id, granted_by, constraints)
 		VALUES ($1, $2, $3, $4, $5)
@@ -2054,7 +2085,11 @@ func listAgentPermissionsQ(ctx context.Context, q pgQuerier, agentID string) ([]
 // ListPermissionsByResource returns every agent grant pointing at one
 // resource — the usage check behind delete warnings (S-103).
 func (p *PostgresStore) ListPermissionsByResource(ctx context.Context, typ domain.ResourceType, resourceID string) ([]*domain.AgentPermission, error) {
-	rows, err := p.pool.Query(ctx, `
+	return listPermissionsByResource(ctx, p.pool, typ, resourceID)
+}
+
+func listPermissionsByResource(ctx context.Context, q pgQuerier, typ domain.ResourceType, resourceID string) ([]*domain.AgentPermission, error) {
+	rows, err := q.Query(ctx, `
 		SELECT `+agentPermissionColumns+`
 		FROM agent_permissions
 		WHERE resource_type = $1 AND resource_id = $2
@@ -2106,6 +2141,11 @@ func (p *PostgresStore) SetAgentPermissionsIfMatch(ctx context.Context, agentID 
 		if !ifMatch(domain.AgentPermissionsETag(stored)) {
 			return ErrPreconditionFailed
 		}
+	}
+	// S-389: re-check every constrained grant against its resource's
+	// ceiling under FOR SHARE, so a ceiling update cannot land between.
+	if err := checkGrantCeilingsTx(ctx, tx, perms); err != nil {
+		return err
 	}
 	oldWebConstraints, oldWebPresent, err := storedSystemWebTx(ctx, tx, agentID)
 	if err != nil {
@@ -3609,14 +3649,16 @@ func (p *PostgresStore) RecordWakeLatency(ctx context.Context, e *domain.WakeLat
 		INSERT INTO wake_latency (
 			agent_id, squad_id, task_id, wake_requested_at, cr_applied_at,
 			container_started_at, claimed_at, queue_ms, scaleup_ms, claim_delay_ms,
-			e2e_ms, cold_start
+			e2e_ms, cold_start, boot_ms, inbox_ms, pre_claim_ms, inbox_runs,
+			segments_reported
 		)
-		VALUES ($1::uuid, $2::uuid, nullif($3, '')::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		VALUES ($1::uuid, $2::uuid, nullif($3, '')::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 		ON CONFLICT (agent_id, container_started_at) DO NOTHING
 		RETURNING id::text
 	`, e.AgentID, e.SquadID, e.TaskID, e.WakeRequestedAt, e.CRAppliedAt,
 		e.ContainerStartedAt, e.ClaimedAt, e.QueueMs, e.ScaleupMs, e.ClaimDelayMs,
-		e.E2EMs, e.ColdStart).Scan(&id)
+		e.E2EMs, e.ColdStart, e.BootMs, e.InboxMs, e.PreClaimMs, e.InboxRuns,
+		e.SegmentsReported).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil // duplicate wake for this container start
 	}
@@ -3633,7 +3675,8 @@ func (p *PostgresStore) ListWakeLatency(ctx context.Context, squadID string, sin
 	rows, err := p.pool.Query(ctx, `
 		SELECT id::text, agent_id::text, squad_id::text, coalesce(task_id::text, ''),
 		       wake_requested_at, cr_applied_at, container_started_at, claimed_at,
-		       queue_ms, scaleup_ms, claim_delay_ms, e2e_ms, cold_start
+		       queue_ms, scaleup_ms, claim_delay_ms, e2e_ms, cold_start,
+		       boot_ms, inbox_ms, pre_claim_ms, inbox_runs, segments_reported
 		FROM wake_latency
 		WHERE ($1 = '' OR squad_id::text = $1) AND claimed_at > $2
 		ORDER BY claimed_at DESC
@@ -3648,7 +3691,8 @@ func (p *PostgresStore) ListWakeLatency(ctx context.Context, squadID string, sin
 		e := &domain.WakeLatencyEvent{}
 		if err := rows.Scan(&e.ID, &e.AgentID, &e.SquadID, &e.TaskID, &e.WakeRequestedAt,
 			&e.CRAppliedAt, &e.ContainerStartedAt, &e.ClaimedAt, &e.QueueMs, &e.ScaleupMs,
-			&e.ClaimDelayMs, &e.E2EMs, &e.ColdStart); err != nil {
+			&e.ClaimDelayMs, &e.E2EMs, &e.ColdStart, &e.BootMs, &e.InboxMs,
+			&e.PreClaimMs, &e.InboxRuns, &e.SegmentsReported); err != nil {
 			return nil, mapPgErr(err)
 		}
 		out = append(out, e)
@@ -3802,6 +3846,30 @@ func (p *PostgresStore) CountMessagesByCorrelation(ctx context.Context, correlat
 		return 0, mapPgErr(err)
 	}
 	return count, nil
+}
+
+func (p *PostgresStore) AgentReceivedConsult(ctx context.Context, agentID, fromAgentID, correlationID string) (bool, error) {
+	if strings.TrimSpace(agentID) == "" || strings.TrimSpace(fromAgentID) == "" || strings.TrimSpace(correlationID) == "" {
+		return false, ErrInvalidInput
+	}
+	// Two probes so each can use an index: the primary key, then the
+	// receiver's inbox index (to_agent_id leads it).
+	var found bool
+	err := p.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM messages
+			WHERE id = $3::uuid AND to_agent_id = $1::uuid
+			  AND from_type = 'agent' AND from_id = $2::uuid AND type = 'consult'
+		) OR EXISTS (
+			SELECT 1 FROM messages
+			WHERE to_agent_id = $1::uuid AND correlation_id = $3::uuid
+			  AND from_type = 'agent' AND from_id = $2::uuid AND type = 'consult'
+		)
+	`, agentID, fromAgentID, correlationID).Scan(&found)
+	if err != nil {
+		return false, mapPgErr(err)
+	}
+	return found, nil
 }
 
 // ResetAgentChat (S-162) archives the current chat transcript into
@@ -4466,34 +4534,37 @@ func scanNotification(row scanner) (*domain.Notification, error) {
 	return &n, nil
 }
 
+// WaitForAgentWork reports whether the agent has work, waiting up to timeout
+// for some to arrive. The wait holds no database connection: it subscribes to
+// the replica's agent work listener (S-438), then checks for ready work, then
+// waits for a NOTIFY naming the agent. A resync wake (the listener
+// reconnected and may have missed notifications) runs the check again.
 func (p *PostgresStore) WaitForAgentWork(ctx context.Context, agentID string, timeout time.Duration) (bool, error) {
-	conn, err := p.pool.Acquire(ctx)
-	if err != nil {
-		return false, mapPgErr(err)
+	if timeout <= 0 {
+		return p.hasReadyWork(ctx, agentID)
 	}
-	defer conn.Release()
-
-	if _, err := conn.Exec(ctx, `LISTEN skquad_agent_work`); err != nil {
-		return false, mapPgErr(err)
-	}
-	defer func() {
-		_, _ = conn.Exec(context.Background(), `UNLISTEN skquad_agent_work`)
-	}()
+	w := p.workHub.subscribe(agentID)
+	defer p.workHub.unsubscribe(w)
 
 	available, err := p.hasReadyWork(ctx, agentID)
-	if err != nil || available || timeout <= 0 {
+	if err != nil || available {
 		return available, err
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	for {
-		notification, err := conn.Conn().WaitForNotification(waitCtx)
-		if err != nil {
-			return classifyAgentWorkWaitError(err, ctx)
-		}
-		if notification.Channel == agentWorkNotifyChannel && notification.Payload == agentID {
-			return true, nil
+		select {
+		case <-waitCtx.Done():
+			return classifyAgentWorkWaitError(waitCtx.Err(), ctx)
+		case wake := <-w.C:
+			if wake == wakeNotified {
+				return true, nil
+			}
+			available, err := p.hasReadyWork(ctx, agentID)
+			if err != nil || available {
+				return available, err
+			}
 		}
 	}
 }

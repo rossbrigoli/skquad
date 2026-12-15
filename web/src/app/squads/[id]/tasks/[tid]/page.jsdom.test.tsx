@@ -7,7 +7,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import TaskDetailPage from "./page";
 
-const { apiData } = vi.hoisted(() => ({ apiData: {} as Record<string, unknown> }));
+const { apiData, apiErrors } = vi.hoisted(() => ({
+  apiData: {} as Record<string, unknown>,
+  apiErrors: {} as Record<string, number>,
+}));
 
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
@@ -24,9 +27,10 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("../../../../../lib/useApi", () => ({
   useApi: (path: string) => ({
-    data: apiData[path] ?? null,
+    data: apiErrors[path] ? null : apiData[path] ?? null,
     loading: false,
-    error: "",
+    error: apiErrors[path] ? `HTTP ${apiErrors[path]}` : "",
+    errorStatus: apiErrors[path] ?? 0,
     refresh: () => undefined,
   }),
 }));
@@ -129,6 +133,8 @@ function seed() {
 
 beforeEach(() => {
   window.sessionStorage.clear();
+  for (const k of Object.keys(apiData)) delete apiData[k];
+  for (const k of Object.keys(apiErrors)) delete apiErrors[k];
   seed();
 });
 
@@ -211,5 +217,102 @@ describe("back to board (requirement 3)", () => {
     const actions = screen.getByRole("heading", { name: "Actions" });
     // back link precedes the Actions heading in document order.
     expect(back.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+// S-417 (ADR-0024 D7): the tool calls the agent reported.
+const TOOL_EVENTS = "/squads/s1/tasks/t1/tool-events";
+
+function execution(id: string, status: string) {
+  return { execution_id: id, agent_id: BOB_ID, execution_status: "completed", started_at: new Date().toISOString(), tool_events_status: status };
+}
+
+function toolEventsRead(over: Record<string, unknown>) {
+  return {
+    execution_id: "x2",
+    executions: [execution("x2", "complete")],
+    status: "complete",
+    reasons: [],
+    missing_ranges: [],
+    received: 3,
+    calls: 1,
+    abandoned: 0,
+    invalid: 0,
+    events: [
+      { execution_id: "x2", seq: 1, kind: "open", origin: "task_loop", fields: {}, received_at: new Date().toISOString() },
+      {
+        execution_id: "x2",
+        seq: 2,
+        kind: "call",
+        tool: "exec",
+        origin: "task_subagent",
+        ok: true,
+        duration_ms: 40,
+        fields: { argv0: "git" },
+        received_at: new Date().toISOString(),
+      },
+    ],
+    ...over,
+  };
+}
+
+function toolCallsToggle() {
+  return screen.getAllByRole("button").find((b) => b.className.includes("collapsible-toggle") && b.textContent?.includes("Tool calls"));
+}
+
+describe("tool calls (S-417)", () => {
+  it("shows the badge collapsed and lists the latest attempt's events on open", () => {
+    apiData[TOOL_EVENTS] = toolEventsRead({});
+    render(<TaskDetailPage />);
+    const toggle = toolCallsToggle();
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle?.textContent).toContain("1 tool call recorded");
+    expect(screen.queryByText("#2 call · exec")).not.toBeInTheDocument();
+    fireEvent.click(toggle!);
+    expect(screen.getByText("#2 call · exec")).toBeInTheDocument();
+    expect(screen.getByText("task subagent · ok · 40 ms · argv0=git")).toBeInTheDocument();
+    expect(screen.getByText(/Reported by the agent's runtime/)).toBeInTheDocument();
+    expect(screen.queryByText(/Showing the first/)).not.toBeInTheDocument();
+  });
+
+  it("shows an earlier attempt's gap over a complete latest attempt", () => {
+    apiData[TOOL_EVENTS] = toolEventsRead({ executions: [execution("x2", "complete"), execution("x1", "gap")] });
+    apiData[`${TOOL_EVENTS}?execution_id=x1&limit=1`] = toolEventsRead({
+      execution_id: "x1",
+      status: "gap",
+      reasons: ["missing_seq"],
+      missing_ranges: [{ from: 4, to: 6 }],
+    });
+    render(<TaskDetailPage />);
+    const chip = toolCallsToggle()?.querySelector(".chip");
+    expect(chip?.className).toContain("chip-error");
+    expect(chip?.textContent).toBe("Gap: 3 missing (earlier attempt)");
+    expect(chip?.getAttribute("title")).toContain("events 4–6 never arrived");
+  });
+
+  it("says when more events exist and when none were reported", () => {
+    apiData[TOOL_EVENTS] = toolEventsRead({ next_after_seq: 2 });
+    const { unmount } = render(<TaskDetailPage />);
+    fireEvent.click(toolCallsToggle()!);
+    expect(screen.getByText("Showing the first 2 events.")).toBeInTheDocument();
+    unmount();
+    window.sessionStorage.clear();
+    apiData[TOOL_EVENTS] = toolEventsRead({ status: "not_reported", executions: [execution("x2", "not_reported")], events: [] });
+    render(<TaskDetailPage />);
+    expect(toolCallsToggle()?.textContent).toContain("Not recorded (older runtime or recording off)");
+    fireEvent.click(toolCallsToggle()!);
+    expect(screen.getByText("No tool calls reported")).toBeInTheDocument();
+  });
+
+  it("is hidden for a shared-read user (403) and for a task that never ran", () => {
+    apiData[TOOL_EVENTS] = toolEventsRead({});
+    apiErrors[TOOL_EVENTS] = 403;
+    const { unmount } = render(<TaskDetailPage />);
+    expect(toolCallsToggle()).toBeUndefined();
+    unmount();
+    delete apiErrors[TOOL_EVENTS];
+    apiData[TOOL_EVENTS] = toolEventsRead({ execution_id: undefined, executions: [], events: [] });
+    render(<TaskDetailPage />);
+    expect(toolCallsToggle()).toBeUndefined();
   });
 });
