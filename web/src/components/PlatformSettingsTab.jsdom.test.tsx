@@ -86,7 +86,7 @@ describe("PlatformSettingsTab load", () => {
     render(<PlatformSettingsTab />);
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     await screen.findByText("Current platform setting: 20 minute(s).");
-    expect(screen.getByLabelText("Scale to zero after minutes of inactivity")).toHaveValue("20");
+    expect(screen.getByLabelText("Sleep after minutes without activity")).toHaveValue("20");
     expect(selectedValue(screen.getByLabelText("Embedder compute runtime"))).toBe("cuda");
     expect(screen.getByText("Current platform setting: CUDA (NVIDIA).")).toBeInTheDocument();
     // Clean form → Save stays disabled.
@@ -117,8 +117,8 @@ describe("PlatformSettingsTab load", () => {
     env.loadResponse = { idle_scale_to_zero_minutes: 5, embedder_runtime: "cpu" };
     render(<PlatformSettingsTab />);
     await screen.findByText("Current platform setting: 5 minute(s).");
-    await userEvent.clear(screen.getByLabelText("Scale to zero after minutes of inactivity"));
-    await userEvent.type(screen.getByLabelText("Scale to zero after minutes of inactivity"), "7");
+    await userEvent.clear(screen.getByLabelText("Sleep after minutes without activity"));
+    await userEvent.type(screen.getByLabelText("Sleep after minutes without activity"), "7");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(env.putCalls).toHaveLength(1));
     const seenToken = env.putCalls[0].token;
@@ -129,7 +129,7 @@ describe("PlatformSettingsTab load", () => {
 describe("PlatformSettingsTab save", () => {
   it("sends ONE PUT with only the changed idle minutes and confirms", async () => {
     await mount();
-    const input = screen.getByLabelText("Scale to zero after minutes of inactivity");
+    const input = screen.getByLabelText("Sleep after minutes without activity");
     await userEvent.clear(input);
     await userEvent.type(input, "30");
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
@@ -137,7 +137,7 @@ describe("PlatformSettingsTab save", () => {
     await vi.waitFor(() => expect(env.putCalls).toHaveLength(1));
     expect(env.putCalls[0].path).toBe("/admin/settings");
     expect(env.putCalls[0].body).toEqual({ idle_scale_to_zero_minutes: 30 });
-    expect(screen.getByText("Saved: agents scale to zero after 30 minute(s) without activity.")).toBeInTheDocument();
+    expect(screen.getByText("Saved: agents sleep after 30 minute(s) without activity.")).toBeInTheDocument();
     expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
   });
 
@@ -161,7 +161,7 @@ describe("PlatformSettingsTab save", () => {
 
   it("both changes ride the same PUT", async () => {
     await mount();
-    const input = screen.getByLabelText("Scale to zero after minutes of inactivity");
+    const input = screen.getByLabelText("Sleep after minutes without activity");
     await userEvent.clear(input);
     await userEvent.type(input, "45");
     await chooseOption(screen.getByLabelText("Embedder compute runtime"), "cpu");
@@ -173,7 +173,7 @@ describe("PlatformSettingsTab save", () => {
   it("save failure surfaces the ApiError message", async () => {
     await mount();
     env.putError = new FakeApiError(500, "kaboom");
-    const input = screen.getByLabelText("Scale to zero after minutes of inactivity");
+    const input = screen.getByLabelText("Sleep after minutes without activity");
     await userEvent.clear(input);
     await userEvent.type(input, "60");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -184,7 +184,7 @@ describe("PlatformSettingsTab save", () => {
   it("non-ApiError save failure gets the generic message", async () => {
     await mount();
     env.putError = new TypeError("network went away");
-    const input = screen.getByLabelText("Scale to zero after minutes of inactivity");
+    const input = screen.getByLabelText("Sleep after minutes without activity");
     await userEvent.clear(input);
     await userEvent.type(input, "90");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -196,7 +196,7 @@ describe("PlatformSettingsTab save", () => {
     await mount();
     // Make the form dirty via runtime so Save is enabled while minutes are invalid.
     await chooseOption(screen.getByLabelText("Embedder compute runtime"), "cpu");
-    const input = screen.getByLabelText("Scale to zero after minutes of inactivity");
+    const input = screen.getByLabelText("Sleep after minutes without activity");
     await userEvent.clear(input);
     await userEvent.type(input, "999");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -209,7 +209,7 @@ describe("PlatformSettingsTab save", () => {
   it("typing clears a stale error and note", async () => {
     await mount();
     env.putError = new FakeApiError(500, "kaboom");
-    const input = screen.getByLabelText("Scale to zero after minutes of inactivity");
+    const input = screen.getByLabelText("Sleep after minutes without activity");
     await userEvent.clear(input);
     await userEvent.type(input, "60");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -228,25 +228,25 @@ describe("PlatformSettingsTab agent pod resources", () => {
     };
     render(<PlatformSettingsTab />);
     await screen.findByText(/Current platform setting: 250m \/ 1 CPU/);
-    expect(screen.getByLabelText("Agent pod CPU request")).toHaveValue("250m");
-    expect(screen.getByLabelText("Agent pod CPU limit")).toHaveValue("1");
-    expect(screen.getByLabelText("Agent pod memory request")).toHaveValue("256Mi");
-    expect(screen.getByLabelText("Agent pod memory limit")).toHaveValue("1Gi");
+    expect(screen.getByLabelText("Agent CPU request")).toHaveValue("250m");
+    expect(screen.getByLabelText("Agent CPU limit")).toHaveValue("1");
+    expect(screen.getByLabelText("Agent memory request")).toHaveValue("256Mi");
+    expect(screen.getByLabelText("Agent memory limit")).toHaveValue("1Gi");
   });
 
   it("missing agent_resources fall back to the built-in defaults", async () => {
     env.loadResponse = {};
     render(<PlatformSettingsTab />);
     await screen.findByText("Current platform setting: 15 minute(s).");
-    expect(screen.getByLabelText("Agent pod CPU request")).toHaveValue("100m");
-    expect(screen.getByLabelText("Agent pod CPU limit")).toHaveValue("500m");
-    expect(screen.getByLabelText("Agent pod memory request")).toHaveValue("128Mi");
-    expect(screen.getByLabelText("Agent pod memory limit")).toHaveValue("512Mi");
+    expect(screen.getByLabelText("Agent CPU request")).toHaveValue("100m");
+    expect(screen.getByLabelText("Agent CPU limit")).toHaveValue("500m");
+    expect(screen.getByLabelText("Agent memory request")).toHaveValue("128Mi");
+    expect(screen.getByLabelText("Agent memory limit")).toHaveValue("512Mi");
   });
 
   it("a resource edit sends one PUT with only the agent_resources block and confirms", async () => {
     await mount();
-    const input = screen.getByLabelText("Agent pod CPU limit");
+    const input = screen.getByLabelText("Agent CPU limit");
     await userEvent.clear(input);
     await userEvent.type(input, "750m");
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
@@ -260,7 +260,7 @@ describe("PlatformSettingsTab agent pod resources", () => {
         memory_limit: "512Mi",
       },
     });
-    expect(screen.getByText(/agent pods get 100m CPU request \/ 750m limit/)).toBeInTheDocument();
+    expect(screen.getByText(/agents get 100m CPU request \/ 750m limit/)).toBeInTheDocument();
   });
 
   it("request over limit blocks submit with a validation error", async () => {
@@ -269,7 +269,7 @@ describe("PlatformSettingsTab agent pod resources", () => {
     // the resources invalid (invalid-only changes keep Save disabled,
     // same pattern as the out-of-range minutes test above).
     await chooseOption(screen.getByLabelText("Embedder compute runtime"), "cpu");
-    const req = screen.getByLabelText("Agent pod CPU request");
+    const req = screen.getByLabelText("Agent CPU request");
     await userEvent.clear(req);
     await userEvent.type(req, "2");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -281,7 +281,7 @@ describe("PlatformSettingsTab agent pod resources", () => {
   it("a malformed quantity blocks submit", async () => {
     await mount();
     await chooseOption(screen.getByLabelText("Embedder compute runtime"), "cpu");
-    const mem = screen.getByLabelText("Agent pod memory limit");
+    const mem = screen.getByLabelText("Agent memory limit");
     await userEvent.clear(mem);
     await userEvent.type(mem, "512MB");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -293,7 +293,7 @@ describe("PlatformSettingsTab agent pod resources", () => {
   it("clearing a required field blocks submit", async () => {
     await mount();
     await chooseOption(screen.getByLabelText("Embedder compute runtime"), "cpu");
-    const memReq = screen.getByLabelText("Agent pod memory request");
+    const memReq = screen.getByLabelText("Agent memory request");
     await userEvent.clear(memReq);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     const alert = await screen.findByRole("alert");

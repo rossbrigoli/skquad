@@ -79,16 +79,16 @@ describe("PromptTemplatesPanel multi-select (S-214)", () => {
   );
 
   it("renders a checkbox per template row", () => {
-    expect((html.match(/class="entity-checkbox"/g) ?? []).length).toBe(2);
+    // Two rows plus the select-all in the list's header row.
+    expect((html.match(/class="entity-checkbox"/g) ?? []).length).toBe(3);
     expect(html).toContain('aria-label="Select template Alpha"');
     expect(html).toContain('aria-label="Select template Beta"');
   });
 
-  it("renders a header select-all checkbox and a bulk delete button", () => {
+  it("renders a header select-all row and no bulk delete until something is selected", () => {
     expect(html).toContain('aria-label="Select all templates"');
-    expect(html).toContain("Delete selected");
-    // Bulk delete starts disabled with an empty selection.
-    expect(html).toMatch(/class="btn btn-sm btn-danger" disabled="" aria-label="Delete 0 selected templates"/);
+    expect(html).toMatch(/class="entity-row entity-list-head templates-toolbar"/);
+    expect(html).not.toContain("Delete selected");
   });
 
   it("shows the empty state with no templates", () => {

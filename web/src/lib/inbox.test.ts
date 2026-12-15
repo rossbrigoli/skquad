@@ -84,5 +84,10 @@ describe("inboxIsEmpty", () => {
   it("is not empty when any section has a count", () => {
     expect(inboxIsEmpty({ ...empty, dead_count: 1 })).toBe(false);
     expect(inboxIsEmpty({ ...empty, retrying_count: 2 })).toBe(false);
+    expect(inboxIsEmpty({ ...empty, pending_count: 1 })).toBe(false);
+  });
+
+  it("S-474: delivered messages alone leave it empty", () => {
+    expect(inboxIsEmpty({ ...empty, delivered_count: 4 })).toBe(true);
   });
 });

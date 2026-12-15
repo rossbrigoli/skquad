@@ -27,6 +27,8 @@ import (
 //     metadata agent_id (the caller resolves names to MatchIDs).
 //   - Before: rows strictly older than the cursor position.
 //   - Actions: the row's action is one of them (S-431).
+//   - ExcludeActions: the row's action is none of them (S-474: activity
+//     feeds leave out routine bookkeeping such as metering).
 //   - SquadIDs: when non-nil, the row's squad is one of them; an empty
 //     non-nil list matches nothing (a member with no squads) (S-431).
 //
@@ -43,8 +45,10 @@ type AuditQuery struct {
 	MatchIDs   []string
 	Before     *AuditCursor
 	Actions    []string
-	SquadIDs   []string
-	Limit      int
+	// ExcludeActions drops rows with these actions (S-474).
+	ExcludeActions []string
+	SquadIDs       []string
+	Limit          int
 }
 
 // AuditCursor is a position in the (timestamp DESC, id DESC) order.
@@ -95,7 +99,7 @@ func matchesAuditIDs(e *domain.AuditEntry, q AuditQuery) bool {
 	if q.SquadIDs != nil && !slices.Contains(q.SquadIDs, e.SquadID) {
 		return false
 	}
-	if len(q.Actions) > 0 && !slices.Contains(q.Actions, e.Action) {
+	if !auditActionAllowed(e.Action, q) {
 		return false
 	}
 	if q.ResourceID != "" && e.ResourceID != q.ResourceID {
@@ -204,6 +208,27 @@ func escapeLike(s string) string {
 // (S-431: the same cast appears on several WHERE fragments).
 const anyTextArrayCast = "::text[])"
 
+// auditActionAllowed applies Actions and ExcludeActions to one action.
+func auditActionAllowed(action string, q AuditQuery) bool {
+	if len(q.Actions) > 0 && !slices.Contains(q.Actions, action) {
+		return false
+	}
+	return !slices.Contains(q.ExcludeActions, action)
+}
+
+// auditActionClauses returns the Actions and ExcludeActions WHERE
+// fragments for q (S-474 split from QueryAudit).
+func auditActionClauses(q AuditQuery, arg func(any) string) []string {
+	var out []string
+	if len(q.Actions) > 0 {
+		out = append(out, "action = ANY("+arg(q.Actions)+anyTextArrayCast)
+	}
+	if len(q.ExcludeActions) > 0 {
+		out = append(out, "NOT (action = ANY("+arg(q.ExcludeActions)+anyTextArrayCast+")")
+	}
+	return out
+}
+
 // auditTextClause returns the free-text WHERE fragment for q, or "" when
 // Text is blank. arg appends the query's arguments (S-431 split from
 // QueryAudit to keep its complexity bounded).
@@ -257,9 +282,7 @@ func (p *PostgresStore) QueryAudit(ctx context.Context, q AuditQuery) ([]*domain
 		}
 		where = append(where, "squad_id::text = ANY("+arg(q.SquadIDs)+anyTextArrayCast)
 	}
-	if len(q.Actions) > 0 {
-		where = append(where, "action = ANY("+arg(q.Actions)+anyTextArrayCast)
-	}
+	where = append(where, auditActionClauses(q, arg)...)
 	if q.AgentID != "" {
 		a := arg(q.AgentID)
 		where = append(where, "(actor_id = "+a+"::uuid OR (resource_type = 'agent' AND resource_id = "+a+"::uuid)"+

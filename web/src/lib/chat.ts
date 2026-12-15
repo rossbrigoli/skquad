@@ -419,3 +419,14 @@ export function subagentTimeline(thread: readonly SubagentThreadEntry[]): Timeli
   }
   return items;
 }
+
+// S-474: the runtime asks an agent to end a task reply with a status line
+// ("skquad_status: done" or "skquad_status: blocked"), which it reads to
+// settle the task. People do not need to see it: drop such lines (with or
+// without backticks) and the blank space they leave at the end.
+const STATUS_MARKER_LINE = /^[ \t>*_-]*`?skquad_status:\s*(?:done|blocked)\b[^\n]*$/gim;
+
+export function stripStatusMarker(text: string): string {
+  if (!/skquad_status/i.test(text)) return text;
+  return text.replace(STATUS_MARKER_LINE, "").replace(/\n{3,}/g, "\n\n").trimEnd();
+}

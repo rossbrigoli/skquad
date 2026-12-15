@@ -937,6 +937,7 @@ function UsersTab() {
   const { user: me } = useAuth();
   const users = useApi<AdminUser[]>("/users", 60000);
   const [selected, setSelected] = useState<AdminUser | null>(null);
+  const [savedNote, setSavedNote] = useState("");
   const items = users.data || [];
 
   return (
@@ -944,28 +945,27 @@ function UsersTab() {
       <div className="section-head">
         <h2>Users</h2>
       </div>
-      {users.error ? (
-        <div className="notice error">
-          Could not load users: {users.error}. (The control-plane needs the admin <code>GET /users</code> endpoint — see
-          WP6 report.)
-        </div>
+      {users.error ? <div className="notice error">Could not load users: {users.error}</div> : null}
+      {savedNote ? (
+        <output className="notice" aria-live="polite">
+          {savedNote}
+        </output>
       ) : null}
       {items.length === 0 && !users.loading ? (
-        <EmptyState title="No users found" hint="Users appear here after their first OIDC sign-in." />
+        <EmptyState title="No users found" hint="People appear here after they first sign in." />
       ) : (
         <div className="entity-list">
           {items.map((u) => (
-            <div key={u.id} className="entity-row">
+            <div key={u.id} className="entity-row user-row">
               <div className="entity-main">
                 <span className="entity-title">
                   {u.name || u.email}
                   {me?.id === u.id ? <span className="entity-meta"> (you)</span> : null}
+                  <span className={`tag${u.role === PLATFORM_ADMIN_ROLE ? " tag-accent" : ""}`}>{roleLabel(u.role)}</span>
                 </span>
-                <span className="entity-meta">
-                  {u.email} · role {u.role}
-                </span>
+                <span className="entity-meta">{u.email}</span>
               </div>
-              <div className="entity-side" style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <div className="entity-side user-row-actions">
                 <RoleControl
                   user={u}
                   isSelf={me?.id === u.id}
@@ -975,19 +975,39 @@ function UsersTab() {
                 />
                 <button
                   type="button"
-                  className={`btn btn-sm${selected?.id === u.id ? " btn-primary" : ""}`}
-                  onClick={() => setSelected(selected?.id === u.id ? null : u)}
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setSavedNote("");
+                    setSelected(u);
+                  }}
                 >
-                  {selected?.id === u.id ? "Hide models" : "Manage models"}
+                  Manage models
                 </button>
               </div>
             </div>
           ))}
         </div>
       )}
-      {selected ? <GrantEditor key={selected.id} user={selected} /> : null}
+      {selected ? (
+        <GrantDialog
+          key={selected.id}
+          user={selected}
+          onClose={() => setSelected(null)}
+          onSaved={() => {
+            setSavedNote(`Model access saved for ${selected.name || selected.email}.`);
+            setSelected(null);
+          }}
+        />
+      ) : null}
     </section>
   );
+}
+
+// S-475: the platform role in words, not its code.
+function roleLabel(role: string | undefined): string {
+  if (role === PLATFORM_ADMIN_ROLE) return "Platform admin";
+  if (role === "user" || !role) return "Member";
+  return role;
 }
 
 // RoleControl promotes/demotes a user's Layer-1 platform role.
@@ -1068,7 +1088,17 @@ function RoleControl({
   );
 }
 
-function GrantEditor({ user }: { readonly user: AdminUser }) {
+// S-475: model access is a dialog with a compact checklist; the footer
+// counts what will change, and Save closes it.
+function GrantDialog({
+  user,
+  onClose,
+  onSaved,
+}: {
+  readonly user: AdminUser;
+  readonly onClose: () => void;
+  readonly onSaved: () => void;
+}) {
   const { token } = useAuth();
   const allModels = useApi<AIModel[]>("/ai-models?status=active", 60000);
   const granted = useApi<AIModel[]>(`/users/${user.id}/models`, 0);
@@ -1076,18 +1106,18 @@ function GrantEditor({ user }: { readonly user: AdminUser }) {
   const [usage, setUsage] = useState<ModelUsageEntry[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [savedNote, setSavedNote] = useState("");
+  const who = user.name || user.email;
 
   const currentIds = granted.data ? grantedModelIds(granted.data) : [];
   const effective = desired ?? currentIds;
-  const dirty = desired !== null && grantDiff(currentIds, desired).added.length + grantDiff(currentIds, desired).removed.length > 0;
+  const diff = desired === null ? { added: [], removed: [] } : grantDiff(currentIds, desired);
+  const dirty = diff.added.length + diff.removed.length > 0;
 
   function toggle(modelId: string) {
     setDesired((d) => {
       const base = d ?? currentIds;
       return base.includes(modelId) ? base.filter((id) => id !== modelId) : [...base, modelId];
     });
-    setSavedNote("");
   }
 
   async function save(force: boolean) {
@@ -1096,9 +1126,7 @@ function GrantEditor({ user }: { readonly user: AdminUser }) {
     try {
       await apiPut(withForce(`/users/${user.id}/models`, force), token, { model_ids: effective });
       setUsage(null);
-      setDesired(null);
-      setSavedNote("Grants saved and virtual keys converged.");
-      granted.refresh();
+      onSaved();
     } catch (err) {
       const conflict = inUseConflict(err);
       if (conflict && !force) {
@@ -1112,60 +1140,66 @@ function GrantEditor({ user }: { readonly user: AdminUser }) {
   }
 
   const models = allModels.data || [];
-  const diff = desired === null ? { added: [], removed: [] } : grantDiff(currentIds, desired);
+  const footer = (
+    <>
+      <span className="entity-meta grant-summary">
+        {dirty
+          ? `${diff.added.length} adding · ${diff.removed.length} removing`
+          : `${effective.length} of ${models.length} granted`}
+      </span>
+      <button type="button" className="btn" onClick={onClose}>
+        Cancel
+      </button>
+      <button
+        type="button"
+        className="btn btn-primary"
+        disabled={!dirty || busy || granted.loading}
+        onClick={() => {
+          save(false);
+        }}
+      >
+        Save grants
+      </button>
+    </>
+  );
 
   return (
-    <div className="card" style={{ marginTop: "var(--space-4)" }}>
-      <div className="section-head">
-        <h2>Models granted to {user.name || user.email}</h2>
-      </div>
+    <Modal title={`Models for ${who}`} onClose={onClose} footer={footer}>
+      <p className="modal-intro">{who} can choose these models for the agents in their squads.</p>
       {granted.error ? <div className="notice error">{granted.error}</div> : null}
       {allModels.error ? <div className="notice error">{allModels.error}</div> : null}
-      {savedNote ? <output className="notice" aria-live="polite">{savedNote}</output> : null}
-      {error ? <div className="notice error" role="alert">{error}</div> : null}
+      {error ? (
+        <div className="notice error" role="alert">
+          {error}
+        </div>
+      ) : null}
       {models.length === 0 && !allModels.loading ? (
         <EmptyState title="No active AI models" hint="Register models under AI Models first." />
       ) : (
-        <div className="entity-list">
+        <ul className="grant-list">
           {models.map((m) => (
-            <div key={m.id} className="entity-row">
-              <label className="entity-main" style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
+            <li key={m.id}>
+              <label className="grant-row">
                 <input
                   type="checkbox"
                   checked={effective.includes(m.id)}
                   onChange={() => toggle(m.id)}
                   disabled={busy}
                 />
-                <span className="entity-title">{m.display_name || m.model_name}</span>
-                <span className="entity-meta">
-                  {m.model_name} · {m.supports_tools ? "tools ✓" : "no tools"} ·{" "}
-                  {m.supports_vision ? "vision ✓" : "no vision"}
+                <span className="grant-name">{m.display_name || m.model_name}</span>
+                <span className="grant-id">{m.model_name}</span>
+                <span className="grant-caps">
+                  {m.supports_tools ? <span className="tag">tools</span> : null}
+                  {m.supports_vision ? <span className="tag">vision</span> : null}
                 </span>
               </label>
-            </div>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
-      <div style={{ marginTop: "var(--space-4)", display: "flex", gap: 8, alignItems: "center" }}>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={!dirty || busy || granted.loading}
-          onClick={() => {
-              save(false);
-            }}
-        >
-          Save grants
-        </button>
-        {dirty ? (
-          <span className="entity-meta">
-            {diff.added.length} adding · {diff.removed.length} removing
-          </span>
-        ) : null}
-      </div>
       {usage !== null ? (
         <ConfirmDialog
-          title={`Remove grants for ${user.name || user.email}?`}
+          title={`Remove grants for ${who}?`}
           body={formatInUseMessage(usage)}
           confirmLabel="Revoke and converge keys"
           onConfirm={async () => {
@@ -1174,7 +1208,7 @@ function GrantEditor({ user }: { readonly user: AdminUser }) {
           onClose={() => setUsage(null)}
         />
       ) : null}
-    </div>
+    </Modal>
   );
 }
 

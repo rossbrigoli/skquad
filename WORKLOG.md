@@ -4074,6 +4074,21 @@ D
   - Commands: go vet + go test (browser-proxy proxy pkg; control-plane TestExecConfirmRejectsBadArgv).
 - Next: Sherlock review.
 
+## 2026-12-15 23:45 ACDT — S-474: agent page cleanup — status lines, memory list, queue, activity (Claude Code)
+
+- Objective: four of Ross's agent page items: hide the `skquad_status: done|blocked` line in chat; the Memory tab as a list of one-line rows that expand on "Show more"; Settings > Message queue shows only Queued (waiting and retrying) and Dead letters; Recent activity (agent page and squad page) reads as names and sentences, without ids or bookkeeping rows.
+- Files changed: `web/src/lib/chat.ts` (`stripStatusMarker`, used on agent chat, task thread, subagent steps, inbox and memory text); `components/AgentMemoryPanel.tsx` (`MemoryRow`: source, preview, tags, time, Show more/less with `aria-expanded`/`aria-controls`, delete; trust and task link in the expanded body); `components/AgentInboxPanel.tsx`, `lib/inbox.ts` (delivered no longer shown or counted as non-empty); `lib/auditView.ts` (`AUDIT_QUIET_ACTIONS`, `activityRows`, more sentences); `components/ActivityFeed.tsx` (party names, sentence, meta without ids and without repeating a name the sentence has); squad and agent pages read `/audit?paged=1&quiet=1`; squad page keeps a roster fallback for an unnamed agent; `globals.css` (memory list rows). Control plane: `storage/audit_query.go` (`AuditQuery.ExcludeActions`, `auditActionClauses`), `httpapi/audit_query.go` (`quiet=1` excludes metering, usage and message bookkeeping actions server-side, so they do not use up the page).
+- Commands: `npx vitest run --coverage` (2283 pass, 90.79% branches), `npx tsc --noEmit -p .`, `scripts/check_internal_names.sh`, `go test ./...` (control plane); static render of the three panels in dark and light.
+- Result: all pass. An older control plane ignores `quiet=1`; the web filters the same actions too, so either rollout order is fine.
+- Next: Sherlock review; then S-475 (Users model access, Templates and Platform tabs) and S-476 (New agent per squad, New agent dialog).
+
+## 2026-12-15 23:49 ACDT — S-475: Settings Users, Templates and Platform tabs (Claude Code)
+
+- Objective: Ross's items 8 and 9. Users: the model-access grant UI was a panel of huge centred checkbox rows under the list. Templates: misaligned select-all, an always-visible disabled Delete, small hints. Platform: full-width boxes for 2-digit numbers, tiny hints, Kubernetes words, Save far below the fields.
+- Files changed: `web/src/app/settings/page.tsx` (Users rows with a role tag in words and the email line; `GrantDialog`: a modal checklist with model id and capability tags, footer "n of m granted" / "x adding · y removing", Save closes it and the tab says "Model access saved for …"; the dev-only "WP6" error text removed); `components/PromptTemplatesPanel.tsx` (select-all is the list's header row so the checkboxes line up, Delete only with a selection, applies-to as a tag, no "—" for an empty description, intro as `.section-intro`); `components/PlatformSettingsTab.tsx` (Save and "Unsaved changes" by the heading; 80px minutes box with its unit; 320px runtime select; four 140-160px resource boxes; copy without pod/Kubernetes/scale-to-zero; gateway buttons secondary); `DriftReportsPanel.tsx` (same card style); `globals.css` (field hints 13px muted instead of 11px faint, field dropdowns at input size, list header row, grant list, platform cards).
+- Commands: `npx vitest run --coverage` (2274 pass, 90.84% branches), `npx tsc --noEmit -p .`, `scripts/check_internal_names.sh`; static render of Users, the grant dialog, Templates and Platform in dark and light.
+- Result: all pass. The hint size change applies to every form's `.field-hint`, which also helps the New agent dialog (S-476).
+- Next: Sherlock review; S-476.
 ## 2026-12-16 00:27 ACDT — S-457: ADR-0028 PR 4b-1, confirmation decider and the chat's list (Claude Code)
 
 - Objective: the control-plane half of D5 (approval card in the Inbox and the chat), to the design Sherlock approved with flags A-D.

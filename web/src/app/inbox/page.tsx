@@ -28,6 +28,7 @@
 // 10. nav badge shows unread only and hides at zero (already true from
 //     S-201 — verified, see AppShell inboxBadge).
 
+import { stripStatusMarker } from "../../lib/chat";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { AuthGate } from "../../components/AuthGate";
@@ -658,7 +659,7 @@ function InboxDetail({
             HTML in untrusted agent content is scrubbed and never injected.
             Plain text passes through as a plain paragraph. */}
       <div className="inbox-detail-body">
-        <MarkdownMessage text={body} />
+        <MarkdownMessage text={stripStatusMarker(body)} />
       </div>
       {/* S-258: attachment previews (images) + download list (all
             other types). Renders nothing when the message has none. */}
