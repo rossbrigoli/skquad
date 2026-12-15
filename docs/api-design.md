@@ -173,7 +173,7 @@ completing the same task after a lease has moved on.
 | `POST` | `/api/v1/agents/:id/chat` | Send a message to an agent (owner or `talk` grant). |
 | `GET` | `/api/v1/agents/:id/chat` | Get the chat history with an agent (owner or `read` grant). |
 | `POST` | `/api/v1/agents/:id/chat/cancel` | Stop the agent's in-flight chat turn (owner or `talk` grant). Marks the newest unanswered user message `cancelled`; returns `{cancelled, message_id?}`. |
-| `GET` | `/api/v1/agents/:id/chat/stream` | Server-Sent Events stream of the agent's chat turns (squad owner or platform admin; ADR-0031). 404 unless `chatStreaming.enabled`; 503 past the connection limits (256 per replica, 4 per agent per user). Today it sends `: ping` every 15 s; the turn events arrive in a later release. Closes after 15 min plus up to 3 min of jitter. |
+| `GET` | `/api/v1/agents/:id/chat/stream` | Server-Sent Events stream of the agent's chat turns (squad owner or platform admin; ADR-0031). 404 unless `chatStreaming.enabled`; 503 past the connection limits (256 per replica, 4 per agent per user). Events: `snapshot` (on connect, per running turn), `delta`, `tool`, `done` (`{turn, message_id, interim?}`, when the agent stores a reply), `ended` (`{turn, reason: cancelled\|reset}`), `gap` (this replica lost track; wait for `done`), and `ping` (`{}`) every 15 s. Closes after 15 min plus up to 3 min of jitter. |
 
 > Chat is a **lightweight, non-task** interaction. It does not reset the task
 > context. Enforced by scoped access grants for non-owners.
@@ -195,6 +195,7 @@ completing the same task after a lease has moved on.
 | `GET` | `/api/v1/agents/me/messages/history` | Full chat history for this agent (all statuses, oldest first). Used by the runtime to build LLM chat context. |
 | `POST` | `/api/v1/agents/me/messages/:id/ack` | Acknowledge a delivered message. |
 | `POST` | `/api/v1/agents/me/messages/:id/fail` | Report handler failure; schedules retry or dead-letters after attempts expire. |
+| `POST` | `/api/v1/agents/me/chat/stream` | Publish a live chat turn's events (ADR-0031): `{ turn, events: [{seq, type: "delta", text?, reasoning?} \| {seq, type: "tool", step, name, call?, state: "started"\|"finished", ok?}] }`. `turn` is the user's chat message id and must be unanswered (409 otherwise); seqs are contiguous; at most 2,000 characters per delta and 256 events per call. Nothing is stored: the events go to the open chat streams through NOTIFY. 202 `{accepted}`; 404 when streaming is off; 429 past 20 calls a second per agent. |
 | `GET` | `/api/v1/agents/me/messages/:id` | Fetch one message addressed to this agent (S-175: the runtime polls the status to notice user cancels). |
 | `GET` | `/api/v1/agents/me/work/wait?timeout_seconds=N` | Long-poll for this agent's assigned task or ready inbox changes. Backed by Postgres `LISTEN/NOTIFY` through one listener connection per control-plane replica (S-438: a wait holds no pooled connection; after the listener reconnects every wait re-checks for work); returns `{ work_available }` and falls back to timeout. |
 
@@ -350,11 +351,18 @@ yet interpreted by the control plane.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/v1/confirmations?mine=true&state=pending` | Confirmations the caller decides (admins see all without `mine`). Each row carries `tool`, `args_hash`, `state`, `inbox_message_id` and, since ADR-0025, `display` (the caller's owner-facing summary, control and format characters shown as `<U+XXXX>`, at most 2 KiB; absent when none was sent) and `agent_name` (absent when the agent is gone). |
+| `GET` | `/api/v1/confirmations?mine=true&state=pending` | Confirmations the caller decides (admins see all without `mine`). Each row carries `tool`, `args_hash`, `state`, `inbox_message_id` and, since ADR-0025, `display` (the caller's owner-facing summary, control and format characters shown as `<U+XXXX>`, at most 2 KiB; absent when none was sent) and `agent_name` (absent when the agent is gone). `inbox_message_id=<uuid>` narrows to the confirmation one inbox message asks about, in any state (ADR-0028 D5: the Inbox card shows an answer given in the chat). |
 | `POST` | `/api/v1/confirmations/:id/approve-once` | Release the one bound call (15-min TTL from approval). |
 | `POST` | `/api/v1/confirmations/:id/approve-standing` | Body `{expiry?, scope?}`; upsert a standing grant for (resource, agent, tool), default +90 days. `scope` is for `exec` confirmations only: `exact` (default, grant tool `exec=<argv>`) or `family` (`exec*<argv0> <arg1> *`; 400 `invalid_scope` for a one-word argv or on a non-exec confirmation). |
 | `POST` | `/api/v1/confirmations/:id/deny` | Body `{reason?}`. |
 | `GET` / `DELETE` | `/api/v1/standing-grants[/:id]` | List (owner: own resources, and `exec` grants of agents in their squads) / revoke. |
+
+Since migration 0091 (ADR-0028 D5) every row also carries `decided_by`,
+`decided_by_name` and `decided_at` once it is approved or denied
+(`decided_at` falls back to `approved_at` for rows approved earlier;
+expired rows have neither).
+
+| `GET` | `/api/v1/agents/:id/confirmations` | ADR-0028 D5. The agent's confirmations for its chat: every resource, created after the chat's reset point, the newest 50, oldest first, as `{agent_id, confirmations[], etag}`. Anyone who can read the agent may call it. Each row has `id`, `resource_id`, `resource_name`, `tool`, `state`, `can_decide` (the caller passes the same authority check as the decision routes: squad owner for `exec`, resource owner or admin otherwise), `created_at`, `decided_at`, `decided_by_name`; only rows the caller can decide also carry `display`, `exec_argv`, `args_hash` and `denied_reason`. `ETag` (also `etag` in the body) covers the caller and their body; `If-None-Match` → 304; `Cache-Control: private, no-cache`. |
 
 `exec` confirmations (ADR-0028 D3) hang off the `system-exec` resource and
 carry `exec_argv`. Only the owner of the agent's squad approves, denies or

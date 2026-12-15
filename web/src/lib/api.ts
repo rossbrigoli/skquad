@@ -535,6 +535,49 @@ export async function apiGetWithETag<T>(path: string, token: string): Promise<{ 
   return { data: (await response.json()) as T, etag: etag && etag.trim() !== "" ? etag : null };
 }
 
+// ADR-0028 D5: a polled GET that sends the last ETag as If-None-Match.
+// data is null when the server answered 304 Not Modified (keep what you
+// have); etag is the version to send next time.
+export async function apiGetIfChanged<T>(
+  path: string,
+  token: string,
+  etag: string | null,
+): Promise<{ data: T | null; etag: string | null }> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (token.trim() !== "") {
+    headers.Authorization = `Bearer ${token.trim()}`;
+  }
+  if (etag) {
+    headers["If-None-Match"] = etag;
+  }
+  const response = await fetch(`${apiBaseUrl()}${path}`, {
+    method: "GET",
+    headers,
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+  if (response.status === 304) {
+    return { data: null, etag };
+  }
+  if (!response.ok) {
+    throw await apiErrorFrom(response);
+  }
+  const next = response.headers.get("ETag");
+  return { data: (await response.json()) as T, etag: next && next.trim() !== "" ? next : null };
+}
+
+async function apiErrorFrom(response: Response): Promise<ApiError> {
+  let message = response.statusText;
+  let body: unknown = undefined;
+  try {
+    body = await response.json();
+    message = extractErrorMessage(body as { error?: { message?: unknown }; message?: unknown } | null) || message;
+  } catch {
+    // Keep the HTTP status text when the body is not JSON.
+  }
+  return new ApiError(response.status, message, body);
+}
+
 // S-239: GET for paged listings — returns the parsed body plus the
 // server's X-Total-Count header (total items matching the filter,
 // independent of the current page). total is 0 when the header is

@@ -620,6 +620,22 @@ type WorkNotificationStore interface {
 	WaitForAgentWork(ctx context.Context, agentID string, timeout time.Duration) (bool, error)
 }
 
+// ChatStreamStore carries chat stream events between control-plane
+// replicas (ADR-0031). Nothing is stored: the events ride NOTIFY.
+type ChatStreamStore interface {
+	// NotifyChatStream sends each payload on skquad_chat_stream, in order.
+	// Each payload must stay under Postgres's 8000-byte NOTIFY limit.
+	NotifyChatStream(ctx context.Context, payloads []string) error
+	// SetChatStreamSink registers this replica's receiver of those
+	// payloads (one per store; a later call replaces it).
+	SetChatStreamSink(sink ChatStreamSink)
+	// IsLiveChatTurn reports whether messageID is a user chat message to
+	// agentID that is still unanswered: pending or delivered, after the
+	// chat reset, and with no final agent reply (an S-195 interim reply,
+	// payload interim=true, does not end the turn).
+	IsLiveChatTurn(ctx context.Context, agentID, messageID string) (bool, error)
+}
+
 // RegistryStore persists registry resources (AI providers + generic resources).
 type RegistryStore interface {
 	CreateAIProvider(ctx context.Context, p *domain.AIProvider) (*domain.AIProvider, error)
@@ -813,6 +829,14 @@ type ConfirmationFilter struct {
 	// those bound to one argv.
 	AgentID  string
 	ArgsHash string
+	// CreatedAfter and Limit (ADR-0028 D5, the agent's chat): rows created
+	// after this instant, and at most Limit of the newest (0 = all).
+	CreatedAfter *time.Time
+	Limit        int
+	// InboxMessageID (ADR-0028 D5): the confirmation an inbox message
+	// asks about, whatever its state, so the Inbox card can show an
+	// answer given in the chat.
+	InboxMessageID string
 }
 
 // ConfirmationUpdate carries the mutable fields of one confirmation
@@ -824,6 +848,10 @@ type ConfirmationUpdate struct {
 	ApprovedAt     *time.Time
 	ConsumedAt     *time.Time
 	DeniedReason   string
+	// DecidedBy and DecidedAt record an approval or a denial (ADR-0028
+	// D5); both are set together, or neither.
+	DecidedBy string
+	DecidedAt *time.Time
 }
 
 // StandingGrantFilter narrows ListStandingGrants. Zero value = all live

@@ -4139,3 +4139,97 @@ D
 - Local end-to-end check: `next start` (production build, compression on) in front of the dev api-server. Events arrived one by one at 0 s, 15 s and 30 s with Accept-Encoding: gzip (no Content-Encoding on the stream); closing curl took chat_streams_open from 1 to 0; JSON calls unchanged.
 - Result: ready for review. With the switch off (default) nothing changes.
 - Next: Sherlock review and deploy; then the cluster operator turns the switch on for the D6 path checks on the k3s test cluster.
+
+## 2026-12-16 00:27 ACDT — S-457: ADR-0028 PR 4b-1, confirmation decider and the chat's list (Claude Code)
+
+- Objective: the control-plane half of D5 (approval card in the Inbox and the chat), to the design Sherlock approved with flags A-D.
+- Files changed: migration `0091_confirmation_decider.sql` (`decided_by` FK users ON DELETE SET NULL, `decided_at`, index on `(agent_id, created_at DESC)`); `domain.PendingConfirmation` decider fields; storage filter `CreatedAfter`/`Limit`, decider on every decision (standing inside the S-456 tx), reads `COALESCE(decided_at, approved_at)`, both stores; `httpapi/agent_confirmations.go` (`GET /agents/{id}/confirmations`) and tests; `confirmations.go` (decider on approve-once and deny, names in the Inbox list); docs api-design, ADR-0028 notes, implementation-status.
+- Commands: `go test -race ./...` with the local Postgres test DB, gofmt, gocognit, gosec high, names and docs checks.
+- Result: all pass. Flag A finding: the web proxy forwards the response ETag but drops a browser `If-None-Match`, so 304s need a proxy change in PR 4b-2; the etag is also in the body.
+- Next: PR 4b-2 (web: chat card, Inbox card shows the stored outcome with who and when, exec scope choice, proxy `If-None-Match`).
+
+## 2026-12-16 02:43 ACDT — S-477 PR 3: the agent page shows replies as they stream in
+- Objective: the browser half of ADR-0031: follow the chat stream on the agent page and draw the reply being written, with the stored reply still the record.
+- Files changed:
+  - web/src/lib/chatStream.ts (new): the reducer for live turns (snapshot, delta, tool, done, ended, gap; seq checks, so a missed event turns into a gap), the view helper (interim replies stay visible until the chat has them; a finished reply stays until the chat has its message id), liveMarkdown (hides the runtime's status marker even half-written; a mermaid fence shows as code until the stored reply draws it), "Thought for N s", and useChatStream: an EventSource on /proxy/agents/{id}/chat/stream while the page is visible, OIDC mode only (EventSource cannot send a bearer token); a 45 s watchdog on any event, pings included; a refused stream (404 off, 403, 503, a sign-in page) backs off for 5 min; idle turns dropped after 3 min.
+  - web/src/components/LiveReply.tsx (new): the bubble: folded reasoning ("Thinking…"), tool lines (running, ✓, ✗), markdown text and a caret.
+  - agents/[agentId]/page.tsx: the chat poll runs every 30 s while the stream is healthy, 10 s otherwise; a done or ended event reads the chat at once; live replies replace the typing indicator; a stored reply shows "Thought for N s" from payload.thinking_ms. ChatThreadTail and useLiveReplies keep ChatThread under Sonar's complexity limit.
+  - globals.css: live bubble styles, placed after the typing indicator (not at the end of the file).
+  - vitest.config.ts: LiveReply.tsx in coverage.
+- Commands: vitest --coverage (164 files, 2360 tests, 91.11% branches; chatStream.ts 100% lines); tsc; sonarjs cognitive-complexity on the changed files; names and docs gates.
+- Local browser check: `next start` (webpack build) with the API stubbed in Playwright and a local SSE server streaming a turn word by word. Reasoning folded, the tool went from running to ✓, the text grew word by word, the status marker never showed; on done the page read the chat and the stored reply (with "Thought for 4 s") replaced the live bubble, with no page errors.
+- Also on #605 (f7d7e41b): Sonar's five S3776 findings were split into helpers, and an interim reply now clears the hub's tool lines (the stored interim reply carries them).
+- Result: ready for review. Works against #605's endpoint; with streaming off, the page sees a 404, backs off and polls every 10 s as before.
+- Next: Sherlock review; merge after #605.
+## 2026-12-16 02:18 ACDT — S-477 PR 2a: chat stream hub, agent publish endpoint, done/ended
+- Objective: the control-plane half of ADR-0031 D3, stacked on PR 1 (#604): agents publish a live turn's events, every replica follows the turn and feeds its open streams. The runtime half (PR 2b) comes next.
+- Files changed:
+  - storage: the S-438 listener connection also LISTENs on skquad_chat_stream (no extra Postgres connection) and hands those payloads to a ChatStreamSink; a reconnect calls Resync. New ChatStreamStore: NotifyChatStream (one pgx batch, in order), SetChatStreamSink, IsLiveChatTurn (the S-175 rule, but an interim reply does not end the turn). Memory store equivalents.
+  - httpapi/chat_stream_hub.go (new): per-replica turn state (text, reasoning, step, tool lines) for snapshots; contiguous seq per turn, duplicates ignored, a jump or a turn first seen past seq 1 is a gap; 256 KiB per turn, 64 live turns, 2 min idle expiry, finished turns remembered so late events cannot revive them; a stream 256 frames behind is closed (the page reconnects to a snapshot).
+  - httpapi/chat_stream_publish.go (new): POST /agents/me/chat/stream. 404 when off, 20 calls/s per agent (429), 64 KiB body, strict validation, live-turn check cached 5 s (409), whole events packed into NOTIFY payloads of about 4 KiB (one big event alone up to 7,900 bytes, larger 413). done on a reply to the turn (interim flagged), ended on cancel and on chat reset.
+  - chat_stream.go: the stream subscribes to the hub, sends the catch-up frames, then events and pings.
+  - docs/api-design.md.
+- Commands: go test ./... with SKQUAD_TEST_DATABASE_URL on a local pgvector/pg16 container (all pass); -race on the hub and publish tests; gofmt; gosec high (0); names gate.
+- Result: ready for review once #604 is in. With the switch off nothing changes.
+- Next: PR 2b, the runtime publisher (needs the parity and usage checks before it can be switched on).
+
+## 2026-12-16 01:27 ACDT — S-457: ADR-0028 PR 5, the exec tiers drill (Claude Code)
+
+- Objective: a local security drill for exec risk tiers and the owner's approval, like the ADR-0024 drill.
+- Files changed: `scripts/security-drills/exec_tiers_drill.sh` (five scenarios: medium refusals, approve once / ask again / deny, standing family, forged agent calls, no answer); ADR-0028 "Drill (PR 5)"; lib.sh comment.
+- Commands: `SRC=<main + #602> exec_tiers_drill.sh` with a reused runtime venv.
+- Result: 42 PASS, 0 FAIL in about 40 s. The first run showed the runtime stops a run after 3 failed tool rounds (`SKQUAD_MAX_CONSECUTIVE_TOOL_ERRORS`; the drill sets 50) and that scenarios must wait for a run to end before the next task is claimed. Preparing it found the approvalWaitSeconds and minTier gaps fixed in #602.
+- Next: the k3s test cluster part after the deploy (trusted PATH is root-owned in the agent image; a live medium agent refuses a pipe).
+## 2026-12-16 01:15 ACDT — S-457: admins can set the exec approval wait and minimum tier (Claude Code)
+
+- Objective: found while preparing the ADR-0028 drill. The exec policy validator refused `approvalWaitSeconds`, which the runtime reads, so the documented wait could not be set. The exec card sent only three keys, and a policy PATCH replaces the whole policy, so saving it dropped a `minTier` set through the API.
+- Files changed: `domain/builtin_tools.go` (allow `approvalWaitSeconds` 0..3600; a shared `jsonInt` refuses quoted numbers, which `json.Number` accepted for every integer key) and its test; web `lib/builtinTools.ts` and `BuiltinToolConfig.tsx` (Minimum command access and Approval wait fields, kept on save) and tests; docs ADR-0012 and web-app-ux.
+- Commands: `go test ./internal/domain ./internal/httpapi`, gocognit, vitest on the tool config, `tsc --noEmit`.
+- Result: pass.
+- Next: the ADR-0028 PR 5 drill.
+
+## 2026-12-16 02:48 ACDT — S-457: ADR-0028 PR 4b-2, approval cards in the chat and the Inbox (Claude Code)
+
+- Objective: the web half of D5 (#599), on top of #597.
+- Files changed: `ChatApprovalCard`, the shared `ConfirmationActions` (exec exact/family scope), `ConfirmationDecisionCard` (any state through `inbox_message_id`, outcome with who and when, 409 shows the winner), `useAgentConfirmations` (ETag polling with the body-etag fallback, 3 s / 10 s, 404 hides), `placeByTime`, `apiGetIfChanged`, the proxy's `If-None-Match`, agent page wiring, styles and tests; docs web-app-ux, ADR-0028 note, implementation-status.
+- Commands: `npx vitest run` (163 files, 2356 tests), `tsc --noEmit`; main merged twice (S-474 chat helpers, the S-477 proxy test).
+- Result: approved in review; the two review notes are in.
+- Next: deploy with #597, #602 and #592, check it live, then the drill's cluster part.
+## 2026-12-16 03:43 ACDT — S-477: D6 path checks on the k3s test cluster; the page's stream back-off escalates
+- Objective: run the ADR-0031 D6 checks through Cloudflare once #605 was deployed (0.2.649) and the cluster operator turned chatStreaming on; fix what they found.
+- Results (Playwright through Cloudflare Access → Tunnel → Traefik → Next.js /proxy → api-server):
+  - Events arrive one by one: pings at 15.08, 30.08, 45.08 s …, never batched.
+  - An idle stream survives past 100 s: still open at 130 s.
+  - The page holds its stream (200, text/event-stream) and polls the chat every 30 s (0, 31, 61, 91, 121 s).
+  - A sign-in page instead of the stream (simulated Access lapse): the page polls every 10 s with no page errors.
+  - Closing a stream ends it on the api-server only after about 15 s: the disconnect does not travel back through the tunnel, so the api-server notices when its next ping write fails (refused at 0–13 s, freed at 16 s; immediate locally without the tunnel). Four quick reloads of one agent page could fill the 4-per-agent-per-user limit, and the page then waited 5 minutes.
+- Files changed:
+  - web/src/lib/chatStream.ts: the first refusal backs off 30 s (the server's Retry-After), later ones 5 minutes; an open stream resets the count.
+  - web/src/lib/chatStream.jsdom.test.tsx: the escalation and the reset.
+  - docs/adr/0031-streaming-chat-replies.md: D6 results.
+- Commands: vitest --coverage (164 files, 2360 tests, 91.12% branches); tsc; names and docs gates.
+- Result: ready for review. The flag goes back off after the report (Sherlock reverts the cluster change).
+- Next: Ross's approval for the billed parity run, then #606.
+
+## 2026-12-16 04:15 ACDT — S-477: the chat stream subscribes to the hub before it writes anything
+- Objective: fix a flake Sherlock found on #608's CI run: TestChatPublishEndToEnd once got "snapshot" where it expected "delta".
+- Cause: streamAgentChat wrote `: connected` before it subscribed to the hub. A publish in that window was folded into the subscribe snapshot. The same window exists in production: harmless (the page gets the text as a snapshot), but it made the test nondeterministic.
+- Files changed: control-plane/internal/httpapi/chat_stream.go (subscribe first; unsubscribe stays deferred, so a failed write costs nothing); chat_stream_publish_test.go (the fixture checks the hub already follows the agent once the stream says it is open).
+- Commands: go test -race -count=5 on the chat stream tests (pass). With the old order the new check did not fail in 20 runs (the window is tiny), so it states the rule rather than reproducing the race.
+- Result: ready for review.
+
+## 2026-12-16 04:37 ACDT — S-457: Sonar fixes in the approval cards (Claude Code)
+
+- Objective: clear the 5 Sonar issues from #599 (7939b34d) that the Code Quality session reported.
+- Files changed: web/src/components/ConfirmationDecisionCard.tsx (load returns void; no `void` operator), ConfirmationActions.tsx (run is a plain function with a promise chain, so no async function where void is expected), web/src/lib/chat.ts (placeByTime uses `<=` with explicit NaN handling, same behaviour), ChatApprovalCard.tsx (`??`; the server omits an empty resource_name), chat.test.ts (unreadable item time goes to tail).
+- Commands: `npx tsc --noEmit`; `npx vitest run src/components src/lib src/app/inbox "src/app/squads/[id]/agents"` (2145 pass); chat.test.ts 60 pass.
+- Result: PR open; no behaviour change.
+- Next: deploy of #599/#602/#603 and the live check.
+
+## 2026-12-16 04:54 ACDT — S-457: exec tiers live on the k3s test cluster (Claude Code)
+
+- Objective: step 2 of the S-457 plan: check the 0.2.653 deploy (#599, #602, #603) live, and the drill's cluster part.
+- Files changed: docs/adr/0028-exec-risk-tiers.md (Drill: live results), docs/implementation-status.md (exec row: PR 5 done).
+- Commands: /versionz → 0.2.653 (bf6f0292). As the e2e user: created squad s457-live-check and agent "runner" on gpt-4.1-mini (granted the model to the e2e user), granted exec, then via /proxy: PUT exec-settings medium [ls,wc,echo] → chat "ls / | wc -l"; PUT high [ls] → chat "uname -a" → GET /agents/:id/confirmations and /confirmations?mine=true&inbox_message_id=… → approve-once → second approve-once (409) → chat again → deny with reason. Agent image PATH ownership checked by the reviewer on the image (no cluster change).
+- Result: all as designed: pipe refused at medium; approval asked at high, same request in chat and Inbox, the outcome with decider shows in the Inbox lookup, 409 on a second answer, ran with approval=once; asked again next time; denial reason reached the agent; 304 on ETag repeat through the proxy. PATH dirs root:root 755, not writable by uid 65532.
+- Next: browser look at the two cards (the test squad is kept for it); then ADR-0029/0030.

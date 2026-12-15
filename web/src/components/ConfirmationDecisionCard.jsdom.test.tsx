@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const env = vi.hoisted(() => ({
   confirmations: [] as unknown[],
+  listCalls: [] as unknown[][],
   approveOnce: vi.fn(),
   approveStanding: vi.fn(),
   deny: vi.fn(),
@@ -18,13 +19,17 @@ vi.mock("../lib/auth", () => ({
 }));
 
 vi.mock("../lib/grantsApi", () => ({
-  listConfirmations: async () => env.confirmations,
+  listConfirmations: async (...args: unknown[]) => {
+    env.listCalls.push(args);
+    return env.confirmations;
+  },
   approveConfirmationOnce: (...args: unknown[]) => env.approveOnce(...args),
   approveConfirmationStanding: (...args: unknown[]) => env.approveStanding(...args),
   denyConfirmation: (...args: unknown[]) => env.deny(...args),
 }));
 
 import { ConfirmationDecisionCard } from "./ConfirmationDecisionCard";
+import { ApiError } from "../lib/api";
 import { defaultExpiryDateString } from "../lib/grantsWorkflow";
 
 function pendingConf(overrides: Record<string, unknown> = {}) {
@@ -44,6 +49,7 @@ function pendingConf(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   env.confirmations = [];
+  env.listCalls = [];
   env.approveOnce = vi.fn().mockResolvedValue({});
   env.approveStanding = vi.fn().mockResolvedValue({ confirmation: {}, standing_grant: {} });
   env.deny = vi.fn().mockResolvedValue({});
@@ -112,7 +118,7 @@ describe("approve one-shot", () => {
     const btn = await screen.findByRole("button", { name: "Approve" });
     await userEvent.click(btn);
     await waitFor(() => expect(env.approveOnce).toHaveBeenCalledWith("tok", "c1"));
-    expect(await screen.findByText("Approved (one-shot)")).toBeInTheDocument();
+    expect(await screen.findByText("Approved once")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
   });
 });
@@ -155,7 +161,7 @@ describe("approve this and future", () => {
         `${defaultExpiryDateString()}T23:59:59Z`,
       ),
     );
-    expect(await screen.findByText("Approved — standing grant")).toBeInTheDocument();
+    expect(await screen.findByText("Approved this and future")).toBeInTheDocument();
   });
 
   it("honours a custom expiry date", async () => {
@@ -182,7 +188,7 @@ describe("error handling", () => {
     expect(toast).toHaveTextContent("409 invalid_transition");
     // Buttons come back so the owner can retry.
     expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
-    expect(screen.queryByText("Approved (one-shot)")).not.toBeInTheDocument();
+    expect(screen.queryByText("Approved once")).not.toBeInTheDocument();
   });
 
   // TG-8 coverage top-up: defensive branches — non-array list payload
@@ -200,5 +206,99 @@ describe("error handling", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Approve" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("decision failed");
     expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
+  });
+});
+
+// ADR-0028 D5: the same question is asked in the agent's chat; the Inbox
+// card shows an answer given there, and the winner after a race.
+describe("answered elsewhere (ADR-0028 D5)", () => {
+  it("asks for this message's confirmation in any state", async () => {
+    env.confirmations = [pendingConf()];
+    render(<ConfirmationDecisionCard messageId="m1" />);
+    await screen.findByRole("button", { name: "Deny" });
+    expect(env.listCalls[0]).toEqual(["tok", { mine: true, inboxMessageId: "m1" }]);
+  });
+
+  it("shows who answered and when, with no buttons", async () => {
+    env.confirmations = [
+      pendingConf({
+        state: "denied",
+        decided_by_name: "Ross",
+        decided_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+      }),
+    ];
+    render(<ConfirmationDecisionCard messageId="m1" />);
+    expect(await screen.findByText("Denied")).toBeInTheDocument();
+    expect(screen.getByText(/Denied by Ross, 5 minutes ago\. This card is final\./)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+  });
+
+  it("names the owner as you after answering here", async () => {
+    env.confirmations = [pendingConf()];
+    let finish!: () => void;
+    env.approveOnce.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    render(<ConfirmationDecisionCard messageId="m1" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    expect(screen.getByRole("status")).toHaveTextContent("Saving decision…");
+    expect(screen.getByText("Approved once")).toBeInTheDocument();
+    expect(screen.queryByText(/This card is final/)).not.toBeInTheDocument();
+    finish();
+    expect(await screen.findByText(/Approved once by you\./)).toBeInTheDocument();
+    expect(screen.queryByText("Saving decision…")).not.toBeInTheDocument();
+  });
+
+  it("reloads on a 409 and shows the answer that won", async () => {
+    env.confirmations = [pendingConf()];
+    env.approveOnce = vi.fn().mockImplementation(async () => {
+      env.confirmations = [pendingConf({ state: "denied", decided_by_name: "Ross" })];
+      throw new ApiError(409, "invalid transition");
+    });
+    render(<ConfirmationDecisionCard messageId="m1" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    expect(await screen.findByText(/Denied by Ross\./)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+  });
+});
+
+// ADR-0028 D3: a standing approval of a command picks its scope.
+describe("exec standing scope", () => {
+  const execConf = (argv: string[]) =>
+    pendingConf({ tool: "exec#git", exec_argv: argv, display: `Run: ${argv.join(" ")}` });
+
+  it("defaults to the exact command and offers the family", async () => {
+    env.confirmations = [execConf(["git", "push", "origin", "main"])];
+    render(<ConfirmationDecisionCard messageId="m1" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Approve This and Future" }));
+    expect(screen.getByRole("radio", { name: "Only this exact command" })).toBeChecked();
+    await userEvent.click(screen.getByRole("radio", { name: /Any git push … command/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Confirm standing approval" }));
+    await waitFor(() =>
+      expect(env.approveStanding).toHaveBeenCalledWith(
+        "tok",
+        "c1",
+        `${defaultExpiryDateString()}T23:59:59Z`,
+        "family",
+      ),
+    );
+  });
+
+  it("offers no family for a one-word command", async () => {
+    env.confirmations = [execConf(["make"])];
+    render(<ConfirmationDecisionCard messageId="m1" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Approve This and Future" }));
+    expect(screen.getByRole("radio", { name: "Only this exact command" })).toBeChecked();
+    expect(screen.queryByRole("radio", { name: /Any/ })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Confirm standing approval" }));
+    await waitFor(() =>
+      expect(env.approveStanding).toHaveBeenCalledWith("tok", "c1", `${defaultExpiryDateString()}T23:59:59Z`, "exact"),
+    );
+  });
+
+  it("shows no scope choice for other tools", async () => {
+    env.confirmations = [pendingConf()];
+    render(<ConfirmationDecisionCard messageId="m1" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Approve This and Future" }));
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
   });
 });

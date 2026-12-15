@@ -110,6 +110,10 @@ export type ToolFormValues = {
   // exec only
   maxOutputBytes: string;
   deniedPatterns: string[];
+  // ADR-0028: the platform's minimum command access ("" = none) and how
+  // long a High agent waits for the owner's answer ("" = runtime default).
+  minTier: string;
+  approvalWaitSeconds: string;
   // web_fetch only
   maxBytes: string;
   allowPrivateNetwork: boolean;
@@ -197,6 +201,8 @@ export function emptyToolForm(name: BuiltinToolName): ToolFormValues {
     timeoutSeconds: String(TOOL_DEFAULTS[name].timeoutSeconds),
     maxOutputBytes: String(EXEC_DEFAULTS.maxOutputBytes),
     deniedPatterns: [],
+    minTier: "",
+    approvalWaitSeconds: "",
     maxBytes: String(WEB_FETCH_DEFAULTS.maxBytes),
     allowPrivateNetwork: false,
     provider: WEB_SEARCH_DEFAULTS.provider,
@@ -222,6 +228,8 @@ export function formFromTool(tool: BuiltinTool): ToolFormValues {
     base.deniedPatterns = Array.isArray(policy.deniedPatterns)
       ? policy.deniedPatterns.filter((p): p is string => typeof p === "string")
       : [];
+    base.minTier = str(policy.minTier, "");
+    base.approvalWaitSeconds = num(policy.approvalWaitSeconds, "");
   }
   if (tool.name === "web_fetch") {
     base.maxBytes = num(policy.maxBytes, base.maxBytes);
@@ -269,11 +277,16 @@ export function formFromTool(tool: BuiltinTool): ToolFormValues {
 export function buildToolPolicy(name: BuiltinToolName, form: ToolFormValues): Record<string, unknown> {
   const timeout = Number(form.timeoutSeconds);
   if (name === "exec") {
-    return {
+    // A PATCH replaces the whole policy, so minTier and
+    // approvalWaitSeconds are sent whenever set or they would be lost.
+    const policy: Record<string, unknown> = {
       timeoutSeconds: timeout,
       maxOutputBytes: Number(form.maxOutputBytes),
       deniedPatterns: form.deniedPatterns.map((p) => p.trim()).filter((p) => p !== ""),
     };
+    if (form.minTier) policy.minTier = form.minTier;
+    if (form.approvalWaitSeconds.trim() !== "") policy.approvalWaitSeconds = Number(form.approvalWaitSeconds);
+    return policy;
   }
   if (name === "web_fetch") {
     return {
@@ -379,6 +392,8 @@ function validateToolSpecificPolicy(name: BuiltinToolName, form: ToolFormValues)
     case "exec": {
       const bytesErr = checkPositiveInt(form.maxOutputBytes, "maxOutputBytes");
       if (bytesErr) return bytesErr;
+      const waitErr = checkApprovalWait(form.approvalWaitSeconds);
+      if (waitErr) return waitErr;
       return checkDeniedPatterns(form.deniedPatterns);
     }
     case "web_fetch":
@@ -417,6 +432,18 @@ function validateToolSpecificPolicy(name: BuiltinToolName, form: ToolFormValues)
       return null;
     }
   }
+}
+
+// ADR-0028: mirrors the control plane's 0..3600 (and the runtime's cap).
+export const MAX_APPROVAL_WAIT_SECONDS = 3600;
+
+function checkApprovalWait(raw: string): string | null {
+  if (raw.trim() === "") return null;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 0 || value > MAX_APPROVAL_WAIT_SECONDS) {
+    return `approvalWaitSeconds must be a whole number from 0 to ${MAX_APPROVAL_WAIT_SECONDS}`;
+  }
+  return null;
 }
 
 function checkPositiveInt(raw: string, label: string): string | null {

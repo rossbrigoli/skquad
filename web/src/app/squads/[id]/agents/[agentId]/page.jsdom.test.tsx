@@ -61,6 +61,8 @@ const env = vi.hoisted(() => ({
   // ADR-0028 GET /agents/ag1/exec-settings: undefined = the default stub
   // ({}), null = 404 (a control plane without the endpoint).
   execSettings: undefined as unknown,
+  // ADR-0028 D5: GET /agents/ag1/confirmations rows (null = route 404).
+  agentConfirmations: [] as unknown[] | null,
   builtinGetQueue: [] as unknown[],
   builtinGets: 0,
   // PUT /agents/ag1/builtin-grants: recorded apart from `puts`; each answer
@@ -263,6 +265,12 @@ vi.mock("../../../../../lib/api", () => ({
       this.status = status;
     }
   },
+  // ADR-0028 D5: the chat's approval requests.
+  apiGetIfChanged: async (path: string) => {
+    if (path !== "/agents/ag1/confirmations") return { data: null, etag: null };
+    if (env.agentConfirmations === null) throw Object.assign(new Error("Not Found"), { status: 404 });
+    return { data: { agent_id: "ag1", confirmations: env.agentConfirmations }, etag: '"c1"' };
+  },
   apiGetWithETag: async (path: string) => {
     if (path !== "/agents/ag1/permissions") return { data: {}, etag: null };
     if (env.permsGetGate) await env.permsGetGate;
@@ -353,6 +361,7 @@ vi.mock("../../../../../lib/api", () => ({
 }));
 
 import AgentProfilePage from "./page";
+import * as chatStream from "../../../../../lib/chatStream";
 import { chooseOption, optionLabels, selectedValue } from "../../../../../test/select";
 
 // S-390: a GET /builtin-grants view over three groups. exec is disabled
@@ -444,6 +453,7 @@ function chatMsg(id: string, from: "user" | "agent", text: string, extra: Record
 
 beforeEach(() => {
   env.execSettings = undefined;
+  env.agentConfirmations = [];
   env.squadOwner = "me";
   env.squadsLoading = false;
   env.agents = [agent()];
@@ -740,6 +750,57 @@ describe("restart flow", () => {
 });
 
 describe("chat thread", () => {
+  // ADR-0028 D5: the agent's approval requests sit in the thread by time.
+  it("shows an approval request where the agent asked, with the owner's buttons", async () => {
+    const t = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
+    env.chat = [
+      chatMsg("m1", "user", "please deploy", { created_at: t(60_000) }),
+      chatMsg("m2", "agent", "deployed", { created_at: t(10_000) }),
+    ];
+    env.agentConfirmations = [
+      {
+        id: "cf1",
+        resource_id: "r1",
+        resource_name: "system-exec",
+        agent_id: "ag1",
+        tool: "exec#make",
+        state: "pending",
+        can_decide: true,
+        created_at: t(30_000),
+        display: "Run: make deploy",
+        exec_argv: ["make", "deploy"],
+      },
+    ];
+    render(<AgentProfilePage />);
+    const card = await screen.findByRole("article", { name: "Approval request: run a command" });
+    expect(within(card).getByText("Run: make deploy")).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Approve" })).toBeInTheDocument();
+    // Between the user's message and the agent's reply.
+    const order = (el: Element, other: Element) => el.compareDocumentPosition(other);
+    expect(order(screen.getByText("please deploy"), card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(order(card, screen.getByText("deployed")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows no approval cards when the control plane has no such route", async () => {
+    env.agentConfirmations = null;
+    render(<AgentProfilePage />);
+    await screen.findByText("coder is listening");
+    expect(screen.queryByRole("article", { name: /Approval request/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps approvals visible without enabling chat when setup is incomplete", async () => {
+    env.agents = [agent({ identity_id: undefined })];
+    env.agentConfirmations = [{
+      id: "cf1", agent_id: "ag1", resource_id: "r1", tool: "exec#make",
+      state: "pending", can_decide: true, created_at: new Date().toISOString(),
+      display: "Run: make test", exec_argv: ["make", "test"],
+    }];
+    render(<AgentProfilePage />);
+    expect(await screen.findByText("Run: make test")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Finish setup" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Send message" })).not.toBeInTheDocument();
+  });
+
   it("empty thread shows the listening state (S-304: reset is a /reset command)", () => {
     render(<AgentProfilePage />);
     expect(screen.getByText("coder is listening")).toBeInTheDocument();
@@ -986,6 +1047,23 @@ describe("chat thread", () => {
     await vi.waitFor(() =>
       expect(env.posts.some((p) => p.path === "/agents/ag1/wake")).toBe(true),
     );
+  });
+
+  it("replaces the waiting indicator with a streaming reply while the composer stays locked", async () => {
+    env.chat = [chatMsg("c1", "user", "waiting", { status: "queued" })];
+    const stream = vi.spyOn(chatStream, "useChatStream").mockReturnValue({ turns: {}, healthy: true, replyTick: 0 });
+    try {
+      const { rerender } = render(<AgentProfilePage />);
+      expect(await screen.findByText("Combobulating…")).toHaveAttribute("role", "status");
+      const turns = chatStream.applyChatStreamEvent({}, "delta", { turn: "c1", seq: 1, text: "Working on it" }, Date.now());
+      stream.mockReturnValue({ turns, healthy: true, replyTick: 0 });
+      rerender(<AgentProfilePage />);
+      expect(screen.getByTestId("chat-live-reply")).toHaveTextContent("Working on it");
+      expect(screen.queryByText("Combobulating…")).not.toBeInTheDocument();
+      expect(screen.getByPlaceholderText("Waiting for coder to finish…")).toBeDisabled();
+    } finally {
+      stream.mockRestore();
+    }
   });
 
   it("pending agent turn locks the composer and offers stop", async () => {

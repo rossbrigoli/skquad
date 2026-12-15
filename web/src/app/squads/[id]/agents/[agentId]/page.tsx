@@ -8,6 +8,7 @@ import { ConfirmDialog } from "../../../../../components/ConfirmDialog";
 import { EmptyState } from "../../../../../components/EmptyState";
 import { Loading } from "../../../../../components/Loading";
 import { MarkdownMessage } from "../../../../../components/MarkdownMessage";
+import { LiveReply } from "../../../../../components/LiveReply";
 import { EffectivePromptPanel } from "../../../../../components/EffectivePromptPanel";
 import { PromptRevisionsPanel } from "../../../../../components/PromptRevisionsPanel";
 import { PromptTierEditor } from "../../../../../components/PromptTierEditor";
@@ -63,6 +64,7 @@ import {
   isTurnErrorMessage,
   prettyToolArgs,
   sortChatMessages,
+  placeByTime,
   stripStatusMarker,
   subagentSummary,
   summarizeToolArgs,
@@ -76,7 +78,19 @@ import {
   type SubagentInfo,
 } from "../../../../../lib/chat";
 import { formatTaskRef } from "../../../../../lib/taskRef";
+import {
+  CHAT_POLL_FALLBACK_MS,
+  CHAT_POLL_STREAMING_MS,
+  liveTurnViews,
+  liveViewsSize,
+  thoughtForLabel,
+  useChatStream,
+  type LiveTurns,
+  type LiveTurnView,
+} from "../../../../../lib/chatStream";
 import { SubagentThreadPanel } from "../../../../../components/SubagentThreadPanel";
+import { ChatApprovalCard } from "../../../../../components/ChatApprovalCard";
+import { useAgentConfirmations } from "../../../../../lib/useAgentConfirmations";
 import { AgentInboxPanel } from "../../../../../components/AgentInboxPanel";
 import { AgentSetupNotice } from "../../../../../components/AgentSetupNotice";
 import { managerChoices, ReportsToField } from "../../../../../components/ReportsToField";
@@ -755,6 +769,8 @@ function AgentChatSection(props: {
   readonly squadId: string;
   readonly token: string;
   readonly messages: Message[];
+  // ADR-0031 (S-477): replies being written, from the chat stream.
+  readonly liveTurns: LiveTurns;
   readonly chatNote: string;
   readonly llmLabel: string;
   readonly contextTokens: number | null;
@@ -775,14 +791,25 @@ function AgentChatSection(props: {
   readonly onSlashWake: () => void;
 }) {
   const {
-    agent, agentId, squadId, token, messages, chatNote, llmLabel, contextTokens, contextWindow,
+    agent, agentId, squadId, token, messages, liveTurns, chatNote, llmLabel, contextTokens, contextWindow,
     thinkingLevel, thinkingLevels, thinkingBusy, onThinkingLevelChange, onSent,
     taskThread, taskIndex, live, stalled, onOpenTaskThread, onCloseSidePanel,
     onSlashReset, onSlashRestart, onSlashWake,
   } = props;
   const agentName = agent?.name ?? "agent";
   const agentDisplayName = agent?.name ?? "this agent";
-  if (agent && agentNeedsSetup(agent) && !messages.length && !live.length && !stalled.length) {
+  // ADR-0028 D5: the agent's approval requests, where it asked.
+  const approvals = useAgentConfirmations(agentId, token);
+  const timed = useMemo(
+    () =>
+      approvals.confirmations.map((c) => ({
+        id: `confirmation-${c.id}`,
+        created_at: c.created_at,
+        node: <ChatApprovalCard confirmation={c} agentName={agentName} token={token} onChanged={approvals.refresh} />,
+      })),
+    [approvals.confirmations, approvals.refresh, agentName, token],
+  );
+  if (agent && agentNeedsSetup(agent) && !messages.length && !live.length && !stalled.length && !timed.length) {
     return (
       <section className="chat-empty" aria-label={`Chat with ${agentName}`}>
         <div className="chat-avatar agent">{initials(agentName)}</div>
@@ -799,6 +826,7 @@ function AgentChatSection(props: {
       <ChatThread
         messages={messages}
         readOnly={!agent || agentNeedsSetup(agent)}
+        liveTurns={liveTurns}
         agentName={agentName}
         onSent={onSent}
         agentId={agentId}
@@ -830,6 +858,7 @@ function AgentChatSection(props: {
         onSlashReset={onSlashReset}
         onSlashRestart={onSlashRestart}
         onSlashWake={onSlashWake}
+        timed={timed}
         // S-185: task lists ride inside the chat scroll area (they
         // used to sit below the chat and push the page past the
         // fold). S-169's "reachable without crowding" intent holds.
@@ -927,7 +956,7 @@ export default function AgentProfilePage() {
   const squadId = String(params?.id ?? "");
   const agentId = String(params?.agentId ?? "");
   const router = useRouter();
-  const { token, user } = useAuth();
+  const { token, user, mode } = useAuth();
 
   const agents = useApi<Agent[]>(`/squads/${squadId}/agents`, 30000);
   // S-398: the squad's name for the header subline (same list AppShell
@@ -940,8 +969,20 @@ export default function AgentProfilePage() {
     `/squads/${squadId}/audit?paged=1&quiet=1&agent_id=${encodeURIComponent(agentId)}&limit=30`,
     30000,
   );
-  const chat = useApi<Message[]>(`/agents/${agentId}/chat`, 10000);
+  // ADR-0031 (S-477): the reply being written streams in; the poll stays as
+  // the safety net, slower while the stream is healthy. EventSource sends
+  // the session cookie only, so token mode keeps polling.
+  const chatStream = useChatStream(agentId, mode === "oidc");
+  const chat = useApi<Message[]>(
+    `/agents/${agentId}/chat`,
+    chatStream.healthy ? CHAT_POLL_STREAMING_MS : CHAT_POLL_FALLBACK_MS,
+  );
   const loadingChat = chat.loading && !chat.data;
+  const refreshChat = chat.refresh;
+  useEffect(() => {
+    // A reply was stored (or the turn ended): read the chat now.
+    if (chatStream.replyTick > 0) refreshChat();
+  }, [chatStream.replyTick, refreshChat]);
   // S-301: the task whose subagent thread is open in the chat's side
   // panel (Details button on the task card).
   const [taskThread, setTaskThread] = useState<Task | null>(null);
@@ -1075,6 +1116,7 @@ export default function AgentProfilePage() {
           squadId={squadId}
           token={token}
           messages={chat.data || []}
+          liveTurns={chatStream.turns}
           chatNote={chatNote}
           llmLabel={modelInfo.label}
           contextTokens={contextTokens}
@@ -1990,6 +2032,7 @@ function ChatMessageRow({
   const cancelled = fromUser && msg.status === "cancelled";
   const showHead = !fromUser || !isMe || cancelled;
   const agentStatusText = fromUser ? "" : replyStatusText(msg.status);
+  const thought = fromUser ? "" : thoughtForLabel(msg.payload?.thinking_ms);
   const renderChatBody = () => {
     // S-474: an agent's status marker line is for the runtime, not people.
     const text = fromUser ? msg.payload?.message : stripStatusMarker(msg.payload?.message ?? "");
@@ -2016,6 +2059,8 @@ function ChatMessageRow({
             cancelled={cancelled}
           />
         ) : null}
+        {/* S-477: how long the model reasoned (the reasoning itself is live only). */}
+        {thought ? <div className="chat-thought mono">{thought}</div> : null}
         {/* S-416: the tools a turn ran come before what it says. */}
         <ChatToolCallList calls={toolCalls} callKeys={callKeys} onShowSubagent={onShowSubagent} />
         {renderChatBody()}
@@ -2089,9 +2134,63 @@ function ThinkingControl({
   );
 }
 
+// ADR-0028 D5: something shown among the chat messages by time.
+type TimedChatItem = { id: string; created_at: string; node: ReactNode };
+
+function TimedChatItems({ items }: { readonly items?: readonly TimedChatItem[] }) {
+  if (!items || items.length === 0) return null;
+  return (
+    <>
+      {items.map((item) => (
+        <Fragment key={item.id}>{item.node}</Fragment>
+      ))}
+    </>
+  );
+}
+
+// The end of the thread: the replies being written (S-477) or, with none
+// to show yet, the "Combobulating…" indicator while the turn runs.
+function ChatThreadTail({
+  views,
+  generating,
+  agentName,
+}: {
+  readonly views: readonly LiveTurnView[];
+  readonly generating: boolean;
+  readonly agentName: string;
+}) {
+  if (views.length > 0) {
+    return (
+      <>
+        {views.map((view) => (
+          <LiveReply key={view.turn} view={view} agentName={agentName} />
+        ))}
+      </>
+    );
+  }
+  if (!generating) return null;
+  return (
+    <div className="chat-row theirs chat-typing-row">
+      <div className="chat-bubble chat-typing-bubble">
+        <span className="chat-typing-label"><Loading>Combobulating…</Loading></span>
+      </div>
+    </div>
+  );
+}
+
+// ADR-0031 (S-477): the live replies to draw, none once the user stopped the
+// turn, and how much they hold (the scroll follows it).
+function useLiveReplies(liveTurns: LiveTurns, sorted: readonly Message[], stopped: boolean) {
+  return useMemo(() => {
+    const views = stopped ? [] : liveTurnViews(liveTurns, new Set(sorted.map((m) => m.id)));
+    return { views, size: liveViewsSize(views) };
+  }, [liveTurns, sorted, stopped]);
+}
+
 function ChatThread({
   messages,
   readOnly,
+  liveTurns = {},
   agentName,
   onSent,
   agentId,
@@ -2105,6 +2204,7 @@ function ChatThread({
   thinkingBusy,
   onThinkingLevelChange,
   footer,
+  timed,
   sidePanel,
   onCloseSidePanel,
   taskIndex,
@@ -2116,6 +2216,7 @@ function ChatThread({
 }: {
   readonly messages: Message[];
   readonly readOnly: boolean;
+  readonly liveTurns?: LiveTurns;
   readonly agentName: string;
   readonly onSent: () => void;
   readonly agentId: string;
@@ -2134,6 +2235,9 @@ function ChatThread({
   // S-185: extra content (task lists) rendered inside the chat scroll
   // area so the page itself never scrolls past the chat viewport.
   readonly footer?: ReactNode;
+  // ADR-0028 D5: items shown among the messages by time (the agent's
+  // approval requests), each before the first message created after it.
+  readonly timed?: readonly TimedChatItem[];
   // S-301: right-hand panel for the task-subagent thread (rendered in
   // the same side slot as the spawn_subagent chip panel; mutually
   // exclusive — opening a chip panel replaces it).
@@ -2212,6 +2316,9 @@ function ChatThread({
 
   const sorted = useMemo(() => sortChatMessages(messages), [messages]);
   const markerViews = useMemo(() => taskMarkerViews(sorted), [sorted]);
+  const placed = useMemo(() => placeByTime(sorted, timed ?? []), [sorted, timed]);
+  // ADR-0031 (S-477): replies being written, until the chat has them.
+  const { views: liveViews, size: liveSize } = useLiveReplies(liveTurns, sorted, stopRequested);
   // S-154: while the newest message is the user's (no agent reply yet),
   // the agent's turn is still in flight — lock the composer and show the
   // "Combobulating…" indicator. S-262: the turn stays pending through
@@ -2232,10 +2339,13 @@ function ChatThread({
   // Keep the newest message in view (S-105). S-175: also re-run when the
   // "Combobulating…" row appears/disappears so it is never below the
   // fold, and only while stuck to the bottom (S-175 scroll fix).
+  // S-477: and while a reply streams in. ADR-0028 D5: and when an
+  // approval request arrives.
+  const timedCount = timed?.length ?? 0;
   useEffect(() => {
     const el = scrollRef.current;
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
-  }, [sorted.length, generating]);
+  }, [sorted.length, generating, liveSize, timedCount]);
 
   function trackStickToBottom() {
     const el = scrollRef.current;
@@ -2303,6 +2413,45 @@ function ChatThread({
     return false;
   }
 
+  // The row for one message (task markers, or a chat bubble).
+  const renderChatEntry = (msg: Message): ReactNode => {
+    const marker = markerViews.get(msg.id);
+    if (marker) {
+      if (!marker.divider && !marker.row) return null;
+      const tid = chatTaskId(msg) ?? "";
+      const task = taskIndex[tid];
+      return (
+        <Fragment key={msg.id}>
+          {marker.divider ? <TaskRunDivider refLabel={taskMarkerLabel(msg, task).ref || "run"} at={msg.created_at} /> : null}
+          {marker.row ? (
+            <TaskRunRow
+              msg={msg}
+              task={task}
+              taskId={tid}
+              done={marker.done}
+              open={openTaskId === tid}
+              onShowDetails={onShowTaskThread}
+            />
+          ) : null}
+        </Fragment>
+      );
+    }
+    return (
+      <ChatMessageRow
+        key={msg.id}
+        msg={msg}
+        user={user}
+        agentName={agentName}
+        onShowSubagent={(c) => {
+          setOpenSubagent(c);
+          // S-301: the chip panel and the task-thread panel share
+          // the side slot — opening one dismisses the other.
+          if (c) onCloseSidePanel?.();
+        }}
+      />
+    );
+  };
+
   const sideOpen = openSubagent !== null || sidePanel != null;
   return (
     <div
@@ -2312,7 +2461,7 @@ function ChatThread({
     >
     <div className="chat">
       <div className="chat-scroll" ref={scrollRef} onScroll={trackStickToBottom}>
-        {!readOnly && sorted.length === 0 ? (
+        {!readOnly && sorted.length === 0 && !timedCount && !liveViews.length ? (
           <div className="chat-empty">
             <div className="chat-avatar agent">{initials(agentName)}</div>
             <div className="chat-empty-title">{agentName} is listening</div>
@@ -2322,51 +2471,15 @@ function ChatThread({
             </p>
           </div>
         ) : (
-          sorted.map((msg) => {
-            const marker = markerViews.get(msg.id);
-            if (marker) {
-              if (!marker.divider && !marker.row) return null;
-              const tid = chatTaskId(msg) ?? "";
-              const task = taskIndex[tid];
-              return (
-                <Fragment key={msg.id}>
-                  {marker.divider ? <TaskRunDivider refLabel={taskMarkerLabel(msg, task).ref || "run"} at={msg.created_at} /> : null}
-                  {marker.row ? (
-                    <TaskRunRow
-                      msg={msg}
-                      task={task}
-                      taskId={tid}
-                      done={marker.done}
-                      open={openTaskId === tid}
-                      onShowDetails={onShowTaskThread}
-                    />
-                  ) : null}
-                </Fragment>
-              );
-            }
-            return (
-              <ChatMessageRow
-                key={msg.id}
-                msg={msg}
-                user={user}
-                agentName={agentName}
-                onShowSubagent={(c) => {
-                  setOpenSubagent(c);
-                  // S-301: the chip panel and the task-thread panel share
-                  // the side slot — opening one dismisses the other.
-                  if (c) onCloseSidePanel?.();
-                }}
-              />
-            );
-          })
+          sorted.map((msg) => (
+            <Fragment key={msg.id}>
+              <TimedChatItems items={placed.before.get(msg.id)} />
+              {renderChatEntry(msg)}
+            </Fragment>
+          ))
         )}
-        {generating ? (
-          <div className="chat-row theirs chat-typing-row">
-            <div className="chat-bubble chat-typing-bubble">
-              <span className="chat-typing-label"><Loading>Combobulating…</Loading></span>
-            </div>
-          </div>
-        ) : null}
+        <TimedChatItems items={placed.tail} />
+        <ChatThreadTail views={liveViews} generating={generating} agentName={agentName} />
         {footer}
       </div>
       {error ? <div className="notice error" style={{ margin: "var(--space-2) var(--space-3) 0" }}>{error}</div> : null}

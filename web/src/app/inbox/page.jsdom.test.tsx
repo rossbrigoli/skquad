@@ -540,7 +540,7 @@ describe("confirmation cards in the inbox (TG-8 slice D)", () => {
     expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Approve This and Future" })).toBeInTheDocument();
     // The lookup went to the mine+pending endpoint.
-    expect(env.getCalls).toContain("/confirmations?mine=true&state=pending");
+    expect(env.getCalls).toContain("/confirmations?mine=true&inbox_message_id=m1");
   });
 
   it("action_required WITHOUT a linked confirmation renders no decision card", async () => {

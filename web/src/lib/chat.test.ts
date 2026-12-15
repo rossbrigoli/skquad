@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "./api";
 import {
+  placeByTime,
   agentTurnPending,
   stripStatusMarker,
   subagentTask,
@@ -579,6 +580,36 @@ describe("S-416 subagentTimeline", () => {
     // A result with no open call becomes its own step.
     expect(items[2]).toMatchObject({ kind: "step", text: "", tools: [{ name: "exec", ok: true }] });
     expect(subagentTask([{ role: "user", content: "the brief" }])).toBe("the brief");
+  });
+});
+
+describe("placeByTime (ADR-0028 D5)", () => {
+  const m = (id: string, created_at?: string) => ({ id, created_at }) as Message;
+  const item = (id: string, created_at: string) => ({ id, created_at });
+
+  it("puts each item before the first message created after it, the rest in tail", () => {
+    const msgs = [m("a", "2026-12-16T10:00:00Z"), m("b", "2026-12-16T10:05:00Z")];
+    const out = placeByTime(msgs, [
+      item("late", "2026-12-16T10:09:00Z"),
+      item("mid2", "2026-12-16T10:03:00Z"),
+      item("mid1", "2026-12-16T10:01:00Z"),
+      item("same", "2026-12-16T10:00:00Z"),
+    ]);
+    expect(out.before.get("a")).toBeUndefined();
+    expect(out.before.get("b")?.map((i) => i.id)).toEqual(["same", "mid1", "mid2"]);
+    expect(out.tail.map((i) => i.id)).toEqual(["late"]);
+  });
+
+  it("puts everything in tail with no messages, and skips undated messages", () => {
+    expect(placeByTime([], [item("x", "2026-12-16T10:00:00Z")]).tail).toHaveLength(1);
+    const out = placeByTime([m("u"), m("b", "2026-12-16T11:00:00Z")], [item("x", "2026-12-16T10:00:00Z")]);
+    expect(out.before.get("b")?.map((i) => i.id)).toEqual(["x"]);
+  });
+
+  it("puts an item with an unreadable time in tail", () => {
+    const out = placeByTime([m("a", "2026-12-16T10:00:00Z")], [item("bad", "not a time")]);
+    expect(out.before.size).toBe(0);
+    expect(out.tail.map((i) => i.id)).toEqual(["bad"]);
   });
 });
 

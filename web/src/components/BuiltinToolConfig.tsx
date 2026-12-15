@@ -26,6 +26,7 @@ import {
   toolSaveErrorMessage,
   validateToolForm,
   isFileToolName,
+  MAX_APPROVAL_WAIT_SECONDS,
   type BuiltinTool,
   type BuiltinToolName,
   type BuiltinToolsList,
@@ -378,7 +379,16 @@ export function ToolCard({
       ) : null}
 
       {tool.name === "exec" ? (
-        <DeniedPatternsEditor rows={form.deniedPatterns} disabled={busy} onChange={setDeniedPatterns} />
+        <>
+          <ExecTierPolicyFields
+            minTier={form.minTier}
+            approvalWaitSeconds={form.approvalWaitSeconds}
+            disabled={busy}
+            onMinTier={(v) => setField("minTier", v)}
+            onApprovalWait={(v) => setField("approvalWaitSeconds", v)}
+          />
+          <DeniedPatternsEditor rows={form.deniedPatterns} disabled={busy} onChange={setDeniedPatterns} />
+        </>
       ) : null}
 
       <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: "var(--space-4)" }}>
@@ -470,6 +480,50 @@ export function DeniedPatternsEditor({
           + Add pattern
         </button>
       </div>
+    </div>
+  );
+}
+
+// ADR-0028: the platform's floor for every agent's command access, and
+// how long a High agent waits for the owner to answer an approval.
+function ExecTierPolicyFields({
+  minTier,
+  approvalWaitSeconds,
+  disabled,
+  onMinTier,
+  onApprovalWait,
+}: {
+  readonly minTier: string;
+  readonly approvalWaitSeconds: string;
+  readonly disabled: boolean;
+  readonly onMinTier: (value: string) => void;
+  readonly onApprovalWait: (value: string) => void;
+}) {
+  return (
+    <div className="field-row">
+      <label className="field">
+        <span>Minimum command access</span>
+        <select value={minTier} disabled={disabled} onChange={(e) => onMinTier(e.target.value)}>
+          <option value="">None (owners choose)</option>
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+        </select>
+        <span className="field-hint">Agents below this run at this level instead.</span>
+      </label>
+      <label className="field">
+        <span>Approval wait (seconds)</span>
+        <input
+          type="number"
+          min={0}
+          max={MAX_APPROVAL_WAIT_SECONDS}
+          placeholder="300"
+          value={approvalWaitSeconds}
+          disabled={disabled}
+          onChange={(e) => onApprovalWait(e.target.value)}
+        />
+        <span className="field-hint">How long a High agent waits for the owner to answer. 0 to 3600; empty means 300.</span>
+      </label>
     </div>
   );
 }
