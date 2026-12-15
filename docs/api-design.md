@@ -90,6 +90,8 @@ Agent-credential built-in endpoints (ADR-0012, amended by ADR-0023):
 
 | Method | Path | Description |
 |--------|------|-------------|
+| `POST` | `/api/v1/agents/me/exec/confirmations` | ADR-0028 D3. Body `{argv, program}`: the command an agent at effective tier `high` wants to run off its allowed list, and the absolute path it resolved. `200 {mode: "auto", matched_standing_grant_id}` (a live standing grant covers it), `{mode: "approved", confirmation_id}` (an unconsumed approval for the same argv), or `{mode: "pending", confirmation_id}` (the squad owner is asked; an identical pending ask is reused). `400 invalid_exec_argv` (non-printable characters, over 64 words, 1 KiB a word or 4 KiB in all, relative program), `403` without the `exec` built-in, `409 exec_tier_not_high`, `409 no_decider`, `429 too_many_pending` (10 pending per agent). |
+| `POST` | `/api/v1/agents/me/exec/confirmations/:id/consume` | Body `{argv}`. `200 {allowed, mode?, reason?}` as the gateway consume: `once` (single use, 15 minutes from approval) or `standing`; refusals `args_hash_mismatch`, `confirmation_pending`, `denied_by_owner[: reason]`, `approval_expired`, `denied_replayed`, `standing_grant_not_live`, `exec_tier_changed`. Another agent's confirmation is 404. |
 | `GET` | `/api/v1/agents/me/tools` | The calling agent's built-in config `{agent_id, tools:[{name,enabled,policy}]}` with ETag/If-None-Match. Per agent: `enabled` = platform flag AND the agent's built-in grant (`browser`: platform flag only). `Cache-Control: private, no-cache`. |
 | `POST` | `/api/v1/tools/web_search` | Search proxy. 403 `tool_disabled` when the platform flag is off, then 403 `tool_not_granted` when the agent does not hold the `web_search` grant. |
 | `POST` | `/api/v1/tools/web_fetch` | Fetch proxy (direct or through the gateway). 403 `tool_disabled` when the platform flag is off, then 403 `tool_not_granted` when the agent does not hold the `web_fetch` grant. |
@@ -349,9 +351,13 @@ yet interpreted by the control plane.
 |--------|------|-------------|
 | `GET` | `/api/v1/confirmations?mine=true&state=pending` | Confirmations the caller decides (admins see all without `mine`). Each row carries `tool`, `args_hash`, `state`, `inbox_message_id` and, since ADR-0025, `display` (the caller's owner-facing summary, control and format characters shown as `<U+XXXX>`, at most 2 KiB; absent when none was sent) and `agent_name` (absent when the agent is gone). |
 | `POST` | `/api/v1/confirmations/:id/approve-once` | Release the one bound call (15-min TTL from approval). |
-| `POST` | `/api/v1/confirmations/:id/approve-standing` | Body `{expiry?}`; upsert a standing grant for (resource, agent, tool), default +90 days. |
+| `POST` | `/api/v1/confirmations/:id/approve-standing` | Body `{expiry?, scope?}`; upsert a standing grant for (resource, agent, tool), default +90 days. `scope` is for `exec` confirmations only: `exact` (default, grant tool `exec=<argv>`) or `family` (`exec*<argv0> <arg1> *`; 400 `invalid_scope` for a one-word argv or on a non-exec confirmation). |
 | `POST` | `/api/v1/confirmations/:id/deny` | Body `{reason?}`. |
-| `GET` / `DELETE` | `/api/v1/standing-grants[/:id]` | List (owner: own resources) / revoke. |
+| `GET` / `DELETE` | `/api/v1/standing-grants[/:id]` | List (owner: own resources, and `exec` grants of agents in their squads) / revoke. |
+
+`exec` confirmations (ADR-0028 D3) hang off the `system-exec` resource and
+carry `exec_argv`. Only the owner of the agent's squad approves, denies or
+revokes them; `platform_admin` gets 403.
 
 Gateway side (internal listener only): `POST /internal/v1/confirmation/check`
 takes `{resource_id, agent_id, tool, args_hash, display?}`. A check for a

@@ -3990,3 +3990,11 @@ D
 - Result: `low` (and no tier) unchanged; `medium` runs only listed argv without a shell; `high` runs listed and refuses the rest until PR 3; an unknown tier refuses everything. An old control plane drops the new `tier` field silently, so either order of rollout is safe.
 - Next: Sherlock review; PR 3 (approval round trip for `high`), PR 4 (web), PR 5 (drill).
 
+
+## 2026-12-15 22:56 ACDT — S-457: ADR-0028 PR 3a, exec approval API (Claude Code)
+
+- Objective: the control plane's half of the `high` tier approval round trip (ADR-0028 D3), built to Sherlock's approved design (flags A-D and notes).
+- Files changed: migration `0090_system_exec.sql` (`exec` type, `system-exec` row, `pending_confirmations.exec_argv`); `domain/exec_confirm.go` (argv/program validation, args hash, shell quoting, standing-grant scope encoding) and tests; storage confirmation filters (agent, args hash), `exec_argv` round trip, `SeedSystemExec`, owner listing of exec standing grants; `httpapi/exec_confirmations.go` (agent ask and consume routes, squad-owner authority, scope) and tests; `confirmations.go` (owner inbox to `RequestedBy`, exec inbox text, scope on approve-standing, gateway check/consume refuse `system-exec`); `grant_requests.go` (`system_exec_not_grantable`); dev memory store seeds `system-exec`; ADR-0028 implementation notes, api-design rows, implementation-status row.
+- Commands: `go test -race ./...` (control plane, with the local Postgres test DB), gosec high (0 issues), gocognit, `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
+- Result: all tests pass. Users have no disabled state, so flag D is "the squad owner cannot be loaded → 409 no_decider" (a guard: `squads.owner_id` is a NOT NULL FK). Platform admins cannot decide or revoke exec approvals.
+- Next: PR 3b (runtime ask and wait: denylist first, no shell, trusted PATH re-resolved at run time, one ask per args hash, wait outside the exec timeout); PR 4a/4b web.

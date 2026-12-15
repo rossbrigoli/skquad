@@ -844,7 +844,11 @@ const (
 	// §6.6): governed SSH diagnostics via the terminal-service. Credentials
 	// (CA-signed ephemeral certs or BYO static keys) live ONLY in the
 	// quarantine namespace; agents hold none.
-	ResSSH              ResourceType = "ssh"
+	ResSSH ResourceType = "ssh"
+	// ResExec (ADR-0028 D3) is the type of the one system-exec resource
+	// that exec confirmations hang off. No driver serves it and it is not
+	// grantable.
+	ResExec             ResourceType = "exec"
 	ResKnowledgeBase    ResourceType = "knowledge_base"
 	ResProjectWorkspace ResourceType = "project_workspace"
 )
@@ -1126,6 +1130,9 @@ type PendingConfirmation struct {
 	// AgentName is the requesting agent's name, filled in by the API for
 	// the owner's card (not stored). Empty when the agent is gone.
 	AgentName string `json:"agent_name,omitempty"`
+	// ExecArgv (ADR-0028 D3) is the argv an exec confirmation is bound
+	// to; nil for every other confirmation.
+	ExecArgv []string `json:"exec_argv,omitempty"`
 }
 
 // StandingGrant is a persistent "approve this and future" decision: the

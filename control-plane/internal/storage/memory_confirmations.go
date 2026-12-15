@@ -17,6 +17,9 @@ import (
 
 func clonePendingConfirmation(c *domain.PendingConfirmation) *domain.PendingConfirmation {
 	out := *c
+	if c.ExecArgv != nil {
+		out.ExecArgv = append([]string{}, c.ExecArgv...)
+	}
 	return &out
 }
 
@@ -95,13 +98,7 @@ func (m *MemoryStore) ListPendingConfirmations(_ context.Context, f Confirmation
 	defer m.mu.RUnlock()
 	out := make([]*domain.PendingConfirmation, 0, len(m.pendingConfirms))
 	for _, c := range m.pendingConfirms {
-		if f.State != "" && string(c.State) != f.State {
-			continue
-		}
-		if f.RequestedBy != "" && c.RequestedBy != f.RequestedBy {
-			continue
-		}
-		if f.ResourceID != "" && c.ResourceID != f.ResourceID {
+		if !confirmationMatchesFilter(c, f) {
 			continue
 		}
 		out = append(out, clonePendingConfirmation(c))
@@ -113,6 +110,19 @@ func (m *MemoryStore) ListPendingConfirmations(_ context.Context, f Confirmation
 		return out[i].CreatedAt.After(out[j].CreatedAt)
 	})
 	return out, nil
+}
+
+// confirmationMatchesFilter applies every set field of f.
+func confirmationMatchesFilter(c *domain.PendingConfirmation, f ConfirmationFilter) bool {
+	for _, pair := range [][2]string{
+		{f.State, string(c.State)}, {f.RequestedBy, c.RequestedBy}, {f.ResourceID, c.ResourceID},
+		{f.AgentID, c.AgentID}, {f.ArgsHash, c.ArgsHash},
+	} {
+		if pair[0] != "" && pair[0] != pair[1] {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *MemoryStore) UpdateConfirmationState(ctx context.Context, id string, expectedFrom domain.ConfirmationState, up ConfirmationUpdate) (*domain.PendingConfirmation, error) {
@@ -222,11 +232,8 @@ func (m *MemoryStore) ListStandingGrants(_ context.Context, f StandingGrantFilte
 		if g.RevokedAt != nil && !f.IncludeRevoked {
 			continue
 		}
-		if f.OwnerUserID != "" {
-			res, ok := m.resources[g.ResourceID]
-			if !ok || res.OwnerUserID != f.OwnerUserID {
-				continue
-			}
+		if f.OwnerUserID != "" && m.standingGrantOwnerLocked(g) != f.OwnerUserID {
+			continue
 		}
 		out = append(out, cloneStandingGrant(g))
 	}
@@ -237,6 +244,25 @@ func (m *MemoryStore) ListStandingGrants(_ context.Context, f StandingGrantFilte
 		return out[i].CreatedAt.After(out[j].CreatedAt)
 	})
 	return out, nil
+}
+
+// standingGrantOwnerLocked is who owns g: for a system-exec grant the
+// owner of the agent's squad (ADR-0028 D3), otherwise the resource owner.
+func (m *MemoryStore) standingGrantOwnerLocked(g *domain.StandingGrant) string {
+	if g.ResourceID == SystemExecResourceID {
+		agent, ok := m.agents[g.AgentID]
+		if !ok {
+			return ""
+		}
+		if squad, ok := m.squads[agent.SquadID]; ok {
+			return squad.OwnerID
+		}
+		return ""
+	}
+	if res, ok := m.resources[g.ResourceID]; ok {
+		return res.OwnerUserID
+	}
+	return ""
 }
 
 func (m *MemoryStore) RevokeStandingGrant(ctx context.Context, id string, at time.Time) (*domain.StandingGrant, error) {
