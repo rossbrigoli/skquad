@@ -87,6 +87,19 @@ describe("stored memory list", () => {
     expect(screen.getByRole("dialog", { name: "Add memories" })).toBeInTheDocument();
   });
 
+  it("S-455: offers no Add button to a viewer who cannot import", () => {
+    state.list = listResponse([]);
+    const { unmount } = render(<AgentMemoryPanel agentId="ag-1" canAdd={false} />);
+    expect(screen.getByText("Nothing remembered yet")).toBeInTheDocument();
+    expect(screen.queryByText(/You can also give it facts/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add memories" })).not.toBeInTheDocument();
+    unmount();
+    state.list = listResponse([entry()]);
+    render(<AgentMemoryPanel agentId="ag-1" canAdd={false} />);
+    expect(screen.getAllByTestId("memory-entry")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Add memories" })).not.toBeInTheDocument();
+  });
+
   it("shows the error state when the list call failed", () => {
     state.error = "403 forbidden";
     render(<AgentMemoryPanel agentId="ag-1" />);
@@ -116,7 +129,7 @@ describe("stored memory list", () => {
     render(<AgentMemoryPanel agentId="ag-1" />);
     const cards = screen.getAllByTestId("memory-entry");
     expect(cards).toHaveLength(3);
-    expect(within(cards[0]).getByText("Added by you")).toBeInTheDocument();
+    expect(within(cards[0]).getByText("Imported")).toBeInTheDocument();
     expect(within(cards[0]).getByText("Approved")).toBeInTheDocument();
     expect(within(cards[0]).getByText("#prefs")).toBeInTheDocument();
     // The import's own "migrated" tag is noise to the owner.
@@ -143,7 +156,7 @@ describe("stored memory list", () => {
     expect(stat("memories")).toBe("4");
     expect(stat("From tasks")).toBe("2");
     expect(stat("From chats")).toBe("1");
-    expect(stat("Added by you")).toBe("1");
+    expect(stat("Imported")).toBe("1");
     expect(stat("Pending review")).toBe("1");
   });
 

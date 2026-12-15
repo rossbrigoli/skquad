@@ -188,7 +188,8 @@ export function memorySource(entry: AgentMemoryEntry): MemorySource {
 export const MEMORY_SOURCE_LABELS: Record<MemorySource, string> = {
   task: "From a task",
   chat: "From a chat",
-  import: "Added by you",
+  // S-455: neutral wording; the viewer may be an admin, not the importer.
+  import: "Imported",
   other: "Other",
 };
 
