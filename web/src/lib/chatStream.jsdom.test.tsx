@@ -3,7 +3,13 @@
 // backs off, and a hidden page closes its stream.
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CHAT_STREAM_BACKOFF_MS, CHAT_STREAM_TURN_TTL_MS, CHAT_STREAM_WATCHDOG_MS, useChatStream } from "./chatStream";
+import {
+  CHAT_STREAM_BACKOFF_MS,
+  CHAT_STREAM_FIRST_BACKOFF_MS,
+  CHAT_STREAM_TURN_TTL_MS,
+  CHAT_STREAM_WATCHDOG_MS,
+  useChatStream,
+} from "./chatStream";
 
 class FakeEventSource {
   static readonly CONNECTING = 0;
@@ -133,8 +139,22 @@ describe("useChatStream", () => {
     act(() => setVisibility("hidden"));
     act(() => setVisibility("visible"));
     expect(FakeEventSource.instances).toHaveLength(1);
-    act(() => vi.advanceTimersByTime(CHAT_STREAM_BACKOFF_MS));
+    // The first refusal waits 30 s (a stale stream may hold the slot).
+    act(() => vi.advanceTimersByTime(CHAT_STREAM_FIRST_BACKOFF_MS));
     expect(FakeEventSource.instances).toHaveLength(2);
+
+    // A second refusal in a row waits 5 minutes.
+    act(() => latest().fail(FakeEventSource.CLOSED));
+    act(() => vi.advanceTimersByTime(CHAT_STREAM_FIRST_BACKOFF_MS));
+    expect(FakeEventSource.instances).toHaveLength(2);
+    act(() => vi.advanceTimersByTime(CHAT_STREAM_BACKOFF_MS - CHAT_STREAM_FIRST_BACKOFF_MS));
+    expect(FakeEventSource.instances).toHaveLength(3);
+
+    // An open stream starts the count again.
+    act(() => latest().open());
+    act(() => latest().fail(FakeEventSource.CLOSED));
+    act(() => vi.advanceTimersByTime(CHAT_STREAM_FIRST_BACKOFF_MS));
+    expect(FakeEventSource.instances).toHaveLength(4);
   });
 
   it("ignores an error from a stream it already replaced", () => {
