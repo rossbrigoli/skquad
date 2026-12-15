@@ -595,7 +595,7 @@ Use the memory_plan tool. First read your memories, batch by batch (action "read
 
 Keep any memory you are unsure about: leave it out of the plan. A plan holds at most %d changes; if you have more, pick the ones that save the most.
 
-Send the plan in one or more batches, numbered from 0. Send the last one with final set to true. Then complete this task with a one-line summary, for example "Proposed 12 removals and 4 merges".
+Send the plan in one or more batches: seq starts at 0 and goes up by one, and exactly one batch, the last, has final set to true. Batches already sent are kept. If you are running short of context or steps, send what you have now with final set to true: a partial plan is better than none, because a plan without a final batch fails. Then complete this task with a one-line summary, for example "Proposed 12 removals and 4 merges".
 
 Nothing changes until the owner reviews and applies the plan.
 

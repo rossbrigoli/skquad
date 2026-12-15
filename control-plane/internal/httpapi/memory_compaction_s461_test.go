@@ -129,6 +129,10 @@ func TestS461TidyUpEndToEnd(t *testing.T) {
 	require.Equal(t, compactionTaskTitle, task.Title)
 	require.Contains(t, task.Description, "memory_plan")
 	require.Contains(t, task.Description, plan.ID)
+	// The batch contract is explicit, and a partial plan beats none.
+	require.Contains(t, task.Description, "seq starts at 0")
+	require.Contains(t, task.Description, "exactly one batch, the last, has final set to true")
+	require.Contains(t, task.Description, "a partial plan is better than none")
 	agent, err := f.store.GetAgent(ctx, f.agentID)
 	require.NoError(t, err)
 	require.Equal(t, domain.AgentBusy, agent.Status)
