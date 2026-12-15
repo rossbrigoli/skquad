@@ -6,10 +6,10 @@
 //             chats, imported).
 //   Toolbar — search (content and tags), a source filter, Refresh, and
 //             "Add memories", which opens the import dialog.
-//   List    — one card per memory: where it came from, when, its tags,
-//             a link to the task it came from, long text folded behind
-//             "Show more", and Delete. "Show older memories" at the end
-//             reads further back (the API caps a read at 200).
+//   List    — one row per memory (S-474): where it came from, a one-line
+//             preview, when, "Show more" (the full text, tags, the task it
+//             came from, trust) and Delete. "Show older memories" at the
+//             end reads further back (the API caps a read at 200).
 //
 // The import (S-309 endpoint, owner only) is unchanged: paste entries
 // separated by blank lines, or load a .txt/.md/.json file. The batch id
@@ -55,9 +55,7 @@ import { EmptyState } from "./EmptyState";
 import { Modal } from "./Modal";
 import { IconSearch, IconTrash } from "./icons";
 import { MemoryTidyUp } from "./MemoryTidyUp";
-
-// A memory longer than this folds behind "Show more".
-const FOLD_CHARS = 360;
+import { stripStatusMarker } from "../lib/chat";
 
 const SOURCE_FILTERS: { id: MemorySourceFilter; label: string }[] = [
   { id: "all", label: "All" },
@@ -79,51 +77,76 @@ function absoluteTime(value?: string): string {
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
 }
 
-function MemoryCard({ entry, onDelete }: { readonly entry: AgentMemoryEntry; readonly onDelete: () => void }) {
+// MemoryRow (S-474): one memory as a list row. Closed, it is one line:
+// where it came from, a one-line preview, up to two tags, when, Show more
+// and Delete. Show more opens the row to the full text with its tags, the
+// task it came from and its trust level.
+function MemoryRow({ entry, onDelete }: { readonly entry: AgentMemoryEntry; readonly onDelete: () => void }) {
   const [open, setOpen] = useState(false);
   // "migrated" is the tag every import gets; it says nothing to the owner.
   const tags = entryTags(entry).filter((tag) => tag !== "migrated");
   const source = memorySource(entry);
-  const long = entry.content.length > FOLD_CHARS;
-  const shown = long && !open ? `${entry.content.slice(0, FOLD_CHARS).trimEnd()}…` : entry.content;
+  // S-474: a task memory can end with the runtime's status marker line.
+  const content = stripStatusMarker(entry.content);
+  const bodyId = `memory-body-${entry.id}`;
   return (
-    <article className={`memory-card memory-${source}`} data-testid="memory-entry">
-      <header className="memory-card-head">
+    <article className={`memory-row memory-${source}${open ? " is-open" : ""}`} data-testid="memory-entry">
+      <div className="memory-row-line">
         <span className="memory-source">{MEMORY_SOURCE_LABELS[source]}</span>
+        <span className="memory-preview" title={open ? undefined : memoryExcerpt(content, 300)}>
+          {open ? "" : memoryExcerpt(content, 400)}
+        </span>
+        {!open && tags.length > 0 ? (
+          <span className="memory-row-tags">
+            {tags.slice(0, 2).map((tag) => (
+              <span key={tag} className="memory-tag">
+                #{tag}
+              </span>
+            ))}
+          </span>
+        ) : null}
         <time className="memory-time" dateTime={entry.created_at} title={absoluteTime(entry.created_at)}>
           {formatRelativeTime(entry.created_at)}
         </time>
         <button
           type="button"
+          className="memory-more"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          aria-controls={bodyId}
+        >
+          {open ? "Show less" : "Show more"}
+        </button>
+        <button
+          type="button"
           className="btn btn-ghost btn-sm memory-delete"
           onClick={onDelete}
-          aria-label={`Delete memory: ${memoryExcerpt(entry.content, 60)}`}
+          aria-label={`Delete memory: ${memoryExcerpt(content, 60)}`}
           title="Delete this memory"
         >
           <IconTrash size={14} />
         </button>
-      </header>
-      <p className="memory-content">{shown}</p>
-      {long ? (
-        <button type="button" className="memory-more" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-          {open ? "Show less" : "Show more"}
-        </button>
+      </div>
+      {open ? (
+        <div className="memory-row-body" id={bodyId}>
+          <p className="memory-content">{content}</p>
+          <footer className="memory-card-foot">
+            {tags.map((tag) => (
+              <span key={tag} className="memory-tag">
+                #{tag}
+              </span>
+            ))}
+            {entry.source_task_id && entry.squad_id ? (
+              <Link className="memory-task-link" href={`/squads/${entry.squad_id}/tasks/${entry.source_task_id}`}>
+                Open the task
+              </Link>
+            ) : null}
+            <span className="memory-trust" title="How far the agent trusts this memory">
+              trust: {entry.trust_level.replaceAll("_", " ")}
+            </span>
+          </footer>
+        </div>
       ) : null}
-      <footer className="memory-card-foot">
-        {tags.map((tag) => (
-          <span key={tag} className="memory-tag">
-            #{tag}
-          </span>
-        ))}
-        {entry.source_task_id && entry.squad_id ? (
-          <Link className="memory-task-link" href={`/squads/${entry.squad_id}/tasks/${entry.source_task_id}`}>
-            Open the task
-          </Link>
-        ) : null}
-        <span className="memory-trust" title="How far the agent trusts this memory">
-          trust: {entry.trust_level.replaceAll("_", " ")}
-        </span>
-      </footer>
     </article>
   );
 }
@@ -205,7 +228,7 @@ function DeleteMemoryDialog({
         onDeleted();
       }}
     >
-      <blockquote className="memory-delete-quote">{memoryExcerpt(entry.content, 600)}</blockquote>
+      <blockquote className="memory-delete-quote">{memoryExcerpt(stripStatusMarker(entry.content), 600)}</blockquote>
     </ConfirmDialog>
   );
 }
@@ -414,7 +437,7 @@ function MemoryResults({
   return (
     <div className="memory-list">
       {shown.map((entry) => (
-        <MemoryCard key={entry.id} entry={entry} onDelete={() => onDelete(entry)} />
+        <MemoryRow key={entry.id} entry={entry} onDelete={() => onDelete(entry)} />
       ))}
     </div>
   );

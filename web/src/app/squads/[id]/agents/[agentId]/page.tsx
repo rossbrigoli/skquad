@@ -15,6 +15,7 @@ import { PromptTierEditor } from "../../../../../components/PromptTierEditor";
 import { Modal, ModalForm } from "../../../../../components/Modal";
 import { StatusChip } from "../../../../../components/StatusChip";
 import { RuntimePresence } from "../../../../../components/RuntimePresence";
+import { activityRows, parseAuditPage } from "../../../../../lib/auditView";
 import {
   DEFAULT_AGENT_STORAGE_SIZE,
   isValidStorageSize,
@@ -63,6 +64,7 @@ import {
   isTurnErrorMessage,
   prettyToolArgs,
   sortChatMessages,
+  stripStatusMarker,
   subagentSummary,
   summarizeToolArgs,
   truncateText,
@@ -915,7 +917,11 @@ export default function AgentProfilePage() {
   const squads = useApi<Squad[]>(user?.role === "platform_admin" ? "/squads?all=true" : "/squads", 60000);
   const board = useApi<BoardPayload>(`/squads/${squadId}/board`, 15000);
   const perms = useApi<AgentPermission[]>(`/agents/${agentId}/permissions`, 60000);
-  const audit = useApi<AuditEntry[]>(`/squads/${squadId}/audit?limit=50`, 30000);
+  // S-474: this agent's activity, named and without bookkeeping rows.
+  const audit = useApi<unknown>(
+    `/squads/${squadId}/audit?paged=1&quiet=1&agent_id=${encodeURIComponent(agentId)}&limit=30`,
+    30000,
+  );
   const chat = useApi<Message[]>(`/agents/${agentId}/chat`, 10000);
   // S-301: the task whose subagent thread is open in the chat's side
   // panel (Details button on the task card).
@@ -963,7 +969,7 @@ export default function AgentProfilePage() {
   const tasks = (board.data?.tasks || []).filter((t) => t.assignee_agent_id === agentId);
   const live = tasks.filter((t) => leaseState(t) === "running");
   const stalled = tasks.filter((t) => leaseState(t) === "stalled");
-  const agentActivity = (audit.data || []).filter((e) => e.resource_id === agentId);
+  const agentActivity = activityRows(parseAuditPage(audit.data).entries, 20);
   // S-301 follow-up: id → task lookup so the chat's task-group markers
   // can show the human ref (T-xxx) and title. Board tasks include done
   // ones, so markers for finished runs resolve too.
@@ -1309,8 +1315,7 @@ function QueueSummary({ agentId }: { readonly agentId: string }) {
   const snapshot = useApi<AgentInboxSnapshot>(`/agents/${agentId}/inbox?limit=50`, 15000);
   const data = snapshot.data;
   if (!data) return null;
-  const parts = [`${data.pending_count} waiting`];
-  if (data.retrying_count > 0) parts.push(`${data.retrying_count} retrying`);
+  const parts = [`${data.pending_count + data.retrying_count} queued`];
   parts.push(`${data.dead_count} dead ${data.dead_count === 1 ? "letter" : "letters"}`);
   return <>{parts.join(" · ")}</>;
 }
@@ -1938,8 +1943,10 @@ function ChatMessageRow({
   const showHead = !fromUser || !isMe || cancelled;
   const agentStatusText = fromUser ? "" : replyStatusText(msg.status);
   const renderChatBody = () => {
-    if (msg.payload?.message) {
-      return <MarkdownMessage text={msg.payload.message} />;
+    // S-474: an agent's status marker line is for the runtime, not people.
+    const text = fromUser ? msg.payload?.message : stripStatusMarker(msg.payload?.message ?? "");
+    if (text) {
+      return <MarkdownMessage text={text} />;
     }
     if (attachments.length > 0) {
       return null;

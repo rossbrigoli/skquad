@@ -81,13 +81,10 @@ export function isConsultTimeout(message: InboxMessageRow): boolean {
   return message.terminal_reason === "consult_timeout" || message.payload?.consult_timeout === true;
 }
 
-// inboxIsEmpty drives the empty state.
+// inboxIsEmpty drives the empty state. S-474: the panel shows only what
+// still needs attention (queued and dead letters), so delivered messages
+// do not count.
 export function inboxIsEmpty(snapshot: AgentInboxSnapshot | null): boolean {
   if (!snapshot) return true;
-  return (
-    snapshot.pending_count === 0 &&
-    snapshot.retrying_count === 0 &&
-    snapshot.delivered_count === 0 &&
-    snapshot.dead_count === 0
-  );
+  return snapshot.pending_count === 0 && snapshot.retrying_count === 0 && snapshot.dead_count === 0;
 }

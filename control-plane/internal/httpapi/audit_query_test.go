@@ -160,3 +160,32 @@ func TestAuditPagedQuery(t *testing.T) {
 	require.NotEmpty(t, plain)
 	require.NotContains(t, plain[0], "decision")
 }
+
+// S-474: quiet=1 leaves routine bookkeeping out of the activity feeds.
+func TestAuditPagedQueryQuiet(t *testing.T) {
+	t.Parallel()
+	handler, store := newAIModelHarness(t)
+	ctx := context.Background()
+
+	var squad domain.Squad
+	doJSONAuth(t, handler, authAlice, http.MethodPost, "/api/v1/squads", map[string]any{"name": "Quiet team"}, http.StatusCreated, &squad)
+	base := time.Date(2026, 1, 11, 9, 0, 0, 0, time.UTC)
+	for i, action := range []string{"llm.metering.ingest", "agent.update", "message.ack", "resource.usage.ingest", "memory.delete"} {
+		require.NoError(t, store.RecordAudit(ctx, &domain.AuditEntry{
+			ActorType: "system", ActorID: uuid.Nil.String(), Action: action, ResourceType: "agent",
+			ResourceID: uuid.NewString(), SquadID: squad.ID, Timestamp: base.Add(time.Duration(i) * time.Minute),
+		}))
+	}
+	page := func(query string) []string {
+		var p auditPageResponse
+		doJSONAuth(t, handler, authAlice, http.MethodGet, pathSquadsPrefix+squad.ID+"/audit?paged=1&"+query, nil, http.StatusOK, &p)
+		out := []string{}
+		for _, e := range p.Entries {
+			out = append(out, e.Action)
+		}
+		return out
+	}
+	// Creating the squad is activity too; the seeded rows are older.
+	require.Equal(t, []string{"squad.create", "memory.delete", "agent.update"}, page("quiet=1"))
+	require.Len(t, page(""), 6, "without quiet every row is listed")
+}

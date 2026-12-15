@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_AUDIT_FILTERS,
+  activityRows,
   auditStamp,
   buildAuditQueryPath,
   decisionChip,
@@ -245,5 +246,19 @@ describe("keyedSegments", () => {
     ]);
     expect(keyed.map((k) => k.key)).toEqual(["text:Called ", "code:merge", "text: and ", "code:merge#2"]);
     expect(keyed[1].segment).toEqual({ text: "merge", kind: "code" });
+  });
+});
+
+describe("activityRows (S-474)", () => {
+  it("drops bookkeeping actions and caps the rest", () => {
+    const rows = [
+      { action: "llm.metering.ingest" },
+      { action: "task.create" },
+      { action: "message.ack" },
+      { action: "agent.update" },
+      { action: "memory.delete" },
+    ];
+    expect(activityRows(rows, 10).map((r) => r.action)).toEqual(["task.create", "agent.update", "memory.delete"]);
+    expect(activityRows(rows, 2).map((r) => r.action)).toEqual(["task.create", "agent.update"]);
   });
 });
