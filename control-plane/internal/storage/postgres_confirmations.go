@@ -19,14 +19,16 @@ import (
 
 const pendingConfirmationColumns = `id::text, resource_id::text, agent_id::text, tool, args_hash,
 	state, coalesce(inbox_message_id, ''), requested_by::text, denied_reason,
-	approved_at, consumed_at, created_at, updated_at, coalesce(display, ''), coalesce(exec_argv::text, '')`
+	approved_at, consumed_at, created_at, updated_at, coalesce(display, ''), coalesce(exec_argv::text, ''),
+	coalesce(decided_by::text, ''), coalesce(decided_at, approved_at)`
 
 func scanPendingConfirmation(row pgx.Row) (*domain.PendingConfirmation, error) {
 	var c domain.PendingConfirmation
 	var argv string
 	err := row.Scan(&c.ID, &c.ResourceID, &c.AgentID, &c.Tool, &c.ArgsHash,
 		&c.State, &c.InboxMessageID, &c.RequestedBy, &c.DeniedReason,
-		&c.ApprovedAt, &c.ConsumedAt, &c.CreatedAt, &c.UpdatedAt, &c.Display, &argv)
+		&c.ApprovedAt, &c.ConsumedAt, &c.CreatedAt, &c.UpdatedAt, &c.Display, &argv,
+		&c.DecidedBy, &c.DecidedAt)
 	if err != nil {
 		return nil, mapPgErr(err)
 	}
@@ -172,7 +174,20 @@ func (p *PostgresStore) ListPendingConfirmations(ctx context.Context, f Confirma
 		where += ` AND pc.args_hash = $` + strconv.Itoa(n)
 		args = append(args, f.ArgsHash)
 	}
+	if f.InboxMessageID != "" {
+		n++
+		where += ` AND pc.inbox_message_id = $` + strconv.Itoa(n)
+		args = append(args, f.InboxMessageID)
+	}
+	if f.CreatedAfter != nil {
+		n++
+		where += ` AND pc.created_at > $` + strconv.Itoa(n)
+		args = append(args, *f.CreatedAfter)
+	}
 	sql += where + " ORDER BY pc.created_at DESC, pc.id DESC"
+	if f.Limit > 0 {
+		sql += " LIMIT " + strconv.Itoa(f.Limit)
+	}
 	rows, err := p.pool.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, mapPgErr(err)
@@ -214,11 +229,14 @@ func updateConfirmationStateTx(ctx context.Context, tx pgx.Tx, id string, expect
 			approved_at = COALESCE($5, approved_at),
 			consumed_at = COALESCE($6, consumed_at),
 			denied_reason = CASE WHEN $7::text = '' THEN denied_reason ELSE $7::text END,
+			decided_by = COALESCE($8::uuid, decided_by),
+			decided_at = COALESCE($9, decided_at),
 			updated_at = now()
 		WHERE id = $1 AND state = $2
 		RETURNING resource_id::text`,
 		id, string(expectedFrom), string(up.State),
-		up.InboxMessageID, timeArg(up.ApprovedAt), timeArg(up.ConsumedAt), up.DeniedReason).Scan(&resourceID)
+		up.InboxMessageID, timeArg(up.ApprovedAt), timeArg(up.ConsumedAt), up.DeniedReason,
+		uuidArg(up.DecidedBy), timeArg(up.DecidedAt)).Scan(&resourceID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Nothing moved: the transaction rolls back, no audit is written.
 		return "", errConfirmationNotMoved
@@ -246,6 +264,7 @@ func (p *PostgresStore) ApproveConfirmationStanding(ctx context.Context, id stri
 	err := p.auditedTx(ctx, func(tx pgx.Tx) (string, error) {
 		resourceID, err := updateConfirmationStateTx(ctx, tx, id, domain.ConfirmationPending, ConfirmationUpdate{
 			State: domain.ConfirmationApprovedStanding, ApprovedAt: &approvedAt,
+			DecidedBy: g.CreatedBy, DecidedAt: &approvedAt,
 		})
 		if err != nil {
 			return "", err
@@ -378,4 +397,12 @@ func (p *PostgresStore) RevokeStandingGrant(ctx context.Context, id string, at t
 		return nil, err
 	}
 	return out, nil
+}
+
+// uuidArg stores an empty id as NULL.
+func uuidArg(id string) any {
+	if id == "" {
+		return nil
+	}
+	return id
 }

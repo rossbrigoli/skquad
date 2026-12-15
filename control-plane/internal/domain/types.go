@@ -1153,6 +1153,16 @@ type PendingConfirmation struct {
 	// ExecArgv (ADR-0028 D3) is the argv an exec confirmation is bound
 	// to; nil for every other confirmation.
 	ExecArgv []string `json:"exec_argv,omitempty"`
+	// DecidedBy is the user who approved or denied (ADR-0028 D5); empty
+	// before a decision, for an expired row, for rows decided before
+	// migration 0091 and when that user was deleted.
+	DecidedBy string `json:"decided_by,omitempty"`
+	// DecidedByName is DecidedBy's display name, filled in by the API
+	// (not stored).
+	DecidedByName string `json:"decided_by_name,omitempty"`
+	// DecidedAt is when it was decided (approved_at for approvals made
+	// before migration 0091).
+	DecidedAt *time.Time `json:"decided_at,omitempty"`
 }
 
 // StandingGrant is a persistent "approve this and future" decision: the

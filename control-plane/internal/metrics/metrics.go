@@ -244,6 +244,25 @@ var AuditWriteFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Help: "Audit entries that could not be written after the fact, by action (S-456).",
 }, []string{"action"})
 
+// Chat streams (ADR-0031, S-477): open browser event streams on this
+// replica, and streams refused at a connection limit.
+//
+// reason: "replica" (the per-replica cap) or "agent_user" (the cap per
+// agent per user).
+var (
+	ChatStreamsOpen = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "chat_streams_open",
+		Help: "Chat event streams open on this replica (ADR-0031).",
+	})
+	ChatStreamsRejected = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "chat_streams_rejected_total",
+		Help: "Chat event streams refused at a connection limit, by reason (replica|agent_user).",
+	}, []string{"reason"})
+)
+
+// ChatStreamRejectReasons is the finite reason vocabulary.
+var ChatStreamRejectReasons = []string{"replica", "agent_user"}
+
 // ToolEventsCheckStatusValues is the finite status vocabulary.
 var ToolEventsCheckStatusValues = []string{"complete", "gap", "not_reported"}
 
@@ -265,6 +284,8 @@ func init() {
 		AgentWorkWaits,
 		AgentWorkWaitSeconds,
 		AuditWriteFailures,
+		ChatStreamsOpen,
+		ChatStreamsRejected,
 	)
 	InitBudgetSeries()
 	for _, outcome := range AgentWorkWaitOutcomes {
@@ -278,6 +299,9 @@ func init() {
 	}
 	for _, result := range InternalTokenReviewResults {
 		InternalTokenReviews.WithLabelValues(result).Add(0)
+	}
+	for _, reason := range ChatStreamRejectReasons {
+		ChatStreamsRejected.WithLabelValues(reason).Add(0)
 	}
 	for _, status := range ToolEventsCheckStatusValues {
 		ToolEventsChecks.WithLabelValues(status).Add(0)
