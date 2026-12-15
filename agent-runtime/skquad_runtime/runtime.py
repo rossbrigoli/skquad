@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic, sleep as default_sleep
-from typing import Any, Callable, Mapping, NamedTuple, Protocol, cast
+from typing import Any, Callable, Mapping, NamedTuple, Protocol, Sequence, cast
 from urllib import error, request
 
 # S-164: correlation of the inbox message an agent turn is currently
@@ -3334,7 +3334,11 @@ class LiteLLMTaskHandler:
         # runs exactly as before.
         from .task_subagent import task_subagent_enabled
 
-        if task_subagent_enabled():
+        # S-461: a memory tidy-up runs in the direct loop. Its outcome is
+        # the plan it submits, not a code change for a parent to review, and
+        # the sub-agent's result-block contract and rework rounds only
+        # repeated the read (T-59, 2026-12-15).
+        if task_subagent_enabled() and compaction is None:
             return self._handle_task_via_subagent(
                 task=task,
                 config=config,
@@ -3358,6 +3362,7 @@ class LiteLLMTaskHandler:
             virtual_key=virtual_key,
             task=task,
             events=events,
+            min_steps=MEMORY_PLAN_MIN_STEPS if compaction is not None else 0,
         )
 
     def _task_loop(
@@ -3372,15 +3377,20 @@ class LiteLLMTaskHandler:
         virtual_key: str,
         task: RuntimeTask,
         events: ToolEventScope | None = None,
+        min_steps: int = 0,
     ) -> TaskResult:
         last_content = ""
         last_model_used = model
+        # S-461: reminders sent for unfinished tool work (see
+        # pending_tool_reminder), capped so a model that will not act
+        # still ends.
+        reminders = 0
         # S-263: consecutive all-failed tool rounds (reset by any
         # successful tool call). See the cap check after the round.
         consecutive_error_rounds = 0
         max_error_rounds = max(1, config.max_consecutive_tool_errors)
 
-        max_steps = max(1, self.max_steps or config.max_llm_steps)
+        max_steps = max(1, self.max_steps or config.max_llm_steps, min_steps)
         # S-161: tiered context compaction before each LLM call.
         # S-208: the window comes from the bound model's registered
         # context_window; unknown falls back to the env limit.
@@ -3413,7 +3423,15 @@ class LiteLLMTaskHandler:
             tool_calls = parse_tool_calls(message)
             messages.append(assistant_message(content, tool_calls))
             if not tool_calls:
-                return self._task_final_result(content, last_content, last_model_used, config)
+                reminder = pending_tool_reminder(plugins) if reminders < MAX_TOOL_REMINDERS else ""
+                if not reminder:
+                    return self._task_final_result(content, last_content, last_model_used, config)
+                # S-461: the model described work it has not done (T-59:
+                # "Now submitting the plan..." with no call). Say so once
+                # or twice instead of ending the task on the description.
+                reminders += 1
+                messages.append({"role": "user", "content": reminder})
+                continue
             round_outcome = self._task_tool_round(content, tool_calls, config, plugins, messages, events)
             # S-263: a failed tool call no longer aborts the run — the
             # error is fed back to the model (see _run_tool_calls) and the
@@ -4141,6 +4159,25 @@ def served_model(response: object, requested: str) -> str:
     if isinstance(model, str) and model.strip():
         return model.strip()
     return requested
+
+
+# S-461: a tool can hold the task open until its work is sent (see
+# MemoryPlanTool.pending_reminder). At most this many reminders per task.
+MAX_TOOL_REMINDERS = 2
+# A tidy-up reads up to 5 pages and sends up to 5 batches, plus reminders.
+MEMORY_PLAN_MIN_STEPS = 16
+
+
+def pending_tool_reminder(plugins: Sequence[object]) -> str:
+    """The first reminder a plugin has for work the model has not done
+    yet, or "" when every tool is content to let the task end."""
+    for plugin in plugins:
+        remind = getattr(plugin, "pending_reminder", None)
+        if callable(remind):
+            text = remind()
+            if isinstance(text, str) and text.strip():
+                return text
+    return ""
 
 
 def int_value(value: object) -> int:

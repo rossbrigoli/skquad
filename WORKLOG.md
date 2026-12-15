@@ -3905,6 +3905,45 @@ D
 - **Result:** the control plane can run a tidy-up end to end. Nothing calls it until PR 2 (runtime) and PR 3 (web).
 - **Next:** stacked on #572 (S-447): rebase when it merges, then PR, CI, Sherlock review. Then PR 2 (runtime `memory_plan`) and PR 3 (Memory tab).
 
+## 2026-12-15 20:10 ACDT — S-468 Agent page polish: tab scrollbar, chat colours, duplicate task row
+
+- **Ask (Ross, after the first live tidy-up, T-59):**
+  - remove the scrollbar at the right end of the agent tab bar;
+  - make chat links obvious;
+  - make code blocks visible in dark mode;
+  - give your own messages a slightly different background;
+  - explain why the tidy-up showed three boxes.
+- **Tab bar:** `.squad-tabs` has `overflow-x: auto`, and each tab's `-1px` bottom margin (the active underline over the border) overflows by 1px. That turns into a vertical scrollbar. Clipping it would cut the underline, so the scrollbar is hidden instead (`scrollbar-width: none` plus the WebKit rule). Narrow screens still scroll sideways.
+- **Chat colours:** new tokens in the light, dark and system-dark blocks:
+  - `--link` / `--link-hover`: blue and underlined, because orange stays chrome.
+  - `--code-bg` / `--code-line`: dark code is `#19212c` on a `#070b11` page, where it was `#0a0f15`.
+  - `--chat-mine-bg` / `--chat-mine-line`: a soft blue tint for your own bubble.
+  - Text contrast is 5.2:1 or more everywhere.
+- **Duplicate row:** T-59's chat had one `started` and two `delegated` markers, because the task sub-agent was re-spawned for a rework round 4 minutes in. `taskMarkerViews` drew a row at every `delegated` marker. Now there is one row per run, and the next run draws its own. The third box, "Working on", is the agent's live-status panel above the composer, by design.
+- **Checks:** a new `chat.test.ts` case; vitest 159 files and 2273 tests, 90.73% branches; tsc; the names gate. I rendered `globals.css` with sample chat markup in light and dark and looked at both.
+- **Board:** the Kanbunny card create returns 500 (reads work). I'll create the card when it recovers.
+- **Next:** PR, CI, Sherlock review, web deploy, live check.
+
+## 2026-12-15 20:28 ACDT — S-469 a memory tidy-up runs directly and is reminded to submit its plan
+
+- **Bug (from Ross):** the tidy-up on the agent "Sherlock" (task T-59) ran for 15 minutes, then blocked with nothing changed. Its plan was marked failed with 0 ops.
+- **Cause:** with task sub-agent mode on (S-293), the tidy-up ran inside the sub-agent. Each attempt made one tool call: it read the 58 memories. Then it wrote "Now submitting the tidy-up plan: 29 drops and 2 merges" as text and never called `memory_plan` submit. The sub-agent contract wants a final `task_result` JSON block. With none there, it ran two rework rounds (about 4 and 8 minutes), then blocked the task. The control plane then closed the plan.
+- **Fix:** in `agent-runtime`:
+  - A tidy-up task skips the task sub-agent and runs in the plain task loop. Its result comes from the plan the tool submits, not from a JSON block.
+  - The task loop asks the plugins for a `pending_reminder()`. If the model ends its turn with text while a tool still waits for a call, the loop adds that reminder as a user message and goes on, at most 2 times. `MemoryPlanTool` gives one until a final batch (or a ready plan) is in, or the plan was closed.
+  - A tidy-up gets at least 16 LLM steps; the default is 8.
+  - The read results now say what to do next: after the last page, call submit with `final` true.
+- **Checks:** 5 new tests in `test_memory_plan_s461.py` (27 in the file):
+  - a reminder followed by a submit;
+  - reminders capped at 2;
+  - other tasks still end on the first text;
+  - a tidy-up gets more than 8 steps;
+  - a tidy-up skips the sub-agent.
+
+  The full runtime suite passes, except the 2 known ShutdownDrain errors caused by fastapi missing locally. `memory_plan.py` is at 100% coverage and all new `runtime.py` lines are covered. The names gate passes.
+- **Board:** the Kanbunny card create still returns 500. I'll create the card when it recovers.
+- **Next:** PR, CI, Sherlock review, runtime image deploy (agent pods need a restart), then Ross can run a new tidy-up.
+
 ## 2026-12-15 19:39 ACDT — S-467: ADR-0029 draft, agent egress through an allow-listed proxy (Claude Code)
 - Objective: Ross's rules from 2026-12-15: traffic the control plane starts itself may go out directly; traffic an agent steers goes through a governed path; agents do not talk TCP directly to internet services; reuse browser-proxy instead of adding a component. Build tools (npm, pip, go, git over HTTPS) need a way out.
 - Files changed: `docs/adr/0029-agent-egress-proxy.md` (new, Proposed), `docs/adr/README.md` (index row).
@@ -3918,3 +3957,4 @@ D
 - Commands: `scripts/check_internal_names.sh`.
 - Result: both ADRs Proposed; the reviewer has not yet seen the changes. Card S-468 is the board's number; #582 used S-468 without a card.
 - Next: reviewer review, then Ross accepts; then build.
+
