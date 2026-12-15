@@ -2438,7 +2438,7 @@ describe("grant modal: Tools category", () => {
     expect(within(dialog).queryByText(/No active tools registered/)).not.toBeInTheDocument();
   });
 
-  it("flags that a plain MCP grant gives mcp_list no tools, counting approved tools over the snapshot", async () => {
+  it("tells the owner the agent lists the approved MCP tools, counting them over the snapshot", async () => {
     env.registryByPath = {
       "/registry/mcp": [
         {
@@ -2460,7 +2460,9 @@ describe("grant modal: Tools category", () => {
     await chooseOption(resSel, "skquad-k8s-mcp — MCP server (mcp)");
     const notice = within(dialog).getByText(/2 tools approved on this MCP server/);
     expect(notice).toHaveTextContent("1 pending review.");
-    expect(notice).toHaveTextContent("mcp_list shows no tools for this server");
+    // S-387: the runtime lists the published tools, so no limitation note.
+    expect(notice).toHaveTextContent("The agent sees the tools it can call in mcp_list.");
+    expect(notice).not.toHaveTextContent("Known limitation");
   });
 });
 

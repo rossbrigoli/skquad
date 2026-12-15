@@ -215,42 +215,22 @@ func TestAgentToolsViewPlainMCPGrantIsNotABrowser(t *testing.T) {
 	v := e.view(t)
 	require.Equal(t, toolReasonNeedsBrowserGrant, builtinByName(v, domain.BuiltinToolBrowser).Reason)
 	require.Equal(t, []string{"mcp_list", "mcp_call"}, grantToolNames(v))
-	// No tools_allow on the grant: the runtime's mcp_list lists nothing for
-	// it (synthetic_tools.py), so the view says so instead of promising tools.
+	// No tool on the server is approved (no snapshot): the published
+	// mcp_tools is empty, so mcp_list lists nothing and the view says so.
 	for _, g := range v.GrantTools {
 		require.True(t, g.Available)
-		require.Equal(t, toolNoteMcpGrantWithoutToolsAllow, g.Note, g.Name)
+		require.Equal(t, toolNoteMcpNothingListed, g.Note, g.Name)
 	}
 
-	// A grant that lists its tools carries no note.
-	e.grant(t, domain.AgentPermission{
-		ResourceType: domain.ResMCP, ResourceID: res.ID,
-		Constraints: json.RawMessage(`{"tools_allow":["get_pods"]}`),
-	})
+	// S-387: once the server has an approved tool, the runtime lists it
+	// from mcp_tools even though the grant carries no tools_allow of its
+	// own, so there is nothing to warn about.
+	res.ToolsSnapshot = json.RawMessage(`[{"name":"get_pods"}]`)
+	res.PolicyCeiling = json.RawMessage(`{"tools_allow":["get_pods"]}`)
+	_, err = e.store.UpdateResource(context.Background(), res)
+	require.NoError(t, err)
 	for _, g := range e.view(t).GrantTools {
 		require.Empty(t, g.Note, g.Name)
-	}
-	// An empty list is the same as none.
-	e.grant(t, domain.AgentPermission{
-		ResourceType: domain.ResMCP, ResourceID: res.ID,
-		Constraints: json.RawMessage(`{"tools_allow":[]}`),
-	})
-	require.Equal(t, toolNoteMcpGrantWithoutToolsAllow, e.view(t).GrantTools[0].Note)
-}
-
-func TestGrantListsMcpTools(t *testing.T) {
-	t.Parallel()
-	for raw, want := range map[string]bool{
-		``:                             false,
-		`{}`:                           false,
-		`{"tools_allow":null}`:         false,
-		`{"tools_allow":[]}`:           false,
-		`{"tools_allow":[" "]}`:        false,
-		`{"tools_allow":"get_pods"}`:   false,
-		`{"tools_allow":["get_pods"]}`: true,
-		`{"tools_allow":["*"]}`:        true,
-	} {
-		require.Equal(t, want, grantListsMcpTools(json.RawMessage(raw)), raw)
 	}
 }
 

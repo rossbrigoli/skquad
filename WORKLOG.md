@@ -3783,6 +3783,13 @@ D
 - Result: after a rename, bound keys allow the new name and not the old one; agents not bound are untouched; a gateway failure is reported, audited and logged without undoing the rename.
 - Next: PR, review by Sherlock. Card S-458 to in-review after deploy with a live rename check if Sherlock or Ross wants one (a rename on the k3s test cluster affects real agents, so I won't do it unasked).
 
+## 2026-12-15 11:31 ACDT — S-387 PR 4: drop the MCP "Known limitation" note (Claude Code)
+- Objective: runtimes now run #553 (live 0.2.610), which lists the mcp_tools the control plane publishes (#552), so a plain MCP grant no longer shows an empty mcp_list. Remove the note that said it did.
+- Files changed: `control-plane/internal/httpapi/agent_tools_view.go` (the tools-view note now fires only when the published mcp_tools is empty, i.e. nothing on that server is callable without asking; `grantListsMcpTools` removed), `agent_tools_view_test.go`; `web/src/app/squads/[id]/agents/[agentId]/page.tsx` (grant dialog notice: approved and pending counts plus "The agent sees the tools it can call in mcp_list."), `page.jsdom.test.tsx`; `docs/implementation-status.md` (S-387 row removed).
+- Commands: control-plane `go test ./internal/httpapi/`; web `vitest run src/app/squads` (244 pass), `tsc --noEmit`; gofmt, gocognit, names and docs checks.
+- Result: PR open. Evidence the runtime is ready: /versions agent_runtime 0.2.610 (commit 72181abf contains #553).
+- Next: review by Sherlock; then S-387 can go to in-review.
+
 ## 2026-12-15 03:05 ACDT — S-442 Routines: create and edit from the agent page
 
 - **Objective:** Ross: the agent page's Routines tab has no way to add, edit or delete a routine. Delete existed but only on rows, and create and edit had no API for users. Design agreed with Sherlock on the card.

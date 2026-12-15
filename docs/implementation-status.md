@@ -44,7 +44,6 @@ These items are not implemented yet and must not be implied as production-ready:
 | A squad-level default AI model. Models are bound per agent (ADR-0010: primary plus fallback, validated against the owner's model grants). A squad has no default model that new agents inherit. | Not filed yet. |
 | S-390: the composed prompt's tool catalog is not filtered per agent (it lists the platform set; awareness only, the endpoints are gated). | ADR-0023, own card. |
 | ADR-0024 follow-ups: chat turns, chat-path executions and cron runs outside tasks send no tool events (and their `exec`/`process` are not gated); events still in memory when the pod is killed (SIGKILL, node loss) are lost (no PVC outbox) and show as a gap; on SIGTERM the runtime drains its queue for up to 5 s (S-428); the task page lists only the latest attempt's first 100 events (older attempts through the API). | S-417. |
-| S-387: the agent page keeps its "Known limitation" note about `mcp_list` until runtimes run the version that renders `mcp_tools` (control plane publishes it; runtime lists the published names or patterns and leaves browser grants out of the mcp tools). | S-387 PR 4 (removes the note once runtimes update). |
 | Richer browser UI polish and public product website. | Task board: `Create the skquad product website`. |
 
 ## Reading the Docs
