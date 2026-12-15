@@ -74,7 +74,16 @@ db_pool_connections_max                  # pool_max_conns
 db_pool_acquires_total
 db_pool_empty_acquires_total             # checkouts that found no free connection
 db_pool_acquire_wait_seconds_total       # time spent waiting for a free connection
+
+# Audit (S-456, control-plane /metrics)
+audit_write_failures_total{action}       # after-the-fact audit entries that could not be written
 ```
+
+> `audit_write_failures_total` should stay at zero. It counts only the audit
+> writes that still happen after the fact (denials, observations, gateway
+> events); a change stored in the database fails instead when its audit
+> entry cannot be written. Each failure is also logged as `audit write
+> failed` with the action and resource.
 
 > Work long-polls hold no pooled connection (S-438): each control-plane
 > replica keeps one LISTEN on its own connection (`application_name`

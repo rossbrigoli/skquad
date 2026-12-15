@@ -275,6 +275,32 @@ Squad owner → "Create agent identity" (one-click)
   these inserts failed and were only logged, which silently dropped every
   `credentials.access`, `confirmation.standing_match` and
   `budget.chat_expired` row.
+- **When an audit write fails (S-86, S-456).** There are three cases:
+  - **Same transaction.** A change stored in the database writes its audit
+    entry in the same transaction, so the change and the entry commit
+    together or not at all; a failed audit write fails the request. This
+    covers squads, agents, tasks, messages, registry resources, AI models
+    and providers, agent permissions and built-in grants, and (S-456)
+    access grants, user roles, user and platform budgets, confirmation
+    decisions, standing grants, dead-letter replays and memory imports.
+    When the handler cannot know a value in advance, the store adds it to
+    the entry: `standing_grant_id` of an upserted grant,
+    `clamped_user_budgets`, and `imported`/`skipped` of an import.
+    Approving a confirmation with a standing grant moves the confirmation,
+    upserts the grant and writes `confirmation.approve_standing` in one
+    transaction.
+  - **Audit first.** A change outside the database, or one made of several
+    steps, writes its entry first and is refused when that fails: per-agent
+    credential set and delete (the credential is a Kubernetes Secret;
+    when the Secret write then fails, a `rest.credential.agent_set_failed`
+    or `agent_delete_failed` entry follows), inbox deletes, dead-letter
+    prunes, scheduled job pause/resume/delete and model grant sets.
+  - **After the fact.** Denials (`access.denied`, `message.denied`),
+    observations and events from outside (`llm.failure`, metering
+    ingest, gateway reconciles, `credentials.access`, confirmation
+    matches and notifications) are written after the request has done its
+    work. A failure does not fail the request; it is logged and counted in
+    `audit_write_failures_total{action}`.
 - **In-pod tool calls (ADR-0024).** The tools an agent runs inside its own
   pod during a task (`exec`, `process`, file tools, plugins, gateway tools)
   are reported by the runtime to `POST /agents/me/tasks/{id}/tool-events`

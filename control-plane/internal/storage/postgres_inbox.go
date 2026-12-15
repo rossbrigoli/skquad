@@ -87,18 +87,27 @@ func (p *PostgresStore) ListAgentInbox(ctx context.Context, agentID string, limi
 // The correlation chain is untouched — replay is an operator action;
 // the send-path chain budget only gates brand-new sends.
 func (p *PostgresStore) ReplayDeadMessage(ctx context.Context, messageID string) (*domain.Message, error) {
-	row := p.pool.QueryRow(ctx, `
-		UPDATE messages
-		SET status = 'pending',
-		    attempts = 0,
-		    next_retry_at = now(),
-		    expires_at = now() + $2::interval,
-		    terminal_reason = '',
-		    delivered_at = NULL
-		WHERE id = $1 AND status = 'dead'
-		RETURNING `+messageColumns,
-		messageID, fmt.Sprintf("%d seconds", int(defaultMessageTTL.Seconds())))
-	updated, err := scanMessage(row)
+	var updated *domain.Message
+	// S-456: a pending audit entry commits with the replay.
+	err := p.auditedTx(ctx, func(tx pgx.Tx) (string, error) {
+		row := tx.QueryRow(ctx, `
+			UPDATE messages
+			SET status = 'pending',
+			    attempts = 0,
+			    next_retry_at = now(),
+			    expires_at = now() + $2::interval,
+			    terminal_reason = '',
+			    delivered_at = NULL
+			WHERE id = $1 AND status = 'dead'
+			RETURNING `+messageColumns,
+			messageID, fmt.Sprintf("%d seconds", int(defaultMessageTTL.Seconds())))
+		var err error
+		updated, err = scanMessage(row)
+		if err != nil {
+			return "", err
+		}
+		return updated.ID, nil
+	})
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			if _, exists := p.GetMessage(ctx, messageID); exists != nil {

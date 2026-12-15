@@ -134,12 +134,19 @@ func (s *Server) putRestAgentCredential(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "bad_request", "auth fields are required to set a per-agent credential")
 		return
 	}
+	// S-456: the credential lives in a Secret, outside the database, so
+	// its audit entry cannot share a transaction. Write it first and refuse
+	// the change if that fails: a credential never changes unaudited.
+	auditMeta := json.RawMessage(mustJSON(map[string]string{"agent_id": agent.ID, "kind": kind}))
+	if err := s.recordUserAuditRequired(r, "rest.credential.agent_set", string(resource.Type), resource.ID, agent.SquadID, auditMeta); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "failed to audit the per-agent credential change; nothing was changed")
+		return
+	}
 	if err := s.resourceSecrets.EnsureResourceSecret(r.Context(), secretName, fields); err != nil {
+		s.recordUserAudit(r, "rest.credential.agent_set_failed", string(resource.Type), resource.ID, agent.SquadID, auditMeta)
 		writeError(w, http.StatusBadGateway, "resource_secret_store_failed", "could not store the per-agent credential as a Kubernetes Secret")
 		return
 	}
-	s.recordUserAudit(r, "rest.credential.agent_set", string(resource.Type), resource.ID, agent.SquadID,
-		json.RawMessage(mustJSON(map[string]string{"agent_id": agent.ID, "kind": kind})))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"resource_id": resource.ID,
 		"agent_id":    agent.ID,
@@ -183,14 +190,19 @@ func (s *Server) deleteRestAgentCredential(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
+	// S-456: audit first, as for the set above.
+	auditMeta := json.RawMessage(mustJSON(map[string]string{"agent_id": agent.ID}))
+	if err := s.recordUserAuditRequired(r, "rest.credential.agent_delete", string(resource.Type), resource.ID, agent.SquadID, auditMeta); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "failed to audit the per-agent credential change; nothing was changed")
+		return
+	}
 	if s.resourceSecrets != nil {
 		if err := s.resourceSecrets.DeleteResourceSecret(r.Context(), secretName); err != nil {
+			s.recordUserAudit(r, "rest.credential.agent_delete_failed", string(resource.Type), resource.ID, agent.SquadID, auditMeta)
 			writeError(w, http.StatusBadGateway, "resource_secret_store_failed", "could not delete the per-agent credential Secret")
 			return
 		}
 	}
-	s.recordUserAudit(r, "rest.credential.agent_delete", string(resource.Type), resource.ID, agent.SquadID,
-		json.RawMessage(mustJSON(map[string]string{"agent_id": agent.ID})))
 	w.WriteHeader(http.StatusNoContent)
 }
 

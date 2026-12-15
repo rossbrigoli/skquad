@@ -289,7 +289,7 @@ func (m *MemoryStore) UpsertUser(_ context.Context, u *domain.User) (*domain.Use
 	return cloneUser(created), nil
 }
 
-func (m *MemoryStore) SetUserRole(_ context.Context, id string, role domain.Role) error {
+func (m *MemoryStore) SetUserRole(ctx context.Context, id string, role domain.Role) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !role.Valid() {
@@ -300,6 +300,7 @@ func (m *MemoryStore) SetUserRole(_ context.Context, id string, role domain.Role
 		return ErrNotFound
 	}
 	u.Role = role
+	m.drainPendingAuditsLocked(ctx, id)
 	return nil
 }
 
@@ -794,7 +795,7 @@ func (m *MemoryStore) ListAllAgents(_ context.Context) ([]*domain.Agent, error) 
 	return out, nil
 }
 
-func (m *MemoryStore) CreateGrant(_ context.Context, g *domain.AccessGrant) (*domain.AccessGrant, error) {
+func (m *MemoryStore) CreateGrant(ctx context.Context, g *domain.AccessGrant) (*domain.AccessGrant, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.squads[g.SquadID]; !ok {
@@ -809,6 +810,7 @@ func (m *MemoryStore) CreateGrant(_ context.Context, g *domain.AccessGrant) (*do
 	created.ID = uuid.NewString()
 	created.CreatedAt = time.Now().UTC()
 	m.grants[created.ID] = created
+	m.drainPendingAuditsLocked(ctx, created.ID)
 	return cloneGrant(created), nil
 }
 
@@ -822,13 +824,14 @@ func (m *MemoryStore) GetGrant(_ context.Context, id string) (*domain.AccessGran
 	return cloneGrant(grant), nil
 }
 
-func (m *MemoryStore) RevokeGrant(_ context.Context, id string) error {
+func (m *MemoryStore) RevokeGrant(ctx context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.grants[id]; !ok {
 		return ErrNotFound
 	}
 	delete(m.grants, id)
+	m.drainPendingAuditsLocked(ctx, id)
 	return nil
 }
 
@@ -3250,7 +3253,7 @@ func bucketAgentInboxMessage(snap *domain.AgentInboxSnapshot, msg *domain.Messag
 // correlation chain is untouched: replay is an operator action and the
 // send-path chain budget only gates new sends, so a replayed message is a
 // fresh delivery attempt without consuming anyone's budget.
-func (m *MemoryStore) ReplayDeadMessage(_ context.Context, messageID string) (*domain.Message, error) {
+func (m *MemoryStore) ReplayDeadMessage(ctx context.Context, messageID string) (*domain.Message, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	msg, ok := m.messages[messageID]
@@ -3267,6 +3270,7 @@ func (m *MemoryStore) ReplayDeadMessage(_ context.Context, messageID string) (*d
 	msg.ExpiresAt = now.Add(defaultMessageTTL)
 	msg.DeliveredAt = time.Time{}
 	msg.TerminalReason = ""
+	m.drainPendingAuditsLocked(ctx, msg.ID)
 	return cloneMessage(msg), nil
 }
 
