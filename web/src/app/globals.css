@@ -839,6 +839,10 @@ button {
   align-items: flex-start;
   gap: var(--space-2);
 }
+/* S-460: each routine's own Enabled switch, and the platform-off notice. */
+.routine-enabled { display: inline-flex; align-items: center; gap: var(--space-2); }
+.routine-enabled-label { font-size: var(--text-sm); color: var(--ink-muted); }
+.routines-off { margin-bottom: var(--space-3); }
 .routines-empty {
   border: 1px dashed var(--line-strong);
   border-radius: var(--radius-lg);

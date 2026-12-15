@@ -88,7 +88,25 @@ func RunScheduledJobScheduler(ctx context.Context, store Store, interval time.Du
 // TickScheduledJobsOnce claims and fires everything due at `now`.
 // Exported for deterministic tests; the loop above is just the clock.
 // Returns the number of jobs fired successfully.
+//
+// S-460: the platform cron switch gates firing. While it is off, the
+// tick fires nothing and skips the due runs instead (recurring jobs move
+// to their next time, one-shot jobs are marked missed), so an enabled
+// job always has a future next run and switching cron back on resumes
+// exactly the routines that were active, with no burst of late runs.
+// Each routine's own enabled flag (pause/resume) is never touched.
 func TickScheduledJobsOnce(ctx context.Context, store Store, now time.Time) (int, error) {
+	on, err := cronSchedulingOn(ctx, store)
+	if err != nil {
+		return 0, err
+	}
+	if !on {
+		skipped, err := store.AdvanceDueScheduledJobs(ctx, now, scheduledJobBatch)
+		if skipped > 0 {
+			slog.Info("scheduling is off: skipped due scheduled jobs", "count", skipped)
+		}
+		return 0, err
+	}
 	jobs, err := store.ClaimDueScheduledJobs(ctx, now, scheduledJobBatch, scheduledJobClaimSafetyNet)
 	if err != nil {
 		return 0, err
@@ -363,6 +381,20 @@ func (s *Server) resumeScheduledJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
+}
+
+// cronSchedulingOn reports the platform cron switch (S-460). An absent
+// row counts as off, as in cronToolEnabled: the seed is part of the
+// feature's migration.
+func cronSchedulingOn(ctx context.Context, store Store) (bool, error) {
+	cfg, err := store.GetBuiltinTool(ctx, domain.BuiltinToolCron)
+	if errors.Is(err, storage.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return cfg.Enabled, nil
 }
 
 // cronToolEnabled rejects job creation/resume when the platform admin

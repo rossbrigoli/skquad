@@ -195,15 +195,22 @@ UI v3 layout (S-398):
 - **Routines** (S-442): one card per scheduled job with its name (the
   title, else the first line of the instructions), the schedule in words
   where it can ("Weekdays at 09:00", "Every 6 hours", "Once, <time>") with
-  the cron expression and time zone beside it, an Active / Paused / Stopped
-  chip, next and last run, and who set it up. Edit, Pause or Resume, and
-  Delete sit on each card. "New routine" opens one dialog for create and
+  the cron expression and time zone beside it, an Active / Paused / Done /
+  Missed / Stopped chip, next and last run, and who set it up. Edit, an
+  Enabled switch (pause/resume) and Delete sit on each card (S-460). "New routine" opens one dialog for create and
   edit: name, instructions, and when it runs (Repeat every N minutes, hours
   or days; On a schedule, a cron expression with presets and a time zone;
   or Once, at a local date and time), with a "Runs:" preview. An edit sends
   only the changed fields and never pauses or resumes. Refusals are worded
   per error code (routines switched off, too many active routines, schedule
   not accepted).
+  S-460: while a platform admin has scheduling (the cron built-in) switched
+  off, nothing runs: a notice says so, enabled routines show "On hold" with
+  "When scheduling is back on" as next run, New routine is disabled and a
+  routine cannot be switched on (switching off still works). The scheduler
+  skips due runs meanwhile, so turning scheduling back on resumes exactly
+  the enabled routines at their next time, with no burst of late runs; a
+  one-off whose time passed shows "Missed" and needs a new time.
 - **Settings:** a section index (General, Model, Workspace, Agent prompt,
   Tools and access, Messages and activity, Danger zone) beside framed
   sections. General, Model, Workspace and the prompt save together through
