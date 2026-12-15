@@ -149,10 +149,26 @@ class DecideTests(unittest.TestCase):
         d = self.decide("make test", allowed=("make test",))
         self.assertIn("not on the agent's allowed list", d.error)
 
-    def test_high_runs_listed_and_refuses_the_rest_until_approval_exists(self):
-        self.assertIsNone(self.decide("git status", tier="high").error)
-        d = self.decide("git push", tier="high")
-        self.assertIn("needs the owner's approval", d.error)
+    def test_high_runs_listed_and_sends_the_rest_for_approval(self):
+        listed = self.decide("git status", tier="high")
+        self.assertIsNone(listed.error)
+        self.assertFalse(listed.needs_approval)
+        d = self.decide("git push origin main", tier="high")
+        self.assertIsNone(d.error)
+        self.assertTrue(d.needs_approval)
+        self.assertEqual(d.argv, ["git", "push", "origin", "main"])
+        self.assertEqual(d.executable, os.path.realpath(self.git))
+
+    def test_high_approval_still_needs_plain_words_and_a_real_program(self):
+        self.assertIn("without a shell", self.decide("git push; id", tier="high").error)
+        missing = self.decide("make test", tier="high")
+        self.assertIn("not an executable program", missing.error)
+        self.assertFalse(missing.needs_approval)
+        # A path the agent wrote is sent as that path (the owner sees it).
+        shadow = _make_program(self.ws, "build.sh")
+        d = self.decide("./build.sh", tier="high")
+        self.assertTrue(d.needs_approval)
+        self.assertEqual(d.executable, os.path.realpath(shadow))
 
     def test_non_string_entries_are_ignored(self):
         d = et.decide("git status", {"tier": "medium", "allowedCommands": [7, None, "git status"]}, str(self.ws), self.path)
