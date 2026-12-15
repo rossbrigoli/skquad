@@ -324,20 +324,34 @@ func buildScheduledJobUpdate(w http.ResponseWriter, job *domain.ScheduledJob, re
 		}
 	}
 	if req.Schedule != nil {
-		kind, spec, nextRun, ok := validSchedule(w, *req.Schedule)
+		scheduleChanged, ok := applyScheduleEdit(w, job, *req.Schedule, &upd)
 		if !ok {
 			return upd, nil, false
 		}
-		if kind != job.ScheduleKind || !jsonEqual(spec, job.ScheduleSpec) {
-			upd.ScheduleKind = &kind
-			upd.ScheduleSpec = spec
-			if job.Enabled {
-				upd.NextRunAt = nextRun
-			}
+		if scheduleChanged {
 			changed = append(changed, "schedule")
 		}
 	}
 	return upd, changed, true
+}
+
+// applyScheduleEdit validates a schedule edit and, when it differs from
+// the stored schedule, sets it on upd; the next fire time moves only
+// while the job is enabled. ok is false once a 400 has been written.
+func applyScheduleEdit(w http.ResponseWriter, job *domain.ScheduledJob, req scheduledJobScheduleRequest, upd *storage.ScheduledJobUpdate) (changed, ok bool) {
+	kind, spec, nextRun, ok := validSchedule(w, req)
+	if !ok {
+		return false, false
+	}
+	if kind == job.ScheduleKind && jsonEqual(spec, job.ScheduleSpec) {
+		return false, true
+	}
+	upd.ScheduleKind = &kind
+	upd.ScheduleSpec = spec
+	if job.Enabled {
+		upd.NextRunAt = nextRun
+	}
+	return true, true
 }
 
 // jsonEqual compares two JSON documents by value, so key order and

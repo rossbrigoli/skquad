@@ -299,7 +299,7 @@ function RoutineDialog({
         </div>
         <fieldset className="field routine-schedule-field">
           <legend>When it runs</legend>
-          <div className="segmented" role="group" aria-label="Schedule type">
+          <fieldset className="segmented" aria-label="Schedule type">
             {KIND_OPTIONS.map((k) => (
               <button
                 key={k.id}
@@ -311,7 +311,7 @@ function RoutineDialog({
                 {k.label}
               </button>
             ))}
-          </div>
+          </fieldset>
           {form.kind === "every" ? (
             <div className="routine-every">
               <span>Every</span>
@@ -334,7 +334,7 @@ function RoutineDialog({
           ) : null}
           {form.kind === "cron" ? (
             <div className="routine-cron">
-              <div className="routine-presets" role="group" aria-label="Common schedules">
+              <fieldset className="routine-presets" aria-label="Common schedules">
                 {CRON_PRESETS.map((p) => (
                   <button
                     key={p.expression}
@@ -345,7 +345,7 @@ function RoutineDialog({
                     {p.label}
                   </button>
                 ))}
-              </div>
+              </fieldset>
               <div className="routine-cron-row">
                 <label className="field">
                   <span>Cron expression</span>
@@ -481,9 +481,9 @@ export function AgentScheduledJobsPanel({ agentId }: { readonly agentId: string 
         ) : null}
       </div>
       {note ? (
-        <div className={note.error ? "notice error" : "notice success"} role="status">
+        <output className={note.error ? "notice error" : "notice success"} aria-live="polite">
           {note.text}
-        </div>
+        </output>
       ) : null}
       {!jobs.loading && list.length === 0 ? <EmptyRoutines onNew={openNew} /> : null}
       <div className="routines-list">

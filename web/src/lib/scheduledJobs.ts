@@ -9,6 +9,7 @@
 // creates and edits routines too).
 
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost } from "./api";
+import { orText } from "./format";
 
 /** Mirrors control-plane domain.ScheduledJob JSON (migration 0057). */
 export type ScheduledJob = {
@@ -155,7 +156,7 @@ export function formFromJob(job: ScheduledJob, now: Date = new Date()): RoutineF
   }
   if (job.schedule_kind === "cron") {
     form.expression = spec.expression ?? form.expression;
-    form.timezone = spec.timezone || "UTC";
+    form.timezone = orText(spec.timezone, "UTC");
   }
   return form;
 }
@@ -256,10 +257,20 @@ export function describeCron(expression: string): string | null {
   }
   const at = clock(minute, hour);
   if (!at || month !== "*") return null;
-  if (dom === "*" && dow === "*") return `Every day at ${at}`;
-  if (dom === "*" && dow === "1-5") return `Weekdays at ${at}`;
-  if (dom === "*" && (dow === "0,6" || dow === "6,0")) return `Weekends at ${at}`;
-  if (dom === "*" && /^[0-7]$/.test(dow)) return `Every ${DAY_NAMES[Number(dow) % 7]} at ${at}`;
+  return dom === "*" ? describeWeekly(dow, at) : describeMonthly(dom, dow, at);
+}
+
+// describeWeekly words a daily or day-of-week cron (day of month is *).
+function describeWeekly(dow: string, at: string): string | null {
+  if (dow === "*") return `Every day at ${at}`;
+  if (dow === "1-5") return `Weekdays at ${at}`;
+  if (dow === "0,6" || dow === "6,0") return `Weekends at ${at}`;
+  if (/^[0-7]$/.test(dow)) return `Every ${DAY_NAMES[Number(dow) % 7]} at ${at}`;
+  return null;
+}
+
+// describeMonthly words a cron on one day of the month, any weekday.
+function describeMonthly(dom: string, dow: string, at: string): string | null {
   if (dow === "*" && /^\d{1,2}$/.test(dom) && Number(dom) >= 1 && Number(dom) <= 31) {
     return `Day ${Number(dom)} of every month at ${at}`;
   }
@@ -296,7 +307,7 @@ export function routineSchedule(job: ScheduledJob): { text: string; detail?: str
     }
     case "cron": {
       const expression = spec.expression ?? "";
-      const tz = spec.timezone || "UTC";
+      const tz = orText(spec.timezone, "UTC");
       const words = describeCron(expression);
       return words ? { text: words, detail: `${expression} · ${tz}` } : { text: expression || "Cron", detail: tz };
     }
