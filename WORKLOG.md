@@ -4288,3 +4288,14 @@ D
 - Commands: venv python -m unittest tests.test_exec_approval tests.test_exec_tiers (41 OK); scripts/check_internal_names.sh.
 - Result: PR open (claude/S-457-timeout-wording).
 - Next: review, merge, deploy; new agent pods pick up the text.
+## 2026-12-16 02:52 ACDT — S-477 PR 2b: the runtime streams chat turns; operator and chart switches
+- Objective: the agent half of ADR-0031 D2, stacked on PR 2a (#605): user chat turns call the model with stream=True and publish tokens, reasoning and tool lines while the turn runs.
+- Files changed:
+  - agent-runtime/skquad_runtime/chat_stream.py (new): ChatStreamPublisher (background thread, batches every ~150 ms or ~400 characters, a tool line at once, contiguous seq per event, at most 2,000 characters and 3,500 encoded bytes per event, 64 events per post; any failed post stops it for the turn); ChatTurnStream.call (stream=True with include_usage, rebuild with litellm.stream_chunk_builder, cancel check about once a second with the model stream closed on cancel, StreamUnavailable when nothing streamed, thinking time).
+  - runtime.py: CHAT_TURN_STREAM contextvar opened per user chat turn when SKQUAD_CHAT_STREAMING is on and the model is not in SKQUAD_CHAT_STREAMING_DISABLED_MODELS; every chat model call (and the forced final one) goes through _call_model, which falls back to a plain call for the rest of the turn if the provider will not stream; tool started/finished lines; flush (at most 1 s) before interim and final replies; thinking_ms on the reply; ControlPlaneClient.post_chat_stream.
+  - operator: SKQUAD_CHAT_STREAMING and the disabled-model list reach agent pods only when set, so this rollout restarts no agent.
+  - chart: the operator gets chatStreaming.enabled and chatStreaming.disabledModels (new, list of names, guarded); README; the chart check covers both.
+  - scripts/chat_stream_parity.py (new): the D2/D7 exit check per model (tool calls, real usage, prompt tokens; text differences are warnings).
+- Commands: runtime unittest discover with coverage (999 tests pass, chat_stream.py 98%, total 91%); operator go test ./...; check_chat_streaming_template.sh with BASE_REF=origin/main and every other chart check; names gate; parity script logic checked offline with fake completions.
+- Result: ready for review. The switch must stay off until the parity script passes for every model the gateway routes (or the failing ones are listed in disabledModels). Not run yet: it needs a gateway key and makes a few billed calls per model.
+- Next: run the parity check with approval, then PR 3 (the chat page).

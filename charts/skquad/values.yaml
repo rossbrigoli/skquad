@@ -275,11 +275,14 @@ operator:
 # (Server-Sent Events). Off by default. When true the api-server serves
 # GET /api/v1/agents/{id}/chat/stream (SKQUAD_CHAT_STREAMING); off, that
 # endpoint answers 404 and the chat page keeps polling. Must be an
-# unquoted boolean; anything else fails the render. This release carries
-# pings only (the browser path check); agent pods start streaming tokens
-# in a later release, which also adds the agent side of this switch.
+# unquoted boolean; anything else fails the render. The operator passes it
+# to agent pods (SKQUAD_CHAT_STREAMING) only when true, so turning it on
+# restarts the agents once.
 chatStreaming:
   enabled: false
+  # Model names whose provider failed the streaming parity or usage check
+  # (ADR-0031 D2/D7): chat turns on them keep non-streamed calls.
+  disabledModels: []
 
 apiServer:
   imagePullPolicy: IfNotPresent

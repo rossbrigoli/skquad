@@ -31,6 +31,24 @@ A2A_CORRELATION: contextvars.ContextVar[str] = contextvars.ContextVar(
     "skquad_a2a_correlation", default=""
 )
 
+from .chat_stream import (
+    FLUSH_TIMEOUT as CHAT_STREAM_FLUSH_TIMEOUT,
+    POST_TIMEOUT as CHAT_STREAM_POST_TIMEOUT,
+    STREAM_PATH as CHAT_STREAM_PATH,
+    ChatStreamPublisher,
+    ChatTurnStream,
+    StreamUnavailable,
+    TurnCancelled,
+    streaming_enabled,
+)
+
+# ADR-0031 (S-477): the stream of the user chat turn being processed, or
+# None when the turn does not stream. ContextVar for the same reason as
+# A2A_CORRELATION.
+CHAT_TURN_STREAM: contextvars.ContextVar["ChatTurnStream | None"] = contextvars.ContextVar(
+    "skquad_chat_turn_stream", default=None
+)
+
 from .workspace import (
     DEFAULT_MIN_FREE_BYTES,
     DEFAULT_WORKSPACES_DIR,
@@ -1623,6 +1641,10 @@ class ControlPlaneClient:
             return None
         return json.loads(payload.decode("utf-8"))
 
+    def post_chat_stream(self, body: bytes, timeout: float) -> tuple[int, Mapping[str, str], bytes]:
+        """ADR-0031: one batch of a live chat turn's events."""
+        return self._raw("POST", CHAT_STREAM_PATH, body, timeout)
+
     def post_tool_events(self, path: str, body: bytes, timeout: float) -> tuple[int, Mapping[str, str], bytes]:
         """ADR-0024: one tool-events batch (``path`` from tool_events)."""
         return self._raw("POST", path, body, timeout)
@@ -2104,6 +2126,40 @@ class LLMMessageHandler:
         if ready is not None:
             return ready
 
+        turn_stream = self._open_chat_turn_stream(message, config, model)
+        stream_token = CHAT_TURN_STREAM.set(turn_stream)
+        try:
+            return self._run_chat_turn(message, config, virtual_key, model, prompted)
+        finally:
+            CHAT_TURN_STREAM.reset(stream_token)
+            if turn_stream is not None:
+                turn_stream.publisher.close()
+
+    def _open_chat_turn_stream(
+        self, message: RuntimeMessage, config: BootstrapConfig, model: str
+    ) -> ChatTurnStream | None:
+        """ADR-0031 D2: user chat turns stream when the switch is on and the
+        model is not listed as disabled."""
+        if message.from_type != "user" or not message.id or not streaming_enabled(model):
+            return None
+        client = self._control_plane(config)
+        post_chat_stream = getattr(client, "post_chat_stream", None)
+        if not callable(post_chat_stream):
+            return None
+
+        def post(body: bytes) -> int:
+            return int(post_chat_stream(body, CHAT_STREAM_POST_TIMEOUT)[0])
+
+        return ChatTurnStream(ChatStreamPublisher(post, message.correlation_id or message.id))
+
+    def _run_chat_turn(
+        self,
+        message: RuntimeMessage,
+        config: BootstrapConfig,
+        virtual_key: str,
+        model: str,
+        prompted: "PromptedRuntime",
+    ) -> MessageResult:
         ready, response, tool_calls_log, interim_delivered = self._complete_with_tools(
             message, config, virtual_key, model, prompted
         )
@@ -2369,7 +2425,14 @@ class LLMMessageHandler:
             # the ``response`` parameter keeps its passed-in value for
             # the failure path below (which returns the pre-budget
             # response) instead of being reassigned unread.
-            final_response = completion(**forced_kwargs)
+            final_response = self._call_model(completion, forced_kwargs, message, config)
+        except TurnCancelled:
+            return (
+                MessageResult(ok=True, summary=TURN_CANCELLED_SUMMARY),
+                response,
+                tool_calls_log,
+                interim_delivered,
+            )
         except Exception as exc:
             self._close_failed_turn(message, config, exc, interim_delivered)
             return (
@@ -2470,6 +2533,29 @@ class LLMMessageHandler:
             completion_kwargs["tools"] = tools
         return chat_messages, completion_kwargs
 
+    def _call_model(
+        self,
+        completion: Callable[..., object],
+        kwargs: dict[str, object],
+        message: RuntimeMessage,
+        config: BootstrapConfig,
+    ) -> object:
+        """One chat model call: streamed when the turn streams (ADR-0031),
+        else as before. A provider that refuses to stream gets the plain
+        call for the rest of the turn."""
+        turn_stream = CHAT_TURN_STREAM.get()
+        if turn_stream is None:
+            return completion(**kwargs)
+        try:
+            return turn_stream.call(
+                completion, kwargs, lambda: self._turn_cancelled(message, config)
+            )
+        except StreamUnavailable as exc:
+            LOGGER.info("chat stream: streamed call failed before any token; calling without streaming: %s", exc)
+            turn_stream.publisher.close()
+            CHAT_TURN_STREAM.set(None)
+            return completion(**kwargs)
+
     def _resolve_completion(self) -> object:
         """S-189: injected completion, else the default litellm-backed one."""
         return self._completion or self._default_completion()
@@ -2528,8 +2614,18 @@ class LLMMessageHandler:
             chat_messages, completion_kwargs = self._prepare_chat_step(
                 compactor, chat_messages, message, config, virtual_key, model, tools
             )
+            turn_stream = CHAT_TURN_STREAM.get()
+            if turn_stream is not None:
+                turn_stream.step = step
             try:
-                response = completion(**completion_kwargs)
+                response = self._call_model(completion, completion_kwargs, message, config)
+            except TurnCancelled:
+                return (
+                    MessageResult(ok=True, summary=TURN_CANCELLED_SUMMARY),
+                    response,
+                    tool_calls_log,
+                    interim_delivered,
+                )
             except Exception as exc:
                 self._close_failed_turn(message, config, exc, interim_delivered)
                 return (
@@ -2584,6 +2680,7 @@ class LLMMessageHandler:
         extra: dict[str, object] = {"interim": True}
         if tool_calls_log:
             extra["tool_calls"] = list(tool_calls_log)
+        _flush_chat_stream()
         self._control_plane(config).send_chat_reply(
             text,
             correlation_id=message.correlation_id or message.id,
@@ -2645,8 +2742,15 @@ class LLMMessageHandler:
             assistant_message(str(message_value(assistant, "content") or ""), calls)
         )
         workspace_dir = str(resolve_workspace_base(getattr(config, "workspace_base", None)))
+        turn_stream = CHAT_TURN_STREAM.get()
         for call in calls:
+            if turn_stream is not None:
+                turn_stream.publisher.tool(turn_stream.step, call.name, "started", call=call.id)
             result = invoke_plugin_tool(call, config, self.plugins if plugins is None else plugins)
+            if turn_stream is not None:
+                turn_stream.publisher.tool(
+                    turn_stream.step, call.name, "finished", ok=result.ok, call=call.id
+                )
             # S-418: the log lands in messages.payload, so it carries the
             # ADR-0024 call-event fields instead of the raw arguments, and
             # result text with the credential patterns redacted.
@@ -2684,6 +2788,11 @@ class LLMMessageHandler:
         context_tokens = usage_prompt_tokens(response)
         if context_tokens is not None:
             extra["context_tokens"] = context_tokens
+        # ADR-0031: reasoning is live only; the reply keeps how long the
+        # model reasoned ("Thought for N s").
+        turn_stream = CHAT_TURN_STREAM.get()
+        if turn_stream is not None and turn_stream.thinking_ms > 0:
+            extra["thinking_ms"] = turn_stream.thinking_ms
         return extra or None
 
     def _a2a_reply_result(
@@ -2743,6 +2852,7 @@ class LLMMessageHandler:
         if a2a_consult or message.from_type == "user":
             correlation_id = message.correlation_id or message.id
 
+        _flush_chat_stream()
         try:
             self._control_plane(config).send_chat_reply(
                 reply_text,
@@ -2874,6 +2984,14 @@ class LLMMessageHandler:
         except ModuleNotFoundError as exc:
             raise RuntimeError("litellm is required for the LLM message handler") from exc
         return completion
+
+
+def _flush_chat_stream() -> None:
+    """ADR-0031 D2: send the turn's pending events before a reply is posted,
+    waiting at most a second, so "done" does not overtake the live text."""
+    turn_stream = CHAT_TURN_STREAM.get()
+    if turn_stream is not None:
+        turn_stream.publisher.flush(CHAT_STREAM_FLUSH_TIMEOUT)
 
 
 def _grant_field(res: object, field: str, default: object = "") -> object:
