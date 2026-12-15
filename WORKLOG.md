@@ -3904,3 +3904,10 @@ D
 - **Commands:** `go vet ./...`; `go test ./... -count=1` with a local pgvector container; names gate.
 - **Result:** the control plane can run a tidy-up end to end. Nothing calls it until PR 2 (runtime) and PR 3 (web).
 - **Next:** stacked on #572 (S-447): rebase when it merges, then PR, CI, Sherlock review. Then PR 2 (runtime `memory_plan`) and PR 3 (Memory tab).
+
+## 2026-12-15 19:39 ACDT — S-467: ADR-0029 draft, agent egress through an allow-listed proxy (Claude Code)
+- Objective: Ross's rules from 2026-12-15: traffic the control plane starts itself may go out directly; traffic an agent steers goes through a governed path; agents do not talk TCP directly to internet services; reuse browser-proxy instead of adding a component. Build tools (npm, pip, go, git over HTTPS) need a way out.
+- Files changed: `docs/adr/0029-agent-egress-proxy.md` (new, Proposed), `docs/adr/README.md` (index row).
+- Commands: `scripts/check_internal_names.sh`.
+- Result: draft ADR. Decisions: a second browser-proxy Deployment in allow-list mode; per-squad host list with registry presets; caller identity from pod and Squad informers; operator sets HTTPS_PROXY/NO_PROXY; public CIDR grants refused and later dropped; rename to egress-proxy later. Three open questions for the reviewer.
+- Next: reviewer review, then Ross accepts; PR 1 proxy allow-list mode.
