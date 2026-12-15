@@ -4050,3 +4050,10 @@ D
 - Commands: runtime `unittest discover` with coverage (970 OK; exec_approval.py 94%), mutations (no re-resolve, no re-ask: both caught), `go test` normaliser, names and docs checks.
 - Result: at `high` an unlisted command runs once the squad owner approves it; with no answer in time nothing runs and the error names the confirmation.
 - Next: Sherlock review; PR 4 (web form, approval card), PR 5 drill.
+## 2026-12-15 23:29 ACDT — S-457: ADR-0028 PR 4a, Command access in the web UI (Claude Code)
+
+- Objective: let the squad owner set the agent's exec risk tier and allowed commands from the agent page (Ross: "yes" to doing 4a now); until now this was API only.
+- Files changed: `web/src/lib/execSettings.ts` (read/write with If-Match, parsing, warnings in plain words, summary, error text), `web/src/lib/useExecSettings.ts`, `web/src/components/ExecSettingsSection.tsx` (Low/Medium/High switch with an explanation, allowed commands textarea, platform minimum, draft kept on 412, hidden on 404), agent page wiring (Settings → Command access, under Built-in tools), CSS for disabled tier buttons; tests `execSettings.test.ts`, `ExecSettingsSection.jsdom.test.tsx`, two page tests; docs web-app-ux.md, implementation-status.
+- Commands: `npx -y npm@11 ci`, `npx tsc --noEmit`, `npx vitest run` (161 files, 2291 tests pass), names and docs checks. Web lint skipped (broken on TS 7, not in CI).
+- Result: the form works against the existing `/exec-settings` API (no backend change). The page tests caught a doubled `/api/v1` prefix before it shipped. Not checked visually in a browser (no local UI against the k3s test cluster).
+- Next: PR 4b (approval card with exact/family scope, Inbox and chat), PR 5 drill.

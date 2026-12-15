@@ -9264,3 +9264,25 @@ a.agent-pill:hover {
 .thinking-level-add .btn-sm {
   height: 32px;
 }
+
+/* ADR-0028 (S-457): the agent's command access (Settings → Command access). */
+.segmented-btn[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.segmented-btn[aria-disabled="true"]:hover {
+  background: transparent;
+  color: var(--ink-muted);
+}
+
+.exec-settings-warnings ul {
+  margin: 0;
+  padding-left: 1.2em;
+}
+
+.exec-settings-actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}

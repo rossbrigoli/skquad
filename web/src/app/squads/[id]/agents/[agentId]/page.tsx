@@ -118,6 +118,9 @@ import { GitAgentCredential } from "../../../../../components/GitAgentCredential
 import { SshAgentCredential } from "../../../../../components/SshAgentCredential";
 import { AgentToolsSection } from "../../../../../components/AgentToolsSection";
 import { BuiltinGrantsSection } from "../../../../../components/BuiltinGrantsSection";
+import { ExecSettingsSection } from "../../../../../components/ExecSettingsSection";
+import { useExecSettings } from "../../../../../lib/useExecSettings";
+import { execSettingsSummary } from "../../../../../lib/execSettings";
 import { useBuiltinGrants } from "../../../../../lib/useBuiltinGrants";
 import { grantableBuiltinNames, type BuiltinGrantsView } from "../../../../../lib/builtinGrants";
 import { browserChip } from "../../../../../lib/browserState";
@@ -1581,6 +1584,8 @@ function AgentConfigPane({
   const resourceGrantsKey = grants.map((g) => `${g.resource_type}:${g.resource_id}`).join(",");
   const builtinGrants = useBuiltinGrants(agent.id, token, resourceGrantsKey, onGrantsChanged);
   const builtinView = builtinGrants.view;
+  // ADR-0028: the exec tool's tier and allowed commands.
+  const execSettings = useExecSettings(agent.id, token);
   // The control plane has built-in grants (an older one answers 404):
   // only then does system-web follow web_fetch (ADR-0023 D6).
   const builtinGrantsSupported = builtinView !== null;
@@ -1747,6 +1752,20 @@ function AgentConfigPane({
               <SettingsDisclosure id="agent-builtin-tools" title="Built-in tools" summary={builtinSummary(builtinView, builtinGrants.error)}>
                 <BuiltinGrantsSection grants={builtinGrants} blocked={resourceWriteBusy} />
               </SettingsDisclosure>
+              {execSettings.errorStatus === 404 ? null : (
+                <SettingsDisclosure
+                  id="agent-command-access"
+                  title="Command access"
+                  summary={execSettingsSummary(execSettings.view, execSettings.error)}
+                >
+                  <ExecSettingsSection
+                    agentId={agent.id}
+                    token={token}
+                    settings={execSettings}
+                    execGranted={builtinView ? builtinView.granted.includes("exec") : undefined}
+                  />
+                </SettingsDisclosure>
+              )}
               <SettingsDisclosure id="agent-resources" title="Resources" summary={resourcesSummary(grants, registry.names)}>
                 <GrantedResourcesSection
                   grants={grants}

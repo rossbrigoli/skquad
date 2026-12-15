@@ -217,6 +217,17 @@ UI v3 layout (S-398):
   one save bar, which pins to the bottom of the view only while there are
   unsaved changes; tools, grants and identity act immediately. The message
   queue and recent activity are collapsibles under Messages and activity.
+  **Command access** (ADR-0028, S-457; squad owner only, under Built-in
+  tools) sets how the exec tool runs commands: a Low / Medium / High
+  switch with one line on what the chosen tier does, and the allowed
+  commands, one per line (`go test *` allows further arguments). Tiers
+  below the platform minimum are shown but cannot be picked, with a note
+  on the minimum. Save sends the whole settings with the version last
+  read; if someone saved in between, the latest version loads, the edits
+  stay, and the owner saves again. The control plane's warnings (an empty
+  list at Medium or High, interpreters and build tools that run any code)
+  show in plain words under the form. A note says when the agent does not
+  hold the exec tool. Hidden on a control plane without `/exec-settings`.
 - **Memory:** a summary by source (tasks, chats, imported), search, a
   source filter, Add memories (squad owner only), and one card per memory.
   There are no review states in the UI. Delete (owner or platform admin)
