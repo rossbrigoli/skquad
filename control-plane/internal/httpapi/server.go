@@ -663,13 +663,8 @@ func buildServer(cfg *config.Config, store Store, deps serverDeps) *Server {
 			s.workspaceLease = t
 		}
 	}
-	// ADR-0031 (S-477): open chat stream counts and limits.
-	s.chatStreams = newChatStreamLimiter(chatStreamMaxPerReplica, chatStreamMaxPerAgentUser)
-	s.chatHub = newChatStreamHub()
-	s.chatPublish = newChatPublishGuard()
-	if cfg != nil && cfg.ChatStreaming {
-		store.SetChatStreamSink(s.chatHub)
-	}
+	// ADR-0031 (S-477): chat streams, their limits and the hub.
+	s.initChatStreaming(cfg, store)
 	// S-GWREG: gateway rollout reloader. Explicit argument wins (tests);
 	// otherwise build from in-cluster K8s config.
 	s.gwReloader = resolveGatewayReloader(cfg, deps.gwReloader)

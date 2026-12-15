@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/rossbrigoli/skquad/control-plane/internal/config"
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
 )
 
@@ -134,6 +135,17 @@ func (g *chatPublishGuard) forget(key string) {
 	delete(g.live, key)
 }
 
+// initChatStreaming sets up the open stream limits, the hub and the
+// publish guard; the hub listens only when streaming is on.
+func (s *Server) initChatStreaming(cfg *config.Config, store Store) {
+	s.chatStreams = newChatStreamLimiter(chatStreamMaxPerReplica, chatStreamMaxPerAgentUser)
+	s.chatHub = newChatStreamHub()
+	s.chatPublish = newChatPublishGuard()
+	if cfg != nil && cfg.ChatStreaming {
+		store.SetChatStreamSink(s.chatHub)
+	}
+}
+
 // publishAgentChatStream handles POST /agents/me/chat/stream.
 // 202 {"accepted": n}. 404 when streaming is off, 409 when the turn is not
 // a live chat turn of the calling agent, 429 past 20 requests a second.
@@ -218,32 +230,38 @@ func validateChatEvent(ev *chatStreamEvent) string {
 	}
 	switch ev.Type {
 	case chatEventDelta:
-		if ev.Step != nil || ev.Name != "" || ev.Call != "" || ev.State != "" || ev.OK != nil {
-			return "a delta carries text and reasoning only"
-		}
-		n := utf8.RuneCountInString(ev.Text) + utf8.RuneCountInString(ev.Reasoning)
-		if n == 0 || n > chatPublishMaxEventChars {
-			return "a delta carries 1 to 2000 characters"
-		}
+		return validateChatDelta(ev)
 	case chatEventTool:
-		if ev.Text != "" || ev.Reasoning != "" {
-			return "a tool event carries no text"
-		}
-		if ev.Step == nil || *ev.Step < 0 || *ev.Step > chatPublishMaxStep {
-			return "a tool event needs a step from 0 to 10000"
-		}
-		if ev.Name == "" || utf8.RuneCountInString(ev.Name) > chatPublishMaxNameChars ||
-			utf8.RuneCountInString(ev.Call) > chatPublishMaxNameChars {
-			return "a tool event needs a name (at most 128 characters)"
-		}
-		if ev.State != "started" && ev.State != "finished" {
-			return `a tool event's state is "started" or "finished"`
-		}
-		if ev.OK != nil && ev.State != "finished" {
-			return "only a finished tool event carries ok"
-		}
+		return validateChatTool(ev)
 	default:
 		return `event type must be "delta" or "tool"`
+	}
+}
+
+func validateChatDelta(ev *chatStreamEvent) string {
+	if ev.Step != nil || ev.Name != "" || ev.Call != "" || ev.State != "" || ev.OK != nil {
+		return "a delta carries text and reasoning only"
+	}
+	n := utf8.RuneCountInString(ev.Text) + utf8.RuneCountInString(ev.Reasoning)
+	if n == 0 || n > chatPublishMaxEventChars {
+		return "a delta carries 1 to 2000 characters"
+	}
+	return ""
+}
+
+func validateChatTool(ev *chatStreamEvent) string {
+	switch {
+	case ev.Text != "" || ev.Reasoning != "":
+		return "a tool event carries no text"
+	case ev.Step == nil || *ev.Step < 0 || *ev.Step > chatPublishMaxStep:
+		return "a tool event needs a step from 0 to 10000"
+	case ev.Name == "" || utf8.RuneCountInString(ev.Name) > chatPublishMaxNameChars ||
+		utf8.RuneCountInString(ev.Call) > chatPublishMaxNameChars:
+		return "a tool event needs a name (at most 128 characters)"
+	case ev.State != "started" && ev.State != "finished":
+		return `a tool event's state is "started" or "finished"`
+	case ev.OK != nil && ev.State != "finished":
+		return "only a finished tool event carries ok"
 	}
 	return ""
 }

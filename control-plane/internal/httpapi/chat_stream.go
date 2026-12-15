@@ -97,27 +97,11 @@ func (l *chatStreamLimiter) release(key string) {
 
 // streamAgentChat handles GET /agents/{agentID}/chat/stream.
 func (s *Server) streamAgentChat(w http.ResponseWriter, r *http.Request) {
-	if s.cfg == nil || !s.cfg.ChatStreaming {
-		writeError(w, http.StatusNotFound, "not_found", "chat streaming is off")
-		return
-	}
-	target, ok := s.loadAccessibleAgent(w, r)
+	agentID, userID, ok := s.authorizeChatStream(w, r)
 	if !ok {
 		return
 	}
-	// The chat history's visibility rule (listAgentChatMessages): agent
-	// replies are for the squad owner and platform admins only.
-	u := currentUser(r.Context())
-	squad, err := s.store.GetSquad(r.Context(), target.SquadID)
-	if err != nil {
-		writeStorageError(w, err)
-		return
-	}
-	if squad.OwnerID != u.ID && u.Role != domain.RolePlatformAdmin {
-		writeError(w, http.StatusForbidden, "forbidden", "only the squad owner or a platform admin can follow this chat")
-		return
-	}
-	key := target.ID + "/" + u.ID
+	key := agentID + "/" + userID
 	if reason := s.chatStreams.acquire(key); reason != "" {
 		metrics.ChatStreamsRejected.WithLabelValues(reason).Inc()
 		w.Header().Set("Retry-After", "30")
@@ -137,36 +121,70 @@ func (s *Server) streamAgentChat(w http.ResponseWriter, r *http.Request) {
 	// Subscribe, then bring the page up to date: a snapshot (or a gap)
 	// for each turn already running. Last-Event-ID is ignored: there is
 	// no replay.
-	sub, catchUp := s.chatHub.subscribe(target.ID)
+	sub, catchUp := s.chatHub.subscribe(agentID)
 	defer s.chatHub.unsubscribe(sub)
 	for _, frame := range catchUp {
 		if !writeChatStream(w, rc, frame) {
 			return
 		}
 	}
+	pumpChatStream(r, w, rc, sub.C)
+}
 
+// authorizeChatStream answers the request itself (404, 403, a storage
+// error) unless the stream may open. The chat history's visibility rule
+// (listAgentChatMessages): agent replies are for the squad owner and
+// platform admins only.
+func (s *Server) authorizeChatStream(w http.ResponseWriter, r *http.Request) (agentID, userID string, ok bool) {
+	if s.cfg == nil || !s.cfg.ChatStreaming {
+		writeError(w, http.StatusNotFound, "not_found", "chat streaming is off")
+		return "", "", false
+	}
+	target, ok := s.loadAccessibleAgent(w, r)
+	if !ok {
+		return "", "", false
+	}
+	u := currentUser(r.Context())
+	squad, err := s.store.GetSquad(r.Context(), target.SquadID)
+	if err != nil {
+		writeStorageError(w, err)
+		return "", "", false
+	}
+	if squad.OwnerID != u.ID && u.Role != domain.RolePlatformAdmin {
+		writeError(w, http.StatusForbidden, "forbidden", "only the squad owner or a platform admin can follow this chat")
+		return "", "", false
+	}
+	return target.ID, u.ID, true
+}
+
+// pumpChatStream writes hub frames and pings until the client leaves, a
+// write fails, the stream reaches its max age, or the hub drops it.
+func pumpChatStream(r *http.Request, w http.ResponseWriter, rc *http.ResponseController, frames <-chan string) {
 	ping := time.NewTicker(chatStreamPingInterval)
 	defer ping.Stop()
 	life := time.NewTimer(chatStreamLifetime())
 	defer life.Stop()
 	for {
+		var chunk string
 		select {
 		case <-r.Context().Done():
 			return
 		case <-life.C:
 			return
-		case frame, open := <-sub.C:
+		case frame, open := <-frames:
 			// Closed: this stream fell too far behind; the page
 			// reconnects and gets a snapshot.
-			if !open || !writeChatStream(w, rc, frame) {
+			if !open {
 				return
 			}
+			chunk = frame
 		case <-ping.C:
 			// A named event, not an SSE comment: EventSource never
 			// surfaces comments, and the page's watchdog must see pings.
-			if !writeChatStream(w, rc, chatStreamPingFrame) {
-				return
-			}
+			chunk = chatStreamPingFrame
+		}
+		if !writeChatStream(w, rc, chunk) {
+			return
 		}
 	}
 }

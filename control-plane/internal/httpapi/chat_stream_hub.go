@@ -221,53 +221,67 @@ func (h *chatStreamHub) applyLocked(agentID, turn string, ev chatStreamEvent) {
 	switch ev.Type {
 	case chatEventDone:
 		h.doneLocked(agentID, turn, ev)
-		return
 	case chatEventEnded:
 		h.endedLocked(agentID, turn, ev.Reason)
-		return
-	case chatEventDelta, chatEventTool:
-	default:
-		return
+	case chatEventDelta:
+		if st := h.nextEventLocked(agentID, turn, ev.Seq); st != nil {
+			h.deltaLocked(agentID, turn, st, ev)
+		}
+	case chatEventTool:
+		if st := h.nextEventLocked(agentID, turn, ev.Seq); st != nil {
+			h.toolLocked(agentID, turn, st, ev)
+		}
 	}
+}
+
+// nextEventLocked returns the followed turn that a runtime event with this
+// seq extends, or nil when the event is not applied: a finished turn,
+// another agent's turn, a turn not followed, a duplicate, or a missed
+// event (which turns into a gap).
+func (h *chatStreamHub) nextEventLocked(agentID, turn string, seq int64) *chatTurnState {
 	if turn == "" {
-		return
+		return nil
 	}
 	if _, over := h.finished[turn]; over {
-		return
+		return nil
 	}
 	st := h.turns[turn]
 	if st == nil {
-		st = h.startTurnLocked(agentID, turn, ev.Seq)
+		st = h.startTurnLocked(agentID, turn, seq)
 		if st == nil || st.gapped {
-			return
+			return nil
 		}
 	} else if st.agentID != agentID {
-		return
+		return nil
 	}
 	st.last = h.now()
-	if st.gapped || ev.Seq <= st.seq {
-		return // following stopped, or a duplicate
+	if st.gapped || seq <= st.seq {
+		return nil // following stopped, or a duplicate
 	}
-	if ev.Seq != st.seq+1 {
+	if seq != st.seq+1 {
+		h.gapLocked(turn, st)
+		return nil
+	}
+	st.seq = seq
+	return st
+}
+
+func (h *chatStreamHub) deltaLocked(agentID, turn string, st *chatTurnState, ev chatStreamEvent) {
+	st.text = append(st.text, ev.Text...)
+	st.reasoning = append(st.reasoning, ev.Reasoning...)
+	if st.size() > chatHubMaxTurnBytes {
 		h.gapLocked(turn, st)
 		return
 	}
-	st.seq = ev.Seq
-	if ev.Type == chatEventDelta {
-		st.text = append(st.text, ev.Text...)
-		st.reasoning = append(st.reasoning, ev.Reasoning...)
-		if st.size() > chatHubMaxTurnBytes {
-			h.gapLocked(turn, st)
-			return
-		}
-		h.broadcastLocked(agentID, sseFrame(chatEventDelta, chatEventID(turn, ev.Seq), map[string]any{
-			"turn":      turn,
-			"seq":       ev.Seq,
-			"text":      ev.Text,
-			"reasoning": ev.Reasoning,
-		}))
-		return
-	}
+	h.broadcastLocked(agentID, sseFrame(chatEventDelta, chatEventID(turn, ev.Seq), map[string]any{
+		"turn":      turn,
+		"seq":       ev.Seq,
+		"text":      ev.Text,
+		"reasoning": ev.Reasoning,
+	}))
+}
+
+func (h *chatStreamHub) toolLocked(agentID, turn string, st *chatTurnState, ev chatStreamEvent) {
 	step := 0
 	if ev.Step != nil {
 		step = *ev.Step
@@ -322,10 +336,11 @@ func (h *chatStreamHub) gapLocked(turn string, st *chatTurnState) {
 func (h *chatStreamHub) doneLocked(agentID, turn string, ev chatStreamEvent) {
 	data := map[string]any{"turn": turn, "message_id": ev.MessageID}
 	if ev.Interim {
-		// An S-195 interim reply stores the text so far; the turn goes on.
+		// An S-195 interim reply stores the text and the tool log so far;
+		// the turn goes on.
 		data["interim"] = true
 		if st := h.turns[turn]; st != nil && st.agentID == agentID {
-			st.text, st.reasoning = nil, nil
+			st.text, st.reasoning, st.tools = nil, nil, nil
 			st.last = h.now()
 		}
 	} else {

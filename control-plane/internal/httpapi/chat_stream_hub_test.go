@@ -177,16 +177,22 @@ func TestChatHubTurnFirstSeenMidwayIsAGap(t *testing.T) {
 func TestChatHubDoneInterimAndFinal(t *testing.T) {
 	h := newChatStreamHub()
 	sub, _ := h.subscribe(hubAgent)
-	deliver(h, hubAgent, hubTurn, delta(1, "progress so far"))
+	deliver(h, hubAgent, hubTurn,
+		delta(1, "progress so far"),
+		chatStreamEvent{Seq: 2, Type: chatEventTool, Step: intp(1), Name: "exec", State: "started"},
+	)
 	deliver(h, hubAgent, hubTurn, chatStreamEvent{Type: chatEventDone, MessageID: "interim-1", Interim: true})
 	frames := drain(t, sub)
-	require.Len(t, frames, 2)
-	require.Equal(t, true, frames[1].Data["interim"])
+	require.Len(t, frames, 3)
+	require.Equal(t, true, frames[2].Data["interim"])
 
-	// The interim reply stored the text so far; the snapshot restarts.
-	deliver(h, hubAgent, hubTurn, delta(2, "more"))
+	// The interim reply stored the text and the tool log so far; the
+	// snapshot restarts.
+	deliver(h, hubAgent, hubTurn, delta(3, "more"))
 	_, catchUp := h.subscribe(hubAgent)
-	require.Equal(t, "more", parseFrame(t, catchUp[0]).Data["text"])
+	snap := parseFrame(t, catchUp[0])
+	require.Equal(t, "more", snap.Data["text"])
+	require.Empty(t, snap.Data["tools"])
 
 	deliver(h, hubAgent, hubTurn, chatStreamEvent{Type: chatEventDone, MessageID: "final-1"})
 	frames = drain(t, sub)
@@ -196,7 +202,7 @@ func TestChatHubDoneInterimAndFinal(t *testing.T) {
 	require.Empty(t, catchUp, "a finished turn is forgotten")
 
 	// A late event cannot bring the finished turn back as a gap.
-	deliver(h, hubAgent, hubTurn, delta(3, "late"))
+	deliver(h, hubAgent, hubTurn, delta(4, "late"))
 	require.Empty(t, drain(t, sub))
 	_, catchUp = h.subscribe(hubAgent)
 	require.Empty(t, catchUp)
