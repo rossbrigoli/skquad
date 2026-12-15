@@ -57,7 +57,12 @@ export type ChatStreamEventType = (typeof CHAT_STREAM_EVENTS)[number];
 /** No event at all (pings come every 15 s) for this long: reconnect. */
 export const CHAT_STREAM_WATCHDOG_MS = 45_000;
 /** The server refused the stream (off, forbidden, busy) or the sign-in
- *  lapsed: keep polling and try again after this long. */
+ *  lapsed: keep polling and try again after this long. The first refusal
+ *  waits only as long as the server's Retry-After for a busy answer: a
+ *  closed stream holds its slot until the server's next ping fails (about
+ *  15 s through the tunnel), so a few quick reloads can fill the
+ *  per-agent limit for a moment. Later refusals wait 5 minutes. */
+export const CHAT_STREAM_FIRST_BACKOFF_MS = 30_000;
 export const CHAT_STREAM_BACKOFF_MS = 5 * 60_000;
 /** A turn with no event for this long is dropped (the hub forgets turns
  *  after 2 minutes); the stored reply arrives through the poll. */
@@ -309,6 +314,7 @@ export function useChatStream(agentId: string, enabled: boolean): ChatStreamStat
     let watchdog: number | undefined;
     let retry: number | undefined;
     let blockedUntil = 0;
+    let refusals = 0;
 
     const close = () => {
       window.clearTimeout(watchdog);
@@ -337,6 +343,7 @@ export function useChatStream(agentId: string, enabled: boolean): ChatStreamStat
       source = src;
       arm();
       src.onopen = () => {
+        refusals = 0;
         arm();
         setHealthy(true);
       };
@@ -350,9 +357,11 @@ export function useChatStream(agentId: string, enabled: boolean): ChatStreamStat
         // sign-in page): poll, and ask again later.
         if (src.readyState !== EventSource.CLOSED || source !== src) return;
         close();
-        blockedUntil = Date.now() + CHAT_STREAM_BACKOFF_MS;
+        refusals++;
+        const wait = refusals === 1 ? CHAT_STREAM_FIRST_BACKOFF_MS : CHAT_STREAM_BACKOFF_MS;
+        blockedUntil = Date.now() + wait;
         window.clearTimeout(retry);
-        retry = window.setTimeout(open, CHAT_STREAM_BACKOFF_MS);
+        retry = window.setTimeout(open, wait);
       };
     }
     const onVisibility = () => {
