@@ -976,6 +976,8 @@ func (s *Server) publicRouter() http.Handler {
 			// for the agent detail screen (squad owner or platform_admin,
 			// enforced in-handler — same rule as the inbox screen).
 			r.Get("/agents/{agentID}/scheduled-jobs", s.listAgentScheduledJobs)
+			r.Post("/agents/{agentID}/scheduled-jobs", s.createAgentScheduledJob)
+			r.Patch("/agents/{agentID}/scheduled-jobs/{jobID}", s.updateAgentScheduledJob)
 			r.Post("/agents/{agentID}/scheduled-jobs/{jobID}/pause", s.pauseAgentScheduledJob)
 			r.Post("/agents/{agentID}/scheduled-jobs/{jobID}/resume", s.resumeAgentScheduledJob)
 			r.Delete("/agents/{agentID}/scheduled-jobs/{jobID}", s.deleteAgentScheduledJob)
