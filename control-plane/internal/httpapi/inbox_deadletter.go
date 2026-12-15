@@ -150,15 +150,6 @@ func (s *Server) pruneAdminDeadLetter(w http.ResponseWriter, r *http.Request) {
 // replayDeadLetter is the shared replay path for owner and admin replays:
 // store transition, mandatory audit, and target wake-up sync.
 func (s *Server) replayDeadLetter(w http.ResponseWriter, r *http.Request, msg *domain.Message, agentID string) {
-	replayed, err := s.store.ReplayDeadMessage(r.Context(), msg.ID)
-	if err != nil {
-		if errors.Is(err, storage.ErrConflict) {
-			writeError(w, http.StatusConflict, "not_dead", "only dead messages can be replayed")
-			return
-		}
-		writeStorageError(w, err)
-		return
-	}
 	metadata, _ := json.Marshal(map[string]any{
 		"message_id":   msg.ID,
 		"agent_id":     agentID,
@@ -167,8 +158,15 @@ func (s *Server) replayDeadLetter(w http.ResponseWriter, r *http.Request, msg *d
 		"prior_reason": msg.TerminalReason,
 		"replayed_at":  time.Now().UTC().Format(time.RFC3339),
 	})
-	if err := s.recordUserAuditRequired(r, auditDeadLetterReplayed, "message", msg.ID, msg.SquadID, metadata); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "failed to audit dead-letter replay")
+	// S-456: the audit entry commits with the replay, or neither does.
+	ctx := s.pendingUserAuditCtx(r, auditDeadLetterReplayed, "message", msg.ID, msg.SquadID, metadata)
+	replayed, err := s.store.ReplayDeadMessage(ctx, msg.ID)
+	if err != nil {
+		if errors.Is(err, storage.ErrConflict) {
+			writeError(w, http.StatusConflict, "not_dead", "only dead messages can be replayed")
+			return
+		}
+		writeStorageError(w, err)
 		return
 	}
 	if err := s.syncAgentStatusFromPendingWork(r.Context(), agentID); err != nil {

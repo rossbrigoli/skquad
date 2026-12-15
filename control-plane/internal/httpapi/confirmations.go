@@ -235,16 +235,16 @@ func (s *Server) approveConfirmationOnce(ctx context.Context, caller *domain.Use
 		return nil, errConfirmationConflict
 	}
 	now := s.confirmationTime()
-	updated, err := s.store.UpdateConfirmationState(ctx, conf.ID, domain.ConfirmationPending, storage.ConfirmationUpdate{
+	auditCtx := withConfirmationAudit(ctx, "user", caller.ID, "confirmation.approve_once", resource.ID, map[string]any{
+		"confirmation_id": conf.ID, "agent_id": conf.AgentID, "tool": conf.Tool,
+	})
+	updated, err := s.store.UpdateConfirmationState(auditCtx, conf.ID, domain.ConfirmationPending, storage.ConfirmationUpdate{
 		State:      domain.ConfirmationApprovedOnce,
 		ApprovedAt: &now,
 	})
 	if err != nil {
 		return nil, mapConfirmationStoreErr(err)
 	}
-	s.auditConfirmation(ctx, "user", caller.ID, "confirmation.approve_once", resource.ID, map[string]any{
-		"confirmation_id": conf.ID, "agent_id": conf.AgentID, "tool": conf.Tool,
-	})
 	s.notifyConfirmationAgent(ctx, caller, updated, resource, confirmationDecision{state: domain.ConfirmationApprovedOnce})
 	return updated, nil
 }
@@ -265,18 +265,17 @@ func (s *Server) approveConfirmationStanding(ctx context.Context, caller *domain
 		return nil, nil, errConfirmationConflict
 	}
 	now := s.confirmationTime()
-	updated, err := s.store.UpdateConfirmationState(ctx, conf.ID, domain.ConfirmationPending, storage.ConfirmationUpdate{
-		State:      domain.ConfirmationApprovedStanding,
-		ApprovedAt: &now,
-	})
-	if err != nil {
-		return nil, nil, mapConfirmationStoreErr(err)
-	}
 	expiresAt := now.Add(standingGrantDefaultExpiry)
 	if expiry != nil {
 		expiresAt = *expiry
 	}
-	grant, err := s.store.UpsertStandingGrant(ctx, &domain.StandingGrant{
+	// S-456: the decision, the standing grant and the audit entry (the
+	// store adds standing_grant_id) commit together, or none of them do.
+	auditCtx := withConfirmationAudit(ctx, "user", caller.ID, "confirmation.approve_standing", resource.ID, map[string]any{
+		"confirmation_id": conf.ID, "agent_id": conf.AgentID, "tool": conf.Tool,
+		"expires_at": expiresAt.Format(time.RFC3339),
+	})
+	updated, grant, err := s.store.ApproveConfirmationStanding(auditCtx, conf.ID, now, &domain.StandingGrant{
 		ResourceID: resource.ID,
 		AgentID:    conf.AgentID,
 		Tool:       conf.Tool,
@@ -284,12 +283,8 @@ func (s *Server) approveConfirmationStanding(ctx context.Context, caller *domain
 		CreatedBy:  caller.ID,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, mapConfirmationStoreErr(err)
 	}
-	s.auditConfirmation(ctx, "user", caller.ID, "confirmation.approve_standing", resource.ID, map[string]any{
-		"confirmation_id": conf.ID, "agent_id": conf.AgentID, "tool": conf.Tool,
-		"standing_grant_id": grant.ID, "expires_at": expiresAt.Format(time.RFC3339),
-	})
 	s.notifyConfirmationAgent(ctx, caller, updated, resource, confirmationDecision{state: domain.ConfirmationApprovedStanding, expiresAt: expiresAt})
 	return updated, grant, nil
 }
@@ -315,16 +310,16 @@ func (s *Server) denyConfirmation(ctx context.Context, caller *domain.User, conf
 	if strings.TrimSpace(reason) == "" {
 		reason = "denied"
 	}
-	updated, err := s.store.UpdateConfirmationState(ctx, conf.ID, domain.ConfirmationPending, storage.ConfirmationUpdate{
+	auditCtx := withConfirmationAudit(ctx, "user", caller.ID, "confirmation.deny", resource.ID, map[string]any{
+		"confirmation_id": conf.ID, "agent_id": conf.AgentID, "tool": conf.Tool, "reason": reason,
+	})
+	updated, err := s.store.UpdateConfirmationState(auditCtx, conf.ID, domain.ConfirmationPending, storage.ConfirmationUpdate{
 		State:        domain.ConfirmationDenied,
 		DeniedReason: reason,
 	})
 	if err != nil {
 		return nil, mapConfirmationStoreErr(err)
 	}
-	s.auditConfirmation(ctx, "user", caller.ID, "confirmation.deny", resource.ID, map[string]any{
-		"confirmation_id": conf.ID, "agent_id": conf.AgentID, "tool": conf.Tool, "reason": reason,
-	})
 	// Best-effort outcome message (slice B pattern: never fail the
 	// committed transition on notification trouble).
 	_, _ = s.store.CreateInboxMessage(ctx, &domain.InboxMessage{
@@ -486,19 +481,38 @@ func shortArgsHash(h string) string {
 // auditConfirmation writes a best-effort audit entry with a JSON
 // metadata payload (mirrors the record*Audit helpers, ctx-based for
 // service callers that have no *http.Request).
+//
+// It writes after the fact, so it is for denials and observations only
+// (S-456). A decision that changes stored state attaches
+// confirmationAuditEntry to the context with withConfirmationAudit, so the
+// entry commits with the change.
 func (s *Server) auditConfirmation(ctx context.Context, actorType, actorID, action, resourceID string, metadata map[string]any) {
+	entry := confirmationAuditEntry(actorType, actorID, action, resourceID, metadata)
+	if err := s.store.RecordAudit(ctx, entry); err != nil {
+		noteAuditWriteFailure(action, entry.ResourceType, resourceID, err)
+	}
+}
+
+// confirmationAuditEntry builds a tool_resource audit entry.
+func confirmationAuditEntry(actorType, actorID, action, resourceID string, metadata map[string]any) *domain.AuditEntry {
 	payload, err := json.Marshal(metadata)
 	if err != nil {
 		payload = json.RawMessage(`{}`)
 	}
-	_ = s.store.RecordAudit(ctx, &domain.AuditEntry{
+	return &domain.AuditEntry{
 		ActorType:    actorType,
 		ActorID:      actorID,
 		Action:       action,
 		ResourceType: "tool_resource",
 		ResourceID:   resourceID,
 		Metadata:     payload,
-	})
+	}
+}
+
+// withConfirmationAudit attaches a confirmation audit entry to ctx so the
+// next store change writes it in the same transaction (S-456).
+func withConfirmationAudit(ctx context.Context, actorType, actorID, action, resourceID string, metadata map[string]any) context.Context {
+	return storage.WithPendingAudit(ctx, confirmationAuditEntry(actorType, actorID, action, resourceID, metadata))
 }
 
 // auditConfirmationNotGranted records a refused confirmation check
@@ -742,7 +756,10 @@ func (s *Server) revokeStandingGrantHandler(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusForbidden, "forbidden", "standing grant: caller lacks authority")
 		return
 	}
-	revoked, err := s.store.RevokeStandingGrant(r.Context(), grantID, s.confirmationTime())
+	auditCtx := withConfirmationAudit(r.Context(), "user", caller.ID, "standing_grant.revoke", grant.ResourceID, map[string]any{
+		"standing_grant_id": grantID, "agent_id": grant.AgentID, "tool": grant.Tool,
+	})
+	revoked, err := s.store.RevokeStandingGrant(auditCtx, grantID, s.confirmationTime())
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "standing grant not found or already revoked")
@@ -751,8 +768,5 @@ func (s *Server) revokeStandingGrantHandler(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "internal", "failed to revoke standing grant")
 		return
 	}
-	s.auditConfirmation(r.Context(), "user", caller.ID, "standing_grant.revoke", grant.ResourceID, map[string]any{
-		"standing_grant_id": grantID, "agent_id": grant.AgentID, "tool": grant.Tool,
-	})
 	writeJSON(w, http.StatusOK, revoked)
 }
