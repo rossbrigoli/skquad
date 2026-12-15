@@ -615,6 +615,22 @@ type WorkNotificationStore interface {
 	WaitForAgentWork(ctx context.Context, agentID string, timeout time.Duration) (bool, error)
 }
 
+// ChatStreamStore carries chat stream events between control-plane
+// replicas (ADR-0031). Nothing is stored: the events ride NOTIFY.
+type ChatStreamStore interface {
+	// NotifyChatStream sends each payload on skquad_chat_stream, in order.
+	// Each payload must stay under Postgres's 8000-byte NOTIFY limit.
+	NotifyChatStream(ctx context.Context, payloads []string) error
+	// SetChatStreamSink registers this replica's receiver of those
+	// payloads (one per store; a later call replaces it).
+	SetChatStreamSink(sink ChatStreamSink)
+	// IsLiveChatTurn reports whether messageID is a user chat message to
+	// agentID that is still unanswered: pending or delivered, after the
+	// chat reset, and with no final agent reply (an S-195 interim reply,
+	// payload interim=true, does not end the turn).
+	IsLiveChatTurn(ctx context.Context, agentID, messageID string) (bool, error)
+}
+
 // RegistryStore persists registry resources (AI providers + generic resources).
 type RegistryStore interface {
 	CreateAIProvider(ctx context.Context, p *domain.AIProvider) (*domain.AIProvider, error)

@@ -4161,6 +4161,18 @@ D
 - Also on #605 (f7d7e41b): Sonar's five S3776 findings were split into helpers, and an interim reply now clears the hub's tool lines (the stored interim reply carries them).
 - Result: ready for review. Works against #605's endpoint; with streaming off, the page sees a 404, backs off and polls every 10 s as before.
 - Next: Sherlock review; merge after #605.
+## 2026-12-16 02:18 ACDT — S-477 PR 2a: chat stream hub, agent publish endpoint, done/ended
+- Objective: the control-plane half of ADR-0031 D3, stacked on PR 1 (#604): agents publish a live turn's events, every replica follows the turn and feeds its open streams. The runtime half (PR 2b) comes next.
+- Files changed:
+  - storage: the S-438 listener connection also LISTENs on skquad_chat_stream (no extra Postgres connection) and hands those payloads to a ChatStreamSink; a reconnect calls Resync. New ChatStreamStore: NotifyChatStream (one pgx batch, in order), SetChatStreamSink, IsLiveChatTurn (the S-175 rule, but an interim reply does not end the turn). Memory store equivalents.
+  - httpapi/chat_stream_hub.go (new): per-replica turn state (text, reasoning, step, tool lines) for snapshots; contiguous seq per turn, duplicates ignored, a jump or a turn first seen past seq 1 is a gap; 256 KiB per turn, 64 live turns, 2 min idle expiry, finished turns remembered so late events cannot revive them; a stream 256 frames behind is closed (the page reconnects to a snapshot).
+  - httpapi/chat_stream_publish.go (new): POST /agents/me/chat/stream. 404 when off, 20 calls/s per agent (429), 64 KiB body, strict validation, live-turn check cached 5 s (409), whole events packed into NOTIFY payloads of about 4 KiB (one big event alone up to 7,900 bytes, larger 413). done on a reply to the turn (interim flagged), ended on cancel and on chat reset.
+  - chat_stream.go: the stream subscribes to the hub, sends the catch-up frames, then events and pings.
+  - docs/api-design.md.
+- Commands: go test ./... with SKQUAD_TEST_DATABASE_URL on a local pgvector/pg16 container (all pass); -race on the hub and publish tests; gofmt; gosec high (0); names gate.
+- Result: ready for review once #604 is in. With the switch off nothing changes.
+- Next: PR 2b, the runtime publisher (needs the parity and usage checks before it can be switched on).
+
 ## 2026-12-16 01:15 ACDT — S-457: admins can set the exec approval wait and minimum tier (Claude Code)
 
 - Objective: found while preparing the ADR-0028 drill. The exec policy validator refused `approvalWaitSeconds`, which the runtime reads, so the documented wait could not be set. The exec card sent only three keys, and a policy PATCH replaces the whole policy, so saving it dropped a `minTier` set through the API.
