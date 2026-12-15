@@ -3943,3 +3943,18 @@ D
   The full runtime suite passes, except the 2 known ShutdownDrain errors caused by fastapi missing locally. `memory_plan.py` is at 100% coverage and all new `runtime.py` lines are covered. The names gate passes.
 - **Board:** the Kanbunny card create still returns 500. I'll create the card when it recovers.
 - **Next:** PR, CI, Sherlock review, runtime image deploy (agent pods need a restart), then Ross can run a new tidy-up.
+
+## 2026-12-15 11:19 ACDT — S-457: ADR-0028 draft, risk tiers for exec (Claude Code)
+- Objective: remediation plan item 2.4. Design before code: `exec` gets low/medium/high tiers and an optional command allowlist, matched on parsed argv and run without a shell.
+- Files changed: `docs/adr/0028-exec-risk-tiers.md` (new, Proposed), `docs/adr/README.md`.
+- Commands: `scripts/check_internal_names.sh`.
+- Result: draft PR for review; three open questions listed in the ADR.
+- Next: Sherlock's review and Ross's decisions on the questions, then PR 1 (CP storage/API).
+
+## 2026-12-15 13:58 ACDT — S-457: Ross accepts ADR-0028 and adds approval in the chat (Claude Code)
+- Objective: record Ross's acceptance of ADR-0028 and his requirement that an exec approval can be answered in the chat as well as the Inbox, with the other place then showing the outcome instead of the options.
+- Files changed: `docs/adr/0028-exec-risk-tiers.md` (status Accepted; new D5; `process` moves to D6; PR split names the chat card), `docs/adr/README.md` (status).
+- Commands: `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
+- Result: ADR accepted. The reviewer has not yet commented on D5.
+- Next: the reviewer reviews D5; then PR 1 (control-plane storage/API, `minTier`).
+
