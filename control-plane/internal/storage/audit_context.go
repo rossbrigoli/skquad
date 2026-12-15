@@ -51,18 +51,6 @@ func DrainPendingAudits(ctx context.Context) []*domain.AuditEntry {
 	return out
 }
 
-// HasPendingAudits reports whether ctx carries audit entries that the next
-// drained mutation must write (S-456).
-func HasPendingAudits(ctx context.Context) bool {
-	list, ok := ctx.Value(pendingAuditKey{}).(*PendingAudits)
-	if !ok || list == nil {
-		return false
-	}
-	list.mu.Lock()
-	defer list.mu.Unlock()
-	return len(list.entries) > 0
-}
-
 // annotatePendingAudits adds key=value to the metadata of every pending
 // entry (S-456). A store calls it inside its transaction when the handler
 // could not know the value in advance, such as the id of an upserted row.

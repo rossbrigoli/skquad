@@ -256,6 +256,8 @@ func (s *Server) putPlatformBudget(w http.ResponseWriter, r *http.Request) {
 		"default_monthly_usd":        defVal,
 		"max_usd":                    maxVal,
 		"platform_monthly_limit_usd": limitVal,
+		// null unless the store clamps (it then writes the count).
+		"clamped_user_budgets": nil,
 	})
 	// S-456: the settings, the clamp and the audit entry (which the store
 	// completes with clamped_user_budgets) commit together, or none do.
