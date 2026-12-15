@@ -307,6 +307,16 @@ func (s *Server) composePromptForAgent(ctx context.Context, agent *domain.Agent)
 	// mission edit takes effect on the next wake without recreating
 	// agents or pods. Empty missions omit the sentence entirely.
 	squadTier := composeSquadTier(squad)
+	reporting, err := s.reportingInstructions(ctx, agent, squadAgents, tools)
+	if err != nil {
+		return promptcompo.Composition{}, err
+	}
+	if reporting != "" {
+		if strings.TrimSpace(squadTier) != "" {
+			squadTier += "\n\n"
+		}
+		squadTier += reporting
+	}
 	// Platform override is a deploy-time operator concern (Helm-rendered
 	// file); WP2 serves the embedded platform prompt.
 	return promptcompo.Compose("", orgPrompt, squadTier, agent.SystemPrompt, facts)
@@ -317,10 +327,11 @@ func (s *Server) composePromptForAgent(ctx context.Context, agent *domain.Agent)
 func buildSquadRoster(squadAgents []*domain.Agent) []string {
 	roster := make([]string, 0, len(squadAgents))
 	for _, member := range squadAgents {
+		name := rosterField(member.Name)
 		if strings.TrimSpace(member.Role) != "" {
-			roster = append(roster, member.Name+" ("+member.Role+")")
+			roster = append(roster, name+" ("+rosterField(member.Role)+")")
 		} else {
-			roster = append(roster, member.Name)
+			roster = append(roster, name)
 		}
 	}
 	return roster

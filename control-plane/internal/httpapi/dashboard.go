@@ -71,12 +71,13 @@ type DashboardAgentTask struct {
 }
 
 type DashboardAgent struct {
-	ID      string             `json:"id"`
-	SquadID string             `json:"squad_id"`
-	Name    string             `json:"name"`
-	Role    string             `json:"role,omitempty"`
-	Status  domain.AgentStatus `json:"status"`
-	Cost    *DashboardCost     `json:"cost,omitempty"`
+	ID               string             `json:"id"`
+	SquadID          string             `json:"squad_id"`
+	Name             string             `json:"name"`
+	Role             string             `json:"role,omitempty"`
+	ReportsToAgentID string             `json:"reports_to_agent_id,omitempty"`
+	Status           domain.AgentStatus `json:"status"`
+	Cost             *DashboardCost     `json:"cost,omitempty"`
 	// Model is the display label of the agent's bound AI model
 	// (display_name, falling back to model_name). Omitted when the agent
 	// has no bound model or the model row is missing.
@@ -102,11 +103,11 @@ type DashboardSquad struct {
 }
 
 type DashboardProvider struct {
-	ID        string                `json:"id"`
-	Name      string                `json:"name"`
-	Kind      string                `json:"kind,omitempty"`
-	BaseURL   string                `json:"base_url,omitempty"`
-	Status    domain.ResourceStatus `json:"status"`
+	ID      string                `json:"id"`
+	Name    string                `json:"name"`
+	Kind    string                `json:"kind,omitempty"`
+	BaseURL string                `json:"base_url,omitempty"`
+	Status  domain.ResourceStatus `json:"status"`
 	// Online is true only when the health check passed (S-429: the
 	// provider accepted its stored key; before, any answer counted).
 	Online bool `json:"online"`
@@ -255,11 +256,12 @@ func (s *Server) dashboardAgents(ctx context.Context, squadID string, squadTasks
 	out := []DashboardAgent{}
 	for _, agent := range agents {
 		da := DashboardAgent{
-			ID:      agent.ID,
-			SquadID: agent.SquadID,
-			Name:    agent.Name,
-			Role:    agent.Role,
-			Status:  agent.Status,
+			ID:               agent.ID,
+			SquadID:          agent.SquadID,
+			Name:             agent.Name,
+			Role:             agent.Role,
+			ReportsToAgentID: agent.ReportsToAgentID,
+			Status:           agent.Status,
 		}
 		if agent.AIModelID != "" {
 			da.Model = modelLabels[agent.AIModelID]

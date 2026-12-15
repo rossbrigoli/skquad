@@ -95,6 +95,9 @@ type Agent struct {
 	Role         string `json:"role"`
 	SystemPrompt string `json:"system_prompt,omitempty"`
 	IdentityID   string `json:"identity_id,omitempty"`
+	// ReportsToAgentID identifies the agent's direct manager in this squad.
+	// An empty value means the agent has no manager.
+	ReportsToAgentID string `json:"reports_to_agent_id,omitempty"`
 	// AIModelID is the bound primary model (ADR-0010 D4). Nullable until the
 	// WP8 backfill makes it required; must be granted to the agent's owner.
 	AIModelID string `json:"ai_model_id,omitempty"`

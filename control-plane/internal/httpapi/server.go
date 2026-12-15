@@ -3185,11 +3185,12 @@ func (s *Server) deleteGrant(w http.ResponseWriter, r *http.Request) {
 
 // createAgentRequest is the POST body for createAgent.
 type createAgentRequest struct {
-	Name           string          `json:"name"`
-	Role           string          `json:"role"`
-	SystemPrompt   string          `json:"system_prompt"`
-	Permissions    json.RawMessage `json:"permissions"`
-	IdleTimeoutSec int             `json:"idle_timeout_sec"`
+	Name             string          `json:"name"`
+	Role             string          `json:"role"`
+	ReportsToAgentID string          `json:"reports_to_agent_id"`
+	SystemPrompt     string          `json:"system_prompt"`
+	Permissions      json.RawMessage `json:"permissions"`
+	IdleTimeoutSec   int             `json:"idle_timeout_sec"`
 	// Storage (S-138): squad owners choose whether the agent gets a
 	// durable workspace PVC and how large. storageClass is NOT accepted
 	// here — platform-admin only (SKQUAD_STORAGE_CLASS).
@@ -3308,17 +3309,18 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	agent := &domain.Agent{
-		SquadID:        squad.ID,
-		Name:           req.Name,
-		Role:           req.Role,
-		SystemPrompt:   strings.TrimSpace(req.SystemPrompt),
-		Permissions:    req.Permissions,
-		IdleTimeoutSec: req.IdleTimeoutSec,
-		Status:         domain.AgentIdle,
-		StorageEnabled: storageEnabled,
-		StorageSize:    storageSize,
-		AIModelID:      requestedModel,
-		Flavor:         agentFlavor,
+		SquadID:          squad.ID,
+		Name:             req.Name,
+		Role:             req.Role,
+		ReportsToAgentID: strings.TrimSpace(req.ReportsToAgentID),
+		SystemPrompt:     strings.TrimSpace(req.SystemPrompt),
+		Permissions:      req.Permissions,
+		IdleTimeoutSec:   req.IdleTimeoutSec,
+		Status:           domain.AgentIdle,
+		StorageEnabled:   storageEnabled,
+		StorageSize:      storageSize,
+		AIModelID:        requestedModel,
+		Flavor:           agentFlavor,
 		// S-156: deterministic K8s Deployment name, fixed at creation.
 		DeploymentName: agentDeploymentNameFor(ownerSlug(owner), req.Name),
 		// S-298: nil = inherit the platform default (128).
@@ -3445,6 +3447,7 @@ func (s *Server) getAgent(w http.ResponseWriter, r *http.Request) {
 type updateAgentRequest struct {
 	Name                    *string          `json:"name"`
 	Role                    *string          `json:"role"`
+	ReportsToAgentID        *string          `json:"reports_to_agent_id"` // omitted = unchanged, "" = no manager
 	SystemPrompt            *string          `json:"system_prompt"`
 	Permissions             *json.RawMessage `json:"permissions"`
 	IdleTimeoutSec          *int             `json:"idle_timeout_sec"`
@@ -3492,6 +3495,9 @@ func (s *Server) applyAgentScalarUpdates(agent *domain.Agent, req updateAgentReq
 	// from the agent name).
 	if req.Role != nil {
 		agent.Role = *req.Role
+	}
+	if req.ReportsToAgentID != nil {
+		agent.ReportsToAgentID = strings.TrimSpace(*req.ReportsToAgentID)
 	}
 	if req.SystemPrompt != nil {
 		agent.SystemPrompt = strings.TrimSpace(*req.SystemPrompt)
@@ -8237,6 +8243,10 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 
 func writeStorageError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, storage.ErrInvalidAgentManager):
+		writeError(w, http.StatusBadRequest, "invalid_agent_manager", "Choose a manager from the same squad.")
+	case errors.Is(err, storage.ErrAgentReportingCycle):
+		writeError(w, http.StatusBadRequest, "agent_reporting_cycle", "An agent cannot report to itself or one of its own reports.")
 	case errors.Is(err, storage.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")
 	case errors.Is(err, storage.ErrConflict):

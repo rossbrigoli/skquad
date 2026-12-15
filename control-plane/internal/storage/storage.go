@@ -23,6 +23,11 @@ var ErrConflict = errors.New("storage: conflict")
 // (e.g. counting a correlation chain with an empty correlation ID).
 var ErrInvalidInput = errors.New("storage: invalid input")
 
+// A manager must be an existing squad-mate and may not be a direct or
+// indirect report of the agent being edited.
+var ErrInvalidAgentManager = fmt.Errorf("%w: manager must be in this squad", ErrInvalidInput)
+var ErrAgentReportingCycle = fmt.Errorf("%w: reporting cycle", ErrInvalidInput)
+
 // ErrDependencyCycle (S-278) rejects a depends-on edge that would close
 // a cycle in the dependency graph (checked transitively at insert time).
 var ErrDependencyCycle = fmt.Errorf("%w: dependency cycle", ErrConflict)
