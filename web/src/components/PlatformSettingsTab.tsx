@@ -44,7 +44,7 @@ import { Select } from "./Select";
 function describeSaved(changes: PlatformSettingsChanges): string {
   const parts: string[] = [];
   if (changes.idle_scale_to_zero_minutes !== undefined) {
-    parts.push(`agents scale to zero after ${changes.idle_scale_to_zero_minutes} minute(s) without activity`);
+    parts.push(`agents sleep after ${changes.idle_scale_to_zero_minutes} minute(s) without activity`);
   }
   if (changes.embedder_runtime !== undefined) {
     parts.push(
@@ -56,28 +56,28 @@ function describeSaved(changes: PlatformSettingsChanges): string {
   if (changes.agent_resources !== undefined) {
     const r = changes.agent_resources;
     parts.push(
-      `agent pods get ${r.cpu_request} CPU request / ${r.cpu_limit} limit, ${r.memory_request} memory request / ${r.memory_limit} limit`,
+      `agents get ${r.cpu_request} CPU request / ${r.cpu_limit} limit, ${r.memory_request} memory request / ${r.memory_limit} limit`,
     );
   }
   return `Saved: ${parts.join("; ")}.`;
 }
 
-// RESOURCE_FIELDS drives the S-287 agent pod resources inputs: the
+// RESOURCE_FIELDS drives the S-287 agent resources inputs: the
 // form key, its visible label, a unit hint, and the stable aria-label.
 const RESOURCE_FIELDS: { key: AgentResourceField; label: string; placeholder: string; aria: string }[] = [
-  { key: "cpu_request", label: "CPU request", placeholder: "e.g. 100m", aria: "Agent pod CPU request" },
-  { key: "cpu_limit", label: "CPU limit", placeholder: "e.g. 500m", aria: "Agent pod CPU limit" },
+  { key: "cpu_request", label: "CPU request", placeholder: "e.g. 100m", aria: "Agent CPU request" },
+  { key: "cpu_limit", label: "CPU limit", placeholder: "e.g. 500m", aria: "Agent CPU limit" },
   {
     key: "memory_request",
     label: "Memory request",
     placeholder: "e.g. 128Mi",
-    aria: "Agent pod memory request",
+    aria: "Agent memory request",
   },
   {
     key: "memory_limit",
     label: "Memory limit",
     placeholder: "e.g. 512Mi",
-    aria: "Agent pod memory limit",
+    aria: "Agent memory limit",
   },
 ];
 
@@ -191,51 +191,71 @@ export function PlatformSettingsTab() {
   }
 
   return (
-    <section style={{ marginTop: "var(--space-4, 16px)" }}>
+    <section className="platform-settings">
+      {/* S-475: Save sits by the heading, where it is seen; it saves the
+          three settings cards (gateway and drift act on their own). */}
       <div className="section-head">
         <h2>Platform</h2>
+        <div className="section-head-actions">
+          {dirty ? <span className="entity-meta">Unsaved changes</span> : null}
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={loading || saving || !dirty}
+            onClick={() => {
+              void submit();
+            }}
+          >
+            {saving ? "Saving…" : "Save"}
+          </button>
+        </div>
       </div>
       {error ? (
         <p className="notice error" role="alert">
           {error}
         </p>
       ) : null}
-      {note ? <p className="field-hint">{note}</p> : null}
+      {note ? <output className="notice" aria-live="polite">{note}</output> : null}
 
-      <div className="card" style={{ marginBottom: "var(--space-4, 16px)" }}>
+      <div className="card settings-card platform-card">
         <h3>Scaling</h3>
         <p className="field-hint">
-          Agents scale to zero only after this many minutes with no activity — no task running, no chat
-          turn in progress, no pending inbox work. Agents with their own idle timeout set keep it; this is
-          the platform-wide default. Changing it re-syncs every agent immediately.
+          An agent goes to sleep after this many minutes with no activity: no task running, no chat turn in
+          progress, nothing waiting in its queue. Agents with their own idle timeout keep it; this is the
+          default for the rest. Saving applies it to every agent straight away.
         </p>
-        <label className="field" style={{ marginBottom: 0 }}>
-          <span>Scale to zero after (minutes) of inactivity</span>
-          <input
-            aria-label="Scale to zero after minutes of inactivity"
-            value={form.idleMinutes}
-            onChange={(e) => {
-              setForm((f) => ({ ...f, idleMinutes: e.target.value.replace(/\D/g, "") }));
-              setNote("");
-              setError("");
-            }}
-            inputMode="numeric"
-            disabled={loading || saving}
-          />
+        <label className="field field-inline" style={{ marginBottom: 0 }}>
+          <span>Sleep after</span>
+          <span className="input-with-unit">
+            <input
+              className="input-num"
+              aria-label="Sleep after minutes without activity"
+              value={form.idleMinutes}
+              onChange={(e) => {
+                setForm((f) => ({ ...f, idleMinutes: e.target.value.replace(/\D/g, "") }));
+                setNote("");
+                setError("");
+              }}
+              inputMode="numeric"
+              maxLength={4}
+              disabled={loading || saving}
+            />
+            <span className="input-unit">minutes without activity</span>
+          </span>
         </label>
         {current !== null ? (
-          <p className="metric-chip-sub">Current platform setting: {current.idleMinutes} minute(s).</p>
+          <p className="field-hint">Current platform setting: {current.idleMinutes} minute(s).</p>
         ) : null}
       </div>
 
-      <div className="card" style={{ marginBottom: "var(--space-4, 16px)" }}>
+      <div className="card settings-card platform-card">
         <h3>Embedder runtime</h3>
         <p className="field-hint">
           Compute backend for the memory-embedding model (llama.cpp + Qwen3-Embedding-0.6B). Auto
           selects by GPU vendor: NVIDIA → CUDA, AMD/Intel → Vulkan, no GPU → CPU. An explicit choice
-          overrides detection. Changing this rolls the embedder pod once; no redeploy required.
+          overrides detection. Saving restarts the embedder once; nothing else is redeployed.
         </p>
-        <label className="field" style={{ marginBottom: 0 }}>
+        <label className="field field-select-narrow" style={{ marginBottom: 0 }}>
           <span>Runtime</span>
           <Select
             aria-label="Embedder compute runtime"
@@ -250,22 +270,23 @@ export function PlatformSettingsTab() {
           />
         </label>
         {current !== null ? (
-          <p className="metric-chip-sub">Current platform setting: {RUNTIME_LABELS[current.embedderRuntime]}.</p>
+          <p className="field-hint">Current platform setting: {RUNTIME_LABELS[current.embedderRuntime]}.</p>
         ) : null}
       </div>
 
-      <div className="card" style={{ marginBottom: "var(--space-4, 16px)" }}>
-        <h3>Agent pod resources</h3>
+      <div className="card settings-card platform-card">
+        <h3>Agent resources</h3>
         <p className="field-hint">
-          CPU and memory requests and limits applied to every agent pod (Kubernetes quantity format:
-          CPU like 250m or 0.5, memory like 256Mi or 1Gi). Requests must not exceed limits. Changing
-          this re-reconciles every agent pod — running agents are recreated with the new resources.
+          CPU and memory each agent is guaranteed (request) and may use at most (limit). CPU like 250m
+          (a quarter of a core) or 0.5; memory like 256Mi or 1Gi. A request cannot exceed its limit.
+          Saving restarts running agents with the new resources.
         </p>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+        <div className="resource-grid">
           {RESOURCE_FIELDS.map((f) => (
             <label className="field" key={f.key} style={{ marginBottom: 0 }}>
               <span>{f.label}</span>
               <input
+                className="input-qty"
                 aria-label={f.aria}
                 value={form.agentResources[f.key]}
                 placeholder={f.placeholder}
@@ -286,7 +307,7 @@ export function PlatformSettingsTab() {
           ))}
         </div>
         {current !== null ? (
-          <p className="metric-chip-sub">
+          <p className="field-hint">
             Current platform setting: {current.agentResources.cpu_request} /{" "}
             {current.agentResources.cpu_limit} CPU, {current.agentResources.memory_request} /{" "}
             {current.agentResources.memory_limit} memory.
@@ -294,7 +315,7 @@ export function PlatformSettingsTab() {
         ) : null}
       </div>
 
-      <div className="card" style={{ marginBottom: "var(--space-4, 16px)" }}>
+      <div className="card settings-card platform-card">
         <h3>Gateway convergence</h3>
         <p className="field-hint">
           Repair drift between skquad's state and the LLM gateway. Reconcile keys converges every
@@ -306,7 +327,7 @@ export function PlatformSettingsTab() {
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <button
             type="button"
-            className="btn btn-primary"
+            className="btn"
             disabled={reconciling !== null}
             onClick={() => {
               void runReconcile("keys");
@@ -316,7 +337,7 @@ export function PlatformSettingsTab() {
           </button>
           <button
             type="button"
-            className="btn btn-primary"
+            className="btn"
             disabled={reconciling !== null}
             onClick={() => {
               void runReconcile("models");
@@ -333,20 +354,6 @@ export function PlatformSettingsTab() {
         {gwNote ? <p className="field-hint">{gwNote}</p> : null}
       </div>
       <DriftReportsPanel />
-
-      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={loading || saving || !dirty}
-          onClick={() => {
-            void submit();
-          }}
-        >
-          {saving ? "Saving…" : "Save"}
-        </button>
-        {dirty ? <span className="entity-meta">Unsaved changes</span> : null}
-      </div>
     </section>
   );
 }
