@@ -204,19 +204,13 @@ class ExecTool:
             return ToolResult(content=decision.error, ok=False)
         argv = ["/bin/sh", "-c", command] if decision.argv is None else decision.argv
 
-        patterns = self.policy.get("deniedPatterns") or DEFAULT_DENY_PATTERNS
-        for pattern in patterns:
-            try:
-                denied = re.search(pattern, command)
-            except re.error:
-                logger.warning("exec: invalid deniedPattern %r skipped", pattern)
-                continue
-            if denied:
-                audit["denied"] = True
-                return ToolResult(
-                    content=f"exec: command denied by policy (matched pattern: {pattern!r})",
-                    ok=False,
-                )
+        denied = self._denied_pattern(command)
+        if denied is not None:
+            audit["denied"] = True
+            return ToolResult(
+                content=f"exec: command denied by policy (matched pattern: {denied!r})",
+                ok=False,
+            )
 
         # ADR-0028 D3: at tier high, a command off the list runs once the
         # owner approves it. The denylist above has already passed (an
@@ -274,6 +268,17 @@ class ExecTool:
             content=f"exit code: {proc.returncode}\n{combined}",
             ok=proc.returncode == 0,
         )
+
+    def _denied_pattern(self, command: str) -> str | None:
+        """The first denylist pattern ``command`` matches, or None. An
+        invalid pattern is skipped (and logged)."""
+        for pattern in self.policy.get("deniedPatterns") or DEFAULT_DENY_PATTERNS:
+            try:
+                if re.search(pattern, command):
+                    return pattern
+            except re.error:
+                logger.warning("exec: invalid deniedPattern %r skipped", pattern)
+        return None
 
     def _approve(self, decision: exec_tiers.ExecDecision, audit: dict[str, object]) -> ToolResult | None:
         """Ask for and wait on the owner's approval; a ToolResult when the

@@ -194,7 +194,7 @@ class ApproverTests(unittest.TestCase):
         self.assertIn("nothing ran", got.error)
 
     def test_unprintable_words_are_not_sent(self):
-        for argv in (["git", "a\tb"], ["git", "‮"], ["git", "​"], ["git", " "]):
+        for argv in (["git", "a\tb"], ["git", "\u202e"], ["git", "\u200b"], ["git", "\u00a0"]):
             with self.subTest(argv=argv):
                 got = self.approver().obtain(argv, "/usr/bin/git")
                 self.assertEqual(got.mode, "error")
