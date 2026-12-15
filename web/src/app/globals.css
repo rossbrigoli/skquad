@@ -9117,3 +9117,66 @@ a.agent-pill:hover {
   .memory-stat { border-left: 0; border-top: 1px solid var(--line); }
   .memory-stat-main { grid-column: 1 / -1; border-top: 0; }
 }
+
+/* S-472: the model dialog's thinking-levels editor. A column like any
+   .field: one row per level (default radio, label, Remove), then the
+   add row, then the hint. Radios keep their native size; the .field
+   input rule above would otherwise draw them as 32px text boxes. */
+.thinking-level-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+.thinking-level-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 36px;
+  padding: 2px var(--space-1) 2px var(--space-3);
+}
+
+.thinking-level-item + .thinking-level-item {
+  border-top: 1px solid var(--line);
+}
+
+.thinking-level-default {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-md);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.field .thinking-level-default input[type="radio"] {
+  width: auto;
+  min-height: 0;
+  height: 1em;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  flex: none;
+  accent-color: var(--primary);
+}
+
+.thinking-level-add {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.field .thinking-level-add input {
+  width: 200px;
+  flex: none;
+}
+
+.thinking-level-add .btn-sm {
+  height: 32px;
+}

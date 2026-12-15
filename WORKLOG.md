@@ -3990,3 +3990,25 @@ D
 - Result: `low` (and no tier) unchanged; `medium` runs only listed argv without a shell; `high` runs listed and refuses the rest until PR 3; an unknown tier refuses everything. An old control plane drops the new `tier` field silently, so either order of rollout is safe.
 - Next: Sherlock review; PR 3 (approval round trip for `high`), PR 4 (web), PR 5 (drill).
 
+
+## 2026-12-15 22:33 ACDT — S-472 the model dialog's thinking-levels editor lays out as a column again
+
+- **Bug (from Ross, screenshot of Edit "Sonnet 5.5"):** in the Register/Edit model dialog, the thinking-levels section was broken. The radios drew as large circles, Remove and Add were unstyled grey boxes, the new-level input was squeezed, and the hint sat in a side column.
+- **Cause:** the fieldset used `field-checkbox`, the class for a single checkbox row. That made the legend, list, add row and hint a flex row. Also, `.field input` (full width, 32px tall, bordered) applied to the radios, and `.field-checkbox` only resets checkboxes.
+- **Fix:** `web/src/app/settings/page.tsx` and `globals.css`:
+  - The fieldset is now `field thinking-levels-field` (a column).
+  - Levels sit in a bordered list, one row each: a native-size radio and label, a "Default" tag on the default level, and a ghost `btn btn-sm` Remove.
+  - The add row has a 200px input and a `btn btn-sm` Add of the same height.
+  - The hint text is clearer.
+  - Behaviour is unchanged: the first level added is the default, and removing the default moves it to the first level.
+- **Already built:** the rest of what Ross asked for already exists: the agent chat composer's thinking picker and the agent Settings "Default thinking" control both use the model's list.
+- **Checks:**
+  - A new jsdom test covers rows, the Default tag moving, button classes and remove.
+  - vitest: 159 files, 2274 tests, 90.85% branches.
+  - tsc and the names gate pass.
+  - I rendered the dialog markup with the real globals.css in dark and light and looked at both.
+- **Board notes:**
+  - #582's title says S-468, but that work is card S-470; the real S-468 is another card. Noted on #582 and on the card.
+  - S-469 (#583) was verified live: a new tidy-up applied 14 ops.
+  - Cards are now created before the PR, without a `priority` field (a string priority gave HTTP 500).
+- **Next:** PR, CI, Sherlock review, web deploy, live check.

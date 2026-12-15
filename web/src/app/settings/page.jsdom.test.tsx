@@ -560,6 +560,30 @@ describe("AIModelModal register flow", () => {
     expect(env.refreshed).toContain(MODELS);
   });
 
+  it("thinking levels: one row per level, the default is tagged, and the row buttons are styled", async () => {
+    const user = userEvent.setup();
+    render(<SettingsPage />);
+    await user.click(screen.getByRole("button", { name: "+ Register model" }));
+    const dialog = await screen.findByRole("dialog", { name: "Register AI model" });
+    expect(within(dialog).getByText(/No thinking levels/)).toBeInTheDocument();
+    const input = within(dialog).getByLabelText("New thinking level");
+    for (const level of ["low", "medium", "high"]) {
+      await user.type(input, `${level}{Enter}`);
+    }
+    const rows = within(dialog).getAllByRole("listitem");
+    expect(rows.map((r) => r.className)).toEqual(Array(3).fill("thinking-level-item"));
+    // The first level added is the default until another radio is picked.
+    expect(within(rows[0]).getByText("Default")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("radio", { name: "Default thinking level medium" }));
+    expect(within(rows[0]).queryByText("Default")).not.toBeInTheDocument();
+    expect(within(rows[1]).getByText("Default")).toBeInTheDocument();
+    const remove = within(dialog).getByRole("button", { name: "Remove high thinking level" });
+    expect(remove).toHaveClass("btn", "btn-sm");
+    expect(within(dialog).getByRole("button", { name: "Add" })).toHaveClass("btn", "btn-sm");
+    await user.click(remove);
+    expect(within(dialog).getAllByRole("listitem")).toHaveLength(2);
+  });
+
   it("fetch-from-provider prefills metadata and reports what was applied", async () => {
     const user = userEvent.setup();
     env.apiGet.mockImplementation(async (path: string) => {
