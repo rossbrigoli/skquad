@@ -159,3 +159,37 @@ func TestBrowserBuiltinDefaultEnabled(t *testing.T) {
 		t.Fatalf("%s: gateway-ceiling keys must not be builtin policy, got %v", name, errs)
 	}
 }
+
+// ADR-0028: the exec policy's platform floor and how long a high-tier
+// call waits for the owner. Both must be settable by the admin.
+func TestValidateExecPolicyTierAndApprovalWait(t *testing.T) {
+	ok := []string{
+		`{"minTier": "medium", "approvalWaitSeconds": 300}`,
+		`{"approvalWaitSeconds": 0}`,
+		`{"approvalWaitSeconds": 3600}`,
+	}
+	for _, p := range ok {
+		if errs := ValidateBuiltinPolicy(BuiltinToolExec, json.RawMessage(p)); len(errs) != 0 {
+			t.Fatalf("%s: unexpected errors: %v", p, errs)
+		}
+	}
+	bad := []string{
+		`{"approvalWaitSeconds": -1}`,
+		`{"approvalWaitSeconds": 3601}`,
+		`{"approvalWaitSeconds": 1.5}`,
+		`{"approvalWaitSeconds": "300"}`,
+		`{"minTier": "extreme"}`,
+	}
+	for _, p := range bad {
+		if errs := ValidateBuiltinPolicy(BuiltinToolExec, json.RawMessage(p)); len(errs) == 0 {
+			t.Fatalf("%s: accepted", p)
+		}
+	}
+	// Numbers only: a quoted number never reaches the runtime.
+	if errs := ValidateBuiltinPolicy(BuiltinToolExec, json.RawMessage(`{"timeoutSeconds": "60"}`)); len(errs) == 0 {
+		t.Fatal("quoted timeoutSeconds accepted")
+	}
+	if errs := ValidateBuiltinPolicy(BuiltinToolProcess, json.RawMessage(`{"approvalWaitSeconds": 10}`)); len(errs) == 0 {
+		t.Fatal("approvalWaitSeconds accepted for process")
+	}
+}

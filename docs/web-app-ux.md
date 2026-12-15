@@ -327,7 +327,9 @@ placeholder glyph otherwise — plus name and short description) instead of
 the old vertical list rows, and carries a search box that filters tiles by
 tool name or description. Clicking a tile opens the tool's configuration
 page (`/settings/resources/tools/{toolId}`) where its parameters are
-edited. Built-in tools carry a "Built-in" badge and **cannot be deleted**;
+edited. The exec page also sets the platform's **Minimum command access**
+(None, Low, Medium or High; agents below it run at it) and the **Approval
+wait** for High agents (0 to 3600 seconds, empty = 300) (ADR-0028). Built-in tools carry a "Built-in" badge and **cannot be deleted**;
 registered tools keep the install/delete flow.
 
 **Real routes (S-204 follow-up):** the Resources surface lives on real

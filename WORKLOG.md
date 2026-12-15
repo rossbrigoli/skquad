@@ -4180,6 +4180,13 @@ D
 - Commands: `SRC=<main + #602> exec_tiers_drill.sh` with a reused runtime venv.
 - Result: 42 PASS, 0 FAIL in about 40 s. The first run showed the runtime stops a run after 3 failed tool rounds (`SKQUAD_MAX_CONSECUTIVE_TOOL_ERRORS`; the drill sets 50) and that scenarios must wait for a run to end before the next task is claimed. Preparing it found the approvalWaitSeconds and minTier gaps fixed in #602.
 - Next: the k3s test cluster part after the deploy (trusted PATH is root-owned in the agent image; a live medium agent refuses a pipe).
+## 2026-12-16 01:15 ACDT — S-457: admins can set the exec approval wait and minimum tier (Claude Code)
+
+- Objective: found while preparing the ADR-0028 drill. The exec policy validator refused `approvalWaitSeconds`, which the runtime reads, so the documented wait could not be set. The exec card sent only three keys, and a policy PATCH replaces the whole policy, so saving it dropped a `minTier` set through the API.
+- Files changed: `domain/builtin_tools.go` (allow `approvalWaitSeconds` 0..3600; a shared `jsonInt` refuses quoted numbers, which `json.Number` accepted for every integer key) and its test; web `lib/builtinTools.ts` and `BuiltinToolConfig.tsx` (Minimum command access and Approval wait fields, kept on save) and tests; docs ADR-0012 and web-app-ux.
+- Commands: `go test ./internal/domain ./internal/httpapi`, gocognit, vitest on the tool config, `tsc --noEmit`.
+- Result: pass.
+- Next: the ADR-0028 PR 5 drill.
 
 ## 2026-12-16 02:48 ACDT — S-457: ADR-0028 PR 4b-2, approval cards in the chat and the Inbox (Claude Code)
 
@@ -4203,3 +4210,10 @@ D
 - Commands: vitest --coverage (164 files, 2360 tests, 91.12% branches); tsc; names and docs gates.
 - Result: ready for review. The flag goes back off after the report (Sherlock reverts the cluster change).
 - Next: Ross's approval for the billed parity run, then #606.
+
+## 2026-12-16 04:15 ACDT — S-477: the chat stream subscribes to the hub before it writes anything
+- Objective: fix a flake Sherlock found on #608's CI run: TestChatPublishEndToEnd once got "snapshot" where it expected "delta".
+- Cause: streamAgentChat wrote `: connected` before it subscribed to the hub. A publish in that window was folded into the subscribe snapshot. The same window exists in production: harmless (the page gets the text as a snapshot), but it made the test nondeterministic.
+- Files changed: control-plane/internal/httpapi/chat_stream.go (subscribe first; unsubscribe stays deferred, so a failed write costs nothing); chat_stream_publish_test.go (the fixture checks the hub already follows the agent once the stream says it is open).
+- Commands: go test -race -count=5 on the chat stream tests (pass). With the old order the new check did not fail in 20 runs (the window is tiny), so it states the rule rather than reproducing the race.
+- Result: ready for review.

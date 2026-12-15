@@ -100,6 +100,12 @@ POST /api/v1/tools/web_search
   workspace dir (hard-coded; not configurable).
 - `deniedPatterns` are regexes matched against the full command string BEFORE
   execution; match → refusal (tool result `ok=false`, denial recorded).
+- ADR-0028 adds two optional keys: `minTier` (`low`, `medium` or `high`;
+  the platform minimum for every agent's command access, unset = none)
+  and `approvalWaitSeconds` (an integer from 0 to 3600; how long a `high`
+  agent waits for the owner's answer, unset = 300). Both are on the exec
+  tool's configuration page (Resources > Tools). Integer keys take JSON numbers only, not
+  quoted numbers.
 - Defaults on enable: timeout 60s, 64 KiB output cap, seeded denylist
   (`rm -rf /`, `mkfs`, `dd of=/dev/`, fork bombs, `shutdown|reboot`,
   `curl|wget` piped to `sh`).
