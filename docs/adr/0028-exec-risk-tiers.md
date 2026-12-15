@@ -140,9 +140,17 @@ pending-only state move, S-456). Once it is answered:
   calls like it" or "Denied", with who answered and when;
 - the place where the owner answered shows the same outcome.
 
-This needs the confirmation to carry the chat it came from (the
-conversation or run id the runtime already sends with its calls), and the
-chat view to load pending and answered confirmations for that chat. A
+The chat is the agent's single thread, so the chat key is the `agent_id`
+already on every `pending_confirmations` row: the chat view loads that
+agent's pending and answered confirmations created after the thread's
+reset point (`agents.chat_reset_at`), and shows each card at the end of the
+thread. No new column. (The runtime sends no run or conversation id with a
+confirmation today; a `chat_run_id` column can be added later if a card
+must sit under the exact message that caused it.) Confirmations raised
+while the agent works on a task also show in the chat; the Inbox stays the
+full list. D5 applies to every TG-8 confirmation, not only `exec`, and is
+built for `exec` first. The pending-confirmation cap (D3) counts once per
+confirmation, whichever place shows it. A
 confirmation that expires shows "Expired" in both places. Approving in the
 chat uses the same API, RBAC and audit as the Inbox; only the place differs.
 
@@ -176,4 +184,8 @@ Amendments folded in above: interpreter warning (D2), trusted `PATH` and
 `realpath` (D2), pending-confirmation cap and dedup (D3).
 
 Ross accepted the ADR on 2026-12-15 and added D5 (answering in the chat
-as well as the Inbox). The reviewer has not yet commented on D5.
+as well as the Inbox). The reviewer reviewed D5 the same day: the chat key is
+`agent_id` with the `chat_reset_at` boundary (no new column), D5 covers all
+TG-8 confirmations (`exec` first), task-originated confirmations show in the
+chat too, and first-answer-wins needs nothing new (the S-456 pending-only
+state move enforces it). Folded in above.
