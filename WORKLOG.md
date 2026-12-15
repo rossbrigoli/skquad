@@ -3297,7 +3297,6 @@ D
 - **Follow-up:** S-437 (track the deployment id per model; remove deployments of deprecated or deleted models; the model PATCH path still takes the first same-name deployment).
 - **Next:** PR, Sherlock review and deploy; live check: run the model reconcile once, rotate a provider key on the k3s test cluster, see the notice and a working chat.
 
-
 ## 2026-12-15 01:16 ACDT — S-437: each model owns its gateway deployment by id (Claude Code)
 - **Objective:** S-430 follow-up, design agreed with Sherlock on the card. LiteLLM keys deployments by id and routes a name to every deployment with it, but skquad found a model's deployment by name. Model names are unique per provider only, and deprecate/delete never removed deployments, so one name could have several, and a write could reach the wrong one. Store the id per model, find deployments by id, remove them with the model.
 - **Files changed:**
@@ -3640,7 +3639,6 @@ D
 - **Result:** Metrics only; no behaviour change. The runtime already logs the long-poll fallback at warning, so no runtime change.
 - **Next:** PR, CI, Sherlock review/merge/deploy. Read the metrics on the k3s test cluster with chat traffic. If the pool is starved, step 2 (architecture consult with Sherlock): one dedicated LISTEN connection per control-plane replica that fans out to in-process waiters, instead of one pooled connection per waiting agent.
 
-
 ## 2026-12-15 05:08 ACDT — S-438: one LISTEN per replica for agent work waits (Claude Code)
 
 - **Objective:** S-438 step 2, the design agreed with Sherlock. `GET /agents/me/work/wait` held a pooled Postgres connection for the whole long-poll. No `pool_max_conns` is set anywhere, so the pool defaults to max(4, NumCPU), and a few waiting agents could starve the insert that should wake them.
@@ -3762,12 +3760,22 @@ D
 - Result: PR open. Without `mcp_tools` (older CP) the runtime renders as before. Works in either order with PR 2.
 - Next: PR 4 removes the "Known limitation" note (CP tools view and web) once the runtime is rolled out.
 
+## 2026-12-15 04:25 ACDT — S-455 Agent page: Workspace and Memory for an admin who is not the squad owner
+
+- **Objective:** found in the live check of S-443/S-444 on 0.2.596 as the e2e platform admin. The workspace file API and memory import are squad-owner only (admins get 403). The Workspace tab then showed "you do not own this squad" above an "Empty folder" state with New folder, New file and Upload enabled; the Memory tab offered Add memories and labelled imported entries "Added by you".
+- **Files changed:** `web/src/app/squads/[id]/agents/[agentId]/page.tsx` (`ownsSquad` from the squad's `owner_id` and the signed-in user; unknown counts as owning; a non-owner gets a notice instead of the explorer, and the Memory panel without Add), `web/src/components/AgentMemoryPanel.tsx` (`canAdd` prop; source label "Imported"), `web/src/lib/agentMemory.ts` (label), `web/src/app/globals.css` (notice spacing). Tests: two page tests (owner vs non-owner admin), one panel test (`canAdd={false}`), label updates.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run --coverage` (155 files, 2198 tests, branches 90.39%); names gate. Local screenshots were not possible: since S-405 the session cookie is encrypted with cluster-only keys, so a copied cookie no longer logs in to a local dev server.
+- **Result:** a platform admin viewing someone else's agent sees what they can use. No API change.
+- **Review follow-up (rebased on 72181abf, after S-453 split the Memory panel and Workspace explorer):** the Add button reaches the new `MemoryToolbar` through its `addButton` prop; the owner-only notice moved into `WsNotices`, and `WorkspaceExplorer` takes `ownerOnly` (no listing call, no toolbar or table); the page decides ownership only once the squad list is in, so a non-owner never sees write buttons while it loads. Tests: an explorer `ownerOnly` test and a page test for the loading state. `npx vitest run --coverage` (156 files, 2218 tests, branches 90.5%); names gate.
+- **Next:** PR, CI, Sherlock review/merge/deploy (web only), live check as the e2e admin on a squad it does not own.
+
 ## 2026-12-15 11:17 ACDT — S-458: a model rename reaches bound agents' gateway keys and CRs (Claude Code)
 - Objective: remediation plan item 2.5 ("grant changes only reach the LLM gateway after the agent's credentials are rotated"). Since ADR-0010 the key is the agent's model binding, and binding changes, grant revokes, deprecations and deletes already converge keys at once (WP4). The one path left was a model rename: the gateway deployment moved to the new name, but bound agents' keys and Agent CRs kept the old one until a reconcile or rotation.
 - Files changed: `control-plane/internal/storage/postgres.go`, `memory.go` (`UpdateAIModel` re-publishes bound agents' CRs in the rename's transaction), `control-plane/internal/httpapi/model_rename_keys.go` (converge bound agents' keys after a rename; `key_convergence` in the answer; `aimodel.cascade.rename` audit), `ai_models_handlers.go`; tests `httpapi/model_rename_keys_test.go`, `storage/model_rename_republish_test.go`; docs `llm-gateway.md` §4 (also corrected the stale "permission change syncs the key" bullet), `api-design.md` (same stale sentence on `PUT /agents/:id/permissions`).
 - Commands: `go test ./...` in control-plane against local pgvector Postgres (all pass); negative check: with the handler change disabled the rename test fails; gofmt, gocognit ≤15, gosec high, names and docs checks.
 - Result: after a rename, bound keys allow the new name and not the old one; agents not bound are untouched; a gateway failure is reported, audited and logged without undoing the rename.
 - Next: PR, review by Sherlock. Card S-458 to in-review after deploy with a live rename check if Sherlock or Ross wants one (a rename on the k3s test cluster affects real agents, so I won't do it unasked).
+
 ## 2026-12-15 03:05 ACDT — S-442 Routines: create and edit from the agent page
 
 - **Objective:** Ross: the agent page's Routines tab has no way to add, edit or delete a routine. Delete existed but only on rows, and create and edit had no API for users. Design agreed with Sherlock on the card.
@@ -3778,3 +3786,15 @@ D
 - **Commands:** control plane `go vet ./...`, `go test ./... -count=1` with a local pgvector container (`SKQUAD_TEST_DATABASE_URL`): pass (13 new API tests; `storage/postgres_scheduled_jobs_s442_test.go`, 2 new Postgres store tests). Web: `npx tsc --noEmit`; `npx vitest run --coverage` (152 files, 2159 tests; global branch coverage 90.3%, the CI gate is 90%); names gate. Local UI against the k3s API with the routine calls stubbed, light and dark: list, empty state, new (every, cron, once) and edit dialogs, 0 page errors.
 - **Result:** the owner can create, edit, pause, resume and delete routines in the UI. Found on the way: S-445 (failed fires never recorded on Postgres, PR #535) and agent-side scheduled-job audits that are never written (the store ignores pending audits; reported to Sherlock).
 - **Next:** PR, CI, Sherlock review/merge/deploy (control plane and web), live check: create, edit, pause, resume and delete a routine on the k3s test cluster.
+
+## 2026-12-15 11:38 ACDT — S-462 Sonar: routines round (S-442)
+- Objective: clear 7 new-code Sonar issues that #537 (S-442, routines create/edit) added to main d7caf962. Found by the hourly Sonar check.
+- Files changed:
+  - control-plane/internal/httpapi/scheduled_jobs_user.go: applyScheduleEdit split out of buildScheduledJobUpdate (S3776 17), with scheduled_jobs_user_s462_test.go.
+  - web/src/lib/scheduledJobs.ts: describeCron split into describeWeekly and describeMonthly (S3776 16). Both timezone fallbacks use orText (S6606); not `??`, which would keep an empty-string timezone.
+  - AgentScheduledJobsPanel.tsx: role="group" becomes <fieldset> (x2), and role="status" becomes <output aria-live="polite"> (S6819).
+  - globals.css: fieldset.routine-presets drops the default fieldset frame.
+  - scheduledJobs.test.ts: new cases, which main's scheduledJobs.ts also passes.
+- Commands: go vet, go test ./... in control-plane, gosec high, gocognit -over 13 (none); tsc; vitest 2233 pass; type-aware sonarjs (main reproduces describeCron; the fix is clean).
+- Result: no behaviour change.
+- Next: Sherlock review.
