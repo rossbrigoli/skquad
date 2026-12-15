@@ -79,7 +79,7 @@ func (r *SquadReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespaceName}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, namespace, func() error {
 		ensureSquadLabels(&namespace.Labels, &squad)
-		ensureSquadPodSecurityLabels(namespace.Labels)
+		ensureSquadPodSecurityLabels(&namespace.Labels)
 		return nil
 	}); err != nil {
 		return ctrl.Result{}, err
@@ -576,9 +576,14 @@ const (
 	podSecurityRestricted = "restricted"
 )
 
-func ensureSquadPodSecurityLabels(labels map[string]string) {
-	labels[podSecurityAuditLabel] = podSecurityRestricted
-	labels[podSecurityWarnLabel] = podSecurityRestricted
+// ensureSquadPodSecurityLabels sets the audit and warn modes. Enforce is
+// switched on by an operator change, never by hand on the namespace.
+func ensureSquadPodSecurityLabels(labels *map[string]string) {
+	if *labels == nil {
+		*labels = map[string]string{}
+	}
+	(*labels)[podSecurityAuditLabel] = podSecurityRestricted
+	(*labels)[podSecurityWarnLabel] = podSecurityRestricted
 }
 
 func ensureSquadLabels(labels *map[string]string, squad *skquadv1.Squad) {
