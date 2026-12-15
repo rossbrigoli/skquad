@@ -293,3 +293,18 @@ to ask again (bounded). The program is resolved again right before the
 approved argv runs and must be the path the owner saw; for a path the
 agent can write, the owner approves the path, not its contents. The wait
 is outside `timeoutSeconds`. Call events carry `approval`.
+
+**PR 4b-1 (control plane, S-457).** D5's data, to the design review:
+migration 0091 adds `decided_by` (FK users, `ON DELETE SET NULL`) and
+`decided_at` to `pending_confirmations`, written by approve-once,
+approve-standing (inside the S-456 transaction) and deny; reads use
+`COALESCE(decided_at, approved_at)`. An index on `(agent_id, created_at
+DESC)` serves `GET /agents/{id}/confirmations`, the chat's list: the newest
+50 after `chat_reset_at`, returned oldest first, with `can_decide` per row
+(the exec answer is worked out once per request). Readers who cannot
+decide get state, tool and outcome without the command text. The ETag
+hashes the caller and the body they get, so a 304 never hands one reader
+another's buttons. The web proxy forwards the response `ETag` but not a
+browser `If-None-Match`; PR 4b-2 adds it to the proxy's request
+allowlist. Exec decisions reach the runtime only by consume polling;
+`notifyConfirmationAgent` stays git-push only.

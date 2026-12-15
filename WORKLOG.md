@@ -4119,6 +4119,34 @@ D
 - Result: the same audit filters and errors, and the same computed style.
 - Next: Sherlock review.
 
+## 2026-12-16 01:00 ACDT — S-477: ADR-0031 draft, streaming chat replies over SSE (Claude Code)
+
+- Objective: Ross asked for token streaming of chat replies (SSE or Streamable HTTP) and wants to review the architecture first.
+- Files changed: `docs/adr/0031-streaming-chat-replies.md` (new, Proposed), `docs/adr/README.md` (index row).
+- Findings behind it: chat is polled every 10 s; the runtime's chat loop calls the model without streaming; two no-tool turns were one model call each (16,842 in / 161 out tokens in 36 s; 15,567 / 415 in 29 s), so most of the wait is before the first token; api-server runs 2 replicas; the web /proxy route buffers bodies; the gateway's metering callback runs once per call.
+- Decision proposed: SSE stream per agent page; runtime streams from LiteLLM and posts ~150 ms batches; control plane fans out with NOTIFY (new skquad_chat_stream channel, hub modelled on S-438) and keeps live turns in memory for late joiners; /proxy passes text/event-stream through; chart flag off by default; PR 1 verifies the Cloudflare path with pings first.
+- Commands: `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
+- Next: Ross's review; then the reviewer's; then PR 1.
+## 2026-12-16 02:06 ACDT — S-477 PR 1: chat stream endpoint (pings), chart switch, /proxy passthrough
+- Objective: the first slice of ADR-0031 (PR #600): an SSE endpoint that sends pings only, so the browser path (Cloudflare Access, Tunnel, Traefik, Next.js /proxy) can be checked before any runtime work.
+- Files changed:
+  - control-plane/internal/httpapi/chat_stream.go (new): GET /agents/{id}/chat/stream. 404 unless SKQUAD_CHAT_STREAMING; squad owner or platform admin (the chat history's rule), others 403; 256 streams per replica and 4 per agent per user, else 503 with Retry-After: 30; `retry: 3000` and `: connected` at once, `: ping` every 15 s, closed after 15 min plus 0-3 min jitter; a 30 s write deadline drops a client that stops reading; Last-Event-ID ignored.
+  - server.go: route and limiter. config.go: ChatStreaming. metrics.go: chat_streams_open, chat_streams_rejected_total{reason}.
+  - charts/skquad: chatStreaming.enabled (default false, booleans only) sets SKQUAD_CHAT_STREAMING on the api-server; README section. scripts/check_chat_streaming_template.sh and a CI step. The agent-pod side of the switch comes with the runtime change (PR 2).
+  - web/src/app/proxy/[...path]/route.ts: when the browser asks for text/event-stream and the upstream answers one, the body is handed through with Cache-Control: no-cache, no-transform, and the browser request's signal aborts the upstream. Everything else keeps the buffered path; the abort is not wired for other requests so a closed tab cannot cut off a write.
+  - docs/api-design.md: the endpoint.
+- Commands: go test ./... (all pass; stream tests also with -race); vitest --coverage (161 files, 2326 tests, 90.98% branches); tsc; names and docs gates; check_chat_streaming_template.sh with BASE_REF=origin/main.
+- Local end-to-end check: `next start` (production build, compression on) in front of the dev api-server. Events arrived one by one at 0 s, 15 s and 30 s with Accept-Encoding: gzip (no Content-Encoding on the stream); closing curl took chat_streams_open from 1 to 0; JSON calls unchanged.
+- Result: ready for review. With the switch off (default) nothing changes.
+- Next: Sherlock review and deploy; then the cluster operator turns the switch on for the D6 path checks on the k3s test cluster.
+
+## 2026-12-16 00:27 ACDT — S-457: ADR-0028 PR 4b-1, confirmation decider and the chat's list (Claude Code)
+
+- Objective: the control-plane half of D5 (approval card in the Inbox and the chat), to the design Sherlock approved with flags A-D.
+- Files changed: migration `0091_confirmation_decider.sql` (`decided_by` FK users ON DELETE SET NULL, `decided_at`, index on `(agent_id, created_at DESC)`); `domain.PendingConfirmation` decider fields; storage filter `CreatedAfter`/`Limit`, decider on every decision (standing inside the S-456 tx), reads `COALESCE(decided_at, approved_at)`, both stores; `httpapi/agent_confirmations.go` (`GET /agents/{id}/confirmations`) and tests; `confirmations.go` (decider on approve-once and deny, names in the Inbox list); docs api-design, ADR-0028 notes, implementation-status.
+- Commands: `go test -race ./...` with the local Postgres test DB, gofmt, gocognit, gosec high, names and docs checks.
+- Result: all pass. Flag A finding: the web proxy forwards the response ETag but drops a browser `If-None-Match`, so 304s need a proxy change in PR 4b-2; the etag is also in the body.
+- Next: PR 4b-2 (web: chat card, Inbox card shows the stored outcome with who and when, exec scope choice, proxy `If-None-Match`).
 ## 2026-12-16 01:27 ACDT — S-457: ADR-0028 PR 5, the exec tiers drill (Claude Code)
 
 - Objective: a local security drill for exec risk tiers and the owner's approval, like the ADR-0024 drill.
