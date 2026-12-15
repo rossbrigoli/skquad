@@ -14,6 +14,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const env = vi.hoisted(() => ({
   // S-455: owner_id of squad sq1 in the admin squads list (undefined = not sent).
   squadOwner: undefined as string | undefined,
+  // S-455: the admin squads list has not loaded yet.
+  squadsLoading: false,
   agents: [] as unknown[],
   agentsLoading: false,
   tasks: [] as unknown[],
@@ -161,7 +163,9 @@ vi.mock("../../../../../components/SubagentThreadPanel", () => ({
 }));
 // S-455: stand-ins that expose what the page passes down.
 vi.mock("../../../../../components/WorkspaceExplorer", () => ({
-  WorkspaceExplorer: () => <div data-testid="workspace-explorer" />,
+  WorkspaceExplorer: ({ ownerOnly }: { ownerOnly?: boolean }) => (
+    <div data-testid="workspace-explorer" data-owner-only={String(ownerOnly)} />
+  ),
 }));
 vi.mock("../../../../../components/AgentMemoryPanel", () => ({
   AgentMemoryPanel: ({ canAdd }: { canAdd?: boolean }) => (
@@ -201,7 +205,10 @@ vi.mock("../../../../../lib/useApi", () => ({
       data = env.agents;
       loading = env.agentsLoading;
     }
-    if (path === "/squads?all=true") data = [{ id: "sq1", name: "Platform team", owner_id: env.squadOwner }];
+    if (path === "/squads?all=true") {
+      data = env.squadsLoading ? null : [{ id: "sq1", name: "Platform team", owner_id: env.squadOwner }];
+      loading = env.squadsLoading;
+    }
     if (path === "/ai-models/admin-only") data = model("admin-only", "Hidden Model");
     if (path === "/squads/sq1/board") data = env.boardNull ? null : { tasks: env.tasks };
     if (path.startsWith("/tasks/") && path.endsWith("/messages")) {
@@ -434,6 +441,7 @@ function chatMsg(id: string, from: "user" | "agent", text: string, extra: Record
 
 beforeEach(() => {
   env.squadOwner = undefined;
+  env.squadsLoading = false;
   env.agents = [agent()];
   env.agentsLoading = false;
   env.tasks = [];
@@ -581,8 +589,7 @@ describe("title + tabs", () => {
     render(<AgentProfilePage />);
     const tabs = screen.getByRole("navigation", { name: "Agent sections" });
     await userEvent.click(within(tabs).getByRole("button", { name: "Workspace" }));
-    expect(screen.getByTestId("workspace-explorer")).toBeInTheDocument();
-    expect(screen.queryByText(/Only the squad owner/)).not.toBeInTheDocument();
+    expect(screen.getByTestId("workspace-explorer")).toHaveAttribute("data-owner-only", "false");
     await userEvent.click(within(tabs).getByRole("button", { name: "Memory" }));
     expect(screen.getByTestId("memory-panel")).toHaveAttribute("data-can-add", "true");
   });
@@ -592,8 +599,18 @@ describe("title + tabs", () => {
     render(<AgentProfilePage />);
     const tabs = screen.getByRole("navigation", { name: "Agent sections" });
     await userEvent.click(within(tabs).getByRole("button", { name: "Workspace" }));
+    expect(screen.getByTestId("workspace-explorer")).toHaveAttribute("data-owner-only", "true");
+    await userEvent.click(within(tabs).getByRole("button", { name: "Memory" }));
+    expect(screen.getByTestId("memory-panel")).toHaveAttribute("data-can-add", "false");
+  });
+
+  it("S-455: until the squad list is in, no workspace controls and no Add memories", async () => {
+    env.squadOwner = "someone-else";
+    env.squadsLoading = true;
+    render(<AgentProfilePage />);
+    const tabs = screen.getByRole("navigation", { name: "Agent sections" });
+    await userEvent.click(within(tabs).getByRole("button", { name: "Workspace" }));
     expect(screen.queryByTestId("workspace-explorer")).not.toBeInTheDocument();
-    expect(screen.getByText(/Only the squad owner can open this agent's workspace files/)).toBeInTheDocument();
     await userEvent.click(within(tabs).getByRole("button", { name: "Memory" }));
     expect(screen.getByTestId("memory-panel")).toHaveAttribute("data-can-add", "false");
   });
