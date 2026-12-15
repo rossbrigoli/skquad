@@ -808,6 +808,10 @@ type ConfirmationFilter struct {
 	// those bound to one argv.
 	AgentID  string
 	ArgsHash string
+	// CreatedAfter and Limit (ADR-0028 D5, the agent's chat): rows created
+	// after this instant, and at most Limit of the newest (0 = all).
+	CreatedAfter *time.Time
+	Limit        int
 }
 
 // ConfirmationUpdate carries the mutable fields of one confirmation
@@ -819,6 +823,10 @@ type ConfirmationUpdate struct {
 	ApprovedAt     *time.Time
 	ConsumedAt     *time.Time
 	DeniedReason   string
+	// DecidedBy and DecidedAt record an approval or a denial (ADR-0028
+	// D5); both are set together, or neither.
+	DecidedBy string
+	DecidedAt *time.Time
 }
 
 // StandingGrantFilter narrows ListStandingGrants. Zero value = all live

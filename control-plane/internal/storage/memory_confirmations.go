@@ -20,6 +20,10 @@ func clonePendingConfirmation(c *domain.PendingConfirmation) *domain.PendingConf
 	if c.ExecArgv != nil {
 		out.ExecArgv = append([]string{}, c.ExecArgv...)
 	}
+	// As Postgres reads it: COALESCE(decided_at, approved_at).
+	if out.DecidedAt == nil {
+		out.DecidedAt = c.ApprovedAt
+	}
 	return &out
 }
 
@@ -109,6 +113,9 @@ func (m *MemoryStore) ListPendingConfirmations(_ context.Context, f Confirmation
 		}
 		return out[i].CreatedAt.After(out[j].CreatedAt)
 	})
+	if f.Limit > 0 && len(out) > f.Limit {
+		out = out[:f.Limit]
+	}
 	return out, nil
 }
 
@@ -122,7 +129,7 @@ func confirmationMatchesFilter(c *domain.PendingConfirmation, f ConfirmationFilt
 			return false
 		}
 	}
-	return true
+	return f.CreatedAfter == nil || c.CreatedAt.After(*f.CreatedAfter)
 }
 
 func (m *MemoryStore) UpdateConfirmationState(ctx context.Context, id string, expectedFrom domain.ConfirmationState, up ConfirmationUpdate) (*domain.PendingConfirmation, error) {
@@ -157,6 +164,12 @@ func (m *MemoryStore) updateConfirmationStateLocked(id string, expectedFrom doma
 	if up.DeniedReason != "" {
 		c.DeniedReason = up.DeniedReason
 	}
+	if up.DecidedBy != "" {
+		c.DecidedBy = up.DecidedBy
+	}
+	if up.DecidedAt != nil {
+		c.DecidedAt = up.DecidedAt
+	}
 	c.UpdatedAt = time.Now().UTC()
 	return c, nil
 }
@@ -166,6 +179,7 @@ func (m *MemoryStore) ApproveConfirmationStanding(ctx context.Context, id string
 	defer m.mu.Unlock()
 	c, err := m.updateConfirmationStateLocked(id, domain.ConfirmationPending, ConfirmationUpdate{
 		State: domain.ConfirmationApprovedStanding, ApprovedAt: &approvedAt,
+		DecidedBy: g.CreatedBy, DecidedAt: &approvedAt,
 	})
 	if err != nil {
 		return nil, nil, err

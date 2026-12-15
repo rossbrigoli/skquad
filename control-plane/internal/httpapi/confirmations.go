@@ -256,6 +256,8 @@ func (s *Server) approveConfirmationOnce(ctx context.Context, caller *domain.Use
 	updated, err := s.store.UpdateConfirmationState(auditCtx, conf.ID, domain.ConfirmationPending, storage.ConfirmationUpdate{
 		State:      domain.ConfirmationApprovedOnce,
 		ApprovedAt: &now,
+		DecidedBy:  caller.ID,
+		DecidedAt:  &now,
 	})
 	if err != nil {
 		return nil, mapConfirmationStoreErr(err)
@@ -340,9 +342,12 @@ func (s *Server) denyConfirmation(ctx context.Context, caller *domain.User, conf
 	auditCtx := withConfirmationAudit(ctx, "user", caller.ID, "confirmation.deny", resource.ID, map[string]any{
 		"confirmation_id": conf.ID, "agent_id": conf.AgentID, "tool": conf.Tool, "reason": reason,
 	})
+	decidedAt := s.confirmationTime()
 	updated, err := s.store.UpdateConfirmationState(auditCtx, conf.ID, domain.ConfirmationPending, storage.ConfirmationUpdate{
 		State:        domain.ConfirmationDenied,
 		DeniedReason: reason,
+		DecidedBy:    caller.ID,
+		DecidedAt:    &decidedAt,
 	})
 	if err != nil {
 		return nil, mapConfirmationStoreErr(err)
@@ -679,6 +684,15 @@ func (s *Server) listConfirmationsHandler(w http.ResponseWriter, r *http.Request
 			names[c.AgentID] = name
 		}
 		c.AgentName = name
+	}
+	// ADR-0028 D5: who answered, by name.
+	refs := make([]actorRef, 0, len(confs))
+	for _, c := range confs {
+		refs = append(refs, actorRef{kind: "user", id: c.DecidedBy})
+	}
+	deciders := s.resolveActorDisplays(r.Context(), refs)
+	for _, c := range confs {
+		c.DecidedByName = deciders["user:"+c.DecidedBy]
 	}
 	writeJSON(w, http.StatusOK, confs)
 }
