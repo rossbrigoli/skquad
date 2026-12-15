@@ -9,6 +9,7 @@ import { AppShell } from "../../../../../components/AppShell";
 import { ConfirmDialog } from "../../../../../components/ConfirmDialog";
 import { EmptyState } from "../../../../../components/EmptyState";
 import { MarkdownMessage } from "../../../../../components/MarkdownMessage";
+import { LiveReply } from "../../../../../components/LiveReply";
 import { EffectivePromptPanel } from "../../../../../components/EffectivePromptPanel";
 import { PromptRevisionsPanel } from "../../../../../components/PromptRevisionsPanel";
 import { PromptTierEditor } from "../../../../../components/PromptTierEditor";
@@ -77,6 +78,16 @@ import {
   type SubagentInfo,
 } from "../../../../../lib/chat";
 import { formatTaskRef } from "../../../../../lib/taskRef";
+import {
+  CHAT_POLL_FALLBACK_MS,
+  CHAT_POLL_STREAMING_MS,
+  liveTurnViews,
+  liveViewsSize,
+  thoughtForLabel,
+  useChatStream,
+  type LiveTurns,
+  type LiveTurnView,
+} from "../../../../../lib/chatStream";
 import { SubagentThreadPanel } from "../../../../../components/SubagentThreadPanel";
 import { AgentInboxPanel } from "../../../../../components/AgentInboxPanel";
 import { AgentScheduledJobsPanel } from "../../../../../components/AgentScheduledJobsPanel";
@@ -747,6 +758,8 @@ function AgentChatSection(props: {
   readonly squadId: string;
   readonly token: string;
   readonly messages: Message[];
+  // ADR-0031 (S-477): replies being written, from the chat stream.
+  readonly liveTurns: LiveTurns;
   readonly chatNote: string;
   readonly llmLabel: string;
   readonly contextTokens: number | null;
@@ -767,7 +780,7 @@ function AgentChatSection(props: {
   readonly onSlashWake: () => void;
 }) {
   const {
-    agent, agentId, squadId, token, messages, chatNote, llmLabel, contextTokens, contextWindow,
+    agent, agentId, squadId, token, messages, liveTurns, chatNote, llmLabel, contextTokens, contextWindow,
     thinkingLevel, thinkingLevels, thinkingBusy, onThinkingLevelChange, onSent,
     taskThread, taskIndex, live, stalled, onOpenTaskThread, onCloseSidePanel,
     onSlashReset, onSlashRestart, onSlashWake,
@@ -780,6 +793,7 @@ function AgentChatSection(props: {
       {chatNote ? <p className="field-hint agent-chat-note">{chatNote}</p> : null}
       <ChatThread
         messages={messages}
+        liveTurns={liveTurns}
         agentName={agentName}
         onSent={onSent}
         agentId={agentId}
@@ -908,7 +922,7 @@ export default function AgentProfilePage() {
   const squadId = String(params?.id ?? "");
   const agentId = String(params?.agentId ?? "");
   const router = useRouter();
-  const { token, user } = useAuth();
+  const { token, user, mode } = useAuth();
 
   const agents = useApi<Agent[]>(`/squads/${squadId}/agents`, 30000);
   // S-398: the squad's name for the header subline (same list AppShell
@@ -921,7 +935,19 @@ export default function AgentProfilePage() {
     `/squads/${squadId}/audit?paged=1&quiet=1&agent_id=${encodeURIComponent(agentId)}&limit=30`,
     30000,
   );
-  const chat = useApi<Message[]>(`/agents/${agentId}/chat`, 10000);
+  // ADR-0031 (S-477): the reply being written streams in; the poll stays as
+  // the safety net, slower while the stream is healthy. EventSource sends
+  // the session cookie only, so token mode keeps polling.
+  const chatStream = useChatStream(agentId, mode === "oidc");
+  const chat = useApi<Message[]>(
+    `/agents/${agentId}/chat`,
+    chatStream.healthy ? CHAT_POLL_STREAMING_MS : CHAT_POLL_FALLBACK_MS,
+  );
+  const refreshChat = chat.refresh;
+  useEffect(() => {
+    // A reply was stored (or the turn ended): read the chat now.
+    if (chatStream.replyTick > 0) refreshChat();
+  }, [chatStream.replyTick, refreshChat]);
   // S-301: the task whose subagent thread is open in the chat's side
   // panel (Details button on the task card).
   const [taskThread, setTaskThread] = useState<Task | null>(null);
@@ -1050,6 +1076,7 @@ export default function AgentProfilePage() {
             squadId={squadId}
             token={token}
             messages={chat.data || []}
+            liveTurns={chatStream.turns}
             chatNote={chatNote}
             llmLabel={modelInfo.label}
             contextTokens={contextTokens}
@@ -1933,6 +1960,7 @@ function ChatMessageRow({
   const cancelled = fromUser && msg.status === "cancelled";
   const showHead = !fromUser || !isMe || cancelled;
   const agentStatusText = fromUser ? "" : replyStatusText(msg.status);
+  const thought = fromUser ? "" : thoughtForLabel(msg.payload?.thinking_ms);
   const renderChatBody = () => {
     // S-474: an agent's status marker line is for the runtime, not people.
     const text = fromUser ? msg.payload?.message : stripStatusMarker(msg.payload?.message ?? "");
@@ -1959,6 +1987,8 @@ function ChatMessageRow({
             cancelled={cancelled}
           />
         ) : null}
+        {/* S-477: how long the model reasoned (the reasoning itself is live only). */}
+        {thought ? <div className="chat-thought mono">{thought}</div> : null}
         {/* S-416: the tools a turn ran come before what it says. */}
         <ChatToolCallList calls={toolCalls} callKeys={callKeys} onShowSubagent={onShowSubagent} />
         {renderChatBody()}
@@ -2032,8 +2062,53 @@ function ThinkingControl({
   );
 }
 
+// The end of the thread: the replies being written (S-477) or, with none
+// to show yet, the "Combobulating…" indicator while the turn runs.
+function ChatThreadTail({
+  views,
+  generating,
+  agentName,
+}: {
+  readonly views: readonly LiveTurnView[];
+  readonly generating: boolean;
+  readonly agentName: string;
+}) {
+  if (views.length > 0) {
+    return (
+      <>
+        {views.map((view) => (
+          <LiveReply key={view.turn} view={view} agentName={agentName} />
+        ))}
+      </>
+    );
+  }
+  if (!generating) return null;
+  return (
+    <div className="chat-row theirs chat-typing-row" aria-live="polite">
+      <div className="chat-bubble chat-typing-bubble">
+        <span className="chat-typing-dots" aria-hidden="true">
+          <span />
+          <span />
+          <span />
+        </span>
+        <span className="chat-typing-label">Combobulating…</span>
+      </div>
+    </div>
+  );
+}
+
+// ADR-0031 (S-477): the live replies to draw, none once the user stopped the
+// turn, and how much they hold (the scroll follows it).
+function useLiveReplies(liveTurns: LiveTurns, sorted: readonly Message[], stopped: boolean) {
+  return useMemo(() => {
+    const views = stopped ? [] : liveTurnViews(liveTurns, new Set(sorted.map((m) => m.id)));
+    return { views, size: liveViewsSize(views) };
+  }, [liveTurns, sorted, stopped]);
+}
+
 function ChatThread({
   messages,
+  liveTurns = {},
   agentName,
   onSent,
   agentId,
@@ -2057,6 +2132,7 @@ function ChatThread({
   onSlashWake,
 }: {
   readonly messages: Message[];
+  readonly liveTurns?: LiveTurns;
   readonly agentName: string;
   readonly onSent: () => void;
   readonly agentId: string;
@@ -2153,6 +2229,8 @@ function ChatThread({
 
   const sorted = useMemo(() => sortChatMessages(messages), [messages]);
   const markerViews = useMemo(() => taskMarkerViews(sorted), [sorted]);
+  // ADR-0031 (S-477): replies being written, until the chat has them.
+  const { views: liveViews, size: liveSize } = useLiveReplies(liveTurns, sorted, stopRequested);
   // S-154: while the newest message is the user's (no agent reply yet),
   // the agent's turn is still in flight — lock the composer and show the
   // "Combobulating…" indicator. S-262: the turn stays pending through
@@ -2173,10 +2251,11 @@ function ChatThread({
   // Keep the newest message in view (S-105). S-175: also re-run when the
   // "Combobulating…" row appears/disappears so it is never below the
   // fold, and only while stuck to the bottom (S-175 scroll fix).
+  // S-477: and while a reply streams in.
   useEffect(() => {
     const el = scrollRef.current;
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
-  }, [sorted.length, generating]);
+  }, [sorted.length, generating, liveSize]);
 
   function trackStickToBottom() {
     const el = scrollRef.current;
@@ -2301,18 +2380,7 @@ function ChatThread({
             );
           })
         )}
-        {generating ? (
-          <div className="chat-row theirs chat-typing-row" aria-live="polite">
-            <div className="chat-bubble chat-typing-bubble">
-              <span className="chat-typing-dots" aria-hidden="true">
-                <span />
-                <span />
-                <span />
-              </span>
-              <span className="chat-typing-label">Combobulating…</span>
-            </div>
-          </div>
-        ) : null}
+        <ChatThreadTail views={liveViews} generating={generating} agentName={agentName} />
         {footer}
       </div>
       {error ? <div className="notice error" style={{ margin: "var(--space-2) var(--space-3) 0" }}>{error}</div> : null}
