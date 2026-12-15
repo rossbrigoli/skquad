@@ -3761,3 +3761,10 @@ D
 - Commands: runtime `unittest discover` (900 run; only the two `fastapi`-import tests error locally, fastapi is not installed here); control-plane `go test ./internal/httpapi/`.
 - Result: PR open. Without `mcp_tools` (older CP) the runtime renders as before. Works in either order with PR 2.
 - Next: PR 4 removes the "Known limitation" note (CP tools view and web) once the runtime is rolled out.
+
+## 2026-12-15 11:19 ACDT — S-457: ADR-0028 draft, risk tiers for exec (Claude Code)
+- Objective: remediation plan item 2.4. Design before code: `exec` gets low/medium/high tiers and an optional command allowlist, matched on parsed argv and run without a shell.
+- Files changed: `docs/adr/0028-exec-risk-tiers.md` (new, Proposed), `docs/adr/README.md`.
+- Commands: `scripts/check_internal_names.sh`.
+- Result: draft PR for review; three open questions listed in the ADR.
+- Next: Sherlock's review and Ross's decisions on the questions, then PR 1 (CP storage/API).

@@ -1,0 +1,130 @@
+# ADR-0028: Risk Tiers and a Command Allowlist for `exec`
+
+- **Status:** Proposed (draft for review)
+- **Date:** 2026-12-15
+- **Deciders:** Ross, the reviewer, Claude Code
+- **Implements:** remediation plan item 2.4 ("`exec` is one switch, on or
+  off"). Card: S-457.
+- **Extends:** [ADR-0012](0012-builtin-platform-tools.md) (built-in tools),
+  [ADR-0023](0023-per-agent-builtin-tool-grants.md) (per-agent built-in
+  grants), the TG-8 confirmation gate (`docs/tg8-grant-approvals-spec.md`)
+  and [ADR-0024](0024-in-pod-tool-call-audit.md) (in-pod tool-call audit).
+- **Code references** are to main at 72181abf.
+
+## Context
+
+Today `exec` has two switches and one filter:
+
+- the platform flag (`builtin_tools_config.enabled` for `exec`);
+- the agent's built-in grant (ADR-0023, `agent_builtin_grants`), on or off;
+- a platform-wide regex **denylist** (`deniedPatterns`, default in
+  `agent-runtime/skquad_runtime/builtin_tools.py:37`). The command runs as
+  `/bin/sh -c <command>` (`builtin_tools.py:233`), so a denylist is easy to
+  step around (`r\m -rf`, variables, `eval`).
+
+Everything else the platform governs uses risk tiers (`docs/tool-gateway.md`
+§9): low, medium, high, with owner approval and standing grants for the
+risky end. An owner who wants "this agent may run the test suite and `git
+status`, and asks me before anything else" has no setting for it.
+
+What `exec` can reach is already bounded by the pod: default-deny egress,
+no credentials beyond the gateway credential, workspace jail for the file
+tools, optional sandbox runtime class (S-419, plan 2.6). Tiers are about
+*what the agent does inside that box* (deleting the workspace, running
+arbitrary binaries, pushing through the gateway credential).
+
+## Decision
+
+### D1. A tier on the agent's `exec` grant
+
+The `exec` built-in grant gets settings, stored with the grant row
+(new nullable `settings jsonb` on `agent_builtin_grants`):
+
+```json
+{ "tier": "low" | "medium" | "high", "allowed_commands": ["git status", "go test *", "npm test"] }
+```
+
+| Tier | What runs without asking | Anything else |
+|---|---|---|
+| `low` (default; today's behaviour) | every command not matching the denylist | — |
+| `medium` | commands matching `allowed_commands` | **refused** with a clear tool error |
+| `high` | commands matching `allowed_commands` | **owner approval per call** through the TG-8 confirmation gate (Deny / Approve once / Approve this and future) |
+
+- The platform default stays `low`, so nothing changes for existing agents.
+- The platform admin can set a **floor** in the `exec` platform policy
+  (`minTier`): an owner can raise an agent's tier but never set it below the
+  floor (the same no-escalation rule as ADR-0015).
+- Changing an agent's tier or allowlist is an owner action, audited in the
+  grant's transaction (`agent_builtin_grants.set`, S-86/S-456).
+
+### D2. Matching is on parsed argv, never on the shell string
+
+With an allowlist in force (`medium`, `high`), the runtime:
+
+1. parses the command with POSIX shell-word rules (`shlex.split`);
+2. **refuses** any command containing shell control syntax (`;`, `&&`,
+   `||`, `|`, `&`, `` ` ``, `$(`, `>`, `<`, newlines) or a variable
+   expansion: allowlisted commands run as a single argv;
+3. runs the argv **without a shell** (`execve`), so what was matched is what
+   runs;
+4. matches `allowed_commands` entries as argv prefixes, where `*` matches
+   the rest of the arguments and the first word is compared by basename on
+   the agent's `PATH` (no `./git` or `/tmp/git` shadowing: an explicit path
+   must equal the resolved one).
+
+`low` keeps `/bin/sh -c` and the denylist, unchanged.
+
+### D3. Approval round trip (`high`)
+
+The runtime asks the control plane through a new agent route,
+`POST /api/v1/agents/me/exec/confirmations` with the argv, getting back
+`{mode: auto | pending, confirmation_id}`, and polls it like the gateway
+does. The control plane stores it in `pending_confirmations` against a
+system resource `system-exec` (one row, like `system-web`), tool identity
+`exec#<argv0>`, args hash over the full argv. "Approve this and future"
+creates a standing grant scoped to `exec#<argv0>` **and the exact argv**
+(not the argv0 alone, which would approve every use of `rm`).
+
+The owner sees the full command in the Inbox (display column, 2 KiB cap,
+S-418 redaction applied).
+
+### D4. Enforcement point and its limit
+
+Enforcement is in the runtime, inside the agent pod, because that is where
+`exec` runs. As ADR-0024 says of tool events, the pod holds the process: a
+subverted runtime can skip the check. What the platform can verify:
+
+- every `exec` call is reported as a tool event with `argv0`, `denied` and
+  the tier (ADR-0024); a `high`-tier agent's run that executes a command
+  with no matching confirmation is visible after the fact;
+- the pod boundary (egress, credentials, sandbox runtime class) does not
+  depend on the runtime's honesty.
+
+Tiers reduce what a *prompt-injected but honest* runtime does; they do not
+contain a compromised pod. That is the job of 2.6 (sandbox runtime class)
+and the network policy.
+
+### D5. `process` follows `exec`
+
+`process` (S-280) only manages sessions `exec` started, so it needs no tier
+of its own. `exec` with `background: true` goes through the same checks.
+
+## Consequences
+
+- One migration (settings column, `system-exec` resource), CP grant API and
+  web form changes, a runtime change. Rough split: PR 1 CP storage/API +
+  docs; PR 2 runtime enforcement (`medium`); PR 3 confirmation round trip
+  (`high`); PR 4 web; PR 5 security drill.
+- Old runtimes ignore the settings and keep `low` behaviour; the control
+  plane must not present a `medium`/`high` agent as protected until its
+  runtime reports the tier in tool events (same skew rule as S-387).
+- `medium` breaks agents whose work needs pipes or redirection. That is the
+  point; owners choose it per agent.
+
+## Questions for review
+
+1. Is a refuse-only `medium` worth having, or should the scale be
+   `low` / `high` only?
+2. Floor (`minTier`) in the platform policy: wanted now, or later?
+3. Standing grants on exact argv (D3): too narrow to be useful? The
+   alternative is argv prefix patterns chosen by the owner at approval.
