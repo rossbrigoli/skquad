@@ -1043,6 +1043,14 @@ func (m *MemoryStore) UpdateAIModel(ctx context.Context, model *domain.AIModel) 
 	updated.CreatedAt = existing.CreatedAt
 	updated.UpdatedAt = time.Now().UTC()
 	m.aiModels[model.ID] = updated
+	if updated.ModelName != existing.ModelName {
+		// S-458: bound agents' CRs carry the model name.
+		for _, agent := range m.agents {
+			if agent.AIModelID == model.ID || agent.FallbackAIModelID == model.ID {
+				m.enqueueAgentOutboxLocked(domain.KubernetesOpUpsertAgent, agent)
+			}
+		}
+	}
 	m.drainPendingAuditsLocked(ctx, updated.ID)
 	return cloneAIModel(updated), nil
 }

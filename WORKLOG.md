@@ -3761,3 +3761,10 @@ D
 - Commands: runtime `unittest discover` (900 run; only the two `fastapi`-import tests error locally, fastapi is not installed here); control-plane `go test ./internal/httpapi/`.
 - Result: PR open. Without `mcp_tools` (older CP) the runtime renders as before. Works in either order with PR 2.
 - Next: PR 4 removes the "Known limitation" note (CP tools view and web) once the runtime is rolled out.
+
+## 2026-12-15 11:17 ACDT — S-458: a model rename reaches bound agents' gateway keys and CRs (Claude Code)
+- Objective: remediation plan item 2.5 ("grant changes only reach the LLM gateway after the agent's credentials are rotated"). Since ADR-0010 the key is the agent's model binding, and binding changes, grant revokes, deprecations and deletes already converge keys at once (WP4). The one path left was a model rename: the gateway deployment moved to the new name, but bound agents' keys and Agent CRs kept the old one until a reconcile or rotation.
+- Files changed: `control-plane/internal/storage/postgres.go`, `memory.go` (`UpdateAIModel` re-publishes bound agents' CRs in the rename's transaction), `control-plane/internal/httpapi/model_rename_keys.go` (converge bound agents' keys after a rename; `key_convergence` in the answer; `aimodel.cascade.rename` audit), `ai_models_handlers.go`; tests `httpapi/model_rename_keys_test.go`, `storage/model_rename_republish_test.go`; docs `llm-gateway.md` §4 (also corrected the stale "permission change syncs the key" bullet), `api-design.md` (same stale sentence on `PUT /agents/:id/permissions`).
+- Commands: `go test ./...` in control-plane against local pgvector Postgres (all pass); negative check: with the handler change disabled the rename test fails; gofmt, gocognit ≤15, gosec high, names and docs checks.
+- Result: after a rename, bound keys allow the new name and not the old one; agents not bound are untouched; a gateway failure is reported, audited and logged without undoing the rename.
+- Next: PR, review by Sherlock. Card S-458 to in-review after deploy with a live rename check if Sherlock or Ross wants one (a rename on the k3s test cluster affects real agents, so I won't do it unasked).
