@@ -4119,6 +4119,14 @@ D
 - Result: the same audit filters and errors, and the same computed style.
 - Next: Sherlock review.
 
+## 2026-12-16 01:00 ACDT — S-477: ADR-0031 draft, streaming chat replies over SSE (Claude Code)
+
+- Objective: Ross asked for token streaming of chat replies (SSE or Streamable HTTP) and wants to review the architecture first.
+- Files changed: `docs/adr/0031-streaming-chat-replies.md` (new, Proposed), `docs/adr/README.md` (index row).
+- Findings behind it: chat is polled every 10 s; the runtime's chat loop calls the model without streaming; two no-tool turns were one model call each (16,842 in / 161 out tokens in 36 s; 15,567 / 415 in 29 s), so most of the wait is before the first token; api-server runs 2 replicas; the web /proxy route buffers bodies; the gateway's metering callback runs once per call.
+- Decision proposed: SSE stream per agent page; runtime streams from LiteLLM and posts ~150 ms batches; control plane fans out with NOTIFY (new skquad_chat_stream channel, hub modelled on S-438) and keeps live turns in memory for late joiners; /proxy passes text/event-stream through; chart flag off by default; PR 1 verifies the Cloudflare path with pings first.
+- Commands: `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
+- Next: Ross's review; then the reviewer's; then PR 1.
 ## 2026-12-16 02:06 ACDT — S-477 PR 1: chat stream endpoint (pings), chart switch, /proxy passthrough
 - Objective: the first slice of ADR-0031 (PR #600): an SSE endpoint that sends pings only, so the browser path (Cloudflare Access, Tunnel, Traefik, Next.js /proxy) can be checked before any runtime work.
 - Files changed:
