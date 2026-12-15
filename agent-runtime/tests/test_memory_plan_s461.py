@@ -136,6 +136,9 @@ class OfferTest(unittest.TestCase):
         self.assertEqual(schema["name"], "memory_plan")
         self.assertIn("at most 500 changes", schema["description"])
         self.assertIn("2 to 20 memories", schema["description"])
+        self.assertIn("seq starts at 0", schema["description"])
+        self.assertIn("exactly one batch, the last, has final true", schema["description"])
+        self.assertIn("a partial plan is better than none", schema["description"])
         self.assertEqual(schema["parameters"]["properties"]["action"]["enum"], ["read", "submit"])
         # No plan id parameter: the model can only touch the plan it was given.
         self.assertNotIn("plan_id", schema["parameters"]["properties"])
@@ -224,6 +227,7 @@ class SubmitTest(unittest.TestCase):
         self.assertIn("Batch 0 saved. The plan holds 3 of at most 500 changes.", result.content)
         self.assertIn("900 tokens before, 400 after", result.content)
         self.assertIn("next batch as seq 1", result.content)
+        self.assertIn("Send final now with what you have", result.content)
 
     def test_final_batch_says_the_plan_is_ready(self):
         client = FakeClient((200, {"status": "ready", "ops": 0, "max_ops": 500}))

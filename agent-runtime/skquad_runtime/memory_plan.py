@@ -74,9 +74,12 @@ class MemoryPlanTool:
                         'from offset (start at 0, then use the next offset it gives). '
                         'action "submit" sends one batch of the plan: drop lists '
                         "memories to remove, merge lists groups of memories to "
-                        "replace with one shorter entry. Number batches from 0 "
-                        "and set final on the last one. Nothing changes until "
-                        "the owner reviews and applies the plan. " + " ".join(limits)
+                        "replace with one shorter entry. seq starts at 0 and goes "
+                        "up by one; exactly one batch, the last, has final true. "
+                        "If you are running short of context or steps, submit what "
+                        "you have now with final true: a partial plan is better "
+                        "than none. Nothing changes until the owner reviews and "
+                        "applies the plan. " + " ".join(limits)
                     ).strip(),
                     "parameters": {
                         "type": "object",
@@ -281,5 +284,8 @@ def _render_batch(data: Mapping[str, object], seq: int, final: bool) -> str:
     if final or data.get("status") == "ready":
         lines.append("The plan is ready for the owner to review. Complete the task now with a one-line summary.")
     else:
-        lines.append(f"Send the next batch as seq {seq + 1}, and set final on the last one.")
+        lines.append(
+            f"Send the next batch as seq {seq + 1}, and set final on the last one. "
+            "Running short of context or steps? Send final now with what you have."
+        )
     return "\n".join(lines)
