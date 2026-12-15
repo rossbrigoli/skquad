@@ -3781,3 +3781,15 @@ D
 - **Commands:** control plane `go vet ./...`, `go test ./... -count=1` with a local pgvector container (`SKQUAD_TEST_DATABASE_URL`): pass (13 new API tests; `storage/postgres_scheduled_jobs_s442_test.go`, 2 new Postgres store tests). Web: `npx tsc --noEmit`; `npx vitest run --coverage` (152 files, 2159 tests; global branch coverage 90.3%, the CI gate is 90%); names gate. Local UI against the k3s API with the routine calls stubbed, light and dark: list, empty state, new (every, cron, once) and edit dialogs, 0 page errors.
 - **Result:** the owner can create, edit, pause, resume and delete routines in the UI. Found on the way: S-445 (failed fires never recorded on Postgres, PR #535) and agent-side scheduled-job audits that are never written (the store ignores pending audits; reported to Sherlock).
 - **Next:** PR, CI, Sherlock review/merge/deploy (control plane and web), live check: create, edit, pause, resume and delete a routine on the k3s test cluster.
+
+## 2026-12-15 11:38 ACDT — S-462 Sonar: routines round (S-442)
+- Objective: clear 7 new-code Sonar issues that #537 (S-442, routines create/edit) added to main d7caf962. Found by the hourly Sonar check.
+- Files changed:
+  - control-plane/internal/httpapi/scheduled_jobs_user.go: applyScheduleEdit split out of buildScheduledJobUpdate (S3776 17), with scheduled_jobs_user_s462_test.go.
+  - web/src/lib/scheduledJobs.ts: describeCron split into describeWeekly and describeMonthly (S3776 16). Both timezone fallbacks use orText (S6606); not `??`, which would keep an empty-string timezone.
+  - AgentScheduledJobsPanel.tsx: role="group" becomes <fieldset> (x2), and role="status" becomes <output aria-live="polite"> (S6819).
+  - globals.css: fieldset.routine-presets drops the default fieldset frame.
+  - scheduledJobs.test.ts: new cases, which main's scheduledJobs.ts also passes.
+- Commands: go vet, go test ./... in control-plane, gosec high, gocognit -over 13 (none); tsc; vitest 2233 pass; type-aware sonarjs (main reproduces describeCron; the fix is clean).
+- Result: no behaviour change.
+- Next: Sherlock review.

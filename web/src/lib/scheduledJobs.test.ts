@@ -120,6 +120,34 @@ describe("S-442 routine helpers", () => {
     expect(describeCron("0 9 * *")).toBeNull();
   });
 
+  // S-462: describeCron splits into a weekly and a monthly half; the same
+  // shapes stay in words and the mixed ones stay null.
+  it("leaves mixed day-of-month and day-of-week shapes alone", () => {
+    expect(describeCron("0 9 1 * 1")).toBeNull();
+    expect(describeCron("0 9 * * 1,3")).toBeNull();
+    expect(describeCron("0 9 * * 8")).toBeNull();
+    expect(describeCron("0 9 32 * *")).toBeNull();
+    expect(describeCron("0 9 0 * *")).toBeNull();
+    expect(describeCron("0 9 1-5 * *")).toBeNull();
+    expect(describeCron("0 9 31 * *")).toBe("Day 31 of every month at 09:00");
+    expect(describeCron("0 9 * * 6,0")).toBe("Weekends at 09:00");
+    expect(describeCron("0 9 * * 0")).toBe("Every Sunday at 09:00");
+    expect(describeCron("0 24 * * *")).toBeNull();
+  });
+
+  it("falls back to UTC for an empty timezone, as for a missing one", () => {
+    const cron = (timezone?: string) => ({
+      ...base,
+      schedule_kind: "cron" as const,
+      schedule_spec: { expression: "0 9 * * *", timezone },
+    });
+    expect(routineSchedule(cron("")).detail).toBe("0 9 * * * · UTC");
+    expect(routineSchedule(cron(undefined)).detail).toBe("0 9 * * * · UTC");
+    expect(routineSchedule(cron("Australia/Adelaide")).detail).toBe("0 9 * * * · Australia/Adelaide");
+    expect(formFromJob(cron(""), now).timezone).toBe("UTC");
+    expect(formFromJob(cron("Australia/Adelaide"), now).timezone).toBe("Australia/Adelaide");
+  });
+
   it("words the schedule line for each kind", () => {
     expect(routineSchedule(base).text).toBe("Every 2 hours");
     expect(routineSchedule({ ...base, schedule_spec: { interval_seconds: 60 } }).text).toBe("Every minute");
