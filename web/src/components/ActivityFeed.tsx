@@ -3,18 +3,7 @@
 import Link from "next/link";
 import type { AuditEntry } from "../lib/api";
 import { formatRelativeTime } from "../lib/format";
-
-// Humanise audit actions ("task.created" -> "created task") so the feed reads
-// like a story instead of an event log. Unknown actions render verbatim.
-function humanizeAction(action: string): string {
-  const parts = action.split(/[._]/);
-  if (parts.length < 2) {
-    return action;
-  }
-  const verb = parts[0].replace(/_/g, " ");
-  const noun = parts.slice(1).join(" ");
-  return `${verb} ${noun}`;
-}
+import { activityRows, describeAuditText, onParty, whoParty, type AuditView } from "../lib/auditView";
 
 function entityHref(squadId: string, entry: AuditEntry): string | null {
   switch (entry.resource_type) {
@@ -29,22 +18,36 @@ function entityHref(squadId: string, entry: AuditEntry): string | null {
   }
 }
 
-// ActivityFeed renders a compact, deep-linked audit trail. Empty input renders
-// the supplied empty state so callers control the copy per surface.
+// S-474: a sentence after a name starts lower case ("Ross deleted a
+// memory"); a leading name or acronym ("REST resource") keeps its case.
+function afterName(sentence: string): string {
+  if (/^[A-Z][a-z]/.test(sentence)) return sentence.charAt(0).toLowerCase() + sentence.slice(1);
+  return sentence;
+}
+
+// ActivityFeed renders a compact, deep-linked audit trail in plain words:
+// who did what, and what it was about, with names instead of ids (S-474,
+// the same wording as the Audit trail). Empty input renders the supplied
+// empty state so callers control the copy per surface.
 export function ActivityFeed({
   squadId,
   entries,
   emptyTitle,
   emptyHint,
+  max = 20,
   nameFor,
 }: {
   readonly squadId: string;
-  readonly entries: AuditEntry[];
+  readonly entries: readonly AuditView[];
   readonly emptyTitle: string;
   readonly emptyHint: string;
+  readonly max?: number;
+  // Overrides the actor's name when it returns one (callers that know
+  // names the entries lack).
   readonly nameFor?: (entry: AuditEntry) => string | undefined;
 }) {
-  if (entries.length === 0) {
+  const rows = activityRows(entries, max);
+  if (rows.length === 0) {
     return (
       <div className="empty-state">
         <div className="empty-title">{emptyTitle}</div>
@@ -54,20 +57,25 @@ export function ActivityFeed({
   }
   return (
     <div className="entity-list">
-      {entries.map((entry) => {
-        const actor = nameFor?.(entry) ?? (entry.actor_type === "user" ? entry.actor_id : entry.actor_type);
+      {rows.map((entry) => {
+        const who = nameFor?.(entry) ?? whoParty(entry).name;
+        const on = onParty(entry);
         const href = entityHref(squadId, entry);
+        const sentence = afterName(describeAuditText(entry));
+        const onText = metaText(on, sentence);
         const body = (
           <div className="entity-main">
             <span className="entity-title">
-              <strong>{actor}</strong> {humanizeAction(entry.action)}
+              <strong>{who}</strong> {sentence}
             </span>
-            <span className="entity-meta mono">
-              {entry.resource_type} {entry.resource_id.slice(0, 8)}
-            </span>
+            {onText ? <span className="entity-meta">{onText}</span> : null}
           </div>
         );
-        const side = <span className="entity-meta">{formatRelativeTime(entry.timestamp)}</span>;
+        const side = (
+          <span className="entity-meta" title={entry.timestamp ? new Date(entry.timestamp).toLocaleString() : undefined}>
+            {formatRelativeTime(entry.timestamp)}
+          </span>
+        );
         return href ? (
           <Link key={entry.id} href={href} className="entity-row" prefetch={false}>
             {body}
@@ -82,4 +90,12 @@ export function ActivityFeed({
       })}
     </div>
   );
+}
+
+// The meta line names what the row was about, unless the sentence has
+// already named it: then only its kind ("Task") is left.
+function metaText(on: { name: string; sub?: string }, sentence: string): string {
+  const named = on.name !== "" && sentence.includes(on.name);
+  if (!on.sub || on.sub === on.name) return named ? "" : on.name;
+  return named ? on.sub : `${on.name} · ${on.sub}`;
 }

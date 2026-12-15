@@ -93,11 +93,11 @@ describe("AgentInboxPanel states", () => {
   it("shows the empty copy when the snapshot has nothing", () => {
     render(<AgentInboxPanel agentId="ag-1" />);
     expect(
-      screen.getByText(/No messages to deliver — nothing pending, retrying, delivered, or dead/),
+      screen.getByText(/Nothing queued and no dead letters/),
     ).toBeInTheDocument();
   });
 
-  it("renders all four sections with counts and per-status rows", () => {
+  it("S-474: shows Queued and Dead letters only, never the delivered messages", () => {
     state.snapshot = snapshot({
       pending_count: 1,
       oldest_pending_at: "2026-10-01T03:30:00Z",
@@ -125,13 +125,13 @@ describe("AgentInboxPanel states", () => {
       ],
     });
     render(<AgentInboxPanel agentId="ag-1" />);
-    expect(screen.getByRole("heading", { name: /Pending/ })).toHaveTextContent("(1)");
-    expect(screen.getByRole("heading", { name: /Retrying/ })).toHaveTextContent("(1)");
-    expect(screen.getByRole("heading", { name: /Recently delivered/ })).toHaveTextContent("(1)");
+    expect(screen.getByRole("heading", { name: /Queued/ })).toHaveTextContent("(2)");
     expect(screen.getByRole("heading", { name: /Dead letters/ })).toHaveTextContent("(1)");
+    expect(screen.queryByRole("heading", { name: /delivered/i })).not.toBeInTheDocument();
+    expect(document.querySelectorAll(".inbox-row")).toHaveLength(3);
     expect(screen.getByText("please do the thing")).toBeInTheDocument();
     expect(screen.getByText(/attempt 2 of 3/)).toBeInTheDocument();
-    expect(screen.getByText("delivered", { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText("delivered", { exact: true })).not.toBeInTheDocument();
     expect(screen.getByText(/died · reason: consult_timeout/)).toBeInTheDocument();
     expect(screen.getByText("consult timeout")).toBeInTheDocument();
     // S-416: the thread id is a tooltip, not text on screen.
@@ -145,6 +145,15 @@ describe("AgentInboxPanel states", () => {
   // grid) and keep exactly two direct children (.inbox-main + .inbox-side).
   // Merging them back into the mail-client's 6-column grid collapsed the
   // message content into the 18px first column (~3 chars per line).
+  it("S-474: a snapshot with only delivered messages counts as empty", () => {
+    state.snapshot = snapshot({
+      delivered_count: 3,
+      delivered: [msg({ id: "d1", status: "delivered", delivered_at: "2026-10-01T04:30:00Z" })],
+    });
+    render(<AgentInboxPanel agentId="ag-1" />);
+    expect(screen.getByText(/Nothing queued and no dead letters/)).toBeInTheDocument();
+  });
+
   it("keeps delivery rows in the two-column panel scope with two children", () => {
     state.snapshot = snapshot({
       pending_count: 1,

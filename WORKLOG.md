@@ -4073,3 +4073,11 @@ D
   - Hotspot "bidirectional character" in control-plane/internal/httpapi/exec_confirmations_test.go: the literal U+202E (and the U+200B next to it) are now `\u202e` / `\u200b` escapes; same runes, so the test is unchanged.
   - Commands: go vet + go test (browser-proxy proxy pkg; control-plane TestExecConfirmRejectsBadArgv).
 - Next: Sherlock review.
+
+## 2026-12-15 23:45 ACDT — S-474: agent page cleanup — status lines, memory list, queue, activity (Claude Code)
+
+- Objective: four of Ross's agent page items: hide the `skquad_status: done|blocked` line in chat; the Memory tab as a list of one-line rows that expand on "Show more"; Settings > Message queue shows only Queued (waiting and retrying) and Dead letters; Recent activity (agent page and squad page) reads as names and sentences, without ids or bookkeeping rows.
+- Files changed: `web/src/lib/chat.ts` (`stripStatusMarker`, used on agent chat, task thread, subagent steps, inbox and memory text); `components/AgentMemoryPanel.tsx` (`MemoryRow`: source, preview, tags, time, Show more/less with `aria-expanded`/`aria-controls`, delete; trust and task link in the expanded body); `components/AgentInboxPanel.tsx`, `lib/inbox.ts` (delivered no longer shown or counted as non-empty); `lib/auditView.ts` (`AUDIT_QUIET_ACTIONS`, `activityRows`, more sentences); `components/ActivityFeed.tsx` (party names, sentence, meta without ids and without repeating a name the sentence has); squad and agent pages read `/audit?paged=1&quiet=1`; squad page keeps a roster fallback for an unnamed agent; `globals.css` (memory list rows). Control plane: `storage/audit_query.go` (`AuditQuery.ExcludeActions`, `auditActionClauses`), `httpapi/audit_query.go` (`quiet=1` excludes metering, usage and message bookkeeping actions server-side, so they do not use up the page).
+- Commands: `npx vitest run --coverage` (2283 pass, 90.79% branches), `npx tsc --noEmit -p .`, `scripts/check_internal_names.sh`, `go test ./...` (control plane); static render of the three panels in dark and light.
+- Result: all pass. An older control plane ignores `quiet=1`; the web filters the same actions too, so either rollout order is fine.
+- Next: Sherlock review; then S-475 (Users model access, Templates and Platform tabs) and S-476 (New agent per squad, New agent dialog).

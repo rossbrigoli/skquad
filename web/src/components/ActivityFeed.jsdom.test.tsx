@@ -96,20 +96,57 @@ describe("ActivityFeed entries", () => {
     expect(document.querySelectorAll("div.entity-row")).toHaveLength(1);
   });
 
-  it("shows the actor id for user actors and the actor type otherwise", () => {
+  it("S-474: names people and agents, never their ids", () => {
     render(
       <ActivityFeed
         squadId="s1"
         entries={[
-          entry({ id: "u", actor_type: "user", actor_id: "ross" }),
-          entry({ id: "g", actor_type: "agent", actor_id: "coder-1" }),
+          entry({ id: "u", actor_type: "user", actor_id: "8dc465af-0c98-43fc", actor_display: "Ross", action: "memory.delete", resource_type: "agent" }),
+          entry({ id: "g", actor_type: "agent", actor_id: "coder-1", actor_display: "Reviewer", action: "task.create" }),
+          entry({ id: "x", actor_type: "user", actor_id: "gone-user", action: "squad.update", resource_type: "squad" }),
         ]}
         emptyTitle=""
         emptyHint=""
       />,
     );
-    expect(screen.getByText("ross", { exact: true })).toBeInTheDocument();
-    expect(screen.getByText("agent", { exact: true })).toBeInTheDocument();
+    expect(screen.getByText("Ross").closest(".entity-title")).toHaveTextContent("Ross deleted a memory");
+    expect(screen.getByText("Reviewer").closest(".entity-title")).toHaveTextContent("Reviewer created a task");
+    expect(screen.getByText("Unknown user")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("8dc465af");
+  });
+
+  it("S-474: leaves out bookkeeping rows such as metering and message delivery", () => {
+    render(
+      <ActivityFeed
+        squadId="s1"
+        entries={[
+          entry({ id: "m", action: "llm.metering.ingest" }),
+          entry({ id: "a", action: "message.ack" }),
+          entry({ id: "t", action: "task.claim", actor_display: "Bob" }),
+        ]}
+        emptyTitle="Nothing"
+        emptyHint=""
+      />,
+    );
+    expect(screen.getAllByText("Bob")).toHaveLength(1);
+    expect(document.body.textContent).not.toMatch(/metering|Acknowledged/);
+  });
+
+  it("S-474: a feed of only bookkeeping shows the empty state, and max caps the rows", () => {
+    const { rerender } = render(
+      <ActivityFeed squadId="s1" entries={[entry({ action: "resource.usage.ingest" })]} emptyTitle="Nothing yet" emptyHint="" />,
+    );
+    expect(screen.getByText("Nothing yet")).toBeInTheDocument();
+    rerender(
+      <ActivityFeed
+        squadId="s1"
+        entries={[entry({ id: "1", action: "task.claim" }), entry({ id: "2", action: "task.start" })]}
+        emptyTitle=""
+        emptyHint=""
+        max={1}
+      />,
+    );
+    expect(screen.getAllByRole("link")).toHaveLength(1);
   });
 
   it("prefers nameFor() over the raw actor fields", () => {
@@ -126,16 +163,35 @@ describe("ActivityFeed entries", () => {
     expect(screen.queryByText("u-123")).not.toBeInTheDocument();
   });
 
-  it("truncates the resource id to 8 chars in the meta line", () => {
+  it("S-474: the meta line does not repeat a name the sentence already has", () => {
     render(
       <ActivityFeed
         squadId="s1"
-        entries={[entry({ resource_id: "abcdef1234567890" })]}
+        entries={[
+          entry({ id: "c", action: "task.complete", resource_name: "Fix login" } as Partial<AuditEntry>),
+        ]}
         emptyTitle=""
         emptyHint=""
       />,
     );
-    expect(screen.getByText(/abcdef12/)).toHaveTextContent("abcdef12");
-    expect(screen.getByText(/abcdef12/).textContent).not.toContain("34567890");
+    const row = screen.getByText(/completed task Fix login/).closest(".entity-main") as HTMLElement;
+    expect(row.querySelector(".entity-meta")).toHaveTextContent(/^Task$/);
+  });
+
+  it("S-474: the meta line names the thing it was about, not its id", () => {
+    render(
+      <ActivityFeed
+        squadId="s1"
+        entries={[
+          entry({ id: "n", resource_id: "abcdef1234567890", resource_name: "Fix login" } as Partial<AuditEntry>),
+          entry({ id: "k", resource_id: "fedcba0987654321", resource_type: "squad" }),
+        ]}
+        emptyTitle=""
+        emptyHint=""
+      />,
+    );
+    expect(screen.getByText("Fix login · Task")).toBeInTheDocument();
+    expect(screen.getByText("Squad")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/abcdef12|fedcba09/);
   });
 });

@@ -14,6 +14,7 @@ const env = vi.hoisted(() => ({
   meteringError: "",
   meteringLoading: false,
   audit: [] as unknown[],
+  paths: [] as string[],
   apiPost: vi.fn(),
   apiDelete: vi.fn(),
   push: vi.fn(),
@@ -69,6 +70,7 @@ vi.mock("../../../lib/api", () => ({
 
 vi.mock("../../../lib/useApi", () => ({
   useApi: (path: string) => {
+    env.paths.push(path);
     let data: unknown = null;
     let error = "";
     let loading = false;
@@ -106,6 +108,7 @@ beforeEach(() => {
   env.metering = { cost: 12.5, currency: "USD" };
   env.meteringError = "";
   env.audit = [];
+  env.paths = [];
   env.apiPost = vi.fn().mockResolvedValue({ id: "ag9" });
   env.apiDelete = vi.fn().mockResolvedValue(undefined);
   env.push = vi.fn();
@@ -162,21 +165,29 @@ describe("SquadCockpitPage metrics", () => {
     expect(tile("Squad spend")).toHaveTextContent("…");
   });
 
-  it("activity feed resolves agent actors via the squad roster", async () => {
-    env.audit = [
-      { id: "a1", actor_type: "agent", actor_id: "ag1", action: "completed", resource_type: "task", resource_id: "t1" },
-      { id: "a2", actor_type: "user", actor_id: "ross", action: "created", resource_type: "agent", resource_id: "ag2" },
-    ];
+  it("S-474: activity names actors and falls back to the roster for an unnamed agent", async () => {
+    env.agents = [{ id: "ag1", name: "coder", status: "idle" }];
+    env.audit = {
+      entries: [
+        { id: "a1", actor_type: "agent", actor_id: "ag1", action: "task.complete", resource_type: "task", resource_id: "t1" },
+        { id: "a2", actor_type: "user", actor_id: "u-1", actor_display: "Ross", action: "agent.create", resource_type: "agent", resource_id: "ag2" },
+        { id: "a3", actor_type: "agent", actor_id: "ag1", action: "llm.metering.ingest", resource_type: "agent", resource_id: "ag1" },
+      ],
+    } as unknown as unknown[];
     // The feed lives in a collapsed-by-default section — expand it first.
     render(<SquadCockpitPage />);
     await userEvent.click(screen.getByRole("button", { name: /Recent activity/ }));
-    // actor_type=agent → resolved roster name inside the feed title.
-    const coderActor = screen.getAllByText("coder").find((el) => el.closest(".entity-title"));
-    expect(coderActor).toBeTruthy();
-    expect(coderActor?.parentElement).toHaveTextContent("completed");
-    // actor_type=user with no roster match → raw actor id.
-    const userActor = screen.getByText("ross");
-    expect(userActor.parentElement).toHaveTextContent("created");
+    const titles = Array.from(document.querySelectorAll(".entity-title")).map((el) => el.textContent);
+    expect(titles.some((t) => t?.startsWith("coder "))).toBe(true);
+    expect(titles.some((t) => t?.startsWith("Ross "))).toBe(true);
+    // The metering row is bookkeeping: only the two real events show.
+    expect(titles.filter((t) => /^(coder|Ross) /.test(t ?? ""))).toHaveLength(2);
+    expect(document.body.textContent).not.toContain("u-1");
+  });
+
+  it("S-474: asks the server for the quiet, paged feed", () => {
+    render(<SquadCockpitPage />);
+    expect(env.paths).toContain("/squads/sq1/audit?paged=1&quiet=1&limit=30");
   });
   it("stalled task with no assignee reads 'unassigned'", () => {
     env.tasks = [

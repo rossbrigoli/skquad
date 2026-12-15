@@ -3,6 +3,7 @@ import type { Message } from "./api";
 import {
   placeByTime,
   agentTurnPending,
+  stripStatusMarker,
   subagentTask,
   subagentTimeline,
   taskMarkerLabel,
@@ -603,5 +604,24 @@ describe("placeByTime (ADR-0028 D5)", () => {
     expect(placeByTime([], [item("x", "2026-12-16T10:00:00Z")]).tail).toHaveLength(1);
     const out = placeByTime([m("u"), m("b", "2026-12-16T11:00:00Z")], [item("x", "2026-12-16T10:00:00Z")]);
     expect(out.before.get("b")?.map((i) => i.id)).toEqual(["x"]);
+  });
+});
+
+describe("stripStatusMarker (S-474)", () => {
+  it("leaves text without a marker untouched", () => {
+    const text = "Done.\n\nskquad is great";
+    expect(stripStatusMarker(text)).toBe(text);
+  });
+
+  it("drops the marker line in its plain, quoted, bold and code forms", () => {
+    expect(stripStatusMarker("All set.\n\nskquad_status: done")).toBe("All set.");
+    expect(stripStatusMarker("All set.\n\n`skquad_status: done`")).toBe("All set.");
+    expect(stripStatusMarker("All set.\n> **skquad_status: blocked** waiting on keys")).toBe("All set.");
+    expect(stripStatusMarker("Line one\n\nSKQUAD_STATUS: Done\n\n\n\nLine two")).toBe("Line one\n\nLine two");
+  });
+
+  it("keeps a sentence that only mentions the marker", () => {
+    const text = "I will end with skquad_status: done when finished.";
+    expect(stripStatusMarker(text)).toBe(text);
   });
 });

@@ -125,7 +125,7 @@ describe("stored memory list", () => {
     expect(screen.getByText(/Memory unavailable: 403 forbidden/)).toBeInTheDocument();
   });
 
-  it("labels each card by where it came from, trust, tags and task, with no review state", () => {
+  it("labels each row by where it came from, trust, tags and task, with no review state", async () => {
     state.list = listResponse([
       entry({ metadata: { tags: ["migrated", "prefs"] } }),
       entry({
@@ -155,9 +155,13 @@ describe("stored memory list", () => {
     expect(within(cards[0]).queryByText("#migrated")).toBeNull();
     expect(within(cards[1]).getByText("From a chat")).toBeInTheDocument();
     expect(within(cards[1]).queryByText("Pending review")).toBeNull();
+    // S-474: trust and the task link live in the expanded row.
+    expect(within(cards[1]).queryByText("trust: raw model output")).toBeNull();
+    await userEvent.click(within(cards[1]).getByRole("button", { name: "Show more" }));
     expect(within(cards[1]).getByText("trust: raw model output")).toBeInTheDocument();
     expect(within(cards[2]).getByText("From a task")).toBeInTheDocument();
     expect(within(cards[2]).queryByText("Rejected")).toBeNull();
+    await userEvent.click(within(cards[2]).getByRole("button", { name: "Show more" }));
     expect(within(cards[2]).getByRole("link", { name: "Open the task" })).toHaveAttribute("href", "/squads/sq-1/tasks/t-9");
   });
 
@@ -248,15 +252,23 @@ describe("stored memory list", () => {
     expect(state.refresh).not.toHaveBeenCalled();
   });
 
-  it("folds long memories behind Show more", async () => {
-    const long = "x".repeat(500);
+  it("S-474: shows a one-line preview and expands the row on Show more", async () => {
+    const long = "first line of the memory\n" + "x".repeat(500);
     state.list = listResponse([entry({ content: long })]);
     render(<AgentMemoryPanel agentId="ag-1" />);
-    const card = screen.getByTestId("memory-entry");
-    expect(card.querySelector(".memory-content")?.textContent?.length).toBeLessThan(400);
-    await userEvent.click(within(card).getByRole("button", { name: "Show more" }));
-    expect(card.querySelector(".memory-content")?.textContent).toBe(long);
-    expect(within(card).getByRole("button", { name: "Show less" })).toHaveAttribute("aria-expanded", "true");
+    const row = screen.getByTestId("memory-entry");
+    expect(row.querySelector(".memory-preview")).toHaveTextContent("first line of the memory");
+    expect(row.querySelector(".memory-content")).toBeNull();
+    const more = within(row).getByRole("button", { name: "Show more" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(more);
+    expect(row.querySelector(".memory-content")?.textContent).toBe(long);
+    expect(row.querySelector(".memory-preview")).toBeEmptyDOMElement();
+    const less = within(row).getByRole("button", { name: "Show less" });
+    expect(less).toHaveAttribute("aria-expanded", "true");
+    expect(document.getElementById(less.getAttribute("aria-controls") ?? "")).not.toBeNull();
+    await userEvent.click(less);
+    expect(row.querySelector(".memory-content")).toBeNull();
   });
 
   it("reads older memories a page at a time when the page is full", async () => {
