@@ -4181,3 +4181,18 @@ D
 - Commands: `npx vitest run` (163 files, 2356 tests), `tsc --noEmit`; main merged twice (S-474 chat helpers, the S-477 proxy test).
 - Result: approved in review; the two review notes are in.
 - Next: deploy with #597, #602 and #592, check it live, then the drill's cluster part.
+## 2026-12-16 03:43 ACDT — S-477: D6 path checks on the k3s test cluster; the page's stream back-off escalates
+- Objective: run the ADR-0031 D6 checks through Cloudflare once #605 was deployed (0.2.649) and the cluster operator turned chatStreaming on; fix what they found.
+- Results (Playwright through Cloudflare Access → Tunnel → Traefik → Next.js /proxy → api-server):
+  - Events arrive one by one: pings at 15.08, 30.08, 45.08 s …, never batched.
+  - An idle stream survives past 100 s: still open at 130 s.
+  - The page holds its stream (200, text/event-stream) and polls the chat every 30 s (0, 31, 61, 91, 121 s).
+  - A sign-in page instead of the stream (simulated Access lapse): the page polls every 10 s with no page errors.
+  - Closing a stream ends it on the api-server only after about 15 s: the disconnect does not travel back through the tunnel, so the api-server notices when its next ping write fails (refused at 0–13 s, freed at 16 s; immediate locally without the tunnel). Four quick reloads of one agent page could fill the 4-per-agent-per-user limit, and the page then waited 5 minutes.
+- Files changed:
+  - web/src/lib/chatStream.ts: the first refusal backs off 30 s (the server's Retry-After), later ones 5 minutes; an open stream resets the count.
+  - web/src/lib/chatStream.jsdom.test.tsx: the escalation and the reset.
+  - docs/adr/0031-streaming-chat-replies.md: D6 results.
+- Commands: vitest --coverage (164 files, 2360 tests, 91.12% branches); tsc; names and docs gates.
+- Result: ready for review. The flag goes back off after the report (Sherlock reverts the cluster change).
+- Next: Ross's approval for the billed parity run, then #606.
