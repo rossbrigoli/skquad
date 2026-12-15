@@ -350,11 +350,18 @@ yet interpreted by the control plane.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/v1/confirmations?mine=true&state=pending` | Confirmations the caller decides (admins see all without `mine`). Each row carries `tool`, `args_hash`, `state`, `inbox_message_id` and, since ADR-0025, `display` (the caller's owner-facing summary, control and format characters shown as `<U+XXXX>`, at most 2 KiB; absent when none was sent) and `agent_name` (absent when the agent is gone). |
+| `GET` | `/api/v1/confirmations?mine=true&state=pending` | Confirmations the caller decides (admins see all without `mine`). Each row carries `tool`, `args_hash`, `state`, `inbox_message_id` and, since ADR-0025, `display` (the caller's owner-facing summary, control and format characters shown as `<U+XXXX>`, at most 2 KiB; absent when none was sent) and `agent_name` (absent when the agent is gone). `inbox_message_id=<uuid>` narrows to the confirmation one inbox message asks about, in any state (ADR-0028 D5: the Inbox card shows an answer given in the chat). |
 | `POST` | `/api/v1/confirmations/:id/approve-once` | Release the one bound call (15-min TTL from approval). |
 | `POST` | `/api/v1/confirmations/:id/approve-standing` | Body `{expiry?, scope?}`; upsert a standing grant for (resource, agent, tool), default +90 days. `scope` is for `exec` confirmations only: `exact` (default, grant tool `exec=<argv>`) or `family` (`exec*<argv0> <arg1> *`; 400 `invalid_scope` for a one-word argv or on a non-exec confirmation). |
 | `POST` | `/api/v1/confirmations/:id/deny` | Body `{reason?}`. |
 | `GET` / `DELETE` | `/api/v1/standing-grants[/:id]` | List (owner: own resources, and `exec` grants of agents in their squads) / revoke. |
+
+Since migration 0091 (ADR-0028 D5) every row also carries `decided_by`,
+`decided_by_name` and `decided_at` once it is approved or denied
+(`decided_at` falls back to `approved_at` for rows approved earlier;
+expired rows have neither).
+
+| `GET` | `/api/v1/agents/:id/confirmations` | ADR-0028 D5. The agent's confirmations for its chat: every resource, created after the chat's reset point, the newest 50, oldest first, as `{agent_id, confirmations[], etag}`. Anyone who can read the agent may call it. Each row has `id`, `resource_id`, `resource_name`, `tool`, `state`, `can_decide` (the caller passes the same authority check as the decision routes: squad owner for `exec`, resource owner or admin otherwise), `created_at`, `decided_at`, `decided_by_name`; only rows the caller can decide also carry `display`, `exec_argv`, `args_hash` and `denied_reason`. `ETag` (also `etag` in the body) covers the caller and their body; `If-None-Match` → 304; `Cache-Control: private, no-cache`. |
 
 `exec` confirmations (ADR-0028 D3) hang off the `system-exec` resource and
 carry `exec_argv`. Only the owner of the agent's squad approves, denies or

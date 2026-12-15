@@ -4139,3 +4139,11 @@ D
 - Local end-to-end check: `next start` (production build, compression on) in front of the dev api-server. Events arrived one by one at 0 s, 15 s and 30 s with Accept-Encoding: gzip (no Content-Encoding on the stream); closing curl took chat_streams_open from 1 to 0; JSON calls unchanged.
 - Result: ready for review. With the switch off (default) nothing changes.
 - Next: Sherlock review and deploy; then the cluster operator turns the switch on for the D6 path checks on the k3s test cluster.
+
+## 2026-12-16 00:27 ACDT — S-457: ADR-0028 PR 4b-1, confirmation decider and the chat's list (Claude Code)
+
+- Objective: the control-plane half of D5 (approval card in the Inbox and the chat), to the design Sherlock approved with flags A-D.
+- Files changed: migration `0091_confirmation_decider.sql` (`decided_by` FK users ON DELETE SET NULL, `decided_at`, index on `(agent_id, created_at DESC)`); `domain.PendingConfirmation` decider fields; storage filter `CreatedAfter`/`Limit`, decider on every decision (standing inside the S-456 tx), reads `COALESCE(decided_at, approved_at)`, both stores; `httpapi/agent_confirmations.go` (`GET /agents/{id}/confirmations`) and tests; `confirmations.go` (decider on approve-once and deny, names in the Inbox list); docs api-design, ADR-0028 notes, implementation-status.
+- Commands: `go test -race ./...` with the local Postgres test DB, gofmt, gocognit, gosec high, names and docs checks.
+- Result: all pass. Flag A finding: the web proxy forwards the response ETag but drops a browser `If-None-Match`, so 304s need a proxy change in PR 4b-2; the etag is also in the body.
+- Next: PR 4b-2 (web: chat card, Inbox card shows the stored outcome with who and when, exec scope choice, proxy `If-None-Match`).
