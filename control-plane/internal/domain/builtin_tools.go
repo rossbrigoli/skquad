@@ -251,6 +251,9 @@ func ValidateBuiltinPolicy(name string, policy json.RawMessage) []string {
 			// S-457 (ADR-0028): the platform floor for every agent's
 			// exec tier. Unset means no floor.
 			"minTier": requireExecTier,
+			// ADR-0028 D3: how long a high-tier call waits for the
+			// owner's answer; the runtime defaults to 300 when unset.
+			"approvalWaitSeconds": requireApprovalWait,
 		}
 	case BuiltinToolWebFetch:
 		allowed = map[string]func(string, json.RawMessage) []string{
@@ -370,15 +373,26 @@ func ValidateBuiltinPolicy(name string, policy json.RawMessage) []string {
 	return errs
 }
 
-func requirePositiveInt(key string, val json.RawMessage) []string {
-	dec := json.NewDecoder(bytes.NewReader(val))
+// jsonInt reads an integer policy value. A JSON string is refused:
+// json.Number would take "300" too, and the runtime reads numbers only.
+func jsonInt(val json.RawMessage) (int64, bool) {
+	trimmed := bytes.TrimSpace(val)
+	if len(trimmed) == 0 || trimmed[0] == '"' {
+		return 0, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.UseNumber()
 	var num json.Number
 	if err := dec.Decode(&num); err != nil {
-		return []string{fmt.Sprintf("%s must be an integer", key)}
+		return 0, false
 	}
 	n, err := num.Int64()
-	if err != nil {
+	return n, err == nil
+}
+
+func requirePositiveInt(key string, val json.RawMessage) []string {
+	n, ok := jsonInt(val)
+	if !ok {
 		return []string{fmt.Sprintf("%s must be an integer", key)}
 	}
 	if n <= 0 {
@@ -407,6 +421,19 @@ func requireRegexList(key string, val json.RawMessage) []string {
 		}
 	}
 	return errs
+}
+
+// MaxExecApprovalWaitSeconds mirrors the runtime's cap (exec_approval.py).
+const MaxExecApprovalWaitSeconds = 3600
+
+// requireApprovalWait: an integer from 0 (check once, do not wait) to
+// MaxExecApprovalWaitSeconds.
+func requireApprovalWait(key string, val json.RawMessage) []string {
+	n, ok := jsonInt(val)
+	if !ok || n < 0 || n > MaxExecApprovalWaitSeconds {
+		return []string{fmt.Sprintf("%s must be an integer from 0 to %d", key, MaxExecApprovalWaitSeconds)}
+	}
+	return nil
 }
 
 func requireExecTier(key string, val json.RawMessage) []string {

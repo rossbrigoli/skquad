@@ -4109,3 +4109,11 @@ D
 - Commands: tsc --noEmit; type-aware sonarjs eslint on the 5 files (no cognitive-complexity or nested-conditional finding left; main had 2 and 2); vitest full suite 161 files, 2308 tests pass; prettier drift per file equal to main.
 - Result: the same screens and actions; keyboard users get native radio arrows, which skip the disabled tiers.
 - Next: Sherlock review.
+
+## 2026-12-16 01:15 ACDT — S-457: admins can set the exec approval wait and minimum tier (Claude Code)
+
+- Objective: found while preparing the ADR-0028 drill. The exec policy validator refused `approvalWaitSeconds`, which the runtime reads, so the documented wait could not be set. The exec card sent only three keys, and a policy PATCH replaces the whole policy, so saving it dropped a `minTier` set through the API.
+- Files changed: `domain/builtin_tools.go` (allow `approvalWaitSeconds` 0..3600; a shared `jsonInt` refuses quoted numbers, which `json.Number` accepted for every integer key) and its test; web `lib/builtinTools.ts` and `BuiltinToolConfig.tsx` (Minimum command access and Approval wait fields, kept on save) and tests; docs ADR-0012 and web-app-ux.
+- Commands: `go test ./internal/domain ./internal/httpapi`, gocognit, vitest on the tool config, `tsc --noEmit`.
+- Result: pass.
+- Next: the ADR-0028 PR 5 drill.
