@@ -3246,7 +3246,7 @@ describe("command access (ADR-0028)", () => {
     render(<AgentProfilePage />);
     await openConfigTab();
     const section = await screen.findByTestId("exec-settings-section");
-    expect(within(section).getByRole("radio", { name: "High" })).toHaveAttribute("aria-checked", "true");
+    expect(within(section).getByRole("radio", { name: "High" })).toBeChecked();
     expect(within(section).getByLabelText("Allowed commands")).toHaveValue("git status\ngo test *");
     expect(screen.getByText("High · 2 commands")).toBeInTheDocument();
   });

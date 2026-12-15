@@ -329,11 +329,7 @@ export function WorkspaceExplorer({
           fire(uploadFiles(Array.from(e.dataTransfer.files)));
         }}
       >
-        {waking || loading ? (
-          <WsLoader waking={waking} />
-        ) : entries.length === 0 && cwd === "" ? (
-          <EmptyState title="Empty folder" hint="Drop files here, or use New folder and Upload above." />
-        ) : (
+        <WsBody loading={waking || loading} waking={waking} empty={entries.length === 0 && cwd === ""}>
           <WsTable cwd={cwd} crumbs={crumbs} parent={parent} entries={entries} onGo={go}>
             {(entry) => (
               <WsRow
@@ -351,7 +347,7 @@ export function WorkspaceExplorer({
               />
             )}
           </WsTable>
-        )}
+        </WsBody>
         {dragging ? (
           <div className="ws-drop" aria-hidden="true">
             <IconUpload size={22} />
@@ -649,6 +645,19 @@ function WsModalForm({
 // WsLoader (S-473): fills the file frame while the first listing loads or
 // the agent's pod wakes up. A spinner, not a progress bar: how long a wake
 // takes is not known. The elapsed seconds show that it is still going.
+// The listing area: the loader while the agent wakes or the folder loads,
+// the empty state for an empty workspace root, else the table (children).
+export function WsBody({
+  loading,
+  waking,
+  empty,
+  children,
+}: Readonly<{ loading: boolean; waking: boolean; empty: boolean; children: ReactNode }>) {
+  if (loading) return <WsLoader waking={waking} />;
+  if (empty) return <EmptyState title="Empty folder" hint="Drop files here, or use New folder and Upload above." />;
+  return <>{children}</>;
+}
+
 export function WsLoader({ waking }: { readonly waking: boolean }) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
@@ -656,9 +665,9 @@ export function WsLoader({ waking }: { readonly waking: boolean }) {
     return () => window.clearInterval(timer);
   }, []);
   return (
-    <div className="ws-loader" role="status" aria-live="polite">
+    <output className="ws-loader" aria-live="polite">
       <span className="spinner" aria-hidden="true" />
-      <div className="ws-loader-text">
+      <span className="ws-loader-text">
         <strong>{waking ? "Waking the agent up…" : "Loading files…"}</strong>
         {waking ? (
           <span className="ws-loader-hint">
@@ -666,7 +675,7 @@ export function WsLoader({ waking }: { readonly waking: boolean }) {
             minute. {seconds > 0 ? `${seconds}s` : ""}
           </span>
         ) : null}
-      </div>
-    </div>
+      </span>
+    </output>
   );
 }
