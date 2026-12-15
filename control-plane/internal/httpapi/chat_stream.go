@@ -110,6 +110,14 @@ func (s *Server) streamAgentChat(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.chatStreams.release(key)
 
+	// Subscribe before anything is written: once the client sees the
+	// stream open, the hub is already following its turns, so no event
+	// can fall between the two. The catch-up frames then bring the page
+	// up to date: a snapshot (or a gap) for each turn already running.
+	// Last-Event-ID is ignored: there is no replay.
+	sub, catchUp := s.chatHub.subscribe(agentID)
+	defer s.chatHub.unsubscribe(sub)
+
 	rc := http.NewResponseController(w)
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -118,11 +126,6 @@ func (s *Server) streamAgentChat(w http.ResponseWriter, r *http.Request) {
 	if !writeChatStream(w, rc, fmt.Sprintf("retry: %d\n: connected\n\n", chatStreamRetryMillis)) {
 		return
 	}
-	// Subscribe, then bring the page up to date: a snapshot (or a gap)
-	// for each turn already running. Last-Event-ID is ignored: there is
-	// no replay.
-	sub, catchUp := s.chatHub.subscribe(agentID)
-	defer s.chatHub.unsubscribe(sub)
 	for _, frame := range catchUp {
 		if !writeChatStream(w, rc, frame) {
 			return

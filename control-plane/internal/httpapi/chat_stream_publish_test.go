@@ -125,6 +125,12 @@ func (f *chatPublishFixture) openStream(t *testing.T) <-chan hubFrame {
 	case <-time.After(2 * time.Second):
 		t.Fatal("stream did not start")
 	}
+	// The hub follows the agent before the stream says it is open, so a
+	// publish right after this point always arrives as a delta.
+	f.s.chatHub.mu.Lock()
+	subs := len(f.s.chatHub.subs[f.agent.ID])
+	f.s.chatHub.mu.Unlock()
+	require.Positive(t, subs, "the stream opened before it subscribed")
 	return out
 }
 

@@ -4196,3 +4196,10 @@ D
 - Commands: vitest --coverage (164 files, 2360 tests, 91.12% branches); tsc; names and docs gates.
 - Result: ready for review. The flag goes back off after the report (Sherlock reverts the cluster change).
 - Next: Ross's approval for the billed parity run, then #606.
+
+## 2026-12-16 04:15 ACDT — S-477: the chat stream subscribes to the hub before it writes anything
+- Objective: fix a flake Sherlock found on #608's CI run: TestChatPublishEndToEnd once got "snapshot" where it expected "delta".
+- Cause: streamAgentChat wrote `: connected` before it subscribed to the hub. A publish in that window was folded into the subscribe snapshot. The same window exists in production: harmless (the page gets the text as a snapshot), but it made the test nondeterministic.
+- Files changed: control-plane/internal/httpapi/chat_stream.go (subscribe first; unsubscribe stays deferred, so a failed write costs nothing); chat_stream_publish_test.go (the fixture checks the hub already follows the agent once the stream says it is open).
+- Commands: go test -race -count=5 on the chat stream tests (pass). With the old order the new check did not fail in 20 runs (the window is tiny), so it states the rule rather than reproducing the race.
+- Result: ready for review.
