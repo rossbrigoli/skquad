@@ -3852,3 +3852,13 @@ D
 - Commands: tsc; vitest 2245 pass (the existing S-447 jsdom tests cover confirm, cancel and failed delete); type-aware sonarjs clean; git merge-tree: this file merges cleanly with #577; #566 already conflicts with main in this file.
 - Result: no behaviour change.
 - Next: Sherlock review.
+
+## 2026-12-15 13:06 ACDT — S-461 Memory tidy-up, PR 2 of 3: the runtime `memory_plan` tool
+
+- **Ask:** the agent needs a tool to read its memories and propose a tidy-up plan, but only on the tidy-up task the control plane opened (PR 1, #575).
+- **Change:** `agent-runtime/skquad_runtime/memory_plan.py` adds `MemoryPlanTool` with two actions. `read` pages entries (`GET /agents/me/memory/compactions/{plan}/entries`). `submit` sends numbered drop/merge batches (`POST .../batches`).
+- **Plumbing:** `RuntimeTaskContext` gains `memory_compaction`, parsed fail-closed: no block or no `plan_id` means no tool. `handle_task` adds the tool only when the block is present. The plan id comes from the context, never from the model. `ControlPlaneClient.memory_plan_request` wraps the raw call.
+- **Error handling:** errors come back as tool results with the control plane's message and code. A closed plan or a stopped task tells the model to stop and complete.
+- **Tests:** `tests/test_memory_plan_s461.py` (19 tests; `memory_plan.py` at 100% coverage), covering the parse, the offer, read/submit, the error paths, the client call, and the task path with and without the block. The full suite passes apart from 2 ShutdownDrain tests, which need fastapi (not installed locally; CI installs it).
+- **Docs:** implementation-status runtime row. The protocol is in PR 1's ADR-0023 addendum and `memory-semantic-search.md`.
+- **Next:** PR, CI, Sherlock review. Deploy the runtime image after PR 1. Before PR 1 deploys, no task context carries the block, so the tool never appears. Then PR 3 (Memory tab UI).

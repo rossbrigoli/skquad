@@ -969,11 +969,27 @@ class RuntimeMemory:
 
 
 @dataclass(frozen=True)
+class RuntimeMemoryCompaction:
+    """S-461: the task context's ``memory_compaction`` block.
+
+    Present only on the task the control plane opened for a memory
+    tidy-up plan that is still being planned; the runtime offers the
+    ``memory_plan`` tool for that task and no other.
+    """
+
+    plan_id: str
+    batch_size: int
+    max_ops: int
+    max_merge_sources: int
+
+
+@dataclass(frozen=True)
 class RuntimeTaskContext:
     task: RuntimeTask
     resources: list[RuntimeResource]
     memory: list[RuntimeMemory]
     limits: Mapping[str, object]
+    memory_compaction: RuntimeMemoryCompaction | None = None
 
 
 @dataclass(frozen=True)
@@ -1611,6 +1627,12 @@ class ControlPlaneClient:
         """ADR-0024: one tool-events batch (``path`` from tool_events)."""
         return self._raw("POST", path, body, timeout)
 
+    def memory_plan_request(
+        self, method: str, path: str, body: bytes | None, timeout: float
+    ) -> tuple[int, Mapping[str, str], bytes]:
+        """S-461: one memory tidy-up protocol call (see memory_plan.py)."""
+        return self._raw(method, path, body, timeout)
+
     def _raw(
         self, method: str, path: str, body: bytes | None, timeout: float
     ) -> tuple[int, Mapping[str, str], bytes]:
@@ -1828,6 +1850,23 @@ def runtime_task_context(payload: Mapping[str, object]) -> RuntimeTaskContext:
         resources=[runtime_resource(item) for item in resources if isinstance(item, Mapping)],
         memory=[runtime_memory(item) for item in memory if isinstance(item, Mapping)],
         limits=limits,
+        memory_compaction=runtime_memory_compaction(payload.get("memory_compaction")),
+    )
+
+
+def runtime_memory_compaction(payload: object) -> RuntimeMemoryCompaction | None:
+    """S-461: parse ``memory_compaction``; anything malformed is None, so
+    the ``memory_plan`` tool stays off (fail closed)."""
+    if not isinstance(payload, Mapping):
+        return None
+    plan_id = str(payload.get("plan_id", "") or "").strip()
+    if not plan_id:
+        return None
+    return RuntimeMemoryCompaction(
+        plan_id=plan_id,
+        batch_size=int_value(payload.get("batch_size")),
+        max_ops=int_value(payload.get("max_ops")),
+        max_merge_sources=int_value(payload.get("max_merge_sources")),
     )
 
 
@@ -3234,13 +3273,17 @@ class LiteLLMTaskHandler:
         events = tool_events.scope_for(task.execution_id)
         virtual_key, model = self._task_prerequisites(config)
 
-        resources, memories = self._task_resources_and_memories(task, config)
+        resources, memories, compaction = self._task_context_parts(task, config)
         plugins = self.available_plugins(resources)
         # TG-4d (S-264): synthetic gateway-backed tools (rest_call) join
         # the resource-derived plugin list before builtin composition.
         from .synthetic_tools import build_synthetic_tools
 
         plugins = plugins + build_synthetic_tools(resources, config)
+        # S-461: memory_plan exists only on a memory tidy-up task.
+        from .memory_plan import build_memory_plan_tools
+
+        plugins = plugins + build_memory_plan_tools(compaction)
         # BT-RUNTIME: platform builtins are prepended AFTER the per-agent
         # resource-grant filtering, so resource grants can never strip an
         # enabled builtin. BuiltinToolsFetchError propagates out of the
@@ -3400,15 +3443,16 @@ class LiteLLMTaskHandler:
             model_used=last_model_used,
         )
 
-    def _task_resources_and_memories(
+    def _task_context_parts(
         self, task: RuntimeTask, config: BootstrapConfig
-    ) -> tuple[list[RuntimeResource], list[RuntimeMemory]]:
-        """Task-context resources/memories, falling back to the agent's
-        full grant list when no composed task context exists."""
+    ) -> tuple[list[RuntimeResource], list[RuntimeMemory], RuntimeMemoryCompaction | None]:
+        """Task-context resources, memories and memory tidy-up block,
+        falling back to the agent's full grant list when no composed task
+        context exists."""
         context = self.available_task_context(task, config)
-        resources = context.resources if context is not None else self.available_resources(config)
-        memories = context.memory if context is not None else []
-        return resources, memories
+        if context is None:
+            return self.available_resources(config), [], None
+        return context.resources, context.memory, context.memory_compaction
 
     def _llm_failure_task_result(
         self, exc: BaseException, last_model_used: str, config: BootstrapConfig
