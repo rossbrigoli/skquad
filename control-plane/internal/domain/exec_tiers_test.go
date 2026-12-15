@@ -2,7 +2,9 @@ package domain
 
 import (
 	"slices"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestEffectiveExecTier(t *testing.T) {
@@ -43,5 +45,39 @@ func TestValidateExecCommandAccepts(t *testing.T) {
 		if errs, _ := ValidateExecSettings(ExecSettings{Tier: ExecTierMedium, AllowedCommands: []string{c}}); len(errs) > 0 {
 			t.Errorf("%q refused: %v", c, errs)
 		}
+	}
+}
+
+func TestExecCommandMatches(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		entry string
+		argv  []string
+		want  bool
+	}{
+		{"go test", []string{"go", "test"}, true},
+		{"go test", []string{"go", "test", "./..."}, false},
+		{"go test", []string{"go"}, false},
+		{"go test *", []string{"go", "test"}, true},
+		{"go test *", []string{"go", "test", "./...", "-run", "X"}, true},
+		{"go test *", []string{"go", "vet"}, false},
+		{"go test *", []string{"go"}, false},
+		{"git *", []string{"git"}, true},
+		{"git *", []string{"git", "-c", "core.pager=sh", "log"}, true},
+		{"git status", []string{"git", "status", "--porcelain"}, false},
+		{"", []string{}, false},
+		{"npm test", []string{}, false},
+	} {
+		if got := ExecCommandMatches(tc.entry, tc.argv); got != tc.want {
+			t.Errorf("ExecCommandMatches(%q, %q) = %v, want %v", tc.entry, tc.argv, got, tc.want)
+		}
+	}
+}
+
+func TestTruncateForMessageKeepsRunes(t *testing.T) {
+	t.Parallel()
+	got := truncateForMessage(strings.Repeat("é", 50))
+	if !utf8.ValidString(got) || !strings.HasSuffix(got, "...") {
+		t.Fatalf("got %q", got)
 	}
 }

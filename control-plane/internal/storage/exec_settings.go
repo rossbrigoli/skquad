@@ -101,6 +101,8 @@ func (m *MemoryStore) execSettingsLocked(agentID string) domain.ExecSettings {
 	return domain.CanonicalExecSettings(s)
 }
 
+// SetAgentExecSettings does not keep updatedBy: nothing reads it back (the
+// audit entry carries the actor), unlike the Postgres row's updated_by.
 func (m *MemoryStore) SetAgentExecSettings(ctx context.Context, agentID string, s domain.ExecSettings, expectedETag, _ string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

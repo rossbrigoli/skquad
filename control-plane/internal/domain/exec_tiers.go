@@ -11,10 +11,19 @@ package domain
 // the effective tier is the higher of the two.
 //
 // The control plane stores and validates; the runtime enforces (ADR-0028
-// D4). An allowed command is a sequence of plain words, matched against
-// the parsed argv as a prefix; a final "*" matches the rest of the
-// arguments. Entries never contain shell syntax: the runtime runs allowed
-// commands without a shell, so what was matched is what runs.
+// D4). An allowed command is a sequence of plain words. Matching
+// (ExecCommandMatches, the reference the runtime mirrors):
+//
+//   - without a trailing "*", the argv must equal the words exactly:
+//     "go test" matches `go test` only;
+//   - with a trailing "*", the argv must start with the words before it,
+//     followed by zero or more further arguments: "go test *" matches
+//     `go test` and `go test ./...`.
+//
+// The runtime compares the first word after resolving both sides on its
+// trusted PATH (ADR-0028 D2); ExecCommandMatches compares words as given.
+// Entries never contain shell syntax: the runtime runs allowed commands
+// without a shell, so what was matched is what runs.
 
 import (
 	"crypto/sha256"
@@ -96,15 +105,23 @@ var execWordRe = regexp.MustCompile(`^[A-Za-z0-9_./:=,@%+-]+$`)
 // bare names on its own trusted PATH (ADR-0028 D2).
 var execProgramRe = regexp.MustCompile(`^(/[A-Za-z0-9_.+-]+)+$|^[A-Za-z0-9_][A-Za-z0-9_.+-]*$`)
 
-// execInterpreters are programs that run code taken from their arguments
-// or from files the agent can write. Allowing one lets the agent run
-// anything, so the API warns (ADR-0028 D2). Not exhaustive.
+// execInterpreters run code taken from their arguments. Allowing one lets
+// the agent run anything, so the API warns (ADR-0028 D2). Not exhaustive.
 var execInterpreters = map[string]bool{
 	"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true,
 	"python": true, "python3": true, "node": true, "deno": true, "bun": true,
 	"perl": true, "ruby": true, "php": true, "lua": true, "Rscript": true,
-	"env": true, "xargs": true, "make": true, "npx": true, "awk": true,
+	"env": true, "xargs": true, "npx": true, "awk": true,
 	"find": true, "sudo": true, "eval": true, "exec": true,
+}
+
+// execWorkspaceRunners run code from files in the workspace (build
+// scripts, package.json scripts, tests, Makefiles), which the agent can
+// write. Allowing one lets the agent run anything it writes first, so the
+// API warns. Not exhaustive.
+var execWorkspaceRunners = map[string]bool{
+	"make": true, "npm": true, "yarn": true, "pnpm": true, "mvn": true, "gradle": true,
+	"go": true, "cargo": true, "pytest": true, "tox": true, "rake": true, "bundle": true,
 }
 
 // CanonicalExecCommand collapses whitespace in an allowed command.
@@ -180,18 +197,39 @@ func validateExecCommand(c string) (errs, warnings []string) {
 			return []string{fmt.Sprintf("allowed command %q contains shell syntax, quotes or a wildcard inside a word; list plain words, with \"*\" alone as the last word", c)}, nil
 		}
 	}
-	if execInterpreters[path.Base(words[0])] {
-		warnings = append(warnings, fmt.Sprintf("allowed command %q runs code from its arguments or from files the agent can write: it lets the agent run anything", c))
+	program := path.Base(words[0])
+	switch {
+	case execInterpreters[program]:
+		warnings = append(warnings, fmt.Sprintf("allowed command %q runs code from its arguments: it lets the agent run anything", c))
+	case execWorkspaceRunners[program]:
+		warnings = append(warnings, fmt.Sprintf("allowed command %q runs code from files in the workspace, which the agent can write: it lets the agent run anything it writes first", c))
+	case len(words) == 2 && words[1] == "*":
+		warnings = append(warnings, fmt.Sprintf("allowed command %q allows any arguments: options such as git's -c can run other programs", c))
 	}
 	return nil, warnings
 }
 
 func truncateForMessage(s string) string {
 	const max = 40
-	if len(s) <= max {
+	r := []rune(s)
+	if len(r) <= max {
 		return s
 	}
-	return s[:max] + "..."
+	return string(r[:max]) + "..."
+}
+
+// ExecCommandMatches reports whether argv is allowed by one canonical
+// allowed command (see the package comment for the rules).
+func ExecCommandMatches(entry string, argv []string) bool {
+	words := strings.Fields(entry)
+	if len(words) == 0 {
+		return false
+	}
+	if words[len(words)-1] == "*" {
+		prefix := words[:len(words)-1]
+		return len(argv) >= len(prefix) && slices.Equal(argv[:len(prefix)], prefix)
+	}
+	return slices.Equal(argv, words)
 }
 
 // ExecSettingsETag is the version tag of an agent's canonical exec

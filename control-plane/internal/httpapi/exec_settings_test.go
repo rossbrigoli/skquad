@@ -177,14 +177,19 @@ func TestExecSettingsWarnings(t *testing.T) {
 	e := newGrantsEnv(t, nil)
 	agentID, _ := agentWithCredential(t, e.handler, e.fw, "Exec Warn Squad", "Exec Warn Agent")
 
-	rec := putExecSettings(t, e.handler, agentID, domain.ExecTierHigh, []string{"python3 *", "/usr/bin/bash", "npm test"})
+	rec := putExecSettings(t, e.handler, agentID, domain.ExecTierHigh, []string{"python3 *", "/usr/bin/bash", "npm test", "git *", "git status", "ls -la"})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var v execSettingsView
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &v))
-	require.Len(t, v.Warnings, 2, v.Warnings)
+	require.Len(t, v.Warnings, 4, v.Warnings)
 	require.Contains(t, v.Warnings[0], "python3")
+	require.Contains(t, v.Warnings[0], "from its arguments")
 	require.Contains(t, v.Warnings[1], "/usr/bin/bash")
-	require.Len(t, getExecSettings(t, e.handler, "", agentID).Warnings, 2, "GET reports the same warnings")
+	require.Contains(t, v.Warnings[2], "npm test")
+	require.Contains(t, v.Warnings[2], "files in the workspace")
+	require.Contains(t, v.Warnings[3], "git *")
+	require.Contains(t, v.Warnings[3], "any arguments")
+	require.Len(t, getExecSettings(t, e.handler, "", agentID).Warnings, 4, "GET reports the same warnings")
 
 	rec = putExecSettings(t, e.handler, agentID, domain.ExecTierMedium, []string{})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
