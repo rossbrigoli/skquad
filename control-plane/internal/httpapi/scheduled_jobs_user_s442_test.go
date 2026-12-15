@@ -181,7 +181,10 @@ func TestS442AgentResumeRespectsKillSwitch(t *testing.T) {
 	require.NoError(t, err)
 	rec := doAgentRequest(t, handler, agent.ID, credential, http.MethodPost, pathCronJobs+"/"+created.ID+"/resume", nil)
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	require.Contains(t, rec.Body.String(), "cron_disabled")
+	// The agent-facing cron routes sit behind the built-in tool gate
+	// (S-390), which answers tool_disabled for a platform-disabled
+	// tool before the route's own check runs. Same refusal, earlier.
+	require.Contains(t, rec.Body.String(), "tool_disabled")
 }
 
 func TestS442EditMessageKeepsNextRunAndClearsFailures(t *testing.T) {
