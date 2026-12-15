@@ -8967,31 +8967,67 @@ a.agent-pill:hover {
 .memory-toolbar { margin-bottom: 0; }
 .memory-toolbar .directory-search { flex: 1 1 240px; }
 .memory-toolbar-end { display: inline-flex; gap: var(--space-2); margin-left: auto; }
+/* S-474: memories as a list. Each row is one line until opened; the left
+   edge colour says where the memory came from. */
 .memory-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-  gap: var(--space-3);
-  align-items: start;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  overflow: hidden;
 }
-.memory-card {
+.memory-row {
+  border-left: 3px solid var(--line-strong);
+}
+.memory-row + .memory-row { border-top: 1px solid var(--line); }
+.memory-row.memory-task { border-left-color: var(--accent); }
+.memory-row.memory-chat { border-left-color: var(--status-running); }
+.memory-row.memory-import { border-left-color: var(--status-done); }
+.memory-row.memory-tidied { border-left-color: var(--status-todo); }
+.memory-row.is-open { background: var(--surface-sunken); }
+.memory-row-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 40px;
+  padding: 4px var(--space-2) 4px var(--space-3);
+}
+.memory-row-line .memory-source {
+  flex: 0 0 104px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.memory-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-md);
+  color: var(--ink);
+}
+.memory-row-tags {
+  display: inline-flex;
+  gap: 4px;
+  flex: none;
+  font-size: var(--text-xs);
+}
+.memory-row-line .memory-time { margin-left: 0; flex: none; font-size: var(--text-xs); }
+.memory-row-line .memory-more { align-self: center; flex: none; font-size: var(--text-xs); }
+.memory-row-body {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--line-strong);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
+  padding: 0 var(--space-4) var(--space-3) calc(var(--space-3) + 104px + var(--space-3));
 }
-.memory-card.memory-task { border-left-color: var(--accent); }
-.memory-card.memory-chat { border-left-color: var(--status-running); }
-.memory-card.memory-import { border-left-color: var(--status-done); }
-.memory-card.memory-tidied { border-left-color: var(--status-todo); }
-.memory-card-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
+@media (max-width: 720px) {
+  .memory-row-line { flex-wrap: wrap; }
+  .memory-row-line .memory-source { flex-basis: auto; }
+  .memory-preview { flex-basis: 100%; order: 5; }
+  .memory-row-body { padding-left: var(--space-3); }
 }
 .memory-source { font-size: var(--text-sm); font-weight: 600; color: var(--ink); }
 .memory-time { margin-left: auto; font-size: var(--text-sm); color: var(--ink-muted); white-space: nowrap; }
@@ -9035,8 +9071,6 @@ a.agent-pill:hover {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  padding-top: var(--space-2);
-  border-top: 1px solid var(--line);
   font-size: var(--text-sm);
 }
 .memory-tag {

@@ -91,6 +91,20 @@ func decodeAuditCursor(s string) (*storage.AuditCursor, error) {
 	return &storage.AuditCursor{Timestamp: at, ID: id}, nil
 }
 
+// auditQuietActions are the actions quiet=1 leaves out (S-474): they are
+// recorded on every model call, tool call or message, and say nothing a
+// person following a squad's activity needs. The full audit trail keeps
+// them.
+var auditQuietActions = []string{
+	"llm.metering.ingest",
+	"resource.usage.ingest",
+	"message.ack",
+	"message.send",
+	"message.create",
+	"wait.create",
+	"wait.delete",
+}
+
 // parseAuditQuery reads the paged filters. The squad comes from the
 // caller (squad route) or squad_id (admin route).
 func parseAuditQuery(r *http.Request, squadID string) (storage.AuditQuery, string, int, error) {
@@ -133,6 +147,11 @@ func parseAuditQuery(r *http.Request, squadID string) (storage.AuditQuery, strin
 			return q, "", 0, err
 		}
 		q.Before = cur
+	}
+	// S-474: quiet=1 leaves out routine bookkeeping (metering, usage,
+	// message delivery, waits) for the activity feeds.
+	if strings.TrimSpace(v.Get("quiet")) == "1" {
+		q.ExcludeActions = auditQuietActions
 	}
 	decision := strings.TrimSpace(v.Get("decision"))
 	switch decision {

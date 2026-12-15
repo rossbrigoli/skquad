@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Message } from "./api";
 import {
   agentTurnPending,
+  stripStatusMarker,
   subagentTask,
   subagentTimeline,
   taskMarkerLabel,
@@ -578,5 +579,24 @@ describe("S-416 subagentTimeline", () => {
     // A result with no open call becomes its own step.
     expect(items[2]).toMatchObject({ kind: "step", text: "", tools: [{ name: "exec", ok: true }] });
     expect(subagentTask([{ role: "user", content: "the brief" }])).toBe("the brief");
+  });
+});
+
+describe("stripStatusMarker (S-474)", () => {
+  it("leaves text without a marker untouched", () => {
+    const text = "Done.\n\nskquad is great";
+    expect(stripStatusMarker(text)).toBe(text);
+  });
+
+  it("drops the marker line in its plain, quoted, bold and code forms", () => {
+    expect(stripStatusMarker("All set.\n\nskquad_status: done")).toBe("All set.");
+    expect(stripStatusMarker("All set.\n\n`skquad_status: done`")).toBe("All set.");
+    expect(stripStatusMarker("All set.\n> **skquad_status: blocked** waiting on keys")).toBe("All set.");
+    expect(stripStatusMarker("Line one\n\nSKQUAD_STATUS: Done\n\n\n\nLine two")).toBe("Line one\n\nLine two");
+  });
+
+  it("keeps a sentence that only mentions the marker", () => {
+    const text = "I will end with skquad_status: done when finished.";
+    expect(stripStatusMarker(text)).toBe(text);
   });
 });

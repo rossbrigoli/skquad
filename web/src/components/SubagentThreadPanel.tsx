@@ -9,7 +9,7 @@
 
 import { useState } from "react";
 import type { SubagentInfo, TimelineItem, TimelineTool } from "../lib/chat";
-import { prettyToolArgs, subagentTask, subagentTimeline, truncateText, uniqueContentKeys } from "../lib/chat";
+import { prettyToolArgs, subagentTask, subagentTimeline, truncateText, uniqueContentKeys, stripStatusMarker } from "../lib/chat";
 import { plural } from "../lib/format";
 
 // TASK_CLAMP: longer task texts start folded to their first lines.
@@ -99,7 +99,7 @@ function TimelineRow({ item }: { readonly item: TimelineItem }) {
   const tool = shown === null ? null : item.tools[shown];
   return (
     <li className="subagent-step">
-      {item.text ? <p className="subagent-step-text">{item.text}</p> : null}
+      {item.text ? <p className="subagent-step-text">{stripStatusMarker(item.text)}</p> : null}
       {item.tools.length > 0 ? (
         <div className="subagent-step-tools">
           {item.tools.map((t, idx) => (
