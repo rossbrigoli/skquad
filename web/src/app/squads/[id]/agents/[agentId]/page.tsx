@@ -14,6 +14,7 @@ import { PromptRevisionsPanel } from "../../../../../components/PromptRevisionsP
 import { PromptTierEditor } from "../../../../../components/PromptTierEditor";
 import { Modal, ModalForm } from "../../../../../components/Modal";
 import { StatusChip } from "../../../../../components/StatusChip";
+import { RuntimePresence } from "../../../../../components/RuntimePresence";
 import {
   DEFAULT_AGENT_STORAGE_SIZE,
   isValidStorageSize,
@@ -638,6 +639,7 @@ function AgentHeader({
         <div className="agent-header-title">
           <h1>{agent?.name ?? "Agent"}</h1>
           {agent ? <StatusChip status={agentStatus(agent)} /> : null}
+          <RuntimePresence agent={agent} />
         </div>
         <div className="agent-header-sub">
           {agent?.role ? agent.role : "No role set"}

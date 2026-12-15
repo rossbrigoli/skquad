@@ -5836,6 +5836,17 @@ a.agent-pill:hover {
 .agent-tile-status {
   flex: 0 0 auto;
   align-self: flex-start;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+/* S-473: the squad's agent list shows presence before the status chip. */
+.agent-row-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
 }
 
 .agent-tile-cost {
@@ -9116,4 +9127,78 @@ a.agent-pill:hover {
   .memory-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .memory-stat { border-left: 0; border-top: 1px solid var(--line); }
   .memory-stat-main { grid-column: 1 / -1; border-top: 0; }
+}
+
+/* S-473: an agent waking up reads as running, with a pulsing dot. */
+.chip-waking { color: var(--status-running); background: var(--status-running-bg); }
+.chip-waking::before { animation: chip-pulse 1.2s ease-in-out infinite; }
+@keyframes chip-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chip-waking::before { animation: none; }
+}
+
+/* S-473: whether the agent's pod is up. A quiet label with a dot: filled
+   green when online, a hollow ring when offline, red when it cannot start. */
+.presence {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.presence::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+.presence-online::before { background: var(--status-done); }
+.presence-offline::before { border: 1.5px solid var(--ink-faint); }
+.presence-error { color: var(--status-error); }
+.presence-error::before { background: var(--status-error); }
+
+/* S-473: a small spinner, and the workspace loader that uses it. */
+.spinner {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border-radius: 50%;
+  border: 2.5px solid var(--line);
+  border-top-color: var(--status-running);
+  animation: spinner-turn 0.8s linear infinite;
+}
+@keyframes spinner-turn {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation-duration: 2.4s; }
+}
+
+.ws-loader {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  min-height: 220px;
+  padding: var(--space-6) var(--space-4);
+  color: var(--ink-muted);
+}
+.ws-loader-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 440px;
+}
+.ws-loader-text strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.ws-loader-hint {
+  font-size: var(--text-sm);
 }
