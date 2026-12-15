@@ -14,8 +14,9 @@
 package httpapi
 
 import (
+	"crypto/rand"
 	"fmt"
-	"math/rand/v2"
+	"math/big"
 	"net/http"
 	"sync"
 	"time"
@@ -154,7 +155,11 @@ func chatStreamLifetime() time.Duration {
 	if chatStreamMaxJitter <= 0 {
 		return chatStreamMaxAge
 	}
-	return chatStreamMaxAge + rand.N(chatStreamMaxJitter)
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(chatStreamMaxJitter)))
+	if err != nil {
+		return chatStreamMaxAge
+	}
+	return chatStreamMaxAge + time.Duration(n.Int64())
 }
 
 // writeChatStream writes one chunk and flushes it. false means the client
