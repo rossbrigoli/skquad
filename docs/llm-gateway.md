@@ -99,11 +99,24 @@ falls back to a generated opaque token.
 
 ### Key lifecycle enforcement (implemented)
 
-- **Permission change (`PUT /agents/{id}/permissions`)**: the gateway key is
-  synced **before** the permission commit. Models added → `/key/update` with
-  the new allow-list; last LLM grant removed → `/key/delete` (revoked).
-  A gateway failure aborts the permission change (502) so a revoked grant
-  never keeps a live key.
+- **Model binding change (`PATCH /agents/{id}` with `ai_model_id` /
+  `fallback_ai_model_id`)**: the key is the agent's model allow-list
+  (ADR-0010 D5), synced **before** the binding commits: `/key/update` with
+  the new names, or `/key/delete` when no usable primary remains. A gateway
+  failure aborts the change (502). Resource permissions
+  (`PUT /agents/{id}/permissions`) no longer decide the allow-list and do
+  not touch the key.
+- **Model grant revoke, deprecation, delete (ADR-0010 D9)**: every agent
+  bound to the model has the slot cleared and its key converged in the same
+  request (`aimodel.cascade.*` audit entries).
+- **Model rename (S-458)**: `PATCH /ai-models/{id}` with a new `model_name`
+  re-publishes the bound agents' CRs in the rename's transaction (the CR
+  carries the name the runtime asks for) and then rewrites their keys to
+  the new name. The answer adds `key_convergence` (`affected_agents`,
+  `key_actions`, `failures`); a failed key update does not undo the rename,
+  is audited as `aimodel.cascade.rename` and logged, and the key reconcile
+  below repairs it. Before S-458 the keys kept the old name until a
+  reconcile or a credential rotation.
 - **Re-grant after revocation**: a fresh key is provisioned against the
   existing identity and written to the agent's virtual-key Secret.
 - **Agent/squad deletion**: active keys are revoked at the gateway before the
@@ -158,6 +171,7 @@ LiteLLM stays invisible to users. The control plane owns the gateway's
   (no window without a deployment; no reliance on rename semantics).
   If the old deployment cannot be deleted, the new one is rolled back.
 - Gateway failure → 502, the registry keeps its old working config.
+- After a rename, the bound agents' keys and CRs follow (S-458, §4).
 - The model's deployment is found by its stored id (see "Deployment id"
   below). A row without an id whose deployment cannot be told apart
   from another one of the same name is refused with 409

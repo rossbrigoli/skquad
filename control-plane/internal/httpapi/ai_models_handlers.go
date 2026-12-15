@@ -602,6 +602,10 @@ func (s *Server) updateAIModel(w http.ResponseWriter, r *http.Request) {
 	if gatewayTouched {
 		s.reloadGateway(r.Context())
 	}
+	if updated.ModelName != old.ModelName {
+		writeJSON(w, http.StatusOK, aiModelUpdateResponse{AIModel: updated, KeyConvergence: s.convergeKeysAfterModelRename(r, updated, old.ModelName)})
+		return
+	}
 	writeJSON(w, http.StatusOK, updated)
 }
 

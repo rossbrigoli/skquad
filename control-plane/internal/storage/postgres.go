@@ -1499,6 +1499,10 @@ func (p *PostgresStore) UpdateAIModel(ctx context.Context, model *domain.AIModel
 	if err := tx.QueryRow(ctx, `SELECT 1 FROM providers WHERE id = $1`, model.ProviderID).Scan(&one); err != nil {
 		return nil, mapPgErr(err)
 	}
+	var oldName string
+	if err := tx.QueryRow(ctx, `SELECT model_name FROM ai_models WHERE id = $1 FOR UPDATE`, model.ID).Scan(&oldName); err != nil {
+		return nil, mapPgErr(err)
+	}
 	txRow := tx.QueryRow(ctx, `
 		UPDATE ai_models
 		SET provider_id = $2,
@@ -1524,6 +1528,11 @@ func (p *PostgresStore) UpdateAIModel(ctx context.Context, model *domain.AIModel
 	if err != nil {
 		return nil, err
 	}
+	if updated.ModelName != oldName {
+		if err := p.republishModelBoundAgentsTx(ctx, tx, updated.ID); err != nil {
+			return nil, err
+		}
+	}
 	if err := p.writePendingAuditsTx(ctx, tx, updated.ID); err != nil {
 		return nil, err
 	}
@@ -1531,6 +1540,41 @@ func (p *PostgresStore) UpdateAIModel(ctx context.Context, model *domain.AIModel
 		return nil, mapPgErr(err)
 	}
 	return updated, nil
+}
+
+// republishModelBoundAgentsTx (S-458) queues an Agent CR upsert for every
+// agent bound to the model in either slot. The CR carries the model's
+// name (defaultModel), resolved when the upsert is applied, so after a
+// rename the runtime asks the gateway for the new name rather than one it
+// no longer routes.
+func (p *PostgresStore) republishModelBoundAgentsTx(ctx context.Context, tx pgx.Tx, modelID string) error {
+	rows, err := tx.Query(ctx, `SELECT id::text FROM agents WHERE ai_model_id = $1 OR fallback_ai_model_id = $1`, modelID)
+	if err != nil {
+		return mapPgErr(err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return mapPgErr(err)
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return mapPgErr(err)
+	}
+	for _, id := range ids {
+		agent, err := getAgentTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := p.enqueueAgentOutboxTx(ctx, tx, domain.KubernetesOpUpsertAgent, agent); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SetAIModelGatewayDeployment persists the gateway deployment id (S-437)
