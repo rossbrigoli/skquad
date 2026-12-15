@@ -125,7 +125,7 @@ function AdvancedSettings({ form, change, flavors }: DraftFields & { readonly fl
             options={(flavors?.length ? flavors : FALLBACK_AGENT_FLAVORS).map((f) => ({ value: f.name, label: flavorLabel(f) }))}
           />
           <span className="field-hint">
-            Tools available in the agent’s workspace. Changing this later rebuilds the workspace.
+            Your platform admin chooses the available tools. Changing the toolchain later rebuilds the agent.
           </span>
         </label>
         <label className="field">
@@ -134,44 +134,54 @@ function AdvancedSettings({ form, change, flavors }: DraftFields & { readonly fl
             value={idleTimeout}
             onChange={(e) => change({ idleTimeout: e.target.value.replace(/\D/g, "") })}
             inputMode="numeric"
-            placeholder="Platform default (15 min)"
+            placeholder="Platform default"
           />
         </label>
-        <div className="field">
-          <label className="field-checkbox">
+        <div className="field agent-form-storage">
+          <div className="switch-row">
+            <div className="settings-row-text">
+              <label htmlFor="agent-form-storage" className="settings-row-title">
+                Durable workspace storage
+              </label>
+              <span className="settings-row-hint">
+                Keep the agent&apos;s workspace across restarts. The platform caps the size.
+              </span>
+            </div>
             <input
+              id="agent-form-storage"
               type="checkbox"
+              role="switch"
+              className="switch-input"
               checked={storageEnabled}
               onChange={(e) => change({ storageEnabled: e.target.checked })}
             />
-            <span>Keep workspace files after restarts</span>
-          </label>
+          </div>
           {storageEnabled ? (
-            <>
-              <div className="agent-storage-presets">
+            <div className="storage-size-row">
+              <fieldset className="segmented" aria-label="Storage size presets">
                 {STORAGE_PRESETS.map((preset) => (
                   <button
                     key={preset}
                     type="button"
-                    className={`btn btn-sm${storageSize === preset ? " btn-primary" : ""}`}
+                    className={storageSize === preset ? "segmented-btn active" : "segmented-btn"}
+                    aria-pressed={storageSize === preset}
                     onClick={() => change({ storageSize: preset })}
                   >
                     {preset}
                   </button>
                 ))}
-              </div>
+              </fieldset>
               <input
+                className="storage-size-input"
                 value={storageSize}
                 onChange={(e) => change({ storageSize: e.target.value })}
-                placeholder="custom, e.g. 3Gi"
+                placeholder="e.g. 3Gi"
                 aria-label="Storage size"
               />
               {!isValidStorageSize(storageSize) ? (
-                <p className="field-hint" role="alert">
-                  Must be a positive quantity like 1Gi, 2Gi or 500M.
-                </p>
+                <span className="field-error" role="alert">Must be a positive quantity like 1Gi, 2Gi or 500M.</span>
               ) : null}
-            </>
+            </div>
           ) : null}
         </div>
       </div>
@@ -314,7 +324,7 @@ export function AgentFormModal({
             aria-required="true"
           />
           <small className="field-hint">
-            {nameLocked ? "Agents cannot be renamed after creation." : "Choose a unique name across your squads. You can’t rename it later."}
+            {nameLocked ? "An agent’s name cannot change after it is created." : "Choose a unique name across your squads. You can’t rename it later."}
           </small>
         </label>
         {showGuidance && <ModelNotice access={access} onSetup={() => setSettingUp(true)} />}
@@ -355,7 +365,7 @@ export function AgentFormModal({
           />
         )}
         <div className="field agent-instructions">
-          <div className="agent-instructions-head">
+          <div className="field-label-row agent-instructions-head">
             <label htmlFor="agent-prompt">Instructions <small>(optional)</small></label>
             {!nameLocked && (
               <PromptTemplatePicker
@@ -372,6 +382,9 @@ export function AgentFormModal({
             onChange={(e) => change({ systemPrompt: e.target.value })}
             placeholder="What should this agent do? Include any rules or examples."
           />
+          <small className="field-hint">
+            You can use {"{{agent.name}}"} and {"{{squad.name}}"}. Platform, organization and squad rules still apply.
+          </small>
           {promptCheck ? (
             <TokenMeter
               tokens={promptCheck.tokens}

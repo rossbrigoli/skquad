@@ -17,6 +17,9 @@ import (
 
 func clonePendingConfirmation(c *domain.PendingConfirmation) *domain.PendingConfirmation {
 	out := *c
+	if c.ExecArgv != nil {
+		out.ExecArgv = append([]string{}, c.ExecArgv...)
+	}
 	return &out
 }
 
@@ -95,13 +98,7 @@ func (m *MemoryStore) ListPendingConfirmations(_ context.Context, f Confirmation
 	defer m.mu.RUnlock()
 	out := make([]*domain.PendingConfirmation, 0, len(m.pendingConfirms))
 	for _, c := range m.pendingConfirms {
-		if f.State != "" && string(c.State) != f.State {
-			continue
-		}
-		if f.RequestedBy != "" && c.RequestedBy != f.RequestedBy {
-			continue
-		}
-		if f.ResourceID != "" && c.ResourceID != f.ResourceID {
+		if !confirmationMatchesFilter(c, f) {
 			continue
 		}
 		out = append(out, clonePendingConfirmation(c))
@@ -115,9 +112,31 @@ func (m *MemoryStore) ListPendingConfirmations(_ context.Context, f Confirmation
 	return out, nil
 }
 
-func (m *MemoryStore) UpdateConfirmationState(_ context.Context, id string, expectedFrom domain.ConfirmationState, up ConfirmationUpdate) (*domain.PendingConfirmation, error) {
+// confirmationMatchesFilter applies every set field of f.
+func confirmationMatchesFilter(c *domain.PendingConfirmation, f ConfirmationFilter) bool {
+	for _, pair := range [][2]string{
+		{f.State, string(c.State)}, {f.RequestedBy, c.RequestedBy}, {f.ResourceID, c.ResourceID},
+		{f.AgentID, c.AgentID}, {f.ArgsHash, c.ArgsHash},
+	} {
+		if pair[0] != "" && pair[0] != pair[1] {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *MemoryStore) UpdateConfirmationState(ctx context.Context, id string, expectedFrom domain.ConfirmationState, up ConfirmationUpdate) (*domain.PendingConfirmation, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	c, err := m.updateConfirmationStateLocked(id, expectedFrom, up)
+	if err != nil {
+		return nil, err
+	}
+	m.drainPendingAuditsLocked(ctx, c.ResourceID)
+	return clonePendingConfirmation(c), nil
+}
+
+func (m *MemoryStore) updateConfirmationStateLocked(id string, expectedFrom domain.ConfirmationState, up ConfirmationUpdate) (*domain.PendingConfirmation, error) {
 	c, ok := m.pendingConfirms[id]
 	if !ok {
 		return nil, ErrNotFound
@@ -139,7 +158,22 @@ func (m *MemoryStore) UpdateConfirmationState(_ context.Context, id string, expe
 		c.DeniedReason = up.DeniedReason
 	}
 	c.UpdatedAt = time.Now().UTC()
-	return clonePendingConfirmation(c), nil
+	return c, nil
+}
+
+func (m *MemoryStore) ApproveConfirmationStanding(ctx context.Context, id string, approvedAt time.Time, g *domain.StandingGrant) (*domain.PendingConfirmation, *domain.StandingGrant, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, err := m.updateConfirmationStateLocked(id, domain.ConfirmationPending, ConfirmationUpdate{
+		State: domain.ConfirmationApprovedStanding, ApprovedAt: &approvedAt,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	grant := m.upsertStandingGrantLocked(g)
+	annotatePendingAudits(ctx, "standing_grant_id", grant.ID)
+	m.drainPendingAuditsLocked(ctx, c.ResourceID)
+	return clonePendingConfirmation(c), cloneStandingGrant(grant), nil
 }
 
 func (m *MemoryStore) FindLiveStandingGrant(_ context.Context, resourceID, agentID, tool string, now time.Time) (*domain.StandingGrant, error) {
@@ -156,21 +190,28 @@ func (m *MemoryStore) FindLiveStandingGrant(_ context.Context, resourceID, agent
 	return nil, ErrNotFound
 }
 
-func (m *MemoryStore) UpsertStandingGrant(_ context.Context, g *domain.StandingGrant) (*domain.StandingGrant, error) {
+func (m *MemoryStore) UpsertStandingGrant(ctx context.Context, g *domain.StandingGrant) (*domain.StandingGrant, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	grant := m.upsertStandingGrantLocked(g)
+	annotatePendingAudits(ctx, "standing_grant_id", grant.ID)
+	m.drainPendingAuditsLocked(ctx, grant.ResourceID)
+	return cloneStandingGrant(grant), nil
+}
+
+func (m *MemoryStore) upsertStandingGrantLocked(g *domain.StandingGrant) *domain.StandingGrant {
 	for _, existing := range m.standingGrants {
 		if existing.RevokedAt == nil && existing.ResourceID == g.ResourceID && existing.AgentID == g.AgentID && existing.Tool == g.Tool {
 			existing.ExpiresAt = g.ExpiresAt
 			existing.CreatedBy = g.CreatedBy
-			return cloneStandingGrant(existing), nil
+			return existing
 		}
 	}
 	created := cloneStandingGrant(g)
 	created.ID = uuid.NewString()
 	created.CreatedAt = time.Now().UTC()
 	m.standingGrants[created.ID] = created
-	return cloneStandingGrant(created), nil
+	return created
 }
 
 func (m *MemoryStore) GetStandingGrant(_ context.Context, id string) (*domain.StandingGrant, error) {
@@ -191,11 +232,8 @@ func (m *MemoryStore) ListStandingGrants(_ context.Context, f StandingGrantFilte
 		if g.RevokedAt != nil && !f.IncludeRevoked {
 			continue
 		}
-		if f.OwnerUserID != "" {
-			res, ok := m.resources[g.ResourceID]
-			if !ok || res.OwnerUserID != f.OwnerUserID {
-				continue
-			}
+		if f.OwnerUserID != "" && m.standingGrantOwnerLocked(g) != f.OwnerUserID {
+			continue
 		}
 		out = append(out, cloneStandingGrant(g))
 	}
@@ -208,7 +246,26 @@ func (m *MemoryStore) ListStandingGrants(_ context.Context, f StandingGrantFilte
 	return out, nil
 }
 
-func (m *MemoryStore) RevokeStandingGrant(_ context.Context, id string, at time.Time) (*domain.StandingGrant, error) {
+// standingGrantOwnerLocked is who owns g: for a system-exec grant the
+// owner of the agent's squad (ADR-0028 D3), otherwise the resource owner.
+func (m *MemoryStore) standingGrantOwnerLocked(g *domain.StandingGrant) string {
+	if g.ResourceID == SystemExecResourceID {
+		agent, ok := m.agents[g.AgentID]
+		if !ok {
+			return ""
+		}
+		if squad, ok := m.squads[agent.SquadID]; ok {
+			return squad.OwnerID
+		}
+		return ""
+	}
+	if res, ok := m.resources[g.ResourceID]; ok {
+		return res.OwnerUserID
+	}
+	return ""
+}
+
+func (m *MemoryStore) RevokeStandingGrant(ctx context.Context, id string, at time.Time) (*domain.StandingGrant, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	g, ok := m.standingGrants[id]
@@ -216,5 +273,6 @@ func (m *MemoryStore) RevokeStandingGrant(_ context.Context, id string, at time.
 		return nil, ErrNotFound
 	}
 	g.RevokedAt = &at
+	m.drainPendingAuditsLocked(ctx, g.ResourceID)
 	return cloneStandingGrant(g), nil
 }

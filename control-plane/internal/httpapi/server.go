@@ -121,6 +121,7 @@ type Store interface {
 	storage.AIModelStore
 	storage.PermissionStore
 	storage.BuiltinGrantStore
+	storage.ExecSettingsStore
 	storage.MeteringStore
 	storage.WakeLatencyStore
 	storage.KubernetesOutboxStore
@@ -137,6 +138,7 @@ type Store interface {
 	storage.PromptTemplateStore
 	storage.BuiltinToolStore
 	storage.ScheduledJobStore
+	storage.MemoryCompactionStore
 	storage.WaitStore
 	storage.PlatformSettingsStore
 	storage.BudgetStore
@@ -192,9 +194,13 @@ type Server struct {
 	// userSeen throttles users.last_seen_at writes (S-431): user id to
 	// the time this replica last wrote it.
 	userSeen sync.Map
-	// browserStates reads per-agent browser pod state (S-375); nil when
-	// per-agent browser pods are off, and Agent.browser is omitted.
-	browserStates AgentBrowserStates
+	// agentStates reads the Agent CRs for Agent.runtime (S-473) and, in
+	// per-agent browser mode, Agent.browser (S-375); nil without cluster
+	// access, and both fields are omitted.
+	agentStates AgentCRStates
+	// showBrowser is true when Agent.browser is reported (per-agent mode,
+	// or an explicit test reader).
+	showBrowser bool
 	// workspaceExec (S-332) runs file-management commands inside a
 	// running agent pod via the K8s exec subresource. Nil when K8s
 	// config is absent; workspace handlers answer 503 then.
@@ -205,6 +211,8 @@ type Server struct {
 	workspaceLease WorkspaceLeaseToucher
 	wsLeaseMu      sync.Mutex
 	wsLeaseLast    map[string]time.Time
+	// chatStreams counts open chat event streams (ADR-0031 D1 limits).
+	chatStreams *chatStreamLimiter
 	// gwModels is the S-GWREG gateway model-deployment registry (the
 	// model_list half of the LiteLLM admin API). Built from the same
 	// LiteLLMAdminURL/master-key config as llmGateway; nil when the
@@ -426,9 +434,9 @@ type serverDeps struct {
 	agentResources     AgentResourcesConfigWriter
 	mcpEnumerate       MCPEnumerateClient
 	grantLinter        GrantLinter
-	// browserStates (S-375 test seam) replaces the Agent CR reader behind
-	// Agent.browser.
-	browserStates AgentBrowserStates
+	// agentStates (S-375/S-473 test seam) replaces the Agent CR reader
+	// behind Agent.browser and Agent.runtime.
+	agentStates AgentCRStates
 	// platformServices (S-431 test seam) replaces the Deployment reader
 	// behind GET /dashboard/health services.
 	platformServices PlatformServiceStatuses
@@ -637,8 +645,9 @@ func buildServer(cfg *config.Config, store Store, deps serverDeps) *Server {
 	// S-162: pod restarter for the Restart Agent button. Explicit
 	// argument wins (tests); otherwise build from in-cluster K8s config.
 	s.podRestarter = resolvePodRestarter(cfg, deps.restarter)
-	// S-375: Agent.browser from the Agent CRs (per-agent mode only).
-	s.browserStates = resolveBrowserStates(cfg, deps.browserStates)
+	// S-375/S-473: Agent.browser (per-agent mode only) and Agent.runtime
+	// from the Agent CRs.
+	s.agentStates, s.showBrowser = resolveAgentCRStates(cfg, deps.agentStates)
 	// S-332: workspace file browser exec client. Same resolve pattern.
 	s.workspaceExec = resolveWorkspaceExec(cfg, deps.workspaceExec)
 	// WS-LEASE: the browse-lease patcher rides the same K8s client as
@@ -648,6 +657,8 @@ func buildServer(cfg *config.Config, store Store, deps serverDeps) *Server {
 			s.workspaceLease = t
 		}
 	}
+	// ADR-0031 (S-477): open chat stream counts and limits.
+	s.chatStreams = newChatStreamLimiter(chatStreamMaxPerReplica, chatStreamMaxPerAgentUser)
 	// S-GWREG: gateway rollout reloader. Explicit argument wins (tests);
 	// otherwise build from in-cluster K8s config.
 	s.gwReloader = resolveGatewayReloader(cfg, deps.gwReloader)
@@ -805,6 +816,13 @@ func (s *Server) publicRouter() http.Handler {
 				r.Get("/waits/{waitID}", s.getWait)
 				r.Delete("/waits/{waitID}", s.deleteWait)
 			})
+			// ADR-0028 D3: at tier high, the owner's approval for a
+			// command off the agent's allowed list (exec_confirmations.go).
+			r.Group(func(r chi.Router) {
+				r.Use(s.requireBuiltinTool(domain.BuiltinToolExec))
+				r.Post("/exec/confirmations", s.requestMyExecConfirmation)
+				r.Post("/exec/confirmations/{confID}/consume", s.consumeMyExecConfirmation)
+			})
 			// S-301: task-subagent live thread snapshot (replaceable view).
 			r.Post("/tasks/{taskID}/subagent-thread", s.publishCurrentAgentSubagentThread)
 			r.Post("/heartbeat", s.currentAgentHeartbeat)
@@ -818,6 +836,10 @@ func (s *Server) publicRouter() http.Handler {
 			r.Get("/tools", s.getMyBuiltinTools)
 			// S-212: semantic recall over the agent's own long-term memory.
 			r.With(s.requireBuiltinTool(domain.BuiltinToolMemorySearch)).Get("/memory/search", s.searchMyAgentMemory)
+			// S-461: memory_plan task protocol (not a grantable built-in;
+			// authorized by plan -> task -> agent, see memory_compaction.go).
+			r.Get("/memory/compactions/{planID}/entries", s.listMyCompactionEntries)
+			r.Post("/memory/compactions/{planID}/batches", s.submitMyCompactionBatch)
 			// S-281: cron builtin — scheduled jobs scoped to the calling
 			// agent (create/list/get/delete/pause/resume). The scheduler
 			// goroutine (RunScheduledJobScheduler) fires due jobs from
@@ -907,6 +929,8 @@ func (s *Server) publicRouter() http.Handler {
 			r.Get("/agents/{agentID}/chat", s.listAgentChatMessages)
 			// S-175: stop button — cancel the agent's in-flight chat turn.
 			r.Post("/agents/{agentID}/chat/cancel", s.cancelAgentChatTurn)
+			// ADR-0031 (S-477): chat event stream (SSE).
+			r.Get("/agents/{agentID}/chat/stream", s.streamAgentChat)
 			// S-162: reset the chat thread / restart the agent pod.
 			r.Post("/agents/{agentID}/chat/reset", s.resetAgentChat)
 			r.Post("/agents/{agentID}/restart", s.restartAgent)
@@ -924,6 +948,14 @@ func (s *Server) publicRouter() http.Handler {
 			// S-355: read-only memory view for the Memory tab (owner or admin,
 			// same rule as the S-174 inbox screens).
 			r.Get("/agents/{agentID}/memory", s.listAgentMemory)
+			// S-447: delete one memory (owner or admin; audited with its content).
+			r.Delete("/agents/{agentID}/memory/{memoryID}", s.deleteAgentMemory)
+			// S-461: memory maintenance (owner or admin; see memory_compaction.go).
+			r.Post("/agents/{agentID}/memory/compactions", s.startMemoryCompaction)
+			r.Get("/agents/{agentID}/memory/compactions", s.listMemoryCompactions)
+			r.Get("/agents/{agentID}/memory/compactions/{planID}", s.getMemoryCompaction)
+			r.Post("/agents/{agentID}/memory/compactions/{planID}/apply", s.applyMemoryCompaction)
+			r.Post("/agents/{agentID}/memory/compactions/{planID}/discard", s.discardMemoryCompaction)
 			r.Post("/agents/{agentID}/wake", s.wakeAgent)
 			// Composer autocomplete: discoverable slash commands (see
 			// slash_commands.go — the registry is the source of truth).
@@ -936,6 +968,8 @@ func (s *Server) publicRouter() http.Handler {
 			// PUT requires If-Match — builtin_grants_handlers.go).
 			r.Get("/agents/{agentID}/builtin-grants", s.getAgentBuiltinGrants)
 			r.Put("/agents/{agentID}/builtin-grants", s.setAgentBuiltinGrants)
+			r.Get("/agents/{agentID}/exec-settings", s.getAgentExecSettings)
+			r.Put("/agents/{agentID}/exec-settings", s.setAgentExecSettings)
 			// Owner-facing effective tool view for the agent page
 			// (agent_tools_view.go; the runtime's own view stays
 			// GET /agents/me/tools).
@@ -3039,11 +3073,9 @@ func (s *Server) createGrant(w http.ResponseWriter, r *http.Request) {
 		Permissions: req.Permissions,
 		GrantedBy:   u.ID,
 	}
-	if err := s.recordUserAuditRequired(r, "access_grant.create", "access_grant", req.GranteeID, squad.ID, nil); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "failed to audit access grant creation")
-		return
-	}
-	created, err := s.store.CreateGrant(r.Context(), grant)
+	// S-456: the audit entry commits with the grant, or neither does.
+	ctx := s.pendingUserAuditCtx(r, "access_grant.create", "access_grant", req.GranteeID, squad.ID, nil)
+	created, err := s.store.CreateGrant(ctx, grant)
 	if err != nil {
 		writeStorageError(w, err)
 		return
@@ -3181,11 +3213,8 @@ func (s *Server) deleteGrant(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.ensureSquadAccess(w, r, grant.SquadID, true); !ok {
 		return
 	}
-	if err := s.recordUserAuditRequired(r, "access_grant.delete", "access_grant", grant.ID, grant.SquadID, nil); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "failed to audit access grant deletion")
-		return
-	}
-	if err := s.store.RevokeGrant(r.Context(), grant.ID); err != nil {
+	ctx := s.pendingUserAuditCtx(r, "access_grant.delete", "access_grant", grant.ID, grant.SquadID, nil)
+	if err := s.store.RevokeGrant(ctx, grant.ID); err != nil {
 		writeStorageError(w, err)
 		return
 	}
@@ -5352,6 +5381,9 @@ type agentTaskContext struct {
 	Resources []agentRuntimeResource `json:"resources"`
 	Memory    []*domain.AgentMemory  `json:"memory"`
 	Limits    map[string]int         `json:"limits"`
+	// MemoryCompaction (S-461) is set only on a memory tidy-up task: the
+	// runtime offers memory_plan for exactly that plan.
+	MemoryCompaction *taskMemoryCompaction `json:"memory_compaction,omitempty"`
 }
 
 func (s *Server) getCurrentAgentTaskContext(w http.ResponseWriter, r *http.Request) {
@@ -5377,9 +5409,10 @@ func (s *Server) getCurrentAgentTaskContext(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, agentTaskContext{
-		Task:      task,
-		Resources: resources,
-		Memory:    memories,
+		Task:             task,
+		Resources:        resources,
+		Memory:           memories,
+		MemoryCompaction: s.taskCompactionContext(r, task),
 		Limits: map[string]int{
 			"memory_limit":              memoryLimit,
 			"memory_content_chars":      maxAgentMemoryContentChars,
@@ -8023,8 +8056,22 @@ func (s *Server) ensureOwnedOrAdminSquad(w http.ResponseWriter, r *http.Request,
 	return nil, false
 }
 
+// recordUserAudit writes an audit entry after the fact. Use it only for
+// denials, observations and changes outside the database (S-456); a change
+// stored in the database attaches its entry with pendingUserAuditCtx
+// instead, so the two commit together.
 func (s *Server) recordUserAudit(r *http.Request, action, resourceType, resourceID, squadID string, metadata json.RawMessage) {
-	_ = s.recordUserAuditRequired(r, action, resourceType, resourceID, squadID, metadata)
+	if err := s.recordUserAuditRequired(r, action, resourceType, resourceID, squadID, metadata); err != nil {
+		noteAuditWriteFailure(action, resourceType, resourceID, err)
+	}
+}
+
+// noteAuditWriteFailure makes a failed after-the-fact audit write visible
+// (S-456): it is logged and counted in audit_write_failures_total rather
+// than dropped.
+func noteAuditWriteFailure(action, resourceType, resourceID string, err error) {
+	metrics.AuditWriteFailures.WithLabelValues(action).Inc()
+	slog.Error("audit write failed", "action", action, "resource_type", resourceType, "resource_id", resourceID, "err", err)
 }
 
 // pendingUserAuditCtx attaches a same-transaction audit entry to the
@@ -8102,7 +8149,7 @@ func (s *Server) recordAgentAudit(r *http.Request, agentID, action, resourceType
 	if len(metadata) == 0 {
 		metadata = json.RawMessage(`{}`)
 	}
-	_ = s.store.RecordAudit(r.Context(), &domain.AuditEntry{
+	if err := s.store.RecordAudit(r.Context(), &domain.AuditEntry{
 		ActorType:    "agent",
 		ActorID:      agentID,
 		Action:       action,
@@ -8110,14 +8157,29 @@ func (s *Server) recordAgentAudit(r *http.Request, agentID, action, resourceType
 		ResourceID:   resourceID,
 		SquadID:      squadID,
 		Metadata:     metadata,
-	})
+	}); err != nil {
+		noteAuditWriteFailure(action, resourceType, resourceID, err)
+	}
 }
 
 func (s *Server) recordSystemAudit(ctx context.Context, action, resourceType, resourceID, squadID string, metadata json.RawMessage) error {
 	if len(metadata) == 0 {
 		metadata = json.RawMessage(`{}`)
 	}
-	return s.store.RecordAudit(ctx, &domain.AuditEntry{
+	err := s.store.RecordAudit(ctx, systemAuditEntry(action, resourceType, resourceID, squadID, metadata))
+	if err != nil {
+		noteAuditWriteFailure(action, resourceType, resourceID, err)
+	}
+	return err
+}
+
+// systemAuditEntry builds a system-actor audit entry, for
+// recordSystemAudit and for pending (same-transaction) use.
+func systemAuditEntry(action, resourceType, resourceID, squadID string, metadata json.RawMessage) *domain.AuditEntry {
+	if len(metadata) == 0 {
+		metadata = json.RawMessage(`{}`)
+	}
+	return &domain.AuditEntry{
 		ActorType:    "system",
 		ActorID:      uuid.Nil.String(),
 		Action:       action,
@@ -8125,7 +8187,7 @@ func (s *Server) recordSystemAudit(ctx context.Context, action, resourceType, re
 		ResourceID:   resourceID,
 		SquadID:      squadID,
 		Metadata:     metadata,
-	})
+	}
 }
 
 func (s *Server) syncAffectedAgentsFromTaskChange(ctx context.Context, beforeAgentID, afterAgentID string) error {

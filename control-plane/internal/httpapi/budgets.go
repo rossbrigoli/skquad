@@ -242,33 +242,35 @@ func (s *Server) putPlatformBudget(w http.ResponseWriter, r *http.Request) {
 	}
 
 	userID := currentUser(r.Context()).ID
+	writes := make([]storage.PlatformBudgetWrite, 0, len(knobs))
 	for _, wr := range knobs {
-		if !wr.Set {
-			continue
-		}
-		if err := s.store.SetPlatformBudgetSetting(r.Context(), wr.Key, wr.Value, userID); err != nil {
-			writeStorageError(w, err)
-			return
+		if wr.Set {
+			writes = append(writes, storage.PlatformBudgetWrite{Key: wr.Key, Value: wr.Value})
 		}
 	}
-
-	resp := map[string]any{}
+	var clampTo *float64
 	if maxSet && maxVal != nil {
-		clamped, err := s.store.ClampUserBudgetsToMax(r.Context(), *maxVal, userID)
-		if err != nil {
-			writeStorageError(w, err)
-			return
-		}
-		resp["clamped_user_budgets"] = clamped
+		clampTo = maxVal
 	}
-
 	meta, _ := json.Marshal(map[string]any{
 		"default_monthly_usd":        defVal,
 		"max_usd":                    maxVal,
 		"platform_monthly_limit_usd": limitVal,
-		"clamped_user_budgets":       resp["clamped_user_budgets"],
+		// null unless the store clamps (it then writes the count).
+		"clamped_user_budgets": nil,
 	})
-	_ = s.recordSystemAudit(r.Context(), "budget.platform.update", "platform_settings", "", "", meta)
+	// S-456: the settings, the clamp and the audit entry (which the store
+	// completes with clamped_user_budgets) commit together, or none do.
+	ctx := storage.WithPendingAudit(r.Context(), systemAuditEntry("budget.platform.update", "platform_settings", "", "", meta))
+	clamped, err := s.store.UpdatePlatformBudgets(ctx, writes, clampTo, userID)
+	if err != nil {
+		writeStorageError(w, err)
+		return
+	}
+	resp := map[string]any{}
+	if clampTo != nil {
+		resp["clamped_user_budgets"] = clamped
+	}
 
 	// S-203 WP3: platform budget changes can newly block (lowered
 	// limit/clamped budgets) or resume (raised limit) users — sweep the
@@ -416,12 +418,13 @@ func (s *Server) putUserBudgetAdmin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	adminID := currentUser(r.Context()).ID
-	if err := s.store.SetUserBudget(r.Context(), userID, *req.MonthlyBudgetUSD, adminID); err != nil {
+	meta, _ := json.Marshal(map[string]any{"user_id": userID, "monthly_budget_usd": *req.MonthlyBudgetUSD})
+	// S-456: the audit entry commits with the budget, or neither does.
+	ctx := storage.WithPendingAudit(r.Context(), systemAuditEntry("budget.user.update", "user", userID, "", meta))
+	if err := s.store.SetUserBudget(ctx, userID, *req.MonthlyBudgetUSD, adminID); err != nil {
 		writeStorageError(w, err)
 		return
 	}
-	meta, _ := json.Marshal(map[string]any{"user_id": userID, "monthly_budget_usd": *req.MonthlyBudgetUSD})
-	_ = s.recordSystemAudit(r.Context(), "budget.user.update", "user", userID, "", meta)
 	// S-203 WP3: re-evaluate the user so raising the budget above the
 	// current MTD spend clears the block and resumes scheduling, while
 	// lowering it below spend blocks (and notifies) immediately.

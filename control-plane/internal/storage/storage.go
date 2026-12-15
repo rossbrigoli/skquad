@@ -64,6 +64,7 @@ type Store interface {
 	AIModelStore
 	PermissionStore
 	BuiltinGrantStore
+	ExecSettingsStore
 	GrantStore
 	GrantRequestStore
 	ConfirmationStore
@@ -75,6 +76,7 @@ type Store interface {
 	PromptTemplateStore
 	BuiltinToolStore
 	ScheduledJobStore
+	MemoryCompactionStore
 	WaitStore
 	UploadStore
 	BudgetStore
@@ -162,6 +164,17 @@ type ScheduledJobStore interface {
 	// now+claimSafetyNet until FinishScheduledJobRun / FailScheduledJobRun
 	// pins the real outcome.
 	ClaimDueScheduledJobs(ctx context.Context, now time.Time, limit int, claimSafetyNet time.Duration) ([]*domain.ScheduledJob, error)
+	// AdvanceDueScheduledJobs (S-460) is the scheduler's tick while the
+	// platform cron switch is off: it takes up to `limit` enabled jobs
+	// with next_run_at <= now (same locking as the claim) and skips their
+	// missed run without firing. A recurring job's next_run_at moves to
+	// the next time after now; a one-shot job is disabled with
+	// ScheduledJobMissedReason. last_run_*, fail_count and the job's own
+	// enabled flag are otherwise untouched, so a skip never counts as a
+	// failure and an enabled job always has a future next_run_at. A job
+	// whose schedule no longer computes is disabled with the error.
+	// Returns how many jobs it advanced.
+	AdvanceDueScheduledJobs(ctx context.Context, now time.Time, limit int) (int, error)
 	// FinishScheduledJobRun records a successful fire: last_run_at,
 	// last_run_status, fail_count reset to 0, the computed next_run_at,
 	// and enabled (false for one-shot 'at' jobs).
@@ -453,6 +466,14 @@ type AgentMemoryStore interface {
 	// batch is atomic: any invalid item fails the call with no partial
 	// writes.
 	ImportAgentMemory(ctx context.Context, memories []*domain.AgentMemory) (int, error)
+	// GetAgentMemory (S-447) returns one memory of the agent, or
+	// ErrNotFound when the id is unknown or belongs to another agent.
+	GetAgentMemory(ctx context.Context, agentID, memoryID string) (*domain.AgentMemory, error)
+	// DeleteAgentMemory (S-447) removes one memory of the agent and
+	// writes the context's pending audit in the same transaction.
+	// ErrNotFound (and no audit) when the id is unknown or belongs to
+	// another agent.
+	DeleteAgentMemory(ctx context.Context, agentID, memoryID string) error
 }
 
 // MemorySearchHit is one ranked result of SearchAgentMemory.
@@ -766,6 +787,12 @@ type ConfirmationStore interface {
 	// exists for (resource, agent, tool), refreshes expires_at and
 	// created_by in place (the live-row uniqueness invariant).
 	UpsertStandingGrant(ctx context.Context, g *domain.StandingGrant) (*domain.StandingGrant, error)
+	// ApproveConfirmationStanding (S-456) moves a pending confirmation to
+	// approved_standing and upserts its standing grant in one transaction,
+	// with the context's pending audit entries (given standing_grant_id).
+	// ErrNotFound / ErrConflict as UpdateConfirmationState; on any error
+	// neither change lands.
+	ApproveConfirmationStanding(ctx context.Context, id string, approvedAt time.Time, g *domain.StandingGrant) (*domain.PendingConfirmation, *domain.StandingGrant, error)
 	// ListStandingGrants filters by resource owner (OwnerUserID matches
 	// registry_resources.owner_user_id). Revoked grants are excluded
 	// unless IncludeRevoked is set.
@@ -782,6 +809,10 @@ type ConfirmationFilter struct {
 	State       string
 	RequestedBy string
 	ResourceID  string
+	// AgentID and ArgsHash (ADR-0028 D3): one agent's confirmations, and
+	// those bound to one argv.
+	AgentID  string
+	ArgsHash string
 }
 
 // ConfirmationUpdate carries the mutable fields of one confirmation

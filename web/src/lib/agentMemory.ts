@@ -3,6 +3,7 @@
 // Pure, browser-independent helpers for:
 //   GET  /api/v1/agents/{id}/memory?limit=N   owner | platform_admin
 //   POST /api/v1/agents/{id}/memory/import    owner only
+//   DELETE /api/v1/agents/{id}/memory/{entry} owner | platform_admin (S-447)
 //
 // Import contract (S-309): {"batch_id": "...", "items": [{"content",
 // "tags"}]} → {"batch_id", "imported", "skipped", "failed"}. Max 100
@@ -11,9 +12,10 @@
 //
 // Entry labels mirror the real write paths: provenance "chat_reset"
 // (chat reset archives the transcript), "task_completion" (agent
-// persist_memory) and "migrated" (owner import, trusted_user/approved).
+// persist_memory), "migrated" (owner import, trusted_user/approved) and
+// "compact" (a merged entry from an applied tidy-up, S-461).
 
-import type { ApiState } from "./api";
+import { apiDelete, type ApiState } from "./api";
 
 export type AgentMemoryEntry = {
   id: string;
@@ -29,7 +31,8 @@ export type AgentMemoryEntry = {
   created_at: string;
 };
 
-export type MemoryListResponse = { memories: AgentMemoryEntry[] };
+// compaction_supported (S-461): the control plane offers memory tidy-up.
+export type MemoryListResponse = { memories: AgentMemoryEntry[]; compaction_supported?: boolean };
 
 export type MemoryImportItem = { content: string; tags?: string[] };
 
@@ -144,6 +147,8 @@ export function provenanceLabel(entry: AgentMemoryEntry): string {
       return "task completion";
     case "migrated":
       return "owner import";
+    case "compact":
+      return "tidy-up merge";
     default:
       return entry.provenance;
   }
@@ -167,9 +172,8 @@ export function buildMemoryListPath(agentId: string, limit = 100): string {
 }
 
 // S-444: the Memory tab's filters and summary.
-export type MemorySource = "task" | "chat" | "import" | "other";
+export type MemorySource = "task" | "chat" | "import" | "tidied" | "other";
 export type MemorySourceFilter = MemorySource | "all";
-export type MemoryStatusFilter = "all" | "approved" | "pending_review" | "rejected";
 
 // memorySource buckets an entry by the write path that produced it.
 export function memorySource(entry: AgentMemoryEntry): MemorySource {
@@ -180,6 +184,8 @@ export function memorySource(entry: AgentMemoryEntry): MemorySource {
       return "chat";
     case "migrated":
       return "import";
+    case "compact":
+      return "tidied";
     default:
       return "other";
   }
@@ -190,45 +196,31 @@ export const MEMORY_SOURCE_LABELS: Record<MemorySource, string> = {
   chat: "From a chat",
   // S-455: neutral wording; the viewer may be an admin, not the importer.
   import: "Imported",
+  tidied: "From a tidy-up",
   other: "Other",
 };
 
-// reviewLabel is the plain word for an entry's review state.
-export function reviewLabel(status: string): string {
-  switch (status) {
-    case "approved":
-      return "Approved";
-    case "pending_review":
-      return "Pending review";
-    case "rejected":
-      return "Rejected";
-    default:
-      return status;
-  }
-}
-
-export type MemoryCounts = Record<MemorySourceFilter, number> & { pending: number };
+export type MemoryCounts = Record<MemorySourceFilter, number>;
 
 // countMemories feeds the summary chips and the filter counts.
 export function countMemories(entries: readonly AgentMemoryEntry[]): MemoryCounts {
-  const counts: MemoryCounts = { all: entries.length, task: 0, chat: 0, import: 0, other: 0, pending: 0 };
+  const counts: MemoryCounts = { all: entries.length, task: 0, chat: 0, import: 0, tidied: 0, other: 0 };
   for (const entry of entries) {
     counts[memorySource(entry)] += 1;
-    if (entry.review_status === "pending_review") counts.pending += 1;
   }
   return counts;
 }
 
 // filterMemories applies the search text (content and tags, case
-// insensitive) and the source and review filters.
+// insensitive) and the source filter. S-447: there is no review filter;
+// a memory is a memory.
 export function filterMemories(
   entries: readonly AgentMemoryEntry[],
-  filter: { readonly query: string; readonly source: MemorySourceFilter; readonly status: MemoryStatusFilter },
+  filter: { readonly query: string; readonly source: MemorySourceFilter },
 ): AgentMemoryEntry[] {
   const needle = filter.query.trim().toLowerCase();
   return entries.filter((entry) => {
     if (filter.source !== "all" && memorySource(entry) !== filter.source) return false;
-    if (filter.status !== "all" && entry.review_status !== filter.status) return false;
     if (needle === "") return true;
     if (entry.content.toLowerCase().includes(needle)) return true;
     return entryTags(entry).some((tag) => tag.toLowerCase().includes(needle));
@@ -239,3 +231,9 @@ export function filterMemories(
 // list at MEMORY_LIST_CAP.
 export const MEMORY_PAGE = 50;
 export const MEMORY_LIST_CAP = 200;
+
+// deleteAgentMemory (S-447) makes the agent forget one memory. The
+// server audits it with the memory's text, the user and the time.
+export function deleteAgentMemory(agentId: string, memoryId: string, token: string): Promise<void> {
+  return apiDelete(`/agents/${agentId}/memory/${encodeURIComponent(memoryId)}`, token);
+}

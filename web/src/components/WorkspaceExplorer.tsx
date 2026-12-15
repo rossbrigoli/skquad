@@ -91,6 +91,7 @@ export function WorkspaceExplorer({
   readonly ownerOnly?: boolean;
 }) {
   const [cwd, setCwd] = useState("");
+  // A pending folder listing is distinct from a known empty folder.
   const [entries, setEntries] = useState<readonly WorkspaceEntry[] | null>(null);
   const [clipboard, setClipboard] = useState<Clipboard | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
@@ -337,14 +338,8 @@ export function WorkspaceExplorer({
           fire(uploadFiles(Array.from(e.dataTransfer.files)));
         }}
       >
-        {waking ? (
-          <Loading block>The agent is waking up. This view will refresh automatically.</Loading>
-        ) : entries === null ? (
-          <Loading block>Loading workspace…</Loading>
-        ) : entries.length === 0 && cwd === "" ? (
-          <EmptyState title="Empty folder" hint="Drop files here, or use New folder and Upload above." />
-        ) : (
-          <WsTable cwd={cwd} crumbs={crumbs} parent={parent} entries={entries} onGo={go}>
+        <WsBody loading={waking || entries === null} waking={waking} empty={entries?.length === 0 && cwd === ""}>
+          <WsTable cwd={cwd} crumbs={crumbs} parent={parent} entries={entries ?? []} onGo={go}>
             {(entry) => (
               <WsRow
                 key={entry.name}
@@ -361,7 +356,7 @@ export function WorkspaceExplorer({
               />
             )}
           </WsTable>
-        )}
+        </WsBody>
         {dragging ? (
           <div className="ws-drop" aria-hidden="true">
             <IconUpload size={22} />
@@ -443,7 +438,9 @@ function WsPathBar({
   );
 }
 
-// The waking state replaces the listing while the agent starts.
+// WsNotices: the owner-only notice (S-455), the success note, the error,
+// and the copied-entry notice with its Clear button. Waking shows in the
+// frame (WsLoader).
 function WsNotices({
   note,
   error,
@@ -651,5 +648,42 @@ function WsModalForm({
         </button>
       </div>
     </Modal>
+  );
+}
+
+// The listing area: the loader while the agent wakes or the folder loads,
+// the empty state for an empty workspace root, else the table (children).
+export function WsBody({
+  loading,
+  waking,
+  empty,
+  children,
+}: Readonly<{ loading: boolean; waking: boolean; empty: boolean; children: ReactNode }>) {
+  if (loading) return <WsLoader waking={waking} />;
+  if (empty) return <EmptyState title="Empty folder" hint="Drop files here, or use New folder and Upload above." />;
+  return <>{children}</>;
+}
+
+// S-473: show elapsed time while waiting for the agent to wake.
+export function WsLoader({ waking }: { readonly waking: boolean }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setSeconds((s) => s + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return (
+    <div className="ws-loader">
+      <Loading>
+        <span className="ws-loader-text">
+          <strong>{waking ? "Waking the agent up…" : "Loading files…"}</strong>
+          {waking ? (
+            <span className="ws-loader-hint">
+              The agent was stopped to save resources. Its files usually appear within a minute.
+              {seconds > 0 ? <span aria-hidden="true"> {`${seconds}s`}</span> : null}
+            </span>
+          ) : null}
+        </span>
+      </Loading>
+    </div>
   );
 }

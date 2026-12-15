@@ -1,9 +1,9 @@
 "use client";
 
 // S-174: Agent "Message delivery" tab — a read-only observability panel (not a mail
-// client). Sections: pending (count + oldest waiting), retrying
-// (attempts / max / next retry), recently delivered, and dead letters
-// with their terminal reason. The agent's owner (or a platform admin)
+// client). S-474: two sections, Queued (waiting and retrying, with the
+// oldest waiting time and attempts / next retry) and Dead letters with
+// their terminal reason; delivered messages are not shown. The agent's owner (or a platform admin)
 // can replay a dead message straight from the dead section.
 //
 // Correlation grouping: every row carries its correlation_id so a
@@ -137,28 +137,25 @@ export function AgentInboxPanel({ agentId }: { readonly agentId: string }) {
   }
   if (snapshot.loading && !snapshot.data) return <Loading>Loading message queue…</Loading>;
   if (inboxIsEmpty(snapshot.data)) {
-    return <p className="field-hint">No messages to deliver — nothing pending, retrying, delivered, or dead.</p>;
+    return (
+      <p className="field-hint">
+        {note ? `${note} ` : ""}Nothing queued and no dead letters: every message has reached the agent.
+      </p>
+    );
   }
 
+  // S-474: only what still needs attention. Queued is waiting plus
+  // retrying (both undelivered); delivered messages are left out.
   const data = snapshot.data;
+  const queued = [...(data?.pending ?? []), ...(data?.retrying ?? [])];
   return (
     <section className="inbox-panel" style={{ marginTop: "var(--space-4, 16px)" }}>
       {note ? <p className="field-hint">{note}</p> : null}
-      <Section title="Pending" count={data?.pending_count ?? 0}>
+      <Section title="Queued" count={(data?.pending_count ?? 0) + (data?.retrying_count ?? 0)}>
         {data?.oldest_pending_at ? (
           <p className="field-hint">Oldest waiting since {formatTime(data.oldest_pending_at)}</p>
         ) : null}
-        {(data?.pending ?? []).map((m) => (
-          <MessageRow key={m.id} message={m} />
-        ))}
-      </Section>
-      <Section title="Retrying" count={data?.retrying_count ?? 0}>
-        {(data?.retrying ?? []).map((m) => (
-          <MessageRow key={m.id} message={m} />
-        ))}
-      </Section>
-      <Section title="Recently delivered" count={data?.delivered_count ?? 0}>
-        {(data?.delivered ?? []).map((m) => (
+        {queued.map((m) => (
           <MessageRow key={m.id} message={m} />
         ))}
       </Section>

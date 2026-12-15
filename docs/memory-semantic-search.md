@@ -19,6 +19,34 @@
 Embedding failure never fails the write — the row lands without a vector and
 the backfill catches it.
 
+**Delete (S-447):** the squad owner or a platform admin removes one memory
+with `DELETE /agents/{id}/memory/{memoryID}`. The `memory.delete` audit
+(user as actor, the memory's text, provenance, trust level, source task and
+save time) commits in the same transaction as the delete. The delete is
+hard, so the audit is the only copy left; its text is capped at 8 KB, with
+`content_truncated` and the full `content_bytes` when it was cut.
+
+**Tidy up (S-461):** the squad owner or a platform admin asks the agent to
+tidy its memory (`POST /agents/{id}/memory/compactions`). The control plane
+opens a plan (one open plan per agent, a partial unique index) and gives the
+agent a "Tidy up memory" task. The agent reads its memories oldest first
+(`GET /agents/me/memory/compactions/{plan}/entries`) and submits the plan in
+numbered batches (`POST …/batches`, idempotent per seq) through its
+task-protocol `memory_plan` tool (see the ADR-0023 addendum): `drop` ops
+forget memories, `merge` ops replace two or more with one shorter entry. A
+plan holds at most 500 ops; the final batch sets token estimates (about four
+characters a token) and makes it ready. Nothing changes until the owner
+applies it (`POST …/{plan}/apply`, with any unticked ops in `skip`): merged
+text is embedded first, then one transaction revalidates each op (an op whose
+memories are gone is skipped and reported), deletes, inserts the merged
+entries (provenance `compact`, trust `distilled`, review `approved`,
+`metadata.source_ids`), writes a `memory.delete` audit per removed memory
+(the S-447 fields plus `plan_id`, `op_id`, `merged_into`) and one
+`memory.compact` audit. A plan closes lazily on read: expired after 7 days,
+failed when its task ended without a final batch. The owner can discard an
+open plan. `GET /agents/{id}/memory` returns `compaction_supported: true`
+on servers with these routes.
+
 **Backfill safety net:** `embed-backfill` re-embeds rows whose
 `embedding_model` differs from the configured model (including NULL). Runs
 as a Helm post-install/post-upgrade Job when

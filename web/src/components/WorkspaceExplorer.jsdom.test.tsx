@@ -30,7 +30,7 @@ vi.mock("../lib/workspaceApi", () => ({
   AgentWakingError: class AgentWakingError extends Error {},
 }));
 
-import { WorkspaceExplorer } from "./WorkspaceExplorer";
+import { WorkspaceExplorer, WsBody } from "./WorkspaceExplorer";
 
 const entries = [
   { name: "notes", type: "dir", size: 0, mtime: "2026-12-01T00:00:00Z" },
@@ -78,6 +78,34 @@ describe("WorkspaceExplorer", () => {
     await screen.findByText("beta.txt");
     expect(screen.queryByLabelText("Workspace folder tree")).toBeNull();
     expect(screen.queryByRole("tree")).toBeNull();
+  });
+
+  it("S-473: shows progress while the agent wakes, then the files", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { AgentWakingError } = await import("../lib/workspaceApi");
+      const listing = await env.list();
+      env.list = vi.fn().mockRejectedValueOnce(new AgentWakingError()).mockResolvedValue(listing);
+      rendered();
+      expect(await screen.findByText("Waking the agent up…")).toBeTruthy();
+      expect(screen.getByRole("status")).toBeTruthy();
+      expect(screen.queryByText("Empty folder")).toBeNull();
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(await screen.findByText("beta.txt")).toBeTruthy();
+      expect(screen.queryByText("Waking the agent up…")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("S-473: shows Loading files… until the first listing arrives", async () => {
+    let resolve: (v: unknown) => void = () => undefined;
+    const listing = await env.list();
+    env.list = vi.fn().mockReturnValue(new Promise((r) => (resolve = r)));
+    rendered();
+    expect(await screen.findByText("Loading files…")).toBeTruthy();
+    resolve(listing);
+    expect(await screen.findByText("beta.txt")).toBeTruthy();
   });
 
   it("shows the asleep-agent error", async () => {
@@ -276,10 +304,10 @@ describe("WorkspaceExplorer", () => {
   it("shows the empty state for an empty root", async () => {
     env.list = vi.fn().mockResolvedValue({ path: "/", entries: [] });
     rendered();
-    expect(screen.getByRole("status")).toHaveTextContent("Loading workspace…");
+    expect(screen.getByRole("status")).toHaveTextContent("Loading files…");
     expect(screen.queryByText("Empty folder")).toBeNull();
     expect(await screen.findByText("Empty folder")).toBeTruthy();
-    expect(screen.queryByText("Loading workspace…")).toBeNull();
+    expect(screen.queryByText("Loading files…")).toBeNull();
   });
 
   it("an empty subfolder keeps the up row and says it is empty", async () => {
@@ -329,5 +357,36 @@ describe("WorkspaceExplorer", () => {
     await screen.findByLabelText(/to confirm/i);
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(env.del).not.toHaveBeenCalled();
+  });
+});
+
+// S-478: the listing area's three states, split out of the explorer.
+describe("WsBody", () => {
+  it("shows the loader while loading, even for an empty folder", () => {
+    render(
+      <WsBody loading waking={false} empty>
+        <p>table</p>
+      </WsBody>,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("Loading files…");
+    expect(screen.queryByText("Empty folder")).toBeNull();
+    expect(screen.queryByText("table")).toBeNull();
+  });
+
+  it("shows the empty state for an empty root, else the table", () => {
+    const { rerender } = render(
+      <WsBody loading={false} waking={false} empty>
+        <p>table</p>
+      </WsBody>,
+    );
+    expect(screen.getByText("Empty folder")).toBeTruthy();
+    expect(screen.queryByText("table")).toBeNull();
+    rerender(
+      <WsBody loading={false} waking={false} empty={false}>
+        <p>table</p>
+      </WsBody>,
+    );
+    expect(screen.getByText("table")).toBeTruthy();
+    expect(screen.queryByText("Empty folder")).toBeNull();
   });
 });

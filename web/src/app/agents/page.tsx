@@ -11,10 +11,16 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import { AgentFormModal } from "../../components/AgentForm";
+import { useAgentModelAccess } from "../../components/AgentModelSetup";
 import { AgentTile, AgentTilesGrid } from "../../components/AgentTiles";
 import { EmptyState } from "../../components/EmptyState";
 import { Loading } from "../../components/Loading";
 import { IconSearch } from "../../components/icons";
+import { apiPost, type Agent } from "../../lib/api";
+import { agentDraftKey, readAgentDraft, writeAgentDraft, type AgentDraft } from "../../lib/agentDraft";
+import { parseAgentFlavors, type AgentFlavorsPayload } from "../../lib/agentFlavors";
+import { useAuth } from "../../lib/auth";
 import type { DashboardPayload } from "../../lib/dashboard";
 import {
   agentCardFigures,
@@ -44,6 +50,18 @@ export default function AgentsPage() {
   const [query, setQuery] = useState("");
   const [bucket, setBucket] = useState<AgentBucketFilter>("all");
   const [squadId, setSquadId] = useState("");
+  const { token, user } = useAuth();
+  // S-476: only fetch creation data for the selected squad. Dashboard
+  // summaries lack the model and identity IDs needed for manager hints.
+  const [creatingIn, setCreatingIn] = useState<{
+    id: string;
+    name: string;
+    draftKey: string;
+    draft?: AgentDraft;
+  } | null>(null);
+  const access = useAgentModelAccess(!!creatingIn);
+  const flavors = useApi<AgentFlavorsPayload>(creatingIn ? "/agent-flavors" : "");
+  const members = useApi<Agent[]>(creatingIn ? `/squads/${creatingIn.id}/agents` : "", 0, { resetOnPathChange: true });
   // S-431: /agents?status=error (the dashboard's "Agents in error" tile)
   // opens with that status filter on.
   useEffect(() => {
@@ -149,6 +167,19 @@ export default function AgentsPage() {
               {(squad.agents?.length ?? 0) === 1 ? "agent" : "agents"}
             </span>
             {squad.owner_name ? <span className="directory-group-meta">Owner: {squad.owner_name}</span> : null}
+            {user && squad.owner_id === user.id && (
+              <button
+                type="button"
+                className="btn btn-sm directory-group-action"
+                aria-label={`New agent in ${squad.name}`}
+                onClick={() => {
+                  const draftKey = agentDraftKey(user.id, squad.id);
+                  setCreatingIn({ id: squad.id, name: squad.name, draftKey, draft: readAgentDraft(draftKey) });
+                }}
+              >
+                + New agent
+              </button>
+            )}
           </div>
           <AgentTilesGrid
             agents={agents}
@@ -172,6 +203,24 @@ export default function AgentsPage() {
           />
         </section>
       ))}
+      {creatingIn && (
+        <AgentFormModal
+          title={`New agent in ${creatingIn.name}`}
+          submitLabel="Create agent"
+          agents={members.data ?? []}
+          access={access}
+          draft={creatingIn.draft}
+          onSaveDraft={(draft) => writeAgentDraft(creatingIn.draftKey, draft)}
+          flavors={parseAgentFlavors(flavors.data)}
+          onClose={() => setCreatingIn(null)}
+          onSubmit={async (values) => {
+            await apiPost<Agent>(`/squads/${creatingIn.id}/agents`, token, values);
+            writeAgentDraft(creatingIn.draftKey);
+            setCreatingIn(null);
+            dashboard.refresh();
+          }}
+        />
+      )}
     </>
   );
 }

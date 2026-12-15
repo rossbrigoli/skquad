@@ -58,6 +58,9 @@ const env = vi.hoisted(() => ({
   // control plane without the endpoint); builtinGetQueue answers the next
   // reads first (a view, or an error to throw).
   builtinGrants: null as unknown,
+  // ADR-0028 GET /agents/ag1/exec-settings: undefined = the default stub
+  // ({}), null = 404 (a control plane without the endpoint).
+  execSettings: undefined as unknown,
   builtinGetQueue: [] as unknown[],
   builtinGets: 0,
   // PUT /agents/ag1/builtin-grants: recorded apart from `puts`; each answer
@@ -288,6 +291,10 @@ vi.mock("../../../../../lib/api", () => ({
       if (env.permsGetThrow) throw env.permsGetThrow;
       return env.permsFresh ?? env.perms;
     }
+    if (path === "/agents/ag1/exec-settings" && env.execSettings !== undefined) {
+      if (env.execSettings === null) throw Object.assign(new Error("Not Found"), { status: 404 });
+      return env.execSettings;
+    }
     if (path === "/agents/ag1/builtin-grants") {
       env.builtinGets++;
       const next = env.builtinGetQueue.length > 0 ? env.builtinGetQueue.shift() : env.builtinGrants;
@@ -436,6 +443,7 @@ function chatMsg(id: string, from: "user" | "agent", text: string, extra: Record
 }
 
 beforeEach(() => {
+  env.execSettings = undefined;
   env.squadOwner = "me";
   env.squadsLoading = false;
   env.agents = [agent()];
@@ -2511,7 +2519,7 @@ describe("grant modal: Tools category", () => {
     expect(within(dialog).queryByText(/No active tools registered/)).not.toBeInTheDocument();
   });
 
-  it("flags that a plain MCP grant gives mcp_list no tools, counting approved tools over the snapshot", async () => {
+  it("tells the owner the agent lists the approved MCP tools, counting them over the snapshot", async () => {
     env.registryByPath = {
       "/registry/mcp": [
         {
@@ -2533,7 +2541,9 @@ describe("grant modal: Tools category", () => {
     await chooseOption(resSel, "skquad-k8s-mcp — MCP server (mcp)");
     const notice = within(dialog).getByText(/2 tools approved on this MCP server/);
     expect(notice).toHaveTextContent("1 pending review.");
-    expect(notice).toHaveTextContent("mcp_list shows no tools for this server");
+    // S-387: the runtime lists the published tools, so no limitation note.
+    expect(notice).toHaveTextContent("The agent sees the tools it can call in mcp_list.");
+    expect(notice).not.toHaveTextContent("Known limitation");
   });
 });
 
@@ -3292,5 +3302,34 @@ describe("built-in tool grants (S-390)", () => {
     expect(within(screen.getByTestId("grant-group-api")).getByTestId("rest-agent-cred")).toHaveTextContent("cred:r1:ag1");
     expect(within(screen.getByTestId("grant-group-git")).getByRole("button", { name: "Edit" })).toBeInTheDocument();
     expect(within(screen.getByTestId("grant-group-skill")).queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
+  });
+});
+
+describe("command access (ADR-0028)", () => {
+  it("shows the tier and list on the Settings tab", async () => {
+    env.execSettings = {
+      tier: "high",
+      allowed_commands: ["git status", "go test *"],
+      min_tier: "",
+      effective_tier: "high",
+      exec_granted: true,
+      warnings: [],
+      etag: "e1",
+    };
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    const section = await screen.findByTestId("exec-settings-section");
+    expect(within(section).getByRole("radio", { name: "High" })).toBeChecked();
+    expect(within(section).getByLabelText("Allowed commands")).toHaveValue("git status\ngo test *");
+    expect(screen.getByText("High · 2 commands")).toBeInTheDocument();
+  });
+
+  it("is hidden on a control plane without exec settings (404)", async () => {
+    env.execSettings = null;
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    await screen.findByText("Built-in tools");
+    expect(screen.queryByText("Command access")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("exec-settings-section")).not.toBeInTheDocument();
   });
 });

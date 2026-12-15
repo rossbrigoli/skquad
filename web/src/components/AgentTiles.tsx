@@ -17,6 +17,7 @@
 
 import Link from "next/link";
 import { Fragment, useId, type ReactNode } from "react";
+import { RuntimePresence } from "./RuntimePresence";
 import { StatusChip } from "./StatusChip";
 import { agentNeedsSetup } from "../lib/agentLlm";
 import { agentInitials, type ActivityBar } from "../lib/directory";
@@ -138,6 +139,7 @@ export function AgentTile({
         </span>
         <span className="agent-tile-status">
           <StatusChip status={status} />
+          <RuntimePresence agent={agent} />
         </span>
       </span>
       <span className={setupHint ? `agent-tile-now ${styles.withHint}` : "agent-tile-now"}>

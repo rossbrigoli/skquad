@@ -57,6 +57,10 @@ type MemoryStore struct {
 	taskDeps    map[string]map[string]bool
 	taskExecs   map[string]*domain.TaskExecution
 	agentMemory map[string]*domain.AgentMemory
+	// S-461: memory compaction plans and their batches ("plan:seq" ->
+	// payload sha). Allocated on first use.
+	compactionPlans   map[string]*domain.MemoryCompactionPlan
+	compactionBatches map[string]string
 	// lastSeen (S-431) is users.last_seen_at.
 	lastSeen map[string]time.Time
 	messages map[string]*domain.Message
@@ -107,6 +111,8 @@ type MemoryStore struct {
 	// Postgres agent_builtin_grants table (migration 0076):
 	// agentID -> tool name -> row.
 	builtinGrants map[string]map[string]*memBuiltinGrant
+	// S-457: agent_exec_settings rows (absent = tier low, no list).
+	execSettings map[string]domain.ExecSettings
 	// parkedSystemWeb mirrors agent_system_web_parked: the constraints
 	// of a system-web grant removed with web_fetch, restored on re-grant.
 	parkedSystemWeb map[string]json.RawMessage
@@ -177,6 +183,7 @@ func NewMemoryStore() *MemoryStore {
 		promptRevisions:     []*domain.PromptRevision{},
 		builtinTools:        map[string]*domain.BuiltinToolConfig{},
 		builtinGrants:       map[string]map[string]*memBuiltinGrant{},
+		execSettings:        map[string]domain.ExecSettings{},
 		parkedSystemWeb:     map[string]json.RawMessage{},
 		promptTemplates:     map[string]*domain.PromptTemplate{},
 		uploads:             map[string]*domain.Upload{},
@@ -289,7 +296,7 @@ func (m *MemoryStore) UpsertUser(_ context.Context, u *domain.User) (*domain.Use
 	return cloneUser(created), nil
 }
 
-func (m *MemoryStore) SetUserRole(_ context.Context, id string, role domain.Role) error {
+func (m *MemoryStore) SetUserRole(ctx context.Context, id string, role domain.Role) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !role.Valid() {
@@ -300,6 +307,7 @@ func (m *MemoryStore) SetUserRole(_ context.Context, id string, role domain.Role
 		return ErrNotFound
 	}
 	u.Role = role
+	m.drainPendingAuditsLocked(ctx, id)
 	return nil
 }
 
@@ -495,6 +503,7 @@ func (m *MemoryStore) deleteSquadAgentsLocked(squadID string) {
 			}
 			delete(m.agents, agentID)
 			delete(m.builtinGrants, agentID)   // FK cascade
+			delete(m.execSettings, agentID)    // FK cascade
 			delete(m.parkedSystemWeb, agentID) // FK cascade
 		}
 	}
@@ -676,6 +685,7 @@ func (m *MemoryStore) DeleteAgent(ctx context.Context, id string) error {
 		}
 	}
 	delete(m.builtinGrants, id)   // FK cascade
+	delete(m.execSettings, id)    // FK cascade
 	delete(m.parkedSystemWeb, id) // FK cascade
 	if identityID, ok := m.identityAgent[id]; ok {
 		delete(m.identities, identityID)
@@ -822,7 +832,7 @@ func (m *MemoryStore) ListAllAgents(_ context.Context) ([]*domain.Agent, error) 
 	return out, nil
 }
 
-func (m *MemoryStore) CreateGrant(_ context.Context, g *domain.AccessGrant) (*domain.AccessGrant, error) {
+func (m *MemoryStore) CreateGrant(ctx context.Context, g *domain.AccessGrant) (*domain.AccessGrant, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.squads[g.SquadID]; !ok {
@@ -837,6 +847,7 @@ func (m *MemoryStore) CreateGrant(_ context.Context, g *domain.AccessGrant) (*do
 	created.ID = uuid.NewString()
 	created.CreatedAt = time.Now().UTC()
 	m.grants[created.ID] = created
+	m.drainPendingAuditsLocked(ctx, created.ID)
 	return cloneGrant(created), nil
 }
 
@@ -850,13 +861,14 @@ func (m *MemoryStore) GetGrant(_ context.Context, id string) (*domain.AccessGran
 	return cloneGrant(grant), nil
 }
 
-func (m *MemoryStore) RevokeGrant(_ context.Context, id string) error {
+func (m *MemoryStore) RevokeGrant(ctx context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.grants[id]; !ok {
 		return ErrNotFound
 	}
 	delete(m.grants, id)
+	m.drainPendingAuditsLocked(ctx, id)
 	return nil
 }
 
@@ -1071,6 +1083,14 @@ func (m *MemoryStore) UpdateAIModel(ctx context.Context, model *domain.AIModel) 
 	updated.CreatedAt = existing.CreatedAt
 	updated.UpdatedAt = time.Now().UTC()
 	m.aiModels[model.ID] = updated
+	if updated.ModelName != existing.ModelName {
+		// S-458: bound agents' CRs carry the model name.
+		for _, agent := range m.agents {
+			if agent.AIModelID == model.ID || agent.FallbackAIModelID == model.ID {
+				m.enqueueAgentOutboxLocked(domain.KubernetesOpUpsertAgent, agent)
+			}
+		}
+	}
 	m.drainPendingAuditsLocked(ctx, updated.ID)
 	return cloneAIModel(updated), nil
 }
@@ -3270,7 +3290,7 @@ func bucketAgentInboxMessage(snap *domain.AgentInboxSnapshot, msg *domain.Messag
 // correlation chain is untouched: replay is an operator action and the
 // send-path chain budget only gates new sends, so a replayed message is a
 // fresh delivery attempt without consuming anyone's budget.
-func (m *MemoryStore) ReplayDeadMessage(_ context.Context, messageID string) (*domain.Message, error) {
+func (m *MemoryStore) ReplayDeadMessage(ctx context.Context, messageID string) (*domain.Message, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	msg, ok := m.messages[messageID]
@@ -3287,6 +3307,7 @@ func (m *MemoryStore) ReplayDeadMessage(_ context.Context, messageID string) (*d
 	msg.ExpiresAt = now.Add(defaultMessageTTL)
 	msg.DeliveredAt = time.Time{}
 	msg.TerminalReason = ""
+	m.drainPendingAuditsLocked(ctx, msg.ID)
 	return cloneMessage(msg), nil
 }
 

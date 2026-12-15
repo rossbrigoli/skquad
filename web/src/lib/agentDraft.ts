@@ -29,6 +29,10 @@ export function hasDraftChanges(form: AgentDraft) {
 
 // One draft per owner, squad and tab. Only the agent fields are stored,
 // never provider registration details or credentials.
+export function agentDraftKey(ownerId: string, squadId: string) {
+  return `skquad:agent-draft:${ownerId}:${squadId}`;
+}
+
 export function readAgentDraft(key: string): AgentDraft | undefined {
   try {
     const value = JSON.parse(sessionStorage.getItem(key) ?? "null");

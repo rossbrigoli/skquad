@@ -410,18 +410,20 @@ func userProfileUnchanged(stored, incoming *domain.User) bool {
 }
 
 func (p *PostgresStore) SetUserRole(ctx context.Context, id string, role domain.Role) error {
-	tag, err := p.pool.Exec(ctx, `
-		UPDATE users
-		SET role = $2
-		WHERE id = $1
-	`, id, role)
-	if err != nil {
-		return mapPgErr(err)
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return p.auditedTx(ctx, func(tx pgx.Tx) (string, error) {
+		tag, err := tx.Exec(ctx, `
+			UPDATE users
+			SET role = $2
+			WHERE id = $1
+		`, id, role)
+		if err != nil {
+			return "", mapPgErr(err)
+		}
+		if tag.RowsAffected() == 0 {
+			return "", ErrNotFound
+		}
+		return id, nil
+	})
 }
 
 func (p *PostgresStore) ListUsers(ctx context.Context) ([]*domain.User, error) {
@@ -1207,12 +1209,24 @@ func (p *PostgresStore) ListAllAgents(ctx context.Context) ([]*domain.Agent, err
 }
 
 func (p *PostgresStore) CreateGrant(ctx context.Context, g *domain.AccessGrant) (*domain.AccessGrant, error) {
-	row := p.pool.QueryRow(ctx, `
-		INSERT INTO access_grants (squad_id, grantee_type, grantee_id, permissions, granted_by)
-		VALUES ($1, $2, $3, $4, $5)
-		RETURNING id::text, squad_id::text, grantee_type, grantee_id::text, permissions, granted_by::text, created_at
-	`, g.SquadID, g.GranteeType, g.GranteeID, g.Permissions, g.GrantedBy)
-	return scanGrant(row)
+	var created *domain.AccessGrant
+	err := p.auditedTx(ctx, func(tx pgx.Tx) (string, error) {
+		row := tx.QueryRow(ctx, `
+			INSERT INTO access_grants (squad_id, grantee_type, grantee_id, permissions, granted_by)
+			VALUES ($1, $2, $3, $4, $5)
+			RETURNING id::text, squad_id::text, grantee_type, grantee_id::text, permissions, granted_by::text, created_at
+		`, g.SquadID, g.GranteeType, g.GranteeID, g.Permissions, g.GrantedBy)
+		var err error
+		created, err = scanGrant(row)
+		if err != nil {
+			return "", err
+		}
+		return created.ID, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return created, nil
 }
 
 func (p *PostgresStore) GetGrant(ctx context.Context, id string) (*domain.AccessGrant, error) {
@@ -1225,14 +1239,16 @@ func (p *PostgresStore) GetGrant(ctx context.Context, id string) (*domain.Access
 }
 
 func (p *PostgresStore) RevokeGrant(ctx context.Context, id string) error {
-	tag, err := p.pool.Exec(ctx, `DELETE FROM access_grants WHERE id = $1`, id)
-	if err != nil {
-		return mapPgErr(err)
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return p.auditedTx(ctx, func(tx pgx.Tx) (string, error) {
+		tag, err := tx.Exec(ctx, `DELETE FROM access_grants WHERE id = $1`, id)
+		if err != nil {
+			return "", mapPgErr(err)
+		}
+		if tag.RowsAffected() == 0 {
+			return "", ErrNotFound
+		}
+		return id, nil
+	})
 }
 
 func (p *PostgresStore) ListGrants(ctx context.Context, squadID string) ([]*domain.AccessGrant, error) {
@@ -1535,6 +1551,10 @@ func (p *PostgresStore) UpdateAIModel(ctx context.Context, model *domain.AIModel
 	if err := tx.QueryRow(ctx, `SELECT 1 FROM providers WHERE id = $1`, model.ProviderID).Scan(&one); err != nil {
 		return nil, mapPgErr(err)
 	}
+	var oldName string
+	if err := tx.QueryRow(ctx, `SELECT model_name FROM ai_models WHERE id = $1 FOR UPDATE`, model.ID).Scan(&oldName); err != nil {
+		return nil, mapPgErr(err)
+	}
 	txRow := tx.QueryRow(ctx, `
 		UPDATE ai_models
 		SET provider_id = $2,
@@ -1560,6 +1580,11 @@ func (p *PostgresStore) UpdateAIModel(ctx context.Context, model *domain.AIModel
 	if err != nil {
 		return nil, err
 	}
+	if updated.ModelName != oldName {
+		if err := p.republishModelBoundAgentsTx(ctx, tx, updated.ID); err != nil {
+			return nil, err
+		}
+	}
 	if err := p.writePendingAuditsTx(ctx, tx, updated.ID); err != nil {
 		return nil, err
 	}
@@ -1567,6 +1592,41 @@ func (p *PostgresStore) UpdateAIModel(ctx context.Context, model *domain.AIModel
 		return nil, mapPgErr(err)
 	}
 	return updated, nil
+}
+
+// republishModelBoundAgentsTx (S-458) queues an Agent CR upsert for every
+// agent bound to the model in either slot. The CR carries the model's
+// name (defaultModel), resolved when the upsert is applied, so after a
+// rename the runtime asks the gateway for the new name rather than one it
+// no longer routes.
+func (p *PostgresStore) republishModelBoundAgentsTx(ctx context.Context, tx pgx.Tx, modelID string) error {
+	rows, err := tx.Query(ctx, `SELECT id::text FROM agents WHERE ai_model_id = $1 OR fallback_ai_model_id = $1`, modelID)
+	if err != nil {
+		return mapPgErr(err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return mapPgErr(err)
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return mapPgErr(err)
+	}
+	for _, id := range ids {
+		agent, err := getAgentTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := p.enqueueAgentOutboxTx(ctx, tx, domain.KubernetesOpUpsertAgent, agent); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SetAIModelGatewayDeployment persists the gateway deployment id (S-437)
@@ -2504,6 +2564,26 @@ func (p *PostgresStore) writePendingAuditsTx(ctx context.Context, tx pgx.Tx, res
 		}
 	}
 	return nil
+}
+
+// auditedTx runs fn in a transaction and writes the context's pending audit
+// entries (S-86) in that same transaction before it commits (S-456). fn
+// returns the id of the row it changed, which fills in an entry's empty
+// resource id. If fn or the audit write fails, nothing is committed.
+func (p *PostgresStore) auditedTx(ctx context.Context, fn func(tx pgx.Tx) (string, error)) error {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return mapPgErr(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	resourceID, err := fn(tx)
+	if err != nil {
+		return err
+	}
+	if err := p.writePendingAuditsTx(ctx, tx, resourceID); err != nil {
+		return err
+	}
+	return mapPgErr(tx.Commit(ctx))
 }
 
 func (p *PostgresStore) ListAudit(ctx context.Context, squadID string, limit int) ([]*domain.AuditEntry, error) {

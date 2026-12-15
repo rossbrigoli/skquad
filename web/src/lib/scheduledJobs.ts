@@ -36,7 +36,9 @@ export type ScheduledJob = {
   created_at: string;
 };
 
-export type ScheduledJobsResponse = { jobs?: ScheduledJob[] };
+// S-460: scheduling_enabled is the platform cron switch; while it is off
+// no routine runs, whatever its own state.
+export type ScheduledJobsResponse = { jobs?: ScheduledJob[]; scheduling_enabled?: boolean };
 
 export function listScheduledJobs(token: string, agentId: string): Promise<ScheduledJobsResponse> {
   return apiGet<ScheduledJobsResponse>(`/agents/${agentId}/scheduled-jobs`, token);
@@ -57,9 +59,21 @@ export function deleteScheduledJob(token: string, agentId: string, jobId: string
 // jobStatus maps enabled/disabled_reason to the panel's three states.
 // A disabled job with a reason was auto-disabled by the scheduler
 // (failure cap); without a reason the owner paused it.
-export function jobStatus(job: ScheduledJob): "active" | "paused" | "auto-disabled" {
+// The scheduler's disabled_reason values that are not failures.
+export const ONE_SHOT_DONE_REASON = "one-shot job completed";
+export const MISSED_REASON = "missed while scheduling was off"; // S-460
+
+export type RoutineStatus = "active" | "paused" | "done" | "missed" | "auto-disabled";
+
+// jobStatus: a disabled routine is paused (by a person or the agent),
+// done (a one-off that ran), missed (S-460: a one-off whose time passed
+// while scheduling was off) or stopped by the scheduler after failures.
+export function jobStatus(job: ScheduledJob): RoutineStatus {
   if (job.enabled) return "active";
-  return job.disabled_reason ? "auto-disabled" : "paused";
+  if (!job.disabled_reason) return "paused";
+  if (job.disabled_reason === ONE_SHOT_DONE_REASON) return "done";
+  if (job.disabled_reason === MISSED_REASON) return "missed";
+  return "auto-disabled";
 }
 
 // --- S-442: create and edit routines ---------------------------------

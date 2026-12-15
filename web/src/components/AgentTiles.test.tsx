@@ -217,3 +217,24 @@ function tileClassFor(markup: string, agentId: string): string {
     expect(roleless).toContain("No role set");
   });
 });
+
+describe("AgentTile presence (S-473)", () => {
+  const base = { id: "p1", squad_id: "s1", name: "Pat", status: "idle" } as Agent;
+  const tile = (agent: Agent) => renderToStaticMarkup(createElement(AgentTile, { agent, href: "/x" }));
+
+  it("shows Online or Offline beside the status chip", () => {
+    expect(tile({ ...base, runtime: { state: "online" } })).toContain('class="presence presence-online"');
+    expect(tile({ ...base, runtime: { state: "offline" } })).toContain(">Offline</span>");
+  });
+
+  it("reads Waking up… while the pod starts, with no presence chip", () => {
+    const html = tile({ ...base, runtime: { state: "starting" } });
+    expect(html).toContain("chip-waking");
+    expect(html).toContain("Waking up…");
+    expect(html).not.toContain("presence");
+  });
+
+  it("shows no presence chip when the platform does not report the pod", () => {
+    expect(tile(base)).not.toContain("presence");
+  });
+});

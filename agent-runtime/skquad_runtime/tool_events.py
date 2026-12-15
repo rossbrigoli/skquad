@@ -89,6 +89,9 @@ EXEC_FAIL_OPEN = "fail_open"
 GATED_TOOLS = frozenset({"exec", "process"})
 
 PROCESS_ACTIONS = frozenset({"list", "poll", "log", "write", "kill", "clear"})
+EXEC_TIERS = frozenset({"low", "medium", "high"})
+# ADR-0028 D3: how a call at tier high got (or did not get) the owner's approval.
+EXEC_APPROVALS = frozenset({"auto", "once", "standing", "denied", "timeout", "error"})
 BROWSER_ACTIONS = frozenset({"open", "snapshot", "screenshot", "click", "type", "close"})
 
 # Per-kind, per-tool field allowlist (D3). ``normalised`` rides along on
@@ -98,7 +101,7 @@ START_FIELDS: Mapping[str, frozenset[str]] = {
     "process": frozenset({"action", "data_bytes"}),
 }
 CALL_FIELDS: Mapping[str, frozenset[str]] = {
-    "exec": frozenset({"argv0", "background", "cmd_bytes", "exit_code", "timed_out", "denied"}),
+    "exec": frozenset({"argv0", "background", "cmd_bytes", "exit_code", "timed_out", "denied", "tier", "approval"}),
     "process": frozenset({"action", "data_bytes"}),
     "read": frozenset({"path", "bytes"}),
     "write": frozenset({"path", "bytes"}),
@@ -386,6 +389,14 @@ def _exec_fields(args: Mapping[str, object], result: object, call: bool) -> tupl
     for key in ("timed_out", "denied"):
         if isinstance(audit.get(key), bool):
             fields[key] = audit[key]
+    # ADR-0028 D4: the tier the call ran under ("unknown" for a policy
+    # naming a tier this runtime does not know).
+    tier = audit.get("tier")
+    if isinstance(tier, str) and tier:
+        fields["tier"] = tier if tier in EXEC_TIERS else PLACEHOLDER
+    approval = audit.get("approval")
+    if isinstance(approval, str) and approval:
+        fields["approval"] = approval if approval in EXEC_APPROVALS else PLACEHOLDER
     return fields, normalised
 
 

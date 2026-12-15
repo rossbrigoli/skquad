@@ -2,7 +2,9 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -17,15 +19,21 @@ import (
 
 const pendingConfirmationColumns = `id::text, resource_id::text, agent_id::text, tool, args_hash,
 	state, coalesce(inbox_message_id, ''), requested_by::text, denied_reason,
-	approved_at, consumed_at, created_at, updated_at, coalesce(display, '')`
+	approved_at, consumed_at, created_at, updated_at, coalesce(display, ''), coalesce(exec_argv::text, '')`
 
 func scanPendingConfirmation(row pgx.Row) (*domain.PendingConfirmation, error) {
 	var c domain.PendingConfirmation
+	var argv string
 	err := row.Scan(&c.ID, &c.ResourceID, &c.AgentID, &c.Tool, &c.ArgsHash,
 		&c.State, &c.InboxMessageID, &c.RequestedBy, &c.DeniedReason,
-		&c.ApprovedAt, &c.ConsumedAt, &c.CreatedAt, &c.UpdatedAt, &c.Display)
+		&c.ApprovedAt, &c.ConsumedAt, &c.CreatedAt, &c.UpdatedAt, &c.Display, &argv)
 	if err != nil {
 		return nil, mapPgErr(err)
+	}
+	if argv != "" {
+		if err := json.Unmarshal([]byte(argv), &c.ExecArgv); err != nil {
+			return nil, fmt.Errorf("pending confirmation %s: exec_argv: %w", c.ID, err)
+		}
 	}
 	return &c, nil
 }
@@ -40,15 +48,24 @@ func (p *PostgresStore) CreatePendingConfirmation(ctx context.Context, c *domain
 		inboxArg = c.InboxMessageID
 	}
 	row := p.pool.QueryRow(ctx, insertPendingConfirmationSQL,
-		c.ResourceID, c.AgentID, c.Tool, c.ArgsHash, string(state), inboxArg, c.RequestedBy, displayArg(c.Display))
+		c.ResourceID, c.AgentID, c.Tool, c.ArgsHash, string(state), inboxArg, c.RequestedBy, displayArg(c.Display), execArgvArg(c.ExecArgv))
 	return scanPendingConfirmation(row)
 }
 
 const insertPendingConfirmationSQL = `
 	INSERT INTO pending_confirmations
-		(resource_id, agent_id, tool, args_hash, state, inbox_message_id, requested_by, display)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		(resource_id, agent_id, tool, args_hash, state, inbox_message_id, requested_by, display, exec_argv)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
 	RETURNING ` + pendingConfirmationColumns
+
+// execArgvArg stores a nil argv as NULL, any other as its JSON text.
+func execArgvArg(argv []string) any {
+	if argv == nil {
+		return nil
+	}
+	body, _ := json.Marshal(argv)
+	return string(body)
+}
 
 // displayArg stores an empty display as NULL.
 func displayArg(display string) any {
@@ -110,7 +127,7 @@ func (p *PostgresStore) CreateOrReusePendingConfirmation(ctx context.Context, c 
 		return nil, 0, err
 	}
 	created, err := scanPendingConfirmation(tx.QueryRow(ctx, insertPendingConfirmationSQL,
-		c.ResourceID, c.AgentID, c.Tool, c.ArgsHash, string(domain.ConfirmationPending), nil, c.RequestedBy, displayArg(c.Display)))
+		c.ResourceID, c.AgentID, c.Tool, c.ArgsHash, string(domain.ConfirmationPending), nil, c.RequestedBy, displayArg(c.Display), execArgvArg(c.ExecArgv)))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -145,6 +162,16 @@ func (p *PostgresStore) ListPendingConfirmations(ctx context.Context, f Confirma
 		where += ` AND pc.resource_id = $` + strconv.Itoa(n)
 		args = append(args, f.ResourceID)
 	}
+	if f.AgentID != "" {
+		n++
+		where += ` AND pc.agent_id = $` + strconv.Itoa(n)
+		args = append(args, f.AgentID)
+	}
+	if f.ArgsHash != "" {
+		n++
+		where += ` AND pc.args_hash = $` + strconv.Itoa(n)
+		args = append(args, f.ArgsHash)
+	}
 	sql += where + " ORDER BY pc.created_at DESC, pc.id DESC"
 	rows, err := p.pool.Query(ctx, sql, args...)
 	if err != nil {
@@ -162,8 +189,25 @@ func (p *PostgresStore) ListPendingConfirmations(ctx context.Context, f Confirma
 	return out, mapPgErr(rows.Err())
 }
 
+// errConfirmationNotMoved rolls back a state change whose expected state did
+// not match; UpdateConfirmationState turns it into ErrNotFound or ErrConflict.
+var errConfirmationNotMoved = errors.New("confirmation state did not move")
+
 func (p *PostgresStore) UpdateConfirmationState(ctx context.Context, id string, expectedFrom domain.ConfirmationState, up ConfirmationUpdate) (*domain.PendingConfirmation, error) {
-	tag, err := p.pool.Exec(ctx, `
+	err := p.auditedTx(ctx, func(tx pgx.Tx) (string, error) {
+		return updateConfirmationStateTx(ctx, tx, id, expectedFrom, up)
+	})
+	if err != nil {
+		return nil, p.confirmationMoveErr(ctx, id, err)
+	}
+	return p.GetPendingConfirmation(ctx, id)
+}
+
+// updateConfirmationStateTx applies the guarded transition in tx and
+// returns the confirmation's resource id, or errConfirmationNotMoved.
+func updateConfirmationStateTx(ctx context.Context, tx pgx.Tx, id string, expectedFrom domain.ConfirmationState, up ConfirmationUpdate) (string, error) {
+	var resourceID string
+	err := tx.QueryRow(ctx, `
 		UPDATE pending_confirmations SET
 			state = $3,
 			inbox_message_id = COALESCE($4, inbox_message_id),
@@ -171,20 +215,56 @@ func (p *PostgresStore) UpdateConfirmationState(ctx context.Context, id string, 
 			consumed_at = COALESCE($6, consumed_at),
 			denied_reason = CASE WHEN $7::text = '' THEN denied_reason ELSE $7::text END,
 			updated_at = now()
-		WHERE id = $1 AND state = $2`,
+		WHERE id = $1 AND state = $2
+		RETURNING resource_id::text`,
 		id, string(expectedFrom), string(up.State),
-		up.InboxMessageID, timeArg(up.ApprovedAt), timeArg(up.ConsumedAt), up.DeniedReason)
+		up.InboxMessageID, timeArg(up.ApprovedAt), timeArg(up.ConsumedAt), up.DeniedReason).Scan(&resourceID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Nothing moved: the transaction rolls back, no audit is written.
+		return "", errConfirmationNotMoved
+	}
 	if err != nil {
-		return nil, mapPgErr(err)
+		return "", mapPgErr(err)
 	}
-	if tag.RowsAffected() == 0 {
-		// Distinguish "no such row" from "row moved under us".
-		if _, getErr := p.GetPendingConfirmation(ctx, id); getErr != nil {
-			return nil, getErr
+	return resourceID, nil
+}
+
+// confirmationMoveErr turns errConfirmationNotMoved into ErrNotFound (no
+// such row) or ErrConflict (the row moved under us).
+func (p *PostgresStore) confirmationMoveErr(ctx context.Context, id string, err error) error {
+	if !errors.Is(err, errConfirmationNotMoved) {
+		return err
+	}
+	if _, getErr := p.GetPendingConfirmation(ctx, id); getErr != nil {
+		return getErr
+	}
+	return ErrConflict
+}
+
+func (p *PostgresStore) ApproveConfirmationStanding(ctx context.Context, id string, approvedAt time.Time, g *domain.StandingGrant) (*domain.PendingConfirmation, *domain.StandingGrant, error) {
+	var grant *domain.StandingGrant
+	err := p.auditedTx(ctx, func(tx pgx.Tx) (string, error) {
+		resourceID, err := updateConfirmationStateTx(ctx, tx, id, domain.ConfirmationPending, ConfirmationUpdate{
+			State: domain.ConfirmationApprovedStanding, ApprovedAt: &approvedAt,
+		})
+		if err != nil {
+			return "", err
 		}
-		return nil, ErrConflict
+		grant, err = upsertStandingGrantTx(ctx, tx, g)
+		if err != nil {
+			return "", err
+		}
+		annotatePendingAudits(ctx, "standing_grant_id", grant.ID)
+		return resourceID, nil
+	})
+	if err != nil {
+		return nil, nil, p.confirmationMoveErr(ctx, id, err)
 	}
-	return p.GetPendingConfirmation(ctx, id)
+	conf, err := p.GetPendingConfirmation(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	return conf, grant, nil
 }
 
 const standingGrantColumns = `id::text, resource_id::text, agent_id, tool,
@@ -210,7 +290,25 @@ func (p *PostgresStore) FindLiveStandingGrant(ctx context.Context, resourceID, a
 }
 
 func (p *PostgresStore) UpsertStandingGrant(ctx context.Context, g *domain.StandingGrant) (*domain.StandingGrant, error) {
-	row := p.pool.QueryRow(ctx, `
+	var out *domain.StandingGrant
+	err := p.auditedTx(ctx, func(tx pgx.Tx) (string, error) {
+		var err error
+		out, err = upsertStandingGrantTx(ctx, tx, g)
+		if err != nil {
+			return "", err
+		}
+		// The handler cannot know the id of an upserted row in advance.
+		annotatePendingAudits(ctx, "standing_grant_id", out.ID)
+		return out.ResourceID, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func upsertStandingGrantTx(ctx context.Context, tx pgx.Tx, g *domain.StandingGrant) (*domain.StandingGrant, error) {
+	row := tx.QueryRow(ctx, `
 		INSERT INTO standing_grants (resource_id, agent_id, tool, expires_at, created_by)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (resource_id, agent_id, tool) WHERE revoked_at IS NULL
@@ -235,8 +333,13 @@ func (p *PostgresStore) ListStandingGrants(ctx context.Context, f StandingGrantF
 	}
 	if f.OwnerUserID != "" {
 		n++
-		where += ` AND EXISTS (SELECT 1 FROM registry_resources rr
-			                 WHERE rr.id = sg.resource_id AND rr.owner_user_id = $` + strconv.Itoa(n) + `)`
+		// A system-exec grant (ADR-0028 D3) belongs to the owner of the
+		// agent's squad; every other grant to its resource's owner.
+		where += ` AND (EXISTS (SELECT 1 FROM registry_resources rr
+			                 WHERE rr.id = sg.resource_id AND rr.owner_user_id = $` + strconv.Itoa(n) + `)
+			OR (sg.resource_id = '` + SystemExecResourceID + `' AND EXISTS (
+			     SELECT 1 FROM agents a JOIN squads s ON s.id = a.squad_id
+			     WHERE a.id::text = sg.agent_id AND s.owner_id = $` + strconv.Itoa(n) + `)))`
 		args = append(args, f.OwnerUserID)
 	}
 	sql += where + " ORDER BY sg.created_at DESC, sg.id DESC"
@@ -257,14 +360,22 @@ func (p *PostgresStore) ListStandingGrants(ctx context.Context, f StandingGrantF
 }
 
 func (p *PostgresStore) RevokeStandingGrant(ctx context.Context, id string, at time.Time) (*domain.StandingGrant, error) {
-	row := p.pool.QueryRow(ctx, `
-		UPDATE standing_grants SET revoked_at = $2
-		WHERE id = $1 AND revoked_at IS NULL
-		RETURNING `+standingGrantColumns, id, at)
-	g, err := scanStandingGrant(row)
-	if err != nil {
+	var out *domain.StandingGrant
+	err := p.auditedTx(ctx, func(tx pgx.Tx) (string, error) {
+		row := tx.QueryRow(ctx, `
+			UPDATE standing_grants SET revoked_at = $2
+			WHERE id = $1 AND revoked_at IS NULL
+			RETURNING `+standingGrantColumns, id, at)
+		var err error
 		// scanStandingGrant maps pgx.ErrNoRows (already revoked or missing) to ErrNotFound.
+		out, err = scanStandingGrant(row)
+		if err != nil {
+			return "", err
+		}
+		return out.ResourceID, nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	return g, nil
+	return out, nil
 }

@@ -223,13 +223,12 @@ dialog.creation-panel {
   color: var(--accent-text);
 }
 .agent-instructions-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   flex-wrap: wrap;
   gap: var(--space-1);
+}
+.agent-instructions-head > label {
   font-size: 14px;
-  font-weight: 600;
+  color: var(--ink);
 }
 .agent-instructions-head .template-menu { left: auto; right: 0; }
 .agent-instructions .notice { margin: 0; }
@@ -255,32 +254,14 @@ dialog.creation-panel {
   background: var(--chevron) center no-repeat;
 }
 .agent-advanced[open] summary::after { transform: rotate(180deg); }
-.agent-advanced summary [role="alert"],
-.agent-advanced .field .field-hint[role="alert"] {
+.agent-advanced summary [role="alert"] {
   color: var(--status-blocked);
   font-size: var(--text-sm);
 }
 .agent-advanced[open] summary [role="alert"] { display: none; }
-.agent-advanced .field-checkbox {
-  display: flex;
-  align-items: center;
-  min-height: 44px;
-  gap: var(--space-2);
-}
-.agent-advanced .field-checkbox input[type="checkbox"] {
-  width: 18px;
-  height: 18px;
-  min-height: 0;
-  margin: 0;
-}
-.agent-storage-presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
 
 @media (max-width: 767px) {
-  .agent-storage-presets .btn, .agent-instructions-head .btn { min-height: 44px; }
+  .agent-advanced .segmented-btn, .agent-instructions-head .btn { min-height: 44px; }
   .agent-role-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .agent-role-options .btn { flex-direction: row; min-height: 46px; }
 }

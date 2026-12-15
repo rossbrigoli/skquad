@@ -3,21 +3,24 @@
 // S-355: agent "Memory" tab. S-444 reworks it on the UI v3 design system:
 //
 //   Summary — what the agent remembers, by where it came from (tasks,
-//             chats, added by the owner) and how much waits for review.
-//   Toolbar — search (content and tags), a source filter, a review
-//             filter, and "Add memories", which opens the import dialog.
-//   List    — one card per memory: where it came from, its review state,
-//             when, its tags, a link to the task it came from, and long
-//             text folded behind "Show more". "Show more" at the end
-//             reads further back (the API caps a read at 200).
+//             chats, imported).
+//   Toolbar — search (content and tags), a source filter, Refresh, and
+//             "Add memories", which opens the import dialog.
+//   List    — one row per memory (S-474): where it came from, a one-line
+//             preview, when, "Show more" (the full text, tags, the task it
+//             came from, trust) and Delete. "Show older memories" at the
+//             end reads further back (the API caps a read at 200).
 //
 // The import (S-309 endpoint, owner only) is unchanged: paste entries
 // separated by blank lines, or load a .txt/.md/.json file. The batch id
 // comes from the file name, so retrying a failed import is idempotent.
 //
-// The list shows every stored row, including pending_review and rejected
-// entries the agent's own recall never returns, because the owner is the
-// curator and needs to see what is waiting.
+// S-447: no review states in the UI (a memory is a memory). Delete makes
+// the agent forget one memory; the owner or a platform admin can do it,
+// and the server audits it with the memory's text, the user and the time.
+//
+// S-461: "Tidy up memory" (MemoryTidyUp) sits under the summary. Merged
+// entries from an applied tidy-up show as "From a tidy-up".
 
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
@@ -28,6 +31,7 @@ import { useApi } from "../lib/useApi";
 import {
   buildMemoryListPath,
   countMemories,
+  deleteAgentMemory,
   entryTags,
   filterMemories,
   makeBatchId,
@@ -36,7 +40,6 @@ import {
   MEMORY_SOURCE_LABELS,
   memorySource,
   parseMemoryFile,
-  reviewLabel,
   splitMemoryText,
   summarizeImportResult,
   validateImportBatch,
@@ -46,30 +49,28 @@ import {
   type MemoryCounts,
   type MemoryListResponse,
   type MemorySourceFilter,
-  type MemoryStatusFilter,
 } from "../lib/agentMemory";
-import { Loading } from "./Loading";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { EmptyState } from "./EmptyState";
+import { Loading } from "./Loading";
 import { Modal } from "./Modal";
-import { Select } from "./Select";
-import { IconSearch } from "./icons";
-
-// A memory longer than this folds behind "Show more".
-const FOLD_CHARS = 360;
+import { IconSearch, IconTrash } from "./icons";
+import { MemoryTidyUp } from "./MemoryTidyUp";
+import { stripStatusMarker } from "../lib/chat";
 
 const SOURCE_FILTERS: { id: MemorySourceFilter; label: string }[] = [
   { id: "all", label: "All" },
   { id: "task", label: "Tasks" },
   { id: "chat", label: "Chats" },
   { id: "import", label: "Imported" },
+  { id: "tidied", label: "Tidied" },
 ];
 
-const STATUS_OPTIONS: { value: MemoryStatusFilter; label: string }[] = [
-  { value: "all", label: "Any review state" },
-  { value: "approved", label: "Approved" },
-  { value: "pending_review", label: "Pending review" },
-  { value: "rejected", label: "Rejected" },
-];
+// memoryExcerpt shortens a memory for a label or the delete confirm.
+function memoryExcerpt(content: string, max: number): string {
+  const flat = content.replaceAll(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max).trimEnd()}…` : flat;
+}
 
 function absoluteTime(value?: string): string {
   if (!value) return "";
@@ -77,52 +78,76 @@ function absoluteTime(value?: string): string {
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
 }
 
-function reviewChipClass(status: string): string {
-  if (status === "pending_review") return "chip chip-in-review";
-  if (status === "rejected") return "chip chip-error";
-  return "chip chip-done";
-}
-
-function MemoryCard({ entry }: { readonly entry: AgentMemoryEntry }) {
+// MemoryRow (S-474): one memory as a list row. Closed, it is one line:
+// where it came from, a one-line preview, up to two tags, when, Show more
+// and Delete. Show more opens the row to the full text with its tags, the
+// task it came from and its trust level.
+function MemoryRow({ entry, onDelete }: { readonly entry: AgentMemoryEntry; readonly onDelete: () => void }) {
   const [open, setOpen] = useState(false);
   // "migrated" is the tag every import gets; it says nothing to the owner.
   const tags = entryTags(entry).filter((tag) => tag !== "migrated");
   const source = memorySource(entry);
-  const long = entry.content.length > FOLD_CHARS;
-  const shown = long && !open ? `${entry.content.slice(0, FOLD_CHARS).trimEnd()}…` : entry.content;
+  // S-474: a task memory can end with the runtime's status marker line.
+  const content = stripStatusMarker(entry.content);
+  const bodyId = `memory-body-${entry.id}`;
   return (
-    <article
-      className={`memory-card memory-${source}${entry.review_status === "rejected" ? " is-rejected" : ""}`}
-      data-testid="memory-entry"
-    >
-      <header className="memory-card-head">
+    <article className={`memory-row memory-${source}${open ? " is-open" : ""}`} data-testid="memory-entry">
+      <div className="memory-row-line">
         <span className="memory-source">{MEMORY_SOURCE_LABELS[source]}</span>
-        <span className={reviewChipClass(entry.review_status)}>{reviewLabel(entry.review_status)}</span>
+        <span className="memory-preview" title={open ? undefined : memoryExcerpt(content, 300)}>
+          {open ? "" : memoryExcerpt(content, 400)}
+        </span>
+        {!open && tags.length > 0 ? (
+          <span className="memory-row-tags">
+            {tags.slice(0, 2).map((tag) => (
+              <span key={tag} className="memory-tag">
+                #{tag}
+              </span>
+            ))}
+          </span>
+        ) : null}
         <time className="memory-time" dateTime={entry.created_at} title={absoluteTime(entry.created_at)}>
           {formatRelativeTime(entry.created_at)}
         </time>
-      </header>
-      <p className="memory-content">{shown}</p>
-      {long ? (
-        <button type="button" className="memory-more" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        <button
+          type="button"
+          className="memory-more"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          aria-controls={bodyId}
+        >
           {open ? "Show less" : "Show more"}
         </button>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm memory-delete"
+          onClick={onDelete}
+          aria-label={`Delete memory: ${memoryExcerpt(content, 60)}`}
+          title="Delete this memory"
+        >
+          <IconTrash size={14} />
+        </button>
+      </div>
+      {open ? (
+        <div className="memory-row-body" id={bodyId}>
+          <p className="memory-content">{content}</p>
+          <footer className="memory-card-foot">
+            {tags.map((tag) => (
+              <span key={tag} className="memory-tag">
+                #{tag}
+              </span>
+            ))}
+            {entry.source_task_id && entry.squad_id ? (
+              <Link className="memory-task-link" href={`/squads/${entry.squad_id}/tasks/${entry.source_task_id}`}>
+                Open the task
+              </Link>
+            ) : null}
+            <span className="memory-trust" title="How far the agent trusts this memory">
+              trust: {entry.trust_level.replaceAll("_", " ")}
+            </span>
+          </footer>
+        </div>
       ) : null}
-      <footer className="memory-card-foot">
-        {tags.map((tag) => (
-          <span key={tag} className="memory-tag">
-            #{tag}
-          </span>
-        ))}
-        {entry.source_task_id && entry.squad_id ? (
-          <Link className="memory-task-link" href={`/squads/${entry.squad_id}/tasks/${entry.source_task_id}`}>
-            Open the task
-          </Link>
-        ) : null}
-        <span className="memory-trust" title="How far the agent trusts this memory">
-          trust: {entry.trust_level.replaceAll("_", " ")}
-        </span>
-      </footer>
     </article>
   );
 }
@@ -133,7 +158,6 @@ function MemorySummary({ entries, capped }: { readonly entries: readonly AgentMe
     ["From tasks", counts.task],
     ["From chats", counts.chat],
     ["Imported", counts.import],
-    ["Pending review", counts.pending],
   ];
   return (
     <div className="memory-summary" aria-label="Memory summary">
@@ -145,7 +169,7 @@ function MemorySummary({ entries, capped }: { readonly entries: readonly AgentMe
         <span className="memory-stat-label">{counts.all === 1 ? "memory" : "memories"}</span>
       </div>
       {items.map(([label, value]) => (
-        <div key={label} className={`memory-stat${label === "Pending review" && value > 0 ? " is-pending" : ""}`}>
+        <div key={label} className="memory-stat">
           <span className="memory-stat-value">{value}</span>
           <span className="memory-stat-label">{label}</span>
         </div>
@@ -165,6 +189,49 @@ function ImportMessage({ message, isError }: { readonly message: string; readonl
     );
   }
   return <output className="notice success memory-import-done">{message}</output>;
+}
+
+// emptyMemoryHint: the empty state's hint. The "give it facts" line shows
+// only to someone who can add memories (S-455).
+export function emptyMemoryHint(canAdd: boolean): string {
+  const base = "The agent saves what it learns when it finishes a task, and keeps a summary when a chat is reset.";
+  return canAdd ? `${base} You can also give it facts to remember now.` : base;
+}
+
+// DeleteMemoryDialog confirms and deletes one memory (S-447); it renders
+// nothing while no entry is picked. A failed delete keeps the dialog open
+// with the error.
+function DeleteMemoryDialog({
+  agentId,
+  token,
+  entry,
+  onClose,
+  onDeleted,
+}: {
+  readonly agentId: string;
+  readonly token: string;
+  readonly entry: AgentMemoryEntry | null;
+  readonly onClose: () => void;
+  readonly onDeleted: () => void;
+}) {
+  if (!entry) return null;
+  return (
+    <ConfirmDialog
+      title="Delete this memory?"
+      body="The agent forgets it straight away. This cannot be undone. The audit log keeps the text, who deleted it and when."
+      onClose={onClose}
+      onConfirm={async () => {
+        try {
+          await deleteAgentMemory(agentId, entry.id, token);
+        } catch (err) {
+          throw new Error(err instanceof ApiError ? `Delete failed: ${err.message}` : "Delete failed.");
+        }
+        onDeleted();
+      }}
+    >
+      <blockquote className="memory-delete-quote">{memoryExcerpt(stripStatusMarker(entry.content), 600)}</blockquote>
+    </ConfirmDialog>
+  );
 }
 
 function ImportDialog({
@@ -253,8 +320,8 @@ function ImportDialog({
   return (
     <Modal title="Add memories" onClose={onClose} footer={footer}>
       <p className="field-hint">
-        Write one memory per paragraph: a blank line starts the next one. They are stored as trusted and approved, so
-        the agent can recall them straight away. Up to 100 at a time, 4,000 characters each.
+        Write one memory per paragraph: a blank line starts the next one. They are stored as trusted, so the agent can
+        recall them straight away. Up to 100 at a time, 4,000 characters each.
       </p>
       <label className="field">
         <span>Memories</span>
@@ -297,15 +364,13 @@ function ImportDialog({
   );
 }
 
-// MemoryToolbar: search, the source filter with its counts, the review
-// state filter, Refresh and Add memories.
+// MemoryToolbar: search, the source filter with its counts, Refresh and
+// Add memories.
 function MemoryToolbar({
   query,
   onQuery,
   source,
   onSource,
-  status,
-  onStatus,
   counts,
   onRefresh,
   addButton,
@@ -314,8 +379,6 @@ function MemoryToolbar({
   readonly onQuery: (q: string) => void;
   readonly source: MemorySourceFilter;
   readonly onSource: (s: MemorySourceFilter) => void;
-  readonly status: MemoryStatusFilter;
-  readonly onStatus: (s: MemoryStatusFilter) => void;
   readonly counts: MemoryCounts;
   readonly onRefresh: () => void;
   readonly addButton: ReactNode;
@@ -328,7 +391,7 @@ function MemoryToolbar({
         <input type="search" value={query} onChange={(e) => onQuery(e.target.value)} placeholder="Search memories and tags" />
       </label>
       <fieldset className="segmented" aria-label="Where it came from">
-        {SOURCE_FILTERS.map((s) => (
+        {SOURCE_FILTERS.filter((s) => s.id !== "tidied" || counts.tidied > 0 || source === "tidied").map((s) => (
           <button
             key={s.id}
             type="button"
@@ -340,12 +403,6 @@ function MemoryToolbar({
           </button>
         ))}
       </fieldset>
-      <Select
-        aria-label="Review state"
-        value={status}
-        onChange={(v) => onStatus(v as MemoryStatusFilter)}
-        options={STATUS_OPTIONS}
-      />
       <span className="memory-toolbar-end">
         <button type="button" className="btn btn-ghost" onClick={onRefresh}>
           Refresh
@@ -361,10 +418,12 @@ function MemoryResults({
   shown,
   filtered,
   onClear,
+  onDelete,
 }: {
   readonly shown: readonly AgentMemoryEntry[];
   readonly filtered: boolean;
   readonly onClear: () => void;
+  readonly onDelete: (entry: AgentMemoryEntry) => void;
 }) {
   if (shown.length === 0) {
     return (
@@ -379,7 +438,7 @@ function MemoryResults({
   return (
     <div className="memory-list">
       {shown.map((entry) => (
-        <MemoryCard key={entry.id} entry={entry} />
+        <MemoryRow key={entry.id} entry={entry} onDelete={() => onDelete(entry)} />
       ))}
     </div>
   );
@@ -401,16 +460,16 @@ export function AgentMemoryPanel({
 
   const [query, setQuery] = useState("");
   const [source, setSource] = useState<MemorySourceFilter>("all");
-  const [status, setStatus] = useState<MemoryStatusFilter>("all");
   const [adding, setAdding] = useState(false);
+  const [deleting, setDeleting] = useState<AgentMemoryEntry | null>(null);
   const [note, setNote] = useState("");
 
   const entries = useMemo(() => list.data?.memories ?? [], [list.data]);
   const counts = countMemories(entries);
-  const shown = useMemo(() => filterMemories(entries, { query, source, status }), [entries, query, source, status]);
+  const shown = useMemo(() => filterMemories(entries, { query, source }), [entries, query, source]);
   // A full page means there may be older memories to read.
   const more = entries.length >= limit && limit < MEMORY_LIST_CAP;
-  const filtered = query.trim() !== "" || source !== "all" || status !== "all";
+  const filtered = query.trim() !== "" || source !== "all";
 
   const addButton = canAdd ? (
     <button type="button" className="btn btn-primary" onClick={() => setAdding(true)}>
@@ -428,7 +487,7 @@ export function AgentMemoryPanel({
       <div className="memory-empty">
         <EmptyState
           title="Nothing remembered yet"
-          hint={`The agent saves what it learns when it finishes a task, and keeps a summary when a chat is reset.${canAdd ? " You can also give it facts to remember now." : ""}`}
+          hint={emptyMemoryHint(canAdd)}
         />
         {addButton}
       </div>
@@ -437,13 +496,21 @@ export function AgentMemoryPanel({
     body = (
       <>
         <MemorySummary entries={entries} capped={more} />
+        <MemoryTidyUp
+          agentId={agentId}
+          token={authedToken}
+          supported={list.data?.compaction_supported === true}
+          memoryCount={entries.length}
+          onApplied={(summary) => {
+            setNote(summary);
+            list.refresh();
+          }}
+        />
         <MemoryToolbar
           query={query}
           onQuery={setQuery}
           source={source}
           onSource={setSource}
-          status={status}
-          onStatus={setStatus}
           counts={counts}
           onRefresh={() => list.refresh()}
           addButton={addButton}
@@ -454,7 +521,10 @@ export function AgentMemoryPanel({
           onClear={() => {
             setQuery("");
             setSource("all");
-            setStatus("all");
+          }}
+          onDelete={(entry) => {
+            setNote("");
+            setDeleting(entry);
           }}
         />
         {more ? (
@@ -481,6 +551,17 @@ export function AgentMemoryPanel({
         </output>
       ) : null}
       {body}
+      <DeleteMemoryDialog
+        agentId={agentId}
+        token={authedToken}
+        entry={deleting}
+        onClose={() => setDeleting(null)}
+        onDeleted={() => {
+          setDeleting(null);
+          setNote("Memory deleted. The agent no longer remembers it.");
+          list.refresh();
+        }}
+      />
       {adding ? (
         <ImportDialog
           agentId={agentId}

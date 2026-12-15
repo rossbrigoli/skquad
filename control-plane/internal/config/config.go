@@ -172,6 +172,11 @@ type Config struct {
 	ToolEventsEnabled        bool // SKQUAD_TOOL_EVENTS_ENABLED (default true)
 	ToolEventsExecFailClosed bool // SKQUAD_TOOL_EVENTS_EXEC_FAIL_CLOSED (default true)
 
+	// ChatStreaming (ADR-0031, S-477) turns on the chat stream endpoint
+	// (GET /agents/{id}/chat/stream). Off: the endpoint answers 404 and
+	// the web keeps polling. SKQUAD_CHAT_STREAMING (default false).
+	ChatStreaming bool
+
 	// Behaviour
 	DefaultIdleTimeout        time.Duration
 	ReaperInterval            time.Duration // how often the execution reaper runs
@@ -315,6 +320,7 @@ func load(checkAuth bool) (*Config, error) {
 		MemoryEmbeddingModel:      os.Getenv("SKQUAD_MEMORY_EMBEDDING_MODEL"),
 		MemoryEmbedderURL:         os.Getenv("SKQUAD_MEMORY_EMBEDDER_URL"),
 		ToolEventsEnabled:         envBool("SKQUAD_TOOL_EVENTS_ENABLED", true),
+		ChatStreaming:             envBool("SKQUAD_CHAT_STREAMING", false),
 		ToolEventsExecFailClosed:  envBool("SKQUAD_TOOL_EVENTS_EXEC_FAIL_CLOSED", true),
 		DefaultIdleTimeout:        envDuration("SKQUAD_DEFAULT_IDLE_TIMEOUT", 15*time.Minute),
 		ReaperInterval:            envSeconds("SKQUAD_REAPER_INTERVAL_SECONDS", 30),

@@ -79,7 +79,14 @@ func (s *Server) listAgentScheduledJobs(w http.ResponseWriter, r *http.Request) 
 		writeStorageError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
+	// S-460: the Routines tab says so when the platform switch is off
+	// (nothing runs, whatever each routine's own state).
+	on, err := cronSchedulingOn(r.Context(), s.store)
+	if err != nil {
+		writeStorageError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": jobs, "scheduling_enabled": on})
 }
 
 // pauseAgentScheduledJob disables a job without recomputing anything:

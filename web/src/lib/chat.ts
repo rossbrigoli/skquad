@@ -310,21 +310,29 @@ function runEndsDone(later: readonly TaskLifecycle[]): boolean {
 export function taskMarkerViews(sorted: readonly Message[]): Map<string, TaskMarkerView> {
   const views = new Map<string, TaskMarkerView>();
   const openRuns = new Set<string>();
+  // Runs that already drew their row: a re-spawned task sub-agent (a
+  // rework round) posts another "delegated" and must not add a second row.
+  const rowDrawn = new Set<string>();
   sorted.forEach((msg, i) => {
     const kind = chatTaskLifecycle(msg);
     if (!kind) return;
     const taskId = chatTaskId(msg) ?? "";
     const later = laterLifecycle(sorted, i, taskId);
     if (kind === "started") {
-      views.set(msg.id, { divider: true, row: later[0] !== "delegated", done: runEndsDone(later) });
+      const row = later[0] !== "delegated";
+      views.set(msg.id, { divider: true, row, done: runEndsDone(later) });
       openRuns.add(taskId);
+      rowDrawn.delete(taskId);
+      if (row) rowDrawn.add(taskId);
     } else if (kind === "delegated") {
-      views.set(msg.id, { divider: !openRuns.has(taskId), row: true, done: runEndsDone(later) });
+      views.set(msg.id, { divider: !openRuns.has(taskId), row: !rowDrawn.has(taskId), done: runEndsDone(later) });
       openRuns.add(taskId);
+      rowDrawn.add(taskId);
     } else {
       const open = openRuns.has(taskId);
       views.set(msg.id, { divider: !open, row: !open, done: true });
       openRuns.delete(taskId);
+      rowDrawn.delete(taskId);
     }
   });
   return views;
@@ -410,4 +418,15 @@ export function subagentTimeline(thread: readonly SubagentThreadEntry[]): Timeli
     }
   }
   return items;
+}
+
+// S-474: the runtime asks an agent to end a task reply with a status line
+// ("skquad_status: done" or "skquad_status: blocked"), which it reads to
+// settle the task. People do not need to see it: drop such lines (with or
+// without backticks) and the blank space they leave at the end.
+const STATUS_MARKER_LINE = /^[ \t>*_-]*`?skquad_status:\s*(?:done|blocked)\b[^\n]*$/gim;
+
+export function stripStatusMarker(text: string): string {
+  if (!/skquad_status/i.test(text)) return text;
+  return text.replace(STATUS_MARKER_LINE, "").replace(/\n{3,}/g, "\n\n").trimEnd();
 }

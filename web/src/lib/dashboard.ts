@@ -2,7 +2,7 @@
 // The page renders GET /api/v1/dashboard; every derived value lives here so
 // it can be unit-tested without React.
 
-import type { AgentTaskBrief, MeteringSummary } from "./api";
+import type { AgentRuntime, AgentTaskBrief, MeteringSummary } from "./api";
 import { TEST_REASON_LABELS } from "./providerTest";
 import { agentStatus } from "./status";
 
@@ -18,6 +18,8 @@ export type DashboardAgent = {
   model?: string;
   current_task?: AgentTaskBrief | null;
   last_task?: AgentTaskBrief | null;
+  // S-473: whether the agent's pod is up; absent means show nothing.
+  runtime?: AgentRuntime | null;
 };
 
 export type DashboardSquad = {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Message } from "./api";
 import {
   agentTurnPending,
+  stripStatusMarker,
   subagentTask,
   subagentTimeline,
   taskMarkerLabel,
@@ -523,6 +524,21 @@ describe("S-416 task runs in the chat", () => {
     expect(views.get("3")).toEqual({ divider: true, row: true, done: false });
   });
 
+  it("a re-spawned task sub-agent (rework round) adds no second row", () => {
+    const views = taskMarkerViews([
+      marker("1", "t", "started"),
+      marker("2", "t", "delegated"),
+      marker("3", "t", "delegated"),
+      marker("4", "t", "done"),
+      marker("5", "t", "started"),
+      marker("6", "t", "delegated"),
+    ]);
+    expect(views.get("2")).toEqual({ divider: false, row: true, done: true });
+    expect(views.get("3")).toEqual({ divider: false, row: false, done: true });
+    // The next run draws its own row again.
+    expect(views.get("6")).toEqual({ divider: false, row: true, done: false });
+  });
+
   it("a lone done or delegation draws both divider and row", () => {
     expect(taskMarkerViews([marker("1", "t", "done")]).get("1")).toEqual({ divider: true, row: true, done: true });
     expect(taskMarkerViews([marker("1", "t", "delegated")]).get("1")).toEqual({ divider: true, row: true, done: false });
@@ -563,5 +579,24 @@ describe("S-416 subagentTimeline", () => {
     // A result with no open call becomes its own step.
     expect(items[2]).toMatchObject({ kind: "step", text: "", tools: [{ name: "exec", ok: true }] });
     expect(subagentTask([{ role: "user", content: "the brief" }])).toBe("the brief");
+  });
+});
+
+describe("stripStatusMarker (S-474)", () => {
+  it("leaves text without a marker untouched", () => {
+    const text = "Done.\n\nskquad is great";
+    expect(stripStatusMarker(text)).toBe(text);
+  });
+
+  it("drops the marker line in its plain, quoted, bold and code forms", () => {
+    expect(stripStatusMarker("All set.\n\nskquad_status: done")).toBe("All set.");
+    expect(stripStatusMarker("All set.\n\n`skquad_status: done`")).toBe("All set.");
+    expect(stripStatusMarker("All set.\n> **skquad_status: blocked** waiting on keys")).toBe("All set.");
+    expect(stripStatusMarker("Line one\n\nSKQUAD_STATUS: Done\n\n\n\nLine two")).toBe("Line one\n\nLine two");
+  });
+
+  it("keeps a sentence that only mentions the marker", () => {
+    const text = "I will end with skquad_status: done when finished.";
+    expect(stripStatusMarker(text)).toBe(text);
   });
 });

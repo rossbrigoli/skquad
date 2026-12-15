@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { apiPost, type Agent, type Squad } from "../lib/api";
-import { readAgentDraft, writeAgentDraft, type AgentDraft } from "../lib/agentDraft";
+import { agentDraftKey, readAgentDraft, writeAgentDraft, type AgentDraft } from "../lib/agentDraft";
 import { parseAgentFlavors, type AgentFlavorsPayload } from "../lib/agentFlavors";
 import { isPlatformAdmin } from "../lib/aimodels";
 import { useAuth } from "../lib/auth";
@@ -37,7 +37,7 @@ export function SquadAgentCreation(props: CreationProps) {
       <EmptyState title="No agents yet" hint="The squad owner can add the first agent." />
     ) : <AgentHeading standalone={props.standalone} />;
   }
-  const draftKey = `skquad:agent-draft:${user.id}:${squad.id}`;
+  const draftKey = agentDraftKey(user.id, squad.id);
   return <OwnerActions key={draftKey} {...props} squadName={squad.name} draftKey={draftKey} />;
 }
 

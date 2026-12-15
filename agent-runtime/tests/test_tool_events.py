@@ -47,7 +47,7 @@ CP_PROCESS_ACTIONS = {"list", "poll", "log", "write", "kill", "clear"}
 CP_BROWSER_ACTIONS = {"open", "snapshot", "screenshot", "click", "type", "close"}
 CP_START_FIELDS = {"exec": {"argv0", "background", "cmd_bytes"}, "process": {"action", "data_bytes"}}
 CP_CALL_FIELDS = {
-    "exec": {"argv0", "background", "cmd_bytes", "exit_code", "timed_out", "denied"},
+    "exec": {"argv0", "background", "cmd_bytes", "exit_code", "timed_out", "denied", "tier", "approval"},
     "process": {"action", "data_bytes"},
     "read": {"path", "bytes"},
     "write": {"path", "bytes"},
@@ -147,6 +147,8 @@ def _field_value_problems(fields: dict) -> list[str]:
         "background": lambda v: isinstance(v, bool),
         "timed_out": lambda v: isinstance(v, bool),
         "denied": lambda v: isinstance(v, bool),
+        "tier": lambda v: v in {"low", "medium", "high", "?"},
+        "approval": lambda v: v in {"auto", "once", "standing", "denied", "timeout", "error", "?"},
         "normalised": lambda v: v is True,
         "cmd_bytes": lambda v: _is_int(v) and v >= 0,
         "data_bytes": lambda v: _is_int(v) and v >= 0,
@@ -1264,6 +1266,14 @@ class FieldsTest(unittest.TestCase):
             fields,
             {"argv0": "sleep", "background": True, "cmd_bytes": 9, "exit_code": -9, "timed_out": False, "denied": False},
         )
+        tiered = te.fields_for("call", "exec", {"command": "go"}, ToolResult(content="", details={"audit": {"tier": "medium", "denied": True}}))
+        self.assertEqual((tiered["tier"], tiered["denied"]), ("medium", True))
+        unknown = te.fields_for("call", "exec", {"command": "go"}, ToolResult(content="", details={"audit": {"tier": "unknown"}}))
+        self.assertEqual(unknown["tier"], "?")
+        approved = te.fields_for("call", "exec", {"command": "go"}, ToolResult(content="", details={"audit": {"tier": "high", "approval": "once"}}))
+        self.assertEqual(approved["approval"], "once")
+        odd = te.fields_for("call", "exec", {"command": "go"}, ToolResult(content="", details={"audit": {"approval": "mine"}}))
+        self.assertEqual(odd["approval"], "?")
         clamped = te.fields_for("call", "exec", {"command": "x"}, ToolResult(content="", details={"audit": {"exit_code": 1000}}))
         self.assertEqual(clamped["exit_code"], 255)
 

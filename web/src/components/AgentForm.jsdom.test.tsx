@@ -157,6 +157,17 @@ describe("AgentFormModal create mode", () => {
       />,
     );
     expect(screen.getByText(/no granted AI models/)).toBeInTheDocument();
+    expect(screen.getByText(/You can create this agent now/)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("S-476: the template picker sits on the prompt's label row", () => {
+    renderCreate();
+    const prompt = screen.getByLabelText(/Instructions/);
+    expect(prompt.tagName).toBe("TEXTAREA");
+    const row = document.querySelector(".field-label-row");
+    expect(row).toHaveTextContent("Instructions");
+    expect(row?.querySelector("[data-testid=template-picker]")).not.toBeNull();
   });
 
   it("shapes the submit payload: idle blank → 0, storage off → empty size", async () => {
@@ -182,7 +193,8 @@ describe("AgentFormModal create mode", () => {
 
   it("strips non-digits from the idle timeout input", async () => {
     renderCreate();
-    const idle = screen.getByPlaceholderText("Platform default (15 min)");
+    await userEvent.click(screen.getByText("Advanced settings"));
+    const idle = screen.getByPlaceholderText("Platform default");
     await userEvent.type(idle, "12ab34");
     expect(idle).toHaveValue("1234");
   });
@@ -194,8 +206,11 @@ describe("AgentFormModal storage", () => {
     await userEvent.type(screen.getByPlaceholderText("e.g. coder-1"), "a1");
     await chooseOption(screen.getByLabelText(/Primary model/), "m1");
     await userEvent.click(screen.getByText("Advanced settings"));
-    const checkbox = screen.getByRole("checkbox");
-    await userEvent.click(checkbox);
+    // S-476: durable storage is a switch, labelled by its row title.
+    const toggle = screen.getByRole("switch", { name: "Durable workspace storage" });
+    expect(screen.queryByLabelText("Storage size")).not.toBeInTheDocument();
+    await userEvent.click(toggle);
+    expect(toggle).toBeChecked();
     const size = screen.getByLabelText("Storage size");
     // Default size is valid; type garbage → submit disabled + hint.
     await userEvent.clear(size);
@@ -205,6 +220,7 @@ describe("AgentFormModal storage", () => {
     // Preset fixes it.
     await userEvent.click(screen.getByRole("button", { name: "2Gi" }));
     expect(size).toHaveValue("2Gi");
+    expect(screen.getByRole("button", { name: "2Gi" })).toHaveAttribute("aria-pressed", "true");
     await userEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() =>
       expect(onSubmit).toHaveBeenCalledWith(
@@ -245,7 +261,7 @@ describe("AgentFormModal edit mode", () => {
     );
     const name = screen.getByDisplayValue("old-agent");
     expect(name).toHaveAttribute("readonly");
-    expect(screen.getByText(/cannot be renamed after creation/)).toBeInTheDocument();
+    expect(screen.getByText(/name cannot change after it is created/)).toBeInTheDocument();
     expect(screen.queryByLabelText(/Primary model/)).not.toBeInTheDocument();
     expect(screen.queryByTestId("template-picker")).not.toBeInTheDocument();
   });

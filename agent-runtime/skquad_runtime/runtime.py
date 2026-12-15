@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic, sleep as default_sleep
-from typing import Any, Callable, Mapping, NamedTuple, Protocol, cast
+from typing import Any, Callable, Mapping, NamedTuple, Protocol, Sequence, cast
 from urllib import error, request
 
 # S-164: correlation of the inbox message an agent turn is currently
@@ -969,11 +969,27 @@ class RuntimeMemory:
 
 
 @dataclass(frozen=True)
+class RuntimeMemoryCompaction:
+    """S-461: the task context's ``memory_compaction`` block.
+
+    Present only on the task the control plane opened for a memory
+    tidy-up plan that is still being planned; the runtime offers the
+    ``memory_plan`` tool for that task and no other.
+    """
+
+    plan_id: str
+    batch_size: int
+    max_ops: int
+    max_merge_sources: int
+
+
+@dataclass(frozen=True)
 class RuntimeTaskContext:
     task: RuntimeTask
     resources: list[RuntimeResource]
     memory: list[RuntimeMemory]
     limits: Mapping[str, object]
+    memory_compaction: RuntimeMemoryCompaction | None = None
 
 
 @dataclass(frozen=True)
@@ -1611,6 +1627,12 @@ class ControlPlaneClient:
         """ADR-0024: one tool-events batch (``path`` from tool_events)."""
         return self._raw("POST", path, body, timeout)
 
+    def memory_plan_request(
+        self, method: str, path: str, body: bytes | None, timeout: float
+    ) -> tuple[int, Mapping[str, str], bytes]:
+        """S-461: one memory tidy-up protocol call (see memory_plan.py)."""
+        return self._raw(method, path, body, timeout)
+
     def _raw(
         self, method: str, path: str, body: bytes | None, timeout: float
     ) -> tuple[int, Mapping[str, str], bytes]:
@@ -1828,6 +1850,23 @@ def runtime_task_context(payload: Mapping[str, object]) -> RuntimeTaskContext:
         resources=[runtime_resource(item) for item in resources if isinstance(item, Mapping)],
         memory=[runtime_memory(item) for item in memory if isinstance(item, Mapping)],
         limits=limits,
+        memory_compaction=runtime_memory_compaction(payload.get("memory_compaction")),
+    )
+
+
+def runtime_memory_compaction(payload: object) -> RuntimeMemoryCompaction | None:
+    """S-461: parse ``memory_compaction``; anything malformed is None, so
+    the ``memory_plan`` tool stays off (fail closed)."""
+    if not isinstance(payload, Mapping):
+        return None
+    plan_id = str(payload.get("plan_id", "") or "").strip()
+    if not plan_id:
+        return None
+    return RuntimeMemoryCompaction(
+        plan_id=plan_id,
+        batch_size=int_value(payload.get("batch_size")),
+        max_ops=int_value(payload.get("max_ops")),
+        max_merge_sources=int_value(payload.get("max_merge_sources")),
     )
 
 
@@ -3234,13 +3273,17 @@ class LiteLLMTaskHandler:
         events = tool_events.scope_for(task.execution_id)
         virtual_key, model = self._task_prerequisites(config)
 
-        resources, memories = self._task_resources_and_memories(task, config)
+        resources, memories, compaction = self._task_context_parts(task, config)
         plugins = self.available_plugins(resources)
         # TG-4d (S-264): synthetic gateway-backed tools (rest_call) join
         # the resource-derived plugin list before builtin composition.
         from .synthetic_tools import build_synthetic_tools
 
         plugins = plugins + build_synthetic_tools(resources, config)
+        # S-461: memory_plan exists only on a memory tidy-up task.
+        from .memory_plan import build_memory_plan_tools
+
+        plugins = plugins + build_memory_plan_tools(compaction)
         # BT-RUNTIME: platform builtins are prepended AFTER the per-agent
         # resource-grant filtering, so resource grants can never strip an
         # enabled builtin. BuiltinToolsFetchError propagates out of the
@@ -3291,7 +3334,11 @@ class LiteLLMTaskHandler:
         # runs exactly as before.
         from .task_subagent import task_subagent_enabled
 
-        if task_subagent_enabled():
+        # S-461: a memory tidy-up runs in the direct loop. Its outcome is
+        # the plan it submits, not a code change for a parent to review, and
+        # the sub-agent's result-block contract and rework rounds only
+        # repeated the read (T-59, 2026-12-15).
+        if task_subagent_enabled() and compaction is None:
             return self._handle_task_via_subagent(
                 task=task,
                 config=config,
@@ -3315,6 +3362,7 @@ class LiteLLMTaskHandler:
             virtual_key=virtual_key,
             task=task,
             events=events,
+            min_steps=MEMORY_PLAN_MIN_STEPS if compaction is not None else 0,
         )
 
     def _task_loop(
@@ -3329,15 +3377,20 @@ class LiteLLMTaskHandler:
         virtual_key: str,
         task: RuntimeTask,
         events: ToolEventScope | None = None,
+        min_steps: int = 0,
     ) -> TaskResult:
         last_content = ""
         last_model_used = model
+        # S-461: reminders sent for unfinished tool work (see
+        # pending_tool_reminder), capped so a model that will not act
+        # still ends.
+        reminders = 0
         # S-263: consecutive all-failed tool rounds (reset by any
         # successful tool call). See the cap check after the round.
         consecutive_error_rounds = 0
         max_error_rounds = max(1, config.max_consecutive_tool_errors)
 
-        max_steps = max(1, self.max_steps or config.max_llm_steps)
+        max_steps = max(1, self.max_steps or config.max_llm_steps, min_steps)
         # S-161: tiered context compaction before each LLM call.
         # S-208: the window comes from the bound model's registered
         # context_window; unknown falls back to the env limit.
@@ -3370,7 +3423,15 @@ class LiteLLMTaskHandler:
             tool_calls = parse_tool_calls(message)
             messages.append(assistant_message(content, tool_calls))
             if not tool_calls:
-                return self._task_final_result(content, last_content, last_model_used, config)
+                reminder = next_tool_reminder(plugins, reminders)
+                if not reminder:
+                    return self._task_final_result(content, last_content, last_model_used, config)
+                # S-461: the model described work it has not done (T-59:
+                # "Now submitting the plan..." with no call). Say so once
+                # or twice instead of ending the task on the description.
+                reminders += 1
+                messages.append({"role": "user", "content": reminder})
+                continue
             round_outcome = self._task_tool_round(content, tool_calls, config, plugins, messages, events)
             # S-263: a failed tool call no longer aborts the run — the
             # error is fed back to the model (see _run_tool_calls) and the
@@ -3380,7 +3441,7 @@ class LiteLLMTaskHandler:
             # which EVERY tool call failed, stop with "blocked" and the
             # collected errors as evidence. Any successful tool call in
             # any round resets the counter (progress was made).
-            consecutive_error_rounds = consecutive_error_rounds + 1 if round_outcome.all_failed else 0
+            consecutive_error_rounds = error_streak(consecutive_error_rounds, round_outcome.all_failed)
             if consecutive_error_rounds >= max_error_rounds:
                 return self._tool_round_blocked_result(
                     round_outcome, consecutive_error_rounds, last_model_used, config
@@ -3400,15 +3461,16 @@ class LiteLLMTaskHandler:
             model_used=last_model_used,
         )
 
-    def _task_resources_and_memories(
+    def _task_context_parts(
         self, task: RuntimeTask, config: BootstrapConfig
-    ) -> tuple[list[RuntimeResource], list[RuntimeMemory]]:
-        """Task-context resources/memories, falling back to the agent's
-        full grant list when no composed task context exists."""
+    ) -> tuple[list[RuntimeResource], list[RuntimeMemory], RuntimeMemoryCompaction | None]:
+        """Task-context resources, memories and memory tidy-up block,
+        falling back to the agent's full grant list when no composed task
+        context exists."""
         context = self.available_task_context(task, config)
-        resources = context.resources if context is not None else self.available_resources(config)
-        memories = context.memory if context is not None else []
-        return resources, memories
+        if context is None:
+            return self.available_resources(config), [], None
+        return context.resources, context.memory, context.memory_compaction
 
     def _llm_failure_task_result(
         self, exc: BaseException, last_model_used: str, config: BootstrapConfig
@@ -4097,6 +4159,39 @@ def served_model(response: object, requested: str) -> str:
     if isinstance(model, str) and model.strip():
         return model.strip()
     return requested
+
+
+# S-461: a tool can hold the task open until its work is sent (see
+# MemoryPlanTool.pending_reminder). At most this many reminders per task.
+MAX_TOOL_REMINDERS = 2
+# A tidy-up reads up to 5 pages and sends up to 5 batches, plus reminders.
+MEMORY_PLAN_MIN_STEPS = 16
+
+
+def pending_tool_reminder(plugins: Sequence[object]) -> str:
+    """The first reminder a plugin has for work the model has not done
+    yet, or "" when every tool is content to let the task end."""
+    for plugin in plugins:
+        remind = getattr(plugin, "pending_reminder", None)
+        if callable(remind):
+            text = remind()
+            if isinstance(text, str) and text.strip():
+                return text
+    return ""
+
+
+def next_tool_reminder(plugins: Sequence[object], reminders_sent: int) -> str:
+    """S-461: the reminder to send next, or "" once MAX_TOOL_REMINDERS
+    have been sent or when no tool is waiting on unfinished work."""
+    if reminders_sent >= MAX_TOOL_REMINDERS:
+        return ""
+    return pending_tool_reminder(plugins)
+
+
+def error_streak(streak: int, all_failed: bool) -> int:
+    """S-263: the count of consecutive tool rounds in which every call
+    failed; a round with any successful call resets it to 0."""
+    return streak + 1 if all_failed else 0
 
 
 def int_value(value: object) -> int:

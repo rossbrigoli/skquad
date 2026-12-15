@@ -83,8 +83,9 @@ describe("list states", () => {
     );
     expect(screen.getByText("Reviewer")).toBeInTheDocument();
     expect(screen.getByText("Squads + Agents")).toBeInTheDocument();
-    // Blank description falls back to the em-dash placeholder.
-    expect(screen.getByText("—")).toBeInTheDocument();
+    // S-475: a blank description leaves no placeholder line; applies-to is a tag.
+    expect(screen.queryByText("—")).not.toBeInTheDocument();
+    expect(screen.getByText("Squads + Agents")).toHaveClass("tag");
     expect(screen.getByText("Squad kickoff")).toBeInTheDocument();
   });
 });
@@ -94,8 +95,7 @@ describe("selection + bulk delete", () => {
 
   it("select-all checks every row and enables the bulk delete", async () => {
     render(<PromptTemplatesPanel templates={templates} onChanged={onChanged} />);
-    const bulkBtn = screen.getByRole("button", { name: "Delete 0 selected templates" });
-    expect(bulkBtn).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /selected templates/ })).not.toBeInTheDocument();
     await userEvent.click(screen.getByLabelText("Select all templates"));
     expect(screen.getByRole("checkbox", { name: "Select template One" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Select template Three" })).toBeChecked();
@@ -122,7 +122,8 @@ describe("selection + bulk delete", () => {
     await userEvent.click(header);
     await userEvent.click(header);
     expect(screen.getByRole("checkbox", { name: "Select template One" })).not.toBeChecked();
-    expect(screen.getByRole("button", { name: "Delete 0 selected templates" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /selected templates/ })).not.toBeInTheDocument();
+    expect(screen.getByText("Select all")).toBeInTheDocument();
   });
 
   it("bulk delete confirms, sends the selected ids and fires onChanged", async () => {
@@ -137,7 +138,7 @@ describe("selection + bulk delete", () => {
     expect(screen.getByText("Deleted 2 templates.")).toBeInTheDocument();
     expect(onChanged).toHaveBeenCalledTimes(1);
     // Selection is cleared after the delete.
-    expect(screen.getByRole("button", { name: "Delete 0 selected templates" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /selected templates/ })).not.toBeInTheDocument();
   });
 
   it("bulk delete singular wording for one template", async () => {

@@ -13,6 +13,8 @@ import { PromptRevisionsPanel } from "../../../../../components/PromptRevisionsP
 import { PromptTierEditor } from "../../../../../components/PromptTierEditor";
 import { Modal, ModalForm } from "../../../../../components/Modal";
 import { StatusChip } from "../../../../../components/StatusChip";
+import { RuntimePresence } from "../../../../../components/RuntimePresence";
+import { activityRows, parseAuditPage } from "../../../../../lib/auditView";
 import {
   DEFAULT_AGENT_STORAGE_SIZE,
   isValidStorageSize,
@@ -61,6 +63,7 @@ import {
   isTurnErrorMessage,
   prettyToolArgs,
   sortChatMessages,
+  stripStatusMarker,
   subagentSummary,
   summarizeToolArgs,
   truncateText,
@@ -120,6 +123,8 @@ import { GitAgentCredential } from "../../../../../components/GitAgentCredential
 import { SshAgentCredential } from "../../../../../components/SshAgentCredential";
 import { AgentToolsSection } from "../../../../../components/AgentToolsSection";
 import { BuiltinGrantsSection } from "../../../../../components/BuiltinGrantsSection";
+import { CommandAccessDisclosure } from "../../../../../components/ExecSettingsSection";
+import { useExecSettings } from "../../../../../lib/useExecSettings";
 import { useBuiltinGrants } from "../../../../../lib/useBuiltinGrants";
 import { grantableBuiltinNames, type BuiltinGrantsView, type BuiltinGrantTool } from "../../../../../lib/builtinGrants";
 import { browserChip } from "../../../../../lib/browserState";
@@ -639,6 +644,7 @@ function AgentHeader({
         <div className="agent-header-title">
           <h1>{agent?.name ?? "Agent"}</h1>
           {agent ? <StatusChip status={agentStatus(agent)} /> : null}
+          <RuntimePresence agent={agent} />
         </div>
         <div className="agent-header-sub">
           {agent?.role ? agent.role : "No role set"}
@@ -929,7 +935,11 @@ export default function AgentProfilePage() {
   const squads = useApi<Squad[]>(user?.role === "platform_admin" ? "/squads?all=true" : "/squads", 60000);
   const board = useApi<BoardPayload>(`/squads/${squadId}/board`, 15000);
   const perms = useApi<AgentPermission[]>(`/agents/${agentId}/permissions`, 60000);
-  const audit = useApi<AuditEntry[]>(`/squads/${squadId}/audit?limit=50`, 30000);
+  // S-474: this agent's activity, named and without bookkeeping rows.
+  const audit = useApi<unknown>(
+    `/squads/${squadId}/audit?paged=1&quiet=1&agent_id=${encodeURIComponent(agentId)}&limit=30`,
+    30000,
+  );
   const chat = useApi<Message[]>(`/agents/${agentId}/chat`, 10000);
   const loadingChat = chat.loading && !chat.data;
   // S-301: the task whose subagent thread is open in the chat's side
@@ -978,7 +988,7 @@ export default function AgentProfilePage() {
   const tasks = (board.data?.tasks || []).filter((t) => t.assignee_agent_id === agentId);
   const live = tasks.filter((t) => leaseState(t) === "running");
   const stalled = tasks.filter((t) => leaseState(t) === "stalled");
-  const agentActivity = (audit.data || []).filter((e) => e.resource_id === agentId);
+  const agentActivity = activityRows(parseAuditPage(audit.data).entries, 20);
   // S-301 follow-up: id → task lookup so the chat's task-group markers
   // can show the human ref (T-xxx) and title. Board tasks include done
   // ones, so markers for finished runs resolve too.
@@ -1339,8 +1349,7 @@ function QueueSummary({ agentId }: { readonly agentId: string }) {
   const data = snapshot.data;
   if (snapshot.loading && !data) return <Loading compact label="Loading message queue…" />;
   if (!data) return null;
-  const parts = [`${data.pending_count} waiting`];
-  if (data.retrying_count > 0) parts.push(`${data.retrying_count} retrying`);
+  const parts = [`${data.pending_count + data.retrying_count} queued`];
   parts.push(`${data.dead_count} dead ${data.dead_count === 1 ? "letter" : "letters"}`);
   return <>{parts.join(" · ")}</>;
 }
@@ -1628,6 +1637,8 @@ function AgentConfigPane({
   const resourceGrantsKey = grants.map((g) => `${g.resource_type}:${g.resource_id}`).join(",");
   const builtinGrants = useBuiltinGrants(agent.id, token, resourceGrantsKey, onGrantsChanged);
   const builtinView = builtinGrants.view;
+  // ADR-0028: the exec tool's tier and allowed commands.
+  const execSettings = useExecSettings(agent.id, token);
   // The control plane has built-in grants (an older one answers 404):
   // only then does system-web follow web_fetch (ADR-0023 D6).
   const builtinGrantsSupported = builtinView !== null;
@@ -1800,6 +1811,12 @@ function AgentConfigPane({
               <SettingsDisclosure id="agent-builtin-tools" title="Built-in tools" summary={builtinSummary(builtinView, builtinGrants.error)}>
                 <BuiltinGrantsSection grants={builtinGrants} blocked={resourceWriteBusy} />
               </SettingsDisclosure>
+              <CommandAccessDisclosure
+                agentId={agent.id}
+                token={token}
+                settings={execSettings}
+                execGranted={builtinView?.granted.includes("exec")}
+              />
               <SettingsDisclosure id="agent-resources" title="Resources" summary={resourcesSummary(grants, registry.names)}>
                 <GrantedResourcesSection
                   grants={grants}
@@ -1974,8 +1991,10 @@ function ChatMessageRow({
   const showHead = !fromUser || !isMe || cancelled;
   const agentStatusText = fromUser ? "" : replyStatusText(msg.status);
   const renderChatBody = () => {
-    if (msg.payload?.message) {
-      return <MarkdownMessage text={msg.payload.message} />;
+    // S-474: an agent's status marker line is for the runtime, not people.
+    const text = fromUser ? msg.payload?.message : stripStatusMarker(msg.payload?.message ?? "");
+    if (text) {
+      return <MarkdownMessage text={text} />;
     }
     if (attachments.length > 0) {
       return null;
@@ -2821,15 +2840,12 @@ function McpGrantNotice({ resource }: { readonly resource: RegistryResource }) {
   }
   let approvedText = "An allowlist is set on this MCP server, but its tools have not been enumerated.";
   if (approved !== null) approvedText = `${approved} tool${approved === 1 ? "" : "s"} approved on this MCP server.`;
-  // Known gap: the runtime's mcp_list shows only the grant's own
-  // constraints.tools_allow (synthetic_tools.py), while the gateway
-  // falls back to the ceiling's. This dialog sends no constraints.
+  // S-387: the runtime lists the tools the control plane publishes for the
+  // grant (mcp_tools), so the agent sees the approved tools in mcp_list.
   return (
-    <div className="notice warn">
+    <div className="notice">
       {approvedText}
-      {pendingText} Known limitation: this grant carries no tool list of its own, so the agent&apos;s mcp_list
-      shows no tools for this server. The gateway still allows the approved tools, but the agent can only call
-      one it is told the name of.
+      {pendingText} The agent sees the tools it can call in mcp_list.
     </div>
   );
 }

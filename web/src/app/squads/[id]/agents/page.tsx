@@ -7,6 +7,7 @@ import styles from "../../../../components/AgentTiles.module.css";
 import { EntityRow } from "../../../../components/EntityRow";
 import { Loading } from "../../../../components/Loading";
 import { StatusChip } from "../../../../components/StatusChip";
+import { RuntimePresence } from "../../../../components/RuntimePresence";
 import { BrowserStateChip } from "../../../../components/BrowserStateChip";
 import { useApi } from "../../../../lib/useApi";
 import { agentStatus } from "../../../../lib/status";
@@ -47,7 +48,10 @@ export default function SquadAgentsPage() {
               meta={agentMeta(agent, myModels.data)}
               side={
                 <>
-                  <StatusChip status={agentStatus(agent)} />
+                  <span className="agent-row-status">
+                    <RuntimePresence agent={agent} />
+                    <StatusChip status={agentStatus(agent)} />
+                  </span>
                   {agentNeedsSetup(agent) && <AgentSetupChip />}
                 </>
               }

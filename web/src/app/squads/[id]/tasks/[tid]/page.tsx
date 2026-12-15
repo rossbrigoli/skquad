@@ -1,5 +1,6 @@
 "use client";
 
+import { stripStatusMarker } from "../../../../../lib/chat";
 import Link from "next/link";
 import { useRef, useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
@@ -464,7 +465,7 @@ function TaskMessageRow({ message }: { readonly message: Message }) {  const sta
   return (
     <div className="entity-row">
       <div className="entity-main">
-        <span className="entity-title">{messageText(message)}</span>
+        <span className="entity-title">{stripStatusMarker(messageText(message))}</span>
         <span className="entity-meta">
           {threadActorLabel(message)} ·{" "}
           {formatRelativeTime(message.created_at)}

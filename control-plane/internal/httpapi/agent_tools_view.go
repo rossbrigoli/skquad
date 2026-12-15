@@ -49,7 +49,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strings"
 
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
 	"github.com/rossbrigoli/skquad/control-plane/internal/egresspolicy"
@@ -102,12 +101,10 @@ const (
 	toolNoteAssignOthersNeedsLeader = "assigning to others requires the can_assign_others leader capability"
 	toolNoteTodoNeedsPrioritize     = "creating straight into TO DO requires the can_prioritize leader capability"
 	toolNoteEmbeddingsDisabled      = "semantic recall is off on this platform (embeddings disabled)"
-	// Known gap: the runtime's mcp_list renders only the grant's own
-	// constraints.tools_allow (synthetic_tools.py
-	// _mcp_allowed_tool_names); the wake surface does not fold in the
-	// ceiling (agentRuntimeResource), while the gateway does
-	// (tool-gateway drivers/mcp EffectivePolicy).
-	toolNoteMcpGrantWithoutToolsAllow = "a granted MCP server's grant has no tools_allow, so mcp_list shows no tools for it; the gateway still allows the server's approved tools"
+	// S-387: the runtime's mcp_list shows the grant's published mcp_tools
+	// (the names mcp_call can reach, computed like the gateway does). An
+	// empty list means nothing on that server is callable without asking.
+	toolNoteMcpNothingListed = "a granted MCP server lists no callable tools for this agent: none are approved, or every approved one needs owner confirmation"
 )
 
 type agentBuiltinToolView struct {
@@ -151,8 +148,8 @@ type agentGrantFacts struct {
 	browser bool // mcp grant on an active driver=browser resource
 	web     bool // active web grant
 	mcp     bool // active mcp grant that is not a browser (S-387)
-	// mcpUnlisted: an active non-browser mcp grant whose own constraints
-	// carry no tools_allow entries; mcp_list shows nothing for it.
+	// mcpUnlisted: an active non-browser mcp grant whose published
+	// mcp_tools is empty; mcp_list shows nothing for it.
 	mcpUnlisted bool
 	restCall    bool // active rest grant that publishes the rest_call schema
 	sshExec     bool // active ssh grant that publishes ssh_exec
@@ -333,7 +330,7 @@ func grantToolsFor(facts agentGrantFacts, gateway bool) []agentGrantToolView {
 		if facts.mcpUnlisted {
 			for i := range out {
 				if out[i].Name == "mcp_list" || out[i].Name == "mcp_call" {
-					out[i].Note = toolNoteMcpGrantWithoutToolsAllow
+					out[i].Note = toolNoteMcpNothingListed
 				}
 			}
 		}
@@ -391,7 +388,7 @@ func (f *agentGrantFacts) absorb(rt agentRuntimeResource) {
 			break
 		}
 		f.mcp = true
-		if !grantListsMcpTools(rt.Constraints) {
+		if p := rt.MCPTools; p != nil && len(p.Tools) == 0 && len(p.Patterns) == 0 {
 			f.mcpUnlisted = true
 		}
 	case domain.ResWeb:
@@ -405,27 +402,6 @@ func (f *agentGrantFacts) absorb(rt agentRuntimeResource) {
 			f.sshExec = true
 		}
 	}
-}
-
-// grantListsMcpTools mirrors synthetic_tools.py _mcp_allowed_tool_names:
-// the runtime lists an mcp grant's tools only from a non-empty
-// constraints.tools_allow array on the grant itself.
-func grantListsMcpTools(constraints json.RawMessage) bool {
-	if len(constraints) == 0 {
-		return false
-	}
-	var c struct {
-		ToolsAllow []any `json:"tools_allow"`
-	}
-	if err := json.Unmarshal(constraints, &c); err != nil {
-		return false
-	}
-	for _, v := range c.ToolsAllow {
-		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // publishedToolNames returns the names in a published tools array, or nil

@@ -267,6 +267,16 @@ operator:
         - ALL
     readOnlyRootFilesystem: true
 
+# ADR-0031 (S-477): stream chat replies to the browser as they are written
+# (Server-Sent Events). Off by default. When true the api-server serves
+# GET /api/v1/agents/{id}/chat/stream (SKQUAD_CHAT_STREAMING); off, that
+# endpoint answers 404 and the chat page keeps polling. Must be an
+# unquoted boolean; anything else fails the render. This release carries
+# pings only (the browser path check); agent pods start streaming tokens
+# in a later release, which also adds the agent side of this switch.
+chatStreaming:
+  enabled: false
+
 apiServer:
   imagePullPolicy: IfNotPresent
   # REQUIRED (S-361): how the API authenticates people. No default; the
@@ -988,6 +998,21 @@ browserService:
     terminationGracePeriodSeconds: 40
     nodeSelector: {}
     tolerations: []
+    # S-467 (ADR-0029 D2, D4): caller rules. OFF by default. With it on,
+    # the proxy watches pods (by role label) and Squad resources, and
+    # decides per connection by the caller's pod IP: a browser pod may
+    # reach any public host, an agent pod only its squad's
+    # spec.operatingModel.egress.hosts, anything else is refused (403).
+    # It gives the proxy its own ServiceAccount with read-only access to
+    # pods and squads cluster-wide, and egress to the API server. Needs a
+    # proxy image with caller rules (an older image ignores the setting
+    # and keeps today's behaviour). Agent pods cannot reach the proxy
+    # until a later release admits them (ADR-0029 D2).
+    callerRules:
+      enabled: false
+      # CIDRs of the Kubernetes API server endpoints (the addresses behind
+      # the kubernetes Service, port 6443 or 443). Required when enabled.
+      apiServerCIDRs: []
   # S-375 (docs/browser-per-agent.md): one browser pod per agent that holds
   # a browser grant, created by the operator in browserService.namespace.
   # OFF by default. With it on, the shared Deployment/Service above are not

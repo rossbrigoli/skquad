@@ -66,32 +66,34 @@ export function PromptTemplatesPanel({
   const [bulkBusy, setBulkBusy] = useState(false);
   const headerCheckbox = useRef<HTMLInputElement>(null);
 
+  // S-475: the bulk bar is the list's first row, so its checkbox lines
+  // up with the row checkboxes; Delete shows only once something is
+  // selected.
   function renderToolbar() {
-    if (templates.length === 0) {
-      return null;
-    }
     return (
-      <fieldset className="templates-toolbar" style={{ border: "none", padding: 0, margin: 0, minWidth: 0 }} aria-label="Template bulk actions">
+      <fieldset className="entity-row entity-list-head templates-toolbar" aria-label="Template bulk actions">
         <label className="templates-selectall">
           <input
             ref={headerCheckbox}
             type="checkbox"
+            className="entity-checkbox"
             checked={allSelected}
             onChange={(e) => setSelectedIds(e.target.checked ? allTemplateIds(templates) : emptyTemplateSelection())}
             aria-label="Select all templates"
           />
-          <span>Select all</span>
+          <span>{selectionSize > 0 ? `${selectionSize} selected` : "Select all"}</span>
         </label>
-        {selectionSize > 0 ? <span className="bulk-count">{selectionSize} selected</span> : null}
-        <button
-          type="button"
-          className="btn btn-sm btn-danger"
-          disabled={selectionSize === 0 || bulkBusy}
-          aria-label={`Delete ${selectionSize} selected templates`}
-          onClick={() => setPendingBulk(true)}
-        >
-          Delete selected
-        </button>
+        {selectionSize > 0 ? (
+          <button
+            type="button"
+            className="btn btn-sm btn-danger"
+            disabled={bulkBusy}
+            aria-label={`Delete ${selectionSize} selected templates`}
+            onClick={() => setPendingBulk(true)}
+          >
+            Delete selected
+          </button>
+        ) : null}
       </fieldset>
     );
   }
@@ -116,6 +118,7 @@ export function PromptTemplatesPanel({
     }
     return (
       <div className="entity-list">
+        {renderToolbar()}
         {templates.map((t) => (
           <div key={t.id} className="entity-row">
             <input
@@ -127,10 +130,10 @@ export function PromptTemplatesPanel({
             />
             <div className="entity-main">
               <span className="entity-title">{t.name}</span>
-              <span className="entity-meta">{t.description || "—"}</span>
+              {t.description ? <span className="entity-meta">{t.description}</span> : null}
             </div>
-            <div className="entity-side">
-              <span className="entity-meta">{APPLIES_LABELS[t.applies_to] ?? t.applies_to}</span>
+            <div className="entity-side templates-row-side">
+              <span className="tag">{APPLIES_LABELS[t.applies_to] ?? t.applies_to}</span>
               <button type="button" className="btn btn-sm" onClick={() => setEditing(t)}>
                 Edit
               </button>
@@ -197,14 +200,12 @@ export function PromptTemplatesPanel({
           + New template
         </button>
       </div>
-      <p className="field-hint">
+      <p className="section-intro">
         Reusable starting points for squad and agent prompts. Picking a template copies its content into the
         draft — editing a template later does not change what was already created from it.
       </p>
       {error ? <div className="notice error">{error}</div> : null}
       {notice && !error ? <div className="notice">{notice}</div> : null}
-
-      {renderToolbar()}
 
       {renderTemplateList()}
 
