@@ -1,6 +1,6 @@
 # ADR-0029: One Shared `http-proxy` for Agent and Browser Egress
 
-- **Status:** Proposed (draft for review)
+- **Status:** Accepted (Ross, 2026-12-15)
 - **Date:** 2026-12-15
 - **Deciders:** Ross, the reviewer, Claude Code
 - **Card:** S-467
@@ -71,6 +71,11 @@ and Service, moved from `skquad-browser` to a namespace of its own,
 - Refusal is the default: a caller is served only when the proxy has
   positively identified it as a browser or an agent. There is no "open"
   fallback for an unknown caller.
+- Network policies: the proxy's ingress policy in `skquad-egress`
+  admits browser pods (from squad namespaces and `skquad-browser`) and
+  agent pods from squad namespaces (namespace selector on
+  `skquad.io/squad-id`, pod selector on the role label); its egress stays
+  public 80/443 only.
 - One Deployment, not two (Ross, 2026-12-15). The caller rules, not
   separate processes, keep agents off the browser's "any public host"
   rule, so the rule table is pinned by tests, and the drill checks it from
@@ -114,10 +119,11 @@ mirror and track for security fixes, and a second address guard.
 
 ### D4. Caller identity from the pod, not from a credential
 
-The proxy maps the client IP to a pod with a read-only informer on Pods
-(agent and browser pods, by label) and the pod's namespace to its squad
-with an informer on Squads. Read-only RBAC: `get/list/watch` on pods and
-squads. The pod's role label decides the rule (D2); the operator creates
+The proxy maps the client IP to a pod with read-only informers on Pods,
+each filtered by one role label (`app.kubernetes.io/name=skquad-agent`,
+`app.kubernetes.io/component=browser-service`), so it never lists other
+pods, and the pod's namespace to its squad with an informer on Squads.
+Read-only RBAC: `get/list/watch` on pods and squads. The pod's role label decides the rule (D2); the operator creates
 every pod in a squad namespace and sets these labels, and its tests pin
 them (ADR-0030 D2).
 
@@ -129,10 +135,14 @@ them (ADR-0030 D2).
   messages, and the credential would sit in every child process's
   environment.
 - **Assumption: pods cannot spoof their source IP.** The network plugin
-  must drop packets whose source address is not the sending pod's own
-  (common plugins do: Flannel, Calico, Cilium). The drill (PR 5) sends a
-  spoofed-source connection to the proxy from an agent pod and expects it
-  to fail.
+  must drop packets whose source address is not the sending pod's own.
+  Calico and Cilium do; **Flannel, which the k3s test cluster runs, does
+  not promise it** (a kernel `rp_filter` setting may block spoofing by
+  accident, which is not a guarantee). So the drill decides: it sends a
+  spoofed-source connection to the proxy from a pod, on the actual
+  plugin, and expects it to fail. Agent egress is not switched on for any
+  squad until it passes. If it fails: per-node nftables rules that drop
+  spoofed pod sources, or a network plugin change.
 - An informer, not a call to the control plane's internal API: the
   proxy keeps working while the control plane restarts, and the squad's
   host list already lives on the Squad resource.
@@ -177,7 +187,12 @@ the order respects chart/image skew (the chart syncs from main before the
 image is built, `docs/ci-cd.md`):
 
 1. the build publishes the image under both names for a release;
-2. the chart switches to `http-proxy` and the new namespace;
+2. the chart switches to `http-proxy` and the new namespace, with
+   everything that names the proxy: the operator's `SharedProxyURL`
+   default and chart value (every browser pod's `BROWSER_PROXY`), the
+   chart helper `skquad.browserProxyImage`, the image repository value,
+   the proxy Service DNS name and the `browser-networkpolicy.yaml`
+   selectors;
 3. the old name stops being published.
 
 ## Consequences
@@ -219,6 +234,16 @@ Answers to the open questions: the informer over the control plane API
 
 Ross, 2026-12-15, after the review: one shared proxy instead of two
 Deployments, renamed `http-proxy`; browser pods move into the squad
-namespace (ADR-0030). The reviewer has not yet reviewed these changes.
+namespace (ADR-0030).
+
+## Review (reviewer, 2026-12-15, second pass)
+
+Both ADRs approved with amendments, folded in: the anti-spoofing
+assumption is unproven on Flannel and the drill decides it before agent
+egress is switched on (D4); the pod informers are filtered by role label
+(D4); the rename covers the operator setting, chart helper, values and
+selectors (D7); the proxy's ingress policy admits agent pods (D2). The
+shared HPA capacity between browsers and agents is an accepted residual.
+Ross accepted both ADRs on 2026-12-15.
 
 Still Ross's decision: accepting this ADR before PR 1 starts.

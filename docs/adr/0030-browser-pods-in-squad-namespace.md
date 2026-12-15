@@ -1,6 +1,6 @@
 # ADR-0030: Per-Agent Browser Pods Run in the Squad's Namespace
 
-- **Status:** Proposed (draft for review)
+- **Status:** Accepted (Ross, 2026-12-15)
 - **Date:** 2026-12-15
 - **Deciders:** Ross, the reviewer, Claude Code
 - **Card:** S-468 (board card; the S-468 in #582 is another, untracked use
@@ -68,6 +68,11 @@ Operator tests pin both label sets and assert that no pod template carries
 both roles. A pod with neither label matches no allow rule, so the
 namespace default-deny applies to it.
 
+**Invariant:** the label-based quarantine is safe only while nothing but
+the operator creates pods in squad namespaces. A future feature that
+schedules pods there must set a role label and pass the same pinned
+tests.
+
 ### D3. Squad network policies are scoped by role
 
 Today every squad policy except default-deny selects all pods
@@ -82,6 +87,15 @@ Today every squad policy except default-deny selects all pods
 | `allow-http-proxy-egress` (new) | agent pods of squads with allowed hosts, and browser pods | the shared `http-proxy` Service (ADR-0029) |
 | `allow-browser-ingress` (new) | **browser pods** | from the tool gateway on the browser port only |
 
+Two policies outside the squad namespace change with it, or the design
+fails at the connection:
+
+- the tool gateway's egress (`tool-gateway-networkpolicy.yaml`) reaches
+  browser pods in squad namespaces (namespace selector on
+  `skquad.io/squad-id`, pod selector `component: browser-service`), not
+  only the browser namespace by name;
+- the proxy's ingress admits them (ADR-0029 D2).
+
 So a browser pod can reach DNS and the proxy, and only the tool gateway can
 reach it. It cannot reach the agent pods next to it, the API server, the
 LLM gateway or the tool gateway, and agent pods cannot reach it directly.
@@ -95,8 +109,9 @@ per-squad cap (`maxPerSquad`) and the low PriorityClass stay: a pending
 agent pod can preempt the squad's browser, and a browser never preempts
 anything. The `skquad-browser` namespace quota keeps covering shared mode
 only. The squad quota defaults gain room for the squad's browsers
-(`maxPerSquad` × the browser memory limit), so turning a browser on does
-not starve the squad's own agents.
+(`maxPerSquad` × the browser memory limit, and `maxPerSquad` more pods in
+the pod count, `defaultSquadPodQuota`: a browser is a pod), so turning a
+browser on does not starve the squad's own agents.
 
 ### D5. Pod Security in squad namespaces
 
@@ -145,9 +160,21 @@ never selects a browser pod.
   (PR 4) checks on the k3s test cluster that a browser pod reaches only DNS
   and the proxy, that it cannot reach agent pods or the platform, and that
   agent pods cannot reach it.
-- The gateway's browser driver addresses
-  `browser-<agentId>.<squad namespace>.svc` instead of the browser
-  namespace; the Agent resource already names the squad namespace.
+- The gateway's browser driver resolves the agent's squad namespace per
+  call, since the namespace is no longer one configured value
+  (`SKQUAD_BROWSER_NAMESPACE` stays for shared mode only). The gateway
+  does not read the Kubernetes API, so it gets the namespace from the
+  control plane (its existing client), caches it, fails closed when the
+  mapping is unknown (never falling back to the shared Service), and
+  checks it against the DNS-label pattern before building the
+  trailing-dot host name, so a stale answer cannot send the pod's token to
+  another host. The pod token is an HMAC over the agent id, independent of
+  the namespace, so no key changes.
+- Review (reviewer, 2026-12-15): approved with the invariant (D2), the
+  pod count in the quota (D4), the two outside policies (D3) and the
+  gateway's per-call namespace lookup (above), all folded in. Agent-full
+  and browser pods were checked against Pod Security `restricted`.
+  Ross accepted the ADR on 2026-12-15.
 - Rough split: PR 1 operator role-scoped policies + Pod Security
   audit/warn labels (no pod moves); PR 2 the shared `http-proxy`
   identifying browser callers by namespace and role (ADR-0029); PR 3 the
