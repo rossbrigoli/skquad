@@ -19,6 +19,7 @@ import { apiPost } from "../../../lib/api";
 import { formatCost, formatRelativeTime, leaseState } from "../../../lib/format";
 import { workInFlight } from "../../../lib/squadStats";
 import type { AIModel } from "../../../lib/aimodels";
+import { parseAgentFlavors, type AgentFlavorsPayload } from "../../../lib/agentFlavors";
 import type { Agent, BoardPayload, MeteringSummary, AuditEntry } from "../../../lib/api";
 
 export default function SquadCockpitPage() {
@@ -28,6 +29,9 @@ export default function SquadCockpitPage() {
   // S-211: the new-agent dialog now lives on Overview (the Agents tab is gone).
   const [creating, setCreating] = useState(false);
   const myModels = useApi<AIModel[]>("/models/me", 60000);
+  // S-476: the create dialog offers the deployment's flavors, as the
+  // squad Agents page does (it showed only "Base" here).
+  const flavors = useApi<AgentFlavorsPayload>(creating ? "/agent-flavors" : "");
   const agents = useApi<Agent[]>(`/squads/${squadId}/agents`, 15000);
   const board = useApi<BoardPayload>(`/squads/${squadId}/board`, 15000);
   const metering = useApi<MeteringSummary>(`/squads/${squadId}/metering`, 30000);
@@ -152,6 +156,7 @@ export default function SquadCockpitPage() {
             submitLabel="Create agent"
             models={myModels.data ?? []}
             modelsLoading={myModels.loading}
+            flavors={parseAgentFlavors(flavors.data)}
             onClose={() => setCreating(false)}
             onSubmit={async (values) => {
               await apiPost<Agent>(`/squads/${squadId}/agents`, token, values);

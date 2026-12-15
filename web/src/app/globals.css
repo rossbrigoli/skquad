@@ -6238,6 +6238,12 @@ a.agent-pill:hover {
   color: var(--ink-muted);
 }
 
+/* S-476: the squad section's "+ New agent", at the head's right end. */
+.directory-group-action {
+  margin-left: auto;
+  align-self: center;
+}
+
 .page-count {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
@@ -9238,6 +9244,7 @@ a.agent-pill:hover {
 }
 .ws-loader-hint {
   font-size: var(--text-sm);
+}
 
 /* S-472: the model dialog's thinking-levels editor. A column like any
    .field: one row per level (default radio, label, Remove), then the
@@ -9511,3 +9518,71 @@ fieldset.entity-list-head {
   gap: var(--space-3);
 }
 
+/* --- S-476: New agent dialog --------------------------------------- */
+
+/* A field label with a control at its right end (prompt + template). */
+.field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-1);
+}
+
+.field-label-row > label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+/* An error under a field: readable, and red even as a direct child. */
+.field .field-error {
+  font-size: var(--text-sm);
+  font-weight: 400;
+  color: var(--status-error);
+}
+
+/* Title and hint on the left, the switch on the right. */
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+/* A switch inside a .field keeps its own size, not the text-input look. */
+.field input.switch-input {
+  width: 32px;
+  height: 18px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: var(--line-strong);
+}
+
+.field input.switch-input:checked {
+  background: var(--toggle-on);
+}
+
+.agent-form-storage .settings-row-title {
+  font-size: var(--text-md);
+}
+
+.storage-size-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.field input.storage-size-input {
+  width: 120px;
+}
+
+.storage-size-row .field-error {
+  flex-basis: 100%;
+}

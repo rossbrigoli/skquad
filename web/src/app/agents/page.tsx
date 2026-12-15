@@ -11,6 +11,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import { AgentFormModal } from "../../components/AgentForm";
 import { AgentTile } from "../../components/AgentTiles";
 import { AppShell } from "../../components/AppShell";
 import { AuthGate } from "../../components/AuthGate";
@@ -25,6 +26,10 @@ import {
   type AgentBucketFilter,
 } from "../../lib/directory";
 import { formatMoneyCents } from "../../lib/format";
+import { apiPost, type Agent } from "../../lib/api";
+import type { AIModel } from "../../lib/aimodels";
+import { parseAgentFlavors, type AgentFlavorsPayload } from "../../lib/agentFlavors";
+import { useAuth } from "../../lib/auth";
 import { agentHref } from "../../lib/menu";
 import type { DashboardUsagePayload } from "../../lib/usage";
 import { useApi } from "../../lib/useApi";
@@ -45,6 +50,12 @@ export default function AgentsPage() {
   const [query, setQuery] = useState("");
   const [bucket, setBucket] = useState<AgentBucketFilter>("all");
   const [squadId, setSquadId] = useState("");
+  // S-476: "+ New agent" on each squad section opens the create dialog
+  // for that squad; its models and flavors load only while it is open.
+  const { token } = useAuth();
+  const [creatingIn, setCreatingIn] = useState<{ id: string; name: string } | null>(null);
+  const myModels = useApi<AIModel[]>(creatingIn ? "/models/me" : "");
+  const flavors = useApi<AgentFlavorsPayload>(creatingIn ? "/agent-flavors" : "");
   // S-431: /agents?status=error (the dashboard's "Agents in error" tile)
   // opens with that status filter on.
   useEffect(() => {
@@ -150,6 +161,14 @@ export default function AgentsPage() {
                 {(squad.agents?.length ?? 0) === 1 ? "agent" : "agents"}
               </span>
               {squad.owner_name ? <span className="directory-group-meta">Owner: {squad.owner_name}</span> : null}
+              <button
+                type="button"
+                className="btn btn-sm directory-group-action"
+                aria-label={`New agent in ${squad.name}`}
+                onClick={() => setCreatingIn({ id: squad.id, name: squad.name })}
+              >
+                + New agent
+              </button>
             </div>
             <div className="agent-tile-grid">
               {agents.map((agent) => {
@@ -168,6 +187,22 @@ export default function AgentsPage() {
             </div>
           </section>
         ))}
+
+        {creatingIn ? (
+          <AgentFormModal
+            title={`New agent in ${creatingIn.name}`}
+            submitLabel="Create agent"
+            models={myModels.data ?? []}
+            modelsLoading={myModels.loading || (!myModels.data && !myModels.error)}
+            flavors={parseAgentFlavors(flavors.data)}
+            onClose={() => setCreatingIn(null)}
+            onSubmit={async (values) => {
+              await apiPost<Agent>(`/squads/${creatingIn.id}/agents`, token, values);
+              setCreatingIn(null);
+              dashboard.refresh();
+            }}
+          />
+        ) : null}
       </AppShell>
     </AuthGate>
   );
