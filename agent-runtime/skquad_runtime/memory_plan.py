@@ -56,6 +56,23 @@ class MemoryPlanTool:
     ) -> None:
         self.compaction = compaction
         self._client_factory = client_factory
+        # S-461: the plan is settled once the final batch is accepted, or
+        # once the control plane says the plan is closed; until then the
+        # task loop reminds the model to submit (pending_reminder).
+        self._settled = False
+        self._next_seq = 0
+
+    def pending_reminder(self) -> str:
+        """What the model still owes before the task may end, or ""."""
+        if self._settled:
+            return ""
+        return (
+            "You have not submitted the tidy-up plan yet, so nothing has been saved. "
+            f'Call memory_plan now with action "submit", seq {self._next_seq}, your drop and '
+            "merge lists, and final set to true. If nothing is worth changing, submit "
+            "empty lists with final true. Do not describe the plan in text: send it "
+            "with the tool."
+        )
 
     def tools(self) -> list[Mapping[str, object]]:
         limits = []
@@ -185,6 +202,9 @@ class MemoryPlanTool:
         outcome = self._call(config, "POST", f"{self._plan_path()}/batches", json.dumps(body).encode("utf-8"))
         if isinstance(outcome, ToolResult):
             return outcome
+        self._next_seq = max(self._next_seq, seq + 1)
+        if body["final"] or outcome.get("status") == "ready":
+            self._settled = True
         return ToolResult(content=_render_batch(outcome, seq, body["final"]), ok=True)
 
     # --- transport ------------------------------------------------------
@@ -203,6 +223,9 @@ class MemoryPlanTool:
         data = _json_object(payload)
         if 200 <= status < 300 and data is not None:
             return data
+        if _error_code(data) in _TERMINAL_CODES:
+            # The plan is closed: nothing more to send, let the task end.
+            self._settled = True
         return _fail(_error_text(status, data))
 
 
@@ -239,6 +262,11 @@ def _json_object(payload: bytes) -> Mapping[str, object] | None:
     return data if isinstance(data, Mapping) else None
 
 
+def _error_code(data: Mapping[str, object] | None) -> str:
+    err = data.get("error") if data is not None else None
+    return str(err.get("code", "")) if isinstance(err, Mapping) else ""
+
+
 def _error_text(status: int, data: Mapping[str, object] | None) -> str:
     err = data.get("error") if data is not None else None
     code = str(err.get("code", "")) if isinstance(err, Mapping) else ""
@@ -266,12 +294,14 @@ def _render_entries(data: Mapping[str, object], offset: int) -> str:
             header += " | tags: " + ", ".join(str(t) for t in tags)
         blocks.append(header + "]\n" + str(item.get("content", "")).strip())
     if not blocks:
-        return "No more memories." if offset > 0 else "You have no memories to tidy."
+        if offset > 0:
+            return 'No more memories. Next, call memory_plan with action "submit" to send your plan (final true on the last batch).'
+        return 'You have no memories to tidy. Call memory_plan with action "submit", seq 0, empty lists and final true.'
     next_offset = data.get("next_offset")
     tail = (
         f"More memories: read again with offset {next_offset}."
         if isinstance(next_offset, int) and not isinstance(next_offset, bool)
-        else "That was the last page."
+        else 'That was the last page. Next, call memory_plan with action "submit" to send your plan (final true on the last batch).'
     )
     return "\n\n".join(blocks) + "\n\n" + tail
 

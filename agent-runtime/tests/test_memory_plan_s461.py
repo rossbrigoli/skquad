@@ -11,6 +11,7 @@ import json
 import os
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 from urllib import error
 
@@ -185,10 +186,10 @@ class ReadTest(unittest.TestCase):
             (200, {"entries": "junk"}),
         )
         tool = tool_with(client, batch_size=0)
-        self.assertTrue(tool.invoke(call(action="read", offset=200), None).content.endswith("That was the last page."))
+        self.assertIn('That was the last page. Next, call memory_plan with action "submit"', tool.invoke(call(action="read", offset=200), None).content)
         self.assertEqual(client.calls[0][1], f"{PLAN_PATH}/entries?offset=200")
-        self.assertEqual(tool.invoke(call(action="read", offset=300), None).content, "No more memories.")
-        self.assertEqual(tool.invoke(call(action="read"), None).content, "You have no memories to tidy.")
+        self.assertTrue(tool.invoke(call(action="read", offset=300), None).content.startswith('No more memories. Next, call memory_plan with action "submit"'))
+        self.assertIn("empty lists and final true", tool.invoke(call(action="read"), None).content)
 
     def test_bad_offset_never_calls_out(self):
         client = FakeClient()
@@ -328,6 +329,57 @@ class ClientRequestTest(unittest.TestCase):
         self.assertEqual(seen[0].get_header("Authorization"), f"Bearer {FAKE_CRED}")
 
 
+class ReminderTest(unittest.TestCase):
+    """S-461 (T-59): the tool holds the task open until the plan is sent."""
+
+    def test_reminds_until_the_final_batch_is_accepted(self):
+        client = FakeClient(
+            (200, {"entries": [{"id": "m-1", "content": "c"}]}),
+            (200, {"status": "planning", "ops": 1, "max_ops": 500}),
+            (200, {"status": "ready", "ops": 2, "max_ops": 500}),
+        )
+        tool = tool_with(client)
+        self.assertIn('action "submit", seq 0', tool.pending_reminder())
+        tool.invoke(call(action="read"), None)
+        self.assertIn("seq 0", tool.pending_reminder())
+        tool.invoke(call(action="submit", seq=0, drop=[{"id": "m-1", "reason": "r"}]), None)
+        self.assertIn("seq 1", tool.pending_reminder())
+        tool.invoke(call(action="submit", seq=1, final=True), None)
+        self.assertEqual(tool.pending_reminder(), "")
+
+    def test_a_ready_plan_or_a_closed_plan_settles_it(self):
+        ready = tool_with(FakeClient((200, {"status": "ready", "ops": 0})))
+        ready.invoke(call(action="submit", seq=3), None)
+        self.assertEqual(ready.pending_reminder(), "")
+        closed = tool_with(FakeClient((409, {"error": {"code": "compaction_closed", "message": "closed"}})))
+        closed.invoke(call(action="read"), None)
+        self.assertEqual(closed.pending_reminder(), "")
+
+    def test_a_refused_batch_keeps_the_reminder(self):
+        tool = tool_with(FakeClient((400, {"error": {"code": "invalid_plan", "message": "bad id"}})))
+        tool.invoke(call(action="submit", seq=0, final=True, drop=[{"id": "x", "reason": "r"}]), None)
+        self.assertIn("seq 0", tool.pending_reminder())
+
+
+def _tool_call_reply(name, arguments):
+    return {
+        "choices": [
+            {
+                "message": {
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "c-1", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
+                    ],
+                }
+            }
+        ]
+    }
+
+
+def _text_reply(text):
+    return {"choices": [{"message": {"content": text}}]}
+
+
 class TaskPathTest(unittest.TestCase):
     def setUp(self):
         original = _rt_module.PromptedRuntime._fetcher_instance
@@ -363,6 +415,93 @@ class TaskPathTest(unittest.TestCase):
 
     def test_other_tasks_do_not(self):
         self.assertNotIn("memory_plan", self._tool_names(None))
+
+    def _run(self, block, replies, client=None, env=None):
+        """Run handle_task with scripted model replies; returns
+        (result, the messages of each completion call, handler)."""
+        seen: list = []
+        script = list(replies)
+        with tempfile.TemporaryDirectory() as tmp:
+            config = config_for(tmp)
+
+            def completion(**kwargs):
+                seen.append([dict(m) for m in kwargs["messages"]])
+                return script.pop(0) if script else _text_reply("Done.")
+
+            handler = LiteLLMTaskHandler(completion=completion)
+            task = RuntimeTask(
+                id="task-1", squad_id="squad-1", title="Tidy up memory", description="",
+                status="in-progress", assignee_agent_id="agent-1",
+            )
+            handler.available_task_context = lambda _task, _config: RuntimeTaskContext(
+                task=task, resources=[], memory=[], limits={}, memory_compaction=block
+            )
+            import skquad_runtime.memory_plan as mp
+
+            if client is not None:
+                original = mp.build_memory_plan_tools
+                mp.build_memory_plan_tools = lambda c: [MemoryPlanTool(c, client_factory=lambda _cfg: client)] if c else []
+                self.addCleanup(setattr, mp, "build_memory_plan_tools", original)
+            with unittest.mock.patch.dict(os.environ, env or {}):
+                result = handler.handle_task(task, config)
+        return result, seen, handler
+
+    def test_a_plan_described_but_not_sent_gets_a_reminder_then_is_sent(self):
+        client = FakeClient((200, {"status": "ready", "ops": 1, "max_ops": 500}))
+        result, seen, _ = self._run(
+            compaction(),
+            [
+                _text_reply("Now submitting the tidy-up plan: 1 drop."),
+                _tool_call_reply("memory_plan", {"action": "submit", "seq": 0, "final": True, "drop": [{"id": "m-1", "reason": "noise"}]}),
+                _text_reply("Proposed 1 removal."),
+            ],
+            client=client,
+        )
+        self.assertEqual(len(seen), 3)
+        reminder = seen[1][-1]
+        self.assertEqual(reminder["role"], "user")
+        self.assertIn("You have not submitted the tidy-up plan yet", reminder["content"])
+        self.assertEqual(client.calls[0][2]["final"], True)
+        self.assertEqual(result.summary, "Proposed 1 removal.")
+
+    def test_reminders_are_capped(self):
+        result, seen, _ = self._run(compaction(), [_text_reply("I will submit."), _text_reply("Submitting."), _text_reply("Really.")], client=FakeClient())
+        # The first reply, two reminders, then the task ends.
+        self.assertEqual(len(seen), 3)
+        self.assertEqual(sum(1 for m in seen[-1] if m["role"] == "user" and "not submitted" in str(m["content"])), 2)
+        self.assertEqual(result.summary, "Really.")
+
+    def test_other_tasks_end_on_their_first_text_reply(self):
+        _, seen, _ = self._run(None, [_text_reply("All done.")])
+        self.assertEqual(len(seen), 1)
+
+    def test_a_tidy_up_gets_more_than_the_default_eight_steps(self):
+        reads = [(200, {"entries": [{"id": f"m-{i}", "content": "c"}], "next_offset": i + 1}) for i in range(9)]
+        client = FakeClient(*reads, (200, {"status": "ready", "ops": 0}))
+        replies = [_tool_call_reply("memory_plan", {"action": "read", "offset": i}) for i in range(9)]
+        replies += [_tool_call_reply("memory_plan", {"action": "submit", "seq": 0, "final": True}), _text_reply("Proposed 0 changes.")]
+        result, seen, _ = self._run(compaction(), replies, client=client)
+        self.assertEqual(len(seen), 11)
+        self.assertEqual(result.summary, "Proposed 0 changes.")
+
+    def test_a_tidy_up_skips_the_task_subagent(self):
+        calls = []
+
+        def fake_subagent(self_, **kwargs):
+            calls.append(kwargs)
+            return _rt_module.TaskResult(status="in-review", summary="via subagent")
+
+        original = LiteLLMTaskHandler._handle_task_via_subagent
+        LiteLLMTaskHandler._handle_task_via_subagent = fake_subagent
+        self.addCleanup(setattr, LiteLLMTaskHandler, "_handle_task_via_subagent", original)
+        env = {"SKQUAD_TASK_SUBAGENT_ENABLED": "true"}
+        tidy, _, _ = self._run(compaction(), [_tool_call_reply("memory_plan", {"action": "submit", "seq": 0, "final": True}), _text_reply("Proposed 0 changes.")],
+                               client=FakeClient((200, {"status": "ready", "ops": 0})), env=env)
+        self.assertEqual(calls, [])
+        self.assertEqual(tidy.summary, "Proposed 0 changes.")
+        other, _, _ = self._run(None, [_text_reply("x")], env=env)
+        self.assertEqual(other.summary, "via subagent")
+        self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":
