@@ -3944,6 +3944,20 @@ D
 - **Board:** the Kanbunny card create still returns 500. I'll create the card when it recovers.
 - **Next:** PR, CI, Sherlock review, runtime image deploy (agent pods need a restart), then Ross can run a new tidy-up.
 
+## 2026-12-15 11:19 ACDT — S-457: ADR-0028 draft, risk tiers for exec (Claude Code)
+- Objective: remediation plan item 2.4. Design before code: `exec` gets low/medium/high tiers and an optional command allowlist, matched on parsed argv and run without a shell.
+- Files changed: `docs/adr/0028-exec-risk-tiers.md` (new, Proposed), `docs/adr/README.md`.
+- Commands: `scripts/check_internal_names.sh`.
+- Result: draft PR for review; three open questions listed in the ADR.
+- Next: Sherlock's review and Ross's decisions on the questions, then PR 1 (CP storage/API).
+
+## 2026-12-15 13:58 ACDT — S-457: Ross accepts ADR-0028 and adds approval in the chat (Claude Code)
+- Objective: record Ross's acceptance of ADR-0028 and his requirement that an exec approval can be answered in the chat as well as the Inbox, with the other place then showing the outcome instead of the options.
+- Files changed: `docs/adr/0028-exec-risk-tiers.md` (status Accepted; new D5; `process` moves to D6; PR split names the chat card), `docs/adr/README.md` (status).
+- Commands: `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
+- Result: ADR accepted. The reviewer has not yet commented on D5.
+- Next: the reviewer reviews D5; then PR 1 (control-plane storage/API, `minTier`).
+
 ## 2026-12-15 21:29 ACDT — S-467: http-proxy caller rules, ADR-0029 PR 1 (Claude Code)
 
 - Objective: first build step of ADR-0029. The shared browser-proxy decides per connection by the caller's pod: browser pods keep any public host, agent pods get only their squad's egress host list, anything else is refused. Off by default.
@@ -3951,3 +3965,4 @@ D
 - Commands: `go test ./... -race`, `go vet`, gofmt, gocognit, gosec (browser-proxy); `scripts/check_browser_proxy_template.sh`, `check_browser_per_agent_template.sh`, `check_netpol_guard_template.sh`, `check_platform_services_template.sh`, `check_internal_names.sh`, `check_docs_freshness.sh`; default `helm template` diffed against main (one comment line differs).
 - Result: all pass. A mutation that skipped the refusal failed the proxy tests. CI SCA then flagged golang.org/x/net v0.62.0 (GO-2026-7051, GO-2026-7052, pulled in by client-go); raised to v0.64.0, as the other modules use; govulncheck clean. Nothing changes on the k3s test cluster until `callerRules.enabled` is set with the API server CIDRs (Groot), after this image is deployed.
 - Next: Sherlock review; then the rename to http-proxy in skquad-egress (D7), squad host lists in the CP API and operator, HTTPS_PROXY for agent pods, proxy ingress for agent pods, and the spoofing drill before agent egress is on.
+
