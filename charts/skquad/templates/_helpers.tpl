@@ -254,6 +254,13 @@ S-375: "true" when per-agent browser pods are on (docs/browser-per-agent.md
 {{- printf "%s-browser-proxy" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
+{{- /* S-467: the proxy's read-only ClusterRole and binding. ':' cannot
+appear in a namespace name, so two installs never share it (as
+skquad.apiServerTokenReviewName). */ -}}
+{{- define "skquad.browserProxyCallerRulesName" -}}
+{{- printf "%s:%s-callers" .Values.browserService.namespace (include "skquad.browserProxyName" .) -}}
+{{- end -}}
+
 {{- /* Chromium's proxy URL with the shared browser-proxy. */ -}}
 {{- define "skquad.browserProxyURL" -}}
 {{- printf "http://%s.%s.svc.cluster.local:%v" (include "skquad.browserProxyName" .) .Values.browserService.namespace .Values.browserService.proxyPort -}}

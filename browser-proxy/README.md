@@ -13,10 +13,29 @@ The only network path out of a browser pod.
   `skquad-browser` (S-376, ADR-0027; HPA 2–6), and NetworkPolicy lets only
   browser pods reach the proxy port. Charts before S-376 ran it as a
   sidecar in each browser pod; S-433 removed that path.
+- Caller rules (S-467, ADR-0029; `CALLER_RULES=on`, chart
+  `browserService.proxy.callerRules.enabled`, off by default): the proxy
+  watches pods by role label and the `skquad.io/v1` Squad resources, and
+  maps each connection's source IP to its pod. A browser pod
+  (`app.kubernetes.io/component=browser-service`) may reach any public
+  host, as before. An agent pod (`app.kubernetes.io/name=skquad-agent`)
+  may reach only the hosts on its squad's
+  `spec.operatingModel.egress.hosts` (`registry.npmjs.org`, or
+  `*.pythonhosted.org` for names under it; IP literals never match).
+  Anything else is refused with 403 before any DNS lookup or dial: an
+  unknown IP, a pod with both roles or neither, an IP held by two pods, a
+  namespace claimed by two squads. Only Running pods count. netguard still
+  applies after an allow. The proxy waits up to 30 s for its caches at
+  start and exits if they do not fill. Off, nothing changes: no API
+  access, and every client is treated as a browser. Agent pods cannot
+  reach the proxy until a later release admits them in its ingress policy.
 - Audit: one stdout line per decision —
-  `ts=... client=<browser pod IP> target=... ip=<upstream> port=... allowed=t|f reason=...`
-  (no payloads, headers or credentials). `client` traces a connection
-  back to a browser pod on the shared proxy.
+  `ts=... client=<pod IP> target=... ip=<upstream> port=... allowed=t|f reason=...`
+  (no payloads, headers or credentials). With caller rules on, the line
+  also carries `role= squad= agent= ns= pod=` (`-` when unknown), and a
+  refusal has reason `unknown_caller`, `ambiguous_caller`, `no_squad` or
+  `host_not_allowed`. `client` traces a connection back to a pod on the
+  shared proxy.
 - Plain-HTTP upstream keep-alives are off, so no upstream connection is
   reused across agents.
 
@@ -45,6 +64,9 @@ The only network path out of a browser pod.
 ```bash
 go run ./cmd/browser-proxy            # listens :8888 (PORT to override)
 ```
+
+`CALLER_RULES=on` needs an in-cluster ServiceAccount (it uses the
+in-cluster config); any value other than `on`, `off` or empty is an error.
 
 Chromium flag: `--proxy-server=http://<proxy host>:8888` (browser-service
 reads it from `BROWSER_PROXY`).
