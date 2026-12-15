@@ -3965,6 +3965,22 @@ D
 - Result: all pass. Nothing is enforced yet; runtimes ignore the new keys until PR 2.
 - Next: PR, Sherlock review; then PR 2 (runtime enforcement of medium).
 
+## 2026-12-15 21:20 ACDT — S-468 (browser namespace): ADR-0030 PR 1, squad policies scoped by pod role (Claude Code)
+- Objective: first ADR-0030 PR, before any browser pod moves. Squad policies that grant reach (platform egress, granted CIDRs) select agent pods only, so a browser pod placed in the namespace later gets DNS only. Squad namespaces report Pod Security `restricted` (audit, warn).
+- Files changed: `operator/internal/controller/agent_controller.go` (`agentPodNameLabel`, `agentPodSelector`), `squad_controller.go` (platform and granted egress select agent pods; namespace Pod Security audit/warn labels), tests (`squad_controller_test.go` selector and label checks, new `pod_roles_s468_test.go`), `docs/deployment-operator.md`, `docs/implementation-status.md`.
+- Commands: `go test ./...` in operator; negative check (old `{}` selector fails the test); gocognit, gosec, gofmt, `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
+- Result: all pass. Existing agent pods already carry the label, so nothing loses reach on rollout.
+- Review (Sherlock, approved): `ensureSquadPodSecurityLabels` now takes a pointer and creates the map, like `ensureSquadLabels`, so it no longer depends on call order; its comment says enforce is switched on by an operator change, never by hand.
+- Next: PR, review; then ADR-0029 PR 1 (proxy caller rules).
+
+## 2026-12-15 21:29 ACDT — S-467: http-proxy caller rules, ADR-0029 PR 1 (Claude Code)
+
+- Objective: first build step of ADR-0029. The shared browser-proxy decides per connection by the caller's pod: browser pods keep any public host, agent pods get only their squad's egress host list, anything else is refused. Off by default.
+- Files changed: `browser-proxy/internal/callers/` (rules.go: pod/squad index, `Decide`, `HostAllowed`; informers.go: pod informers by role label and a dynamic Squad informer), `browser-proxy/internal/proxy/proxy.go` (`CallerRules`, 403 before DNS/dial, `role= squad= agent= ns= pod=` in the audit line), `browser-proxy/cmd/browser-proxy/main.go` (`CALLER_RULES=on|off`, 30 s cache wait), `browser-proxy/go.mod` (client-go v0.37.4), tests (`callers/rules_test.go`, `proxy/callers_test.go`); chart: `browserService.proxy.callerRules.{enabled,apiServerCIDRs}`, new `browser-proxy-rbac.yaml` (ServiceAccount, read-only ClusterRole on pods and squads, binding), proxy pod SA token and `CALLER_RULES` only when on, API server egress in the proxy egress policy; `scripts/check_browser_proxy_template.sh` (on/off assertions and 3 self-tests); `browser-proxy/README.md`, `docs/implementation-status.md`.
+- Commands: `go test ./... -race`, `go vet`, gofmt, gocognit, gosec (browser-proxy); `scripts/check_browser_proxy_template.sh`, `check_browser_per_agent_template.sh`, `check_netpol_guard_template.sh`, `check_platform_services_template.sh`, `check_internal_names.sh`, `check_docs_freshness.sh`; default `helm template` diffed against main (one comment line differs).
+- Result: all pass. A mutation that skipped the refusal failed the proxy tests. CI SCA then flagged golang.org/x/net v0.62.0 (GO-2026-7051, GO-2026-7052, pulled in by client-go); raised to v0.64.0, as the other modules use; govulncheck clean. Sherlock approved with one required item, bytes per direction in the audit (ADR-0029 D4): a tunnel now writes a `reason=closed bytes_up= bytes_down=` line when it ends, and `reason=forwarded` carries body bytes; proxy tests switched to the goroutine-safe audit buffer; README notes that start-up fails closed. Nothing changes on the k3s test cluster until `callerRules.enabled` is set with the API server CIDRs (Groot), after this image is deployed.
+- Next: Sherlock review; then the rename to http-proxy in skquad-egress (D7), squad host lists in the CP API and operator, HTTPS_PROXY for agent pods, proxy ingress for agent pods, and the spoofing drill before agent egress is on.
+
 
 ## 2026-12-15 21:57 ACDT — S-457: exec tiers enforced in the runtime, ADR-0028 PR 2 (Claude Code)
 
@@ -3973,3 +3989,4 @@ D
 - Commands: full runtime suite in a scratch venv (`coverage run -m unittest discover -s tests`: 950 OK, exec_tiers.py 96%); mutations (no control-syntax check → 15 failures; program not compared → failures); `go test ./internal/httpapi -run 'ToolEvent|ChatToolLog|ExecSettings'`; gofmt, gocognit; internal names and docs freshness.
 - Result: `low` (and no tier) unchanged; `medium` runs only listed argv without a shell; `high` runs listed and refuses the rest until PR 3; an unknown tier refuses everything. An old control plane drops the new `tier` field silently, so either order of rollout is safe.
 - Next: Sherlock review; PR 3 (approval round trip for `high`), PR 4 (web), PR 5 (drill).
+

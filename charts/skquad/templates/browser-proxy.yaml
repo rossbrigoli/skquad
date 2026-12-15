@@ -28,6 +28,10 @@ lifecycle.preStop.sleep needs Kubernetes 1.30 or later; on older clusters
 it is not rendered.
 */ -}}
 {{- $p := .Values.browserService.proxy }}
+{{- $callers := and $p.callerRules $p.callerRules.enabled }}
+{{- if and $callers (not $p.callerRules.apiServerCIDRs) }}
+{{- fail "browserService.proxy.callerRules.apiServerCIDRs must be set when browserService.proxy.callerRules.enabled=true (the proxy watches pods and squads)" }}
+{{- end }}
 {{- $rawPreStop := toString ($p.preStopSleepSeconds | default 0) }}
 {{- if not (regexMatch "^[0-9]+$" $rawPreStop) }}
 {{- fail "browserService.proxy.preStopSleepSeconds must be a whole number of seconds between 0 and 10" }}
@@ -65,8 +69,14 @@ spec:
         {{- include "skquad.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: browser-proxy
     spec:
-      # S6865: the proxy never calls the Kubernetes API.
+      {{- if $callers }}
+      # S-467: caller rules read pods and squads (browser-proxy-rbac.yaml).
+      serviceAccountName: {{ include "skquad.browserProxyName" . }}
+      automountServiceAccountToken: true
+      {{- else }}
+      # S6865: without caller rules the proxy never calls the Kubernetes API.
       automountServiceAccountToken: false
+      {{- end }}
       enableServiceLinks: false
       terminationGracePeriodSeconds: {{ $p.terminationGracePeriodSeconds }}
       securityContext:
@@ -96,6 +106,10 @@ spec:
           env:
             - name: PORT
               value: {{ .Values.browserService.proxyPort | quote }}
+            {{- if $callers }}
+            - name: CALLER_RULES
+              value: "on"
+            {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

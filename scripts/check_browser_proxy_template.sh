@@ -33,7 +33,14 @@
 #      ingress policy (from browser pods only) and the proxy egress policy
 #      (public 80/443 minus every denied and cluster CIDR), and by no
 #      browser-service policy.
-#   5. self-tests: an ipBlock or a wide pod peer in the via-proxy policy, a
+#   5. caller rules (S-467, ADR-0029): off by default (no SA token, no
+#      CALLER_RULES, no proxy RBAC, no API server egress); on, the proxy pod
+#      runs as its own ServiceAccount with the token mounted and
+#      CALLER_RULES=on, a ClusterRole grants exactly get/list/watch on pods
+#      and squads.skquad.io to that ServiceAccount only, and the proxy
+#      egress policy adds the API server CIDRs on 6443/443 and nothing else;
+#      on without apiServerCIDRs fails the render.
+#   6. self-tests: an ipBlock or a wide pod peer in the via-proxy policy, a
 #      via-proxy policy without DNS, a DNS rule open to all of kube-system
 #      (S-434: DNS goes to the CoreDNS pods only), a port range on the DNS
 #      or public rules, an all-cluster rule in the proxy
@@ -89,6 +96,8 @@ mode, path = sys.argv[1], sys.argv[2]
 docs = [d for d in yaml.safe_load_all(open(path)) if d]
 BNS = "skquad-browser"
 PROXY_PORT = 8888
+API_CIDRS = ["192.168.1.10/32"]
+callers = mode.endswith("callers")
 DENIED = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "10.42.0.0/16", "10.43.0.0/16"]
 errs = []
 
@@ -160,8 +169,33 @@ else:
     if ru.get("maxUnavailable") != 0:
         errs.append("proxy rollout must keep every replica (maxUnavailable 0)")
     ps = dep["spec"]["template"]["spec"]
-    if ps.get("automountServiceAccountToken") is not False or ps.get("enableServiceLinks") is not False:
-        errs.append("proxy pod must not mount a SA token or get service links")
+    if ps.get("enableServiceLinks") is not False:
+        errs.append("proxy pod must not get service links")
+    if callers:
+        if ps.get("automountServiceAccountToken") is not True or ps.get("serviceAccountName") != dep["metadata"]["name"]:
+            errs.append("caller rules: proxy pod must run as its own ServiceAccount with the token mounted")
+    elif ps.get("automountServiceAccountToken") is not False or "serviceAccountName" in ps:
+        errs.append("proxy pod must not mount a SA token without caller rules")
+    if env_of(dep).get("CALLER_RULES") != ("on" if callers else None):
+        errs.append(f"proxy CALLER_RULES = {env_of(dep).get('CALLER_RULES')!r}, want {'on' if callers else None!r}")
+    roles = [r for r in find("ClusterRole") if r["metadata"].get("labels", {}).get("app.kubernetes.io/component") == "browser-proxy"]
+    binds = [b for b in find("ClusterRoleBinding") if b["metadata"].get("labels", {}).get("app.kubernetes.io/component") == "browser-proxy"]
+    sas = find("ServiceAccount", ns=BNS, name=dep["metadata"]["name"])
+    if not callers:
+        if roles or binds or sas:
+            errs.append("proxy RBAC renders without caller rules")
+    elif len(roles) != 1 or len(binds) != 1 or len(sas) != 1:
+        errs.append(f"caller rules need one proxy ServiceAccount, ClusterRole and binding, got {len(sas)}/{len(roles)}/{len(binds)}")
+    else:
+        want = [{"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "watch"]},
+                {"apiGroups": ["skquad.io"], "resources": ["squads"], "verbs": ["get", "list", "watch"]}]
+        if roles[0]["rules"] != want:
+            errs.append(f"proxy ClusterRole must be read-only on pods and squads, got {roles[0]['rules']}")
+        b = binds[0]
+        if b["roleRef"]["name"] != roles[0]["metadata"]["name"] or b["subjects"] != [{"kind": "ServiceAccount", "name": dep["metadata"]["name"], "namespace": BNS}]:
+            errs.append(f"proxy ClusterRoleBinding must bind the role to the proxy ServiceAccount only, got {b['roleRef']} {b['subjects']}")
+        if sas[0].get("automountServiceAccountToken") is not False:
+            errs.append("proxy ServiceAccount must not automount by default (the pod opts in)")
     sc = ps.get("securityContext") or {}
     if sc.get("runAsNonRoot") is not True or (sc.get("seccompProfile") or {}).get("type") != "RuntimeDefault":
         errs.append("proxy pod security context is not restricted")
@@ -332,10 +366,15 @@ if pi:
 pe = pols.get("skquad-browser-proxy-egress")
 if pe:
     seen_dns = seen_net = False
+    seen_api = set()
     for rule in pe["spec"]["egress"]:
         peers = rule.get("to") or []
         if dns_rule(rule):
             seen_dns = True
+        elif (callers and len(peers) == 1 and set(peers[0]) == {"ipBlock"}
+              and peers[0]["ipBlock"].get("cidr") in API_CIDRS and not peers[0]["ipBlock"].get("except")
+              and exact_ports(rule, [("TCP", 6443), ("TCP", 443)])):
+            seen_api.add(peers[0]["ipBlock"]["cidr"])
         elif (len(peers) == 1 and set(peers[0]) == {"ipBlock"}
               and peers[0]["ipBlock"].get("cidr") == "0.0.0.0/0"
               and sorted(peers[0]["ipBlock"].get("except") or []) == sorted(DENIED)
@@ -345,6 +384,8 @@ if pe:
             errs.append(f"proxy egress allows only DNS and public 80/443 minus every denied CIDR, got {rule}")
     if not (seen_dns and seen_net):
         errs.append("proxy egress lacks its DNS rule or its public 80/443 rule")
+    if callers and seen_api != set(API_CIDRS):
+        errs.append(f"caller rules: proxy egress to the API server = {sorted(seen_api)}, want {API_CIDRS}")
 
 for e in errs:
     print(e)
@@ -362,6 +403,9 @@ render "$TMP/shared.yaml" "${BS[@]}"
 render "$TMP/pa.yaml" "${PA[@]}"
 render "$TMP/pa-true.yaml" "${PA[@]}" --set browserService.proxy.enabled=true
 render "$TMP/pa-old-kube.yaml" "${PA[@]}" --kube-version 1.29.0
+CR=(--set browserService.proxy.callerRules.enabled=true --set 'browserService.proxy.callerRules.apiServerCIDRs={192.168.1.10/32}')
+render "$TMP/pa-callers.yaml" "${PA[@]}" "${CR[@]}"
+render "$TMP/shared-callers.yaml" "${BS[@]}" "${CR[@]}"
 
 assert "shared mode: proxy objects, one-container pod, policies" shared "$TMP/shared.yaml"
 assert "per-agent mode: operator URL, no sidecar env, scoped quota, policies" pa "$TMP/pa.yaml"
@@ -369,6 +413,10 @@ render_fails "per-agent, no PriorityClass name fails the render" \
   "requires browserService.perAgent.priorityClass.name" "${PA[@]}" \
   --set browserService.perAgent.priorityClass.create=false --set browserService.perAgent.priorityClass.name=
 assert "per-agent mode on Kubernetes 1.29: no preStop sleep" pa-old-kube "$TMP/pa-old-kube.yaml"
+assert "caller rules on, per-agent: SA, read-only RBAC, API egress" pa-callers "$TMP/pa-callers.yaml"
+assert "caller rules on, shared: SA, read-only RBAC, API egress" shared-callers "$TMP/shared-callers.yaml"
+render_fails "caller rules on without apiServerCIDRs fails the render" \
+  "callerRules.apiServerCIDRs must be set" "${PA[@]}" --set browserService.proxy.callerRules.enabled=true
 render_fails "a grace period not above preStop + 30 s fails the render" \
   "must exceed preStopSleepSeconds" "${PA[@]}" --set browserService.proxy.terminationGracePeriodSeconds=33
 render_fails "a preStop sleep that is not a whole number fails the render" \
@@ -447,6 +495,22 @@ yaml.safe_dump_all(docs, open(sys.argv[2], "w"))
 PY
 assert "self-test: a namespace-wide egress allow policy is reported" pa "$TMP/m5.yaml" \
   "want only the via-proxy one"
+
+python3 - "$TMP/pa-callers.yaml" "$TMP/m10.yaml" <<'PY'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+for d in docs:
+    if d.get("kind") == "ClusterRole" and d["metadata"].get("labels", {}).get("app.kubernetes.io/component") == "browser-proxy":
+        d["rules"][0]["verbs"].append("delete")
+yaml.safe_dump_all(docs, open(sys.argv[2], "w"))
+PY
+assert "self-test: a write verb in the proxy ClusterRole is reported" pa-callers "$TMP/m10.yaml" \
+  "proxy ClusterRole must be read-only"
+mutate "$TMP/pa-callers.yaml" "$TMP/m11.yaml" 'd["spec"]["egress"].append({"to": [{"ipBlock": {"cidr": "10.0.0.0/8"}}], "ports": [{"protocol": "TCP", "port": 6443}]})' skquad-browser-proxy-egress
+assert "self-test: an API egress rule to another CIDR is reported" pa-callers "$TMP/m11.yaml" \
+  "proxy egress allows only DNS and public 80/443"
+assert "self-test: the default render is not accepted as caller rules on" pa-callers "$TMP/pa.yaml" \
+  "caller rules: proxy pod must run as its own ServiceAccount"
 
 if [[ $FAILS -gt 0 ]]; then echo "$FAILS assertion(s) failed"; exit 1; fi
 echo "all assertions passed"

@@ -197,4 +197,18 @@ spec:
           port: 80
         - protocol: TCP
           port: 443
+    {{- $cr := .Values.browserService.proxy.callerRules }}
+    {{- if and $cr $cr.enabled }}
+    # S-467: caller rules watch pods and squads on the API server.
+    {{- range $cr.apiServerCIDRs }}
+    - to:
+        - ipBlock:
+            cidr: {{ . }}
+      ports:
+        - protocol: TCP
+          port: 6443
+        - protocol: TCP
+          port: 443
+    {{- end }}
+    {{- end }}
 {{- end }}

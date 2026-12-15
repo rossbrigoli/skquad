@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -69,7 +68,7 @@ func startEcho(t *testing.T) int {
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
-func newProxyServer(t *testing.T, guard *netguard.Guard, res *stubResolver, ports []int, buf *bytes.Buffer) *httptest.Server {
+func newProxyServer(t *testing.T, guard *netguard.Guard, res *stubResolver, ports []int, buf *syncBuffer) *httptest.Server {
 	t.Helper()
 	logger := log.New(buf, "", 0)
 	p := New(Config{Guard: guard, Resolver: res, AllowedPorts: ports, Logger: logger, CopyIdle: 2 * time.Second})
@@ -102,7 +101,7 @@ func drainHeaders(t *testing.T, r *bufio.Reader) {
 }
 
 func TestConnectLoopbackDenied(t *testing.T) {
-	var buf bytes.Buffer
+	var buf syncBuffer
 	res := &stubResolver{answers: map[string][]string{"evil.test": {"127.0.0.1"}}, calls: map[string]int{}}
 	srv := newProxyServer(t, &netguard.Guard{}, res, nil, &buf)
 
@@ -122,7 +121,7 @@ func TestConnectLoopbackDenied(t *testing.T) {
 }
 
 func TestConnectRFC1918Denied(t *testing.T) {
-	var buf bytes.Buffer
+	var buf syncBuffer
 	res := &stubResolver{answers: map[string][]string{"internal.test": {"10.0.0.5"}}, calls: map[string]int{}}
 	srv := newProxyServer(t, &netguard.Guard{}, res, nil, &buf)
 
@@ -138,7 +137,7 @@ func TestConnectRFC1918Denied(t *testing.T) {
 func TestConnectRebindingDenied(t *testing.T) {
 	// DNS answer set mixing a public and a private address (rebinding):
 	// strict guard denies the WHOLE name, never dials.
-	var buf bytes.Buffer
+	var buf syncBuffer
 	res := &stubResolver{answers: map[string][]string{"mix.test": {"93.184.216.34", "127.0.0.1"}}, calls: map[string]int{}}
 	srv := newProxyServer(t, &netguard.Guard{}, res, nil, &buf)
 
@@ -152,7 +151,7 @@ func TestConnectRebindingDenied(t *testing.T) {
 }
 
 func TestConnectPortDenied(t *testing.T) {
-	var buf bytes.Buffer
+	var buf syncBuffer
 	res := &stubResolver{answers: map[string][]string{"ssh.test": {"93.184.216.34"}}, calls: map[string]int{}}
 	srv := newProxyServer(t, &netguard.Guard{}, res, nil, &buf)
 
@@ -172,7 +171,7 @@ func TestConnectPortDenied(t *testing.T) {
 }
 
 func TestConnectMalformed(t *testing.T) {
-	var buf bytes.Buffer
+	var buf syncBuffer
 	res := &stubResolver{answers: map[string][]string{}, calls: map[string]int{}}
 	srv := newProxyServer(t, &netguard.Guard{}, res, nil, &buf)
 
@@ -189,7 +188,7 @@ func TestConnectAllowedTunnelsBytes(t *testing.T) {
 	// Mechanics test: AllowPrivate so the local echo target is dialable;
 	// the strict floor itself is covered by the deny tests above.
 	echoPort := startEcho(t)
-	var buf bytes.Buffer
+	var buf syncBuffer
 	res := &stubResolver{answers: map[string][]string{"ok.test": {"127.0.0.1"}}, calls: map[string]int{}}
 	srv := newProxyServer(t, &netguard.Guard{AllowPrivate: true}, res, []int{echoPort}, &buf)
 
@@ -227,7 +226,7 @@ func TestPlainGetForwarded(t *testing.T) {
 	}))
 	defer target.Close()
 	port := target.Listener.Addr().(*net.TCPAddr).Port
-	var buf bytes.Buffer
+	var buf syncBuffer
 	res := &stubResolver{answers: map[string][]string{"ok.test": {"127.0.0.1"}}, calls: map[string]int{}}
 	srv := newProxyServer(t, &netguard.Guard{AllowPrivate: true}, res, []int{port}, &buf)
 
@@ -253,7 +252,7 @@ func TestPlainGetForwarded(t *testing.T) {
 }
 
 func TestPlainGetStrictGuardDenied(t *testing.T) {
-	var buf bytes.Buffer
+	var buf syncBuffer
 	res := &stubResolver{answers: map[string][]string{"internal.test": {"192.168.1.1"}}, calls: map[string]int{}}
 	srv := newProxyServer(t, &netguard.Guard{}, res, nil, &buf)
 
@@ -267,7 +266,7 @@ func TestPlainGetStrictGuardDenied(t *testing.T) {
 }
 
 func TestPlainSchemeDenied(t *testing.T) {
-	var buf bytes.Buffer
+	var buf syncBuffer
 	res := &stubResolver{answers: map[string][]string{}, calls: map[string]int{}}
 	srv := newProxyServer(t, &netguard.Guard{}, res, nil, &buf)
 
@@ -282,7 +281,7 @@ func TestPlainSchemeDenied(t *testing.T) {
 }
 
 func TestPlainRelativeRequestDenied(t *testing.T) {
-	var buf bytes.Buffer
+	var buf syncBuffer
 	res := &stubResolver{answers: map[string][]string{}, calls: map[string]int{}}
 	srv := newProxyServer(t, &netguard.Guard{}, res, nil, &buf)
 
@@ -304,7 +303,7 @@ func TestHopByHopHeadersStripped(t *testing.T) {
 	defer target.Close()
 	port := target.Listener.Addr().(*net.TCPAddr).Port
 
-	var buf bytes.Buffer
+	var buf syncBuffer
 	res := &stubResolver{answers: map[string][]string{"ok.test": {"127.0.0.1"}}, calls: map[string]int{}}
 	srv := newProxyServer(t, &netguard.Guard{AllowPrivate: true}, res, []int{port}, &buf)
 
