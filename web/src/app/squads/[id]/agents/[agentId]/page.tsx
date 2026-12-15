@@ -987,7 +987,17 @@ export default function AgentProfilePage() {
     () => agentModelInfo([...(myModels.data ?? []), ...(boundModel.data ? [boundModel.data] : [])], agent),
     [agent, myModels.data, boundModel.data],
   );
-  const squadName = (squads.data ?? []).find((sq) => sq.id === squadId)?.name;
+  const squad = (squads.data ?? []).find((sq) => sq.id === squadId);
+  const squadName = squad?.name;
+  // S-455: workspace files and memory import are squad-owner only (a
+  // platform admin who does not own the squad gets 403). Such a viewer
+  // sees a plain notice instead of buttons that would fail. Unknown
+  // owner (no signed-in user in token mode, or a squad without an
+  // owner_id) counts as owning, so the owner never loses the controls.
+  // Until the squad list is in, neither the controls nor the notice
+  // show, so a non-owner never sees write buttons even for a moment.
+  const ownerKnown = !user || squads.data !== null || !!squads.error;
+  const ownsSquad = !user || (ownerKnown && (!squad?.owner_id || squad.owner_id === user.id));
 
   // S3776: resetChat/restartAgent/identityAction now live at module scope
   // (runResetChat/runRestartAgent/runIdentityAction above).
@@ -1017,9 +1027,11 @@ export default function AgentProfilePage() {
         <AgentSectionTabs tab={tab} onSelect={setTab} />
 
         {tab === "scheduled" ? <AgentScheduledJobsPanel agentId={agentId} /> : null}
-        {tab === "memory" ? <AgentMemoryPanel agentId={agentId} /> : null}
+        {tab === "memory" ? <AgentMemoryPanel agentId={agentId} canAdd={ownsSquad} /> : null}
 
-        {tab === "workspace" ? <WorkspaceExplorer agentId={agentId} token={token} /> : null}
+        {tab === "workspace" && ownerKnown ? (
+          <WorkspaceExplorer agentId={agentId} token={token} ownerOnly={!ownsSquad} />
+        ) : null}
 
         {tab === "chat" ? (
           <AgentChatSection
