@@ -11,6 +11,7 @@
 // control-plane workspace_files.go).
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Loading } from "./Loading";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Modal } from "./Modal";
 import { EmptyState } from "./EmptyState";
@@ -78,13 +79,14 @@ function fire(p: Promise<unknown>): void {
 
 export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string; readonly token: string }) {
   const [cwd, setCwd] = useState("");
-  const [entries, setEntries] = useState<readonly WorkspaceEntry[]>([]);
+  const [entries, setEntries] = useState<readonly WorkspaceEntry[] | null>(null);
   const [clipboard, setClipboard] = useState<Clipboard | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [confirmEntry, setConfirmEntry] = useState<WorkspaceEntry | null>(null);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [waking, setWaking] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
   const uploadRef = useRef<HTMLInputElement>(null);
@@ -106,6 +108,7 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
           if (err instanceof AgentWakingError) {
             if (attempt >= 30) {
               setWaking(false);
+              setEntries([]);
               setError("The agent did not finish waking. Try again in a moment.");
               return;
             }
@@ -129,8 +132,18 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
     fire(load(cwd));
   }, [cwd, load]);
 
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      await load(cwd);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   const go = (dir: string) => {
     setNote("");
+    if (dir !== cwd) setEntries(null);
     setCwd(dir);
   };
 
@@ -267,14 +280,15 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
           ))}
         </nav>
         <div className="ws-actions">
+          {busy && !modal && !confirmEntry && !waking && <Loading compact label="Working…" />}
           {clipboard ? (
             <button type="button" className="btn" disabled={busy} onClick={() => fire(paste())}>
               <IconClipboard />
               Paste
             </button>
           ) : null}
-          <button type="button" className="btn btn-ghost ws-icon-btn" disabled={busy} onClick={() => fire(load(cwd))} aria-label="Refresh" title="Refresh">
-            <IconRefresh />
+          <button type="button" className="btn btn-ghost ws-icon-btn" disabled={busy || refreshing} onClick={() => fire(refresh())} aria-label="Refresh" title="Refresh">
+            {refreshing && !waking && entries !== null ? <Loading compact label="Refreshing…" /> : <IconRefresh />}
           </button>
           <button type="button" className="btn" disabled={busy} onClick={() => setModal({ kind: "newFolder" })}>
             <IconFolderPlus />
@@ -300,7 +314,6 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
       </div>
 
       {note ? <div className="notice success">{note}</div> : null}
-      {waking ? <div className="notice">The agent is asleep. Waking it up; this view refreshes by itself.</div> : null}
       {error ? <div className="notice error">{error}</div> : null}
       {clipboard ? (
         <div className="notice ws-clipboard">
@@ -327,7 +340,11 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
           fire(uploadFiles(Array.from(e.dataTransfer.files)));
         }}
       >
-        {entries.length === 0 && cwd === "" ? (
+        {waking ? (
+          <Loading block>The agent is waking up. This view will refresh automatically.</Loading>
+        ) : entries === null ? (
+          <Loading block>Loading workspace…</Loading>
+        ) : entries.length === 0 && cwd === "" ? (
           <EmptyState title="Empty folder" hint="Drop files here, or use New folder and Upload above." />
         ) : (
           <table className="data-table ws-list">
@@ -511,7 +528,7 @@ function WsModalForm({
   const [name, setName] = useState(modal.kind === "rename" ? modal.original : "");
   const [folder, setFolder] = useState(cwd);
   const title = modalTitle(modal);
-  const submitLabel = busy ? "Working…" : modalSubmitLabel(modal);
+  const submitLabel = busy ? <Loading>Working…</Loading> : modalSubmitLabel(modal);
   return (
     <Modal title={title} onClose={onCancel}>
       <label className="field">

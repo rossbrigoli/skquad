@@ -16,14 +16,6 @@ const env = vi.hoisted(() => ({
   apiGet: vi.fn(),
 }));
 
-vi.mock("../../components/AuthGate", () => ({
-  AuthGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
-vi.mock("../../components/AppShell", () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
 vi.mock("../../lib/auth", () => ({
   useAuth: () => ({
     token: "tok",

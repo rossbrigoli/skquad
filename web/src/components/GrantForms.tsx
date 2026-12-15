@@ -10,6 +10,7 @@
 // or vendor concepts leak in — same posture as the WATCH/wait_for work.
 
 import { useState } from "react";
+import { Loading } from "./Loading";
 import { Modal, ModalForm } from "./Modal";
 import { useAuth } from "../lib/auth";
 import { useGrantPickers, type GrantPickers, type GrantResourceOption } from "../lib/grantPickers";
@@ -167,6 +168,7 @@ export function GrantRequestModal({
           high-risk or the checks flag something; other requests wait for the owner, and high-risk ones for an admin
           too.
         </p>
+        {pickers.loading && <Loading>Loading resources and agents…</Loading>}
         {pickers.error ? <div className="notice error">{pickers.error}</div> : null}
         <ResourceSelect pickers={pickers} value={resourceId} onChange={setResourceId} />
         <AgentSelect pickers={pickers} value={agentId} onChange={setAgentId} />
@@ -249,6 +251,7 @@ export function StandingGrantModal({
           Let an agent call one tool on a resource without asking each time, until the grant expires. You can revoke it
           at any moment.
         </p>
+        {pickers.loading && <Loading>Loading resources and agents…</Loading>}
         {pickers.error ? <div className="notice error">{pickers.error}</div> : null}
         <ResourceSelect pickers={pickers} value={resourceId} onChange={setResourceId} />
         <AgentSelect pickers={pickers} value={agentId} onChange={setAgentId} />

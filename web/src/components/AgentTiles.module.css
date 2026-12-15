@@ -1,0 +1,193 @@
+.withHint:global(.agent-tile-now) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.withHint :global(.agent-tile-task) {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+
+/* Leave room for the name when setup, runtime and browser chips coexist. */
+.agentList :global(.entity-row) {
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+}
+
+.agentList :global(.entity-main) {
+  flex: 1 1 12rem;
+}
+
+.agentList :global(.entity-side) {
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: var(--space-2);
+}
+
+.reporting {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  margin-top: auto;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--line);
+  color: var(--ink-muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.reporting strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.hierarchy,
+.reports {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.hierarchy {
+  --connector: 2px solid color-mix(in srgb, var(--ink-muted) 65%, var(--line-strong));
+  display: grid;
+  gap: var(--space-5);
+}
+
+.hierarchy + :global(.agent-tile-grid),
+.hierarchy > .branch + .branch {
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--line);
+}
+
+.hierarchy + :global(.agent-tile-grid) {
+  margin-top: var(--space-5);
+}
+
+.branch {
+  min-width: 0;
+  position: relative;
+}
+
+/* Each level responds to its own available width, including on desktop
+   when a manager is one of several siblings. */
+.group {
+  container-type: inline-size;
+}
+
+.group > :global(.agent-tile),
+.reports {
+  max-width: 28rem;
+  margin-inline: auto;
+}
+
+.group :global(.agent-tile-foot) {
+  flex-wrap: wrap;
+  row-gap: var(--space-2);
+}
+
+.group :global(.agent-tile-model) {
+  flex: 1 1 6rem;
+}
+
+.reports {
+  position: relative;
+}
+
+/* Narrow branches use a vertical rail and an elbow into each card. */
+.reports > .branch {
+  padding: var(--space-3) 0 0 var(--space-5);
+}
+
+.reports > .branch::before,
+.reports > .branch::after {
+  content: "";
+  position: absolute;
+  left: var(--space-2);
+  border-left: var(--connector);
+}
+
+.reports > .branch::before {
+  top: 0;
+  height: calc(var(--space-3) + var(--space-6));
+  width: var(--space-4);
+  border-bottom: var(--connector);
+  border-bottom-left-radius: var(--radius-lg);
+}
+
+.reports > .branch:not(:last-child)::after {
+  top: var(--space-3);
+  bottom: 0;
+}
+
+/* Keep cards usable at deep levels on phones. The label still identifies
+   the manager once further indentation would crowd the name and status. */
+@container (width < 18rem) {
+  .group > :global(.agent-tile) {
+    padding: var(--space-3);
+  }
+
+  .group :global(.agent-tile-name) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+@container (width < 16rem) {
+  .reports > .branch { padding-left: 0; }
+  .reports > .branch::before {
+    left: 50%;
+    height: var(--space-3);
+    width: 0;
+    border-bottom: 0;
+  }
+  .reports > .branch::after { display: none; }
+}
+
+/* Connect sibling card centres with a shared horizontal rail. Larger
+   teams use the vertical layout so no card wraps to a disconnected row. */
+@container (width >= 42rem) {
+  .reports:not(:has(> :nth-child(4))) {
+    display: flex;
+    justify-content: center;
+    max-width: 84rem;
+
+    &::before {
+      content: "";
+      position: absolute;
+      left: 50%;
+      height: var(--space-4);
+      border-left: var(--connector);
+    }
+
+    & > .branch {
+      flex: 1 1 0;
+      max-width: 28rem;
+      padding: var(--space-6) var(--space-2) 0;
+    }
+
+    & > .branch::before {
+      top: var(--space-4);
+      left: 0;
+      width: 100%;
+      height: 0;
+      border: 0;
+      border-top: var(--connector);
+      border-radius: 0;
+    }
+
+    & > .branch:first-child::before { left: 50%; width: 50%; }
+    & > .branch:last-child::before { width: 50%; }
+    & > .branch:only-child::before { width: 0; }
+
+    & > .branch::after {
+      top: var(--space-4);
+      left: 50%;
+      height: var(--space-4);
+    }
+  }
+}

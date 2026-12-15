@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const auth = vi.hoisted(() => ({
   token: "",
   user: null as null | { id: string },
+  localAdmin: false,
   loading: false,
   error: "",
   mode: "token" as "token" | "oidc",
@@ -23,6 +24,7 @@ let loc: { href: string; assign: ReturnType<typeof vi.fn>; reload: ReturnType<ty
 beforeEach(() => {
   auth.token = "";
   auth.user = null;
+  auth.localAdmin = false;
   auth.loading = false;
   auth.error = "";
   auth.mode = "token";
@@ -85,6 +87,18 @@ describe("AuthGate", () => {
     await user.type(screen.getByPlaceholderText("skquad API token"), "  tok-99  ");
     await user.click(screen.getByRole("button", { name: "Sign in" }));
     expect(auth.setToken).toHaveBeenCalledWith("tok-99");
+  });
+
+  it("offers local sign-in only when enabled and keeps the token option", async () => {
+    const user = userEvent.setup();
+    auth.localAdmin = true;
+    render(<AuthGate>workspace</AuthGate>);
+    await user.click(screen.getByRole("button", { name: "Use an API token" }));
+    expect(screen.getByLabelText("Skquad API token")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Back to local sign-in" }));
+    await user.click(screen.getByRole("button", { name: "Continue as local administrator" }));
+    expect(auth.setToken).toHaveBeenCalledWith("local-dev");
+    expect(screen.queryByText("workspace")).not.toBeInTheDocument();
   });
 
   it("OIDC: renders the SSO chooser and navigates to /auth/login", async () => {

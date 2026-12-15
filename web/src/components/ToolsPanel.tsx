@@ -24,6 +24,7 @@ import {
   type ToolItem,
 } from "../lib/toolsPage";
 import { useApi } from "../lib/useApi";
+import { Loading } from "./Loading";
 import { EmptyState } from "./EmptyState";
 import { ToolTilesGrid } from "./ToolTiles";
 
@@ -85,7 +86,8 @@ export function ToolsPanel({ isAdmin }: { readonly isAdmin: boolean }) {
   }
 
   function renderToolList() {
-    if (loading || items.length > 0) {
+    if (loading && !items.length) return <Loading>Loading tools…</Loading>;
+    if (items.length > 0) {
       return <ToolTilesGrid items={items} onToggle={toggleTool} pendingToolId={pendingToolId} />;
     }
     if (query.trim() !== "") {

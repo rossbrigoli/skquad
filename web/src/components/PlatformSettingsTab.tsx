@@ -22,6 +22,7 @@ import {
   RUNTIME_LABELS,
 } from "../lib/embedderRuntime";
 import { DEFAULT_IDLE_SCALE_TO_ZERO_MINUTES } from "../lib/idleScaleToZero";
+import { Loading } from "./Loading";
 import { DriftReportsPanel } from "./DriftReportsPanel";
 import {
   type PlatformSettingsChanges,
@@ -194,6 +195,7 @@ export function PlatformSettingsTab() {
     <section style={{ marginTop: "var(--space-4, 16px)" }}>
       <div className="section-head">
         <h2>Platform</h2>
+        {loading && <Loading>Loading settings…</Loading>}
       </div>
       {error ? (
         <p className="notice error" role="alert">
@@ -297,10 +299,10 @@ export function PlatformSettingsTab() {
       <div className="card" style={{ marginBottom: "var(--space-4, 16px)" }}>
         <h3>Gateway convergence</h3>
         <p className="field-hint">
-          Repair drift between skquad's state and the LLM gateway. Reconcile keys converges every
-          agent's gateway virtual key with its current grants; reconcile models registers active
+          Repair drift between skquad&apos;s state and the LLM gateway. Reconcile keys converges every
+          agent&apos;s gateway virtual key with its current grants; reconcile models registers active
           models missing from the gateway, re-keys stale credentials, and removes gateway entries
-          left behind under an active model's name or by a deprecated model (the result lists what
+          left behind under an active model&apos;s name or by a deprecated model (the result lists what
           it removed). Both are idempotent and safe to re-run.
         </p>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -312,7 +314,7 @@ export function PlatformSettingsTab() {
               void runReconcile("keys");
             }}
           >
-            {reconciling === "keys" ? "Reconciling…" : "Reconcile gateway keys"}
+            {reconciling === "keys" ? <Loading>Reconciling…</Loading> : "Reconcile gateway keys"}
           </button>
           <button
             type="button"
@@ -322,7 +324,7 @@ export function PlatformSettingsTab() {
               void runReconcile("models");
             }}
           >
-            {reconciling === "models" ? "Reconciling…" : "Reconcile gateway models"}
+            {reconciling === "models" ? <Loading>Reconciling…</Loading> : "Reconcile gateway models"}
           </button>
         </div>
         {gwError ? (
@@ -343,7 +345,7 @@ export function PlatformSettingsTab() {
             void submit();
           }}
         >
-          {saving ? "Saving…" : "Save"}
+          {saving ? <Loading>Saving…</Loading> : "Save"}
         </button>
         {dirty ? <span className="entity-meta">Unsaved changes</span> : null}
       </div>

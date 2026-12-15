@@ -14,6 +14,7 @@ import { useEffect, useState } from "react";
 import { apiGetBlob } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { formatBytes, uploadFetchPath, type UploadRef } from "../lib/uploads";
+import { Loading } from "./Loading";
 
 // Object URLs are cached per upload id so re-renders and remounts of the
 // chat/thread views don't refetch bytes. The cap bounds memory; evicted
@@ -104,7 +105,7 @@ export function AttachmentThumbs({ attachments }: { readonly attachments: Upload
               <img src={src} alt={att.filename} />
             ) : (
               <span className="chat-attachment-loading" aria-label={`Loading ${att.filename}`}>
-                Loading…
+                <Loading>Loading…</Loading>
               </span>
             )}
             <span className="chat-attachment-name">{att.filename}</span>

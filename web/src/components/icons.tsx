@@ -337,6 +337,52 @@ export function IconHome({ size = 16 }: IconProps) {
   );
 }
 
+export function IconMenu({ size }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <path d="M4 6h16M4 12h16M4 18h16" />
+    </svg>
+  );
+}
+
+export function IconSidebar({ size, expanded }: IconProps & { readonly expanded: boolean }) {
+  return (
+    <svg {...base(size)} strokeWidth={1.75}>
+      <rect x="2.5" y="4" width="19" height="16" rx="2.5" />
+      <path d="M9 4v16" />
+      <path d={expanded ? "m16.5 9-3 3 3 3" : "m14 9 3 3-3 3"} />
+    </svg>
+  );
+}
+
+export function IconMore({ size }: IconProps) {
+  return (
+    <svg {...base(size)} fill="currentColor" stroke="none">
+      <circle cx="5" cy="12" r="1.8" />
+      <circle cx="12" cy="12" r="1.8" />
+      <circle cx="19" cy="12" r="1.8" />
+    </svg>
+  );
+}
+
+export function IconUser({ size }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <circle cx="12" cy="8" r="4" />
+      <path d="M4 21v-1a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v1" />
+    </svg>
+  );
+}
+
+export function IconKey({ size }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <circle cx="8" cy="15" r="5" />
+      <path d="m11.5 11.5 9-9M16 7l3 3M19 4l2 2" />
+    </svg>
+  );
+}
+
 export function IconArrowUp({ size = 16 }: IconProps) {
   return (
     <svg {...base(size)} strokeWidth={1.75}>

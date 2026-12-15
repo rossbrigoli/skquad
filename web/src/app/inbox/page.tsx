@@ -30,11 +30,10 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { AuthGate } from "../../components/AuthGate";
-import { AppShell } from "../../components/AppShell";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { ConfirmationDecisionCard } from "../../components/ConfirmationDecisionCard";
 import { EmptyState } from "../../components/EmptyState";
+import { Loading } from "../../components/Loading";
 import { IconEnvelopeRead, IconEnvelopeUnread } from "../../components/icons";
 import { InboxAttachments } from "../../components/InboxAttachments";
 import { MarkdownMessage } from "../../components/MarkdownMessage";
@@ -97,12 +96,7 @@ function allVisibleInSelection(
 // complexity within limits (S-268 / S3776).
 function inboxEmptyState(loading: boolean, count: number) {
   if (loading && count === 0) {
-    return (
-      <EmptyState
-        title="Loading your inbox…"
-        hint="Agent and system messages addressed to you."
-      />
-    );
+    return <Loading block hint="Agent and system messages addressed to you.">Loading your inbox…</Loading>;
   }
   if (count === 0) {
     return (
@@ -470,69 +464,67 @@ export default function InboxPage() {
   }
 
   return (
-    <AuthGate>
-      <AppShell>
-        <div className="inbox-header">
-          {/* S-207 req 8: "Inbox — N new" when unread, plain otherwise. */}
-          <h1 className="page-title">{inboxPageTitle(unread)}</h1>
-          {!selected ? (
-            <InboxControls
-              selectionSize={selectionSize}
-              unreadOnly={unreadOnly}
-              isAdmin={isAdmin}
-              filter={filter}
-              users={users}
-              currentUserId={user?.id}
-              onBulkMarkRead={doBulkMarkRead}
-              onBulkDelete={() => setPendingBulkDelete(true)}
-              onChangeUnread={changeUnreadOnly}
-              onChangeUserFilter={changeUserFilter}
+    <>
+      <div className="inbox-header">
+        {/* S-207 req 8: "Inbox — N new" when unread, plain otherwise. */}
+        <h1 className="page-title">{inboxPageTitle(unread)}</h1>
+        {!selected ? (
+          <InboxControls
+            selectionSize={selectionSize}
+            unreadOnly={unreadOnly}
+            isAdmin={isAdmin}
+            filter={filter}
+            users={users}
+            currentUserId={user?.id}
+            onBulkMarkRead={doBulkMarkRead}
+            onBulkDelete={() => setPendingBulkDelete(true)}
+            onChangeUnread={changeUnreadOnly}
+            onChangeUserFilter={changeUserFilter}
+          />
+        ) : null}
+      </div>
+      {error ? <div className="notice error">{error}</div> : null}
+      {selected ? (
+        <InboxDetail
+          message={selected}
+          agentName={agentName}
+          onBack={() => setSelectedId(null)}
+          onDelete={(m) => setPendingDelete(m)}
+        />
+      ) : (
+        <>
+          {renderList()}
+          {/* S-239: pager below the list (list view only). */}
+          {total > 0 ? (
+            <Pager
+              page={page}
+              pageSize={pageSize}
+              total={total}
+              onPageChange={setPage}
+              onPageSizeChange={changePageSize}
             />
           ) : null}
-        </div>
-        {error ? <div className="notice error">{error}</div> : null}
-        {selected ? (
-          <InboxDetail
-            message={selected}
-            agentName={agentName}
-            onBack={() => setSelectedId(null)}
-            onDelete={(m) => setPendingDelete(m)}
-          />
-        ) : (
-          <>
-            {renderList()}
-            {/* S-239: pager below the list (list view only). */}
-            {total > 0 ? (
-              <Pager
-                page={page}
-                pageSize={pageSize}
-                total={total}
-                onPageChange={setPage}
-                onPageSizeChange={changePageSize}
-              />
-            ) : null}
-          </>
-        )}
-        {pendingDelete ? (
-          <ConfirmDialog
-            title="Delete inbox message"
-            body="Inbox messages are never removed automatically — deleting this one is permanent. Continue?"
-            confirmLabel="Delete"
-            onConfirm={doDelete}
-            onClose={() => setPendingDelete(null)}
-          />
-        ) : null}
-        {pendingBulkDelete ? (
-          <ConfirmDialog
-            title="Delete selected inbox messages"
-            body={`Inbox messages are never removed automatically — deleting these ${selectionSize} messages is permanent. Continue?`}
-            confirmLabel="Delete"
-            onConfirm={doBulkDelete}
-            onClose={() => setPendingBulkDelete(false)}
-          />
-        ) : null}
-      </AppShell>
-    </AuthGate>
+        </>
+      )}
+      {pendingDelete ? (
+        <ConfirmDialog
+          title="Delete inbox message"
+          body="Inbox messages are never removed automatically — deleting this one is permanent. Continue?"
+          confirmLabel="Delete"
+          onConfirm={doDelete}
+          onClose={() => setPendingDelete(null)}
+        />
+      ) : null}
+      {pendingBulkDelete ? (
+        <ConfirmDialog
+          title="Delete selected inbox messages"
+          body={`Inbox messages are never removed automatically — deleting these ${selectionSize} messages is permanent. Continue?`}
+          confirmLabel="Delete"
+          onConfirm={doBulkDelete}
+          onClose={() => setPendingBulkDelete(false)}
+        />
+      ) : null}
+    </>
   );
 }
 

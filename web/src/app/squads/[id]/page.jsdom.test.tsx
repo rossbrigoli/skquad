@@ -28,16 +28,9 @@ vi.mock("next/link", () => ({
 }));
 
 vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(window.location.search),
   useParams: () => ({ id: "sq1" }),
   useRouter: () => ({ push: env.push }),
-}));
-
-vi.mock("../../../components/AuthGate", () => ({
-  AuthGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
-vi.mock("../../../components/AppShell", () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
 // The create-agent dialog is exercised by its own suite; here we only need
@@ -92,7 +85,7 @@ const future = new Date(Date.now() + 600_000).toISOString();
 const past = new Date(Date.now() - 600_000).toISOString();
 
 beforeEach(() => {
-  env.squad = { id: "sq1", name: "Alpha Squad" };
+  env.squad = { id: "sq1", name: "Alpha Squad", owner_id: "u1" };
   env.agents = [
     { id: "ag1", squad_id: "sq1", name: "coder", status: "busy", model: "llama-3.3-70b", current_task: { id: "t1", ref: "T-1", title: "running task", status: "in-progress" } },
     { id: "ag2", squad_id: "sq1", name: "reviewer", status: "idle", last_task: { id: "t3", ref: "T-3", title: "done task", status: "done" } },
@@ -104,9 +97,10 @@ beforeEach(() => {
     { id: "t3", title: "done task", status: "done" },
   ];
   env.metering = { cost: 12.5, currency: "USD" };
+  env.meteringLoading = false;
   env.meteringError = "";
   env.audit = [];
-  env.apiPost = vi.fn().mockResolvedValue({ id: "ag9" });
+  env.apiPost = vi.fn().mockResolvedValue({ id: "ag9", name: "coder" });
   env.apiDelete = vi.fn().mockResolvedValue(undefined);
   env.push = vi.fn();
   env.refresh = vi.fn();
@@ -156,10 +150,15 @@ describe("SquadCockpitPage metrics", () => {
     expect(tile("Squad spend")).toHaveTextContent("owner and platform admins only");
   });
 
-  it("metering still loading shows the placeholder value", () => {
+  it("shows progress until spend arrives, then keeps the cached spend during refresh", () => {
+    env.metering = null;
     env.meteringLoading = true;
-    render(<SquadCockpitPage />);
-    expect(tile("Squad spend")).toHaveTextContent("…");
+    const { rerender } = render(<SquadCockpitPage />);
+    expect(within(tile("Squad spend")).getByRole("status", { name: "Loading squad spend…" })).toBeInTheDocument();
+    env.metering = { cost: 12.5, currency: "USD" };
+    rerender(<SquadCockpitPage />);
+    expect(tile("Squad spend")).toHaveTextContent("USD 12.5000");
+    expect(within(tile("Squad spend")).queryByRole("status")).not.toBeInTheDocument();
   });
 
   it("activity feed resolves agent actors via the squad roster", async () => {
@@ -269,6 +268,38 @@ describe("SquadCockpitPage new-agent modal", () => {
     );
     await vi.waitFor(() => expect(env.refresh).toHaveBeenCalled());
     expect(screen.queryByRole("dialog", { name: "New agent" })).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Setup needed");
+    expect(screen.getByRole("link", { name: "Connect AI" })).toHaveAttribute("href", "/squads/sq1/agents/ag9?connectModel=1");
+    expect(screen.queryByRole("link", { name: "Assign first task" })).not.toBeInTheDocument();
+  });
+
+  it("offers a task when creation with a model succeeds before the identity is returned", async () => {
+    env.apiPost.mockResolvedValueOnce({ id: "ag9", name: "coder", ai_model_id: "m1" });
+    render(<SquadCockpitPage />);
+    await userEvent.click(screen.getByRole("button", { name: "+ New agent" }));
+    await userEvent.click(screen.getByText("modal-submit"));
+    expect(await screen.findByRole("link", { name: "Assign first task" })).toHaveAttribute("href", "/squads/sq1/board?assign=ag9");
+    expect(screen.queryByRole("link", { name: "Connect AI" })).not.toBeInTheDocument();
+  });
+
+  it("opens from the squad directory and consumes only the setup shortcut", async () => {
+    env.tasks = [];
+    env.agents = [];
+    window.history.replaceState(null, "", "/squads/sq1?newAgent=1&tab=overview");
+    render(<SquadCockpitPage />);
+    expect(screen.getByRole("heading", { name: "Add your first agent" })).toBeInTheDocument();
+    expect(screen.queryByText("Work in flight")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByText("modal-close"));
+    expect(window.location.search).toBe("?tab=overview");
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("shows read-only guidance when a different user owns the squad", () => {
+    env.agents = [];
+    env.squad = { id: "sq1", name: "Alpha Squad", owner_id: "other" };
+    render(<SquadCockpitPage />);
+    expect(screen.getByText(/squad owner can add/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Add first agent/ })).not.toBeInTheDocument();
   });
 
   it("closes without submitting", async () => {

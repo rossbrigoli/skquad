@@ -83,13 +83,13 @@ describe("WorkspaceExplorer", () => {
     await screen.findByText("beta.txt");
     fireEvent.click(screen.getByRole("button", { name: "notes" }));
     await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes"));
-    fireEvent.click(within(screen.getByRole("table")).getAllByRole("button", { name: "notes" })[0]);
+    fireEvent.click(within(await screen.findByRole("table")).getAllByRole("button", { name: "notes" })[0]);
     await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes/notes"));
-    fireEvent.click(screen.getByRole("button", { name: "Up to notes" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Up to notes" }));
     await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes"));
-    fireEvent.doubleClick(screen.getByText("Up to workspace"));
+    fireEvent.doubleClick(await screen.findByText("Up to workspace"));
     await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", ""));
-    fireEvent.doubleClick(screen.getByText("notes"));
+    fireEvent.doubleClick(await screen.findByText("notes"));
     await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes"));
     fireEvent.click(within(screen.getByLabelText("Workspace path")).getByRole("button", { name: "workspace" }));
     await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", ""));
@@ -98,9 +98,9 @@ describe("WorkspaceExplorer", () => {
   it("navigates via deep path-bar segments", async () => {
     rendered();
     await screen.findByText("beta.txt");
-    fireEvent.doubleClick(screen.getByText("notes"));
+    fireEvent.doubleClick(await screen.findByText("notes"));
     await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes"));
-    fireEvent.doubleClick(within(screen.getByRole("table")).getByText("notes"));
+    fireEvent.doubleClick(within(await screen.findByRole("table")).getByText("notes"));
     await waitFor(() => expect(env.list).toHaveBeenLastCalledWith("ag1", "tok", "notes/notes"));
     const path = screen.getByLabelText("Workspace path");
     expect(within(path).getAllByRole("button", { name: "notes" })[1]).toHaveAttribute("aria-current", "page");
@@ -268,7 +268,10 @@ describe("WorkspaceExplorer", () => {
   it("shows the empty state for an empty root", async () => {
     env.list = vi.fn().mockResolvedValue({ path: "/", entries: [] });
     rendered();
+    expect(screen.getByRole("status")).toHaveTextContent("Loading workspace…");
+    expect(screen.queryByText("Empty folder")).toBeNull();
     expect(await screen.findByText("Empty folder")).toBeTruthy();
+    expect(screen.queryByText("Loading workspace…")).toBeNull();
   });
 
   it("an empty subfolder keeps the up row and says it is empty", async () => {

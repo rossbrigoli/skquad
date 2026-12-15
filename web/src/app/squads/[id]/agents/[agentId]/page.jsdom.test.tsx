@@ -88,16 +88,11 @@ vi.mock("next/link", () => ({
 }));
 
 vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(window.location.search),
   useParams: () => ({ id: "sq1", agentId: "ag1" }),
   useRouter: () => ({ push: env.push }),
 }));
 
-vi.mock("../../../../../components/AuthGate", () => ({
-  AuthGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-vi.mock("../../../../../components/AppShell", () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
 vi.mock("../../../../../components/ActivityFeed", () => ({
   ActivityFeed: ({ entries }: { entries: unknown[] }) => (
     <div data-testid="activity-feed">{`feed:${entries.length}`}</div>
@@ -190,7 +185,7 @@ vi.mock("../../../../../lib/useApi", () => ({
       data = env.agents;
       loading = env.agentsLoading;
     }
-    if (path === "/squads?all=true") data = [{ id: "sq1", name: "Platform team" }];
+    if (path === "/squads?all=true") data = [{ id: "sq1", name: "Platform team", owner_id: "me" }];
     if (path === "/ai-models/admin-only") data = model("admin-only", "Hidden Model");
     if (path === "/squads/sq1/board") data = env.boardNull ? null : { tasks: env.tasks };
     if (path.startsWith("/tasks/") && path.endsWith("/messages")) {
@@ -379,6 +374,7 @@ function agent(overrides: Record<string, unknown> = {}) {
     role: "implementer",
     status: "busy",
     ai_model_id: "m1",
+    identity_id: "idn1",
     fallback_ai_model_id: "m2",
     idle_timeout_sec: 600,
     storage_enabled: true,
@@ -474,14 +470,6 @@ beforeEach(() => {
   env.refreshes = [];
   env.push = vi.fn();
 });
-
-function chip(label: string): HTMLElement {
-  // S-332: the agent screen now also has a "Workspace" tab button; the
-  // metric chips live under .metric-chip, so prefer that match.
-  const el =
-    screen.getAllByText(label).find((n) => n.closest(".metric-chip") !== null) ?? screen.getByText(label);
-  return (el.closest(".metric-chip") ?? el.parentElement) as HTMLElement;
-}
 
 // S-416: Settings opens with its Prompt, tools & grants rows closed; the
 // tests that reach into a row open them all.
@@ -930,7 +918,7 @@ describe("chat thread", () => {
   it("pending agent turn locks the composer and offers stop", async () => {
     env.chat = [chatMsg("c1", "user", "waiting", { status: "queued" })];
     render(<AgentProfilePage />);
-    expect(await screen.findByText("Combobulating…")).toBeInTheDocument();
+    expect(await screen.findByText("Combobulating…")).toHaveAttribute("role", "status");
     expect(screen.getByPlaceholderText("Waiting for coder to finish…")).toBeDisabled();
     await userEvent.click(screen.getByRole("button", { name: "Stop agent turn" }));
     await vi.waitFor(() =>
@@ -1171,12 +1159,83 @@ describe("configuration tab", () => {
     expect(env.patches[0].body).not.toHaveProperty("chat_max_tool_steps");
   });
 
-  it("agent without a primary model blocks save with a reason", async () => {
-    env.agents = [agent({ ai_model_id: "", fallback_ai_model_id: "" })];
+  it("edits the manager and excludes self, descendants and agents outside the squad", async () => {
+    env.agents = [
+      agent({ ai_model_id: "", fallback_ai_model_id: "", identity_id: undefined }),
+      agent({ id: "pm", name: "Project Manager" }),
+      agent({ id: "junior", name: "Junior", reports_to_agent_id: "ag1" }),
+      agent({ id: "intern", name: "Intern", reports_to_agent_id: "junior" }),
+      agent({ id: "other", name: "Other", squad_id: "sq2" }),
+    ];
     render(<AgentProfilePage />);
     await openConfigTab();
-    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
-    expect(screen.getByText("A primary model is required.")).toBeInTheDocument();
+    const manager = screen.getByRole("combobox", { name: "Reports to" });
+    expect(await optionLabels(manager)).toEqual(["No manager", "Project Manager"]);
+    await chooseOption(manager, "pm");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await vi.waitFor(() => expect(env.patches).toHaveLength(1));
+    expect(env.patches[0].body).toEqual({ reports_to_agent_id: "pm" });
+  });
+
+  it("links the manager in the header and supports clearing the reporting line", async () => {
+    env.agents = [agent({ reports_to_agent_id: "pm" }), agent({ id: "pm", name: "Project Manager" })];
+    env.builtinGrants = {
+      ...bgView([]),
+      groups: [{ key: "messaging", label: "Messaging", tools: [{ name: "send_message", enabled: true, granted: false }] }],
+    };
+    render(<AgentProfilePage />);
+    expect(screen.getByRole("link", { name: "Project Manager" })).toHaveAttribute("href", "/squads/sq1/agents/pm");
+    await openConfigTab();
+    const manager = screen.getByRole("combobox", { name: "Reports to" });
+    expect(selectedValue(manager)).toBe("pm");
+    expect(await screen.findByText(/Grant send_message under Built-in tools/)).toBeInTheDocument();
+    await chooseOption(manager, "");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await vi.waitFor(() => expect(env.patches).toHaveLength(1));
+    expect(env.patches[0].body).toEqual({ reports_to_agent_id: "" });
+  });
+
+  it("keeps settings editable and chat history readable before setup", async () => {
+    env.agents = [agent({ ai_model_id: "", fallback_ai_model_id: "", identity_id: undefined })];
+    env.chat = [chatMsg("c1", "user", "Earlier message")];
+    render(<AgentProfilePage />);
+    expect(screen.getByText("Setup needed")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Connect AI" })).toBeEnabled();
+    expect(screen.getByText("Earlier message")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send message" })).not.toBeInTheDocument();
+    await openConfigTab();
+    expect(screen.getByRole("button", { name: "Provision identity now" })).toBeDisabled();
+    await userEvent.type(screen.getByLabelText("Role"), "x");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await vi.waitFor(() => expect(env.patches).toHaveLength(1));
+    expect(env.patches[0].body).toMatchObject({ role: "implementerx" });
+    expect(env.patches[0].body).not.toHaveProperty("ai_model_id");
+    expect(env.patches[0].body).not.toHaveProperty("fallback_ai_model_id");
+  });
+
+  it("opens chat once a connected agent has its identity", () => {
+    env.agents = [agent({ identity_id: undefined })];
+    const { rerender } = render(<AgentProfilePage />);
+    expect(screen.getByRole("button", { name: "Finish setup" })).toBeEnabled();
+    expect(screen.queryByText("coder is listening")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send message" })).not.toBeInTheDocument();
+    env.agents = [agent()];
+    rerender(<AgentProfilePage />);
+    expect(screen.queryByText("Setup needed")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send message" })).toBeInTheDocument();
+  });
+
+  it("keeps edits to a pending agent when a model is connected from the notice", async () => {
+    env.agents = [agent({ ai_model_id: "", fallback_ai_model_id: "", identity_id: undefined })];
+    const { rerender } = render(<AgentProfilePage />);
+    expect(screen.getByText("coder is saved")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Review settings" }));
+    await userEvent.type(screen.getByLabelText("Role"), "x");
+    env.agents = [agent({ fallback_ai_model_id: "" })];
+    rerender(<AgentProfilePage />);
+    expect(screen.getByLabelText("Role")).toHaveValue("implementerx");
+    expect(selectedValue(screen.getByLabelText("Primary model (required)"))).toBe("m1");
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
   });
 
   it("invalid storage size blocks save with a reason", async () => {
@@ -1658,6 +1717,7 @@ describe("branch coverage extras", () => {
     env.agents = [];
     env.agentsLoading = true;
     render(<AgentProfilePage />);
+    expect(screen.getByText("Loading agent…")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Agent" })).toBeInTheDocument();
     expect(document.querySelector(".agent-header-sub")).toHaveTextContent(/^No role set · Platform team$/);
     expect(screen.queryByRole("button", { name: "Restart agent" })).not.toBeInTheDocument();
@@ -1911,9 +1971,8 @@ describe("branch coverage extras 2", () => {
     const save = screen.getByRole("button", { name: "Save changes" });
     expect(save).toBeDisabled();
     await userEvent.type(screen.getByPlaceholderText("e.g. implementer"), "worker");
-    // The UI requires a primary model before saving.
-    expect(screen.getByText("A primary model is required.")).toBeInTheDocument();
-    await chooseOption(screen.getByLabelText("Primary model (required)"), "m1");
+    expect(save).toBeEnabled();
+    await chooseOption(screen.getByLabelText("Primary model (optional)"), "m1");
     await userEvent.click(save);
     await vi.waitFor(() => expect(env.patches).toHaveLength(1));
     expect(env.patches[0].body).toEqual({

@@ -1,0 +1,270 @@
+.disclosure,
+.summaryCard {
+  container-type: inline-size;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.disclosure:global(.card) {
+  padding: 0;
+}
+
+.disclosure summary {
+  min-height: 50px;
+  padding: var(--space-3) var(--space-4);
+  list-style: none;
+  cursor: pointer;
+  border-radius: inherit;
+}
+
+.disclosure summary::-webkit-details-marker {
+  display: none;
+}
+
+.disclosure summary:hover {
+  background: var(--surface-sunken);
+}
+
+.disclosure summary > svg {
+  color: var(--ink-muted);
+}
+
+.disclosure details[open] summary > svg {
+  transform: rotate(180deg);
+}
+
+.healthy,
+.warning,
+.restarts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--status-stalled);
+  font-size: var(--text-sm);
+}
+
+.healthy {
+  color: var(--status-done);
+}
+
+.healthy::before {
+  content: "✓";
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  font-size: 10px;
+  line-height: 1;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+
+.aside,
+.scope {
+  margin-left: auto;
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.scope {
+  display: block;
+  padding: 0 var(--space-4) var(--space-2);
+}
+
+.aside time {
+  display: block;
+}
+
+.aside time::first-letter {
+  text-transform: uppercase;
+}
+
+.checks {
+  margin: 0 var(--space-4) var(--space-2);
+}
+
+.checks :global(.attention-tile) {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 40px;
+  padding: var(--space-2);
+  border-width: 1px 0 0;
+  border-radius: 0;
+}
+
+.checks :global(.attention-count),
+.checks :global(.attention-label) {
+  font-size: var(--text-sm);
+}
+
+.checks a:hover {
+  text-decoration: underline;
+}
+
+.services:global(.table-frame) {
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+
+.services :global(.service-version),
+.services th,
+.summaryCard td {
+  overflow-wrap: anywhere;
+}
+
+.services :global(.service-uptime) {
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+
+.services :global(.is-restarted):not(:has(.restarts)) {
+  color: var(--status-stalled);
+}
+
+.restarts {
+  font-size: var(--text-xs);
+  margin-top: 2px;
+}
+
+.mobileLabel {
+  display: none;
+}
+
+.summaryCard :global(.storage-figure) + :global(.storage-figure) {
+  border-left: 1px solid var(--line);
+  padding-left: var(--space-4);
+}
+
+.summaryCard :global(.storage-value) {
+  font-size: var(--text-xl);
+}
+
+.summaryCard .audit {
+  align-self: flex-start;
+  margin-left: 0;
+}
+
+@media (pointer: coarse) {
+  .summaryCard .audit {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
+
+/* Keep table headers accessible while reflowing rows to fit their card. */
+@container (max-width: 640px) {
+  .disclosure summary {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    gap: var(--space-1) var(--space-2);
+    padding: var(--space-3);
+  }
+
+  .disclosure :is(.warning, .healthy) {
+    grid-column: 1;
+    flex-wrap: wrap;
+  }
+
+  .disclosure .aside,
+  .disclosure summary > svg {
+    grid-row: 1 / span 2;
+  }
+
+  .disclosure .aside {
+    grid-column: 2;
+    text-align: right;
+    font-size: var(--text-xs);
+    max-width: 11ch;
+  }
+
+  .disclosure summary > svg {
+    grid-column: 3;
+  }
+
+  .checks :global(.attention-tile) {
+    min-height: 44px;
+  }
+
+  .services thead,
+  .summaryCard thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .services :is(table, tbody),
+  .summaryCard :is(table, tbody) {
+    display: block;
+  }
+
+  .services tbody tr,
+  .summaryCard tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-1) var(--space-2);
+    padding: var(--space-3);
+  }
+
+  .services tr + tr,
+  .summaryCard tr + tr {
+    border-top: 1px solid var(--line);
+  }
+
+  .services :global(.data-table) tbody :is(td, th),
+  .summaryCard :global(.table-frame) :global(.data-table) tbody td {
+    padding: 0;
+    border: none;
+    box-shadow: none;
+  }
+
+  .services tbody td:nth-child(even),
+  .summaryCard td:last-child {
+    text-align: right;
+  }
+
+  .services .mobileLabel {
+    display: inline;
+  }
+
+  .services :global(.service-version) {
+    align-self: end;
+  }
+
+  .restarts {
+    justify-content: flex-end;
+  }
+
+  .summaryCard td:nth-child(2),
+  .summaryCard td:nth-child(3) {
+    grid-column: 1 / -1;
+  }
+
+  .summaryCard td:last-child {
+    grid-area: 1 / 2;
+  }
+}
+
+@container (max-width: 400px) {
+  .services tbody td:nth-child(n + 3) {
+    grid-column: 1 / -1;
+    text-align: left;
+  }
+
+  .services :global(.service-uptime) {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    flex-wrap: wrap;
+  }
+
+  .restarts {
+    margin: 0 0 0 auto;
+  }
+}

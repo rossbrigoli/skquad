@@ -24,6 +24,7 @@ import {
   type AgentInboxSnapshot,
   type InboxMessageRow,
 } from "../lib/inbox";
+import { Loading } from "./Loading";
 
 function formatTime(value?: string): string {
   if (!value) return "—";
@@ -90,7 +91,7 @@ function MessageRow({
             disabled={busyId === message.id}
             onClick={() => onReplay(message)}
           >
-            {busyId === message.id ? "Replaying…" : "Replay"}
+            {busyId === message.id ? <Loading>Replaying…</Loading> : "Replay"}
           </button>
         ) : null}
       </div>
@@ -134,6 +135,7 @@ export function AgentInboxPanel({ agentId }: { readonly agentId: string }) {
   if (snapshot.error) {
     return <p className="field-hint">Message delivery unavailable: {snapshot.error}</p>;
   }
+  if (snapshot.loading && !snapshot.data) return <Loading>Loading message queue…</Loading>;
   if (inboxIsEmpty(snapshot.data)) {
     return <p className="field-hint">No messages to deliver — nothing pending, retrying, delivered, or dead.</p>;
   }

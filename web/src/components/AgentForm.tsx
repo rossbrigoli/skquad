@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { Loading } from "./Loading";
 import { Modal, ModalForm } from "./Modal";
 import { TokenMeter } from "./TokenMeter";
 import { PromptTemplatePicker } from "./PromptTemplatePicker";
@@ -8,19 +9,22 @@ import { usePromptValidation } from "../lib/usePromptValidation";
 import { promptUserMessage, saveBlockedByValidation, type PromptValidateResponse } from "../lib/prompt";
 import type { Agent } from "../lib/api";
 import type { AIModel } from "../lib/aimodels";
-import { modelLabel } from "../lib/agentLlm";
+import { findModelById, modelLabel, selectableModels } from "../lib/agentLlm";
 import {
   FALLBACK_AGENT_FLAVORS,
-  agentFlavorOf,
   flavorLabel,
   type AgentFlavor,
 } from "../lib/agentFlavors";
 import {
-  DEFAULT_AGENT_STORAGE_SIZE,
   STORAGE_PRESETS,
   isValidStorageSize,
 } from "../lib/agentStorage";
+import { agentFormInitials, hasDraftChanges, type AgentDraft } from "../lib/agentDraft";
+import { AgentModelSetup, modelGuidance, type AgentModelAccess } from "./AgentModelSetup";
+import { managerChoices, ReportsToField } from "./ReportsToField";
+import { IconAudit, IconBoard, IconCloud, IconKey, IconPencil, IconRefresh, IconRobot, IconSettings } from "./icons";
 import { Select } from "./Select";
+import "./creation-panel.css";
 
 // WP8 step-4 cutover: the legacy default_provider_id / default_model
 // fields are gone from this form. Model binding is done exclusively via
@@ -36,221 +40,121 @@ import { Select } from "./Select";
 export type AgentFormValues = {
   name: string;
   role: string;
+  reports_to_agent_id?: string;
   system_prompt: string;
   idle_timeout_sec: number;
   storage_enabled: boolean;
   storage_size: string;
-  ai_model_id: string;
+  ai_model_id?: string;
   // S-294: toolchain flavor name; "base" = the platform default image.
   flavor: string;
 };
 
-// agentFormInitials derives the initial field values (extracted to keep
-// AgentFormModal under the cognitive-complexity limit; behaviour identical).
-function agentFormInitials(initial?: Partial<Agent>) {
-  return {
-    name: initial?.name ?? "",
-    aiModelId: initial?.ai_model_id ?? "",
-    // S-294: flavor picker — name only; the server resolves the image.
-    flavor: agentFlavorOf(initial),
-    role: initial?.role ?? "",
-    systemPrompt: initial?.system_prompt ?? "",
-    // S-183: empty = follow the platform idle scale-to-zero setting (0).
-    idleTimeout: initial?.idle_timeout_sec ? String(initial.idle_timeout_sec) : "",
-    storageEnabled: initial?.storage_enabled ?? false,
-    storageSize: initialStorageSize(initial),
-  };
-}
+const roles = [
+  { name: "Developer", icon: IconRobot, prompt: "Implement the requested changes using the project’s conventions. Run relevant tests and summarize what changed." },
+  { name: "Reviewer", icon: IconAudit, prompt: "Review changes for bugs, regressions and missing tests. Prioritize findings by impact and suggest specific fixes." },
+  { name: "Planner", icon: IconBoard, prompt: "Turn the goal into a sequence of small tasks. Identify dependencies, open questions and acceptance criteria for each task." },
+  { name: "Custom", icon: IconPencil, prompt: "" },
+];
 
-export function AgentFormModal({
-  initial,
-  title,
-  submitLabel,
-  models,
-  modelsLoading,
-  flavors,
-  onSubmit,
-  onClose,
-}: {
-  readonly initial?: Partial<Agent>;
-  readonly title: string;
-  readonly submitLabel: string;
-  readonly models?: AIModel[];
-  readonly modelsLoading?: boolean;
-  readonly flavors?: AgentFlavor[];
-  readonly onSubmit: (values: AgentFormValues) => Promise<void>;
-  readonly onClose: () => void;
-}) {
-  const init = agentFormInitials(initial);
-  const [name, setName] = useState(init.name);
-  const [aiModelId, setAiModelId] = useState(init.aiModelId);
-  const [flavor, setFlavor] = useState(init.flavor);
-  // S-156: names are immutable after creation (K8s namespace/deployment
-  // names are derived from them). Edit mode renders the name read-only.
-  const nameLocked = Boolean(initial?.name);
-  const [role, setRole] = useState(init.role);
-  const [systemPrompt, setSystemPrompt] = useState(init.systemPrompt);
-  const [idleTimeout, setIdleTimeout] = useState(init.idleTimeout);
-  const [storageEnabled, setStorageEnabled] = useState(init.storageEnabled);
-  const [storageSize, setStorageSize] = useState(init.storageSize);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  // S-PROMPT WP4: layer-4 validation battery runs debounced while typing;
-  // reserved tokens / unknown template vars / hard-cap over are surfaced
-  // inline and block submit before the PATCH ever fires.
-  const { result: promptCheck, validating: promptValidating } = usePromptValidation("agent", systemPrompt);
-  const promptError = promptErrorMessage(promptCheck);
+type DraftFields = {
+  readonly form: AgentDraft;
+  readonly change: (patch: Partial<AgentDraft>) => void;
+};
+
+function AgentRole({ form, change }: DraftFields) {
+  const [custom, setCustom] = useState(() => !roles.some((role) => role.prompt && role.name === form.role));
+  const [customRole, setCustomRole] = useState(custom ? form.role : "");
+
+  function choose(role: typeof roles[number]) {
+    const isCustom = !role.prompt;
+    if (custom) setCustomRole(form.role);
+    setCustom(isCustom);
+    // A preset can replace another preset, but never overwrite a user's edits.
+    const untouched = roles.some((item) => item.prompt === form.systemPrompt);
+    change({
+      role: isCustom ? (custom ? form.role : customRole) : role.name,
+      systemPrompt: untouched ? role.prompt : form.systemPrompt,
+    });
+  }
 
   return (
-    <Modal title={title} wider onClose={onClose}>
-      <ModalForm
-        busy={busy}
-        error={error}
-        submitLabel={submitLabel}
-        submitDisabled={formSubmitDisabled({ name, aiModelId, editing: Boolean(initial?.name), storageEnabled, storageSize, promptCheck })}
-        onCancel={onClose}
-        onSubmit={async () => {
-          if (storageEnabled && !isValidStorageSize(storageSize)) {
-            setError("Enter a valid storage size, e.g. 1Gi, 2Gi or 500M.");
-            return;
-          }
-          setBusy(true);
-          setError("");
-          try {
-            await onSubmit(buildAgentFormValues({ name, role, systemPrompt, idleTimeout, storageEnabled, storageSize, aiModelId, flavor }));
-          } catch (err) {
-            setError(submitErrorMessage(err));
-            setBusy(false);
-          }
-        }}
-      >
+    <div className="field" role="group" aria-label="Role">
+      <span>Role <small>(optional)</small></span>
+      <div className="agent-role-options">
+        {roles.map((role) => (
+          <button
+            type="button"
+            className="btn"
+            key={role.name}
+            aria-pressed={custom ? !role.prompt : role.name === form.role}
+            onClick={() => choose(role)}
+          >
+            <role.icon size={18} />
+            {role.name}
+          </button>
+        ))}
+      </div>
+      {custom && (
+        <input
+          aria-label="Custom role"
+          value={form.role}
+          onChange={(e) => change({ role: e.target.value })}
+          placeholder="e.g. implementer"
+        />
+      )}
+    </div>
+  );
+}
+
+function AdvancedSettings({ form, change, flavors }: DraftFields & { readonly flavors?: AgentFlavor[] }) {
+  const { flavor, idleTimeout, storageEnabled, storageSize } = form;
+  return (
+    <details className="agent-advanced">
+      <summary>
+        <IconSettings size={17} /> Advanced settings
+        {storageEnabled && !isValidStorageSize(storageSize) && <span role="alert">Check storage size</span>}
+      </summary>
+      <div>
         <label className="field">
-          <span>Name</span>
-          <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. coder-1"
-            autoFocus={!nameLocked}
-            readOnly={nameLocked}
-          />
-          {nameLocked && (
-            <small className="field-hint">
-              Agent names cannot be renamed after creation — the Kubernetes deployment name is derived from it.
-            </small>
-          )}
-        </label>
-        <div className="field-row">
-          <label className="field">
-            <span>Role</span>
-            <input value={role} onChange={(e) => setRole(e.target.value)} placeholder="e.g. implementer" />
-          </label>
-          <label className="field">
-            <span>Idle timeout (sec)</span>
-            <input
-              value={idleTimeout}
-              onChange={(e) => setIdleTimeout(e.target.value.replace(/\D/g, ""))}
-              inputMode="numeric"
-              placeholder="Platform default (15 min)"
-            />
-          </label>
-        </div>
-        {/* S-294: selectable toolchain flavor. The dropdown lists the
-            flavors this deployment allows (chart agentFlavors); "base"
-            is the platform default agent image. */}
-        <label className="field">
-          <span>Flavor (toolchain)</span>
+          <span>Toolchain</span>
           <Select
             aria-label="Agent flavor"
             value={flavor}
-            onChange={setFlavor}
+            onChange={(flavor) => change({ flavor })}
             options={(flavors?.length ? flavors : FALLBACK_AGENT_FLAVORS).map((f) => ({ value: f.name, label: flavorLabel(f) }))}
           />
           <span className="field-hint">
-            Container toolchain profile for the agent pod. Changing it later rebuilds the agent
-            with the new image; available flavors are managed by your platform admin.
+            Tools available in the agent’s workspace. Changing this later rebuilds the workspace.
           </span>
         </label>
-        {!initial?.name ? (
-          <PromptTemplatePicker
-            target="agent"
-            currentPrompt={systemPrompt}
-            onApply={(content) => setSystemPrompt(content)}
-          />
-        ) : null}
         <label className="field">
-          <span>Agent prompt (layer 4 — your agent&rsquo;s identity and personality)</span>
-          <textarea
-            className="prompt-tall"
-            value={systemPrompt}
-            onChange={(e) => setSystemPrompt(e.target.value)}
-            placeholder="Persona and operating instructions for this agent"
+          <span>Pause after inactivity (seconds)</span>
+          <input
+            value={idleTimeout}
+            onChange={(e) => change({ idleTimeout: e.target.value.replace(/\D/g, "") })}
+            inputMode="numeric"
+            placeholder="Platform default (15 min)"
           />
-          <span className="field-hint">
-            Cannot relax the platform, organization, or squad layers above it. Template variables
-            like {"{{agent.name}}"} or {"{{squad.name}}"} are substituted at compose time; reserved
-            &lt;skquad_…&gt; delimiters are rejected.
-          </span>
         </label>
-        {promptCheck ? (
-          <TokenMeter
-            tokens={promptCheck.tokens}
-            softWarn={promptCheck.soft_warn}
-            hardCap={promptCheck.hard_cap}
-            levelOverride={promptValidating ? "checking" : null}
-          />
-        ) : null}
-        {promptError ? (
-          <div className="notice error" role="alert">
-            {promptError}
-          </div>
-        ) : null}
-        {promptCheck?.warnings?.map((w) => (
-          <output key={w} className="notice warn" style={{ display: "block" }}>
-            {w}
-          </output>
-        ))}
-        {!initial?.name ? (
-          <label className="field">
-            <span>Primary model</span>
-            <Select
-              value={aiModelId}
-              onChange={setAiModelId}
-              options={[
-                { value: "", label: modelsLoading ? "loading models…" : "— pick a model —" },
-                ...(models ?? []).map((m) => ({ value: m.id, label: modelLabel(m) })),
-              ]}
-            />
-            <span className="field-hint">
-              Required. The agent&apos;s runtime identity (credentials + gateway key) is
-              provisioned automatically at creation with this model. You can rebind the model
-              or add a fallback later on the agent&apos;s Configuration tab.
-            </span>
-            {(models ?? []).length === 0 && !modelsLoading ? (
-              <p className="field-hint" style={{ color: "var(--danger, #c0392b)" }}>
-                You have no granted AI models — ask a platform admin to grant you one in
-                Settings → Users before creating an agent.
-              </p>
-            ) : null}
-          </label>
-        ) : null}
         <div className="field">
           <label className="field-checkbox">
             <input
               type="checkbox"
               checked={storageEnabled}
-              onChange={(e) => setStorageEnabled(e.target.checked)}
+              onChange={(e) => change({ storageEnabled: e.target.checked })}
             />
-            <span>Durable workspace storage</span>
+            <span>Keep workspace files after restarts</span>
           </label>
           {storageEnabled ? (
             <>
-              <div style={{ display: "flex", gap: "0.4rem", marginTop: "0.5rem", flexWrap: "wrap" }}>
+              <div className="agent-storage-presets">
                 {STORAGE_PRESETS.map((preset) => (
                   <button
                     key={preset}
                     type="button"
                     className={`btn btn-sm${storageSize === preset ? " btn-primary" : ""}`}
-                    onClick={() => setStorageSize(preset)}
+                    onClick={() => change({ storageSize: preset })}
                   >
                     {preset}
                   </button>
@@ -258,35 +162,239 @@ export function AgentFormModal({
               </div>
               <input
                 value={storageSize}
-                onChange={(e) => setStorageSize(e.target.value)}
+                onChange={(e) => change({ storageSize: e.target.value })}
                 placeholder="custom, e.g. 3Gi"
-                style={{ marginTop: "0.5rem" }}
                 aria-label="Storage size"
               />
               {!isValidStorageSize(storageSize) ? (
-                <p className="field-hint" style={{ color: "var(--danger, #c0392b)" }}>
+                <p className="field-hint" role="alert">
                   Must be a positive quantity like 1Gi, 2Gi or 500M.
                 </p>
               ) : null}
             </>
           ) : null}
-          <p className="field-hint">
-            Durable workspace storage that survives restarts. The platform caps the maximum size;
-            the storage class is managed by your platform admin.
-          </p>
         </div>
-      </ModalForm>
-    </Modal>
+      </div>
+    </details>
   );
 }
 
-// S-189/S3776: helpers extracted from AgentFormModal (pure logic, unit
-// behaviour unchanged).
+function ModelNotice({ access, onSetup }: { readonly access: AgentModelAccess; readonly onSetup: () => void }) {
+  const guidance = modelGuidance(access);
+  if (!guidance) return null;
+  if (access.status === "loading") {
+    return <div className="agent-model-notice"><Loading>{guidance.title}</Loading></div>;
+  }
+  const failed = access.status === "error";
+  const Icon = failed ? IconRefresh : access.status === "grant" ? IconKey : IconCloud;
+  return (
+    <div className={failed ? "agent-model-notice error" : "agent-model-notice"}>
+      <Icon size={20} />
+      <div role={failed ? "alert" : "status"}>
+        <strong>{guidance.title}</strong>
+        {guidance.hint && <p>{guidance.retry && "You can create this agent now. "}{guidance.hint}</p>}
+      </div>
+      {guidance.label && (
+        <button
+          type="button"
+          className="btn"
+          onClick={guidance.retry ? access.refresh : onSetup}
+          disabled={access.checkState === "checking"}
+        >
+          {access.checkState === "checking" ? <Loading>{guidance.label}</Loading> : guidance.label}
+        </button>
+      )}
+    </div>
+  );
+}
 
-// S-189/S3776: small pure helpers extracted from the modal body to keep
-// its cognitive complexity under the limit.
-function initialStorageSize(initial?: Partial<Agent>): string {
-  return initial?.storage_size ? initial.storage_size : DEFAULT_AGENT_STORAGE_SIZE;
+export function AgentFormModal({
+  initial,
+  agents = [],
+  title,
+  squadName,
+  submitLabel,
+  models = [],
+  modelsLoading,
+  access,
+  startWithModel = false,
+  draft,
+  flavors,
+  onSaveDraft,
+  onSubmit,
+  onClose,
+}: {
+  readonly initial?: Partial<Agent>;
+  readonly agents?: readonly Agent[];
+  readonly title: string;
+  readonly squadName?: string;
+  readonly submitLabel: string;
+  readonly models?: AIModel[];
+  readonly modelsLoading?: boolean;
+  readonly access?: AgentModelAccess;
+  readonly startWithModel?: boolean;
+  readonly draft?: AgentDraft;
+  readonly flavors?: AgentFlavor[];
+  readonly onSaveDraft?: (draft: AgentDraft | undefined) => void;
+  readonly onSubmit: (values: AgentFormValues) => Promise<void>;
+  readonly onClose: () => void;
+}) {
+  const [form, setForm] = useState(() => draft ?? agentFormInitials(initial));
+  const change = (patch: Partial<AgentDraft>) => setForm((prev) => ({ ...prev, ...patch }));
+  const [settingUp, setSettingUp] = useState(startWithModel);
+  const [setupBusy, setSetupBusy] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const nameLocked = Boolean(initial?.name);
+  const { name, systemPrompt } = form;
+  const { result: promptCheck, validating: promptValidating } = usePromptValidation("agent", systemPrompt);
+  const promptError = promptErrorMessage(promptCheck);
+  const choices = access?.models ?? selectableModels(models);
+  const loading = access ? access.status === "loading" : modelsLoading;
+  // A restored draft may refer to a model that is no longer granted.
+  const aiModelId = nameLocked || findModelById(choices, form.aiModelId) ? form.aiModelId : "";
+  const showGuidance = !nameLocked && access && access.status !== "ready";
+  const checkingSelection = !nameLocked && !!form.aiModelId && (loading || access?.checkState === "checking");
+  const canSaveDraft = onSaveDraft && hasDraftChanges(form);
+  const managers = managerChoices(agents);
+  const missingManager = !!form.reportsToAgentId && !managers.some((a) => a.id === form.reportsToAgentId);
+  const disabled = missingManager || checkingSelection || formSubmitDisabled({ ...form, promptCheck });
+
+  function close() {
+    if (busy) return;
+    onSaveDraft?.(canSaveDraft ? form : undefined);
+    onClose();
+  }
+
+  async function submit() {
+    if (busy || disabled) return;
+    setBusy(true);
+    setError("");
+    try {
+      await onSubmit(buildAgentFormValues({ ...form, aiModelId }));
+    } catch (err) {
+      setError(submitErrorMessage(err));
+      setBusy(false);
+    }
+  }
+
+  if (settingUp && access) {
+    function backToAgent(model?: AIModel) {
+      if (model) change({ aiModelId: model.id });
+      access?.refresh();
+      setSettingUp(false);
+    }
+    return (
+      <Modal title="Model setup" subtitle={squadName} wider panel onClose={() => { if (!setupBusy) backToAgent(); }}>
+        <div className="agent-model-setup">
+          <AgentModelSetup access={access} onReady={backToAgent} onBusyChange={setSetupBusy} onBack={() => backToAgent()} />
+        </div>
+      </Modal>
+    );
+  }
+
+  return (
+    <Modal title={title} subtitle={squadName} wider panel onClose={close}>
+      <ModalForm
+        busy={busy}
+        error={error}
+        submitLabel={submitLabel}
+        submitDisabled={disabled}
+        cancelLabel={canSaveDraft ? "Save draft" : "Cancel"}
+        onCancel={close}
+        onSubmit={submit}
+      >
+        <label className="field">
+          <span>Agent name</span>
+          <input
+            value={name}
+            onChange={(e) => change({ name: e.target.value })}
+            placeholder="e.g. coder-1"
+            readOnly={nameLocked}
+            aria-required="true"
+          />
+          <small className="field-hint">
+            {nameLocked ? "Agents cannot be renamed after creation." : "Choose a unique name across your squads. You can’t rename it later."}
+          </small>
+        </label>
+        {showGuidance && <ModelNotice access={access} onSetup={() => setSettingUp(true)} />}
+        {!nameLocked && !showGuidance && (
+          <label className="field">
+            <span>Primary model <small>(optional)</small> {loading && <Loading compact />}</span>
+            <Select
+              value={aiModelId}
+              disabled={loading}
+              onChange={(aiModelId) => change({ aiModelId })}
+              options={[
+                { value: "", label: loading ? "loading models…" : "Connect later" },
+                ...choices.map((m) => ({ value: m.id, label: modelLabel(m) })),
+              ]}
+            />
+            {!aiModelId && !loading && (
+              <small className="field-hint">
+                {choices.length === 0 && "You have no granted AI models. "}
+                You can create this agent now. Connect AI before chatting or assigning tasks.
+              </small>
+            )}
+          </label>
+        )}
+        {!nameLocked && form.aiModelId && !aiModelId && !checkingSelection && (
+          <p className="notice warn" role="status">Your previous model is unavailable. This agent will be created without a model.</p>
+        )}
+        {nameLocked ? (
+          <label className="field">
+            <span>Role</span>
+            <input value={form.role} onChange={(e) => change({ role: e.target.value })} placeholder="e.g. implementer" />
+          </label>
+        ) : <AgentRole form={form} change={change} />}
+        {(managers.length > 0 || form.reportsToAgentId) && (
+          <ReportsToField
+            choices={managers}
+            value={form.reportsToAgentId}
+            onChange={(reportsToAgentId) => change({ reportsToAgentId })}
+          />
+        )}
+        <div className="field agent-instructions">
+          <div className="agent-instructions-head">
+            <label htmlFor="agent-prompt">Instructions <small>(optional)</small></label>
+            {!nameLocked && (
+              <PromptTemplatePicker
+                target="agent"
+                currentPrompt={systemPrompt}
+                onApply={(systemPrompt) => change({ systemPrompt })}
+              />
+            )}
+          </div>
+          <textarea
+            id="agent-prompt"
+            className="prompt-tall"
+            value={systemPrompt}
+            onChange={(e) => change({ systemPrompt: e.target.value })}
+            placeholder="What should this agent do? Include any rules or examples."
+          />
+          {promptCheck ? (
+            <TokenMeter
+              tokens={promptCheck.tokens}
+              softWarn={promptCheck.soft_warn}
+              hardCap={promptCheck.hard_cap}
+              levelOverride={promptValidating ? "checking" : null}
+            />
+          ) : null}
+          {promptError ? (
+            <div className="notice error" role="alert">
+              {promptError}
+            </div>
+          ) : null}
+          {promptCheck?.warnings?.map((w) => (
+            <output key={w} className="notice warn" style={{ display: "block" }}>
+              {w}
+            </output>
+          ))}
+        </div>
+        <AdvancedSettings form={form} change={change} flavors={flavors} />
+      </ModalForm>
+    </Modal>
+  );
 }
 
 function submitErrorMessage(err: unknown): string {
@@ -302,23 +410,16 @@ function promptErrorMessage(promptCheck: PromptValidateResponse | null): string 
 
 function formSubmitDisabled({
   name,
-  aiModelId,
-  editing,
   storageEnabled,
   storageSize,
   promptCheck,
 }: {
   readonly name: string;
-  readonly aiModelId: string;
-  readonly editing: boolean;
   readonly storageEnabled: boolean;
   readonly storageSize: string;
   readonly promptCheck: PromptValidateResponse | null;
 }): boolean {
   if (name.trim() === "") {
-    return true;
-  }
-  if (aiModelId === "" && !editing) {
     return true;
   }
   if (storageEnabled && !isValidStorageSize(storageSize)) {
@@ -330,30 +431,23 @@ function formSubmitDisabled({
 function buildAgentFormValues({
   name,
   role,
+  reportsToAgentId,
   systemPrompt,
   idleTimeout,
   storageEnabled,
   storageSize,
   aiModelId,
   flavor,
-}: {
-  readonly name: string;
-  readonly role: string;
-  readonly systemPrompt: string;
-  readonly idleTimeout: string;
-  readonly storageEnabled: boolean;
-  readonly storageSize: string;
-  readonly aiModelId: string;
-  readonly flavor: string;
-}): AgentFormValues {
+}: AgentDraft): AgentFormValues {
   return {
     name: name.trim(),
     role: role.trim(),
+    ...(reportsToAgentId ? { reports_to_agent_id: reportsToAgentId } : {}),
     system_prompt: systemPrompt,
     idle_timeout_sec: idleTimeout.trim() === "" ? 0 : Number(idleTimeout),
     storage_enabled: storageEnabled,
     storage_size: storageEnabled ? storageSize.trim() : "",
-    ai_model_id: aiModelId,
+    ...(aiModelId ? { ai_model_id: aiModelId } : {}),
     flavor,
   };
 }

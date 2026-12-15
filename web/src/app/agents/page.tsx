@@ -11,10 +11,9 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { AgentTile } from "../../components/AgentTiles";
-import { AppShell } from "../../components/AppShell";
-import { AuthGate } from "../../components/AuthGate";
+import { AgentTile, AgentTilesGrid } from "../../components/AgentTiles";
 import { EmptyState } from "../../components/EmptyState";
+import { Loading } from "../../components/Loading";
 import { IconSearch } from "../../components/icons";
 import type { DashboardPayload } from "../../lib/dashboard";
 import {
@@ -65,110 +64,114 @@ export default function AgentsPage() {
   const filtered = query.trim() !== "" || bucket !== "all" || squadId !== "";
 
   return (
-    <AuthGate>
-      <AppShell>
-        <div className="section-head">
-          <h1 className="page-title" style={{ margin: 0 }}>
-            Agents <span className="page-count">{dashboard.data ? total : ""}</span>
-          </h1>
-        </div>
-        {dashboard.error ? <div className="notice error">{dashboard.error}</div> : null}
+    <>
+      <div className="section-head">
+        <h1 className="page-title" style={{ margin: 0 }}>
+          Agents <span className="page-count">{dashboard.data ? total : ""}</span>
+        </h1>
+      </div>
+      {dashboard.error ? <div className="notice error">{dashboard.error}</div> : null}
+      {dashboard.loading && !dashboard.data ? <Loading block>Loading agents…</Loading> : null}
 
-        {total > 0 ? (
-          <div className="directory-toolbar">
-            <label className="directory-search">
-              <span className="sr-only">Search agents</span>
-              <IconSearch />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search by name, role or model"
-              />
-            </label>
-            <fieldset className="segmented" aria-label="Status">
-              {BUCKETS.map((b) => (
-                <button
-                  key={b.id}
-                  type="button"
-                  className={bucket === b.id ? "segmented-btn active" : "segmented-btn"}
-                  aria-pressed={bucket === b.id}
-                  onClick={() => setBucket(b.id)}
-                >
-                  {b.label}{" "}
-                  <span className="mono">{directory.counts[b.id]}</span>
-                </button>
-              ))}
-            </fieldset>
-            <label>
-              <span className="sr-only">Squad</span>
-              <Select
-                value={squadId}
-                onChange={setSquadId}
-                options={[{ value: "", label: "All squads" }, ...squads.map((s) => ({ value: s.id, label: s.name }))]}
-              />
-            </label>
-            {filtered ? (
+      {total > 0 ? (
+        <div className="directory-toolbar">
+          <label className="directory-search">
+            <span className="sr-only">Search agents</span>
+            <IconSearch />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search by name, role or model"
+            />
+          </label>
+          <fieldset className="segmented" aria-label="Status">
+            {BUCKETS.map((b) => (
               <button
+                key={b.id}
                 type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  setQuery("");
-                  setBucket("all");
-                  setSquadId("");
-                }}
+                className={bucket === b.id ? "segmented-btn active" : "segmented-btn"}
+                aria-pressed={bucket === b.id}
+                onClick={() => setBucket(b.id)}
               >
-                Clear filter
+                {b.label}{" "}
+                <span className="mono">{directory.counts[b.id]}</span>
               </button>
-            ) : null}
+            ))}
+          </fieldset>
+          <label>
+            <span className="sr-only">Squad</span>
+            <Select
+              value={squadId}
+              onChange={setSquadId}
+              options={[{ value: "", label: "All squads" }, ...squads.map((s) => ({ value: s.id, label: s.name }))]}
+            />
+          </label>
+          {filtered ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                setQuery("");
+                setBucket("all");
+                setSquadId("");
+              }}
+            >
+              Clear filter
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {!dashboard.loading && total === 0 && !dashboard.error ? (
+        <EmptyState
+          title="No agents yet"
+          hint="Agents live in squads. Open a squad and add an agent from its Agents tab."
+          action={
+            <Link href="/squads" className="btn btn-primary">
+              Go to squads
+            </Link>
+          }
+        />
+      ) : null}
+      {total > 0 && directory.shown === 0 ? (
+        <EmptyState title="No agents match" hint="Try another search, status or squad." />
+      ) : null}
+
+      {directory.groups.map(({ squad, agents }) => (
+        <section key={squad.id} className="directory-group" aria-label={squad.name}>
+          <div className="directory-group-head">
+            <h2>
+              <Link href={`/squads/${squad.id}`} prefetch={false}>{squad.name}</Link>
+            </h2>
+            <span className="directory-group-meta">
+              <span className="mono">{squad.agents?.length ?? 0}</span>{" "}
+              {(squad.agents?.length ?? 0) === 1 ? "agent" : "agents"}
+            </span>
+            {squad.owner_name ? <span className="directory-group-meta">Owner: {squad.owner_name}</span> : null}
           </div>
-        ) : null}
-
-        {!dashboard.loading && total === 0 && !dashboard.error ? (
-          <EmptyState
-            title="No agents yet"
-            hint="Agents live in squads. Open a squad and add an agent from its Agents tab."
-            action={
-              <Link href="/squads" className="btn btn-primary">
-                Go to squads
-              </Link>
-            }
+          <AgentTilesGrid
+            agents={agents}
+            renderTile={(agent, reporting) => {
+              const figures = agentCardFigures(agent.id, usage.data, agentSeries);
+              // Dashboard summaries omit binding IDs. A missing label can
+              // also mean the model registry was temporarily unavailable.
+              return (
+                <AgentTile
+                  key={agent.id}
+                  agent={agent}
+                  reporting={reporting}
+                  href={agentHref(squad.id, agent.id)}
+                  setupHint={agent.model?.trim() ? undefined : "Check setup"}
+                  costLabel={usage.data ? formatMoneyCents(figures.cost, currency) : undefined}
+                  costCaption={caption}
+                  activity={usage.data ? figures.bars : undefined}
+                />
+              );
+            }}
           />
-        ) : null}
-        {total > 0 && directory.shown === 0 ? (
-          <EmptyState title="No agents match" hint="Try another search, status or squad." />
-        ) : null}
-
-        {directory.groups.map(({ squad, agents }) => (
-          <section key={squad.id} className="directory-group" aria-label={squad.name}>
-            <div className="directory-group-head">
-              <h2>
-                <Link href={`/squads/${squad.id}`} prefetch={false}>{squad.name}</Link>
-              </h2>
-              <span className="directory-group-meta">
-                <span className="mono">{squad.agents?.length ?? 0}</span>{" "}
-                {(squad.agents?.length ?? 0) === 1 ? "agent" : "agents"}
-              </span>
-              {squad.owner_name ? <span className="directory-group-meta">Owner: {squad.owner_name}</span> : null}
-            </div>
-            <div className="agent-tile-grid">
-              {agents.map((agent) => {
-                const figures = agentCardFigures(agent.id, usage.data, agentSeries);
-                return (
-                  <AgentTile
-                    key={agent.id}
-                    agent={agent}
-                    href={agentHref(squad.id, agent.id)}
-                    costLabel={usage.data ? formatMoneyCents(figures.cost, currency) : undefined}
-                    costCaption={caption}
-                    activity={usage.data ? figures.bars : undefined}
-                  />
-                );
-              })}
-            </div>
-          </section>
-        ))}
-      </AppShell>
-    </AuthGate>
+        </section>
+      ))}
+    </>
   );
 }

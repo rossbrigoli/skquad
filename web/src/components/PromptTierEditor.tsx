@@ -9,6 +9,7 @@ import {
   type PromptScope,
 } from "../lib/prompt";
 import { usePromptValidation } from "../lib/usePromptValidation";
+import { Loading } from "./Loading";
 import { TokenMeter } from "./TokenMeter";
 
 // PromptTierEditor: the shared layer-editor surface (org / squad / agent).
@@ -134,7 +135,7 @@ export function PromptTierEditor({
                 });
             }}
           >
-            {busy ? "Saving…" : saveLabel}
+            {busy ? <Loading>Saving…</Loading> : saveLabel}
           </button>
         ) : null}
         {blocked ? <span className="entity-meta">Fix the errors above before saving.</span> : null}

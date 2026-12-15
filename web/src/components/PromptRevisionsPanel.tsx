@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { Loading } from "./Loading";
 import { EmptyState } from "./EmptyState";
 import { useApi } from "../lib/useApi";
 import { formatRelativeTime } from "../lib/format";
@@ -31,7 +32,7 @@ export function PromptRevisionsPanel({
   const badge = tierBadge(scope);
 
   if (revisions.loading) {
-    return <div className="notice">Loading revisions…</div>;
+    return <div className="notice"><Loading>Loading revisions…</Loading></div>;
   }
   if (revisions.error) {
     return <div className="notice error">Could not load revisions: {revisions.error}</div>;

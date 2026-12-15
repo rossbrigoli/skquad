@@ -5,6 +5,8 @@ import { TokenProvider } from "../lib/auth";
 import { AttentionProvider } from "../lib/useAttention";
 import { ThemeProvider } from "../lib/ThemeProvider";
 import { THEME_INIT_SCRIPT } from "../lib/theme";
+import { AppShell } from "../components/AppShell";
+import { AuthGate } from "../components/AuthGate";
 
 // UI v3 (S-396): Geist and Geist Mono, the skquad.ai typefaces. The variable
 // woff2 files are vendored under ./fonts (SIL OFL 1.1, see Geist-OFL.txt) so
@@ -39,7 +41,11 @@ export default function RootLayout({ children }: { readonly children: React.Reac
       <body>
         <ThemeProvider>
           <TokenProvider>
-            <AttentionProvider>{children}</AttentionProvider>
+            <AttentionProvider>
+              <AuthGate>
+                <AppShell>{children}</AppShell>
+              </AuthGate>
+            </AttentionProvider>
           </TokenProvider>
         </ThemeProvider>
       </body>

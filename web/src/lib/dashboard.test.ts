@@ -49,6 +49,7 @@ describe("dashboardTotals", () => {
   it("handles null payload", () => {
     expect(dashboardTotals(null)).toEqual({
       squads: 0,
+      tasks: 0,
       agents: 0,
       agentsRunning: 0,
       agentsIdle: 0,
@@ -85,9 +86,22 @@ describe("dashboardTotals", () => {
     expect(totals.agents).toBe(4);
     expect(totals.agentsRunning).toBe(1);
     expect(totals.agentsError).toBe(1);
-    expect(totals.agentsIdle).toBe(2); // idle + paused both land in the non-running bucket
+    expect(totals.agentsIdle).toBe(1);
     expect(totals.totalCost).toBeCloseTo(0.012, 10);
     expect(totals.currency).toBe("USD");
+  });
+
+  it("counts tasks across squads and keeps paused and blocked agents out of idle", () => {
+    const totals = dashboardTotals(payload({ squads: [
+      { id: "a", name: "Alpha", task_counts: { done: 2, todo: 3 }, agents: [
+        { id: "ag1", squad_id: "a", name: "waiting", status: "blocked" },
+        { id: "ag2", squad_id: "a", name: "paused", status: "paused" },
+      ] },
+      { id: "b", name: "Beta", task_counts: { blocked: 1 } },
+    ] }));
+    expect(totals.tasks).toBe(6);
+    expect(totals.agents).toBe(2);
+    expect(totals.agentsIdle).toBe(0);
   });
 });
 

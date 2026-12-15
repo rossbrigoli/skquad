@@ -1,0 +1,73 @@
+.setup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.setup h3,
+.setup p {
+  margin: 0;
+}
+
+.setup h3 {
+  font-size: var(--text-lg);
+}
+
+.setup p,
+.setup :global(.field-hint) {
+  color: var(--ink-muted);
+  font-size: var(--text-sm);
+}
+
+.setup :global(.field-row) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr));
+  gap: 0 var(--space-3);
+}
+
+.setup :global(.field),
+.setup :global(.field) > * {
+  min-width: 0;
+}
+
+.setup :global(.settings-disclosure-toggle),
+.setup :global(.settings-disclosure-body) {
+  padding-inline: 0;
+}
+
+.setup :global(.modal-intro) {
+  margin-block: var(--space-3);
+}
+
+.setup :global(.modal-foot) {
+  flex-wrap: wrap;
+}
+
+.setup :global(.modal-test-slot) {
+  flex-basis: 100%;
+  flex-wrap: wrap;
+}
+
+.setup :global(.test-result) {
+  white-space: normal;
+}
+
+.setup :global(.btn) {
+  white-space: normal;
+  height: auto;
+}
+
+@media (max-width: 767px) {
+  .setup :global(.field-row) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .setup :is(button, input:not([type="radio"], [type="checkbox"])) {
+    min-height: 44px;
+  }
+
+  .setup :global(.field) input {
+    font-size: max(16px, var(--text-md));
+  }
+}

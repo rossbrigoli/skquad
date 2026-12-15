@@ -18,9 +18,8 @@
 // optional); squad owners pick one of their squads.
 
 import { useEffect, useMemo, useState } from "react";
-import { AuthGate } from "../../components/AuthGate";
-import { AppShell } from "../../components/AppShell";
 import { EmptyState } from "../../components/EmptyState";
+import { Loading } from "../../components/Loading";
 import { Select } from "../../components/Select";
 import { useAuth } from "../../lib/auth";
 import { isPlatformAdmin } from "../../lib/aimodels";
@@ -451,7 +450,7 @@ function AuditLog({
     return <EmptyState title="Pick a squad" hint="Squad audit history is scoped to squads you own." />;
   }
   if (loading) {
-    return <EmptyState title="Loading audit log…" hint="Fetching recent audited events." />;
+    return <Loading block hint="Fetching recent audited events.">Loading audit log…</Loading>;
   }
   if (error) {
     return <div className="notice error">{error}</div>;
@@ -475,7 +474,7 @@ function AuditLog({
           </span>
           {hasMore ? (
             <button type="button" className="btn" onClick={onLoadOlder} disabled={olderLoading}>
-              {olderLoading ? "Loading…" : "Load older events"}
+              {olderLoading ? <Loading /> : "Load older events"}
             </button>
           ) : null}
         </div>
@@ -559,58 +558,56 @@ export default function AuditPage() {
   const chips = auditFilterChips(filters, isAdmin, { squads: squadOptions, agents: agentOptions, resources: resourceOptions });
 
   return (
-    <AuthGate>
-      <AppShell>
-        <h1 className="page-title">Audit trail</h1>
+    <>
+      <h1 className="page-title">Audit trail</h1>
 
-        <div className="audit-filters" role="search" aria-label="Audit filters">
-          <div className="audit-filter-row">
-            <LogFilters
-              filters={filters}
-              isAdmin={isAdmin}
-              squads={squadOptions}
-              agents={agentOptions}
-              resources={resourceOptions}
-              onChange={updateFilters}
+      <div className="audit-filters" role="search" aria-label="Audit filters">
+        <div className="audit-filter-row">
+          <LogFilters
+            filters={filters}
+            isAdmin={isAdmin}
+            squads={squadOptions}
+            agents={agentOptions}
+            resources={resourceOptions}
+            onChange={updateFilters}
+          />
+          <div className="audit-range">
+            <FilterSelect
+              label=""
+              icon={<ClockIcon />}
+              value={filters.range}
+              options={AUDIT_RANGES.map((r) => ({ id: r.id, name: r.label }))}
+              onChange={(id) => updateFilters({ range: id as AuditRange })}
             />
-            <div className="audit-range">
-              <FilterSelect
-                label=""
-                icon={<ClockIcon />}
-                value={filters.range}
-                options={AUDIT_RANGES.map((r) => ({ id: r.id, name: r.label }))}
-                onChange={(id) => updateFilters({ range: id as AuditRange })}
-              />
-            </div>
           </div>
-          {!needsSquad ? (
-            <FilterSummary
-              count={entries.length}
-              more={Boolean(nextCursor)}
-              chips={chips}
-              onRemove={(key) => updateFilters({ [key]: DEFAULT_AUDIT_FILTERS[key] })}
-              onClear={() => updateFilters({ ...DEFAULT_AUDIT_FILTERS, squadId: isAdmin ? "" : filters.squadId })}
-            />
-          ) : null}
         </div>
+        {!needsSquad ? (
+          <FilterSummary
+            count={entries.length}
+            more={Boolean(nextCursor)}
+            chips={chips}
+            onRemove={(key) => updateFilters({ [key]: DEFAULT_AUDIT_FILTERS[key] })}
+            onClear={() => updateFilters({ ...DEFAULT_AUDIT_FILTERS, squadId: isAdmin ? "" : filters.squadId })}
+          />
+        ) : null}
+      </div>
 
-        <AuditLog
-          needsSquad={needsSquad}
-          loading={audit.loading && !audit.data}
-          error={audit.error}
-          filtered={chips.length > 0}
-          legacy={page.legacy}
-          entries={entries}
-          selected={selected}
-          onSelect={setSelected}
-          hasMore={Boolean(nextCursor)}
-          olderLoading={olderHere?.loading ?? false}
-          olderError={olderHere?.error ?? ""}
-          onLoadOlder={() => {
-            void loadOlder();
-          }}
-        />
-      </AppShell>
-    </AuthGate>
+      <AuditLog
+        needsSquad={needsSquad}
+        loading={audit.loading && !audit.data}
+        error={audit.error}
+        filtered={chips.length > 0}
+        legacy={page.legacy}
+        entries={entries}
+        selected={selected}
+        onSelect={setSelected}
+        hasMore={Boolean(nextCursor)}
+        olderLoading={olderHere?.loading ?? false}
+        olderError={olderHere?.error ?? ""}
+        onLoadOlder={() => {
+          void loadOlder();
+        }}
+      />
+    </>
   );
 }

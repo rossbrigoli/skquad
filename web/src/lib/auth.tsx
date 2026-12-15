@@ -9,6 +9,7 @@ import { apiGet, setApiBaseOverride, type ApiUser } from "./api";
 const TOKEN_KEY = "***";
 
 export type AuthMode = "token" | "oidc";
+type AuthConfig = { mode: AuthMode; localAdmin?: boolean };
 
 type AuthValue = {
   token: string;
@@ -16,6 +17,7 @@ type AuthValue = {
   loading: boolean;
   error: string;
   mode: AuthMode;
+  localAdmin: boolean;
   // authed is mode-aware: OIDC sessions authenticate via httpOnly cookie, so
   // `token` is legitimately empty there. Gate fetches on `authed`, never on
   // `token` — that pattern silently disabled pages under OIDC (S-121 follow-up).
@@ -27,17 +29,18 @@ type AuthValue = {
 const AuthContext = createContext<AuthValue | null>(null);
 
 // S3776: mode detection extracted so the bootstrap effect stays shallow.
-async function detectAuthMode(): Promise<AuthMode> {
+async function detectAuthConfig(): Promise<AuthConfig> {
   try {
     const res = await fetch("/auth/config", { cache: "no-store" });
     if (res.ok) {
       const cfg = await res.json();
-      return cfg?.mode === "oidc" ? "oidc" : "token";
+      if (cfg?.mode === "oidc") return { mode: "oidc" };
+      return { mode: "token", localAdmin: cfg?.mode === "token" && cfg.localAdmin === true };
     }
   } catch {
     // Static/dev fallback: token mode.
   }
-  return "token";
+  return { mode: "token" };
 }
 
 // S-427: the signed-in user in OIDC mode, asked for alongside the mode.
@@ -68,6 +71,7 @@ export function TokenProvider({ children }: { readonly children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [mode, setMode] = useState<AuthMode>("token");
+  const [localAdmin, setLocalAdmin] = useState(false);
   // S-427: the mode is unknown until /auth/config answers. The token-mode
   // effect waits for it; it used to run at once with an empty token and end
   // loading, which flashed the token form and then the SSO chooser on every
@@ -80,9 +84,9 @@ export function TokenProvider({ children }: { readonly children: ReactNode }) {
     async function bootstrap() {
       // One round trip: the mode and the OIDC user are asked for together
       // (in token mode the user probe gets a 501 and is ignored).
-      const [detected, probe] = await Promise.all([detectAuthMode(), probeOidcUser()]);
+      const [config, probe] = await Promise.all([detectAuthConfig(), probeOidcUser()]);
       if (cancelled) return;
-      if (detected === "oidc") {
+      if (config.mode === "oidc") {
         setApiBaseOverride("/proxy");
         // Not signed in: no auto-redirect. The login screen presents a
         // chooser (SSO vs break-glass) instead of firing the user straight
@@ -96,6 +100,7 @@ export function TokenProvider({ children }: { readonly children: ReactNode }) {
         return;
       }
       setMode("token");
+      setLocalAdmin(config.localAdmin === true);
       setModeKnown(true);
       // Token (dev) mode — read localStorage post-hydration to avoid SSR mismatch.
       setToken(window.localStorage.getItem(TOKEN_KEY) ?? "");
@@ -162,8 +167,8 @@ export function TokenProvider({ children }: { readonly children: ReactNode }) {
   // Memoize the context value so consumers do not re-render on every
   // provider render (S-126 / S6481).
   const value = useMemo<AuthValue>(
-    () => ({ token, user, loading, error, mode, authed, setToken: persistToken, logout }),
-    [token, user, loading, error, mode, authed, persistToken, logout],
+    () => ({ token, user, loading, error, mode, localAdmin, authed, setToken: persistToken, logout }),
+    [token, user, loading, error, mode, localAdmin, authed, persistToken, logout],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

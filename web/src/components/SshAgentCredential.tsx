@@ -15,6 +15,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { apiDelete, apiGet, apiPut } from "../lib/api";
 import { SSH_AUTH_FIELDS } from "../lib/sshResources";
+import { Loading } from "./Loading";
 
 type CredentialProbe = {
   resource_id: string;
@@ -115,7 +116,7 @@ export function SshAgentCredential({
             ))}
             <span style={{ display: "flex", gap: "6px" }}>
               <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void save()}>
-                {busy ? "Saving…" : "Save credential"}
+                {busy ? <Loading>Saving…</Loading> : "Save credential"}
               </button>
               <button
                 type="button"
@@ -133,7 +134,7 @@ export function SshAgentCredential({
         ) : null}
         {probe.has_own_credential && !editing ? (
           <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => void clearOwn()}>
-            Clear (use default)
+            {busy ? <Loading>Clearing…</Loading> : "Clear (use default)"}
           </button>
         ) : null}
       </span>

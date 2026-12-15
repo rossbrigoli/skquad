@@ -70,12 +70,15 @@ export function BarChart({
   model,
   formatValue,
   height = 240,
+  maxDayLabels,
   legend = "below",
   listHead,
 }: {
   readonly model: ChartModel;
   readonly formatValue: (n: number) => string;
   readonly height?: number;
+  /** Smaller plots need fewer date labels to leave room for each day. */
+  readonly maxDayLabels?: number;
   /** "side": list every series beside the chart instead of a legend below it. */
   readonly legend?: "below" | "side";
   /** S-416: the side list's head row, e.g. "All 7 models" and "30 days". */
@@ -86,7 +89,7 @@ export function BarChart({
     return (
       <div className="chart-with-list">
         <div className="chart-with-list-plot">
-          <BarChart model={{ ...model, legend: [], idle: [] }} formatValue={formatValue} height={height} />
+          <BarChart model={{ ...model, legend: [], idle: [] }} formatValue={formatValue} height={height} maxDayLabels={maxDayLabels} />
         </div>
         <div className="chart-with-list-side">
           {listHead ? (
@@ -105,7 +108,9 @@ export function BarChart({
   const colW = WIDTH / count;
   const barW = Math.max(2, colW - 3);
   const max = model.maxTotal > 0 ? model.maxTotal : 1;
-  const labelEvery = Math.max(1, Math.ceil(count / 8));
+  const labelEvery = Math.max(1, Math.ceil(count / (maxDayLabels || 8)));
+  // On a compact plot, omit the last tick if its label would extend past the axis.
+  const lastLabel = count - (maxDayLabels ? labelEvery : 1);
   const yFor = (value: number) => PAD_TOP + plotH - (value / max) * plotH;
 
   if (!model.hasData) {
@@ -166,7 +171,7 @@ export function BarChart({
       <div className="chart-xaxis" aria-hidden="true">
         {model.columns.map((column, i) => (
           <span key={column.day} className="chart-xlabel">
-            {i % labelEvery === 0 ? formatDayLabel(column.day) : ""}
+            {i % labelEvery === 0 && i <= lastLabel ? formatDayLabel(column.day) : ""}
           </span>
         ))}
       </div>

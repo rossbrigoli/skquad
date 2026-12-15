@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-5 -5 110 110" width="160" height="160" fill="#ff4b00">
+  <title>Skquad loading</title>
+  <style>
+    /* The four connected nodes take turns. Without motion the full mark stays visible. */
+    @media (prefers-reduced-motion: no-preference) {
+      .node {
+        transform-origin: 20px 20px;
+        animation: pulse 1.44s ease-in-out infinite;
+      }
+      .ne { animation-delay: -1.08s; }
+      .se { animation-delay: -0.72s; }
+      .sw { animation-delay: -0.36s; }
+      .hub {
+        transform-origin: 50px 50px;
+        animation: breathe 1.44s ease-in-out infinite;
+      }
+      @keyframes pulse {
+        0%, 100% { opacity: 1; transform: translate(-1px, -1px) scale(1.06); }
+        44%, 70% { opacity: .46; transform: scale(.9); }
+      }
+      @keyframes breathe {
+        0%, 100% { transform: scale(1); }
+        50% { transform: scale(.84); }
+      }
+    }
+  </style>
+  <defs>
+    <path id="node" fill-rule="evenodd" d="M11 0h19q11 0 11 11v17q0 4-2.3 6l-3-3a4.2 4.2 0 0 0-6 6l2 2Q30 40 27 40H11Q0 40 0 29V11Q0 0 11 0ZM14.3 20a6.2 6.2 0 1 0 12.4 0 6.2 6.2 0 1 0-12.4 0Z"/>
+  </defs>
+  <use class="node" href="#node"/>
+  <g transform="rotate(90 50 50)"><use class="node ne" href="#node"/></g>
+  <g transform="rotate(180 50 50)"><use class="node se" href="#node"/></g>
+  <g transform="rotate(270 50 50)"><use class="node sw" href="#node"/></g>
+  <path d="M33 34l8 8m26-8-8 8M33 66l8-8m26 8-8-8" fill="none" stroke="#ff4b00" stroke-width="6.5" stroke-linecap="round"/>
+  <g class="hub">
+    <rect x="37.5" y="37.5" width="25" height="25" rx="4" transform="rotate(45 50 50)"/>
+  </g>
+</svg>

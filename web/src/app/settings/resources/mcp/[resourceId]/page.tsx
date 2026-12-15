@@ -11,9 +11,8 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { AppShell } from "../../../../../components/AppShell";
-import { AuthGate } from "../../../../../components/AuthGate";
 import { EmptyState } from "../../../../../components/EmptyState";
+import { Loading } from "../../../../../components/Loading";
 import { McpToolsPanel } from "../../../../../components/McpToolsPanel";
 import { StatusChip } from "../../../../../components/StatusChip";
 import { useApi } from "../../../../../lib/useApi";
@@ -30,40 +29,36 @@ export default function McpResourcePage() {
   const resource = useApi<RegistryResource>(`/registry/mcp/${encodeURIComponent(resourceId)}`, 0);
 
   return (
-    <AuthGate>
-      <AppShell>
-        <section>
-          <Link href="/settings/resources/mcp" className="btn btn-sm">
-            ← Back to MCP servers
-          </Link>
-          {resource.error ? (
-            <EmptyState
-              title="MCP server not found"
-              hint={resource.error || "This MCP resource does not exist (or you cannot access it)."}
-            />
+    <section>
+      <Link href="/settings/resources/mcp" className="btn btn-sm">
+        ← Back to MCP servers
+      </Link>
+      {resource.error ? (
+        <EmptyState
+          title="MCP server not found"
+          hint={resource.error || "This MCP resource does not exist (or you cannot access it)."}
+        />
+      ) : null}
+      {resource.loading && !resource.data ? <Loading block>Loading MCP server…</Loading> : null}
+      {resource.data ? (
+        <>
+          <div className="section-head" style={{ marginTop: "var(--space-3)" }}>
+            <h1 className="page-title">{resource.data.name}</h1>
+            <span className="entity-side">
+              <StatusChip status={resource.data.status === "active" ? "idle" : "error"} />
+            </span>
+          </div>
+          {resource.data.description ? (
+            <p className="entity-meta">{resource.data.description}</p>
           ) : null}
-          {resource.loading && !resource.data ? <div className="notice">Loading MCP server…</div> : null}
-          {resource.data ? (
-            <>
-              <div className="section-head" style={{ marginTop: "var(--space-3)" }}>
-                <h1 className="page-title">{resource.data.name}</h1>
-                <span className="entity-side">
-                  <StatusChip status={resource.data.status === "active" ? "idle" : "error"} />
-                </span>
-              </div>
-              {resource.data.description ? (
-                <p className="entity-meta">{resource.data.description}</p>
-              ) : null}
-              <p className="entity-meta mono">upstream: {mcpUpstreamUrl(resource.data)}</p>
-              <McpToolsPanel
-                resource={resource.data}
-                isAdmin={isAdmin}
-                onChanged={() => resource.refresh()}
-              />
-            </>
-          ) : null}
-        </section>
-      </AppShell>
-    </AuthGate>
+          <p className="entity-meta mono">upstream: {mcpUpstreamUrl(resource.data)}</p>
+          <McpToolsPanel
+            resource={resource.data}
+            isAdmin={isAdmin}
+            onChanged={() => resource.refresh()}
+          />
+        </>
+      ) : null}
+    </section>
   );
 }

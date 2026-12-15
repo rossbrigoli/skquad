@@ -33,14 +33,6 @@ vi.mock("../../lib/useApi", () => ({
   },
 }));
 
-vi.mock("../../components/AuthGate", () => ({
-  AuthGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
-vi.mock("../../components/AppShell", () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
 vi.mock("../../components/AdminBudgetPanel", () => ({
   AdminBudgetPanel: () => <div data-testid="budget-panel" />,
 }));

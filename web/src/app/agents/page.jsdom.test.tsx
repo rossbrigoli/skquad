@@ -19,14 +19,6 @@ vi.mock("next/link", () => ({
   ),
 }));
 
-vi.mock("../../components/AuthGate", () => ({
-  AuthGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
-vi.mock("../../components/AppShell", () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
 vi.mock("../../lib/useApi", () => ({
   useApi: (path: string) => {
     let data: unknown = null;
@@ -107,6 +99,32 @@ describe("AgentsPage", () => {
     expect(builder.querySelector(".agent-tile-spark")).not.toBeNull();
   });
 
+  it("keeps usage on reporting cards and shows matches even if filtering hides their manager", async () => {
+    const squad = dashboard.squads[1];
+    const [reviewer, builder] = squad.agents;
+    env.dashboard = { ...dashboard, squads: [{ ...squad, agents: [reviewer, { ...builder, reports_to_agent_id: reviewer.id }] }] };
+    render(<AgentsPage />);
+    const tree = screen.getByRole("list", { name: "Agent reporting hierarchy" });
+    const report = within(tree).getByRole("link", { name: /^builder/ });
+    expect(report).toHaveTextContent("Reports to reviewer");
+    expect(report).toHaveTextContent("$1.23");
+    await userEvent.type(screen.getByRole("searchbox", { name: "Search agents" }), "builder");
+    expect(screen.getByRole("link", { name: /^builder/ })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /^reviewer/ })).not.toBeInTheDocument();
+  });
+
+  it("uses a neutral hint only when the dashboard omits the model label", () => {
+    const squad = dashboard.squads[0];
+    const agent = { ...squad.agents[0], id: "a5", name: "writer", model: undefined };
+    env.dashboard = { ...dashboard, squads: [{ ...squad, agents: [...squad.agents, agent] }] };
+    render(<AgentsPage />);
+    const writer = screen.getByRole("link", { name: "writer, running" });
+    expect(writer).toHaveAccessibleDescription("Check setup");
+    expect(writer).toHaveTextContent("Running");
+    expect(screen.getByRole("link", { name: "scout, running" })).not.toHaveTextContent("Check setup");
+    expect(screen.queryByText("Setup needed")).not.toBeInTheDocument();
+  });
+
   it("filters by status and shows how many agents each status has", async () => {
     const user = userEvent.setup();
     render(<AgentsPage />);
@@ -145,7 +163,6 @@ describe("AgentsPage", () => {
   });
 
   it("limits to one squad", async () => {
-    const user = userEvent.setup();
     render(<AgentsPage />);
     await chooseOption(screen.getByRole("combobox", { name: "Squad" }), "s2");
     expect(groupNames()).toEqual(["Research"]);

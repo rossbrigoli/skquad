@@ -14,6 +14,7 @@ import { apiPatch, apiPost, type RegistryResource } from "../lib/api";
 import { useApi } from "../lib/useApi";
 import { meteringFromResource } from "../lib/meteringFields";
 import { useAuth } from "../lib/auth";
+import { Loading } from "./Loading";
 import { DeleteResourceButton } from "./DeleteResourceButton";
 import { EmptyState } from "./EmptyState";
 import { Modal, ModalForm } from "./Modal";
@@ -101,7 +102,9 @@ export function RestResourcePanel({ isAdmin }: { readonly isAdmin: boolean }) {
         ) : null}
       </div>
       {resources.error ? <div className="notice error">{resources.error}</div> : null}
-      {items.length === 0 && !resources.loading ? (
+      {resources.loading && !items.length ? (
+        <Loading>Loading REST resources…</Loading>
+      ) : items.length === 0 ? (
         <EmptyState title="No REST resources registered" hint="Register a BYO REST API so agents can be granted governed access." />
       ) : (
         <div className="entity-list">

@@ -16,6 +16,7 @@ vi.mock("next/link", () => ({
 }));
 
 vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(window.location.search),
   useParams: () => ({ id: "s1" }),
   useRouter: () => ({ push: vi.fn() }),
 }));
@@ -36,13 +37,6 @@ vi.mock("../../../../lib/useApi", () => ({
 
 vi.mock("../../../../lib/auth", () => ({
   useAuth: () => ({ token: "tok", mode: "token", user: { id: "u1" }, authed: true }),
-}));
-
-vi.mock("../../../../components/AuthGate", () => ({
-  AuthGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-vi.mock("../../../../components/AppShell", () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
 vi.mock("../../../../lib/api", async (importOriginal) => {

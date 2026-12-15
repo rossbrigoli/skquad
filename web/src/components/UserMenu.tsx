@@ -72,7 +72,7 @@ export function UserMenu({
             <div className="user-popover-email">{user.email}</div>
           ) : null}
           {/* S-416: About lives here; the rail ends at Settings. */}
-          <Link href="/about" className="user-popover-link">
+          <Link href="/about" className="user-popover-link" onClick={() => setOpen(false)}>
             About Skquad
           </Link>
           <button type="button" className="btn user-signout" onClick={onSignOut}>

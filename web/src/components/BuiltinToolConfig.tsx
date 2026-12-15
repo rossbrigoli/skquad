@@ -15,6 +15,7 @@ import { useId, useMemo, useState } from "react";
 import { apiPatch, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useApi } from "../lib/useApi";
+import { Loading } from "./Loading";
 import { ToggleSwitch } from "./ToggleSwitch";
 import {
   buildToolPayload,
@@ -121,7 +122,7 @@ export function BuiltinToolConfig({ name }: { readonly name: BuiltinToolName }) 
         policy-tuned here, but they cannot be deleted.
       </p>
       {list.error ? <div className="notice error">{list.error}</div> : null}
-      {!tool && list.loading ? <div className="notice">Loading tool configuration…</div> : null}
+      {!tool && list.loading ? <div className="notice"><Loading>Loading tool configuration…</Loading></div> : null}
       {!tool && !list.loading && !list.error ? (
         <div className="notice">
           The control plane has not seeded <code>{name}</code>. (BT-2 migration pending?)
@@ -382,7 +383,7 @@ export function ToolCard({
 
       <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: "var(--space-4)" }}>
         <button type="button" className="btn btn-primary" disabled={busy} onClick={() => { void save(); }}>
-          Save {tool.name}
+          {busy ? <Loading>Saving…</Loading> : <>Save {tool.name}</>}
         </button>
         {savedNote ? (
           <output className="notice" aria-live="polite">

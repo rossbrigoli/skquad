@@ -23,6 +23,7 @@ import {
   type ScheduledJob,
   type ScheduledJobsResponse,
 } from "../lib/scheduledJobs";
+import { Loading } from "./Loading";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 function shortId(id: string): string {
@@ -76,11 +77,11 @@ function JobRow({
       <div className="inbox-side">
         {status === "active" ? (
           <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onPause(job)}>
-            {busy ? "Pausing…" : "Pause"}
+            {busy ? <Loading>Pausing…</Loading> : "Pause"}
           </button>
         ) : (
           <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onResume(job)}>
-            {busy ? "Resuming…" : "Resume"}
+            {busy ? <Loading>Resuming…</Loading> : "Resume"}
           </button>
         )}
         <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => onDelete(job)}>
@@ -129,7 +130,8 @@ export function AgentScheduledJobsPanel({ agentId }: { readonly agentId: string 
   if (jobs.error) {
     return <p className="field-hint">Routines unavailable: {jobs.error}</p>;
   }
-  if (!jobs.loading && scheduledJobsIsEmpty(jobs.data)) {
+  if (jobs.loading && !jobs.data) return <Loading>Loading routines…</Loading>;
+  if (scheduledJobsIsEmpty(jobs.data)) {
     return (
       <p className="field-hint">
         No routines yet. This agent has not scheduled any recurring or future work with its cron tool.

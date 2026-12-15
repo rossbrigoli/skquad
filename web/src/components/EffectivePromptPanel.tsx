@@ -1,5 +1,6 @@
 "use client";
 
+import { Loading } from "./Loading";
 import { Collapsible } from "./Collapsible";
 import { EmptyState } from "./EmptyState";
 import { TokenMeter } from "./TokenMeter";
@@ -19,7 +20,7 @@ export function EffectivePromptPanel({
   const tiers = effective.data ? sortTiersForDisplay(effective.data.tiers || []) : [];
 
   if (effective.loading) {
-    return <div className="notice">Loading effective prompt…</div>;
+    return <div className="notice"><Loading>Loading effective prompt…</Loading></div>;
   }
   if (effective.error) {
     return <div className="notice error">Could not load effective prompt: {effective.error}</div>;

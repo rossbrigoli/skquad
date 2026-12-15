@@ -8,8 +8,7 @@
 
 import { useEffect } from "react";
 import { notFound, useParams, useRouter } from "next/navigation";
-import { AppShell } from "../../../../components/AppShell";
-import { AuthGate } from "../../../../components/AuthGate";
+import { Loading } from "../../../../components/Loading";
 import { findResourceSection, resourceSectionHref } from "../../../../lib/resourceSections";
 
 export default function ResourceCategoryRedirect() {
@@ -27,10 +26,6 @@ export default function ResourceCategoryRedirect() {
   }
 
   return (
-    <AuthGate>
-      <AppShell>
-        <p className="page-subtitle">Opening {section.label}…</p>
-      </AppShell>
-    </AuthGate>
+    <Loading block>{`Opening ${section.label}…`}</Loading>
   );
 }

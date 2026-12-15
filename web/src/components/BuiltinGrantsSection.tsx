@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Loading } from "./Loading";
 import { ToggleSwitch } from "./ToggleSwitch";
 import {
   PLATFORM_DISABLED_LABEL,
@@ -294,7 +295,7 @@ export function BuiltinGrantsSection({
         <h2 ref={headingRef} tabIndex={-1}>
           Built-in tools
         </h2>
-        <span className="entity-meta">{grants.busy ? "Saving…" : `${view.granted.length} granted`}</span>
+        <span className="entity-meta">{grants.busy ? <Loading>Saving…</Loading> : `${view.granted.length} granted`}</span>
       </div>
       {/* Always mounted, so screen readers pick up each outcome. */}
       <output className={note ? "notice" : undefined} aria-live="polite" data-testid="builtin-grants-note">

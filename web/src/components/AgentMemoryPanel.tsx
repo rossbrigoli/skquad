@@ -47,6 +47,7 @@ import {
   type MemorySourceFilter,
   type MemoryStatusFilter,
 } from "../lib/agentMemory";
+import { Loading } from "./Loading";
 import { EmptyState } from "./EmptyState";
 import { Modal } from "./Modal";
 import { Select } from "./Select";
@@ -242,7 +243,7 @@ function ImportDialog({
         disabled={busy || validationError !== ""}
         onClick={() => void importBatch()}
       >
-        {busy ? "Adding…" : `Add ${effectiveItems.length} ${effectiveItems.length === 1 ? "memory" : "memories"}`}
+        {busy ? <Loading>Adding…</Loading> : `Add ${effectiveItems.length} ${effectiveItems.length === 1 ? "memory" : "memories"}`}
       </button>
     </>
   );
@@ -323,7 +324,7 @@ export function AgentMemoryPanel({ agentId }: { readonly agentId: string }) {
   if (list.error) {
     body = <div className="notice error">Memory unavailable: {list.error}</div>;
   } else if (list.loading && list.data === null) {
-    body = <p className="field-hint">Loading memory…</p>;
+    body = <p className="field-hint"><Loading>Loading memory…</Loading></p>;
   } else if (entries.length === 0) {
     body = (
       <div className="memory-empty">
@@ -400,7 +401,7 @@ export function AgentMemoryPanel({ agentId }: { readonly agentId: string }) {
               disabled={list.loading}
               onClick={() => setLimit((l) => Math.min(l + MEMORY_PAGE, MEMORY_LIST_CAP))}
             >
-              {list.loading ? "Loading…" : "Show older memories"}
+              {list.loading ? <Loading>Loading…</Loading> : "Show older memories"}
             </button>
           </div>
         ) : null}

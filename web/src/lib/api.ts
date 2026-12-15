@@ -64,6 +64,7 @@ export type Agent = {
   squad_id: string;
   name: string;
   role?: string;
+  reports_to_agent_id?: string;
   system_prompt?: string;
   identity_id?: string;
   // AI model binding (ADR-0010 D4, WP7). Bound via the agent page's

@@ -588,7 +588,7 @@ button {
   color: var(--ink-muted);
 }
 
-/* S-416: a note in the card's top-right corner (the Cost card's range). */
+/* The Cost card's date range. */
 .metric-aside {
   font-size: 12px;
   font-weight: 500;
@@ -643,23 +643,6 @@ button {
   display: inline-flex;
   flex-wrap: wrap;
   gap: 4px var(--space-3);
-}
-
-.metric-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: 6px;
-  border-radius: 50%;
-  vertical-align: 1px;
-}
-
-.metric-dot.is-running {
-  background: var(--status-running);
-}
-
-.metric-dot.is-error {
-  background: var(--status-error);
 }
 
 .entity-list {
@@ -2505,6 +2488,13 @@ button.squad-tab.active {
   filter: saturate(0.55);
 }
 
+/* In-flight actions stay disabled, but their progress must remain legible. */
+:is(.btn, .chat-send):is(:disabled, [aria-disabled="true"]):has(> [role="status"]) {
+  opacity: 0.85;
+  cursor: progress;
+  filter: none;
+}
+
 /* S-175: stop button — the send button while a turn is in flight. */
 .chat-send.stop {
   background: var(--status-blocked);
@@ -2603,45 +2593,6 @@ button.squad-tab.active {
   font-size: var(--text-sm);
   color: var(--ink-muted);
   font-style: italic;
-}
-
-.chat-typing-dots {
-  display: inline-flex;
-  gap: 4px;
-}
-
-.chat-typing-dots span {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ink-muted);
-  animation: chat-typing-bounce 1.2s infinite ease-in-out;
-}
-
-.chat-typing-dots span:nth-child(2) {
-  animation-delay: 0.15s;
-}
-
-.chat-typing-dots span:nth-child(3) {
-  animation-delay: 0.3s;
-}
-
-@keyframes chat-typing-bounce {
-  0%, 60%, 100% {
-    transform: translateY(0);
-    opacity: 0.4;
-  }
-  30% {
-    transform: translateY(-4px);
-    opacity: 1;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .chat-typing-dots span {
-    animation: none;
-    opacity: 0.7;
-  }
 }
 
 /* --- Tabs --- */
@@ -3214,27 +3165,117 @@ button.squad-tab.active {
    ============================================================ */
 
 .token-meter {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
+  position: relative;
+  min-width: 0;
   margin: var(--space-2) 0;
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.agent-instructions .token-meter {
+  margin-block: 0 var(--space-1);
+}
+
+.token-meter-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0 var(--space-2);
+  margin-bottom: var(--space-1);
+}
+
+.token-meter-title,
+.token-meter-info {
+  display: inline-flex;
+  align-items: center;
+}
+
+.token-meter-title {
+  gap: var(--space-1);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.token-meter-info-button {
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-round);
+}
+
+.token-meter-info-button:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--status-running-bg);
+  color: var(--status-running);
+}
+
+.token-meter-help {
+  position: absolute;
+  z-index: 3;
+  inset-inline-start: 0;
+  bottom: 100%;
+  width: min(100%, 320px);
+  padding: var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  color: var(--ink-muted);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 16%);
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.token-meter-help.is-below {
+  bottom: auto;
+  top: calc(100% - 10px);
+}
+
+.token-meter-limit {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.token-meter-limit strong {
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.token-meter-label {
+  margin-inline-start: auto;
+  font-size: var(--text-sm);
 }
 
 .token-meter-track {
-  position: relative;
-  flex: 1;
-  height: 8px;
-  background: var(--surface-sunken);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  height: 6px;
+  background: var(--line-strong);
+  border-radius: var(--radius-round);
   overflow: hidden;
 }
 
 .token-meter-fill {
   height: 100%;
-  border-radius: var(--radius-sm);
+  /* Keep non-empty drafts visible even at less than one percent. */
+  min-width: 3px;
+  border-radius: inherit;
   background: var(--status-done);
-  transition: width var(--motion-base) var(--ease-out);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .token-meter-fill { transition: width var(--motion-base) var(--ease-out); }
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  .token-meter-info-button {
+    width: 44px;
+    height: 44px;
+  }
+  .token-meter-info-button svg { width: 18px; height: 18px; }
 }
 
 .meter-warn .token-meter-fill {
@@ -3249,20 +3290,12 @@ button.squad-tab.active {
   opacity: 0.55;
 }
 
-.token-meter-soft-mark {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 2px;
-  background: var(--line-strong);
-}
-
-.token-meter-label {
-  color: var(--ink-muted);
-  white-space: nowrap;
-}
-
 .token-meter-flag {
+  display: block;
+  margin-top: var(--space-1);
+}
+
+.meter-warn .token-meter-flag {
   color: var(--status-paused);
 }
 
@@ -4520,12 +4553,6 @@ a.agent-pill:hover {
   align-items: center;
   gap: var(--space-3);
   flex-wrap: wrap;
-}
-
-/* S-201: more breathing room so the chart border isn't hugging the
-   title and the toggle switches. */
-.chart-card {
-  margin-top: var(--space-4);
 }
 
 /* S-201: axis labels render as HTML (fixed page-text size) instead of
@@ -6087,35 +6114,8 @@ a.agent-pill:hover {
   color: var(--ink-muted);
 }
 
-/* S-431 (ADR-0026): platform health. Services beside AI providers and
-   Storage; one column on narrow screens. */
-.dashboard-health-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
-  gap: var(--space-5);
-  align-items: start;
-}
-
-.dashboard-health-side {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-}
-
-@media (max-width: 1100px) {
-  .dashboard-health-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 /* Needs attention: one link per count. A non-zero count takes the tone
    (red for failures, amber for waiting); zero stays quiet. */
-.attention-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: var(--space-3);
-}
-
 .attention-tile {
   display: flex;
   flex-direction: column;
@@ -6168,17 +6168,6 @@ a.agent-pill:hover {
 }
 
 /* Platform services table. */
-.services-table thead th:nth-child(1) { width: 30%; }
-.services-table thead th:nth-child(2) { width: 22%; }
-.services-table thead th:nth-child(3) { width: 13%; }
-.services-table thead th:nth-child(4) { width: 35%; }
-
-.services-table tbody th {
-  text-align: left;
-  font-weight: 500;
-  color: var(--ink);
-}
-
 .service-name,
 .service-about,
 .service-detail {
@@ -6312,20 +6301,6 @@ a.agent-pill:hover {
   background: var(--selected);
   font-size: 12px;
   color: var(--ink-muted);
-}
-
-.recent-errors-none {
-  font-size: var(--text-sm);
-  color: var(--ink-muted);
-}
-
-/* S-431: the Users card's active count and the Cost card's pace. */
-.metric-dot.is-active {
-  background: var(--status-done);
-}
-
-.metric-counts .is-active {
-  color: var(--status-done);
 }
 
 .metric-pace.is-over {
@@ -6550,6 +6525,7 @@ a.agent-pill:hover {
   display: flex;
   align-items: center;
   min-height: 30px;
+  overflow-wrap: anywhere;
   padding: 4px var(--space-2);
   border-radius: var(--radius-md);
   color: var(--ink-muted);
@@ -6557,6 +6533,15 @@ a.agent-pill:hover {
   line-height: 1.35;
   cursor: pointer;
   user-select: none;
+}
+
+/* The options are portalled outside the field. Keep them as easy to
+   tap as the controls in the creation panel on small screens. */
+@media (max-width: 767px) {
+  .settings-grid .select-trigger,
+  .select-option {
+    min-height: 44px;
+  }
 }
 
 .select-option.active {

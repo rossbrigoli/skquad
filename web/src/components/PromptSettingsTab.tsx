@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Loading } from "./Loading";
 import { PromptRevisionsPanel } from "./PromptRevisionsPanel";
 import { PromptTierEditor } from "./PromptTierEditor";
 import { useAuth } from "../lib/auth";
@@ -55,6 +56,7 @@ export function OrganizationPromptTab() {
     <section>
       <div className="section-head">
         <h2>Organization prompt</h2>
+        {settings.loading && !settings.data && <Loading>Loading prompt…</Loading>}
       </div>
       <p className="field-hint" style={{ marginBottom: "var(--space-4)" }}>
         Layer 2 of the prompt hierarchy: shared context injected into every agent in this

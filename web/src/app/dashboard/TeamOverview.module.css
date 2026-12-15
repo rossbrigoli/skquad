@@ -1,0 +1,117 @@
+.overview:global(.card) {
+  min-width: 0;
+  padding: 0;
+}
+
+.header:global(.dashboard-section-head) {
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--line);
+  flex-wrap: nowrap;
+  justify-content: space-between;
+}
+
+.header h2 {
+  overflow-wrap: anywhere;
+}
+
+.header :global(.dashboard-section-sub) {
+  flex: none;
+}
+
+.header a:hover {
+  text-decoration: underline;
+}
+
+.empty {
+  padding: var(--space-4);
+  color: var(--ink-muted);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+.tree, .tree ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.tree {
+  --row-height: 56px;
+  --avatar: 30px;
+  --connector: 1px solid var(--ink-faint);
+  padding: var(--space-1) var(--space-3) var(--space-2);
+  max-height: calc(6 * var(--row-height) + var(--space-3));
+  overflow-y: auto;
+}
+
+.agent {
+  display: flex;
+  align-items: center;
+  height: var(--row-height);
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 550;
+}
+
+.agent:hover .name {
+  text-decoration: underline;
+}
+
+.agent:focus-visible {
+  outline-offset: -2px;
+}
+
+.agent :global(.agent-tile-avatar) {
+  width: var(--avatar);
+  height: var(--avatar);
+  font-size: var(--text-xs);
+}
+
+.agent :global(.chip) {
+  margin-left: auto;
+  background: transparent;
+  padding: 0;
+  font-weight: 400;
+}
+
+.name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tree li {
+  position: relative;
+  container-type: inline-size;
+}
+
+/* Connect the manager's avatar to the middle of each reporting row. */
+.tree ul {
+  padding-left: var(--avatar);
+}
+
+.tree ul > li::before, .tree ul > li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: calc(var(--avatar) / -2);
+  top: 0;
+  bottom: 0;
+  border-left: var(--connector);
+}
+
+.tree ul > li::before {
+  top: calc((var(--avatar) - var(--row-height)) / 2);
+  height: calc(var(--row-height) - var(--avatar) / 2);
+  width: var(--space-3);
+  border-bottom: var(--connector);
+  border-bottom-left-radius: var(--radius-md);
+}
+
+/* Stop indenting once deeper levels would crowd the status and name. */
+@container (width < 15rem) {
+  .tree ul {
+    padding-left: 0;
+    --connector: none;
+  }
+}

@@ -16,22 +16,20 @@ const env = vi.hoisted(() => ({
   apiPost: vi.fn(),
   apiPaths: [] as string[],
   refresh: vi.fn(),
+  push: vi.fn(),
+}));
+
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(window.location.search),
+  useRouter: () => ({ push: env.push }),
 }));
 
 vi.mock("next/link", () => ({
-  default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
-    <a href={href} {...rest}>
+  default: ({ href, children, className }: { href: string; children: React.ReactNode; className?: string }) => (
+    <a href={href} className={className}>
       {children}
     </a>
   ),
-}));
-
-vi.mock("../../components/AuthGate", () => ({
-  AuthGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
-vi.mock("../../components/AppShell", () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
 vi.mock("../../components/PromptTemplatePicker", () => ({
@@ -73,6 +71,7 @@ beforeEach(() => {
   env.apiPost = vi.fn().mockResolvedValue({ id: "sq9" });
   env.apiPaths = [];
   env.refresh = vi.fn();
+  env.push = vi.fn();
 });
 
 describe("SquadsPage list states", () => {
@@ -137,6 +136,13 @@ describe("SquadsPage list states", () => {
     expect(beta.querySelector(".squad-card-cost")).toHaveTextContent("$0.00");
   });
 
+  it("links empty owned squads directly to first agent setup", () => {
+    env.squads = [{ id: "sq1", name: "Alpha", owner_id: "u1" }];
+    env.dashboard = { squads: [{ id: "sq1", name: "Alpha", agents: [] }] };
+    render(<SquadsPage />);
+    expect(screen.getByRole("link", { name: /Add first agent/ })).toHaveAttribute("href", "/squads/sq1?newAgent=1");
+  });
+
   it("admin path fetches /squads?all=true", () => {
     env.user = { id: "u1", name: "Ross", role: "platform_admin" };
     env.squads = [{ id: "sq1", name: "Alpha", owner_id: "u2" }];
@@ -184,6 +190,7 @@ describe("SquadsPage create modal", () => {
     );
     // onCreated closes the modal and refreshes the list.
     await vi.waitFor(() => expect(env.refresh).toHaveBeenCalled());
+    expect(env.push).toHaveBeenCalledWith("/squads/sq9");
     expect(screen.queryByRole("dialog", { name: /New squad/ })).not.toBeInTheDocument();
   });
 

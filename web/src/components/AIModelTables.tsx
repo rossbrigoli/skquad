@@ -22,10 +22,11 @@ import {
 } from "../lib/modelLandscape";
 import { TEST_REASON_LABELS } from "../lib/providerTest";
 import { orText } from "../lib/format";
+import { Loading } from "./Loading";
 
 function HealthBadge({ health }: { readonly health: ProviderHealth | undefined }) {
   if (!health || health.state === "skipped") return <span className="health health-unknown">Not checked</span>;
-  if (health.state === "checking") return <span className="health health-checking">Checking…</span>;
+  if (health.state === "checking") return <span className="health health-checking"><Loading>Checking…</Loading></span>;
   if (health.state === "ok") {
     return (
       <span className="health health-ok" title="Healthy">

@@ -25,6 +25,7 @@ import {
   type CostBudgetStatus,
   type PlatformBudgetPutResponse,
 } from "../lib/costs";
+import { Loading } from "./Loading";
 
 // userLabel picks the most human identifier available for a budget row.
 // Falls back through name -> email -> id so the row is never blank.
@@ -329,7 +330,7 @@ export function AdminBudgetPanel({ token }: { readonly token: string }) {
   }, [data, knobs, userValues]);
 
   if (loading && !data) {
-    return <div className="entity-meta">Loading budgets…</div>;
+    return <div className="entity-meta"><Loading>Loading budgets…</Loading></div>;
   }
   if (!data || !plan) {
     return <div className="notice error">{loadError || "Budgets unavailable"}</div>;
@@ -408,7 +409,7 @@ export function AdminBudgetPanel({ token }: { readonly token: string }) {
             save().catch(() => undefined);
           }}
         >
-          {saving ? "Saving…" : "Save budgets"}
+          {saving ? <Loading>Saving…</Loading> : "Save budgets"}
         </button>
       </div>
     </div>

@@ -33,6 +33,7 @@ import {
   type ConfirmationState,
   type PendingConfirmation,
 } from "../lib/grantsWorkflow";
+import { Loading } from "./Loading";
 
 type Decision = "approved_once" | "approved_standing" | "denied";
 
@@ -254,7 +255,9 @@ export function ConfirmationDecisionCard({
           {error}
         </div>
       ) : null}
-      {isDecided ? (
+      {busy ? (
+        <Loading>Saving decision…</Loading>
+      ) : isDecided ? (
         <p className="confirmation-decided-note">
           Decision recorded — this card is final. Manage standing authorizations
           under Settings → Standing Grants.

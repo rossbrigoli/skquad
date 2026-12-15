@@ -7,7 +7,7 @@
 // call's arguments and result. No emoji.
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { SubagentInfo, TimelineItem, TimelineTool } from "../lib/chat";
 import { prettyToolArgs, subagentTask, subagentTimeline, truncateText, uniqueContentKeys } from "../lib/chat";
 import { plural } from "../lib/format";
@@ -31,7 +31,7 @@ export function SubagentThreadPanel({
   // The task in words (a board task's description); defaults to the
   // brief the sub-agent was given.
   readonly task?: string;
-  readonly emptyText?: string;
+  readonly emptyText?: ReactNode;
 }) {
   const taskText = (task ?? "").trim() || subagentTask(info.thread);
   const items = subagentTimeline(info.thread);

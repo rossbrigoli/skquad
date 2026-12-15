@@ -1,0 +1,286 @@
+/* One scrollable body per dialog. The title and actions stay reachable
+   even when the prompt expands or the phone keyboard takes up space. */
+body:has(dialog.creation-panel[open]) {
+  overflow: hidden;
+}
+
+dialog.creation-panel {
+  height: 100dvh;
+  overflow: hidden;
+  background: rgb(4 10 18 / 32%);
+}
+
+.creation-panel > .modal-backdrop-inner {
+  padding: 0;
+  justify-content: flex-end;
+  overflow: hidden;
+}
+
+.creation-panel > .modal-backdrop-inner > .modal-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-width: min(560px, 100%);
+  border-radius: 0;
+  border-left: 1px solid var(--line);
+  box-shadow: -12px 0 45px rgb(0 0 0 / 14%);
+  --panel-inset: 24px;
+}
+
+.creation-panel .modal-head {
+  flex-shrink: 0;
+  padding: calc(14px + env(safe-area-inset-top)) var(--panel-inset) 14px;
+  gap: 12px;
+}
+
+.creation-panel .modal-head h2 {
+  font-size: 20px;
+  letter-spacing: -.4px;
+}
+
+.creation-panel .modal-subtitle {
+  margin: 3px 0 0;
+  font-size: 14px;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.creation-panel .modal-head .icon-btn {
+  font-size: 22px;
+  height: 44px;
+  width: 44px;
+  flex: none;
+  margin-right: -8px;
+}
+
+.creation-panel .modal-card > .modal-body {
+  min-height: 0;
+  flex: 1;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 20px 95px;
+}
+
+.creation-panel .modal-body > .modal-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  padding: 22px var(--panel-inset) 0;
+}
+
+.creation-panel .modal-form > * { flex-shrink: 0; }
+.creation-panel .field {
+  gap: 6px;
+  min-width: 0;
+  margin-bottom: 18px;
+}
+.creation-panel .field > span, .creation-panel .field > legend {
+  color: var(--ink);
+  font-size: 14px;
+}
+.creation-panel .field small,
+.creation-panel .field .field-hint {
+  color: var(--ink-muted);
+  font-size: 13px;
+  line-height: 1.45;
+  font-weight: 400;
+}
+
+.creation-panel .field input:not([type="checkbox"]),
+.creation-panel .field textarea,
+.creation-panel .select-trigger {
+  min-height: 44px;
+  border-radius: 7px;
+  padding: 10px 12px;
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.creation-panel .field textarea.prompt-tall {
+  min-height: 110px;
+  resize: vertical;
+}
+
+.creation-panel .modal-form > .modal-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  align-items: center;
+  justify-content: space-between;
+  margin: auto calc(-1 * var(--panel-inset)) 0;
+  padding: 14px var(--panel-inset) calc(14px + env(safe-area-inset-bottom));
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+
+.creation-panel .modal-foot .btn,
+.creation-panel .select-option {
+  min-height: 44px;
+}
+
+.creation-panel .modal-foot .btn {
+  border-radius: 7px;
+  padding-inline: 18px;
+}
+
+.creation-panel .modal-foot .btn:not(.btn-primary) {
+  background: transparent;
+  border-color: transparent;
+}
+
+.creation-panel .modal-foot .btn:not(.btn-primary):hover {
+  background: var(--surface-sunken);
+}
+
+@media (max-width: 767px) {
+  .creation-panel > .modal-backdrop-inner > .modal-card {
+    --panel-inset: 16px;
+    max-width: none;
+    border-left: 0;
+  }
+  .creation-panel .field input:not([type="checkbox"]),
+  .creation-panel .field textarea,
+  .creation-panel .select-trigger {
+    font-size: 16px;
+  }
+  .creation-panel .modal-foot .btn {
+    padding-inline: 10px;
+  }
+  .creation-panel .modal-foot .btn-primary {
+    flex: 1;
+    max-width: 65%;
+  }
+}
+
+.agent-model-setup { padding: 22px var(--panel-inset) 0; }
+
+.agent-model-notice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: start;
+  padding: var(--space-4);
+  margin-bottom: var(--space-4);
+  border-radius: var(--radius-xl);
+  background: color-mix(in srgb, var(--status-running-bg) 65%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--status-running) 22%, var(--line));
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.agent-model-notice svg { color: var(--status-running); }
+.agent-model-notice p { margin: var(--space-1) 0 0; color: var(--ink-muted); }
+.agent-model-notice .btn {
+  grid-column: 2;
+  justify-self: start;
+  min-height: 40px;
+  font-weight: 600;
+  border-radius: var(--radius-lg);
+  color: var(--status-running);
+  border-color: color-mix(in srgb, currentColor 45%, transparent);
+}
+.agent-model-notice .btn:hover { border-color: currentColor; }
+.agent-model-notice.error {
+  background: var(--status-error-bg);
+  border-color: color-mix(in srgb, var(--status-error) 35%, var(--line));
+}
+.agent-model-notice.error :is(svg, strong) { color: var(--status-error); }
+.creation-panel .modal-form:has(> .agent-model-notice) > .modal-foot .btn-primary:disabled {
+  color: var(--ink-muted);
+  border-color: var(--line);
+  background: var(--surface-sunken);
+  opacity: 1;
+}
+
+@media (max-width: 767px) {
+  .agent-model-notice { padding: var(--space-3); gap: var(--space-2); }
+  .agent-model-notice .btn {
+    margin-top: var(--space-1);
+    grid-column: 1 / -1;
+    width: 100%;
+    min-height: 44px;
+  }
+}
+
+.agent-role-options {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.agent-role-options .btn {
+  display: flex;
+  flex-direction: column;
+  height: auto;
+  padding: 12px 4px;
+  gap: 6px;
+  font-size: 13px;
+  border-radius: var(--radius-xl);
+}
+.agent-role-options .btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+}
+.agent-instructions-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  font-size: 14px;
+  font-weight: 600;
+}
+.agent-instructions-head .template-menu { left: auto; right: 0; }
+.agent-instructions .notice { margin: 0; }
+.agent-advanced {
+  border-top: 1px solid var(--line);
+  margin-bottom: 14px;
+}
+.agent-advanced summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-block: var(--space-4);
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+}
+.agent-advanced summary::-webkit-details-marker { display: none; }
+.agent-advanced summary::after {
+  content: "";
+  margin-left: auto;
+  width: 14px;
+  height: 14px;
+  background: var(--chevron) center no-repeat;
+}
+.agent-advanced[open] summary::after { transform: rotate(180deg); }
+.agent-advanced summary [role="alert"],
+.agent-advanced .field .field-hint[role="alert"] {
+  color: var(--status-blocked);
+  font-size: var(--text-sm);
+}
+.agent-advanced[open] summary [role="alert"] { display: none; }
+.agent-advanced .field-checkbox {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  gap: var(--space-2);
+}
+.agent-advanced .field-checkbox input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: 0;
+}
+.agent-storage-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+@media (max-width: 767px) {
+  .agent-storage-presets .btn, .agent-instructions-head .btn { min-height: 44px; }
+  .agent-role-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .agent-role-options .btn { flex-direction: row; min-height: 46px; }
+}
