@@ -2,8 +2,9 @@
 
 // ADR-0028 D5: the agent's approval requests for its chat. Polls
 // GET /agents/{id}/confirmations with the last ETag (a 304 keeps what we
-// have): every 3 s while one is waiting for an answer, the runtime's
-// poll interval, else every 10 s like the chat itself. A control plane
+// have; the body's etag stands in when a proxy drops the header): every
+// 3 s while one is waiting for an answer, the runtime's poll interval,
+// else every 10 s like the chat itself. A control plane
 // without the route (404) shows no cards.
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -38,7 +39,9 @@ export function useAgentConfirmations(
     listAgentConfirmations(token, agentId, etag.current)
       .then((res) => {
         if (cancelled) return;
-        etag.current = res.etag;
+        // The body carries the etag too, for a proxy that drops the header.
+        const bodyTag = res.data?.etag ? `"${res.data.etag}"` : null;
+        etag.current = res.etag ?? bodyTag;
         if (res.data) setConfirmations(res.data.confirmations ?? []);
       })
       .catch((err: unknown) => {

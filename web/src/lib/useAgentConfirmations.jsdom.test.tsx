@@ -103,6 +103,17 @@ describe("useAgentConfirmations", () => {
     expect(second.result.current.confirmations).toHaveLength(1);
   });
 
+  it("falls back to the body's etag when the header is missing", async () => {
+    mocked
+      .mockResolvedValueOnce({ data: { ...page("pending", "").data!, etag: "abc" }, etag: null })
+      .mockResolvedValue({ data: null, etag: '"abc"' });
+    const { result } = renderHook(() => useAgentConfirmations("a1", "tok"));
+    await waitFor(() => expect(result.current.confirmations).toHaveLength(1));
+    act(() => result.current.refresh());
+    await waitFor(() => expect(mocked).toHaveBeenCalledTimes(2));
+    expect(mocked).toHaveBeenNthCalledWith(2, "tok", "a1", '"abc"');
+  });
+
   it("asks for nothing without an agent", async () => {
     renderHook(() => useAgentConfirmations("", "tok"));
     await act(async () => {

@@ -79,7 +79,7 @@ describe("ChatApprovalCard", () => {
         onChanged={() => {}}
       />,
     );
-    expect(screen.getByText("Only its owner can answer this.")).toBeInTheDocument();
+    expect(screen.getByText("Waiting for the person who approves these requests.")).toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 
