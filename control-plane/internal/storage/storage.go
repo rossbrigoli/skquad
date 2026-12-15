@@ -157,6 +157,17 @@ type ScheduledJobStore interface {
 	// now+claimSafetyNet until FinishScheduledJobRun / FailScheduledJobRun
 	// pins the real outcome.
 	ClaimDueScheduledJobs(ctx context.Context, now time.Time, limit int, claimSafetyNet time.Duration) ([]*domain.ScheduledJob, error)
+	// AdvanceDueScheduledJobs (S-460) is the scheduler's tick while the
+	// platform cron switch is off: it takes up to `limit` enabled jobs
+	// with next_run_at <= now (same locking as the claim) and skips their
+	// missed run without firing. A recurring job's next_run_at moves to
+	// the next time after now; a one-shot job is disabled with
+	// ScheduledJobMissedReason. last_run_*, fail_count and the job's own
+	// enabled flag are otherwise untouched, so a skip never counts as a
+	// failure and an enabled job always has a future next_run_at. A job
+	// whose schedule no longer computes is disabled with the error.
+	// Returns how many jobs it advanced.
+	AdvanceDueScheduledJobs(ctx context.Context, now time.Time, limit int) (int, error)
 	// FinishScheduledJobRun records a successful fire: last_run_at,
 	// last_run_status, fail_count reset to 0, the computed next_run_at,
 	// and enabled (false for one-shot 'at' jobs).

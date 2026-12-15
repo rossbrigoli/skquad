@@ -137,9 +137,9 @@ describe("AgentScheduledJobsPanel", () => {
     expect(screen.getByText("Paused")).toBeInTheDocument();
     expect(screen.getByText("Stopped")).toBeInTheDocument();
     expect(screen.getByText(/1 active/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Pause nightly report" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Resume weekly tidy" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Resume broken thing" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Enabled: nightly report" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("switch", { name: "Enabled: weekly tidy" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByRole("switch", { name: "Enabled: broken thing" })).toHaveAttribute("aria-checked", "false");
     expect(screen.getByText(/Stopped after 5 failed runs\. Last error: boom\./)).toBeInTheDocument();
     expect(screen.queryByText(/auto-disabled after/)).not.toBeInTheDocument();
     expect(screen.getAllByText("Not yet")).toHaveLength(3);
@@ -202,7 +202,7 @@ describe("AgentScheduledJobsPanel", () => {
     state.payload = { jobs: [job({ enabled: false })] };
     mockedResume.mockRejectedValue(new Error("network"));
     render(<AgentScheduledJobsPanel agentId="ag-1" />);
-    await userEvent.click(screen.getByRole("button", { name: "Resume nightly report" }));
+    await userEvent.click(screen.getByRole("switch", { name: "Enabled: nightly report" }));
     await waitFor(() => expect(screen.getByText("Resume failed.")).toBeInTheDocument());
   });
 
@@ -210,7 +210,7 @@ describe("AgentScheduledJobsPanel", () => {
     state.payload = { jobs: [job()] };
     mockedPause.mockResolvedValue(job({ enabled: false }));
     render(<AgentScheduledJobsPanel agentId="ag-1" />);
-    await userEvent.click(screen.getByRole("button", { name: "Pause nightly report" }));
+    await userEvent.click(screen.getByRole("switch", { name: "Enabled: nightly report" }));
     await waitFor(() => expect(mockedPause).toHaveBeenCalledWith("tok", "ag-1", "job-00000001"));
     await waitFor(() => expect(screen.getByText(/Paused nightly report/)).toBeInTheDocument());
     expect(state.refresh).toHaveBeenCalled();
@@ -220,7 +220,7 @@ describe("AgentScheduledJobsPanel", () => {
     state.payload = { jobs: [job({ enabled: false })] };
     mockedResume.mockResolvedValue(job());
     render(<AgentScheduledJobsPanel agentId="ag-1" />);
-    await userEvent.click(screen.getByRole("button", { name: "Resume nightly report" }));
+    await userEvent.click(screen.getByRole("switch", { name: "Enabled: nightly report" }));
     await waitFor(() => expect(mockedResume).toHaveBeenCalledWith("tok", "ag-1", "job-00000001"));
     await waitFor(() => expect(screen.getByText(/Resumed nightly report/)).toBeInTheDocument());
   });
@@ -230,7 +230,7 @@ describe("AgentScheduledJobsPanel", () => {
     state.payload = { jobs: [job()] };
     mockedPause.mockRejectedValue(new ApiError(500, "database unavailable"));
     render(<AgentScheduledJobsPanel agentId="ag-1" />);
-    await userEvent.click(screen.getByRole("button", { name: "Pause nightly report" }));
+    await userEvent.click(screen.getByRole("switch", { name: "Enabled: nightly report" }));
     await waitFor(() => expect(screen.getByText(/Pause failed: database unavailable/)).toBeInTheDocument());
   });
 
@@ -241,8 +241,53 @@ describe("AgentScheduledJobsPanel", () => {
       new ApiError(403, "the cron built-in tool is disabled by platform policy", { error: { code: "cron_disabled" } }),
     );
     render(<AgentScheduledJobsPanel agentId="ag-1" />);
-    await userEvent.click(screen.getByRole("button", { name: "Resume nightly report" }));
+    await userEvent.click(screen.getByRole("switch", { name: "Enabled: nightly report" }));
     await waitFor(() => expect(screen.getByText(/Resume failed. Routines are switched off/)).toBeInTheDocument());
+  });
+
+  it("S-460: while scheduling is off, says so, holds active routines and locks switching on", async () => {
+    state.payload = {
+      scheduling_enabled: false,
+      jobs: [job(), job({ id: "job-paused0", title: "weekly tidy", enabled: false })],
+    };
+    mockedPause.mockResolvedValue(job({ enabled: false }));
+    render(<AgentScheduledJobsPanel agentId="ag-1" />);
+    expect(screen.getByRole("status")).toHaveTextContent(/Scheduling is turned off for the whole platform/);
+    expect(screen.getByText("On hold")).toBeInTheDocument();
+    expect(screen.queryByText("Active")).not.toBeInTheDocument();
+    expect(screen.getByText("When scheduling is back on")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /New routine/ })).toBeDisabled();
+
+    const paused = screen.getByRole("switch", { name: "Enabled: weekly tidy" });
+    expect(paused).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(paused);
+    expect(mockedResume).not.toHaveBeenCalled();
+
+    // Pausing still works while scheduling is off.
+    await userEvent.click(screen.getByRole("switch", { name: "Enabled: nightly report" }));
+    await waitFor(() => expect(mockedPause).toHaveBeenCalledWith("tok", "ag-1", "job-00000001"));
+  });
+
+  it("S-460: the empty state cannot create while scheduling is off", () => {
+    state.payload = { jobs: [], scheduling_enabled: false };
+    render(<AgentScheduledJobsPanel agentId="ag-1" />);
+    expect(screen.getByRole("button", { name: /New routine/ })).toBeDisabled();
+  });
+
+  it("S-460: a one-off that ran is Done and one that was missed says why, with no switch", () => {
+    state.payload = {
+      jobs: [
+        job({ id: "job-done000", title: "done once", enabled: false, schedule_kind: "at", schedule_spec: { at: "2020-01-01T00:00:00Z" }, disabled_reason: "one-shot job completed" }),
+        job({ id: "job-miss000", title: "missed once", enabled: false, schedule_kind: "at", schedule_spec: { at: "2020-01-01T00:00:00Z" }, disabled_reason: "missed while scheduling was off" }),
+      ],
+    };
+    render(<AgentScheduledJobsPanel agentId="ag-1" />);
+    expect(screen.getByText("Done")).toBeInTheDocument();
+    expect(screen.getByText("Missed")).toBeInTheDocument();
+    expect(screen.getByText(/Its time passed while scheduling was off, so it did not run/)).toBeInTheDocument();
+    expect(screen.queryByText(/Stopped after/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit missed once" })).toBeInTheDocument();
   });
 
   it("deletes only after confirmation", async () => {
@@ -395,7 +440,7 @@ describe("AgentScheduledJobsPanel", () => {
       mockedUpdate.mockResolvedValue(job());
       render(<AgentScheduledJobsPanel agentId="ag-1" />);
       await userEvent.click(screen.getByRole("button", { name: "Edit nightly report" }));
-      expect(screen.getByText(/Saving does not resume/)).toBeInTheDocument();
+      expect(screen.getByText(/Saving does not switch on/)).toBeInTheDocument();
       const name = screen.getByLabelText("Name");
       await userEvent.clear(name);
       await userEvent.type(name, "old reminder");

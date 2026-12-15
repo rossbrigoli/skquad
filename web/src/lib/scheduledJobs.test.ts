@@ -46,6 +46,11 @@ describe("jobStatus", () => {
       "auto-disabled",
     );
   });
+
+  it("S-460: a one-off that ran is done, one missed while scheduling was off is missed", () => {
+    expect(jobStatus(job({ enabled: false, disabled_reason: "one-shot job completed" }))).toBe("done");
+    expect(jobStatus(job({ enabled: false, disabled_reason: "missed while scheduling was off" }))).toBe("missed");
+  });
 });
 
 // Coverage completion (post-merge gate): exercise the API wrappers as
