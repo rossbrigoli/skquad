@@ -97,6 +97,9 @@ export function WorkspaceExplorer({
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [waking, setWaking] = useState(false);
+  // S-473: true until the first listing (or error) arrives, so the frame
+  // shows a loader instead of a misleading "Empty folder".
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
   const uploadRef = useRef<HTMLInputElement>(null);
@@ -113,11 +116,13 @@ export function WorkspaceExplorer({
           setEntries(sortWorkspaceEntries(listing.entries ?? []));
           setError("");
           setWaking(false);
+          setLoading(false);
           return;
         } catch (err) {
           if (err instanceof AgentWakingError) {
             if (attempt >= 30) {
               setWaking(false);
+              setLoading(false);
               setError("The agent did not finish waking. Try again in a moment.");
               return;
             }
@@ -128,6 +133,7 @@ export function WorkspaceExplorer({
           }
           setEntries([]);
           setWaking(false);
+          setLoading(false);
           setError(errMsg(err, "Could not list the workspace."));
           return;
         }
@@ -257,7 +263,7 @@ export function WorkspaceExplorer({
   if (ownerOnly) {
     return (
       <section className="ws-explorer">
-        <WsNotices note="" waking={false} error="" clipboard={null} onClearClipboard={() => setClipboard(null)} ownerOnly />
+        <WsNotices note="" error="" clipboard={null} onClearClipboard={() => setClipboard(null)} ownerOnly />
       </section>
     );
   }
@@ -304,7 +310,6 @@ export function WorkspaceExplorer({
 
       <WsNotices
         note={note}
-        waking={waking}
         error={error}
         clipboard={clipboard}
         onClearClipboard={() => setClipboard(null)}
@@ -324,7 +329,9 @@ export function WorkspaceExplorer({
           fire(uploadFiles(Array.from(e.dataTransfer.files)));
         }}
       >
-        {entries.length === 0 && cwd === "" ? (
+        {waking || loading ? (
+          <WsLoader waking={waking} />
+        ) : entries.length === 0 && cwd === "" ? (
           <EmptyState title="Empty folder" hint="Drop files here, or use New folder and Upload above." />
         ) : (
           <WsTable cwd={cwd} crumbs={crumbs} parent={parent} entries={entries} onGo={go}>
@@ -426,19 +433,17 @@ function WsPathBar({
   );
 }
 
-// WsNotices: the owner-only notice (S-455), the success note, the
-// waking notice, the error, and the copied-entry notice with its Clear
-// button.
+// WsNotices: the owner-only notice (S-455), the success note, the error,
+// and the copied-entry notice with its Clear button. Waking shows in the
+// frame (WsLoader).
 function WsNotices({
   note,
-  waking,
   error,
   clipboard,
   onClearClipboard,
   ownerOnly = false,
 }: {
   readonly note: string;
-  readonly waking: boolean;
   readonly error: string;
   readonly clipboard: Clipboard | null;
   readonly onClearClipboard: () => void;
@@ -450,7 +455,6 @@ function WsNotices({
         <div className="notice workspace-owner-only">Only the squad owner can open this agent&apos;s workspace files.</div>
       ) : null}
       {note ? <div className="notice success">{note}</div> : null}
-      {waking ? <div className="notice">The agent is asleep. Waking it up; this view refreshes by itself.</div> : null}
       {error ? <div className="notice error">{error}</div> : null}
       {clipboard ? (
         <div className="notice ws-clipboard">
@@ -639,5 +643,30 @@ function WsModalForm({
         </button>
       </div>
     </Modal>
+  );
+}
+
+// WsLoader (S-473): fills the file frame while the first listing loads or
+// the agent's pod wakes up. A spinner, not a progress bar: how long a wake
+// takes is not known. The elapsed seconds show that it is still going.
+export function WsLoader({ waking }: { readonly waking: boolean }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setSeconds((s) => s + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return (
+    <div className="ws-loader" role="status" aria-live="polite">
+      <span className="spinner" aria-hidden="true" />
+      <div className="ws-loader-text">
+        <strong>{waking ? "Waking the agent up…" : "Loading files…"}</strong>
+        {waking ? (
+          <span className="ws-loader-hint">
+            The agent was stopped to save resources. Its files show here once it is running; this usually takes under a
+            minute. {seconds > 0 ? `${seconds}s` : ""}
+          </span>
+        ) : null}
+      </div>
+    </div>
   );
 }

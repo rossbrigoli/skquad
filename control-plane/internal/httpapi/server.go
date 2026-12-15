@@ -194,9 +194,13 @@ type Server struct {
 	// userSeen throttles users.last_seen_at writes (S-431): user id to
 	// the time this replica last wrote it.
 	userSeen sync.Map
-	// browserStates reads per-agent browser pod state (S-375); nil when
-	// per-agent browser pods are off, and Agent.browser is omitted.
-	browserStates AgentBrowserStates
+	// agentStates reads the Agent CRs for Agent.runtime (S-473) and, in
+	// per-agent browser mode, Agent.browser (S-375); nil without cluster
+	// access, and both fields are omitted.
+	agentStates AgentCRStates
+	// showBrowser is true when Agent.browser is reported (per-agent mode,
+	// or an explicit test reader).
+	showBrowser bool
 	// workspaceExec (S-332) runs file-management commands inside a
 	// running agent pod via the K8s exec subresource. Nil when K8s
 	// config is absent; workspace handlers answer 503 then.
@@ -428,9 +432,9 @@ type serverDeps struct {
 	agentResources     AgentResourcesConfigWriter
 	mcpEnumerate       MCPEnumerateClient
 	grantLinter        GrantLinter
-	// browserStates (S-375 test seam) replaces the Agent CR reader behind
-	// Agent.browser.
-	browserStates AgentBrowserStates
+	// agentStates (S-375/S-473 test seam) replaces the Agent CR reader
+	// behind Agent.browser and Agent.runtime.
+	agentStates AgentCRStates
 	// platformServices (S-431 test seam) replaces the Deployment reader
 	// behind GET /dashboard/health services.
 	platformServices PlatformServiceStatuses
@@ -639,8 +643,9 @@ func buildServer(cfg *config.Config, store Store, deps serverDeps) *Server {
 	// S-162: pod restarter for the Restart Agent button. Explicit
 	// argument wins (tests); otherwise build from in-cluster K8s config.
 	s.podRestarter = resolvePodRestarter(cfg, deps.restarter)
-	// S-375: Agent.browser from the Agent CRs (per-agent mode only).
-	s.browserStates = resolveBrowserStates(cfg, deps.browserStates)
+	// S-375/S-473: Agent.browser (per-agent mode only) and Agent.runtime
+	// from the Agent CRs.
+	s.agentStates, s.showBrowser = resolveAgentCRStates(cfg, deps.agentStates)
 	// S-332: workspace file browser exec client. Same resolve pattern.
 	s.workspaceExec = resolveWorkspaceExec(cfg, deps.workspaceExec)
 	// WS-LEASE: the browse-lease patcher rides the same K8s client as

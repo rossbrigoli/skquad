@@ -50,10 +50,36 @@ func NewBrowserStatusReader(cfg *config.Config) (*BrowserStatusReader, error) {
 // returns each agent's browser state keyed by agent id. Agents without a
 // CR are absent from the map.
 func (r *BrowserStatusReader) SquadBrowserStates(ctx context.Context, squadID string) (map[string]domain.AgentBrowser, error) {
+	body, err := r.listSquadAgents(ctx, squadID)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	return browserStatesFromAgentList(body)
+}
+
+// SquadAgentStates is SquadBrowserStates plus each agent's runtime pod
+// state (S-473), from the same single LIST. An empty squadID reads every
+// agent in the namespace.
+func (r *BrowserStatusReader) SquadAgentStates(ctx context.Context, squadID string) (map[string]AgentStates, error) {
+	body, err := r.listSquadAgents(ctx, squadID)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	return agentStatesFromAgentList(body)
+}
+
+// listSquadAgents LISTs the squad's Agent CRs; the caller closes the body.
+func (r *BrowserStatusReader) listSquadAgents(ctx context.Context, squadID string) (io.ReadCloser, error) {
 	// resourceVersion=0 lets the API server answer from its watch cache:
 	// this runs on every agents-page poll.
-	apiURL := fmt.Sprintf("%s/apis/%s/namespaces/%s/agents?resourceVersion=0&labelSelector=%s",
-		r.baseURL, r.groupVersion, r.namespace, url.QueryEscape("skquad.io/squad-id="+squadID))
+	apiURL := fmt.Sprintf("%s/apis/%s/namespaces/%s/agents?resourceVersion=0",
+		r.baseURL, r.groupVersion, r.namespace)
+	// An empty squad id lists every agent (S-473, cross-squad pages).
+	if squadID != "" {
+		apiURL += "&labelSelector=" + url.QueryEscape("skquad.io/squad-id="+squadID)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		return nil, err
@@ -63,11 +89,11 @@ func (r *BrowserStatusReader) SquadBrowserStates(ctx context.Context, squadID st
 	if err != nil {
 		return nil, fmt.Errorf("browser status: list agents: %w", err)
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
 		return nil, fmt.Errorf("browser status: list agents: HTTP %d: %s", resp.StatusCode, responseSnippet(resp.Body))
 	}
-	return browserStatesFromAgentList(resp.Body)
+	return resp.Body, nil
 }
 
 // crBrowserStatus is the operator-written status.browser.
@@ -95,23 +121,41 @@ type agentBrowserList struct {
 		} `json:"spec"`
 		Status struct {
 			Browser *crBrowserStatus `json:"browser"`
+			crRuntimeStatus
 		} `json:"status"`
 	} `json:"items"`
 }
 
 func browserStatesFromAgentList(body io.Reader) (map[string]domain.AgentBrowser, error) {
+	states, err := agentStatesFromAgentList(body)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]domain.AgentBrowser, len(states))
+	for id, st := range states {
+		out[id] = st.Browser
+	}
+	return out, nil
+}
+
+// agentStatesFromAgentList maps each Agent CR in the list to its browser
+// and runtime states, keyed by agent id.
+func agentStatesFromAgentList(body io.Reader) (map[string]AgentStates, error) {
 	var list agentBrowserList
 	if err := json.NewDecoder(io.LimitReader(body, 16<<20)).Decode(&list); err != nil {
 		return nil, fmt.Errorf("browser status: decode agent list: %w", err)
 	}
 	now := time.Now()
-	out := make(map[string]domain.AgentBrowser, len(list.Items))
+	out := make(map[string]AgentStates, len(list.Items))
 	for _, item := range list.Items {
 		agentID := item.Metadata.Labels[LabelAgentID]
 		if agentID == "" {
 			continue
 		}
-		out[agentID] = browserStateFromCR(item.Spec.Browser != nil, item.Status.Browser, now)
+		out[agentID] = AgentStates{
+			Browser: browserStateFromCR(item.Spec.Browser != nil, item.Status.Browser, now),
+			Runtime: runtimeStateFromCR(item.Status.crRuntimeStatus),
+		}
 	}
 	return out, nil
 }

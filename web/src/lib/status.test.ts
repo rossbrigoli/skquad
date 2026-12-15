@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentStatus, statusAttention, taskStatus } from "./status";
+import { agentStatus, runtimePresence, statusAttention, taskStatus } from "./status";
 import { formatCost, formatRelativeTime, leaseState } from "./format";
 import type { Agent, MeteringSummary, Task } from "./api";
 
@@ -70,6 +70,38 @@ describe("agentStatus", () => {
   // render as Idle — it uses the same Blocked chip tasks use.
   it("maps blocked", () => {
     expect(agentStatus(agent("blocked"))).toBe("blocked");
+  });
+
+  // S-473: a starting pod, or work waiting on a pod not started yet,
+  // reads "Waking up…" instead of Idle or Running.
+  it("maps a starting pod, or busy while offline, to waking", () => {
+    const withRuntime = (status: string, state: "online" | "starting" | "offline" | "error"): Agent =>
+      ({ ...agent(status), runtime: { state } }) as Agent;
+    expect(agentStatus(withRuntime("idle", "starting"))).toBe("waking");
+    expect(agentStatus(withRuntime("busy", "starting"))).toBe("waking");
+    expect(agentStatus(withRuntime("busy", "offline"))).toBe("waking");
+    expect(agentStatus(withRuntime("busy", "online"))).toBe("running");
+    expect(agentStatus(withRuntime("idle", "offline"))).toBe("idle");
+    expect(agentStatus(withRuntime("error", "starting"))).toBe("error");
+    expect(agentStatus(withRuntime("paused", "starting"))).toBe("paused");
+  });
+});
+
+describe("runtimePresence (S-473)", () => {
+  it("labels online, offline and a pod that cannot start", () => {
+    expect(runtimePresence({ runtime: { state: "online" } })?.label).toBe("Online");
+    expect(runtimePresence({ runtime: { state: "offline" } })).toMatchObject({ key: "offline", label: "Offline" });
+    const err = runtimePresence({ runtime: { state: "error", reason: "workspace" } });
+    expect(err).toMatchObject({ key: "error", label: "Not running" });
+    expect(err?.title).toContain("workspace storage");
+    expect(runtimePresence({ runtime: { state: "error" } })?.title).toContain("platform admin");
+  });
+
+  it("shows nothing while starting or when the platform does not report it", () => {
+    expect(runtimePresence({ runtime: { state: "starting" } })).toBeNull();
+    expect(runtimePresence({ runtime: null })).toBeNull();
+    expect(runtimePresence({})).toBeNull();
+    expect(runtimePresence(null)).toBeNull();
   });
 });
 

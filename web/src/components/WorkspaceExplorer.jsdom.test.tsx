@@ -80,6 +80,34 @@ describe("WorkspaceExplorer", () => {
     expect(screen.queryByRole("tree")).toBeNull();
   });
 
+  it("S-473: shows a loader with a spinner while the agent wakes, then the files", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { AgentWakingError } = await import("../lib/workspaceApi");
+      const listing = await env.list();
+      env.list = vi.fn().mockRejectedValueOnce(new AgentWakingError()).mockResolvedValue(listing);
+      rendered();
+      expect(await screen.findByText("Waking the agent up…")).toBeTruthy();
+      expect(screen.getByRole("status")).toBeTruthy();
+      expect(screen.queryByText("Empty folder")).toBeNull();
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(await screen.findByText("beta.txt")).toBeTruthy();
+      expect(screen.queryByText("Waking the agent up…")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("S-473: shows Loading files… until the first listing arrives", async () => {
+    let resolve: (v: unknown) => void = () => undefined;
+    const listing = await env.list();
+    env.list = vi.fn().mockReturnValue(new Promise((r) => (resolve = r)));
+    rendered();
+    expect(await screen.findByText("Loading files…")).toBeTruthy();
+    resolve(listing);
+    expect(await screen.findByText("beta.txt")).toBeTruthy();
+  });
+
   it("shows the asleep-agent error", async () => {
     env.list = vi.fn().mockRejectedValue(new Error("agent has no running pod — wake it and try again"));
     rendered();

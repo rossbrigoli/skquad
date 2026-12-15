@@ -4021,6 +4021,28 @@ D
 - Result: all tests pass. Users have no disabled state, so flag D is "the squad owner cannot be loaded → 409 no_decider" (a guard: `squads.owner_id` is a NOT NULL FK). Platform admins cannot decide or revoke exec approvals.
 - Next: PR 3b (runtime ask and wait: denylist first, no shell, trusted PATH re-resolved at run time, one ask per args hash, wait outside the exec timeout); PR 4a/4b web.
 
+## 2026-12-15 23:32 ACDT — S-473 agent Online/Offline, "Waking up…", and a workspace loader
+
+- **Request (Ross):**
+  - show "Waking up…" instead of "Idle" while an agent wakes;
+  - show whether the agent's pod is online or offline on the agent page, the Agents screen cards and the squad page cards;
+  - show a loading indicator in the Workspace tab while the agent wakes.
+- **Control plane:**
+  - The Agent CR reader that already served `Agent.browser` now also maps the operator's `status.replicas/ready/phase/reason` to `Agent.runtime` (`online`, `starting`, `offline` or `error`, with short reason codes only).
+  - The reader is now built whenever the CP has cluster access. `Agent.browser` is still only shown in per-agent mode.
+  - `/dashboard` agents carry `runtime` too, from one LIST of every Agent CR with no squad label.
+  - RBAC already allows list on agents.
+- **Web:**
+  - A `waking` status ("Waking up…", running colours, pulsing dot) when the runtime is starting, or the agent is busy while still offline.
+  - A `RuntimePresence` label (Online, Offline, or Not running) on the agent header, the agent tiles and the squad agent list. Nothing is shown while starting, or when the field is absent (old CP).
+  - The Workspace tab shows a spinner panel, "Waking the agent up…" with seconds, or "Loading files…" before the first listing. It replaces the old one-line notice and the brief "Empty folder".
+- **Docs:** `docs/browser-per-agent.md` §6.1.
+- **Checks:**
+  - Go: new tests for the mapping, the all-agents LIST, list/get/dashboard, the resolve rules, and browser hidden outside per-agent mode. `go test ./...` passes.
+  - Web: new tests in status, AgentTiles and WorkspaceExplorer; vitest 2281 tests, 90.81% branches; tsc; the names gate.
+  - I rendered the tiles, header and loader with the real CSS and looked at them.
+- **Deploy:** api-server and web. With the web deployed first, nothing shows until the CP has the field; with the CP first, the old web ignores it.
+
 ## 2026-12-15 23:05 ACDT — S-457: ADR-0028 PR 3b, runtime asks the owner at tier high (Claude Code)
 
 - Objective: the runtime half of the `high` approval round trip, to the approved design (flags B and C, notes 3 and 5). Stacked on #589.

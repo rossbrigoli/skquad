@@ -16,6 +16,7 @@
 // status chip says "Running"; failed agents keep a red border.
 
 import Link from "next/link";
+import { RuntimePresence } from "./RuntimePresence";
 import { StatusChip } from "./StatusChip";
 import { agentInitials, type ActivityBar } from "../lib/directory";
 import { agentStatus, type StatusKey } from "../lib/status";
@@ -109,6 +110,7 @@ export function AgentTile({
         </span>
         <span className="agent-tile-status">
           <StatusChip status={status} />
+          <RuntimePresence agent={agent} />
         </span>
       </span>
       <span className="agent-tile-now">

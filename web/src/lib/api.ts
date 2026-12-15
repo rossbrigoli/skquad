@@ -103,6 +103,9 @@ export type Agent = {
   // platform runs per-agent browser pods; absent (mode off, old control
   // plane, cluster unreadable) means "show nothing".
   browser?: AgentBrowser | null;
+  // S-473: whether the agent's own pod is up. Absent (old control plane,
+  // cluster unreadable, no CR yet) means "show nothing".
+  runtime?: AgentRuntime | null;
   created_at?: string;
   updated_at?: string;
 };
@@ -114,6 +117,15 @@ export type AgentBrowserReason = "quota" | "image" | "crashloop" | "config" | "u
 export type AgentBrowser = {
   state: AgentBrowserState;
   reason?: AgentBrowserReason;
+};
+
+// S-473: the agent's pod, from the Agent CR status. "starting" covers a
+// wake in progress; "offline" is scaled to zero.
+export type AgentRuntimeState = "online" | "starting" | "offline" | "error";
+export type AgentRuntimeReason = "workspace" | "credential" | "orphaned" | "unknown";
+export type AgentRuntime = {
+  state: AgentRuntimeState;
+  reason?: AgentRuntimeReason;
 };
 
 export type AgentIdentity = {

@@ -193,7 +193,27 @@ type Agent struct {
 	// persisted; nil (omitted) when the mode is off or the cluster could
 	// not be read.
 	Browser *AgentBrowser `json:"browser,omitempty"`
+	// Runtime is the agent's own pod state (S-473), read from the Agent CR
+	// status written by the operator. NOT persisted; nil (omitted) when
+	// the cluster is not read, could not be read, or has no CR yet.
+	Runtime *AgentRuntime `json:"runtime,omitempty"`
 }
+
+// AgentRuntime reports whether an agent's pod is up (S-473).
+type AgentRuntime struct {
+	// State is one of the AgentRuntime* constants.
+	State string `json:"state"`
+	// Reason is a short code for error or an unclear starting state.
+	Reason string `json:"reason,omitempty"`
+}
+
+// AgentRuntime states (S-473).
+const (
+	AgentRuntimeOnline   = "online"
+	AgentRuntimeStarting = "starting"
+	AgentRuntimeOffline  = "offline"
+	AgentRuntimeError    = "error"
+)
 
 // AgentBrowser reports an agent's dedicated browser pod (S-375).
 type AgentBrowser struct {
