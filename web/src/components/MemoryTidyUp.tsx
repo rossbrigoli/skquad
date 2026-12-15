@@ -227,6 +227,7 @@ function ReviewDialog({
       onDiscarded();
     });
 
+  const changeNoun = chosen.length === 1 ? "change" : "changes";
   const footer = (
     <>
       <button type="button" className="btn btn-ghost tidy-review-discard" onClick={() => void discard()} disabled={busy || !plan}>
@@ -241,7 +242,7 @@ function ReviewDialog({
         onClick={() => void apply()}
         disabled={busy || plan?.status !== "ready" || chosen.length === 0}
       >
-        {busy ? "Working…" : `Apply ${chosen.length} ${chosen.length === 1 ? "change" : "changes"}`}
+        {busy ? "Working…" : `Apply ${chosen.length} ${changeNoun}`}
       </button>
     </>
   );
