@@ -7409,6 +7409,44 @@ a.agent-pill:hover {
   background: var(--surface-sunken);
   border-radius: var(--radius-sm);
 }
+/* ADR-0028 D5: an approval request in the agent's chat, and the exec
+   standing scope choice (shared with the Inbox card). */
+.chat-approval {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  min-width: 0;
+}
+.chat-approval.is-pending {
+  border-left: 4px solid var(--status-warning, #e8930c);
+}
+.chat-approval-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+}
+.chat-approval-title { font-weight: 500; }
+.chat-approval-outcome { color: var(--ink-muted); font-size: 0.9rem; margin: 0; }
+.chat-approval .btn-danger {
+  background: var(--status-error);
+  border-color: var(--status-error);
+  color: #fff;
+}
+.confirmation-scope {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 var(--space-2, 8px);
+  padding: 0;
+  border: 0;
+}
+.confirmation-scope legend { font-weight: 500; margin-bottom: 4px; }
 .findings-list { display: flex; flex-direction: column; gap: 6px; margin: var(--space-2, 8px) 0; }
 .finding {
   padding: 6px 10px;

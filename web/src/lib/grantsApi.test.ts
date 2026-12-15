@@ -7,6 +7,7 @@ const calls = vi.hoisted(() => ({
   get: [] as [string, string][],
   post: [] as [string, string, unknown][],
   del: [] as [string, string][],
+  ifChanged: [] as [string, string, string | null][],
 }));
 
 vi.mock("./api", () => ({
@@ -21,6 +22,10 @@ vi.mock("./api", () => ({
   apiDelete: async (path: string, token: string) => {
     calls.del.push([path, token]);
   },
+  apiGetIfChanged: async (path: string, token: string, etag: string | null) => {
+    calls.ifChanged.push([path, token, etag]);
+    return { data: null, etag };
+  },
 }));
 
 import {
@@ -30,6 +35,7 @@ import {
   approveGrantOwner,
   denyConfirmation,
   denyGrantRequest,
+  listAgentConfirmations,
   listConfirmations,
   listGrantRequests,
   listStandingGrants,
@@ -39,6 +45,7 @@ import {
 } from "./grantsApi";
 
 beforeEach(() => {
+  calls.ifChanged = [];
   calls.get = [];
   calls.post = [];
   calls.del = [];
@@ -99,6 +106,20 @@ describe("confirmation client (slice C1 endpoints)", () => {
   it("approve-standing sends an empty body when the expiry is omitted (backend default applies)", async () => {
     await approveConfirmationStanding("tok", "c3");
     expect(calls.post).toEqual([["/confirmations/c3/approve-standing", "tok", {}]]);
+  });
+  it("approve-standing sends an exec scope (ADR-0028 D3)", async () => {
+    await approveConfirmationStanding("tok", "c5", "2027-01-05T23:59:59Z", "family");
+    expect(calls.post).toEqual([
+      ["/confirmations/c5/approve-standing", "tok", { expiry: "2027-01-05T23:59:59Z", scope: "family" }],
+    ]);
+  });
+  it("lists one inbox message's confirmation in any state (ADR-0028 D5)", async () => {
+    await listConfirmations("tok", { mine: true, inboxMessageId: "m1" });
+    expect(calls.get[0][0]).toBe("/confirmations?mine=true&inbox_message_id=m1");
+  });
+  it("polls an agent's confirmations with the last ETag (ADR-0028 D5)", async () => {
+    await listAgentConfirmations("tok", "a/1", '"v1"');
+    expect(calls.ifChanged).toEqual([["/agents/a%2F1/confirmations", "tok", '"v1"']]);
   });
   it("deny sends the reason", async () => {
     await denyConfirmation("tok", "c4", "too risky");

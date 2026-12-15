@@ -79,10 +79,14 @@ async function forward(request: NextRequest, method: string, path: string[]): Pr
   // S-390 (ADR-0023 D4): explicit request-header allowlist, as for the
   // response side below. If-Match carries the version a compare-and-set
   // write was built from (PUT /agents/{id}/builtin-grants answers 428
-  // without it). Nothing else from the browser is forwarded upstream.
-  const ifMatch = request.headers.get("If-Match");
-  if (ifMatch !== null && ifMatch.trim() !== "") {
-    headers["If-Match"] = ifMatch;
+  // without it). If-None-Match (ADR-0028 D5) is the version a polled GET
+  // already has (GET /agents/{id}/confirmations answers 304 to it).
+  // Nothing else from the browser is forwarded upstream.
+  for (const name of ["If-Match", "If-None-Match"]) {
+    const value = request.headers.get(name);
+    if (value !== null && value.trim() !== "") {
+      headers[name] = value;
+    }
   }
 
   try {
