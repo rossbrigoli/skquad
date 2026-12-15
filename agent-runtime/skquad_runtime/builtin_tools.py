@@ -26,6 +26,7 @@ from typing import Mapping
 from urllib import error, request
 from urllib.parse import quote, urlencode
 
+from . import exec_tiers
 from .runtime import A2A_CORRELATION, ToolCall, ToolResult
 from .tool_events import exec_audit, process_audit
 
@@ -194,6 +195,15 @@ class ExecTool:
         if not command.strip():
             return ToolResult(content="exec: empty command", ok=False)
 
+        # ADR-0028: the agent's tier. low keeps the shell; medium and high
+        # run one allowlisted argv without a shell, or refuse.
+        decision = exec_tiers.decide(command, self.policy, self.context.workspace_dir)
+        audit["tier"] = decision.tier
+        if decision.error:
+            audit["denied"] = True
+            return ToolResult(content=decision.error, ok=False)
+        argv = ["/bin/sh", "-c", command] if decision.argv is None else decision.argv
+
         patterns = self.policy.get("deniedPatterns") or DEFAULT_DENY_PATTERNS
         for pattern in patterns:
             try:
@@ -226,11 +236,12 @@ class ExecTool:
             )
 
         if bool(call.arguments.get("background", False)):
-            return self._invoke_background(call, command, max_bytes, audit)
+            return self._invoke_background(call, command, max_bytes, audit, argv, decision.executable)
 
         try:
             proc = subprocess.run(
-                ["/bin/sh", "-c", command],
+                argv,
+                executable=decision.executable,
                 cwd=self.context.workspace_dir,
                 timeout=timeout,
                 capture_output=True,
@@ -256,7 +267,13 @@ class ExecTool:
         )
 
     def _invoke_background(
-        self, call: ToolCall, command: str, max_bytes: int, audit: dict[str, object] | None = None
+        self,
+        call: ToolCall,
+        command: str,
+        max_bytes: int,
+        audit: dict[str, object] | None = None,
+        argv: list[str] | None = None,
+        executable: str | None = None,
     ) -> ToolResult:
         """S-280: detached start with yieldMs early-return on fast exit."""
         yield_ms = self._yield_ms(call)
@@ -267,6 +284,8 @@ class ExecTool:
             self.context.workspace_dir,
             command,
             proc_tool.max_sessions,
+            argv=argv,
+            executable=executable,
         )
         if err:
             return ToolResult(content=f"exec background: {err}", ok=False)
@@ -449,9 +468,17 @@ def _new_session_id() -> str:
 
 
 def _start_background_session(
-    workspace_dir: str, command: str, max_sessions: int
+    workspace_dir: str,
+    command: str,
+    max_sessions: int,
+    argv: list[str] | None = None,
+    executable: str | None = None,
 ) -> tuple[dict | None, str]:
-    """Start ``command`` detached; returns (session, error_message)."""
+    """Start ``command`` detached; returns (session, error_message).
+
+    ``argv`` (ADR-0028, medium and high tiers) runs that argv without a
+    shell instead; ``command`` is still what the registry shows.
+    """
     with _PROCESS_LOCK:
         sessions = _load_sessions(workspace_dir)
         for s in sessions.values():
@@ -469,7 +496,8 @@ def _start_background_session(
             return None, f"cannot open session log: {exc}"
         try:
             proc = subprocess.Popen(
-                ["/bin/sh", "-c", command],
+                argv if argv is not None else ["/bin/sh", "-c", command],
+                executable=executable,
                 cwd=workspace_dir,
                 stdin=subprocess.PIPE,
                 stdout=log_fh,

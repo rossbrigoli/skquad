@@ -190,6 +190,33 @@ name. Permission-scoped registry discovery informs task context; automatic
 conversion from granted registry descriptors to import specs is a later
 packaging/registry slice.
 
+### `exec` risk tiers (ADR-0028)
+
+The `exec` policy from `GET /agents/me/tools` carries the agent's
+effective `tier` and `allowedCommands` (`skquad_runtime/exec_tiers.py`):
+
+- `low`, or no `tier` (an older control plane): `/bin/sh -c <command>`
+  and the denylist, as before.
+- `medium`: the command is parsed with POSIX shell-word rules and run as
+  one argv **without a shell**, only if it matches an `allowedCommands`
+  entry (`go test` matches exactly those words; `go test *` also matches
+  any further arguments). Anything else is refused with a tool error.
+  Shell control syntax and expansion (`;`, `&`, `|`, a backtick, `$`,
+  `<`, `>`, newlines) are refused even inside quotes. The program is resolved on the
+  runtime's own fixed PATH
+  (`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`), never
+  the agent's, and compared by real path with the listed program, so a
+  `./git` or `/tmp/git` the agent wrote never passes for `git`. Globs and
+  `~` are not expanded.
+- `high`: listed commands run as in `medium`. Anything else needs the
+  owner's approval (ADR-0028 D3), which this runtime cannot request yet,
+  so it is refused.
+- A `tier` the runtime does not know refuses every command.
+
+The denylist still applies in every tier, and `exec` with
+`background: true` goes through the same checks (D6). Each `exec` call
+event carries the `tier` it ran under.
+
 ---
 
 ## 7. Knowledge Base Access (RAG)
@@ -508,8 +535,9 @@ lifecycle hooks land in later registry/runtime slices.
     `denied`, `abandoned`, `audit_unavailable`), `args_bytes`,
     `result_bytes` and the per-tool `fields` allowlist: `exec` `argv0`
     (basename of the first shell word), `background`, `cmd_bytes`,
-    `exit_code`, `timed_out`, `denied` (the last three from
-    `ToolResult.details["audit"]`); `process` `action`, `data_bytes`;
+    `exit_code`, `timed_out`, `denied`, `tier` (the last four from
+    `ToolResult.details["audit"]`; `tier` is the ADR-0028 exec tier the
+    call ran under, `low`, `medium` or `high`); `process` `action`, `data_bytes`;
     `read`/`write`/`edit` a workspace-relative `path` and `bytes` (read:
     the content returned, write: the content written, edit: the
     replacement text); `apply_patch` `files`; `web_fetch`/`wait_for`

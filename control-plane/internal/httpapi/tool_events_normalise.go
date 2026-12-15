@@ -130,6 +130,8 @@ var (
 	toolEventCloseReasons = map[string]bool{
 		"complete": true, "blocked": true, "error": true, "timeout": true, "disk_full": true,
 	}
+	// ADR-0028 D4: the exec tier a call ran under.
+	toolEventExecTiers      = map[string]bool{"low": true, "medium": true, "high": true}
 	toolEventProcessActions = map[string]bool{
 		"list": true, "poll": true, "log": true, "write": true, "kill": true, "clear": true,
 	}
@@ -992,6 +994,7 @@ func (b *toolEventBuilder) execFields(call bool) {
 		b.fieldInt("exit_code", -toolEventMaxExitCode, toolEventMaxExitCode)
 		b.fieldBool("timed_out")
 		b.fieldBool("denied")
+		b.fieldString("tier", enumOr(toolEventExecTiers, toolEventPlaceholder))
 	}
 }
 

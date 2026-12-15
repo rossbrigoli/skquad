@@ -3965,3 +3965,11 @@ D
 - Result: all pass. Nothing is enforced yet; runtimes ignore the new keys until PR 2.
 - Next: PR, Sherlock review; then PR 2 (runtime enforcement of medium).
 
+
+## 2026-12-15 21:57 ACDT — S-457: exec tiers enforced in the runtime, ADR-0028 PR 2 (Claude Code)
+
+- Objective: the runtime enforces the agent's exec tier that PR 1 stores and sends (`tier`, `allowedCommands` in the exec policy), and reports the tier in tool events (ADR-0028 D2, D4, D6).
+- Files changed: `agent-runtime/skquad_runtime/exec_tiers.py` (new: tier parsing, control-syntax refusal, `shlex` argv, matcher mirroring `domain.ExecCommandMatches`, program resolution on a fixed trusted PATH compared by real path), `builtin_tools.py` (`ExecTool` decides before the denylist; medium/high run the argv with no shell, foreground and background), `tool_events.py` (`tier` in exec call fields); `control-plane/internal/httpapi/tool_events_normalise.go` (keeps `tier`, unknown → `?`); tests (`tests/test_exec_tiers.py`, `test_tool_events.py`, `test_tool_events_paths.py`, `tool_events_normalise_test.go`); `docs/agent-runtime.md`, `docs/implementation-status.md`.
+- Commands: full runtime suite in a scratch venv (`coverage run -m unittest discover -s tests`: 950 OK, exec_tiers.py 96%); mutations (no control-syntax check → 15 failures; program not compared → failures); `go test ./internal/httpapi -run 'ToolEvent|ChatToolLog|ExecSettings'`; gofmt, gocognit; internal names and docs freshness.
+- Result: `low` (and no tier) unchanged; `medium` runs only listed argv without a shell; `high` runs listed and refuses the rest until PR 3; an unknown tier refuses everything. An old control plane drops the new `tier` field silently, so either order of rollout is safe.
+- Next: Sherlock review; PR 3 (approval round trip for `high`), PR 4 (web), PR 5 (drill).
