@@ -4110,6 +4110,15 @@ D
 - Result: the same screens and actions; keyboard users get native radio arrows, which skip the disabled tiers.
 - Next: Sherlock review.
 
+## 2026-12-16 01:55 ACDT — S-479 Sonar: audit query parse complexity and a duplicate CSS selector
+- Objective: clear the 2 issues on main's own scan of b8f132a7. No behaviour change.
+- Files changed:
+  - control-plane/internal/httpapi/audit_query.go: go:S3776 (16) on parseAuditQuery, after #594 (S-474) added the quiet filter. The ID and since/until loops move unchanged into parseAuditIDs and parseAuditTimes. New audit_query_s479_test.go tests both.
+  - web/src/app/globals.css: css:S4666, .templates-selectall was defined twice after #595 (S-475). The later rule only set gap: var(--space-3), so that value moves into the first rule and the duplicate goes. Only one label uses the class, and no other rule of equal specificity matches it.
+- Commands: go vet; go test ./internal/httpapi/ (all pass); gocognit -over 14 on the file (none); gosec high (0).
+- Result: the same audit filters and errors, and the same computed style.
+- Next: Sherlock review.
+
 ## 2026-12-16 01:15 ACDT — S-457: admins can set the exec approval wait and minimum tier (Claude Code)
 
 - Objective: found while preparing the ADR-0028 drill. The exec policy validator refused `approvalWaitSeconds`, which the runtime reads, so the documented wait could not be set. The exec card sent only three keys, and a policy PATCH replaces the whole policy, so saving it dropped a `minTier` set through the API.
