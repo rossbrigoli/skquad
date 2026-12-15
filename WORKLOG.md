@@ -3943,3 +3943,10 @@ D
   The full runtime suite passes, except the 2 known ShutdownDrain errors caused by fastapi missing locally. `memory_plan.py` is at 100% coverage and all new `runtime.py` lines are covered. The names gate passes.
 - **Board:** the Kanbunny card create still returns 500. I'll create the card when it recovers.
 - **Next:** PR, CI, Sherlock review, runtime image deploy (agent pods need a restart), then Ross can run a new tidy-up.
+
+## 2026-12-15 21:20 ACDT — S-468 (browser namespace): ADR-0030 PR 1, squad policies scoped by pod role (Claude Code)
+- Objective: first ADR-0030 PR, before any browser pod moves. Squad policies that grant reach (platform egress, granted CIDRs) select agent pods only, so a browser pod placed in the namespace later gets DNS only. Squad namespaces report Pod Security `restricted` (audit, warn).
+- Files changed: `operator/internal/controller/agent_controller.go` (`agentPodNameLabel`, `agentPodSelector`), `squad_controller.go` (platform and granted egress select agent pods; namespace Pod Security audit/warn labels), tests (`squad_controller_test.go` selector and label checks, new `pod_roles_s468_test.go`), `docs/deployment-operator.md`, `docs/implementation-status.md`.
+- Commands: `go test ./...` in operator; negative check (old `{}` selector fails the test); gocognit, gosec, gofmt, `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
+- Result: all pass. Existing agent pods already carry the label, so nothing loses reach on rollout.
+- Next: PR, review; then ADR-0029 PR 1 (proxy caller rules).
