@@ -208,14 +208,32 @@ effective `tier` and `allowedCommands` (`skquad_runtime/exec_tiers.py`):
   the agent's, and compared by real path with the listed program, so a
   `./git` or `/tmp/git` the agent wrote never passes for `git`. Globs and
   `~` are not expanded.
-- `high`: listed commands run as in `medium`. Anything else needs the
-  owner's approval (ADR-0028 D3), which this runtime cannot request yet,
-  so it is refused.
+- `high`: listed commands run as in `medium`. Anything else runs only
+  with the owner's approval (ADR-0028 D3, `skquad_runtime/exec_approval.py`),
+  also as one argv without a shell. It must still be plain words and its
+  program must resolve (a bare name on the fixed PATH, a path as
+  written); the runtime then asks the control plane
+  (`POST /agents/me/exec/confirmations` with the argv and the resolved
+  program) and polls the consume route every 3 seconds for up to the exec
+  policy's `approvalWaitSeconds` (default 300, at most 3600; `0` checks
+  once). A standing approval or an earlier unused one runs at once. With
+  no answer in time nothing runs and the tool error names the
+  confirmation: running the same command again later uses the owner's
+  answer. A denial is reported with the owner's reason. Just before an
+  approved command runs, its program is resolved again and must be the
+  path the owner saw; the owner approves a path, not the file's bytes, so
+  a script the agent can rewrite can change after approval. The wait does
+  not count against `timeoutSeconds`, which starts with the command. Asks
+  for the same argv wait for each other inside one runtime, and an
+  approval another call used sends this call back to ask again (at most
+  three asks).
 - A `tier` the runtime does not know refuses every command.
 
-The denylist still applies in every tier, and `exec` with
-`background: true` goes through the same checks (D6). Each `exec` call
-event carries the `tier` it ran under.
+The denylist still applies in every tier, before any approval is asked
+for, and `exec` with `background: true` goes through the same checks
+(D6). Each `exec` call event carries the `tier` it ran under and, at
+`high` for an unlisted command, `approval` (`auto`, `once`, `standing`,
+`denied`, `timeout` or `error`).
 
 ---
 
@@ -535,9 +553,10 @@ lifecycle hooks land in later registry/runtime slices.
     `denied`, `abandoned`, `audit_unavailable`), `args_bytes`,
     `result_bytes` and the per-tool `fields` allowlist: `exec` `argv0`
     (basename of the first shell word), `background`, `cmd_bytes`,
-    `exit_code`, `timed_out`, `denied`, `tier` (the last four from
-    `ToolResult.details["audit"]`; `tier` is the ADR-0028 exec tier the
-    call ran under, `low`, `medium` or `high`); `process` `action`, `data_bytes`;
+    `exit_code`, `timed_out`, `denied`, `tier`, `approval` (the last five
+    from `ToolResult.details["audit"]`; `tier` is the ADR-0028 exec tier the
+    call ran under, `low`, `medium` or `high`; `approval` how an unlisted
+    command at `high` got the owner's answer); `process` `action`, `data_bytes`;
     `read`/`write`/`edit` a workspace-relative `path` and `bytes` (read:
     the content returned, write: the content written, edit: the
     replacement text); `apply_patch` `files`; `web_fetch`/`wait_for`
