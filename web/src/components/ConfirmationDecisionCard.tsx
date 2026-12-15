@@ -51,7 +51,8 @@ export function ConfirmationDecisionCard({
   const [answeredHere, setAnsweredHere] = useState(false);
 
   const load = useCallback(
-    (isCancelled: () => boolean = () => false) =>
+    (isCancelled: () => boolean = () => false): void => {
+      // Errors are handled in the chain, so nothing is left to await.
       listConfirmations(token, { mine: true, inboxMessageId: messageId })
         .then((list) => {
           if (isCancelled()) return;
@@ -64,13 +65,14 @@ export function ConfirmationDecisionCard({
         .catch(() => {
           // A failed lookup hides the card; the inbox message itself still
           // renders. The decision can be retried by reopening the message.
-        }),
+        });
+    },
     [token, messageId],
   );
 
   useEffect(() => {
     let cancelled = false;
-    void load(() => cancelled);
+    load(() => cancelled);
     return () => {
       cancelled = true;
     };
@@ -128,7 +130,7 @@ export function ConfirmationDecisionCard({
         onDecided={(row) => {
           if (row?.id === confirmation.id) setConfirmation({ ...confirmation, ...row });
         }}
-        onConflict={() => void load()}
+        onConflict={() => load()}
       />
     </section>
   );

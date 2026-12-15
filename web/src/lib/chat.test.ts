@@ -605,6 +605,12 @@ describe("placeByTime (ADR-0028 D5)", () => {
     const out = placeByTime([m("u"), m("b", "2026-12-16T11:00:00Z")], [item("x", "2026-12-16T10:00:00Z")]);
     expect(out.before.get("b")?.map((i) => i.id)).toEqual(["x"]);
   });
+
+  it("puts an item with an unreadable time in tail", () => {
+    const out = placeByTime([m("a", "2026-12-16T10:00:00Z")], [item("bad", "not a time")]);
+    expect(out.before.size).toBe(0);
+    expect(out.tail.map((i) => i.id)).toEqual(["bad"]);
+  });
 });
 
 describe("stripStatusMarker (S-474)", () => {
