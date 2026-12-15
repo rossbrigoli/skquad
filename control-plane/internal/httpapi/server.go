@@ -121,6 +121,7 @@ type Store interface {
 	storage.AIModelStore
 	storage.PermissionStore
 	storage.BuiltinGrantStore
+	storage.ExecSettingsStore
 	storage.MeteringStore
 	storage.WakeLatencyStore
 	storage.KubernetesOutboxStore
@@ -949,6 +950,8 @@ func (s *Server) publicRouter() http.Handler {
 			// PUT requires If-Match — builtin_grants_handlers.go).
 			r.Get("/agents/{agentID}/builtin-grants", s.getAgentBuiltinGrants)
 			r.Put("/agents/{agentID}/builtin-grants", s.setAgentBuiltinGrants)
+			r.Get("/agents/{agentID}/exec-settings", s.getAgentExecSettings)
+			r.Put("/agents/{agentID}/exec-settings", s.setAgentExecSettings)
 			// Owner-facing effective tool view for the agent page
 			// (agent_tools_view.go; the runtime's own view stays
 			// GET /agents/me/tools).
