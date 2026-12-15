@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -110,32 +111,11 @@ var auditQuietActions = []string{
 func parseAuditQuery(r *http.Request, squadID string) (storage.AuditQuery, string, int, error) {
 	v := r.URL.Query()
 	q := storage.AuditQuery{SquadID: squadID}
-	for _, f := range []struct {
-		key string
-		dst *string
-	}{{"agent_id", &q.AgentID}, {"resource_id", &q.ResourceID}, {"task_id", &q.TaskID}} {
-		id := strings.TrimSpace(v.Get(f.key))
-		if id == "" {
-			continue
-		}
-		if uuid.Validate(id) != nil {
-			return q, "", 0, errAuditBadRequest
-		}
-		*f.dst = strings.ToLower(id)
+	if err := parseAuditIDs(v, &q); err != nil {
+		return q, "", 0, err
 	}
-	for _, f := range []struct {
-		key string
-		dst *time.Time
-	}{{"since", &q.Since}, {"until", &q.Until}} {
-		raw := strings.TrimSpace(v.Get(f.key))
-		if raw == "" {
-			continue
-		}
-		at, err := time.Parse(time.RFC3339, raw)
-		if err != nil {
-			return q, "", 0, errAuditBadRequest
-		}
-		*f.dst = at
+	if err := parseAuditTimes(v, &q); err != nil {
+		return q, "", 0, err
 	}
 	q.Text = strings.TrimSpace(v.Get("q"))
 	if len(q.Text) > auditTextMax {
@@ -160,6 +140,44 @@ func parseAuditQuery(r *http.Request, squadID string) (storage.AuditQuery, strin
 		return q, "", 0, errAuditBadRequest
 	}
 	return q, decision, boundedIntQuery(r, "limit", auditPageDefault, auditPageMax), nil
+}
+
+// parseAuditIDs reads the agent, resource and task filters: each is
+// optional, must be a UUID, and is kept lower case.
+func parseAuditIDs(v url.Values, q *storage.AuditQuery) error {
+	for _, f := range []struct {
+		key string
+		dst *string
+	}{{"agent_id", &q.AgentID}, {"resource_id", &q.ResourceID}, {"task_id", &q.TaskID}} {
+		id := strings.TrimSpace(v.Get(f.key))
+		if id == "" {
+			continue
+		}
+		if uuid.Validate(id) != nil {
+			return errAuditBadRequest
+		}
+		*f.dst = strings.ToLower(id)
+	}
+	return nil
+}
+
+// parseAuditTimes reads the optional since and until bounds (RFC 3339).
+func parseAuditTimes(v url.Values, q *storage.AuditQuery) error {
+	for _, f := range []struct {
+		key string
+		dst *time.Time
+	}{{"since", &q.Since}, {"until", &q.Until}} {
+		raw := strings.TrimSpace(v.Get(f.key))
+		if raw == "" {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return errAuditBadRequest
+		}
+		*f.dst = at
+	}
+	return nil
 }
 
 // writeAuditPage serves one paged audit request for the given squad scope

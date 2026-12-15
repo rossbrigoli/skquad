@@ -4109,3 +4109,12 @@ D
 - Commands: tsc --noEmit; type-aware sonarjs eslint on the 5 files (no cognitive-complexity or nested-conditional finding left; main had 2 and 2); vitest full suite 161 files, 2308 tests pass; prettier drift per file equal to main.
 - Result: the same screens and actions; keyboard users get native radio arrows, which skip the disabled tiers.
 - Next: Sherlock review.
+
+## 2026-12-16 01:55 ACDT — S-479 Sonar: audit query parse complexity and a duplicate CSS selector
+- Objective: clear the 2 issues on main's own scan of b8f132a7. No behaviour change.
+- Files changed:
+  - control-plane/internal/httpapi/audit_query.go: go:S3776 (16) on parseAuditQuery, after #594 (S-474) added the quiet filter. The ID and since/until loops move unchanged into parseAuditIDs and parseAuditTimes. New audit_query_s479_test.go tests both.
+  - web/src/app/globals.css: css:S4666, .templates-selectall was defined twice after #595 (S-475). The later rule only set gap: var(--space-3), so that value moves into the first rule and the duplicate goes. Only one label uses the class, and no other rule of equal specificity matches it.
+- Commands: go vet; go test ./internal/httpapi/ (all pass); gocognit -over 14 on the file (none); gosec high (0).
+- Result: the same audit filters and errors, and the same computed style.
+- Next: Sherlock review.
