@@ -52,8 +52,9 @@ The `exec` built-in grant gets settings, stored with the grant row
 
 - The platform default stays `low`, so nothing changes for existing agents.
 - The platform admin can set a **floor** in the `exec` platform policy
-  (`minTier`): an owner can raise an agent's tier but never set it below the
-  floor (the same no-escalation rule as ADR-0015).
+  (`minTier`, shipped in PR 1, unset by default): an owner can raise an
+  agent's tier but never set it below the floor (the same no-escalation
+  rule as ADR-0015).
 - Changing an agent's tier or allowlist is an owner action, audited in the
   grant's transaction (`agent_builtin_grants.set`, S-86/S-456).
 
@@ -68,9 +69,19 @@ With an allowlist in force (`medium`, `high`), the runtime:
 3. runs the argv **without a shell** (`execve`), so what was matched is what
    runs;
 4. matches `allowed_commands` entries as argv prefixes, where `*` matches
-   the rest of the arguments and the first word is compared by basename on
-   the agent's `PATH` (no `./git` or `/tmp/git` shadowing: an explicit path
-   must equal the resolved one).
+   the rest of the arguments. The first word is resolved on the runtime's
+   **own trusted `PATH`** (fixed in the runtime, never taken from the
+   agent's environment or the command), passed through `realpath`, and
+   compared with the `realpath` of the allowlisted command. An explicit
+   path in the command must resolve to the same file (no `./git` or
+   `/tmp/git` shadowing).
+
+**Interpreters defeat the tier.** Allowlisting `python`, `node`, `perl`,
+`ruby`, `sh`, `bash` (or anything that runs code from its arguments, such
+as `python -c`, `node -e`, `make` with an agent-written Makefile) allows
+arbitrary code. The control plane flags such entries when an owner saves
+them (a warning in the API answer and the UI, not a refusal), and the
+`medium` documentation says so plainly.
 
 `low` keeps `/bin/sh -c` and the denylist, unchanged.
 
@@ -82,8 +93,15 @@ The runtime asks the control plane through a new agent route,
 does. The control plane stores it in `pending_confirmations` against a
 system resource `system-exec` (one row, like `system-web`), tool identity
 `exec#<argv0>`, args hash over the full argv. "Approve this and future"
-creates a standing grant scoped to `exec#<argv0>` **and the exact argv**
-(not the argv0 alone, which would approve every use of `rm`).
+creates a standing grant scoped to `exec#<argv0>` **and the exact argv** by
+default. At approval time the owner may widen it to the **command family**:
+`argv0` plus the first argument, e.g. `go test *`. The owner chooses this,
+never the runtime, and `argv0`-only wildcards (which would approve every
+use of `rm`) are not offered.
+
+**Flooding.** A prompt-injected runtime could spam the route. The control
+plane caps pending exec confirmations per agent (refused over the cap with
+a tool error, audited) and deduplicates identical pending argv.
 
 The owner sees the full command in the Inbox (display column, 2 KiB cap,
 S-418 redaction applied).
@@ -121,10 +139,16 @@ of its own. `exec` with `background: true` goes through the same checks.
 - `medium` breaks agents whose work needs pipes or redirection. That is the
   point; owners choose it per agent.
 
-## Questions for review
+## Review (reviewer, 2026-12-15)
 
-1. Is a refuse-only `medium` worth having, or should the scale be
-   `low` / `high` only?
-2. Floor (`minTier`) in the platform policy: wanted now, or later?
-3. Standing grants on exact argv (D3): too narrow to be useful? The
-   alternative is argv prefix patterns chosen by the owner at approval.
+Design approved in principle. Answers to the open questions:
+
+1. **Keep `medium`.** It is the tier most agents will use (a CI-like agent
+   with a fixed toolbox); `high` needs the owner online.
+2. **Ship `minTier` now**, unset by default.
+3. **Exact argv by default**, plus the owner-chosen command family (D3).
+
+Amendments folded in above: interpreter warning (D2), trusted `PATH` and
+`realpath` (D2), pending-confirmation cap and dedup (D3).
+
+Still Ross's decision: accepting this ADR before PR 1 starts.
