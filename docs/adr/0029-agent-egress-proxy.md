@@ -49,8 +49,15 @@ terminal-service, on its own card.
 ### D2. A second deployment of browser-proxy, in allow-list mode
 
 The same binary and image as the browser proxy, run as a **separate**
-Deployment and Service (`<release>-agent-egress-proxy`) in the release
-namespace, with `PROXY_MODE=allowlist`.
+Deployment and Service (`<release>-agent-egress-proxy`) in a namespace of
+its own, `skquad-egress` (like `skquad-browser` for the browser proxy),
+with `PROXY_MODE=allowlist`.
+
+- `PROXY_MODE` has **no default**: the binary refuses to start without
+  `open` or `allowlist`, so a missing setting can never run the agents'
+  proxy in open mode. The chart sets `PROXY_MODE=open` on the browser
+  proxy first; images before agent mode ignore the variable, so the chart
+  change is safe ahead of the image (chart/image skew).
 
 - It keeps everything browser-proxy does today: forward-proxy HTTP
   (`CONNECT` + absolute-URI GET), the `shared/netguard` floor (public
@@ -97,6 +104,14 @@ Read-only RBAC: `get/list/watch` on pods and squads.
   (`https://agent:token@proxy`). Tools print proxy URLs in logs and error
   messages, and the credential would sit in every child process's
   environment.
+- **Assumption: pods cannot spoof their source IP.** The network plugin
+  must drop packets whose source address is not the sending pod's own
+  (common plugins do: Flannel, Calico, Cilium). The drill (PR 5) sends a
+  spoofed-source connection to the proxy from an agent pod and expects it
+  to fail.
+- An informer, not a call to the control plane's internal API: the
+  proxy keeps working while the control plane restarts, and the squad's
+  host list already lives on the Squad resource.
 - Pod IP reuse: an IP freed by a deleted pod can be reassigned. The
   informer drops the old pod on deletion, and a new pod is only matched
   once it is Running, so a stale mapping lasts seconds at most and still
@@ -107,10 +122,12 @@ Read-only RBAC: `get/list/watch` on pods and squads.
 For a squad with a non-empty `egress.hosts`:
 
 - agent pods get `HTTPS_PROXY`, `HTTP_PROXY` (and lower-case twins) set to
-  the agent proxy Service, and `NO_PROXY` covering `.svc`,
-  `.cluster.local`, the platform Services, and the pod and service CIDRs
-  for tools that read CIDRs, so the runtime's own calls to the API server,
-  LLM gateway and tool gateway never go through the proxy;
+  the agent proxy Service, and `NO_PROXY` made of DNS suffixes and names
+  only (`.svc`, `.cluster.local`, `localhost`, the platform Service
+  names), so the runtime's own calls to the API server, LLM gateway and
+  tool gateway never go through the proxy. No CIDRs: tools disagree on
+  whether `NO_PROXY` accepts them, and the runtime calls the platform by
+  name;
 - `allow-skquad-platform-egress` gains the agent proxy Service port.
 
 A squad with no hosts gets neither, so nothing changes for it.
@@ -119,12 +136,14 @@ A squad with no hosts gets neither, so nothing changes for it.
 
 Rule 2 applies to the existing `egress.allow[]` CIDR grants:
 
-- the control plane refuses a new or changed CIDR grant that covers a
-  public address (anything outside RFC 1918, CGNAT `100.64.0.0/10` and
-  IPv6 ULA); private ranges stay, for services on the owner's own network;
+- the control plane refuses a new or changed CIDR grant unless the
+  **whole** range lies inside RFC 1918, CGNAT `100.64.0.0/10` or IPv6 ULA
+  (a containment check: `0.0.0.0/0` contains private addresses too, and is
+  refused); private ranges stay, for services on the owner's own network;
 - an existing public grant is still rendered for one release, the Squad
   gets a `PublicEgressGrant` warning condition, and the API and UI show
-  it; the release after removes rendering of public grants.
+  it. The condition's message names the release that stops rendering
+  public grants, so the owner knows the deadline.
 
 ### D7. Naming
 
@@ -158,11 +177,14 @@ change once agent mode ships.
   reaches an allowed registry through the proxy, and cannot reach another
   host directly or through the proxy).
 
-## Open questions for review
+## Review (reviewer, 2026-12-15)
 
-1. D4: is a pod/squad informer in the proxy acceptable, or should the
-   proxy ask the control plane's internal API (like the tool gateway does)
-   for the caller's squad and list, cached and fail-closed?
-2. D6: refuse new public CIDR grants now and stop rendering existing ones
-   one release later, or stop rendering them at once?
-3. D2: release namespace, or a namespace of its own like `skquad-browser`?
+Approved with five amendments, folded in above: `PROXY_MODE` has no
+default (D2); the source-IP anti-spoofing assumption and its drill check
+(D4); the containment check for D6; the warning condition names the
+removal release (D6); `NO_PROXY` by DNS suffix and name only (D5).
+Answers to the open questions: the informer over the control plane API
+(D4); the D6 timing as proposed; a dedicated `skquad-egress` namespace
+(D2).
+
+Still Ross's decision: accepting this ADR before PR 1 starts.
