@@ -48,7 +48,7 @@ func rawRequest(t *testing.T, addr, req string) string {
 }
 
 func TestHealthzOriginFormNoAudit(t *testing.T) {
-	var buf bytes.Buffer
+	var buf syncBuffer
 	res := &stubResolver{answers: map[string][]string{}, calls: map[string]int{}}
 	srv := newProxyServer(t, &netguard.Guard{}, res, nil, &buf)
 	addr := srv.Listener.Addr().String()
@@ -59,13 +59,13 @@ func TestHealthzOriginFormNoAudit(t *testing.T) {
 	if s := rawRequest(t, addr, "GET /readyz HTTP/1.1\r\nHost: proxy\r\n\r\n"); !strings.Contains(s, "200") {
 		t.Fatalf("readyz: want 200, got %q", s)
 	}
-	if buf.Len() != 0 {
+	if buf.String() != "" {
 		t.Fatalf("health probes must not write audit lines, got %q", buf.String())
 	}
 }
 
 func TestHealthOtherMethodsAndPathsStillDenied(t *testing.T) {
-	var buf bytes.Buffer
+	var buf syncBuffer
 	res := &stubResolver{answers: map[string][]string{}, calls: map[string]int{}}
 	srv := newProxyServer(t, &netguard.Guard{}, res, nil, &buf)
 	addr := srv.Listener.Addr().String()
@@ -81,7 +81,7 @@ func TestHealthOtherMethodsAndPathsStillDenied(t *testing.T) {
 func TestHealthzAbsoluteFormIsProxied(t *testing.T) {
 	// "GET http://host/healthz" is a proxy request for another host and
 	// must go through the guard, not the health carve-out.
-	var buf bytes.Buffer
+	var buf syncBuffer
 	res := &stubResolver{answers: map[string][]string{"internal.test": {"10.0.0.5"}}, calls: map[string]int{}}
 	srv := newProxyServer(t, &netguard.Guard{}, res, nil, &buf)
 
@@ -116,7 +116,7 @@ func TestReadyzFailsWhileDraining(t *testing.T) {
 }
 
 func TestAuditRecordsClient(t *testing.T) {
-	var buf bytes.Buffer
+	var buf syncBuffer
 	res := &stubResolver{answers: map[string][]string{"evil.test": {"127.0.0.1"}}, calls: map[string]int{}}
 	srv := newProxyServer(t, &netguard.Guard{}, res, nil, &buf)
 
@@ -480,7 +480,7 @@ func TestIdleTunnelClosed(t *testing.T) {
 // S-376 architecture review: origin-form requests must never be proxied,
 // whatever the Host header says; only the two health paths answer.
 func TestSmuggledOriginFormNotProxied(t *testing.T) {
-	var buf bytes.Buffer
+	var buf syncBuffer
 	res := &stubResolver{answers: map[string][]string{"evil.test": {"93.184.216.34"}}, calls: map[string]int{}}
 	srv := newProxyServer(t, &netguard.Guard{}, res, nil, &buf)
 	addr := srv.Listener.Addr().String()

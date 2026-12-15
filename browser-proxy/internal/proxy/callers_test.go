@@ -4,15 +4,15 @@ package proxy
 
 import (
 	"bufio"
-	"bytes"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,25 +32,7 @@ func (s *stubRules) Decide(_, host string) callers.Decision {
 	return s.d
 }
 
-// lockedBuf is an audit sink the test can read while the proxy writes.
-type lockedBuf struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (l *lockedBuf) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Write(p)
-}
-
-func (l *lockedBuf) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
-}
-
-func newRulesProxy(t *testing.T, rules CallerRules, res *stubResolver, ports []int, buf *lockedBuf) *httptest.Server {
+func newRulesProxy(t *testing.T, rules CallerRules, res *stubResolver, ports []int, buf *syncBuffer) *httptest.Server {
 	t.Helper()
 	p := New(Config{Guard: &netguard.Guard{AllowPrivate: true}, Resolver: res, AllowedPorts: ports,
 		Logger: log.New(buf, "", 0), CopyIdle: 2 * time.Second, Callers: rules})
@@ -61,7 +43,7 @@ func newRulesProxy(t *testing.T, rules CallerRules, res *stubResolver, ports []i
 
 func TestConnectRefusedByCallerRulesNeverDials(t *testing.T) {
 	echoPort := startEcho(t)
-	var buf lockedBuf
+	var buf syncBuffer
 	res := &stubResolver{answers: map[string][]string{"npm.test": {"127.0.0.1"}}, calls: map[string]int{}}
 	rules := &stubRules{d: callers.Decision{Reason: callers.ReasonHostNotAllowed, Role: callers.RoleAgent, Squad: "sq1", Agent: "ag1", Namespace: "squad-sq1", Pod: "agent-1"}, hosts: make(chan string, 1)}
 	srv := newRulesProxy(t, rules, res, []int{echoPort}, &buf)
@@ -92,7 +74,7 @@ func TestConnectRefusedByCallerRulesNeverDials(t *testing.T) {
 
 func TestConnectAllowedByCallerRulesAuditsCaller(t *testing.T) {
 	echoPort := startEcho(t)
-	var buf lockedBuf
+	var buf syncBuffer
 	res := &stubResolver{answers: map[string][]string{"ok.test": {"127.0.0.1"}}, calls: map[string]int{}}
 	rules := &stubRules{d: callers.Decision{Allowed: true, Reason: callers.ReasonBrowser, Role: callers.RoleBrowser, Agent: "ag2"}, hosts: make(chan string, 1)}
 	srv := newRulesProxy(t, rules, res, []int{echoPort}, &buf)
@@ -124,7 +106,7 @@ func TestPlainRefusedByCallerRules(t *testing.T) {
 	}))
 	defer target.Close()
 	port := target.Listener.Addr().(*net.TCPAddr).Port
-	var buf lockedBuf
+	var buf syncBuffer
 	res := &stubResolver{answers: map[string][]string{"plain.test": {"127.0.0.1"}}, calls: map[string]int{}}
 	rules := &stubRules{d: callers.Decision{Reason: callers.ReasonUnknownCaller}, hosts: make(chan string, 1)}
 	srv := newRulesProxy(t, rules, res, []int{port}, &buf)
@@ -148,3 +130,92 @@ func TestPlainRefusedByCallerRules(t *testing.T) {
 type urlType = url.URL
 
 func parseURL(s string) (*url.URL, error) { return url.Parse(s) }
+
+func waitForLine(t *testing.T, buf *syncBuffer, want string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !strings.Contains(buf.String(), want) {
+		if time.Now().After(deadline) {
+			t.Fatalf("audit lacks %q: %s", want, buf.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// ADR-0029 D4: a tunnel's closing line carries the bytes in each direction.
+func TestConnectClosedLineCountsBytes(t *testing.T) {
+	echoPort := startEcho(t)
+	var buf syncBuffer
+	res := &stubResolver{answers: map[string][]string{"ok.test": {"127.0.0.1"}}, calls: map[string]int{}}
+	srv := newRulesProxy(t, nil, res, []int{echoPort}, &buf)
+
+	c, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(c, "CONNECT ok.test:%d HTTP/1.1\r\nHost: ok.test:%d\r\n\r\n", echoPort, echoPort)
+	r := bufio.NewReader(c)
+	if status := readStatusLine(t, r); !strings.Contains(status, "200") {
+		t.Fatalf("want 200, got %q", status)
+	}
+	drainHeaders(t, r)
+	if _, err := c.Write([]byte("hello-tunnel")); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, 12)
+	if _, err := io.ReadFull(r, got); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	waitForLine(t, &buf, "allowed=t reason=closed bytes_up=12 bytes_down=12")
+}
+
+// A plain request's line carries the request and response body bytes, and
+// a request without a body is still forwarded without one.
+func TestPlainForwardedLineCountsBytes(t *testing.T) {
+	var sawChunked, sawBody atomicBool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if len(r.TransferEncoding) > 0 && r.Method == http.MethodGet {
+			sawChunked.set()
+		}
+		if r.Method == http.MethodGet && len(b) > 0 {
+			sawBody.set()
+		}
+		_, _ = w.Write([]byte("hello"))
+	}))
+	defer target.Close()
+	port := target.Listener.Addr().(*net.TCPAddr).Port
+	var buf syncBuffer
+	res := &stubResolver{answers: map[string][]string{"plain.test": {"127.0.0.1"}}, calls: map[string]int{}}
+	srv := newRulesProxy(t, nil, res, []int{port}, &buf)
+	tr := &http.Transport{Proxy: func(*http.Request) (*urlType, error) { return parseURL(srv.URL) }}
+	defer tr.CloseIdleConnections()
+
+	send := func(method, body string) {
+		t.Helper()
+		var rd io.Reader
+		if body != "" {
+			rd = strings.NewReader(body)
+		}
+		req, _ := http.NewRequest(method, fmt.Sprintf("http://plain.test:%d/x", port), rd)
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+	send(http.MethodPost, "abcdefg")
+	waitForLine(t, &buf, "allowed=t reason=forwarded bytes_up=7 bytes_down=5")
+	send(http.MethodGet, "")
+	waitForLine(t, &buf, "allowed=t reason=forwarded bytes_up=0 bytes_down=5")
+	if sawChunked.get() || sawBody.get() {
+		t.Fatal("a GET without a body reached the target with one")
+	}
+}
+
+type atomicBool struct{ v atomic.Bool }
+
+func (a *atomicBool) set()      { a.v.Store(true) }
+func (a *atomicBool) get() bool { return a.v.Load() }

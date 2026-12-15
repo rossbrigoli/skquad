@@ -178,6 +178,14 @@ func (p *Proxy) audit(client, who, target, ip string, port int, allowed bool, re
 		time.Now().UTC().Format(time.RFC3339), client, who, target, ip, port, flag, reason)
 }
 
+// auditDone writes the line for a connection or request that has ended,
+// with the bytes it carried: up is client to upstream, down is upstream
+// to client (ADR-0029 D4).
+func (p *Proxy) auditDone(client, who, target, ip string, port int, reason string, up, down int64) {
+	p.logger.Printf("ts=%s client=%s%s target=%s ip=%s port=%d allowed=t reason=%s bytes_up=%d bytes_down=%d",
+		time.Now().UTC().Format(time.RFC3339), client, who, target, ip, port, reason, up, down)
+}
+
 // checkCaller applies the caller rules. It returns the audit fields for
 // the caller and whether the connection may go on; when it may not, it
 // has written the audit line and the 403.
@@ -266,7 +274,8 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.audit(client, who, host, conn.RemoteAddr().String(), port, true, "connected")
-	p.pipe(clientConn, conn)
+	up, down := p.pipe(clientConn, conn)
+	p.auditDone(client, who, host, conn.RemoteAddr().String(), port, "closed", up, down)
 }
 
 // track registers an open tunnel. It returns false once DrainTunnels has
@@ -366,7 +375,15 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), p.dialTimeout+p.copyIdle)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, r.Method, r.URL.String(), r.Body) // #nosec G704 -- forward proxy by design; every dial goes through the netguard SSRF guard with dial-time IP pinning
+	// Count the request body. http.NoBody stays as it is, so a request
+	// without a body is still sent without one.
+	body := r.Body
+	var upBody *countingReader
+	if body != nil && body != http.NoBody {
+		upBody = &countingReader{r: body}
+		body = upBody
+	}
+	req, err := http.NewRequestWithContext(ctx, r.Method, r.URL.String(), body) // #nosec G704 -- forward proxy by design; every dial goes through the netguard SSRF guard with dial-time IP pinning
 	if err != nil {
 		p.audit(client, who, r.URL.Host, "", port, false, "request_build_failed")
 		http.Error(w, "bad request", http.StatusBadRequest)
@@ -384,8 +401,30 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 
 	copyForwardHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
-	p.audit(client, who, r.URL.Hostname(), "", port, true, "forwarded")
+	down, _ := io.Copy(w, resp.Body)
+	p.auditDone(client, who, r.URL.Hostname(), "", port, "forwarded", upBody.count(), down)
+}
+
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	r io.ReadCloser
+	n atomic.Int64
+}
+
+func (c *countingReader) Read(b []byte) (int, error) {
+	n, err := c.r.Read(b)
+	c.n.Add(int64(n))
+	return n, err
+}
+
+func (c *countingReader) Close() error { return c.r.Close() }
+
+// count is the bytes read so far; 0 for a nil reader (no request body).
+func (c *countingReader) count() int64 {
+	if c == nil {
+		return 0
+	}
+	return c.n.Load()
 }
 
 // hopByHop lists connection-scoped headers that must not be forwarded in
@@ -415,20 +454,28 @@ func copyForwardHeaders(dst, src http.Header) {
 // moved a byte for copyIdle, or when a write stalls that long. A clean EOF
 // from one side half-closes the other side, so the peer sees the end of
 // the stream and the remaining direction finishes on its own.
-func (p *Proxy) pipe(client net.Conn, upstream net.Conn) {
+//
+// It returns the bytes copied client to upstream (up) and upstream to
+// client (down), for the audit line.
+func (p *Proxy) pipe(client net.Conn, upstream net.Conn) (up, down int64) {
 	act := &activity{}
 	act.touch()
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		endDirection(copyWithIdle(upstream, client, p.copyIdle, act), upstream, client)
+		n, err := copyWithIdle(upstream, client, p.copyIdle, act)
+		up = n
+		endDirection(err, upstream, client)
 	}()
 	go func() {
 		defer wg.Done()
-		endDirection(copyWithIdle(client, upstream, p.copyIdle, act), client, upstream)
+		n, err := copyWithIdle(client, upstream, p.copyIdle, act)
+		down = n
+		endDirection(err, client, upstream)
 	}()
 	wg.Wait()
+	return up, down
 }
 
 // activity is the time of the last byte moved in either direction.
@@ -460,34 +507,37 @@ func closeWrite(c net.Conn) {
 	_ = c.Close()
 }
 
-// copyWithIdle copies src to dst. It returns nil on a clean EOF from src,
-// and an error when the tunnel has been idle for idle (in both
+// copyWithIdle copies src to dst and returns the bytes written. The
+// error is nil on a clean EOF from src, and set when the tunnel has been idle for idle (in both
 // directions), a write stalls for idle, or either side fails.
-func copyWithIdle(dst net.Conn, src net.Conn, idle time.Duration, act *activity) error {
+func copyWithIdle(dst net.Conn, src net.Conn, idle time.Duration, act *activity) (int64, error) {
 	buf := make([]byte, 32*1024)
+	var total int64
 	for {
 		if err := src.SetReadDeadline(time.Now().Add(idle)); err != nil {
-			return err
+			return total, err
 		}
 		n, err := src.Read(buf)
 		if n > 0 {
 			act.touch()
 			if derr := dst.SetWriteDeadline(time.Now().Add(idle)); derr != nil {
-				return derr
+				return total, derr
 			}
-			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return werr
+			w, werr := dst.Write(buf[:n])
+			total += int64(w)
+			if werr != nil {
+				return total, werr
 			}
 			act.touch()
 		}
 		switch {
 		case err == nil:
 		case errors.Is(err, io.EOF):
-			return nil
+			return total, nil
 		case errors.Is(err, os.ErrDeadlineExceeded) && act.idleFor() < idle:
 			// This direction is quiet but the other one is not.
 		default:
-			return err
+			return total, err
 		}
 	}
 }

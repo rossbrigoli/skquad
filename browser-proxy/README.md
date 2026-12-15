@@ -26,12 +26,18 @@ The only network path out of a browser pod.
   unknown IP, a pod with both roles or neither, an IP held by two pods, a
   namespace claimed by two squads. Only Running pods count. netguard still
   applies after an allow. The proxy waits up to 30 s for its caches at
-  start and exits if they do not fill. Off, nothing changes: no API
+  start and exits if they do not fill. Start-up fails closed: a proxy that
+  restarts while the API server is unreachable stays down, and browser
+  traffic with it, until the API server is back. Off, nothing changes: no API
   access, and every client is treated as a browser. Agent pods cannot
   reach the proxy until a later release admits them in its ingress policy.
 - Audit: one stdout line per decision —
   `ts=... client=<pod IP> target=... ip=<upstream> port=... allowed=t|f reason=...`
-  (no payloads, headers or credentials). With caller rules on, the line
+  (no payloads, headers or credentials). A tunnel gets a second line
+  when it ends, `reason=closed bytes_up=<client to upstream>
+  bytes_down=<upstream to client>`; a plain request's `reason=forwarded`
+  line carries the same two counts (request and response body bytes).
+  With caller rules on, the line
   also carries `role= squad= agent= ns= pod=` (`-` when unknown), and a
   refusal has reason `unknown_caller`, `ambiguous_caller`, `no_squad` or
   `host_not_allowed`. `client` traces a connection back to a pod on the
