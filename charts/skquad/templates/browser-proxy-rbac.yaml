@@ -1,0 +1,48 @@
+{{- $cr := .Values.browserService.proxy.callerRules }}
+{{- if and .Values.browserService.enabled $cr $cr.enabled }}
+# S-467 (ADR-0029 D2, D4): the shared proxy's identity when caller rules
+# are on. It reads, never writes: pods (to map a connection's source IP to
+# its pod and role) and Squad resources (for each squad's egress host
+# list). Cluster-wide, because browser and agent pods live in every squad
+# namespace. The token is mounted on the proxy pod only (browser-proxy.yaml).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "skquad.browserProxyName" . }}
+  namespace: {{ .Values.browserService.namespace }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: browser-proxy
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "skquad.browserProxyCallerRulesName" . }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: browser-proxy
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["skquad.io"]
+    resources: ["squads"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "skquad.browserProxyCallerRulesName" . }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: browser-proxy
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "skquad.browserProxyCallerRulesName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "skquad.browserProxyName" . }}
+    namespace: {{ .Values.browserService.namespace }}
+{{- end }}

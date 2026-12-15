@@ -15,6 +15,7 @@ package proxy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -25,8 +26,15 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/rossbrigoli/skquad/browser-proxy/internal/callers"
 	"github.com/rossbrigoli/skquad/shared/netguard"
 )
+
+// CallerRules decides what the caller at clientIP may reach (ADR-0029
+// D2). *callers.Index implements it.
+type CallerRules interface {
+	Decide(clientIP, host string) callers.Decision
+}
 
 // Config wires a Proxy. Guard is required; everything else has
 // production-sane defaults.
@@ -37,6 +45,11 @@ type Config struct {
 	CopyIdle     time.Duration     // default 120s per-direction idle
 	AllowedPorts []int             // default {80, 443}
 	Logger       *log.Logger       // nil → log.Default()
+	// Callers, when set, decides per connection by who is calling
+	// (ADR-0029): browsers any public host, agents their squad's hosts,
+	// anyone else refused. nil keeps the browser-only behaviour: every
+	// caller the network policy admits may reach any public host.
+	Callers CallerRules
 }
 
 // Proxy is an http.Handler speaking forward-proxy HTTP: CONNECT tunnels
@@ -49,6 +62,7 @@ type Proxy struct {
 	copyIdle     time.Duration
 	allowedPorts map[int]bool
 	logger       *log.Logger
+	callers      CallerRules
 
 	notReady atomic.Bool // /readyz fails (SIGTERM received)
 	mu       sync.Mutex
@@ -94,6 +108,7 @@ func New(cfg Config) *Proxy {
 		copyIdle:     cfg.CopyIdle,
 		allowedPorts: ports,
 		logger:       cfg.Logger,
+		callers:      cfg.Callers,
 		tunnels:      map[net.Conn]struct{}{},
 		idle:         closedChan(),
 	}
@@ -152,33 +167,71 @@ func clientHost(remoteAddr string) string {
 }
 
 // audit writes one structured line per connection decision. Never
-// contains payloads, headers, or credentials.
-func (p *Proxy) audit(client, target, ip string, port int, allowed bool, reason string) {
+// contains payloads, headers, or credentials. who carries the caller
+// fields when caller rules are on ("" otherwise).
+func (p *Proxy) audit(client, who, target, ip string, port int, allowed bool, reason string) {
 	flag := "f"
 	if allowed {
 		flag = "t"
 	}
-	p.logger.Printf("ts=%s client=%s target=%s ip=%s port=%d allowed=%s reason=%s",
-		time.Now().UTC().Format(time.RFC3339), client, target, ip, port, flag, reason)
+	p.logger.Printf("ts=%s client=%s%s target=%s ip=%s port=%d allowed=%s reason=%s",
+		time.Now().UTC().Format(time.RFC3339), client, who, target, ip, port, flag, reason)
+}
+
+// auditDone writes the line for a connection or request that has ended,
+// with the bytes it carried: up is client to upstream, down is upstream
+// to client (ADR-0029 D4).
+func (p *Proxy) auditDone(client, who, target, ip string, port int, reason string, up, down int64) {
+	p.logger.Printf("ts=%s client=%s%s target=%s ip=%s port=%d allowed=t reason=%s bytes_up=%d bytes_down=%d",
+		time.Now().UTC().Format(time.RFC3339), client, who, target, ip, port, reason, up, down)
+}
+
+// checkCaller applies the caller rules. It returns the audit fields for
+// the caller and whether the connection may go on; when it may not, it
+// has written the audit line and the 403.
+func (p *Proxy) checkCaller(w http.ResponseWriter, client, host string, port int) (string, bool) {
+	if p.callers == nil {
+		return "", true
+	}
+	d := p.callers.Decide(client, host)
+	who := fmt.Sprintf(" role=%s squad=%s agent=%s ns=%s pod=%s", dash(d.Role), dash(d.Squad), dash(d.Agent), dash(d.Namespace), dash(d.Pod))
+	if !d.Allowed {
+		p.audit(client, who, host, "", port, false, d.Reason)
+		http.Error(w, "destination not allowed for this caller", http.StatusForbidden)
+		return who, false
+	}
+	return who, true
+}
+
+func dash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
 }
 
 func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	client := clientHost(r.RemoteAddr)
+	who := ""
 	host, portStr, err := net.SplitHostPort(r.Host)
 	if err != nil || host == "" {
-		p.audit(client, r.Host, "", 0, false, "malformed_target")
+		p.audit(client, who, r.Host, "", 0, false, "malformed_target")
 		http.Error(w, "malformed CONNECT target", http.StatusBadRequest)
 		return
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port <= 0 || port > 65535 {
-		p.audit(client, r.Host, "", 0, false, "malformed_port")
+		p.audit(client, who, r.Host, "", 0, false, "malformed_port")
 		http.Error(w, "malformed port", http.StatusBadRequest)
 		return
 	}
 	if !p.allowedPorts[port] {
-		p.audit(client, host, "", port, false, "port_denied")
+		p.audit(client, who, host, "", port, false, "port_denied")
 		http.Error(w, "port not allowed", http.StatusForbidden)
+		return
+	}
+	who, ok := p.checkCaller(w, client, host, port)
+	if !ok {
 		return
 	}
 
@@ -186,7 +239,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	conn, err := p.dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, portStr))
 	if err != nil {
 		cancel()
-		p.audit(client, host, "", port, false, "ssrf_blocked_or_unreachable")
+		p.audit(client, who, host, "", port, false, "ssrf_blocked_or_unreachable")
 		http.Error(w, "destination blocked", http.StatusForbidden)
 		return
 	}
@@ -195,13 +248,13 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 
 	hj, ok := w.(http.Hijacker)
 	if !ok {
-		p.audit(client, host, conn.RemoteAddr().String(), port, false, "hijack_unsupported")
+		p.audit(client, who, host, conn.RemoteAddr().String(), port, false, "hijack_unsupported")
 		http.Error(w, "proxy cannot hijack", http.StatusInternalServerError)
 		return
 	}
 	clientConn, _, err := hj.Hijack()
 	if err != nil {
-		p.audit(client, host, conn.RemoteAddr().String(), port, false, "hijack_failed")
+		p.audit(client, who, host, conn.RemoteAddr().String(), port, false, "hijack_failed")
 		return
 	}
 	defer clientConn.Close()
@@ -211,7 +264,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 
 	if !p.track(clientConn) {
 		// Closing: refuse new tunnels so shutdown can finish.
-		p.audit(client, host, conn.RemoteAddr().String(), port, false, "draining")
+		p.audit(client, who, host, conn.RemoteAddr().String(), port, false, "draining")
 		_, _ = clientConn.Write([]byte("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n"))
 		return
 	}
@@ -220,8 +273,9 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
 		return
 	}
-	p.audit(client, host, conn.RemoteAddr().String(), port, true, "connected")
-	p.pipe(clientConn, conn)
+	p.audit(client, who, host, conn.RemoteAddr().String(), port, true, "connected")
+	up, down := p.pipe(clientConn, conn)
+	p.auditDone(client, who, host, conn.RemoteAddr().String(), port, "closed", up, down)
 }
 
 // track registers an open tunnel. It returns false once DrainTunnels has
@@ -292,8 +346,9 @@ func (p *Proxy) DrainTunnels(ctx context.Context) int {
 // (GET http://host/path over the proxy connection).
 func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 	client := clientHost(r.RemoteAddr)
+	who := ""
 	if r.URL.Scheme != "http" {
-		p.audit(client, r.URL.Host, "", 0, false, "scheme_denied")
+		p.audit(client, who, r.URL.Host, "", 0, false, "scheme_denied")
 		http.Error(w, "proxy handles absolute-http requests only", http.StatusBadRequest)
 		return
 	}
@@ -301,24 +356,36 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 	if ps := r.URL.Port(); ps != "" {
 		n, err := strconv.Atoi(ps)
 		if err != nil || n <= 0 || n > 65535 {
-			p.audit(client, r.URL.Host, "", 0, false, "malformed_port")
+			p.audit(client, who, r.URL.Host, "", 0, false, "malformed_port")
 			http.Error(w, "malformed port", http.StatusBadRequest)
 			return
 		}
 		port = n
 	}
 	if !p.allowedPorts[port] {
-		p.audit(client, r.URL.Hostname(), "", port, false, "port_denied")
+		p.audit(client, who, r.URL.Hostname(), "", port, false, "port_denied")
 		http.Error(w, "port not allowed", http.StatusForbidden)
+		return
+	}
+	who, ok := p.checkCaller(w, client, r.URL.Hostname(), port)
+	if !ok {
 		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), p.dialTimeout+p.copyIdle)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, r.Method, r.URL.String(), r.Body) // #nosec G704 -- forward proxy by design; every dial goes through the netguard SSRF guard with dial-time IP pinning
+	// Count the request body. http.NoBody stays as it is, so a request
+	// without a body is still sent without one.
+	body := r.Body
+	var upBody *countingReader
+	if body != nil && body != http.NoBody {
+		upBody = &countingReader{r: body}
+		body = upBody
+	}
+	req, err := http.NewRequestWithContext(ctx, r.Method, r.URL.String(), body) // #nosec G704 -- forward proxy by design; every dial goes through the netguard SSRF guard with dial-time IP pinning
 	if err != nil {
-		p.audit(client, r.URL.Host, "", port, false, "request_build_failed")
+		p.audit(client, who, r.URL.Host, "", port, false, "request_build_failed")
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -326,7 +393,7 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := p.transport.RoundTrip(req)
 	if err != nil {
-		p.audit(client, r.URL.Hostname(), "", port, false, "ssrf_blocked_or_unreachable")
+		p.audit(client, who, r.URL.Hostname(), "", port, false, "ssrf_blocked_or_unreachable")
 		http.Error(w, "destination blocked", http.StatusForbidden)
 		return
 	}
@@ -334,8 +401,30 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 
 	copyForwardHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
-	p.audit(client, r.URL.Hostname(), "", port, true, "forwarded")
+	down, _ := io.Copy(w, resp.Body)
+	p.auditDone(client, who, r.URL.Hostname(), "", port, "forwarded", upBody.count(), down)
+}
+
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	r io.ReadCloser
+	n atomic.Int64
+}
+
+func (c *countingReader) Read(b []byte) (int, error) {
+	n, err := c.r.Read(b)
+	c.n.Add(int64(n))
+	return n, err
+}
+
+func (c *countingReader) Close() error { return c.r.Close() }
+
+// count is the bytes read so far; 0 for a nil reader (no request body).
+func (c *countingReader) count() int64 {
+	if c == nil {
+		return 0
+	}
+	return c.n.Load()
 }
 
 // hopByHop lists connection-scoped headers that must not be forwarded in
@@ -365,20 +454,28 @@ func copyForwardHeaders(dst, src http.Header) {
 // moved a byte for copyIdle, or when a write stalls that long. A clean EOF
 // from one side half-closes the other side, so the peer sees the end of
 // the stream and the remaining direction finishes on its own.
-func (p *Proxy) pipe(client net.Conn, upstream net.Conn) {
+//
+// It returns the bytes copied client to upstream (up) and upstream to
+// client (down), for the audit line.
+func (p *Proxy) pipe(client net.Conn, upstream net.Conn) (up, down int64) {
 	act := &activity{}
 	act.touch()
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		endDirection(copyWithIdle(upstream, client, p.copyIdle, act), upstream, client)
+		n, err := copyWithIdle(upstream, client, p.copyIdle, act)
+		up = n
+		endDirection(err, upstream, client)
 	}()
 	go func() {
 		defer wg.Done()
-		endDirection(copyWithIdle(client, upstream, p.copyIdle, act), client, upstream)
+		n, err := copyWithIdle(client, upstream, p.copyIdle, act)
+		down = n
+		endDirection(err, client, upstream)
 	}()
 	wg.Wait()
+	return up, down
 }
 
 // activity is the time of the last byte moved in either direction.
@@ -410,34 +507,37 @@ func closeWrite(c net.Conn) {
 	_ = c.Close()
 }
 
-// copyWithIdle copies src to dst. It returns nil on a clean EOF from src,
-// and an error when the tunnel has been idle for idle (in both
+// copyWithIdle copies src to dst and returns the bytes written. The
+// error is nil on a clean EOF from src, and set when the tunnel has been idle for idle (in both
 // directions), a write stalls for idle, or either side fails.
-func copyWithIdle(dst net.Conn, src net.Conn, idle time.Duration, act *activity) error {
+func copyWithIdle(dst net.Conn, src net.Conn, idle time.Duration, act *activity) (int64, error) {
 	buf := make([]byte, 32*1024)
+	var total int64
 	for {
 		if err := src.SetReadDeadline(time.Now().Add(idle)); err != nil {
-			return err
+			return total, err
 		}
 		n, err := src.Read(buf)
 		if n > 0 {
 			act.touch()
 			if derr := dst.SetWriteDeadline(time.Now().Add(idle)); derr != nil {
-				return derr
+				return total, derr
 			}
-			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return werr
+			w, werr := dst.Write(buf[:n])
+			total += int64(w)
+			if werr != nil {
+				return total, werr
 			}
 			act.touch()
 		}
 		switch {
 		case err == nil:
 		case errors.Is(err, io.EOF):
-			return nil
+			return total, nil
 		case errors.Is(err, os.ErrDeadlineExceeded) && act.idleFor() < idle:
 			// This direction is quiet but the other one is not.
 		default:
-			return err
+			return total, err
 		}
 	}
 }
