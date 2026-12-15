@@ -120,9 +120,8 @@ import { GitAgentCredential } from "../../../../../components/GitAgentCredential
 import { SshAgentCredential } from "../../../../../components/SshAgentCredential";
 import { AgentToolsSection } from "../../../../../components/AgentToolsSection";
 import { BuiltinGrantsSection } from "../../../../../components/BuiltinGrantsSection";
-import { ExecSettingsSection } from "../../../../../components/ExecSettingsSection";
+import { CommandAccessDisclosure } from "../../../../../components/ExecSettingsSection";
 import { useExecSettings } from "../../../../../lib/useExecSettings";
-import { execSettingsSummary } from "../../../../../lib/execSettings";
 import { useBuiltinGrants } from "../../../../../lib/useBuiltinGrants";
 import { grantableBuiltinNames, type BuiltinGrantsView } from "../../../../../lib/builtinGrants";
 import { browserChip } from "../../../../../lib/browserState";
@@ -1757,20 +1756,12 @@ function AgentConfigPane({
               <SettingsDisclosure id="agent-builtin-tools" title="Built-in tools" summary={builtinSummary(builtinView, builtinGrants.error)}>
                 <BuiltinGrantsSection grants={builtinGrants} blocked={resourceWriteBusy} />
               </SettingsDisclosure>
-              {execSettings.errorStatus === 404 ? null : (
-                <SettingsDisclosure
-                  id="agent-command-access"
-                  title="Command access"
-                  summary={execSettingsSummary(execSettings.view, execSettings.error)}
-                >
-                  <ExecSettingsSection
-                    agentId={agent.id}
-                    token={token}
-                    settings={execSettings}
-                    execGranted={builtinView ? builtinView.granted.includes("exec") : undefined}
-                  />
-                </SettingsDisclosure>
-              )}
+              <CommandAccessDisclosure
+                agentId={agent.id}
+                token={token}
+                settings={execSettings}
+                execGranted={builtinView?.granted.includes("exec")}
+              />
               <SettingsDisclosure id="agent-resources" title="Resources" summary={resourcesSummary(grants, registry.names)}>
                 <GrantedResourcesSection
                   grants={grants}

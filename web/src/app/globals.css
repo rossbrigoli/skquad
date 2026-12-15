@@ -6849,7 +6849,7 @@ a.agent-pill:hover {
 .templates-selectall {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-3);
   font-size: var(--text-sm);
   color: var(--ink-muted);
   cursor: pointer;
@@ -9310,12 +9310,12 @@ a.agent-pill:hover {
 }
 
 /* ADR-0028 (S-457): the agent's command access (Settings → Command access). */
-.segmented-btn[aria-disabled="true"] {
+.segmented-btn:has(> input:disabled) {
   opacity: 0.45;
   cursor: not-allowed;
 }
 
-.segmented-btn[aria-disabled="true"]:hover {
+.segmented-btn:has(> input:disabled):hover {
   background: transparent;
   color: var(--ink-muted);
 }
@@ -9369,10 +9369,6 @@ fieldset.entity-list-head {
   padding-top: var(--space-2);
   padding-bottom: var(--space-2);
   background: var(--surface-sunken);
-}
-
-.templates-selectall {
-  gap: var(--space-3);
 }
 
 .templates-row-side {

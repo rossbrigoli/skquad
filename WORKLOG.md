@@ -4097,6 +4097,27 @@ D
 - Commands: `npx vitest run --coverage` (2277 pass, 90.86% branches), `npx tsc --noEmit -p .`, `scripts/check_internal_names.sh`; static render of the dialog and the Agents page in dark and light.
 - Result: all pass. The `.field-hint` hunk is byte-identical to S-475's, so the two branches merge cleanly in either order.
 - Next: Sherlock review; S-477 streaming evaluation.
+## 2026-12-16 00:45 ACDT — S-478 Sonar: web findings from the command-access UI and workspace loader
+- Objective: clear the 7 issues on main's own scan of 4d6de034, from #592 (S-457 command access) and #593 (S-473 workspace loader). No behaviour change.
+- Files changed:
+  - web/src/components/ExecSettingsSection.tsx: S3776 (20) split into ExecSettingsLoadError, TierPicker and MinTierHint. S6819: the tier picker is now real radio inputs in labels, the same segmented pattern as Default thinking; tiers below the minimum, and all tiers while saving, are disabled inputs, not aria-disabled buttons. New CommandAccessDisclosure holds the Settings disclosure and the 404 hide that page.tsx had.
+  - web/src/app/squads/[id]/agents/[agentId]/page.tsx: S3776 (17) on AgentConfigPane; it renders CommandAccessDisclosure, and execGranted is builtinView?.granted.includes("exec").
+  - web/src/components/WorkspaceExplorer.tsx: S3358, with the loader / empty / table choice in a new WsBody. S6819: the loader is an <output>, and its text wrapper is a span.
+  - web/src/lib/execSettings.ts: S3358, a noun variable in execSettingsSummary. web/src/lib/useExecSettings.ts: S3735, reload().catch(() => undefined) in place of void.
+  - globals.css: the disabled-tier style keys on :has(> input:disabled), and the unused aria-disabled selector is gone.
+  - Tests: new tests for TierPicker, MinTierHint, ExecSettingsLoadError, CommandAccessDisclosure and WsBody; the radio checks use toBeChecked/toBeDisabled.
+- Commands: tsc --noEmit; type-aware sonarjs eslint on the 5 files (no cognitive-complexity or nested-conditional finding left; main had 2 and 2); vitest full suite 161 files, 2308 tests pass; prettier drift per file equal to main.
+- Result: the same screens and actions; keyboard users get native radio arrows, which skip the disabled tiers.
+- Next: Sherlock review.
+
+## 2026-12-16 01:55 ACDT — S-479 Sonar: audit query parse complexity and a duplicate CSS selector
+- Objective: clear the 2 issues on main's own scan of b8f132a7. No behaviour change.
+- Files changed:
+  - control-plane/internal/httpapi/audit_query.go: go:S3776 (16) on parseAuditQuery, after #594 (S-474) added the quiet filter. The ID and since/until loops move unchanged into parseAuditIDs and parseAuditTimes. New audit_query_s479_test.go tests both.
+  - web/src/app/globals.css: css:S4666, .templates-selectall was defined twice after #595 (S-475). The later rule only set gap: var(--space-3), so that value moves into the first rule and the duplicate goes. Only one label uses the class, and no other rule of equal specificity matches it.
+- Commands: go vet; go test ./internal/httpapi/ (all pass); gocognit -over 14 on the file (none); gosec high (0).
+- Result: the same audit filters and errors, and the same computed style.
+- Next: Sherlock review.
 ## 2026-12-16 00:27 ACDT — S-457: ADR-0028 PR 4b-1, confirmation decider and the chat's list (Claude Code)
 
 - Objective: the control-plane half of D5 (approval card in the Inbox and the chat), to the design Sherlock approved with flags A-D.
