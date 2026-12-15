@@ -46,6 +46,8 @@ export default defineConfig({
       include: [
         "src/lib/**/*.ts",
         "src/components/MarkdownMessage.tsx",
+        // S-477: the live reply bubble (jsdom behaviour suite).
+        "src/components/LiveReply.tsx",
         // S-436: the themed dropdown and the test helper that drives it.
         "src/components/Select.tsx",
         "src/test/select.ts",
