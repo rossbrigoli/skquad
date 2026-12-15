@@ -47,6 +47,40 @@ async function liveSession(request: NextRequest): Promise<Session | null> {
   return null;
 }
 
+const EVENT_STREAM = "text/event-stream";
+
+function isEventStream(upstream: Response): boolean {
+  return (upstream.headers.get("Content-Type") ?? "").startsWith(EVENT_STREAM);
+}
+
+// If we refreshed, roll the new session into the response cookie.
+// Match the cookie to the protocol the request arrived on; see requestIsHttps.
+// S-405: re-sealed on every answer, which also slides its exp.
+async function setSessionCookie(res: NextResponse, request: NextRequest, session: Session) {
+  res.cookies.set(SESSION_COOKIE, await encodeSession(session), {
+    ...sessionCookieOpts(),
+    secure: requestIsHttps(request),
+    maxAge: SESSION_MAX_AGE_SECONDS,
+  });
+}
+
+// ADR-0031 D4: an event stream is handed through as it arrives instead of
+// being buffered. no-transform keeps the response compressor (which would
+// hold bytes back) and any proxy from rewriting it. The session is checked
+// once, at connect; the server ends a stream after at most 18 minutes and
+// the browser reconnects through this route again.
+async function streamResponse(request: NextRequest, upstream: Response, session: Session): Promise<NextResponse> {
+  const res = new NextResponse(upstream.body, {
+    status: upstream.status,
+    headers: {
+      "Content-Type": EVENT_STREAM,
+      "Cache-Control": "no-cache, no-transform",
+    },
+  });
+  await setSessionCookie(res, request, session);
+  return res;
+}
+
 async function forward(request: NextRequest, method: string, path: string[]): Promise<NextResponse> {
   if (!oidcEnabled()) {
     return NextResponse.json(
@@ -61,8 +95,12 @@ async function forward(request: NextRequest, method: string, path: string[]): Pr
 
   const search = new URL(request.url).search;
   const target = `${UPSTREAM}/${path.map(encodeURIComponent).join("/")}${search}`;
+  // ADR-0031 (S-477): an EventSource asks for text/event-stream. Only then
+  // is the answer streamed through, and only then does a closed tab abort
+  // the upstream request (a buffered write must not be cut off midway).
+  const wantsStream = (request.headers.get("Accept") ?? "").includes(EVENT_STREAM);
   const headers: Record<string, string> = {
-    Accept: "application/json",
+    Accept: wantsStream ? EVENT_STREAM : "application/json",
     // ID token, not the opaque Dex access token — see oidcServer.ts#apiBearer.
     Authorization: `Bearer ${apiBearer(session)}`,
   };
@@ -86,7 +124,16 @@ async function forward(request: NextRequest, method: string, path: string[]): Pr
   }
 
   try {
-    const upstream = await fetch(target, { method, headers, body, cache: "no-store" });
+    const upstream = await fetch(target, {
+      method,
+      headers,
+      body,
+      cache: "no-store",
+      ...(wantsStream ? { signal: request.signal } : {}),
+    });
+    if (wantsStream && upstream.ok && isEventStream(upstream)) {
+      return streamResponse(request, upstream, session);
+    }
     // S-226: byte-exact passthrough. `upstream.text()` UTF-8-decodes the
     // response, which corrupts binary payloads — image bytes from
     // GET /uploads/{id} came back as replacement-character mush and the
@@ -113,14 +160,7 @@ async function forward(request: NextRequest, method: string, path: string[]): Pr
     if (etag !== null) {
       res.headers.set("ETag", etag);
     }
-    // If we refreshed, roll the new session into the response cookie.
-    // Match the cookie to the protocol the request arrived on; see requestIsHttps.
-    // S-405: re-sealed on every answer, which also slides its exp.
-    res.cookies.set(SESSION_COOKIE, await encodeSession(session), {
-      ...sessionCookieOpts(),
-      secure: requestIsHttps(request),
-      maxAge: SESSION_MAX_AGE_SECONDS,
-    });
+    await setSessionCookie(res, request, session);
     return res;
   } catch (err) {
     return NextResponse.json(
