@@ -341,6 +341,10 @@ func (s *Server) resumeScheduledJob(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// S-442: resume needs the cron kill switch on, like create.
+	if !s.cronToolEnabled(w, r) {
+		return
+	}
 	if err := s.enforceCronJobCap(r, job.AgentID); err != nil {
 		writeError(w, http.StatusConflict, "too_many_active_jobs", err.Error())
 		return
@@ -362,7 +366,8 @@ func (s *Server) resumeScheduledJob(w http.ResponseWriter, r *http.Request) {
 }
 
 // cronToolEnabled rejects job creation/resume when the platform admin
-// has disabled the cron builtin outright.
+// has disabled the cron builtin outright. Both create routes and both
+// resume routes call it (the resume routes from S-442 on).
 func (s *Server) cronToolEnabled(w http.ResponseWriter, r *http.Request) bool {
 	cfg, err := s.store.GetBuiltinTool(r.Context(), domain.BuiltinToolCron)
 	if err != nil {
