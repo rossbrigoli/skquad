@@ -216,7 +216,10 @@ effective `tier` and `allowedCommands` (`skquad_runtime/exec_tiers.py`):
   (`POST /agents/me/exec/confirmations` with the argv and the resolved
   program) and polls the consume route every 3 seconds for up to the exec
   policy's `approvalWaitSeconds` (default 300, at most 3600; `0` checks
-  once). A standing approval or an earlier unused one runs at once. With
+  once). Keep it well below the agent's turn and tool-call budget, so the
+  agent sees this wait end rather than its turn being cut off; an owner
+  who answers later is still honoured when the command is run again (an
+  approval lasts 15 minutes). A standing approval or an earlier unused one runs at once. With
   no answer in time nothing runs and the tool error names the
   confirmation: running the same command again later uses the owner's
   answer. A denial is reported with the owner's reason. Just before an

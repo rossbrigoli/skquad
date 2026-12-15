@@ -113,6 +113,13 @@ class ApproverTests(unittest.TestCase):
         self.assertEqual(self.cp.requests[1][1], {"argv": ["git", "push"]})
         self.assertTrue(self.cp.requests[1][0].endswith("/c1/consume"))
 
+    def test_an_unknown_release_mode_fails_closed(self):
+        self.cp.consumes = [(200, {"allowed": True, "mode": "forever"})]
+        got = self.approver().obtain(["git", "push"], "/usr/bin/git")
+        self.assertEqual(got.mode, "error")
+        self.assertFalse(got.allowed)
+        self.assertIn("unknown mode", got.error)
+
     def test_an_earlier_approval_is_used(self):
         self.cp.asks = [(200, {"mode": "approved", "confirmation_id": "c0"})]
         got = self.approver().obtain(["git", "push"], "/usr/bin/git")
