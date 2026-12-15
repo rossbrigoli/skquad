@@ -47,6 +47,9 @@ const (
 	chatStreamMaxPerAgentUser = 4
 	// chatStreamRetryMillis is the reconnect delay EventSource uses.
 	chatStreamRetryMillis = 3000
+	// chatStreamPingFrame keeps proxies from closing an idle stream and
+	// tells the page's watchdog the stream is alive.
+	chatStreamPingFrame = "event: ping\ndata: {}\n\n"
 )
 
 // chatStreamLimiter counts the open streams of one replica.
@@ -159,7 +162,9 @@ func (s *Server) streamAgentChat(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-ping.C:
-			if !writeChatStream(w, rc, ": ping\n\n") {
+			// A named event, not an SSE comment: EventSource never
+			// surfaces comments, and the page's watchdog must see pings.
+			if !writeChatStream(w, rc, chatStreamPingFrame) {
 				return
 			}
 		}

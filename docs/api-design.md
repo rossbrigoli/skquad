@@ -173,7 +173,7 @@ completing the same task after a lease has moved on.
 | `POST` | `/api/v1/agents/:id/chat` | Send a message to an agent (owner or `talk` grant). |
 | `GET` | `/api/v1/agents/:id/chat` | Get the chat history with an agent (owner or `read` grant). |
 | `POST` | `/api/v1/agents/:id/chat/cancel` | Stop the agent's in-flight chat turn (owner or `talk` grant). Marks the newest unanswered user message `cancelled`; returns `{cancelled, message_id?}`. |
-| `GET` | `/api/v1/agents/:id/chat/stream` | Server-Sent Events stream of the agent's chat turns (squad owner or platform admin; ADR-0031). 404 unless `chatStreaming.enabled`; 503 past the connection limits (256 per replica, 4 per agent per user). Events: `snapshot` (on connect, per running turn), `delta`, `tool`, `done` (`{turn, message_id, interim?}`, when the agent stores a reply), `ended` (`{turn, reason: cancelled\|reset}`), `gap` (this replica lost track; wait for `done`), and `: ping` every 15 s. Closes after 15 min plus up to 3 min of jitter. |
+| `GET` | `/api/v1/agents/:id/chat/stream` | Server-Sent Events stream of the agent's chat turns (squad owner or platform admin; ADR-0031). 404 unless `chatStreaming.enabled`; 503 past the connection limits (256 per replica, 4 per agent per user). Events: `snapshot` (on connect, per running turn), `delta`, `tool`, `done` (`{turn, message_id, interim?}`, when the agent stores a reply), `ended` (`{turn, reason: cancelled\|reset}`), `gap` (this replica lost track; wait for `done`), and `ping` (`{}`) every 15 s. Closes after 15 min plus up to 3 min of jitter. |
 
 > Chat is a **lightweight, non-task** interaction. It does not reset the task
 > context. Enforced by scoped access grants for non-owners.
