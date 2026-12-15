@@ -6,8 +6,15 @@
 // Endpoint + body shapes verified against the live handlers:
 //   control-plane/internal/httpapi/grant_requests.go (slice B)
 //   control-plane/internal/httpapi/confirmations.go  (slice C1)
-import { apiDelete, apiGet, apiPost } from "./api";
-import type { AccessGrant, GrantRequest, PendingConfirmation, StandingGrant } from "./grantsWorkflow";
+import { apiDelete, apiGet, apiGetIfChanged, apiPost } from "./api";
+import type {
+  AccessGrant,
+  AgentConfirmationsResponse,
+  ExecStandingScope,
+  GrantRequest,
+  PendingConfirmation,
+  StandingGrant,
+} from "./grantsWorkflow";
 
 // ── Grant requests (slice B) ─────────────────────────────────────────────
 
@@ -39,11 +46,15 @@ export function denyGrantRequest(token: string, id: string, reason: string): Pro
 
 export function listConfirmations(
   token: string,
-  filter: { mine?: boolean; state?: string } = {},
+  filter: { mine?: boolean; state?: string; inboxMessageId?: string } = {},
 ): Promise<PendingConfirmation[]> {
   const params = new URLSearchParams();
   if (filter.mine) params.set("mine", "true");
   if (filter.state) params.set("state", filter.state);
+  // ADR-0028 D5: the one confirmation an inbox message asks about, in any
+  // state. Older control planes ignore it and list them all; callers
+  // still match on inbox_message_id.
+  if (filter.inboxMessageId) params.set("inbox_message_id", filter.inboxMessageId);
   const qs = params.toString();
   const query = qs ? `?${qs}` : "";
   return apiGet<PendingConfirmation[]>(`/confirmations${query}`, token);
@@ -60,8 +71,12 @@ export function approveConfirmationStanding(
   token: string,
   id: string,
   expiryIso?: string,
+  scope?: ExecStandingScope,
 ): Promise<{ confirmation: PendingConfirmation; standing_grant: StandingGrant }> {
-  const body = expiryIso ? { expiry: expiryIso } : {};
+  // scope is for exec confirmations only (ADR-0028 D3).
+  const body: { expiry?: string; scope?: ExecStandingScope } = {};
+  if (expiryIso) body.expiry = expiryIso;
+  if (scope) body.scope = scope;
   return apiPost<{ confirmation: PendingConfirmation; standing_grant: StandingGrant }>(
     `/confirmations/${id}/approve-standing`,
     token,
@@ -147,4 +162,19 @@ export function createSquadAccessGrant(
 // DELETE answers 204 No Content; the panel refetches the list.
 export function revokeAccessGrant(token: string, grantId: string): Promise<void> {
   return apiDelete(`/access-grants/${grantId}`, token);
+}
+
+// ADR-0028 D5: the agent's confirmations for its chat, newest 50 since
+// the last reset, oldest first. data is null when nothing changed since
+// etag (304).
+export function listAgentConfirmations(
+  token: string,
+  agentId: string,
+  etag: string | null,
+): Promise<{ data: AgentConfirmationsResponse | null; etag: string | null }> {
+  return apiGetIfChanged<AgentConfirmationsResponse>(
+    `/agents/${encodeURIComponent(agentId)}/confirmations`,
+    token,
+    etag,
+  );
 }

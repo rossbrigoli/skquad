@@ -420,6 +420,32 @@ export function subagentTimeline(thread: readonly SubagentThreadEntry[]): Timeli
   return items;
 }
 
+/** ADR-0028 D5: places timed items (the agent's approval requests) among
+ * the sorted chat messages. Each item goes before the first message
+ * created after it; items newer than every message go in tail. Items
+ * keep their order. */
+export function placeByTime<T extends { created_at: string }>(
+  sorted: readonly Message[],
+  items: readonly T[],
+): { before: Map<string, T[]>; tail: T[] } {
+  const before = new Map<string, T[]>();
+  const tail: T[] = [];
+  const ordered = [...items].sort((a, b) => a.created_at.localeCompare(b.created_at));
+  let i = 0;
+  for (const item of ordered) {
+    const at = Date.parse(item.created_at);
+    while (i < sorted.length && !(Date.parse(sorted[i].created_at ?? "") > at)) i++;
+    if (i < sorted.length) {
+      const list = before.get(sorted[i].id) ?? [];
+      list.push(item);
+      before.set(sorted[i].id, list);
+    } else {
+      tail.push(item);
+    }
+  }
+  return { before, tail };
+}
+
 // S-474: the runtime asks an agent to end a task reply with a status line
 // ("skquad_status: done" or "skquad_status: blocked"), which it reads to
 // settle the task. People do not need to see it: drop such lines (with or

@@ -4180,6 +4180,14 @@ D
 - Commands: `SRC=<main + #602> exec_tiers_drill.sh` with a reused runtime venv.
 - Result: 42 PASS, 0 FAIL in about 40 s. The first run showed the runtime stops a run after 3 failed tool rounds (`SKQUAD_MAX_CONSECUTIVE_TOOL_ERRORS`; the drill sets 50) and that scenarios must wait for a run to end before the next task is claimed. Preparing it found the approvalWaitSeconds and minTier gaps fixed in #602.
 - Next: the k3s test cluster part after the deploy (trusted PATH is root-owned in the agent image; a live medium agent refuses a pipe).
+
+## 2026-12-16 02:48 ACDT — S-457: ADR-0028 PR 4b-2, approval cards in the chat and the Inbox (Claude Code)
+
+- Objective: the web half of D5 (#599), on top of #597.
+- Files changed: `ChatApprovalCard`, the shared `ConfirmationActions` (exec exact/family scope), `ConfirmationDecisionCard` (any state through `inbox_message_id`, outcome with who and when, 409 shows the winner), `useAgentConfirmations` (ETag polling with the body-etag fallback, 3 s / 10 s, 404 hides), `placeByTime`, `apiGetIfChanged`, the proxy's `If-None-Match`, agent page wiring, styles and tests; docs web-app-ux, ADR-0028 note, implementation-status.
+- Commands: `npx vitest run` (163 files, 2356 tests), `tsc --noEmit`; main merged twice (S-474 chat helpers, the S-477 proxy test).
+- Result: approved in review; the two review notes are in.
+- Next: deploy with #597, #602 and #592, check it live, then the drill's cluster part.
 ## 2026-12-16 03:43 ACDT — S-477: D6 path checks on the k3s test cluster; the page's stream back-off escalates
 - Objective: run the ADR-0031 D6 checks through Cloudflare once #605 was deployed (0.2.649) and the cluster operator turned chatStreaming on; fix what they found.
 - Results (Playwright through Cloudflare Access → Tunnel → Traefik → Next.js /proxy → api-server):

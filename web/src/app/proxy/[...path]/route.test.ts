@@ -346,6 +346,30 @@ describe("proxy request header allowlist (S-390)", () => {
   });
 });
 
+// ADR-0028 D5: the chat polls GET /agents/{id}/confirmations with the
+// last ETag; the proxy forwards If-None-Match and passes the 304 back.
+describe("proxy conditional GET (ADR-0028 D5)", () => {
+  it("forwards If-None-Match and returns the upstream 304 with its ETag", async () => {
+    const seen: { headers?: Record<string, string> } = {};
+    vi.stubGlobal("fetch", async (_url: string | URL | Request, init?: RequestInit) => {
+      seen.headers = init?.headers as Record<string, string>;
+      return new Response(null, { status: 304, headers: { ETag: '"v1"' } });
+    });
+    const path = ["agents", "a1", "confirmations"];
+    const req = new NextRequest(`http://localhost/proxy/${path.join("/")}`, {
+      method: "GET",
+      headers: { "If-None-Match": '"v1"' },
+    });
+    req.cookies.set("skquad_session", "valid");
+    const res = await GET(req, { params: Promise.resolve({ path }) });
+    expect(seen.headers?.["If-None-Match"]).toBe('"v1"');
+    expect(seen.headers?.["If-Match"]).toBeUndefined();
+    expect(res.status).toBe(304);
+    expect(res.headers.get("ETag")).toBe('"v1"');
+    expect(await res.text()).toBe("");
+  });
+});
+
 describe("proxy event-stream passthrough (ADR-0031)", () => {
   function streamGet(accept = "text/event-stream", controller = new AbortController()) {
     const req = new NextRequest("http://localhost/proxy/agents/a1/chat/stream", {

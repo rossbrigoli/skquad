@@ -308,3 +308,18 @@ another's buttons. The web proxy forwards the response `ETag` but not a
 browser `If-None-Match`; PR 4b-2 adds it to the proxy's request
 allowlist. Exec decisions reach the runtime only by consume polling;
 `notifyConfirmationAgent` stays git-push only.
+
+**PR 4b-2 (web, S-457).** The chat shows each approval request where the
+agent asked (before the first message created after it), with Deny /
+Approve / Approve This and Future for whoever may answer, and the
+outcome for everyone else. It polls every 3 s while one waits and
+every 10 s otherwise, sending the last ETag (the body's etag when a
+proxy drops the header); a 404 hides the cards. The Inbox card loads its
+confirmation by `inbox_message_id` in any state, so an answer given in
+the chat shows there as the outcome with who and when; a 409 from a race
+reloads either card and shows the answer that won. Approve This and
+Future on a command picks "Only this exact command" or "Any `<program>
+<first argument> …` command"; a one-word command gets no family. The
+proxy forwards `If-None-Match`. The chat card sits before the next
+message by time, not under the exact message that caused it (no
+`chat_run_id` yet).
