@@ -3761,3 +3761,10 @@ D
 - Commands: runtime `unittest discover` (900 run; only the two `fastapi`-import tests error locally, fastapi is not installed here); control-plane `go test ./internal/httpapi/`.
 - Result: PR open. Without `mcp_tools` (older CP) the runtime renders as before. Works in either order with PR 2.
 - Next: PR 4 removes the "Known limitation" note (CP tools view and web) once the runtime is rolled out.
+
+## 2026-12-15 11:31 ACDT — S-387 PR 4: drop the MCP "Known limitation" note (Claude Code)
+- Objective: runtimes now run #553 (live 0.2.610), which lists the mcp_tools the control plane publishes (#552), so a plain MCP grant no longer shows an empty mcp_list. Remove the note that said it did.
+- Files changed: `control-plane/internal/httpapi/agent_tools_view.go` (the tools-view note now fires only when the published mcp_tools is empty, i.e. nothing on that server is callable without asking; `grantListsMcpTools` removed), `agent_tools_view_test.go`; `web/src/app/squads/[id]/agents/[agentId]/page.tsx` (grant dialog notice: approved and pending counts plus "The agent sees the tools it can call in mcp_list."), `page.jsdom.test.tsx`; `docs/implementation-status.md` (S-387 row removed).
+- Commands: control-plane `go test ./internal/httpapi/`; web `vitest run src/app/squads` (244 pass), `tsc --noEmit`; gofmt, gocognit, names and docs checks.
+- Result: PR open. Evidence the runtime is ready: /versions agent_runtime 0.2.610 (commit 72181abf contains #553).
+- Next: review by Sherlock; then S-387 can go to in-review.
