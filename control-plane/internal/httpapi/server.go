@@ -148,6 +148,7 @@ type Store interface {
 	storage.DriftStore
 	storage.ToolEventStore
 	storage.PlatformHealthStore
+	storage.ChatStreamStore
 }
 
 // Server owns HTTP routing and request-scoped dependencies.
@@ -213,6 +214,11 @@ type Server struct {
 	wsLeaseLast    map[string]time.Time
 	// chatStreams counts open chat event streams (ADR-0031 D1 limits).
 	chatStreams *chatStreamLimiter
+	// chatHub follows live chat turns and feeds the open streams;
+	// chatPublish rate-limits agent publishes and caches turn liveness
+	// (ADR-0031 D3).
+	chatHub     *chatStreamHub
+	chatPublish *chatPublishGuard
 	// gwModels is the S-GWREG gateway model-deployment registry (the
 	// model_list half of the LiteLLM admin API). Built from the same
 	// LiteLLMAdminURL/master-key config as llmGateway; nil when the
@@ -659,6 +665,11 @@ func buildServer(cfg *config.Config, store Store, deps serverDeps) *Server {
 	}
 	// ADR-0031 (S-477): open chat stream counts and limits.
 	s.chatStreams = newChatStreamLimiter(chatStreamMaxPerReplica, chatStreamMaxPerAgentUser)
+	s.chatHub = newChatStreamHub()
+	s.chatPublish = newChatPublishGuard()
+	if cfg != nil && cfg.ChatStreaming {
+		store.SetChatStreamSink(s.chatHub)
+	}
 	// S-GWREG: gateway rollout reloader. Explicit argument wins (tests);
 	// otherwise build from in-cluster K8s config.
 	s.gwReloader = resolveGatewayReloader(cfg, deps.gwReloader)
@@ -766,6 +777,8 @@ func (s *Server) publicRouter() http.Handler {
 			// squad only, sessions_history grant required).
 			r.Get("/peers/{agentID}/chat", s.listPeerChatHistory)
 			r.Post("/messages", s.createCurrentAgentMessage)
+			// ADR-0031 (S-477): live chat turn events for the stream.
+			r.Post("/chat/stream", s.publishAgentChatStream)
 			r.With(s.requireBuiltinTool(domain.BuiltinToolNotifyOwner)).Post("/notify-owner", s.notifyOwnerFromAgent)
 			// S-193: send_inbox builtin — agent-authored content to the
 			// squad owner's inbox (kind=agent_message).
@@ -5631,6 +5644,9 @@ func (s *Server) createCurrentAgentMessage(w http.ResponseWriter, r *http.Reques
 		writeStorageError(w, err)
 		return
 	}
+	// ADR-0031: a reply to a chat turn ends (or, interim, advances) its
+	// stream; the page fetches the stored message at once.
+	s.notifyChatReply(r.Context(), principal.Agent.ID, created)
 	if err := s.syncAgentStatusFromPendingWork(r.Context(), target.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", msgUpdateTargetAgentState)
 		return

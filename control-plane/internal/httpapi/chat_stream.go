@@ -131,6 +131,16 @@ func (s *Server) streamAgentChat(w http.ResponseWriter, r *http.Request) {
 	if !writeChatStream(w, rc, fmt.Sprintf("retry: %d\n: connected\n\n", chatStreamRetryMillis)) {
 		return
 	}
+	// Subscribe, then bring the page up to date: a snapshot (or a gap)
+	// for each turn already running. Last-Event-ID is ignored: there is
+	// no replay.
+	sub, catchUp := s.chatHub.subscribe(target.ID)
+	defer s.chatHub.unsubscribe(sub)
+	for _, frame := range catchUp {
+		if !writeChatStream(w, rc, frame) {
+			return
+		}
+	}
 
 	ping := time.NewTicker(chatStreamPingInterval)
 	defer ping.Stop()
@@ -142,6 +152,12 @@ func (s *Server) streamAgentChat(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-life.C:
 			return
+		case frame, open := <-sub.C:
+			// Closed: this stream fell too far behind; the page
+			// reconnects and gets a snapshot.
+			if !open || !writeChatStream(w, rc, frame) {
+				return
+			}
 		case <-ping.C:
 			if !writeChatStream(w, rc, ": ping\n\n") {
 				return

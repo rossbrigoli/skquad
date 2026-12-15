@@ -43,6 +43,9 @@ func (s *Server) cancelAgentChatTurn(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
+	// ADR-0031: the turn's stream ends at once, not at the agent's next
+	// step boundary.
+	s.notifyChatTurnEvent(r.Context(), target.ID, cancelled.ID, chatStreamEvent{Type: chatEventEnded, Reason: "cancelled"})
 	if err := s.syncAgentStatusFromPendingWork(r.Context(), target.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", msgUpdateAgentState)
 		return
