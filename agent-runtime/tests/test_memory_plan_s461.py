@@ -461,7 +461,7 @@ class TaskPathTest(unittest.TestCase):
         reminder = seen[1][-1]
         self.assertEqual(reminder["role"], "user")
         self.assertIn("You have not submitted the tidy-up plan yet", reminder["content"])
-        self.assertEqual(client.calls[0][2]["final"], True)
+        self.assertTrue(client.calls[0][2]["final"])
         self.assertEqual(result.summary, "Proposed 1 removal.")
 
     def test_reminders_are_capped(self):

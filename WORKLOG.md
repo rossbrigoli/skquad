@@ -4057,3 +4057,15 @@ D
 - Commands: `npx -y npm@11 ci`, `npx tsc --noEmit`, `npx vitest run` (161 files, 2291 tests pass), names and docs checks. Web lint skipped (broken on TS 7, not in CI).
 - Result: the form works against the existing `/exec-settings` API (no backend change). The page tests caught a doubled `/api/v1` prefix before it shipped. Not checked visually in a browser (no local UI against the k3s test cluster).
 - Next: PR 4b (approval card with exact/family scope, Inbox and chat), PR 5 drill.
+
+
+
+## 2026-12-15 21:38 ACDT — S-471 Sonar: agent-runtime _task_loop complexity after the S-461 reminder fix
+- Objective: clear 2 issues that fa2e7607 (the memory tidy-up reminder fix) added to main: python:S3776 (19) on Runtime._task_loop, and python:S5906 in tests/test_memory_plan_s461.py:464. Found by the hourly Sonar check (a PR scan; both verified on main).
+- Files changed:
+  - agent-runtime/skquad_runtime/runtime.py: next_tool_reminder(plugins, sent) holds the S-461 cap check, and error_streak(streak, all_failed) the S-263 counter; _task_loop scores 14.
+  - tests/test_task_loop_helpers_s471.py: new tests.
+  - tests/test_memory_plan_s461.py: assertTrue in place of assertEqual(x, True).
+- Commands: cognitive_complexity (19 -> 14, matching Sonar's 19 on main; no function in runtime.py over 15); python 3.11 unittest discover: 934 tests OK.
+- Result: no behaviour change (the cap still skips asking the plugins once reached).
+- Next: Sherlock review.
