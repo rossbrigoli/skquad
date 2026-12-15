@@ -13,6 +13,7 @@ package domain
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -105,44 +106,74 @@ func ValidateCompactionOps(ops []MemoryCompactionOp, used map[string]bool, maxCo
 	}
 	seen := map[string]bool{}
 	for i, op := range ops {
-		where := fmt.Sprintf("op %d", i)
-		switch op.Kind {
-		case CompactionOpDrop:
-			if len(op.IDs) == 0 {
-				return fmt.Errorf("%s: drop needs at least one memory id", where)
-			}
-			if strings.TrimSpace(op.Content) != "" {
-				return fmt.Errorf("%s: drop takes no content", where)
-			}
-		case CompactionOpMerge:
-			if len(op.IDs) < 2 {
-				return fmt.Errorf("%s: merge needs at least two memory ids", where)
-			}
-			if len(op.IDs) > CompactionMaxMergeSources {
-				return fmt.Errorf("%s: merge takes at most %d memories", where, CompactionMaxMergeSources)
-			}
-			content := strings.TrimSpace(op.Content)
-			if content == "" {
-				return fmt.Errorf("%s: merge needs the merged text", where)
-			}
-			if utf8.RuneCountInString(content) > maxContentChars {
-				return fmt.Errorf("%s: merged text is longer than %d characters", where, maxContentChars)
-			}
-		default:
-			return fmt.Errorf("%s: kind must be drop or merge", where)
+		if err := validateCompactionOp(op, maxContentChars); err != nil {
+			return fmt.Errorf("op %d: %w", i, err)
 		}
-		if utf8.RuneCountInString(op.Reason) > CompactionMaxReasonChars {
-			return fmt.Errorf("%s: reason is longer than %d characters", where, CompactionMaxReasonChars)
+		if err := claimCompactionIDs(op.IDs, seen, used); err != nil {
+			return fmt.Errorf("op %d: %w", i, err)
 		}
-		for _, id := range op.IDs {
-			if !isUUIDShape(id) {
-				return fmt.Errorf("%s: %q is not a memory id", where, id)
-			}
-			if seen[id] || used[id] {
-				return fmt.Errorf("%s: memory %s is already in this plan", where, id)
-			}
-			seen[id] = true
+	}
+	return nil
+}
+
+// validateCompactionOp checks one op's kind, id count, text and reason.
+func validateCompactionOp(op MemoryCompactionOp, maxContentChars int) error {
+	var err error
+	switch op.Kind {
+	case CompactionOpDrop:
+		err = validateCompactionDrop(op)
+	case CompactionOpMerge:
+		err = validateCompactionMerge(op, maxContentChars)
+	default:
+		err = errors.New("kind must be drop or merge")
+	}
+	if err != nil {
+		return err
+	}
+	if utf8.RuneCountInString(op.Reason) > CompactionMaxReasonChars {
+		return fmt.Errorf("reason is longer than %d characters", CompactionMaxReasonChars)
+	}
+	return nil
+}
+
+func validateCompactionDrop(op MemoryCompactionOp) error {
+	if len(op.IDs) == 0 {
+		return errors.New("drop needs at least one memory id")
+	}
+	if strings.TrimSpace(op.Content) != "" {
+		return errors.New("drop takes no content")
+	}
+	return nil
+}
+
+func validateCompactionMerge(op MemoryCompactionOp, maxContentChars int) error {
+	if len(op.IDs) < 2 {
+		return errors.New("merge needs at least two memory ids")
+	}
+	if len(op.IDs) > CompactionMaxMergeSources {
+		return fmt.Errorf("merge takes at most %d memories", CompactionMaxMergeSources)
+	}
+	content := strings.TrimSpace(op.Content)
+	if content == "" {
+		return errors.New("merge needs the merged text")
+	}
+	if utf8.RuneCountInString(content) > maxContentChars {
+		return fmt.Errorf("merged text is longer than %d characters", maxContentChars)
+	}
+	return nil
+}
+
+// claimCompactionIDs checks each id's shape and that no memory is named
+// twice, in this batch (seen, updated here) or in the plan so far (used).
+func claimCompactionIDs(ids []string, seen, used map[string]bool) error {
+	for _, id := range ids {
+		if !isUUIDShape(id) {
+			return fmt.Errorf("%q is not a memory id", id)
 		}
+		if seen[id] || used[id] {
+			return fmt.Errorf("memory %s is already in this plan", id)
+		}
+		seen[id] = true
 	}
 	return nil
 }

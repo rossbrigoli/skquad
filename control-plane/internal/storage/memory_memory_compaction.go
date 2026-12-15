@@ -165,30 +165,12 @@ func (m *MemoryStore) AppendMemoryCompactionBatch(_ context.Context, planID, age
 	if plan.Status != domain.CompactionPlanning {
 		return nil, ErrCompactionClosed
 	}
-	owned := map[string]bool{}
-	for id := range domain.CompactionOpIDs(batch.Ops) {
-		if mem, ok := m.agentMemory[id]; ok && mem.AgentID == agentID {
-			owned[id] = true
-		}
-	}
-	if err := checkCompactionBatch(plan, batch, owned); err != nil {
+	if err := checkCompactionBatch(plan, batch, m.ownedCompactionIDsLocked(agentID, batch.Ops)); err != nil {
 		return nil, err
 	}
 	plan.Ops = append(plan.Ops, numberCompactionOps(batch.Seq, batch.Ops)...)
 	if batch.Final {
-		used := domain.CompactionOpIDs(plan.Ops)
-		total, removed := 0, 0
-		for _, mem := range m.agentMemory {
-			if mem.AgentID != agentID {
-				continue
-			}
-			n := utf8.RuneCountInString(mem.Content)
-			total += n
-			if used[mem.ID] {
-				removed += n
-			}
-		}
-		plan.TokensBefore, plan.TokensAfter = compactionTokens(total, removed, plan.Ops)
+		plan.TokensBefore, plan.TokensAfter = m.compactionTokensLocked(agentID, plan.Ops)
 		plan.Status = domain.CompactionReady
 	}
 	m.compactionBatches[key] = batch.PayloadSHA
@@ -267,33 +249,8 @@ func (m *MemoryStore) ApplyMemoryCompactionPlan(ctx context.Context, apply Memor
 			result.Unticked = append(result.Unticked, op.ID)
 			continue
 		}
-		var sources []*domain.AgentMemory
-		for _, id := range op.IDs {
-			if mem, ok := m.agentMemory[id]; ok && mem.AgentID == apply.AgentID {
-				sources = append(sources, cloneAgentMemory(mem))
-			}
-		}
-		if len(sources) != len(op.IDs) {
-			result.Skipped = append(result.Skipped, CompactionSkippedOp{OpID: op.ID, Reason: compactionSkipGone})
-			continue
-		}
-		for _, id := range op.IDs {
-			delete(m.agentMemory, id)
-		}
-		var merged *domain.AgentMemory
-		if op.Kind == domain.CompactionOpMerge {
-			entry := compactionMergedMemory(plan, op, apply.MergeEmbedding[op.ID])
-			entry.ID = uuid.NewString()
-			entry.CreatedAt = apply.Now
-			m.agentMemory[entry.ID] = entry
-			merged = cloneAgentMemory(entry)
-			result.CreatedEntries++
-		}
-		result.AppliedOps++
-		result.RemovedEntries += len(sources)
-		if apply.OpAudits != nil {
-			audits = append(audits, apply.OpAudits(op, sources, merged)...)
-		}
+		sources, merged := m.applyCompactionOpLocked(plan, op, apply)
+		audits = append(audits, result.record(apply, op, sources, merged)...)
 	}
 	if apply.SummaryAudit != nil {
 		audits = append(audits, apply.SummaryAudit(result))
@@ -309,4 +266,59 @@ func (m *MemoryStore) ApplyMemoryCompactionPlan(ctx context.Context, apply Memor
 	plan.AppliedAt = &at
 	plan.UpdatedAt = time.Now().UTC()
 	return cloneCompactionPlan(plan), nil
+}
+
+// applyCompactionOpLocked carries out one op when all its memories still
+// exist: it deletes them and, for a merge, adds the merged entry. sources
+// is nil when the op must be skipped.
+func (m *MemoryStore) applyCompactionOpLocked(plan *domain.MemoryCompactionPlan, op domain.MemoryCompactionOp, apply MemoryCompactionApply) ([]*domain.AgentMemory, *domain.AgentMemory) {
+	sources := make([]*domain.AgentMemory, 0, len(op.IDs))
+	for _, id := range op.IDs {
+		if mem, ok := m.agentMemory[id]; ok && mem.AgentID == apply.AgentID {
+			sources = append(sources, cloneAgentMemory(mem))
+		}
+	}
+	if len(sources) != len(op.IDs) {
+		return nil, nil
+	}
+	for _, id := range op.IDs {
+		delete(m.agentMemory, id)
+	}
+	if op.Kind != domain.CompactionOpMerge {
+		return sources, nil
+	}
+	entry := compactionMergedMemory(plan, op, apply.MergeEmbedding[op.ID])
+	entry.ID = uuid.NewString()
+	entry.CreatedAt = apply.Now
+	m.agentMemory[entry.ID] = entry
+	return sources, cloneAgentMemory(entry)
+}
+
+// compactionTokensLocked estimates the agent's memory size before and
+// after the plan.
+func (m *MemoryStore) compactionTokensLocked(agentID string, ops []domain.MemoryCompactionOp) (int, int) {
+	used := domain.CompactionOpIDs(ops)
+	total, removed := 0, 0
+	for _, mem := range m.agentMemory {
+		if mem.AgentID != agentID {
+			continue
+		}
+		n := utf8.RuneCountInString(mem.Content)
+		total += n
+		if used[mem.ID] {
+			removed += n
+		}
+	}
+	return compactionTokens(total, removed, ops)
+}
+
+// ownedCompactionIDsLocked: which ids the batch names are this agent's.
+func (m *MemoryStore) ownedCompactionIDsLocked(agentID string, ops []domain.MemoryCompactionOp) map[string]bool {
+	owned := map[string]bool{}
+	for id := range domain.CompactionOpIDs(ops) {
+		if mem, ok := m.agentMemory[id]; ok && mem.AgentID == agentID {
+			owned[id] = true
+		}
+	}
+	return owned
 }

@@ -175,3 +175,21 @@ func checkCompactionBatch(plan *domain.MemoryCompactionPlan, batch MemoryCompact
 	}
 	return nil
 }
+
+// record adds one op's outcome to the result and returns its audits.
+// sources nil means the op was skipped: a memory it names is gone.
+func (r *CompactionApplyResult) record(apply MemoryCompactionApply, op domain.MemoryCompactionOp, sources []*domain.AgentMemory, merged *domain.AgentMemory) []*domain.AuditEntry {
+	if sources == nil {
+		r.Skipped = append(r.Skipped, CompactionSkippedOp{OpID: op.ID, Reason: compactionSkipGone})
+		return nil
+	}
+	r.AppliedOps++
+	r.RemovedEntries += len(sources)
+	if merged != nil {
+		r.CreatedEntries++
+	}
+	if apply.OpAudits == nil {
+		return nil
+	}
+	return apply.OpAudits(op, sources, merged)
+}

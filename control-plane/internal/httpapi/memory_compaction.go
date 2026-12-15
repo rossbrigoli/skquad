@@ -39,6 +39,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -221,21 +222,43 @@ func (s *Server) applyMemoryCompaction(w http.ResponseWriter, r *http.Request) {
 	for _, id := range req.Skip {
 		skip[id] = true
 	}
+	apply := s.compactionApplyAudits(r, agent, plan)
+	apply.PlanID = plan.ID
+	apply.AgentID = agent.ID
+	apply.Skip = skip
 	// Embed merged text before the transaction opens: no HTTP call
 	// while rows are locked.
+	apply.MergeEmbedding = s.embedCompactionMerges(r.Context(), plan, skip)
+	apply.Now = time.Now().UTC()
+	applied, err := s.store.ApplyMemoryCompactionPlan(r.Context(), apply)
+	if errors.Is(err, storage.ErrCompactionClosed) {
+		writeError(w, http.StatusConflict, "compaction_not_ready", "this tidy-up is no longer waiting to be applied")
+		return
+	}
+	if err != nil {
+		writeStorageError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, compactionPlanView{MemoryCompactionPlan: applied})
+}
+
+// embedCompactionMerges embeds the text of every merge the owner kept.
+func (s *Server) embedCompactionMerges(ctx context.Context, plan *domain.MemoryCompactionPlan, skip map[string]bool) map[string]storage.EmbeddedText {
 	embeddings := map[string]storage.EmbeddedText{}
 	for _, op := range plan.Ops {
 		if op.Kind == domain.CompactionOpMerge && !skip[op.ID] {
-			vec, model := s.embedMemoryText(r.Context(), op.Content)
+			vec, model := s.embedMemoryText(ctx, op.Content)
 			embeddings[op.ID] = storage.EmbeddedText{Embedding: vec, Model: model}
 		}
 	}
-	applied, err := s.store.ApplyMemoryCompactionPlan(r.Context(), storage.MemoryCompactionApply{
-		PlanID:         plan.ID,
-		AgentID:        agent.ID,
-		Skip:           skip,
-		MergeEmbedding: embeddings,
-		Now:            time.Now().UTC(),
+	return embeddings
+}
+
+// compactionApplyAudits builds the apply's audit callbacks: one
+// memory.delete per removed memory (with the op and its reason) and one
+// memory.compact summary.
+func (s *Server) compactionApplyAudits(r *http.Request, agent *domain.Agent, plan *domain.MemoryCompactionPlan) storage.MemoryCompactionApply {
+	return storage.MemoryCompactionApply{
 		OpAudits: func(op domain.MemoryCompactionOp, removed []*domain.AgentMemory, merged *domain.AgentMemory) []*domain.AuditEntry {
 			extra := map[string]any{"plan_id": plan.ID, "op_id": op.ID, "op_kind": op.Kind}
 			if op.Reason != "" {
@@ -264,16 +287,7 @@ func (s *Server) applyMemoryCompaction(w http.ResponseWriter, r *http.Request) {
 			})
 			return s.userAuditEntry(r, auditMemoryCompact, "agent", agent.ID, agent.SquadID, metadata)
 		},
-	})
-	if errors.Is(err, storage.ErrCompactionClosed) {
-		writeError(w, http.StatusConflict, "compaction_not_ready", "this tidy-up is no longer waiting to be applied")
-		return
 	}
-	if err != nil {
-		writeStorageError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, compactionPlanView{MemoryCompactionPlan: applied})
 }
 
 func (s *Server) discardMemoryCompaction(w http.ResponseWriter, r *http.Request) {

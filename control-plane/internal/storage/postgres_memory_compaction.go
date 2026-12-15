@@ -174,22 +174,32 @@ func (p *PostgresStore) AppendMemoryCompactionBatch(ctx context.Context, planID,
 	if err != nil {
 		return nil, err
 	}
-	var storedSHA string
-	err = tx.QueryRow(ctx, `SELECT payload_sha FROM memory_compaction_batches WHERE plan_id = $1 AND seq = $2`,
-		planID, batch.Seq).Scan(&storedSHA)
-	switch {
-	case err == nil && storedSHA == batch.PayloadSHA:
-		return plan, nil // replay
-	case err == nil:
-		return nil, ErrConflict
-	case !errors.Is(err, pgx.ErrNoRows):
-		return nil, mapPgErr(err)
+	replay, err := compactionBatchReplayTx(ctx, tx, planID, batch)
+	if err != nil {
+		return nil, err
+	}
+	if replay {
+		return plan, nil
 	}
 	if plan.Status != domain.CompactionPlanning {
 		return nil, ErrCompactionClosed
 	}
 
-	owned, err := p.ownedMemoryIDsTx(ctx, tx, agentID, domain.CompactionOpIDs(batch.Ops))
+	updated, err := p.appendCompactionBatchTx(ctx, tx, plan, batch)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, mapPgErr(err)
+	}
+	return updated, nil
+}
+
+// appendCompactionBatchTx checks the batch against the plan and the
+// agent's memories, stores it, and returns the updated plan: ready, with
+// its size estimate, when the batch is final.
+func (p *PostgresStore) appendCompactionBatchTx(ctx context.Context, tx pgx.Tx, plan *domain.MemoryCompactionPlan, batch MemoryCompactionBatch) (*domain.MemoryCompactionPlan, error) {
+	owned, err := p.ownedMemoryIDsTx(ctx, tx, plan.AgentID, domain.CompactionOpIDs(batch.Ops))
 	if err != nil {
 		return nil, err
 	}
@@ -205,33 +215,57 @@ func (p *PostgresStore) AppendMemoryCompactionBatch(ctx context.Context, planID,
 	before, after := plan.TokensBefore, plan.TokensAfter
 	if batch.Final {
 		status = domain.CompactionReady
-		var total, removed int
-		if err := tx.QueryRow(ctx, `
-			SELECT coalesce(sum(char_length(content)), 0),
-			       coalesce(sum(char_length(content)) FILTER (WHERE id::text = ANY($2)), 0)
-			FROM agent_memory WHERE agent_id = $1
-		`, agentID, idList(domain.CompactionOpIDs(ops))).Scan(&total, &removed); err != nil {
-			return nil, mapPgErr(err)
+		if before, after, err = compactionTokensTx(ctx, tx, plan.AgentID, ops); err != nil {
+			return nil, err
 		}
-		before, after = compactionTokens(total, removed, ops)
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO memory_compaction_batches (plan_id, seq, payload_sha, final) VALUES ($1, $2, $3, $4)
-	`, planID, batch.Seq, batch.PayloadSHA, batch.Final); err != nil {
+	`, plan.ID, batch.Seq, batch.PayloadSHA, batch.Final); err != nil {
 		return nil, mapPgErr(err)
 	}
 	updated, err := scanCompactionPlan(tx.QueryRow(ctx, `
 		UPDATE memory_compaction_plans
 		SET ops = $2, status = $3, tokens_before = $4, tokens_after = $5, updated_at = now()
 		WHERE id = $1
-		RETURNING `+compactionPlanColumns, planID, opsJSON, status, before, after))
+		RETURNING `+compactionPlanColumns, plan.ID, opsJSON, status, before, after))
 	if err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, mapPgErr(err)
-	}
 	return updated, nil
+}
+
+// compactionBatchReplayTx reports whether this batch was already stored:
+// true for the same payload (a replay), ErrConflict for a different one
+// under the same seq, false when the seq is new.
+func compactionBatchReplayTx(ctx context.Context, tx pgx.Tx, planID string, batch MemoryCompactionBatch) (bool, error) {
+	var storedSHA string
+	err := tx.QueryRow(ctx, `SELECT payload_sha FROM memory_compaction_batches WHERE plan_id = $1 AND seq = $2`,
+		planID, batch.Seq).Scan(&storedSHA)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, mapPgErr(err)
+	case storedSHA != batch.PayloadSHA:
+		return false, ErrConflict
+	}
+	return true, nil
+}
+
+// compactionTokensTx estimates the agent's memory size before and after
+// the plan's ops.
+func compactionTokensTx(ctx context.Context, tx pgx.Tx, agentID string, ops []domain.MemoryCompactionOp) (int, int, error) {
+	var total, removed int
+	if err := tx.QueryRow(ctx, `
+		SELECT coalesce(sum(char_length(content)), 0),
+		       coalesce(sum(char_length(content)) FILTER (WHERE id::text = ANY($2)), 0)
+		FROM agent_memory WHERE agent_id = $1
+	`, agentID, idList(domain.CompactionOpIDs(ops))).Scan(&total, &removed); err != nil {
+		return 0, 0, mapPgErr(err)
+	}
+	before, after := compactionTokens(total, removed, ops)
+	return before, after, nil
 }
 
 func idList(ids map[string]bool) []string {
@@ -333,46 +367,11 @@ func (p *PostgresStore) ApplyMemoryCompactionPlan(ctx context.Context, apply Mem
 			result.Unticked = append(result.Unticked, op.ID)
 			continue
 		}
-		rows, err := tx.Query(ctx, `SELECT `+agentMemoryColumns+` FROM agent_memory
-			WHERE agent_id = $1 AND id::text = ANY($2) ORDER BY created_at, id FOR UPDATE`, apply.AgentID, op.IDs)
-		if err != nil {
-			return nil, mapPgErr(err)
-		}
-		sources, err := collectAgentMemories(rows)
+		sources, merged, err := applyCompactionOpTx(ctx, tx, plan, op, apply.MergeEmbedding[op.ID])
 		if err != nil {
 			return nil, err
 		}
-		if len(sources) != len(op.IDs) {
-			result.Skipped = append(result.Skipped, CompactionSkippedOp{OpID: op.ID, Reason: compactionSkipGone})
-			continue
-		}
-		if _, err := tx.Exec(ctx, `DELETE FROM agent_memory WHERE agent_id = $1 AND id::text = ANY($2)`,
-			apply.AgentID, op.IDs); err != nil {
-			return nil, mapPgErr(err)
-		}
-		var merged *domain.AgentMemory
-		if op.Kind == domain.CompactionOpMerge {
-			entry := compactionMergedMemory(plan, op, apply.MergeEmbedding[op.ID])
-			merged, err = scanAgentMemory(tx.QueryRow(ctx, `
-				INSERT INTO agent_memory (
-					agent_id, squad_id, content, raw_content, trust_level, provenance,
-					review_status, embedding, embedding_model, source_task_id, metadata
-				)
-				VALUES ($1, nullif($2, '')::uuid, $3, $4, $5, $6, $7, nullif($8, '')::vector, $9, NULL, $10)
-				RETURNING `+agentMemoryColumns,
-				entry.AgentID, entry.SquadID, entry.Content, entry.RawContent, entry.TrustLevel,
-				entry.Provenance, entry.ReviewStatus, vectorLiteral(entry.Embedding), entry.EmbeddingModel,
-				defaultJSON(entry.Metadata, "{}")))
-			if err != nil {
-				return nil, err
-			}
-			result.CreatedEntries++
-		}
-		result.AppliedOps++
-		result.RemovedEntries += len(sources)
-		if apply.OpAudits != nil {
-			audits = append(audits, apply.OpAudits(op, sources, merged)...)
-		}
+		audits = append(audits, result.record(apply, op, sources, merged)...)
 	}
 	if apply.SummaryAudit != nil {
 		audits = append(audits, apply.SummaryAudit(result))
@@ -380,15 +379,7 @@ func (p *PostgresStore) ApplyMemoryCompactionPlan(ctx context.Context, apply Mem
 	if err := p.writePendingAuditsTx(WithPendingAudit(ctx, audits...), tx, ""); err != nil {
 		return nil, err
 	}
-	resultJSON, err := json.Marshal(result)
-	if err != nil {
-		return nil, err
-	}
-	updated, err := scanCompactionPlan(tx.QueryRow(ctx, `
-		UPDATE memory_compaction_plans
-		SET status = 'applied', result = $2, applied_at = $3, updated_at = now()
-		WHERE id = $1
-		RETURNING `+compactionPlanColumns, apply.PlanID, resultJSON, apply.Now))
+	updated, err := markCompactionAppliedTx(ctx, tx, apply, result)
 	if err != nil {
 		return nil, err
 	}
@@ -396,4 +387,57 @@ func (p *PostgresStore) ApplyMemoryCompactionPlan(ctx context.Context, apply Mem
 		return nil, mapPgErr(err)
 	}
 	return updated, nil
+}
+
+// applyCompactionOpTx carries out one op: it locks the op's memories,
+// and when all of them still exist deletes them and, for a merge, inserts
+// the merged entry. sources is nil when the op must be skipped.
+func applyCompactionOpTx(ctx context.Context, tx pgx.Tx, plan *domain.MemoryCompactionPlan, op domain.MemoryCompactionOp, embedded EmbeddedText) ([]*domain.AgentMemory, *domain.AgentMemory, error) {
+	rows, err := tx.Query(ctx, `SELECT `+agentMemoryColumns+` FROM agent_memory
+		WHERE agent_id = $1 AND id::text = ANY($2) ORDER BY created_at, id FOR UPDATE`, plan.AgentID, op.IDs)
+	if err != nil {
+		return nil, nil, mapPgErr(err)
+	}
+	sources, err := collectAgentMemories(rows)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(sources) != len(op.IDs) {
+		return nil, nil, nil
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM agent_memory WHERE agent_id = $1 AND id::text = ANY($2)`,
+		plan.AgentID, op.IDs); err != nil {
+		return nil, nil, mapPgErr(err)
+	}
+	if op.Kind != domain.CompactionOpMerge {
+		return sources, nil, nil
+	}
+	entry := compactionMergedMemory(plan, op, embedded)
+	merged, err := scanAgentMemory(tx.QueryRow(ctx, `
+		INSERT INTO agent_memory (
+			agent_id, squad_id, content, raw_content, trust_level, provenance,
+			review_status, embedding, embedding_model, source_task_id, metadata
+		)
+		VALUES ($1, nullif($2, '')::uuid, $3, $4, $5, $6, $7, nullif($8, '')::vector, $9, NULL, $10)
+		RETURNING `+agentMemoryColumns,
+		entry.AgentID, entry.SquadID, entry.Content, entry.RawContent, entry.TrustLevel,
+		entry.Provenance, entry.ReviewStatus, vectorLiteral(entry.Embedding), entry.EmbeddingModel,
+		defaultJSON(entry.Metadata, "{}")))
+	if err != nil {
+		return nil, nil, err
+	}
+	return sources, merged, nil
+}
+
+// markCompactionAppliedTx closes the plan as applied with its result.
+func markCompactionAppliedTx(ctx context.Context, tx pgx.Tx, apply MemoryCompactionApply, result CompactionApplyResult) (*domain.MemoryCompactionPlan, error) {
+	resultJSON, err := json.Marshal(result)
+	if err != nil {
+		return nil, err
+	}
+	return scanCompactionPlan(tx.QueryRow(ctx, `
+		UPDATE memory_compaction_plans
+		SET status = 'applied', result = $2, applied_at = $3, updated_at = now()
+		WHERE id = $1
+		RETURNING `+compactionPlanColumns, apply.PlanID, resultJSON, apply.Now))
 }
