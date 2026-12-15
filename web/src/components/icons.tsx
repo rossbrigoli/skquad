@@ -216,6 +216,26 @@ export function IconCalendar({ size = 14 }: IconProps) {
   );
 }
 
+// S-442: routines (the repeat arrows) and "New routine".
+export function IconRepeat({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)} strokeWidth={1.75}>
+      <path d="m17 2 4 4-4 4" />
+      <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
+      <path d="m7 22-4-4 4-4" />
+      <path d="M21 13v1a4 4 0 0 1-4 4H3" />
+    </svg>
+  );
+}
+
+export function IconPlus({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+
 export function IconChevronDown({ size = 12 }: IconProps) {
   return (
     <svg {...base(size)}>

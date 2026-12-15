@@ -77,7 +77,19 @@ function fire(p: Promise<unknown>): void {
   p.catch(() => undefined);
 }
 
-export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string; readonly token: string }) {
+export function WorkspaceExplorer({
+  agentId,
+  token,
+  ownerOnly = false,
+}: {
+  readonly agentId: string;
+  readonly token: string;
+  // S-455: the workspace file API is squad-owner only. For a viewer who
+  // is not the owner (a platform admin on someone else's squad) the
+  // explorer lists nothing and shows a plain notice instead of a 403
+  // and write buttons that would fail.
+  readonly ownerOnly?: boolean;
+}) {
   const [cwd, setCwd] = useState("");
   const [entries, setEntries] = useState<readonly WorkspaceEntry[] | null>(null);
   const [clipboard, setClipboard] = useState<Clipboard | null>(null);
@@ -128,9 +140,10 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
   );
 
   useEffect(() => {
+    if (ownerOnly) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- async listing refresh on navigation (same pattern as AdminBudgetPanel)
     fire(load(cwd));
-  }, [cwd, load]);
+  }, [cwd, load, ownerOnly]);
 
   const refresh = async () => {
     setRefreshing(true);
@@ -253,6 +266,14 @@ export function WorkspaceExplorer({ agentId, token }: { readonly agentId: string
       setBusy(false);
     }
   };
+
+  if (ownerOnly) {
+    return (
+      <section className="ws-explorer">
+        <WsNotices note="" error="" clipboard={null} onClearClipboard={() => setClipboard(null)} ownerOnly />
+      </section>
+    );
+  }
 
   const crumbs = workspaceCrumbs(cwd);
   const parent = crumbs.slice(0, -1).join("/");
@@ -428,14 +449,19 @@ function WsNotices({
   error,
   clipboard,
   onClearClipboard,
+  ownerOnly = false,
 }: {
   readonly note: string;
   readonly error: string;
   readonly clipboard: Clipboard | null;
   readonly onClearClipboard: () => void;
+  readonly ownerOnly?: boolean;
 }) {
   return (
     <>
+      {ownerOnly ? (
+        <div className="notice workspace-owner-only">Only the squad owner can open this agent&apos;s workspace files.</div>
+      ) : null}
       {note ? <div className="notice success">{note}</div> : null}
       {error ? <div className="notice error">{error}</div> : null}
       {clipboard ? (

@@ -1009,6 +1009,10 @@ export default function AgentProfilePage() {
   );
   const squad = squads.data?.find((sq) => sq.id === squadId);
   const isOwner = !!user && squad?.owner_id === user.id;
+  // S-455: wait for ownership before showing workspace and memory controls.
+  // Keep the token-mode and missing-owner fallback limited to these two tabs.
+  const ownerKnown = !user || squads.data !== null || !!squads.error;
+  const canManageFilesAndMemory = !user || (ownerKnown && (!squad?.owner_id || isOwner));
 
   // S3776: resetChat/restartAgent/identityAction now live at module scope
   // (runResetChat/runRestartAgent/runIdentityAction above).
@@ -1044,9 +1048,12 @@ export default function AgentProfilePage() {
       <AgentSectionTabs tab={tab} onSelect={setTab} />
 
       {tab === "scheduled" ? <AgentScheduledJobsPanel agentId={agentId} /> : null}
-      {tab === "memory" ? <AgentMemoryPanel agentId={agentId} /> : null}
+      {tab === "memory" ? <AgentMemoryPanel agentId={agentId} canAdd={canManageFilesAndMemory} /> : null}
 
-      {tab === "workspace" ? <WorkspaceExplorer agentId={agentId} token={token} /> : null}
+      {tab === "workspace" && !ownerKnown && <Loading block>Loading workspace…</Loading>}
+      {tab === "workspace" && ownerKnown ? (
+        <WorkspaceExplorer agentId={agentId} token={token} ownerOnly={!canManageFilesAndMemory} />
+      ) : null}
 
       {!agent && (tab === "chat" || tab === "config") && <Loading block>Loading agent…</Loading>}
       {tab === "chat" && agent && loadingChat && <Loading block>Loading chat…</Loading>}

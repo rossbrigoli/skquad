@@ -61,7 +61,7 @@ const SOURCE_FILTERS: { id: MemorySourceFilter; label: string }[] = [
   { id: "all", label: "All" },
   { id: "task", label: "Tasks" },
   { id: "chat", label: "Chats" },
-  { id: "import", label: "Added by you" },
+  { id: "import", label: "Imported" },
 ];
 
 const STATUS_OPTIONS: { value: MemoryStatusFilter; label: string }[] = [
@@ -132,7 +132,7 @@ function MemorySummary({ entries, capped }: { readonly entries: readonly AgentMe
   const items: [string, number][] = [
     ["From tasks", counts.task],
     ["From chats", counts.chat],
-    ["Added by you", counts.import],
+    ["Imported", counts.import],
     ["Pending review", counts.pending],
   ];
   return (
@@ -385,7 +385,15 @@ function MemoryResults({
   );
 }
 
-export function AgentMemoryPanel({ agentId }: { readonly agentId: string }) {
+export function AgentMemoryPanel({
+  agentId,
+  canAdd = true,
+}: {
+  readonly agentId: string;
+  // S-455: importing is squad-owner only; an admin viewing someone
+  // else's agent reads the memories without the Add button.
+  readonly canAdd?: boolean;
+}) {
   const { token, mode } = useAuth();
   const [limit, setLimit] = useState(MEMORY_PAGE);
   const list = useApi<MemoryListResponse>(buildMemoryListPath(agentId, limit));
@@ -404,11 +412,11 @@ export function AgentMemoryPanel({ agentId }: { readonly agentId: string }) {
   const more = entries.length >= limit && limit < MEMORY_LIST_CAP;
   const filtered = query.trim() !== "" || source !== "all" || status !== "all";
 
-  const addButton = (
+  const addButton = canAdd ? (
     <button type="button" className="btn btn-primary" onClick={() => setAdding(true)}>
       Add memories
     </button>
-  );
+  ) : null;
 
   let body;
   if (list.error) {
@@ -420,7 +428,7 @@ export function AgentMemoryPanel({ agentId }: { readonly agentId: string }) {
       <div className="memory-empty">
         <EmptyState
           title="Nothing remembered yet"
-          hint="The agent saves what it learns when it finishes a task, and keeps a summary when a chat is reset. You can also give it facts to remember now."
+          hint={`The agent saves what it learns when it finishes a task, and keeps a summary when a chat is reset.${canAdd ? " You can also give it facts to remember now." : ""}`}
         />
         {addButton}
       </div>

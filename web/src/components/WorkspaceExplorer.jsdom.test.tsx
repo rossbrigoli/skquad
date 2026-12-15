@@ -65,6 +65,14 @@ describe("WorkspaceExplorer", () => {
     expect(names).toEqual(["notes", "alpha.txt", "beta.txt"]);
   });
 
+  it("S-455: for a viewer who is not the squad owner, lists nothing and shows a notice", () => {
+    render(<WorkspaceExplorer agentId="ag1" token="tok" ownerOnly />);
+    expect(screen.getByText("Only the squad owner can open this agent's workspace files.")).toBeTruthy();
+    expect(env.list).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /New folder|New file|Upload/ })).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
   it("has no folder tree pane", async () => {
     rendered();
     await screen.findByText("beta.txt");

@@ -721,6 +721,166 @@ button {
   color: var(--ink);
 }
 
+/* S-455: the Workspace tab for a viewer who does not own the squad. */
+.workspace-owner-only { margin-top: var(--space-4); }
+
+/* ---------------------------------------------------------------------
+   S-442 — agent page → Routines tab: routine cards and the routine
+   dialog (create and edit).
+   --------------------------------------------------------------------- */
+.routines-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+}
+.routines-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: 0;
+}
+.routines-head h3 { margin: 0; }
+.routines-head .field-hint { margin: var(--space-1) 0 0; }
+.routines-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.routine-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--space-3) var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--status-running);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+.routine-card.is-paused { border-left-color: var(--status-paused); }
+.routine-card.is-auto-disabled { border-left-color: var(--status-error); }
+.routine-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md);
+  background: var(--status-running-bg);
+  color: var(--status-running);
+}
+.routine-card.is-paused .routine-glyph { background: var(--status-paused-bg); color: var(--status-paused); }
+.routine-card.is-auto-disabled .routine-glyph { background: var(--status-error-bg); color: var(--status-error); }
+.routine-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.routine-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.routine-name {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.routine-when {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.routine-when-text { font-size: var(--text-md); font-weight: 500; color: var(--ink); }
+.routine-when-detail { font-size: var(--text-sm); color: var(--ink-muted); }
+.routine-message {
+  margin: 0;
+  font-size: var(--text-md);
+  line-height: 1.55;
+  color: var(--ink-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.routine-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-6);
+  margin: var(--space-1) 0 0;
+}
+.routine-meta div { display: flex; flex-direction: column; gap: 2px; min-width: 150px; }
+.routine-meta dt { font-size: var(--text-sm); color: var(--ink-muted); }
+.routine-meta dd { margin: 0; font-size: var(--text-md); color: var(--ink); font-variant-numeric: tabular-nums; }
+.routine-stopped { margin: var(--space-1) 0 0; }
+.routine-actions {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+.routines-empty {
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+.routines-empty p { max-width: 560px; margin: 0 0 var(--space-2); line-height: 1.55; }
+.routines-empty-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: var(--accent-soft, var(--surface-sunken));
+  color: var(--accent);
+}
+.routine-count { align-self: flex-end; font-variant-numeric: tabular-nums; }
+.routine-schedule-field { gap: var(--space-3); }
+.routine-schedule-field .segmented { align-self: flex-start; }
+.routine-every {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--ink);
+}
+.field .routine-every input { width: 96px; flex: none; }
+.field .routine-every .select { width: 140px; flex: none; }
+.routine-cron { display: flex; flex-direction: column; gap: var(--space-3); }
+.routine-presets { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+/* S-462: the preset buttons sit in a <fieldset>; drop its default frame. */
+fieldset.routine-presets { min-width: 0; margin: 0; padding: 0; border: 0; }
+.routine-preset.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft, var(--surface-sunken));
+}
+.routine-cron-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-3);
+}
+.routine-cron-row .field { margin: 0; }
+.routine-at { margin: 0; }
+.routine-at input { max-width: 260px; }
+.routine-preview {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+  font-size: var(--text-md);
+  color: var(--ink);
+}
+.routine-preview.is-error { color: var(--status-error); background: var(--status-error-bg); }
+@media (max-width: 720px) {
+  .routine-card { grid-template-columns: minmax(0, 1fr); }
+  .routine-glyph { display: none; }
+  .routine-cron-row { grid-template-columns: minmax(0, 1fr); }
+}
+
 .btn {
   display: inline-flex;
   align-items: center;

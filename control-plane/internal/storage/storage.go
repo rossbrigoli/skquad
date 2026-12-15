@@ -173,6 +173,29 @@ type ScheduledJobStore interface {
 	// A non-zero nextRunAt overwrites next_run_at (resume recomputes so
 	// missed intervals are not replayed); zero keeps the stored value.
 	SetScheduledJobEnabled(ctx context.Context, id string, enabled bool, nextRunAt time.Time) (*domain.ScheduledJob, error)
+	// UpdateScheduledJob edits a job in one statement and returns the
+	// row (S-442). Only the fields set in upd change; enabled,
+	// created_by_* and the run history are never touched. A new message
+	// or schedule resets fail_count and disabled_reason.
+	UpdateScheduledJob(ctx context.Context, id string, upd ScheduledJobUpdate) (*domain.ScheduledJob, error)
+}
+
+// ScheduledJobUpdate is the S-442 edit of a scheduled job. A nil field
+// keeps the stored value. ScheduleKind and ScheduleSpec change together.
+// A non-zero NextRunAt overwrites next_run_at; the caller sets it only
+// when the schedule changed and the job is enabled.
+type ScheduledJobUpdate struct {
+	Title        *string
+	Message      *string
+	ScheduleKind *domain.ScheduleKind
+	ScheduleSpec json.RawMessage
+	NextRunAt    time.Time
+}
+
+// resetsFailures reports whether the edit changes what the job does,
+// which gives an auto-disabled job a clean slate.
+func (u ScheduledJobUpdate) resetsFailures() bool {
+	return u.Message != nil || u.ScheduleKind != nil
 }
 
 // UploadStore persists image uploads (S-194). Uploads are squad-scoped:

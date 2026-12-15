@@ -3761,3 +3761,35 @@ D
 - Commands: runtime `unittest discover` (900 run; only the two `fastapi`-import tests error locally, fastapi is not installed here); control-plane `go test ./internal/httpapi/`.
 - Result: PR open. Without `mcp_tools` (older CP) the runtime renders as before. Works in either order with PR 2.
 - Next: PR 4 removes the "Known limitation" note (CP tools view and web) once the runtime is rolled out.
+
+## 2026-12-15 04:25 ACDT — S-455 Agent page: Workspace and Memory for an admin who is not the squad owner
+
+- **Objective:** found in the live check of S-443/S-444 on 0.2.596 as the e2e platform admin. The workspace file API and memory import are squad-owner only (admins get 403). The Workspace tab then showed "you do not own this squad" above an "Empty folder" state with New folder, New file and Upload enabled; the Memory tab offered Add memories and labelled imported entries "Added by you".
+- **Files changed:** `web/src/app/squads/[id]/agents/[agentId]/page.tsx` (`ownsSquad` from the squad's `owner_id` and the signed-in user; unknown counts as owning; a non-owner gets a notice instead of the explorer, and the Memory panel without Add), `web/src/components/AgentMemoryPanel.tsx` (`canAdd` prop; source label "Imported"), `web/src/lib/agentMemory.ts` (label), `web/src/app/globals.css` (notice spacing). Tests: two page tests (owner vs non-owner admin), one panel test (`canAdd={false}`), label updates.
+- **Commands:** `npx tsc --noEmit`; `npx vitest run --coverage` (155 files, 2198 tests, branches 90.39%); names gate. Local screenshots were not possible: since S-405 the session cookie is encrypted with cluster-only keys, so a copied cookie no longer logs in to a local dev server.
+- **Result:** a platform admin viewing someone else's agent sees what they can use. No API change.
+- **Review follow-up (rebased on 72181abf, after S-453 split the Memory panel and Workspace explorer):** the Add button reaches the new `MemoryToolbar` through its `addButton` prop; the owner-only notice moved into `WsNotices`, and `WorkspaceExplorer` takes `ownerOnly` (no listing call, no toolbar or table); the page decides ownership only once the squad list is in, so a non-owner never sees write buttons while it loads. Tests: an explorer `ownerOnly` test and a page test for the loading state. `npx vitest run --coverage` (156 files, 2218 tests, branches 90.5%); names gate.
+- **Next:** PR, CI, Sherlock review/merge/deploy (web only), live check as the e2e admin on a squad it does not own.
+
+## 2026-12-15 03:05 ACDT — S-442 Routines: create and edit from the agent page
+
+- **Objective:** Ross: the agent page's Routines tab has no way to add, edit or delete a routine. Delete existed but only on rows, and create and edit had no API for users. Design agreed with Sherlock on the card.
+- **Files changed:**
+  - Control plane: `storage/storage.go` (`UpdateScheduledJob` + `ScheduledJobUpdate`), `storage/postgres_scheduled_jobs_update.go` (new; one COALESCE UPDATE returning the row; a new message or schedule clears `fail_count`/`disabled_reason`; `enabled` and `created_by_*` never change), `storage/memory_scheduled_jobs_update.go` (new; same; both write pending audits with the edit), in their own files so they do not collide with S-445/S-446 in the existing store files, `httpapi/scheduled_jobs_user.go` (`POST /agents/{id}/scheduled-jobs` and `PATCH /agents/{id}/scheduled-jobs/{jobID}`, owner or platform admin; create runs the agent-facing checks: cron kill switch, maxActiveJobs, schedule validation; the creator is the user; PATCH writes only real changes, has no `enabled` field (unknown fields are refused), moves `next_run_at` only when the schedule changed and the job is enabled; audits `scheduled_job.create` / `scheduled_job.update` committed in the same transaction as the write (after Sherlock's review; the S-446 store drain), and the S-348 pause/resume/delete routes moved to the same pattern, so a failed write leaves no audit; cross-agent job ids stay 404), `httpapi/scheduled_jobs.go` (both resume routes now check the cron kill switch), `httpapi/server.go` (routes).
+  - Web: `components/AgentScheduledJobsPanel.tsx` (routine cards, empty state, New routine, the create/edit dialog with Repeat / On a schedule / Once, cron presets, time zone, "Runs:" preview, error wording per code), `lib/scheduledJobs.ts` (create/update wrappers, form model, validation, schedules in words, edit bodies with only changed fields; the S-348 label helpers the old rows used are gone), `components/icons.tsx` (IconRepeat, IconPlus), `app/globals.css` (S-442 block).
+  - Docs: `docs/web-app-ux.md` (Routines), `docs/implementation-status.md`.
+- **Commands:** control plane `go vet ./...`, `go test ./... -count=1` with a local pgvector container (`SKQUAD_TEST_DATABASE_URL`): pass (13 new API tests; `storage/postgres_scheduled_jobs_s442_test.go`, 2 new Postgres store tests). Web: `npx tsc --noEmit`; `npx vitest run --coverage` (152 files, 2159 tests; global branch coverage 90.3%, the CI gate is 90%); names gate. Local UI against the k3s API with the routine calls stubbed, light and dark: list, empty state, new (every, cron, once) and edit dialogs, 0 page errors.
+- **Result:** the owner can create, edit, pause, resume and delete routines in the UI. Found on the way: S-445 (failed fires never recorded on Postgres, PR #535) and agent-side scheduled-job audits that are never written (the store ignores pending audits; reported to Sherlock).
+- **Next:** PR, CI, Sherlock review/merge/deploy (control plane and web), live check: create, edit, pause, resume and delete a routine on the k3s test cluster.
+
+## 2026-12-15 11:38 ACDT — S-462 Sonar: routines round (S-442)
+- Objective: clear 7 new-code Sonar issues that #537 (S-442, routines create/edit) added to main d7caf962. Found by the hourly Sonar check.
+- Files changed:
+  - control-plane/internal/httpapi/scheduled_jobs_user.go: applyScheduleEdit split out of buildScheduledJobUpdate (S3776 17), with scheduled_jobs_user_s462_test.go.
+  - web/src/lib/scheduledJobs.ts: describeCron split into describeWeekly and describeMonthly (S3776 16). Both timezone fallbacks use orText (S6606); not `??`, which would keep an empty-string timezone.
+  - AgentScheduledJobsPanel.tsx: role="group" becomes <fieldset> (x2), and role="status" becomes <output aria-live="polite"> (S6819).
+  - globals.css: fieldset.routine-presets drops the default fieldset frame.
+  - scheduledJobs.test.ts: new cases, which main's scheduledJobs.ts also passes.
+- Commands: go vet, go test ./... in control-plane, gosec high, gocognit -over 13 (none); tsc; vitest 2233 pass; type-aware sonarjs (main reproduces describeCron; the fix is clean).
+- Result: no behaviour change.
+- Next: Sherlock review.
