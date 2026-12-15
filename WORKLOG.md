@@ -3905,6 +3905,25 @@ D
 - **Result:** the control plane can run a tidy-up end to end. Nothing calls it until PR 2 (runtime) and PR 3 (web).
 - **Next:** stacked on #572 (S-447): rebase when it merges, then PR, CI, Sherlock review. Then PR 2 (runtime `memory_plan`) and PR 3 (Memory tab).
 
+## 2026-12-15 20:10 ACDT — S-468 Agent page polish: tab scrollbar, chat colours, duplicate task row
+
+- **Ask (Ross, after the first live tidy-up, T-59):**
+  - remove the scrollbar at the right end of the agent tab bar;
+  - make chat links obvious;
+  - make code blocks visible in dark mode;
+  - give your own messages a slightly different background;
+  - explain why the tidy-up showed three boxes.
+- **Tab bar:** `.squad-tabs` has `overflow-x: auto`, and each tab's `-1px` bottom margin (the active underline over the border) overflows by 1px. That turns into a vertical scrollbar. Clipping it would cut the underline, so the scrollbar is hidden instead (`scrollbar-width: none` plus the WebKit rule). Narrow screens still scroll sideways.
+- **Chat colours:** new tokens in the light, dark and system-dark blocks:
+  - `--link` / `--link-hover`: blue and underlined, because orange stays chrome.
+  - `--code-bg` / `--code-line`: dark code is `#19212c` on a `#070b11` page, where it was `#0a0f15`.
+  - `--chat-mine-bg` / `--chat-mine-line`: a soft blue tint for your own bubble.
+  - Text contrast is 5.2:1 or more everywhere.
+- **Duplicate row:** T-59's chat had one `started` and two `delegated` markers, because the task sub-agent was re-spawned for a rework round 4 minutes in. `taskMarkerViews` drew a row at every `delegated` marker. Now there is one row per run, and the next run draws its own. The third box, "Working on", is the agent's live-status panel above the composer, by design.
+- **Checks:** a new `chat.test.ts` case; vitest 159 files and 2273 tests, 90.73% branches; tsc; the names gate. I rendered `globals.css` with sample chat markup in light and dark and looked at both.
+- **Board:** the Kanbunny card create returns 500 (reads work). I'll create the card when it recovers.
+- **Next:** PR, CI, Sherlock review, web deploy, live check.
+
 ## 2026-12-15 11:19 ACDT — S-457: ADR-0028 draft, risk tiers for exec (Claude Code)
 - Objective: remediation plan item 2.4. Design before code: `exec` gets low/medium/high tiers and an optional command allowlist, matched on parsed argv and run without a shell.
 - Files changed: `docs/adr/0028-exec-risk-tiers.md` (new, Proposed), `docs/adr/README.md`.
