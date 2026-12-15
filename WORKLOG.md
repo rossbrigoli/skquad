@@ -3845,3 +3845,10 @@ D
 - **Commands:** `go vet ./...`; `go test ./... -count=1` with a local pgvector container; `npx tsc --noEmit`; `npx vitest run --coverage` (156 files, 2242 tests, branches 90.68%); names gate.
 - **Result:** switching scheduling off pauses every routine without touching any routine's own state, and switching it back on resumes exactly the ones that were enabled.
 - **Next:** PR, CI, Sherlock review/merge/deploy (control plane and web, no migration), live check.
+
+## 2026-12-15 13:36 ACDT — S-465 Sonar: AgentMemoryPanel complexity after S-447
+- Objective: clear the one issue in main b28bda23's own scan (gate ERROR): typescript:S3776 (16) on AgentMemoryPanel. #572 (S-447) added the delete dialog's conditional on top of S-464's fix. Found by the hourly Sonar check.
+- Files changed: web/src/components/AgentMemoryPanel.tsx: DeleteMemoryDialog takes the entry (or null, rendering nothing), so the panel loses its `deleting ?` branch; the dialog's error wording moves with it unchanged. It sits next to the other dialogs, which open #577 (S-461) doesn't edit.
+- Commands: tsc; vitest 2245 pass (the existing S-447 jsdom tests cover confirm, cancel and failed delete); type-aware sonarjs clean; git merge-tree: this file merges cleanly with #577; #566 already conflicts with main in this file.
+- Result: no behaviour change.
+- Next: Sherlock review.

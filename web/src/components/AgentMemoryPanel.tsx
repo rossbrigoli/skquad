@@ -169,6 +169,42 @@ export function emptyMemoryHint(canAdd: boolean): string {
   return canAdd ? `${base} You can also give it facts to remember now.` : base;
 }
 
+// DeleteMemoryDialog confirms and deletes one memory (S-447); it renders
+// nothing while no entry is picked. A failed delete keeps the dialog open
+// with the error.
+function DeleteMemoryDialog({
+  agentId,
+  token,
+  entry,
+  onClose,
+  onDeleted,
+}: {
+  readonly agentId: string;
+  readonly token: string;
+  readonly entry: AgentMemoryEntry | null;
+  readonly onClose: () => void;
+  readonly onDeleted: () => void;
+}) {
+  if (!entry) return null;
+  return (
+    <ConfirmDialog
+      title="Delete this memory?"
+      body="The agent forgets it straight away. This cannot be undone. The audit log keeps the text, who deleted it and when."
+      onClose={onClose}
+      onConfirm={async () => {
+        try {
+          await deleteAgentMemory(agentId, entry.id, token);
+        } catch (err) {
+          throw new Error(err instanceof ApiError ? `Delete failed: ${err.message}` : "Delete failed.");
+        }
+        onDeleted();
+      }}
+    >
+      <blockquote className="memory-delete-quote">{memoryExcerpt(entry.content, 600)}</blockquote>
+    </ConfirmDialog>
+  );
+}
+
 function ImportDialog({
   agentId,
   token,
@@ -476,25 +512,17 @@ export function AgentMemoryPanel({
         </output>
       ) : null}
       {body}
-      {deleting ? (
-        <ConfirmDialog
-          title="Delete this memory?"
-          body="The agent forgets it straight away. This cannot be undone. The audit log keeps the text, who deleted it and when."
-          onClose={() => setDeleting(null)}
-          onConfirm={async () => {
-            try {
-              await deleteAgentMemory(agentId, deleting.id, authedToken);
-            } catch (err) {
-              throw new Error(err instanceof ApiError ? `Delete failed: ${err.message}` : "Delete failed.");
-            }
-            setDeleting(null);
-            setNote("Memory deleted. The agent no longer remembers it.");
-            list.refresh();
-          }}
-        >
-          <blockquote className="memory-delete-quote">{memoryExcerpt(deleting.content, 600)}</blockquote>
-        </ConfirmDialog>
-      ) : null}
+      <DeleteMemoryDialog
+        agentId={agentId}
+        token={authedToken}
+        entry={deleting}
+        onClose={() => setDeleting(null)}
+        onDeleted={() => {
+          setDeleting(null);
+          setNote("Memory deleted. The agent no longer remembers it.");
+          list.refresh();
+        }}
+      />
       {adding ? (
         <ImportDialog
           agentId={agentId}
