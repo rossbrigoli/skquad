@@ -42,5 +42,7 @@ func (s *Server) listAgentMemory(w http.ResponseWriter, r *http.Request) {
 		memory.Embedding = nil
 		memory.EmbeddingModel = ""
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"memories": memories})
+	// S-461: compaction_supported tells the web this server has the
+	// tidy-up routes (chart/image skew: the UI hides "Tidy up" until then).
+	writeJSON(w, http.StatusOK, map[string]any{"memories": memories, "compaction_supported": true})
 }

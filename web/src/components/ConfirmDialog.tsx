@@ -1,10 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Modal } from "./Modal";
 
 // Destructive-action confirm. Requires the resource name typed in when
-// `confirmText` is provided (squads/agents are hard deletes).
+// `confirmText` is provided (squads/agents are hard deletes). `children`
+// shows what is being deleted under the body (S-447: the memory text).
 export function ConfirmDialog({
   title,
   body,
@@ -12,6 +13,7 @@ export function ConfirmDialog({
   confirmLabel = "Delete",
   onConfirm,
   onClose,
+  children,
 }: {
   readonly title: string;
   readonly body: string;
@@ -19,6 +21,7 @@ export function ConfirmDialog({
   readonly confirmLabel?: string;
   readonly onConfirm: () => Promise<void> | void;
   readonly onClose: () => void;
+  readonly children?: ReactNode;
 }) {
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
@@ -28,6 +31,7 @@ export function ConfirmDialog({
   return (
     <Modal title={title} onClose={onClose} danger>
       <p style={{ marginTop: 0, color: "var(--ink-muted)" }}>{body}</p>
+      {children}
       {confirmText !== "" ? (
         <label className="field">
           <span>Type “{confirmText}” to confirm</span>

@@ -73,23 +73,25 @@ func (s *Server) createStandingGrant(ctx context.Context, caller *domain.User, r
 		}
 		expiresAt = req.ExpiresAt.UTC()
 	}
-	grant, err := s.store.UpsertStandingGrant(ctx, &domain.StandingGrant{
+	tool := strings.TrimSpace(req.Tool)
+	// S-456: the audit entry commits with the grant; the store adds
+	// standing_grant_id, which is only known once the row is upserted.
+	auditCtx := withConfirmationAudit(ctx, "user", caller.ID, "standing_grant.create", resource.ID, map[string]any{
+		"agent_id":   req.AgentID,
+		"tool":       tool,
+		"expires_at": expiresAt.Format(time.RFC3339),
+		"source":     "api",
+	})
+	grant, err := s.store.UpsertStandingGrant(auditCtx, &domain.StandingGrant{
 		ResourceID: resource.ID,
 		AgentID:    req.AgentID,
-		Tool:       strings.TrimSpace(req.Tool),
+		Tool:       tool,
 		ExpiresAt:  expiresAt,
 		CreatedBy:  caller.ID,
 	})
 	if err != nil {
 		return nil, err
 	}
-	s.auditConfirmation(ctx, "user", caller.ID, "standing_grant.create", resource.ID, map[string]any{
-		"standing_grant_id": grant.ID,
-		"agent_id":          req.AgentID,
-		"tool":              grant.Tool,
-		"expires_at":        expiresAt.Format(time.RFC3339),
-		"source":            "api",
-	})
 	return grant, nil
 }
 

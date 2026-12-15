@@ -12,6 +12,10 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const env = vi.hoisted(() => ({
+  // S-455: owner_id of squad sq1 in the admin squads list (undefined = not sent).
+  squadOwner: undefined as string | undefined,
+  // S-455: the admin squads list has not loaded yet.
+  squadsLoading: false,
   agents: [] as unknown[],
   agentsLoading: false,
   tasks: [] as unknown[],
@@ -157,6 +161,17 @@ vi.mock("../../../../../components/SubagentThreadPanel", () => ({
     </div>
   ),
 }));
+// S-455: stand-ins that expose what the page passes down.
+vi.mock("../../../../../components/WorkspaceExplorer", () => ({
+  WorkspaceExplorer: ({ ownerOnly }: { ownerOnly?: boolean }) => (
+    <div data-testid="workspace-explorer" data-owner-only={String(ownerOnly)} />
+  ),
+}));
+vi.mock("../../../../../components/AgentMemoryPanel", () => ({
+  AgentMemoryPanel: ({ canAdd }: { canAdd?: boolean }) => (
+    <div data-testid="memory-panel" data-can-add={String(canAdd)} />
+  ),
+}));
 vi.mock("../../../../../components/AgentInboxPanel", () => ({
   AgentInboxPanel: ({ agentId }: { agentId: string }) => (
     <div data-testid="agent-inbox">{`agent-inbox:${agentId}`}</div>
@@ -190,7 +205,10 @@ vi.mock("../../../../../lib/useApi", () => ({
       data = env.agents;
       loading = env.agentsLoading;
     }
-    if (path === "/squads?all=true") data = [{ id: "sq1", name: "Platform team" }];
+    if (path === "/squads?all=true") {
+      data = env.squadsLoading ? null : [{ id: "sq1", name: "Platform team", owner_id: env.squadOwner }];
+      loading = env.squadsLoading;
+    }
     if (path === "/ai-models/admin-only") data = model("admin-only", "Hidden Model");
     if (path === "/squads/sq1/board") data = env.boardNull ? null : { tasks: env.tasks };
     if (path.startsWith("/tasks/") && path.endsWith("/messages")) {
@@ -422,6 +440,8 @@ function chatMsg(id: string, from: "user" | "agent", text: string, extra: Record
 }
 
 beforeEach(() => {
+  env.squadOwner = undefined;
+  env.squadsLoading = false;
   env.agents = [agent()];
   env.agentsLoading = false;
   env.tasks = [];
@@ -562,6 +582,37 @@ describe("title + tabs", () => {
     expectBrowserPill(browser, "Browser error");
     expect(browser).toHaveAttribute("title", "Browser error: browser pod limit reached");
     expect(browser).not.toHaveClass("is-online");
+  });
+
+  it("S-455: the squad owner gets the workspace explorer and can add memories", async () => {
+    env.squadOwner = "me";
+    render(<AgentProfilePage />);
+    const tabs = screen.getByRole("navigation", { name: "Agent sections" });
+    await userEvent.click(within(tabs).getByRole("button", { name: "Workspace" }));
+    expect(screen.getByTestId("workspace-explorer")).toHaveAttribute("data-owner-only", "false");
+    await userEvent.click(within(tabs).getByRole("button", { name: "Memory" }));
+    expect(screen.getByTestId("memory-panel")).toHaveAttribute("data-can-add", "true");
+  });
+
+  it("S-455: an admin who does not own the squad gets a notice, not file controls", async () => {
+    env.squadOwner = "someone-else";
+    render(<AgentProfilePage />);
+    const tabs = screen.getByRole("navigation", { name: "Agent sections" });
+    await userEvent.click(within(tabs).getByRole("button", { name: "Workspace" }));
+    expect(screen.getByTestId("workspace-explorer")).toHaveAttribute("data-owner-only", "true");
+    await userEvent.click(within(tabs).getByRole("button", { name: "Memory" }));
+    expect(screen.getByTestId("memory-panel")).toHaveAttribute("data-can-add", "false");
+  });
+
+  it("S-455: until the squad list is in, no workspace controls and no Add memories", async () => {
+    env.squadOwner = "someone-else";
+    env.squadsLoading = true;
+    render(<AgentProfilePage />);
+    const tabs = screen.getByRole("navigation", { name: "Agent sections" });
+    await userEvent.click(within(tabs).getByRole("button", { name: "Workspace" }));
+    expect(screen.queryByTestId("workspace-explorer")).not.toBeInTheDocument();
+    await userEvent.click(within(tabs).getByRole("button", { name: "Memory" }));
+    expect(screen.getByTestId("memory-panel")).toHaveAttribute("data-can-add", "false");
   });
 
   it("S-398: tabs read Chat, Routines, Workspace, Memory, Settings", () => {
@@ -2387,7 +2438,7 @@ describe("grant modal: Tools category", () => {
     expect(within(dialog).queryByText(/No active tools registered/)).not.toBeInTheDocument();
   });
 
-  it("flags that a plain MCP grant gives mcp_list no tools, counting approved tools over the snapshot", async () => {
+  it("tells the owner the agent lists the approved MCP tools, counting them over the snapshot", async () => {
     env.registryByPath = {
       "/registry/mcp": [
         {
@@ -2409,7 +2460,9 @@ describe("grant modal: Tools category", () => {
     await chooseOption(resSel, "skquad-k8s-mcp — MCP server (mcp)");
     const notice = within(dialog).getByText(/2 tools approved on this MCP server/);
     expect(notice).toHaveTextContent("1 pending review.");
-    expect(notice).toHaveTextContent("mcp_list shows no tools for this server");
+    // S-387: the runtime lists the published tools, so no limitation note.
+    expect(notice).toHaveTextContent("The agent sees the tools it can call in mcp_list.");
+    expect(notice).not.toHaveTextContent("Known limitation");
   });
 });
 

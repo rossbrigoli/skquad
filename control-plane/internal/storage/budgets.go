@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
 )
 
@@ -47,6 +49,19 @@ type BudgetStore interface {
 	// ClampUserBudgetsToMax lowers every user budget strictly above max
 	// down to max and returns how many rows were clamped (epic req 7).
 	ClampUserBudgetsToMax(ctx context.Context, max float64, updatedBy string) (int, error)
+	// UpdatePlatformBudgets (S-456) writes the given settings and, when
+	// clampTo is set, clamps user budgets above it, all in one
+	// transaction together with the context's pending audit entries. It
+	// returns how many user budgets were clamped; the count is also added
+	// to the pending entries' metadata as clamped_user_budgets.
+	UpdatePlatformBudgets(ctx context.Context, writes []PlatformBudgetWrite, clampTo *float64, updatedBy string) (int, error)
+}
+
+// PlatformBudgetWrite is one platform budget setting to write; a nil Value
+// clears it.
+type PlatformBudgetWrite struct {
+	Key   string
+	Value *float64
 }
 
 // parseBudgetUSD parses a platform_settings budget value. ok=false when
@@ -116,15 +131,17 @@ func (p *PostgresStore) GetUserBudget(ctx context.Context, userID string) (*doma
 }
 
 func (p *PostgresStore) SetUserBudget(ctx context.Context, userID string, amount float64, updatedBy string) error {
-	_, err := p.pool.Exec(ctx, `
-		INSERT INTO user_budgets (user_id, monthly_budget_usd, updated_at, updated_by)
-		VALUES ($1::uuid, $2, now(), $3)
-		ON CONFLICT (user_id)
-		DO UPDATE SET monthly_budget_usd = EXCLUDED.monthly_budget_usd,
-		            updated_at = now(),
-		            updated_by = EXCLUDED.updated_by
-	`, userID, amount, updatedBy)
-	return mapPgErr(err)
+	return p.auditedTx(ctx, func(tx pgx.Tx) (string, error) {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO user_budgets (user_id, monthly_budget_usd, updated_at, updated_by)
+			VALUES ($1::uuid, $2, now(), $3)
+			ON CONFLICT (user_id)
+			DO UPDATE SET monthly_budget_usd = EXCLUDED.monthly_budget_usd,
+			            updated_at = now(),
+			            updated_by = EXCLUDED.updated_by
+		`, userID, amount, updatedBy)
+		return userID, mapPgErr(err)
+	})
 }
 
 func (p *PostgresStore) ClearUserBudget(ctx context.Context, userID string) (bool, error) {
@@ -188,6 +205,45 @@ func (p *PostgresStore) ClampUserBudgetsToMax(ctx context.Context, max float64, 
 	return int(tag.RowsAffected()), nil
 }
 
+func (p *PostgresStore) UpdatePlatformBudgets(ctx context.Context, writes []PlatformBudgetWrite, clampTo *float64, updatedBy string) (int, error) {
+	clamped := 0
+	err := p.auditedTx(ctx, func(tx pgx.Tx) (string, error) {
+		for _, wr := range writes {
+			var err error
+			if wr.Value == nil {
+				_, err = tx.Exec(ctx, `DELETE FROM platform_settings WHERE key = $1`, wr.Key)
+			} else {
+				_, err = tx.Exec(ctx, `
+					INSERT INTO platform_settings (key, value, updated_at, updated_by)
+					VALUES ($1, $2, now(), $3)
+					ON CONFLICT (key) DO UPDATE
+					SET value = EXCLUDED.value, updated_at = now(), updated_by = EXCLUDED.updated_by`,
+					wr.Key, formatBudgetUSD(*wr.Value), updatedBy)
+			}
+			if err != nil {
+				return "", mapPgErr(err)
+			}
+		}
+		if clampTo != nil {
+			tag, err := tx.Exec(ctx, `
+				UPDATE user_budgets
+				SET monthly_budget_usd = $1, updated_at = now(), updated_by = $2
+				WHERE monthly_budget_usd > $1
+			`, *clampTo, updatedBy)
+			if err != nil {
+				return "", mapPgErr(err)
+			}
+			clamped = int(tag.RowsAffected())
+			annotatePendingAudits(ctx, "clamped_user_budgets", clamped)
+		}
+		return "", nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return clamped, nil
+}
+
 // ---------------------------------------------------------------------------
 // MemoryStore
 // ---------------------------------------------------------------------------
@@ -235,7 +291,7 @@ func (m *MemoryStore) GetUserBudget(_ context.Context, userID string) (*domain.U
 	return &cp, nil
 }
 
-func (m *MemoryStore) SetUserBudget(_ context.Context, userID string, amount float64, updatedBy string) error {
+func (m *MemoryStore) SetUserBudget(ctx context.Context, userID string, amount float64, updatedBy string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	b, ok := m.userBudgets[userID]
@@ -246,6 +302,7 @@ func (m *MemoryStore) SetUserBudget(_ context.Context, userID string, amount flo
 	b.MonthlyBudgetUSD = amount
 	b.UpdatedAt = time.Now().UTC()
 	b.UpdatedBy = updatedBy
+	m.drainPendingAuditsLocked(ctx, userID)
 	return nil
 }
 
@@ -299,5 +356,35 @@ func (m *MemoryStore) ClampUserBudgetsToMax(_ context.Context, max float64, upda
 			clamped++
 		}
 	}
+	return clamped, nil
+}
+
+func (m *MemoryStore) UpdatePlatformBudgets(ctx context.Context, writes []PlatformBudgetWrite, clampTo *float64, updatedBy string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	if m.platformSettings == nil {
+		m.platformSettings = map[string]string{}
+	}
+	for _, wr := range writes {
+		if wr.Value == nil {
+			delete(m.platformSettings, wr.Key)
+			continue
+		}
+		m.platformSettings[wr.Key] = formatBudgetUSD(*wr.Value)
+	}
+	clamped := 0
+	if clampTo != nil {
+		for _, b := range m.userBudgets {
+			if b.MonthlyBudgetUSD > *clampTo {
+				b.MonthlyBudgetUSD = *clampTo
+				b.UpdatedAt = now
+				b.UpdatedBy = updatedBy
+				clamped++
+			}
+		}
+		annotatePendingAudits(ctx, "clamped_user_budgets", clamped)
+	}
+	m.drainPendingAuditsLocked(ctx, "")
 	return clamped, nil
 }

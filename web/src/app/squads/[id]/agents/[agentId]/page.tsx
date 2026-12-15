@@ -987,7 +987,17 @@ export default function AgentProfilePage() {
     () => agentModelInfo([...(myModels.data ?? []), ...(boundModel.data ? [boundModel.data] : [])], agent),
     [agent, myModels.data, boundModel.data],
   );
-  const squadName = (squads.data ?? []).find((sq) => sq.id === squadId)?.name;
+  const squad = (squads.data ?? []).find((sq) => sq.id === squadId);
+  const squadName = squad?.name;
+  // S-455: workspace files and memory import are squad-owner only (a
+  // platform admin who does not own the squad gets 403). Such a viewer
+  // sees a plain notice instead of buttons that would fail. Unknown
+  // owner (no signed-in user in token mode, or a squad without an
+  // owner_id) counts as owning, so the owner never loses the controls.
+  // Until the squad list is in, neither the controls nor the notice
+  // show, so a non-owner never sees write buttons even for a moment.
+  const ownerKnown = !user || squads.data !== null || !!squads.error;
+  const ownsSquad = !user || (ownerKnown && (!squad?.owner_id || squad.owner_id === user.id));
 
   // S3776: resetChat/restartAgent/identityAction now live at module scope
   // (runResetChat/runRestartAgent/runIdentityAction above).
@@ -1017,9 +1027,11 @@ export default function AgentProfilePage() {
         <AgentSectionTabs tab={tab} onSelect={setTab} />
 
         {tab === "scheduled" ? <AgentScheduledJobsPanel agentId={agentId} /> : null}
-        {tab === "memory" ? <AgentMemoryPanel agentId={agentId} /> : null}
+        {tab === "memory" ? <AgentMemoryPanel agentId={agentId} canAdd={ownsSquad} /> : null}
 
-        {tab === "workspace" ? <WorkspaceExplorer agentId={agentId} token={token} /> : null}
+        {tab === "workspace" && ownerKnown ? (
+          <WorkspaceExplorer agentId={agentId} token={token} ownerOnly={!ownsSquad} />
+        ) : null}
 
         {tab === "chat" ? (
           <AgentChatSection
@@ -2740,15 +2752,12 @@ function McpGrantNotice({ resource }: { readonly resource: RegistryResource }) {
   }
   let approvedText = "An allowlist is set on this MCP server, but its tools have not been enumerated.";
   if (approved !== null) approvedText = `${approved} tool${approved === 1 ? "" : "s"} approved on this MCP server.`;
-  // Known gap: the runtime's mcp_list shows only the grant's own
-  // constraints.tools_allow (synthetic_tools.py), while the gateway
-  // falls back to the ceiling's. This dialog sends no constraints.
+  // S-387: the runtime lists the tools the control plane publishes for the
+  // grant (mcp_tools), so the agent sees the approved tools in mcp_list.
   return (
-    <div className="notice warn">
+    <div className="notice">
       {approvedText}
-      {pendingText} Known limitation: this grant carries no tool list of its own, so the agent&apos;s mcp_list
-      shows no tools for this server. The gateway still allows the approved tools, but the agent can only call
-      one it is told the name of.
+      {pendingText} The agent sees the tools it can call in mcp_list.
     </div>
   );
 }

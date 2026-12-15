@@ -1,8 +1,9 @@
 // S-355: jsdom behaviour tests for AgentMemoryPanel. S-444 reworked the
-// tab: summary counts, search and filters, memory cards (source, review
-// state, folding, task link), "Show older memories", and the import in
-// an "Add memories" dialog (payload, result note, refresh, errors,
-// validation-gated button, file parsing).
+// tab: summary counts, search and filters, memory cards (source,
+// folding, task link), "Show older memories", and the import in an "Add
+// memories" dialog (payload, result note, refresh, errors,
+// validation-gated button, file parsing). S-447: no review states;
+// Delete with a confirm that quotes the memory.
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,7 +22,8 @@ vi.mock("../lib/auth", () => ({
 
 vi.mock("../lib/useApi", () => ({
   useApi: (path: string) => {
-    state.paths.push(path);
+    // Only the memory list: the tidy-up card's own calls are not counted.
+    if (path.includes("/memory?")) state.paths.push(path);
     return {
     data: state.list,
     loading: state.loading,
@@ -42,15 +44,15 @@ vi.mock("../lib/api", () => {
       this.body = body;
     }
   }
-  return { apiPost: vi.fn(), ApiError };
+  return { apiPost: vi.fn(), apiDelete: vi.fn(), ApiError };
 });
 
-import { apiPost, ApiError } from "../lib/api";
-import { chooseOption } from "../test/select";
+import { apiDelete, apiPost, ApiError } from "../lib/api";
 import { AgentMemoryPanel } from "./AgentMemoryPanel";
 import type { AgentMemoryEntry, MemoryListResponse } from "../lib/agentMemory";
 
 const mockedPost = vi.mocked(apiPost);
+const mockedDelete = vi.mocked(apiDelete);
 
 function entry(overrides: Partial<AgentMemoryEntry> = {}): AgentMemoryEntry {
   return {
@@ -76,6 +78,7 @@ beforeEach(() => {
   state.refresh.mockReset();
   state.paths = [];
   mockedPost.mockReset();
+  mockedDelete.mockReset();
 });
 
 describe("stored memory list", () => {
@@ -87,13 +90,42 @@ describe("stored memory list", () => {
     expect(screen.getByRole("dialog", { name: "Add memories" })).toBeInTheDocument();
   });
 
+  it("S-455: offers no Add button to a viewer who cannot import", () => {
+    state.list = listResponse([]);
+    const { unmount } = render(<AgentMemoryPanel agentId="ag-1" canAdd={false} />);
+    expect(screen.getByText("Nothing remembered yet")).toBeInTheDocument();
+    expect(screen.queryByText(/You can also give it facts/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add memories" })).not.toBeInTheDocument();
+    unmount();
+    state.list = listResponse([entry()]);
+    render(<AgentMemoryPanel agentId="ag-1" canAdd={false} />);
+    expect(screen.getAllByTestId("memory-entry")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Add memories" })).not.toBeInTheDocument();
+  });
+
+  it("S-461: offers a tidy-up when the server supports it, and a Tidied filter for merged memories", async () => {
+    state.list = { memories: [entry(), entry({ id: "mem-2", provenance: "compact", content: "Merged" })], compaction_supported: true };
+    render(<AgentMemoryPanel agentId="ag-1" />);
+    expect(screen.getByRole("region", { name: "Tidy up memory" })).toBeInTheDocument();
+    expect(screen.getByText("From a tidy-up")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Tidied 1" }));
+    expect(screen.getAllByTestId("memory-entry")).toHaveLength(1);
+  });
+
+  it("S-461: no tidy-up without server support, and no Tidied filter without merged memories", () => {
+    state.list = listResponse([entry(), entry({ id: "mem-2" })]);
+    render(<AgentMemoryPanel agentId="ag-1" />);
+    expect(screen.queryByRole("region", { name: "Tidy up memory" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Tidied/ })).not.toBeInTheDocument();
+  });
+
   it("shows the error state when the list call failed", () => {
     state.error = "403 forbidden";
     render(<AgentMemoryPanel agentId="ag-1" />);
     expect(screen.getByText(/Memory unavailable: 403 forbidden/)).toBeInTheDocument();
   });
 
-  it("labels each card by where it came from, its review state, trust, tags and task", () => {
+  it("labels each card by where it came from, trust, tags and task, with no review state", () => {
     state.list = listResponse([
       entry({ metadata: { tags: ["migrated", "prefs"] } }),
       entry({
@@ -116,21 +148,20 @@ describe("stored memory list", () => {
     render(<AgentMemoryPanel agentId="ag-1" />);
     const cards = screen.getAllByTestId("memory-entry");
     expect(cards).toHaveLength(3);
-    expect(within(cards[0]).getByText("Added by you")).toBeInTheDocument();
-    expect(within(cards[0]).getByText("Approved")).toBeInTheDocument();
+    expect(within(cards[0]).getByText("Imported")).toBeInTheDocument();
+    expect(within(cards[0]).queryByText("Approved")).toBeNull();
     expect(within(cards[0]).getByText("#prefs")).toBeInTheDocument();
     // The import's own "migrated" tag is noise to the owner.
     expect(within(cards[0]).queryByText("#migrated")).toBeNull();
     expect(within(cards[1]).getByText("From a chat")).toBeInTheDocument();
-    expect(within(cards[1]).getByText("Pending review")).toBeInTheDocument();
+    expect(within(cards[1]).queryByText("Pending review")).toBeNull();
     expect(within(cards[1]).getByText("trust: raw model output")).toBeInTheDocument();
     expect(within(cards[2]).getByText("From a task")).toBeInTheDocument();
-    expect(within(cards[2]).getByText("Rejected")).toBeInTheDocument();
-    expect(cards[2]).toHaveClass("is-rejected");
+    expect(within(cards[2]).queryByText("Rejected")).toBeNull();
     expect(within(cards[2]).getByRole("link", { name: "Open the task" })).toHaveAttribute("href", "/squads/sq-1/tasks/t-9");
   });
 
-  it("sums the memories by source and pending review", () => {
+  it("sums the memories by source", () => {
     state.list = listResponse([
       entry(),
       entry({ id: "m2", provenance: "task_completion", review_status: "pending_review" }),
@@ -143,11 +174,11 @@ describe("stored memory list", () => {
     expect(stat("memories")).toBe("4");
     expect(stat("From tasks")).toBe("2");
     expect(stat("From chats")).toBe("1");
-    expect(stat("Added by you")).toBe("1");
-    expect(stat("Pending review")).toBe("1");
+    expect(stat("Imported")).toBe("1");
+    expect(within(summary).queryByText("Pending review")).toBeNull();
   });
 
-  it("searches content and tags, filters by source and review state, and clears", async () => {
+  it("searches content and tags, filters by source, and clears", async () => {
     state.list = listResponse([
       entry({ id: "a", content: "UTC timestamps please", metadata: { tags: ["prefs"] } }),
       entry({ id: "b", content: "deploy via ArgoCD", provenance: "task_completion", review_status: "pending_review" }),
@@ -168,13 +199,53 @@ describe("stored memory list", () => {
     expect(screen.getByText("chat summary")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /^All/ }));
 
-    await chooseOption(screen.getByRole("combobox", { name: "Review state" }), "Pending review");
-    expect(screen.getAllByTestId("memory-entry")).toHaveLength(1);
+    expect(screen.queryByRole("combobox", { name: "Review state" })).toBeNull();
+    await userEvent.type(search, "argocd");
     await userEvent.click(screen.getByRole("button", { name: /^Chats/ }));
     expect(screen.queryAllByTestId("memory-entry")).toHaveLength(0);
     expect(screen.getByText("No memory matches these filters.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(screen.getAllByTestId("memory-entry")).toHaveLength(3);
+  });
+
+  it("S-447: deletes a memory after a confirm that quotes it, then refreshes", async () => {
+    mockedDelete.mockResolvedValue(undefined);
+    state.list = listResponse([
+      entry({ id: "keep", content: "keep me" }),
+      entry({ id: "gone", content: "The staging   password\nis hunter2" }),
+    ]);
+    render(<AgentMemoryPanel agentId="ag-1" />);
+    await userEvent.click(screen.getByRole("button", { name: "Delete memory: The staging password is hunter2" }));
+    const dialog = screen.getByRole("dialog", { name: "Delete this memory?" });
+    expect(within(dialog).getByText("The staging password is hunter2")).toBeInTheDocument();
+    expect(within(dialog).getByText(/audit log keeps the text, who deleted it and when/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    expect(mockedDelete).toHaveBeenCalledWith("/agents/ag-1/memory/gone", "tok");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByText("Memory deleted. The agent no longer remembers it.")).toBeInTheDocument();
+    expect(state.refresh).toHaveBeenCalled();
+  });
+
+  it("S-447: Cancel keeps the memory; a failed delete says why and stays open", async () => {
+    state.list = listResponse([entry({ id: "m1", content: "x".repeat(700) })]);
+    render(<AgentMemoryPanel agentId="ag-1" />);
+    const del = screen.getByRole("button", { name: /^Delete memory: x+…$/ });
+    await userEvent.click(del);
+    expect(document.querySelector(".memory-delete-quote")?.textContent).toHaveLength(601);
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mockedDelete).not.toHaveBeenCalled();
+
+    mockedDelete.mockRejectedValueOnce(new ApiError(403, "forbidden"));
+    await userEvent.click(del);
+    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(await screen.findByText("Delete failed: forbidden")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Delete this memory?" })).toBeInTheDocument();
+
+    mockedDelete.mockRejectedValueOnce(new Error("network"));
+    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(await screen.findByText("Delete failed.")).toBeInTheDocument();
+    expect(state.refresh).not.toHaveBeenCalled();
   });
 
   it("folds long memories behind Show more", async () => {

@@ -89,22 +89,21 @@ func (s *Server) importAgentMemory(w http.ResponseWriter, r *http.Request) {
 	}
 	s.embedImportedMemories(r, memories)
 
-	imported, err := s.store.ImportAgentMemory(r.Context(), memories)
+	// S-456: the audit entry commits with the import; the store fills in
+	// imported and skipped.
+	auditMeta, _ := json.Marshal(map[string]any{
+		"batch_id":  batchID,
+		"requested": len(req.Items),
+		"failed":    0,
+	})
+	ctx := s.pendingUserAuditCtx(r, "memory.import", "agent", target.ID, target.SquadID, auditMeta)
+	imported, err := s.store.ImportAgentMemory(ctx, memories)
 	if err != nil {
 		writeStorageError(w, err)
 		return
 	}
 	skipped := len(memories) - imported
 	failed := 0
-
-	auditMeta, _ := json.Marshal(map[string]any{
-		"batch_id":  batchID,
-		"requested": len(req.Items),
-		"imported":  imported,
-		"skipped":   skipped,
-		"failed":    failed,
-	})
-	s.recordUserAudit(r, "memory.import", "agent", target.ID, target.SquadID, auditMeta)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"batch_id": batchID,
