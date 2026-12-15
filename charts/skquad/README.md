@@ -345,6 +345,23 @@ fails the render: the api-server would read it as the default, `true`,
 and leave the kill switch on. `scripts/check_tool_events_template.sh`
 checks both in CI. An api-server image older than ADR-0024 ignores them.
 
+### Chat streaming (ADR-0031)
+
+`chatStreaming.enabled` (default `false`): `SKQUAD_CHAT_STREAMING` on the
+api-server. With `true` the api-server serves
+`GET /api/v1/agents/{id}/chat/stream`, a Server-Sent Events stream for the
+agent's chat page (squad owner and platform admins only). With `false` that
+endpoint answers 404 and the page keeps polling. This release sends pings
+only, to check the browser path; agent pods start sending tokens in a later
+release, which also passes the switch to them.
+
+Each api-server replica holds at most 256 streams, and 4 per agent per
+user; past either limit the endpoint answers 503 and the page keeps polling.
+A stream closes after 15 minutes plus up to 3 minutes of jitter, and the
+browser reconnects. The value must be an unquoted boolean; anything else
+fails the render. `scripts/check_chat_streaming_template.sh` checks it in
+CI. An api-server image older than ADR-0031 ignores it.
+
 ### Sandboxed agent runtime (S-419)
 
 Agent pods are hardened (non-root, all capabilities dropped,

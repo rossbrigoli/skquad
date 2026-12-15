@@ -345,3 +345,100 @@ describe("proxy request header allowlist (S-390)", () => {
     expect(Object.keys(seen.headers ?? {}).sort()).toEqual(["Accept", "Authorization", "Content-Type"]);
   });
 });
+
+describe("proxy event-stream passthrough (ADR-0031)", () => {
+  function streamGet(accept = "text/event-stream", controller = new AbortController()) {
+    const req = new NextRequest("http://localhost/proxy/agents/a1/chat/stream", {
+      headers: { Accept: accept },
+      signal: controller.signal,
+    });
+    req.cookies.set("skquad_session", "valid");
+    return GET(req, { params: Promise.resolve({ path: ["agents", "a1", "chat", "stream"] }) });
+  }
+
+  // An upstream stream that sends one chunk and then stays open until
+  // closed by the test, like a stream between pings.
+  function openUpstream() {
+    const enc = new TextEncoder();
+    let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        ctrl = c;
+        c.enqueue(enc.encode("retry: 3000\n: connected\n\n"));
+      },
+    });
+    const seen: { init?: RequestInit } = {};
+    vi.stubGlobal("fetch", async (_url: string | URL | Request, init?: RequestInit) => {
+      seen.init = init;
+      return new Response(body, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Set-Cookie": "up=1", Server: "go" },
+      });
+    });
+    return { seen, push: (s: string) => ctrl.enqueue(enc.encode(s)), close: () => ctrl.close() };
+  }
+
+  it("hands each chunk through as it arrives, before the upstream ends", async () => {
+    const up = openUpstream();
+    const res = await streamGet();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("text/event-stream");
+    expect(res.headers.get("Cache-Control")).toBe("no-cache, no-transform");
+    expect(res.headers.get("Server")).toBeNull();
+    expect(res.headers.get("Set-Cookie")).toContain("skquad_session=encoded");
+    expect(res.headers.get("Set-Cookie")).not.toContain("up=1");
+
+    const reader = res.body!.getReader();
+    const dec = new TextDecoder();
+    const first = await reader.read();
+    expect(dec.decode(first.value)).toBe("retry: 3000\n: connected\n\n");
+    up.push(": ping\n\n");
+    const second = await reader.read();
+    expect(dec.decode(second.value)).toBe(": ping\n\n");
+    up.close();
+    expect((await reader.read()).done).toBe(true);
+  });
+
+  it("asks upstream for an event stream and ties it to the browser request", async () => {
+    const up = openUpstream();
+    const controller = new AbortController();
+    await streamGet("text/event-stream", controller);
+    expect((up.seen.init?.headers as Record<string, string>).Accept).toBe("text/event-stream");
+    const signal = up.seen.init?.signal;
+    expect(signal).toBeDefined();
+    expect(signal?.aborted).toBe(false);
+    controller.abort();
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it("keeps the buffered JSON path when the stream endpoint refuses", async () => {
+    vi.stubGlobal("fetch", async () =>
+      new Response(JSON.stringify({ error: { code: "not_found" } }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const res = await streamGet();
+    expect(res.status).toBe(404);
+    expect(res.headers.get("Content-Type")).toBe("application/json");
+    expect(await res.json()).toEqual({ error: { code: "not_found" } });
+  });
+
+  it("buffers an event-stream answer the browser did not ask for", async () => {
+    const up = openUpstream();
+    up.close();
+    const res = await streamGet("application/json");
+    expect(up.seen.init?.signal).toBeUndefined();
+    expect((up.seen.init?.headers as Record<string, string>).Accept).toBe("application/json");
+    expect(res.headers.get("Cache-Control")).toBeNull();
+    expect(await res.text()).toBe("retry: 3000\n: connected\n\n");
+  });
+
+  it("answers 502 when the upstream stream cannot be opened", async () => {
+    vi.stubGlobal("fetch", async () => {
+      throw new Error("connection refused");
+    });
+    const res = await streamGet();
+    expect(res.status).toBe(502);
+  });
+});
