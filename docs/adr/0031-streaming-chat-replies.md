@@ -144,7 +144,13 @@ a fresh proxy session, so an expired login cannot keep a stream open.
   with the message id, so the page fetches it at once instead of waiting
   for the next poll. Cancel and failed-turn closures emit `ended`.
 
-### D4. Web proxy: pass event streams straight through
+### D4. The web app's `/proxy` route: pass event streams straight through
+
+This is not a new proxy. LiteLLM already streams from the model to the
+agent pod; the browser cannot reach the gateway or the pod, so the tokens
+travel agent → control plane → browser, and the browser reaches the
+control plane only through the web app's existing `/proxy` route, which
+adds the login token. That route waits for the whole response today.
 
 In `web/src/app/proxy/[...path]/route.ts`, when the upstream answers
 `text/event-stream`, return `new Response(upstream.body, …)` with
@@ -226,10 +232,17 @@ unchanged (the stream is authorised once, at connect).
 4. **One long streamed POST from the runtime** (chunked NDJSON, "Streamable
    HTTP" upstream): fewer requests, but harder in the runtime's stdlib HTTP
    client and on retries; batches of ~150 ms are enough.
-5. **Sticky routing** of runtime and browser to one replica: depends on
+5. **Stream on the send itself** (the POST of the chat message answers
+   with an event stream for that reply, the Streamable HTTP pattern):
+   simpler to reason about and no separate connection per page. But a
+   reload mid-reply loses the live view, and replies the page did not
+   start (another tab, a task, a routine, an S-195 follow-up) never
+   stream. The per-page stream (D1) covers those; the runtime and
+   control-plane parts are the same either way. Open for review.
+6. **Sticky routing** of runtime and browser to one replica: depends on
    ingress features and breaks on a pod restart; NOTIFY already works
    across replicas.
-6. **Browser talks to the gateway directly:** exposes the model path and
+7. **Browser talks to the gateway directly:** exposes the model path and
    keys; no.
 
 ## Delivery plan
