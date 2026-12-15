@@ -248,6 +248,16 @@ unchanged (the stream is authorised once, at connect).
   propagation); an Access session that expires mid-stream leaves the page
   able to recover (the stream ends and the reconnect either succeeds or
   falls back to polling).
+- D6 results (k3s test cluster, 0.2.649, 2026-12-16): events arrived one
+  by one (pings at 15 s, 30 s, 45 s, …); an idle stream was still open at
+  130 s; the page held its stream and polled the chat every 30 s; a
+  sign-in page instead of the stream left the page polling every 10 s
+  with no errors. Closing a stream does end it on the api-server, but not
+  at once: the disconnect does not travel back through the tunnel, so the
+  api-server notices only when its next ping write fails (released after
+  about 15 s; immediate without the tunnel). A stale stream holds its
+  per-agent slot until then, so the page waits only 30 s (the server's
+  Retry-After) after a first refusal and 5 minutes after later ones.
 
 ### D7. Metering, audit and limits
 
