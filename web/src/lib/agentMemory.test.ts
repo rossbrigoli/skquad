@@ -1,6 +1,9 @@
 // S-355: unit tests for the agent-memory client helpers.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+const apiDeleteMock = vi.hoisted(() => vi.fn());
+vi.mock("./api", () => ({ apiDelete: apiDeleteMock }));
 import {
   buildMemoryListPath,
   countChars,
@@ -18,7 +21,7 @@ import {
   countMemories,
   filterMemories,
   memorySource,
-  reviewLabel,
+  deleteAgentMemory,
 } from "./agentMemory";
 
 function entry(overrides: Partial<AgentMemoryEntry> = {}): AgentMemoryEntry {
@@ -174,26 +177,22 @@ describe("S-444 memory filters and counts", () => {
     expect(entries.map(memorySource)).toEqual(["task", "chat", "import", "other"]);
   });
 
-  it("names review states in plain words", () => {
-    expect(["approved", "pending_review", "rejected", "custom"].map(reviewLabel)).toEqual([
-      "Approved",
-      "Pending review",
-      "Rejected",
-      "custom",
-    ]);
+  it("counts by source", () => {
+    expect(countMemories(entries)).toEqual({ all: 4, task: 1, chat: 1, import: 1, other: 1 });
   });
 
-  it("counts by source and pending review", () => {
-    expect(countMemories(entries)).toEqual({ all: 4, task: 1, chat: 1, import: 1, other: 1, pending: 1 });
-  });
-
-  it("filters by text in content or tags, source and review state", () => {
+  it("filters by text in content or tags and by source, whatever the review state", () => {
     const ids = (f: Parameters<typeof filterMemories>[1]) => filterMemories(entries, f).map((e) => e.id);
-    expect(ids({ query: "", source: "all", status: "all" })).toEqual(["1", "2", "3", "4"]);
-    expect(ids({ query: "argocd", source: "all", status: "all" })).toEqual(["1"]);
-    expect(ids({ query: "PREFS", source: "all", status: "all" })).toEqual(["3"]);
-    expect(ids({ query: "", source: "chat", status: "all" })).toEqual(["2"]);
-    expect(ids({ query: "", source: "all", status: "rejected" })).toEqual(["4"]);
-    expect(ids({ query: "chat", source: "task", status: "all" })).toEqual([]);
+    expect(ids({ query: "", source: "all" })).toEqual(["1", "2", "3", "4"]);
+    expect(ids({ query: "argocd", source: "all" })).toEqual(["1"]);
+    expect(ids({ query: "PREFS", source: "all" })).toEqual(["3"]);
+    expect(ids({ query: "", source: "chat" })).toEqual(["2"]);
+    expect(ids({ query: "chat", source: "task" })).toEqual([]);
+  });
+
+  it("S-447: deletes one memory by its id", async () => {
+    apiDeleteMock.mockResolvedValue(undefined);
+    await deleteAgentMemory("ag-1", "mem/1", "tok");
+    expect(apiDeleteMock).toHaveBeenCalledWith("/agents/ag-1/memory/mem%2F1", "tok");
   });
 });

@@ -924,6 +924,8 @@ func (s *Server) publicRouter() http.Handler {
 			// S-355: read-only memory view for the Memory tab (owner or admin,
 			// same rule as the S-174 inbox screens).
 			r.Get("/agents/{agentID}/memory", s.listAgentMemory)
+			// S-447: delete one memory (owner or admin; audited with its content).
+			r.Delete("/agents/{agentID}/memory/{memoryID}", s.deleteAgentMemory)
 			r.Post("/agents/{agentID}/wake", s.wakeAgent)
 			// Composer autocomplete: discoverable slash commands (see
 			// slash_commands.go — the registry is the source of truth).
