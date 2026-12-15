@@ -142,6 +142,15 @@ func TestNormaliseToolEventCallFields(t *testing.T) {
 	if f["tier"] != toolEventPlaceholder || f["normalised"] != true {
 		t.Fatalf("unknown exec tier: %v", f)
 	}
+	// ADR-0028 D3: the approval outcome likewise.
+	f = eventFields(t, mustNormalise(t, callJSON("exec", `{"tier":"high","approval":"standing"}`)))
+	if f["approval"] != "standing" {
+		t.Fatalf("exec approval: %v", f)
+	}
+	f = eventFields(t, mustNormalise(t, callJSON("exec", `{"approval":"granted-by-me"}`)))
+	if f["approval"] != toolEventPlaceholder || f["normalised"] != true {
+		t.Fatalf("unknown exec approval: %v", f)
+	}
 	// A signal-killed process keeps its negative exit code.
 	f = eventFields(t, mustNormalise(t, callJSON("exec", `{"exit_code":-9}`)))
 	if f["exit_code"] != float64(-9) {

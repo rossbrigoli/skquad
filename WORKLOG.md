@@ -3991,6 +3991,28 @@ D
 - Next: Sherlock review; PR 3 (approval round trip for `high`), PR 4 (web), PR 5 (drill).
 
 
+## 2026-12-15 22:33 ACDT — S-472 the model dialog's thinking-levels editor lays out as a column again
+
+- **Bug (from Ross, screenshot of Edit "Sonnet 5.5"):** in the Register/Edit model dialog, the thinking-levels section was broken. The radios drew as large circles, Remove and Add were unstyled grey boxes, the new-level input was squeezed, and the hint sat in a side column.
+- **Cause:** the fieldset used `field-checkbox`, the class for a single checkbox row. That made the legend, list, add row and hint a flex row. Also, `.field input` (full width, 32px tall, bordered) applied to the radios, and `.field-checkbox` only resets checkboxes.
+- **Fix:** `web/src/app/settings/page.tsx` and `globals.css`:
+  - The fieldset is now `field thinking-levels-field` (a column).
+  - Levels sit in a bordered list, one row each: a native-size radio and label, a "Default" tag on the default level, and a ghost `btn btn-sm` Remove.
+  - The add row has a 200px input and a `btn btn-sm` Add of the same height.
+  - The hint text is clearer.
+  - Behaviour is unchanged: the first level added is the default, and removing the default moves it to the first level.
+- **Already built:** the rest of what Ross asked for already exists: the agent chat composer's thinking picker and the agent Settings "Default thinking" control both use the model's list.
+- **Checks:**
+  - A new jsdom test covers rows, the Default tag moving, button classes and remove.
+  - vitest: 159 files, 2274 tests, 90.85% branches.
+  - tsc and the names gate pass.
+  - I rendered the dialog markup with the real globals.css in dark and light and looked at both.
+- **Board notes:**
+  - #582's title says S-468, but that work is card S-470; the real S-468 is another card. Noted on #582 and on the card.
+  - S-469 (#583) was verified live: a new tidy-up applied 14 ops.
+  - Cards are now created before the PR, without a `priority` field (a string priority gave HTTP 500).
+- **Next:** PR, CI, Sherlock review, web deploy, live check.
+
 ## 2026-12-15 22:56 ACDT — S-457: ADR-0028 PR 3a, exec approval API (Claude Code)
 
 - Objective: the control plane's half of the `high` tier approval round trip (ADR-0028 D3), built to Sherlock's approved design (flags A-D and notes).
@@ -4020,3 +4042,11 @@ D
   - Web: new tests in status, AgentTiles and WorkspaceExplorer; vitest 2281 tests, 90.81% branches; tsc; the names gate.
   - I rendered the tiles, header and loader with the real CSS and looked at them.
 - **Deploy:** api-server and web. With the web deployed first, nothing shows until the CP has the field; with the CP first, the old web ignores it.
+
+## 2026-12-15 23:05 ACDT — S-457: ADR-0028 PR 3b, runtime asks the owner at tier high (Claude Code)
+
+- Objective: the runtime half of the `high` approval round trip, to the approved design (flags B and C, notes 3 and 5). Stacked on #589.
+- Files changed: `agent-runtime/skquad_runtime/exec_approval.py` (ask, poll consume every 3 s up to `approvalWaitSeconds`, per-argv serialisation, re-ask after a used approval, refusal texts); `exec_tiers.py` (`needs_approval` for unlisted commands at high, program must resolve); `builtin_tools.py` (approval after the denylist, program re-resolved before running, `approval` audit field); `tool_events.py` and the CP normaliser (`approval` field); tests `test_exec_approval.py` (fake control plane), `test_exec_tiers.py`, `test_tool_events.py`, normaliser test; docs agent-runtime.md, ADR-0028 notes, implementation-status.
+- Commands: runtime `unittest discover` with coverage (970 OK; exec_approval.py 94%), mutations (no re-resolve, no re-ask: both caught), `go test` normaliser, names and docs checks.
+- Result: at `high` an unlisted command runs once the squad owner approves it; with no answer in time nothing runs and the error names the confirmation.
+- Next: Sherlock review; PR 4 (web form, approval card), PR 5 drill.

@@ -7,8 +7,9 @@ The control plane sends the agent's effective tier and allowlist in the
   behaviour: ``/bin/sh -c`` and the denylist.
 - ``medium`` runs only commands that match ``allowedCommands`` and refuses
   the rest.
-- ``high`` runs matching commands; anything else needs the owner's
-  approval (ADR-0028 D3). This runtime cannot ask yet, so it refuses.
+- ``high`` runs matching commands; anything else runs only with the
+  owner's approval (ADR-0028 D3, ``exec_approval.py``), also as an argv
+  without a shell, its program resolved the same way.
 
 With an allowlist in force the command is parsed with POSIX shell-word
 rules and run as an argv without a shell, so what was matched is what
@@ -58,6 +59,9 @@ class ExecDecision:
     argv: list[str] | None = None
     executable: str | None = None
     error: str | None = None
+    # ``high`` only: the command is off the allowed list and runs only
+    # once the owner approves ``argv`` run as ``executable``.
+    needs_approval: bool = False
 
 
 def policy_tier(policy: Mapping[str, object]) -> str | None:
@@ -159,13 +163,18 @@ def decide(command: str, policy: Mapping[str, object], cwd: str, path: str | Non
             return ExecDecision(tier=tier, argv=argv, executable=real(argv[0]))
 
     if tier == TIER_HIGH:
-        return ExecDecision(
-            tier=tier,
-            error=(
-                "exec: refused: this command is not on the agent's allowed list and needs "
-                "the owner's approval, which this runtime version cannot request yet"
-            ),
-        )
+        # The owner approves a program path, not its bytes: the path is
+        # resolved again just before the approved command runs.
+        executable = real(argv[0])
+        if executable is None:
+            return ExecDecision(
+                tier=tier,
+                error=(
+                    f"exec: refused: {argv[0]!r} is not an executable program "
+                    "(a bare name is looked up on the system PATH only)"
+                ),
+            )
+        return ExecDecision(tier=tier, argv=argv, executable=executable, needs_approval=True)
     return ExecDecision(
         tier=tier,
         error=(
