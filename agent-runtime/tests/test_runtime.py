@@ -900,6 +900,56 @@ class RuntimeBootstrapTest(unittest.TestCase):
             self.assertEqual(stop_event.sleep_calls, 0)
             self.assertEqual(client.heartbeats, ["idle"])
 
+    def test_task_loop_logs_first_work_wait_registration_once(self):
+        # S-452: exactly one first-registration line per pod, emitted when
+        # the fresh runtime first reaches the work/wait hop.
+        class StopFlag:
+            def __init__(self):
+                self.stopped = False
+
+            def is_set(self):
+                return self.stopped
+
+            def sleep(self, _seconds):
+                return None
+
+        class CountingWaitClient(FakeControlPlaneClient):
+            def __init__(self, stop_event):
+                super().__init__(claimed_task=None)
+                self.stop_event = stop_event
+                self.waits = 0
+
+            def wait_for_work(self, timeout_seconds):
+                self.waits += 1
+                if self.waits >= 3:
+                    self.stop_event.stopped = True
+                return False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config = ready_config(tmp)
+            stop_event = StopFlag()
+            client = CountingWaitClient(stop_event)
+
+            with self.assertLogs("skquad_runtime.runtime", level="INFO") as captured:
+                run_task_loop(
+                    config,
+                    StaticTaskHandler(TaskResult(status="done")),
+                    message_handler=SuccessfulMessageHandler(),
+                    client=client,
+                    poll_interval_seconds=0.01,
+                    stop_event=stop_event,
+                    sleeper=stop_event.sleep,
+                )
+
+            self.assertEqual(client.waits, 3)
+            registrations = [
+                record for record in captured.records
+                if "work-wait registration" in record.getMessage()
+            ]
+            self.assertEqual(len(registrations), 1)
+            self.assertIn("registered_at", registrations[0].__dict__)
+            self.assertIn("process_started_at", registrations[0].__dict__)
+
     def test_run_task_once_blocks_when_handler_raises(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = ready_config(tmp)

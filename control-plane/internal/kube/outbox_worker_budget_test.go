@@ -49,7 +49,7 @@ func TestUpsertAgentFromOutboxZeroIdleTimeoutWhenOwnerBlocked(t *testing.T) {
 	// Unblocked: normal platform idle timeout (memory store seeds 900).
 	writer := &captureAgentWriter{}
 	base := *agent
-	if err := upsertAgentFromOutbox(ctx, store, writer, &domain.KubernetesOutboxPayload{Agent: &base}); err != nil {
+	if err := upsertAgentFromOutbox(ctx, store, writer, &domain.KubernetesOutboxPayload{Agent: &base}, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(writer.agents) != 1 || writer.agents[0].IdleTimeoutSec != 900 {
@@ -61,7 +61,7 @@ func TestUpsertAgentFromOutboxZeroIdleTimeoutWhenOwnerBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	blocked := *agent
-	if err := upsertAgentFromOutbox(ctx, store, writer, &domain.KubernetesOutboxPayload{Agent: &blocked}); err != nil {
+	if err := upsertAgentFromOutbox(ctx, store, writer, &domain.KubernetesOutboxPayload{Agent: &blocked}, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if writer.agents[1].IdleTimeoutSec != 0 {
@@ -73,7 +73,7 @@ func TestUpsertAgentFromOutboxZeroIdleTimeoutWhenOwnerBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	resumed := *agent
-	if err := upsertAgentFromOutbox(ctx, store, writer, &domain.KubernetesOutboxPayload{Agent: &resumed}); err != nil {
+	if err := upsertAgentFromOutbox(ctx, store, writer, &domain.KubernetesOutboxPayload{Agent: &resumed}, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if writer.agents[2].IdleTimeoutSec != 900 {
@@ -121,7 +121,7 @@ func TestUpsertAgentFromOutboxZeroIdleTimeoutWhenBlockCheckFails(t *testing.T) {
 
 	writer := &captureAgentWriter{}
 	p := *agent
-	if err := upsertAgentFromOutbox(ctx, store, writer, &domain.KubernetesOutboxPayload{Agent: &p}); err != nil {
+	if err := upsertAgentFromOutbox(ctx, store, writer, &domain.KubernetesOutboxPayload{Agent: &p}, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(writer.agents) != 1 {
@@ -163,7 +163,7 @@ func TestUpsertAgentFromOutboxBlockCheckFailureCounted(t *testing.T) {
 	before := read()
 	writer := &captureAgentWriter{}
 	p := *agent
-	if err := upsertAgentFromOutbox(ctx, store, writer, &domain.KubernetesOutboxPayload{Agent: &p}); err != nil {
+	if err := upsertAgentFromOutbox(ctx, store, writer, &domain.KubernetesOutboxPayload{Agent: &p}, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	after := read()

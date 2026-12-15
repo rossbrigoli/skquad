@@ -21,8 +21,13 @@ import (
 const (
 	bearerPrefix     = "Bearer "
 	controlPlaneName = "skquad-control-plane"
-	k8sRefPrefix     = "k8s://"
-	managedByLabel   = "app.kubernetes.io/managed-by"
+	// wakeRequestedAtAnnotation (S-452) carries the outbox event insert time
+	// on an activated Agent CR; the operator's scale-decision log line reads
+	// it to report insert->decision latency. Keep in sync with the operator's
+	// agentWakeRequestedAtAnnotation constant.
+	wakeRequestedAtAnnotation = "skquad.io/wake-requested-at"
+	k8sRefPrefix              = "k8s://"
+	managedByLabel            = "app.kubernetes.io/managed-by"
 )
 
 // CRWriter writes Squad and Agent custom resources through the Kubernetes API.
@@ -176,7 +181,7 @@ func (w *CRWriter) UpsertAgent(ctx context.Context, agent *domain.Agent, identit
 		// injects it as SKQUAD_MODEL_THINKING_LEVELS; the runtime only
 		// emits reasoning_effort when the agent's level is in this set.
 		"modelThinkingLevels": strings.Join(agent.ModelThinkingLevels, ","),
-		"desiredActive": agent.Status == domain.AgentBusy,
+		"desiredActive":       agent.Status == domain.AgentBusy,
 	}
 	// S-298: per-agent task-subagent turn budget. Emitted only when set;
 	// absent means "inherit the platform default" — the operator then
@@ -228,6 +233,17 @@ func (w *CRWriter) UpsertAgent(ctx context.Context, agent *domain.Agent, identit
 			},
 		},
 		"spec": spec,
+	}
+	// S-452: when this write activates the agent, mirror the outbox event's
+	// insert time onto the CR so the operator's scale-decision log line can
+	// report insert->decision latency. Absent otherwise (and for writers on
+	// older control-planes that never set it) — the operator treats a
+	// missing annotation as "wake age unknown", never an error.
+	if active, _ := spec["desiredActive"].(bool); active && agent.WakeRequestedAt != nil && !agent.WakeRequestedAt.IsZero() {
+		metadata := body["metadata"].(map[string]any)
+		metadata["annotations"] = map[string]string{
+			wakeRequestedAtAnnotation: agent.WakeRequestedAt.UTC().Format(time.RFC3339Nano),
+		}
 	}
 	return w.apply(ctx, "agents", agentCRName(agent.ID), body)
 }
