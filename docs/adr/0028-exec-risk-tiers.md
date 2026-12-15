@@ -73,13 +73,26 @@ With an allowlist in force (`medium`, `high`), the runtime:
    expansion: allowlisted commands run as a single argv;
 3. runs the argv **without a shell** (`execve`), so what was matched is what
    runs;
-4. matches `allowed_commands` entries as argv prefixes, where `*` matches
-   the rest of the arguments. The first word is resolved on the runtime's
+4. matches each `allowed_commands` entry against the argv: without a
+   trailing `*`, the argv must equal the entry's words (`go test` matches
+   `go test` only); with a trailing `*`, the words before it must be the
+   argv's first words, followed by zero or more arguments (`go test *`
+   matches `go test` and `go test ./...`). `domain.ExecCommandMatches` in
+   the control plane is the reference, and the runtime's matcher is tested
+   against the same cases. The first word is resolved on the runtime's
    **own trusted `PATH`** (fixed in the runtime, never taken from the
    agent's environment or the command), passed through `realpath`, and
    compared with the `realpath` of the allowlisted command. An explicit
    path in the command must resolve to the same file (no `./git` or
    `/tmp/git` shadowing).
+
+**Build and test runners run workspace code.** `npm test`, `go test`,
+`make`, `cargo`, `pytest`, `mvn` and the like run code from files the agent
+can write (package.json scripts, tests, Makefiles), so allowing one lets
+the agent run anything it writes first. `medium` with such an entry stops
+an agent from running an unlisted command directly, not from writing one
+into a test. The API warns for these too, and for `<program> *` (any
+arguments: `git -c core.pager=...` runs another program).
 
 **Interpreters defeat the tier.** Allowlisting `python`, `node`, `perl`,
 `ruby`, `sh`, `bash` (or anything that runs code from its arguments, such
