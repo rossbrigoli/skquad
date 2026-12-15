@@ -927,6 +927,8 @@ func (s *Server) publicRouter() http.Handler {
 			r.Get("/agent-flavors", s.listAgentFlavors)
 			r.Post("/agents/{agentID}/chat", s.createAgentChatMessage)
 			r.Get("/agents/{agentID}/chat", s.listAgentChatMessages)
+			// ADR-0028 D5: the agent's confirmations, for its chat.
+			r.Get("/agents/{agentID}/confirmations", s.listAgentConfirmations)
 			// S-175: stop button — cancel the agent's in-flight chat turn.
 			r.Post("/agents/{agentID}/chat/cancel", s.cancelAgentChatTurn)
 			// ADR-0031 (S-477): chat event stream (SSE).
