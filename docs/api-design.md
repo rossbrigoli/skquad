@@ -173,7 +173,7 @@ completing the same task after a lease has moved on.
 | `POST` | `/api/v1/agents/:id/chat` | Send a message to an agent (owner or `talk` grant). |
 | `GET` | `/api/v1/agents/:id/chat` | Get the chat history with an agent (owner or `read` grant). |
 | `POST` | `/api/v1/agents/:id/chat/cancel` | Stop the agent's in-flight chat turn (owner or `talk` grant). Marks the newest unanswered user message `cancelled`; returns `{cancelled, message_id?}`. |
-| `GET` | `/api/v1/agents/:id/chat/stream` | Server-Sent Events stream of the agent's chat turns (squad owner or platform admin; ADR-0031). 404 unless `chatStreaming.enabled`; 503 past the connection limits (256 per replica, 4 per agent per user). Today it sends `: ping` every 15 s; the turn events arrive in a later release. Closes after 15 min plus up to 3 min of jitter. |
+| `GET` | `/api/v1/agents/:id/chat/stream` | Server-Sent Events stream of the agent's chat turns (squad owner or platform admin; ADR-0031). 404 unless `chatStreaming.enabled`; 503 past the connection limits (256 per replica, 4 per agent per user). Events: `snapshot` (on connect, per running turn), `delta`, `tool`, `done` (`{turn, message_id, interim?}`, when the agent stores a reply), `ended` (`{turn, reason: cancelled\|reset}`), `gap` (this replica lost track; wait for `done`), and `ping` (`{}`) every 15 s. Closes after 15 min plus up to 3 min of jitter. |
 
 > Chat is a **lightweight, non-task** interaction. It does not reset the task
 > context. Enforced by scoped access grants for non-owners.
@@ -195,6 +195,7 @@ completing the same task after a lease has moved on.
 | `GET` | `/api/v1/agents/me/messages/history` | Full chat history for this agent (all statuses, oldest first). Used by the runtime to build LLM chat context. |
 | `POST` | `/api/v1/agents/me/messages/:id/ack` | Acknowledge a delivered message. |
 | `POST` | `/api/v1/agents/me/messages/:id/fail` | Report handler failure; schedules retry or dead-letters after attempts expire. |
+| `POST` | `/api/v1/agents/me/chat/stream` | Publish a live chat turn's events (ADR-0031): `{ turn, events: [{seq, type: "delta", text?, reasoning?} \| {seq, type: "tool", step, name, call?, state: "started"\|"finished", ok?}] }`. `turn` is the user's chat message id and must be unanswered (409 otherwise); seqs are contiguous; at most 2,000 characters per delta and 256 events per call. Nothing is stored: the events go to the open chat streams through NOTIFY. 202 `{accepted}`; 404 when streaming is off; 429 past 20 calls a second per agent. |
 | `GET` | `/api/v1/agents/me/messages/:id` | Fetch one message addressed to this agent (S-175: the runtime polls the status to notice user cancels). |
 | `GET` | `/api/v1/agents/me/work/wait?timeout_seconds=N` | Long-poll for this agent's assigned task or ready inbox changes. Backed by Postgres `LISTEN/NOTIFY` through one listener connection per control-plane replica (S-438: a wait holds no pooled connection; after the listener reconnects every wait re-checks for work); returns `{ work_available }` and falls back to timeout. |
 

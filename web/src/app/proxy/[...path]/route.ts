@@ -81,6 +81,62 @@ async function streamResponse(request: NextRequest, upstream: Response, session:
   return res;
 }
 
+// The headers sent upstream: an explicit allowlist, nothing else from the
+// browser.
+function upstreamHeaders(
+  request: NextRequest,
+  session: Session,
+  wantsStream: boolean,
+  hasBody: boolean,
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: wantsStream ? EVENT_STREAM : "application/json",
+    // ID token, not the opaque Dex access token — see oidcServer.ts#apiBearer.
+    Authorization: `Bearer ${apiBearer(session)}`,
+  };
+  if (hasBody) {
+    headers["Content-Type"] = request.headers.get("Content-Type") || "application/json";
+  }
+  // S-390 (ADR-0023 D4): explicit request-header allowlist, as for the
+  // response side (bufferedResponse). If-Match carries the version a
+  // compare-and-set write was built from (PUT /agents/{id}/builtin-grants
+  // answers 428 without it). If-None-Match (ADR-0028 D5) is the version a
+  // polled GET already has (GET /agents/{id}/confirmations answers 304).
+  for (const name of ["If-Match", "If-None-Match"]) {
+    const value = request.headers.get(name);
+    if (value !== null && value.trim() !== "") {
+      headers[name] = value;
+    }
+  }
+  return headers;
+}
+
+// S-226: byte-exact passthrough. `upstream.text()` UTF-8-decodes the
+// response, which corrupts binary payloads — image bytes from
+// GET /uploads/{id} came back as replacement-character mush and the
+// <img> never rendered. arrayBuffer preserves exactly what the API
+// sent, JSON and binary alike.
+async function bufferedResponse(upstream: Response): Promise<NextResponse> {
+  const buf = await upstream.arrayBuffer();
+  const res = new NextResponse(buf.byteLength === 0 ? null : buf, {
+    status: upstream.status,
+    headers: { "Content-Type": upstream.headers.get("Content-Type") ?? "application/json" },
+  });
+  // S-267: explicit response-header allowlist. The inbox pager reads
+  // X-Total-Count (set by the control-plane's paging design, S-239), but
+  // forward() only copied Content-Type, so in OIDC mode the browser saw
+  // total=0 and hid the pager. Copy it through when present. We deliberately
+  // do NOT blanket-forward upstream headers — hop-by-hop headers, cookies,
+  // and CORS headers from the control-plane must not leak into the browser.
+  // S-385: the ETag is the version a compare-and-set PUT sends back as
+  // If-Match (GET /agents/{id}/permissions, /builtin-grants).
+  for (const name of ["X-Total-Count", "ETag"]) {
+    const value = upstream.headers.get(name);
+    if (value !== null) res.headers.set(name, value);
+  }
+  return res;
+}
+
 async function forward(request: NextRequest, method: string, path: string[]): Promise<NextResponse> {
   if (!oidcEnabled()) {
     return NextResponse.json(
@@ -99,11 +155,6 @@ async function forward(request: NextRequest, method: string, path: string[]): Pr
   // is the answer streamed through, and only then does a closed tab abort
   // the upstream request (a buffered write must not be cut off midway).
   const wantsStream = (request.headers.get("Accept") ?? "").includes(EVENT_STREAM);
-  const headers: Record<string, string> = {
-    Accept: wantsStream ? EVENT_STREAM : "application/json",
-    // ID token, not the opaque Dex access token — see oidcServer.ts#apiBearer.
-    Authorization: `Bearer ${apiBearer(session)}`,
-  };
   // Binary-safe body passthrough (S-200 follow-up #2): `request.text()`
   // UTF-8-decodes the body, which corrupts multipart/form-data image
   // uploads — the control-plane then fails ParseMultipartForm ("file
@@ -111,21 +162,7 @@ async function forward(request: NextRequest, method: string, path: string[]): Pr
   // arrayBuffer() preserves the exact bytes for any content type.
   const body =
     method === "GET" || method === "HEAD" ? undefined : await request.arrayBuffer();
-  if (body !== undefined) {
-    headers["Content-Type"] = request.headers.get("Content-Type") || "application/json";
-  }
-  // S-390 (ADR-0023 D4): explicit request-header allowlist, as for the
-  // response side below. If-Match carries the version a compare-and-set
-  // write was built from (PUT /agents/{id}/builtin-grants answers 428
-  // without it). If-None-Match (ADR-0028 D5) is the version a polled GET
-  // already has (GET /agents/{id}/confirmations answers 304 to it).
-  // Nothing else from the browser is forwarded upstream.
-  for (const name of ["If-Match", "If-None-Match"]) {
-    const value = request.headers.get(name);
-    if (value !== null && value.trim() !== "") {
-      headers[name] = value;
-    }
-  }
+  const headers = upstreamHeaders(request, session, wantsStream, body !== undefined);
 
   try {
     const upstream = await fetch(target, {
@@ -138,32 +175,7 @@ async function forward(request: NextRequest, method: string, path: string[]): Pr
     if (wantsStream && upstream.ok && isEventStream(upstream)) {
       return streamResponse(request, upstream, session);
     }
-    // S-226: byte-exact passthrough. `upstream.text()` UTF-8-decodes the
-    // response, which corrupts binary payloads — image bytes from
-    // GET /uploads/{id} came back as replacement-character mush and the
-    // <img> never rendered. arrayBuffer preserves exactly what the API
-    // sent, JSON and binary alike.
-    const buf = await upstream.arrayBuffer();
-    const res = new NextResponse(buf.byteLength === 0 ? null : buf, {
-      status: upstream.status,
-      headers: { "Content-Type": upstream.headers.get("Content-Type") ?? "application/json" },
-    });
-    // S-267: explicit response-header allowlist. The inbox pager reads
-    // X-Total-Count (set by the control-plane's paging design, S-239), but
-    // forward() only copied Content-Type, so in OIDC mode the browser saw
-    // total=0 and hid the pager. Copy it through when present. We deliberately
-    // do NOT blanket-forward upstream headers — hop-by-hop headers, cookies,
-    // and CORS headers from the control-plane must not leak into the browser.
-    const total = upstream.headers.get("X-Total-Count");
-    if (total !== null) {
-      res.headers.set("X-Total-Count", total);
-    }
-    // S-385: the ETag is the version a compare-and-set PUT sends back as
-    // If-Match (GET /agents/{id}/permissions, /builtin-grants).
-    const etag = upstream.headers.get("ETag");
-    if (etag !== null) {
-      res.headers.set("ETag", etag);
-    }
+    const res = await bufferedResponse(upstream);
     await setSessionCookie(res, request, session);
     return res;
   } catch (err) {

@@ -95,7 +95,7 @@ func TestChatStreamPingsThenClosesAtMaxAge(t *testing.T) {
 	require.GreaterOrEqual(t, time.Since(started), 300*time.Millisecond)
 	text := string(body)
 	require.True(t, strings.HasPrefix(text, "retry: 3000\n: connected\n\n"), text)
-	require.GreaterOrEqual(t, strings.Count(text, ": ping\n\n"), 2, text)
+	require.GreaterOrEqual(t, strings.Count(text, chatStreamPingFrame), 2, text)
 	require.Eventually(t, func() bool { return metricValue(t, metrics.ChatStreamsOpen) == 0 },
 		time.Second, 10*time.Millisecond, "the slot is released when the stream ends")
 }

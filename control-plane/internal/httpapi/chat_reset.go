@@ -58,6 +58,8 @@ func (s *Server) resetAgentChat(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, err)
 		return
 	}
+	// ADR-0031: a reset ends every live turn's stream.
+	s.notifyChatTurnEvent(r.Context(), target.ID, "", chatStreamEvent{Type: chatEventEnded, Reason: "reset"})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"reset_at": resetAt,
 		"archived": archived,
