@@ -34,6 +34,9 @@ var migrationFS embed.FS
 const migrationLockKey int64 = 0x5A51444144
 const agentWorkNotifyChannel = "skquad_agent_work"
 
+// chatStreamNotifyChannel carries chat stream events (ADR-0031).
+const chatStreamNotifyChannel = "skquad_chat_stream"
+
 type migrationFile struct {
 	Version  string
 	SQL      string
@@ -4595,6 +4598,60 @@ func (p *PostgresStore) WaitForAgentWork(ctx context.Context, agentID string, ti
 			}
 		}
 	}
+}
+
+// NotifyChatStream sends the payloads on skquad_chat_stream in one round
+// trip. The statements run in order on one connection, so every listener
+// receives them in this order (ADR-0031 D3).
+func (p *PostgresStore) NotifyChatStream(ctx context.Context, payloads []string) error {
+	if len(payloads) == 0 {
+		return nil
+	}
+	batch := &pgx.Batch{}
+	for _, payload := range payloads {
+		batch.Queue(`SELECT pg_notify($1, $2)`, chatStreamNotifyChannel, payload)
+	}
+	if err := p.pool.SendBatch(ctx, batch).Close(); err != nil {
+		return mapPgErr(err)
+	}
+	return nil
+}
+
+// SetChatStreamSink registers the receiver on the replica's listener and
+// starts it.
+func (p *PostgresStore) SetChatStreamSink(sink ChatStreamSink) {
+	p.workHub.setChatSink(sink)
+}
+
+// IsLiveChatTurn implements ChatStreamStore.
+func (p *PostgresStore) IsLiveChatTurn(ctx context.Context, agentID, messageID string) (bool, error) {
+	if _, err := uuid.Parse(messageID); err != nil {
+		return false, nil
+	}
+	if _, err := uuid.Parse(agentID); err != nil {
+		return false, nil
+	}
+	var live bool
+	err := p.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM messages m
+			JOIN agents a ON a.id = m.to_agent_id
+			WHERE m.id = $2
+			  AND m.to_agent_id = $1
+			  AND m.from_type = 'user'
+			  AND m.status IN ($3, $4)
+			  AND (a.chat_reset_at IS NULL OR m.created_at > a.chat_reset_at)
+			  AND NOT EXISTS (
+				SELECT 1 FROM messages r
+				WHERE r.from_type = 'agent' AND r.correlation_id = m.id
+				  AND coalesce(r.payload->>'interim', '') <> 'true'
+			  )
+		)
+	`, agentID, messageID, domain.MessagePending, domain.MessageDelivered).Scan(&live)
+	if err != nil {
+		return false, mapPgErr(err)
+	}
+	return live, nil
 }
 
 // classifyAgentWorkWaitError maps a WaitForNotification error to the

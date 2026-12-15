@@ -29,6 +29,9 @@ const (
 type MemoryStore struct {
 	mu sync.RWMutex
 
+	// chatSink receives chat stream payloads (ADR-0031).
+	chatSink ChatStreamSink
+
 	users           map[string]*domain.User
 	usersByEmail    map[string]string
 	usersByOIDC     map[string]string
@@ -3160,6 +3163,62 @@ func (m *MemoryStore) cancelableChatTurnLocked(msg *domain.Message, agentID stri
 // agentRepliedToLocked reports whether the agent has already answered the
 // user message (S-175): a human-chat reply carries the trigger message id
 // as its correlation_id.
+// NotifyChatStream hands the payloads straight to the sink: a memory store
+// is one replica (ADR-0031).
+func (m *MemoryStore) NotifyChatStream(_ context.Context, payloads []string) error {
+	m.mu.RLock()
+	sink := m.chatSink
+	m.mu.RUnlock()
+	if sink == nil {
+		return nil
+	}
+	for _, payload := range payloads {
+		sink.Deliver(payload)
+	}
+	return nil
+}
+
+// SetChatStreamSink implements ChatStreamStore.
+func (m *MemoryStore) SetChatStreamSink(sink ChatStreamSink) {
+	m.mu.Lock()
+	m.chatSink = sink
+	m.mu.Unlock()
+}
+
+// IsLiveChatTurn implements ChatStreamStore.
+func (m *MemoryStore) IsLiveChatTurn(_ context.Context, agentID, messageID string) (bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	agent, ok := m.agents[agentID]
+	if !ok {
+		return false, nil
+	}
+	msg, ok := m.messages[messageID]
+	if !ok || msg.ToAgentID != agentID || msg.FromType != "user" {
+		return false, nil
+	}
+	if msg.Status != domain.MessagePending && msg.Status != domain.MessageDelivered {
+		return false, nil
+	}
+	if !agent.ChatResetAt.IsZero() && !msg.CreatedAt.After(agent.ChatResetAt) {
+		return false, nil
+	}
+	for _, r := range m.messages {
+		if r.FromType == "agent" && r.CorrelationID == messageID && !isInterimPayload(r.Payload) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// isInterimPayload reports an S-195 interim reply (payload interim=true).
+func isInterimPayload(payload json.RawMessage) bool {
+	var p struct {
+		Interim bool `json:"interim"`
+	}
+	return json.Unmarshal(payload, &p) == nil && p.Interim
+}
+
 func (m *MemoryStore) agentRepliedToLocked(userMessageID string) bool {
 	for _, msg := range m.messages {
 		if msg.FromType == "agent" && msg.CorrelationID == userMessageID {
