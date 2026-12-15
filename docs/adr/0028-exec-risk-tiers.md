@@ -37,8 +37,12 @@ arbitrary binaries, pushing through the gateway credential).
 
 ### D1. A tier on the agent's `exec` grant
 
-The `exec` built-in grant gets settings, stored with the grant row
-(new nullable `settings jsonb` on `agent_builtin_grants`):
+Each agent gets `exec` settings, stored in a table of their own
+(`agent_exec_settings`, one row per agent; no row means `low` with no
+list). Not a column on the grant row: revoking `exec` deletes that row,
+and a re-grant must not silently drop the agent back to `low` (the same
+reason `agent_system_web_parked` exists). Settings apply only while the
+agent holds the `exec` grant.
 
 ```json
 { "tier": "low" | "medium" | "high", "allowed_commands": ["git status", "go test *", "npm test"] }
@@ -55,8 +59,9 @@ The `exec` built-in grant gets settings, stored with the grant row
   (`minTier`, shipped in PR 1, unset by default): an owner can raise an
   agent's tier but never set it below the floor (the same no-escalation
   rule as ADR-0015).
-- Changing an agent's tier or allowlist is an owner action, audited in the
-  grant's transaction (`agent_builtin_grants.set`, S-86/S-456).
+- Changing an agent's tier or allowlist is an owner action
+  (`PUT /agents/:id/exec-settings`, If-Match), audited in the write's
+  transaction (`agent_exec_settings.set`, S-86/S-456).
 
 ### D2. Matching is on parsed argv, never on the shell string
 
@@ -161,7 +166,7 @@ of its own. `exec` with `background: true` goes through the same checks.
 
 ## Consequences
 
-- One migration (settings column, `system-exec` resource), CP grant API and
+- Migrations (`agent_exec_settings`, `system-exec` resource), CP API and
   web form changes, a runtime change. Rough split: PR 1 CP storage/API +
   docs; PR 2 runtime enforcement (`medium`); PR 3 confirmation round trip
   (`high`); PR 4 web (grant form, and the approval card in the Inbox and the chat, D5); PR 5 security drill.
