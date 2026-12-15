@@ -3776,6 +3776,13 @@ D
 - Result: every converted method fails and leaves nothing behind when its audit insert is rejected (Postgres, NUL-byte entry), and commits exactly one entry otherwise (both stores). Approving a confirmation with a standing grant is now one transaction, which also closes the gap where the confirmation could be approved without its grant. Inventory: 64 call sites were already transactional, about 25 were after the fact.
 - Next: PR, review by Sherlock. Watch `audit_write_failures_total` after the deploy; it should stay at zero.
 
+## 2026-12-15 11:17 ACDT — S-458: a model rename reaches bound agents' gateway keys and CRs (Claude Code)
+- Objective: remediation plan item 2.5 ("grant changes only reach the LLM gateway after the agent's credentials are rotated"). Since ADR-0010 the key is the agent's model binding, and binding changes, grant revokes, deprecations and deletes already converge keys at once (WP4). The one path left was a model rename: the gateway deployment moved to the new name, but bound agents' keys and Agent CRs kept the old one until a reconcile or rotation.
+- Files changed: `control-plane/internal/storage/postgres.go`, `memory.go` (`UpdateAIModel` re-publishes bound agents' CRs in the rename's transaction), `control-plane/internal/httpapi/model_rename_keys.go` (converge bound agents' keys after a rename; `key_convergence` in the answer; `aimodel.cascade.rename` audit), `ai_models_handlers.go`; tests `httpapi/model_rename_keys_test.go`, `storage/model_rename_republish_test.go`; docs `llm-gateway.md` §4 (also corrected the stale "permission change syncs the key" bullet), `api-design.md` (same stale sentence on `PUT /agents/:id/permissions`).
+- Commands: `go test ./...` in control-plane against local pgvector Postgres (all pass); negative check: with the handler change disabled the rename test fails; gofmt, gocognit ≤15, gosec high, names and docs checks.
+- Result: after a rename, bound keys allow the new name and not the old one; agents not bound are untouched; a gateway failure is reported, audited and logged without undoing the rename.
+- Next: PR, review by Sherlock. Card S-458 to in-review after deploy with a live rename check if Sherlock or Ross wants one (a rename on the k3s test cluster affects real agents, so I won't do it unasked).
+
 ## 2026-12-15 11:31 ACDT — S-387 PR 4: drop the MCP "Known limitation" note (Claude Code)
 - Objective: runtimes now run #553 (live 0.2.610), which lists the mcp_tools the control plane publishes (#552), so a plain MCP grant no longer shows an empty mcp_list. Remove the note that said it did.
 - Files changed: `control-plane/internal/httpapi/agent_tools_view.go` (the tools-view note now fires only when the published mcp_tools is empty, i.e. nothing on that server is callable without asking; `grantListsMcpTools` removed), `agent_tools_view_test.go`; `web/src/app/squads/[id]/agents/[agentId]/page.tsx` (grant dialog notice: approved and pending counts plus "The agent sees the tools it can call in mcp_list."), `page.jsdom.test.tsx`; `docs/implementation-status.md` (S-387 row removed).
@@ -3804,4 +3811,11 @@ D
   - scheduledJobs.test.ts: new cases, which main's scheduledJobs.ts also passes.
 - Commands: go vet, go test ./... in control-plane, gosec high, gocognit -over 13 (none); tsc; vitest 2233 pass; type-aware sonarjs (main reproduces describeCron; the fix is clean).
 - Result: no behaviour change.
+- Next: Sherlock review.
+
+## 2026-12-15 12:36 ACDT — S-464 Sonar: AgentMemoryPanel complexity after S-455
+- Objective: clear the one new-code issue on main bfb591fb (gate ERROR): typescript:S3776 (17) on AgentMemoryPanel, from the canAdd conditionals that #562 (S-455) added. Found by the hourly Sonar check.
+- Files changed: web/src/components/AgentMemoryPanel.tsx: the empty-state hint's canAdd ternary moves to an exported emptyMemoryHint(canAdd), placed between ImportMessage and ImportDialog, a stretch the open #572 (S-447) and #566 don't touch. AgentMemoryPanel.helpers.test.ts tests both cases.
+- Commands: tsc; vitest (full suite); type-aware sonarjs (clean); git merge-tree against #572 (clean) and #566 (no conflict in this file).
+- Result: no behaviour change; the same hint text either way.
 - Next: Sherlock review.
