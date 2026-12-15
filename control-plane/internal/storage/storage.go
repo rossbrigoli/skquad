@@ -738,6 +738,12 @@ type ConfirmationStore interface {
 	// exists for (resource, agent, tool), refreshes expires_at and
 	// created_by in place (the live-row uniqueness invariant).
 	UpsertStandingGrant(ctx context.Context, g *domain.StandingGrant) (*domain.StandingGrant, error)
+	// ApproveConfirmationStanding (S-456) moves a pending confirmation to
+	// approved_standing and upserts its standing grant in one transaction,
+	// with the context's pending audit entries (given standing_grant_id).
+	// ErrNotFound / ErrConflict as UpdateConfirmationState; on any error
+	// neither change lands.
+	ApproveConfirmationStanding(ctx context.Context, id string, approvedAt time.Time, g *domain.StandingGrant) (*domain.PendingConfirmation, *domain.StandingGrant, error)
 	// ListStandingGrants filters by resource owner (OwnerUserID matches
 	// registry_resources.owner_user_id). Revoked grants are excluded
 	// unless IncludeRevoked is set.

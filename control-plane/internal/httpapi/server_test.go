@@ -292,7 +292,11 @@ func TestAccessGrantAllowsReadButNotWrite(t *testing.T) {
 	require.Contains(t, auditActions(audit), "access.denied")
 }
 
-func TestAccessGrantCreateFailsClosedWhenAuditFails(t *testing.T) {
+// S-456: the grant's audit entry commits in the grant's own transaction, so
+// creation no longer depends on the after-the-fact RecordAudit path (which
+// this store fails). The store-level tests show a failed audit write rolls
+// the grant back (TestPostgresAuditCommitsWithChange).
+func TestAccessGrantCreateAuditsInItsTransaction(t *testing.T) {
 	t.Parallel()
 
 	base := storage.NewMemoryStore()
@@ -310,17 +314,23 @@ func TestAccessGrantCreateFailsClosedWhenAuditFails(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	var body map[string]map[string]string
+	var created domain.AccessGrant
 	doJSON(t, handler, http.MethodPost, pathSquadsPrefix+squad.ID+pathAccessGrants, map[string]any{
 		"grantee_type": "user",
 		"grantee_id":   viewer.ID,
 		"permissions":  "read",
-	}, http.StatusInternalServerError, &body)
-	require.Equal(t, "internal", body["error"]["code"])
+	}, http.StatusCreated, &created)
 
 	grants, err := base.ListGrants(context.Background(), squad.ID)
 	require.NoError(t, err)
-	require.Empty(t, grants)
+	require.Len(t, grants, 1)
+	entries, err := base.ListAudit(context.Background(), squad.ID, 50)
+	require.NoError(t, err)
+	var actions []string
+	for _, e := range entries {
+		actions = append(actions, e.Action)
+	}
+	require.Contains(t, actions, "access_grant.create")
 }
 
 func TestRegistryRequiresPlatformAdminForWrites(t *testing.T) {
