@@ -3793,3 +3793,10 @@ D
 - Commands: go vet, go test ./... in control-plane, gosec high, gocognit -over 13 (none); tsc; vitest 2233 pass; type-aware sonarjs (main reproduces describeCron; the fix is clean).
 - Result: no behaviour change.
 - Next: Sherlock review.
+
+## 2026-12-15 12:36 ACDT — S-464 Sonar: AgentMemoryPanel complexity after S-455
+- Objective: clear the one new-code issue on main bfb591fb (gate ERROR): typescript:S3776 (17) on AgentMemoryPanel, from the canAdd conditionals that #562 (S-455) added. Found by the hourly Sonar check.
+- Files changed: web/src/components/AgentMemoryPanel.tsx: the empty-state hint's canAdd ternary moves to an exported emptyMemoryHint(canAdd), placed between ImportMessage and ImportDialog, a stretch the open #572 (S-447) and #566 don't touch. AgentMemoryPanel.helpers.test.ts tests both cases.
+- Commands: tsc; vitest (full suite); type-aware sonarjs (clean); git merge-tree against #572 (clean) and #566 (no conflict in this file).
+- Result: no behaviour change; the same hint text either way.
+- Next: Sherlock review.
