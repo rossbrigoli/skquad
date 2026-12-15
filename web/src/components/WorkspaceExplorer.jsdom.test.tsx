@@ -30,7 +30,7 @@ vi.mock("../lib/workspaceApi", () => ({
   AgentWakingError: class AgentWakingError extends Error {},
 }));
 
-import { WorkspaceExplorer } from "./WorkspaceExplorer";
+import { WorkspaceExplorer, WsBody } from "./WorkspaceExplorer";
 
 const entries = [
   { name: "notes", type: "dir", size: 0, mtime: "2026-12-01T00:00:00Z" },
@@ -354,5 +354,36 @@ describe("WorkspaceExplorer", () => {
     await screen.findByLabelText(/to confirm/i);
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(env.del).not.toHaveBeenCalled();
+  });
+});
+
+// S-478: the listing area's three states, split out of the explorer.
+describe("WsBody", () => {
+  it("shows the loader while loading, even for an empty folder", () => {
+    render(
+      <WsBody loading waking={false} empty>
+        <p>table</p>
+      </WsBody>,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("Loading files…");
+    expect(screen.queryByText("Empty folder")).toBeNull();
+    expect(screen.queryByText("table")).toBeNull();
+  });
+
+  it("shows the empty state for an empty root, else the table", () => {
+    const { rerender } = render(
+      <WsBody loading={false} waking={false} empty>
+        <p>table</p>
+      </WsBody>,
+    );
+    expect(screen.getByText("Empty folder")).toBeTruthy();
+    expect(screen.queryByText("table")).toBeNull();
+    rerender(
+      <WsBody loading={false} waking={false} empty={false}>
+        <p>table</p>
+      </WsBody>,
+    );
+    expect(screen.getByText("table")).toBeTruthy();
+    expect(screen.queryByText("Empty folder")).toBeNull();
   });
 });

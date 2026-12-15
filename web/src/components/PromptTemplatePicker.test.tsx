@@ -80,11 +80,9 @@ describe("AgentFormModal create-dialog upgrades (S-215)", () => {
     expect(html).toContain('class="prompt-tall"');
   });
 
-  it("durable storage checkbox row is left-aligned (.field-checkbox)", () => {
-    expect(html).toContain('class="field-checkbox"');
-    const source = readFileSync(new URL("./AgentForm.tsx", import.meta.url), "utf8");
-    // The old inline-styled label (which inherited the blanket 100%-width
-    // checkbox bug) must be gone.
-    expect(source).not.toContain('alignItems: "center", gap: "0.5rem"');
+  it("S-476: durable storage is a switch row, not a stretched checkbox", () => {
+    expect(html).toContain('class="switch-row"');
+    expect(html).toMatch(/<input id="agent-form-storage" type="checkbox" role="switch" class="switch-input"/);
+    expect(html).not.toContain('class="field-checkbox"');
   });
 });

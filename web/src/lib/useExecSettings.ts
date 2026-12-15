@@ -46,9 +46,10 @@ export function useExecSettings(agentId: string, token: string): ExecSettingsSta
   }, [agentId, token]);
 
   useEffect(() => {
-    // reload() settles its own errors; setState lands async.
+    // reload() settles its own errors (the catch is only for the floating
+    // promise, SonarQube S3735); setState lands async.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    void reload();
+    reload().catch(() => undefined);
   }, [reload]);
 
   return { view, error, errorStatus, reload, accept };

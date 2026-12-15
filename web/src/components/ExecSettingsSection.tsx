@@ -10,11 +10,13 @@ import {
   commandsToText,
   execSettingsErrorText,
   execSettingsStatus,
+  execSettingsSummary,
   warningText,
   writeExecSettings,
   type ExecTier,
 } from "../lib/execSettings";
 import type { ExecSettingsState } from "../lib/useExecSettings";
+import { SettingsDisclosure } from "./SettingsDisclosure";
 
 // ADR-0028 (S-457): the agent's command access, on its Settings tab. The
 // owner picks how the exec tool runs commands (Low / Medium / High) and
@@ -30,18 +32,27 @@ import type { ExecSettingsState } from "../lib/useExecSettings";
 
 type Draft = { tier: ExecTier; text: string };
 
-export function ExecSettingsSection({
-  agentId,
-  token,
-  settings,
-  execGranted,
-}: Readonly<{
+type SectionProps = Readonly<{
   agentId: string;
   token: string;
   settings: ExecSettingsState;
   // From the built-in grants (fresher than the settings read), when known.
   execGranted?: boolean;
-}>) {
+}>;
+
+// The section inside its Settings disclosure ("Command access"), with the
+// one-line summary. Nothing at all on an older control plane (404).
+export function CommandAccessDisclosure(props: SectionProps) {
+  const { view, error, errorStatus } = props.settings;
+  if (errorStatus === 404) return null;
+  return (
+    <SettingsDisclosure id="agent-command-access" title="Command access" summary={execSettingsSummary(view, error)}>
+      <ExecSettingsSection {...props} />
+    </SettingsDisclosure>
+  );
+}
+
+export function ExecSettingsSection({ agentId, token, settings, execGranted }: SectionProps) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
@@ -52,22 +63,7 @@ export function ExecSettingsSection({
   const { view, error, errorStatus, reload, accept } = settings;
 
   if (error && errorStatus === 404) return null;
-  if (error) {
-    return (
-      <section data-testid="exec-settings-section">
-        <div className="notice error" role="alert">
-          {errorStatus === 403
-            ? "Only the squad owner can see and change this agent's command access."
-            : `Could not load this agent's command access: ${error}`}{" "}
-          {errorStatus === 403 ? null : (
-            <button type="button" className="btn btn-sm" onClick={() => void reload()}>
-              Retry
-            </button>
-          )}
-        </div>
-      </section>
-    );
-  }
+  if (error) return <ExecSettingsLoadError error={error} status={errorStatus} reload={reload} />;
   if (!view) return null;
 
   const current: Draft = draft ?? { tier: view.tier, text: commandsToText(view.allowedCommands) };
@@ -114,36 +110,17 @@ export function ExecSettingsSection({
       )}
       <fieldset className="field">
         <legend>Risk tier</legend>
-        <div className="segmented" role="radiogroup" aria-label="Risk tier" aria-describedby={helpId}>
-          {EXEC_TIERS.map((t) => {
-            const off = belowFloor(t, view.minTier);
-            return (
-              <button
-                key={t}
-                type="button"
-                role="radio"
-                aria-checked={current.tier === t}
-                aria-disabled={off || saving ? true : undefined}
-                className={current.tier === t ? "segmented-btn active" : "segmented-btn"}
-                title={off ? `The platform requires at least ${EXEC_TIER_LABEL[view.minTier as ExecTier]}` : undefined}
-                onClick={() => {
-                  if (!off && !saving) edit({ tier: t });
-                }}
-              >
-                {EXEC_TIER_LABEL[t]}
-              </button>
-            );
-          })}
-        </div>
+        <TierPicker
+          tier={current.tier}
+          minTier={view.minTier}
+          saving={saving}
+          describedBy={helpId}
+          onPick={(tier) => edit({ tier })}
+        />
         <span className="field-hint" id={helpId}>
           {EXEC_TIER_HELP[current.tier]}
         </span>
-        {view.minTier ? (
-          <span className="field-hint" data-testid="exec-min-tier">
-            {`The platform requires at least ${EXEC_TIER_LABEL[view.minTier]}.`}
-            {raised ? ` This agent runs at ${EXEC_TIER_LABEL[view.minTier]}.` : ""}
-          </span>
-        ) : null}
+        <MinTierHint minTier={view.minTier} raised={raised} />
       </fieldset>
       <div className="field">
         <label className="field-label" htmlFor={listId}>
@@ -201,5 +178,83 @@ export function ExecSettingsSection({
         ) : null}
       </div>
     </section>
+  );
+}
+
+// The load error: the 403 text for a non-owner, else the error and Retry.
+export function ExecSettingsLoadError({
+  error,
+  status,
+  reload,
+}: Readonly<{ error: string; status: number; reload: () => Promise<void> }>) {
+  const forbidden = status === 403;
+  return (
+    <section data-testid="exec-settings-section">
+      <div className="notice error" role="alert">
+        {forbidden
+          ? "Only the squad owner can see and change this agent's command access."
+          : `Could not load this agent's command access: ${error}`}{" "}
+        {forbidden ? null : (
+          <button type="button" className="btn btn-sm" onClick={() => reload().catch(() => undefined)}>
+            Retry
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
+// The platform's minimum tier, when it sets one, and whether it raises
+// this agent's chosen tier.
+export function MinTierHint({ minTier, raised }: Readonly<{ minTier: ExecTier | ""; raised: boolean }>) {
+  if (minTier === "") return null;
+  const label = EXEC_TIER_LABEL[minTier];
+  return (
+    <span className="field-hint" data-testid="exec-min-tier">
+      {`The platform requires at least ${label}.`}
+      {raised ? ` This agent runs at ${label}.` : ""}
+    </span>
+  );
+}
+
+// The Low / Medium / High picker. Tiers below the platform's minimum are
+// shown but disabled; all are disabled while saving.
+export function TierPicker({
+  tier,
+  minTier,
+  saving,
+  describedBy,
+  onPick,
+}: Readonly<{
+  tier: ExecTier;
+  minTier: ExecTier | "";
+  saving: boolean;
+  describedBy: string;
+  onPick: (tier: ExecTier) => void;
+}>) {
+  const name = useId();
+  return (
+    <div className="segmented" role="radiogroup" aria-label="Risk tier" aria-describedby={describedBy}>
+      {EXEC_TIERS.map((t) => {
+        const off = belowFloor(t, minTier);
+        return (
+          <label
+            key={t}
+            className={tier === t ? "segmented-btn active" : "segmented-btn"}
+            title={off ? `The platform requires at least ${EXEC_TIER_LABEL[minTier as ExecTier]}` : undefined}
+          >
+            <input
+              type="radio"
+              name={name}
+              value={t}
+              checked={tier === t}
+              disabled={off || saving}
+              onChange={() => onPick(t)}
+            />
+            {EXEC_TIER_LABEL[t]}
+          </label>
+        );
+      })}
+    </div>
   );
 }

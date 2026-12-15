@@ -1549,10 +1549,13 @@ select,
   border-color: var(--focus);
 }
 
+/* S-475: hints are read, not skimmed: the small text size, muted ink
+   (the 11px faint grey was hard to read). */
 .field .field-hint,
 .settings-card .field-hint {
-  font-size: var(--text-xs);
-  color: var(--ink-faint);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  color: var(--ink-muted);
   font-weight: 400;
 }
 
@@ -6235,6 +6238,12 @@ a.agent-pill:hover {
   color: var(--ink-muted);
 }
 
+/* S-476: the squad section's "+ New agent", at the head's right end. */
+.directory-group-action {
+  margin-left: auto;
+  align-self: center;
+}
+
 .page-count {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
@@ -6834,13 +6843,13 @@ a.agent-pill:hover {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  margin: 0 0 var(--space-3);
+  margin: 0;
 }
 
 .templates-selectall {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-3);
   font-size: var(--text-sm);
   color: var(--ink-muted);
   cursor: pointer;
@@ -9273,6 +9282,7 @@ a.agent-pill:hover {
 }
 .ws-loader-hint {
   font-size: var(--text-sm);
+}
 
 /* S-472: the model dialog's thinking-levels editor. A column like any
    .field: one row per level (default radio, label, Remove), then the
@@ -9338,12 +9348,12 @@ a.agent-pill:hover {
 }
 
 /* ADR-0028 (S-457): the agent's command access (Settings → Command access). */
-.segmented-btn[aria-disabled="true"] {
+.segmented-btn:has(> input:disabled) {
   opacity: 0.45;
   cursor: not-allowed;
 }
 
-.segmented-btn[aria-disabled="true"]:hover {
+.segmented-btn:has(> input:disabled):hover {
   background: transparent;
   color: var(--ink-muted);
 }
@@ -9357,4 +9367,256 @@ a.agent-pill:hover {
   display: flex;
   gap: var(--space-2);
   margin-top: var(--space-3);
+}
+/* --- S-475: Settings > Users, Templates, Platform ------------------ */
+
+/* A dropdown inside a form field reads like the inputs around it. */
+.field .select-trigger {
+  font-size: var(--text-md);
+  font-weight: 400;
+}
+
+/* The lead-in under a settings tab heading. */
+.section-intro {
+  margin: 0 0 var(--space-4);
+  max-width: 80ch;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+
+.section-head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* A list's header row (select all + bulk actions), same padding as the
+   rows so the checkboxes line up. */
+fieldset.entity-list-head {
+  min-width: 0;
+  margin: 0;
+  border-width: 0 0 1px;
+  border-style: solid;
+  border-color: var(--line);
+}
+
+.entity-list-head {
+  justify-content: space-between;
+  min-height: 44px;
+  padding-top: var(--space-2);
+  padding-bottom: var(--space-2);
+  background: var(--surface-sunken);
+}
+
+.templates-row-side {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* Users: role tag by the name; actions in one row. */
+.user-row .entity-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.user-row-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.tag-accent {
+  border-color: var(--ink-muted);
+  color: var(--ink);
+}
+
+/* Users > Manage models dialog: a compact checklist. */
+.grant-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 55vh;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+.grant-list li + li {
+  border-top: 1px solid var(--line);
+}
+
+.grant-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  grid-template-areas:
+    "box name caps"
+    "box id caps";
+  column-gap: var(--space-3);
+  row-gap: 1px;
+  align-items: center;
+  padding: var(--space-2) var(--space-3);
+  cursor: pointer;
+}
+
+.grant-row:hover {
+  background: var(--surface-sunken);
+}
+
+.grant-row input {
+  grid-area: box;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.grant-name {
+  grid-area: name;
+  font-size: var(--text-md);
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.grant-id {
+  grid-area: id;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.grant-caps {
+  grid-area: caps;
+  display: inline-flex;
+  gap: 4px;
+}
+
+.grant-summary {
+  margin-right: auto;
+  align-self: center;
+}
+
+/* Platform: cards with a tight heading; inputs sized to their values. */
+.platform-settings {
+  margin-top: var(--space-4);
+}
+
+.platform-card {
+  margin-bottom: var(--space-4);
+}
+
+.platform-card h3 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-lg);
+}
+
+.platform-card > .field-hint:first-of-type {
+  margin: 0 0 var(--space-3);
+  max-width: 90ch;
+}
+
+.platform-card .field + .field-hint,
+.platform-card .resource-grid + .field-hint {
+  margin: var(--space-2) 0 0;
+}
+
+.input-with-unit {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.field input.input-num {
+  width: 80px;
+  text-align: right;
+}
+
+.input-unit {
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.field-select-narrow {
+  max-width: 320px;
+}
+
+.resource-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 160px));
+  gap: var(--space-3);
+}
+
+/* --- S-476: New agent dialog --------------------------------------- */
+
+/* A field label with a control at its right end (prompt + template). */
+.field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-1);
+}
+
+.field-label-row > label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+/* An error under a field: readable, and red even as a direct child. */
+.field .field-error {
+  font-size: var(--text-sm);
+  font-weight: 400;
+  color: var(--status-error);
+}
+
+/* Title and hint on the left, the switch on the right. */
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+/* A switch inside a .field keeps its own size, not the text-input look. */
+.field input.switch-input {
+  width: 32px;
+  height: 18px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: var(--line-strong);
+}
+
+.field input.switch-input:checked {
+  background: var(--toggle-on);
+}
+
+.agent-form-storage .settings-row-title {
+  font-size: var(--text-md);
+}
+
+.storage-size-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.field input.storage-size-input {
+  width: 120px;
+}
+
+.storage-size-row .field-error {
+  flex-basis: 100%;
 }

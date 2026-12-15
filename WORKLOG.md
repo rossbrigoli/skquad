@@ -4081,3 +4081,61 @@ D
 - Commands: `npx vitest run --coverage` (2283 pass, 90.79% branches), `npx tsc --noEmit -p .`, `scripts/check_internal_names.sh`, `go test ./...` (control plane); static render of the three panels in dark and light.
 - Result: all pass. An older control plane ignores `quiet=1`; the web filters the same actions too, so either rollout order is fine.
 - Next: Sherlock review; then S-475 (Users model access, Templates and Platform tabs) and S-476 (New agent per squad, New agent dialog).
+
+## 2026-12-15 23:49 ACDT — S-475: Settings Users, Templates and Platform tabs (Claude Code)
+
+- Objective: Ross's items 8 and 9. Users: the model-access grant UI was a panel of huge centred checkbox rows under the list. Templates: misaligned select-all, an always-visible disabled Delete, small hints. Platform: full-width boxes for 2-digit numbers, tiny hints, Kubernetes words, Save far below the fields.
+- Files changed: `web/src/app/settings/page.tsx` (Users rows with a role tag in words and the email line; `GrantDialog`: a modal checklist with model id and capability tags, footer "n of m granted" / "x adding · y removing", Save closes it and the tab says "Model access saved for …"; the dev-only "WP6" error text removed); `components/PromptTemplatesPanel.tsx` (select-all is the list's header row so the checkboxes line up, Delete only with a selection, applies-to as a tag, no "—" for an empty description, intro as `.section-intro`); `components/PlatformSettingsTab.tsx` (Save and "Unsaved changes" by the heading; 80px minutes box with its unit; 320px runtime select; four 140-160px resource boxes; copy without pod/Kubernetes/scale-to-zero; gateway buttons secondary); `DriftReportsPanel.tsx` (same card style); `globals.css` (field hints 13px muted instead of 11px faint, field dropdowns at input size, list header row, grant list, platform cards).
+- Commands: `npx vitest run --coverage` (2274 pass, 90.84% branches), `npx tsc --noEmit -p .`, `scripts/check_internal_names.sh`; static render of Users, the grant dialog, Templates and Platform in dark and light.
+- Result: all pass. The hint size change applies to every form's `.field-hint`, which also helps the New agent dialog (S-476).
+- Next: Sherlock review; S-476.
+
+## 2026-12-15 23:54 ACDT — S-476: New agent from the Agents page; New agent dialog tidy-up (Claude Code)
+
+- Objective: Ross's items 10 and 11. The Agents page had no way to create an agent; the New agent dialog had misaligned parts, 11px hints and a native checkbox for durable storage that sat apart from its label.
+- Files changed: `web/src/app/agents/page.tsx` ("+ New agent" at the right of each squad section's head; opens `AgentFormModal` titled "New agent in <squad>", loads `/models/me` and `/agent-flavors` only while open, posts to that squad, refreshes the dashboard); `components/AgentForm.tsx` (template picker on the prompt's label row; durable storage as a switch row with title and hint, size presets as a segmented control and a 120px custom box when on; copy without Kubernetes/pod/container/image words; the no-models warning is a `.field-error` alert; idle timeout placeholder no longer claims 15 min); `app/squads/[id]/page.tsx` (its New agent dialog now gets the flavor list, it only offered Base); `globals.css` (field hints 13px muted, identical to S-475's change; `.field-label-row`, `.switch-row`, `.field input.switch-input` keeps the switch size inside a field, readable `.field .field-error`, `.directory-group-action`); tests for the Agents page create flow, the label row and the switch.
+- Commands: `npx vitest run --coverage` (2277 pass, 90.86% branches), `npx tsc --noEmit -p .`, `scripts/check_internal_names.sh`; static render of the dialog and the Agents page in dark and light.
+- Result: all pass. The `.field-hint` hunk is byte-identical to S-475's, so the two branches merge cleanly in either order.
+- Next: Sherlock review; S-477 streaming evaluation.
+## 2026-12-16 00:45 ACDT — S-478 Sonar: web findings from the command-access UI and workspace loader
+- Objective: clear the 7 issues on main's own scan of 4d6de034, from #592 (S-457 command access) and #593 (S-473 workspace loader). No behaviour change.
+- Files changed:
+  - web/src/components/ExecSettingsSection.tsx: S3776 (20) split into ExecSettingsLoadError, TierPicker and MinTierHint. S6819: the tier picker is now real radio inputs in labels, the same segmented pattern as Default thinking; tiers below the minimum, and all tiers while saving, are disabled inputs, not aria-disabled buttons. New CommandAccessDisclosure holds the Settings disclosure and the 404 hide that page.tsx had.
+  - web/src/app/squads/[id]/agents/[agentId]/page.tsx: S3776 (17) on AgentConfigPane; it renders CommandAccessDisclosure, and execGranted is builtinView?.granted.includes("exec").
+  - web/src/components/WorkspaceExplorer.tsx: S3358, with the loader / empty / table choice in a new WsBody. S6819: the loader is an <output>, and its text wrapper is a span.
+  - web/src/lib/execSettings.ts: S3358, a noun variable in execSettingsSummary. web/src/lib/useExecSettings.ts: S3735, reload().catch(() => undefined) in place of void.
+  - globals.css: the disabled-tier style keys on :has(> input:disabled), and the unused aria-disabled selector is gone.
+  - Tests: new tests for TierPicker, MinTierHint, ExecSettingsLoadError, CommandAccessDisclosure and WsBody; the radio checks use toBeChecked/toBeDisabled.
+- Commands: tsc --noEmit; type-aware sonarjs eslint on the 5 files (no cognitive-complexity or nested-conditional finding left; main had 2 and 2); vitest full suite 161 files, 2308 tests pass; prettier drift per file equal to main.
+- Result: the same screens and actions; keyboard users get native radio arrows, which skip the disabled tiers.
+- Next: Sherlock review.
+
+## 2026-12-16 01:55 ACDT — S-479 Sonar: audit query parse complexity and a duplicate CSS selector
+- Objective: clear the 2 issues on main's own scan of b8f132a7. No behaviour change.
+- Files changed:
+  - control-plane/internal/httpapi/audit_query.go: go:S3776 (16) on parseAuditQuery, after #594 (S-474) added the quiet filter. The ID and since/until loops move unchanged into parseAuditIDs and parseAuditTimes. New audit_query_s479_test.go tests both.
+  - web/src/app/globals.css: css:S4666, .templates-selectall was defined twice after #595 (S-475). The later rule only set gap: var(--space-3), so that value moves into the first rule and the duplicate goes. Only one label uses the class, and no other rule of equal specificity matches it.
+- Commands: go vet; go test ./internal/httpapi/ (all pass); gocognit -over 14 on the file (none); gosec high (0).
+- Result: the same audit filters and errors, and the same computed style.
+- Next: Sherlock review.
+
+## 2026-12-16 01:00 ACDT — S-477: ADR-0031 draft, streaming chat replies over SSE (Claude Code)
+
+- Objective: Ross asked for token streaming of chat replies (SSE or Streamable HTTP) and wants to review the architecture first.
+- Files changed: `docs/adr/0031-streaming-chat-replies.md` (new, Proposed), `docs/adr/README.md` (index row).
+- Findings behind it: chat is polled every 10 s; the runtime's chat loop calls the model without streaming; two no-tool turns were one model call each (16,842 in / 161 out tokens in 36 s; 15,567 / 415 in 29 s), so most of the wait is before the first token; api-server runs 2 replicas; the web /proxy route buffers bodies; the gateway's metering callback runs once per call.
+- Decision proposed: SSE stream per agent page; runtime streams from LiteLLM and posts ~150 ms batches; control plane fans out with NOTIFY (new skquad_chat_stream channel, hub modelled on S-438) and keeps live turns in memory for late joiners; /proxy passes text/event-stream through; chart flag off by default; PR 1 verifies the Cloudflare path with pings first.
+- Commands: `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
+- Next: Ross's review; then the reviewer's; then PR 1.
+## 2026-12-16 02:06 ACDT — S-477 PR 1: chat stream endpoint (pings), chart switch, /proxy passthrough
+- Objective: the first slice of ADR-0031 (PR #600): an SSE endpoint that sends pings only, so the browser path (Cloudflare Access, Tunnel, Traefik, Next.js /proxy) can be checked before any runtime work.
+- Files changed:
+  - control-plane/internal/httpapi/chat_stream.go (new): GET /agents/{id}/chat/stream. 404 unless SKQUAD_CHAT_STREAMING; squad owner or platform admin (the chat history's rule), others 403; 256 streams per replica and 4 per agent per user, else 503 with Retry-After: 30; `retry: 3000` and `: connected` at once, `: ping` every 15 s, closed after 15 min plus 0-3 min jitter; a 30 s write deadline drops a client that stops reading; Last-Event-ID ignored.
+  - server.go: route and limiter. config.go: ChatStreaming. metrics.go: chat_streams_open, chat_streams_rejected_total{reason}.
+  - charts/skquad: chatStreaming.enabled (default false, booleans only) sets SKQUAD_CHAT_STREAMING on the api-server; README section. scripts/check_chat_streaming_template.sh and a CI step. The agent-pod side of the switch comes with the runtime change (PR 2).
+  - web/src/app/proxy/[...path]/route.ts: when the browser asks for text/event-stream and the upstream answers one, the body is handed through with Cache-Control: no-cache, no-transform, and the browser request's signal aborts the upstream. Everything else keeps the buffered path; the abort is not wired for other requests so a closed tab cannot cut off a write.
+  - docs/api-design.md: the endpoint.
+- Commands: go test ./... (all pass; stream tests also with -race); vitest --coverage (161 files, 2326 tests, 90.98% branches); tsc; names and docs gates; check_chat_streaming_template.sh with BASE_REF=origin/main.
+- Local end-to-end check: `next start` (production build, compression on) in front of the dev api-server. Events arrived one by one at 0 s, 15 s and 30 s with Accept-Encoding: gzip (no Content-Encoding on the stream); closing curl took chat_streams_open from 1 to 0; JSON calls unchanged.
+- Result: ready for review. With the switch off (default) nothing changes.
+- Next: Sherlock review and deploy; then the cluster operator turns the switch on for the D6 path checks on the k3s test cluster.

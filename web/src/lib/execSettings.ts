@@ -120,7 +120,8 @@ export function execSettingsSummary(view: ExecSettingsView | null, error: string
   if (error) return "Could not load";
   if (!view) return "";
   const n = view.allowedCommands.length;
-  const listed = view.effectiveTier === "low" ? "" : ` · ${n} ${n === 1 ? "command" : "commands"}`;
+  const noun = n === 1 ? "command" : "commands";
+  const listed = view.effectiveTier === "low" ? "" : ` · ${n} ${noun}`;
   const off = view.execGranted ? "" : " · exec not granted";
   return `${EXEC_TIER_LABEL[view.effectiveTier]}${listed}${off}`;
 }

@@ -211,6 +211,8 @@ type Server struct {
 	workspaceLease WorkspaceLeaseToucher
 	wsLeaseMu      sync.Mutex
 	wsLeaseLast    map[string]time.Time
+	// chatStreams counts open chat event streams (ADR-0031 D1 limits).
+	chatStreams *chatStreamLimiter
 	// gwModels is the S-GWREG gateway model-deployment registry (the
 	// model_list half of the LiteLLM admin API). Built from the same
 	// LiteLLMAdminURL/master-key config as llmGateway; nil when the
@@ -655,6 +657,8 @@ func buildServer(cfg *config.Config, store Store, deps serverDeps) *Server {
 			s.workspaceLease = t
 		}
 	}
+	// ADR-0031 (S-477): open chat stream counts and limits.
+	s.chatStreams = newChatStreamLimiter(chatStreamMaxPerReplica, chatStreamMaxPerAgentUser)
 	// S-GWREG: gateway rollout reloader. Explicit argument wins (tests);
 	// otherwise build from in-cluster K8s config.
 	s.gwReloader = resolveGatewayReloader(cfg, deps.gwReloader)
@@ -925,6 +929,8 @@ func (s *Server) publicRouter() http.Handler {
 			r.Get("/agents/{agentID}/chat", s.listAgentChatMessages)
 			// S-175: stop button — cancel the agent's in-flight chat turn.
 			r.Post("/agents/{agentID}/chat/cancel", s.cancelAgentChatTurn)
+			// ADR-0031 (S-477): chat event stream (SSE).
+			r.Get("/agents/{agentID}/chat/stream", s.streamAgentChat)
 			// S-162: reset the chat thread / restart the agent pod.
 			r.Post("/agents/{agentID}/chat/reset", s.resetAgentChat)
 			r.Post("/agents/{agentID}/restart", s.restartAgent)

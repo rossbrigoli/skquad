@@ -267,6 +267,16 @@ operator:
         - ALL
     readOnlyRootFilesystem: true
 
+# ADR-0031 (S-477): stream chat replies to the browser as they are written
+# (Server-Sent Events). Off by default. When true the api-server serves
+# GET /api/v1/agents/{id}/chat/stream (SKQUAD_CHAT_STREAMING); off, that
+# endpoint answers 404 and the chat page keeps polling. Must be an
+# unquoted boolean; anything else fails the render. This release carries
+# pings only (the browser path check); agent pods start streaming tokens
+# in a later release, which also adds the agent side of this switch.
+chatStreaming:
+  enabled: false
+
 apiServer:
   imagePullPolicy: IfNotPresent
   # REQUIRED (S-361): how the API authenticates people. No default; the
