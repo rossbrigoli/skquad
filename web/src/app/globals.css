@@ -2850,6 +2850,104 @@ button.squad-tab.active {
   }
 }
 
+/* ADR-0031 (S-477): the reply an agent is writing, as it streams in. */
+.chat-live-row {
+  margin-top: var(--space-2);
+}
+
+.chat-live-bubble .chat-markdown {
+  overflow-wrap: anywhere;
+}
+
+.chat-live-caret {
+  display: inline-block;
+  width: 7px;
+  height: 14px;
+  margin-top: 2px;
+  border-radius: 2px;
+  background: var(--ink-muted);
+  vertical-align: text-bottom;
+  animation: chat-live-blink 1s steps(2, start) infinite;
+}
+
+@keyframes chat-live-blink {
+  to {
+    visibility: hidden;
+  }
+}
+
+.chat-live-tools {
+  display: grid;
+  gap: 2px;
+  margin: 0 0 6px;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+
+.chat-live-tool {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chat-live-tool-mark {
+  flex: 0 0 auto;
+  width: 1em;
+  text-align: center;
+}
+
+.chat-live-tool.is-done .chat-live-tool-mark {
+  color: var(--status-running);
+}
+
+.chat-live-tool.is-failed .chat-live-tool-mark {
+  color: var(--status-blocked);
+}
+
+.chat-live-tool-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The model's reasoning, folded; live only (not stored). */
+.chat-thinking {
+  margin: 0 0 6px;
+}
+
+.chat-thinking-summary {
+  cursor: pointer;
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+
+.chat-thinking-text {
+  margin-top: 4px;
+  padding-left: var(--space-2);
+  border-left: 2px solid var(--line);
+  color: var(--ink-muted);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+/* "Thought for 12 s" on a stored reply. */
+.chat-thought {
+  margin: 0 0 4px;
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-live-caret {
+    animation: none;
+  }
+}
+
 /* --- Tabs --- */
 .tabs {
   display: flex;
