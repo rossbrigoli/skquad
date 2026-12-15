@@ -111,6 +111,8 @@ type MemoryStore struct {
 	// Postgres agent_builtin_grants table (migration 0076):
 	// agentID -> tool name -> row.
 	builtinGrants map[string]map[string]*memBuiltinGrant
+	// S-457: agent_exec_settings rows (absent = tier low, no list).
+	execSettings map[string]domain.ExecSettings
 	// parkedSystemWeb mirrors agent_system_web_parked: the constraints
 	// of a system-web grant removed with web_fetch, restored on re-grant.
 	parkedSystemWeb map[string]json.RawMessage
@@ -181,6 +183,7 @@ func NewMemoryStore() *MemoryStore {
 		promptRevisions:     []*domain.PromptRevision{},
 		builtinTools:        map[string]*domain.BuiltinToolConfig{},
 		builtinGrants:       map[string]map[string]*memBuiltinGrant{},
+		execSettings:        map[string]domain.ExecSettings{},
 		parkedSystemWeb:     map[string]json.RawMessage{},
 		promptTemplates:     map[string]*domain.PromptTemplate{},
 		uploads:             map[string]*domain.Upload{},
@@ -500,6 +503,7 @@ func (m *MemoryStore) deleteSquadAgentsLocked(squadID string) {
 			}
 			delete(m.agents, agentID)
 			delete(m.builtinGrants, agentID)   // FK cascade
+			delete(m.execSettings, agentID)    // FK cascade
 			delete(m.parkedSystemWeb, agentID) // FK cascade
 		}
 	}
@@ -653,6 +657,7 @@ func (m *MemoryStore) DeleteAgent(ctx context.Context, id string) error {
 	m.enqueueAgentOutboxLocked(domain.KubernetesOpDeleteAgent, agent)
 	delete(m.agents, id)
 	delete(m.builtinGrants, id)   // FK cascade
+	delete(m.execSettings, id)    // FK cascade
 	delete(m.parkedSystemWeb, id) // FK cascade
 	if identityID, ok := m.identityAgent[id]; ok {
 		delete(m.identities, identityID)

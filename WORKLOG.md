@@ -3958,3 +3958,10 @@ D
 - Result: ADR accepted. The reviewer has not yet commented on D5.
 - Next: the reviewer reviews D5; then PR 1 (control-plane storage/API, `minTier`).
 
+## 2026-12-15 19:46 ACDT — S-457: ADR-0028 PR 1, exec tier storage, API and platform floor (Claude Code)
+- Objective: first ADR-0028 PR. The control plane stores and validates each agent's exec tier and command allowlist, and sends the effective tier to the runtime. Ross accepted ADR-0028 on 2026-12-15.
+- Files changed: `control-plane/internal/storage/migrations/0089_agent_exec_settings.sql`; `internal/domain/exec_tiers.go` (tiers, validation, interpreter warnings, effective tier, etag); `internal/domain/builtin_tools.go` (exec policy `minTier`); `internal/storage/exec_settings.go` (Postgres via auditedTx, memory store); `internal/httpapi/exec_settings_handlers.go` (GET/PUT `/agents/:id/exec-settings`); `builtin_tools_handlers.go` (exec policy on `/agents/me/tools` carries `tier` and `allowedCommands`); tests in domain, storage and httpapi; `docs/api-design.md`, `docs/implementation-status.md`. ADR-0028 D1 amended in #569 (settings table instead of a grant column).
+- Commands: `go test ./...` (control-plane, with Postgres in a local pgvector container), gofmt, gocognit ≤15, gosec high, `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
+- Result: all pass. Nothing is enforced yet; runtimes ignore the new keys until PR 2.
+- Next: PR, Sherlock review; then PR 2 (runtime enforcement of medium).
+
