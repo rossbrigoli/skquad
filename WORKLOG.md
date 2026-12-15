@@ -4109,3 +4109,11 @@ D
 - Commands: tsc --noEmit; type-aware sonarjs eslint on the 5 files (no cognitive-complexity or nested-conditional finding left; main had 2 and 2); vitest full suite 161 files, 2308 tests pass; prettier drift per file equal to main.
 - Result: the same screens and actions; keyboard users get native radio arrows, which skip the disabled tiers.
 - Next: Sherlock review.
+
+## 2026-12-16 01:27 ACDT — S-457: ADR-0028 PR 5, the exec tiers drill (Claude Code)
+
+- Objective: a local security drill for exec risk tiers and the owner's approval, like the ADR-0024 drill.
+- Files changed: `scripts/security-drills/exec_tiers_drill.sh` (five scenarios: medium refusals, approve once / ask again / deny, standing family, forged agent calls, no answer); ADR-0028 "Drill (PR 5)"; lib.sh comment.
+- Commands: `SRC=<main + #602> exec_tiers_drill.sh` with a reused runtime venv.
+- Result: 42 PASS, 0 FAIL in about 40 s. The first run showed the runtime stops a run after 3 failed tool rounds (`SKQUAD_MAX_CONSECUTIVE_TOOL_ERRORS`; the drill sets 50) and that scenarios must wait for a run to end before the next task is claimed. Preparing it found the approvalWaitSeconds and minTier gaps fixed in #602.
+- Next: the k3s test cluster part after the deploy (trusted PATH is root-owned in the agent image; a live medium agent refuses a pipe).
