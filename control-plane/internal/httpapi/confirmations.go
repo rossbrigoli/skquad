@@ -656,12 +656,21 @@ func (s *Server) confirmationConsumeHandler(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, result)
 }
 
-// listConfirmationsHandler handles GET /api/v1/confirmations?mine=true&state=.
+// listConfirmationsHandler handles GET /api/v1/confirmations?mine=true&state=&inbox_message_id=.
 // mine=true → confirmations the caller owns the decision for
 // (requested_by = caller). Admins see everything without mine.
+// inbox_message_id narrows to the confirmation one inbox message asks
+// about, in any state (ADR-0028 D5: the Inbox card shows a chat answer).
 func (s *Server) listConfirmationsHandler(w http.ResponseWriter, r *http.Request) {
 	caller := currentUser(r.Context())
-	filter := storage.ConfirmationFilter{State: r.URL.Query().Get("state")}
+	filter := storage.ConfirmationFilter{
+		State:          r.URL.Query().Get("state"),
+		InboxMessageID: r.URL.Query().Get("inbox_message_id"),
+	}
+	if filter.InboxMessageID != "" && !isUUID(filter.InboxMessageID) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "inbox_message_id must be a UUID")
+		return
+	}
 	if r.URL.Query().Get("mine") == "true" {
 		filter.RequestedBy = caller.ID
 	} else if caller.Role != domain.RolePlatformAdmin {

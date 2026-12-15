@@ -174,6 +174,11 @@ func (p *PostgresStore) ListPendingConfirmations(ctx context.Context, f Confirma
 		where += ` AND pc.args_hash = $` + strconv.Itoa(n)
 		args = append(args, f.ArgsHash)
 	}
+	if f.InboxMessageID != "" {
+		n++
+		where += ` AND pc.inbox_message_id = $` + strconv.Itoa(n)
+		args = append(args, f.InboxMessageID)
+	}
 	if f.CreatedAfter != nil {
 		n++
 		where += ` AND pc.created_at > $` + strconv.Itoa(n)

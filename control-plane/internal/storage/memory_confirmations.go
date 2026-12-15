@@ -123,7 +123,7 @@ func (m *MemoryStore) ListPendingConfirmations(_ context.Context, f Confirmation
 func confirmationMatchesFilter(c *domain.PendingConfirmation, f ConfirmationFilter) bool {
 	for _, pair := range [][2]string{
 		{f.State, string(c.State)}, {f.RequestedBy, c.RequestedBy}, {f.ResourceID, c.ResourceID},
-		{f.AgentID, c.AgentID}, {f.ArgsHash, c.ArgsHash},
+		{f.AgentID, c.AgentID}, {f.ArgsHash, c.ArgsHash}, {f.InboxMessageID, c.InboxMessageID},
 	} {
 		if pair[0] != "" && pair[0] != pair[1] {
 			return false

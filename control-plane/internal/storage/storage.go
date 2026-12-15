@@ -812,6 +812,10 @@ type ConfirmationFilter struct {
 	// after this instant, and at most Limit of the newest (0 = all).
 	CreatedAfter *time.Time
 	Limit        int
+	// InboxMessageID (ADR-0028 D5): the confirmation an inbox message
+	// asks about, whatever its state, so the Inbox card can show an
+	// answer given in the chat.
+	InboxMessageID string
 }
 
 // ConfirmationUpdate carries the mutable fields of one confirmation

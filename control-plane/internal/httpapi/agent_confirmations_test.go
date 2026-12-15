@@ -215,3 +215,27 @@ func TestAgentConfirmationsNewestFifty(t *testing.T) {
 	}
 	require.Equal(t, ids[5:], gotIDs, "the newest fifty, oldest first")
 }
+
+// The Inbox card loads the confirmation its message asks about in any
+// state, so an answer given in the chat shows there too.
+func TestListConfirmationsByInboxMessage(t *testing.T) {
+	t.Parallel()
+	e := newExecConfEnv(t)
+	first := e.ask(t, gitPushMain)
+	e.ask(t, []string{"make", "deploy"})
+	conf, err := e.store.GetPendingConfirmation(context.Background(), first.ConfirmationID)
+	require.NoError(t, err)
+	require.NotEmpty(t, conf.InboxMessageID)
+	e.decide(t, authUser, first.ConfirmationID, "approve-once", nil, http.StatusOK)
+
+	var got []domain.PendingConfirmation
+	doJSONAuth(t, e.handler, authUser, http.MethodGet,
+		"/api/v1/confirmations?mine=true&inbox_message_id="+conf.InboxMessageID, nil, http.StatusOK, &got)
+	require.Len(t, got, 1)
+	require.Equal(t, first.ConfirmationID, got[0].ID)
+	require.Equal(t, domain.ConfirmationApprovedOnce, got[0].State)
+	require.Equal(t, "Owner", got[0].DecidedByName)
+
+	rec := rawCall(t, e.handler, http.MethodGet, "/api/v1/confirmations?mine=true&inbox_message_id=nope", "", authUser, "")
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+}

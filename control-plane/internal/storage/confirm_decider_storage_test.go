@@ -19,6 +19,7 @@ func exerciseConfirmationDecider(t *testing.T, store execConfirmStoreUnderTest, 
 	mk := func(tool string) *domain.PendingConfirmation {
 		c, err := store.CreatePendingConfirmation(ctx, &domain.PendingConfirmation{
 			ResourceID: SystemExecResourceID, AgentID: agentID, Tool: tool, ArgsHash: "h-" + tool, RequestedBy: ownerID,
+			InboxMessageID: agentID + "/" + tool,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -79,6 +80,12 @@ func exerciseConfirmationDecider(t *testing.T, store execConfirmStoreUnderTest, 
 	recent, err := store.ListPendingConfirmations(ctx, ConfirmationFilter{AgentID: agentID, CreatedAfter: &after})
 	if err != nil || len(recent) != 1 || recent[0].ID != all[0].ID {
 		t.Fatalf("created after: %+v %v", recent, err)
+	}
+
+	// The Inbox card's query: one message's confirmation, in any state.
+	byMsg, err := store.ListPendingConfirmations(ctx, ConfirmationFilter{InboxMessageID: once.InboxMessageID})
+	if err != nil || len(byMsg) != 1 || byMsg[0].ID != once.ID || byMsg[0].DecidedBy != deciderID {
+		t.Fatalf("inbox message: %+v %v", byMsg, err)
 	}
 }
 
