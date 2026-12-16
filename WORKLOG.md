@@ -4256,3 +4256,12 @@ D
 - Commands: tsc --noEmit; vitest src/lib plus the confirmation and approval card components (91 files, 1384 tests pass); prettier drift per file equal to main.
 - Result: the same approver text for every input.
 - Next: Sherlock review.
+
+## 2026-12-16 11:54 ACDT — #612: send messages while the agent is working (Claude Code)
+
+- Objective: GitHub issue #612 (bug): the message box is disabled while the agent works. Ross asked for a fix. Users want to queue the next message, see what is queued, and stop or remove things.
+- Finding: the server already queued such messages (pending, answered one at a time, acked only when the turn ends). Only the web composer blocked them. Two problems would have shown once it opened: Stop cancelled the newest unanswered message (a queued one, not the turn running), and the runtime's history for the running turn included messages sent after it.
+- Files changed: control-plane storage `CancelChatTurn(ctx, agentID, messageID)`: no id = the oldest pending message (the one being answered), else the newest delivered one; an id cancels that queued message (Postgres + memory, tests). httpapi chat cancel takes an optional `{message_id}` body (tests). agent-runtime `_history_before`: the prompt history stops at the current message (test). web: composer stays open with Send next to Stop; `chatQueue` (answering + queued) and `inAnswerOrder` (a message that waited shows after the reply it waited for) in lib/chat; queued messages show above the composer with Remove; Stop hides the indicator only for the turn it stopped; `.chat-queue` styles. docs/api-design chat/cancel row.
+- Commands: go test ./internal/httpapi (cancel/chat) and ./internal/storage with Postgres 16 + pgvector (pass); runtime pytest (976 pass); web tsc; vitest --coverage (2412 pass, branches 91.07%); sonarjs complexity clean; local browser check (next start, stubbed API): queue shows, Remove sends message_id, after the first reply the second message moves below it.
+- Result: PR open. Needs api-server, agent-runtime and web images. With an old api-server, Remove would cancel the newest message (the body is ignored); deploy api-server first.
+- Next: review and deploy.

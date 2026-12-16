@@ -1033,11 +1033,13 @@ describe("chat thread", () => {
     );
   });
 
-  it("pending agent turn locks the composer and offers stop", async () => {
+  it("pending agent turn keeps the composer open and offers stop", async () => {
     env.chat = [chatMsg("c1", "user", "waiting", { status: "queued" })];
     render(<AgentProfilePage />);
     expect(await screen.findByText("Combobulating…")).toBeInTheDocument();
-    expect(screen.getByPlaceholderText("Waiting for coder to finish…")).toBeDisabled();
+    // #612: the next message can be typed and sent; it waits its turn.
+    expect(screen.getByPlaceholderText("Message coder… it waits until the current reply is done")).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Send message" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Stop agent turn" }));
     await vi.waitFor(() =>
       expect(env.posts.some((p) => p.path === "/agents/ag1/chat/cancel")).toBe(true),
@@ -1050,7 +1052,7 @@ describe("chat thread", () => {
   // S-262: the indicator must survive the first response chunk and stay
   // until the turn-complete signal (final non-interim reply), with the
   // composer locked the whole time.
-  it("multi-message turn: interim reply renders but Combobulating stays and send is disabled", async () => {
+  it("multi-message turn: interim reply renders and Combobulating stays", async () => {
     env.chat = [
       chatMsg("c1", "user", "big task", { status: "delivered" }),
       chatMsg("c2", "agent", "First I will check the logs", {
@@ -1060,12 +1062,53 @@ describe("chat thread", () => {
     render(<AgentProfilePage />);
     // The interim progress note is rendered…
     expect(await screen.findByText("First I will check the logs")).toBeInTheDocument();
-    // …but the turn is not over: indicator still showing, composer locked.
+    // …but the turn is not over: indicator still showing, stop offered.
     expect(screen.getByText("Combobulating…")).toBeInTheDocument();
-    expect(screen.getByPlaceholderText("Waiting for coder to finish…")).toBeDisabled();
-    // Send is replaced by the stop control while the turn is in flight.
     expect(screen.getByRole("button", { name: "Stop agent turn" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Send message" })).not.toBeInTheDocument();
+    // #612: Send stays next to Stop.
+    expect(screen.getByRole("button", { name: "Send message" })).toBeInTheDocument();
+  });
+
+  // #612: messages sent while the agent works wait in line above the
+  // composer; each can be removed before the agent gets to it.
+  it("queued messages wait above the composer and can be removed", async () => {
+    env.chat = [
+      chatMsg("c1", "user", "first ask", { status: "pending" }),
+      chatMsg("c2", "user", "second ask", { status: "pending" }),
+      chatMsg("c3", "user", "third ask", { status: "pending" }),
+    ];
+    render(<AgentProfilePage />);
+    const queue = await screen.findByRole("region", { name: "Queued messages" });
+    expect(within(queue).getByText("second ask")).toBeInTheDocument();
+    expect(within(queue).getByText("third ask")).toBeInTheDocument();
+    expect(within(queue).queryByText("first ask")).not.toBeInTheDocument();
+    expect(within(queue).getByText(/Queued for coder · 2/)).toBeInTheDocument();
+    expect(screen.getByText("Combobulating…")).toBeInTheDocument();
+    const removes = within(queue).getAllByRole("button", { name: "Remove this queued message" });
+    await userEvent.click(removes[1]);
+    await vi.waitFor(() =>
+      expect(
+        env.posts.some(
+          (p) => p.path === "/agents/ag1/chat/cancel" && JSON.stringify(p.body) === JSON.stringify({ message_id: "c3" }),
+        ),
+      ).toBe(true),
+    );
+    expect(env.refreshes).toContain("/agents/ag1/chat");
+  });
+
+  it("sends while the agent works", async () => {
+    env.chat = [chatMsg("c1", "user", "first ask", { status: "pending" })];
+    render(<AgentProfilePage />);
+    await screen.findByText("Combobulating…");
+    await userEvent.type(screen.getByPlaceholderText("Message coder… it waits until the current reply is done"), "next one");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() =>
+      expect(
+        env.posts.some(
+          (p) => p.path === "/agents/ag1/chat" && JSON.stringify(p.body) === JSON.stringify({ message: "next one", attachments: [] }),
+        ),
+      ).toBe(true),
+    );
   });
 
   it("turn completes on the final reply: indicator gone and send enabled", async () => {

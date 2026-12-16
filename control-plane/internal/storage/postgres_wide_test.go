@@ -524,12 +524,41 @@ func TestPostgresWideMessagesInboxAndWait(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create cancellable message: %v", err)
 	}
-	cancelled, err := store.CancelChatTurn(ctx, f.agent.ID)
+	cancelled, err := store.CancelChatTurn(ctx, f.agent.ID, "")
 	if err != nil {
 		t.Fatalf("cancel chat turn: %v", err)
 	}
 	if cancelled.ID != cancelMe.ID || cancelled.Status != domain.MessageCancelled {
 		t.Fatalf("cancelled message mismatch: %+v", cancelled)
+	}
+
+	// #612: with a message queued behind the turn being answered, stop
+	// cancels the oldest pending one and a message id cancels just that.
+	var inLine []*domain.Message
+	for _, body := range []string{`{"body":"answering"}`, `{"body":"queued"}`} {
+		queuedMsg, err := store.CreateMessage(ctx, &domain.Message{
+			FromType:  "user",
+			FromID:    f.user.ID,
+			ToAgentID: f.agent.ID,
+			SquadID:   f.squad.ID,
+			Type:      domain.MessagePing,
+			Payload:   json.RawMessage(body),
+		})
+		if err != nil {
+			t.Fatalf("create queued message: %v", err)
+		}
+		inLine = append(inLine, queuedMsg)
+	}
+	if _, err := store.CancelChatTurn(ctx, f.agent.ID, "00000000-0000-0000-0000-000000000000"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cancel unknown message err = %v, want ErrNotFound", err)
+	}
+	removed, err := store.CancelChatTurn(ctx, f.agent.ID, inLine[1].ID)
+	if err != nil || removed.ID != inLine[1].ID {
+		t.Fatalf("cancel queued message = %+v, %v; want %s", removed, err, inLine[1].ID)
+	}
+	stopped, err := store.CancelChatTurn(ctx, f.agent.ID, "")
+	if err != nil || stopped.ID != inLine[0].ID {
+		t.Fatalf("stop = %+v, %v; want the oldest pending %s", stopped, err, inLine[0].ID)
 	}
 
 	asker, err := store.CreateAgent(ctx, &domain.Agent{
