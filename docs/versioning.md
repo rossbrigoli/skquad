@@ -20,7 +20,7 @@ never commits back to git.
 { "major": 0, "minor": 2, "buildBase": 99, "runBase": 148 }
 ```
 
-**0.1 → 0.2 (S-404, 2026-12-14).** The minor version moved to 2 when the
+**0.1 → 0.2 (2026-12-14).** The minor version moved to 2 when the
 UI v3 redesign landed. At Ross's request `buildBase` and `runBase` were kept,
 so the build number keeps counting across the bump: the first 0.2 release is
 `0.2.<last 0.1 build + 1>`, not `0.2.0` or `0.2.1`. Builds stay monotonic
@@ -76,7 +76,7 @@ class of mistake fails in one 5-second job instead of five build jobs.
   `NEXT_PUBLIC_SKQUAD_COMMIT` into the client bundle. `web/src/lib/buildInfo.ts` is
   the single accessor. A local `npm run dev` shows `unknown` on purpose — a dev
   build must not claim a release version.
-- **Other components** keep the existing S-130 path: the Helm chart maps the deployed
+- **Other components:** the Helm chart maps the deployed
   image tag to `SKQUAD_*_VERSION`, and `GET /api/v1/versions` returns them.
 - **Commit hash** (api-server): the image bakes the `SKQUAD_COMMIT` build
   arg into its env (control-plane/Dockerfile). `GET /api/v1/versions`

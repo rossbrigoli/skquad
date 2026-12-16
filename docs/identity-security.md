@@ -34,13 +34,13 @@ decided in [ADR-0007](adr/0007-agent-identity.md).
 - If the token includes `email_verified=false`, authentication is rejected.
 - The web app keeps the IdP-issued ID token in its HttpOnly session cookie
   and forwards it as a bearer through its `/proxy`. The cookie also holds the
-  refresh token, so it is sealed (S-405): a JWE (`dir` + `A256GCM`) under a
+  refresh token, so it is sealed: a JWE (`dir` + `A256GCM`) under a
   key from `SKQUAD_SESSION_KEYS`, with an 8-hour `exp`. Whoever sees the
   cookie (a log, a proxy, a copied browser profile) cannot read the tokens or
   change them. Without a key the web issues no session (sign-in answers 503)
   and treats every cookie as signed out; unsealed cookies from older web
   versions are refused, so users sign in again once. Key setup and rotation:
-  [operator-runbook.md, Web Session Key](operator-runbook.md#web-session-key-s-405).
+  [operator-runbook.md, Web Session Key](operator-runbook.md#web-session-key).
   The API server does not
   issue its own user tokens (break-glass excepted, §2.1). The token carries
   identity (issuer + subject, email, groups); the role is read from the user row.
@@ -83,7 +83,7 @@ group bindings misconfigured, all admins accidentally demoted).
 - **Guard order:** disabled → 404 · via Cloudflare → 403 · non-allowlisted
   source → 403 · rate-limited → 429 · bad credentials → 401.
 
-### 2.2 Development auth mode (explicit opt-in, S-361)
+### 2.2 Development auth mode (explicit opt-in)
 
 `SKQUAD_AUTH_MODE=dev` skips login: the API server serves every human route as
 a fixed dev principal and promotes it to `platform_admin`. It exists for local
@@ -104,13 +104,12 @@ development only, so it is opt-in and fenced:
   header, or a bearer whose hash matches an agent identity's credential hash
   (so the runtime's credential is caught even without the header). A failed
   lookup gives `503 credentials_check_unavailable`, never the principal.
-  Before S-361 an agent could call any human route with its own credential
-  and act as a platform admin. Agent routes keep their own auth (§4).
+  Agent routes keep their own auth (§4).
 - **What this does not stop.** An agent that sends no credentials at all is
   just another caller. The loopback limit keeps agent pods out of a default
   dev install. With the remote flag on, any pod that can reach the API,
   agent pods included, gets platform admin by sending nothing. The
-  api-server's ingress NetworkPolicy (ADR-0021 release N+1) does not close
+  api-server's ingress NetworkPolicy (ADR-0021) does not close
   this: it leaves port 8080 open to every pod, because agents call
   `/api/v1/agents/me/*` there. Agents have an `exec` tool, so on a dev
   install with the remote flag every agent is effectively a platform admin.
@@ -260,7 +259,7 @@ Squad owner → "Create agent identity" (one-click)
     writes, messages sent, resource access.
 - Each audit row: `actor_type` (user/agent/system), `actor_id`, `action`,
   `resource_type`, `resource_id`, `squad_id`, `metadata` (JSON), `timestamp`.
-- **Ids are uuids; system actors use the nil uuid (S-370).** `actor_id`,
+- **Ids are uuids; system actors use the nil uuid.** `actor_id`,
   `resource_id` and `squad_id` are `uuid` columns. Both stores normalise an
   entry that would not fit instead of losing it:
   - a non-uuid actor becomes the nil uuid, with the original in
@@ -271,16 +270,14 @@ Squad owner → "Create agent identity" (one-click)
     `metadata.actor_type_label`;
   - non-object metadata is wrapped as `original_metadata`.
 
-  Each rewrite logs a warning so the call site gets fixed. Before S-370
-  these inserts failed and were only logged, which silently dropped every
-  `credentials.access`, `confirmation.standing_match` and
-  `budget.chat_expired` row.
-- **When an audit write fails (S-86, S-456).** There are three cases:
+  Each rewrite logs a warning so the call site gets fixed, and the row is
+  still written.
+- **When an audit write fails.** There are three cases:
   - **Same transaction.** A change stored in the database writes its audit
     entry in the same transaction, so the change and the entry commit
     together or not at all; a failed audit write fails the request. This
     covers squads, agents, tasks, messages, registry resources, AI models
-    and providers, agent permissions and built-in grants, and (S-456)
+    and providers, agent permissions and built-in grants, and
     access grants, user roles, user and platform budgets, confirmation
     decisions, standing grants, dead-letter replays and memory imports.
     When the handler cannot know a value in advance, the store adds it to
@@ -369,7 +366,7 @@ the outbox.
 
 Agent bearer tokens are verified only against the stored `credential_hash`
 (base64 SHA-256, constant-time compare), in both the API server and the tool
-gateway. Since S-362, an identity without a hash never authenticates. Earlier
+gateway. An identity without a hash never authenticates. Earlier
 versions fell back to comparing the token with `credential_ref`, which is a
 Secret reference returned in API responses rather than a secret. Legacy
 identities created before hashing must be rotated

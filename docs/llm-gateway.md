@@ -61,7 +61,7 @@ flowchart LR
 - It is **stateless** — all state (metering, keys, budgets) lives in Postgres.
 - It reads **provider definitions** (base URL, models, pricing) from the
   **resource registry** and **credentials** from secrets.
-- **S-155:** provider API keys are pasted into Settings → LLM providers
+- **Provider keys:** provider API keys are pasted into Settings → LLM providers
   and stored by the control-plane as Kubernetes Secrets named
   `skquad-provider-key-<provider-id>` (label
   `app.kubernetes.io/managed-by: skquad-control-plane`). The registry
@@ -104,14 +104,13 @@ falls back to a generated opaque token.
 - **Model grant revoke, deprecation, delete (ADR-0010 D9)**: every agent
   bound to the model has the slot cleared and its key converged in the same
   request (`aimodel.cascade.*` audit entries).
-- **Model rename (S-458)**: `PATCH /ai-models/{id}` with a new `model_name`
+- **Model rename**: `PATCH /ai-models/{id}` with a new `model_name`
   re-publishes the bound agents' CRs in the rename's transaction (the CR
   carries the name the runtime asks for) and then rewrites their keys to
   the new name. The answer adds `key_convergence` (`affected_agents`,
   `key_actions`, `failures`); a failed key update does not undo the rename,
   is audited as `aimodel.cascade.rename` and logged, and the key reconcile
-  below repairs it. Before S-458 the keys kept the old name until a
-  reconcile or a credential rotation.
+  below repairs it.
 - **Re-grant after revocation**: a fresh key is provisioned against the
   existing identity and written to the agent's virtual-key Secret.
 - **Agent/squad deletion**: active keys are revoked at the gateway before the
@@ -145,15 +144,15 @@ LiteLLM stays invisible to users. The control plane owns the gateway's
 1. Validate pricing/fields, provider existence, duplicate name.
 2. Resolve the provider's kind → LiteLLM model prefix (`openai`,
    `anthropic`, `gemini`, `ollama_chat`, `ollama`, `azure` — identity
-   mapping; unknown kinds are rejected) and its live API key (S-155
-   Secret store; never logged).
+   mapping; unknown kinds are rejected) and its live API key (from the provider key
+   Secret; never logged).
 3. `POST /model/new` with
    `{"model_name": "<ai_models.model_name>", "litellm_params": {"model": "<prefix>/<model_name>", "api_base": "<provider.base_url>", "api_key": "<resolved key>"}}`.
    A gateway failure returns **502 `gateway_provision_failed`** and **no
    registry row is written** — a model that exists in the UI but has no
    gateway deployment (the old "dead model" failure mode) cannot happen.
 4. Write the `ai_models` registry row, with the deployment id
-   `/model/new` returned (`gateway_deployment_id`, S-437). If that
+   `/model/new` returned (`gateway_deployment_id`). If that
    fails, the just-created deployment is deleted again (compensate) and
    the gateway is reloaded.
 5. Trigger a gateway rollout restart (§4b) so the router picks it up.
@@ -166,19 +165,19 @@ LiteLLM stays invisible to users. The control plane owns the gateway's
   (no window without a deployment; no reliance on rename semantics).
   If the old deployment cannot be deleted, the new one is rolled back.
 - Gateway failure → 502, the registry keeps its old working config.
-- After a rename, the bound agents' keys and CRs follow (S-458, §4).
+- After a rename, the bound agents' keys and CRs follow (§4).
 - The model's deployment is found by its stored id (see "Deployment id"
   below). A row without an id whose deployment cannot be told apart
   from another one of the same name is refused with 409
   `gateway_deployment_ambiguous` (a conflict with gateway state, not a
-  gateway failure; before S-437's follow-up it was 502); the reconcile
+  gateway failure); the reconcile
   gives it a deployment of its own, then the PATCH works. The new
   deployment id is stored with the row.
 - Display-only changes (display_name, pricing, context window) never
   touch the gateway, and neither does a PATCH of a deprecated model.
 
 **Deprecate and delete (`POST /ai-models/{id}/deprecate`, `DELETE
-/ai-models/{id}`, S-437)**: after the registry change, the model's own
+/ai-models/{id}`)**: after the registry change, the model's own
 deployment is deleted with `/model/delete` and the gateway reloads, so
 the name no longer routes to it. Best effort: the registry change
 stands either way. The deprecate response's cascade report says what
@@ -192,7 +191,7 @@ id and outcome. A deployment is kept when:
   delete of a row, the deployment is an orphan: the reconcile removes
   it as stale while an active model has the name, else lists it under
   `extras`.
-- the deployment cannot be identified (a row from before S-437 that
+- the deployment cannot be identified (a row written by an older version that
   shares its name with other deployments). The reconcile removes it as
   stale once every active model of the name has a deployment of its
   own, else it stays under `extras`.
@@ -203,28 +202,27 @@ name (an ACTIVE row without one is resolved like in the reconcile
 below), and a deprecated row never removes a deployment whose id an
 active model stores.
 
-**Deployment fingerprint (S-303, widened by S-430)**: every write of a
+**Deployment fingerprint**: every write of a
 deployment stamps `ai_models.gateway_key_fingerprint` with a short
 sha256 fingerprint of what it carries: the LiteLLM model (kind prefix +
 name), the base URL and the API key (never the key itself). Comparing
 it with the provider's current values shows a key rotation, a base URL
-change or a kind change that has not reached the deployment. Before
-S-430 it covered the key only, so after the upgrade the first model
-reconcile rewrites every deployment once (one gateway restart), and
-the first provider save that touches the key reports all of that
-provider's models as updated. The reconcile also repairs any base URL
-change made before S-430, which never reached the gateway.
+change or a kind change that has not reached the deployment. Older
+versions fingerprinted the key only, so after upgrading from one the
+first model reconcile rewrites every deployment once (one gateway
+restart), and the first provider save that touches the key reports all
+of that provider's models as updated.
 
-**Deployment id (S-437)**: model names are unique per provider only,
+**Deployment id**: model names are unique per provider only,
 so one name can have several deployments (two providers serving
 `gpt-4o`, or a deployment that a deleted or deprecated model left
-behind before S-437), and LiteLLM routes the name to all of them.
+behind), and LiteLLM routes the name to all of them.
 `/model/info` does not say which provider wrote a deployment (the key
 is redacted and unknown `model_info` fields are dropped), so each
 `ai_models` row stores the id of its own deployment in
 `gateway_deployment_id` (migration 0083). Create, update, the provider
 update and the reconcile find a model's deployment by that id only.
-Rows from before S-437 have no id; for them the name is a fallback.
+Rows written by older versions have no id; for them the name is a fallback.
 With no deployment of the name the model is missing. Exactly one
 deployment of the name that no model claims (a deprecated row's kept
 deployment counts as claimed) is adopted: it is rewritten with the
@@ -240,7 +238,7 @@ PATCH refuses it. The reconcile resolves it: it registers a deployment
 of the model's own and then removes the old ones as stale (except
 under the embedder's name, see the reconcile below).
 
-**Provider update (`PATCH /registry/ai-providers/{id}`, S-430)**: a
+**Provider update (`PATCH /registry/ai-providers/{id}`)**: a
 change to what the deployments carry (setting or clearing the API key,
 the base URL or the kind) is pushed to the gateway right after the
 provider is saved. Every ACTIVE model of the provider whose fingerprint
@@ -277,14 +275,14 @@ deployment fingerprint (`ai_models.gateway_key_fingerprint`, see
 above) differs from its provider's current key, base URL and kind is
 rewritten in place and re-stamped (`rekeyed`).
 Once every ACTIVE model of a name has its deployment, any other
-deployment of that name is stale (left behind before S-437, or by a
+deployment of that name is stale (left behind by an older version, or by a
 failed delete) and is deleted (`removed`). While a model of the name
 still has no deployment (its registration failed), nothing of that
 name is deleted. A deployment a deprecated row still stores (its
 delete failed) is also deleted, and the row's id cleared.
 Deployments of a name no ACTIVE model has are reported as `extras`
-**without being deleted**, including those that models deprecated or
-deleted before S-437 left behind; remove them by hand if nothing
+**without being deleted**, including those that deprecated or deleted
+models left behind; remove them by hand if nothing
 should route that name. The memory embedder's deployment
 (`SKQUAD_MEMORY_EMBEDDING_MODEL`) has no `ai_models` row; a deployment
 of its name is never adopted or removed, even when a model has the
@@ -295,7 +293,7 @@ Returns `{"registered": [...], "already_present": [...], "rekeyed":
 "deployment_id"}], "extras": [{"model_name", "deployment_id"}]}` and
 triggers exactly one rollout restart if anything was registered,
 rekeyed or removed.
-After the S-437 upgrade, the first reconcile gives every ACTIVE model
+After an upgrade from a version without deployment ids, the first reconcile gives every ACTIVE model
 a deployment id (adopting and rewriting where that is unambiguous,
 registering a new deployment where it is not). It removes the
 deployments that deleted and deprecated models left behind under the
@@ -413,12 +411,12 @@ enforcement is done by the control plane at turn admission (ADR-0017).
 
 - Run as a **Deployment** with ≥2 replicas; it is stateless.
 - **Health checks** (`/health/liveliness`, `/health/readiness`).
-- **Startup** (litellm 1.113, S-424): each pod checks the baked-in Prisma CLI,
+- **Startup** (litellm 1.113): each pod checks the baked-in Prisma CLI,
   takes LiteLLM's migration lock in Postgres, runs `prisma migrate deploy`, then
   serves. That takes about 20 s, and every model change pays it once per pod
   through the §4b rollout restart. Two pods starting together queue on the lock;
   the second finds no pending migrations. Migrations only move forward. Rolling
-  back from 1.113.2 to 1.103.2 on a migrated `litellm` schema was tested (S-424):
+  back from 1.113.2 to 1.103.2 on a migrated `litellm` schema was tested:
   the old image starts, reports no pending migrations, and keeps serving keys
   issued by the new one. Test the same way before rolling back across other
   versions.
@@ -444,7 +442,7 @@ enforcement is done by the control plane at turn admission (ADR-0017).
 - **Caching** — semantic/exact caching of repeated calls to cut cost (later).
 - **Fallbacks** — shipped (ADR-0010): each agent may bind a fallback AI model;
   the virtual key carries `router_settings.fallbacks`. Known gap: LiteLLM also
-  falls back on 400-class errors (see the S-114 drill below).
+  falls back on 400-class errors (see the fallback drill below).
 - **Budgets** — shipped in the control plane, not the gateway: per-user
   monthly USD budgets and an optional platform-wide limit, enforced at turn
   admission (ADR-0017). LiteLLM virtual keys carry no budget;
@@ -452,7 +450,7 @@ enforcement is done by the control plane at turn admission (ADR-0017).
 - **Streaming** — support streaming responses end-to-end (confirm in
   implementation).
 
-## Fallback drill verification (2026-09-25, S-114)
+## Fallback drill verification (2026-09-25)
 
 A live drill was run against the production gateway to verify the ADR-0010
 primary→fallback behaviour end-to-end. A throwaway squad + agent (owner =

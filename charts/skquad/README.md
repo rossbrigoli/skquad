@@ -414,7 +414,7 @@ then name it here:
   and that `kubectl -n <squad-ns> get events --field-selector reason=FailedCreate`
   is empty.
 - Known limits under gVisor and Kata are listed in
-  [`docs/deployment-operator.md`](../../docs/deployment-operator.md#91-sandboxed-runtimeclass-s-419).
+  [`docs/deployment-operator.md`](../../docs/deployment-operator.md#91-sandboxed-runtimeclass).
 
 `web.apiBaseUrl` configures `NEXT_PUBLIC_SKQUAD_API_BASE_URL` for browser API
 calls. The default `/api/v1` matches the chart ingress routing where `/api`
@@ -426,5 +426,5 @@ With `secretName` empty and `web.oidc.enabled`, the key is read from
 `web.oidc.secretName`. The ref is optional, but without the key nobody can
 sign in: add it before rolling out a web image that seals session cookies. Format, deploy order
 and rotation are in
-[`docs/operator-runbook.md`](../../docs/operator-runbook.md#web-session-key-s-405).
+[`docs/operator-runbook.md`](../../docs/operator-runbook.md#web-session-key).
 

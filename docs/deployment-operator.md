@@ -161,7 +161,7 @@ When the operator sees an `Agent` CR:
      wake-ups before using the fallback interval.
    - **Probes:** `/healthz`, `/readyz`.
    - **Resources:** requests/limits (configurable).
-   - **RuntimeClass (optional, S-419):** `spec.runtimeClassName` from
+   - **RuntimeClass (optional):** `spec.runtimeClassName` from
      `SKQUAD_AGENT_RUNTIME_CLASS` (chart `agent.runtimeClassName`),
      left unset when empty. See §9.1.
 2. **React to the control plane's desired activity signal.**
@@ -177,7 +177,7 @@ When the operator sees an `Agent` CR:
    finalizer and explicitly deletes the agent Deployment in the squad namespace
    before releasing the Agent CR. This avoids relying on invalid cross-namespace
    owner references.
-6. **Orphaned agents (S-377):** when no `Squad` CR has the agent's `squadId`
+6. **Orphaned agents:** when no `Squad` CR has the agent's `squadId`
    and the squad namespace does not exist or is being deleted (checked with
    an uncached read), the operator sets phase `Orphaned`, `Ready=False` and
    an `Orphaned` condition (reason `SquadNotFound`), emits one warning event,
@@ -280,7 +280,7 @@ The lab cluster deploys Skquad through a separate GitOps repo:
 - Destination namespace: `skquad-system`
 - Image tags: pinned, immutable image tags from the Skquad Images workflow, promoted by a GitOps commit (see [ci-cd.md](ci-cd.md) and [versioning.md](versioning.md))
 - Auth: `apiServer.authMode: oidc`, set explicitly (the chart has no default
-  auth mode since S-361)
+  auth mode)
 
 This gives the project a deployable lab target without exposing a dev-auth API
 over an internal-only hostname (e.g. `*.example.internal`).
@@ -310,7 +310,7 @@ over an internal-only hostname (e.g. `*.example.internal`).
   chart's ClusterRole `skquad-api-agent-workspace-exec`, which nothing binds
   cluster-wide: the operator attaches it per squad namespace with a
   RoleBinding, holding only `get` and `bind` on that one ClusterRole by
-  `resourceNames` (S-415). The
+  `resourceNames`. The
   operator also has **no list/watch** on the fixed-name resources it
   manages (`skquad-agent` SA, `skquad-api-agent-secret-writer` Role/RoleBinding,
   `default-deny` / `allow-dns-egress` / `allow-skquad-platform-egress` /
@@ -406,7 +406,7 @@ over an internal-only hostname (e.g. `*.example.internal`).
 - The **control plane** is reachable by squad agents (for API + gateway +
   queue) but squad namespaces cannot reach each other.
 
-### 9.1 Sandboxed RuntimeClass (S-419)
+### 9.1 Sandboxed RuntimeClass
 
 The hardening above does not change one fact: agent pods share the node
 kernel. An admin who installs gVisor or Kata (see
@@ -419,7 +419,7 @@ agent pods under it.
   subdomain) stops the operator with
   `invalid agent RuntimeClass setting`, like the other startup errors in
   `cmd/manager/main.go`; the chart refuses to render one first. Per-agent
-  browser pods (S-375) take `SKQUAD_BROWSER_RUNTIME_CLASS`
+  browser pods take `SKQUAD_BROWSER_RUNTIME_CLASS`
   (`browserService.perAgent.runtimeClassName`) through the browser config,
   where an invalid name disables per-agent create (fail closed) instead.
   The two settings are independent.
@@ -430,7 +430,7 @@ agent pods under it.
   included. Chart-built pods (control plane, gateways, fence canary,
   embedder) are not affected; the embedder keeps its own `nvidia` class for
   CUDA.
-- **Skew.** An operator image without S-419 ignores the env var: it reads
+- **Skew.** An operator image without RuntimeClass support ignores the env var: it reads
   its config by fixed names. Agent pods keep the default runtime until the
   new operator runs.
 - **Missing RuntimeClass.** The API server rejects the pods and the
@@ -485,7 +485,7 @@ Check these before turning it on:
   (CRDs installed first). The values must provide the shared CP->gateway
   internal token (used only for MCP enumerate; the gateway authenticates to the CP with its ServiceAccount token, ADR-0021) (`toolGateway.internalTokenSecret.name` or
   `toolGateway.internalToken`) and `apiServer.authMode` (`oidc`, or `dev`
-  with `apiServer.devAuth.acknowledgeInsecure: true`; S-361). The render
+  with `apiServer.devAuth.acknowledgeInsecure: true`). The render
   fails without either. See
   [`charts/skquad/README.md`](../charts/skquad/README.md#authentication-mode).
 - **Configure:** set values (Postgres, OIDC, LLM providers, idle timeout,
@@ -494,7 +494,7 @@ Check these before turning it on:
 - **Upgrade:** `helm upgrade` — the operator + control plane roll out; CRDs are
   versioned for backward compatibility. An install that relied on the old
   `apiServer.authMode: dev` default must now set `authMode` explicitly, or the
-  upgrade fails to render (S-361).
+  upgrade fails to render.
 - **Uninstall:** `helm uninstall` — removes the control plane; squad namespaces
   are removed via the operator (or manually).
 

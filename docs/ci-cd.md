@@ -18,7 +18,7 @@ it follows did not succeed. A CI run that concurrency cancelled because a newer
 push to `main` superseded it is the exception: the whole Images run is skipped
 rather than failed, and the newer commit's run publishes.
 
-Since S-141 the workflow opens with a `version` job that computes the release's
+The workflow opens with a `version` job that computes the release's
 semantic version (`major.minor.build`, build auto-incremented from the run
 number) and stamps it on every component image plus `SKQUAD_VERSION` /
 `SKQUAD_COMMIT` build args. See [versioning](versioning.md).
@@ -27,7 +27,7 @@ The lab deployment is managed from a separate GitOps repo through
 the ArgoCD Application `apps/app-skquad.yaml`. It tracks this repository's
 `charts/skquad` path on `main`, deploys into `skquad-system`, pins the promoted
 GHCR `sha-<short-sha>` image set, and sets `apiServer.authMode: oidc`
-explicitly (the chart has no default auth mode since S-361).
+explicitly (the chart has no default auth mode).
 
 Agent-side verification that a promotion actually landed is CD-tool-agnostic —
 see [deploy verification](deploy-verification.md) and `scripts/deploycheck.sh`
@@ -52,15 +52,13 @@ see [deploy verification](deploy-verification.md) and `scripts/deploycheck.sh`
 | Agent runtime | installs the Python package, runs the tests with coverage (gate 80%), and compiles runtime/test modules |
 | LLM gateway | validates Python project metadata/config, builds the gateway image, imports the Skquad LiteLLM callback inside the image, checks generated Prisma client artifacts against Postgres, and smoke-tests LiteLLM readiness against Postgres |
 | Integration smoke | representative cross-component API, outbox, operator, runtime and Helm contract checks from `tests/integration` |
-| Helm chart | `helm lint`, the fence canary, per-agent browser and auth mode chart-shape checks (`scripts/check_*_template.sh`), default (`authMode=oidc`) and acknowledged dev-auth renders, provider-configured gateway and IngressRoute renders (all with a dummy `toolGateway.internalToken` and an explicit `apiServer.authMode`), and a check that the render fails without that token. The auth mode check (S-361) proves the render fails without `apiServer.authMode` and for `dev` without `apiServer.devAuth.acknowledgeInsecure` |
+| Helm chart | `helm lint`, the fence canary, per-agent browser and auth mode chart-shape checks (`scripts/check_*_template.sh`), default (`authMode=oidc`) and acknowledged dev-auth renders, provider-configured gateway and IngressRoute renders (all with a dummy `toolGateway.internalToken` and an explicit `apiServer.authMode`), and a check that the render fails without that token. The auth mode check proves the render fails without `apiServer.authMode` and for `dev` without `apiServer.devAuth.acknowledgeInsecure` |
 | Web | deterministic `npm ci`, tests with coverage, and `next build` |
 | Security — SonarQube | SonarQube analysis of every component (Go, Python, TypeScript, chart) with Go coverage from each Go job, and a Critical/High severity gate that **fails the job** (self-hosted runner; skipped for Dependabot) |
 | Security — SCA | `govulncheck` (control-plane, operator, shared, tool-gateway, browser-proxy, terminal-service, k8s-mcp), `pip-audit` (agent-runtime, llm-gateway) and `npm audit` (web and browser-service, high and above, dev dependencies included) on the self-hosted runner. The only ignores are the four orjson advisories on llm-gateway, which have no fixed release; each ignore in `ci.yml` carries its reason and the date it was last checked |
 | Security — SAST (gosec) | `gosec -severity high` on every production Go module (control-plane, operator, tool-gateway, terminal-service, browser-proxy, shared, k8s-mcp) on the self-hosted runner; triaged false positives carry an inline `#nosec <rule> -- <reason>` |
 
-Every Go module and the browser service has its own test job (S-363). Before
-S-363, `terminal-service`, `browser-proxy` and `browser-service` were only
-covered by vulnerability scanning.
+Every Go module and the browser service has its own test job.
 
 Dependabot (`.github/dependabot.yml`) opens weekly update PRs for GitHub
 Actions, every Go module, both npm projects, both Python projects, and the base
@@ -72,7 +70,7 @@ terminal-service. It cannot read a base image set by a build `ARG`
 every image build. The comments in `dependabot.yml` list these cases and the
 reason for each ignore.
 
-The **Image scan** workflow (`.github/workflows/image-scan.yml`, S-441) runs
+The **Image scan** workflow (`.github/workflows/image-scan.yml`) runs
 [Grype](https://github.com/anchore/grype) against every published image's
 `latest` tag after each Images run on main and once a day, so it also catches
 CVEs published after an image was built. It sees what the dependency scanners
@@ -80,7 +78,7 @@ cannot: OS packages and binaries that come with the base images. Each job
 writes a severity table and the fixable High/Critical findings to the run
 summary and keeps the full JSON report as an artifact for 14 days. A job
 fails on any High/Critical finding that has a fix and is not ignored
-(`GATE: "true"` since 2026-12-15, after S-441 brought every image to zero).
+(`GATE: "true"`).
 A red scan does not block publishing or deploys; it means an image needs a
 rebuild, a base image bump or a documented ignore. The Dockerfiles take OS
 security updates at build time, so a rebuild fixes most findings. Findings

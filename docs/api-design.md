@@ -79,13 +79,13 @@ The component is in [`control-plane/`](../control-plane/README.md).
 | `POST` | `/api/v1/agents/:id/identity` | **Create the agent identity** (one-click; owner). |
 | `POST` | `/api/v1/agents/:id/identity/rotate` | Rotate the agent credential / virtual key (owner). |
 | `POST` | `/api/v1/admin/gateway/keys/reconcile` | Re-converge every agent's LLM gateway virtual key with current grants; idempotent (platform admin). |
-| `GET` | `/api/v1/agents/:id/permissions` | The squad owner or a platform admin (S-457: admins read, only the owner writes). List the agent's resource permissions. The `ETag` header is the set's version (S-385): a hash over each grant's type, resource and constraints, so rewriting an equal set keeps it. |
-| `PUT` | `/api/v1/agents/:id/permissions` | Set the agent's resource permissions (owner). S-385: send `If-Match` with the `ETag` of the `GET` the body was built from; the check runs under the agent row lock in the write's transaction, and a changed set answers `412 precondition_failed` with nothing written and no audit entry (the `agent_permissions.set` audit is written in the same transaction; its metadata has `if_match: true` when the header was sent). `*` matches any set. Without `If-Match` the write goes through, unless `SKQUAD_PERMISSIONS_REQUIRE_IF_MATCH=true` (then `428 precondition_required`). The answer carries the new set's `ETag`. The web re-reads and re-applies its change once on `412` or when a `PUT`'s outcome is unknown, and never resends the old body. Permissions do not touch the agent's LLM gateway virtual key: its allow-list is the agent's model binding (ADR-0010 D5). The system-web grant follows the agent's `web_fetch` built-in grant (ADR-0023 D6): a set that explicitly adds system-web grants `web_fetch` with it, one that explicitly drops it revokes `web_fetch` (same transaction; the `agent_permissions.set` audit metadata records `builtin_web_fetch: granted\|revoked`), and a set that leaves it as stored re-derives it from `web_fetch`. Its constraints are edited here; a dropped row's non-empty constraints are parked and restored on re-grant. |
-| `GET` | `/api/v1/agents/:id/builtin-grants` | The squad owner or a platform admin (S-457; the PUT stays owner-only, as on `/permissions`). The agent's built-in tool grants by group (ADR-0023): `{agent_id, groups:[{key,label,tools:[{name,granted,enabled}]}], granted, etag}`; `enabled` is the platform flag. `etag` is in the body and in the `ETag` header (the web proxy forwards `ETag` since S-385). New agents hold every group but `web` and `shell`. |
+| `GET` | `/api/v1/agents/:id/permissions` | The squad owner or a platform admin (admins read, only the owner writes). List the agent's resource permissions. The `ETag` header is the set's version: a hash over each grant's type, resource and constraints, so rewriting an equal set keeps it. |
+| `PUT` | `/api/v1/agents/:id/permissions` | Set the agent's resource permissions (owner). Send `If-Match` with the `ETag` of the `GET` the body was built from; the check runs under the agent row lock in the write's transaction, and a changed set answers `412 precondition_failed` with nothing written and no audit entry (the `agent_permissions.set` audit is written in the same transaction; its metadata has `if_match: true` when the header was sent). `*` matches any set. Without `If-Match` the write goes through, unless `SKQUAD_PERMISSIONS_REQUIRE_IF_MATCH=true` (then `428 precondition_required`). The answer carries the new set's `ETag`. The web re-reads and re-applies its change once on `412` or when a `PUT`'s outcome is unknown, and never resends the old body. Permissions do not touch the agent's LLM gateway virtual key: its allow-list is the agent's model binding (ADR-0010 D5). The system-web grant follows the agent's `web_fetch` built-in grant (ADR-0023 D6): a set that explicitly adds system-web grants `web_fetch` with it, one that explicitly drops it revokes `web_fetch` (same transaction; the `agent_permissions.set` audit metadata records `builtin_web_fetch: granted\|revoked`), and a set that leaves it as stored re-derives it from `web_fetch`. Its constraints are edited here; a dropped row's non-empty constraints are parked and restored on re-grant. |
+| `GET` | `/api/v1/agents/:id/builtin-grants` | The squad owner or a platform admin (the PUT stays owner-only, as on `/permissions`). The agent's built-in tool grants by group (ADR-0023): `{agent_id, groups:[{key,label,tools:[{name,granted,enabled}]}], granted, etag}`; `enabled` is the platform flag. `etag` is in the body and in the `ETag` header (the web proxy forwards `ETag`). New agents hold every group but `web` and `shell`. |
 | `PUT` | `/api/v1/agents/:id/builtin-grants` | Owner-only. Body `{"tools":[...]}`, the full granted set (`[]` revokes all). **Requires `If-Match`** with the etag from GET: missing (or `*`) → 428 `precondition_required`, stale → 412 `precondition_failed`. Unknown names → 400 `unknown_builtin_tool`; `browser` → 400 `builtin_not_grantable` (it follows the Web Browser resource grant). Granting/revoking `web_fetch` grants/revokes the system-web resource grant with it; on revoke, owner-narrowed system-web constraints are parked and the next re-grant restores them (never widened to `{}`). The system-web grant is live at the tool gateway only while the platform `web_fetch` flag is on (`GET /internal/v1/policy` leaves it out otherwise). A change writes the `agent_builtin_grants.set` audit entry (`{added, removed, granted}`, plus `system_web_constraints_parked`/`_restored` when that happens) in the same transaction; an unchanged set writes nothing. Returns the GET view. Revocation reaches the runtime at the agent's **next wake** (it fetches `GET /agents/me/tools` once per wake). |
-| `GET` | `/api/v1/agents/:id/exec-settings` | The squad owner or a platform admin (S-457, ADR-0028; the PUT stays owner-only). The agent's `exec` tier (`low`, `medium`, `high`) and `allowed_commands`, the platform floor `min_tier` (the exec policy's `minTier`, `""` when unset), the `effective_tier` the runtime enforces (the tier raised to the floor), `exec_granted`, validation `warnings` and the `etag` (also the `ETag` header). An agent with no stored settings reads as tier `low` with no list. Settings are kept when `exec` is revoked and apply again on re-grant. |
+| `GET` | `/api/v1/agents/:id/exec-settings` | The squad owner or a platform admin (ADR-0028; the PUT stays owner-only). The agent's `exec` tier (`low`, `medium`, `high`) and `allowed_commands`, the platform floor `min_tier` (the exec policy's `minTier`, `""` when unset), the `effective_tier` the runtime enforces (the tier raised to the floor), `exec_granted`, validation `warnings` and the `etag` (also the `ETag` header). An agent with no stored settings reads as tier `low` with no list. Settings are kept when `exec` is revoked and apply again on re-grant. |
 | `PUT` | `/api/v1/agents/:id/exec-settings` | Owner-only. Body `{"tier":"medium","allowed_commands":["git status","go test *"]}`, the whole settings. **Requires `If-Match`** (428/412 as on `/builtin-grants`). Each command is plain words: a program name or absolute path first, `*` only as the last word (matches the rest of the arguments); quotes, shell operators, expansions, globs and relative paths → 400 `invalid_exec_settings`; at most 100 commands of 256 characters. A tier below the platform floor → 400 `below_platform_min_tier`. Accepted with `warnings`: interpreters (`python`, `bash`, `node`, ...), build and test runners that run workspace code (`npm`, `go`, `make`, `cargo`, ...), `<program> *` (any arguments), and an empty list at `medium`/`high`. Matching: without a trailing `*` the argv must equal the words; with it, the words before `*` are a prefix followed by zero or more arguments (`domain.ExecCommandMatches`). Audited as `agent_exec_settings.set` in the write's transaction; an unchanged PUT writes nothing. The runtime receives the effective tier and the list as `tier` and `allowedCommands` in the exec policy of `GET /agents/me/tools`; enforcement in the runtime is ADR-0028 PR 2, and runtimes before it ignore both keys. |
-| `GET` | `/api/v1/agents/:id/tools` | The squad owner or a platform admin, read-only view of the tools the agent gets: every built-in with its platform flag, its built-in grant group (`group`, empty for browser), whether the agent holds its grant (`granted`, absent for browser) and whether this agent can use it (`reason` in precedence order: `disabled_by_platform`, then `not_granted`, then the tool's own gates — browser needs a Web Browser grant, web_fetch an active system-web grant when routed through the gateway (`needs_web_grant`, only when web_fetch is granted but the system-web resource is missing or inactive), leader-only board verbs need the squad board policy; `reason_kind` classifies it as `not_granted`, `disabled_by_platform`, `gated_by_other_grant`, `gateway_not_configured` or `squad_policy`), plus the grant-derived tools (`rest_call`, `mcp_list`/`mcp_call` for MCP grants that are not a browser (S-387), `ssh_exec`), with a note on `mcp_list`/`mcp_call` when an MCP grant has no `tools_allow` of its own (the runtime then lists no tools for it). Squad owners can read each built-in's platform-wide `enabled` flag here (until now only `GET /admin/tools` exposed it, ADR-0012), but never the policy bodies. Platform admins who do not own the squad may read it too, as on `/permissions` (S-457); squad members without ownership get 403. |
+| `GET` | `/api/v1/agents/:id/tools` | The squad owner or a platform admin, read-only view of the tools the agent gets: every built-in with its platform flag, its built-in grant group (`group`, empty for browser), whether the agent holds its grant (`granted`, absent for browser) and whether this agent can use it (`reason` in precedence order: `disabled_by_platform`, then `not_granted`, then the tool's own gates — browser needs a Web Browser grant, web_fetch an active system-web grant when routed through the gateway (`needs_web_grant`, only when web_fetch is granted but the system-web resource is missing or inactive), leader-only board verbs need the squad board policy; `reason_kind` classifies it as `not_granted`, `disabled_by_platform`, `gated_by_other_grant`, `gateway_not_configured` or `squad_policy`), plus the grant-derived tools (`rest_call`, `mcp_list`/`mcp_call` for MCP grants that are not a browser, `ssh_exec`), with a note on `mcp_list`/`mcp_call` when an MCP grant has no `tools_allow` of its own (the runtime then lists no tools for it). Squad owners can read each built-in's platform-wide `enabled` flag here (until now only `GET /admin/tools` exposed it, ADR-0012), but never the policy bodies. Platform admins who do not own the squad may read it too, as on `/permissions`; squad members without ownership get 403. |
 
 Agent-credential built-in endpoints (ADR-0012, amended by ADR-0023):
 
@@ -96,15 +96,6 @@ Agent-credential built-in endpoints (ADR-0012, amended by ADR-0023):
 | `GET` | `/api/v1/agents/me/tools` | The calling agent's built-in config `{agent_id, tools:[{name,enabled,policy}]}` with ETag/If-None-Match. Per agent: `enabled` = platform flag AND the agent's built-in grant (`browser`: platform flag only). `Cache-Control: private, no-cache`. |
 | `POST` | `/api/v1/tools/web_search` | Search proxy. 403 `tool_disabled` when the platform flag is off, then 403 `tool_not_granted` when the agent does not hold the `web_search` grant. |
 | `POST` | `/api/v1/tools/web_fetch` | Fetch proxy (direct or through the gateway). 403 `tool_disabled` when the platform flag is off, then 403 `tool_not_granted` when the agent does not hold the `web_fetch` grant. |
-
-> **TODO S-390 phase 2:** the other server-backed built-in endpoints do not
-> check the built-in grant yet: `memory_search`, scheduled
-> jobs (`cron`), `wait_for`, the `board.*` transitions, the sessions reads
-> and the messaging endpoints under `/agents/me`. Until then a runtime that
-> does not register a tool cannot call it through the model, but the agent
-> credential can still reach the endpoint. The composed prompt's tool
-> catalog also still lists the platform-enabled tools for every agent. See
-> ADR-0023 "Phase 2".
 
 Identity responses expose credential and virtual-key references only. Raw agent
 credential and gateway virtual-key material is written to the configured Secret
@@ -131,17 +122,17 @@ one-way verifier hash for runtime authentication.
 > | Method | Path | Description |
 > |--------|------|-------------|
 > | `GET` | `/api/v1/agents/me/tasks` | Tasks assigned to this agent. |
-> | `GET` | `/api/v1/agents/me/resources` | Active registry resources granted to this agent; secret refs are not returned. An mcp grant that is not a browser carries `mcp_tools: {tools[], patterns[]?}` (S-387): the tool names `mcp_call` can call through the gateway, drift-pending tools excluded; `patterns` only when the resource has no tools snapshot. |
+> | `GET` | `/api/v1/agents/me/resources` | Active registry resources granted to this agent; secret refs are not returned. An mcp grant that is not a browser carries `mcp_tools: {tools[], patterns[]?}`: the tool names `mcp_call` can call through the gateway, drift-pending tools excluded; `patterns` only when the resource has no tools snapshot. |
 > | `POST` | `/api/v1/agents/me/tasks/claim` | Claim the next assigned `todo` task or an assigned `in-progress` task whose prior execution lease has expired. Returns task fields plus `execution_id`, `worker_id`, `fencing_token`, and `lease_expires_at`. |
 > | `GET` | `/api/v1/agents/me/tasks/:id/context` | Return task-scoped context for an assigned task: task metadata, granted active resource descriptors, recent scoped memory, and payload limits. |
 > | `POST` | `/api/v1/agents/me/tasks/:id/start` | Mark a task `in-progress` (context reset). |
 > | `POST` | `/api/v1/agents/me/tasks/:id/complete` | Mark a task done / in-review. Requires `{ execution_id, fencing_token }`; may include `{ summary, persist_memory }`. The summary is stored on the execution attempt atomically with the terminal task status; optional memory persistence is best-effort after that commit. |
 > | `POST` | `/api/v1/agents/me/tasks/:id/block` | Mark a task `blocked`. Requires `{ execution_id, fencing_token }`; may include `{ summary }`. |
-> | `GET` | `/api/v1/agents/me/peers/:id/chat` | S-395. A squad-mate's chat for the `sessions_history` built-in: the newest `limit` messages (default 50, max 200), oldest first, as `{agent_id, messages, total, limit}` (`total` counts the visible messages before the limit). Held task-thread messages are left out, as on the human route. `403 tool_disabled` (platform flag off), `403 tool_not_granted` (no `sessions_history` built-in grant); an unknown agent and one of another squad both get `404 not_found`, and access grants do not widen it. `Cache-Control: private, no-store`. |
+> | `GET` | `/api/v1/agents/me/peers/:id/chat` | A squad-mate's chat for the `sessions_history` built-in: the newest `limit` messages (default 50, max 200), oldest first, as `{agent_id, messages, total, limit}` (`total` counts the visible messages before the limit). Held task-thread messages are left out, as on the human route. `403 tool_disabled` (platform flag off), `403 tool_not_granted` (no `sessions_history` built-in grant); an unknown agent and one of another squad both get `404 not_found`, and access grants do not widen it. `Cache-Control: private, no-store`. |
 > | `POST` | `/api/v1/agents/me/heartbeat` | Report `idle`, `busy`, or `error`. Busy heartbeats can include `{ execution_id, fencing_token }` to extend the active task lease. |
 > | `POST` | `/api/v1/agents/me/tasks/:id/tool-events` | ADR-0024 D5. In-pod tool-call events of one execution: `{ v: 1, execution_id, fencing_token, events[] }`, at most 200 events and 256 KiB (`413 batch_too_large` / `body_too_large`); the only agent route whose decoder accepts unknown fields. Each event is validated and normalised on its own (a bad one is counted `invalid`, never fails the batch); inserts are idempotent (first write wins). `200 { stored[], duplicates[], invalid, capped, exec_mode }` (`exec_mode` `fail_closed`/`fail_open`; a `start` or `call` above seq 20,000 is counted in `capped` and listed in neither `stored` nor `duplicates`, so a fail-closed runtime refuses every `exec`/`process` call past the cap). Errors: `404 tool_events_disabled` (kill switch, body not read), `400` envelope, `408` slow body, `422 unsupported_version`, `404 execution_not_found` (unknown, other task or agent, or an `execution_id` not in the 36-character UUID form), `409 fence_mismatch`, `410 tool_events_closed` (ended and already checked), `503 store_unavailable`. No per-request audit row. |
 
-**Built-in tool gates (S-390 phase 2, ADR-0023).** The agent endpoints that back exactly one built-in tool answer 403 `tool_disabled` when its platform flag is off, then 403 `tool_not_granted` when the agent does not hold its grant: `POST /notify-owner` (`notify_owner`), `POST /inbox` (`send_inbox`), `GET /memory/search` (`memory_search`), every `/scheduled-jobs` route (`cron`), every `/waits` route (`wait_for`), `POST /tasks` (`board.create_task`), `PATCH /tasks/:id/assignee` (`board.assign`), and `POST /tasks/:id/reopen`, `/unblock`, `/request-changes`, `/approve` (their `board.*` tool). `POST /messages` to another agent needs `send_message`, unless it is a `reply` whose `correlation_id` names a consult this agent received from that agent; a message to the agent itself needs no grant. The cron and `wait_for` handlers' own `cron_disabled` / `wait_for_disabled` answers are now reached only if the flag changes between the gate and the handler.
+**Built-in tool gates ([ADR-0023](adr/0023-per-agent-builtin-tool-grants.md)).** The agent endpoints that back exactly one built-in tool answer 403 `tool_disabled` when its platform flag is off, then 403 `tool_not_granted` when the agent does not hold its grant: `POST /notify-owner` (`notify_owner`), `POST /inbox` (`send_inbox`), `GET /memory/search` (`memory_search`), every `/scheduled-jobs` route (`cron`), every `/waits` route (`wait_for`), `POST /tasks` (`board.create_task`), `PATCH /tasks/:id/assignee` (`board.assign`), and `POST /tasks/:id/reopen`, `/unblock`, `/request-changes`, `/approve` (their `board.*` tool). `POST /messages` to another agent needs `send_message`, unless it is a `reply` whose `correlation_id` names a consult this agent received from that agent; a message to the agent itself needs no grant. The cron and `wait_for` handlers' own `cron_disabled` / `wait_for_disabled` answers are now reached only if the flag changes between the gate and the handler.
 
 Task status values currently accepted by the API are `todo`, `in-progress`,
 `in-review`, `done`, and `blocked`. User-driven move requests reject unknown
@@ -149,7 +140,7 @@ statuses with a `bad_request` error. Agent completion is narrower: agents may
 complete to `in-review` or `done`; they must use the block endpoint for
 `blocked`.
 
-> **Agent status (S-300).** Agent-owned status is `idle`, `busy`, `error`, or
+> **Agent status.** Agent-owned status is `idle`, `busy`, `error`, or
 > `blocked`. The heartbeat endpoint still accepts only `idle`/`busy`/`error` —
 > `blocked` is **derived by the control plane, never agent-reported**. An idle
 > heartbeat is re-derived against the work the agent owns: reachable work (an
@@ -197,8 +188,8 @@ completing the same task after a lease has moved on.
 | `POST` | `/api/v1/agents/me/messages/:id/ack` | Acknowledge a delivered message. |
 | `POST` | `/api/v1/agents/me/messages/:id/fail` | Report handler failure; schedules retry or dead-letters after attempts expire. |
 | `POST` | `/api/v1/agents/me/chat/stream` | Publish a live chat turn's events (ADR-0031): `{ turn, events: [{seq, type: "delta", text?, reasoning?} \| {seq, type: "tool", step, name, call?, state: "started"\|"finished", ok?}] }`. `turn` is the user's chat message id and must be unanswered (409 otherwise); seqs are contiguous; at most 2,000 characters per delta and 256 events per call. Nothing is stored: the events go to the open chat streams through NOTIFY. 202 `{accepted}`; 404 when streaming is off; 429 past 20 calls a second per agent. |
-| `GET` | `/api/v1/agents/me/messages/:id` | Fetch one message addressed to this agent (S-175: the runtime polls the status to notice user cancels). |
-| `GET` | `/api/v1/agents/me/work/wait?timeout_seconds=N` | Long-poll for this agent's assigned task or ready inbox changes. Backed by Postgres `LISTEN/NOTIFY` through one listener connection per control-plane replica (S-438: a wait holds no pooled connection; after the listener reconnects every wait re-checks for work); returns `{ work_available }` and falls back to timeout. |
+| `GET` | `/api/v1/agents/me/messages/:id` | Fetch one message addressed to this agent (the runtime polls the status to notice user cancels). |
+| `GET` | `/api/v1/agents/me/work/wait?timeout_seconds=N` | Long-poll for this agent's assigned task or ready inbox changes. Backed by Postgres `LISTEN/NOTIFY` through one listener connection per control-plane replica (a wait holds no pooled connection; after the listener reconnects every wait re-checks for work); returns `{ work_available }` and falls back to timeout. |
 
 - **Cross-squad** messages are rejected (and audited) without an access grant:
   `talk` allows consult/reply, `ping` allows ping, and `add_task` allows
@@ -229,21 +220,21 @@ blocks and via `notify-owner`. Agents cannot forge `task_completed`.
 
 ---
 
-## 8b. Dashboard (landing aggregation, S-116)
+## 8b. Dashboard (landing aggregation)
 
 One aggregated read powering the web landing page, scoped by caller so the UI
 never waterfalls per-squad calls.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/dashboard` | Squads (task counts, per-squad + per-agent cost, agent status), LLM provider health: the stored-key credential check, with `online` and a `health` reason (S-429), cached per provider for 60 s and refreshed in the background (S-427), resource overview |
-| `GET` | `/dashboard/usage?days=30&from=&to=` | Daily token and cost series per squad and per agent, provider/model rollup, admin `platform` block (users, agents, costs), and `range`: the cost over `from`–`to` (inclusive UTC days, at most 366; both absent = the current month). With `from`/`to` the day axis, series and provider rollup cover that range, stopping at today (S-426); without them, the last `days` days |
-| `GET` | `/dashboard/health` | Platform health ([ADR-0026](adr/0026-platform-health-surface.md), S-431), any signed-in user. `services`: `{id, status, version, copies_ready, copies_desired, up_since, restarts, last_restart_at}` in display order, `status` one of `healthy`, `degraded`, `down`, `stopped`, `unknown`; one platform-wide read every 15 s. `checked_at`: when that read ran. `storage` (omitted without a database): `database_bytes`, `memory_bytes`, `memories` (the planner's estimate, `memories_estimated: true`). `users` (platform admins only): `total`, `active` (seen in the last `window_minutes`, 15). `attention`: `access_requests` waiting for the caller (owner queue; admins also the admin queue), and for admins only `undelivered_messages` (dead letters, capped at 100). `recent_errors`: `{window_hours: 24, count, capped, items}`, failure audit rows (`llm.failure`, `llm.upstream_auth_alert`, `task.memory_persist_failed`, `task.tool_events_gap`, `agent.create_rollback`) in the caller's squads (all for admins), the newest 5 with `squad_name` and `agent_name`; `count` caps at 50. `budget`: the caller's own monthly budget status. `scope` is `all` for admins, else `personal` |
+| `GET` | `/dashboard` | Squads (task counts, per-squad + per-agent cost, agent status), LLM provider health: the stored-key credential check, with `online` and a `health` reason, cached per provider for 60 s and refreshed in the background, resource overview |
+| `GET` | `/dashboard/usage?days=30&from=&to=` | Daily token and cost series per squad and per agent, provider/model rollup, admin `platform` block (users, agents, costs), and `range`: the cost over `from`–`to` (inclusive UTC days, at most 366; both absent = the current month). With `from`/`to` the day axis, series and provider rollup cover that range, stopping at today; without them, the last `days` days |
+| `GET` | `/dashboard/health` | Platform health ([ADR-0026](adr/0026-platform-health-surface.md)), any signed-in user. `services`: `{id, status, version, copies_ready, copies_desired, up_since, restarts, last_restart_at}` in display order, `status` one of `healthy`, `degraded`, `down`, `stopped`, `unknown`; one platform-wide read every 15 s. `checked_at`: when that read ran. `storage` (omitted without a database): `database_bytes`, `memory_bytes`, `memories` (the planner's estimate, `memories_estimated: true`). `users` (platform admins only): `total`, `active` (seen in the last `window_minutes`, 15). `attention`: `access_requests` waiting for the caller (owner queue; admins also the admin queue), and for admins only `undelivered_messages` (dead letters, capped at 100). `recent_errors`: `{window_hours: 24, count, capped, items}`, failure audit rows (`llm.failure`, `llm.upstream_auth_alert`, `task.memory_persist_failed`, `task.tool_events_gap`, `agent.create_rollback`) in the caller's squads (all for admins), the newest 5 with `squad_name` and `agent_name`; `count` caps at 50. `budget`: the caller's own monthly budget status. `scope` is `all` for admins, else `personal` |
 | `GET` | `/costs/summary?days=30&from=&to=` | Cost Management: total, month-to-date and running cost, daily series by squad, agent, model and provider, the caller's budget, `range` (the cost over `from`–`to`; both absent = the current month) and `last7_cost` (the last 7 days up to today). With `from`/`to` the daily series cover that range, ending at today at the latest; without them, the last `days` days |
-| `GET` | `/metering/resources?since=&until=&type=&include=agents` | Platform admin. Per-resource calls and cost (`rows`) over `[since, until)` (RFC3339; either may be absent; `until` added in S-426); with `include=agents`, also `agents`: calls and cost per resource and calling agent, with agent and squad names (S-400, the Cost management heatmap). `agents` ignores `type` |
+| `GET` | `/metering/resources?since=&until=&type=&include=agents` | Platform admin. Per-resource calls and cost (`rows`) over `[since, until)` (RFC3339; either may be absent); with `include=agents`, also `agents`: calls and cost per resource and calling agent, with agent and squad names (the Cost management heatmap). `agents` ignores `type` |
 | `GET` | `/resources/{id}/metering?since=` | Platform admin. One resource's calls and cost; a zero row when it has no usage |
 
-Usage series (S-399): both usage endpoints emit a series for **every** squad
+Usage series: both usage endpoints emit a series for **every** squad
 and agent in the caller's scope, and `/costs/summary` also for every model and
 provider in scope, zero-filled when there is no usage in the window. Models in
 scope are, for platform admins, every active registry model; for everyone else,
@@ -252,13 +243,13 @@ models' providers.
 
 Scoping: platform admins get every squad (`"scope": "all"`); everyone else gets
 owned squads **plus** squads granted to them with the `read` action (same grant
-semantics as `GET /squads/{id}`). Provider health (S-429) is the credential
+semantics as `GET /squads/{id}`). Provider health is the credential
 check Settings > AI Models runs: each **active** provider's model list with its
 stored key (2s timeout; no tokens spent). `online` is true only when the provider
 answers 2xx with a model list, and `health` names the outcome: `connected`,
 `auth_failed` (HTTP 401/403), `timeout`, `unreachable` or `provider_error`.
 Deprecated providers are reported inactive without a check. Results are cached
-per provider for 60 s (S-427): a stale result is served while one background
+per provider for 60 s: a stale result is served while one background
 check refreshes it, so a read waits only for a provider never checked, and
 concurrent reads share that first check (at most one provider call per
 provider per TTL). The `error` detail is one of a fixed set of texts (for
@@ -269,17 +260,17 @@ with only `provider_id`) replaces the cached result, and editing, deprecating
 or deleting a provider drops it.
 
 
-### AI model list with usage (S-401)
+### AI model list with usage
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/ai-models?status=&include=usage` | Platform admin. The AI model registry. With `include=usage`, each model also carries `used_by`: the agents bound to it as `{agent_id, agent_name, squad_id, slot}`, where `slot` is `primary` or `fallback`. `used_by` is always present then, an empty list when no agent binds the model. Without `include` the response shape is unchanged |
 
 The Settings → AI models tab uses it for the "Used by" column and the
-landscape dot sizes. Provider health on that tab is the existing S-180
+landscape dot sizes. Provider health on that tab is the provider connection
 probe, `POST /registry/ai-providers/test` with `{provider_id}`.
 
-### Resource lists with grant counts (S-401)
+### Resource lists with grant counts
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -348,7 +339,7 @@ yet interpreted by the control plane.
 | `GET` | `/api/v1/squads/:id/access-grants` | List grants for a squad. |
 | `DELETE` | `/api/v1/access-grants/:id` | Revoke a grant (owner). |
 
-### 10.1 Owner confirmations (TG-8 slice C, ADR-0025)
+### 10.1 Owner confirmations (ADR-0025)
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -413,7 +404,7 @@ Current read endpoints return aggregate totals. `?from=`, `?to=`, and
 | `GET` | `/api/v1/audit` | The audit log, newest first (platform admin). Plain form: `?squad_id=&limit=` (default 100, max 500) returns an array. Paged form below. |
 | `GET` | `/api/v1/squads/:id/audit` | The audit log for one squad (owner or platform admin). Same two forms; the squad comes from the path. |
 
-### Paged audit query (S-402)
+### Paged audit query
 
 With `paged=1` both routes filter on the server and return an envelope:
 
@@ -442,7 +433,7 @@ Each entry is the plain entry plus:
 
 | Field | Meaning |
 | --- | --- |
-| `actor_display` | The actor's name (also on the plain squad route since S-235) |
+| `actor_display` | The actor's name (also on the plain squad route) |
 | `actor_role` | A user actor's platform role |
 | `agent_id`, `agent_name` | The agent the row is by or on behalf of (the actor, metadata `agent_id` / `agent`, or the agent a system metering row is recorded against) |
 | `squad_name` | The row's squad, else that agent's squad |
@@ -482,9 +473,9 @@ Migration `0077` adds `idx_audit_time_id` on `audit_log ("timestamp" DESC, id DE
 |------|------|---------|
 | 400 | `bad_request` | Invalid input. |
 | 401 | `unauthorized` | Missing/invalid JWT. |
-| 401 | `dev_auth_loopback_only` | Dev auth mode, non-loopback caller, remote callers not allowed (S-361). |
-| 401 | `agent_credentials_not_accepted` | Dev auth mode, the request presents agent credentials (the `X-Skquad-Agent-ID` header or an agent's bearer credential) on a human route (S-361). |
-| 503 | `credentials_check_unavailable` | Dev auth mode, the API server could not check whether the bearer is an agent credential (S-361). |
+| 401 | `dev_auth_loopback_only` | Dev auth mode, non-loopback caller, remote callers not allowed. |
+| 401 | `agent_credentials_not_accepted` | Dev auth mode, the request presents agent credentials (the `X-Skquad-Agent-ID` header or an agent's bearer credential) on a human route. |
+| 503 | `credentials_check_unavailable` | Dev auth mode, the API server could not check whether the bearer is an agent credential. |
 | 403 | `forbidden` | Authenticated but not allowed (RBAC / access grant). |
 | 404 | `not_found` | Resource does not exist. |
 | 409 | `conflict` | Version conflict / duplicate. |
@@ -508,7 +499,7 @@ Migration `0077` adds `idx_audit_time_id` on `audit_log ("timestamp" DESC, id DE
 | View audit | ✅ (all) | ✅ (own) | — | — |
 
 Platform admins may **edit or delete any squad/agent**, not only their own
-(S-133, orphan cleanup). Owners are restricted to squads they own or hold
+(orphan cleanup). Owners are restricted to squads they own or hold
 grants for.
 
 ---

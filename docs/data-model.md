@@ -36,7 +36,7 @@ CREATE TABLE users (
     role          text NOT NULL DEFAULT 'user'
                   CHECK (role IN ('platform_admin', 'user')),
     created_at    timestamptz NOT NULL DEFAULT now(),
-    -- 0080 (S-431, ADR-0026): last signed-in request, written at most every
+    -- 0080 (ADR-0026): last signed-in request, written at most every
     -- 5 minutes per user; NULL until the first request after 0080.
     last_seen_at  timestamptz NULL
 );
@@ -217,8 +217,8 @@ CREATE TABLE ai_models (
     supports_vision     boolean NOT NULL DEFAULT false,   -- 0031
     pricing             jsonb NOT NULL DEFAULT '{}',      -- per-1M rates + tiering
     long_context_threshold_tokens integer NOT NULL DEFAULT 0,
-    gateway_key_fingerprint text NOT NULL DEFAULT '',     -- 0068; key, model and base URL since S-430
-    gateway_deployment_id text NOT NULL DEFAULT '',       -- 0083 (S-437); LiteLLM model_info.id of the model's own deployment; '' = not known yet
+    gateway_key_fingerprint text NOT NULL DEFAULT '',     -- 0068; covers the key, model and base URL
+    gateway_deployment_id text NOT NULL DEFAULT '',       -- 0083; LiteLLM model_info.id of the model's own deployment; '' = not known yet
     status              text NOT NULL DEFAULT 'active'
                         CHECK (status IN ('active','deprecated')),
     registered_by       text NOT NULL DEFAULT '',
@@ -288,14 +288,14 @@ CREATE TABLE agent_permissions (
 );
 CREATE INDEX idx_agent_permissions_agent ON agent_permissions(agent_id);
 
--- Per-agent built-in tool grants (S-390, ADR-0023, migration 0076). One
+-- Per-agent built-in tool grants (ADR-0023, migration 0076). One
 -- row per granted built-in; browser is never stored (its Web Browser
 -- resource grant governs it). No CHECK on tool_name: reads ignore unknown
 -- names, writes validate in Go. granted_by NULL = platform-applied
 -- (backfill / new-agent defaults). The system-web agent_permissions row
 -- exists iff the agent holds web_fetch here. New-agent defaults are
 -- inserted by CreateAgent only (0076's skew-shim trigger
--- agents_builtin_grant_defaults was dropped by 0086, S-392).
+-- agents_builtin_grant_defaults was dropped by 0086).
 CREATE TABLE agent_builtin_grants (
     agent_id   uuid NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
     tool_name  text NOT NULL,
@@ -306,7 +306,7 @@ CREATE TABLE agent_builtin_grants (
 
 -- Constraints of a system-web grant removed together with web_fetch,
 -- restored on re-grant so an off/on toggle never widens the grant
--- (S-390, migration 0076). At most one row per agent.
+-- (migration 0076). At most one row per agent.
 CREATE TABLE agent_system_web_parked (
     agent_id    uuid PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
     constraints jsonb NOT NULL,
@@ -326,7 +326,7 @@ CREATE TABLE access_grants (
 CREATE INDEX idx_access_grants_squad ON access_grants(squad_id);
 CREATE INDEX idx_access_grants_grantee ON access_grants(grantee_type, grantee_id);
 
--- Owner confirmations of gated tool calls (TG-8 slice C, migration 0050;
+-- Owner confirmations of gated tool calls (migration 0050;
 -- docs/tg8-grant-approvals-spec.md §C). One row per gated call, bound to
 -- args_hash; the owner denies, approves once (15-min TTL from approved_at,
 -- single use via consumed_at) or approves this and future (standing_grants).
@@ -503,9 +503,9 @@ CREATE TABLE kubernetes_outbox (
   writes/deletes, and record applied or failed state with retry scheduling.
 - Enqueue coalesces: a new event for an aggregate marks its older
   pending/failed events `applied` ("coalesced: superseded…"). A delete is
-  never superseded (S-377): ids are never reused, so anything enqueued
+  never superseded: ids are never reused, so anything enqueued
   after a delete is a stale upsert.
-- An upsert is applied only while its squad/agent row exists (S-377). The
+- An upsert is applied only while its squad/agent row exists. The
   worker checks before and after the CR write; if the row is gone it
   applies the delete instead (counter
   `outbox_stale_upserts_converted_total{aggregate}`). Events for one
@@ -598,7 +598,7 @@ squads 1—* metering
 | `metering` | Range-partition by `timestamp` (monthly). Retain raw N months; aggregate + drop older. |
 | `audit_log` | Range-partition by `timestamp` (monthly). Retain longer (compliance). |
 | `messages` | Prune `delivered`/`expired`/`dead` older than a retention window. |
-| `kubernetes_outbox` | S-432: the API server prunes applied upserts older than `SKQUAD_OUTBOX_RETENTION_HOURS` (default 24) every `SKQUAD_OUTBOX_SWEEP_INTERVAL_SECONDS` (default 900). Pending and failed rows, every `delete_*` row and the newest applied upsert per aggregate are kept. An unchanged agent status (heartbeat) enqueues at most once per 10 minutes. |
+| `kubernetes_outbox` | The API server prunes applied upserts older than `SKQUAD_OUTBOX_RETENTION_HOURS` (default 24) every `SKQUAD_OUTBOX_SWEEP_INTERVAL_SECONDS` (default 900). Pending and failed rows, every `delete_*` row and the newest applied upsert per aggregate are kept. An unchanged agent status (heartbeat) enqueues at most once per 10 minutes. |
 | `agent_memory` | Retain per agent; optional pruning of low-value rows (later). |
 
 ---
@@ -627,7 +627,7 @@ squads 1—* metering
 - **Soft vs hard delete** — confirm per table (squads cascade hard; users/agents
   soft where noted).
 
-## Metering `model_used` (2026-09-25, S-114 drill)
+## Metering `model_used`
 
 `metering.model` is the model the client requested; `metering.model_used` is the
 model that actually served the turn. A fallback-served turn records
