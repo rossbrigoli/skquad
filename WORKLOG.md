@@ -4345,3 +4345,11 @@ D
 - Commands: git merge origin/main; union.py WORKLOG.md; scripts/check_internal_names.sh.
 - Result: branch pushed; done so far: ADR-0029 PR 1 (#585 caller rules), ADR-0030 PR 1 (#584 role-scoped squad policies).
 - Next: ADR-0029 PR 3 (control plane egress.hosts API, D6 CIDR containment), operator wiring, rename (image build publishes both names first), ADR-0030 PR 3 (browsers in the squad namespace), web, drill.
+
+## 2026-12-17 03:05 ACDT — S-467: pod source-address spoofing drill (ADR-0029 D4) (Claude Code)
+
+- Objective: the reviewer asked to run the D4 spoofing check early, since it decides whether PR 3b ships behind its setting as planned or node nftables work comes first. I cannot run cluster commands, so this adds the drill for the cluster side to run.
+- Files changed: scripts/security-drills/egress_spoof_drill.sh (new), scripts/security-drills/tests/egress_spoof_drill_test.sh (new, stub kubectl), docs/operator-runbook.md (new drill section), WORKLOG.md.
+- Commands: bash scripts/security-drills/tests/egress_spoof_drill_test.sh (16 checks: drops, a leak, a blind capture, one node, a used address skipped); bash -n; scripts/check_internal_names.sh.
+- Result: PR opened. The offline test caught a drill bug before review: the "unused address" was the next IP after the victim, which can be a real pod (in the test, the sender itself); it now picks an address no pod or node holds.
+- Next: run on the k3s test cluster (cluster side); the offline test could join CI next to secret_probe_test.sh (ci.yml is the reviewer's).
