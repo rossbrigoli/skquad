@@ -91,7 +91,7 @@ Notes:
   removes it for cuda/cpu. Do **not** declare `embedder.gpu.devicePaths`
   in gitops values — a chart-declared mount conflicts with the
   operator's strip-for-cuda and causes a pod-recreation loop on every
-  ArgoCD sync (learned the hard way, S-212).
+  ArgoCD sync.
 - Admin override is read live from the ConfigMap; changing
   `data.runtime` switches the runtime without any redeploy (the pod
   rolls once). The Settings → Scaling **Embedder runtime** panel writes
@@ -138,7 +138,7 @@ old `embedding_model` and must be re-embedded.
 `control-plane/cmd/embed-backfill` does this idempotently (rows whose
 `embedding_model` ≠ configured model; re-run is a no-op).
 
-**Automation (S-212 follow-up):** the control-plane image ships
+**Automation:** the control-plane image ships
 `embed-backfill` at `/usr/local/bin/embed-backfill`, and the chart
 renders a **post-upgrade/post-install Job**
 (`embedder.backfillOnUpgrade`, default `true`, requires

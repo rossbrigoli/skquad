@@ -45,7 +45,7 @@ warning) from `templates/NOTES.txt`.
 ## Authentication mode
 
 `apiServer.authMode` decides how the API server authenticates people. It has
-no default (S-361): the render fails unless it is `oidc` or `dev`, and the
+no default: the render fails unless it is `oidc` or `dev`, and the
 chart always renders it as `SKQUAD_AUTH_MODE`.
 
 | Value | Behaviour |
@@ -67,7 +67,7 @@ Dev mode has two more limits, enforced by the API server:
   server then logs a WARN at startup. Keep it for deliberate in-cluster
   development on a cluster that nothing untrusted can reach. The render
   fails when it is combined with the chart's own `ingress.enabled` or
-  `ingressRoute.enabled` (S-394), since the ingress would make anyone who
+  `ingressRoute.enabled`, since the ingress would make anyone who
   reaches it a platform admin.
 - **Agent credentials are refused.** A request that presents agent
   credentials gets `401 agent_credentials_not_accepted` on every human route,
@@ -80,8 +80,8 @@ Dev mode has two more limits, enforced by the API server:
 > The agent-credential rule only catches requests that present agent
 > credentials. With `allowRemote: true`, any pod that can reach the API,
 > **agent pods included**, can send a request with no credentials and gets
-> platform admin. The api-server's ingress NetworkPolicy (ADR-0021 release
-> N+1) leaves port 8080 open to every pod, so it does not help here. Agents
+> platform admin. The api-server's ingress NetworkPolicy
+> ([ADR-0021](../../docs/adr/0021-cp-internal-workload-identity.md)) leaves port 8080 open to every pod, so it does not help here. Agents
 > have an `exec` tool, so treat every agent on a dev install with
 > `allowRemote` as a platform admin. Do not run untrusted agents or prompts there.
 
@@ -99,18 +99,18 @@ Values:
   `ingress.enabled` or `ingressRoute.enabled` is also on. Ignored with `oidc`.
 
 > [!IMPORTANT]
-> **Upgrade note (breaking).** Before S-361 the chart defaulted to
+> **Upgrade note (breaking, chart 0.2.0).** Older charts defaulted to
 > `apiServer.authMode: dev`. An install that never set `authMode` now fails to
 > render on upgrade with `apiServer.authMode is required`. Set it explicitly:
 > `oidc` for real deployments, or `dev` with
 > `apiServer.devAuth.acknowledgeInsecure: true` to keep a development install
 > (reach it with `kubectl port-forward`; `allowRemote: true` serves other
-> pods too, but not together with the chart's ingress since S-394). Installs
-> that already set `authMode: oidc` need no change. The chart version is
-> 0.2.0 from S-394 on, to mark this break. An api-server image older than S-361 ignores
-> `SKQUAD_DEV_AUTH_ALLOW_REMOTE` and serves every caller in dev mode, as before.
+> pods too, but not together with the chart's ingress). Installs that already
+> set `authMode: oidc` need no change. An api-server image that predates the
+> loopback limit ignores `SKQUAD_DEV_AUTH_ALLOW_REMOTE` and serves every
+> caller in dev mode.
 
-### Tool gateway fence canary (S-364)
+### Tool gateway fence canary
 
 The tool gateway reports Ready, and serves tool calls, only after it has
 proven that its egress NetworkPolicy blocks a canary. By default
@@ -124,9 +124,8 @@ result proves that `toolGateway.clusterCIDRs` excludes the pod CIDR; on
 Cilium's default it proves only that the `0.0.0.0/0` rule does not admit
 pod IPs. Nothing canary-related renders with `toolGateway.enabled: false`.
 
-- The gateway image must be built from S-364 step 1 (PR #420) or later.
-  Older images fail startup on the two-target canary list and have no
-  canary binary.
+- The gateway image must include the fence canary. Older images fail
+  startup on the two-target canary list and have no canary binary.
 - The `clusterCIDRs` defaults are k3s's. On kind (`10.244.0.0/16`,
   `10.96.0.0/16`), minikube or any other cluster, set them to the cluster's
   pod and service CIDRs, or the canary reads `REACHABLE` and the gateway
@@ -136,17 +135,17 @@ pod IPs. Nothing canary-related renders with `toolGateway.enabled: false`.
   with `toolGateway.boundaryVerifier` `static` or `none`, which never dial
   a canary.
 - Set `toolGateway.fenceCanary.enabled: false` to go back to the API Service
-  canary (`kubernetes.default.svc:443`) only while the gateway image is
-  older than step 1, or if you cannot run the two extra pods and accept that
+  canary (`kubernetes.default.svc:443`) only while the gateway image has
+  no fence canary, or if you cannot run the two extra pods and accept that
   `clusterCIDRs` is then unproven. Do not turn it off on managed clusters
   (EKS, GKE, AKS): there the API Service is reachable on 443 and the gateway
   never becomes Ready.
 
-See [`docs/tool-gateway.md`](../../docs/tool-gateway.md) (S-364 as built).
+See [`docs/tool-gateway.md`](../../docs/tool-gateway.md).
 
-## Internal API (ADR-0021)
+## Internal API ([ADR-0021](../../docs/adr/0021-cp-internal-workload-identity.md))
 
-Since release N+1 the api-server serves `/internal/v1/*` only on its
+The api-server serves `/internal/v1/*` only on its
 internal listener and `/metrics` only on its metrics listener; the public
 port 8080 answers 404 for both.
 
@@ -178,7 +177,7 @@ port 8080 answers 404 for both.
   only from `allowedNamespaces`. Every other ingress to the api-server pods
   is dropped. `apiServer.networkPolicy.extraInternalFrom` adds
   NetworkPolicyPeer entries for callers added via `extraWorkloadRoles`.
-- `terminalService.drift.ingestToken` / `ingestTokenSecret` (S-378): the
+- `terminalService.drift.ingestToken` / `ingestTokenSecret`: the
   drift ingest bearer. With `terminalService.enabled` and
   `terminalService.drift.enabled` the render fails unless one of them is
   set. The drift-check CronJob and the api-server
@@ -197,10 +196,9 @@ port 8080 answers 404 for both.
   gateway always calls the internal listener (`internalUrl`, default the
   `<api-server>-internal` Service) with it. The gateway refuses to start
   without it.
-- Removed in release N+1: `toolGateway.controlPlaneIdentity.enabled` and
-  `toolGateway.controlPlaneUrl`. A leftover value in an override file is
-  ignored; delete it when convenient. The N+1 chart works with release N
-  (N-a/N-b) images but not with older ones, which do not serve 8081.
+- `toolGateway.controlPlaneIdentity.enabled` and `toolGateway.controlPlaneUrl`
+  no longer exist. A leftover value in an override file is ignored. The
+  chart needs an api-server image that serves the internal listener on 8081.
 
 ## Images
 
@@ -300,11 +298,11 @@ are configured through `agent.taskTimeoutSeconds`, `agent.maxLLMSteps`, and
 `agent.taskSummaryMaxChars`. The chart passes those values to the operator, and
 the operator injects the corresponding `SKQUAD_*` env vars into generated agent
 pods.
-`agent.chatMaxToolSteps` (default `"8"`, S-439) is the platform default chat
+`agent.chatMaxToolSteps` (default `"8"`) is the platform default chat
 tool budget: model steps in one chat reply. An agent's own "Chat tool budget"
 setting overrides it.
 
-### Built-in platform tools (S-152/BT-5a, ADR-0012)
+### Built-in platform tools ([ADR-0012](../../docs/adr/0012-builtin-platform-tools.md))
 
 - `agent.builtinToolsEnabled` (default `"true"`): default for the agent-pod
   kill switch `SKQUAD_BUILTIN_TOOLS_ENABLED`, passed to the operator as
@@ -312,7 +310,8 @@ setting overrides it.
   Set `"false"` to disable every built-in tool fleet-wide (files, memory,
   scheduling, sessions, board, messaging, web, shell, browser) regardless of
   control-plane config (runtime treats `false`/`0`/`no` as disabled).
-  Since S-390 (ADR-0023) `"false"` also removes `spawn_subagent`: the runtime
+  `"false"` also removes `spawn_subagent`
+  ([ADR-0023](../../docs/adr/0023-per-agent-builtin-tool-grants.md)): the runtime
   then skips the `/agents/me/tools` fetch, so it has no per-agent Subagents
   grant to read and fails closed. `SKQUAD_SUBAGENT_ENABLED` remains a separate
   deployment kill switch for subagents alone.
@@ -375,7 +374,7 @@ browser reconnects. The value must be an unquoted boolean; anything else
 fails the render. `scripts/check_chat_streaming_template.sh` checks it in
 CI. An api-server image older than ADR-0031 ignores it.
 
-### Sandboxed agent runtime (S-419)
+### Sandboxed agent runtime
 
 Agent pods are hardened (non-root, all capabilities dropped,
 `RuntimeDefault` seccomp, no ServiceAccount token) but share the node
@@ -387,11 +386,10 @@ then name it here:
 | Value | Default | Effect |
 | --- | --- | --- |
 | `agent.runtimeClassName` | `""` | RuntimeClass for every agent pod, netpol-guard init container included. Rendered as `SKQUAD_AGENT_RUNTIME_CLASS` on the operator only when set. |
-| `browserService.perAgent.runtimeClassName` | `""` | RuntimeClass for per-agent browser pods (S-375), rendered as `SKQUAD_BROWSER_RUNTIME_CLASS` with per-agent mode on. Independent of the agent setting. |
+| `browserService.perAgent.runtimeClassName` | `""` | RuntimeClass for per-agent browser pods, rendered as `SKQUAD_BROWSER_RUNTIME_CLASS` with per-agent mode on. Independent of the agent setting. |
 
-- Empty (the default) changes nothing: the rendered manifests are the same
-  as before the setting existed, and agent pods keep the node's default
-  runtime.
+- Empty (the default) adds nothing to the manifests, and agent pods keep
+  the node's default runtime.
 - The name must be a DNS-1123 subdomain (lowercase letters, digits, `-` and
   `.`); anything else fails the render. The operator checks it again at
   start: an invalid agent value stops the operator with a clear error, and
@@ -407,7 +405,7 @@ then name it here:
   (the pod template changes), and clearing it puts agents back on the
   default runtime.
 - The chart reaches the cluster before new images. An operator image
-  without S-419 ignores `SKQUAD_AGENT_RUNTIME_CLASS`, so agent pods keep the
+  without RuntimeClass support ignores `SKQUAD_AGENT_RUNTIME_CLASS`, so agent pods keep the
   default runtime until the new operator runs. After the operator rolls,
   `kubectl -n <squad-ns> get deploy -l skquad.io/agent-id -o jsonpath='{..runtimeClassName}'`
   confirms the template only. To confirm pods actually start, wake one agent
@@ -423,11 +421,10 @@ calls. The default `/api/v1` matches the chart ingress routing where `/api`
 goes to the API server and `/` goes to the web app.
 
 `web.session.secretName` and `web.session.keysKey` (default `session-keys`)
-name the key that seals the web session cookie (`SKQUAD_SESSION_KEYS`,
-S-405). With `secretName` empty and `web.oidc.enabled`, the key is read from
+name the key that seals the web session cookie (`SKQUAD_SESSION_KEYS`).
+With `secretName` empty and `web.oidc.enabled`, the key is read from
 `web.oidc.secretName`. The ref is optional, but without the key nobody can
-sign in: add it before rolling a web image with S-405. Format, deploy order
+sign in: add it before rolling out a web image that seals session cookies. Format, deploy order
 and rotation are in
 [`docs/operator-runbook.md`](../../docs/operator-runbook.md#web-session-key-s-405).
 
-Public DNS/TLS values and external database hardening are still upcoming slices.

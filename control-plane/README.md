@@ -1,11 +1,20 @@
 # skquad Control Plane (API Server)
 
-The REST API server (Go). Single entry point: OIDC authN, user RBAC, access
-grants, domain CRUD, and durable Kubernetes outbox intents for the `Squad` and
-`Agent` CRs the operator reconciles.
+The REST API server, written in Go, and the single entry point to skquad.
+
+- It authenticates people (OIDC) and agents (agent credentials), and other
+  platform workloads (ServiceAccount tokens).
+- It enforces RBAC and grants.
+- It owns the domain data in Postgres: squads, agents, tasks, messages,
+  resources, grants, models, budgets, memory and audit.
+- It writes the `Squad` and `Agent` custom resources that the
+  [operator](../operator/README.md) reconciles, through a durable outbox.
+
+See also:
 
 - Design: [`docs/api-design.md`](../docs/api-design.md)
-- Identity & RBAC: [`docs/identity-security.md`](../docs/identity-security.md)
+- Identity and RBAC: [`docs/identity-security.md`](../docs/identity-security.md)
+- Data model: [`docs/data-model.md`](../docs/data-model.md)
 
 ## Layout
 ```
@@ -22,9 +31,9 @@ control-plane/
 └── go.mod
 ```
 
-## Current implementation
+## Run locally
 
-The API server is runnable in development mode:
+Run the API server in development mode:
 
 ```bash
 SKQUAD_AUTH_MODE=dev SKQUAD_ADDR=127.0.0.1:8080 go run ./cmd/api
@@ -36,9 +45,9 @@ startup under a Postgres advisory lock and recorded in `schema_migrations` by
 filename and SHA-256 checksum, so multiple API replicas cannot apply migration
 files concurrently.
 
-### Authentication mode
+## Authentication mode
 
-`SKQUAD_AUTH_MODE` is required and has no default (S-361). If it is unset,
+`SKQUAD_AUTH_MODE` is required and has no default. If it is unset,
 blank, or anything but `oidc` or `dev`, config loading fails and the server
 logs `load config: refusing to start` and exits 1. `embed-backfill` serves no
 API, so it does not read the auth mode (`config.LoadWithoutAuth`).
@@ -60,7 +69,7 @@ Dev mode is fenced:
   counts as `false`) lifts the loopback limit. The server then logs a louder
   WARN at startup, because any caller that can reach the API is a platform
   admin. The chart sets it from `apiServer.devAuth.allowRemote`, and refuses
-  it together with the chart's own Ingress or IngressRoute (S-394).
+  it together with the chart's own Ingress or IngressRoute.
 - A request that presents agent credentials is never given the dev
   principal, with or without the flag. Agent credentials are the
   `X-Skquad-Agent-ID` header, or a bearer (scheme matched case-insensitively)
@@ -74,31 +83,31 @@ Dev mode is fenced:
   loopback limit is what keeps agent pods out by default. With
   `SKQUAD_DEV_AUTH_ALLOW_REMOTE=true`, any pod that can reach the API, agent
   pods included, gets platform admin that way. The api-server's ingress
-  NetworkPolicy (ADR-0021 release N+1) does not change this: it leaves port
+  NetworkPolicy ([ADR-0021](../docs/adr/0021-cp-internal-workload-identity.md)) does not change this: it leaves port
   8080 open to every pod, because agents call `/api/v1/agents/me/*` there.
 - Break-glass (`SKQUAD_BREAKGLASS_*`) is checked before the auth mode, so a
   valid break-glass token works in both modes and from any allowlisted peer.
 
-### Grant-set writes (S-385)
+## Grant-set writes
 
 `PUT /api/v1/agents/{id}/permissions` replaces an agent's whole grant set.
 `GET` and `PUT` answer an `ETag` (the version of the set). A `PUT` with
 `If-Match` is a compare-and-set: `412 precondition_failed` when the set
 changed since that read. `SKQUAD_PERMISSIONS_REQUIRE_IF_MATCH=true` (default
 `false`) makes `If-Match` required (`428 precondition_required` without
-it); leave it off while older web or script clients are deployed, and set
-it with `apiServer.extraEnv`.
+it). Turn it on only once every web and script client sends `If-Match`;
+set it with `apiServer.extraEnv`.
 The counter `permissions_put_without_if_match_total` on `/metrics` counts
 `PUT`s that came without `If-Match` (also when the flag is on and they get
 `428`): turn the flag on once it stays flat.
 
-### Kubernetes and gateways
+## Listeners, Kubernetes and gateways
 
-Listeners (ADR-0021, S-359):
+The server has three listeners
+([ADR-0021](../docs/adr/0021-cp-internal-workload-identity.md)):
 
 - `SKQUAD_ADDR` (default `:8080`): the public API (`/api/v1/*`) and
-  `/healthz` only. Since release N+1 `/internal/v1/*` and `/metrics` answer
-  404 here.
+  `/healthz` only. `/internal/v1/*` and `/metrics` answer 404 here.
 - `SKQUAD_INTERNAL_ADDR` (default `:8081`): `/healthz` and `/internal/v1/*`
   for internal callers only. Gateway routes accept only a projected
   ServiceAccount token, checked with TokenReview against
@@ -117,10 +126,8 @@ Listeners (ADR-0021, S-359):
   serving it.
 
 `SKQUAD_GATEWAY_INTERNAL_TOKEN` is the shared token the control plane sends
-to the tool gateway's MCP enumerate endpoint (TG-5); it is not an inbound
-credential. The removed `SKQUAD_INTERNAL_IP_GUARD`,
-`SKQUAD_INTERNAL_IP_GUARD_TTL_SECONDS` and
-`SKQUAD_INTERNAL_IP_GUARD_SELECTOR` are ignored if still set.
+to the tool gateway's MCP enumerate endpoint; it is not an inbound
+credential.
 
 Kubernetes custom-resource writes are disabled by default. Set
 `SKQUAD_K8S_ENABLED=true` to start the outbox worker that mirrors squad/agent
@@ -141,53 +148,43 @@ mutations into the Kubernetes API for the operator. Optional settings:
 - `SKQUAD_GATEWAY_CALLBACK_TOKEN` (optional internal bearer token enabling
   LiteLLM gateway metering/failure callbacks into `/api/v1/gateway/metering`)
 
-### Implemented slice
+## What the API covers
 
-- `GET /healthz`
-- `GET /api/v1/auth/me` with dev-mode principal provisioning
-- Squad CRUD under `/api/v1/squads`
-- Agent CRUD for squads
-- Agent identity create/rotate endpoints with generated credential and
-  LiteLLM virtual-key Secret material when gateway admin credentials are
-  configured, stored credential verifier hashes, and public secret references
-- Agent registry permission list/set endpoints
-- Agent-facing `/api/v1/agents/me` endpoints for task listing, task claiming,
-  granted active resource discovery, task start/fenced complete/block, queued
-  message send/retry-due list/ack/fail, and status heartbeats
-- User-facing agent chat endpoints that enqueue durable messages for owned or
-  granted agents
-- Board retrieval and task create/update/move/delete
-- Access grant create/list/delete
-- LLM provider registry create/list/get/update/deprecate
-- Generic registry resource create/list/get/update/deprecate for skills, tools,
-  APIs, knowledge bases, and project workspaces
-- Metering reads for squad, agent, and platform-admin summary views
-- Audit log reads for squad owners and platform admins
-- Best-effort audit recording for most control-plane mutations; access-grant
-  and agent-permission mutations require a pre-mutation audit write and fail
-  closed if that write is unavailable
-- Durable Kubernetes outbox for `Squad`/`Agent` CR create/update/delete/status
-  intents, including the generated squad namespace in `Squad.spec.namespace`
-- Consistent JSON error envelopes
-- Process-local in-memory store for development and handler tests
-- Postgres-backed user/squad/agent/identity/permission/board/task/access-grant/
-  registry, metering, audit, message-inbox schema, and agent-memory schema
-- Agent task-context endpoint with assigned-task metadata, granted active
-  resource descriptors, bounded recent memory, and opt-in completion-summary
-  memory writes
-- Task execution attempts with worker IDs, active leases, fencing tokens, and
-  terminal result summaries stored atomically with task status transitions
-- OIDC bearer JWT validation with first-login user provisioning by issuer +
-  subject and rejection of explicitly unverified email claims
-- Owner/admin/granted-user scoped authorization for squad reads and user chat
-- Platform-admin authorization for registry writes
-- Agent credential auth for runtime endpoints using one-way credential verifier
-  hashes, with credential-ref matching retained only for old rows without hashes
-- Assigned `todo`/`in-progress` task state and pending inbox messages mirrored
-  into the `Agent` CR so the operator can scale an agent up or keep it warm
-  while work remains
-- Agent-authenticated work wait endpoint backed by Postgres `LISTEN/NOTIFY`
-  for assigned task and ready inbox wake-ups, with the in-memory store polling
-  as a development fallback
+Human routes live under `/api/v1`. Agent routes live under
+`/api/v1/agents/me/*` and `/api/v1/tools/*`, and use agent credentials.
 
-Next slice: artifact persistence.
+| Area | Highlights |
+| --- | --- |
+| Identity | `GET /api/v1/auth/me`; OIDC users provisioned on first login by issuer and subject; platform roles; break-glass access. |
+| Squads and agents | Squad and agent CRUD; agent identities with generated credentials and LiteLLM virtual keys; model binding with fallback; agent flavors; resource sizing. |
+| Tasks and board | Board, task CRUD and moves, dependencies, rework. Task executions with worker IDs, leases and fencing tokens. A reaper requeues dead executions, and a stuck-task scanner flags stalled ones. |
+| Messaging and chat | A durable agent inbox with retry, expiry and dead letters; attachments; user chat with cancel and reset; peer chat history; slash commands. Chat replies can stream over SSE through the chat stream hub ([ADR-0031](../docs/adr/0031-streaming-chat-replies.md)). |
+| Work wake-ups | An agent long-poll for assigned tasks and ready inbox messages, backed by Postgres `LISTEN/NOTIFY`. Pending work is mirrored into the `Agent` CR, so the operator scales the agent up. |
+| Scheduling | Scheduled jobs (routines) for agents and users; `wait_for`. |
+| Resource registry | Providers and models, REST, MCP (enumeration, published tools, drift), SSH, Git, web fetch and browser resources, with server-side credentials. |
+| Grants and approvals | Access grants, per-agent grant sets (`ETag` and `If-Match`), built-in tool grants, standing grants, grant requests, confirmations for gated actions, exec risk tiers with owner approvals ([ADR-0028](../docs/adr/0028-exec-risk-tiers.md)). |
+| Egress | Each squad's egress host list and private-CIDR grants, mirrored into the `Squad` CR for the operator and the shared proxy ([ADR-0029](../docs/adr/0029-agent-egress-proxy.md)). |
+| Memory | Agent memory read, search (semantic, through the embedder), import, delete and compaction plans. |
+| Prompts | Organization, squad and agent prompt layers; prompt templates. |
+| Cost | Metering from the LLM gateway and tool gateway; budgets with enforcement; squad, agent and platform cost views. |
+| Audit | Audit log queries; tool-call events from agent pods. Access-grant and permission changes write their audit row first and fail closed. |
+| Operations | Dashboard and platform health ([ADR-0026](../docs/adr/0026-platform-health-surface.md)), notifications and retention, drift reports, admin settings (such as the embedder runtime). |
+| Internal | `/internal/v1/*` on the internal listener: gateway policy, credentials, confirmation check and consume, resource usage, drift ingest. |
+
+Errors use one JSON envelope. Without `SKQUAD_DATABASE_URL`, an in-memory
+store serves development and handler tests.
+
+## Test
+
+```sh
+cd control-plane
+go vet ./...
+go test ./...
+```
+
+Store tests that need Postgres read `SKQUAD_TEST_DATABASE_URL` and skip
+without it:
+
+```sh
+SKQUAD_TEST_DATABASE_URL=postgres://user:pass@localhost:5432/skquad_test?sslmode=disable go test ./...
+```

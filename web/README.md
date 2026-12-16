@@ -1,65 +1,108 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# skquad Web App
 
-## Getting Started
+The skquad console. It is a Next.js app (React, TypeScript) where people
+manage squads, agents, tasks, resources and grants, chat with agents, and
+review costs, audit and approvals. The design is described in
+[`docs/web-app-ux.md`](../docs/web-app-ux.md).
 
-First, run the development server:
+## Pages
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+| Route | What it shows |
+| --- | --- |
+| `/dashboard` | Platform overview: usage and spend charts, provider status, platform health (needs attention, services, recent errors, storage). |
+| `/inbox`, `/notifications` | Approvals and messages that need the user, and the notification feed. |
+| `/squads` | The squads list. |
+| `/squads/[id]` | A squad's home. Its sub-pages are `agents`, `board` (the task board), `tasks/[tid]`, `cost`, `prompt` (the squad's layered prompt) and `settings`. |
+| `/squads/[id]/agents/[agentId]` | The agent page: chat, inbox, memory, scheduled jobs, routines, tools and grants, workspace, settings. |
+| `/settings` | Platform settings: AI providers and models, the organization prompt and prompt templates, permissions, notification preferences, platform settings and diagnostics. `/settings/resources` holds the resource registry (MCP servers, tools, Git, REST, SSH). |
+| `/costs` | Spend across squads and agents. |
+| `/audit` | The audit log. |
+| `/about` | Version and build. |
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Authentication and API access
 
-Pages live under `src/app/` (e.g. `src/app/page.tsx`). The page auto-updates as you edit the file.
+The control plane can run in dev, token or OIDC auth mode. The web app follows
+it.
 
-```bash
+**OIDC mode** is on when `SKQUAD_OIDC_ISSUER`, `SKQUAD_OIDC_CLIENT_ID`,
+`SKQUAD_OIDC_CLIENT_SECRET` and `SKQUAD_OIDC_REDIRECT_URL` are all set.
+
+- The app runs an authorization-code flow with PKCE against any compliant
+  provider, such as Dex, Keycloak or Entra. The routes are `/auth/login`,
+  `/auth/callback`, `/auth/logout` and `/auth/session`.
+- It keeps the session in an encrypted cookie, sealed with
+  `SKQUAD_SESSION_KEYS`. Without a usable key it refuses to issue or read
+  sessions.
+- The browser never calls the API directly. Every call goes through the
+  server-side `/proxy` route, which adds the user's token and forwards to
+  `SKQUAD_API_BASE_URL`.
+- `/auth/breakglass` issues an admin session when break-glass access is
+  enabled on the control plane.
+
+**Dev or token mode.** The browser calls the API at
+`NEXT_PUBLIC_SKQUAD_API_BASE_URL`, which defaults to `/api/v1` on the same
+origin. The chart's ingress routes `/api` to the API server.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SKQUAD_API_BASE_URL` | `http://localhost:8090/api/v1` | Where the server-side proxy, and `next dev`, forward API calls. |
+| `NEXT_PUBLIC_SKQUAD_API_BASE_URL` | `/api/v1` | The API base the browser uses outside OIDC mode. |
+| `SKQUAD_OIDC_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_REDIRECT_URL` | unset | Turn on OIDC mode. |
+| `SKQUAD_OIDC_SCOPES` | `openid profile email offline_access` | Requested scopes. |
+| `SKQUAD_SESSION_KEYS` | unset | Session cookie keys, `kid:base64url-32-bytes[,kid:key...]`. The first key encrypts and every listed key decrypts. To rotate, add the new key first and drop the old one once its cookies have expired. |
+| `SKQUAD_PUBLIC_BASE_URL` | unset | The public origin used for redirects. Without it the app falls back to the forwarded headers, the `Host` header, then the redirect URL's origin. |
+| `SKQUAD_VERSION`, `SKQUAD_COMMIT` | empty | Build arguments shown on `/about`. |
+
+## Develop
+
+Use Node 22. Regenerate `package-lock.json` with npm 11, because older npm
+versions drop fields that `npm ci` needs.
+
+```sh
+cd web
 npm ci
-npm run dev     # http://localhost:3000
-npm test        # vitest
+npm run dev -- -H 127.0.0.1   # http://localhost:3000
+npm test                      # vitest
 npm run build
 ```
 
-### Reaching the skquad API
+**Pointing `next dev` at an API server.** Set `SKQUAD_API_BASE_URL`, for
+example `http://127.0.0.1:8080/api/v1` from a `kubectl port-forward` of the
+api-server. `next dev` then forwards `/api/v1` to it.
 
-- **Dev or token auth mode:** the browser calls the API at
-  `NEXT_PUBLIC_SKQUAD_API_BASE_URL` (default `/api/v1`, same origin). The
-  chart's ingress routes `/api` to the API server. Under `npm run dev`, set
-  `SKQUAD_API_BASE_URL` (e.g. `http://127.0.0.1:8080/api/v1`, a
-  `kubectl port-forward` of the api-server) and `next dev` forwards `/api/v1`
-  to it (S-394, `src/lib/devApiRewrites.ts`; never in a production build).
-  Through a port-forward the API sees a loopback caller, so dev auth mode
-  works without `apiServer.devAuth.allowRemote`. Headers and cookies pass
-  through unchanged, and only http and https upstreams are accepted. The
-  dev server then bridges to a dev-admin API, so anyone who can reach it is
-  a platform admin: run `npm run dev -- -H 127.0.0.1`. Without it a bare
-  `npm run dev` serves no `/api/v1`, and the control plane sends no CORS
-  headers, so a cross-origin API URL does not work from the browser either.
-- **OIDC mode** (all of `SKQUAD_OIDC_ISSUER`, `SKQUAD_OIDC_CLIENT_ID`,
-  `SKQUAD_OIDC_CLIENT_SECRET` and `SKQUAD_OIDC_REDIRECT_URL` set): the app
-  handles the login itself and sends every API call through its server-side
-  `/proxy` route, which forwards to `SKQUAD_API_BASE_URL` (default
-  `http://localhost:8090/api/v1`; set it to your API, e.g.
-  `http://127.0.0.1:8080/api/v1`).
+- The forwarding happens only in the dev server, never in a production build
+  (`src/lib/devApiRewrites.ts`).
+- Headers and cookies pass through unchanged. Only http and https upstreams
+  are accepted.
+- Through a port-forward the API sees a loopback caller, so dev auth mode
+  works without `apiServer.devAuth.allowRemote`.
+- Anyone who can reach this dev server becomes a platform admin, which is why
+  the command above binds to `127.0.0.1`.
+- Without `SKQUAD_API_BASE_URL`, `npm run dev` serves no `/api/v1`. The
+  control plane sends no CORS headers, so a cross-origin API URL does not
+  work from the browser either.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+**Tests.** Tests sit next to the code. `*.test.ts(x)` files run in Node, and
+`*.jsdom.test.tsx` files render components in jsdom.
 
-## Learn More
+**Next.js version.** This app uses a recent Next.js whose APIs differ from
+older releases. Read the guides in `node_modules/next/dist/docs/` before
+changing framework code; [`AGENTS.md`](AGENTS.md) has the details.
 
-To learn more about Next.js, take a look at the following resources:
+## Layout
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```
+web/
+├── src/app/          # routes (pages, /auth/*, /proxy)
+├── src/components/   # UI components and their tests
+├── src/lib/          # API client, auth, formatting, domain helpers
+├── public/
+├── Dockerfile        # production image: next start on port 3000
+└── next.config.ts
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Build the image
 
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```sh
+docker build -t skquad-web web   # run from the repo root
+```
