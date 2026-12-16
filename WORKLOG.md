@@ -4481,3 +4481,10 @@ D
   - Hotspots: the 8 go:S1313 hotspots are the private-range tables in control-plane `squad_egress.go` and operator `agent_egress.go` (RFC 1918, RFC 6598 100.64.0.0/10, RFC 4193 fc00::/7). They only classify squad CIDR grants as private or public; nothing connects to them. Reviewed as SAFE in SonarQube with that reason. No code change for them.
 - Commands: vitest (168 files, 2425 tests pass); tsc --noEmit (ok); sonarjs eslint on the page (no sonarjs findings). No Go or Python change, so go vet/test, gocognit and the agent-runtime unittest were not needed.
 - Result: no behaviour change.
+
+## 2026-12-17 — agent-full image: Go 1.26.12
+
+- Objective: clear fixable Go standard library findings in the `skquad-agent-full` image scan. The image still copied its Go toolchain from `golang:1.26.11`, while `.go-version` and every go.mod moved to 1.26.12 in #391. The Go version sync check did not flag it: it looks at `*/Dockerfile*` for `ARG GO_VERSION`, and this file is nested deeper and uses `ARG GO_IMAGE`.
+- Files changed: `agent-runtime/flavors/full/Dockerfile` (`GO_IMAGE` default and its comment).
+- Commands: `python scripts/go-version-sync.py check` (ok); confirmed the `golang:1.26.12` tag exists on Docker Hub. Image not built or scanned locally.
+- Result: the next Images build ships Go 1.26.12 in agent-full; the Image scan run after it confirms the findings are gone.

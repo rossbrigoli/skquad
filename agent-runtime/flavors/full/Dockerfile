@@ -15,8 +15,8 @@
 ARG BASE_IMAGE=ghcr.io/rossbrigoli/skquad-agent-runtime:latest
 # Toolchain upstream images, pinned by version tag:
 #   node:22        - current Node LTS line (npm ships with it).
-#   golang:1.26.11 - matches the control-plane go.mod `toolchain`
-#                    directive (go 1.26.8 / toolchain go1.26.11), so
+#   golang:1.26.12 - matches the control-plane go.mod `toolchain`
+#                    directive (go 1.26.8 / toolchain go1.26.12), so
 #                    `go build` never needs to download a toolchain.
 # Supply-chain pinning of the published flavor image itself happens at
 # the chart level (agentFlavors entries are digest-pinned), per ADR-0018.
@@ -24,7 +24,7 @@ ARG BASE_IMAGE=ghcr.io/rossbrigoli/skquad-agent-runtime:latest
 # buildkit forbids variable expansion in COPY --from, so the toolchain
 # images are pulled as named stages first (workaround per buildkit docs).
 ARG NODE_IMAGE=node:22
-ARG GO_IMAGE=golang:1.26.11
+ARG GO_IMAGE=golang:1.26.12
 
 FROM ${NODE_IMAGE} AS nodeimg
 FROM ${GO_IMAGE} AS goimg
