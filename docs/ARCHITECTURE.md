@@ -136,13 +136,13 @@ flowchart TB
 
 ## 4. Control-plane background work
 
-The API server runs these workers next to the REST API. Each is safe to run
-on several replicas.
+The API server runs this background work next to the REST API. Each piece is
+safe to run on several replicas.
 
 | Worker | What it does |
 | --- | --- |
 | Kubernetes outbox | Writes `Squad` and `Agent` resource changes queued by API transactions, so the database and the cluster converge even after a crash. |
-| Work mirror | Mirrors assigned tasks and pending messages into each `Agent` resource, so the operator wakes the agent. |
+| Work mirroring | Not a loop: task and message writes mirror assigned tasks and pending messages into each `Agent` resource, so the operator wakes the agent. The retention sweep re-mirrors agents it touches. |
 | Execution reaper | Requeues task executions whose lease lapsed because the worker died ([`execution-reaper.md`](execution-reaper.md)). |
 | Stuck-task scanner | Alerts the squad owner about tasks that are in progress but making no progress. |
 | Scheduler | Fires scheduled jobs (routines). Each run becomes a task assigned to the agent. |
