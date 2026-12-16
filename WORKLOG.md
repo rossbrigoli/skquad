@@ -4346,6 +4346,13 @@ D
 - Result: branch pushed; done so far: ADR-0029 PR 1 (#585 caller rules), ADR-0030 PR 1 (#584 role-scoped squad policies).
 - Next: ADR-0029 PR 3 (control plane egress.hosts API, D6 CIDR containment), operator wiring, rename (image build publishes both names first), ADR-0030 PR 3 (browsers in the squad namespace), web, drill.
 
+## 2026-12-17 03:05 ACDT — S-467: pod source-address spoofing drill (ADR-0029 D4) (Claude Code)
+
+- Objective: the reviewer asked to run the D4 spoofing check early, since it decides whether PR 3b ships behind its setting as planned or node nftables work comes first. I cannot run cluster commands, so this adds the drill for the cluster side to run.
+- Files changed: scripts/security-drills/egress_spoof_drill.sh (new), scripts/security-drills/tests/egress_spoof_drill_test.sh (new, stub kubectl), docs/operator-runbook.md (new drill section), WORKLOG.md.
+- Commands: bash scripts/security-drills/tests/egress_spoof_drill_test.sh (16 checks: drops, a leak, a blind capture, one node, a used address skipped); bash -n; scripts/check_internal_names.sh.
+- Result: PR opened. The offline test caught a drill bug before review: the "unused address" was the next IP after the victim, which can be a real pod (in the test, the sender itself); it now picks an address no pod or node holds.
+- Next: run on the k3s test cluster (cluster side); the offline test could join CI next to secret_probe_test.sh (ci.yml is the reviewer's).
 ## 2026-12-17 02:59 ACDT — Dialog fixes: aligned checkboxes, dark-mode dialogs stand out, no Kubernetes words (Claude Code)
 
 - Objective: Ross's two UI bugs: misaligned checkboxes in the REST resource dialog, and dark-mode dialogs that blend into the page.
@@ -4362,6 +4369,13 @@ D
 - Result: PR open.
 - Next: after the release carries both names, Claude Code does the chart switch (D7 step 2).
 
+## 2026-12-17 04:20 ACDT — S-467: spoof drill fixed after Groot's live run (Sherlock)
+
+- Objective: the first drill run on lab-k3s (Groot) exposed the sender tool missing — netshoot v0.17 (== latest, digest-verified) has no hping3; every send silently failed, so the run's spoof PASSes were vacuous and the controls correctly FAILed.
+- Files changed: scripts/security-drills/egress_spoof_drill.sh (python3 IP_HDRINCL SYN sender replaces hping3; preflight probes python3+tcpdump and exits 2 on a missing tool; a failed send now FAILs its check instead of looking like "nothing arrived"); tests (stub updated, new broken-send scenario: no vacuous PASS, 19 checks); ci.yml runs the offline suite next to secret_probe_test.sh.
+- Commands: bash -n; offline suite 19/19 pass locally.
+- Result: pushed to the open PR branch.
+- The measured D4 answer stands (Groot's manual python raw-socket re-run): Flannel delivers forged sources — same-node intact, cross-node pod-IP spoofs SNAT to the node. Agent egress stays off on this cluster until per-node anti-spoof rules exist.
 ## 2026-12-17 02:59 ACDT — S-467: squad egress API, host list and private-only CIDR grants (ADR-0029 PR 3a) (Claude Code)
 
 - Objective: Ross asked to implement the host list per ADR-0029/0030. The order was agreed with the reviewer (CP API, then operator wiring behind a setting, rename after the dual image publish #625, ADR-0030 PR 3, web, drills; the reviewer asked for the spoofing drill early).
@@ -4392,3 +4406,10 @@ D
 - Files changed: web/src/lib/workingVerbs.ts (+test): 20 "-ing" words, one picked at random. Agent page: `working` = turn pending or a reply still streaming; `useWorkingVerb` keeps one verb per answered user message; `ChatThreadTail` draws the live replies and then the verb row (before, the row hid as soon as a reply streamed); `ComposerWorking` (spinner + verb, role=status) beside the thinking level. globals.css: `.composer-working` styles after the thinking control (slower spin with reduced motion). Page tests find the indicator by test id; new tests for the composer status, one verb per turn, the row below a streaming reply, streaming alone, and nothing in progress. docs/web-app-ux.md.
 - Commands: `tsc --noEmit`; `vitest run --coverage` (168 files, 2425 tests, 91.1% branches); sonarjs cognitive complexity (page under 15 after moving the composer indicator into its own component); names and docs gates.
 - Result: PR open.
+
+## 2026-12-17 04:05 ACDT — S-467: upstream Groot's checksum fix (Sherlock)
+
+- Objective: Groot's v2 drill run caught two sender bugs (struct.error from 0x5000 in a 1-byte field; zero-TCP-checksum SYNs dropped upstream of the receiver tap on flannel/k3s — proven by v1/v2/v3 A/B/C). The send-failure path correctly turned both into loud FAILs, never vacuous PASSes.
+- Files changed: egress_spoof_drill.sh send() — 0x50 data-offset, proper IP+TCP checksums over the pseudo-header, always IP_HDRINCL with the sender's own IP for controls; comment corrected (checksum validity matters on this path).
+- Commands: bash -n; offline suite 19/19.
+- Result: official D4 record stands — Flannel FAIL (2 PASS controls, 5 FAIL spoofs; cross-node pod-IP spoof arrives masqueraded as the sender node IP). Pushed to the PR branch.

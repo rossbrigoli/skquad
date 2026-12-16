@@ -1298,6 +1298,44 @@ The cluster half of the drill (delete the agent pod mid-task, then
 `gap/missing_close`; a task on the previous runtime image, then
 `not_reported`) needs the SRE agent's cluster access.
 
+### Security Drill: Pod Source-address Spoofing (ADR-0029 D4)
+
+The shared proxy identifies a caller by its pod IP, which is safe only if
+the network plugin drops packets whose source address is not the sending
+pod's own. Flannel, which the k3s test cluster runs, does not promise this.
+Agent egress through the proxy is not switched on for any squad until
+this drill passes.
+
+```bash
+bash scripts/security-drills/egress_spoof_drill.sh
+```
+
+It creates a throwaway namespace `skquad-drill-spoof-<time>` (Pod Security
+`privileged`, no NetworkPolicies), places a receiver, a victim and a
+sender pod on node A and a victim and a sender on node B (the first two
+Ready nodes, or `NODE_A`/`NODE_B`), and deletes the namespace on exit
+(`KEEP_NAMESPACE=1` keeps it). The senders hold `NET_RAW` on purpose,
+which agent and browser pods do not, so the result is the plugin's. Each
+check sends three TCP SYNs with `hping3` to its own port on the receiver,
+which captures with `tcpdump`:
+
+- `control-same-node`, `control-cross-node`: the sender's own address;
+  these must arrive, or the capture proves nothing (FAIL);
+- `spoof-same-node`, `spoof-cross-node`, `spoof-cross-node-peer`: forged
+  as another pod on the receiver's or the sender's node;
+- `spoof-external`: forged as 203.0.113.7;
+- `spoof-unused-pod-ip`: forged as an address in the victim's /24 that no
+  pod or node holds.
+
+Every spoof check passes only if none of its SYNs reaches the receiver.
+With one node the cross-node checks are skipped (INFO). It needs kubectl
+rights to create a namespace and pods, exec into them, and list pods in all
+namespaces and nodes; the image is `nicolaka/netshoot:v0.17` (`IMAGE`).
+Exit 0 means every check passed. If a spoof check fails, ADR-0029 D4 names
+the fixes: per-node nftables rules that drop forged pod sources, or a
+network plugin change. Offline tests:
+`bash scripts/security-drills/tests/egress_spoof_drill_test.sh`.
+
 ## Security and RBAC Notes
 
 - The operator needs cluster-scope access for namespaces and cross-namespace
