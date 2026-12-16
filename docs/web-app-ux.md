@@ -39,9 +39,9 @@ The app has a menu on the left and a slim breadcrumb bar on top.
 | Cost management | `/costs` | Spend and usage (§3.6). |
 | Audit trail | `/audit` | The audit log, for platform admins and squad owners (§3.7). |
 | Settings | `/settings` | Platform settings and the resource registry (§3.8, §3.9). |
-| About | `/about` | Version and build. |
 
 The bell in the top bar opens the user's notifications (`/notifications`).
+The user menu holds About (`/about`: version and build).
 
 The Squads page and the Agents directory share one filter bar:
 
