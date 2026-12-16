@@ -103,8 +103,11 @@ postgres:
   password: skquad-dev-password
   # K-136: keep Postgres logs on the data PVC so a pod roll or scale-down
   # cannot erase them (container stdout logs die with the pod). The collector
-  # writes under PGDATA/log; log_statement=minimal records session start/commit
-  # — enough to reconstruct who-did-what without logging every query. Weekday
+  # writes under PGDATA/log; log_statement=mod records data-modifying
+  # statements (INSERT/UPDATE/DELETE/...) — the lowest valid level with
+  # forensic value (the valid values are none|ddl|mod|all; "minimal", the
+  # K-136 card's wording, is not one of them and aborts postmaster start).
+  # Weekday
   # filenames + truncate-on-rotation cap the set at ~7 days (rotation age
   # defaults to 1d) so logs cannot grow into the data volume.
   args:
@@ -112,7 +115,7 @@ postgres:
     - "-c"
     - "logging_collector=on"
     - "-c"
-    - "log_statement=minimal"
+    - "log_statement=mod"
     - "-c"
     - "log_filename=postgresql-%a.log"
     - "-c"
