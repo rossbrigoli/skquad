@@ -4321,3 +4321,27 @@ D
 - Files changed: scripts/chat_stream_parity.py (run_model 25 → compare and report helpers); agent-runtime/skquad_runtime/chat_stream.py (ChatTurnStream.call 20 → _consume and _publish_chunk, same clock order); runtime.py (_complete_with_tools 18: the stream step is passed to _call_model, one except with _model_call_failed for cancel or failure); test_chat_stream_s477.py (assertFalse).
 - Commands: cognitive_complexity over every function in the changed files (none over 15); runtime pytest (1000 pass); scripts tests (103 pass, parity script 99%).
 - Result: pushed; no behaviour change.
+
+## 2026-12-15 19:39 ACDT — S-467: ADR-0029 draft, agent egress through an allow-listed proxy (Claude Code)
+- Objective: Ross's rules from 2026-12-15: traffic the control plane starts itself may go out directly; traffic an agent steers goes through a governed path; agents do not talk TCP directly to internet services; reuse browser-proxy instead of adding a component. Build tools (npm, pip, go, git over HTTPS) need a way out.
+- Files changed: `docs/adr/0029-agent-egress-proxy.md` (new, Proposed), `docs/adr/README.md` (index row).
+- Commands: `scripts/check_internal_names.sh`.
+- Result: draft ADR. Decisions: a second browser-proxy Deployment in allow-list mode; per-squad host list with registry presets; caller identity from pod and Squad informers; operator sets HTTPS_PROXY/NO_PROXY; public CIDR grants refused and later dropped; rename to egress-proxy later. Three open questions for the reviewer.
+- Next: reviewer review, then Ross accepts; PR 1 proxy allow-list mode.
+
+## 2026-12-15 21:10 ACDT — S-467 / S-468 (browser namespace): one shared http-proxy; browser pods in the squad namespace (Claude Code)
+- Objective: Ross's decisions on 2026-12-15: reuse the one browser-proxy for agents too (no second Deployment), rename it `http-proxy`, and run per-agent browser pods in the squad's namespace, since they belong to the squad and the operator creates and labels every pod there.
+- Files changed: `docs/adr/0029-agent-egress-proxy.md` (one shared proxy with rules per caller: browser → any public host, agent → its squad's list, anything else refused; why our own code rather than Squid or Smokescreen; rename order), `docs/adr/0030-browser-pods-in-squad-namespace.md` (new: role labels set by the operator, role-scoped squad policies, squad quota covers browsers, Pod Security restricted on squad namespaces, Secrets, migration), `docs/adr/README.md`.
+- Commands: `scripts/check_internal_names.sh`.
+- Result: both ADRs Proposed; the reviewer has not yet seen the changes. Card S-468 is the board's number; #582 used S-468 without a card.
+- Next: reviewer review, then Ross accepts; then build.
+
+
+## 2026-12-17 02:52 ACDT — S-467: ADR-0029/0030 PR brought up to date; token residual recorded (Claude Code)
+
+- Objective: Ross asked to implement the host list per ADR-0029 and ADR-0030. #580 (both ADRs, accepted 2026-12-15) was still open; merged main into it so it can land before the next PRs.
+- Decision (Ross, 2026-12-17): asked whether a host on the list lets an agent use a token it obtains (git push to github.com, api.github.com) outside the git/REST resources. Kept the design: the list stays free-form and owner-set, with the content-host warning; the residual is now written in ADR-0029 Consequences. web_fetch stays on the tool gateway and is not subject to the list.
+- Files changed: docs/adr/README.md (0029, 0030, 0031 rows), docs/adr/0029-agent-egress-proxy.md (token residual, stale "still Ross's decision" line removed), WORKLOG.md.
+- Commands: git merge origin/main; union.py WORKLOG.md; scripts/check_internal_names.sh.
+- Result: branch pushed; done so far: ADR-0029 PR 1 (#585 caller rules), ADR-0030 PR 1 (#584 role-scoped squad policies).
+- Next: ADR-0029 PR 3 (control plane egress.hosts API, D6 CIDR containment), operator wiring, rename (image build publishes both names first), ADR-0030 PR 3 (browsers in the squad namespace), web, drill.
