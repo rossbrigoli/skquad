@@ -2175,10 +2175,10 @@ function ChatThreadTail({
 function ComposerWorking({ working, verb }: { readonly working: boolean; readonly verb: string }) {
   if (!working) return null;
   return (
-    <span className="composer-working" role="status" data-testid="composer-working">
+    <output className="composer-working" data-testid="composer-working">
       <span className="composer-working-spinner" aria-hidden="true" />
       {verb}…
-    </span>
+    </output>
   );
 }
 
