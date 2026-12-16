@@ -218,11 +218,14 @@ effective `tier` and `allowedCommands` (`skquad_runtime/exec_tiers.py`):
   policy's `approvalWaitSeconds` (default 300, at most 3600; `0` checks
   once). Keep it well below the agent's turn and tool-call budget, so the
   agent sees this wait end rather than its turn being cut off; an owner
-  who answers later is still honoured when the command is run again (an
+  who approves later is still honoured when the command is run again (an
   approval lasts 15 minutes). A standing approval or an earlier unused one runs at once. With
   no answer in time nothing runs and the tool error names the
   confirmation: running the same command again later uses the owner's
-  answer. A denial is reported with the owner's reason. Just before an
+  approval. A denial given while the runtime waits is reported with the
+  owner's reason; one given after the wait ended only closes that
+  request, and running the command again asks the owner again (a new
+  ask may have a new reason). Just before an
   approved command runs, its program is resolved again and must be the
   path the owner saw; the owner approves a path, not the file's bytes, so
   a script the agent can rewrite can change after approval. The wait does
