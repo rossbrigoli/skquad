@@ -4045,6 +4045,39 @@ a.agent-pill:hover {
   cursor: progress;
 }
 
+/* A reply is in progress: "<Verb>…" beside the thinking level. */
+.composer-working {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 4px;
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.composer-working-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: composer-working-spin 0.9s linear infinite;
+}
+
+@keyframes composer-working-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-working-spinner {
+    animation-duration: 2.4s;
+  }
+}
+
 .composer-context {
   margin-left: auto;
   font-size: var(--text-xs);

@@ -4353,3 +4353,10 @@ D
 - Commands: actionlint runs in CI (no local binary); next Images release must show both names at the same version.
 - Result: PR open.
 - Next: after the release carries both names, Claude Code does the chart switch (D7 step 2).
+
+## 2026-12-17 03:22 ACDT — Chat: random working verbs and a progress indicator beside the thinking level (Claude Code)
+
+- Objective: Ross's chat enhancement: an in-progress indicator under the message box next to the thinking level while a reply streams or before the final reply; random verbs instead of "Combobulating…"; the "<Verb>…" row stays until the turn's last reply.
+- Files changed: web/src/lib/workingVerbs.ts (+test): 20 "-ing" words, one picked at random. Agent page: `working` = turn pending or a reply still streaming; `useWorkingVerb` keeps one verb per answered user message; `ChatThreadTail` draws the live replies and then the verb row (before, the row hid as soon as a reply streamed); `ComposerWorking` (spinner + verb, role=status) beside the thinking level. globals.css: `.composer-working` styles after the thinking control (slower spin with reduced motion). Page tests find the indicator by test id; new tests for the composer status, one verb per turn, the row below a streaming reply, streaming alone, and nothing in progress. docs/web-app-ux.md.
+- Commands: `tsc --noEmit`; `vitest run --coverage` (168 files, 2425 tests, 91.1% branches); sonarjs cognitive complexity (page under 15 after moving the composer indicator into its own component); names and docs gates.
+- Result: PR open.

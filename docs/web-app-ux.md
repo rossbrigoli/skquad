@@ -189,7 +189,10 @@ UI v3 layout (S-398):
 - **Chat** takes the rest of the viewport. The composer is one box: a thin
   context bar (last turn's tokens against the bound model's window, amber
   above 75 %, red above 90 %), then attach, model name, thinking level and
-  Send. A sub-agent thread opens to the right of the chat; a drag handle
+  Send. While a reply is in progress (the turn is pending, or a reply is
+  still streaming in), a word picked at random for the turn ("Pondering…")
+  shows at the end of the thread, below any streamed text, and beside the
+  thinking level with a spinner, until the turn's final reply. A sub-agent thread opens to the right of the chat; a drag handle
   resizes it (panel ≥ 320 px, chat ≥ 380 px, width remembered per browser).
   Task markers keep a Details button after the task is done.
   **Approval requests** (ADR-0028 D5, S-457) sit in the thread where the
