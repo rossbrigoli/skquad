@@ -159,7 +159,7 @@ apiServer:
 EOF
 
 helm upgrade --install skquad charts/skquad \
-  --namespace skquad-system --create-namespace \
+  --namespace skquad-system --create-namespace --set namespace.create=false \
   -f skquad-local-values.yaml
 
 kubectl -n skquad-system rollout status deployment/skquad-api-server

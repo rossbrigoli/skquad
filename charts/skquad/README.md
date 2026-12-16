@@ -31,7 +31,7 @@ apiServer:
   devAuth:
     acknowledgeInsecure: true  # no login: every caller is a platform admin
 EOF
-helm install skquad charts/skquad -n skquad-system --create-namespace -f skquad-local-values.yaml
+helm install skquad charts/skquad -n skquad-system --create-namespace --set namespace.create=false -f skquad-local-values.yaml
 # The API serves loopback callers only: forward it, and run the web app
 # locally (it passes /api/v1 to SKQUAD_API_BASE_URL under next dev). The
 # dev server then reaches a dev-admin API: -H 127.0.0.1 keeps it local.
