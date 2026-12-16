@@ -102,11 +102,11 @@ browser consists of three objects named `browser-<agentId>`:
 
 - a token Secret;
 - a Service;
-- a one-replica Deployment.
+- a Deployment with one replica while its agent is awake, scaled to zero
+  with it.
 
 Chromium in that pod sends its traffic through the shared `http-proxy`
-([ADR-0027](../docs/adr/0027-shared-browser-proxy.md)). The browser scales
-with its agent. The operator removes it when the grant or the mode goes away.
+([ADR-0027](../docs/adr/0027-shared-browser-proxy.md)). The operator removes it when the grant or the mode goes away.
 
 ### Background sweeps
 
