@@ -110,6 +110,37 @@ def _call_pair(completion, builder, kwargs, messages):
     return plain, chunks, builder(chunks, messages=messages), dropped
 
 
+def compare(plain, chunks, streamed, dropped):
+    """What differs between the plain and the streamed call: (problems,
+    warnings, the streamed call's (prompt, completion) usage)."""
+    problems, warnings = [], []
+    if dropped:
+        warnings.append("the model rejects temperature 0; both calls ran at its default temperature")
+    if tool_calls(plain) != tool_calls(streamed):
+        problems.append(f"tool calls differ: plain={tool_calls(plain)} streamed={tool_calls(streamed)}")
+    p_prompt, _ = usage(plain)
+    s_prompt, s_completion = usage(streamed)
+    has_usage_chunk = any(getattr(c, "usage", None) for c in chunks)
+    if not has_usage_chunk or not s_prompt or not s_completion:
+        problems.append(f"no real usage on the streamed call (usage chunk: {has_usage_chunk}, usage: {s_prompt}/{s_completion})")
+    elif p_prompt != s_prompt:
+        problems.append(f"prompt tokens differ: plain={p_prompt} streamed={s_prompt}")
+    p_text = (plain.choices[0].message.content or "").strip()
+    s_text = (streamed.choices[0].message.content or "").strip()
+    if p_text != s_text:
+        warnings.append(f"text differs: plain={p_text[:80]!r} streamed={s_text[:80]!r}")
+    return problems, warnings, (s_prompt, s_completion)
+
+
+def report(label, problems, warnings):
+    """Print the warnings and problems; True when there are no problems."""
+    for w in warnings:
+        print(f"  WARN {label}: {w}")
+    for p in problems:
+        print(f"  FAIL {label}: {p}")
+    return not problems
+
+
 def run_model(completion, builder, model, base, key):
     common = {
         "model": model,
@@ -130,30 +161,11 @@ def run_model(completion, builder, model, base, key):
             print(f"  FAIL {label}: call failed: {exc}")
             failed = True
             continue
-        problems, warnings = [], []
-        if dropped:
-            warnings.append("the model rejects temperature 0; both calls ran at its default temperature")
-        if tool_calls(plain) != tool_calls(streamed):
-            problems.append(f"tool calls differ: plain={tool_calls(plain)} streamed={tool_calls(streamed)}")
-        p_prompt, _ = usage(plain)
-        s_prompt, s_completion = usage(streamed)
-        has_usage_chunk = any(getattr(c, "usage", None) for c in chunks)
-        if not has_usage_chunk or not s_prompt or not s_completion:
-            problems.append(f"no real usage on the streamed call (usage chunk: {has_usage_chunk}, usage: {s_prompt}/{s_completion})")
-        elif p_prompt != s_prompt:
-            problems.append(f"prompt tokens differ: plain={p_prompt} streamed={s_prompt}")
-        p_text = (plain.choices[0].message.content or "").strip()
-        s_text = (streamed.choices[0].message.content or "").strip()
-        if p_text != s_text:
-            warnings.append(f"text differs: plain={p_text[:80]!r} streamed={s_text[:80]!r}")
-        for w in warnings:
-            print(f"  WARN {label}: {w}")
-        if problems:
+        problems, warnings, (s_prompt, s_completion) = compare(plain, chunks, streamed, dropped)
+        if not report(label, problems, warnings):
             failed = True
-            for p in problems:
-                print(f"  FAIL {label}: {p}")
-        else:
-            print(f"  PASS {label} ({len(chunks)} chunks, usage {s_prompt}/{s_completion})")
+            continue
+        print(f"  PASS {label} ({len(chunks)} chunks, usage {s_prompt}/{s_completion})")
     return not failed
 
 

@@ -4314,3 +4314,10 @@ D
 - Commands: runtime pytest (1000 pass); scripts tests (103 pass); names and docs gates.
 - Result: ready for review. Opus parity stays open until the key is fixed.
 - Next: review, merge and deploy; turn chatStreaming on; one live test message to a gpt-4.1-mini agent.
+
+## 2026-12-17 00:37 ACDT — S-477: Sonar fixes on #606 (Claude Code)
+
+- Objective: clear the 4 new Sonar issues the Code Quality session reported on #606 (6a56385c) before it merges.
+- Files changed: scripts/chat_stream_parity.py (run_model 25 → compare and report helpers); agent-runtime/skquad_runtime/chat_stream.py (ChatTurnStream.call 20 → _consume and _publish_chunk, same clock order); runtime.py (_complete_with_tools 18: the stream step is passed to _call_model, one except with _model_call_failed for cancel or failure); test_chat_stream_s477.py (assertFalse).
+- Commands: cognitive_complexity over every function in the changed files (none over 15); runtime pytest (1000 pass); scripts tests (103 pass, parity script 99%).
+- Result: pushed; no behaviour change.

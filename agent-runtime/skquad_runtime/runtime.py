@@ -2539,13 +2539,17 @@ class LLMMessageHandler:
         kwargs: dict[str, object],
         message: RuntimeMessage,
         config: BootstrapConfig,
+        step: int | None = None,
     ) -> object:
         """One chat model call: streamed when the turn streams (ADR-0031),
         else as before. A provider that refuses to stream gets the plain
-        call for the rest of the turn."""
+        call for the rest of the turn. ``step`` is the tool-loop step the
+        stream's events are tagged with (None keeps the current one)."""
         turn_stream = CHAT_TURN_STREAM.get()
         if turn_stream is None:
             return completion(**kwargs)
+        if step is not None:
+            turn_stream.step = step
         try:
             return turn_stream.call(
                 completion, kwargs, lambda: self._turn_cancelled(message, config)
@@ -2614,27 +2618,13 @@ class LLMMessageHandler:
             chat_messages, completion_kwargs = self._prepare_chat_step(
                 compactor, chat_messages, message, config, virtual_key, model, tools
             )
-            turn_stream = CHAT_TURN_STREAM.get()
-            if turn_stream is not None:
-                turn_stream.step = step
             try:
-                response = self._call_model(completion, completion_kwargs, message, config)
-            except TurnCancelled:
-                return (
-                    MessageResult(ok=True, summary=TURN_CANCELLED_SUMMARY),
-                    response,
-                    tool_calls_log,
-                    interim_delivered,
+                response = self._call_model(
+                    completion, completion_kwargs, message, config, step=step
                 )
             except Exception as exc:
-                self._close_failed_turn(message, config, exc, interim_delivered)
                 return (
-                    MessageResult(
-                        ok=False,
-                        # S-265: redacted detail — the raw exception can
-                        # carry request fragments; never surface it raw.
-                        summary=f"LLM call failed: {llm_failure_detail(exc)}",
-                    ),
+                    self._model_call_failed(message, config, exc, interim_delivered),
                     response,
                     tool_calls_log,
                     interim_delivered,
@@ -2686,6 +2676,24 @@ class LLMMessageHandler:
             correlation_id=message.correlation_id or message.id,
             to_agent_id="",
             extra=extra,
+        )
+
+    def _model_call_failed(
+        self,
+        message: RuntimeMessage,
+        config: BootstrapConfig,
+        exc: Exception,
+        interim_delivered: int,
+    ) -> MessageResult:
+        """The turn's result when a tool-loop model call raised: the user
+        stopped a streamed turn (ADR-0031), or the call failed."""
+        if isinstance(exc, TurnCancelled):
+            return MessageResult(ok=True, summary=TURN_CANCELLED_SUMMARY)
+        self._close_failed_turn(message, config, exc, interim_delivered)
+        # S-265: redacted detail — the raw exception can carry request
+        # fragments; never surface it raw.
+        return MessageResult(
+            ok=False, summary=f"LLM call failed: {llm_failure_detail(exc)}"
         )
 
     def _close_failed_turn(

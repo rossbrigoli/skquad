@@ -152,7 +152,7 @@ class PublisherBatchTest(unittest.TestCase):
         self.assertEqual(batch[0], {"seq": 1, "type": "delta", "text": "Hello"})
         self.assertEqual(batch[1], {"seq": 2, "type": "delta", "reasoning": "hmm"})
         self.assertEqual(batch[2]["state"], "started")
-        self.assertEqual(batch[3]["ok"], False)
+        self.assertFalse(batch[3]["ok"])
         self.assertNotIn("ok", batch[4])
         self.assertNotIn("call", batch[4])
         self.assertEqual(batch[5]["text"], " there")

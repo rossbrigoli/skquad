@@ -327,23 +327,10 @@ class ChatTurnStream:
         except Exception as exc:
             raise StreamUnavailable(str(exc)) from exc
         chunks: list[object] = []
-        last_check = clock()
-        thinking_from: float | None = None
         try:
-            for chunk in _iterate(stream, chunks):
-                text, reasoning = chunk_delta(chunk)
-                if reasoning and thinking_from is None:
-                    thinking_from = clock()
-                if text and thinking_from is not None:
-                    self.thinking_ms += int((clock() - thinking_from) * 1000)
-                    thinking_from = None
-                if text or reasoning:
-                    self.publisher.delta(text=text, reasoning=reasoning)
-                now = clock()
-                if now - last_check >= cancel_every:
-                    last_check = now
-                    if should_cancel():
-                        raise TurnCancelled()
+            thinking_from = self._consume(
+                _iterate(stream, chunks), should_cancel, clock, cancel_every
+            )
         finally:
             close_stream(stream)
         if thinking_from is not None:
@@ -355,6 +342,45 @@ class ChatTurnStream:
             raise RuntimeError("the model stream carried no response")
         return response
 
+
+    def _consume(
+        self,
+        chunks: Iterable[object],
+        should_cancel: Callable[[], bool],
+        clock: Callable[[], float],
+        cancel_every: float,
+    ) -> float | None:
+        """Publish each chunk's deltas and check for a cancel every
+        ``cancel_every`` seconds. Returns when thinking started if it is
+        still running at the end of the stream."""
+        last_check = clock()
+        thinking_from: float | None = None
+        for chunk in chunks:
+            thinking_from = self._publish_chunk(chunk, thinking_from, clock)
+            now = clock()
+            if now - last_check >= cancel_every:
+                last_check = now
+                if should_cancel():
+                    raise TurnCancelled()
+        return thinking_from
+
+    def _publish_chunk(
+        self,
+        chunk: object,
+        thinking_from: float | None,
+        clock: Callable[[], float],
+    ) -> float | None:
+        """Publish one chunk's text and reasoning, timing the thinking: it
+        starts at the first reasoning and ends at the first text after it."""
+        text, reasoning = chunk_delta(chunk)
+        if reasoning and thinking_from is None:
+            thinking_from = clock()
+        if text and thinking_from is not None:
+            self.thinking_ms += int((clock() - thinking_from) * 1000)
+            thinking_from = None
+        if text or reasoning:
+            self.publisher.delta(text=text, reasoning=reasoning)
+        return thinking_from
 
 def _iterate(stream: Iterable[object], chunks: list[object]) -> Iterable[object]:
     """Yield chunks, keeping them. A failure before the first chunk means
