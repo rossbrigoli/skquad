@@ -4346,6 +4346,14 @@ D
 - Result: branch pushed; done so far: ADR-0029 PR 1 (#585 caller rules), ADR-0030 PR 1 (#584 role-scoped squad policies).
 - Next: ADR-0029 PR 3 (control plane egress.hosts API, D6 CIDR containment), operator wiring, rename (image build publishes both names first), ADR-0030 PR 3 (browsers in the squad namespace), web, drill.
 
+## 2026-12-17 03:10 ACDT — S-467: dual-publish the proxy image under both names (Sherlock)
+
+- Objective: ADR-0029 D7 step 1 — the image build publishes `skquad-http-proxy` alongside `skquad-browser-proxy` for one release, so the chart can switch names without chart/image skew (D7 order: build dual → chart switch → drop old).
+- Files changed: .github/workflows/images.yml — matrix entry `browser-proxy` gains `extra_images: skquad-http-proxy`; both metadata steps (GHCR + Docker Hub) append the extra image when set (empty for every other component, so no behaviour change elsewhere).
+- Commands: actionlint runs in CI (no local binary); next Images release must show both names at the same version.
+- Result: PR open.
+- Next: after the release carries both names, Claude Code does the chart switch (D7 step 2).
+
 ## 2026-12-17 02:59 ACDT — S-467: squad egress API, host list and private-only CIDR grants (ADR-0029 PR 3a) (Claude Code)
 
 - Objective: Ross asked to implement the host list per ADR-0029/0030. The order was agreed with the reviewer (CP API, then operator wiring behind a setting, rename after the dual image publish #625, ADR-0030 PR 3, web, drills; the reviewer asked for the spoofing drill early).
@@ -4353,3 +4361,4 @@ D
 - Commands: go test ./... (control-plane), Postgres test against the local s457-pg container, gocognit -over 15, gosec -severity high, a mutation check (dropping the PATCH egress keep fails TestSquadPatchKeepsStoredEgress).
 - Result: PR opened. A stored public grant warns without naming a release yet; PR 3b's operator condition will name it.
 - Next: spoofing drill script (for the cluster side to run), PR 3b operator wiring behind a setting, then the rename after #625 ships both image names.
+
