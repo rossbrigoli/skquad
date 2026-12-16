@@ -91,6 +91,7 @@ import {
   type LiveTurns,
   type LiveTurnView,
 } from "../../../../../lib/chatStream";
+import { pickWorkingVerb } from "../../../../../lib/workingVerbs";
 import { SubagentThreadPanel } from "../../../../../components/SubagentThreadPanel";
 import { ChatApprovalCard } from "../../../../../components/ChatApprovalCard";
 import { useAgentConfirmations } from "../../../../../lib/useAgentConfirmations";
@@ -2136,39 +2137,68 @@ function TimedChatItems({ items }: { readonly items?: readonly TimedChatItem[] }
   );
 }
 
-// The end of the thread: the replies being written (S-477) or, with none
-// to show yet, the "Combobulating…" indicator while the turn runs.
+// The end of the thread: the replies being written (S-477), then the
+// "<Verb>…" indicator while the turn runs, until its final reply.
 function ChatThreadTail({
   views,
-  generating,
+  working,
+  verb,
   agentName,
 }: {
   readonly views: readonly LiveTurnView[];
-  readonly generating: boolean;
+  readonly working: boolean;
+  readonly verb: string;
   readonly agentName: string;
 }) {
-  if (views.length > 0) {
-    return (
-      <>
-        {views.map((view) => (
-          <LiveReply key={view.turn} view={view} agentName={agentName} />
-        ))}
-      </>
-    );
-  }
-  if (!generating) return null;
   return (
-    <div className="chat-row theirs chat-typing-row" aria-live="polite">
-      <div className="chat-bubble chat-typing-bubble">
-        <span className="chat-typing-dots" aria-hidden="true">
-          <span />
-          <span />
-          <span />
-        </span>
-        <span className="chat-typing-label">Combobulating…</span>
-      </div>
-    </div>
+    <>
+      {views.map((view) => (
+        <LiveReply key={view.turn} view={view} agentName={agentName} />
+      ))}
+      {working ? (
+        <div className="chat-row theirs chat-typing-row" aria-live="polite" data-testid="chat-working">
+          <div className="chat-bubble chat-typing-bubble">
+            <span className="chat-typing-dots" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
+            <span className="chat-typing-label">{verb}…</span>
+          </div>
+        </div>
+      ) : null}
+    </>
   );
+}
+
+// Beside the thinking level while a reply is in progress.
+function ComposerWorking({ working, verb }: { readonly working: boolean; readonly verb: string }) {
+  if (!working) return null;
+  return (
+    <span className="composer-working" role="status" data-testid="composer-working">
+      <span className="composer-working-spinner" aria-hidden="true" />
+      {verb}…
+    </span>
+  );
+}
+
+// The word for the turn in progress: a new one for each turn (keyed by
+// the user message being answered), kept until that turn ends.
+function useWorkingVerb(turn: string | null): string {
+  const [picked, setPicked] = useState(() => ({ turn, verb: pickWorkingVerb() }));
+  if (picked.turn === turn) return picked.verb;
+  const next = { turn, verb: pickWorkingVerb() };
+  setPicked(next);
+  return next.verb;
+}
+
+// The user message the agent is answering: the newest one in the thread
+// (queued messages are not in it yet).
+function answeringTurn(thread: readonly Message[]): string | null {
+  for (let i = thread.length - 1; i >= 0; i--) {
+    if (thread[i].from_type === "user") return thread[i].id;
+  }
+  return null;
 }
 
 // ADR-0031 (S-477): the live replies to draw, none once the user stopped the
@@ -2373,7 +2403,7 @@ function ChatThread({
   const { views: liveViews, size: liveSize } = useLiveReplies(liveTurns, sorted, stopRequested);
   // S-154: while the newest message is the user's (no agent reply yet),
   // the agent's turn is still in flight — lock the composer and show the
-  // "Combobulating…" indicator. S-262: the turn stays pending through
+  // "<Verb>…" indicator. S-262: the turn stays pending through
   // interim progress replies too (agentTurnPending), so the indicator
   // survives the first chunk and only clears on the final reply. The lock
   // self-expires (CHAT_TURN_LOCK_MS) so a crashed agent can't disable the
@@ -2387,9 +2417,14 @@ function ChatThread({
     const timer = window.setInterval(check, 5000);
     return () => window.clearInterval(timer);
   }, [sorted, stopRequested]);
+  // A reply is in progress until its final message: the turn is pending,
+  // or a reply is still streaming in. Shown as "<Verb>…" in the thread and
+  // beside the thinking level.
+  const working = generating || liveViews.some((view) => view.streaming);
+  const verb = useWorkingVerb(answeringTurn(thread));
 
   // Keep the newest message in view (S-105). S-175: also re-run when the
-  // "Combobulating…" row appears/disappears so it is never below the
+  // "<Verb>…" row appears/disappears so it is never below the
   // fold, and only while stuck to the bottom (S-175 scroll fix).
   // S-477: and while a reply streams in. ADR-0028 D5: and when an
   // approval request arrives.
@@ -2397,7 +2432,7 @@ function ChatThread({
   useEffect(() => {
     const el = scrollRef.current;
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
-  }, [sorted.length, generating, liveSize, timedCount]);
+  }, [sorted.length, working, liveSize, timedCount]);
 
   function trackStickToBottom() {
     const el = scrollRef.current;
@@ -2531,7 +2566,7 @@ function ChatThread({
           ))
         )}
         <TimedChatItems items={placed.tail} />
-        <ChatThreadTail views={liveViews} generating={generating} agentName={agentName} />
+        <ChatThreadTail views={liveViews} working={working} verb={verb} agentName={agentName} />
         {footer}
       </div>
       {error ? <div className="notice error" style={{ margin: "var(--space-2) var(--space-3) 0" }}>{error}</div> : null}
@@ -2694,6 +2729,7 @@ function ChatThread({
               onThinkingLevelChange(level).catch(() => setError("could not save thinking level"));
             }}
           />
+          <ComposerWorking working={working} verb={verb} />
           <ContextLabel tokens={contextTokens} window={contextWindow} />
           {generating ? (
             /* S-175: while a turn is in flight a STOP button cancels the
