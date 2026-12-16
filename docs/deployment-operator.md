@@ -364,6 +364,36 @@ over an internal-only hostname (e.g. `*.example.internal`).
     must be granted via their published address ranges; a brokered egress proxy
     (gateway-mediated git access) is the upgrade path if CIDR churn becomes a
     problem.
+
+    The Squad's **`PublicEgressGrant`** condition (ADR-0029 D6) is `True`
+    when a grant is not wholly inside a private range (RFC 1918, CGNAT
+    `100.64.0.0/10`, IPv6 ULA). The grant is still rendered; the message
+    names the grants and the release that stops rendering them (chart
+    `agentEgress.publicGrantRemovalRelease`, operator env
+    `SKQUAD_PUBLIC_EGRESS_GRANT_REMOVAL_RELEASE`; unset reads "a later
+    release").
+  - **The shared proxy** (ADR-0029 D5), for agent pods of squads with a host
+    list, only with chart `agentEgress.enabled` (off by default; it needs
+    `browserService.proxy.callerRules.enabled`). The operator (env
+    `SKQUAD_AGENT_EGRESS_PROXY_URL`, `_NAMESPACE`, `_POD_LABELS`) then:
+    - renders `allow-http-proxy-egress` in each squad namespace whose
+      `spec.operatingModel.egress.hosts` is not empty: agent pods to the
+      proxy pods on the proxy port; removed when the list empties;
+    - gives those squads' agent pods `HTTPS_PROXY`, `HTTP_PROXY` and the
+      lower-case twins, and `NO_PROXY` of `.svc`, `.cluster.local`,
+      `localhost` and the host names of the control plane, LLM gateway and
+      tool gateway URLs (names only, no CIDRs), so the runtime's own calls
+      skip the proxy. Changing a list between empty and not empty restarts
+      the squad's agents once.
+
+    The proxy then lets each agent reach only its squad's hosts. An
+    invalid operator setting leaves agent egress off and is logged. The
+    chart refuses `agentEgress.enabled` unless `agentEgress.spoofDrillPassed`
+    is `true` with `agentEgress.spoofDrillPassedOn` (a date): the record
+    that `scripts/security-drills/egress_spoof_drill.sh` passed on this
+    cluster's network plugin (ADR-0029 D4). Flannel fails it (same-node
+    spoofs arrive, measured 2026-12-17), so a Flannel cluster needs node
+    rules that drop forged pod sources first.
 - Agent pods run with `automountServiceAccountToken: false` (the runtime never
   calls the Kubernetes API; credentials arrive as projected Secret volumes) and
   a hardened container securityContext (`runAsNonRoot`, no privilege

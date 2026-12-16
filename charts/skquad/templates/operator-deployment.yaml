@@ -154,6 +154,21 @@ spec:
             - name: SKQUAD_TOOL_GATEWAY_URL
               value: {{ default (printf "http://%s.%s.svc.cluster.local:%v" (include "skquad.toolGatewayName" .) .Release.Namespace .Values.toolGateway.port) .Values.operator.toolGatewayUrl | quote }}
             {{- end }}
+            {{- if include "skquad.agentEgress" . }}
+            # ADR-0029 D5 (S-467): agent pods of squads with egress hosts go
+            # through the shared proxy, which admits them (proxy ingress
+            # policy) and allows each only its squad's hosts.
+            - name: SKQUAD_AGENT_EGRESS_PROXY_URL
+              value: {{ include "skquad.browserProxyURL" . | quote }}
+            - name: SKQUAD_AGENT_EGRESS_PROXY_NAMESPACE
+              value: {{ .Values.browserService.namespace | quote }}
+            - name: SKQUAD_AGENT_EGRESS_PROXY_POD_LABELS
+              value: {{ include "skquad.browserProxyPodLabels" . | quote }}
+            {{- end }}
+            {{- with .Values.agentEgress.publicGrantRemovalRelease }}
+            - name: SKQUAD_PUBLIC_EGRESS_GRANT_REMOVAL_RELEASE
+              value: {{ . | quote }}
+            {{- end }}
             {{- if .Values.browserService.enabled }}
             # S-375 (docs/browser-per-agent.md §3): the operator owns
             # per-agent browser pods in this namespace. Rendered whenever the

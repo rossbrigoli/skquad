@@ -147,6 +147,22 @@ spec:
       ports:
         - protocol: TCP
           port: {{ .Values.browserService.proxyPort }}
+    {{- if include "skquad.agentEgress" . }}
+    # ADR-0029 D2/D5 (S-467): agent pods in squad namespaces. The proxy's
+    # caller rules allow each only its squad's hosts; the operator points
+    # only squads with hosts at the proxy.
+    - from:
+        - namespaceSelector:
+            matchExpressions:
+              - key: skquad.io/squad-id
+                operator: Exists
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: skquad-agent
+      ports:
+        - protocol: TCP
+          port: {{ .Values.browserService.proxyPort }}
+    {{- end }}
 ---
 # (e) S-376: egress from the proxy — DNS and public 80/443 minus every
 # private range: RFC1918, CGNAT, link-local, plus the cluster pod/service

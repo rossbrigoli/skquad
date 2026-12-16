@@ -40,6 +40,14 @@
 #      and squads.skquad.io to that ServiceAccount only, and the proxy
 #      egress policy adds the API server CIDRs on 6443/443 and nothing else;
 #      on without apiServerCIDRs fails the render.
+#   5b. agent egress (S-467, ADR-0029 D5): off by default (no operator
+#      agent egress env, the proxy admits browser pods only); on, the proxy
+#      ingress also admits agent pods (name=skquad-agent) from namespaces
+#      with skquad.io/squad-id and nothing else, and the operator gets the
+#      proxy URL, namespace and the labels that select the proxy pods only;
+#      on without caller rules, without the browser service, without the
+#      spoofing drill recorded as passed (spoofDrillPassed, a boolean, and
+#      spoofDrillPassedOn, a date), or as a string fails the render.
 #   6. self-tests: an ipBlock or a wide pod peer in the via-proxy policy, a
 #      via-proxy policy without DNS, a DNS rule open to all of kube-system
 #      (S-434: DNS goes to the CoreDNS pods only), a port range on the DNS
@@ -97,7 +105,8 @@ docs = [d for d in yaml.safe_load_all(open(path)) if d]
 BNS = "skquad-browser"
 PROXY_PORT = 8888
 API_CIDRS = ["192.168.1.10/32"]
-callers = mode.endswith("callers")
+agents = mode.endswith("agents")
+callers = mode.endswith("callers") or agents
 DENIED = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "10.42.0.0/16", "10.43.0.0/16"]
 errs = []
 
@@ -354,15 +363,47 @@ if vp:
         errs.append("via-proxy egress lacks the kube-system DNS rule (Chromium could not resolve the proxy)")
     if not seen_proxy:
         errs.append("via-proxy egress lacks the rule to the proxy pods on the proxy port")
+# S-467 (ADR-0029 D5): an agent pod and its squad namespace, and the
+# release namespace, which carries no squad id.
+agent_pod = {"app.kubernetes.io/name": "skquad-agent", "app.kubernetes.io/managed-by": "skquad-operator", "skquad.io/agent-id": "a"}
+squad_ns = {"kubernetes.io/metadata.name": "squad-x", "skquad.io/squad-id": "x"}
+release_ns = {"kubernetes.io/metadata.name": "skquad-system"}
 pi = pols.get("skquad-browser-proxy-ingress")
 if pi:
+    seen_agents = False
     for rule in pi["spec"]["ingress"]:
         for peer in rule.get("from") or [{}]:
-            # Browser pods must be admitted, and nothing else.
-            if set(peer) != {"podSelector"} or not selects(peer["podSelector"], new_pod) or selects(peer["podSelector"], proxy_pod):
-                errs.append(f"proxy ingress must come from browser pods only, got {peer}")
+            # Browser pods must be admitted; with agent egress on, agent
+            # pods in squad namespaces too; nothing else.
+            if set(peer) == {"podSelector"} and selects(peer["podSelector"], new_pod) and not selects(peer["podSelector"], proxy_pod) and not selects(peer["podSelector"], agent_pod):
+                continue
+            if (agents and set(peer) == {"namespaceSelector", "podSelector"}
+                    and selects(peer["namespaceSelector"], squad_ns) and not selects(peer["namespaceSelector"], release_ns)
+                    and selects(peer["podSelector"], agent_pod) and not selects(peer["podSelector"], new_pod)
+                    and not selects(peer["podSelector"], proxy_pod)):
+                seen_agents = True
+                continue
+            errs.append(f"proxy ingress must come from browser pods{' and squad agent pods' if agents else ''} only, got {peer}")
         if [p["port"] for p in rule.get("ports") or []] != [PROXY_PORT]:
             errs.append("proxy ingress must be the proxy port only")
+    if agents and not seen_agents:
+        errs.append("agent egress: proxy ingress lacks the rule for agent pods in squad namespaces")
+# Agent egress: the operator points agents at the proxy only when on.
+AGENT_ENV = ["SKQUAD_AGENT_EGRESS_PROXY_URL", "SKQUAD_AGENT_EGRESS_PROXY_NAMESPACE", "SKQUAD_AGENT_EGRESS_PROXY_POD_LABELS"]
+if not agents:
+    if any(k in op_env for k in AGENT_ENV):
+        errs.append("operator gets agent egress env with agentEgress off")
+else:
+    want_url = f"http://skquad-browser-proxy.{BNS}.svc.cluster.local:{PROXY_PORT}"
+    if op_env.get("SKQUAD_AGENT_EGRESS_PROXY_URL") != want_url or op_env.get("SKQUAD_AGENT_EGRESS_PROXY_NAMESPACE") != BNS:
+        errs.append(f"agent egress: operator proxy env = {[op_env.get(k) for k in AGENT_ENV[:2]]}, want {[want_url, BNS]}")
+    try:
+        import json
+        labels = json.loads(op_env.get("SKQUAD_AGENT_EGRESS_PROXY_POD_LABELS") or "")
+    except ValueError:
+        labels = None
+    if not labels or not selects({"matchLabels": labels}, proxy_pod) or selects({"matchLabels": labels}, new_pod):
+        errs.append(f"agent egress: operator proxy pod labels {labels!r} must select the proxy pods only")
 pe = pols.get("skquad-browser-proxy-egress")
 if pe:
     seen_dns = seen_net = False
@@ -415,6 +456,26 @@ render_fails "per-agent, no PriorityClass name fails the render" \
 assert "per-agent mode on Kubernetes 1.29: no preStop sleep" pa-old-kube "$TMP/pa-old-kube.yaml"
 assert "caller rules on, per-agent: SA, read-only RBAC, API egress" pa-callers "$TMP/pa-callers.yaml"
 assert "caller rules on, shared: SA, read-only RBAC, API egress" shared-callers "$TMP/shared-callers.yaml"
+# S-467 (ADR-0029 D5): agent egress through the proxy.
+AE=(--set agentEgress.enabled=true --set agentEgress.spoofDrillPassed=true --set agentEgress.spoofDrillPassedOn=2026-12-17)
+render "$TMP/pa-agents.yaml" "${PA[@]}" "${CR[@]}" "${AE[@]}"
+render "$TMP/shared-agents.yaml" "${BS[@]}" "${CR[@]}" "${AE[@]}"
+assert "agent egress on, per-agent: proxy admits squad agent pods, operator env" pa-agents "$TMP/pa-agents.yaml"
+assert "agent egress on, shared: proxy admits squad agent pods, operator env" shared-agents "$TMP/shared-agents.yaml"
+render_fails "agent egress without caller rules fails the render" \
+  "requires browserService.proxy.callerRules.enabled" "${PA[@]}" "${AE[@]}"
+render_fails "agent egress without the browser service fails the render" \
+  "requires browserService.enabled" "${BASE[@]}" "${AE[@]}"
+render_fails "agent egress without the spoofing drill passed fails the render" \
+  "requires agentEgress.spoofDrillPassed=true" "${PA[@]}" "${CR[@]}" --set agentEgress.enabled=true
+render_fails "agent egress with the drill acknowledged as a string fails the render" \
+  "requires agentEgress.spoofDrillPassed=true" "${PA[@]}" "${CR[@]}" --set agentEgress.enabled=true \
+  --set-string agentEgress.spoofDrillPassed=true --set agentEgress.spoofDrillPassedOn=2026-12-17
+render_fails "agent egress with the drill passed but no date fails the render" \
+  "needs agentEgress.spoofDrillPassedOn" "${PA[@]}" "${CR[@]}" --set agentEgress.enabled=true \
+  --set agentEgress.spoofDrillPassed=true
+render_fails "agent egress as a string fails the render" \
+  "must be an unquoted boolean" "${PA[@]}" "${CR[@]}" --set-string agentEgress.enabled=true
 render_fails "caller rules on without apiServerCIDRs fails the render" \
   "callerRules.apiServerCIDRs must be set" "${PA[@]}" --set browserService.proxy.callerRules.enabled=true
 render_fails "a grace period not above preStop + 30 s fails the render" \
@@ -511,6 +572,13 @@ assert "self-test: an API egress rule to another CIDR is reported" pa-callers "$
   "proxy egress allows only DNS and public 80/443"
 assert "self-test: the default render is not accepted as caller rules on" pa-callers "$TMP/pa.yaml" \
   "caller rules: proxy pod must run as its own ServiceAccount"
+assert "self-test: caller rules alone are not accepted as agent egress on" pa-agents "$TMP/pa-callers.yaml" \
+  "agent egress: proxy ingress lacks the rule"
+assert "self-test: agent egress on is not accepted as off" pa-callers "$TMP/pa-agents.yaml" \
+  "proxy ingress must come from browser pods only"
+mutate "$TMP/pa-agents.yaml" "$TMP/m12.yaml" 'd["spec"]["ingress"][1]["from"][0]["namespaceSelector"] = {}' skquad-browser-proxy-ingress
+assert "self-test: agent pods admitted from every namespace are reported" pa-agents "$TMP/m12.yaml" \
+  "proxy ingress must come from browser pods and squad agent pods only"
 
 if [[ $FAILS -gt 0 ]]; then echo "$FAILS assertion(s) failed"; exit 1; fi
 echo "all assertions passed"

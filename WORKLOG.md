@@ -4370,6 +4370,22 @@ D
 - Result: PR opened. A stored public grant warns without naming a release yet; PR 3b's operator condition will name it.
 - Next: spoofing drill script (for the cluster side to run), PR 3b operator wiring behind a setting, then the rename after #625 ships both image names.
 
+## 2026-12-17 03:13 ACDT — S-467: operator agent egress wiring behind agentEgress.enabled (ADR-0029 PR 3b) (Claude Code)
+
+- Objective: ADR-0029 D5/D6 in the operator and chart, off by default until the spoofing drill (#628, being run on the cluster) passes.
+- Files changed: operator/internal/controller/agent_egress.go (+test: setting, proxy env, policy, PublicEgressGrant condition, squad-to-agents mapping), agent_controller.go (proxy env on agent pods of squads with hosts), agent_orphan.go (mapSquadToAgents), squad_controller.go (allow-http-proxy-egress, condition, cleanup), cmd/manager/main.go, netpol_guard_test.go and runtime_class_test.go (new arg); chart values agentEgress.{enabled,publicGrantRemovalRelease}, _helpers.tpl (skquad.agentEgress fails the render without caller rules or the browser service, or as a string), operator-deployment.yaml env, browser-networkpolicy.yaml (proxy ingress admits agent pods from squad namespaces when on); scripts/check_browser_proxy_template.sh (agent egress assertions and self-tests); docs/deployment-operator.md §9, browser-proxy/README.md, WORKLOG.md.
+- Commands: go test ./... (operator), gocognit -over 15, gosec -severity high (one G109 fixed by ParseInt 32), bash scripts/check_browser_proxy_template.sh and the other chart checks, default helm render diffed against main (identical).
+- Result: PR opened. The removal release is a chart value, empty by default ("a later release"); it is named when the drill schedule is known.
+- Next: ADR-0029 implementation note and status row once #627 merges (both touch them); the rename after the dual publish (#625 merged); ADR-0030 PR 3.
+
+## 2026-12-17 03:27 ACDT — S-467: agent egress needs the spoofing drill recorded as passed (Claude Code)
+
+- Objective: review of #629 asked for a render gate. The cluster-side run of the drill found Flannel lets same-node spoofed sources through (cross-node pod-IP spoofs are SNAT'd to the node IP, which maps to no pod, so the proxy fails closed there).
+- Also: my first drill used hping3, which no netshoot release ships; every send failed silently and only the controls caught it. The reviewer fixed it on #628 (python3 raw-socket sender, tool preflight, failed sends FAIL).
+- Files changed: charts/skquad values (agentEgress.spoofDrillPassed, spoofDrillPassedOn), _helpers.tpl (fail without both), scripts/check_browser_proxy_template.sh (three more render failures), docs/deployment-operator.md, WORKLOG.md.
+- Commands: bash scripts/check_browser_proxy_template.sh (all pass).
+- Next: a card for node anti-spoof rules on the k3s test cluster (cluster work); the rename to http-proxy.
+
 ## 2026-12-17 03:22 ACDT — Chat: random working verbs and a progress indicator beside the thinking level (Claude Code)
 
 - Objective: Ross's chat enhancement: an in-progress indicator under the message box next to the thinking level while a reply streams or before the final reply; random verbs instead of "Combobulating…"; the "<Verb>…" row stays until the turn's last reply.

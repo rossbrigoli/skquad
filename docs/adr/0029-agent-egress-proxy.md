@@ -278,3 +278,20 @@ a warning, which names no release yet (the operator's condition, PR 3b,
 does). `PATCH /squads/{id}` keeps the stored `egress` whatever its body
 says, so a board save from a stale page cannot undo a change, and a new
 squad's `operating_model.egress` gets the same checks.
+
+**PR 3b (operator, S-467).** Behind the chart's `agentEgress.enabled` (off
+by default), the operator gives each agent of a squad with hosts the
+proxy settings (`HTTPS_PROXY`/`HTTP_PROXY`, lower and upper case, and a
+names-only `NO_PROXY` of the cluster suffixes and the platform service
+hosts) and writes `allow-http-proxy-egress` in the squad namespace (agent
+pods to the proxy pods on the proxy port); the proxy's ingress then
+admits agent pods from squad namespaces. A squad with a public direct
+grant carries the `PublicEgressGrant` condition, naming the release set
+in `agentEgress.publicGrantRemovalRelease` when there is one. An invalid
+operator setting leaves agent egress off and is logged. The chart
+refuses `agentEgress.enabled` unless browser caller rules are on and
+`agentEgress.spoofDrillPassed` is `true` with `spoofDrillPassedOn`, the
+record that the D4 drill passed on that cluster: Flannel failed it on the
+k3s test cluster (2026-12-17; same-node spoofs arrive with the forged
+source, cross-node ones are rewritten to the node address and refused),
+so it needs node rules that drop forged pod sources first.

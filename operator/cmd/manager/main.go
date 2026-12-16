@@ -143,6 +143,19 @@ func logBrowserConfig(cfg controller.BrowserConfig, err error) controller.Browse
 	return cfg
 }
 
+// logAgentEgressConfig reports the agent egress setting (ADR-0029 D5);
+// an invalid one is logged and left off.
+func logAgentEgressConfig(cfg controller.AgentEgressConfig, err error) controller.AgentEgressConfig {
+	if err != nil {
+		ctrl.Log.Error(err, "agent egress through the proxy is off: invalid setting")
+		return cfg
+	}
+	if cfg.Enabled() {
+		ctrl.Log.Info("agent egress through the proxy is on for squads with hosts", "proxy", cfg.ProxyURL, "namespace", cfg.Namespace)
+	}
+	return cfg
+}
+
 func main() {
 	cfg := &config{}
 	opts := zap.Options{Development: true}
@@ -170,10 +183,16 @@ func main() {
 		os.Exit(1)
 	}
 
+	// ADR-0029 D5: agent egress through the shared proxy. An invalid
+	// setting turns it off (no agent is pointed at a proxy it cannot
+	// reach) and keeps the operator up.
+	egressCfg := logAgentEgressConfig(controller.AgentEgressConfigFromEnv(os.Getenv))
+	agentReconciler.Egress = egressCfg
 	if err := (&controller.SquadReconciler{
 		Client:                      mgr.GetClient(),
 		Scheme:                      mgr.GetScheme(),
 		APIServerServiceAccountName: envOrDefault(envAPIServerServiceAccount, "skquad-api-server"),
+		Egress:                      egressCfg,
 	}).SetupWithManager(mgr); err != nil {
 		ctrl.Log.Error(err, "unable to create Squad controller")
 		os.Exit(1)
