@@ -24,11 +24,18 @@ import (
 // hub wakes every waiter with wakeResync, and the waiter re-runs its
 // readiness check, so work that arrived in the gap is found then and not at
 // the waiter's timeout.
+//
+// ADR-0031 (S-477): the same connection also LISTENs on skquad_chat_stream,
+// so chat streaming costs no extra Postgres connection. Those payloads go
+// to the one registered ChatStreamSink, and a (re)connect tells it to
+// Resync (it may have missed events).
 type agentWorkHub struct {
 	connect func(ctx context.Context) (notificationSource, error)
 
 	mu      sync.Mutex
 	waiters map[string]map[*agentWorkWaiter]struct{}
+	// chatSink receives skquad_chat_stream payloads; nil drops them.
+	chatSink ChatStreamSink
 
 	startOnce sync.Once
 	cancel    context.CancelFunc
@@ -38,7 +45,18 @@ type agentWorkHub struct {
 	maxBackoff time.Duration
 }
 
-// notificationSource is a connection that has run LISTEN skquad_agent_work.
+// ChatStreamSink receives the chat stream notifications of this replica
+// (ADR-0031). Deliver gets each payload in the order Postgres delivered
+// them; Resync is called whenever the listener (re)connects, because
+// payloads sent while it was down are lost. Neither may block for long:
+// they run on the listener goroutine.
+type ChatStreamSink interface {
+	Deliver(payload string)
+	Resync()
+}
+
+// notificationSource is a connection that has run LISTEN skquad_agent_work
+// and LISTEN skquad_chat_stream.
 type notificationSource interface {
 	WaitForNotification(ctx context.Context) (*pgconn.Notification, error)
 	Close(ctx context.Context) error
@@ -84,7 +102,7 @@ func pgListenConnector(cfg *pgx.ConnConfig) func(ctx context.Context) (notificat
 		if err != nil {
 			return nil, err
 		}
-		if _, err := conn.Exec(ctx, `LISTEN skquad_agent_work`); err != nil {
+		if _, err := conn.Exec(ctx, `LISTEN skquad_agent_work; LISTEN skquad_chat_stream`); err != nil {
 			_ = conn.Close(context.Background())
 			return nil, err
 		}
@@ -137,11 +155,32 @@ func (h *agentWorkHub) notify(agentID string) {
 
 func (h *agentWorkHub) wakeAll() {
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	sink := h.chatSink
 	for _, set := range h.waiters {
 		for w := range set {
 			w.send(wakeResync)
 		}
+	}
+	h.mu.Unlock()
+	if sink != nil {
+		sink.Resync()
+	}
+}
+
+// setChatSink registers the chat stream sink and starts the listener.
+func (h *agentWorkHub) setChatSink(sink ChatStreamSink) {
+	h.mu.Lock()
+	h.chatSink = sink
+	h.mu.Unlock()
+	h.startOnce.Do(h.start)
+}
+
+func (h *agentWorkHub) deliverChat(payload string) {
+	h.mu.Lock()
+	sink := h.chatSink
+	h.mu.Unlock()
+	if sink != nil {
+		sink.Deliver(payload)
 	}
 }
 
@@ -223,8 +262,11 @@ func (h *agentWorkHub) drain(ctx context.Context, src notificationSource) error 
 		if err != nil {
 			return err
 		}
-		if n.Channel == agentWorkNotifyChannel {
+		switch n.Channel {
+		case agentWorkNotifyChannel:
 			h.notify(n.Payload)
+		case chatStreamNotifyChannel:
+			h.deliverChat(n.Payload)
 		}
 	}
 }

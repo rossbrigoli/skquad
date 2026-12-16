@@ -29,6 +29,9 @@ const (
 type MemoryStore struct {
 	mu sync.RWMutex
 
+	// chatSink receives chat stream payloads (ADR-0031).
+	chatSink ChatStreamSink
+
 	users           map[string]*domain.User
 	usersByEmail    map[string]string
 	usersByOIDC     map[string]string
@@ -3114,7 +3117,7 @@ func (m *MemoryStore) FailMessage(ctx context.Context, agentID string, messageID
 	return cloneMessage(msg), nil
 }
 
-func (m *MemoryStore) CancelChatTurn(_ context.Context, agentID string) (*domain.Message, error) {
+func (m *MemoryStore) CancelChatTurn(_ context.Context, agentID, messageID string) (*domain.Message, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.agents[agentID]; !ok {
@@ -3123,10 +3126,13 @@ func (m *MemoryStore) CancelChatTurn(_ context.Context, agentID string) (*domain
 	resetAt := m.agents[agentID].ChatResetAt
 	var live *domain.Message
 	for _, msg := range m.messages {
+		if messageID != "" && msg.ID != messageID {
+			continue
+		}
 		if !m.cancelableChatTurnLocked(msg, agentID, resetAt) {
 			continue
 		}
-		if live == nil || msg.CreatedAt.After(live.CreatedAt) {
+		if live == nil || answeredBefore(msg, live) {
 			live = msg
 		}
 	}
@@ -3136,6 +3142,20 @@ func (m *MemoryStore) CancelChatTurn(_ context.Context, agentID string) (*domain
 	live.Status = domain.MessageCancelled
 	live.TerminalReason = "cancelled by user"
 	return cloneMessage(live), nil
+}
+
+// answeredBefore orders live chat turns the way the runtime answers them
+// (#612): pending messages first, oldest first; then delivered ones,
+// newest first.
+func answeredBefore(a, b *domain.Message) bool {
+	aPending := a.Status == domain.MessagePending
+	if aPending != (b.Status == domain.MessagePending) {
+		return aPending
+	}
+	if a.CreatedAt.Equal(b.CreatedAt) {
+		return aPending == (a.ID < b.ID)
+	}
+	return aPending == a.CreatedAt.Before(b.CreatedAt)
 }
 
 // cancelableChatTurnLocked reports whether one message is a live
@@ -3160,6 +3180,62 @@ func (m *MemoryStore) cancelableChatTurnLocked(msg *domain.Message, agentID stri
 // agentRepliedToLocked reports whether the agent has already answered the
 // user message (S-175): a human-chat reply carries the trigger message id
 // as its correlation_id.
+// NotifyChatStream hands the payloads straight to the sink: a memory store
+// is one replica (ADR-0031).
+func (m *MemoryStore) NotifyChatStream(_ context.Context, payloads []string) error {
+	m.mu.RLock()
+	sink := m.chatSink
+	m.mu.RUnlock()
+	if sink == nil {
+		return nil
+	}
+	for _, payload := range payloads {
+		sink.Deliver(payload)
+	}
+	return nil
+}
+
+// SetChatStreamSink implements ChatStreamStore.
+func (m *MemoryStore) SetChatStreamSink(sink ChatStreamSink) {
+	m.mu.Lock()
+	m.chatSink = sink
+	m.mu.Unlock()
+}
+
+// IsLiveChatTurn implements ChatStreamStore.
+func (m *MemoryStore) IsLiveChatTurn(_ context.Context, agentID, messageID string) (bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	agent, ok := m.agents[agentID]
+	if !ok {
+		return false, nil
+	}
+	msg, ok := m.messages[messageID]
+	if !ok || msg.ToAgentID != agentID || msg.FromType != "user" {
+		return false, nil
+	}
+	if msg.Status != domain.MessagePending && msg.Status != domain.MessageDelivered {
+		return false, nil
+	}
+	if !agent.ChatResetAt.IsZero() && !msg.CreatedAt.After(agent.ChatResetAt) {
+		return false, nil
+	}
+	for _, r := range m.messages {
+		if r.FromType == "agent" && r.CorrelationID == messageID && !isInterimPayload(r.Payload) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// isInterimPayload reports an S-195 interim reply (payload interim=true).
+func isInterimPayload(payload json.RawMessage) bool {
+	var p struct {
+		Interim bool `json:"interim"`
+	}
+	return json.Unmarshal(payload, &p) == nil && p.Interim
+}
+
 func (m *MemoryStore) agentRepliedToLocked(userMessageID string) bool {
 	for _, msg := range m.messages {
 		if msg.FromType == "agent" && msg.CorrelationID == userMessageID {

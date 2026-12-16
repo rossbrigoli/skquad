@@ -88,6 +88,13 @@ spec:
               {{- else }}
               value: {{ default "true" .Values.agent.taskSubagentEnabled | quote }}
               {{- end }}
+            # ADR-0031: chat streaming for agent pods. The operator adds
+            # SKQUAD_CHAT_STREAMING (and the disabled-model list) to agent
+            # pods only when on (and non-empty), so off changes no pod.
+            - name: SKQUAD_AGENT_CHAT_STREAMING
+              value: {{ .Values.chatStreaming.enabled | quote }}
+            - name: SKQUAD_AGENT_CHAT_STREAMING_DISABLED_MODELS
+              value: {{ join "," (.Values.chatStreaming.disabledModels | default list) | quote }}
             - name: SKQUAD_API_SERVER_SERVICE_ACCOUNT_NAME
               value: {{ include "skquad.apiServerName" . | quote }}
             - name: SKQUAD_MAX_AGENT_STORAGE

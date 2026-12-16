@@ -560,6 +560,30 @@ describe("AIModelModal register flow", () => {
     expect(env.refreshed).toContain(MODELS);
   });
 
+  it("thinking levels: one row per level, the default is tagged, and the row buttons are styled", async () => {
+    const user = userEvent.setup();
+    render(<SettingsPage />);
+    await user.click(screen.getByRole("button", { name: "+ Register model" }));
+    const dialog = await screen.findByRole("dialog", { name: "Register AI model" });
+    expect(within(dialog).getByText(/No thinking levels/)).toBeInTheDocument();
+    const input = within(dialog).getByLabelText("New thinking level");
+    for (const level of ["low", "medium", "high"]) {
+      await user.type(input, `${level}{Enter}`);
+    }
+    const rows = within(dialog).getAllByRole("listitem");
+    expect(rows.map((r) => r.className)).toEqual(Array(3).fill("thinking-level-item"));
+    // The first level added is the default until another radio is picked.
+    expect(within(rows[0]).getByText("Default")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("radio", { name: "Default thinking level medium" }));
+    expect(within(rows[0]).queryByText("Default")).not.toBeInTheDocument();
+    expect(within(rows[1]).getByText("Default")).toBeInTheDocument();
+    const remove = within(dialog).getByRole("button", { name: "Remove high thinking level" });
+    expect(remove).toHaveClass("btn", "btn-sm");
+    expect(within(dialog).getByRole("button", { name: "Add" })).toHaveClass("btn", "btn-sm");
+    await user.click(remove);
+    expect(within(dialog).getAllByRole("listitem")).toHaveLength(2);
+  });
+
   it("fetch-from-provider prefills metadata and reports what was applied", async () => {
     const user = userEvent.setup();
     env.apiGet.mockImplementation(async (path: string) => {
@@ -586,7 +610,10 @@ describe("AccessTab users, roles and grants", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Users" }));
     expect(screen.getByText("(you)")).toBeInTheDocument();
-    expect(screen.getByText("ross@x.io · role platform_admin")).toBeInTheDocument();
+    // S-475: the role is a tag in words, the email its own line.
+    expect(screen.getByText("ross@x.io")).toBeInTheDocument();
+    expect(screen.getAllByText("Platform admin")[0]).toHaveClass("tag");
+    expect(screen.getByText("Member")).toHaveClass("tag");
     expect(screen.getByRole("button", { name: "Demote" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Make admin" })).toBeInTheDocument();
   });
@@ -621,7 +648,8 @@ describe("AccessTab users, roles and grants", () => {
     await user.click(screen.getByRole("button", { name: "Users" }));
     const manageBtns = screen.getAllByRole("button", { name: "Manage models" });
     await user.click(manageBtns[1]); // second row = Kim (u2)
-    expect(screen.getByRole("heading", { name: /Models granted to Kim/ })).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog", { name: /Models for Kim/ });
+    expect(within(dialog).getByText("1 of 2 granted")).toBeInTheDocument();
     const orphanCheck = screen.getByRole("checkbox", { name: /Orphan/ }) as HTMLInputElement;
     expect(orphanCheck.checked).toBe(false);
     await user.click(orphanCheck);
@@ -630,7 +658,9 @@ describe("AccessTab users, roles and grants", () => {
     await waitFor(() =>
       expect(env.apiPut).toHaveBeenCalledWith("/users/u2/models", "tok", { model_ids: ["m1", "m2"] }),
     );
-    expect(await screen.findByText("Grants saved and virtual keys converged.")).toBeInTheDocument();
+    // Save closes the dialog and says so on the Users tab.
+    expect(await screen.findByText(/Model access saved for Kim/)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: /Models for Kim/ })).not.toBeInTheDocument();
   });
 
   it("grant removal blocked by in_use requires the force confirm", async () => {

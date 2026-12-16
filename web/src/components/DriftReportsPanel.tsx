@@ -36,7 +36,7 @@ export function DriftReportsPanel() {
   const drifted = driftedRowCount(data ?? null);
 
   return (
-    <div className="card" style={{ marginBottom: "var(--space-4, 16px)" }} aria-label="Configuration drift">
+    <div className="card settings-card platform-card" aria-label="Configuration drift">
       <h3>Configuration drift</h3>
       <p className="field-hint">
         Periodic <code>ansible-playbook --check</code> results for artifact-enabled SSH resources

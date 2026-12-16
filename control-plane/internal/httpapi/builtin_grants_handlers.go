@@ -5,8 +5,8 @@ package httpapi
 //	GET /api/v1/agents/{agentID}/builtin-grants
 //	PUT /api/v1/agents/{agentID}/builtin-grants   (If-Match required)
 //
-// Squad owner only (loadOwnedAgent, same as /permissions: no platform-admin
-// override). The view groups the grantable built-ins (domain.
+// GET: the squad owner or a platform admin (loadAgentForSettingsRead);
+// PUT: the squad owner only (loadOwnedAgent), same as /permissions. The view groups the grantable built-ins (domain.
 // BuiltinToolGroups) with each tool's grant and platform flag. The ETag
 // covers the agent's canonical granted set; it is sent both as the ETag
 // header and as the body field "etag", because the web OIDC proxy does not
@@ -60,7 +60,7 @@ func (s *Server) agentCanonicalBuiltinGrants(r *http.Request, agentID string) ([
 
 // GET /api/v1/agents/{agentID}/builtin-grants
 func (s *Server) getAgentBuiltinGrants(w http.ResponseWriter, r *http.Request) {
-	agent, ok := s.loadOwnedAgent(w, r)
+	agent, ok := s.loadAgentForSettingsRead(w, r)
 	if !ok {
 		return
 	}

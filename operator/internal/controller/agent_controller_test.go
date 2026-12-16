@@ -415,6 +415,39 @@ func TestAgentEnvTaskSubagentKillSwitch(t *testing.T) {
 	}
 }
 
+// ADR-0031 (S-477): the chat streaming switch and the disabled-model list
+// reach agent pods only when the operator has them, so the default leaves
+// the pod spec (and every running agent) untouched.
+func TestAgentEnvChatStreaming(t *testing.T) {
+	t.Setenv("SKQUAD_AGENT_CHAT_STREAMING", "")
+	t.Setenv("SKQUAD_AGENT_CHAT_STREAMING_DISABLED_MODELS", "")
+	env := agentEnv(&skquadv1.Agent{})
+	for _, name := range []string{"SKQUAD_CHAT_STREAMING", "SKQUAD_CHAT_STREAMING_DISABLED_MODELS"} {
+		for _, e := range env {
+			if e.Name == name {
+				t.Fatalf("%s injected while unset", name)
+			}
+		}
+	}
+
+	t.Setenv("SKQUAD_AGENT_CHAT_STREAMING", "false")
+	for _, e := range agentEnv(&skquadv1.Agent{}) {
+		if e.Name == "SKQUAD_CHAT_STREAMING" {
+			t.Fatal("SKQUAD_CHAT_STREAMING injected while off")
+		}
+	}
+
+	t.Setenv("SKQUAD_AGENT_CHAT_STREAMING", "True")
+	t.Setenv("SKQUAD_AGENT_CHAT_STREAMING_DISABLED_MODELS", " model-a,model-b ")
+	env = agentEnv(&skquadv1.Agent{})
+	if got := envValue(env, "SKQUAD_CHAT_STREAMING"); got != "true" {
+		t.Fatalf("SKQUAD_CHAT_STREAMING = %q, want true", got)
+	}
+	if got := envValue(env, "SKQUAD_CHAT_STREAMING_DISABLED_MODELS"); got != "model-a,model-b" {
+		t.Fatalf("SKQUAD_CHAT_STREAMING_DISABLED_MODELS = %q", got)
+	}
+}
+
 // S-298: task-subagent turn-budget resolution. The per-agent CR value
 // (spec.taskSubagentMaxTurns) wins when >0; otherwise the operator's
 // SKQUAD_AGENT_TASK_SUBAGENT_MAX_TURNS applies, defaulting to the

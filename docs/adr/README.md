@@ -45,6 +45,7 @@ added.
 | [0028](0028-exec-risk-tiers.md) | Risk Tiers and a Command Allowlist for `exec` | Accepted |
 | [0029](0029-agent-egress-proxy.md) | One Shared `http-proxy` for Agent and Browser Egress | Accepted (S-467) |
 | [0030](0030-browser-pods-in-squad-namespace.md) | Per-Agent Browser Pods Run in the Squad's Namespace | Accepted (S-468 browser namespace) |
+| [0031](0031-streaming-chat-replies.md) | Streaming Chat Replies to the Browser over SSE | Proposed (S-477) |
 
 ### Referencing a duplicated number
 

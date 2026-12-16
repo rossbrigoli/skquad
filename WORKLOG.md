@@ -3965,6 +3965,363 @@ D
 - Result: all pass. Nothing is enforced yet; runtimes ignore the new keys until PR 2.
 - Next: PR, Sherlock review; then PR 2 (runtime enforcement of medium).
 
+## 2026-12-15 21:20 ACDT — S-468 (browser namespace): ADR-0030 PR 1, squad policies scoped by pod role (Claude Code)
+- Objective: first ADR-0030 PR, before any browser pod moves. Squad policies that grant reach (platform egress, granted CIDRs) select agent pods only, so a browser pod placed in the namespace later gets DNS only. Squad namespaces report Pod Security `restricted` (audit, warn).
+- Files changed: `operator/internal/controller/agent_controller.go` (`agentPodNameLabel`, `agentPodSelector`), `squad_controller.go` (platform and granted egress select agent pods; namespace Pod Security audit/warn labels), tests (`squad_controller_test.go` selector and label checks, new `pod_roles_s468_test.go`), `docs/deployment-operator.md`, `docs/implementation-status.md`.
+- Commands: `go test ./...` in operator; negative check (old `{}` selector fails the test); gocognit, gosec, gofmt, `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
+- Result: all pass. Existing agent pods already carry the label, so nothing loses reach on rollout.
+- Review (Sherlock, approved): `ensureSquadPodSecurityLabels` now takes a pointer and creates the map, like `ensureSquadLabels`, so it no longer depends on call order; its comment says enforce is switched on by an operator change, never by hand.
+- Next: PR, review; then ADR-0029 PR 1 (proxy caller rules).
+
+## 2026-12-15 21:29 ACDT — S-467: http-proxy caller rules, ADR-0029 PR 1 (Claude Code)
+
+- Objective: first build step of ADR-0029. The shared browser-proxy decides per connection by the caller's pod: browser pods keep any public host, agent pods get only their squad's egress host list, anything else is refused. Off by default.
+- Files changed: `browser-proxy/internal/callers/` (rules.go: pod/squad index, `Decide`, `HostAllowed`; informers.go: pod informers by role label and a dynamic Squad informer), `browser-proxy/internal/proxy/proxy.go` (`CallerRules`, 403 before DNS/dial, `role= squad= agent= ns= pod=` in the audit line), `browser-proxy/cmd/browser-proxy/main.go` (`CALLER_RULES=on|off`, 30 s cache wait), `browser-proxy/go.mod` (client-go v0.37.4), tests (`callers/rules_test.go`, `proxy/callers_test.go`); chart: `browserService.proxy.callerRules.{enabled,apiServerCIDRs}`, new `browser-proxy-rbac.yaml` (ServiceAccount, read-only ClusterRole on pods and squads, binding), proxy pod SA token and `CALLER_RULES` only when on, API server egress in the proxy egress policy; `scripts/check_browser_proxy_template.sh` (on/off assertions and 3 self-tests); `browser-proxy/README.md`, `docs/implementation-status.md`.
+- Commands: `go test ./... -race`, `go vet`, gofmt, gocognit, gosec (browser-proxy); `scripts/check_browser_proxy_template.sh`, `check_browser_per_agent_template.sh`, `check_netpol_guard_template.sh`, `check_platform_services_template.sh`, `check_internal_names.sh`, `check_docs_freshness.sh`; default `helm template` diffed against main (one comment line differs).
+- Result: all pass. A mutation that skipped the refusal failed the proxy tests. CI SCA then flagged golang.org/x/net v0.62.0 (GO-2026-7051, GO-2026-7052, pulled in by client-go); raised to v0.64.0, as the other modules use; govulncheck clean. Sherlock approved with one required item, bytes per direction in the audit (ADR-0029 D4): a tunnel now writes a `reason=closed bytes_up= bytes_down=` line when it ends, and `reason=forwarded` carries body bytes; proxy tests switched to the goroutine-safe audit buffer; README notes that start-up fails closed. Nothing changes on the k3s test cluster until `callerRules.enabled` is set with the API server CIDRs (Groot), after this image is deployed.
+- Next: Sherlock review; then the rename to http-proxy in skquad-egress (D7), squad host lists in the CP API and operator, HTTPS_PROXY for agent pods, proxy ingress for agent pods, and the spoofing drill before agent egress is on.
+
+
+## 2026-12-15 21:57 ACDT — S-457: exec tiers enforced in the runtime, ADR-0028 PR 2 (Claude Code)
+
+- Objective: the runtime enforces the agent's exec tier that PR 1 stores and sends (`tier`, `allowedCommands` in the exec policy), and reports the tier in tool events (ADR-0028 D2, D4, D6).
+- Files changed: `agent-runtime/skquad_runtime/exec_tiers.py` (new: tier parsing, control-syntax refusal, `shlex` argv, matcher mirroring `domain.ExecCommandMatches`, program resolution on a fixed trusted PATH compared by real path), `builtin_tools.py` (`ExecTool` decides before the denylist; medium/high run the argv with no shell, foreground and background), `tool_events.py` (`tier` in exec call fields); `control-plane/internal/httpapi/tool_events_normalise.go` (keeps `tier`, unknown → `?`); tests (`tests/test_exec_tiers.py`, `test_tool_events.py`, `test_tool_events_paths.py`, `tool_events_normalise_test.go`); `docs/agent-runtime.md`, `docs/implementation-status.md`.
+- Commands: full runtime suite in a scratch venv (`coverage run -m unittest discover -s tests`: 950 OK, exec_tiers.py 96%); mutations (no control-syntax check → 15 failures; program not compared → failures); `go test ./internal/httpapi -run 'ToolEvent|ChatToolLog|ExecSettings'`; gofmt, gocognit; internal names and docs freshness.
+- Result: `low` (and no tier) unchanged; `medium` runs only listed argv without a shell; `high` runs listed and refuses the rest until PR 3; an unknown tier refuses everything. An old control plane drops the new `tier` field silently, so either order of rollout is safe.
+- Next: Sherlock review; PR 3 (approval round trip for `high`), PR 4 (web), PR 5 (drill).
+
+
+## 2026-12-15 22:33 ACDT — S-472 the model dialog's thinking-levels editor lays out as a column again
+
+- **Bug (from Ross, screenshot of Edit "Sonnet 5.5"):** in the Register/Edit model dialog, the thinking-levels section was broken. The radios drew as large circles, Remove and Add were unstyled grey boxes, the new-level input was squeezed, and the hint sat in a side column.
+- **Cause:** the fieldset used `field-checkbox`, the class for a single checkbox row. That made the legend, list, add row and hint a flex row. Also, `.field input` (full width, 32px tall, bordered) applied to the radios, and `.field-checkbox` only resets checkboxes.
+- **Fix:** `web/src/app/settings/page.tsx` and `globals.css`:
+  - The fieldset is now `field thinking-levels-field` (a column).
+  - Levels sit in a bordered list, one row each: a native-size radio and label, a "Default" tag on the default level, and a ghost `btn btn-sm` Remove.
+  - The add row has a 200px input and a `btn btn-sm` Add of the same height.
+  - The hint text is clearer.
+  - Behaviour is unchanged: the first level added is the default, and removing the default moves it to the first level.
+- **Already built:** the rest of what Ross asked for already exists: the agent chat composer's thinking picker and the agent Settings "Default thinking" control both use the model's list.
+- **Checks:**
+  - A new jsdom test covers rows, the Default tag moving, button classes and remove.
+  - vitest: 159 files, 2274 tests, 90.85% branches.
+  - tsc and the names gate pass.
+  - I rendered the dialog markup with the real globals.css in dark and light and looked at both.
+- **Board notes:**
+  - #582's title says S-468, but that work is card S-470; the real S-468 is another card. Noted on #582 and on the card.
+  - S-469 (#583) was verified live: a new tidy-up applied 14 ops.
+  - Cards are now created before the PR, without a `priority` field (a string priority gave HTTP 500).
+- **Next:** PR, CI, Sherlock review, web deploy, live check.
+
+## 2026-12-15 22:56 ACDT — S-457: ADR-0028 PR 3a, exec approval API (Claude Code)
+
+- Objective: the control plane's half of the `high` tier approval round trip (ADR-0028 D3), built to Sherlock's approved design (flags A-D and notes).
+- Files changed: migration `0090_system_exec.sql` (`exec` type, `system-exec` row, `pending_confirmations.exec_argv`); `domain/exec_confirm.go` (argv/program validation, args hash, shell quoting, standing-grant scope encoding) and tests; storage confirmation filters (agent, args hash), `exec_argv` round trip, `SeedSystemExec`, owner listing of exec standing grants; `httpapi/exec_confirmations.go` (agent ask and consume routes, squad-owner authority, scope) and tests; `confirmations.go` (owner inbox to `RequestedBy`, exec inbox text, scope on approve-standing, gateway check/consume refuse `system-exec`); `grant_requests.go` (`system_exec_not_grantable`); dev memory store seeds `system-exec`; ADR-0028 implementation notes, api-design rows, implementation-status row.
+- Commands: `go test -race ./...` (control plane, with the local Postgres test DB), gosec high (0 issues), gocognit, `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
+- Result: all tests pass. Users have no disabled state, so flag D is "the squad owner cannot be loaded → 409 no_decider" (a guard: `squads.owner_id` is a NOT NULL FK). Platform admins cannot decide or revoke exec approvals.
+- Next: PR 3b (runtime ask and wait: denylist first, no shell, trusted PATH re-resolved at run time, one ask per args hash, wait outside the exec timeout); PR 4a/4b web.
+
+## 2026-12-15 23:32 ACDT — S-473 agent Online/Offline, "Waking up…", and a workspace loader
+
+- **Request (Ross):**
+  - show "Waking up…" instead of "Idle" while an agent wakes;
+  - show whether the agent's pod is online or offline on the agent page, the Agents screen cards and the squad page cards;
+  - show a loading indicator in the Workspace tab while the agent wakes.
+- **Control plane:**
+  - The Agent CR reader that already served `Agent.browser` now also maps the operator's `status.replicas/ready/phase/reason` to `Agent.runtime` (`online`, `starting`, `offline` or `error`, with short reason codes only).
+  - The reader is now built whenever the CP has cluster access. `Agent.browser` is still only shown in per-agent mode.
+  - `/dashboard` agents carry `runtime` too, from one LIST of every Agent CR with no squad label.
+  - RBAC already allows list on agents.
+- **Web:**
+  - A `waking` status ("Waking up…", running colours, pulsing dot) when the runtime is starting, or the agent is busy while still offline.
+  - A `RuntimePresence` label (Online, Offline, or Not running) on the agent header, the agent tiles and the squad agent list. Nothing is shown while starting, or when the field is absent (old CP).
+  - The Workspace tab shows a spinner panel, "Waking the agent up…" with seconds, or "Loading files…" before the first listing. It replaces the old one-line notice and the brief "Empty folder".
+- **Docs:** `docs/browser-per-agent.md` §6.1.
+- **Checks:**
+  - Go: new tests for the mapping, the all-agents LIST, list/get/dashboard, the resolve rules, and browser hidden outside per-agent mode. `go test ./...` passes.
+  - Web: new tests in status, AgentTiles and WorkspaceExplorer; vitest 2281 tests, 90.81% branches; tsc; the names gate.
+  - I rendered the tiles, header and loader with the real CSS and looked at them.
+- **Deploy:** api-server and web. With the web deployed first, nothing shows until the CP has the field; with the CP first, the old web ignores it.
+
+## 2026-12-15 23:05 ACDT — S-457: ADR-0028 PR 3b, runtime asks the owner at tier high (Claude Code)
+
+- Objective: the runtime half of the `high` approval round trip, to the approved design (flags B and C, notes 3 and 5). Stacked on #589.
+- Files changed: `agent-runtime/skquad_runtime/exec_approval.py` (ask, poll consume every 3 s up to `approvalWaitSeconds`, per-argv serialisation, re-ask after a used approval, refusal texts); `exec_tiers.py` (`needs_approval` for unlisted commands at high, program must resolve); `builtin_tools.py` (approval after the denylist, program re-resolved before running, `approval` audit field); `tool_events.py` and the CP normaliser (`approval` field); tests `test_exec_approval.py` (fake control plane), `test_exec_tiers.py`, `test_tool_events.py`, normaliser test; docs agent-runtime.md, ADR-0028 notes, implementation-status.
+- Commands: runtime `unittest discover` with coverage (970 OK; exec_approval.py 94%), mutations (no re-resolve, no re-ask: both caught), `go test` normaliser, names and docs checks.
+- Result: at `high` an unlisted command runs once the squad owner approves it; with no answer in time nothing runs and the error names the confirmation.
+- Next: Sherlock review; PR 4 (web form, approval card), PR 5 drill.
+## 2026-12-15 23:29 ACDT — S-457: ADR-0028 PR 4a, Command access in the web UI (Claude Code)
+
+- Objective: let the squad owner set the agent's exec risk tier and allowed commands from the agent page (Ross: "yes" to doing 4a now); until now this was API only.
+- Files changed: `web/src/lib/execSettings.ts` (read/write with If-Match, parsing, warnings in plain words, summary, error text), `web/src/lib/useExecSettings.ts`, `web/src/components/ExecSettingsSection.tsx` (Low/Medium/High switch with an explanation, allowed commands textarea, platform minimum, draft kept on 412, hidden on 404), agent page wiring (Settings → Command access, under Built-in tools), CSS for disabled tier buttons; tests `execSettings.test.ts`, `ExecSettingsSection.jsdom.test.tsx`, two page tests; docs web-app-ux.md, implementation-status.
+- Commands: `npx -y npm@11 ci`, `npx tsc --noEmit`, `npx vitest run` (161 files, 2291 tests pass), names and docs checks. Web lint skipped (broken on TS 7, not in CI).
+- Result: the form works against the existing `/exec-settings` API (no backend change). The page tests caught a doubled `/api/v1` prefix before it shipped. Not checked visually in a browser (no local UI against the k3s test cluster).
+- Next: PR 4b (approval card with exact/family scope, Inbox and chat), PR 5 drill.
+
+
+
+## 2026-12-15 21:38 ACDT — S-471 Sonar: agent-runtime _task_loop complexity after the S-461 reminder fix
+- Objective: clear 2 issues that fa2e7607 (the memory tidy-up reminder fix) added to main: python:S3776 (19) on Runtime._task_loop, and python:S5906 in tests/test_memory_plan_s461.py:464. Found by the hourly Sonar check (a PR scan; both verified on main).
+- Files changed:
+  - agent-runtime/skquad_runtime/runtime.py: next_tool_reminder(plugins, sent) holds the S-461 cap check, and error_streak(streak, all_failed) the S-263 counter; _task_loop scores 14.
+  - tests/test_task_loop_helpers_s471.py: new tests.
+  - tests/test_memory_plan_s461.py: assertTrue in place of assertEqual(x, True).
+- Commands: cognitive_complexity (19 -> 14, matching Sonar's 19 on main; no function in runtime.py over 15); python 3.11 unittest discover: 934 tests OK.
+- Result: no behaviour change (the cap still skips asking the plugins once reached).
+- Rebased 2026-12-15 onto 52ba2b3b and folded in main's two new findings:
+  - go:S107 browser-proxy/internal/proxy/proxy.go auditDone (8 params): the byte counts go in one `carried{up, down}` value; the audit line is unchanged. New audit_s471_test.go checks the line.
+  - Hotspot "bidirectional character" in control-plane/internal/httpapi/exec_confirmations_test.go: the literal U+202E (and the U+200B next to it) are now `\u202e` / `\u200b` escapes; same runes, so the test is unchanged.
+  - Commands: go vet + go test (browser-proxy proxy pkg; control-plane TestExecConfirmRejectsBadArgv).
+- Next: Sherlock review.
+
+## 2026-12-15 23:45 ACDT — S-474: agent page cleanup — status lines, memory list, queue, activity (Claude Code)
+
+- Objective: four of Ross's agent page items: hide the `skquad_status: done|blocked` line in chat; the Memory tab as a list of one-line rows that expand on "Show more"; Settings > Message queue shows only Queued (waiting and retrying) and Dead letters; Recent activity (agent page and squad page) reads as names and sentences, without ids or bookkeeping rows.
+- Files changed: `web/src/lib/chat.ts` (`stripStatusMarker`, used on agent chat, task thread, subagent steps, inbox and memory text); `components/AgentMemoryPanel.tsx` (`MemoryRow`: source, preview, tags, time, Show more/less with `aria-expanded`/`aria-controls`, delete; trust and task link in the expanded body); `components/AgentInboxPanel.tsx`, `lib/inbox.ts` (delivered no longer shown or counted as non-empty); `lib/auditView.ts` (`AUDIT_QUIET_ACTIONS`, `activityRows`, more sentences); `components/ActivityFeed.tsx` (party names, sentence, meta without ids and without repeating a name the sentence has); squad and agent pages read `/audit?paged=1&quiet=1`; squad page keeps a roster fallback for an unnamed agent; `globals.css` (memory list rows). Control plane: `storage/audit_query.go` (`AuditQuery.ExcludeActions`, `auditActionClauses`), `httpapi/audit_query.go` (`quiet=1` excludes metering, usage and message bookkeeping actions server-side, so they do not use up the page).
+- Commands: `npx vitest run --coverage` (2283 pass, 90.79% branches), `npx tsc --noEmit -p .`, `scripts/check_internal_names.sh`, `go test ./...` (control plane); static render of the three panels in dark and light.
+- Result: all pass. An older control plane ignores `quiet=1`; the web filters the same actions too, so either rollout order is fine.
+- Next: Sherlock review; then S-475 (Users model access, Templates and Platform tabs) and S-476 (New agent per squad, New agent dialog).
+
+## 2026-12-15 23:49 ACDT — S-475: Settings Users, Templates and Platform tabs (Claude Code)
+
+- Objective: Ross's items 8 and 9. Users: the model-access grant UI was a panel of huge centred checkbox rows under the list. Templates: misaligned select-all, an always-visible disabled Delete, small hints. Platform: full-width boxes for 2-digit numbers, tiny hints, Kubernetes words, Save far below the fields.
+- Files changed: `web/src/app/settings/page.tsx` (Users rows with a role tag in words and the email line; `GrantDialog`: a modal checklist with model id and capability tags, footer "n of m granted" / "x adding · y removing", Save closes it and the tab says "Model access saved for …"; the dev-only "WP6" error text removed); `components/PromptTemplatesPanel.tsx` (select-all is the list's header row so the checkboxes line up, Delete only with a selection, applies-to as a tag, no "—" for an empty description, intro as `.section-intro`); `components/PlatformSettingsTab.tsx` (Save and "Unsaved changes" by the heading; 80px minutes box with its unit; 320px runtime select; four 140-160px resource boxes; copy without pod/Kubernetes/scale-to-zero; gateway buttons secondary); `DriftReportsPanel.tsx` (same card style); `globals.css` (field hints 13px muted instead of 11px faint, field dropdowns at input size, list header row, grant list, platform cards).
+- Commands: `npx vitest run --coverage` (2274 pass, 90.84% branches), `npx tsc --noEmit -p .`, `scripts/check_internal_names.sh`; static render of Users, the grant dialog, Templates and Platform in dark and light.
+- Result: all pass. The hint size change applies to every form's `.field-hint`, which also helps the New agent dialog (S-476).
+- Next: Sherlock review; S-476.
+
+## 2026-12-15 23:54 ACDT — S-476: New agent from the Agents page; New agent dialog tidy-up (Claude Code)
+
+- Objective: Ross's items 10 and 11. The Agents page had no way to create an agent; the New agent dialog had misaligned parts, 11px hints and a native checkbox for durable storage that sat apart from its label.
+- Files changed: `web/src/app/agents/page.tsx` ("+ New agent" at the right of each squad section's head; opens `AgentFormModal` titled "New agent in <squad>", loads `/models/me` and `/agent-flavors` only while open, posts to that squad, refreshes the dashboard); `components/AgentForm.tsx` (template picker on the prompt's label row; durable storage as a switch row with title and hint, size presets as a segmented control and a 120px custom box when on; copy without Kubernetes/pod/container/image words; the no-models warning is a `.field-error` alert; idle timeout placeholder no longer claims 15 min); `app/squads/[id]/page.tsx` (its New agent dialog now gets the flavor list, it only offered Base); `globals.css` (field hints 13px muted, identical to S-475's change; `.field-label-row`, `.switch-row`, `.field input.switch-input` keeps the switch size inside a field, readable `.field .field-error`, `.directory-group-action`); tests for the Agents page create flow, the label row and the switch.
+- Commands: `npx vitest run --coverage` (2277 pass, 90.86% branches), `npx tsc --noEmit -p .`, `scripts/check_internal_names.sh`; static render of the dialog and the Agents page in dark and light.
+- Result: all pass. The `.field-hint` hunk is byte-identical to S-475's, so the two branches merge cleanly in either order.
+- Next: Sherlock review; S-477 streaming evaluation.
+## 2026-12-16 00:45 ACDT — S-478 Sonar: web findings from the command-access UI and workspace loader
+- Objective: clear the 7 issues on main's own scan of 4d6de034, from #592 (S-457 command access) and #593 (S-473 workspace loader). No behaviour change.
+- Files changed:
+  - web/src/components/ExecSettingsSection.tsx: S3776 (20) split into ExecSettingsLoadError, TierPicker and MinTierHint. S6819: the tier picker is now real radio inputs in labels, the same segmented pattern as Default thinking; tiers below the minimum, and all tiers while saving, are disabled inputs, not aria-disabled buttons. New CommandAccessDisclosure holds the Settings disclosure and the 404 hide that page.tsx had.
+  - web/src/app/squads/[id]/agents/[agentId]/page.tsx: S3776 (17) on AgentConfigPane; it renders CommandAccessDisclosure, and execGranted is builtinView?.granted.includes("exec").
+  - web/src/components/WorkspaceExplorer.tsx: S3358, with the loader / empty / table choice in a new WsBody. S6819: the loader is an <output>, and its text wrapper is a span.
+  - web/src/lib/execSettings.ts: S3358, a noun variable in execSettingsSummary. web/src/lib/useExecSettings.ts: S3735, reload().catch(() => undefined) in place of void.
+  - globals.css: the disabled-tier style keys on :has(> input:disabled), and the unused aria-disabled selector is gone.
+  - Tests: new tests for TierPicker, MinTierHint, ExecSettingsLoadError, CommandAccessDisclosure and WsBody; the radio checks use toBeChecked/toBeDisabled.
+- Commands: tsc --noEmit; type-aware sonarjs eslint on the 5 files (no cognitive-complexity or nested-conditional finding left; main had 2 and 2); vitest full suite 161 files, 2308 tests pass; prettier drift per file equal to main.
+- Result: the same screens and actions; keyboard users get native radio arrows, which skip the disabled tiers.
+- Next: Sherlock review.
+
+## 2026-12-16 01:55 ACDT — S-479 Sonar: audit query parse complexity and a duplicate CSS selector
+- Objective: clear the 2 issues on main's own scan of b8f132a7. No behaviour change.
+- Files changed:
+  - control-plane/internal/httpapi/audit_query.go: go:S3776 (16) on parseAuditQuery, after #594 (S-474) added the quiet filter. The ID and since/until loops move unchanged into parseAuditIDs and parseAuditTimes. New audit_query_s479_test.go tests both.
+  - web/src/app/globals.css: css:S4666, .templates-selectall was defined twice after #595 (S-475). The later rule only set gap: var(--space-3), so that value moves into the first rule and the duplicate goes. Only one label uses the class, and no other rule of equal specificity matches it.
+- Commands: go vet; go test ./internal/httpapi/ (all pass); gocognit -over 14 on the file (none); gosec high (0).
+- Result: the same audit filters and errors, and the same computed style.
+- Next: Sherlock review.
+
+## 2026-12-16 01:00 ACDT — S-477: ADR-0031 draft, streaming chat replies over SSE (Claude Code)
+
+- Objective: Ross asked for token streaming of chat replies (SSE or Streamable HTTP) and wants to review the architecture first.
+- Files changed: `docs/adr/0031-streaming-chat-replies.md` (new, Proposed), `docs/adr/README.md` (index row).
+- Findings behind it: chat is polled every 10 s; the runtime's chat loop calls the model without streaming; two no-tool turns were one model call each (16,842 in / 161 out tokens in 36 s; 15,567 / 415 in 29 s), so most of the wait is before the first token; api-server runs 2 replicas; the web /proxy route buffers bodies; the gateway's metering callback runs once per call.
+- Decision proposed: SSE stream per agent page; runtime streams from LiteLLM and posts ~150 ms batches; control plane fans out with NOTIFY (new skquad_chat_stream channel, hub modelled on S-438) and keeps live turns in memory for late joiners; /proxy passes text/event-stream through; chart flag off by default; PR 1 verifies the Cloudflare path with pings first.
+- Commands: `scripts/check_internal_names.sh`, `scripts/check_docs_freshness.sh`.
+- Next: Ross's review; then the reviewer's; then PR 1.
+## 2026-12-16 02:06 ACDT — S-477 PR 1: chat stream endpoint (pings), chart switch, /proxy passthrough
+- Objective: the first slice of ADR-0031 (PR #600): an SSE endpoint that sends pings only, so the browser path (Cloudflare Access, Tunnel, Traefik, Next.js /proxy) can be checked before any runtime work.
+- Files changed:
+  - control-plane/internal/httpapi/chat_stream.go (new): GET /agents/{id}/chat/stream. 404 unless SKQUAD_CHAT_STREAMING; squad owner or platform admin (the chat history's rule), others 403; 256 streams per replica and 4 per agent per user, else 503 with Retry-After: 30; `retry: 3000` and `: connected` at once, `: ping` every 15 s, closed after 15 min plus 0-3 min jitter; a 30 s write deadline drops a client that stops reading; Last-Event-ID ignored.
+  - server.go: route and limiter. config.go: ChatStreaming. metrics.go: chat_streams_open, chat_streams_rejected_total{reason}.
+  - charts/skquad: chatStreaming.enabled (default false, booleans only) sets SKQUAD_CHAT_STREAMING on the api-server; README section. scripts/check_chat_streaming_template.sh and a CI step. The agent-pod side of the switch comes with the runtime change (PR 2).
+  - web/src/app/proxy/[...path]/route.ts: when the browser asks for text/event-stream and the upstream answers one, the body is handed through with Cache-Control: no-cache, no-transform, and the browser request's signal aborts the upstream. Everything else keeps the buffered path; the abort is not wired for other requests so a closed tab cannot cut off a write.
+  - docs/api-design.md: the endpoint.
+- Commands: go test ./... (all pass; stream tests also with -race); vitest --coverage (161 files, 2326 tests, 90.98% branches); tsc; names and docs gates; check_chat_streaming_template.sh with BASE_REF=origin/main.
+- Local end-to-end check: `next start` (production build, compression on) in front of the dev api-server. Events arrived one by one at 0 s, 15 s and 30 s with Accept-Encoding: gzip (no Content-Encoding on the stream); closing curl took chat_streams_open from 1 to 0; JSON calls unchanged.
+- Result: ready for review. With the switch off (default) nothing changes.
+- Next: Sherlock review and deploy; then the cluster operator turns the switch on for the D6 path checks on the k3s test cluster.
+
+## 2026-12-16 00:27 ACDT — S-457: ADR-0028 PR 4b-1, confirmation decider and the chat's list (Claude Code)
+
+- Objective: the control-plane half of D5 (approval card in the Inbox and the chat), to the design Sherlock approved with flags A-D.
+- Files changed: migration `0091_confirmation_decider.sql` (`decided_by` FK users ON DELETE SET NULL, `decided_at`, index on `(agent_id, created_at DESC)`); `domain.PendingConfirmation` decider fields; storage filter `CreatedAfter`/`Limit`, decider on every decision (standing inside the S-456 tx), reads `COALESCE(decided_at, approved_at)`, both stores; `httpapi/agent_confirmations.go` (`GET /agents/{id}/confirmations`) and tests; `confirmations.go` (decider on approve-once and deny, names in the Inbox list); docs api-design, ADR-0028 notes, implementation-status.
+- Commands: `go test -race ./...` with the local Postgres test DB, gofmt, gocognit, gosec high, names and docs checks.
+- Result: all pass. Flag A finding: the web proxy forwards the response ETag but drops a browser `If-None-Match`, so 304s need a proxy change in PR 4b-2; the etag is also in the body.
+- Next: PR 4b-2 (web: chat card, Inbox card shows the stored outcome with who and when, exec scope choice, proxy `If-None-Match`).
+
+## 2026-12-16 02:43 ACDT — S-477 PR 3: the agent page shows replies as they stream in
+- Objective: the browser half of ADR-0031: follow the chat stream on the agent page and draw the reply being written, with the stored reply still the record.
+- Files changed:
+  - web/src/lib/chatStream.ts (new): the reducer for live turns (snapshot, delta, tool, done, ended, gap; seq checks, so a missed event turns into a gap), the view helper (interim replies stay visible until the chat has them; a finished reply stays until the chat has its message id), liveMarkdown (hides the runtime's status marker even half-written; a mermaid fence shows as code until the stored reply draws it), "Thought for N s", and useChatStream: an EventSource on /proxy/agents/{id}/chat/stream while the page is visible, OIDC mode only (EventSource cannot send a bearer token); a 45 s watchdog on any event, pings included; a refused stream (404 off, 403, 503, a sign-in page) backs off for 5 min; idle turns dropped after 3 min.
+  - web/src/components/LiveReply.tsx (new): the bubble: folded reasoning ("Thinking…"), tool lines (running, ✓, ✗), markdown text and a caret.
+  - agents/[agentId]/page.tsx: the chat poll runs every 30 s while the stream is healthy, 10 s otherwise; a done or ended event reads the chat at once; live replies replace the typing indicator; a stored reply shows "Thought for N s" from payload.thinking_ms. ChatThreadTail and useLiveReplies keep ChatThread under Sonar's complexity limit.
+  - globals.css: live bubble styles, placed after the typing indicator (not at the end of the file).
+  - vitest.config.ts: LiveReply.tsx in coverage.
+- Commands: vitest --coverage (164 files, 2360 tests, 91.11% branches; chatStream.ts 100% lines); tsc; sonarjs cognitive-complexity on the changed files; names and docs gates.
+- Local browser check: `next start` (webpack build) with the API stubbed in Playwright and a local SSE server streaming a turn word by word. Reasoning folded, the tool went from running to ✓, the text grew word by word, the status marker never showed; on done the page read the chat and the stored reply (with "Thought for 4 s") replaced the live bubble, with no page errors.
+- Also on #605 (f7d7e41b): Sonar's five S3776 findings were split into helpers, and an interim reply now clears the hub's tool lines (the stored interim reply carries them).
+- Result: ready for review. Works against #605's endpoint; with streaming off, the page sees a 404, backs off and polls every 10 s as before.
+- Next: Sherlock review; merge after #605.
+## 2026-12-16 02:18 ACDT — S-477 PR 2a: chat stream hub, agent publish endpoint, done/ended
+- Objective: the control-plane half of ADR-0031 D3, stacked on PR 1 (#604): agents publish a live turn's events, every replica follows the turn and feeds its open streams. The runtime half (PR 2b) comes next.
+- Files changed:
+  - storage: the S-438 listener connection also LISTENs on skquad_chat_stream (no extra Postgres connection) and hands those payloads to a ChatStreamSink; a reconnect calls Resync. New ChatStreamStore: NotifyChatStream (one pgx batch, in order), SetChatStreamSink, IsLiveChatTurn (the S-175 rule, but an interim reply does not end the turn). Memory store equivalents.
+  - httpapi/chat_stream_hub.go (new): per-replica turn state (text, reasoning, step, tool lines) for snapshots; contiguous seq per turn, duplicates ignored, a jump or a turn first seen past seq 1 is a gap; 256 KiB per turn, 64 live turns, 2 min idle expiry, finished turns remembered so late events cannot revive them; a stream 256 frames behind is closed (the page reconnects to a snapshot).
+  - httpapi/chat_stream_publish.go (new): POST /agents/me/chat/stream. 404 when off, 20 calls/s per agent (429), 64 KiB body, strict validation, live-turn check cached 5 s (409), whole events packed into NOTIFY payloads of about 4 KiB (one big event alone up to 7,900 bytes, larger 413). done on a reply to the turn (interim flagged), ended on cancel and on chat reset.
+  - chat_stream.go: the stream subscribes to the hub, sends the catch-up frames, then events and pings.
+  - docs/api-design.md.
+- Commands: go test ./... with SKQUAD_TEST_DATABASE_URL on a local pgvector/pg16 container (all pass); -race on the hub and publish tests; gofmt; gosec high (0); names gate.
+- Result: ready for review once #604 is in. With the switch off nothing changes.
+- Next: PR 2b, the runtime publisher (needs the parity and usage checks before it can be switched on).
+
+## 2026-12-16 01:27 ACDT — S-457: ADR-0028 PR 5, the exec tiers drill (Claude Code)
+
+- Objective: a local security drill for exec risk tiers and the owner's approval, like the ADR-0024 drill.
+- Files changed: `scripts/security-drills/exec_tiers_drill.sh` (five scenarios: medium refusals, approve once / ask again / deny, standing family, forged agent calls, no answer); ADR-0028 "Drill (PR 5)"; lib.sh comment.
+- Commands: `SRC=<main + #602> exec_tiers_drill.sh` with a reused runtime venv.
+- Result: 42 PASS, 0 FAIL in about 40 s. The first run showed the runtime stops a run after 3 failed tool rounds (`SKQUAD_MAX_CONSECUTIVE_TOOL_ERRORS`; the drill sets 50) and that scenarios must wait for a run to end before the next task is claimed. Preparing it found the approvalWaitSeconds and minTier gaps fixed in #602.
+- Next: the k3s test cluster part after the deploy (trusted PATH is root-owned in the agent image; a live medium agent refuses a pipe).
+## 2026-12-16 01:15 ACDT — S-457: admins can set the exec approval wait and minimum tier (Claude Code)
+
+- Objective: found while preparing the ADR-0028 drill. The exec policy validator refused `approvalWaitSeconds`, which the runtime reads, so the documented wait could not be set. The exec card sent only three keys, and a policy PATCH replaces the whole policy, so saving it dropped a `minTier` set through the API.
+- Files changed: `domain/builtin_tools.go` (allow `approvalWaitSeconds` 0..3600; a shared `jsonInt` refuses quoted numbers, which `json.Number` accepted for every integer key) and its test; web `lib/builtinTools.ts` and `BuiltinToolConfig.tsx` (Minimum command access and Approval wait fields, kept on save) and tests; docs ADR-0012 and web-app-ux.
+- Commands: `go test ./internal/domain ./internal/httpapi`, gocognit, vitest on the tool config, `tsc --noEmit`.
+- Result: pass.
+- Next: the ADR-0028 PR 5 drill.
+
+## 2026-12-16 02:48 ACDT — S-457: ADR-0028 PR 4b-2, approval cards in the chat and the Inbox (Claude Code)
+
+- Objective: the web half of D5 (#599), on top of #597.
+- Files changed: `ChatApprovalCard`, the shared `ConfirmationActions` (exec exact/family scope), `ConfirmationDecisionCard` (any state through `inbox_message_id`, outcome with who and when, 409 shows the winner), `useAgentConfirmations` (ETag polling with the body-etag fallback, 3 s / 10 s, 404 hides), `placeByTime`, `apiGetIfChanged`, the proxy's `If-None-Match`, agent page wiring, styles and tests; docs web-app-ux, ADR-0028 note, implementation-status.
+- Commands: `npx vitest run` (163 files, 2356 tests), `tsc --noEmit`; main merged twice (S-474 chat helpers, the S-477 proxy test).
+- Result: approved in review; the two review notes are in.
+- Next: deploy with #597, #602 and #592, check it live, then the drill's cluster part.
+## 2026-12-16 03:43 ACDT — S-477: D6 path checks on the k3s test cluster; the page's stream back-off escalates
+- Objective: run the ADR-0031 D6 checks through Cloudflare once #605 was deployed (0.2.649) and the cluster operator turned chatStreaming on; fix what they found.
+- Results (Playwright through Cloudflare Access → Tunnel → Traefik → Next.js /proxy → api-server):
+  - Events arrive one by one: pings at 15.08, 30.08, 45.08 s …, never batched.
+  - An idle stream survives past 100 s: still open at 130 s.
+  - The page holds its stream (200, text/event-stream) and polls the chat every 30 s (0, 31, 61, 91, 121 s).
+  - A sign-in page instead of the stream (simulated Access lapse): the page polls every 10 s with no page errors.
+  - Closing a stream ends it on the api-server only after about 15 s: the disconnect does not travel back through the tunnel, so the api-server notices when its next ping write fails (refused at 0–13 s, freed at 16 s; immediate locally without the tunnel). Four quick reloads of one agent page could fill the 4-per-agent-per-user limit, and the page then waited 5 minutes.
+- Files changed:
+  - web/src/lib/chatStream.ts: the first refusal backs off 30 s (the server's Retry-After), later ones 5 minutes; an open stream resets the count.
+  - web/src/lib/chatStream.jsdom.test.tsx: the escalation and the reset.
+  - docs/adr/0031-streaming-chat-replies.md: D6 results.
+- Commands: vitest --coverage (164 files, 2360 tests, 91.12% branches); tsc; names and docs gates.
+- Result: ready for review. The flag goes back off after the report (Sherlock reverts the cluster change).
+- Next: Ross's approval for the billed parity run, then #606.
+
+## 2026-12-16 04:15 ACDT — S-477: the chat stream subscribes to the hub before it writes anything
+- Objective: fix a flake Sherlock found on #608's CI run: TestChatPublishEndToEnd once got "snapshot" where it expected "delta".
+- Cause: streamAgentChat wrote `: connected` before it subscribed to the hub. A publish in that window was folded into the subscribe snapshot. The same window exists in production: harmless (the page gets the text as a snapshot), but it made the test nondeterministic.
+- Files changed: control-plane/internal/httpapi/chat_stream.go (subscribe first; unsubscribe stays deferred, so a failed write costs nothing); chat_stream_publish_test.go (the fixture checks the hub already follows the agent once the stream says it is open).
+- Commands: go test -race -count=5 on the chat stream tests (pass). With the old order the new check did not fail in 20 runs (the window is tiny), so it states the rule rather than reproducing the race.
+- Result: ready for review.
+
+## 2026-12-16 04:37 ACDT — S-457: Sonar fixes in the approval cards (Claude Code)
+
+- Objective: clear the 5 Sonar issues from #599 (7939b34d) that the Code Quality session reported.
+- Files changed: web/src/components/ConfirmationDecisionCard.tsx (load returns void; no `void` operator), ConfirmationActions.tsx (run is a plain function with a promise chain, so no async function where void is expected), web/src/lib/chat.ts (placeByTime uses `<=` with explicit NaN handling, same behaviour), ChatApprovalCard.tsx (`??`; the server omits an empty resource_name), chat.test.ts (unreadable item time goes to tail).
+- Commands: `npx tsc --noEmit`; `npx vitest run src/components src/lib src/app/inbox "src/app/squads/[id]/agents"` (2145 pass); chat.test.ts 60 pass.
+- Result: PR open; no behaviour change.
+- Next: deploy of #599/#602/#603 and the live check.
+
+## 2026-12-16 04:54 ACDT — S-457: exec tiers live on the k3s test cluster (Claude Code)
+
+- Objective: step 2 of the S-457 plan: check the 0.2.653 deploy (#599, #602, #603) live, and the drill's cluster part.
+- Files changed: docs/adr/0028-exec-risk-tiers.md (Drill: live results), docs/implementation-status.md (exec row: PR 5 done).
+- Commands: /versionz → 0.2.653 (bf6f0292). As the e2e user: created squad s457-live-check and agent "runner" on gpt-4.1-mini (granted the model to the e2e user), granted exec, then via /proxy: PUT exec-settings medium [ls,wc,echo] → chat "ls / | wc -l"; PUT high [ls] → chat "uname -a" → GET /agents/:id/confirmations and /confirmations?mine=true&inbox_message_id=… → approve-once → second approve-once (409) → chat again → deny with reason. Agent image PATH ownership checked by the reviewer on the image (no cluster change).
+- Result: all as designed: pipe refused at medium; approval asked at high, same request in chat and Inbox, the outcome with decider shows in the Inbox lookup, 409 on a second answer, ran with approval=once; asked again next time; denial reason reached the agent; 304 on ETag repeat through the proxy. PATH dirs root:root 755, not writable by uid 65532.
+- Next: browser look at the two cards (the test squad is kept for it); then ADR-0029/0030.
+
+## 2026-12-16 11:09 ACDT — S-457: say who approves a command (Claude Code)
+
+- Objective: Ross's browser test: the read-only chat card did not say who can approve, and an agent told Ross a denial came from "the platform owner" (the runtime text said only "the owner").
+- Files changed: control-plane/internal/httpapi/agent_confirmations.go (+test): chat list rows carry `approver` (squad_owner / resource_owner) and `approver_name`. web: grantsWorkflow.ts `approverText`, ChatApprovalCard.tsx shows it to readers who cannot decide (+tests). agent-runtime exec_approval.py, exec_tiers.py: every model-visible "the owner" → "the squad owner" (+test). Drill check text. Docs: api-design, web-app-ux, ADR-0028.
+- Commands: go test ./internal/httpapi -run TestAgentConfirmations (7 pass); gocognit ≤15; runtime unittest test_exec_approval/test_exec_tiers (41 OK); web tsc; vitest grantsWorkflow + ChatApprovalCard (32 pass).
+- Result: PR open. Needs api-server, agent-runtime and web images.
+- Next: platform admin read access to an agent's grants (separate PR).
+
+## 2026-12-16 11:14 ACDT — S-457: platform admins can read an agent's grants (Claude Code)
+
+- Objective: Ross (browser test, as a platform admin on a squad he does not own) saw "you do not own this squad" on Built-in tools, Command access and Effective tools, and an empty Resources list. He asked that platform admins can see an agent's grants.
+- Files changed: control-plane/internal/httpapi: new `loadAgentForSettingsRead` (squad owner, or a platform admin via the squad read check) on GET /builtin-grants, /exec-settings, /tools, /permissions; the PUTs stay `loadOwnedAgent`; tests flip the admin GETs to 200 and keep the admin PUTs at 403. web: agent Settings pass `readOnly` (= not the squad owner) to BuiltinGrantsSection (status chips, no Grant all/Revoke all/switches), ExecSettingsSection (radios disabled, list read-only, no Save), Granted resources (no Grant access/Edit/Revoke; GrantRowActions split out), Effective tools (no grant action); note SQUAD_OWNER_ONLY_NOTE; new BuiltinGrantsSection test, ExecSettingsSection test. Docs: api-design (four GET rows), web-app-ux.
+- Commands: go test ./internal/httpapi (ok); web tsc; vitest full (2400 pass).
+- Result: PR open. Squad members with only read access still get 403 on these GETs (unchanged).
+- Next: review; deploy with api-server and web.
+
+## 2026-12-16 11:40 ACDT — S-480 Sonar: approverText empty-name fallback
+- Objective: clear the 1 issue on main's own scan of 25af5428: typescript:S6606 at web/src/lib/grantsWorkflow.ts:98, `c.resource_name?.trim() || "this resource"` (from #613). No behaviour change.
+- Files changed: grantsWorkflow.ts now uses the existing `orText` helper (lib/format.ts), which falls back on an empty string like `||` does; `??` would have shown "who owns ." for a blank name. grantsWorkflow.test.ts adds the blank-name case.
+- Commands: tsc --noEmit; vitest src/lib plus the confirmation and approval card components (91 files, 1384 tests pass); prettier drift per file equal to main.
+- Result: the same approver text for every input.
+- Next: Sherlock review.
+
+## 2026-12-16 11:54 ACDT — #612: send messages while the agent is working (Claude Code)
+
+- Objective: GitHub issue #612 (bug): the message box is disabled while the agent works. Ross asked for a fix. Users want to queue the next message, see what is queued, and stop or remove things.
+- Finding: the server already queued such messages (pending, answered one at a time, acked only when the turn ends). Only the web composer blocked them. Two problems would have shown once it opened: Stop cancelled the newest unanswered message (a queued one, not the turn running), and the runtime's history for the running turn included messages sent after it.
+- Files changed: control-plane storage `CancelChatTurn(ctx, agentID, messageID)`: no id = the oldest pending message (the one being answered), else the newest delivered one; an id cancels that queued message (Postgres + memory, tests). httpapi chat cancel takes an optional `{message_id}` body (tests). agent-runtime `_history_before`: the prompt history stops at the current message (test). web: composer stays open with Send next to Stop; `chatQueue` (answering + queued) and `inAnswerOrder` (a message that waited shows after the reply it waited for) in lib/chat; queued messages show above the composer with Remove; Stop hides the indicator only for the turn it stopped; `.chat-queue` styles. docs/api-design chat/cancel row.
+- Commands: go test ./internal/httpapi (cancel/chat) and ./internal/storage with Postgres 16 + pgvector (pass); runtime pytest (976 pass); web tsc; vitest --coverage (2412 pass, branches 91.07%); sonarjs complexity clean; local browser check (next start, stubbed API): queue shows, Remove sends message_id, after the first reply the second message moves below it.
+- Result: PR open. Needs api-server, agent-runtime and web images. With an old api-server, Remove would cancel the newest message (the body is ignored); deploy api-server first.
+- Next: review and deploy.
+
+## 2026-12-16 12:20 ACDT — S-481 Sonar: chat queue and cancel empty-text fallbacks
+- Objective: clear the 2 issues on main's own scan of d4ef59a3. Both are typescript:S6606 in the agent page, from #617 (chat queue). No behaviour change.
+- Files changed: web/src/app/squads/[id]/agents/[agentId]/page.tsx: `m.payload?.message || "(image)"` and `res?.message_id || STOPPED_ANY` now use the existing orText helper, which falls back on "" like `||`; `??` would show an empty queue row, or stop no turn, for an empty value. page.jsdom.test.tsx adds a queued message with empty text; the test fails with `??`, which I checked.
+- Commands: tsc --noEmit; vitest on the agent pages plus format.test (215 pass); prettier drift per file equal to main.
+- Result: the same queue label and stop handling.
+- Next: Sherlock review.
+
+## 2026-12-16 12:40 ACDT — #612 follow-up: Stop picks the right message on a time tie (Claude Code)
+
+- Objective: review nit on #617. For two pending messages with the same created_at, the Postgres cancel query broke the tie by id DESC while the runtime answers by id ASC, so Stop could cancel the queued message instead of the one being answered.
+- Files changed: control-plane storage CancelChatTurn tie-break `CASE WHEN pending THEN id END ASC`; postgres_wide_test ties two messages' created_at and checks Stop cancels the first message ListPendingMessages returns.
+- Commands: storage tests against Postgres 16 + pgvector (pass; the new check fails 8/8 without the fix); httpapi cancel tests.
+- Result: PR open. api-server image only.
+
+## 2026-12-17 00:24 ACDT — S-457: exec timeout text no longer promises a reported late denial (Claude Code)
+
+- Objective: the 0.2.658 live check (after #613/#614) found the runtime's timeout text promised "a denial is reported", but a denial given after the runtime stopped waiting is not; asking again creates a new request. Ross chose to keep that (a re-ask may have a different purpose, so the squad owner decides again) and fix only the text; he also asked why the wait is bounded (recorded in ADR-0028).
+- Live check on 0.2.658: platform admin reads of builtin-grants, exec-settings, tools and permissions on an agent in a squad they do not own return 200; the PUTs return 403 and nothing changed; confirmations carry approver squad_owner with the name; the runtime says "the squad owner". Late denial: c87ceeda timed out, was denied, and the re-ask created 93e4d553 (pending).
+- Files changed: agent-runtime/skquad_runtime/exec_approval.py (timeout text), agent-runtime/tests/test_exec_approval.py, docs/agent-runtime.md, docs/adr/0028-exec-risk-tiers.md (implementation note), WORKLOG.md.
+- Commands: venv python -m unittest tests.test_exec_approval tests.test_exec_tiers (41 OK); scripts/check_internal_names.sh.
+- Result: PR open (claude/S-457-timeout-wording).
+- Next: review, merge, deploy; new agent pods pick up the text.
+## 2026-12-16 02:52 ACDT — S-477 PR 2b: the runtime streams chat turns; operator and chart switches
+- Objective: the agent half of ADR-0031 D2, stacked on PR 2a (#605): user chat turns call the model with stream=True and publish tokens, reasoning and tool lines while the turn runs.
+- Files changed:
+  - agent-runtime/skquad_runtime/chat_stream.py (new): ChatStreamPublisher (background thread, batches every ~150 ms or ~400 characters, a tool line at once, contiguous seq per event, at most 2,000 characters and 3,500 encoded bytes per event, 64 events per post; any failed post stops it for the turn); ChatTurnStream.call (stream=True with include_usage, rebuild with litellm.stream_chunk_builder, cancel check about once a second with the model stream closed on cancel, StreamUnavailable when nothing streamed, thinking time).
+  - runtime.py: CHAT_TURN_STREAM contextvar opened per user chat turn when SKQUAD_CHAT_STREAMING is on and the model is not in SKQUAD_CHAT_STREAMING_DISABLED_MODELS; every chat model call (and the forced final one) goes through _call_model, which falls back to a plain call for the rest of the turn if the provider will not stream; tool started/finished lines; flush (at most 1 s) before interim and final replies; thinking_ms on the reply; ControlPlaneClient.post_chat_stream.
+  - operator: SKQUAD_CHAT_STREAMING and the disabled-model list reach agent pods only when set, so this rollout restarts no agent.
+  - chart: the operator gets chatStreaming.enabled and chatStreaming.disabledModels (new, list of names, guarded); README; the chart check covers both.
+  - scripts/chat_stream_parity.py (new): the D2/D7 exit check per model (tool calls, real usage, prompt tokens; text differences are warnings).
+- Commands: runtime unittest discover with coverage (999 tests pass, chat_stream.py 98%, total 91%); operator go test ./...; check_chat_streaming_template.sh with BASE_REF=origin/main and every other chart check; names gate; parity script logic checked offline with fake completions.
+- Result: ready for review. The switch must stay off until the parity script passes for every model the gateway routes (or the failing ones are listed in disabledModels). Not run yet: it needs a gateway key and makes a few billed calls per model.
+- Next: run the parity check with approval, then PR 3 (the chat page).
+
+## 2026-12-16 12:10 ACDT — S-477: parity script runs reasoning models at their default temperature (Claude Code)
+
+- Objective: the billed parity run (approved by Ross today, run on the k3s test cluster) failed gpt-6.1-sol only because reasoning models reject temperature 0; at temperature 1 all four prompts passed.
+- Files changed: scripts/chat_stream_parity.py `_call_pair` retries both calls without temperature when the model refuses it, and warns; tests/scripts two new tests (13 pass; scripts coverage 97%).
+- Result: parity on sonnet-5-5, gpt-4.1-mini, gpt-6.1-sol and the qwen flash model passes. claude-opus-5-5 could not be tested: the gateway's Anthropic key for the opus deployments is rejected (401), also on plain calls.
+- Next: fix the opus provider key, re-run claude-opus-5-5, then take #606 out of draft.
+
+## 2026-12-17 00:26 ACDT — S-477: #606 ready without the opus parity check (Claude Code)
+
+- Objective: take #606 out of draft. Ross decided the opus check can wait: the gateway's Anthropic key gives 401 on plain calls too, so streaming cannot make the opus agents worse; the live test uses gpt-4.1-mini (parity PASS).
+- Files changed: WORKLOG.md (rebase onto main kept both sides).
+- Commands: runtime pytest (1000 pass); scripts tests (103 pass); names and docs gates.
+- Result: ready for review. Opus parity stays open until the key is fixed.
+- Next: review, merge and deploy; turn chatStreaming on; one live test message to a gpt-4.1-mini agent.
+
+## 2026-12-17 00:37 ACDT — S-477: Sonar fixes on #606 (Claude Code)
+
+- Objective: clear the 4 new Sonar issues the Code Quality session reported on #606 (6a56385c) before it merges.
+- Files changed: scripts/chat_stream_parity.py (run_model 25 → compare and report helpers); agent-runtime/skquad_runtime/chat_stream.py (ChatTurnStream.call 20 → _consume and _publish_chunk, same clock order); runtime.py (_complete_with_tools 18: the stream step is passed to _call_model, one except with _model_call_failed for cancel or failure); test_chat_stream_s477.py (assertFalse).
+- Commands: cognitive_complexity over every function in the changed files (none over 15); runtime pytest (1000 pass); scripts tests (103 pass, parity script 99%).
+- Result: pushed; no behaviour change.
+
 ## 2026-12-15 19:39 ACDT — S-467: ADR-0029 draft, agent egress through an allow-listed proxy (Claude Code)
 - Objective: Ross's rules from 2026-12-15: traffic the control plane starts itself may go out directly; traffic an agent steers goes through a governed path; agents do not talk TCP directly to internet services; reuse browser-proxy instead of adding a component. Build tools (npm, pip, go, git over HTTPS) need a way out.
 - Files changed: `docs/adr/0029-agent-egress-proxy.md` (new, Proposed), `docs/adr/README.md` (index row).
@@ -3980,3 +4337,11 @@ D
 - Next: reviewer review, then Ross accepts; then build.
 
 
+## 2026-12-17 02:52 ACDT — S-467: ADR-0029/0030 PR brought up to date; token residual recorded (Claude Code)
+
+- Objective: Ross asked to implement the host list per ADR-0029 and ADR-0030. #580 (both ADRs, accepted 2026-12-15) was still open; merged main into it so it can land before the next PRs.
+- Decision (Ross, 2026-12-17): asked whether a host on the list lets an agent use a token it obtains (git push to github.com, api.github.com) outside the git/REST resources. Kept the design: the list stays free-form and owner-set, with the content-host warning; the residual is now written in ADR-0029 Consequences. web_fetch stays on the tool gateway and is not subject to the list.
+- Files changed: docs/adr/README.md (0029, 0030, 0031 rows), docs/adr/0029-agent-egress-proxy.md (token residual, stale "still Ross's decision" line removed), WORKLOG.md.
+- Commands: git merge origin/main; union.py WORKLOG.md; scripts/check_internal_names.sh.
+- Result: branch pushed; done so far: ADR-0029 PR 1 (#585 caller rules), ADR-0030 PR 1 (#584 role-scoped squad policies).
+- Next: ADR-0029 PR 3 (control plane egress.hosts API, D6 CIDR containment), operator wiring, rename (image build publishes both names first), ADR-0030 PR 3 (browsers in the squad namespace), web, drill.

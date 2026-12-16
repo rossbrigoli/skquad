@@ -97,6 +97,47 @@ describe("BuiltinToolConfig load states", () => {
   });
 });
 
+// ADR-0028: the platform minimum and the approval wait are on the exec
+// card and survive a save (the PATCH replaces the whole policy).
+describe("exec minimum command access and approval wait", () => {
+  it("shows the stored values and saves them with the rest", async () => {
+    env.list = { tools: [{ ...execTool, policy: { ...execTool.policy, minTier: "medium", approvalWaitSeconds: 120 } }] };
+    env.apiPatch = vi.fn().mockResolvedValue(execTool);
+    const user = userEvent.setup();
+    render(<BuiltinToolConfig name="exec" />);
+    const floor = screen.getByRole("combobox", { name: /Minimum command access/ }) as HTMLSelectElement;
+    expect(floor.value).toBe("medium");
+    const wait = screen.getByRole("spinbutton", { name: /Approval wait/ }) as HTMLInputElement;
+    expect(wait.value).toBe("120");
+    await user.selectOptions(floor, "high");
+    await user.clear(wait);
+    await user.type(wait, "600");
+    await user.click(screen.getByRole("button", { name: "Save exec" }));
+    await vi.waitFor(() =>
+      expect(env.apiPatch).toHaveBeenCalledWith("/admin/tools/exec", "tok", {
+        enabled: true,
+        policy: {
+          timeoutSeconds: 45,
+          maxOutputBytes: 4096,
+          deniedPatterns: ["rm\\s+-rf"],
+          minTier: "high",
+          approvalWaitSeconds: 600,
+        },
+      }),
+    );
+  });
+
+  it("blocks a wait above an hour without calling the API", async () => {
+    env.list = { tools: [execTool] };
+    const user = userEvent.setup();
+    render(<BuiltinToolConfig name="exec" />);
+    await user.type(screen.getByRole("spinbutton", { name: /Approval wait/ }), "4000");
+    await user.click(screen.getByRole("button", { name: "Save exec" }));
+    expect(await screen.findByText(/approvalWaitSeconds must be a whole number from 0 to 3600/)).toBeInTheDocument();
+    expect(env.apiPatch).not.toHaveBeenCalled();
+  });
+});
+
 describe("ToolCard per-tool form variants", () => {
   it("web_fetch shows max bytes + private-network toggle", () => {
     render(

@@ -210,6 +210,14 @@ image is built, `docs/ci-cd.md`):
   encoded in package names lands in registry logs). The audit line shows
   every connection. Uploads to registries need an account token, which
   agents do not hold.
+- **A token the agent obtains reaches what the host allows.** Agents
+  hold no credentials, but one pasted into a chat or left in a file can
+  be used directly against a host on the list (`git push` to
+  `github.com`, calls to `api.github.com`, `npm publish` to
+  `registry.npmjs.org`), outside the git and REST resources' repo
+  allow-lists, push approval and per-call audit. The list stays free-form
+  and owner-set, with the warning for content hosts (Ross, 2026-12-17:
+  the list is not only for package managers).
 - **No content inspection.** The proxy sees hosts, not URLs or payloads,
   for HTTPS. Package-aware caching proxies (Verdaccio, a PyPI proxy,
   Athens) would see package names and versions and could block known-bad
@@ -251,4 +259,3 @@ selectors (D7); the proxy's ingress policy admits agent pods (D2). The
 shared HPA capacity between browsers and agents is an accepted residual.
 Ross accepted both ADRs on 2026-12-15.
 
-Still Ross's decision: accepting this ADR before PR 1 starts.

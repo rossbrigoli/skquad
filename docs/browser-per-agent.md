@@ -272,6 +272,28 @@ With the flag on:
 
 - **Freshness:** a status without `observedAt`, or older than 3 minutes, gives `starting` with reason `unknown`.
 
+### 6.1 `Agent.runtime` (S-473)
+
+The same LIST also reports whether the agent's own pod is up. Unlike `Agent.browser`, it does not depend on per-agent mode: the CP builds the reader whenever it has cluster access.
+
+- **Where:** `GET /squads/{id}/agents`, `GET /agents/{id}`, and each agent in `GET /dashboard`. The dashboard reads every Agent CR in one LIST with no squad label, not one per squad.
+  ```json
+  "runtime": { "state": "online|starting|offline|error", "reason": "workspace|credential|orphaned|unknown" }
+  ```
+- **State rules,** from the operator's `status.replicas`, `ready`, `phase` and `reason`:
+  - phase `Orphaned` gives `error` with reason `orphaned`;
+  - reason `ScaledToZero`, or ready with no replicas, gives `offline`;
+  - ready with replicas gives `online`;
+  - no status yet, `PodNotReady` or `ReadinessCheckFailed` gives `starting`;
+  - a `Workspace*` reason gives `error`/`workspace`; a `Credential*` or `VirtualKey*` reason gives `error`/`credential`;
+  - anything else gives `starting` with reason `unknown`. Raw readiness messages are never passed on.
+- An agent with no CR, a failed read, or no cluster access omits the field.
+- **Web:**
+  - the status chip reads **Waking up…** while the pod starts, or while the agent has work but is still scaled to zero;
+  - beside it, a presence label: **Online**, **Offline**, or **Not running** with the reason in the tooltip. Starting shows no presence label;
+  - on the agent page header, the agent tiles (Agents screen and squad page), and the squad's agent list;
+  - the Workspace tab shows a spinner while the agent wakes or the first listing loads.
+
 ## 7. Security drills
 
 - `lib.sh` and `bypass_suite.sh` loop over every browser pod instead of picking the first one. No Running pod is an INFO result, and the drill opens a session from a second pod, as the design review noted.

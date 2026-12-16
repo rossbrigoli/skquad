@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
 import { ActivityFeed } from "../../../components/ActivityFeed";
+import { parseAuditPage } from "../../../lib/auditView";
 import { AgentFormModal } from "../../../components/AgentForm";
 import { AgentTilesGrid } from "../../../components/AgentTiles";
 import { Collapsible } from "../../../components/Collapsible";
@@ -18,6 +19,7 @@ import { apiPost } from "../../../lib/api";
 import { formatCost, formatRelativeTime, leaseState } from "../../../lib/format";
 import { workInFlight } from "../../../lib/squadStats";
 import type { AIModel } from "../../../lib/aimodels";
+import { parseAgentFlavors, type AgentFlavorsPayload } from "../../../lib/agentFlavors";
 import type { Agent, BoardPayload, MeteringSummary, AuditEntry } from "../../../lib/api";
 
 export default function SquadCockpitPage() {
@@ -27,10 +29,15 @@ export default function SquadCockpitPage() {
   // S-211: the new-agent dialog now lives on Overview (the Agents tab is gone).
   const [creating, setCreating] = useState(false);
   const myModels = useApi<AIModel[]>("/models/me", 60000);
+  // S-476: the create dialog offers the deployment's flavors, as the
+  // squad Agents page does (it showed only "Base" here).
+  const flavors = useApi<AgentFlavorsPayload>(creating ? "/agent-flavors" : "");
   const agents = useApi<Agent[]>(`/squads/${squadId}/agents`, 15000);
   const board = useApi<BoardPayload>(`/squads/${squadId}/board`, 15000);
   const metering = useApi<MeteringSummary>(`/squads/${squadId}/metering`, 30000);
-  const audit = useApi<AuditEntry[]>(`/squads/${squadId}/audit?limit=15`, 30000);
+  // S-474: the paged read names people and things, and quiet=1 leaves out
+  // bookkeeping such as metering.
+  const audit = useApi<unknown>(`/squads/${squadId}/audit?paged=1&quiet=1&limit=30`, 30000);
 
   const agentItems = agents.data || [];
   const tasks = board.data?.tasks || [];
@@ -46,13 +53,6 @@ export default function SquadCockpitPage() {
 
   const agentName = (id?: string) =>
     agentItems.find((agent) => agent.id === id)?.name ?? (id ? id.slice(0, 8) : "unassigned");
-
-  const auditName = (entry: AuditEntry) => {
-    if (entry.actor_type === "agent") {
-      return agentName(entry.actor_id);
-    }
-    return undefined;
-  };
 
   const taskHref = (taskId: string) => `/squads/${squadId}/tasks/${taskId}`;
 
@@ -139,10 +139,11 @@ export default function SquadCockpitPage() {
         <Collapsible id="squad-recent-activity" title="Recent activity">
           <ActivityFeed
             squadId={squadId}
-            entries={audit.data || []}
+            entries={parseAuditPage(audit.data).entries}
             emptyTitle="No recorded activity yet"
             emptyHint="Actions on tasks, agents and grants show up here as they happen."
-            nameFor={auditName}
+            max={15}
+            nameFor={(entry: AuditEntry) => rosterName(entry, agentItems)}
           />
         </Collapsible>
 
@@ -155,6 +156,7 @@ export default function SquadCockpitPage() {
             submitLabel="Create agent"
             models={myModels.data ?? []}
             modelsLoading={myModels.loading}
+            flavors={parseAgentFlavors(flavors.data)}
             onClose={() => setCreating(false)}
             onSubmit={async (values) => {
               await apiPost<Agent>(`/squads/${squadId}/agents`, token, values);
@@ -166,4 +168,12 @@ export default function SquadCockpitPage() {
       </AppShell>
     </AuthGate>
   );
+}
+
+// S-474: the paged audit names its actors; an agent row from before
+// that (or one the server could not name) still reads as the roster
+// name rather than "Unknown agent".
+function rosterName(entry: AuditEntry, roster: readonly Agent[]): string | undefined {
+  if (entry.actor_type !== "agent" || entry.actor_display) return undefined;
+  return roster.find((a) => a.id === entry.actor_id)?.name;
 }

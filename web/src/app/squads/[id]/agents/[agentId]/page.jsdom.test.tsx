@@ -58,6 +58,11 @@ const env = vi.hoisted(() => ({
   // control plane without the endpoint); builtinGetQueue answers the next
   // reads first (a view, or an error to throw).
   builtinGrants: null as unknown,
+  // ADR-0028 GET /agents/ag1/exec-settings: undefined = the default stub
+  // ({}), null = 404 (a control plane without the endpoint).
+  execSettings: undefined as unknown,
+  // ADR-0028 D5: GET /agents/ag1/confirmations rows (null = route 404).
+  agentConfirmations: [] as unknown[] | null,
   builtinGetQueue: [] as unknown[],
   builtinGets: 0,
   // PUT /agents/ag1/builtin-grants: recorded apart from `puts`; each answer
@@ -265,6 +270,12 @@ vi.mock("../../../../../lib/api", () => ({
       this.status = status;
     }
   },
+  // ADR-0028 D5: the chat's approval requests.
+  apiGetIfChanged: async (path: string) => {
+    if (path !== "/agents/ag1/confirmations") return { data: null, etag: null };
+    if (env.agentConfirmations === null) throw Object.assign(new Error("Not Found"), { status: 404 });
+    return { data: { agent_id: "ag1", confirmations: env.agentConfirmations }, etag: '"c1"' };
+  },
   apiGetWithETag: async (path: string) => {
     if (path !== "/agents/ag1/permissions") return { data: {}, etag: null };
     if (env.permsGetGate) await env.permsGetGate;
@@ -292,6 +303,10 @@ vi.mock("../../../../../lib/api", () => ({
       if (env.permsGetGate) await env.permsGetGate;
       if (env.permsGetThrow) throw env.permsGetThrow;
       return env.permsFresh ?? env.perms;
+    }
+    if (path === "/agents/ag1/exec-settings" && env.execSettings !== undefined) {
+      if (env.execSettings === null) throw Object.assign(new Error("Not Found"), { status: 404 });
+      return env.execSettings;
     }
     if (path === "/agents/ag1/builtin-grants") {
       env.builtinGets++;
@@ -440,6 +455,8 @@ function chatMsg(id: string, from: "user" | "agent", text: string, extra: Record
 }
 
 beforeEach(() => {
+  env.execSettings = undefined;
+  env.agentConfirmations = [];
   env.squadOwner = undefined;
   env.squadsLoading = false;
   env.agents = [agent()];
@@ -730,6 +747,44 @@ describe("restart flow", () => {
 });
 
 describe("chat thread", () => {
+  // ADR-0028 D5: the agent's approval requests sit in the thread by time.
+  it("shows an approval request where the agent asked, with the owner's buttons", async () => {
+    const t = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
+    env.chat = [
+      chatMsg("m1", "user", "please deploy", { created_at: t(60_000) }),
+      chatMsg("m2", "agent", "deployed", { created_at: t(10_000) }),
+    ];
+    env.agentConfirmations = [
+      {
+        id: "cf1",
+        resource_id: "r1",
+        resource_name: "system-exec",
+        agent_id: "ag1",
+        tool: "exec#make",
+        state: "pending",
+        can_decide: true,
+        created_at: t(30_000),
+        display: "Run: make deploy",
+        exec_argv: ["make", "deploy"],
+      },
+    ];
+    render(<AgentProfilePage />);
+    const card = await screen.findByRole("article", { name: "Approval request: run a command" });
+    expect(within(card).getByText("Run: make deploy")).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Approve" })).toBeInTheDocument();
+    // Between the user's message and the agent's reply.
+    const order = (el: Element, other: Element) => el.compareDocumentPosition(other);
+    expect(order(screen.getByText("please deploy"), card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(order(card, screen.getByText("deployed")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows no approval cards when the control plane has no such route", async () => {
+    env.agentConfirmations = null;
+    render(<AgentProfilePage />);
+    await screen.findByText("coder is listening");
+    expect(screen.queryByRole("article", { name: /Approval request/ })).not.toBeInTheDocument();
+  });
+
   it("empty thread shows the listening state (S-304: reset is a /reset command)", () => {
     render(<AgentProfilePage />);
     expect(screen.getByText("coder is listening")).toBeInTheDocument();
@@ -978,11 +1033,13 @@ describe("chat thread", () => {
     );
   });
 
-  it("pending agent turn locks the composer and offers stop", async () => {
+  it("pending agent turn keeps the composer open and offers stop", async () => {
     env.chat = [chatMsg("c1", "user", "waiting", { status: "queued" })];
     render(<AgentProfilePage />);
     expect(await screen.findByText("Combobulating…")).toBeInTheDocument();
-    expect(screen.getByPlaceholderText("Waiting for coder to finish…")).toBeDisabled();
+    // #612: the next message can be typed and sent; it waits its turn.
+    expect(screen.getByPlaceholderText("Message coder… it waits until the current reply is done")).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Send message" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Stop agent turn" }));
     await vi.waitFor(() =>
       expect(env.posts.some((p) => p.path === "/agents/ag1/chat/cancel")).toBe(true),
@@ -995,7 +1052,7 @@ describe("chat thread", () => {
   // S-262: the indicator must survive the first response chunk and stay
   // until the turn-complete signal (final non-interim reply), with the
   // composer locked the whole time.
-  it("multi-message turn: interim reply renders but Combobulating stays and send is disabled", async () => {
+  it("multi-message turn: interim reply renders and Combobulating stays", async () => {
     env.chat = [
       chatMsg("c1", "user", "big task", { status: "delivered" }),
       chatMsg("c2", "agent", "First I will check the logs", {
@@ -1005,12 +1062,65 @@ describe("chat thread", () => {
     render(<AgentProfilePage />);
     // The interim progress note is rendered…
     expect(await screen.findByText("First I will check the logs")).toBeInTheDocument();
-    // …but the turn is not over: indicator still showing, composer locked.
+    // …but the turn is not over: indicator still showing, stop offered.
     expect(screen.getByText("Combobulating…")).toBeInTheDocument();
-    expect(screen.getByPlaceholderText("Waiting for coder to finish…")).toBeDisabled();
-    // Send is replaced by the stop control while the turn is in flight.
     expect(screen.getByRole("button", { name: "Stop agent turn" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Send message" })).not.toBeInTheDocument();
+    // #612: Send stays next to Stop.
+    expect(screen.getByRole("button", { name: "Send message" })).toBeInTheDocument();
+  });
+
+  // #612: messages sent while the agent works wait in line above the
+  // composer; each can be removed before the agent gets to it.
+  it("queued messages wait above the composer and can be removed", async () => {
+    env.chat = [
+      chatMsg("c1", "user", "first ask", { status: "pending" }),
+      chatMsg("c2", "user", "second ask", { status: "pending" }),
+      chatMsg("c3", "user", "third ask", { status: "pending" }),
+    ];
+    render(<AgentProfilePage />);
+    const queue = await screen.findByRole("region", { name: "Queued messages" });
+    expect(within(queue).getByText("second ask")).toBeInTheDocument();
+    expect(within(queue).getByText("third ask")).toBeInTheDocument();
+    expect(within(queue).queryByText("first ask")).not.toBeInTheDocument();
+    expect(within(queue).getByText(/Queued for coder · 2/)).toBeInTheDocument();
+    expect(screen.getByText("Combobulating…")).toBeInTheDocument();
+    const removes = within(queue).getAllByRole("button", { name: "Remove this queued message" });
+    await userEvent.click(removes[1]);
+    await vi.waitFor(() =>
+      expect(
+        env.posts.some(
+          (p) => p.path === "/agents/ag1/chat/cancel" && JSON.stringify(p.body) === JSON.stringify({ message_id: "c3" }),
+        ),
+      ).toBe(true),
+    );
+    expect(env.refreshes).toContain("/agents/ag1/chat");
+  });
+
+  // S-481: a queued message with no text (an image only) still shows a
+  // label: orText falls back on "" like the || it replaced.
+  it("a queued message with empty text shows (image)", async () => {
+    env.chat = [
+      chatMsg("c1", "user", "first ask", { status: "pending" }),
+      chatMsg("c2", "user", "", { status: "pending" }),
+    ];
+    render(<AgentProfilePage />);
+    const queue = await screen.findByRole("region", { name: "Queued messages" });
+    expect(within(queue).getByText("(image)")).toBeInTheDocument();
+  });
+
+  it("sends while the agent works", async () => {
+    env.chat = [chatMsg("c1", "user", "first ask", { status: "pending" })];
+    render(<AgentProfilePage />);
+    await screen.findByText("Combobulating…");
+    await userEvent.type(screen.getByPlaceholderText("Message coder… it waits until the current reply is done"), "next one");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() =>
+      expect(
+        env.posts.some(
+          (p) => p.path === "/agents/ag1/chat" && JSON.stringify(p.body) === JSON.stringify({ message: "next one", attachments: [] }),
+        ),
+      ).toBe(true),
+    );
   });
 
   it("turn completes on the final reply: indicator gone and send enabled", async () => {
@@ -3221,5 +3331,34 @@ describe("built-in tool grants (S-390)", () => {
     expect(within(screen.getByTestId("grant-group-api")).getByTestId("rest-agent-cred")).toHaveTextContent("cred:r1:ag1");
     expect(within(screen.getByTestId("grant-group-git")).getByRole("button", { name: "Edit" })).toBeInTheDocument();
     expect(within(screen.getByTestId("grant-group-skill")).queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
+  });
+});
+
+describe("command access (ADR-0028)", () => {
+  it("shows the tier and list on the Settings tab", async () => {
+    env.execSettings = {
+      tier: "high",
+      allowed_commands: ["git status", "go test *"],
+      min_tier: "",
+      effective_tier: "high",
+      exec_granted: true,
+      warnings: [],
+      etag: "e1",
+    };
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    const section = await screen.findByTestId("exec-settings-section");
+    expect(within(section).getByRole("radio", { name: "High" })).toBeChecked();
+    expect(within(section).getByLabelText("Allowed commands")).toHaveValue("git status\ngo test *");
+    expect(screen.getByText("High · 2 commands")).toBeInTheDocument();
+  });
+
+  it("is hidden on a control plane without exec settings (404)", async () => {
+    env.execSettings = null;
+    render(<AgentProfilePage />);
+    await openConfigTab();
+    await screen.findByText("Built-in tools");
+    expect(screen.queryByText("Command access")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("exec-settings-section")).not.toBeInTheDocument();
   });
 });

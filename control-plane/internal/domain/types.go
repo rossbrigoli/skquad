@@ -193,7 +193,27 @@ type Agent struct {
 	// persisted; nil (omitted) when the mode is off or the cluster could
 	// not be read.
 	Browser *AgentBrowser `json:"browser,omitempty"`
+	// Runtime is the agent's own pod state (S-473), read from the Agent CR
+	// status written by the operator. NOT persisted; nil (omitted) when
+	// the cluster is not read, could not be read, or has no CR yet.
+	Runtime *AgentRuntime `json:"runtime,omitempty"`
 }
+
+// AgentRuntime reports whether an agent's pod is up (S-473).
+type AgentRuntime struct {
+	// State is one of the AgentRuntime* constants.
+	State string `json:"state"`
+	// Reason is a short code for error or an unclear starting state.
+	Reason string `json:"reason,omitempty"`
+}
+
+// AgentRuntime states (S-473).
+const (
+	AgentRuntimeOnline   = "online"
+	AgentRuntimeStarting = "starting"
+	AgentRuntimeOffline  = "offline"
+	AgentRuntimeError    = "error"
+)
 
 // AgentBrowser reports an agent's dedicated browser pod (S-375).
 type AgentBrowser struct {
@@ -844,7 +864,11 @@ const (
 	// §6.6): governed SSH diagnostics via the terminal-service. Credentials
 	// (CA-signed ephemeral certs or BYO static keys) live ONLY in the
 	// quarantine namespace; agents hold none.
-	ResSSH              ResourceType = "ssh"
+	ResSSH ResourceType = "ssh"
+	// ResExec (ADR-0028 D3) is the type of the one system-exec resource
+	// that exec confirmations hang off. No driver serves it and it is not
+	// grantable.
+	ResExec             ResourceType = "exec"
 	ResKnowledgeBase    ResourceType = "knowledge_base"
 	ResProjectWorkspace ResourceType = "project_workspace"
 )
@@ -1126,6 +1150,19 @@ type PendingConfirmation struct {
 	// AgentName is the requesting agent's name, filled in by the API for
 	// the owner's card (not stored). Empty when the agent is gone.
 	AgentName string `json:"agent_name,omitempty"`
+	// ExecArgv (ADR-0028 D3) is the argv an exec confirmation is bound
+	// to; nil for every other confirmation.
+	ExecArgv []string `json:"exec_argv,omitempty"`
+	// DecidedBy is the user who approved or denied (ADR-0028 D5); empty
+	// before a decision, for an expired row, for rows decided before
+	// migration 0091 and when that user was deleted.
+	DecidedBy string `json:"decided_by,omitempty"`
+	// DecidedByName is DecidedBy's display name, filled in by the API
+	// (not stored).
+	DecidedByName string `json:"decided_by_name,omitempty"`
+	// DecidedAt is when it was decided (approved_at for approvals made
+	// before migration 0091).
+	DecidedAt *time.Time `json:"decided_at,omitempty"`
 }
 
 // StandingGrant is a persistent "approve this and future" decision: the

@@ -271,12 +271,63 @@ export function agentTurnPending(
   const sorted = sortChatMessages(messages);
   const last = sorted[sorted.length - 1];
   if (!last) return false;
-  const turnInFlight = last.from_type === "user" || isInterimChatReply(last);
-  if (!turnInFlight) return false;
-  if (TURN_TERMINAL_STATUSES.has(last.status)) return false;
   const sentAt = Date.parse(last.created_at ?? "");
-  if (!Number.isFinite(sentAt)) return false;
-  return nowMs - sentAt < lockWindowMs;
+  if (!Number.isFinite(sentAt) || nowMs - sentAt >= lockWindowMs) return false;
+  const turnInFlight = last.from_type === "user" || isInterimChatReply(last);
+  if (turnInFlight && !TURN_TERMINAL_STATUSES.has(last.status)) return true;
+  // #612: a reply ends its own turn, but a message that waited behind it
+  // starts the next one.
+  return chatQueue(sorted).answering !== null;
+}
+
+/** #612: the user's chat messages the agent has not answered yet. The
+ *  runtime answers them one at a time, oldest first, and acks each one
+ *  only when its turn ends, so they are the user messages still
+ *  "pending". `answering` is the one the agent is on; `queued` wait
+ *  behind it. A final reply answers its own message (correlation id)
+ *  and, as turns run in order, every earlier one; a reply without a
+ *  correlation id (older runtimes) answers everything before it. */
+export type ChatQueue = { readonly answering: Message | null; readonly queued: readonly Message[] };
+
+export function chatQueue(messages: readonly Message[]): ChatQueue {
+  const sorted = sortChatMessages([...messages]);
+  let waiting: Message[] = [];
+  for (const msg of sorted) {
+    if (msg.from_type === "user") {
+      if (msg.status === "pending") waiting.push(msg);
+      continue;
+    }
+    if (msg.from_type !== "agent" || isInterimChatReply(msg)) continue;
+    const answered = msg.correlation_id ? waiting.findIndex((m) => m.id === msg.correlation_id) : waiting.length - 1;
+    if (answered >= 0) waiting = waiting.slice(answered + 1);
+  }
+  return { answering: waiting[0] ?? null, queued: waiting.slice(1) };
+}
+
+/** #612: the thread in the order turns ran. A message sent while the
+ *  agent was busy waited for the reply before it, so it is shown after
+ *  that reply rather than at the time it was typed. Messages with an
+ *  unreadable time keep the plain time order. */
+export function inAnswerOrder(sorted: readonly Message[]): Message[] {
+  const times = sorted.map((m) => Date.parse(m.created_at ?? ""));
+  if (times.some((t) => !Number.isFinite(t))) return [...sorted];
+  const repliedAt = new Map<string, number>();
+  sorted.forEach((m, i) => {
+    const corr = m.correlation_id;
+    if (m.from_type === "agent" && corr && !isInterimChatReply(m) && !repliedAt.has(corr)) repliedAt.set(corr, times[i]);
+  });
+  // A moved message sorts just after the reply it waited for (+0.5 ms).
+  let previousTurnEnd = Number.NEGATIVE_INFINITY;
+  const keyed = sorted.map((msg, index) => {
+    let key = times[index];
+    if (msg.from_type === "user") {
+      if (previousTurnEnd >= key) key = previousTurnEnd + 0.5;
+      previousTurnEnd = Math.max(previousTurnEnd, repliedAt.get(msg.id) ?? Number.NEGATIVE_INFINITY);
+    }
+    return { msg, key, index };
+  });
+  keyed.sort((a, b) => a.key - b.key || a.index - b.index);
+  return keyed.map((k) => k.msg);
 }
 
 // S-416 (AgentSubagent board): a task run shows in the chat as one divider
@@ -418,4 +469,45 @@ export function subagentTimeline(thread: readonly SubagentThreadEntry[]): Timeli
     }
   }
   return items;
+}
+
+/** ADR-0028 D5: places timed items (the agent's approval requests) among
+ * the sorted chat messages. Each item goes before the first message
+ * created after it; items newer than every message go in tail. Items
+ * keep their order. */
+export function placeByTime<T extends { created_at: string }>(
+  sorted: readonly Message[],
+  items: readonly T[],
+): { before: Map<string, T[]>; tail: T[] } {
+  const before = new Map<string, T[]>();
+  const tail: T[] = [];
+  const ordered = [...items].sort((a, b) => a.created_at.localeCompare(b.created_at));
+  let i = 0;
+  for (const item of ordered) {
+    const at = Date.parse(item.created_at);
+    // A message is passed over unless it is known to be newer than the
+    // item: an unparseable time on either side counts as "not newer".
+    const notNewer = (msgAt: number) =>
+      Number.isNaN(msgAt) || Number.isNaN(at) || msgAt <= at;
+    while (i < sorted.length && notNewer(Date.parse(sorted[i].created_at ?? ""))) i++;
+    if (i < sorted.length) {
+      const list = before.get(sorted[i].id) ?? [];
+      list.push(item);
+      before.set(sorted[i].id, list);
+    } else {
+      tail.push(item);
+    }
+  }
+  return { before, tail };
+}
+
+// S-474: the runtime asks an agent to end a task reply with a status line
+// ("skquad_status: done" or "skquad_status: blocked"), which it reads to
+// settle the task. People do not need to see it: drop such lines (with or
+// without backticks) and the blank space they leave at the end.
+const STATUS_MARKER_LINE = /^[ \t>*_-]*`?skquad_status:\s*(?:done|blocked)\b[^\n]*$/gim;
+
+export function stripStatusMarker(text: string): string {
+  if (!/skquad_status/i.test(text)) return text;
+  return text.replace(STATUS_MARKER_LINE, "").replace(/\n{3,}/g, "\n\n").trimEnd();
 }

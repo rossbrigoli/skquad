@@ -138,7 +138,10 @@ func main() {
 func openStore(cfg *config.Config) (httpapi.Store, func()) {
 	if cfg.DatabaseURL == "" {
 		slog.Info("using in-memory control-plane store")
-		return storage.NewMemoryStore(), func() {
+		mem := storage.NewMemoryStore()
+		// Migration 0090's row: exec confirmations hang off it (ADR-0028).
+		_ = mem.SeedSystemExec(context.Background())
+		return mem, func() {
 			// Intentionally empty: the in-memory store holds no external
 			// resources, so there is nothing to release on shutdown.
 		}

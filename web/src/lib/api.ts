@@ -103,6 +103,9 @@ export type Agent = {
   // platform runs per-agent browser pods; absent (mode off, old control
   // plane, cluster unreadable) means "show nothing".
   browser?: AgentBrowser | null;
+  // S-473: whether the agent's own pod is up. Absent (old control plane,
+  // cluster unreadable, no CR yet) means "show nothing".
+  runtime?: AgentRuntime | null;
   created_at?: string;
   updated_at?: string;
 };
@@ -114,6 +117,15 @@ export type AgentBrowserReason = "quota" | "image" | "crashloop" | "config" | "u
 export type AgentBrowser = {
   state: AgentBrowserState;
   reason?: AgentBrowserReason;
+};
+
+// S-473: the agent's pod, from the Agent CR status. "starting" covers a
+// wake in progress; "offline" is scaled to zero.
+export type AgentRuntimeState = "online" | "starting" | "offline" | "error";
+export type AgentRuntimeReason = "workspace" | "credential" | "orphaned" | "unknown";
+export type AgentRuntime = {
+  state: AgentRuntimeState;
+  reason?: AgentRuntimeReason;
 };
 
 export type AgentIdentity = {
@@ -520,6 +532,49 @@ export async function apiGetWithETag<T>(path: string, token: string): Promise<{ 
   }
   const etag = response.headers.get("ETag");
   return { data: (await response.json()) as T, etag: etag && etag.trim() !== "" ? etag : null };
+}
+
+// ADR-0028 D5: a polled GET that sends the last ETag as If-None-Match.
+// data is null when the server answered 304 Not Modified (keep what you
+// have); etag is the version to send next time.
+export async function apiGetIfChanged<T>(
+  path: string,
+  token: string,
+  etag: string | null,
+): Promise<{ data: T | null; etag: string | null }> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (token.trim() !== "") {
+    headers.Authorization = `Bearer ${token.trim()}`;
+  }
+  if (etag) {
+    headers["If-None-Match"] = etag;
+  }
+  const response = await fetch(`${apiBaseUrl()}${path}`, {
+    method: "GET",
+    headers,
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+  if (response.status === 304) {
+    return { data: null, etag };
+  }
+  if (!response.ok) {
+    throw await apiErrorFrom(response);
+  }
+  const next = response.headers.get("ETag");
+  return { data: (await response.json()) as T, etag: next && next.trim() !== "" ? next : null };
+}
+
+async function apiErrorFrom(response: Response): Promise<ApiError> {
+  let message = response.statusText;
+  let body: unknown = undefined;
+  try {
+    body = await response.json();
+    message = extractErrorMessage(body as { error?: { message?: unknown }; message?: unknown } | null) || message;
+  } catch {
+    // Keep the HTTP status text when the body is not JSON.
+  }
+  return new ApiError(response.status, message, body);
 }
 
 // S-239: GET for paged listings — returns the parsed body plus the

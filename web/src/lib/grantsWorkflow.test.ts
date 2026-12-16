@@ -3,6 +3,9 @@
 // (slice B GrantRequest / slice C1 PendingConfirmation + StandingGrant).
 import { describe, expect, it } from "vitest";
 import {
+  approverText,
+  confirmationOutcomeText,
+  execFamilyLabel,
   confirmationDecisionChip,
   confirmationDecisionLabel,
   confirmationIsPending,
@@ -88,8 +91,8 @@ describe("standingGrantStatus", () => {
 
 describe("confirmation decision helpers", () => {
   it("labels every terminal state", () => {
-    expect(confirmationDecisionLabel("approved_once")).toBe("Approved (one-shot)");
-    expect(confirmationDecisionLabel("approved_standing")).toBe("Approved — standing grant");
+    expect(confirmationDecisionLabel("approved_once")).toBe("Approved once");
+    expect(confirmationDecisionLabel("approved_standing")).toBe("Approved this and future");
     expect(confirmationDecisionLabel("denied")).toBe("Denied");
     expect(confirmationDecisionLabel("expired")).toBe("Expired");
     expect(confirmationDecisionLabel("pending")).toBe("");
@@ -199,5 +202,42 @@ describe("pending predicate + switch defaults", () => {
   });
   it("summarizeScope skips an empty numeric_caps object (no blank row)", () => {
     expect(summarizeScope({ numeric_caps: {} })).toEqual([]);
+  });
+});
+
+describe("ADR-0028 helpers", () => {
+  it("execFamilyLabel names the program and first argument, none for one word", () => {
+    expect(execFamilyLabel(["git", "push", "origin", "main"])).toBe("git push …");
+    expect(execFamilyLabel(["git", "status"])).toBe("git status …");
+    expect(execFamilyLabel(["make"])).toBe("");
+    expect(execFamilyLabel(undefined)).toBe("");
+  });
+
+  it("approverText names who can approve, with fallbacks", () => {
+    expect(approverText({ approver: "squad_owner", approver_name: "Ross" })).toBe(
+      "Only Ross, the squad owner, can approve this.",
+    );
+    expect(approverText({ approver: "squad_owner" })).toBe("Only the squad owner can approve this.");
+    expect(approverText({ approver: "resource_owner", approver_name: "Ana", resource_name: "Bucket" })).toBe(
+      "Only Ana, who owns Bucket, or a platform admin can approve this.",
+    );
+    expect(approverText({ approver: "resource_owner" })).toBe(
+      "Only the owner of this resource or a platform admin can approve this.",
+    );
+    // S-480: a blank resource name falls back too (orText, not ??).
+    expect(approverText({ approver: "resource_owner", resource_name: "  " })).toBe(
+      "Only the owner of this resource or a platform admin can approve this.",
+    );
+    expect(approverText({})).toBe("Waiting for the person who approves these requests.");
+  });
+
+  it("confirmationOutcomeText says what, who and when when known", () => {
+    const rel = (iso: string) => `at ${iso}`;
+    expect(
+      confirmationOutcomeText({ state: "approved_once", decided_by_name: "Ross", decided_at: "T1" }, rel),
+    ).toBe("Approved once by Ross, at T1");
+    expect(confirmationOutcomeText({ state: "denied" }, rel)).toBe("Denied");
+    expect(confirmationOutcomeText({ state: "expired", decided_at: "T2" }, rel)).toBe("Expired, at T2");
+    expect(confirmationOutcomeText({ state: "pending" }, rel)).toBe("");
   });
 });

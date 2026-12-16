@@ -383,3 +383,31 @@ describe("list parsing", () => {
     expect(toolsFromList(undefined)).toEqual([]);
   });
 });
+
+// ADR-0028: a PATCH replaces the whole policy, so the exec card must keep
+// the platform minimum and the approval wait it loaded.
+describe("exec minimum tier and approval wait", () => {
+  it("loads both and sends them back", () => {
+    const f = formFromTool(
+      tool("exec", { policy: { timeoutSeconds: 60, minTier: "medium", approvalWaitSeconds: 120 } }),
+    );
+    expect(f.minTier).toBe("medium");
+    expect(f.approvalWaitSeconds).toBe("120");
+    expect(buildToolPolicy("exec", f)).toMatchObject({ minTier: "medium", approvalWaitSeconds: 120 });
+  });
+
+  it("omits them when unset, and sends a zero wait", () => {
+    const unset = buildToolPolicy("exec", form("exec"));
+    expect(unset).not.toHaveProperty("minTier");
+    expect(unset).not.toHaveProperty("approvalWaitSeconds");
+    expect(buildToolPolicy("exec", form("exec", { approvalWaitSeconds: "0" }))).toMatchObject({ approvalWaitSeconds: 0 });
+  });
+
+  it("validates the wait as a whole number from 0 to 3600", () => {
+    expect(validateToolForm("exec", form("exec", { approvalWaitSeconds: "" }))).toBeNull();
+    expect(validateToolForm("exec", form("exec", { approvalWaitSeconds: "3600" }))).toBeNull();
+    for (const bad of ["-1", "3601", "1.5", "soon"]) {
+      expect(validateToolForm("exec", form("exec", { approvalWaitSeconds: bad }))).toContain("approvalWaitSeconds");
+    }
+  });
+});

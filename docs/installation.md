@@ -95,8 +95,8 @@ Sum of default pod *requests* for the control plane (with bundled Postgres):
   zero when idle, `agent.idleTimeout` default 15 min).
 - **Embedder GPU (optional):** any node exposing `nvidia.com/gpu`,
   `amd.com/gpu`, or `gpu.intel.com/i915`. No GPU → automatic CPU fallback
-  (slower embeddings, still functional). The embedder requests 1 CPU /
-  1.5–2 GiB itself.
+  (slower embeddings, still functional). The embedder requests 1 CPU and
+  1.5 GiB, but used about 3.6 GiB on CPU in testing (limit 5 GiB).
 
 ### Images
 
@@ -194,7 +194,7 @@ helm lint charts/skquad -f my-values.yaml
 
 # Dev-grade install (NOT for exposed environments):
 helm upgrade --install skquad charts/skquad \
-  --namespace skquad-system --create-namespace \
+  --namespace skquad-system --create-namespace --set namespace.create=false \
   -f my-values.yaml
 
 kubectl -n skquad-system rollout status deployment/skquad-api-server
@@ -362,7 +362,7 @@ nodes:
 ```
 
 Then `helm upgrade --install skquad charts/skquad -n skquad-system
---create-namespace -f my-values.yaml` (with the internal token and auth mode from §3) and open `http://localhost:8080` through an Ingress
+--create-namespace --set namespace.create=false -f my-values.yaml` (with the internal token and auth mode from §3) and open `http://localhost:8080` through an Ingress
 with `ingress.className: kind`. An ingress needs `apiServer.authMode: oidc`: in dev mode the API serves loopback callers only, and the chart refuses `apiServer.devAuth.allowRemote` with its own ingress (S-394). For a dev install on kind, use the port-forward and local web app from §3 instead.
 
 ## 5. Vanilla Kubernetes (kubeadm)

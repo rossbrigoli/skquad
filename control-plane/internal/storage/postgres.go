@@ -34,6 +34,9 @@ var migrationFS embed.FS
 const migrationLockKey int64 = 0x5A51444144
 const agentWorkNotifyChannel = "skquad_agent_work"
 
+// chatStreamNotifyChannel carries chat stream events (ADR-0031).
+const chatStreamNotifyChannel = "skquad_chat_stream"
+
 type migrationFile struct {
 	Version  string
 	SQL      string
@@ -3955,12 +3958,13 @@ func (p *PostgresStore) ResetAgentChat(ctx context.Context, agentID, squadID, tr
 	return archived, resetAt, nil
 }
 
-// CancelChatTurn (S-175) marks the newest still-live user chat message for
-// the agent as cancelled. "Live" = pending/delivered, after the chat-reset
+// CancelChatTurn (S-175) marks a still-live user chat message for the
+// agent as cancelled. "Live" = pending/delivered, after the chat-reset
 // boundary, and not yet answered by the agent (a human-chat reply carries
-// the trigger message id as its correlation_id). Returns ErrNotFound when
-// there is no live turn.
-func (p *PostgresStore) CancelChatTurn(ctx context.Context, agentID string) (*domain.Message, error) {
+// the trigger message id as its correlation_id). An empty messageID picks
+// the turn being answered (#612): the oldest pending message first, then
+// the newest delivered one. Returns ErrNotFound when there is no live turn.
+func (p *PostgresStore) CancelChatTurn(ctx context.Context, agentID, messageID string) (*domain.Message, error) {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return nil, mapPgErr(err)
@@ -3981,13 +3985,17 @@ func (p *PostgresStore) CancelChatTurn(ctx context.Context, agentID string) (*do
 				SELECT 1 FROM messages r
 				WHERE r.from_type = 'agent' AND r.correlation_id = m.id
 			  )
-			ORDER BY m.created_at DESC, m.id DESC
+			  AND ($6 = '' OR m.id::text = $6)
+			ORDER BY (m.status = $4) DESC,
+			         CASE WHEN m.status = $4 THEN m.created_at END ASC,
+			         CASE WHEN m.status = $4 THEN m.id END ASC,
+			         m.created_at DESC, m.id DESC
 			LIMIT 1
 		)
 		RETURNING id::text, from_type, from_id::text, to_agent_id::text, squad_id::text,
 		          type, payload, status, coalesce(correlation_id::text, ''), attempts, max_attempts,
 		          next_retry_at, expires_at, timeout_at, terminal_reason, created_at, delivered_at
-	`, agentID, domain.MessageCancelled, "cancelled by user", domain.MessagePending, domain.MessageDelivered)
+	`, agentID, domain.MessageCancelled, "cancelled by user", domain.MessagePending, domain.MessageDelivered, messageID)
 	updated, err := scanMessage(row)
 	if err != nil {
 		return nil, err
@@ -4595,6 +4603,60 @@ func (p *PostgresStore) WaitForAgentWork(ctx context.Context, agentID string, ti
 			}
 		}
 	}
+}
+
+// NotifyChatStream sends the payloads on skquad_chat_stream in one round
+// trip. The statements run in order on one connection, so every listener
+// receives them in this order (ADR-0031 D3).
+func (p *PostgresStore) NotifyChatStream(ctx context.Context, payloads []string) error {
+	if len(payloads) == 0 {
+		return nil
+	}
+	batch := &pgx.Batch{}
+	for _, payload := range payloads {
+		batch.Queue(`SELECT pg_notify($1, $2)`, chatStreamNotifyChannel, payload)
+	}
+	if err := p.pool.SendBatch(ctx, batch).Close(); err != nil {
+		return mapPgErr(err)
+	}
+	return nil
+}
+
+// SetChatStreamSink registers the receiver on the replica's listener and
+// starts it.
+func (p *PostgresStore) SetChatStreamSink(sink ChatStreamSink) {
+	p.workHub.setChatSink(sink)
+}
+
+// IsLiveChatTurn implements ChatStreamStore.
+func (p *PostgresStore) IsLiveChatTurn(ctx context.Context, agentID, messageID string) (bool, error) {
+	if _, err := uuid.Parse(messageID); err != nil {
+		return false, nil
+	}
+	if _, err := uuid.Parse(agentID); err != nil {
+		return false, nil
+	}
+	var live bool
+	err := p.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM messages m
+			JOIN agents a ON a.id = m.to_agent_id
+			WHERE m.id = $2
+			  AND m.to_agent_id = $1
+			  AND m.from_type = 'user'
+			  AND m.status IN ($3, $4)
+			  AND (a.chat_reset_at IS NULL OR m.created_at > a.chat_reset_at)
+			  AND NOT EXISTS (
+				SELECT 1 FROM messages r
+				WHERE r.from_type = 'agent' AND r.correlation_id = m.id
+				  AND coalesce(r.payload->>'interim', '') <> 'true'
+			  )
+		)
+	`, agentID, messageID, domain.MessagePending, domain.MessageDelivered).Scan(&live)
+	if err != nil {
+		return false, mapPgErr(err)
+	}
+	return live, nil
 }
 
 // classifyAgentWorkWaitError maps a WaitForNotification error to the

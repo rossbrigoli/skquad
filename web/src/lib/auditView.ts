@@ -355,7 +355,34 @@ const SENTENCES: Record<string, string> = {
   "aimodel.grants.set": "Changed model access",
   "aimodel.grant.revoke": "Revoked model access",
   "access.denied": "Was denied access",
+  // S-474: memory, routine and agent events the activity feeds show.
+  "memory.delete": "Deleted a memory",
+  "memory.compact_start": "Started a memory tidy-up",
+  "memory.compact": "Applied a memory tidy-up",
+  "memory.compact_discard": "Discarded a memory tidy-up",
+  "scheduled_job.pause": "Paused a routine",
+  "scheduled_job.update": "Changed a routine",
+  "agent.credentials": "Changed the agent's credentials",
 };
+
+// S-474: actions recorded on every model call, tool call or message. The
+// activity feeds leave them out (the control plane does too, with
+// quiet=1); the full audit trail keeps them.
+export const AUDIT_QUIET_ACTIONS: ReadonlySet<string> = new Set([
+  "llm.metering.ingest",
+  "resource.usage.ingest",
+  "message.ack",
+  "message.send",
+  "message.create",
+  "wait.create",
+  "wait.delete",
+]);
+
+// activityRows drops the bookkeeping rows (metering, message delivery,
+// waits) and keeps at most max of the rest (S-474).
+export function activityRows<T extends Pick<AuditEntry, "action">>(entries: readonly T[], max: number): T[] {
+  return entries.filter((e) => !AUDIT_QUIET_ACTIONS.has(e.action)).slice(0, max);
+}
 
 function article(word: string): string {
   return /^[aeiou]/i.test(word) ? "an" : "a";

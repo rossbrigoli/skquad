@@ -620,6 +620,9 @@ jobs:
       # false stays false (the kill switch).
       - name: Tool-event switches chart-shape check (ADR-0024)
         run: bash scripts/check_tool_events_template.sh
+      # ADR-0031: the chat streaming switch renders as a boolean only.
+      - name: Chat streaming switch chart-shape check (ADR-0031)
+        run: bash scripts/check_chat_streaming_template.sh
       # S-431 (ADR-0026): the dashboard's platform services: the env list
       # and the name-pinned Deployment read RBAC, quarantine namespaces too.
       - name: Platform services chart-shape check (S-431)

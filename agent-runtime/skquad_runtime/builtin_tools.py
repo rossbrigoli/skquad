@@ -26,6 +26,7 @@ from typing import Mapping
 from urllib import error, request
 from urllib.parse import quote, urlencode
 
+from . import exec_approval, exec_tiers
 from .runtime import A2A_CORRELATION, ToolCall, ToolResult
 from .tool_events import exec_audit, process_audit
 
@@ -194,19 +195,31 @@ class ExecTool:
         if not command.strip():
             return ToolResult(content="exec: empty command", ok=False)
 
-        patterns = self.policy.get("deniedPatterns") or DEFAULT_DENY_PATTERNS
-        for pattern in patterns:
-            try:
-                denied = re.search(pattern, command)
-            except re.error:
-                logger.warning("exec: invalid deniedPattern %r skipped", pattern)
-                continue
-            if denied:
-                audit["denied"] = True
-                return ToolResult(
-                    content=f"exec: command denied by policy (matched pattern: {pattern!r})",
-                    ok=False,
-                )
+        # ADR-0028: the agent's tier. low keeps the shell; medium and high
+        # run one allowlisted argv without a shell, or refuse.
+        decision = exec_tiers.decide(command, self.policy, self.context.workspace_dir)
+        audit["tier"] = decision.tier
+        if decision.error:
+            audit["denied"] = True
+            return ToolResult(content=decision.error, ok=False)
+        argv = ["/bin/sh", "-c", command] if decision.argv is None else decision.argv
+
+        denied = self._denied_pattern(command)
+        if denied is not None:
+            audit["denied"] = True
+            return ToolResult(
+                content=f"exec: command denied by policy (matched pattern: {denied!r})",
+                ok=False,
+            )
+
+        # ADR-0028 D3: at tier high, a command off the list runs once the
+        # owner approves it. The denylist above has already passed (an
+        # approval never lifts it) and the wait does not count against
+        # the exec timeout.
+        if decision.needs_approval:
+            refused = self._approve(decision, audit)
+            if refused is not None:
+                return refused
 
         timeout = int(self.policy.get("timeoutSeconds", 60))
         max_bytes = int(self.policy.get("maxOutputBytes", 65536))
@@ -226,11 +239,12 @@ class ExecTool:
             )
 
         if bool(call.arguments.get("background", False)):
-            return self._invoke_background(call, command, max_bytes, audit)
+            return self._invoke_background(call, command, max_bytes, audit, argv, decision.executable)
 
         try:
             proc = subprocess.run(
-                ["/bin/sh", "-c", command],
+                argv,
+                executable=decision.executable,
                 cwd=self.context.workspace_dir,
                 timeout=timeout,
                 capture_output=True,
@@ -255,8 +269,50 @@ class ExecTool:
             ok=proc.returncode == 0,
         )
 
+    def _denied_pattern(self, command: str) -> str | None:
+        """The first denylist pattern ``command`` matches, or None. An
+        invalid pattern is skipped (and logged)."""
+        for pattern in self.policy.get("deniedPatterns") or DEFAULT_DENY_PATTERNS:
+            try:
+                if re.search(pattern, command):
+                    return pattern
+            except re.error:
+                logger.warning("exec: invalid deniedPattern %r skipped", pattern)
+        return None
+
+    def _approve(self, decision: exec_tiers.ExecDecision, audit: dict[str, object]) -> ToolResult | None:
+        """Ask for and wait on the owner's approval; a ToolResult when the
+        command must not run."""
+        argv = decision.argv or []
+        program = decision.executable or ""
+        approval = exec_approval.ExecApprover(
+            self.context.control_plane_url, self.context.agent_id, self.context.agent_credential, self.policy
+        ).obtain(argv, program)
+        audit["approval"] = approval.mode
+        if not approval.allowed:
+            audit["denied"] = True
+            return ToolResult(content=approval.error, ok=False)
+        # The owner approved this path: resolve it again now and run it
+        # only if it is still the same program.
+        if exec_tiers.resolve_program(argv[0], self.context.workspace_dir) != program:
+            audit["denied"] = True
+            return ToolResult(
+                content=(
+                    f"exec: refused: {argv[0]!r} no longer resolves to {program}, the program the "
+                    "owner approved; nothing ran"
+                ),
+                ok=False,
+            )
+        return None
+
     def _invoke_background(
-        self, call: ToolCall, command: str, max_bytes: int, audit: dict[str, object] | None = None
+        self,
+        call: ToolCall,
+        command: str,
+        max_bytes: int,
+        audit: dict[str, object] | None = None,
+        argv: list[str] | None = None,
+        executable: str | None = None,
     ) -> ToolResult:
         """S-280: detached start with yieldMs early-return on fast exit."""
         yield_ms = self._yield_ms(call)
@@ -267,6 +323,8 @@ class ExecTool:
             self.context.workspace_dir,
             command,
             proc_tool.max_sessions,
+            argv=argv,
+            executable=executable,
         )
         if err:
             return ToolResult(content=f"exec background: {err}", ok=False)
@@ -449,9 +507,17 @@ def _new_session_id() -> str:
 
 
 def _start_background_session(
-    workspace_dir: str, command: str, max_sessions: int
+    workspace_dir: str,
+    command: str,
+    max_sessions: int,
+    argv: list[str] | None = None,
+    executable: str | None = None,
 ) -> tuple[dict | None, str]:
-    """Start ``command`` detached; returns (session, error_message)."""
+    """Start ``command`` detached; returns (session, error_message).
+
+    ``argv`` (ADR-0028, medium and high tiers) runs that argv without a
+    shell instead; ``command`` is still what the registry shows.
+    """
     with _PROCESS_LOCK:
         sessions = _load_sessions(workspace_dir)
         for s in sessions.values():
@@ -469,7 +535,8 @@ def _start_background_session(
             return None, f"cannot open session log: {exc}"
         try:
             proc = subprocess.Popen(
-                ["/bin/sh", "-c", command],
+                argv if argv is not None else ["/bin/sh", "-c", command],
+                executable=executable,
                 cwd=workspace_dir,
                 stdin=subprocess.PIPE,
                 stdout=log_fh,

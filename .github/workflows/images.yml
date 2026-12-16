@@ -300,3 +300,25 @@ jobs:
             BASE_IMAGE=ghcr.io/${{ env.GHCR_NAMESPACE }}/skquad-agent-runtime:${{ needs.version.outputs.version }}
           cache-from: type=gha,scope=agent-full
           cache-to: type=gha,mode=max,scope=agent-full
+
+  # Publishes the chart stamped with this release, so an install from it runs
+  # exactly these images. Nothing is committed back to git (S-141).
+  chart:
+    name: Publish Helm chart
+    needs: [gate, version, build, build-flavor-full]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Package and push chart
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          helm package charts/skquad --version "$VERSION" --app-version "$VERSION" --destination dist
+          helm push "dist/skquad-$VERSION.tgz" "oci://ghcr.io/$GHCR_NAMESPACE/charts"

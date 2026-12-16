@@ -9,7 +9,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/skquad-operator ./cmd/manager
 
-FROM alpine:3.22
+FROM alpine:3.25
 # S-441: take the Alpine security fixes published since the base image was
 # built (busybox, openssl, zlib); the image scan reports them otherwise.
 RUN apk upgrade --no-cache \

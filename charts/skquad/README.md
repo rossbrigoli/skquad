@@ -31,7 +31,7 @@ apiServer:
   devAuth:
     acknowledgeInsecure: true  # no login: every caller is a platform admin
 EOF
-helm install skquad charts/skquad -n skquad-system --create-namespace -f skquad-local-values.yaml
+helm install skquad charts/skquad -n skquad-system --create-namespace --set namespace.create=false -f skquad-local-values.yaml
 # The API serves loopback callers only: forward it, and run the web app
 # locally (it passes /api/v1 to SKQUAD_API_BASE_URL under next dev). The
 # dev server then reaches a dev-admin API: -H 127.0.0.1 keeps it local.
@@ -216,6 +216,10 @@ The chart defaults to GHCR images published by the repository workflows:
 - optional: `skquad-browser-service`, `skquad-browser-proxy`,
   `skquad-terminal-service` (with `smallstep/step-ca`), `skquad-k8s-mcp`
 
+An empty `tag` means the chart `appVersion`. A released chart
+(`oci://ghcr.io/rossbrigoli/charts/skquad`) carries the exact release there;
+a git checkout follows the `major.minor` series.
+
 Override `image.*.repository` and `image.*.tag` for local builds, private
 registries, or a specific `sha-<short-sha>` image.
 
@@ -344,6 +348,30 @@ unquoted `true`/`false` (for example `"off"` or `--set-string ...=false`)
 fails the render: the api-server would read it as the default, `true`,
 and leave the kill switch on. `scripts/check_tool_events_template.sh`
 checks both in CI. An api-server image older than ADR-0024 ignores them.
+
+### Chat streaming (ADR-0031)
+
+`chatStreaming.enabled` (default `false`): `SKQUAD_CHAT_STREAMING` on the
+api-server, and through the operator on agent pods. With `true` agents
+stream chat replies as the model writes them: the api-server serves
+`GET /api/v1/agents/{id}/chat/stream`, a Server-Sent Events stream for the
+agent's chat page (squad owner and platform admins only), and takes the
+agents' events on `POST /api/v1/agents/me/chat/stream`. With `false` both
+answer 404, agents make plain calls and the page keeps polling. The operator
+adds the env var to agent pods only when it is `true`, so turning it on (or
+off again) restarts the agents once; leaving it off changes no agent pod.
+
+`chatStreaming.disabledModels` (default `[]`): model names whose provider
+failed the streaming parity or usage check (ADR-0031 D2/D7,
+`scripts/chat_stream_parity.py`). Chat turns on these models keep
+non-streamed calls. Each entry must be a non-empty name without commas.
+
+Each api-server replica holds at most 256 streams, and 4 per agent per
+user; past either limit the endpoint answers 503 and the page keeps polling.
+A stream closes after 15 minutes plus up to 3 minutes of jitter, and the
+browser reconnects. The value must be an unquoted boolean; anything else
+fails the render. `scripts/check_chat_streaming_template.sh` checks it in
+CI. An api-server image older than ADR-0031 ignores it.
 
 ### Sandboxed agent runtime (S-419)
 

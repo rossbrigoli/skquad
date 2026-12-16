@@ -5,7 +5,8 @@ package httpapi
 //	GET /api/v1/agents/{agentID}/exec-settings
 //	PUT /api/v1/agents/{agentID}/exec-settings   (If-Match required)
 //
-// Squad owner only (loadOwnedAgent, like /builtin-grants). The view carries
+// GET: the squad owner or a platform admin (loadAgentForSettingsRead);
+// PUT: the squad owner only (loadOwnedAgent), like /builtin-grants. The view carries
 // the agent's own tier and list, the platform floor (the exec policy's
 // minTier) and the effective tier the runtime enforces. The ETag covers
 // the agent's canonical settings and is sent as the header and the body
@@ -21,6 +22,7 @@ package httpapi
 // protected until its runtime reports the tier (ADR-0028 Consequences).
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -50,7 +52,12 @@ type execSettingsView struct {
 // execMinTier reads the platform floor from the exec policy; "" when the
 // tool has no config row, no policy or no minTier.
 func (s *Server) execMinTier(r *http.Request) (string, error) {
-	cfg, err := s.store.GetBuiltinTool(r.Context(), domain.BuiltinToolExec)
+	return s.execMinTierCtx(r.Context())
+}
+
+// execMinTierCtx is execMinTier for callers without a request.
+func (s *Server) execMinTierCtx(ctx context.Context) (string, error) {
+	cfg, err := s.store.GetBuiltinTool(ctx, domain.BuiltinToolExec)
 	if errors.Is(err, storage.ErrNotFound) || (err == nil && cfg == nil) {
 		return "", nil
 	}
@@ -72,7 +79,7 @@ func minTierOf(policy json.RawMessage) string {
 
 // GET /api/v1/agents/{agentID}/exec-settings
 func (s *Server) getAgentExecSettings(w http.ResponseWriter, r *http.Request) {
-	agent, ok := s.loadOwnedAgent(w, r)
+	agent, ok := s.loadAgentForSettingsRead(w, r)
 	if !ok {
 		return
 	}

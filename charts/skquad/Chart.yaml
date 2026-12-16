@@ -5,5 +5,7 @@ type: application
 # 0.2.0 (S-394): breaking, apiServer.authMode has no default since S-361.
 # Release tooling does not read or rewrite this field.
 version: 0.2.0
-# appVersion tracks the Skquad release version (S-141: major.minor.build).
-appVersion: "0.1.100"
+# appVersion is the default tag of every skquad image. The release pipeline
+# stamps the exact major.minor.build into the chart it publishes; a git
+# checkout follows the major.minor series, so bump it with version.json.
+appVersion: "0.2"

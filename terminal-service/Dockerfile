@@ -25,7 +25,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/skquad-
 
 # Ansible layer: pinned venv + pinned collections, built in a throwaway
 # stage so the runtime only ever sees the final artifacts.
-FROM python:3.12-slim-bookworm AS ansible
+FROM python:3.14-slim-bookworm AS ansible
 ARG ANSIBLE_CORE_VERSION
 ARG COMMUNITY_GENERAL_VERSION
 RUN python -m venv --copies /opt/ansible-venv \
@@ -41,7 +41,7 @@ RUN python -m venv --copies /opt/ansible-venv \
 # minimal base that satisfies it. Hardening is preserved at the pod
 # securityContext (chart): read-only rootfs + nonroot. The service
 # binary itself remains a static Go build.
-FROM python:3.12-slim-bookworm
+FROM python:3.14-slim-bookworm
 # S-441: take the Debian security fixes published since the base image was
 # built (libc, util-linux, pam, zlib); the image scan reports them otherwise.
 RUN apt-get update \

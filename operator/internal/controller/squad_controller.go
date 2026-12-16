@@ -79,6 +79,7 @@ func (r *SquadReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespaceName}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, namespace, func() error {
 		ensureSquadLabels(&namespace.Labels, &squad)
+		ensureSquadPodSecurityLabels(&namespace.Labels)
 		return nil
 	}); err != nil {
 		return ctrl.Result{}, err
@@ -358,7 +359,9 @@ func (r *SquadReconciler) ensurePlatformEgressNetworkPolicy(ctx context.Context,
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, policy, func() error {
 		ensureSquadLabels(&policy.Labels, squad)
 		policy.Spec = networkingv1.NetworkPolicySpec{
-			PodSelector: metav1.LabelSelector{},
+			// ADR-0030 D3: only agent pods reach the platform; a
+			// browser pod in the namespace gets DNS and the proxy only.
+			PodSelector: agentPodSelector(),
 			PolicyTypes: []networkingv1.PolicyType{
 				networkingv1.PolicyTypeEgress,
 			},
@@ -443,7 +446,8 @@ func (r *SquadReconciler) ensureGrantedEgressNetworkPolicy(ctx context.Context, 
 			egress = append(egress, rule)
 		}
 		policy.Spec = networkingv1.NetworkPolicySpec{
-			PodSelector: metav1.LabelSelector{},
+			// ADR-0030 D3: the squad's CIDR grants are for its agents.
+			PodSelector: agentPodSelector(),
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
 			Egress:      egress,
 		}
@@ -560,6 +564,26 @@ func setCondition(conditions *[]metav1.Condition, condition metav1.Condition) {
 		}
 	}
 	*conditions = append(*conditions, condition)
+}
+
+// Pod Security Standards labels (ADR-0030 D5). Squad namespaces report
+// pods that would break "restricted" (audit log and API warnings) before
+// the level is enforced; enforcement is a later step, once the drill shows
+// no pod is flagged. An enforce label set by hand is left alone.
+const (
+	podSecurityAuditLabel = "pod-security.kubernetes.io/audit"
+	podSecurityWarnLabel  = "pod-security.kubernetes.io/warn"
+	podSecurityRestricted = "restricted"
+)
+
+// ensureSquadPodSecurityLabels sets the audit and warn modes. Enforce is
+// switched on by an operator change, never by hand on the namespace.
+func ensureSquadPodSecurityLabels(labels *map[string]string) {
+	if *labels == nil {
+		*labels = map[string]string{}
+	}
+	(*labels)[podSecurityAuditLabel] = podSecurityRestricted
+	(*labels)[podSecurityWarnLabel] = podSecurityRestricted
 }
 
 func ensureSquadLabels(labels *map[string]string, squad *skquadv1.Squad) {

@@ -148,6 +148,7 @@ type Store interface {
 	storage.DriftStore
 	storage.ToolEventStore
 	storage.PlatformHealthStore
+	storage.ChatStreamStore
 }
 
 // Server owns HTTP routing and request-scoped dependencies.
@@ -194,9 +195,13 @@ type Server struct {
 	// userSeen throttles users.last_seen_at writes (S-431): user id to
 	// the time this replica last wrote it.
 	userSeen sync.Map
-	// browserStates reads per-agent browser pod state (S-375); nil when
-	// per-agent browser pods are off, and Agent.browser is omitted.
-	browserStates AgentBrowserStates
+	// agentStates reads the Agent CRs for Agent.runtime (S-473) and, in
+	// per-agent browser mode, Agent.browser (S-375); nil without cluster
+	// access, and both fields are omitted.
+	agentStates AgentCRStates
+	// showBrowser is true when Agent.browser is reported (per-agent mode,
+	// or an explicit test reader).
+	showBrowser bool
 	// workspaceExec (S-332) runs file-management commands inside a
 	// running agent pod via the K8s exec subresource. Nil when K8s
 	// config is absent; workspace handlers answer 503 then.
@@ -207,6 +212,13 @@ type Server struct {
 	workspaceLease WorkspaceLeaseToucher
 	wsLeaseMu      sync.Mutex
 	wsLeaseLast    map[string]time.Time
+	// chatStreams counts open chat event streams (ADR-0031 D1 limits).
+	chatStreams *chatStreamLimiter
+	// chatHub follows live chat turns and feeds the open streams;
+	// chatPublish rate-limits agent publishes and caches turn liveness
+	// (ADR-0031 D3).
+	chatHub     *chatStreamHub
+	chatPublish *chatPublishGuard
 	// gwModels is the S-GWREG gateway model-deployment registry (the
 	// model_list half of the LiteLLM admin API). Built from the same
 	// LiteLLMAdminURL/master-key config as llmGateway; nil when the
@@ -428,9 +440,9 @@ type serverDeps struct {
 	agentResources     AgentResourcesConfigWriter
 	mcpEnumerate       MCPEnumerateClient
 	grantLinter        GrantLinter
-	// browserStates (S-375 test seam) replaces the Agent CR reader behind
-	// Agent.browser.
-	browserStates AgentBrowserStates
+	// agentStates (S-375/S-473 test seam) replaces the Agent CR reader
+	// behind Agent.browser and Agent.runtime.
+	agentStates AgentCRStates
 	// platformServices (S-431 test seam) replaces the Deployment reader
 	// behind GET /dashboard/health services.
 	platformServices PlatformServiceStatuses
@@ -639,8 +651,9 @@ func buildServer(cfg *config.Config, store Store, deps serverDeps) *Server {
 	// S-162: pod restarter for the Restart Agent button. Explicit
 	// argument wins (tests); otherwise build from in-cluster K8s config.
 	s.podRestarter = resolvePodRestarter(cfg, deps.restarter)
-	// S-375: Agent.browser from the Agent CRs (per-agent mode only).
-	s.browserStates = resolveBrowserStates(cfg, deps.browserStates)
+	// S-375/S-473: Agent.browser (per-agent mode only) and Agent.runtime
+	// from the Agent CRs.
+	s.agentStates, s.showBrowser = resolveAgentCRStates(cfg, deps.agentStates)
 	// S-332: workspace file browser exec client. Same resolve pattern.
 	s.workspaceExec = resolveWorkspaceExec(cfg, deps.workspaceExec)
 	// WS-LEASE: the browse-lease patcher rides the same K8s client as
@@ -650,6 +663,8 @@ func buildServer(cfg *config.Config, store Store, deps serverDeps) *Server {
 			s.workspaceLease = t
 		}
 	}
+	// ADR-0031 (S-477): chat streams, their limits and the hub.
+	s.initChatStreaming(cfg, store)
 	// S-GWREG: gateway rollout reloader. Explicit argument wins (tests);
 	// otherwise build from in-cluster K8s config.
 	s.gwReloader = resolveGatewayReloader(cfg, deps.gwReloader)
@@ -757,6 +772,8 @@ func (s *Server) publicRouter() http.Handler {
 			// squad only, sessions_history grant required).
 			r.Get("/peers/{agentID}/chat", s.listPeerChatHistory)
 			r.Post("/messages", s.createCurrentAgentMessage)
+			// ADR-0031 (S-477): live chat turn events for the stream.
+			r.Post("/chat/stream", s.publishAgentChatStream)
 			r.With(s.requireBuiltinTool(domain.BuiltinToolNotifyOwner)).Post("/notify-owner", s.notifyOwnerFromAgent)
 			// S-193: send_inbox builtin — agent-authored content to the
 			// squad owner's inbox (kind=agent_message).
@@ -806,6 +823,13 @@ func (s *Server) publicRouter() http.Handler {
 				r.Get("/waits", s.listWaits)
 				r.Get("/waits/{waitID}", s.getWait)
 				r.Delete("/waits/{waitID}", s.deleteWait)
+			})
+			// ADR-0028 D3: at tier high, the owner's approval for a
+			// command off the agent's allowed list (exec_confirmations.go).
+			r.Group(func(r chi.Router) {
+				r.Use(s.requireBuiltinTool(domain.BuiltinToolExec))
+				r.Post("/exec/confirmations", s.requestMyExecConfirmation)
+				r.Post("/exec/confirmations/{confID}/consume", s.consumeMyExecConfirmation)
 			})
 			// S-301: task-subagent live thread snapshot (replaceable view).
 			r.Post("/tasks/{taskID}/subagent-thread", s.publishCurrentAgentSubagentThread)
@@ -911,8 +935,12 @@ func (s *Server) publicRouter() http.Handler {
 			r.Get("/agent-flavors", s.listAgentFlavors)
 			r.Post("/agents/{agentID}/chat", s.createAgentChatMessage)
 			r.Get("/agents/{agentID}/chat", s.listAgentChatMessages)
+			// ADR-0028 D5: the agent's confirmations, for its chat.
+			r.Get("/agents/{agentID}/confirmations", s.listAgentConfirmations)
 			// S-175: stop button — cancel the agent's in-flight chat turn.
 			r.Post("/agents/{agentID}/chat/cancel", s.cancelAgentChatTurn)
+			// ADR-0031 (S-477): chat event stream (SSE).
+			r.Get("/agents/{agentID}/chat/stream", s.streamAgentChat)
 			// S-162: reset the chat thread / restart the agent pod.
 			r.Post("/agents/{agentID}/chat/reset", s.resetAgentChat)
 			r.Post("/agents/{agentID}/restart", s.restartAgent)
@@ -4585,7 +4613,7 @@ func (s *Server) convergeUnboundGatewayKey(ctx context.Context, agent *domain.Ag
 }
 
 func (s *Server) listAgentPermissions(w http.ResponseWriter, r *http.Request) {
-	agent, ok := s.loadOwnedAgent(w, r)
+	agent, ok := s.loadAgentForSettingsRead(w, r)
 	if !ok {
 		return
 	}
@@ -5611,6 +5639,9 @@ func (s *Server) createCurrentAgentMessage(w http.ResponseWriter, r *http.Reques
 		writeStorageError(w, err)
 		return
 	}
+	// ADR-0031: a reply to a chat turn ends (or, interim, advances) its
+	// stream; the page fetches the stored message at once.
+	s.notifyChatReply(r.Context(), principal.Agent.ID, created)
 	if err := s.syncAgentStatusFromPendingWork(r.Context(), target.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", msgUpdateTargetAgentState)
 		return
@@ -7928,6 +7959,17 @@ func (s *Server) loadAgentForAction(w http.ResponseWriter, r *http.Request, acti
 		return nil, false
 	}
 	return agent, true
+}
+
+// loadAgentForSettingsRead lets the squad owner or a platform admin read
+// an agent's owner-managed settings: built-in grants, resource grants,
+// command access and effective tools. Changing them stays owner-only
+// (loadOwnedAgent); squad members with read access do not see them.
+func (s *Server) loadAgentForSettingsRead(w http.ResponseWriter, r *http.Request) (*domain.Agent, bool) {
+	if u := currentUser(r.Context()); u != nil && u.Role == domain.RolePlatformAdmin {
+		return s.loadAccessibleAgent(w, r)
+	}
+	return s.loadOwnedAgent(w, r)
 }
 
 func (s *Server) loadOwnedAgent(w http.ResponseWriter, r *http.Request) (*domain.Agent, bool) {

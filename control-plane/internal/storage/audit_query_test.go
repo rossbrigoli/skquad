@@ -133,6 +133,9 @@ func runAuditQueryContract(t *testing.T, store auditQueryStore) {
 		{"squad list", AuditQuery{SquadIDs: []string{squadA, uuid.NewString()}}, []string{"agent_permissions.set", "task.claim"}},
 		{"empty squad list matches nothing", AuditQuery{SquadIDs: []string{}}, []string{}},
 		{"actions within squads", AuditQuery{SquadIDs: []string{squadA}, Actions: []string{"task.claim"}}, []string{"task.claim"}},
+		// S-474: activity feeds leave bookkeeping out.
+		{"exclude actions", AuditQuery{SquadID: squadA, ExcludeActions: []string{"task.claim"}}, []string{"agent_permissions.set"}},
+		{"actions minus excluded", AuditQuery{Actions: []string{"access.denied", "task.claim"}, ExcludeActions: []string{"task.claim"}}, []string{"access.denied"}},
 	}
 	for _, c := range cases {
 		got := actions(window(c.q))

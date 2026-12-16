@@ -88,6 +88,9 @@ type DashboardAgent struct {
 	// it has none, the most recently updated "in-review"/"blocked" task.
 	// Omitted when none.
 	LastTask *DashboardAgentTask `json:"last_task,omitempty"`
+	// Runtime is whether the agent's pod is up (S-473), as on the agent
+	// API. Omitted when the cluster is not read or has no CR for it.
+	Runtime *domain.AgentRuntime `json:"runtime,omitempty"`
 }
 
 type DashboardSquad struct {
@@ -157,9 +160,11 @@ func (s *Server) getDashboard(w http.ResponseWriter, r *http.Request) {
 		payload.Scope = "all"
 	}
 	payload.Squads = make([]DashboardSquad, 0, len(squads))
+	// S-473: one Agent CR read for every squad's agents.
+	runtimes := s.agentRuntimes(r.Context())
 
 	for _, squad := range squads {
-		entry, err := s.dashboardSquadEntry(r.Context(), squad, ownerNames, modelLabels)
+		entry, err := s.dashboardSquadEntry(r.Context(), squad, ownerNames, modelLabels, runtimes)
 		if err != nil {
 			writeStorageError(w, err)
 			return
@@ -209,7 +214,7 @@ func (s *Server) dashboardOwnerName(ctx context.Context, cache map[string]string
 // counts, cost aggregate, and its agents with per-agent cost, bound model
 // and current/last task (S-242). The per-agent task picks are computed
 // from the squad's already-fetched task list — no extra queries per agent.
-func (s *Server) dashboardSquadEntry(ctx context.Context, squad *domain.Squad, ownerNames map[string]string, modelLabels map[string]string) (DashboardSquad, error) {
+func (s *Server) dashboardSquadEntry(ctx context.Context, squad *domain.Squad, ownerNames map[string]string, modelLabels map[string]string, runtimes map[string]domain.AgentRuntime) (DashboardSquad, error) {
 	entry := DashboardSquad{
 		ID:         squad.ID,
 		Name:       squad.Name,
@@ -236,7 +241,7 @@ func (s *Server) dashboardSquadEntry(ctx context.Context, squad *domain.Squad, o
 		entry.Cost = costFromMetering(usage)
 	}
 
-	agents, err := s.dashboardAgents(ctx, squad.ID, squadTasks, modelLabels)
+	agents, err := s.dashboardAgents(ctx, squad.ID, squadTasks, modelLabels, runtimes)
 	if err != nil {
 		return entry, err
 	}
@@ -246,7 +251,7 @@ func (s *Server) dashboardSquadEntry(ctx context.Context, squad *domain.Squad, o
 
 // dashboardAgents builds the per-agent dashboard rows for a squad, using
 // the squad's already-fetched task list for the current/last picks.
-func (s *Server) dashboardAgents(ctx context.Context, squadID string, squadTasks []*domain.Task, modelLabels map[string]string) ([]DashboardAgent, error) {
+func (s *Server) dashboardAgents(ctx context.Context, squadID string, squadTasks []*domain.Task, modelLabels map[string]string, runtimes map[string]domain.AgentRuntime) ([]DashboardAgent, error) {
 	agents, err := s.store.ListAgents(ctx, squadID)
 	if err != nil {
 		return nil, err
@@ -263,6 +268,9 @@ func (s *Server) dashboardAgents(ctx context.Context, squadID string, squadTasks
 		}
 		if agent.AIModelID != "" {
 			da.Model = modelLabels[agent.AIModelID]
+		}
+		if rt, ok := runtimes[agent.ID]; ok {
+			da.Runtime = &rt
 		}
 		if p, ok := picks[agent.ID]; ok {
 			da.CurrentTask = toDashboardAgentTask(p.current)

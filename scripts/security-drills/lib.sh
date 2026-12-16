@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # lib.sh — shared helpers for skquad security drills (TG-9 / S-255).
-# Sourced by bypass_suite.sh, secret_probe.sh, revocation_drill.sh.
+# Sourced by bypass_suite.sh, secret_probe.sh, revocation_drill.sh,
+# tool_events_drill.sh and exec_tiers_drill.sh.
 # Defensive: read-only against the cluster except for drill-owned throwaway
 # resources named skquad-drill-* (created/deleted by the drills themselves).
 

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "./api";
 import {
+  placeByTime,
   agentTurnPending,
+  stripStatusMarker,
   subagentTask,
   subagentTimeline,
   taskMarkerLabel,
@@ -21,6 +23,8 @@ import {
   truncateText,
   chatTaskId,
   chatTaskLifecycle,
+  chatQueue,
+  inAnswerOrder,
 } from "./chat";
 
 function message(overrides: Partial<Message> = {}): Message {
@@ -578,5 +582,145 @@ describe("S-416 subagentTimeline", () => {
     // A result with no open call becomes its own step.
     expect(items[2]).toMatchObject({ kind: "step", text: "", tools: [{ name: "exec", ok: true }] });
     expect(subagentTask([{ role: "user", content: "the brief" }])).toBe("the brief");
+  });
+});
+
+describe("placeByTime (ADR-0028 D5)", () => {
+  const m = (id: string, created_at?: string) => ({ id, created_at }) as Message;
+  const item = (id: string, created_at: string) => ({ id, created_at });
+
+  it("puts each item before the first message created after it, the rest in tail", () => {
+    const msgs = [m("a", "2026-12-16T10:00:00Z"), m("b", "2026-12-16T10:05:00Z")];
+    const out = placeByTime(msgs, [
+      item("late", "2026-12-16T10:09:00Z"),
+      item("mid2", "2026-12-16T10:03:00Z"),
+      item("mid1", "2026-12-16T10:01:00Z"),
+      item("same", "2026-12-16T10:00:00Z"),
+    ]);
+    expect(out.before.get("a")).toBeUndefined();
+    expect(out.before.get("b")?.map((i) => i.id)).toEqual(["same", "mid1", "mid2"]);
+    expect(out.tail.map((i) => i.id)).toEqual(["late"]);
+  });
+
+  it("puts everything in tail with no messages, and skips undated messages", () => {
+    expect(placeByTime([], [item("x", "2026-12-16T10:00:00Z")]).tail).toHaveLength(1);
+    const out = placeByTime([m("u"), m("b", "2026-12-16T11:00:00Z")], [item("x", "2026-12-16T10:00:00Z")]);
+    expect(out.before.get("b")?.map((i) => i.id)).toEqual(["x"]);
+  });
+
+  it("puts an item with an unreadable time in tail", () => {
+    const out = placeByTime([m("a", "2026-12-16T10:00:00Z")], [item("bad", "not a time")]);
+    expect(out.before.size).toBe(0);
+    expect(out.tail.map((i) => i.id)).toEqual(["bad"]);
+  });
+});
+
+describe("stripStatusMarker (S-474)", () => {
+  it("leaves text without a marker untouched", () => {
+    const text = "Done.\n\nskquad is great";
+    expect(stripStatusMarker(text)).toBe(text);
+  });
+
+  it("drops the marker line in its plain, quoted, bold and code forms", () => {
+    expect(stripStatusMarker("All set.\n\nskquad_status: done")).toBe("All set.");
+    expect(stripStatusMarker("All set.\n\n`skquad_status: done`")).toBe("All set.");
+    expect(stripStatusMarker("All set.\n> **skquad_status: blocked** waiting on keys")).toBe("All set.");
+    expect(stripStatusMarker("Line one\n\nSKQUAD_STATUS: Done\n\n\n\nLine two")).toBe("Line one\n\nLine two");
+  });
+
+  it("keeps a sentence that only mentions the marker", () => {
+    const text = "I will end with skquad_status: done when finished.";
+    expect(stripStatusMarker(text)).toBe(text);
+  });
+});
+
+// #612: messages sent while the agent works wait in line.
+describe("chatQueue", () => {
+  const user = (id: string, at: string, status = "pending") =>
+    message({ id, from_type: "user", status, created_at: `2026-09-28T00:0${at}Z` });
+  const reply = (id: string, at: string, correlation_id?: string, interim = false) =>
+    message({
+      id,
+      from_type: "agent",
+      correlation_id,
+      created_at: `2026-09-28T00:0${at}Z`,
+      payload: { message: id, ...(interim ? { interim: true } : {}) },
+    });
+
+  it("is empty with nothing pending", () => {
+    expect(chatQueue([])).toEqual({ answering: null, queued: [] });
+    expect(chatQueue([user("u1", "1:00", "delivered"), reply("a1", "2:00", "u1")])).toEqual({ answering: null, queued: [] });
+  });
+
+  it("answers the oldest pending message first; the rest wait", () => {
+    const q = chatQueue([user("u3", "3:00"), user("u1", "1:00"), user("u2", "2:00")]);
+    expect(q.answering?.id).toBe("u1");
+    expect(q.queued.map((m) => m.id)).toEqual(["u2", "u3"]);
+  });
+
+  it("a final reply answers its message and every earlier one; interim replies do not", () => {
+    const q = chatQueue([
+      user("u0", "0:30"),
+      user("u1", "1:00"),
+      user("u2", "2:00"),
+      reply("i1", "2:30", "u1", true),
+      reply("a1", "3:00", "u1"),
+    ]);
+    expect(q.answering?.id).toBe("u2");
+    expect(q.queued).toEqual([]);
+  });
+
+  it("a reply without a correlation id answers everything before it", () => {
+    const q = chatQueue([user("u1", "1:00"), reply("a1", "2:00"), user("u2", "3:00")]);
+    expect(q.answering?.id).toBe("u2");
+  });
+
+  it("ignores cancelled messages and replies to unknown messages", () => {
+    const q = chatQueue([user("u1", "1:00", "cancelled"), user("u2", "2:00"), reply("x", "2:30", "elsewhere")]);
+    expect(q.answering?.id).toBe("u2");
+  });
+
+  it("keeps the turn pending while a queued message waits after a reply", () => {
+    const now = Date.parse("2026-09-28T00:05:00Z");
+    const msgs = [user("u1", "1:00", "delivered"), user("u2", "2:00"), reply("a1", "3:00", "u1")];
+    expect(agentTurnPending(msgs, now)).toBe(true);
+    expect(agentTurnPending(msgs, now + CHAT_TURN_LOCK_MS)).toBe(false);
+  });
+});
+
+describe("inAnswerOrder", () => {
+  const at = (s: string) => `2026-09-28T00:${s}Z`;
+  const ids = (msgs: readonly Message[]) => msgs.map((m) => m.id);
+
+  it("shows a message that waited after the reply it waited for", () => {
+    const sorted = [
+      message({ id: "u1", from_type: "user", created_at: at("01:00") }),
+      message({ id: "u2", from_type: "user", created_at: at("01:10") }),
+      message({ id: "u3", from_type: "user", created_at: at("01:20") }),
+      message({ id: "i1", from_type: "agent", correlation_id: "u1", created_at: at("01:30"), payload: { message: "x", interim: true } }),
+      message({ id: "a1", from_type: "agent", correlation_id: "u1", created_at: at("02:00") }),
+      message({ id: "a2", from_type: "agent", correlation_id: "u2", created_at: at("03:00") }),
+      message({ id: "a3", from_type: "agent", correlation_id: "u3", created_at: at("04:00") }),
+    ];
+    expect(ids(inAnswerOrder(sorted))).toEqual(["u1", "i1", "a1", "u2", "a2", "u3", "a3"]);
+  });
+
+  it("leaves turns that did not overlap alone", () => {
+    const sorted = [
+      message({ id: "u1", from_type: "user", created_at: at("01:00") }),
+      message({ id: "a1", from_type: "agent", correlation_id: "u1", created_at: at("02:00") }),
+      message({ id: "u2", from_type: "user", created_at: at("03:00") }),
+      message({ id: "a2", from_type: "agent", created_at: at("04:00") }),
+    ];
+    expect(ids(inAnswerOrder(sorted))).toEqual(["u1", "a1", "u2", "a2"]);
+  });
+
+  it("keeps time order when a time is unreadable", () => {
+    const sorted = [
+      message({ id: "u1", from_type: "user", created_at: at("01:00") }),
+      message({ id: "u2", from_type: "user", created_at: "" }),
+      message({ id: "a1", from_type: "agent", correlation_id: "u1", created_at: at("02:00") }),
+    ];
+    expect(ids(inAnswerOrder(sorted))).toEqual(["u1", "u2", "a1"]);
   });
 });

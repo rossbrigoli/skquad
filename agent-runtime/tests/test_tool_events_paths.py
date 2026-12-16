@@ -413,7 +413,7 @@ class ExecProcessAuditTest(unittest.TestCase):
             context = BuiltinToolContext(workspace_dir=tmp, control_plane_url="", agent_credential="")
             exec_tool = ExecTool({}, context)
             ok = exec_tool.invoke(ToolCall(id="1", name="exec", arguments={"command": "exit 3"}), None)
-            self.assertEqual(ok.details["audit"], {"argv0": "exit", "background": False, "cmd_bytes": 6, "exit_code": 3})
+            self.assertEqual(ok.details["audit"], {"argv0": "exit", "background": False, "cmd_bytes": 6, "tier": "low", "exit_code": 3})
             denied = exec_tool.invoke(ToolCall(id="2", name="exec", arguments={"command": "shutdown now"}), None)
             self.assertTrue(denied.details["audit"]["denied"])
             slow = ExecTool({"timeoutSeconds": 0.2}, context).invoke(

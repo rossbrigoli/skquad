@@ -524,12 +524,71 @@ func TestPostgresWideMessagesInboxAndWait(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create cancellable message: %v", err)
 	}
-	cancelled, err := store.CancelChatTurn(ctx, f.agent.ID)
+	cancelled, err := store.CancelChatTurn(ctx, f.agent.ID, "")
 	if err != nil {
 		t.Fatalf("cancel chat turn: %v", err)
 	}
 	if cancelled.ID != cancelMe.ID || cancelled.Status != domain.MessageCancelled {
 		t.Fatalf("cancelled message mismatch: %+v", cancelled)
+	}
+
+	// #612: with a message queued behind the turn being answered, stop
+	// cancels the oldest pending one and a message id cancels just that.
+	var inLine []*domain.Message
+	for _, body := range []string{`{"body":"answering"}`, `{"body":"queued"}`} {
+		queuedMsg, err := store.CreateMessage(ctx, &domain.Message{
+			FromType:  "user",
+			FromID:    f.user.ID,
+			ToAgentID: f.agent.ID,
+			SquadID:   f.squad.ID,
+			Type:      domain.MessagePing,
+			Payload:   json.RawMessage(body),
+		})
+		if err != nil {
+			t.Fatalf("create queued message: %v", err)
+		}
+		inLine = append(inLine, queuedMsg)
+	}
+	if _, err := store.CancelChatTurn(ctx, f.agent.ID, "00000000-0000-0000-0000-000000000000"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cancel unknown message err = %v, want ErrNotFound", err)
+	}
+	removed, err := store.CancelChatTurn(ctx, f.agent.ID, inLine[1].ID)
+	if err != nil || removed.ID != inLine[1].ID {
+		t.Fatalf("cancel queued message = %+v, %v; want %s", removed, err, inLine[1].ID)
+	}
+	stopped, err := store.CancelChatTurn(ctx, f.agent.ID, "")
+	if err != nil || stopped.ID != inLine[0].ID {
+		t.Fatalf("stop = %+v, %v; want the oldest pending %s", stopped, err, inLine[0].ID)
+	}
+
+	// Two pending messages with the same created_at: stop picks the one the
+	// runtime answers first (ListPendingMessages orders by created_at, id).
+	var tied []*domain.Message
+	for _, body := range []string{`{"body":"tie a"}`, `{"body":"tie b"}`} {
+		tiedMsg, err := store.CreateMessage(ctx, &domain.Message{
+			FromType:  "user",
+			FromID:    f.user.ID,
+			ToAgentID: f.agent.ID,
+			SquadID:   f.squad.ID,
+			Type:      domain.MessagePing,
+			Payload:   json.RawMessage(body),
+		})
+		if err != nil {
+			t.Fatalf("create tied message: %v", err)
+		}
+		tied = append(tied, tiedMsg)
+	}
+	if _, err := store.pool.Exec(ctx, `UPDATE messages SET created_at = $2 WHERE id = ANY($1::uuid[])`,
+		[]string{tied[0].ID, tied[1].ID}, tied[0].CreatedAt); err != nil {
+		t.Fatalf("tie created_at: %v", err)
+	}
+	pendingNow, err := store.ListPendingMessages(ctx, f.agent.ID)
+	if err != nil || len(pendingNow) == 0 {
+		t.Fatalf("list pending = %d, %v", len(pendingNow), err)
+	}
+	tiedStop, err := store.CancelChatTurn(ctx, f.agent.ID, "")
+	if err != nil || tiedStop.ID != pendingNow[0].ID {
+		t.Fatalf("tied stop = %+v, %v; want the first the runtime answers %s", tiedStop, err, pendingNow[0].ID)
 	}
 
 	asker, err := store.CreateAgent(ctx, &domain.Agent{

@@ -2,7 +2,9 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -17,15 +19,23 @@ import (
 
 const pendingConfirmationColumns = `id::text, resource_id::text, agent_id::text, tool, args_hash,
 	state, coalesce(inbox_message_id, ''), requested_by::text, denied_reason,
-	approved_at, consumed_at, created_at, updated_at, coalesce(display, '')`
+	approved_at, consumed_at, created_at, updated_at, coalesce(display, ''), coalesce(exec_argv::text, ''),
+	coalesce(decided_by::text, ''), coalesce(decided_at, approved_at)`
 
 func scanPendingConfirmation(row pgx.Row) (*domain.PendingConfirmation, error) {
 	var c domain.PendingConfirmation
+	var argv string
 	err := row.Scan(&c.ID, &c.ResourceID, &c.AgentID, &c.Tool, &c.ArgsHash,
 		&c.State, &c.InboxMessageID, &c.RequestedBy, &c.DeniedReason,
-		&c.ApprovedAt, &c.ConsumedAt, &c.CreatedAt, &c.UpdatedAt, &c.Display)
+		&c.ApprovedAt, &c.ConsumedAt, &c.CreatedAt, &c.UpdatedAt, &c.Display, &argv,
+		&c.DecidedBy, &c.DecidedAt)
 	if err != nil {
 		return nil, mapPgErr(err)
+	}
+	if argv != "" {
+		if err := json.Unmarshal([]byte(argv), &c.ExecArgv); err != nil {
+			return nil, fmt.Errorf("pending confirmation %s: exec_argv: %w", c.ID, err)
+		}
 	}
 	return &c, nil
 }
@@ -40,15 +50,24 @@ func (p *PostgresStore) CreatePendingConfirmation(ctx context.Context, c *domain
 		inboxArg = c.InboxMessageID
 	}
 	row := p.pool.QueryRow(ctx, insertPendingConfirmationSQL,
-		c.ResourceID, c.AgentID, c.Tool, c.ArgsHash, string(state), inboxArg, c.RequestedBy, displayArg(c.Display))
+		c.ResourceID, c.AgentID, c.Tool, c.ArgsHash, string(state), inboxArg, c.RequestedBy, displayArg(c.Display), execArgvArg(c.ExecArgv))
 	return scanPendingConfirmation(row)
 }
 
 const insertPendingConfirmationSQL = `
 	INSERT INTO pending_confirmations
-		(resource_id, agent_id, tool, args_hash, state, inbox_message_id, requested_by, display)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		(resource_id, agent_id, tool, args_hash, state, inbox_message_id, requested_by, display, exec_argv)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
 	RETURNING ` + pendingConfirmationColumns
+
+// execArgvArg stores a nil argv as NULL, any other as its JSON text.
+func execArgvArg(argv []string) any {
+	if argv == nil {
+		return nil
+	}
+	body, _ := json.Marshal(argv)
+	return string(body)
+}
 
 // displayArg stores an empty display as NULL.
 func displayArg(display string) any {
@@ -110,7 +129,7 @@ func (p *PostgresStore) CreateOrReusePendingConfirmation(ctx context.Context, c 
 		return nil, 0, err
 	}
 	created, err := scanPendingConfirmation(tx.QueryRow(ctx, insertPendingConfirmationSQL,
-		c.ResourceID, c.AgentID, c.Tool, c.ArgsHash, string(domain.ConfirmationPending), nil, c.RequestedBy, displayArg(c.Display)))
+		c.ResourceID, c.AgentID, c.Tool, c.ArgsHash, string(domain.ConfirmationPending), nil, c.RequestedBy, displayArg(c.Display), execArgvArg(c.ExecArgv)))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -145,7 +164,30 @@ func (p *PostgresStore) ListPendingConfirmations(ctx context.Context, f Confirma
 		where += ` AND pc.resource_id = $` + strconv.Itoa(n)
 		args = append(args, f.ResourceID)
 	}
+	if f.AgentID != "" {
+		n++
+		where += ` AND pc.agent_id = $` + strconv.Itoa(n)
+		args = append(args, f.AgentID)
+	}
+	if f.ArgsHash != "" {
+		n++
+		where += ` AND pc.args_hash = $` + strconv.Itoa(n)
+		args = append(args, f.ArgsHash)
+	}
+	if f.InboxMessageID != "" {
+		n++
+		where += ` AND pc.inbox_message_id = $` + strconv.Itoa(n)
+		args = append(args, f.InboxMessageID)
+	}
+	if f.CreatedAfter != nil {
+		n++
+		where += ` AND pc.created_at > $` + strconv.Itoa(n)
+		args = append(args, *f.CreatedAfter)
+	}
 	sql += where + " ORDER BY pc.created_at DESC, pc.id DESC"
+	if f.Limit > 0 {
+		sql += " LIMIT " + strconv.Itoa(f.Limit)
+	}
 	rows, err := p.pool.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, mapPgErr(err)
@@ -187,11 +229,14 @@ func updateConfirmationStateTx(ctx context.Context, tx pgx.Tx, id string, expect
 			approved_at = COALESCE($5, approved_at),
 			consumed_at = COALESCE($6, consumed_at),
 			denied_reason = CASE WHEN $7::text = '' THEN denied_reason ELSE $7::text END,
+			decided_by = COALESCE($8::uuid, decided_by),
+			decided_at = COALESCE($9, decided_at),
 			updated_at = now()
 		WHERE id = $1 AND state = $2
 		RETURNING resource_id::text`,
 		id, string(expectedFrom), string(up.State),
-		up.InboxMessageID, timeArg(up.ApprovedAt), timeArg(up.ConsumedAt), up.DeniedReason).Scan(&resourceID)
+		up.InboxMessageID, timeArg(up.ApprovedAt), timeArg(up.ConsumedAt), up.DeniedReason,
+		uuidArg(up.DecidedBy), timeArg(up.DecidedAt)).Scan(&resourceID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Nothing moved: the transaction rolls back, no audit is written.
 		return "", errConfirmationNotMoved
@@ -219,6 +264,7 @@ func (p *PostgresStore) ApproveConfirmationStanding(ctx context.Context, id stri
 	err := p.auditedTx(ctx, func(tx pgx.Tx) (string, error) {
 		resourceID, err := updateConfirmationStateTx(ctx, tx, id, domain.ConfirmationPending, ConfirmationUpdate{
 			State: domain.ConfirmationApprovedStanding, ApprovedAt: &approvedAt,
+			DecidedBy: g.CreatedBy, DecidedAt: &approvedAt,
 		})
 		if err != nil {
 			return "", err
@@ -306,8 +352,13 @@ func (p *PostgresStore) ListStandingGrants(ctx context.Context, f StandingGrantF
 	}
 	if f.OwnerUserID != "" {
 		n++
-		where += ` AND EXISTS (SELECT 1 FROM registry_resources rr
-			                 WHERE rr.id = sg.resource_id AND rr.owner_user_id = $` + strconv.Itoa(n) + `)`
+		// A system-exec grant (ADR-0028 D3) belongs to the owner of the
+		// agent's squad; every other grant to its resource's owner.
+		where += ` AND (EXISTS (SELECT 1 FROM registry_resources rr
+			                 WHERE rr.id = sg.resource_id AND rr.owner_user_id = $` + strconv.Itoa(n) + `)
+			OR (sg.resource_id = '` + SystemExecResourceID + `' AND EXISTS (
+			     SELECT 1 FROM agents a JOIN squads s ON s.id = a.squad_id
+			     WHERE a.id::text = sg.agent_id AND s.owner_id = $` + strconv.Itoa(n) + `)))`
 		args = append(args, f.OwnerUserID)
 	}
 	sql += where + " ORDER BY sg.created_at DESC, sg.id DESC"
@@ -346,4 +397,12 @@ func (p *PostgresStore) RevokeStandingGrant(ctx context.Context, id string, at t
 		return nil, err
 	}
 	return out, nil
+}
+
+// uuidArg stores an empty id as NULL.
+func uuidArg(id string) any {
+	if id == "" {
+		return nil
+	}
+	return id
 }

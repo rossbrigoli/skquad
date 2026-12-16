@@ -192,6 +192,19 @@ UI v3 layout (S-398):
   Send. A sub-agent thread opens to the right of the chat; a drag handle
   resizes it (panel ≥ 320 px, chat ≥ 380 px, width remembered per browser).
   Task markers keep a Details button after the task is done.
+  **Approval requests** (ADR-0028 D5, S-457) sit in the thread where the
+  agent asked: "<agent> asks to run a command" (or push to a repository,
+  or use a resource), what it would run, and Deny (with a reason) /
+  Approve / Approve This and Future for whoever may answer. Approve This
+  and Future on a command also picks "Only this exact command" or "Any
+  `git push …` command" (no family for a one-word command). The same
+  question is in the owner's Inbox; whichever is answered first wins, and
+  the other shows the answer, who gave it and when. Answering a card the
+  other place already answered reloads it with the winning answer. Other
+  readers see what was asked and the outcome, not the command text, and
+  who can answer ("Only Ross, the squad owner, can approve this.").
+  Polled every 3 s while one waits, else every 10 s, with the last ETag
+  (304 when nothing changed); hidden on a control plane without the route.
 - **Routines** (S-442): one card per scheduled job with its name (the
   title, else the first line of the instructions), the schedule in words
   where it can ("Weekdays at 09:00", "Every 6 hours", "Once, <time>") with
@@ -217,6 +230,21 @@ UI v3 layout (S-398):
   one save bar, which pins to the bottom of the view only while there are
   unsaved changes; tools, grants and identity act immediately. The message
   queue and recent activity are collapsibles under Messages and activity.
+  **Command access** (ADR-0028, S-457; the squad owner changes it, under Built-in
+  tools) sets how the exec tool runs commands: a Low / Medium / High
+  switch with one line on what the chosen tier does, and the allowed
+  commands, one per line (`go test *` allows further arguments). Tiers
+  below the platform minimum are shown but cannot be picked, with a note
+  on the minimum. Save sends the whole settings with the version last
+  read; if someone saved in between, the latest version loads, the edits
+  stay, and the owner saves again. The control plane's warnings (an empty
+  list at Medium or High, interpreters and build tools that run any code)
+  show in plain words under the form. A note says when the agent does not
+  hold the exec tool. Hidden on a control plane without `/exec-settings`.
+  A platform admin who does not own the squad sees Built-in tools,
+  Command access, Resources and Effective tools read-only ("Read-only:
+  only the squad owner can change this."): no switches, Save, Grant
+  access, Edit or Revoke.
 - **Memory:** a summary by source (tasks, chats, imported), search, a
   source filter, Add memories (squad owner only), and one card per memory.
   There are no review states in the UI. Delete (owner or platform admin)
@@ -304,7 +332,9 @@ placeholder glyph otherwise — plus name and short description) instead of
 the old vertical list rows, and carries a search box that filters tiles by
 tool name or description. Clicking a tile opens the tool's configuration
 page (`/settings/resources/tools/{toolId}`) where its parameters are
-edited. Built-in tools carry a "Built-in" badge and **cannot be deleted**;
+edited. The exec page also sets the platform's **Minimum command access**
+(None, Low, Medium or High; agents below it run at it) and the **Approval
+wait** for High agents (0 to 3600 seconds, empty = 300) (ADR-0028). Built-in tools carry a "Built-in" badge and **cannot be deleted**;
 registered tools keep the install/delete flow.
 
 **Real routes (S-204 follow-up):** the Resources surface lives on real

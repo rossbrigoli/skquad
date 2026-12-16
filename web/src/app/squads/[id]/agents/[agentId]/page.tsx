@@ -9,11 +9,14 @@ import { AppShell } from "../../../../../components/AppShell";
 import { ConfirmDialog } from "../../../../../components/ConfirmDialog";
 import { EmptyState } from "../../../../../components/EmptyState";
 import { MarkdownMessage } from "../../../../../components/MarkdownMessage";
+import { LiveReply } from "../../../../../components/LiveReply";
 import { EffectivePromptPanel } from "../../../../../components/EffectivePromptPanel";
 import { PromptRevisionsPanel } from "../../../../../components/PromptRevisionsPanel";
 import { PromptTierEditor } from "../../../../../components/PromptTierEditor";
 import { Modal, ModalForm } from "../../../../../components/Modal";
 import { StatusChip } from "../../../../../components/StatusChip";
+import { RuntimePresence } from "../../../../../components/RuntimePresence";
+import { activityRows, parseAuditPage } from "../../../../../lib/auditView";
 import {
   DEFAULT_AGENT_STORAGE_SIZE,
   isValidStorageSize,
@@ -57,11 +60,15 @@ import {
 import { formatRelativeTime, leaseState, orText, plural } from "../../../../../lib/format";
 import {
   agentTurnPending,
+  chatQueue,
+  inAnswerOrder,
   chatContextTokens,
   chatToolCalls,
   isTurnErrorMessage,
   prettyToolArgs,
   sortChatMessages,
+  placeByTime,
+  stripStatusMarker,
   subagentSummary,
   summarizeToolArgs,
   truncateText,
@@ -74,7 +81,19 @@ import {
   type SubagentInfo,
 } from "../../../../../lib/chat";
 import { formatTaskRef } from "../../../../../lib/taskRef";
+import {
+  CHAT_POLL_FALLBACK_MS,
+  CHAT_POLL_STREAMING_MS,
+  liveTurnViews,
+  liveViewsSize,
+  thoughtForLabel,
+  useChatStream,
+  type LiveTurns,
+  type LiveTurnView,
+} from "../../../../../lib/chatStream";
 import { SubagentThreadPanel } from "../../../../../components/SubagentThreadPanel";
+import { ChatApprovalCard } from "../../../../../components/ChatApprovalCard";
+import { useAgentConfirmations } from "../../../../../lib/useAgentConfirmations";
 import { AgentInboxPanel } from "../../../../../components/AgentInboxPanel";
 import { AgentScheduledJobsPanel } from "../../../../../components/AgentScheduledJobsPanel";
 import { AgentMemoryPanel } from "../../../../../components/AgentMemoryPanel";
@@ -117,8 +136,10 @@ import { GitAgentCredential } from "../../../../../components/GitAgentCredential
 import { SshAgentCredential } from "../../../../../components/SshAgentCredential";
 import { AgentToolsSection } from "../../../../../components/AgentToolsSection";
 import { BuiltinGrantsSection } from "../../../../../components/BuiltinGrantsSection";
+import { CommandAccessDisclosure } from "../../../../../components/ExecSettingsSection";
+import { useExecSettings } from "../../../../../lib/useExecSettings";
 import { useBuiltinGrants } from "../../../../../lib/useBuiltinGrants";
-import { grantableBuiltinNames, type BuiltinGrantsView } from "../../../../../lib/builtinGrants";
+import { SQUAD_OWNER_ONLY_NOTE, grantableBuiltinNames, type BuiltinGrantsView } from "../../../../../lib/builtinGrants";
 import { browserChip } from "../../../../../lib/browserState";
 import type { AgentInboxSnapshot } from "../../../../../lib/inbox";
 import {
@@ -368,6 +389,49 @@ function useRegistryNames(
   return { names, browsers, done };
 }
 
+// A grant row's Edit and Revoke (none for a read-only viewer).
+function GrantRowActions({
+  grant,
+  revoking,
+  builtinGrantsSupported,
+  onEdit,
+  onRevoke,
+}: Readonly<{
+  grant: AgentPermission;
+  revoking: boolean;
+  builtinGrantsSupported: boolean;
+  onEdit: (grant: AgentPermission) => void;
+  onRevoke: (grant: AgentPermission) => void;
+}>) {
+  return (
+    <>
+      {["git", "rest", "api"].includes(grant.resource_type as string) ? (
+        // S-358: constraints are editable in place — no revoke/regrant dance.
+        <button type="button" className="btn btn-sm" disabled={revoking} onClick={() => onEdit(grant)}>
+          Edit
+        </button>
+      ) : null}
+      {builtinGrantsSupported && isSystemWebResource({ id: grant.resource_id, type: grant.resource_type }) ? (
+        // S-390: revoking system-web here would also revoke the
+        // web_fetch built-in (ADR-0023 D6); it is managed there.
+        <span className="entity-meta">Manage under Built-in tools → Web Permissions</span>
+      ) : (
+        <button
+          type="button"
+          className="btn btn-sm btn-danger"
+          disabled={revoking}
+          // The PUT replaces the whole set, so the parent builds it
+          // from a fresh read (lib/agentGrantSet), never from this
+          // list, which may be stale.
+          onClick={() => onRevoke(grant)}
+        >
+          Revoke
+        </button>
+      )}
+    </>
+  );
+}
+
 function GrantedResourcesSection({
   grants,
   registry,
@@ -379,6 +443,7 @@ function GrantedResourcesSection({
   onGrantClick,
   onEdit,
   onRevoke,
+  readOnly = false,
 }: Readonly<{
   grants: AgentPermission[];
   // S-416: the resource names, read once by the Settings pane (its
@@ -399,6 +464,8 @@ function GrantedResourcesSection({
   onGrantClick: () => void;
   onEdit: (grant: AgentPermission) => void;
   onRevoke: (grant: AgentPermission) => Promise<void>;
+  // A platform admin who does not own the squad: the list, no changes.
+  readOnly?: boolean;
 }>) {
   const { names, browsers, done } = registry;
   // The grant being revoked and the last revoke failure, shown above the
@@ -438,10 +505,13 @@ function GrantedResourcesSection({
     <section style={{ marginTop: "var(--space-5)" }}>
       <div className="section-head">
         <h2>Granted resources</h2>
-        <button type="button" className="btn btn-sm" disabled={revoking} onClick={onGrantClick}>
-          + Grant access
-        </button>
+        {readOnly ? null : (
+          <button type="button" className="btn btn-sm" disabled={revoking} onClick={onGrantClick}>
+            + Grant access
+          </button>
+        )}
       </div>
+      {readOnly ? <p className="field-hint">{SQUAD_OWNER_ONLY_NOTE}</p> : null}
       {revokeError ? (
         <div className="notice error" role="alert">
           {revokeError}{" "}
@@ -513,28 +583,14 @@ function GrantedResourcesSection({
                   </div>
                   <div className="entity-side">
                     <span className="entity-meta">{formatRelativeTime(grant.created_at)}</span>
-                    {["git", "rest", "api"].includes(grant.resource_type as string) ? (
-                      // S-358: constraints are editable in place — no revoke/regrant dance.
-                      <button type="button" className="btn btn-sm" disabled={revoking} onClick={() => onEdit(grant)}>
-                        Edit
-                      </button>
-                    ) : null}
-                    {builtinGrantsSupported && isSystemWebResource({ id: grant.resource_id, type: grant.resource_type }) ? (
-                      // S-390: revoking system-web here would also revoke the
-                      // web_fetch built-in (ADR-0023 D6); it is managed there.
-                      <span className="entity-meta">Manage under Built-in tools → Web Permissions</span>
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-danger"
-                        disabled={revoking}
-                        // The PUT replaces the whole set, so the parent builds it
-                        // from a fresh read (lib/agentGrantSet), never from this
-                        // list, which may be stale.
-                        onClick={() => void revoke(grant)}
-                      >
-                        Revoke
-                      </button>
+                    {readOnly ? null : (
+                      <GrantRowActions
+                        grant={grant}
+                        revoking={revoking}
+                        builtinGrantsSupported={builtinGrantsSupported}
+                        onEdit={onEdit}
+                        onRevoke={(g) => void revoke(g)}
+                      />
                     )}
                   </div>
                 </div>
@@ -638,6 +694,7 @@ function AgentHeader({
         <div className="agent-header-title">
           <h1>{agent?.name ?? "Agent"}</h1>
           {agent ? <StatusChip status={agentStatus(agent)} /> : null}
+          <RuntimePresence agent={agent} />
         </div>
         <div className="agent-header-sub">
           {agent?.role ? agent.role : "No role set"}
@@ -741,6 +798,8 @@ function AgentChatSection(props: {
   readonly squadId: string;
   readonly token: string;
   readonly messages: Message[];
+  // ADR-0031 (S-477): replies being written, from the chat stream.
+  readonly liveTurns: LiveTurns;
   readonly chatNote: string;
   readonly llmLabel: string;
   readonly contextTokens: number | null;
@@ -761,19 +820,31 @@ function AgentChatSection(props: {
   readonly onSlashWake: () => void;
 }) {
   const {
-    agent, agentId, squadId, token, messages, chatNote, llmLabel, contextTokens, contextWindow,
+    agent, agentId, squadId, token, messages, liveTurns, chatNote, llmLabel, contextTokens, contextWindow,
     thinkingLevel, thinkingLevels, thinkingBusy, onThinkingLevelChange, onSent,
     taskThread, taskIndex, live, stalled, onOpenTaskThread, onCloseSidePanel,
     onSlashReset, onSlashRestart, onSlashWake,
   } = props;
   const agentName = agent?.name ?? "agent";
   const agentDisplayName = agent?.name ?? "this agent";
+  // ADR-0028 D5: the agent's approval requests, where it asked.
+  const approvals = useAgentConfirmations(agentId, token);
+  const timed = useMemo(
+    () =>
+      approvals.confirmations.map((c) => ({
+        id: `confirmation-${c.id}`,
+        created_at: c.created_at,
+        node: <ChatApprovalCard confirmation={c} agentName={agentName} token={token} onChanged={approvals.refresh} />,
+      })),
+    [approvals.confirmations, approvals.refresh, agentName, token],
+  );
   return (
     <section className="agent-chat-section" aria-label={`Chat with ${agentDisplayName}`}>
       {/* S-398: the header names the agent, so the old "Talk to" heading is gone. */}
       {chatNote ? <p className="field-hint agent-chat-note">{chatNote}</p> : null}
       <ChatThread
         messages={messages}
+        liveTurns={liveTurns}
         agentName={agentName}
         onSent={onSent}
         agentId={agentId}
@@ -805,6 +876,7 @@ function AgentChatSection(props: {
         onSlashReset={onSlashReset}
         onSlashRestart={onSlashRestart}
         onSlashWake={onSlashWake}
+        timed={timed}
         // S-185: task lists ride inside the chat scroll area (they
         // used to sit below the chat and push the page past the
         // fold). S-169's "reachable without crowding" intent holds.
@@ -902,7 +974,7 @@ export default function AgentProfilePage() {
   const squadId = String(params?.id ?? "");
   const agentId = String(params?.agentId ?? "");
   const router = useRouter();
-  const { token, user } = useAuth();
+  const { token, user, mode } = useAuth();
 
   const agents = useApi<Agent[]>(`/squads/${squadId}/agents`, 30000);
   // S-398: the squad's name for the header subline (same list AppShell
@@ -910,8 +982,24 @@ export default function AgentProfilePage() {
   const squads = useApi<Squad[]>(user?.role === "platform_admin" ? "/squads?all=true" : "/squads", 60000);
   const board = useApi<BoardPayload>(`/squads/${squadId}/board`, 15000);
   const perms = useApi<AgentPermission[]>(`/agents/${agentId}/permissions`, 60000);
-  const audit = useApi<AuditEntry[]>(`/squads/${squadId}/audit?limit=50`, 30000);
-  const chat = useApi<Message[]>(`/agents/${agentId}/chat`, 10000);
+  // S-474: this agent's activity, named and without bookkeeping rows.
+  const audit = useApi<unknown>(
+    `/squads/${squadId}/audit?paged=1&quiet=1&agent_id=${encodeURIComponent(agentId)}&limit=30`,
+    30000,
+  );
+  // ADR-0031 (S-477): the reply being written streams in; the poll stays as
+  // the safety net, slower while the stream is healthy. EventSource sends
+  // the session cookie only, so token mode keeps polling.
+  const chatStream = useChatStream(agentId, mode === "oidc");
+  const chat = useApi<Message[]>(
+    `/agents/${agentId}/chat`,
+    chatStream.healthy ? CHAT_POLL_STREAMING_MS : CHAT_POLL_FALLBACK_MS,
+  );
+  const refreshChat = chat.refresh;
+  useEffect(() => {
+    // A reply was stored (or the turn ended): read the chat now.
+    if (chatStream.replyTick > 0) refreshChat();
+  }, [chatStream.replyTick, refreshChat]);
   // S-301: the task whose subagent thread is open in the chat's side
   // panel (Details button on the task card).
   const [taskThread, setTaskThread] = useState<Task | null>(null);
@@ -958,7 +1046,7 @@ export default function AgentProfilePage() {
   const tasks = (board.data?.tasks || []).filter((t) => t.assignee_agent_id === agentId);
   const live = tasks.filter((t) => leaseState(t) === "running");
   const stalled = tasks.filter((t) => leaseState(t) === "stalled");
-  const agentActivity = (audit.data || []).filter((e) => e.resource_id === agentId);
+  const agentActivity = activityRows(parseAuditPage(audit.data).entries, 20);
   // S-301 follow-up: id → task lookup so the chat's task-group markers
   // can show the human ref (T-xxx) and title. Board tasks include done
   // ones, so markers for finished runs resolve too.
@@ -1040,6 +1128,7 @@ export default function AgentProfilePage() {
             squadId={squadId}
             token={token}
             messages={chat.data || []}
+            liveTurns={chatStream.turns}
             chatNote={chatNote}
             llmLabel={modelInfo.label}
             contextTokens={contextTokens}
@@ -1102,6 +1191,7 @@ export default function AgentProfilePage() {
               agents.refresh();
               perms.refresh();
             }}
+            ownsSquad={ownsSquad}
           />
         ) : null}
 
@@ -1304,8 +1394,7 @@ function QueueSummary({ agentId }: { readonly agentId: string }) {
   const snapshot = useApi<AgentInboxSnapshot>(`/agents/${agentId}/inbox?limit=50`, 15000);
   const data = snapshot.data;
   if (!data) return null;
-  const parts = [`${data.pending_count} waiting`];
-  if (data.retrying_count > 0) parts.push(`${data.retrying_count} retrying`);
+  const parts = [`${data.pending_count + data.retrying_count} queued`];
   parts.push(`${data.dead_count} dead ${data.dead_count === 1 ? "letter" : "letters"}`);
   return <>{parts.join(" · ")}</>;
 }
@@ -1538,6 +1627,7 @@ function AgentConfigPane({
   onPreviewEffective,
   onRequestDelete,
   onSaved,
+  ownsSquad = true,
 }: {
   readonly agent: Agent;
   readonly token: string;
@@ -1563,6 +1653,10 @@ function AgentConfigPane({
   readonly onPreviewEffective: () => void;
   readonly onRequestDelete: () => void;
   readonly onSaved: () => void;
+  // False for a platform admin who does not own the squad: grants and
+  // command access are shown read-only (the control plane lets them read,
+  // not change).
+  readonly ownsSquad?: boolean;
 }) {
   const fromAgent = agentConfigInitials(agent, thinkingLevels, defaultThinkingLevel);
   // S-439: after a save the form keeps the values it saved, and they are
@@ -1579,6 +1673,8 @@ function AgentConfigPane({
   const resourceGrantsKey = grants.map((g) => `${g.resource_type}:${g.resource_id}`).join(",");
   const builtinGrants = useBuiltinGrants(agent.id, token, resourceGrantsKey, onGrantsChanged);
   const builtinView = builtinGrants.view;
+  // ADR-0028: the exec tool's tier and allowed commands.
+  const execSettings = useExecSettings(agent.id, token);
   // The control plane has built-in grants (an older one answers 404):
   // only then does system-web follow web_fetch (ADR-0023 D6).
   const builtinGrantsSupported = builtinView !== null;
@@ -1743,8 +1839,15 @@ function AgentConfigPane({
                 </div>
               </SettingsDisclosure>
               <SettingsDisclosure id="agent-builtin-tools" title="Built-in tools" summary={builtinSummary(builtinView, builtinGrants.error)}>
-                <BuiltinGrantsSection grants={builtinGrants} blocked={resourceWriteBusy} />
+                <BuiltinGrantsSection grants={builtinGrants} blocked={resourceWriteBusy} readOnly={!ownsSquad} />
               </SettingsDisclosure>
+              <CommandAccessDisclosure
+                agentId={agent.id}
+                token={token}
+                settings={execSettings}
+                execGranted={builtinView?.granted.includes("exec")}
+                readOnly={!ownsSquad}
+              />
               <SettingsDisclosure id="agent-resources" title="Resources" summary={resourcesSummary(grants, registry.names)}>
                 <GrantedResourcesSection
                   grants={grants}
@@ -1757,13 +1860,14 @@ function AgentConfigPane({
                   onGrantClick={() => onGrantClick(builtinGrantsSupported)}
                   onEdit={(g) => onEditGrant(g, builtinGrantsSupported)}
                   onRevoke={onRevoke}
+                  readOnly={!ownsSquad}
                 />
               </SettingsDisclosure>
               <SettingsDisclosure id="agent-effective-tools" title="Effective tools" summary="What the agent can call, and why">
                 <AgentToolsSection
                   agentId={agent.id}
                   grantsKey={`${resourceGrantsKey}|${(builtinView?.granted ?? []).join(",")}`}
-                  builtinGrant={builtinGrantAction}
+                  builtinGrant={ownsSquad ? builtinGrantAction : undefined}
                 />
               </SettingsDisclosure>
               <SettingsDisclosure
@@ -1916,9 +2020,12 @@ function ChatMessageRow({
   const cancelled = fromUser && msg.status === "cancelled";
   const showHead = !fromUser || !isMe || cancelled;
   const agentStatusText = fromUser ? "" : replyStatusText(msg.status);
+  const thought = fromUser ? "" : thoughtForLabel(msg.payload?.thinking_ms);
   const renderChatBody = () => {
-    if (msg.payload?.message) {
-      return <MarkdownMessage text={msg.payload.message} />;
+    // S-474: an agent's status marker line is for the runtime, not people.
+    const text = fromUser ? msg.payload?.message : stripStatusMarker(msg.payload?.message ?? "");
+    if (text) {
+      return <MarkdownMessage text={text} />;
     }
     if (attachments.length > 0) {
       return null;
@@ -1940,6 +2047,8 @@ function ChatMessageRow({
             cancelled={cancelled}
           />
         ) : null}
+        {/* S-477: how long the model reasoned (the reasoning itself is live only). */}
+        {thought ? <div className="chat-thought mono">{thought}</div> : null}
         {/* S-416: the tools a turn ran come before what it says. */}
         <ChatToolCallList calls={toolCalls} callKeys={callKeys} onShowSubagent={onShowSubagent} />
         {renderChatBody()}
@@ -2013,8 +2122,123 @@ function ThinkingControl({
   );
 }
 
+// ADR-0028 D5: something shown among the chat messages by time.
+type TimedChatItem = { id: string; created_at: string; node: ReactNode };
+
+function TimedChatItems({ items }: { readonly items?: readonly TimedChatItem[] }) {
+  if (!items || items.length === 0) return null;
+  return (
+    <>
+      {items.map((item) => (
+        <Fragment key={item.id}>{item.node}</Fragment>
+      ))}
+    </>
+  );
+}
+
+// The end of the thread: the replies being written (S-477) or, with none
+// to show yet, the "Combobulating…" indicator while the turn runs.
+function ChatThreadTail({
+  views,
+  generating,
+  agentName,
+}: {
+  readonly views: readonly LiveTurnView[];
+  readonly generating: boolean;
+  readonly agentName: string;
+}) {
+  if (views.length > 0) {
+    return (
+      <>
+        {views.map((view) => (
+          <LiveReply key={view.turn} view={view} agentName={agentName} />
+        ))}
+      </>
+    );
+  }
+  if (!generating) return null;
+  return (
+    <div className="chat-row theirs chat-typing-row" aria-live="polite">
+      <div className="chat-bubble chat-typing-bubble">
+        <span className="chat-typing-dots" aria-hidden="true">
+          <span />
+          <span />
+          <span />
+        </span>
+        <span className="chat-typing-label">Combobulating…</span>
+      </div>
+    </div>
+  );
+}
+
+// ADR-0031 (S-477): the live replies to draw, none once the user stopped the
+// turn, and how much they hold (the scroll follows it).
+// #612: stopped without a message id (older control plane): hide the
+// in-progress indicator until the next send, as before.
+const STOPPED_ANY = "*";
+
+function useChatQueue(messages: Message[], stoppedId: string | null) {
+  return useMemo(() => {
+    const sorted = sortChatMessages(messages);
+    const { answering, queued } = chatQueue(sorted);
+    const waiting = new Set(queued.map((m) => m.id));
+    const thread = inAnswerOrder(sorted).filter((m) => !waiting.has(m.id));
+    const stopRequested =
+      stoppedId === STOPPED_ANY || (stoppedId !== null && (answering?.id ?? stoppedId) === stoppedId);
+    return { sorted, thread, queued, stopRequested };
+  }, [messages, stoppedId]);
+}
+
+function ChatQueueList({
+  queued,
+  agentName,
+  removingId,
+  onRemove,
+}: Readonly<{
+  queued: readonly Message[];
+  agentName: string;
+  removingId: string | null;
+  onRemove: (id: string) => void;
+}>) {
+  if (queued.length === 0) return null;
+  return (
+    <section className="chat-queue" aria-label="Queued messages">
+      <div className="chat-queue-head">
+        Queued for {agentName} · {queued.length}
+        <span className="chat-queue-hint">sent one at a time, after the current reply</span>
+      </div>
+      <ol className="chat-queue-list">
+        {queued.map((m) => (
+          <li key={m.id} className="chat-queue-item">
+            <span className="chat-queue-text" title={m.payload?.message ?? ""}>
+              {orText(m.payload?.message, "(image)")}
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={removingId === m.id}
+              onClick={() => onRemove(m.id)}
+              aria-label="Remove this queued message"
+            >
+              Remove
+            </button>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+function useLiveReplies(liveTurns: LiveTurns, sorted: readonly Message[], stopped: boolean) {
+  return useMemo(() => {
+    const views = stopped ? [] : liveTurnViews(liveTurns, new Set(sorted.map((m) => m.id)));
+    return { views, size: liveViewsSize(views) };
+  }, [liveTurns, sorted, stopped]);
+}
+
 function ChatThread({
   messages,
+  liveTurns = {},
   agentName,
   onSent,
   agentId,
@@ -2028,6 +2252,7 @@ function ChatThread({
   thinkingBusy,
   onThinkingLevelChange,
   footer,
+  timed,
   sidePanel,
   onCloseSidePanel,
   taskIndex,
@@ -2038,6 +2263,7 @@ function ChatThread({
   onSlashWake,
 }: {
   readonly messages: Message[];
+  readonly liveTurns?: LiveTurns;
   readonly agentName: string;
   readonly onSent: () => void;
   readonly agentId: string;
@@ -2056,6 +2282,9 @@ function ChatThread({
   // S-185: extra content (task lists) rendered inside the chat scroll
   // area so the page itself never scrolls past the chat viewport.
   readonly footer?: ReactNode;
+  // ADR-0028 D5: items shown among the messages by time (the agent's
+  // approval requests), each before the first message created after it.
+  readonly timed?: readonly TimedChatItem[];
   // S-301: right-hand panel for the task-subagent thread (rendered in
   // the same side slot as the spawn_subagent chip panel; mutually
   // exclusive — opening a chip panel replaces it).
@@ -2108,8 +2337,11 @@ function ChatThread({
   const [error, setError] = useState("");
   // S-175: stop button — suppress the pending-turn indicator from the
   // moment cancel is requested, without waiting for the chat poll to
-  // catch the new "cancelled" status. Cleared on the next send.
-  const [stopRequested, setStopRequested] = useState(false);
+  // catch the new "cancelled" status. Cleared on the next send. #612: it
+  // holds the message that was stopped, so a queued message that starts
+  // next shows as in progress again.
+  const [stoppedId, setStoppedId] = useState<string | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
   const [cancelBusy, setCancelBusy] = useState(false);
   // S-163: subagent transparency — the thread shown in the side panel.
   const [openSubagent, setOpenSubagent] = useState<SubagentInfo | null>(null);
@@ -2132,8 +2364,13 @@ function ChatThread({
   // S-154: throttle for the wake-on-typing ping (once a minute max).
   const lastWakeAt = useRef(0);
 
-  const sorted = useMemo(() => sortChatMessages(messages), [messages]);
+  // #612: messages sent while the agent works wait above the composer, and
+  // the thread shows each one after the reply it waited for.
+  const { sorted, thread, queued, stopRequested } = useChatQueue(messages, stoppedId);
   const markerViews = useMemo(() => taskMarkerViews(sorted), [sorted]);
+  const placed = useMemo(() => placeByTime(thread, timed ?? []), [thread, timed]);
+  // ADR-0031 (S-477): replies being written, until the chat has them.
+  const { views: liveViews, size: liveSize } = useLiveReplies(liveTurns, sorted, stopRequested);
   // S-154: while the newest message is the user's (no agent reply yet),
   // the agent's turn is still in flight — lock the composer and show the
   // "Combobulating…" indicator. S-262: the turn stays pending through
@@ -2154,10 +2391,13 @@ function ChatThread({
   // Keep the newest message in view (S-105). S-175: also re-run when the
   // "Combobulating…" row appears/disappears so it is never below the
   // fold, and only while stuck to the bottom (S-175 scroll fix).
+  // S-477: and while a reply streams in. ADR-0028 D5: and when an
+  // approval request arrives.
+  const timedCount = timed?.length ?? 0;
   useEffect(() => {
     const el = scrollRef.current;
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
-  }, [sorted.length, generating]);
+  }, [sorted.length, generating, liveSize, timedCount]);
 
   function trackStickToBottom() {
     const el = scrollRef.current;
@@ -2225,6 +2465,45 @@ function ChatThread({
     return false;
   }
 
+  // The row for one message (task markers, or a chat bubble).
+  const renderChatEntry = (msg: Message): ReactNode => {
+    const marker = markerViews.get(msg.id);
+    if (marker) {
+      if (!marker.divider && !marker.row) return null;
+      const tid = chatTaskId(msg) ?? "";
+      const task = taskIndex[tid];
+      return (
+        <Fragment key={msg.id}>
+          {marker.divider ? <TaskRunDivider refLabel={taskMarkerLabel(msg, task).ref || "run"} at={msg.created_at} /> : null}
+          {marker.row ? (
+            <TaskRunRow
+              msg={msg}
+              task={task}
+              taskId={tid}
+              done={marker.done}
+              open={openTaskId === tid}
+              onShowDetails={onShowTaskThread}
+            />
+          ) : null}
+        </Fragment>
+      );
+    }
+    return (
+      <ChatMessageRow
+        key={msg.id}
+        msg={msg}
+        user={user}
+        agentName={agentName}
+        onShowSubagent={(c) => {
+          setOpenSubagent(c);
+          // S-301: the chip panel and the task-thread panel share
+          // the side slot — opening one dismisses the other.
+          if (c) onCloseSidePanel?.();
+        }}
+      />
+    );
+  };
+
   const sideOpen = openSubagent !== null || sidePanel != null;
   return (
     <div
@@ -2244,59 +2523,26 @@ function ChatThread({
             </p>
           </div>
         ) : (
-          sorted.map((msg) => {
-            const marker = markerViews.get(msg.id);
-            if (marker) {
-              if (!marker.divider && !marker.row) return null;
-              const tid = chatTaskId(msg) ?? "";
-              const task = taskIndex[tid];
-              return (
-                <Fragment key={msg.id}>
-                  {marker.divider ? <TaskRunDivider refLabel={taskMarkerLabel(msg, task).ref || "run"} at={msg.created_at} /> : null}
-                  {marker.row ? (
-                    <TaskRunRow
-                      msg={msg}
-                      task={task}
-                      taskId={tid}
-                      done={marker.done}
-                      open={openTaskId === tid}
-                      onShowDetails={onShowTaskThread}
-                    />
-                  ) : null}
-                </Fragment>
-              );
-            }
-            return (
-              <ChatMessageRow
-                key={msg.id}
-                msg={msg}
-                user={user}
-                agentName={agentName}
-                onShowSubagent={(c) => {
-                  setOpenSubagent(c);
-                  // S-301: the chip panel and the task-thread panel share
-                  // the side slot — opening one dismisses the other.
-                  if (c) onCloseSidePanel?.();
-                }}
-              />
-            );
-          })
+          thread.map((msg) => (
+            <Fragment key={msg.id}>
+              <TimedChatItems items={placed.before.get(msg.id)} />
+              {renderChatEntry(msg)}
+            </Fragment>
+          ))
         )}
-        {generating ? (
-          <div className="chat-row theirs chat-typing-row" aria-live="polite">
-            <div className="chat-bubble chat-typing-bubble">
-              <span className="chat-typing-dots" aria-hidden="true">
-                <span />
-                <span />
-                <span />
-              </span>
-              <span className="chat-typing-label">Combobulating…</span>
-            </div>
-          </div>
-        ) : null}
+        <TimedChatItems items={placed.tail} />
+        <ChatThreadTail views={liveViews} generating={generating} agentName={agentName} />
         {footer}
       </div>
       {error ? <div className="notice error" style={{ margin: "var(--space-2) var(--space-3) 0" }}>{error}</div> : null}
+      <ChatQueueList
+        queued={queued}
+        agentName={agentName}
+        removingId={removingId}
+        onRemove={(id) => {
+          void removeQueued(id);
+        }}
+      />
       <form
         className="chat-composer composer-box"
         onSubmit={(e) => {
@@ -2329,7 +2575,6 @@ function ChatThread({
           ref={textareaRef}
           value={draft}
           rows={1}
-          disabled={generating}
           onChange={(e) => {
             // S-154: start warming a scaled-to-zero agent as soon as the
             // user begins typing, so the pod is up by send time.
@@ -2353,7 +2598,7 @@ function ChatThread({
           }}
           placeholder={
             generating
-              ? `Waiting for ${agentName} to finish…`
+              ? `Message ${agentName}… it waits until the current reply is done`
               : `Message ${agentName}… (/reset, /restart)`
           }
           onKeyDown={(e) => {
@@ -2425,7 +2670,7 @@ function ChatThread({
           <button
             type="button"
             className="chat-attach-btn"
-            disabled={uploadBusy || generating || pendingAttachments.length >= MAX_MESSAGE_ATTACHMENTS}
+            disabled={uploadBusy || pendingAttachments.length >= MAX_MESSAGE_ATTACHMENTS}
             onClick={() => fileInputRef.current?.click()}
             aria-label="Attach image"
             title={uploadBusy ? "Uploading…" : "Attach image (or paste)"}
@@ -2451,8 +2696,9 @@ function ChatThread({
           />
           <ContextLabel tokens={contextTokens} window={contextWindow} />
           {generating ? (
-            /* S-175: while a turn is in flight the send button becomes a
-               STOP button — cancels the active chat turn server-side. */
+            /* S-175: while a turn is in flight a STOP button cancels the
+               active chat turn server-side. #612: Send stays beside it, so
+               the next message can wait its turn. */
             <button
               type="button"
               className="chat-send stop"
@@ -2468,20 +2714,19 @@ function ChatThread({
               </svg>
               Stop
             </button>
-          ) : (
-            <button
-              type="submit"
-              className="chat-send"
-              disabled={busy || (draft.trim() === "" && pendingAttachments.length === 0)}
-              aria-label="Send message"
-              title="Send"
-            >
-              Send
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                <path d="M5 12h14M13 6l6 6-6 6" />
-              </svg>
-            </button>
-          )}
+          ) : null}
+          <button
+            type="submit"
+            className="chat-send"
+            disabled={busy || (draft.trim() === "" && pendingAttachments.length === 0)}
+            aria-label="Send message"
+            title={generating ? "Send — it waits until the current reply is done" : "Send"}
+          >
+            Send
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <path d="M5 12h14M13 6l6 6-6 6" />
+            </svg>
+          </button>
         </div>
       </form>
       <div className="chat-hint">Enter to send · Shift+Enter for a new line</div>
@@ -2527,12 +2772,12 @@ function ChatThread({
     }
     // S-194: an image with no text is still a message (the runtime
     // synthesizes the attachment reference for the agent).
-    if (draft.trim() === "" && pendingAttachments.length === 0) return;
+    if (busy || (draft.trim() === "" && pendingAttachments.length === 0)) return;
     setBusy(true);
     setError("");
     // S-175: a fresh send re-arms the pending-turn indicator and forces
     // the thread to scroll to the new message.
-    setStopRequested(false);
+    setStoppedId(null);
     stickToBottom.current = true;
     try {
       await apiPost(`/agents/${agentId}/chat`, token, {
@@ -2585,13 +2830,28 @@ function ChatThread({
     setCancelBusy(true);
     setError("");
     try {
-      await apiPost(`/agents/${agentId}/chat/cancel`, token, {});
-      setStopRequested(true);
+      const res = await apiPost<{ cancelled?: boolean; message_id?: string }>(`/agents/${agentId}/chat/cancel`, token, {});
+      setStoppedId(orText(res?.message_id, STOPPED_ANY));
       onSent();
     } catch (err) {
       setError(err instanceof Error ? err.message : "cancel failed");
     } finally {
       setCancelBusy(false);
+    }
+  }
+
+  // #612: take one queued message out of the line before the agent gets
+  // to it. The server marks it cancelled; the runtime skips it.
+  async function removeQueued(messageId: string) {
+    setRemovingId(messageId);
+    setError("");
+    try {
+      await apiPost(`/agents/${agentId}/chat/cancel`, token, { message_id: messageId });
+      onSent();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "could not remove the message");
+    } finally {
+      setRemovingId(null);
     }
   }
 }

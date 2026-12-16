@@ -1,28 +1,29 @@
 # Default values for the skquad Helm chart.
 # See docs/deployment-operator.md §6 for the full chart layout.
+# An empty tag means the chart appVersion (see Chart.yaml).
 image:
   apiServer:
     repository: ghcr.io/rossbrigoli/skquad-api-server
-    tag: "0.1.0"
+    tag: ""
   operator:
     repository: ghcr.io/rossbrigoli/skquad-operator
-    tag: "0.1.0"
+    tag: ""
   llmGateway:
     repository: ghcr.io/rossbrigoli/skquad-llm-gateway
-    tag: "0.1.0"
+    tag: ""
   toolGateway:
     repository: ghcr.io/rossbrigoli/skquad-tool-gateway
-    tag: "0.1.0"
+    tag: ""
   # MIG-7: scoped Kubernetes/gitops MCP server.
   k8sMcp:
     repository: ghcr.io/rossbrigoli/skquad-k8s-mcp
-    tag: "0.1.0"
+    tag: ""
   agentRuntime:
     repository: ghcr.io/rossbrigoli/skquad-agent-runtime
-    tag: "0.1.0"
+    tag: ""
   web:
     repository: ghcr.io/rossbrigoli/skquad-web
-    tag: "0.1.0"
+    tag: ""
 replicas:
   apiServer: 2
   llmGateway: 2
@@ -81,6 +82,9 @@ version:
 git:
   commit: ""
 
+# Set create: false when installing with `helm --create-namespace`; otherwise the
+# install fails with "namespaces already exists". Do not switch it off on a
+# release that already owns its namespace: Helm would delete the namespace.
 namespace:
   create: true
 
@@ -266,6 +270,19 @@ operator:
       drop:
         - ALL
     readOnlyRootFilesystem: true
+
+# ADR-0031 (S-477): stream chat replies to the browser as they are written
+# (Server-Sent Events). Off by default. When true the api-server serves
+# GET /api/v1/agents/{id}/chat/stream (SKQUAD_CHAT_STREAMING); off, that
+# endpoint answers 404 and the chat page keeps polling. Must be an
+# unquoted boolean; anything else fails the render. The operator passes it
+# to agent pods (SKQUAD_CHAT_STREAMING) only when true, so turning it on
+# restarts the agents once.
+chatStreaming:
+  enabled: false
+  # Model names whose provider failed the streaming parity or usage check
+  # (ADR-0031 D2/D7): chat turns on them keep non-streamed calls.
+  disabledModels: []
 
 apiServer:
   imagePullPolicy: IfNotPresent
@@ -507,7 +524,7 @@ llmGateway:
       ephemeral-storage: 512Mi
     limits:
       cpu: 1000m
-      memory: 1Gi
+      memory: 3Gi
       ephemeral-storage: 2Gi
 
 web:
@@ -609,7 +626,7 @@ embedder:
   replicas: 1
   image:
     repository: ghcr.io/rossbrigoli/skquad-embedder
-    tag: "0.1.0"
+    tag: ""
   imagePullPolicy: IfNotPresent
   # ADR-0013: per-runtime image variants. The operator patches the
   # embedder container image to the entry matching the effective runtime
@@ -661,7 +678,7 @@ embedder:
       memory: 1536Mi
       ephemeral-storage: 512Mi
     limits:
-      memory: 2Gi
+      memory: 5Gi
       ephemeral-storage: 2Gi
   nodeSelector: {}
   tolerations: []
@@ -905,10 +922,10 @@ browserService:
   namespace: skquad-browser
   image:
     repository: ghcr.io/rossbrigoli/skquad-browser-service
-    tag: "0.1.0"
+    tag: ""
   proxyImage:
     repository: ghcr.io/rossbrigoli/skquad-browser-proxy
-    tag: "0.1.0"
+    tag: ""
   imagePullPolicy: IfNotPresent
   port: 8090
   proxyPort: 8888
@@ -988,6 +1005,21 @@ browserService:
     terminationGracePeriodSeconds: 40
     nodeSelector: {}
     tolerations: []
+    # S-467 (ADR-0029 D2, D4): caller rules. OFF by default. With it on,
+    # the proxy watches pods (by role label) and Squad resources, and
+    # decides per connection by the caller's pod IP: a browser pod may
+    # reach any public host, an agent pod only its squad's
+    # spec.operatingModel.egress.hosts, anything else is refused (403).
+    # It gives the proxy its own ServiceAccount with read-only access to
+    # pods and squads cluster-wide, and egress to the API server. Needs a
+    # proxy image with caller rules (an older image ignores the setting
+    # and keeps today's behaviour). Agent pods cannot reach the proxy
+    # until a later release admits them (ADR-0029 D2).
+    callerRules:
+      enabled: false
+      # CIDRs of the Kubernetes API server endpoints (the addresses behind
+      # the kubernetes Service, port 6443 or 443). Required when enabled.
+      apiServerCIDRs: []
   # S-375 (docs/browser-per-agent.md): one browser pod per agent that holds
   # a browser grant, created by the operator in browserService.namespace.
   # OFF by default. With it on, the shared Deployment/Service above are not
@@ -1076,7 +1108,7 @@ terminalService:
   namespace: skquad-terminal
   image:
     repository: ghcr.io/rossbrigoli/skquad-terminal-service
-    tag: "0.1.0"
+    tag: ""
   imagePullPolicy: IfNotPresent
   port: 8091
   replicas: 1
