@@ -1,7 +1,8 @@
 # Risk Tiers, Approvals, Owner Inbox and Grant-Change Linter
 
-Implements docs/tool-gateway.md §8–9 (ADR-0015 patterns). Card S-254 (TG-8).
-This pins component interfaces so slices build in parallel.
+This spec covers the approval side of [`tool-gateway.md`](tool-gateway.md)
+§8–9, following the patterns of [ADR-0015](adr/0015-three-party-grant-model.md).
+It pins the interfaces between the components.
 
 ## A. Grant linter — `control-plane/internal/grantlint/` (Go, standalone)
 
@@ -87,7 +88,7 @@ Endpoints (admin/owner-scoped):
 Approval materializes the actual grant row (existing grant objects) — requests
 are workflow, grants remain the effective artifact (invariant 2).
 
-Scope validation (S-391): `requested_scope` passes the same no-escalation
+Scope validation: `requested_scope` passes the same no-escalation
 check as `PUT /agents/{id}/permissions`. Creation rejects a malformed or
 escalating scope with 400 `grant_escalation` (no auto-approve, no request
 row). Both approve steps re-check against the current ceiling and answer 409
@@ -145,7 +146,7 @@ depth.
   the agent, as on the chat path (the agent's squad owner, a platform admin,
   or a user with a `talk` access grant on the squad). Such a decider is the
   sender, and a denial quotes their reason on one line. A decider who owns
-  the resource but may not talk to the agent (a TG-8 grant across owners)
+  the resource but may not talk to the agent (a grant across owners)
   is not: the message is sent as the squad owner, says the decision came
   from another user, and carries no reason and no resource name. The
   message never echoes text the agent chose (the stored `display`, its

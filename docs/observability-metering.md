@@ -50,14 +50,14 @@ skquad_agent_task_timeouts_total{agent, squad}
 skquad_agent_inbox_messages_total{agent, squad, result}
 skquad_agent_state{agent, squad}  # 0=idle, 1=busy
 
-# Budget enforcement (S-321, control-plane /metrics — ADR-0017)
+# Budget enforcement (control-plane /metrics — ADR-0017)
 budget_blocks_created_total{source}
 turns_rejected_budget_total{source,site}   # site=send|wake|chokepoint
 budget_check_errors_total{site}           # site=admission|crsync
 budget_overrun_dollars{source}           # histogram
 budget_fanout_remirror_duration_seconds  # histogram
 
-# Grant-set writes (S-385, control-plane /metrics)
+# Grant-set writes (control-plane /metrics)
 permissions_put_without_if_match_total   # PUT /agents/{id}/permissions without If-Match
 
 # Agent work long-poll and DB pool (chat wake, control-plane /metrics)
@@ -70,7 +70,7 @@ db_pool_acquires_total
 db_pool_empty_acquires_total             # checkouts that found no free connection
 db_pool_acquire_wait_seconds_total       # time spent waiting for a free connection
 
-# Audit (S-456, control-plane /metrics)
+# Audit (control-plane /metrics)
 audit_write_failures_total{action}       # after-the-fact audit entries that could not be written
 ```
 
@@ -80,7 +80,7 @@ audit_write_failures_total{action}       # after-the-fact audit entries that cou
 > entry cannot be written. Each failure is also logged as `audit write
 > failed` with the action and resource.
 
-> Work long-polls hold no pooled connection (S-438): each control-plane
+> Work long-polls hold no pooled connection: each control-plane
 > replica keeps one LISTEN on its own connection (`application_name`
 > `skquad-agent-work-listener`) and fans notifications out to its waiters.
 > If `db_pool_connections_acquired` sits at `db_pool_connections_max` and
@@ -170,7 +170,7 @@ metering(
   - **Per provider/model** — breakdown.
 - Aggregations are computed from the metering table (with time-range filters).
 - The **platform admin** can view metering across all squads.
-- **Cost display precision (S-121):** per-1M-token pricing produces squad
+- **Cost display precision:** per-1M-token pricing produces squad
   totals far below a tenth of a cent (e.g. ~$9e-06 for a small call). The
   UI formatter (`web/src/lib/format.ts`) renders amounts ≥ $0.0001 with
   four decimals, but switches to two significant digits below that so real
@@ -219,7 +219,7 @@ basis, matching current mutation-audit semantics.
 
 ---
 
-## 6. Wake-path latency SLO (S-87)
+## 6. Wake-path latency SLO
 
 **SLO: task-assignment → task-delivered p95 < 20s** (cold or warm wake).
 The number is validated/adjusted after the first week of real data.

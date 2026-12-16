@@ -4461,3 +4461,13 @@ D
   - Status banners replaced by product intros in 13 design docs; doc titles lose TG/S labels; ADR index status column without PR, S or slice notes.
 - Commands: check_docs_freshness.sh (ok) and its 35 tests; check_internal_names.sh (ok); link and anchor check (0 broken); workflow YAML parses.
 - Result: docs and CI wiring only. In-body S-number cleanup and the web-app-ux rewrite follow on S-486.
+
+## 2026-12-17 — S-486: docs/ in product voice; web-app-ux rewritten
+
+- Ask (Ross): the documentation describes the product (design, architecture, features), not progress status.
+- Changes:
+  - Ticket, work-package and release tags removed from the bodies of docs/*.md; history and "phase" notes rewritten as present-tense design (tool-gateway, security-threat-model, browser-per-agent, memory-semantic-search, operator-runbook, deploy-verification and others). Stale TODOs dropped after checking the code (api-design gates are in server.go). Heading anchors that changed are fixed in the linking docs and the chart README.
+  - docs/web-app-ux.md rewritten for the current app: menu and routes, dashboard with platform health, inbox, squad tabs and board columns, agent page (chat, approvals, routines, settings, memory), creating squads and agents with AI model binding, cost, audit, settings tabs, resources, role table, live updates (ETag polling, streamed chat), look and feel. The v1 sidebar, squad-level LLM and WebSocket plans are gone. The agent idle timeout is now named as an in-app Platform setting.
+  - Rebased on #632: its new proxy text (http-proxy in `skquad-egress`) kept, with the ticket tags and S-376/S-433 history stripped the same way.
+- Commands: link and anchor check (0 broken); check_internal_names.sh (ok); check_docs_freshness.sh (ok).
+- Result: docs only. Stacked on S-484; the PR opens after S-483 and S-484.

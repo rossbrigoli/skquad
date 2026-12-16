@@ -66,12 +66,12 @@ message(
   `POST /api/v1/agents/me/messages`, `GET /api/v1/agents/me/messages`,
   `POST /api/v1/agents/me/messages/:id/ack`, and user-facing
   `POST`/`GET /api/v1/agents/:id/chat`.
-- **Chat reply payload (S-122):** agent-authored `reply` messages posted from
+- **Chat reply payload:** agent-authored `reply` messages posted from
   the chat handler carry extra keys in their JSON payload alongside `message`:
   `tool_calls` (array of `{name, arguments, ok, result}` — one per tool
   invocation during the turn, result truncated) and `context_tokens` (the
   prompt-token size of the final LLM call). The web chat UI renders these for
-  tool-call visibility and the context-size status bar. Since S-418,
+  tool-call visibility and the context-size status bar.
   `arguments` holds only the ADR-0024 call-event fields of the tool (exec:
   `argv0`, `cmd_bytes`, exit details; read/write/edit: workspace path and
   byte count; a tool without an allowlist: `{}`), never command text, file
@@ -79,7 +79,7 @@ message(
   text have credential shapes replaced with `[REDACTED]`. The runtime
   applies this, and the control plane applies it again when it stores an
   agent's message (keys outside these rules are dropped); other payload keys
-  are stored as sent. Rows stored before S-418 are unchanged.
+  are stored as sent.
 
 ---
 
@@ -203,7 +203,7 @@ materialization remains a follow-up slice.
 
 ---
 
-## 10. Agent-to-Agent Tool Path (S-164)
+## 10. Agent-to-Agent Tool Path
 
 The A2A loop is driven by a platform **built-in tool** plus routed inbox
 handling. No agent ever opens a direct channel to a peer pod — every send
@@ -222,9 +222,8 @@ send_message { "target_agent": "Mary", "message": "Can you review this diff?", "
 - The send posts to the existing `POST /api/v1/agents/me/messages`, so
   same-squad permission, cross-squad grant checks, delegate materialization,
   and audit behave exactly as for any sender.
-- Tool invocations land in the chat reply's `tool_calls` payload (S-122
-  mechanism), so the web chat shows the `send_message` call natively (its
-  arguments are not logged since S-418; the message itself is in the
+- Tool invocations land in the chat reply's `tool_calls` payload, so the web chat shows the `send_message` call natively (its
+  arguments are not logged; the message itself is in the
   recipient's chat).
 - Policy knobs: `timeoutSeconds`, `maxMessageChars` (admin-configurable via
   the Built-in Tools settings panel).

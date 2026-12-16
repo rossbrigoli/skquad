@@ -1,9 +1,9 @@
 # Deploy Verification
 
-> **Status:** Implemented as `scripts/deploycheck.sh` + this procedure (GP-1e,
-> [ADR-0019](adr/0019-cd-tool-agnostic-deploy-path.md)). Agents answering
-> "did my change deploy?" use ONLY the generic signals below. No CD-controller
-> (ArgoCD/Flux) write API is ever called by an agent.
+How an agent answers "did my change deploy?": `scripts/deploycheck.sh` and
+the procedure below ([ADR-0019](adr/0019-cd-tool-agnostic-deploy-path.md)).
+Agents use only the generic signals described here. No agent ever calls a CD
+controller's (Argo CD, Flux) write API.
 
 ## Why
 
@@ -19,7 +19,7 @@ Two hard rules:
 1. **No CD-controller write credentials, ever.** A token that can trigger
    sync/rollback/delete collapses the review gate: push + self-sync = direct
    write access to production state. Governance lives at the git boundary
-   (tool-gateway push-ref policy, S-345) — verification is read-only.
+   (tool-gateway push-ref policy) — verification is read-only.
 2. **Digests, not tags.** Mutable tags (`latest`, even `0.1.427` reused across
    rebuilds) are not proof. The OCI manifest digest is the artifact's identity;
    the verification chain ends by comparing digests.
