@@ -2211,7 +2211,7 @@ function ChatQueueList({
         {queued.map((m) => (
           <li key={m.id} className="chat-queue-item">
             <span className="chat-queue-text" title={m.payload?.message ?? ""}>
-              {m.payload?.message || "(image)"}
+              {orText(m.payload?.message, "(image)")}
             </span>
             <button
               type="button"
@@ -2831,7 +2831,7 @@ function ChatThread({
     setError("");
     try {
       const res = await apiPost<{ cancelled?: boolean; message_id?: string }>(`/agents/${agentId}/chat/cancel`, token, {});
-      setStoppedId(res?.message_id || STOPPED_ANY);
+      setStoppedId(orText(res?.message_id, STOPPED_ANY));
       onSent();
     } catch (err) {
       setError(err instanceof Error ? err.message : "cancel failed");
