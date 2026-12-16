@@ -3,6 +3,7 @@
 // (slice B GrantRequest / slice C1 PendingConfirmation + StandingGrant).
 import { describe, expect, it } from "vitest";
 import {
+  approverText,
   confirmationOutcomeText,
   execFamilyLabel,
   confirmationDecisionChip,
@@ -210,6 +211,20 @@ describe("ADR-0028 helpers", () => {
     expect(execFamilyLabel(["git", "status"])).toBe("git status …");
     expect(execFamilyLabel(["make"])).toBe("");
     expect(execFamilyLabel(undefined)).toBe("");
+  });
+
+  it("approverText names who can approve, with fallbacks", () => {
+    expect(approverText({ approver: "squad_owner", approver_name: "Ross" })).toBe(
+      "Only Ross, the squad owner, can approve this.",
+    );
+    expect(approverText({ approver: "squad_owner" })).toBe("Only the squad owner can approve this.");
+    expect(approverText({ approver: "resource_owner", approver_name: "Ana", resource_name: "Bucket" })).toBe(
+      "Only Ana, who owns Bucket, or a platform admin can approve this.",
+    );
+    expect(approverText({ approver: "resource_owner" })).toBe(
+      "Only the owner of this resource or a platform admin can approve this.",
+    );
+    expect(approverText({})).toBe("Waiting for the person who approves these requests.");
   });
 
   it("confirmationOutcomeText says what, who and when when known", () => {

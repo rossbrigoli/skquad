@@ -127,7 +127,7 @@ def decide(command: str, policy: Mapping[str, object], cwd: str, path: str | Non
     if tier is None:
         return ExecDecision(
             tier="unknown",
-            error="exec: refused: the exec policy names an unknown tier; ask the owner to check the agent's exec settings",
+            error="exec: refused: the exec policy names an unknown tier; ask the squad owner to check the agent's exec settings",
         )
     if tier == TIER_LOW:
         return ExecDecision(tier=tier)
@@ -179,6 +179,6 @@ def decide(command: str, policy: Mapping[str, object], cwd: str, path: str | Non
         tier=tier,
         error=(
             "exec: refused: this command is not on the agent's allowed list "
-            f"(exec tier {tier}); ask the owner to add it, or use a listed command"
+            f"(exec tier {tier}); ask the squad owner to add it, or use a listed command"
         ),
     )
