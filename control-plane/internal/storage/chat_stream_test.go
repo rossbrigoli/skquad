@@ -122,7 +122,7 @@ func TestMemoryStoreNotifyChatStream(t *testing.T) {
 type liveTurnStore interface {
 	ChatStreamStore
 	CreateMessage(ctx context.Context, m *domain.Message) (*domain.Message, error)
-	CancelChatTurn(ctx context.Context, agentID string) (*domain.Message, error)
+	CancelChatTurn(ctx context.Context, agentID, messageID string) (*domain.Message, error)
 	ResetAgentChat(ctx context.Context, agentID, squadID, transcript string, metadata json.RawMessage, embedding []float64, embeddingModel string) (int, time.Time, error)
 }
 
@@ -172,7 +172,7 @@ func checkIsLiveChatTurn(t *testing.T, store liveTurnStore, userID, squadID, age
 	expect("after the final reply", agentID, turn.ID, false)
 
 	cancelled := send("stop me")
-	if _, err := store.CancelChatTurn(ctx, agentID); err != nil {
+	if _, err := store.CancelChatTurn(ctx, agentID, ""); err != nil {
 		t.Fatalf("cancel: %v", err)
 	}
 	expect("a cancelled turn", agentID, cancelled.ID, false)

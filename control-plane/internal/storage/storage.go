@@ -501,12 +501,16 @@ type MessageStore interface {
 	ResetAgentChat(ctx context.Context, agentID, squadID, transcript string, metadata json.RawMessage, embedding []float64, embeddingModel string) (int, time.Time, error)
 	AckMessage(ctx context.Context, agentID string, messageID string) (*domain.Message, error)
 	FailMessage(ctx context.Context, agentID string, messageID string, reason string) (*domain.Message, error)
-	// CancelChatTurn (S-175) marks the newest still-live user chat message
-	// for an agent (pending or delivered, after the chat-reset boundary,
-	// with no agent reply yet) as cancelled. The runtime polls the message
-	// status and abandons the turn without replying. Returns ErrNotFound
-	// when there is no live turn to cancel.
-	CancelChatTurn(ctx context.Context, agentID string) (*domain.Message, error)
+	// CancelChatTurn (S-175) marks one still-live user chat message for an
+	// agent (pending or delivered, after the chat-reset boundary, with no
+	// agent reply yet) as cancelled. The runtime polls the message status
+	// and abandons the turn without replying. With an empty messageID it
+	// stops the turn being answered (#612): the oldest pending message, as
+	// the runtime answers in order and acks only when done, else the
+	// newest delivered one. With a messageID it cancels that message,
+	// such as one queued behind the current turn. Returns ErrNotFound when
+	// there is no such live message.
+	CancelChatTurn(ctx context.Context, agentID, messageID string) (*domain.Message, error)
 	// GetMessage fetches a single message by id (no agent scoping — the
 	// HTTP handler enforces it). Returns ErrNotFound when absent.
 	GetMessage(ctx context.Context, messageID string) (*domain.Message, error)
