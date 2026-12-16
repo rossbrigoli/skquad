@@ -4299,3 +4299,10 @@ D
 - Commands: runtime unittest discover with coverage (999 tests pass, chat_stream.py 98%, total 91%); operator go test ./...; check_chat_streaming_template.sh with BASE_REF=origin/main and every other chart check; names gate; parity script logic checked offline with fake completions.
 - Result: ready for review. The switch must stay off until the parity script passes for every model the gateway routes (or the failing ones are listed in disabledModels). Not run yet: it needs a gateway key and makes a few billed calls per model.
 - Next: run the parity check with approval, then PR 3 (the chat page).
+
+## 2026-12-16 12:10 ACDT — S-477: parity script runs reasoning models at their default temperature (Claude Code)
+
+- Objective: the billed parity run (approved by Ross today, run on the k3s test cluster) failed gpt-6.1-sol only because reasoning models reject temperature 0; at temperature 1 all four prompts passed.
+- Files changed: scripts/chat_stream_parity.py `_call_pair` retries both calls without temperature when the model refuses it, and warns; tests/scripts two new tests (13 pass; scripts coverage 97%).
+- Result: parity on sonnet-5-5, gpt-4.1-mini, gpt-6.1-sol and the qwen flash model passes. claude-opus-5-5 could not be tested: the gateway's Anthropic key for the opus deployments is rejected (401), also on plain calls.
+- Next: fix the opus provider key, re-run claude-opus-5-5, then take #606 out of draft.

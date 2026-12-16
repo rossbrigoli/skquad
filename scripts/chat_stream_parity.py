@@ -7,7 +7,8 @@ the agent runtime rebuilds it, gives the same result as a plain call, and
 that the provider reports real usage on streamed calls.
 
 For each model it runs a small prompt set twice, plain and streamed, at
-temperature 0, and compares:
+temperature 0 (at the model's default when it rejects 0, as reasoning
+models do), and compares:
 
   FAIL  tool calls: count, names, order and parsed arguments
   FAIL  usage: the streamed call must carry prompt and completion tokens
@@ -87,6 +88,28 @@ def usage(response):
     return (getattr(u, "prompt_tokens", None), getattr(u, "completion_tokens", None))
 
 
+def _call_pair(completion, builder, kwargs, messages):
+    """One plain and one streamed call with the same arguments.
+
+    Reasoning models reject temperature 0 (litellm UnsupportedParamsError).
+    Then both calls run again at the model's default temperature, and the
+    caller is told so (the text comparison is only a warning anyway).
+    """
+    try:
+        plain = completion(**kwargs)
+    except Exception as exc:  # noqa: BLE001 — only a temperature refusal is retried
+        if "temperature" not in kwargs or "temperature" not in str(exc).lower():
+            raise
+        kwargs = {k: v for k, v in kwargs.items() if k != "temperature"}
+        plain = completion(**kwargs)
+        dropped = True
+    else:
+        dropped = False
+    stream = completion(**kwargs, stream=True, stream_options={"include_usage": True})
+    chunks = list(stream)
+    return plain, chunks, builder(chunks, messages=messages), dropped
+
+
 def run_model(completion, builder, model, base, key):
     common = {
         "model": model,
@@ -102,15 +125,14 @@ def run_model(completion, builder, model, base, key):
         if with_tools:
             kwargs["tools"] = TOOLS
         try:
-            plain = completion(**kwargs)
-            stream = completion(**kwargs, stream=True, stream_options={"include_usage": True})
-            chunks = list(stream)
-            streamed = builder(chunks, messages=messages)
+            plain, chunks, streamed, dropped = _call_pair(completion, builder, kwargs, messages)
         except Exception as exc:  # noqa: BLE001 — report and continue
             print(f"  FAIL {label}: call failed: {exc}")
             failed = True
             continue
         problems, warnings = [], []
+        if dropped:
+            warnings.append("the model rejects temperature 0; both calls ran at its default temperature")
         if tool_calls(plain) != tool_calls(streamed):
             problems.append(f"tool calls differ: plain={tool_calls(plain)} streamed={tool_calls(streamed)}")
         p_prompt, _ = usage(plain)

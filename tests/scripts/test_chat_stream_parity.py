@@ -106,6 +106,38 @@ def test_a_failing_call_fails_the_model(capsys):
     assert "call failed: gateway down" in out
 
 
+def test_reasoning_model_runs_at_default_temperature(capsys):
+    # Reasoning models reject temperature 0 (litellm UnsupportedParamsError):
+    # both calls run again without it, and the run says so.
+    seen = []
+    completion, builder = fake_model(response(), response())
+
+    def picky(**kwargs):
+        seen.append(dict(kwargs))
+        if "temperature" in kwargs:
+            raise RuntimeError("UnsupportedParamsError: doesn't support temperature=0 while reasoning is active")
+        return completion(**kwargs)
+
+    ok = parity.run_model(picky, builder, "m", "http://gw", "key")
+    out = capsys.readouterr().out
+    assert ok
+    assert "PASS" in out and "rejects temperature 0" in out
+    assert all("temperature" not in k for k in seen if k.get("stream"))
+
+
+def test_other_errors_are_not_retried(capsys):
+    calls = []
+
+    def broken(**kwargs):
+        calls.append(kwargs)
+        raise RuntimeError("401 invalid x-api-key")
+
+    ok = parity.run_model(broken, lambda chunks, messages: None, "m", "http://gw", "key")
+    assert not ok
+    assert "invalid x-api-key" in capsys.readouterr().out
+    assert len(calls) == len(parity.PROMPTS)
+
+
 def test_main_needs_models_and_gateway(monkeypatch, capsys):
     monkeypatch.delenv("SKQUAD_PARITY_API_BASE", raising=False)
     monkeypatch.delenv("SKQUAD_PARITY_API_KEY", raising=False)
