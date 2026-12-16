@@ -4306,3 +4306,11 @@ D
 - Files changed: scripts/chat_stream_parity.py `_call_pair` retries both calls without temperature when the model refuses it, and warns; tests/scripts two new tests (13 pass; scripts coverage 97%).
 - Result: parity on sonnet-5-5, gpt-4.1-mini, gpt-6.1-sol and the qwen flash model passes. claude-opus-5-5 could not be tested: the gateway's Anthropic key for the opus deployments is rejected (401), also on plain calls.
 - Next: fix the opus provider key, re-run claude-opus-5-5, then take #606 out of draft.
+
+## 2026-12-17 00:26 ACDT — S-477: #606 ready without the opus parity check (Claude Code)
+
+- Objective: take #606 out of draft. Ross decided the opus check can wait: the gateway's Anthropic key gives 401 on plain calls too, so streaming cannot make the opus agents worse; the live test uses gpt-4.1-mini (parity PASS).
+- Files changed: WORKLOG.md (rebase onto main kept both sides).
+- Commands: runtime pytest (1000 pass); scripts tests (103 pass); names and docs gates.
+- Result: ready for review. Opus parity stays open until the key is fixed.
+- Next: review, merge and deploy; turn chatStreaming on; one live test message to a gpt-4.1-mini agent.
