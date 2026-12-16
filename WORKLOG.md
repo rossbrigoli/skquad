@@ -4354,3 +4354,10 @@ D
 - Commands: `tsc --noEmit`; `vitest run --coverage` (167 files, 2416 tests, 91.08% branches); names and docs gates; local build with a stubbed API, dark and light screenshots (each checkbox centred on its label; dialog and popovers raised with a visible edge).
 - Result: PR open.
 - Not changed: other `var(--border)` uses (notifications page, inbox) still have no border; the About page operator label and the agent resource-limit errors still say Kubernetes.
+## 2026-12-17 03:10 ACDT — S-467: dual-publish the proxy image under both names (Sherlock)
+
+- Objective: ADR-0029 D7 step 1 — the image build publishes `skquad-http-proxy` alongside `skquad-browser-proxy` for one release, so the chart can switch names without chart/image skew (D7 order: build dual → chart switch → drop old).
+- Files changed: .github/workflows/images.yml — matrix entry `browser-proxy` gains `extra_images: skquad-http-proxy`; both metadata steps (GHCR + Docker Hub) append the extra image when set (empty for every other component, so no behaviour change elsewhere).
+- Commands: actionlint runs in CI (no local binary); next Images release must show both names at the same version.
+- Result: PR open.
+- Next: after the release carries both names, Claude Code does the chart switch (D7 step 2).

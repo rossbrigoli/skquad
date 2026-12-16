@@ -166,6 +166,11 @@ jobs:
             context: .
             dockerfile: browser-proxy/Dockerfile
             image: skquad-browser-proxy
+            # ADR-0029 D7 step 1 (S-467): publish the same image under the
+            # new name for one release so the chart can switch without
+            # image skew. Step 2 switches the chart to skquad-http-proxy;
+            # step 3 removes this line.
+            extra_images: skquad-http-proxy
 
     steps:
       - uses: actions/checkout@v7
@@ -180,7 +185,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ghcr.io/${{ env.GHCR_NAMESPACE }}/${{ matrix.image }}
+          images: ghcr.io/${{ env.GHCR_NAMESPACE }}/${{ matrix.image }}${{ matrix.extra_images && format(',ghcr.io/{0}/{1}', env.GHCR_NAMESPACE, matrix.extra_images) || '' }}
           flavor: suffix=${{ matrix.tag_suffix }}
           tags: |
             type=sha,prefix=sha-
@@ -218,7 +223,7 @@ jobs:
         id: dockerhub-meta
         uses: docker/metadata-action@v6
         with:
-          images: docker.io/${{ env.DOCKERHUB_NAMESPACE }}/${{ matrix.image }}
+          images: docker.io/${{ env.DOCKERHUB_NAMESPACE }}/${{ matrix.image }}${{ matrix.extra_images && format(',docker.io/{0}/{1}', env.DOCKERHUB_NAMESPACE, matrix.extra_images) || '' }}
           flavor: suffix=${{ matrix.tag_suffix }}
           tags: |
             type=sha,prefix=sha-
