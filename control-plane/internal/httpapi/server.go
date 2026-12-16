@@ -987,6 +987,8 @@ func (s *Server) publicRouter() http.Handler {
 
 			r.Get("/squads/{squadID}/board", s.getBoard)
 			// S-289 (ADR-0016 D8): squad board policy (owner-only, audited).
+			r.Get("/squads/{squadID}/egress", s.getSquadEgress)
+			r.Put("/squads/{squadID}/egress", s.setSquadEgress)
 			r.Get("/squads/{squadID}/board-policy", s.getBoardPolicy)
 			r.Put("/squads/{squadID}/board-policy", s.putBoardPolicy)
 			r.Get("/squads/{squadID}/metering", s.getSquadMetering)
@@ -2811,6 +2813,10 @@ func (s *Server) createSquad(w http.ResponseWriter, r *http.Request) {
 	if len(req.OperatingModel) == 0 {
 		req.OperatingModel = json.RawMessage(`{}`)
 	}
+	// ADR-0029: egress given at creation gets the PUT /egress checks.
+	if !validCreateOperatingModel(w, req.OperatingModel) {
+		return
+	}
 
 	u := currentUser(r.Context())
 	// S-156: a user may not create two squads with the same name (other
@@ -2906,6 +2912,11 @@ func (s *Server) updateSquad(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.OperatingModel != nil {
+		// ADR-0029: the store keeps the stored "egress" key whatever the
+		// body says; PUT /squads/{id}/egress is the only way to change it.
+		if !operatingModelIsObject(w, *req.OperatingModel) {
+			return
+		}
 		squad.OperatingModel = *req.OperatingModel
 	}
 

@@ -259,3 +259,39 @@ selectors (D7); the proxy's ingress policy admits agent pods (D2). The
 shared HPA capacity between browsers and agents is an accepted residual.
 Ross accepted both ADRs on 2026-12-15.
 
+## Implementation notes
+
+**PR 1 (proxy, S-467, #585).** Caller rules by pod role and the squad's
+host list, behind `browserService.proxy.callerRules.enabled` (off by
+default).
+
+**PR 3a (control plane, S-467).** `GET/PUT /api/v1/squads/{id}/egress`
+holds both lists (D3, D6): the squad owner writes with `If-Match`, the
+owner or a platform admin reads, and the write is audited as
+`squad_egress.set` in its transaction. Hosts are normalised as the proxy
+matches them (lower case, no trailing dot) and refused when they are a
+bare `*`, an IP literal, carry a scheme, port or path, or are internal
+names; a wildcard needs two labels after `*.`. Content hosts are accepted
+with a warning that names the token residual. A new or changed CIDR grant
+must lie wholly inside a private range; a stored public grant is kept with
+a warning, which names no release yet (the operator's condition, PR 3b,
+does). `PATCH /squads/{id}` keeps the stored `egress` whatever its body
+says, so a board save from a stale page cannot undo a change, and a new
+squad's `operating_model.egress` gets the same checks.
+
+**PR 3b (operator, S-467).** Behind the chart's `agentEgress.enabled` (off
+by default), the operator gives each agent of a squad with hosts the
+proxy settings (`HTTPS_PROXY`/`HTTP_PROXY`, lower and upper case, and a
+names-only `NO_PROXY` of the cluster suffixes and the platform service
+hosts) and writes `allow-http-proxy-egress` in the squad namespace (agent
+pods to the proxy pods on the proxy port); the proxy's ingress then
+admits agent pods from squad namespaces. A squad with a public direct
+grant carries the `PublicEgressGrant` condition, naming the release set
+in `agentEgress.publicGrantRemovalRelease` when there is one. An invalid
+operator setting leaves agent egress off and is logged. The chart
+refuses `agentEgress.enabled` unless browser caller rules are on and
+`agentEgress.spoofDrillPassed` is `true` with `spoofDrillPassedOn`, the
+record that the D4 drill passed on that cluster: Flannel failed it on the
+k3s test cluster (2026-12-17; same-node spoofs arrive with the forged
+source, cross-node ones are rewritten to the node address and refused),
+so it needs node rules that drop forged pod sources first.

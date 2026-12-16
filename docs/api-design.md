@@ -57,10 +57,12 @@
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/api/v1/squads` | Create a squad (owner = caller). Creates the `Squad` CR. |
+| `POST` | `/api/v1/squads` | Create a squad (owner = caller). Creates the `Squad` CR. `operating_model` must be a JSON object; an `egress` in it gets the `PUT /egress` checks with nothing stored (every direct grant private) → 400 `invalid_egress`. |
 | `GET` | `/api/v1/squads` | List squads the caller owns / has access to. |
 | `GET` | `/api/v1/squads/:id` | Get a squad (owner or granted). |
-| `PATCH` | `/api/v1/squads/:id` | Update name / mission / operating model (owner). |
+| `PATCH` | `/api/v1/squads/:id` | Update name / mission / operating model (owner). `operating_model` must be a JSON object and replaces the stored one, except `egress`: the stored `egress` is kept whatever the body says (ADR-0029; change it with `PUT /egress`). |
+| `GET` | `/api/v1/squads/:id/egress` | The squad owner or a platform admin (ADR-0029). The squad's `hosts` (names its agents may reach through the shared `http-proxy`), `allow` (direct CIDR grants, `{cidr, except, ports, description}`), `warnings`, the `presets` (`npm`, `pypi`, `go`, `crates`, each with its hosts) and the `etag` (also the `ETag` header). |
+| `PUT` | `/api/v1/squads/:id/egress` | Owner-only. Body `{"hosts":[...],"allow":[...]}`, the whole settings. **Requires `If-Match`** (428 when missing or `*`, 412 when stale). Hosts are lower-cased, a trailing dot dropped, duplicates removed; each is an exact public name or `*.suffix` with at least two labels after `*.` (subdomains only, as the proxy matches); a bare `*`, IP literals, a scheme, port or path, and internal names (`localhost`, `.local`, `.internal`, `.svc`, `.cluster.local`, ...) → 400 `invalid_egress`; at most 100. A new or changed direct grant must lie wholly inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 or fc00::/7 (containment: `0.0.0.0/0` is refused), with `except` inside it, ports 1–65535; at most 50. Accepted with `warnings`: a host that serves or accepts arbitrary content (GitHub, GitLab, pastebins, object stores, ...: a token the agent obtains reaches it directly), and a public grant already stored (kept until the release that stops rendering it, ADR-0029 D6). Stored as `operating_model.egress` (removed when both lists are empty) and mirrored to the Squad resource. Audited as `squad_egress.set` in the write's transaction; an unchanged PUT writes nothing. |
 | `DELETE` | `/api/v1/squads/:id` | Delete a squad (owner). Enqueues deletion of the `Squad` CR; operator finalizer removes managed resources. |
 | `POST` | `/api/v1/squads/:id/archive` | Archive a squad (owner). |
 
