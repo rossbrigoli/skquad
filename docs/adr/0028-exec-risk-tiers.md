@@ -340,3 +340,9 @@ Future on a command picks "Only this exact command" or "Any `<program>
 proxy forwards `If-None-Match`. The chat card sits before the next
 message by time, not under the exact message that caused it (no
 `chat_run_id` yet).
+
+After the first browser test (S-457): a reader who cannot decide is told
+who can (`approver`, `approver_name` on the chat list: the squad owner
+for a command, the resource owner or a platform admin otherwise), and
+every exec text the model sees says "the squad owner" instead of "the
+owner", which a model had read as "the platform owner".

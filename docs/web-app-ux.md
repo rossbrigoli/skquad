@@ -201,7 +201,8 @@ UI v3 layout (S-398):
   question is in the owner's Inbox; whichever is answered first wins, and
   the other shows the answer, who gave it and when. Answering a card the
   other place already answered reloads it with the winning answer. Other
-  readers see what was asked and the outcome, not the command text.
+  readers see what was asked and the outcome, not the command text, and
+  who can answer ("Only Ross, the squad owner, can approve this.").
   Polled every 3 s while one waits, else every 10 s, with the last ETag
   (304 when nothing changed); hidden on a control plane without the route.
 - **Routines** (S-442): one card per scheduled job with its name (the

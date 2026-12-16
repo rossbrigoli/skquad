@@ -73,13 +73,19 @@ describe("ChatApprovalCard", () => {
   it("shows other readers what was asked and that only its owner answers", () => {
     render(
       <ChatApprovalCard
-        confirmation={conf({ can_decide: false, display: undefined, exec_argv: undefined })}
+        confirmation={conf({
+          can_decide: false,
+          display: undefined,
+          exec_argv: undefined,
+          approver: "squad_owner",
+          approver_name: "Ross",
+        })}
         agentName="Mary"
         token="tok"
         onChanged={() => {}}
       />,
     );
-    expect(screen.getByText("Waiting for the person who approves these requests.")).toBeInTheDocument();
+    expect(screen.getByText("Only Ross, the squad owner, can approve this.")).toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 

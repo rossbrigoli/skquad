@@ -147,7 +147,7 @@ class ApproverTests(unittest.TestCase):
         self.cp.consumes = [(200, {"allowed": False, "reason": "denied_by_owner: not on main"})]
         got = self.approver().obtain(["git", "push"], "/usr/bin/git")
         self.assertEqual(got.mode, "denied")
-        self.assertIn("the owner denied this command: not on main", got.error)
+        self.assertIn("the squad owner denied this command: not on main", got.error)
         self.cp.consumes = [(200, {"allowed": False, "reason": "exec_tier_changed"})]
         self.assertIn("tier changed", self.approver().obtain(["git", "push"], "/usr/bin/git").error)
 
