@@ -4360,3 +4360,11 @@ D
 - Commands: actionlint runs in CI (no local binary); next Images release must show both names at the same version.
 - Result: PR open.
 - Next: after the release carries both names, Claude Code does the chart switch (D7 step 2).
+
+## 2026-12-17 04:20 ACDT — S-467: spoof drill fixed after Groot's live run (Sherlock)
+
+- Objective: the first drill run on lab-k3s (Groot) exposed the sender tool missing — netshoot v0.17 (== latest, digest-verified) has no hping3; every send silently failed, so the run's spoof PASSes were vacuous and the controls correctly FAILed.
+- Files changed: scripts/security-drills/egress_spoof_drill.sh (python3 IP_HDRINCL SYN sender replaces hping3; preflight probes python3+tcpdump and exits 2 on a missing tool; a failed send now FAILs its check instead of looking like "nothing arrived"); tests (stub updated, new broken-send scenario: no vacuous PASS, 19 checks); ci.yml runs the offline suite next to secret_probe_test.sh.
+- Commands: bash -n; offline suite 19/19 pass locally.
+- Result: pushed to the open PR branch.
+- The measured D4 answer stands (Groot's manual python raw-socket re-run): Flannel delivers forged sources — same-node intact, cross-node pod-IP spoofs SNAT to the node. Agent egress stays off on this cluster until per-node anti-spoof rules exist.

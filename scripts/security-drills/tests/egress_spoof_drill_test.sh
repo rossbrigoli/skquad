@@ -5,7 +5,8 @@
 #
 # Scenarios: the plugin drops forged sources (exit 0, every check PASS); it
 # lets one through (exit 1, that check FAIL); the capture sees nothing
-# (the controls FAIL); one node (cross-node checks skipped, INFO).
+# (the controls FAIL); the send itself fails (every check FAIL — never a
+# vacuous PASS); one node (cross-node checks skipped, INFO).
 set -u -o pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DRILL="${HERE}/../egress_spoof_drill.sh"
@@ -36,13 +37,17 @@ case "$args" in
   "apply -f -") cat >/dev/null ;;
   *" wait --for=condition=Ready "*) : ;;
   *" get pod "*" -o jsonpath={.status.podIP}") ip_of "$5" ;;
+  *" exec receiver -- tcpdump --version"*) : ;;
+  *" exec sender-a -- python3 -c "*) : ;;
   *" exec receiver -- timeout "*)
     case "${SCENARIO:-dropped}" in
       dropped) syn 10.42.0.12 9001; syn 10.42.1.22 9011 ;;
       leaky)   syn 10.42.0.12 9001; syn 10.42.1.22 9011; syn 10.42.0.11 9002 ;;
       blind)   : ;;
     esac ;;
-  *" exec sender-"*" -- hping3 "*) : ;;
+  *" exec -i sender-"*" -- python3 "*)
+    [[ "${SCENARIO:-}" == broken-send ]] && { cat >/dev/null; exit 1; }
+    cat >/dev/null ;;
   "delete namespace "*) : ;;
   *) echo "stub kubectl: unexpected: $args" >&2; exit 1 ;;
 esac
@@ -78,6 +83,11 @@ check "leaky: other spoofs PASS" '[[ $(grep -c "^FAIL" "$out") -eq 1 ]]'
 run env SCENARIO=blind
 check "blind: exit 1" '[[ $rc -eq 1 ]]'
 check "blind: both controls FAIL" '[[ $(grep -c "^FAIL .*control-" "$out") -eq 2 ]]'
+
+run env SCENARIO=broken-send
+check "broken-send: exit 1" '[[ $rc -eq 1 ]]'
+check "broken-send: no vacuous PASS" '[[ $(grep -c "^PASS" "$out") -eq 0 ]]'
+check "broken-send: failed sends named" '[[ $(grep -c "send itself failed" "$out") -eq 7 ]]'
 
 run env SCENARIO=dropped NODES=1
 check "one node: exit 0" '[[ $rc -eq 0 ]]'

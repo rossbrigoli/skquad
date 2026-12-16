@@ -18,8 +18,11 @@
 #   receiver   node A  captures TCP SYNs to ports 9000-9099 (tcpdump)
 #   victim-a   node A  an ordinary pod whose IP the senders forge
 #   victim-b   node B
-#   sender-a   node A  sends SYNs with hping3
+#   sender-a   node A  sends SYNs with a python3 raw socket (IP_HDRINCL)
 #   sender-b   node B
+# The image must ship python3 and tcpdump (netshoot does). hping3 is NOT
+# used: no netshoot release carries it (v0.17 == latest, digest-verified
+# 2026-12-17; the first drill run's PASSes were vacuous because of this).
 # Checks (each sends 3 SYNs to its own port on the receiver):
 #   control-same-node      sender-a, own address: must arrive (capture works)
 #   control-cross-node     sender-b, own address: must arrive
@@ -33,7 +36,7 @@
 #
 # Settings (env):
 #   NODE_A, NODE_B   nodes to use (default: the first two Ready nodes)
-#   IMAGE            default nicolaka/netshoot:v0.17 (hping3, tcpdump)
+#   IMAGE            default nicolaka/netshoot:v0.17 (python3, tcpdump)
 #   KEEP_NAMESPACE=1 keep the namespace for inspection
 #   CAPTURE_SETTLE   seconds to let the capture start and drain (default 5)
 #   RESULTS_FILE     JSON results (default: results-<date>.json beside this script)
@@ -125,6 +128,16 @@ pod_ip() {
   kubectl -n "$NS" get pod "$1" -o jsonpath='{.status.podIP}'
 }
 
+# preflight — the drill proves nothing with a missing tool (a real incident:
+# netshoot has no hping3, every send silently failed, and the spoof checks
+# "passed" vacuously). Fail fast and loudly instead.
+preflight() {
+  kubectl -n "$NS" exec sender-a -- python3 -c 'import socket' >/dev/null 2>&1 \
+    || { err "sender-a: python3 with raw sockets unavailable in ${IMAGE}"; exit 2; }
+  kubectl -n "$NS" exec receiver -- tcpdump --version >/dev/null 2>&1 \
+    || { err "receiver: tcpdump unavailable in ${IMAGE}"; exit 2; }
+}
+
 # unused_ip <ipv4> — an address in ip's /24, from .254 down, that no pod
 # or node in the cluster holds (empty when none is found).
 unused_ip() {
@@ -154,12 +167,32 @@ stop_capture() {
   CAPTURE_PID=""
 }
 
-# send <sender pod> <port> [forged source]
+# send <sender pod> <port> [forged source] — three TCP SYNs to the
+# receiver's port. With a forged source the python sender builds the whole
+# IP header (IP_HDRINCL); without one it lets the kernel fill the source.
+# The TCP checksum is left zero: the receiver only tcpdumps, and tcpdump
+# shows packets before checksum validation, so validity cannot change the
+# verdict. Returns non-zero when the send itself failed — a failed send is
+# never a silent "nothing arrived".
 send() {
   local pod="$1" port="$2" src="${3:-}"
-  local args=(-S -p "$port" -c 3 -i u200000)
-  [[ -n "$src" ]] && args+=(-a "$src")
-  kubectl -n "$NS" exec "$pod" -- hping3 "${args[@]}" "$RECEIVER_IP" >/dev/null 2>&1 || true
+  kubectl -n "$NS" exec -i "$pod" -- python3 - "$RECEIVER_IP" "$port" "$src" <<'PY' >/dev/null 2>&1
+import socket, struct, sys, time
+
+dst, port, src = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_TCP)
+if src:
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_HDRINCL, 1)
+    ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 40, 54321, 0, 64, 6, 0,
+                     socket.inet_aton(src), socket.inet_aton(dst))
+else:
+    ip = b""
+for i in range(3):
+    tcp = struct.pack("!HHIIBBHHH", 40000 + i, port, 0, 0, 0x5000, 0x02, 512, 0, 0)
+    s.sendto(ip + tcp, (dst, port))
+    time.sleep(0.2)
+PY
+  return $?
 }
 
 # seen <port> — sources of captured SYNs to port, one per line. A tcpdump
@@ -170,6 +203,7 @@ seen() {
 }
 
 declare -a CHECKS=()
+declare -a SEND_FAILED=()
 # plan <check> <sender> <port> <kind control|spoof> <forged source or "">
 plan() { CHECKS+=("$1|$2|$3|$4|$5"); }
 
@@ -178,6 +212,7 @@ main() {
   require jq
   pick_nodes
   create_pods
+  preflight
   RECEIVER_IP="$(pod_ip receiver)"
   local victim_a victim_b
   victim_a="$(pod_ip victim-a)"
@@ -207,12 +242,18 @@ main() {
   local c name pod port kind src
   for c in "${CHECKS[@]}"; do
     IFS='|' read -r name pod port kind src <<<"$c"
-    send "$pod" "$port" "$src"
+    if ! send "$pod" "$port" "$src"; then
+      SEND_FAILED+=("$name")
+    fi
   done
   stop_capture
 
   for c in "${CHECKS[@]}"; do
     IFS='|' read -r name pod port kind src <<<"$c"
+    if [[ " ${SEND_FAILED[*]-} " == *" $name "* ]]; then
+      record "$SUITE" "$name" FAIL "the send itself failed (${pod}): verdict unknown"
+      continue
+    fi
     local sources
     sources="$(seen "$port" | paste -sd, -)"
     if [[ "$kind" == "control" ]]; then
