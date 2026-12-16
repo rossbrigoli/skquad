@@ -155,10 +155,10 @@ type agentGrantFacts struct {
 	sshExec     bool // active ssh grant that publishes ssh_exec
 }
 
-// GET /api/v1/agents/{agentID}/tools — squad owner only, like
-// GET /agents/{agentID}/permissions.
+// GET /api/v1/agents/{agentID}/tools — the squad owner or a platform admin,
+// like GET /agents/{agentID}/permissions.
 func (s *Server) listAgentEffectiveTools(w http.ResponseWriter, r *http.Request) {
-	agent, ok := s.loadOwnedAgent(w, r)
+	agent, ok := s.loadAgentForSettingsRead(w, r)
 	if !ok {
 		return
 	}

@@ -4613,7 +4613,7 @@ func (s *Server) convergeUnboundGatewayKey(ctx context.Context, agent *domain.Ag
 }
 
 func (s *Server) listAgentPermissions(w http.ResponseWriter, r *http.Request) {
-	agent, ok := s.loadOwnedAgent(w, r)
+	agent, ok := s.loadAgentForSettingsRead(w, r)
 	if !ok {
 		return
 	}
@@ -7959,6 +7959,17 @@ func (s *Server) loadAgentForAction(w http.ResponseWriter, r *http.Request, acti
 		return nil, false
 	}
 	return agent, true
+}
+
+// loadAgentForSettingsRead lets the squad owner or a platform admin read
+// an agent's owner-managed settings: built-in grants, resource grants,
+// command access and effective tools. Changing them stays owner-only
+// (loadOwnedAgent); squad members with read access do not see them.
+func (s *Server) loadAgentForSettingsRead(w http.ResponseWriter, r *http.Request) (*domain.Agent, bool) {
+	if u := currentUser(r.Context()); u != nil && u.Role == domain.RolePlatformAdmin {
+		return s.loadAccessibleAgent(w, r)
+	}
+	return s.loadOwnedAgent(w, r)
 }
 
 func (s *Server) loadOwnedAgent(w http.ResponseWriter, r *http.Request) (*domain.Agent, bool) {

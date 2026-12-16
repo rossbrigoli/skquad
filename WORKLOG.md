@@ -4241,3 +4241,12 @@ D
 - Commands: go test ./internal/httpapi -run TestAgentConfirmations (7 pass); gocognit ≤15; runtime unittest test_exec_approval/test_exec_tiers (41 OK); web tsc; vitest grantsWorkflow + ChatApprovalCard (32 pass).
 - Result: PR open. Needs api-server, agent-runtime and web images.
 - Next: platform admin read access to an agent's grants (separate PR).
+
+## 2026-12-16 11:14 ACDT — S-457: platform admins can read an agent's grants (Claude Code)
+
+- Objective: Ross (browser test, as a platform admin on a squad he does not own) saw "you do not own this squad" on Built-in tools, Command access and Effective tools, and an empty Resources list. He asked that platform admins can see an agent's grants.
+- Files changed: control-plane/internal/httpapi: new `loadAgentForSettingsRead` (squad owner, or a platform admin via the squad read check) on GET /builtin-grants, /exec-settings, /tools, /permissions; the PUTs stay `loadOwnedAgent`; tests flip the admin GETs to 200 and keep the admin PUTs at 403. web: agent Settings pass `readOnly` (= not the squad owner) to BuiltinGrantsSection (status chips, no Grant all/Revoke all/switches), ExecSettingsSection (radios disabled, list read-only, no Save), Granted resources (no Grant access/Edit/Revoke; GrantRowActions split out), Effective tools (no grant action); note SQUAD_OWNER_ONLY_NOTE; new BuiltinGrantsSection test, ExecSettingsSection test. Docs: api-design (four GET rows), web-app-ux.
+- Commands: go test ./internal/httpapi (ok); web tsc; vitest full (2400 pass).
+- Result: PR open. Squad members with only read access still get 403 on these GETs (unchanged).
+- Next: review; deploy with api-server and web.
+
