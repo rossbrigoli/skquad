@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # check_browser_proxy_template.sh — S-376 (ADR-0027) chart-shape assertions
-# for the shared browser-proxy Deployment, the only browser egress path
-# since S-433 removed the per-pod sidecar.
+# for the shared http-proxy Deployment (browser-proxy until ADR-0029 D7),
+# the only browser egress path since S-433 removed the per-pod sidecar.
+# The file keeps its name: CI calls it by this path.
 #
 # Renders the chart with `helm template` and asserts:
 #
@@ -9,7 +10,10 @@
 #      with a clear message; true (still in older values files) renders
 #      exactly what the default renders.
 #   2. shared mode:
-#      - Deployment component=browser-proxy, no replicas (the HPA owns it),
+#      - the proxy runs alone in its own namespace (skquad-egress, Pod
+#        Security restricted, default-deny), and nothing renders under the
+#        old browser-proxy name;
+#      - Deployment component=http-proxy, no replicas (the HPA owns it),
 #        restricted pod and container security, no SA token, no service
 #        links, CPU request and limit, memory limit, httpGet probes
 #        (/readyz readiness, /healthz liveness, on the proxy port; S-435),
@@ -103,6 +107,7 @@ import sys, yaml
 mode, path = sys.argv[1], sys.argv[2]
 docs = [d for d in yaml.safe_load_all(open(path)) if d]
 BNS = "skquad-browser"
+PNS = "skquad-egress"
 PROXY_PORT = 8888
 API_CIDRS = ["192.168.1.10/32"]
 agents = mode.endswith("agents")
@@ -156,7 +161,21 @@ def env_of(dep, container=None):
     return out
 
 pols = {p["metadata"]["name"]: p for p in find("NetworkPolicy", ns=BNS)}
-proxy_dep = find("Deployment", ns=BNS, suffix="-browser-proxy")
+ppols = {p["metadata"]["name"]: p for p in find("NetworkPolicy", ns=PNS)}
+proxy_dep = find("Deployment", ns=PNS, suffix="-http-proxy")
+# ADR-0029 D7: nothing keeps the old name, and the proxy namespace holds
+# the proxy only.
+for d in docs:
+    m = d.get("metadata", {})
+    if "browser-proxy" in m.get("name", "") or (m.get("labels") or {}).get("app.kubernetes.io/component") == "browser-proxy":
+        errs.append(f"{d.get('kind')} {m.get('name')} still carries the browser-proxy name")
+    if m.get("namespace") == PNS and d.get("kind") in ("Deployment", "StatefulSet", "DaemonSet", "Pod", "Job", "CronJob") and d not in proxy_dep:
+        errs.append(f"{d.get('kind')} {m.get('name')} runs in the proxy namespace beside the proxy")
+pns = one("Namespace", name=PNS)
+if pns:
+    nl = pns["metadata"].get("labels") or {}
+    if any(nl.get(f"pod-security.kubernetes.io/{k}") != "restricted" for k in ("enforce", "audit", "warn")):
+        errs.append(f"proxy namespace must enforce, audit and warn Pod Security restricted, got {nl}")
 shared_dep = find("Deployment", ns=BNS, suffix="-browser-service")
 op = one("Deployment", suffix="-operator")
 op_env = env_of(op) if op else {}
@@ -165,11 +184,11 @@ per_agent = mode.startswith("pa")
 url = None
 dep = proxy_dep[0] if len(proxy_dep) == 1 else None
 if dep is None:
-    errs.append(f"expected one browser-proxy Deployment, got {len(proxy_dep)}")
+    errs.append(f"expected one http-proxy Deployment in {PNS}, got {len(proxy_dep)}")
 else:
     tl = dep["spec"]["template"]["metadata"]["labels"]
-    if tl.get("app.kubernetes.io/component") != "browser-proxy":
-        errs.append("proxy pods must carry component=browser-proxy")
+    if tl.get("app.kubernetes.io/component") != "http-proxy":
+        errs.append("proxy pods must carry component=http-proxy")
     if not selects(dep["spec"]["selector"], tl):
         errs.append("proxy Deployment selector does not match its template")
     if "replicas" in dep["spec"]:
@@ -187,9 +206,9 @@ else:
         errs.append("proxy pod must not mount a SA token without caller rules")
     if env_of(dep).get("CALLER_RULES") != ("on" if callers else None):
         errs.append(f"proxy CALLER_RULES = {env_of(dep).get('CALLER_RULES')!r}, want {'on' if callers else None!r}")
-    roles = [r for r in find("ClusterRole") if r["metadata"].get("labels", {}).get("app.kubernetes.io/component") == "browser-proxy"]
-    binds = [b for b in find("ClusterRoleBinding") if b["metadata"].get("labels", {}).get("app.kubernetes.io/component") == "browser-proxy"]
-    sas = find("ServiceAccount", ns=BNS, name=dep["metadata"]["name"])
+    roles = [r for r in find("ClusterRole") if r["metadata"].get("labels", {}).get("app.kubernetes.io/component") == "http-proxy"]
+    binds = [b for b in find("ClusterRoleBinding") if b["metadata"].get("labels", {}).get("app.kubernetes.io/component") == "http-proxy"]
+    sas = find("ServiceAccount", ns=PNS, name=dep["metadata"]["name"])
     if not callers:
         if roles or binds or sas:
             errs.append("proxy RBAC renders without caller rules")
@@ -201,7 +220,7 @@ else:
         if roles[0]["rules"] != want:
             errs.append(f"proxy ClusterRole must be read-only on pods and squads, got {roles[0]['rules']}")
         b = binds[0]
-        if b["roleRef"]["name"] != roles[0]["metadata"]["name"] or b["subjects"] != [{"kind": "ServiceAccount", "name": dep["metadata"]["name"], "namespace": BNS}]:
+        if b["roleRef"]["name"] != roles[0]["metadata"]["name"] or b["subjects"] != [{"kind": "ServiceAccount", "name": dep["metadata"]["name"], "namespace": PNS}]:
             errs.append(f"proxy ClusterRoleBinding must bind the role to the proxy ServiceAccount only, got {b['roleRef']} {b['subjects']}")
         if sas[0].get("automountServiceAccountToken") is not False:
             errs.append("proxy ServiceAccount must not automount by default (the pod opts in)")
@@ -212,8 +231,8 @@ else:
         errs.append("proxy terminationGracePeriodSeconds must exceed the 30 s drain")
     pre_stop = 0
     cs = ps["containers"]
-    if [c["name"] for c in cs] != ["browser-proxy"]:
-        errs.append("proxy pod must have exactly the browser-proxy container")
+    if [c["name"] for c in cs] != ["http-proxy"]:
+        errs.append("proxy pod must have exactly the http-proxy container")
     else:
         c = cs[0]
         csc = c.get("securityContext") or {}
@@ -239,14 +258,14 @@ else:
         ports = [p["containerPort"] for p in c.get("ports") or []]
         if ports != [PROXY_PORT]:
             errs.append(f"proxy container ports = {ports}")
-    svc = one("Service", ns=BNS, suffix="-browser-proxy")
+    svc = one("Service", ns=PNS, suffix="-http-proxy")
     if svc:
         if not selects({"matchLabels": svc["spec"]["selector"]}, tl):
             errs.append("proxy Service does not select the proxy pods")
         if [p["port"] for p in svc["spec"]["ports"]] != [PROXY_PORT] or svc["spec"].get("type") != "ClusterIP":
             errs.append("proxy Service must be ClusterIP on the proxy port")
-        url = f"http://{svc['metadata']['name']}.{BNS}.svc.cluster.local:{PROXY_PORT}"
-    hpa = one("HorizontalPodAutoscaler", ns=BNS)
+        url = f"http://{svc['metadata']['name']}.{PNS}.svc.cluster.local:{PROXY_PORT}"
+    hpa = one("HorizontalPodAutoscaler", ns=PNS)
     if hpa:
         s = hpa["spec"]
         if s["scaleTargetRef"]["name"] != dep["metadata"]["name"] or s["minReplicas"] != 2 or s["maxReplicas"] != 6:
@@ -256,7 +275,7 @@ else:
         pol = (s.get("behavior") or {}).get("scaleDown", {}).get("policies") or []
         if pol != [{"type": "Pods", "value": 1, "periodSeconds": 300}]:
             errs.append(f"HPA scale-down must be one pod per 5 min, got {pol}")
-    pdb = one("PodDisruptionBudget", ns=BNS)
+    pdb = one("PodDisruptionBudget", ns=PNS)
     if pdb and (pdb["spec"].get("maxUnavailable") != 1 or not selects(pdb["spec"]["selector"], tl)):
         errs.append("PDB must select the proxy pods with maxUnavailable 1")
 
@@ -306,13 +325,18 @@ proxy_pod = dep["spec"]["template"]["metadata"]["labels"] if dep else {}
 # Policies that ALLOW something to a pod. A policy with no rules (the
 # default-deny one) allows nothing and is skipped; an empty podSelector
 # with rules (a namespace-wide allow) counts like any other.
-def egress_selecting(labels):
-    return sorted(n for n, p in pols.items() if "Egress" in p["spec"].get("policyTypes", []) and p["spec"].get("egress") and selects(p["spec"]["podSelector"], labels))
-def ingress_selecting(labels):
-    return sorted(n for n, p in pols.items() if "Ingress" in p["spec"].get("policyTypes", []) and p["spec"].get("ingress") and selects(p["spec"]["podSelector"], labels))
-dd = pols.get("skquad-browser-default-deny")
-if not dd or dd["spec"].get("podSelector") != {} or dd["spec"].get("egress") or dd["spec"].get("ingress") or sorted(dd["spec"].get("policyTypes", [])) != ["Egress", "Ingress"]:
-    errs.append("skquad-browser-default-deny must select every pod, deny both directions and allow nothing")
+# Browser pods live in BNS and the proxy pods in PNS: each is evaluated
+# against its own namespace's policies.
+def egress_selecting(labels, ps=None):
+    ps = pols if ps is None else ps
+    return sorted(n for n, p in ps.items() if "Egress" in p["spec"].get("policyTypes", []) and p["spec"].get("egress") and selects(p["spec"]["podSelector"], labels))
+def ingress_selecting(labels, ps=None):
+    ps = pols if ps is None else ps
+    return sorted(n for n, p in ps.items() if "Ingress" in p["spec"].get("policyTypes", []) and p["spec"].get("ingress") and selects(p["spec"]["podSelector"], labels))
+for ps, name in ((pols, "skquad-browser-default-deny"), (ppols, "skquad-http-proxy-default-deny")):
+    dd = ps.get(name)
+    if not dd or dd["spec"].get("podSelector") != {} or dd["spec"].get("egress") or dd["spec"].get("ingress") or sorted(dd["spec"].get("policyTypes", [])) != ["Egress", "Ingress"]:
+        errs.append(f"{name} must select every pod, deny both directions and allow nothing")
 
 if new_pod.get("app.kubernetes.io/component") != "browser-service":
     errs.append("browser pods must carry component=browser-service (proxy ingress admits only those)")
@@ -324,10 +348,12 @@ if egress_selecting(old_pod):
     errs.append(f"a browser pod without the egress label gets egress {egress_selecting(old_pod)}, want none (default deny)")
 if "skquad-browser-ingress-from-tool-gateway" not in ingress_selecting(new_pod):
     errs.append("browser pods lost ingress from the tool-gateway")
-if egress_selecting(proxy_pod) != ["skquad-browser-proxy-egress"] or ingress_selecting(proxy_pod) != ["skquad-browser-proxy-ingress"]:
-    errs.append(f"proxy pods: egress {egress_selecting(proxy_pod)} ingress {ingress_selecting(proxy_pod)}, want only the proxy policies")
+if egress_selecting(proxy_pod, ppols) != ["skquad-http-proxy-egress"] or ingress_selecting(proxy_pod, ppols) != ["skquad-http-proxy-ingress"]:
+    errs.append(f"proxy pods: egress {egress_selecting(proxy_pod, ppols)} ingress {ingress_selecting(proxy_pod, ppols)}, want only the proxy policies")
 
 KUBE_SYSTEM = {"kubernetes.io/metadata.name": "kube-system"}
+browser_ns = {"kubernetes.io/metadata.name": BNS}
+proxy_ns = {"kubernetes.io/metadata.name": PNS}
 KUBE_DNS = {"k8s-app": "kube-dns"}
 def exact_ports(rule, wanted):
     """The rule's ports are exactly these (protocol, port) pairs: no endPort
@@ -351,7 +377,9 @@ if vp:
         peers = rule.get("to") or []
         if dns_rule(rule):
             seen_dns = True
-        elif (len(peers) == 1 and set(peers[0]) == {"podSelector"}
+        elif (len(peers) == 1 and set(peers[0]) == {"namespaceSelector", "podSelector"}
+              and selects(peers[0]["namespaceSelector"], proxy_ns)
+              and not selects(peers[0]["namespaceSelector"], browser_ns)
               and selects(peers[0]["podSelector"], proxy_pod)
               and not selects(peers[0]["podSelector"], new_pod)
               and not selects(peers[0]["podSelector"], old_pod)
@@ -368,14 +396,17 @@ if vp:
 agent_pod = {"app.kubernetes.io/name": "skquad-agent", "app.kubernetes.io/managed-by": "skquad-operator", "skquad.io/agent-id": "a"}
 squad_ns = {"kubernetes.io/metadata.name": "squad-x", "skquad.io/squad-id": "x"}
 release_ns = {"kubernetes.io/metadata.name": "skquad-system"}
-pi = pols.get("skquad-browser-proxy-ingress")
+pi = ppols.get("skquad-http-proxy-ingress")
 if pi:
     seen_agents = False
     for rule in pi["spec"]["ingress"]:
         for peer in rule.get("from") or [{}]:
             # Browser pods must be admitted; with agent egress on, agent
             # pods in squad namespaces too; nothing else.
-            if set(peer) == {"podSelector"} and selects(peer["podSelector"], new_pod) and not selects(peer["podSelector"], proxy_pod) and not selects(peer["podSelector"], agent_pod):
+            if (set(peer) == {"namespaceSelector", "podSelector"}
+                    and selects(peer["namespaceSelector"], browser_ns) and not selects(peer["namespaceSelector"], squad_ns)
+                    and not selects(peer["namespaceSelector"], release_ns) and not selects(peer["namespaceSelector"], proxy_ns)
+                    and selects(peer["podSelector"], new_pod) and not selects(peer["podSelector"], proxy_pod) and not selects(peer["podSelector"], agent_pod)):
                 continue
             if (agents and set(peer) == {"namespaceSelector", "podSelector"}
                     and selects(peer["namespaceSelector"], squad_ns) and not selects(peer["namespaceSelector"], release_ns)
@@ -394,9 +425,9 @@ if not agents:
     if any(k in op_env for k in AGENT_ENV):
         errs.append("operator gets agent egress env with agentEgress off")
 else:
-    want_url = f"http://skquad-browser-proxy.{BNS}.svc.cluster.local:{PROXY_PORT}"
-    if op_env.get("SKQUAD_AGENT_EGRESS_PROXY_URL") != want_url or op_env.get("SKQUAD_AGENT_EGRESS_PROXY_NAMESPACE") != BNS:
-        errs.append(f"agent egress: operator proxy env = {[op_env.get(k) for k in AGENT_ENV[:2]]}, want {[want_url, BNS]}")
+    want_url = f"http://skquad-http-proxy.{PNS}.svc.cluster.local:{PROXY_PORT}"
+    if op_env.get("SKQUAD_AGENT_EGRESS_PROXY_URL") != want_url or op_env.get("SKQUAD_AGENT_EGRESS_PROXY_NAMESPACE") != PNS:
+        errs.append(f"agent egress: operator proxy env = {[op_env.get(k) for k in AGENT_ENV[:2]]}, want {[want_url, PNS]}")
     try:
         import json
         labels = json.loads(op_env.get("SKQUAD_AGENT_EGRESS_PROXY_POD_LABELS") or "")
@@ -404,7 +435,7 @@ else:
         labels = None
     if not labels or not selects({"matchLabels": labels}, proxy_pod) or selects({"matchLabels": labels}, new_pod):
         errs.append(f"agent egress: operator proxy pod labels {labels!r} must select the proxy pods only")
-pe = pols.get("skquad-browser-proxy-egress")
+pe = ppols.get("skquad-http-proxy-egress")
 if pe:
     seen_dns = seen_net = False
     seen_api = set()
@@ -484,6 +515,14 @@ render_fails "a preStop sleep that is not a whole number fails the render" \
   "must be a whole number of seconds" "${PA[@]}" --set browserService.proxy.preStopSleepSeconds=2.5
 render_fails "a preStop sleep above 10 s fails the render" \
   "must be a whole number of seconds" "${PA[@]}" --set browserService.proxy.preStopSleepSeconds=11
+render_fails "a proxy namespace equal to the browser namespace fails the render" \
+  "browserService.proxy.namespace must differ" "${PA[@]}" --set browserService.proxy.namespace=skquad-browser
+render_fails "a proxy namespace equal to the release namespace fails the render" \
+  "browserService.proxy.namespace must differ" "${PA[@]}" --set browserService.proxy.namespace=skquad-system
+render_fails "a proxy namespace that is not a DNS label fails the render" \
+  "browserService.proxy.namespace must be a namespace name" "${PA[@]}" --set browserService.proxy.namespace=Egress_NS
+render_fails "a proxy namespace readable through k8s-mcp fails the render" \
+  "must not be in k8sMcp.readNamespaces" "${BS[@]}" --set 'k8sMcp.readNamespaces={skquad-system,skquad-egress}'
 render_fails "the removed browserService.proxy.enabled=false fails the render" \
   "browserService.proxy.enabled was removed" "${BS[@]}" --set browserService.proxy.enabled=false
 if cmp -s "$TMP/pa.yaml" "$TMP/pa-true.yaml"; then say "the removed browserService.proxy.enabled=true renders the default" PASS
@@ -510,7 +549,7 @@ for d in docs:
 yaml.safe_dump_all(docs, open(sys.argv[2], "w"))
 PY
 }
-mutate "$TMP/pa.yaml" "$TMP/m1.yaml" 'd["spec"]["egress"].append({"to": [{"namespaceSelector": {}}]})' skquad-browser-proxy-egress
+mutate "$TMP/pa.yaml" "$TMP/m1.yaml" 'd["spec"]["egress"].append({"to": [{"namespaceSelector": {}}]})' skquad-http-proxy-egress
 assert "self-test: an all-cluster rule in the proxy egress policy is reported" pa "$TMP/m1.yaml" \
   "proxy egress allows only DNS and public 80/443"
 mutate "$TMP/pa.yaml" "$TMP/m2.yaml" 'd["spec"]["egress"] = [r for r in d["spec"]["egress"] if "namespaceSelector" not in r["to"][0]]' skquad-browser-egress-via-proxy
@@ -523,9 +562,10 @@ python3 - "$TMP/pa.yaml" "$TMP/m4.yaml" <<'PY'
 import copy, sys, yaml
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
 for d in list(docs):
-    if d.get("kind") == "NetworkPolicy" and d["metadata"]["name"] == "skquad-browser-proxy-egress":
+    if d.get("kind") == "NetworkPolicy" and d["metadata"]["name"] == "skquad-http-proxy-egress":
         legacy = copy.deepcopy(d)
         legacy["metadata"]["name"] = "skquad-browser-egress"
+        legacy["metadata"]["namespace"] = "skquad-browser"
         legacy["spec"]["podSelector"] = {"matchLabels": {"app.kubernetes.io/component": "browser-service"}}
         docs.append(legacy)
 yaml.safe_dump_all(docs, open(sys.argv[2], "w"))
@@ -533,7 +573,7 @@ PY
 assert "self-test: a public-egress policy for browser pods is reported" pa "$TMP/m4.yaml" \
   "want only the via-proxy one"
 
-mutate "$TMP/pa.yaml" "$TMP/m6.yaml" 'del d["spec"]["egress"][0]["to"][0]["podSelector"]' skquad-browser-proxy-egress
+mutate "$TMP/pa.yaml" "$TMP/m6.yaml" 'del d["spec"]["egress"][0]["to"][0]["podSelector"]' skquad-http-proxy-egress
 assert "self-test: proxy DNS open to all of kube-system is reported" pa "$TMP/m6.yaml" \
   "proxy egress allows only DNS and public 80/443"
 mutate "$TMP/pa.yaml" "$TMP/m7.yaml" 'del d["spec"]["egress"][0]["to"][0]["podSelector"]' skquad-browser-egress-via-proxy
@@ -542,7 +582,7 @@ assert "self-test: browser DNS open to all of kube-system is reported" pa "$TMP/
 mutate "$TMP/pa.yaml" "$TMP/m8.yaml" 'd["spec"]["egress"][0]["ports"][1]["endPort"] = 65535' skquad-browser-egress-via-proxy
 assert "self-test: a port range on the browser DNS rule is reported" pa "$TMP/m8.yaml" \
   "via-proxy egress must not contain an ipBlock or any rule"
-mutate "$TMP/pa.yaml" "$TMP/m9.yaml" 'd["spec"]["egress"][1]["ports"][1]["endPort"] = 8443' skquad-browser-proxy-egress
+mutate "$TMP/pa.yaml" "$TMP/m9.yaml" 'd["spec"]["egress"][1]["ports"][1]["endPort"] = 8443' skquad-http-proxy-egress
 assert "self-test: a port range on the proxy public egress is reported" pa "$TMP/m9.yaml" \
   "proxy egress allows only DNS and public 80/443"
 python3 - "$TMP/pa.yaml" "$TMP/m5.yaml" <<'PY'
@@ -561,13 +601,13 @@ python3 - "$TMP/pa-callers.yaml" "$TMP/m10.yaml" <<'PY'
 import sys, yaml
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
 for d in docs:
-    if d.get("kind") == "ClusterRole" and d["metadata"].get("labels", {}).get("app.kubernetes.io/component") == "browser-proxy":
+    if d.get("kind") == "ClusterRole" and d["metadata"].get("labels", {}).get("app.kubernetes.io/component") == "http-proxy":
         d["rules"][0]["verbs"].append("delete")
 yaml.safe_dump_all(docs, open(sys.argv[2], "w"))
 PY
 assert "self-test: a write verb in the proxy ClusterRole is reported" pa-callers "$TMP/m10.yaml" \
   "proxy ClusterRole must be read-only"
-mutate "$TMP/pa-callers.yaml" "$TMP/m11.yaml" 'd["spec"]["egress"].append({"to": [{"ipBlock": {"cidr": "10.0.0.0/8"}}], "ports": [{"protocol": "TCP", "port": 6443}]})' skquad-browser-proxy-egress
+mutate "$TMP/pa-callers.yaml" "$TMP/m11.yaml" 'd["spec"]["egress"].append({"to": [{"ipBlock": {"cidr": "10.0.0.0/8"}}], "ports": [{"protocol": "TCP", "port": 6443}]})' skquad-http-proxy-egress
 assert "self-test: an API egress rule to another CIDR is reported" pa-callers "$TMP/m11.yaml" \
   "proxy egress allows only DNS and public 80/443"
 assert "self-test: the default render is not accepted as caller rules on" pa-callers "$TMP/pa.yaml" \
@@ -576,9 +616,28 @@ assert "self-test: caller rules alone are not accepted as agent egress on" pa-ag
   "agent egress: proxy ingress lacks the rule"
 assert "self-test: agent egress on is not accepted as off" pa-callers "$TMP/pa-agents.yaml" \
   "proxy ingress must come from browser pods only"
-mutate "$TMP/pa-agents.yaml" "$TMP/m12.yaml" 'd["spec"]["ingress"][1]["from"][0]["namespaceSelector"] = {}' skquad-browser-proxy-ingress
+mutate "$TMP/pa-agents.yaml" "$TMP/m12.yaml" 'd["spec"]["ingress"][1]["from"][0]["namespaceSelector"] = {}' skquad-http-proxy-ingress
 assert "self-test: agent pods admitted from every namespace are reported" pa-agents "$TMP/m12.yaml" \
   "proxy ingress must come from browser pods and squad agent pods only"
+
+# ADR-0029 D7: the browser peer of the proxy ingress must name the browser
+# namespace; a bare podSelector would match pods in the proxy namespace.
+mutate "$TMP/pa.yaml" "$TMP/m13.yaml" 'del d["spec"]["ingress"][0]["from"][0]["namespaceSelector"]' skquad-http-proxy-ingress
+assert "self-test: a proxy ingress peer without the browser namespace is reported" pa "$TMP/m13.yaml" \
+  "proxy ingress must come from browser pods only"
+mutate "$TMP/pa.yaml" "$TMP/m14.yaml" 'd["spec"]["egress"][1]["to"][0]["namespaceSelector"] = {}' skquad-browser-egress-via-proxy
+assert "self-test: a via-proxy peer in every namespace is reported" pa "$TMP/m14.yaml" \
+  "via-proxy egress must not contain an ipBlock or any rule"
+python3 - "$TMP/pa.yaml" "$TMP/m15.yaml" <<'PY'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+for d in docs:
+    if d.get("kind") == "Deployment" and d["metadata"]["name"].endswith("-http-proxy"):
+        d["metadata"]["name"] = d["metadata"]["name"].replace("http-proxy", "browser-proxy")
+yaml.safe_dump_all(docs, open(sys.argv[2], "w"))
+PY
+assert "self-test: a proxy object under the old name is reported" pa "$TMP/m15.yaml" \
+  "still carries the browser-proxy name"
 
 if [[ $FAILS -gt 0 ]]; then echo "$FAILS assertion(s) failed"; exit 1; fi
 echo "all assertions passed"

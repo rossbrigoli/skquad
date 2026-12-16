@@ -295,3 +295,20 @@ record that the D4 drill passed on that cluster: Flannel failed it on the
 k3s test cluster (2026-12-17; same-node spoofs arrive with the forged
 source, cross-node ones are rewritten to the node address and refused),
 so it needs node rules that drop forged pod sources first.
+
+**D7 step 2 (chart and operator, S-467).** The proxy is `<release>-http-proxy`
+(component label `http-proxy`) in its own namespace,
+`browserService.proxy.namespace` (default `skquad-egress`): default-deny,
+Pod Security restricted, the proxy only. Its policies admit browser pods
+from the browser namespace and, with agent egress on, agent pods from squad
+namespaces; the browser pods' egress names the proxy namespace. The chart
+helpers (`skquad.httpProxyName`, `skquad.httpProxyImage`,
+`skquad.httpProxyURL`, `skquad.httpProxyNamespace`), the caller-rules
+ServiceAccount and ClusterRole, every browser pod's `BROWSER_PROXY`, the
+operator's `SKQUAD_BROWSER_SHARED_PROXY_URL` and the agent egress settings
+follow. The render fails when the namespace is the release or browser
+namespace, or readable through k8s-mcp (the proxy's log names every
+caller's hosts). The image repository value stays `skquad-browser-proxy`
+until a tag published under both names is pinned; the values keys stay under
+`browserService` and the source directory keeps `browser-proxy/`, so
+existing overrides and the build workflows apply unchanged.

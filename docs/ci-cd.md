@@ -119,7 +119,7 @@ Published images use the GHCR namespace `rossbrigoli`:
 | Embedder | `ghcr.io/rossbrigoli/skquad-embedder` (CUDA variant: same image, tags with a `-cuda` suffix) |
 | Terminal service | `ghcr.io/rossbrigoli/skquad-terminal-service` |
 | Browser service | `ghcr.io/rossbrigoli/skquad-browser-service` |
-| Browser egress proxy | `ghcr.io/rossbrigoli/skquad-browser-proxy` |
+| Egress proxy (`http-proxy`, built from `browser-proxy/`) | `ghcr.io/rossbrigoli/skquad-browser-proxy` and `ghcr.io/rossbrigoli/skquad-http-proxy`: the same build under both names (ADR-0029 D7); the chart pulls `skquad-browser-proxy` until clusters pin a tag published under both |
 | Agent flavor `full` | `ghcr.io/rossbrigoli/skquad-agent-full` |
 
 Tags:

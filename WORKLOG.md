@@ -4413,3 +4413,16 @@ D
 - Files changed: egress_spoof_drill.sh send() — 0x50 data-offset, proper IP+TCP checksums over the pseudo-header, always IP_HDRINCL with the sender's own IP for controls; comment corrected (checksum validity matters on this path).
 - Commands: bash -n; offline suite 19/19.
 - Result: official D4 record stands — Flannel FAIL (2 PASS controls, 5 FAIL spoofs; cross-node pod-IP spoof arrives masqueraded as the sender node IP). Pushed to the PR branch.
+
+## 2026-12-17 03:55 ACDT — S-467: http-proxy in its own namespace (ADR-0029 D7 step 2) (Claude Code)
+
+- Objective: Ross asked for the rename now. The shared proxy becomes `<release>-http-proxy` (component `http-proxy`) in `browserService.proxy.namespace` (default `skquad-egress`), with the browser and agent wiring following it.
+- Kept on purpose: the image repository default stays `skquad-browser-proxy`. The k3s test cluster pins proxyImage 0.2.632, which predates the dual publish (#625), so `skquad-http-proxy:0.2.632` does not exist. A follow-up switches it once a dual-published tag is pinned. Also kept: the values keys under `browserService` (the cluster's overrides keep applying), the source directory `browser-proxy/` and the check script name (both are used by the CI and image workflows, which I don't edit), and the drill check ids.
+- Files changed:
+  - charts: http-proxy.yaml and http-proxy-rbac.yaml (renamed from browser-proxy*), new http-proxy-namespace.yaml and http-proxy-networkpolicy.yaml, browser-networkpolicy.yaml (the via-proxy rule names the proxy namespace; the proxy policies moved out), _helpers.tpl (httpProxy* helpers; the namespace must be a DNS label distinct from the release and browser namespaces), operator and browser env, values, README.
+  - The render fails when the proxy namespace is in k8sMcp.readNamespaces.
+  - scripts/check_browser_proxy_template.sh: now namespace-aware, with 4 new render failures and 3 new self-tests. scripts/check_browser_per_agent_template.sh also updated.
+  - operator tests and comments; proxy and browser-service comments; drill-cronjob note; docs (runbook move section, ADR-0029 note, status, threat model, protocol, per-agent, ci-cd, installation, README).
+- Commands: both chart checks (all pass, 43 in the proxy check); operator go vet and go test (146 pass); browser-proxy go build.
+- Result: PR opened.
+- Next: switch proxyImage.repository to skquad-http-proxy after a dual-published tag is pinned; ADR-0030 PR 3.

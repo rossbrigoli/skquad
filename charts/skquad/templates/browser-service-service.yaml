@@ -3,7 +3,7 @@
 TG-6: ClusterIP service for the browser-service control + MCP surface.
 Only tool-gateway pods can actually connect (browser-networkpolicy.yaml).
 The egress proxy is not part of this Service: it is the shared
-browser-proxy Deployment behind its own Service (browser-proxy.yaml),
+http-proxy Deployment behind its own Service (http-proxy.yaml),
 reachable only from browser pods (its ingress NetworkPolicy).
 */ -}}
 apiVersion: v1

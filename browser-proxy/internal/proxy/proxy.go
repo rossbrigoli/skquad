@@ -4,10 +4,11 @@
 // every connection is checked through the shared netguard SSRF floor
 // with dial-time IP pinning.
 //
-// Deployment: one shared Deployment behind a ClusterIP Service in the
-// browser namespace (S-376, ADR-0027; the per-pod sidecar of earlier
-// releases was removed in S-433). There is no authentication:
-// NetworkPolicy lets only browser pods reach the proxy port, and the audit
+// Deployment: one shared Deployment (http-proxy) behind a ClusterIP
+// Service in its own namespace (S-376, ADR-0027, ADR-0029 D7; the per-pod
+// sidecar of earlier releases was removed in S-433). There is no
+// authentication: NetworkPolicy lets only browser pods (and, with agent
+// egress on, agent pods) reach the proxy port, and the audit
 // line records the client address so a connection can be traced to a
 // browser pod.
 package proxy

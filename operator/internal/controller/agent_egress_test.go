@@ -28,9 +28,9 @@ func egressEnv(values map[string]string) func(string) string {
 func testEgressConfig(t *testing.T) AgentEgressConfig {
 	t.Helper()
 	cfg, err := AgentEgressConfigFromEnv(egressEnv(map[string]string{
-		EnvAgentEgressProxyURL:       "http://skquad-browser-proxy.skquad-browser.svc.cluster.local:3128",
-		EnvAgentEgressProxyNamespace: "skquad-browser",
-		EnvAgentEgressProxyPodLabels: `{"app.kubernetes.io/component":"browser-proxy","app.kubernetes.io/name":"skquad"}`,
+		EnvAgentEgressProxyURL:       "http://skquad-http-proxy.skquad-egress.svc.cluster.local:3128",
+		EnvAgentEgressProxyNamespace: "skquad-egress",
+		EnvAgentEgressProxyPodLabels: `{"app.kubernetes.io/component":"http-proxy","app.kubernetes.io/name":"skquad"}`,
 		"SKQUAD_TOOL_GATEWAY_URL":    "http://skquad-tool-gateway.skquad-system.svc.cluster.local:8080",
 	}))
 	if err != nil || !cfg.Enabled() {
@@ -46,7 +46,7 @@ func TestAgentEgressConfigFromEnv(t *testing.T) {
 		t.Fatalf("unset: %+v, %v", cfg, err)
 	}
 	got := testEgressConfig(t)
-	if got.Port != 3128 || got.Namespace != "skquad-browser" || got.PodLabels["app.kubernetes.io/component"] != "browser-proxy" {
+	if got.Port != 3128 || got.Namespace != "skquad-egress" || got.PodLabels["app.kubernetes.io/component"] != "http-proxy" {
 		t.Fatalf("parsed: %+v", got)
 	}
 	valid := map[string]string{
@@ -141,8 +141,8 @@ func TestSquadReconcilerHTTPProxyEgressPolicy(t *testing.T) {
 		t.Fatalf("egress = %#v", policy.Spec.Egress)
 	}
 	peer := policy.Spec.Egress[0].To[0]
-	if peer.IPBlock != nil || peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "skquad-browser" ||
-		peer.PodSelector.MatchLabels["app.kubernetes.io/component"] != "browser-proxy" {
+	if peer.IPBlock != nil || peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "skquad-egress" ||
+		peer.PodSelector.MatchLabels["app.kubernetes.io/component"] != "http-proxy" {
 		t.Fatalf("peer = %#v", peer)
 	}
 	if port := policy.Spec.Egress[0].Ports[0]; port.Port.IntVal != 3128 || *port.Protocol != corev1.ProtocolTCP {

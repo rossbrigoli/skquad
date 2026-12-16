@@ -11,10 +11,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// S-376: per-agent browser pods behind the shared browser-proxy. Since
+// S-376: per-agent browser pods behind the shared http-proxy. Since
 // S-433 that is the only egress path: the per-pod sidecar is gone.
 
-const brSharedProxyURL = "http://skquad-browser-proxy.skquad-browser.svc.cluster.local:8888"
+const brSharedProxyURL = "http://skquad-http-proxy.skquad-egress.svc.cluster.local:8888"
 
 func brSharedConfig() BrowserConfig {
 	cfg := brConfig()
@@ -152,8 +152,8 @@ func TestBrowserConfigValidateSharedProxy(t *testing.T) {
 	// URL is canonicalised before it reaches BROWSER_PROXY, and Validate
 	// refuses a non-canonical value set directly.
 	for raw, want := range map[string]string{
-		"http://skquad-browser-proxy.skquad-browser.svc.cluster.local:8888/": brSharedProxyURL,
-		"HTTP://Skquad-Browser-Proxy.skquad-browser.svc.cluster.local:08888": brSharedProxyURL,
+		"http://skquad-http-proxy.skquad-egress.svc.cluster.local:8888/": brSharedProxyURL,
+		"HTTP://Skquad-Http-Proxy.skquad-egress.svc.cluster.local:08888": brSharedProxyURL,
 	} {
 		got, err := canonicalSharedProxyURL(raw)
 		if err != nil || got != want {

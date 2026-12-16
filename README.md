@@ -91,7 +91,7 @@ detail.
 | [`embedder/`](embedder/) | llama.cpp (llama-server) | Embedding service for agent-memory RAG: Qwen3-Embedding-0.6B, OpenAI-compatible `/v1/embeddings`, CUDA/Vulkan/CPU runtime variants (see [embedder README](embedder/README.md), [ADR-0013](docs/adr/0013-embedder-runtime-selection.md)). |
 | [`tool-gateway/`](tool-gateway/) | Go | Governed egress plane: grant-checked, audited, metered agent tool calls (`web`, `rest`, `mcp`, `git`, `browser` and optional `ssh` drivers) with server-side credential injection. Ships the fence canary. |
 | [`browser-service/`](browser-service/) | TypeScript, Playwright | Optional quarantined headless browser (MCP) in `skquad-browser`; shared pool or one pod per agent (ADR-0022). |
-| [`browser-proxy/`](browser-proxy/) | Go | Shared egress forward proxy for browser pods (one Deployment, HPA 2–6), with netguard checks on every destination. |
+| [`browser-proxy/`](browser-proxy/) | Go | `http-proxy`: the shared egress forward proxy for browser pods and, with agent egress on, agent pods (one Deployment in its own namespace, HPA 2–6), with netguard checks on every destination and per-caller rules. |
 | `terminal-service/` | Go | Optional governed SSH exec/sessions/applies in `skquad-terminal` (TG-10), with step-ca short-lived certificates, behind the gateway `ssh` driver. |
 | [`k8s-mcp/`](k8s-mcp/) | Go | Optional scoped Kubernetes/ArgoCD MCP server, reached through the tool gateway. |
 | [`shared/`](shared/) | Go | Shared libraries (`netguard` SSRF/dial guard, `htmltext`). |

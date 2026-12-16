@@ -580,9 +580,9 @@ kubectl --namespace skquad-browser get deploy,svc,secret browser-$AGENT
 kubectl --namespace skquad-browser describe deploy browser-$AGENT
 kubectl --namespace skquad-browser describe pods -l skquad.io/browser-agent-id=$AGENT
 kubectl --namespace skquad-browser logs deploy/browser-$AGENT -c browser-service --tail=100
-# The shared browser-proxy (S-376): its audit lines carry client=<browser pod IP>.
+# The shared http-proxy (S-376, ADR-0029 D7): its audit lines carry client=<browser pod IP>.
 POD_IP=$(kubectl --namespace skquad-browser get pods -l skquad.io/browser-agent-id=$AGENT -o jsonpath='{.items[0].status.podIP}')
-kubectl --namespace skquad-browser logs -l app.kubernetes.io/component=browser-proxy --tail=2000 --prefix | grep " client=$POD_IP "
+kubectl --namespace skquad-egress logs -l app.kubernetes.io/component=http-proxy --tail=2000 --prefix | grep " client=$POD_IP "
 # Capacity: namespace quota (skquad-browser-per-agent-pods), and the
 # squad's browser Deployments. Only those with a replica
 # (not asleep) count toward maxPerSquad.
@@ -827,18 +827,38 @@ class.
 The first pod on a node pulls the browser-service image, which is large.
 Pre-pull it on the nodes to keep the chips from sitting at Starting.
 
-A `proxyImage` bump rolls only the shared browser-proxy Deployment, one replica at a time; browser pods are not
+A `proxyImage` bump rolls only the shared http-proxy Deployment, one replica at a time; browser pods are not
 recreated. Tunnels on a replica being replaced get its drain window (about
 30 s) and are then cut, so a page load in flight may fail once.
 
 ### Shared Browser Proxy (S-376, ADR-0027)
 
-One browser-proxy Deployment (`<release>-browser-proxy`, HPA 2–6 on CPU,
-PDB `maxUnavailable: 1`) in the browser namespace is the only way out for
-every browser pod, shared or per-agent. Browser pods carry
-`skquad.io/browser-egress=proxy` and may reach only DNS and the proxy; the
-proxy pods may reach DNS and public 80/443 minus every private and cluster
-range. It renders whenever `browserService.enabled`.
+One http-proxy Deployment (`<release>-http-proxy`, HPA 2–6 on CPU, PDB
+`maxUnavailable: 1`) in its own namespace (`browserService.proxy.namespace`,
+default `skquad-egress`, default-deny, Pod Security restricted) is the only
+way out for every browser pod, shared or per-agent, and, with
+`agentEgress.enabled`, for the agents of squads with egress hosts. Browser
+pods carry `skquad.io/browser-egress=proxy` and may reach only DNS and the
+proxy; the proxy pods may reach DNS and public 80/443 minus every private
+and cluster range. It renders whenever `browserService.enabled`. The
+namespace must differ from the release and browser namespaces and may not
+be in `k8sMcp.readNamespaces` (the proxy's log names every caller's
+hosts); the render fails otherwise.
+
+- **Moving from browser-proxy (ADR-0029 D7).** Until this release the
+  proxy was `<release>-browser-proxy` in the browser namespace, with
+  component label `browser-proxy`. The upgrade creates the proxy
+  namespace and the new Deployment, Service, HPA, PDB and policies there,
+  and the old objects in the browser namespace leave the release (Argo CD
+  prunes them; with prune off, delete the old Deployment, Service, HPA,
+  PDB and the `skquad-browser-proxy-ingress` and `-egress` policies by
+  hand). The shared browser Deployment rolls for its new `BROWSER_PROXY`;
+  the operator restarts for its new env and updates every per-agent
+  browser Deployment. Page loads fail until a browser pod has the new URL
+  and the new proxy is ready: expect a minute or two. The image is still
+  pulled as `skquad-browser-proxy` (`browserService.proxyImage`); the same
+  build is published as `skquad-http-proxy`, and the default switches once
+  a tag published under both names is pinned.
 
 S-376 shipped it behind `browserService.proxy.enabled`, with a label split
 for per-agent pods an older operator had built with a proxy sidecar. S-433
@@ -861,7 +881,7 @@ left to turn back to.
   bypass ADR-0027 closed), so roll back with `proxy.enabled: true` in the
   values. Below the S-376 chart there is no shared proxy at all.
 - **Check after a rollout:**
-  `kubectl -n skquad-browser get deploy,hpa,pdb -l app.kubernetes.io/component=browser-proxy`
+  `kubectl -n skquad-egress get deploy,hpa,pdb -l app.kubernetes.io/component=http-proxy`
   shows 2/2 ready and a CPU percentage on the HPA (not `<unknown>`). Then
   run the bypass drill as an admin (exec into browser pods and the
   non-peer pod): `browser-pod-egress-label` PASS,
@@ -874,8 +894,9 @@ Online:** the proxy fleet is down or unreachable. A browser pod's readiness
 does not include the proxy.
 
 ```bash
-kubectl -n skquad-browser get deploy,hpa,pdb,pods -l app.kubernetes.io/component=browser-proxy
-kubectl -n skquad-browser logs -l app.kubernetes.io/component=browser-proxy --tail=50 --prefix
+kubectl -n skquad-egress get deploy,hpa,pdb,pods -l app.kubernetes.io/component=http-proxy
+kubectl -n skquad-egress logs -l app.kubernetes.io/component=http-proxy --tail=50 --prefix
+kubectl -n skquad-egress get networkpolicy
 kubectl -n skquad-browser get networkpolicy
 ```
 
@@ -1165,8 +1186,8 @@ the browser namespace:
   (each exec starts with the container env, and RBAC cannot restrict exec
   to the drill's wrapper or one container), and it is code execution
   inside the browser quarantine. That is more than Secret read, not less.
-- `pods/log` also covers the shared `browser-proxy` Deployment,
-  whose log shows which hosts each agent visited.
+- the CronJob has nothing in `skquad-egress`: the shared `http-proxy`'s
+  log shows which hosts each agent visited.
 
 So in the CronJob every exec-based browser-pod check reports INFO
 (`browser-pod-exec`), and so do the gateway-position checks (no Secret

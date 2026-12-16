@@ -89,7 +89,7 @@ Callers on the same host count as in-pod, so they get 403 on everything but
 | `BROWSER_EXECUTABLE` | `chromium` | Chromium executable path for `playwright-core`. Browsers are NOT downloaded at build time. |
 | `BROWSER_INSTANCE_ROOT` | OS tmp dir | Parent of each Chromium instance's private `inst-*` HOME/TMPDIR. |
 | `BROWSER_ACQUIRE_TIMEOUT_MS` | `30000` | Queue timeout before `browser_busy`. |
-| `BROWSER_PROXY` | `http://127.0.0.1:8888` | Egress forward proxy Chromium uses. The chart and the operator always set it to the shared `browser-proxy` Service URL (S-376); the loopback default is for local runs (nothing listens there in the cluster, so a pod without it fails closed). `none` disables it: dev only, never in the quarantine deployment. |
+| `BROWSER_PROXY` | `http://127.0.0.1:8888` | Egress forward proxy Chromium uses. The chart and the operator always set it to the shared `http-proxy` Service URL (S-376, ADR-0029 D7); the loopback default is for local runs (nothing listens there in the cluster, so a pod without it fails closed). `none` disables it: dev only, never in the quarantine deployment. |
 
 ## Per-agent mode
 
@@ -110,7 +110,7 @@ browser-service pod per agent that holds a browser grant (S-375). Design:
   holds `hex(HMAC-SHA256(K, "skquad-browser-pod:v1:" + agentId))`, so the
   token works for this pod only. K itself never reaches the pod.
 - **Other env from the operator:** `PORT`, `HOME=/tmp`, `NODE_ENV=production`,
-  `BROWSER_PROXY` (the shared browser-proxy Service URL, S-376),
+  `BROWSER_PROXY` (the shared http-proxy Service URL, S-376),
   `BROWSER_EXECUTABLE` when set, and `BROWSER_AGENT_ID`.
 - **Pinned to its agent (`BROWSER_AGENT_ID`, design §3.6).** The value must
   be a lowercase UUID, or the service refuses to start. A session create for

@@ -169,7 +169,7 @@ func TestBrowserConfigRejectsInvalidRuntimeClass(t *testing.T) {
 		EnvBrowserNamespace:      brNS,
 		EnvBrowserPerAgent:       "true",
 		EnvBrowserServiceImage:   "skquad/browser-service:test",
-		EnvBrowserSharedProxyURL: "http://skquad-browser-proxy.skquad-browser.svc.cluster.local:8888",
+		EnvBrowserSharedProxyURL: "http://skquad-http-proxy.skquad-egress.svc.cluster.local:8888",
 		EnvBrowserRuntimeClass:   "kata_qemu",
 		EnvBrowserTokenKey:       brKey,
 	}

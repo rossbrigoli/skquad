@@ -33,9 +33,8 @@ description: "Per-agent browser pods (S-375): rank below agent and control-plane
 ---
 {{- end }}
 {{- /*
-S-376: the shared browser-proxy replicas live in this namespace too. The
-quota is scoped to the per-agent PriorityClass so it counts browser pods
-only (quota scopes cannot change in place, hence the name).
+The quota is scoped to the per-agent PriorityClass so it counts browser
+pods only (quota scopes cannot change in place, hence the name).
 */ -}}
 {{- $pc := required "browserService.perAgent.enabled requires browserService.perAgent.priorityClass.name: the browser pod quota is scoped to it" $pa.priorityClass.name }}
 apiVersion: v1
