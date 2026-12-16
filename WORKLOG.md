@@ -4353,6 +4353,14 @@ D
 - Commands: bash scripts/security-drills/tests/egress_spoof_drill_test.sh (16 checks: drops, a leak, a blind capture, one node, a used address skipped); bash -n; scripts/check_internal_names.sh.
 - Result: PR opened. The offline test caught a drill bug before review: the "unused address" was the next IP after the victim, which can be a real pod (in the test, the sender itself); it now picks an address no pod or node holds.
 - Next: run on the k3s test cluster (cluster side); the offline test could join CI next to secret_probe_test.sh (ci.yml is the reviewer's).
+## 2026-12-17 02:59 ACDT — Dialog fixes: aligned checkboxes, dark-mode dialogs stand out, no Kubernetes words (Claude Code)
+
+- Objective: Ross's two UI bugs: misaligned checkboxes in the REST resource dialog, and dark-mode dialogs that blend into the page.
+- Cause: a bare `.field-checkbox` label (no `.field`) was not a flex row, and its checkbox kept the 32px `.field input` min-height, so the text dropped below the box. Dark dialogs used `--surface` with no border over a warm grey backdrop that lightened the near-black page to almost the dialog's colour. `--surface-raised` and `--border` were used but never defined (the notification popover had no border).
+- Files changed: web/src/app/globals.css (`.field-checkbox` flex row with the app's 16px box; `.field-checks` wrapping row; new `--surface-raised`, `--overlay`, `--shadow-overlay` tokens in light and both dark blocks; modal card and the notification, user, select, date-range, combobox and template popovers use them with a `--line-strong` border); RestResourcePanel and the agent page grant form (method lists use `.field-checks`); Rest/Git/Ssh resource panels, settings provider dialog and the delete-squad dialog (no Kubernetes words).
+- Commands: `tsc --noEmit`; `vitest run --coverage` (167 files, 2416 tests, 91.08% branches); names and docs gates; local build with a stubbed API, dark and light screenshots (each checkbox centred on its label; dialog and popovers raised with a visible edge).
+- Result: PR open.
+- Not changed: other `var(--border)` uses (notifications page, inbox) still have no border; the About page operator label and the agent resource-limit errors still say Kubernetes.
 ## 2026-12-17 03:10 ACDT — S-467: dual-publish the proxy image under both names (Sherlock)
 
 - Objective: ADR-0029 D7 step 1 — the image build publishes `skquad-http-proxy` alongside `skquad-browser-proxy` for one release, so the chart can switch names without chart/image skew (D7 order: build dual → chart switch → drop old).
@@ -4376,3 +4384,9 @@ D
 - Result: PR opened. A stored public grant warns without naming a release yet; PR 3b's operator condition will name it.
 - Next: spoofing drill script (for the cluster side to run), PR 3b operator wiring behind a setting, then the rename after #625 ships both image names.
 
+## 2026-12-17 03:22 ACDT — Chat: random working verbs and a progress indicator beside the thinking level (Claude Code)
+
+- Objective: Ross's chat enhancement: an in-progress indicator under the message box next to the thinking level while a reply streams or before the final reply; random verbs instead of "Combobulating…"; the "<Verb>…" row stays until the turn's last reply.
+- Files changed: web/src/lib/workingVerbs.ts (+test): 20 "-ing" words, one picked at random. Agent page: `working` = turn pending or a reply still streaming; `useWorkingVerb` keeps one verb per answered user message; `ChatThreadTail` draws the live replies and then the verb row (before, the row hid as soon as a reply streamed); `ComposerWorking` (spinner + verb, role=status) beside the thinking level. globals.css: `.composer-working` styles after the thinking control (slower spin with reduced motion). Page tests find the indicator by test id; new tests for the composer status, one verb per turn, the row below a streaming reply, streaming alone, and nothing in progress. docs/web-app-ux.md.
+- Commands: `tsc --noEmit`; `vitest run --coverage` (168 files, 2425 tests, 91.1% branches); sonarjs cognitive complexity (page under 15 after moving the composer indicator into its own component); names and docs gates.
+- Result: PR open.
