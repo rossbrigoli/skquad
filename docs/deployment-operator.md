@@ -348,6 +348,15 @@ over an internal-only hostname (e.g. `*.example.internal`).
     ]}}
     ```
 
+    The squad owner sets grants with `PUT /api/v1/squads/:id/egress`
+    (ADR-0029 D6): a new or changed grant must lie wholly inside a private
+    range (RFC 1918, CGNAT `100.64.0.0/10`, IPv6 ULA); a public grant stored
+    earlier is still rendered, with a warning, until the release that stops
+    rendering public grants. Internet hosts go on the squad's host list
+    instead, `spec.operatingModel.egress.hosts[]`, which the shared proxy
+    reads (ADR-0029 D3; the operator wiring that points agent pods at the
+    proxy is not built yet).
+
     Semantics: **fail-closed** — invalid CIDRs/ports or malformed JSON abort
     reconciliation without widening any policy; an empty/absent allowlist
     removes `allow-granted-egress` so only platform defaults remain.
