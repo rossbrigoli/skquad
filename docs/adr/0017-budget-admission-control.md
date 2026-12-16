@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-18
 - **Deciders:** Ross
-- **Implements:** S-203 WP3 (R1–R3), plan `docs/plans/2026-11-17-s203-wp3-budget-enforcement-remediation-v2.md` (WI-8). PRs: #294 (fail-closed + never-interrupt), #295 (typed send rejection), S-321 (this ADR + metrics + overrun reporting).
+- **Implements:** S-203 WP3 (R1–R3), plan `docs/archive/2026-11-17-s203-wp3-budget-enforcement-remediation-v2.md` (WI-8). PRs: #294 (fail-closed + never-interrupt), #295 (typed send rejection), S-321 (this ADR + metrics + overrun reporting).
 - **Numbering note:** the remediation plan referred to this as "ADR 0016"; that number was already taken by ADR-0016 (Agent-Driven Board Transitions), so this record uses the next free number.
 
 ## Context

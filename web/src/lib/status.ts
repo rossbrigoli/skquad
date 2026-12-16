@@ -1,6 +1,6 @@
 // Skquad UI v2 — unified status vocabulary.
 // One key per state, rendered identically everywhere (chip, row, tile, log).
-// Design basis: docs/UI-REDESIGN-PROPOSAL.md §3.3
+// Design basis: docs/archive/UI-REDESIGN-PROPOSAL.md §3.3
 
 import type { Agent, Task } from "./api";
 import { leaseState } from "./format";

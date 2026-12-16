@@ -3,7 +3,7 @@
 - **Date:** 2026-09-27
 - **Author:** skquad maintainers
 - **Scope:** the four-tier prompt hierarchy + dynamic layer introduced by
-  ADR-0011 and plan `docs/plans/2026-09-27-layered-prompt-system.md`,
+  ADR-0011 and plan `docs/archive/2026-09-27-layered-prompt-system.md`,
   as implemented in WP1–WP3 and hardened/audited in WP5.
 - **Complements:** `docs/security-threat-model.md` (platform-wide),
   `docs/identity-security.md`.
