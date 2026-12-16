@@ -3048,7 +3048,7 @@ function RestGrantFields({
       <div className="notice">Resource ceiling: {restCeilingSummary(ceiling)}</div>
       <div className="field">
         <span>Narrow methods (optional — must stay within the ceiling)</span>
-        <div className="field-row">
+        <div className="field-checks">
           {ceilingMethods.map((m) => (
             <label key={m} className="field-checkbox">
               <input type="checkbox" checked={methods.includes(m)} onChange={() => onToggleMethod(m)} />

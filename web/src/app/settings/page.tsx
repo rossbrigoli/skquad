@@ -1354,13 +1354,13 @@ function ProviderModal({
             placeholder={
               provider?.has_api_key
                 ? formatMaskedApiKey(provider.api_key_masked)
-                : "Paste API key (stored as a Kubernetes Secret)"
+                : "Paste API key (kept by the platform)"
             }
           />
           <small className="field-hint">
             {provider?.has_api_key
-              ? "Stored as a Kubernetes Secret by the platform. Leave blank to keep the current key."
-              : "Stored as a Kubernetes Secret by the platform — no manual kubectl needed."}
+              ? "Kept by the platform and never shown again. Leave blank to keep the current key."
+              : "Kept by the platform and never shown again."}
           </small>
         </label>
       </ModalForm>

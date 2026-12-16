@@ -4345,3 +4345,12 @@ D
 - Commands: git merge origin/main; union.py WORKLOG.md; scripts/check_internal_names.sh.
 - Result: branch pushed; done so far: ADR-0029 PR 1 (#585 caller rules), ADR-0030 PR 1 (#584 role-scoped squad policies).
 - Next: ADR-0029 PR 3 (control plane egress.hosts API, D6 CIDR containment), operator wiring, rename (image build publishes both names first), ADR-0030 PR 3 (browsers in the squad namespace), web, drill.
+
+## 2026-12-17 02:59 ACDT — Dialog fixes: aligned checkboxes, dark-mode dialogs stand out, no Kubernetes words (Claude Code)
+
+- Objective: Ross's two UI bugs: misaligned checkboxes in the REST resource dialog, and dark-mode dialogs that blend into the page.
+- Cause: a bare `.field-checkbox` label (no `.field`) was not a flex row, and its checkbox kept the 32px `.field input` min-height, so the text dropped below the box. Dark dialogs used `--surface` with no border over a warm grey backdrop that lightened the near-black page to almost the dialog's colour. `--surface-raised` and `--border` were used but never defined (the notification popover had no border).
+- Files changed: web/src/app/globals.css (`.field-checkbox` flex row with the app's 16px box; `.field-checks` wrapping row; new `--surface-raised`, `--overlay`, `--shadow-overlay` tokens in light and both dark blocks; modal card and the notification, user, select, date-range, combobox and template popovers use them with a `--line-strong` border); RestResourcePanel and the agent page grant form (method lists use `.field-checks`); Rest/Git/Ssh resource panels, settings provider dialog and the delete-squad dialog (no Kubernetes words).
+- Commands: `tsc --noEmit`; `vitest run --coverage` (167 files, 2416 tests, 91.08% branches); names and docs gates; local build with a stubbed API, dark and light screenshots (each checkbox centred on its label; dialog and popovers raised with a visible edge).
+- Result: PR open.
+- Not changed: other `var(--border)` uses (notifications page, inbox) still have no border; the About page operator label and the agent resource-limit errors still say Kubernetes.

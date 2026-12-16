@@ -39,7 +39,7 @@ function SquadDangerZone({
             <div className="settings-row-text">
               <span className="settings-row-title">Delete this squad</span>
               <span className="settings-row-hint">
-                Removes the squad, its agents, board, tasks, grants and Kubernetes namespace. This cannot be undone.
+                Removes the squad, its agents, board, tasks, grants and everything the platform runs for it. This cannot be undone.
               </span>
             </div>
             <button type="button" className="btn btn-danger" onClick={() => setDeleting(true)} disabled={!squad}>
@@ -52,7 +52,7 @@ function SquadDangerZone({
       {deleting && squad ? (
         <ConfirmDialog
           title={`Delete squad “${squad.name}”?`}
-          body="This removes the squad, its agents, board, tasks, grants and Kubernetes namespace. This cannot be undone."
+          body="This removes the squad, its agents, board, tasks, grants and everything the platform runs for it. This cannot be undone."
           confirmText={squad.name}
           onConfirm={async () => {
             await apiDelete(`/squads/${squad.id}`, token);
