@@ -4353,3 +4353,10 @@ D
 - Commands: bash scripts/security-drills/tests/egress_spoof_drill_test.sh (16 checks: drops, a leak, a blind capture, one node, a used address skipped); bash -n; scripts/check_internal_names.sh.
 - Result: PR opened. The offline test caught a drill bug before review: the "unused address" was the next IP after the victim, which can be a real pod (in the test, the sender itself); it now picks an address no pod or node holds.
 - Next: run on the k3s test cluster (cluster side); the offline test could join CI next to secret_probe_test.sh (ci.yml is the reviewer's).
+## 2026-12-17 03:10 ACDT — S-467: dual-publish the proxy image under both names (Sherlock)
+
+- Objective: ADR-0029 D7 step 1 — the image build publishes `skquad-http-proxy` alongside `skquad-browser-proxy` for one release, so the chart can switch names without chart/image skew (D7 order: build dual → chart switch → drop old).
+- Files changed: .github/workflows/images.yml — matrix entry `browser-proxy` gains `extra_images: skquad-http-proxy`; both metadata steps (GHCR + Docker Hub) append the extra image when set (empty for every other component, so no behaviour change elsewhere).
+- Commands: actionlint runs in CI (no local binary); next Images release must show both names at the same version.
+- Result: PR open.
+- Next: after the release carries both names, Claude Code does the chart switch (D7 step 2).
