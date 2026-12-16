@@ -111,15 +111,15 @@ spec:
             # S-130: component versions for the About page. Defaults track the
             # image tags this release deploys, so the UI shows what is running.
             - name: SKQUAD_VERSION
-              value: {{ .Values.version.apiServer | default .Values.image.apiServer.tag | quote }}
+              value: {{ .Values.version.apiServer | default (.Values.image.apiServer.tag | default .Chart.AppVersion) | quote }}
             - name: SKQUAD_OPERATOR_VERSION
-              value: {{ .Values.version.operator | default .Values.image.operator.tag | quote }}
+              value: {{ .Values.version.operator | default (.Values.image.operator.tag | default .Chart.AppVersion) | quote }}
             - name: SKQUAD_AGENT_RUNTIME_VERSION
-              value: {{ .Values.version.agentRuntime | default .Values.image.agentRuntime.tag | quote }}
+              value: {{ .Values.version.agentRuntime | default (.Values.image.agentRuntime.tag | default .Chart.AppVersion) | quote }}
             - name: SKQUAD_LLM_GATEWAY_VERSION
-              value: {{ .Values.version.llmGateway | default .Values.image.llmGateway.tag | quote }}
+              value: {{ .Values.version.llmGateway | default (.Values.image.llmGateway.tag | default .Chart.AppVersion) | quote }}
             - name: SKQUAD_WEB_UI_VERSION
-              value: {{ .Values.version.webUi | default .Values.image.web.tag | quote }}
+              value: {{ .Values.version.webUi | default (.Values.image.web.tag | default .Chart.AppVersion) | quote }}
             # S-141: commit this release was built from (About page).
             - name: SKQUAD_GIT_COMMIT
               value: {{ .Values.git.commit | default "unknown" | quote }}
@@ -154,7 +154,7 @@ spec:
             - name: SKQUAD_K8S_NAMESPACE
               value: {{ .Release.Namespace | quote }}
             - name: SKQUAD_AGENT_IMAGE
-              value: {{ printf "%s:%s" .Values.image.agentRuntime.repository .Values.image.agentRuntime.tag | quote }}
+              value: {{ printf "%s:%s" .Values.image.agentRuntime.repository (.Values.image.agentRuntime.tag | default .Chart.AppVersion) | quote }}
             # S-294: flavor name -> image map (JSON). The control plane
             # validates agent flavor choices against this map and writes
             # the resolved image into the Agent CR. {} = base only.

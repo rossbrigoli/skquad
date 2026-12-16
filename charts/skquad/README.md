@@ -216,6 +216,10 @@ The chart defaults to GHCR images published by the repository workflows:
 - optional: `skquad-browser-service`, `skquad-browser-proxy`,
   `skquad-terminal-service` (with `smallstep/step-ca`), `skquad-k8s-mcp`
 
+An empty `tag` means the chart `appVersion`. A released chart
+(`oci://ghcr.io/rossbrigoli/charts/skquad`) carries the exact release there;
+a git checkout follows the `major.minor` series.
+
 Override `image.*.repository` and `image.*.tag` for local builds, private
 registries, or a specific `sha-<short-sha>` image.
 
