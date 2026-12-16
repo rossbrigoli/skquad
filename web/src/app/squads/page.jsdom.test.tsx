@@ -123,6 +123,8 @@ describe("SquadsPage list states", () => {
     expect(alpha).toHaveClass("squad-card");
     expect(alpha.textContent).toContain("ship it");
     expect(alpha.textContent).toContain("Owned by you");
+    // The avatar shows the signed-in user's initials, as the user menu does.
+    expect(alpha.querySelector(".squad-card-owner-avatar")).toHaveTextContent("R");
     expect(alpha.querySelector(".squad-card-count")).toHaveTextContent("3 agents");
     expect(alpha.querySelector(".squad-card-dots .sr-only")).toHaveTextContent("1 running, 1 idle, 1 in error");
     // Only December counts towards the month-to-date cost.
