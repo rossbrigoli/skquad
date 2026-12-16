@@ -31,6 +31,12 @@ spec:
         - name: postgres
           image: {{ .Values.postgres.image | quote }}
           imagePullPolicy: {{ .Values.postgres.imagePullPolicy }}
+          {{- with .Values.postgres.args }}
+          # K-136: server flags (log retention on the PVC). The image
+          # entrypoint execs these as the postgres command line.
+          args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           ports:
             - name: postgres
               containerPort: 5432
