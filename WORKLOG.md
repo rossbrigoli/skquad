@@ -4250,3 +4250,9 @@ D
 - Result: PR open. Squad members with only read access still get 403 on these GETs (unchanged).
 - Next: review; deploy with api-server and web.
 
+## 2026-12-16 11:40 ACDT — S-480 Sonar: approverText empty-name fallback
+- Objective: clear the 1 issue on main's own scan of 25af5428: typescript:S6606 at web/src/lib/grantsWorkflow.ts:98, `c.resource_name?.trim() || "this resource"` (from #613). No behaviour change.
+- Files changed: grantsWorkflow.ts now uses the existing `orText` helper (lib/format.ts), which falls back on an empty string like `||` does; `??` would have shown "who owns ." for a blank name. grantsWorkflow.test.ts adds the blank-name case.
+- Commands: tsc --noEmit; vitest src/lib plus the confirmation and approval card components (91 files, 1384 tests pass); prettier drift per file equal to main.
+- Result: the same approver text for every input.
+- Next: Sherlock review.
