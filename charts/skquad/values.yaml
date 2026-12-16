@@ -101,6 +101,22 @@ postgres:
   database: skquad
   user: skquad
   password: skquad-dev-password
+  # K-136: keep Postgres logs on the data PVC so a pod roll or scale-down
+  # cannot erase them (container stdout logs die with the pod). The collector
+  # writes under PGDATA/log; log_statement=minimal records session start/commit
+  # — enough to reconstruct who-did-what without logging every query. Weekday
+  # filenames + truncate-on-rotation cap the set at ~7 days (rotation age
+  # defaults to 1d) so logs cannot grow into the data volume.
+  args:
+    - "postgres"
+    - "-c"
+    - "logging_collector=on"
+    - "-c"
+    - "log_statement=minimal"
+    - "-c"
+    - "log_filename=postgresql-%a.log"
+    - "-c"
+    - "log_truncate_on_rotation=on"
   storage:
     size: 10Gi
   # S6864/S6870: containers need explicit memory + storage limits.
