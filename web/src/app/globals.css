@@ -25,6 +25,10 @@
   --series-8: #ec4647;
   --series-other: #a3a3a3;
   --surface-sunken: #f5f5f5;
+  /* Dialogs and popovers: a raised surface over a dimmed page. */
+  --surface-raised: #ffffff;
+  --overlay: rgba(27, 27, 25, 0.45);
+  --shadow-overlay: 0 12px 40px rgba(0, 0, 0, 0.18);
   /* Chat and markdown: links read as links (blue + underline; orange
      stays chrome), code stands off its background, and your own
      messages sit in a tinted bubble. */
@@ -144,6 +148,11 @@
     --series-8: #dc706e;
     --series-other: #5b6573;
     --surface-sunken: #0a0f15;
+    /* Dialogs and popovers sit one step above --surface, over a page
+       dimmed to near black, so their edge reads clearly. */
+    --surface-raised: #141b25;
+    --overlay: rgba(0, 0, 0, 0.66);
+    --shadow-overlay: 0 16px 48px rgba(0, 0, 0, 0.7);
     --link: #6cb0ff;
     --link-hover: #9cc9ff;
     --code-bg: #19212c;
@@ -210,6 +219,11 @@
     --series-8: #dc706e;
     --series-other: #5b6573;
     --surface-sunken: #0a0f15;
+    /* Dialogs and popovers sit one step above --surface, over a page
+       dimmed to near black, so their edge reads clearly. */
+    --surface-raised: #141b25;
+    --overlay: rgba(0, 0, 0, 0.66);
+    --shadow-overlay: 0 16px 48px rgba(0, 0, 0, 0.7);
     --link: #6cb0ff;
     --link-hover: #9cc9ff;
     --code-bg: #19212c;
@@ -1259,7 +1273,7 @@ fieldset.routine-presets { min-width: 0; margin: 0; padding: 0; border: 0; }
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(27, 27, 25, 0.45);
+  background: var(--overlay);
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -1295,11 +1309,12 @@ dialog.modal-backdrop::backdrop {
 }
 
 .modal-card {
-  background: var(--surface);
+  background: var(--surface-raised);
   border-radius: var(--radius-xl);
   width: 100%;
   max-width: 520px;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--shadow-overlay);
+  border: 1px solid var(--line-strong);
   outline: none;
 }
 
@@ -1509,10 +1524,10 @@ select,
   min-width: 260px;
   max-height: 240px;
   overflow-y: auto;
-  background: var(--surface);
+  background: var(--surface-raised);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  box-shadow: var(--shadow-overlay);
   padding: var(--space-1);
   display: flex;
   flex-direction: column;
@@ -1583,8 +1598,8 @@ select,
   list-style: none;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
-  background: var(--surface);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-overlay);
 }
 
 .combobox-list li {
@@ -2611,7 +2626,7 @@ button.squad-tab.active {
   overflow: hidden;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-lg);
-  background: var(--surface);
+  background: var(--surface-raised);
   box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.18);
 }
 
@@ -3322,10 +3337,10 @@ button.squad-tab.active {
   left: 0;
   z-index: 80;
   width: 240px;
-  background: var(--surface);
-  border: 1px solid var(--line);
+  background: var(--surface-raised);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-xl);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+  box-shadow: var(--shadow-overlay);
   padding: var(--space-4);
   display: flex;
   flex-direction: column;
@@ -4043,6 +4058,39 @@ a.agent-pill:hover {
 
 .composer-thinking-option:has(> input:disabled) {
   cursor: progress;
+}
+
+/* A reply is in progress: "<Verb>…" beside the thinking level. */
+.composer-working {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 4px;
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.composer-working-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: composer-working-spin 0.9s linear infinite;
+}
+
+@keyframes composer-working-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-working-spinner {
+    animation-duration: 2.4s;
+  }
 }
 
 .composer-context {
@@ -5298,10 +5346,10 @@ a.agent-pill:hover {
   width: min(520px, 92vw);
   max-height: min(70vh, 640px);
   overflow-y: auto;
-  background: var(--surface-raised, var(--surface));
-  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-xl);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--shadow-overlay);
   padding: var(--space-3);
 }
 
@@ -6772,10 +6820,10 @@ a.agent-pill:hover {
   z-index: 60;
   width: 240px;
   padding: var(--space-2);
-  background: var(--surface-raised, var(--surface));
+  background: var(--surface-raised);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-lg);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+  box-shadow: var(--shadow-overlay);
 }
 
 .range-picker-presets {
@@ -6907,10 +6955,10 @@ a.agent-pill:hover {
   overflow-y: auto;
   padding: var(--space-2);
   color: var(--ink);
-  background: var(--surface-raised, var(--surface));
+  background: var(--surface-raised);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-lg);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+  box-shadow: var(--shadow-overlay);
 }
 
 .select-list,
@@ -6973,18 +7021,35 @@ a.agent-pill:hover {
    full-width/bordered treatment must not stretch checkboxes — reset the
    box to its native size and align it with the label text. */
 .field-checkbox {
+  /* display: a bare .field-checkbox (no .field) is a flex row too. */
+  display: flex;
   flex-direction: row;
   align-items: center;
   gap: var(--space-2);
+  font-size: var(--text-md);
+  color: var(--ink);
+  cursor: pointer;
 }
 
+/* The same 16px native box as .entity-checkbox and .inbox-checkbox;
+   min-height undoes the 32px `.field input` row height. */
 .field-checkbox > input[type="checkbox"] {
-  width: auto;
-  height: 1.1em;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
   padding: 0;
   margin: 0;
   accent-color: var(--primary);
+  cursor: pointer;
   flex: none;
+}
+
+/* A list of checkboxes under one .field label (e.g. HTTP methods):
+   one wrapping row. */
+.field-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
 }
 
 /* S-214: prompt templates bulk-selection toolbar. Mirrors the S-207
