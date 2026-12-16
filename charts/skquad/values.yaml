@@ -1,28 +1,29 @@
 # Default values for the skquad Helm chart.
 # See docs/deployment-operator.md §6 for the full chart layout.
+# An empty tag means the chart appVersion (see Chart.yaml).
 image:
   apiServer:
     repository: ghcr.io/rossbrigoli/skquad-api-server
-    tag: "0.1.0"
+    tag: ""
   operator:
     repository: ghcr.io/rossbrigoli/skquad-operator
-    tag: "0.1.0"
+    tag: ""
   llmGateway:
     repository: ghcr.io/rossbrigoli/skquad-llm-gateway
-    tag: "0.1.0"
+    tag: ""
   toolGateway:
     repository: ghcr.io/rossbrigoli/skquad-tool-gateway
-    tag: "0.1.0"
+    tag: ""
   # MIG-7: scoped Kubernetes/gitops MCP server.
   k8sMcp:
     repository: ghcr.io/rossbrigoli/skquad-k8s-mcp
-    tag: "0.1.0"
+    tag: ""
   agentRuntime:
     repository: ghcr.io/rossbrigoli/skquad-agent-runtime
-    tag: "0.1.0"
+    tag: ""
   web:
     repository: ghcr.io/rossbrigoli/skquad-web
-    tag: "0.1.0"
+    tag: ""
 replicas:
   apiServer: 2
   llmGateway: 2
@@ -81,6 +82,9 @@ version:
 git:
   commit: ""
 
+# Set create: false when installing with `helm --create-namespace`; otherwise the
+# install fails with "namespaces already exists". Do not switch it off on a
+# release that already owns its namespace: Helm would delete the namespace.
 namespace:
   create: true
 
@@ -517,7 +521,7 @@ llmGateway:
       ephemeral-storage: 512Mi
     limits:
       cpu: 1000m
-      memory: 1Gi
+      memory: 3Gi
       ephemeral-storage: 2Gi
 
 web:
@@ -619,7 +623,7 @@ embedder:
   replicas: 1
   image:
     repository: ghcr.io/rossbrigoli/skquad-embedder
-    tag: "0.1.0"
+    tag: ""
   imagePullPolicy: IfNotPresent
   # ADR-0013: per-runtime image variants. The operator patches the
   # embedder container image to the entry matching the effective runtime
@@ -671,7 +675,7 @@ embedder:
       memory: 1536Mi
       ephemeral-storage: 512Mi
     limits:
-      memory: 2Gi
+      memory: 5Gi
       ephemeral-storage: 2Gi
   nodeSelector: {}
   tolerations: []
@@ -915,10 +919,10 @@ browserService:
   namespace: skquad-browser
   image:
     repository: ghcr.io/rossbrigoli/skquad-browser-service
-    tag: "0.1.0"
+    tag: ""
   proxyImage:
     repository: ghcr.io/rossbrigoli/skquad-browser-proxy
-    tag: "0.1.0"
+    tag: ""
   imagePullPolicy: IfNotPresent
   port: 8090
   proxyPort: 8888
@@ -1101,7 +1105,7 @@ terminalService:
   namespace: skquad-terminal
   image:
     repository: ghcr.io/rossbrigoli/skquad-terminal-service
-    tag: "0.1.0"
+    tag: ""
   imagePullPolicy: IfNotPresent
   port: 8091
   replicas: 1

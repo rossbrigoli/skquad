@@ -33,7 +33,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "skquad.operatorImage" -}}
-{{- printf "%s:%s" .Values.image.operator.repository .Values.image.operator.tag -}}
+{{- printf "%s:%s" .Values.image.operator.repository (.Values.image.operator.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
 {{- define "skquad.apiServerName" -}}
@@ -109,7 +109,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "skquad.apiServerImage" -}}
-{{- printf "%s:%s" .Values.image.apiServer.repository .Values.image.apiServer.tag -}}
+{{- printf "%s:%s" .Values.image.apiServer.repository (.Values.image.apiServer.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
 {{- define "skquad.llmGatewayName" -}}
@@ -117,7 +117,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "skquad.llmGatewayImage" -}}
-{{- printf "%s:%s" .Values.image.llmGateway.repository .Values.image.llmGateway.tag -}}
+{{- printf "%s:%s" .Values.image.llmGateway.repository (.Values.image.llmGateway.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
 {{- define "skquad.llmGatewayMasterKeySecretName" -}}
@@ -141,7 +141,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "skquad.webImage" -}}
-{{- printf "%s:%s" .Values.image.web.repository .Values.image.web.tag -}}
+{{- printf "%s:%s" .Values.image.web.repository (.Values.image.web.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
 {{- define "skquad.postgresName" -}}
@@ -161,7 +161,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "skquad.embedderImage" -}}
-{{- printf "%s:%s" .Values.embedder.image.repository .Values.embedder.image.tag -}}
+{{- printf "%s:%s" .Values.embedder.image.repository (.Values.embedder.image.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
 {{- define "skquad.toolGatewayName" -}}
@@ -169,7 +169,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "skquad.toolGatewayImage" -}}
-{{- printf "%s:%s" .Values.image.toolGateway.repository .Values.image.toolGateway.tag -}}
+{{- printf "%s:%s" .Values.image.toolGateway.repository (.Values.image.toolGateway.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
 {{- /* S-364 step 1: dedicated in-cluster fence canary (headless Service name). */ -}}
@@ -226,11 +226,11 @@ kubernetes.default.svc:443
 {{- end -}}
 
 {{- define "skquad.browserServiceImage" -}}
-{{- printf "%s:%s" .Values.browserService.image.repository .Values.browserService.image.tag -}}
+{{- printf "%s:%s" .Values.browserService.image.repository (.Values.browserService.image.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
 {{- define "skquad.browserProxyImage" -}}
-{{- printf "%s:%s" .Values.browserService.proxyImage.repository .Values.browserService.proxyImage.tag -}}
+{{- printf "%s:%s" .Values.browserService.proxyImage.repository (.Values.browserService.proxyImage.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
 {{- define "skquad.browserInternalTokenSecretName" -}}
@@ -291,7 +291,7 @@ Usage: include "skquad.runtimeClassName" (list "<values path>" <value>)
 {{- end -}}
 
 {{- define "skquad.terminalServiceImage" -}}
-{{- printf "%s:%s" .Values.terminalService.image.repository .Values.terminalService.image.tag -}}
+{{- printf "%s:%s" .Values.terminalService.image.repository (.Values.terminalService.image.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
 {{- define "skquad.stepCAName" -}}
@@ -359,7 +359,7 @@ gets the variable twice.
 {{- end -}}
 
 {{- define "skquad.k8sMcpImage" -}}
-{{- printf "%s:%s" .Values.image.k8sMcp.repository .Values.image.k8sMcp.tag -}}
+{{- printf "%s:%s" .Values.image.k8sMcp.repository (.Values.image.k8sMcp.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
 {{- /*
