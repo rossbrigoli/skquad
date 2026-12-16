@@ -224,6 +224,10 @@ describe("ADR-0028 helpers", () => {
     expect(approverText({ approver: "resource_owner" })).toBe(
       "Only the owner of this resource or a platform admin can approve this.",
     );
+    // S-480: a blank resource name falls back too (orText, not ??).
+    expect(approverText({ approver: "resource_owner", resource_name: "  " })).toBe(
+      "Only the owner of this resource or a platform admin can approve this.",
+    );
     expect(approverText({})).toBe("Waiting for the person who approves these requests.");
   });
 

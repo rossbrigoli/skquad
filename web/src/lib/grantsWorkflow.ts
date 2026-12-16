@@ -3,6 +3,8 @@
 // control-plane JSON exactly (domain.GrantRequest, domain.PendingConfirmation,
 // domain.StandingGrant from slices B/C1 — see control-plane/internal/domain/types.go).
 
+import { orText } from "./format";
+
 export type GrantLintFinding = {
   code: string;
   severity: string; // "block" | "warn"
@@ -95,7 +97,8 @@ export function approverText(c: Pick<AgentConfirmation, "approver" | "approver_n
     return name ? `Only ${name}, the squad owner, can approve this.` : "Only the squad owner can approve this.";
   }
   if (c.approver === "resource_owner") {
-    const what = c.resource_name?.trim() || "this resource";
+    // orText, not ??: a blank name still falls back.
+    const what = orText(c.resource_name?.trim(), "this resource");
     return name
       ? `Only ${name}, who owns ${what}, or a platform admin can approve this.`
       : `Only the owner of ${what} or a platform admin can approve this.`;
