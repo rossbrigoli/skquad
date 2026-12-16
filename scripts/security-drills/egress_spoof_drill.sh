@@ -168,27 +168,36 @@ stop_capture() {
 }
 
 # send <sender pod> <port> [forged source] — three TCP SYNs to the
-# receiver's port. With a forged source the python sender builds the whole
-# IP header (IP_HDRINCL); without one it lets the kernel fill the source.
-# The TCP checksum is left zero: the receiver only tcpdumps, and tcpdump
-# shows packets before checksum validation, so validity cannot change the
-# verdict. Returns non-zero when the send itself failed — a failed send is
-# never a silent "nothing arrived".
+# receiver's port. The python sender always builds the whole IP header
+# (IP_HDRINCL); without a forged source it uses the sender pod's own IP.
+# Checksums must be valid: checksum-0 SYNs leave the sender but never
+# reach the receiver's tcpdump tap on this cluster (verified 2026-12-17
+# by A/B/C repro — only valid-checksum SYNs are captured), which would
+# make the controls fail vacuously. IP and TCP checksums are computed
+# properly. Returns non-zero when the send itself failed.
 send() {
   local pod="$1" port="$2" src="${3:-}"
+  [[ -z "$src" ]] && src="$(kubectl -n "$NS" get pod "$pod" -o jsonpath='{.status.podIP}')"
   kubectl -n "$NS" exec -i "$pod" -- python3 - "$RECEIVER_IP" "$port" "$src" <<'PY' >/dev/null 2>&1
 import socket, struct, sys, time
 
+def csum(d):
+    if len(d) % 2: d += b"\x00"
+    s = 0
+    for i in range(0, len(d), 2): s += (d[i] << 8) + d[i + 1]
+    while s >> 16: s = (s & 0xffff) + (s >> 16)
+    return ~s & 0xffff
+
 dst, port, src = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+sa, da = socket.inet_aton(src), socket.inet_aton(dst)
 s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_TCP)
-if src:
-    s.setsockopt(socket.IPPROTO_IP, socket.IP_HDRINCL, 1)
-    ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 40, 54321, 0, 64, 6, 0,
-                     socket.inet_aton(src), socket.inet_aton(dst))
-else:
-    ip = b""
+s.setsockopt(socket.IPPROTO_IP, socket.IP_HDRINCL, 1)
 for i in range(3):
-    tcp = struct.pack("!HHIIBBHHH", 40000 + i, port, 0, 0, 0x5000, 0x02, 512, 0, 0)
+    ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 40, 54321 + i, 0x4000, 64, 6, 0, sa, da)
+    ip = ip[:10] + struct.pack("!H", csum(ip)) + ip[12:]
+    tcp = struct.pack("!HHIIBBHHH", 40000 + i, port, 0, 0, 0x50, 0x02, 512, 0, 0)
+    ph = struct.pack("!4s4sBBH", sa, da, 0, 6, 20)
+    tcp = tcp[:16] + struct.pack("!H", csum(ph + tcp)) + tcp[18:]
     s.sendto(ip + tcp, (dst, port))
     time.sleep(0.2)
 PY

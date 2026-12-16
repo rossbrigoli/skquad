@@ -4390,3 +4390,10 @@ D
 - Files changed: web/src/lib/workingVerbs.ts (+test): 20 "-ing" words, one picked at random. Agent page: `working` = turn pending or a reply still streaming; `useWorkingVerb` keeps one verb per answered user message; `ChatThreadTail` draws the live replies and then the verb row (before, the row hid as soon as a reply streamed); `ComposerWorking` (spinner + verb, role=status) beside the thinking level. globals.css: `.composer-working` styles after the thinking control (slower spin with reduced motion). Page tests find the indicator by test id; new tests for the composer status, one verb per turn, the row below a streaming reply, streaming alone, and nothing in progress. docs/web-app-ux.md.
 - Commands: `tsc --noEmit`; `vitest run --coverage` (168 files, 2425 tests, 91.1% branches); sonarjs cognitive complexity (page under 15 after moving the composer indicator into its own component); names and docs gates.
 - Result: PR open.
+
+## 2026-12-17 04:05 ACDT — S-467: upstream Groot's checksum fix (Sherlock)
+
+- Objective: Groot's v2 drill run caught two sender bugs (struct.error from 0x5000 in a 1-byte field; zero-TCP-checksum SYNs dropped upstream of the receiver tap on flannel/k3s — proven by v1/v2/v3 A/B/C). The send-failure path correctly turned both into loud FAILs, never vacuous PASSes.
+- Files changed: egress_spoof_drill.sh send() — 0x50 data-offset, proper IP+TCP checksums over the pseudo-header, always IP_HDRINCL with the sender's own IP for controls; comment corrected (checksum validity matters on this path).
+- Commands: bash -n; offline suite 19/19.
+- Result: official D4 record stands — Flannel FAIL (2 PASS controls, 5 FAIL spoofs; cross-node pod-IP spoof arrives masqueraded as the sender node IP). Pushed to the PR branch.
