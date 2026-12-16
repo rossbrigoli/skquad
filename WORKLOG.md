@@ -4345,3 +4345,11 @@ D
 - Commands: git merge origin/main; union.py WORKLOG.md; scripts/check_internal_names.sh.
 - Result: branch pushed; done so far: ADR-0029 PR 1 (#585 caller rules), ADR-0030 PR 1 (#584 role-scoped squad policies).
 - Next: ADR-0029 PR 3 (control plane egress.hosts API, D6 CIDR containment), operator wiring, rename (image build publishes both names first), ADR-0030 PR 3 (browsers in the squad namespace), web, drill.
+
+## 2026-12-17 03:10 ACDT — S-467: dual-publish the proxy image under both names (Sherlock)
+
+- Objective: ADR-0029 D7 step 1 — the image build publishes `skquad-http-proxy` alongside `skquad-browser-proxy` for one release, so the chart can switch names without chart/image skew (D7 order: build dual → chart switch → drop old).
+- Files changed: .github/workflows/images.yml — matrix entry `browser-proxy` gains `extra_images: skquad-http-proxy`; both metadata steps (GHCR + Docker Hub) append the extra image when set (empty for every other component, so no behaviour change elsewhere).
+- Commands: actionlint runs in CI (no local binary); next Images release must show both names at the same version.
+- Result: PR open.
+- Next: after the release carries both names, Claude Code does the chart switch (D7 step 2).
