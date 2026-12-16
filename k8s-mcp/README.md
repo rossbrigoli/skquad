@@ -1,4 +1,4 @@
-# skquad k8s-mcp — scoped Kubernetes/gitops MCP server (MIG-7 / S-313)
+# skquad k8s-mcp
 
 A small in-cluster **MCP server** (streamable-HTTP, JSON-RPC 2.0) that gives
 skquad agents Kubernetes visibility and *bounded* gitops power — with the

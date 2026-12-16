@@ -12,10 +12,10 @@ mentioned here exists in that file. Component design lives in
 [chart README](../charts/skquad/README.md).
 
 > [!IMPORTANT]
-> skquad is an early-stage project (see
-> [Current status](../README.md#current-status)). This guide reflects the
-> current vertical slice; some production hardening paths (observability,
-> HA database, external secrets) are left to your environment standards.
+> skquad is pre-1.0 (see
+> [Security and production use](../README.md#security-and-production-use)).
+> Some production hardening, such as observability, an HA database and
+> external secrets, is left to your environment's standards.
 
 ---
 
@@ -171,7 +171,7 @@ install depends on it.
 5. **Turn it on:** `agent.runtimeClassName: gvisor` in your values
    (and optionally `browserService.perAgent.runtimeClassName` for per-agent
    browser pods). Every running agent pod restarts once. See the
-   [chart README](../charts/skquad/README.md#sandboxed-agent-runtime-s-419)
+   [chart README](../charts/skquad/README.md#sandboxed-agent-runtime)
    for the values and
    [deployment-operator.md](deployment-operator.md#91-sandboxed-runtimeclass-s-419)
    for what behaves differently inside the sandbox.

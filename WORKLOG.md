@@ -4438,3 +4438,16 @@ D
 - Commands: scripts/check_internal_names.sh (ok); a relative-link and anchor check over every tracked Markdown file (0 broken); each README claim checked against the code, chart values and CI workflow.
 - Result: no code change. The existing component READMEs (S-483) and docs/ plus the architecture diagrams (S-484) come next.
 - Next: Sherlock review.
+
+## 2026-12-17 — S-483: component READMEs match the code
+
+- Ask (Ross): make every README accurate to what is built, about the product (design, features), not progress.
+- Changes:
+  - Rewritten from the code: operator (CRDs, squad and agent reconcile, browsers, sweeps, flags and env), llm-gateway (keys, callbacks, image), web (pages, auth modes, env; replaces the create-next-app template), agent-runtime (work loop, streaming, tool kinds, exec tiers, Git helper, images), browser-proxy (caller rules, audit, shutdown).
+  - control-plane: the stale "implemented slice" list is now a capabilities table; test section with SKQUAD_TEST_DATABASE_URL.
+  - browser-service, charts/skquad, embedder, k8s-mcp: S-numbers, release-N notes and "upcoming slice" lines removed; image-skew notes kept in plain words.
+  - Root README: status badge and "Current status / gaps" replaced by a Features section; duplicate dev-deployment section folded into Getting Started; terminal-service and shared rows fixed. docs/installation.md anchors follow.
+  - Agent egress through the shared proxy (#629, `agentEgress.enabled`) added to the operator, browser-proxy and root READMEs after rebasing on it.
+  - After rebasing on #632: the proxy is `<release>-http-proxy` in its own namespace (`skquad-egress`); browser-proxy, browser-service, operator and root READMEs say so.
+- Commands: link and anchor check (0 broken); scripts/check_internal_names.sh (ok).
+- Result: docs only. Stacked on S-482 (#631); the PR opens once #631 merges.
