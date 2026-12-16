@@ -138,6 +138,18 @@ describe("SquadsPage list states", () => {
     expect(beta.querySelector(".squad-card-cost")).toHaveTextContent("$0.00");
   });
 
+  it.each([
+    ["Ross", "R"],
+    ["Ross Brigoli", "RB"],
+    ["Grace Brewster Hopper", "GB"],
+  ])("shows initials for the signed-in owner %s as %s", (name, initials) => {
+    env.user = { id: "u1", name };
+    env.squads = [{ id: "sq1", name: "Alpha", owner_id: "u1" }];
+    render(<SquadsPage />);
+    const card = screen.getByRole("link", { name: /Alpha/ });
+    expect(card.querySelector(".squad-card-owner-avatar")?.textContent).toBe(initials);
+  });
+
   it("admin path fetches /squads?all=true", () => {
     env.user = { id: "u1", name: "Ross", role: "platform_admin" };
     env.squads = [{ id: "sq1", name: "Alpha", owner_id: "u2" }];
