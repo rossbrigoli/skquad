@@ -1,7 +1,11 @@
-# browser-proxy
+# browser-proxy (deployed as http-proxy)
 
-TG-6 egress forward-proxy (docs/tg6-browser-protocol.md §5).
-The only network path out of a browser pod.
+The shared egress forward-proxy (docs/tg6-browser-protocol.md §5,
+ADR-0029). The only network path out of a browser pod and, with agent
+egress on, the agents' way to their squad's hosts. The chart deploys it as
+`<release>-http-proxy` in its own namespace (`skquad-egress`) and the
+image is published as both `skquad-browser-proxy` and `skquad-http-proxy`
+(ADR-0029 D7); this source directory keeps its old name.
 
 - Speaks forward-proxy HTTP: `CONNECT` tunnels + absolute-URI plain GET.
 - Every dial goes through `shared/netguard`: dial-time SSRF floor with
@@ -10,8 +14,9 @@ The only network path out of a browser pod.
   whole name — defeats rebinding).
 - Port allowlist: 80, 443 only.
 - No auth. It runs as one shared Deployment behind a ClusterIP Service in
-  `skquad-browser` (S-376, ADR-0027; HPA 2–6), and NetworkPolicy lets only
-  browser pods reach the proxy port. Charts before S-376 ran it as a
+  `skquad-egress` (S-376, ADR-0027, ADR-0029 D7; HPA 2–6), and
+  NetworkPolicy lets only browser pods (and, with agent egress on, agent
+  pods) reach the proxy port. Charts before S-376 ran it as a
   sidecar in each browser pod; S-433 removed that path.
 - Caller rules (S-467, ADR-0029; `CALLER_RULES=on`, chart
   `browserService.proxy.callerRules.enabled`, off by default): the proxy

@@ -6,7 +6,7 @@
 
 ## 0. Design invariants (what must NOT change)
 
-1. **Agent pods carry no secrets and have no direct egress.** All external access via tool-gateway / browser-proxy. (ADR-0015, TG series)
+1. **Agent pods carry no secrets and have no direct egress.** All external access via tool-gateway / http-proxy. (ADR-0015, TG series)
 2. **Tool gateway is the single authorization point.** Grants are three-party (owner/admin/agent), risk-tiered, fail-closed, audited. (TG-8)
 3. **Flavor = capability, not authorization.** Toolchains in the pod change nothing about grants/egress. ([ADR-0018, agent flavors](docs/adr/0018-agent-flavors.md))
 4. **Server enforces board transitions; no free-form status writes.** (ADR-0016)

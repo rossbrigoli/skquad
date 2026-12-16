@@ -229,7 +229,7 @@ kubernetes.default.svc:443
 {{- printf "%s:%s" .Values.browserService.image.repository (.Values.browserService.image.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
-{{- define "skquad.browserProxyImage" -}}
+{{- define "skquad.httpProxyImage" -}}
 {{- printf "%s:%s" .Values.browserService.proxyImage.repository (.Values.browserService.proxyImage.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
@@ -249,16 +249,31 @@ S-375: "true" when per-agent browser pods are on (docs/browser-per-agent.md
 {{- if and .Values.browserService.enabled .Values.browserService.perAgent.enabled -}}true{{- end -}}
 {{- end -}}
 
-{{- /* S-376 (ADR-0027): the shared browser-proxy Deployment and Service. */ -}}
-{{- define "skquad.browserProxyName" -}}
-{{- printf "%s-browser-proxy" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- /* The shared http-proxy Deployment and Service (ADR-0027, renamed
+from browser-proxy by ADR-0029 D7). */ -}}
+{{- define "skquad.httpProxyName" -}}
+{{- printf "%s-http-proxy" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- /* ADR-0029 D2/D7: the proxy's own namespace. It must be a DNS label
+and differ from the release and browser namespaces: its default-deny
+policies cover the whole namespace. */ -}}
+{{- define "skquad.httpProxyNamespace" -}}
+{{- $ns := toString .Values.browserService.proxy.namespace -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $ns) -}}
+{{- fail "browserService.proxy.namespace must be a namespace name (a DNS label)" -}}
+{{- end -}}
+{{- if or (eq $ns .Release.Namespace) (eq $ns (toString .Values.browserService.namespace)) -}}
+{{- fail "browserService.proxy.namespace must differ from the release namespace and browserService.namespace: the proxy's default-deny policies cover its whole namespace" -}}
+{{- end -}}
+{{- $ns -}}
 {{- end -}}
 
 {{- /* S-467: the proxy's read-only ClusterRole and binding. ':' cannot
 appear in a namespace name, so two installs never share it (as
 skquad.apiServerTokenReviewName). */ -}}
-{{- define "skquad.browserProxyCallerRulesName" -}}
-{{- printf "%s:%s-callers" .Values.browserService.namespace (include "skquad.browserProxyName" .) -}}
+{{- define "skquad.httpProxyCallerRulesName" -}}
+{{- printf "%s:%s-callers" (include "skquad.httpProxyNamespace" .) (include "skquad.httpProxyName" .) -}}
 {{- end -}}
 
 {{- /* ADR-0029 D5 (S-467): "true" when agent egress through the shared
@@ -290,14 +305,15 @@ true
 {{- end -}}
 {{- end -}}
 
-{{- /* The labels that select the shared browser-proxy pods, as JSON. */ -}}
-{{- define "skquad.browserProxyPodLabels" -}}
-{{- dict "app.kubernetes.io/name" (include "skquad.name" .) "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/component" "browser-proxy" | toJson -}}
+{{- /* The labels that select the shared http-proxy pods, as JSON. */ -}}
+{{- define "skquad.httpProxyPodLabels" -}}
+{{- dict "app.kubernetes.io/name" (include "skquad.name" .) "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/component" "http-proxy" | toJson -}}
 {{- end -}}
 
-{{- /* Chromium's proxy URL with the shared browser-proxy. */ -}}
-{{- define "skquad.browserProxyURL" -}}
-{{- printf "http://%s.%s.svc.cluster.local:%v" (include "skquad.browserProxyName" .) .Values.browserService.namespace .Values.browserService.proxyPort -}}
+{{- /* The shared http-proxy's URL: Chromium's BROWSER_PROXY and the
+agents' HTTPS_PROXY. */ -}}
+{{- define "skquad.httpProxyURL" -}}
+{{- printf "http://%s.%s.svc.cluster.local:%v" (include "skquad.httpProxyName" .) (include "skquad.httpProxyNamespace" .) .Values.browserService.proxyPort -}}
 {{- end -}}
 
 {{- define "skquad.browserTokenKeySecretName" -}}

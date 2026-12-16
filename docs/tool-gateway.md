@@ -510,7 +510,7 @@ Full rationale in ADR-0014. Summary:
   session end or idle timeout (10 min). No persistent profiles in v1.
 - **Egress quarantine:** its own default-deny netpol; egress only to public web
   via a forward proxy applying the same SSRF/IP-pin guard (since S-376 one
-  shared browser-proxy Deployment, ADR-0027). No route to any
+  shared http-proxy Deployment in its own namespace, ADR-0027 and ADR-0029). No route to any
   cluster-internal address, including `skquad-system`.
 - **Session brokering:** the gateway's `browser` driver creates/binds sessions:
   `session ↔ (agent_id, task_id, resource_id)`; all browser MCP calls are

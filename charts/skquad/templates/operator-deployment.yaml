@@ -159,11 +159,11 @@ spec:
             # through the shared proxy, which admits them (proxy ingress
             # policy) and allows each only its squad's hosts.
             - name: SKQUAD_AGENT_EGRESS_PROXY_URL
-              value: {{ include "skquad.browserProxyURL" . | quote }}
+              value: {{ include "skquad.httpProxyURL" . | quote }}
             - name: SKQUAD_AGENT_EGRESS_PROXY_NAMESPACE
-              value: {{ .Values.browserService.namespace | quote }}
+              value: {{ include "skquad.httpProxyNamespace" . | quote }}
             - name: SKQUAD_AGENT_EGRESS_PROXY_POD_LABELS
-              value: {{ include "skquad.browserProxyPodLabels" . | quote }}
+              value: {{ include "skquad.httpProxyPodLabels" . | quote }}
             {{- end }}
             {{- with .Values.agentEgress.publicGrantRemovalRelease }}
             - name: SKQUAD_PUBLIC_EGRESS_GRANT_REMOVAL_RELEASE
@@ -196,9 +196,9 @@ spec:
             - name: SKQUAD_BROWSER_RESOURCES
               value: {{ $pa.resources | toJson | quote }}
             # S-376: per-agent pods send Chromium's traffic to the shared
-            # browser-proxy; it is their only way out (S-433).
+            # http-proxy; it is their only way out (S-433).
             - name: SKQUAD_BROWSER_SHARED_PROXY_URL
-              value: {{ include "skquad.browserProxyURL" . | quote }}
+              value: {{ include "skquad.httpProxyURL" . | quote }}
             - name: SKQUAD_BROWSER_NODE_SELECTOR
               value: {{ $pa.nodeSelector | toJson | quote }}
             - name: SKQUAD_BROWSER_TOLERATIONS

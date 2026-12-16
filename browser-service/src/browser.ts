@@ -64,7 +64,7 @@ export interface BrowserInstance {
  * SECURITY-CORE: Chromium launch options for the quarantine zone.
  *
  * All browser egress MUST flow through the netguard forward proxy
- * (the shared browser-proxy Deployment, docs/tg6-browser-protocol.md §5). The pod's NetworkPolicy
+ * (the shared http-proxy Deployment, docs/tg6-browser-protocol.md §5). The pod's NetworkPolicy
  * denies direct egress, but the proxy arg is what makes Chromium USE the
  * guard (IP pinning, private-space denial, port allowlist). Without it,
  * Chromium would attempt direct connections that only the coarse netpol

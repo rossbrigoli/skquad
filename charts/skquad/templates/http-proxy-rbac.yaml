@@ -4,24 +4,24 @@
 # are on. It reads, never writes: pods (to map a connection's source IP to
 # its pod and role) and Squad resources (for each squad's egress host
 # list). Cluster-wide, because browser and agent pods live in every squad
-# namespace. The token is mounted on the proxy pod only (browser-proxy.yaml).
+# namespace. The token is mounted on the proxy pod only (http-proxy.yaml).
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ include "skquad.browserProxyName" . }}
-  namespace: {{ .Values.browserService.namespace }}
+  name: {{ include "skquad.httpProxyName" . }}
+  namespace: {{ include "skquad.httpProxyNamespace" . }}
   labels:
     {{- include "skquad.labels" . | nindent 4 }}
-    app.kubernetes.io/component: browser-proxy
+    app.kubernetes.io/component: http-proxy
 automountServiceAccountToken: false
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "skquad.browserProxyCallerRulesName" . }}
+  name: {{ include "skquad.httpProxyCallerRulesName" . }}
   labels:
     {{- include "skquad.labels" . | nindent 4 }}
-    app.kubernetes.io/component: browser-proxy
+    app.kubernetes.io/component: http-proxy
 rules:
   - apiGroups: [""]
     resources: ["pods"]
@@ -33,16 +33,16 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "skquad.browserProxyCallerRulesName" . }}
+  name: {{ include "skquad.httpProxyCallerRulesName" . }}
   labels:
     {{- include "skquad.labels" . | nindent 4 }}
-    app.kubernetes.io/component: browser-proxy
+    app.kubernetes.io/component: http-proxy
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "skquad.browserProxyCallerRulesName" . }}
+  name: {{ include "skquad.httpProxyCallerRulesName" . }}
 subjects:
   - kind: ServiceAccount
-    name: {{ include "skquad.browserProxyName" . }}
-    namespace: {{ .Values.browserService.namespace }}
+    name: {{ include "skquad.httpProxyName" . }}
+    namespace: {{ include "skquad.httpProxyNamespace" . }}
 {{- end }}

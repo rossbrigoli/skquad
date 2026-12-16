@@ -3,16 +3,19 @@
 null, the usual way to drop a key, and true are no-ops). */ -}}
 {{- $flag := get .Values.browserService.proxy "enabled" }}
 {{- if and (kindIs "bool" $flag) (not $flag) }}
-{{- fail "browserService.proxy.enabled was removed (S-433): the shared browser-proxy is the only browser egress path, and there is no per-pod sidecar to fall back to. Set it to true or drop it. Keep it true while a rollback to an S-376 chart is possible: that chart defaults it to false, which brings the sidecar back." }}
+{{- fail "browserService.proxy.enabled was removed (S-433): the shared http-proxy is the only browser egress path, and there is no per-pod sidecar to fall back to. Set it to true or drop it. Keep it true while a rollback to an S-376 chart is possible: that chart defaults it to false, which brings the sidecar back." }}
 {{- end }}
 {{- /*
-S-376 (ADR-0027): the shared browser egress proxy. Every browser pod,
-shared or per-agent, sends Chromium's traffic here (BROWSER_PROXY), and the
-NetworkPolicies in browser-networkpolicy.yaml allow browser pods egress to
-these pods only. The proxy is the only workload in the browser namespace
-with public 80/443 egress; netguard inside it is the L7 floor.
+The shared egress proxy (S-376, ADR-0027; renamed http-proxy and moved
+to its own namespace by ADR-0029 D7). Every browser pod, shared or
+per-agent, sends Chromium's traffic here (BROWSER_PROXY); with
+agentEgress.enabled, agent pods of squads with egress hosts do too
+(HTTPS_PROXY). The policies in http-proxy-networkpolicy.yaml admit only
+those callers, and the proxy is the only workload in its namespace, so
+its public 80/443 egress is no one else's. netguard inside it is the L7
+floor; with caller rules it also decides per caller.
 
-The component label is browser-proxy, never browser-service: the browser
+The component label is http-proxy, never browser-service: the browser
 allow policies, the gateway's egress policy, the operator's sweeper and the
 drills all select browser pods by component=browser-service.
 
@@ -27,6 +30,9 @@ terminationGracePeriodSeconds must stay above that (checked below).
 lifecycle.preStop.sleep needs Kubernetes 1.30 or later; on older clusters
 it is not rendered.
 */ -}}
+{{- if has (include "skquad.httpProxyNamespace" .) .Values.k8sMcp.readNamespaces }}
+{{- fail "browserService.proxy.namespace must not be in k8sMcp.readNamespaces: the proxy's log names every squad's and agent's connections, and any agent with a k8s-mcp grant could read it" }}
+{{- end }}
 {{- $p := .Values.browserService.proxy }}
 {{- $callers := and $p.callerRules $p.callerRules.enabled }}
 {{- if and $callers (not $p.callerRules.apiServerCIDRs) }}
@@ -46,11 +52,11 @@ it is not rendered.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "skquad.browserProxyName" . }}
-  namespace: {{ .Values.browserService.namespace }}
+  name: {{ include "skquad.httpProxyName" . }}
+  namespace: {{ include "skquad.httpProxyNamespace" . }}
   labels:
     {{- include "skquad.labels" . | nindent 4 }}
-    app.kubernetes.io/component: browser-proxy
+    app.kubernetes.io/component: http-proxy
 spec:
   # No replicas: the HorizontalPodAutoscaler below owns the count.
   revisionHistoryLimit: 3
@@ -62,16 +68,16 @@ spec:
   selector:
     matchLabels:
       {{- include "skquad.selectorLabels" . | nindent 6 }}
-      app.kubernetes.io/component: browser-proxy
+      app.kubernetes.io/component: http-proxy
   template:
     metadata:
       labels:
         {{- include "skquad.selectorLabels" . | nindent 8 }}
-        app.kubernetes.io/component: browser-proxy
+        app.kubernetes.io/component: http-proxy
     spec:
       {{- if $callers }}
-      # S-467: caller rules read pods and squads (browser-proxy-rbac.yaml).
-      serviceAccountName: {{ include "skquad.browserProxyName" . }}
+      # S-467: caller rules read pods and squads (http-proxy-rbac.yaml).
+      serviceAccountName: {{ include "skquad.httpProxyName" . }}
       automountServiceAccountToken: true
       {{- else }}
       # S6865: without caller rules the proxy never calls the Kubernetes API.
@@ -94,10 +100,10 @@ spec:
                 labelSelector:
                   matchLabels:
                     {{- include "skquad.selectorLabels" . | nindent 20 }}
-                    app.kubernetes.io/component: browser-proxy
+                    app.kubernetes.io/component: http-proxy
       containers:
-        - name: browser-proxy
-          image: {{ include "skquad.browserProxyImage" . | quote }}
+        - name: http-proxy
+          image: {{ include "skquad.httpProxyImage" . | quote }}
           imagePullPolicy: {{ .Values.browserService.imagePullPolicy }}
           ports:
             - name: proxy
@@ -150,16 +156,16 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "skquad.browserProxyName" . }}
-  namespace: {{ .Values.browserService.namespace }}
+  name: {{ include "skquad.httpProxyName" . }}
+  namespace: {{ include "skquad.httpProxyNamespace" . }}
   labels:
     {{- include "skquad.labels" . | nindent 4 }}
-    app.kubernetes.io/component: browser-proxy
+    app.kubernetes.io/component: http-proxy
 spec:
   type: ClusterIP
   selector:
     {{- include "skquad.selectorLabels" . | nindent 4 }}
-    app.kubernetes.io/component: browser-proxy
+    app.kubernetes.io/component: http-proxy
   ports:
     - name: proxy
       port: {{ .Values.browserService.proxyPort }}
@@ -169,16 +175,16 @@ spec:
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
-  name: {{ include "skquad.browserProxyName" . }}
-  namespace: {{ .Values.browserService.namespace }}
+  name: {{ include "skquad.httpProxyName" . }}
+  namespace: {{ include "skquad.httpProxyNamespace" . }}
   labels:
     {{- include "skquad.labels" . | nindent 4 }}
-    app.kubernetes.io/component: browser-proxy
+    app.kubernetes.io/component: http-proxy
 spec:
   scaleTargetRef:
     apiVersion: apps/v1
     kind: Deployment
-    name: {{ include "skquad.browserProxyName" . }}
+    name: {{ include "skquad.httpProxyName" . }}
   minReplicas: {{ $p.autoscaling.minReplicas }}
   maxReplicas: {{ $p.autoscaling.maxReplicas }}
   metrics:
@@ -201,15 +207,15 @@ spec:
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: {{ include "skquad.browserProxyName" . }}
-  namespace: {{ .Values.browserService.namespace }}
+  name: {{ include "skquad.httpProxyName" . }}
+  namespace: {{ include "skquad.httpProxyNamespace" . }}
   labels:
     {{- include "skquad.labels" . | nindent 4 }}
-    app.kubernetes.io/component: browser-proxy
+    app.kubernetes.io/component: http-proxy
 spec:
   maxUnavailable: 1
   selector:
     matchLabels:
       {{- include "skquad.selectorLabels" . | nindent 6 }}
-      app.kubernetes.io/component: browser-proxy
+      app.kubernetes.io/component: http-proxy
 {{- end }}

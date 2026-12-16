@@ -23,8 +23,8 @@
 #      - the ingress allow policy selects on the component label alone and
 #        the egress one on the component and S-376 egress labels, so both
 #        match the operator's per-agent pod labels, and the tool-gateway's
-#        egress policy reaches them on the port; the browser-proxy egress
-#        still excludes every denied CIDR;
+#        egress policy reaches them on the port; the http-proxy egress (in
+#        its own namespace) still excludes every denied CIDR;
 #      - a ResourceQuota caps pods and limits.memory, and the per-agent
 #        browser memory limit fits maxPods times under it;
 #      - the PriorityClass renders below 0 (agent and CP pods run at 0),
@@ -209,11 +209,12 @@ elif mode == "perAgent":
         errs.append("tool-gateway egress does not reach per-agent browser pods on 8090")
     if pols.get("skquad-browser-default-deny", {}).get("spec", {}).get("podSelector") != {}:
         errs.append("default-deny policy no longer selects every pod")
-    egress = pols.get("skquad-browser-proxy-egress", {}).get("spec", {}).get("egress", [])
+    proxy_egress = [d for d in find("NetworkPolicy", name="skquad-http-proxy-egress") if d["metadata"].get("namespace") == "skquad-egress"]
+    egress = proxy_egress[0]["spec"]["egress"] if len(proxy_egress) == 1 else []
     excepts = [x for r in egress for t in r.get("to", []) for x in t.get("ipBlock", {}).get("except", [])]
     for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"):
         if cidr not in excepts:
-            errs.append(f"browser-proxy egress no longer excludes {cidr}")
+            errs.append(f"http-proxy egress no longer excludes {cidr}")
     if len(quota) != 1:
         errs.append("ResourceQuota missing with perAgent on")
     else:

@@ -274,7 +274,7 @@ operator:
 # ADR-0029 D5 (S-467): agent egress through the shared proxy. OFF by
 # default. When true, the agent pods of every squad whose host list
 # (spec.operatingModel.egress.hosts, set with PUT /squads/{id}/egress) is
-# not empty get HTTPS_PROXY/HTTP_PROXY pointing at the shared browser-proxy
+# not empty get HTTPS_PROXY/HTTP_PROXY pointing at the shared http-proxy
 # and NO_PROXY for the platform's own names, their squad namespace gets
 # allow-http-proxy-egress, and the proxy admits agent pods; the proxy then
 # lets each agent reach only its squad's hosts. Requires
@@ -939,10 +939,11 @@ toolGateway:
   tolerations: []
 
 # TG-6: Browser Service quarantine zone (docs/tg6-browser-protocol.md §7).
-# Browser pods (browser-service: Playwright, :8090) and the shared
-# browser-proxy Deployment (netguard forward proxy, :8888; S-376, ADR-0027)
-# live in their own namespace (skquad-browser) with default-deny
-# ingress+egress. Only the tool-gateway may reach :8090; browser pods may
+# Browser pods (browser-service: Playwright, :8090) live in their own
+# namespace (skquad-browser) with default-deny ingress+egress; the shared
+# http-proxy Deployment (netguard forward proxy, :8888; S-376, ADR-0027,
+# renamed by ADR-0029 D7) lives in proxy.namespace (skquad-egress), also
+# default-deny. Only the tool-gateway may reach :8090; browser pods may
 # reach only DNS and the proxy; the proxy may reach DNS and
 # public-internet-80/443-minus-private (netguard inside the proxy is the
 # real fail-closed L7 floor — the netpol here is deliberately coarse).
@@ -952,6 +953,10 @@ browserService:
   image:
     repository: ghcr.io/rossbrigoli/skquad-browser-service
     tag: ""
+  # The http-proxy image. Builds are published as both
+  # skquad-browser-proxy and skquad-http-proxy (ADR-0029 D7 step 1); the
+  # default switches to skquad-http-proxy once the clusters pin a tag
+  # published under both names (chart/image skew).
   proxyImage:
     repository: ghcr.io/rossbrigoli/skquad-browser-proxy
     tag: ""
@@ -987,7 +992,7 @@ browserService:
     limits:
       cpu: "2"
       memory: 3Gi
-  # Coarse egress exclusion list for the browser-proxy pods (public 80/443
+  # Coarse egress exclusion list for the http-proxy pods (public 80/443
   # only, minus every private range we can name). toolGateway.clusterCIDRs
   # is appended automatically. netguard remains the fail-closed floor at L7.
   deniedEgressCIDRs:
@@ -998,7 +1003,7 @@ browserService:
     - 169.254.0.0/16    # link-local
   nodeSelector: {}
   tolerations: []
-  # S-376 (ADR-0027): one shared browser-proxy Deployment (proxyImage,
+  # S-376 (ADR-0027): one shared http-proxy Deployment (proxyImage,
   # proxyPort) for every browser pod, shared and per-agent. Browser pods
   # may reach only the proxy (plus DNS); the proxy pods get the public
   # 80/443 egress. A pod-level NetworkPolicy cannot separate two
@@ -1008,6 +1013,11 @@ browserService:
   # fails the render. proxyImage must be an S-376 build (0.2.557 or later);
   # older images were built as a one-client sidecar.
   proxy:
+    # ADR-0029 D2/D7: the proxy's own namespace, default-deny; it holds the
+    # proxy only. It must differ from browserService.namespace and the
+    # release namespace. The Service is
+    # <release>-http-proxy.<namespace>.svc.cluster.local.
+    namespace: skquad-egress
     # S6864/S6870: explicit memory and ephemeral-storage limits.
     # S6892/S6897: explicit CPU request and limit. The HPA scales on CPU
     # utilisation against the request.

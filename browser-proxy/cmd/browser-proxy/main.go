@@ -1,6 +1,7 @@
-// Command browser-proxy is the TG-6 browser egress forward-proxy
-// (docs/tg6-browser-protocol.md §5). It runs as a shared Deployment in the
-// browser namespace (S-376); Chromium points at it via --proxy-server.
+// Command browser-proxy is the shared egress forward-proxy, deployed as
+// http-proxy (docs/tg6-browser-protocol.md §5, ADR-0029). It runs as a
+// shared Deployment in its own namespace (S-376, ADR-0029 D7); Chromium
+// points at it via --proxy-server, and agents via HTTPS_PROXY.
 package main
 
 import (

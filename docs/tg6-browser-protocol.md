@@ -120,7 +120,7 @@ Errors (JSON-RPC level, not tool results):
   between instances (execute-only Chromium, orphan reaping) is described
   in security-threat-model.md §5.
 
-## 5. Egress proxy (browser-proxy, Go)
+## 5. Egress proxy (http-proxy, Go; source `browser-proxy/`)
 
 - Forward proxy on `:8888` (HTTP CONNECT + absolute-URI GET). Chromium is
   launched with `--proxy-server=<BROWSER_PROXY>`.
@@ -158,9 +158,10 @@ Errors (JSON-RPC level, not tool results):
 - No ingress to browser pods except from the tool-gateway (control + MCP).
 - Shared proxy (S-376, ADR-0027): browser pods carry
   `skquad.io/browser-egress=proxy` and may reach DNS (the CoreDNS pods,
-  `k8s-app=kube-dns` in kube-system, on 53; S-434) and the browser-proxy
-  pods on the proxy port, nothing else. The proxy pods accept only browser
-  pods and may reach the same DNS pods and public 80/443 minus every
+  `k8s-app=kube-dns` in kube-system, on 53; S-434) and the http-proxy
+  pods (in their own namespace, `skquad-egress`; ADR-0029 D7) on the proxy
+  port, nothing else. The proxy pods accept only browser pods (and, with
+  agent egress on, agent pods) and may reach the same DNS pods and public 80/443 minus every
   private and cluster range. A browser pod without the label matches no egress
   allow policy, so it has no egress at all (S-433 removed the legacy
   public 80/443 rule for sidecar pods).

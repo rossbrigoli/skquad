@@ -255,8 +255,9 @@
 - **Mitigations (defense-in-depth, three layers, TG-6 0.1.269):**
   1. **NetworkPolicy** — quarantine namespace (`skquad-browser`) is
      default-deny all ingress+egress. Behind the shared proxy (S-376,
-     ADR-0027) a browser pod may reach only DNS and the browser-proxy
-     pods; only the proxy pods have public `80/443`, with RFC1918, CGNAT,
+     ADR-0027) a browser pod may reach only DNS and the http-proxy
+     pods (in their own default-deny namespace, `skquad-egress`, ADR-0029
+     D7); only the proxy pods have public `80/443`, with RFC1918, CGNAT,
      link-local and cluster pod/service CIDRs excluded
      (`browserService.deniedEgressCIDRs` + `toolGateway.clusterCIDRs`).
      The per-pod sidecar, and with it the browser pods' own public
@@ -267,7 +268,7 @@
      launch path without it, and the in-service navigation ceiling
      re-checks every subrequest (host denylist, private-IP check,
      scheme/limits) fail-closed.
-  3. **netguard L7 floor** — browser-proxy dials with
+  3. **netguard L7 floor** — the http-proxy dials with
      resolve→pin→blocklist (loopback/RFC1918/CGNAT/link-local/metadata/
      IPv6 ULA denied), ports 80/443 only.
 - **Residual:** layers 2–3 are process-level, but a raw socket from a
@@ -310,7 +311,7 @@ layers above stay. What changes with the flag on:
   `app.kubernetes.io/component: browser-service` alone, which every
   per-agent pod carries, so each pod gets the shared pod's rules: ingress
   only from tool-gateway pods on the service port, egress only to DNS and
-  the shared browser-proxy pods on the proxy port (the egress policy also
+  the shared http-proxy pods on the proxy port (the egress policy also
   keys on `skquad.io/browser-egress=proxy`; a pod without it has no
   egress, S-433). One browser pod therefore cannot open a connection to
   another: the receiver admits only the gateway. The per-pod token is a
