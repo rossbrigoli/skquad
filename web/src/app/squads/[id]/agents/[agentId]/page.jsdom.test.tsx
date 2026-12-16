@@ -1164,7 +1164,9 @@ describe("chat thread", () => {
     expect(WORKING_VERBS).toContain(label.replace("…", ""));
     const composer = screen.getByTestId("composer-working");
     expect(composer).toHaveTextContent(label);
-    expect(composer).toHaveAttribute("role", "status");
+    // <output> carries the status role implicitly (no explicit role attribute).
+    expect(composer.tagName).toBe("OUTPUT");
+    expect(screen.getAllByRole("status")).toContain(composer);
   });
 
   it("each turn gets its own verb, kept while the turn runs", async () => {

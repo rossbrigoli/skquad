@@ -4471,3 +4471,13 @@ D
   - Rebased on #632: its new proxy text (http-proxy in `skquad-egress`) kept, with the ticket tags and S-376/S-433 history stripped the same way.
 - Commands: link and anchor check (0 broken); check_internal_names.sh (ok); check_docs_freshness.sh (ok).
 - Result: docs only. Stacked on S-484; the PR opens after S-483 and S-484.
+
+## 2026-12-17 06:40 ACST — S-488: Sonar round on main 750c23ad (S6819; S1313 hotspots reviewed)
+
+- Ask (Ross, hourly Sonar loop): clear the open issues and hotspots on main.
+- Findings on main 750c23ad: 1 issue (typescript:S6819), 8 hotspots (go:S1313); gate ERROR on new_violations and new_security_hotspots_reviewed.
+- Changes:
+  - web: the chat composer's "working" indicator is an `<output>` instead of a span with `role="status"` (same implicit status role, same class, same test id). The jsdom test now checks the element is `<output>` and is found by the status role.
+  - Hotspots: the 8 go:S1313 hotspots are the private-range tables in control-plane `squad_egress.go` and operator `agent_egress.go` (RFC 1918, RFC 6598 100.64.0.0/10, RFC 4193 fc00::/7). They only classify squad CIDR grants as private or public; nothing connects to them. Reviewed as SAFE in SonarQube with that reason. No code change for them.
+- Commands: vitest (168 files, 2425 tests pass); tsc --noEmit (ok); sonarjs eslint on the page (no sonarjs findings). No Go or Python change, so go vet/test, gocognit and the agent-runtime unittest were not needed.
+- Result: no behaviour change.
