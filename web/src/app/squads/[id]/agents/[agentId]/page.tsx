@@ -137,7 +137,7 @@ import { BuiltinGrantsSection } from "../../../../../components/BuiltinGrantsSec
 import { CommandAccessDisclosure } from "../../../../../components/ExecSettingsSection";
 import { useExecSettings } from "../../../../../lib/useExecSettings";
 import { useBuiltinGrants } from "../../../../../lib/useBuiltinGrants";
-import { grantableBuiltinNames, type BuiltinGrantsView } from "../../../../../lib/builtinGrants";
+import { SQUAD_OWNER_ONLY_NOTE, grantableBuiltinNames, type BuiltinGrantsView } from "../../../../../lib/builtinGrants";
 import { browserChip } from "../../../../../lib/browserState";
 import type { AgentInboxSnapshot } from "../../../../../lib/inbox";
 import {
@@ -387,6 +387,49 @@ function useRegistryNames(
   return { names, browsers, done };
 }
 
+// A grant row's Edit and Revoke (none for a read-only viewer).
+function GrantRowActions({
+  grant,
+  revoking,
+  builtinGrantsSupported,
+  onEdit,
+  onRevoke,
+}: Readonly<{
+  grant: AgentPermission;
+  revoking: boolean;
+  builtinGrantsSupported: boolean;
+  onEdit: (grant: AgentPermission) => void;
+  onRevoke: (grant: AgentPermission) => void;
+}>) {
+  return (
+    <>
+      {["git", "rest", "api"].includes(grant.resource_type as string) ? (
+        // S-358: constraints are editable in place — no revoke/regrant dance.
+        <button type="button" className="btn btn-sm" disabled={revoking} onClick={() => onEdit(grant)}>
+          Edit
+        </button>
+      ) : null}
+      {builtinGrantsSupported && isSystemWebResource({ id: grant.resource_id, type: grant.resource_type }) ? (
+        // S-390: revoking system-web here would also revoke the
+        // web_fetch built-in (ADR-0023 D6); it is managed there.
+        <span className="entity-meta">Manage under Built-in tools → Web Permissions</span>
+      ) : (
+        <button
+          type="button"
+          className="btn btn-sm btn-danger"
+          disabled={revoking}
+          // The PUT replaces the whole set, so the parent builds it
+          // from a fresh read (lib/agentGrantSet), never from this
+          // list, which may be stale.
+          onClick={() => onRevoke(grant)}
+        >
+          Revoke
+        </button>
+      )}
+    </>
+  );
+}
+
 function GrantedResourcesSection({
   grants,
   registry,
@@ -398,6 +441,7 @@ function GrantedResourcesSection({
   onGrantClick,
   onEdit,
   onRevoke,
+  readOnly = false,
 }: Readonly<{
   grants: AgentPermission[];
   // S-416: the resource names, read once by the Settings pane (its
@@ -418,6 +462,8 @@ function GrantedResourcesSection({
   onGrantClick: () => void;
   onEdit: (grant: AgentPermission) => void;
   onRevoke: (grant: AgentPermission) => Promise<void>;
+  // A platform admin who does not own the squad: the list, no changes.
+  readOnly?: boolean;
 }>) {
   const { names, browsers, done } = registry;
   // The grant being revoked and the last revoke failure, shown above the
@@ -457,10 +503,13 @@ function GrantedResourcesSection({
     <section style={{ marginTop: "var(--space-5)" }}>
       <div className="section-head">
         <h2>Granted resources</h2>
-        <button type="button" className="btn btn-sm" disabled={revoking} onClick={onGrantClick}>
-          + Grant access
-        </button>
+        {readOnly ? null : (
+          <button type="button" className="btn btn-sm" disabled={revoking} onClick={onGrantClick}>
+            + Grant access
+          </button>
+        )}
       </div>
+      {readOnly ? <p className="field-hint">{SQUAD_OWNER_ONLY_NOTE}</p> : null}
       {revokeError ? (
         <div className="notice error" role="alert">
           {revokeError}{" "}
@@ -532,28 +581,14 @@ function GrantedResourcesSection({
                   </div>
                   <div className="entity-side">
                     <span className="entity-meta">{formatRelativeTime(grant.created_at)}</span>
-                    {["git", "rest", "api"].includes(grant.resource_type as string) ? (
-                      // S-358: constraints are editable in place — no revoke/regrant dance.
-                      <button type="button" className="btn btn-sm" disabled={revoking} onClick={() => onEdit(grant)}>
-                        Edit
-                      </button>
-                    ) : null}
-                    {builtinGrantsSupported && isSystemWebResource({ id: grant.resource_id, type: grant.resource_type }) ? (
-                      // S-390: revoking system-web here would also revoke the
-                      // web_fetch built-in (ADR-0023 D6); it is managed there.
-                      <span className="entity-meta">Manage under Built-in tools → Web Permissions</span>
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-danger"
-                        disabled={revoking}
-                        // The PUT replaces the whole set, so the parent builds it
-                        // from a fresh read (lib/agentGrantSet), never from this
-                        // list, which may be stale.
-                        onClick={() => void revoke(grant)}
-                      >
-                        Revoke
-                      </button>
+                    {readOnly ? null : (
+                      <GrantRowActions
+                        grant={grant}
+                        revoking={revoking}
+                        builtinGrantsSupported={builtinGrantsSupported}
+                        onEdit={onEdit}
+                        onRevoke={(g) => void revoke(g)}
+                      />
                     )}
                   </div>
                 </div>
@@ -1154,6 +1189,7 @@ export default function AgentProfilePage() {
               agents.refresh();
               perms.refresh();
             }}
+            ownsSquad={ownsSquad}
           />
         ) : null}
 
@@ -1589,6 +1625,7 @@ function AgentConfigPane({
   onPreviewEffective,
   onRequestDelete,
   onSaved,
+  ownsSquad = true,
 }: {
   readonly agent: Agent;
   readonly token: string;
@@ -1614,6 +1651,10 @@ function AgentConfigPane({
   readonly onPreviewEffective: () => void;
   readonly onRequestDelete: () => void;
   readonly onSaved: () => void;
+  // False for a platform admin who does not own the squad: grants and
+  // command access are shown read-only (the control plane lets them read,
+  // not change).
+  readonly ownsSquad?: boolean;
 }) {
   const fromAgent = agentConfigInitials(agent, thinkingLevels, defaultThinkingLevel);
   // S-439: after a save the form keeps the values it saved, and they are
@@ -1796,13 +1837,14 @@ function AgentConfigPane({
                 </div>
               </SettingsDisclosure>
               <SettingsDisclosure id="agent-builtin-tools" title="Built-in tools" summary={builtinSummary(builtinView, builtinGrants.error)}>
-                <BuiltinGrantsSection grants={builtinGrants} blocked={resourceWriteBusy} />
+                <BuiltinGrantsSection grants={builtinGrants} blocked={resourceWriteBusy} readOnly={!ownsSquad} />
               </SettingsDisclosure>
               <CommandAccessDisclosure
                 agentId={agent.id}
                 token={token}
                 settings={execSettings}
                 execGranted={builtinView?.granted.includes("exec")}
+                readOnly={!ownsSquad}
               />
               <SettingsDisclosure id="agent-resources" title="Resources" summary={resourcesSummary(grants, registry.names)}>
                 <GrantedResourcesSection
@@ -1816,13 +1858,14 @@ function AgentConfigPane({
                   onGrantClick={() => onGrantClick(builtinGrantsSupported)}
                   onEdit={(g) => onEditGrant(g, builtinGrantsSupported)}
                   onRevoke={onRevoke}
+                  readOnly={!ownsSquad}
                 />
               </SettingsDisclosure>
               <SettingsDisclosure id="agent-effective-tools" title="Effective tools" summary="What the agent can call, and why">
                 <AgentToolsSection
                   agentId={agent.id}
                   grantsKey={`${resourceGrantsKey}|${(builtinView?.granted ?? []).join(",")}`}
-                  builtinGrant={builtinGrantAction}
+                  builtinGrant={ownsSquad ? builtinGrantAction : undefined}
                 />
               </SettingsDisclosure>
               <SettingsDisclosure

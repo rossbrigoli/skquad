@@ -112,11 +112,14 @@ func TestAgentToolsViewAuth(t *testing.T) {
 	doJSONAuth(t, e.handler, authToolsOther, http.MethodGet, path, nil, http.StatusForbidden, &denied)
 	require.Equal(t, "forbidden", denied["error"]["code"])
 
-	// A platform admin who does not own the squad is refused, exactly like
-	// GET /permissions (loadOwnedAgent: squad owner only, no admin override).
+	// A platform admin who does not own the squad may read both, like the
+	// owner (loadAgentForSettingsRead); changing grants stays owner-only.
 	permsPath := pathAgentsPrefix + e.agentID + "/permissions"
-	doJSONAuth(t, e.handler, authAdmin, http.MethodGet, path, nil, http.StatusForbidden, &denied)
-	doJSONAuth(t, e.handler, authAdmin, http.MethodGet, permsPath, nil, http.StatusForbidden, &denied)
+	var adminTools, adminPerms any
+	doJSONAuth(t, e.handler, authAdmin, http.MethodGet, path, nil, http.StatusOK, &adminTools)
+	doJSONAuth(t, e.handler, authAdmin, http.MethodGet, permsPath, nil, http.StatusOK, &adminPerms)
+	rec = rawCall(t, e.handler, http.MethodPut, permsPath, `[]`, authAdmin, "")
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 
 	// Cross-tenant: the owner of another squad can read their own agent's
 	// tools but not this one's.

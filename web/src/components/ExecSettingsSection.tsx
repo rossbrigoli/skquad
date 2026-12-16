@@ -15,6 +15,7 @@ import {
   writeExecSettings,
   type ExecTier,
 } from "../lib/execSettings";
+import { SQUAD_OWNER_ONLY_NOTE } from "../lib/builtinGrants";
 import type { ExecSettingsState } from "../lib/useExecSettings";
 import { SettingsDisclosure } from "./SettingsDisclosure";
 
@@ -38,6 +39,8 @@ type SectionProps = Readonly<{
   settings: ExecSettingsState;
   // From the built-in grants (fresher than the settings read), when known.
   execGranted?: boolean;
+  // A platform admin who does not own the squad: the settings, no changes.
+  readOnly?: boolean;
 }>;
 
 // The section inside its Settings disclosure ("Command access"), with the
@@ -52,7 +55,7 @@ export function CommandAccessDisclosure(props: SectionProps) {
   );
 }
 
-export function ExecSettingsSection({ agentId, token, settings, execGranted }: SectionProps) {
+export function ExecSettingsSection({ agentId, token, settings, execGranted, readOnly = false }: SectionProps) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
@@ -113,7 +116,7 @@ export function ExecSettingsSection({ agentId, token, settings, execGranted }: S
         <TierPicker
           tier={current.tier}
           minTier={view.minTier}
-          saving={saving}
+          saving={saving || readOnly}
           describedBy={helpId}
           onPick={(tier) => edit({ tier })}
         />
@@ -131,7 +134,7 @@ export function ExecSettingsSection({ agentId, token, settings, execGranted }: S
           aria-describedby={listHintId}
           className="mono"
           value={current.text}
-          readOnly={saving}
+          readOnly={saving || readOnly}
           spellCheck={false}
           placeholder={"git status\ngo test *"}
           onChange={(e) => edit({ text: e.target.value })}
@@ -159,7 +162,8 @@ export function ExecSettingsSection({ agentId, token, settings, execGranted }: S
       <output className={note ? "notice" : undefined} aria-live="polite" data-testid="exec-settings-note">
         {note}
       </output>
-      <div className="exec-settings-actions">
+      {readOnly ? <p className="field-hint">{SQUAD_OWNER_ONLY_NOTE}</p> : null}
+      <div className="exec-settings-actions" hidden={readOnly}>
         <button type="button" className="btn btn-primary" aria-disabled={!dirty || saving ? true : undefined} onClick={() => dirty && void save()}>
           {saving ? "Saving…" : "Save"}
         </button>

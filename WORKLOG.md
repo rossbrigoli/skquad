@@ -4233,3 +4233,11 @@ D
 - Commands: /versionz → 0.2.653 (bf6f0292). As the e2e user: created squad s457-live-check and agent "runner" on gpt-4.1-mini (granted the model to the e2e user), granted exec, then via /proxy: PUT exec-settings medium [ls,wc,echo] → chat "ls / | wc -l"; PUT high [ls] → chat "uname -a" → GET /agents/:id/confirmations and /confirmations?mine=true&inbox_message_id=… → approve-once → second approve-once (409) → chat again → deny with reason. Agent image PATH ownership checked by the reviewer on the image (no cluster change).
 - Result: all as designed: pipe refused at medium; approval asked at high, same request in chat and Inbox, the outcome with decider shows in the Inbox lookup, 409 on a second answer, ran with approval=once; asked again next time; denial reason reached the agent; 304 on ETag repeat through the proxy. PATH dirs root:root 755, not writable by uid 65532.
 - Next: browser look at the two cards (the test squad is kept for it); then ADR-0029/0030.
+
+## 2026-12-16 11:14 ACDT — S-457: platform admins can read an agent's grants (Claude Code)
+
+- Objective: Ross (browser test, as a platform admin on a squad he does not own) saw "you do not own this squad" on Built-in tools, Command access and Effective tools, and an empty Resources list. He asked that platform admins can see an agent's grants.
+- Files changed: control-plane/internal/httpapi: new `loadAgentForSettingsRead` (squad owner, or a platform admin via the squad read check) on GET /builtin-grants, /exec-settings, /tools, /permissions; the PUTs stay `loadOwnedAgent`; tests flip the admin GETs to 200 and keep the admin PUTs at 403. web: agent Settings pass `readOnly` (= not the squad owner) to BuiltinGrantsSection (status chips, no Grant all/Revoke all/switches), ExecSettingsSection (radios disabled, list read-only, no Save), Granted resources (no Grant access/Edit/Revoke; GrantRowActions split out), Effective tools (no grant action); note SQUAD_OWNER_ONLY_NOTE; new BuiltinGrantsSection test, ExecSettingsSection test. Docs: api-design (four GET rows), web-app-ux.
+- Commands: go test ./internal/httpapi (ok); web tsc; vitest full (2400 pass).
+- Result: PR open. Squad members with only read access still get 403 on these GETs (unchanged).
+- Next: review; deploy with api-server and web.

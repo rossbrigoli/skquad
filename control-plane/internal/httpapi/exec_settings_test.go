@@ -291,9 +291,12 @@ func TestExecSettingsAuth(t *testing.T) {
 
 	rec := rawCall(t, e.handler, http.MethodGet, path, "", "", "")
 	require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+	var denied map[string]map[string]string
+	doJSONAuth(t, e.handler, authToolsOther, http.MethodGet, path, nil, http.StatusForbidden, &denied)
+	// A platform admin who does not own the squad may read, not change.
+	admin := getExecSettings(t, e.handler, authAdmin, e.agentID)
+	require.Equal(t, owner.Tier, admin.Tier)
 	for _, who := range []string{authToolsOther, authAdmin} {
-		var denied map[string]map[string]string
-		doJSONAuth(t, e.handler, who, http.MethodGet, path, nil, http.StatusForbidden, &denied)
 		rec = putExecSettingsRaw(t, e.handler, who, e.agentID, ifMatch, body)
 		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	}

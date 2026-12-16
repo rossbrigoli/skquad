@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ToggleSwitch } from "./ToggleSwitch";
 import {
   PLATFORM_DISABLED_LABEL,
+  SQUAD_OWNER_ONLY_NOTE,
   builtinGrantErrorText,
   builtinToolDescription,
   groupMemberNames,
@@ -79,8 +80,16 @@ function ToolRow({
   granted,
   enabled,
   busy,
+  readOnly,
   onToggle,
-}: Readonly<{ name: string; granted: boolean; enabled: boolean; busy: boolean; onToggle: (next: boolean) => void }>) {
+}: Readonly<{
+  name: string;
+  granted: boolean;
+  enabled: boolean;
+  busy: boolean;
+  readOnly: boolean;
+  onToggle: (next: boolean) => void;
+}>) {
   const description = builtinToolDescription(name);
   return (
     <div className="entity-row" data-testid={`builtin-grant-tool-${name}`}>
@@ -90,9 +99,45 @@ function ToolRow({
         {!enabled ? <span className="entity-meta">{PLATFORM_DISABLED_LABEL}</span> : null}
       </div>
       <div className="entity-side">
-        <ToggleSwitch checked={granted} disabled={busy} focusableWhenDisabled label={`${name} granted`} onToggle={onToggle} />
+        {readOnly ? (
+          <span className={granted ? "chip chip-done" : "chip"}>{granted ? "Granted" : "Not granted"}</span>
+        ) : (
+          <ToggleSwitch checked={granted} disabled={busy} focusableWhenDisabled label={`${name} granted`} onToggle={onToggle} />
+        )}
       </div>
     </div>
+  );
+}
+
+// Grant all / Revoke all for a group. Both stay mounted (off when they
+// would do nothing), so the one just pressed keeps focus once the state
+// flips.
+function GroupButtons({
+  group,
+  members,
+  kind,
+  busy,
+  onChange,
+}: Readonly<{ group: BuiltinGrantGroup; members: string[]; kind: GroupStateKind; busy: boolean; onChange: Change }>) {
+  return (
+    <>
+      <SoftButton
+        off={busy || kind === "granted"}
+        className="btn btn-sm"
+        label={`Grant all ${group.label}`}
+        onClick={() => onChange({ add: members, remove: [] }, `${group.label}: all granted`)}
+      >
+        Grant all
+      </SoftButton>
+      <SoftButton
+        off={busy || kind === "none"}
+        className="btn btn-sm btn-danger"
+        label={`Revoke all ${group.label}`}
+        onClick={() => onChange({ add: [], remove: members }, `${group.label}: all revoked`)}
+      >
+        Revoke all
+      </SoftButton>
+    </>
   );
 }
 
@@ -119,11 +164,13 @@ function GroupRows({
   group,
   granted,
   busy,
+  readOnly,
   onChange,
 }: Readonly<{
   group: BuiltinGrantGroup;
   granted: ReadonlySet<string>;
   busy: boolean;
+  readOnly: boolean;
   onChange: Change;
 }>) {
   const [open, setOpen] = useState(false);
@@ -151,24 +198,9 @@ function GroupRows({
         </div>
         <div className="entity-side">
           <span className={CHIP_CLASS[state.kind]}>{groupStateLabel(state)}</span>
-          {/* Both stay mounted (off when they would do nothing), so the
-              one just pressed keeps focus once the state flips. */}
-          <SoftButton
-            off={busy || state.kind === "granted"}
-            className="btn btn-sm"
-            label={`Grant all ${group.label}`}
-            onClick={() => onChange({ add: members, remove: [] }, `${group.label}: all granted`)}
-          >
-            Grant all
-          </SoftButton>
-          <SoftButton
-            off={busy || state.kind === "none"}
-            className="btn btn-sm btn-danger"
-            label={`Revoke all ${group.label}`}
-            onClick={() => onChange({ add: [], remove: members }, `${group.label}: all revoked`)}
-          >
-            Revoke all
-          </SoftButton>
+          {readOnly ? null : (
+            <GroupButtons group={group} members={members} kind={state.kind} busy={busy} onChange={onChange} />
+          )}
         </div>
       </div>
       {open ? (
@@ -180,6 +212,7 @@ function GroupRows({
               granted={granted.has(t.name)}
               enabled={t.enabled}
               busy={busy}
+              readOnly={readOnly}
               onToggle={(next) =>
                 onChange(
                   next ? { add: [t.name], remove: [] } : { add: [], remove: [t.name] },
@@ -235,10 +268,13 @@ function OtherRows({ names }: Readonly<{ names: string[] }>) {
 export function BuiltinGrantsSection({
   grants,
   blocked = false,
+  readOnly = false,
 }: Readonly<{
   grants: BuiltinGrantsState;
   // Another grant write (Granted resources) is in flight.
   blocked?: boolean;
+  // A platform admin who does not own the squad: the grants, no changes.
+  readOnly?: boolean;
 }>) {
   const [writeError, setWriteError] = useState("");
   const [note, setNote] = useState("");
@@ -305,6 +341,7 @@ export function BuiltinGrantsSection({
         (Settings → Tools); changes reach the agent at its next wake. The browser follows the Web Browser grant
         (+ Grant access → Tools).
       </p>
+      {readOnly ? <p className="field-hint">{SQUAD_OWNER_ONLY_NOTE}</p> : null}
       {writeError ? (
         <div className="notice error" role="alert">
           {writeError}{" "}
@@ -315,7 +352,7 @@ export function BuiltinGrantsSection({
       ) : null}
       <div className="entity-list">
         {view.groups.map((g) => (
-          <GroupRows key={g.key} group={g} granted={granted} busy={busy} onChange={change} />
+          <GroupRows key={g.key} group={g} granted={granted} busy={busy} readOnly={readOnly} onChange={change} />
         ))}
         {other.length > 0 ? <OtherRows names={other} /> : null}
       </div>

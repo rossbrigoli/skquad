@@ -260,3 +260,7 @@ export function builtinGrantErrorText(err: unknown): string {
       return msg;
   }
 }
+
+// Shown on an agent's grant settings to a platform admin who does not own
+// the squad: they may read them, and only the owner may change them.
+export const SQUAD_OWNER_ONLY_NOTE = "Read-only: only the squad owner can change this.";
