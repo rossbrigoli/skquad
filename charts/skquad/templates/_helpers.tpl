@@ -263,8 +263,9 @@ skquad.apiServerTokenReviewName). */ -}}
 
 {{- /* ADR-0029 D5 (S-467): "true" when agent egress through the shared
 proxy is on, else empty. Fails the render when it is not an unquoted
-boolean, or when the proxy or its caller rules are off: without caller
-rules the proxy would serve an agent like a browser (any public host). */ -}}
+boolean, when the proxy or its caller rules are off (without caller rules
+the proxy would serve an agent like a browser: any public host), or when
+the spoofing drill is not recorded as passed on this cluster (D4). */ -}}
 {{- define "skquad.agentEgress" -}}
 {{- $on := .Values.agentEgress.enabled -}}
 {{- if not (kindIs "bool" $on) -}}
@@ -277,6 +278,13 @@ rules the proxy would serve an agent like a browser (any public host). */ -}}
 {{- $cr := .Values.browserService.proxy.callerRules -}}
 {{- if not (and $cr $cr.enabled) -}}
 {{- fail "agentEgress.enabled requires browserService.proxy.callerRules.enabled: without caller rules the proxy would let an agent reach any public host" -}}
+{{- end -}}
+{{- $passed := .Values.agentEgress.spoofDrillPassed -}}
+{{- if not (and (kindIs "bool" $passed) $passed) -}}
+{{- fail "agentEgress.enabled requires agentEgress.spoofDrillPassed=true (an unquoted boolean): run scripts/security-drills/egress_spoof_drill.sh on this cluster first; the proxy identifies callers by pod IP, which is safe only if the network plugin drops forged sources (ADR-0029 D4)" -}}
+{{- end -}}
+{{- if not (regexMatch "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" (toString .Values.agentEgress.spoofDrillPassedOn)) -}}
+{{- fail "agentEgress.spoofDrillPassed needs agentEgress.spoofDrillPassedOn: the date the drill passed on this cluster, YYYY-MM-DD" -}}
 {{- end -}}
 true
 {{- end -}}

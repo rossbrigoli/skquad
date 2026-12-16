@@ -45,8 +45,9 @@
 #      ingress also admits agent pods (name=skquad-agent) from namespaces
 #      with skquad.io/squad-id and nothing else, and the operator gets the
 #      proxy URL, namespace and the labels that select the proxy pods only;
-#      on without caller rules, without the browser service, or as a
-#      string fails the render.
+#      on without caller rules, without the browser service, without the
+#      spoofing drill recorded as passed (spoofDrillPassed, a boolean, and
+#      spoofDrillPassedOn, a date), or as a string fails the render.
 #   6. self-tests: an ipBlock or a wide pod peer in the via-proxy policy, a
 #      via-proxy policy without DNS, a DNS rule open to all of kube-system
 #      (S-434: DNS goes to the CoreDNS pods only), a port range on the DNS
@@ -456,7 +457,7 @@ assert "per-agent mode on Kubernetes 1.29: no preStop sleep" pa-old-kube "$TMP/p
 assert "caller rules on, per-agent: SA, read-only RBAC, API egress" pa-callers "$TMP/pa-callers.yaml"
 assert "caller rules on, shared: SA, read-only RBAC, API egress" shared-callers "$TMP/shared-callers.yaml"
 # S-467 (ADR-0029 D5): agent egress through the proxy.
-AE=(--set agentEgress.enabled=true)
+AE=(--set agentEgress.enabled=true --set agentEgress.spoofDrillPassed=true --set agentEgress.spoofDrillPassedOn=2026-12-17)
 render "$TMP/pa-agents.yaml" "${PA[@]}" "${CR[@]}" "${AE[@]}"
 render "$TMP/shared-agents.yaml" "${BS[@]}" "${CR[@]}" "${AE[@]}"
 assert "agent egress on, per-agent: proxy admits squad agent pods, operator env" pa-agents "$TMP/pa-agents.yaml"
@@ -465,6 +466,14 @@ render_fails "agent egress without caller rules fails the render" \
   "requires browserService.proxy.callerRules.enabled" "${PA[@]}" "${AE[@]}"
 render_fails "agent egress without the browser service fails the render" \
   "requires browserService.enabled" "${BASE[@]}" "${AE[@]}"
+render_fails "agent egress without the spoofing drill passed fails the render" \
+  "requires agentEgress.spoofDrillPassed=true" "${PA[@]}" "${CR[@]}" --set agentEgress.enabled=true
+render_fails "agent egress with the drill acknowledged as a string fails the render" \
+  "requires agentEgress.spoofDrillPassed=true" "${PA[@]}" "${CR[@]}" --set agentEgress.enabled=true \
+  --set-string agentEgress.spoofDrillPassed=true --set agentEgress.spoofDrillPassedOn=2026-12-17
+render_fails "agent egress with the drill passed but no date fails the render" \
+  "needs agentEgress.spoofDrillPassedOn" "${PA[@]}" "${CR[@]}" --set agentEgress.enabled=true \
+  --set agentEgress.spoofDrillPassed=true
 render_fails "agent egress as a string fails the render" \
   "must be an unquoted boolean" "${PA[@]}" "${CR[@]}" --set-string agentEgress.enabled=true
 render_fails "caller rules on without apiServerCIDRs fails the render" \

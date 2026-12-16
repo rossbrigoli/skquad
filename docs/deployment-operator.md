@@ -378,9 +378,13 @@ over an internal-only hostname (e.g. `*.example.internal`).
       the squad's agents once.
 
     The proxy then lets each agent reach only its squad's hosts. An
-    invalid operator setting leaves agent egress off and is logged. Do not
-    turn it on before the spoofing drill passes on the cluster's network
-    plugin (`scripts/security-drills/egress_spoof_drill.sh`, ADR-0029 D4).
+    invalid operator setting leaves agent egress off and is logged. The
+    chart refuses `agentEgress.enabled` unless `agentEgress.spoofDrillPassed`
+    is `true` with `agentEgress.spoofDrillPassedOn` (a date): the record
+    that `scripts/security-drills/egress_spoof_drill.sh` passed on this
+    cluster's network plugin (ADR-0029 D4). Flannel fails it (same-node
+    spoofs arrive, measured 2026-12-17), so a Flannel cluster needs node
+    rules that drop forged pod sources first.
 - Agent pods run with `automountServiceAccountToken: false` (the runtime never
   calls the Kubernetes API; credentials arrive as projected Secret volumes) and
   a hardened container securityContext (`runAsNonRoot`, no privilege

@@ -4353,3 +4353,11 @@ D
 - Commands: go test ./... (operator), gocognit -over 15, gosec -severity high (one G109 fixed by ParseInt 32), bash scripts/check_browser_proxy_template.sh and the other chart checks, default helm render diffed against main (identical).
 - Result: PR opened. The removal release is a chart value, empty by default ("a later release"); it is named when the drill schedule is known.
 - Next: ADR-0029 implementation note and status row once #627 merges (both touch them); the rename after the dual publish (#625 merged); ADR-0030 PR 3.
+
+## 2026-12-17 03:27 ACDT — S-467: agent egress needs the spoofing drill recorded as passed (Claude Code)
+
+- Objective: review of #629 asked for a render gate. The cluster-side run of the drill found Flannel lets same-node spoofed sources through (cross-node pod-IP spoofs are SNAT'd to the node IP, which maps to no pod, so the proxy fails closed there).
+- Also: my first drill used hping3, which no netshoot release ships; every send failed silently and only the controls caught it. The reviewer fixed it on #628 (python3 raw-socket sender, tool preflight, failed sends FAIL).
+- Files changed: charts/skquad values (agentEgress.spoofDrillPassed, spoofDrillPassedOn), _helpers.tpl (fail without both), scripts/check_browser_proxy_template.sh (three more render failures), docs/deployment-operator.md, WORKLOG.md.
+- Commands: bash scripts/check_browser_proxy_template.sh (all pass).
+- Next: a card for node anti-spoof rules on the k3s test cluster (cluster work); the rename to http-proxy.

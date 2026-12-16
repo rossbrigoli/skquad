@@ -281,13 +281,20 @@ operator:
 # browserService.enabled and browserService.proxy.callerRules.enabled (the
 # render fails otherwise: without caller rules the proxy would serve an
 # agent like a browser, any public host). Must be an unquoted boolean.
-# Do not turn it on before the source-address spoofing drill passes on the
-# cluster's network plugin (scripts/security-drills/egress_spoof_drill.sh,
-# ADR-0029 D4). Needs an operator image with agent egress; an older image
+# It also needs spoofDrillPassed (below). Needs an operator image with agent egress; an older image
 # ignores the setting. Changing a squad's host list between empty and not
 # empty restarts its agents once.
 agentEgress:
   enabled: false
+  # ADR-0029 D4: the proxy identifies callers by pod IP, which is safe only
+  # if the cluster's network plugin drops packets with a forged source
+  # address. Set true, with the date, only after
+  # scripts/security-drills/egress_spoof_drill.sh passed on this cluster;
+  # enabled=true fails the render otherwise. Flannel fails it (2026-12-17:
+  # same-node spoofs arrive), so a Flannel cluster needs node anti-spoof
+  # rules first.
+  spoofDrillPassed: false
+  spoofDrillPassedOn: ""
   # ADR-0029 D6: the release that stops rendering direct CIDR grants to
   # public ranges, named in the Squad's PublicEgressGrant condition. Empty
   # reads "a later release". Independent of enabled.
