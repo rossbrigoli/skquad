@@ -75,7 +75,7 @@ func applyRuntimeClassSpec(t *testing.T, r *AgentReconciler, deployment *appsv1.
 			ObjectMeta: metav1.ObjectMeta{Name: deploymentNameFor(agent), Namespace: agent.Namespace},
 		}
 	}
-	r.applyAgentDeploymentSpec(context.TODO(), agent, deployment)
+	r.applyAgentDeploymentSpec(context.TODO(), agent, deployment, nil)
 	return deployment
 }
 

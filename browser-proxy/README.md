@@ -22,6 +22,10 @@ The only network path out of a browser pod.
   may reach only the hosts on its squad's
   `spec.operatingModel.egress.hosts` (`registry.npmjs.org`, or
   `*.pythonhosted.org` for names under it; IP literals never match).
+  Agent pods reach the proxy only with chart `agentEgress.enabled`
+  (ADR-0029 D5), which needs caller rules on: the proxy's ingress policy
+  then admits agent pods from squad namespaces, and the operator gives
+  `HTTPS_PROXY` to the agents of squads with hosts.
   Anything else is refused with 403 before any DNS lookup or dial: an
   unknown IP, a pod with both roles or neither, an IP held by two pods, a
   namespace claimed by two squads. Only Running pods count. netguard still

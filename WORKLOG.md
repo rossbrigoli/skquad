@@ -4345,3 +4345,11 @@ D
 - Commands: git merge origin/main; union.py WORKLOG.md; scripts/check_internal_names.sh.
 - Result: branch pushed; done so far: ADR-0029 PR 1 (#585 caller rules), ADR-0030 PR 1 (#584 role-scoped squad policies).
 - Next: ADR-0029 PR 3 (control plane egress.hosts API, D6 CIDR containment), operator wiring, rename (image build publishes both names first), ADR-0030 PR 3 (browsers in the squad namespace), web, drill.
+
+## 2026-12-17 03:13 ACDT — S-467: operator agent egress wiring behind agentEgress.enabled (ADR-0029 PR 3b) (Claude Code)
+
+- Objective: ADR-0029 D5/D6 in the operator and chart, off by default until the spoofing drill (#628, being run on the cluster) passes.
+- Files changed: operator/internal/controller/agent_egress.go (+test: setting, proxy env, policy, PublicEgressGrant condition, squad-to-agents mapping), agent_controller.go (proxy env on agent pods of squads with hosts), agent_orphan.go (mapSquadToAgents), squad_controller.go (allow-http-proxy-egress, condition, cleanup), cmd/manager/main.go, netpol_guard_test.go and runtime_class_test.go (new arg); chart values agentEgress.{enabled,publicGrantRemovalRelease}, _helpers.tpl (skquad.agentEgress fails the render without caller rules or the browser service, or as a string), operator-deployment.yaml env, browser-networkpolicy.yaml (proxy ingress admits agent pods from squad namespaces when on); scripts/check_browser_proxy_template.sh (agent egress assertions and self-tests); docs/deployment-operator.md §9, browser-proxy/README.md, WORKLOG.md.
+- Commands: go test ./... (operator), gocognit -over 15, gosec -severity high (one G109 fixed by ParseInt 32), bash scripts/check_browser_proxy_template.sh and the other chart checks, default helm render diffed against main (identical).
+- Result: PR opened. The removal release is a chart value, empty by default ("a later release"); it is named when the drill schedule is known.
+- Next: ADR-0029 implementation note and status row once #627 merges (both touch them); the rename after the dual publish (#625 merged); ADR-0030 PR 3.

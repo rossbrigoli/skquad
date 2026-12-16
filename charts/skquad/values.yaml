@@ -271,6 +271,28 @@ operator:
         - ALL
     readOnlyRootFilesystem: true
 
+# ADR-0029 D5 (S-467): agent egress through the shared proxy. OFF by
+# default. When true, the agent pods of every squad whose host list
+# (spec.operatingModel.egress.hosts, set with PUT /squads/{id}/egress) is
+# not empty get HTTPS_PROXY/HTTP_PROXY pointing at the shared browser-proxy
+# and NO_PROXY for the platform's own names, their squad namespace gets
+# allow-http-proxy-egress, and the proxy admits agent pods; the proxy then
+# lets each agent reach only its squad's hosts. Requires
+# browserService.enabled and browserService.proxy.callerRules.enabled (the
+# render fails otherwise: without caller rules the proxy would serve an
+# agent like a browser, any public host). Must be an unquoted boolean.
+# Do not turn it on before the source-address spoofing drill passes on the
+# cluster's network plugin (scripts/security-drills/egress_spoof_drill.sh,
+# ADR-0029 D4). Needs an operator image with agent egress; an older image
+# ignores the setting. Changing a squad's host list between empty and not
+# empty restarts its agents once.
+agentEgress:
+  enabled: false
+  # ADR-0029 D6: the release that stops rendering direct CIDR grants to
+  # public ranges, named in the Squad's PublicEgressGrant condition. Empty
+  # reads "a later release". Independent of enabled.
+  publicGrantRemovalRelease: ""
+
 # ADR-0031 (S-477): stream chat replies to the browser as they are written
 # (Server-Sent Events). Off by default. When true the api-server serves
 # GET /api/v1/agents/{id}/chat/stream (SKQUAD_CHAT_STREAMING); off, that

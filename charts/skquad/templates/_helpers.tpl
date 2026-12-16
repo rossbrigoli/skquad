@@ -261,6 +261,32 @@ skquad.apiServerTokenReviewName). */ -}}
 {{- printf "%s:%s-callers" .Values.browserService.namespace (include "skquad.browserProxyName" .) -}}
 {{- end -}}
 
+{{- /* ADR-0029 D5 (S-467): "true" when agent egress through the shared
+proxy is on, else empty. Fails the render when it is not an unquoted
+boolean, or when the proxy or its caller rules are off: without caller
+rules the proxy would serve an agent like a browser (any public host). */ -}}
+{{- define "skquad.agentEgress" -}}
+{{- $on := .Values.agentEgress.enabled -}}
+{{- if not (kindIs "bool" $on) -}}
+{{- fail "agentEgress.enabled must be an unquoted boolean" -}}
+{{- end -}}
+{{- if $on -}}
+{{- if not .Values.browserService.enabled -}}
+{{- fail "agentEgress.enabled requires browserService.enabled (the shared proxy runs with the browser service)" -}}
+{{- end -}}
+{{- $cr := .Values.browserService.proxy.callerRules -}}
+{{- if not (and $cr $cr.enabled) -}}
+{{- fail "agentEgress.enabled requires browserService.proxy.callerRules.enabled: without caller rules the proxy would let an agent reach any public host" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{- /* The labels that select the shared browser-proxy pods, as JSON. */ -}}
+{{- define "skquad.browserProxyPodLabels" -}}
+{{- dict "app.kubernetes.io/name" (include "skquad.name" .) "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/component" "browser-proxy" | toJson -}}
+{{- end -}}
+
 {{- /* Chromium's proxy URL with the shared browser-proxy. */ -}}
 {{- define "skquad.browserProxyURL" -}}
 {{- printf "http://%s.%s.svc.cluster.local:%v" (include "skquad.browserProxyName" .) .Values.browserService.namespace .Values.browserService.proxyPort -}}
