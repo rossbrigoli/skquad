@@ -1,4 +1,4 @@
-# Layered Prompt System — Threat Model (S-PROMPT WP5)
+# Layered Prompt System: Threat Model
 
 - **Date:** 2026-09-27
 - **Author:** skquad maintainers

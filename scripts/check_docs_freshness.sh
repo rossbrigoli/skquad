@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # check_docs_freshness.sh: checks the "Last reviewed: YYYY-MM-DD" line of
-# docs/implementation-status.md, the ledger that reconciles the docs with the
-# code.
+# docs/ARCHITECTURE.md, the architecture overview that is re-checked against
+# the code and chart.
 #
 # Two modes:
 #   default (pull requests): fails only when the line is missing, malformed or
@@ -16,7 +16,7 @@
 #                                        [--max-age-days N]
 # Environment:
 #   MAX_AGE_DAYS          default 45 (--max-age-days wins)
-#   DOCS_FRESHNESS_FILE   default docs/implementation-status.md under the repo
+#   DOCS_FRESHNESS_FILE   default docs/ARCHITECTURE.md under the repo
 #                         root (--file wins)
 #   DOCS_FRESHNESS_TODAY  override today's date (YYYY-MM-DD, UTC); for tests
 #
@@ -24,7 +24,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-FILE="${DOCS_FRESHNESS_FILE:-$ROOT/docs/implementation-status.md}"
+FILE="${DOCS_FRESHNESS_FILE:-$ROOT/docs/ARCHITECTURE.md}"
 MAX_AGE="${MAX_AGE_DAYS:-45}"
 ENFORCE=0
 

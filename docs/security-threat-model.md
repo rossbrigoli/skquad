@@ -1,22 +1,12 @@
-# skquad — Security & Threat Model
+# Security and Threat Model
 
-> **Status:** Draft v1
->
-> skquad v1 is an **enterprise, single-tenant Kubernetes platform** with
-> load-bearing squad/agent isolation inside one operator-managed install. This
-> document identifies the **assets**, **trust boundaries**, **threats**, and **mitigations**. It
-> complements [identity-security.md](identity-security.md) (the controls) and
-> [deployment-operator.md](deployment-operator.md) (isolation).
->
-> This is the target threat model, not a production certification. Open
-> implementation gaps are tracked in
-> [`implementation-status.md`](implementation-status.md).
->
-> **Refreshed 2026-10-07** to reflect what TG-6 (browser service, 0.1.269),
-> TG-8 (risk tiers / approvals / standing grants / grant linter, 0.1.270) and
-> TG-9 (drills, netpol-guard init-container, audit dashboard; merged in #204
-> and deployed, lab-verified 2026-12-12) actually shipped, per live-cluster
-> drills and the WORKLOG. New: T11–T13 and three refreshed residual risks in §5.
+skquad is an **enterprise, single-tenant Kubernetes platform** with
+load-bearing squad and agent isolation inside one operator-managed install.
+This document identifies the **assets**, **trust boundaries**, **threats**
+and **mitigations**. It complements
+[identity-security.md](identity-security.md) (the controls) and
+[deployment-operator.md](deployment-operator.md) (isolation). It is a threat
+model, not a production certification.
 
 ---
 

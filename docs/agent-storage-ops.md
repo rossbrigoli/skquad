@@ -1,4 +1,4 @@
-# Agent Workspace Storage Operations (S-135 … S-139)
+# Agent Workspace Storage Operations
 
 Operational reference for the per-agent durable workspace PVCs: sizing,
 quotas, disk-full behaviour, orphan garbage collection, retention,

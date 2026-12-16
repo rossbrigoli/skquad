@@ -1,10 +1,10 @@
-name: Docs freshness weekly (S-408)
+name: Docs freshness weekly
 
-# Weekly check that docs/implementation-status.md, the ledger that reconciles
-# the docs with the code, was re-reviewed within the last 45 days. CI runs the
+# Weekly check that docs/ARCHITECTURE.md, the architecture overview, was
+# re-checked against the code and chart within the last 45 days. CI runs the
 # same script on pull requests and pushes to main in PR mode (a stale date
-# there is only a warning), so a stale ledger never fails an unrelated pull
-# request: it fails only this scheduled run. Fix: re-check the ledger against
+# there is only a warning), so a stale overview never fails an unrelated pull
+# request: it fails only this scheduled run. Fix: re-check the overview against
 # the code and update its 'Last reviewed: YYYY-MM-DD' line. The notice of a
 # failure is GitHub's own scheduled-run failure email; no board card is
 # commented (see docs/ci-cd.md, Docs Freshness Check).
@@ -20,12 +20,12 @@ permissions:
 
 jobs:
   freshness:
-    name: Implementation-status ledger review age
+    name: Architecture overview review age
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - name: Fail when the ledger was last reviewed more than 45 days ago
+      - name: Fail when the overview was last reviewed more than 45 days ago
         env:
           MAX_AGE_DAYS: "45"
         run: bash scripts/check_docs_freshness.sh --enforce-age

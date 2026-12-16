@@ -16,4 +16,5 @@ paths (`docs/plans/...` or `docs/<name>.md`); the files are now here.
 | [`wp8-migration-plan.md`](wp8-migration-plan.md) | The migration that moved agents onto model bindings and dropped the old provider grant. |
 | [`2026-09-27-layered-prompt-system.md`](2026-09-27-layered-prompt-system.md) | The plan for layered prompts ([ADR-0011](../adr/0011-layered-prompt-system.md)). |
 | [`2026-10-06-tool-gateway.md`](2026-10-06-tool-gateway.md) | The plan for the tool gateway and governed egress ([ADR-0013](../adr/0013-tool-gateway.md)). |
+| [`implementation-status.md`](implementation-status.md) | The ledger that tracked which parts of the design were built. The architecture overview's review date replaced it. |
 | [`2026-11-17-s203-wp3-budget-enforcement-remediation-v2.md`](2026-11-17-s203-wp3-budget-enforcement-remediation-v2.md) | The plan for budget enforcement as admission control ([ADR-0017](../adr/0017-budget-admission-control.md)). |

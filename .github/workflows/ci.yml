@@ -53,7 +53,7 @@ jobs:
         run: bash scripts/security-drills/tests/secret_probe_test.sh
       - name: Egress spoof drill tests (offline)
         run: bash scripts/security-drills/tests/egress_spoof_drill_test.sh
-      # S-408: docs/implementation-status.md must carry a well-formed
+      # docs/ARCHITECTURE.md must carry a well-formed
       # 'Last reviewed: YYYY-MM-DD' line. PR mode checks the line is present,
       # well-formed and not dated in the future; a stale date is only a
       # warning annotation. The weekly docs-freshness workflow enforces the age.

@@ -1,4 +1,4 @@
-# skquad CI/CD
+# CI/CD
 
 > **Status:** Implemented validation CI, container image build/publish, and a
 > lab GitOps deployment target with immutable image-tag promotion.
@@ -139,21 +139,21 @@ secrets:
 
 ## Docs Freshness Check
 
-`docs/implementation-status.md` reconciles the design docs with the code. Its
+`docs/ARCHITECTURE.md` is the architecture overview. Its
 `Last reviewed: YYYY-MM-DD` line near the top records when someone last
-re-checked it. `scripts/check_docs_freshness.sh` reads that line:
+re-checked it against the code and chart. `scripts/check_docs_freshness.sh` reads that line:
 
 | Mode | Where | Fails when | Stale date (older than `MAX_AGE_DAYS`, default 45) |
 |------|-------|------------|-----------------------------------------------------|
 | PR mode (default) | CI `Scripts` job, on pull requests and pushes to `main` | the line is missing, malformed, not a real date, or in the future (one day of grace for time zones east of UTC) | `::warning::` annotation, exit 0 |
 | `--enforce-age` | `.github/workflows/docs-freshness.yml`, weekly cron and `workflow_dispatch` | the same, plus a stale date | `::error::` annotation, exit 1 |
 
-So a stale ledger never fails an unrelated pull request; it fails only the
+So a stale overview never fails an unrelated pull request; it fails only the
 weekly scheduled run. That run's notice is GitHub's own scheduled-run failure
 email (sent to whoever last changed the workflow's cron line) plus the failed
 run in the Actions tab; unlike `go-drift-weekly.yml` it does not comment on a
 task-board card, so it can stay on a GitHub-hosted runner. To clear it, re-check
-the ledger against the code and update the date. The script's own tests are
+the overview against the code and update the date. The script's own tests are
 `scripts/tests/check_docs_freshness_test.sh`, run in the same CI job.
 
 ## Follow-Up Work

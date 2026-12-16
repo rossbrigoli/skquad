@@ -61,7 +61,6 @@ go to [installation](installation.md).
 | [Operator runbook](operator-runbook.md) | Installing and running skquad in production: values, break-glass access, upgrades and day-to-day operations. |
 | [Agent storage operations](agent-storage-ops.md) | Agent workspace volumes: backups, size limits, disk-full behaviour and clean-up of orphaned volumes. |
 | [Deploy verification](deploy-verification.md) | Checking that a change has reached a cluster. |
-| [Implementation status](implementation-status.md) | Which parts of the design are implemented. |
 
 ## Developing skquad
 

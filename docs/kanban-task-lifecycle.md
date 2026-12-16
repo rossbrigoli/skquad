@@ -1,14 +1,10 @@
-# skquad — Kanban Board & Task Lifecycle Design
+# Kanban Board and Task Lifecycle
 
-> **Status:** Draft v1
->
-> Each squad has a **Kanban board** — the **primary work surface** for the
-> squad. **Tasks** are the unit of work. Agents **pick up tasks** assigned to
-> them; their **working context resets before each new task**.
->
-> Basic task assignment, claim, status, runtime context, execution leases, and
-> fenced terminal updates are implemented. Remaining hardening is tracked in
-> [`implementation-status.md`](implementation-status.md).
+Each squad has a **Kanban board**, the **primary work surface** for the
+squad. **Tasks** are the unit of work. Agents **pick up tasks** assigned to
+them, and their **working context resets before each new task**. Executions
+are leased and fenced, so a crashed worker's task is recovered
+([`execution-reaper.md`](execution-reaper.md)).
 
 ---
 

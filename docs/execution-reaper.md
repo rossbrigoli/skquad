@@ -1,22 +1,19 @@
-# skquad — Task Execution Reaper Design
+# Task Execution Reaper
 
-> **Status:** Implemented (2026-09-03) — Part A (runtime in-flight heartbeat) and
-> Part B (control-plane reaper) are both in place; see
-> [`implementation-status.md`](implementation-status.md).
->
-> Companion to [`kanban-task-lifecycle.md`](kanban-task-lifecycle.md), which
-> promises: *"Crash recovery is lease-based — if an agent pod dies mid-task,
-> another runtime can pick the task up once the execution lease expires."*
->
-> For how the execution lease relates to the pod-level scale-to-zero idle
-> timeout, see
-> [`kanban-task-lifecycle.md` §9 — Execution Lease vs Scale-to-Zero Idle Timeout](kanban-task-lifecycle.md#9-execution-lease-vs-scale-to-zero-idle-timeout).
->
-> Today that promise is only half-true: the claim path can lazily reclaim an
-> in-progress task whose lease lapsed, but **only the same agent, and only
-> when it claims again**. If the agent itself is dead, the task sits
-> `in-progress` forever and its execution stays `active` forever. This spec
-> closes the gap.
+Crash recovery for task executions. [`kanban-task-lifecycle.md`](kanban-task-lifecycle.md)
+promises: *"if an agent pod dies mid-task, another runtime can pick the task
+up once the execution lease expires."* Two parts keep that promise:
+
+- **Part A, in the runtime:** a heartbeat keeps the lease alive while a task
+  runs.
+- **Part B, in the control plane:** a reaper requeues executions whose lease
+  lapsed.
+
+Without the reaper, only the same agent could reclaim a lapsed task, and only
+when it claimed again; a dead agent's task would stay `in-progress` forever.
+For how the execution lease relates to the pod's scale-to-zero idle timeout,
+see
+[`kanban-task-lifecycle.md` §9](kanban-task-lifecycle.md#9-execution-lease-vs-scale-to-zero-idle-timeout).
 
 ---
 

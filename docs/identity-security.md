@@ -1,17 +1,17 @@
-# skquad — Identity, AuthN & RBAC Design
+# Identity, Authentication and RBAC
 
-> **Status:** Draft v1 · **Decision:** [ADR-0007](adr/0007-agent-identity.md)
->
-> skquad has **two kinds of principals**: **human users** (OIDC) and **agents**
-> (owner-created identities). Authorization is **two-layer RBAC**: **user RBAC**
-> (managed by the platform admin) and **agent permissions** (managed by the
-> squad owner). Significant actions are audited; security-sensitive grant and
-> agent-permission mutations fail closed when the required pre-mutation audit
-> event cannot be recorded.
->
-> This is the intended security model. Remaining implementation gaps around
-> broader transactional audit guarantees and RBAC reduction are tracked in
-> [`implementation-status.md`](implementation-status.md).
+skquad has **two kinds of principals**: **human users** (OIDC) and **agents**
+(owner-created identities). Platform services authenticate to each other with
+projected ServiceAccount tokens
+([ADR-0021](adr/0021-cp-internal-workload-identity.md)). Authorization is
+**two-layer RBAC**:
+
+- **user RBAC**, managed by the platform admin;
+- **agent permissions**, managed by the squad owner.
+
+Significant actions are audited. Grant and agent-permission changes fail
+closed when their audit event cannot be recorded first. Agent identity is
+decided in [ADR-0007](adr/0007-agent-identity.md).
 
 ---
 

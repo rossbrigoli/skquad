@@ -1,4 +1,4 @@
-# skquad — Deployment & Operator Design
+# Deployment and Operator
 
 > **Status:** Draft v1 · **Decision:** [ADR-0006](adr/0006-deployment.md), [ADR-0003](adr/0003-scale-to-zero.md)
 >

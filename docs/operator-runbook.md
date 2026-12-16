@@ -1,4 +1,4 @@
-# Operator Install and Operations Runbook
+# Operator Runbook: Install and Operations
 
 This runbook covers the current Skquad Kubernetes install and day-two
 operations. It describes implemented behavior only; production hardening items

@@ -1,17 +1,12 @@
-# skquad — Observability & Metering Design
+# Observability and Metering
 
-> **Status:** Draft v1
->
-> skquad has two related but distinct features:
-> - **Observability** — an **optional** feature that emits **Prometheus
->   metrics** (enabled per deployment).
-> - **Metering** — **token usage** per agent and per squad, with **monetary
->   cost** when a provider has per-token pricing. Current metering is captured
->   through the **LLM gateway** callback path where configured.
->
-> Runtime metrics and gateway metering callbacks have an initial implementation;
-> full production observability remains a design target. See
-> [`implementation-status.md`](implementation-status.md).
+skquad has two related but distinct features:
+
+- **Observability:** an optional feature that exposes **Prometheus metrics**
+  for a cluster-provided Prometheus to scrape.
+- **Metering:** **token usage** and **monetary cost** per agent and per
+  squad, captured by the LLM gateway and tool gateway callbacks, with budgets
+  on top.
 
 ---
 

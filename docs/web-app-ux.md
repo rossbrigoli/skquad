@@ -1,4 +1,4 @@
-# skquad — Web App & UX Design
+# Web App and UX
 
 > **Status:** v1-era design document. The IA described below (Admin/Providers
 > main-menu sections, squad-centric sidebar) reflects the **retired v1 app**.
@@ -43,9 +43,6 @@
 > The web app is a **SPA** (React / Next.js) — the primary interface for users.
 > It is optimised for **simplicity**: the onboarding path is a few clicks, and
 > the **Kanban board** is the centre of daily use.
->
-> First-pass workflows are implemented; richer browser UX remains in progress.
-> See [`implementation-status.md`](implementation-status.md).
 
 ---
 

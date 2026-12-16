@@ -1,4 +1,4 @@
-# skquad — Tool Gateway & Governed Egress Design
+# Tool Gateway and Governed Egress
 
 > **Status:** Implemented (TG-1…TG-10) and deployed; originally drafted 2026-10-06 as a design for review. Sections marked "As built" record where the shipped code differs from the original design.
 > **Author:** skquad maintainers, 2026-10-06

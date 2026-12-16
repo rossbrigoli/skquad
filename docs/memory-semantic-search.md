@@ -1,4 +1,4 @@
-# Semantic agent memory
+# Semantic Agent Memory
 
 > How agent memory is embedded and searched, and how to verify it on a
 > running install.
