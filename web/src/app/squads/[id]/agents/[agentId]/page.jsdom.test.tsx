@@ -1096,6 +1096,18 @@ describe("chat thread", () => {
     expect(env.refreshes).toContain("/agents/ag1/chat");
   });
 
+  // S-481: a queued message with no text (an image only) still shows a
+  // label: orText falls back on "" like the || it replaced.
+  it("a queued message with empty text shows (image)", async () => {
+    env.chat = [
+      chatMsg("c1", "user", "first ask", { status: "pending" }),
+      chatMsg("c2", "user", "", { status: "pending" }),
+    ];
+    render(<AgentProfilePage />);
+    const queue = await screen.findByRole("region", { name: "Queued messages" });
+    expect(within(queue).getByText("(image)")).toBeInTheDocument();
+  });
+
   it("sends while the agent works", async () => {
     env.chat = [chatMsg("c1", "user", "first ask", { status: "pending" })];
     render(<AgentProfilePage />);

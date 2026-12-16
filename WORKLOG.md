@@ -4265,3 +4265,10 @@ D
 - Commands: go test ./internal/httpapi (cancel/chat) and ./internal/storage with Postgres 16 + pgvector (pass); runtime pytest (976 pass); web tsc; vitest --coverage (2412 pass, branches 91.07%); sonarjs complexity clean; local browser check (next start, stubbed API): queue shows, Remove sends message_id, after the first reply the second message moves below it.
 - Result: PR open. Needs api-server, agent-runtime and web images. With an old api-server, Remove would cancel the newest message (the body is ignored); deploy api-server first.
 - Next: review and deploy.
+
+## 2026-12-16 12:20 ACDT — S-481 Sonar: chat queue and cancel empty-text fallbacks
+- Objective: clear the 2 issues on main's own scan of d4ef59a3. Both are typescript:S6606 in the agent page, from #617 (chat queue). No behaviour change.
+- Files changed: web/src/app/squads/[id]/agents/[agentId]/page.tsx: `m.payload?.message || "(image)"` and `res?.message_id || STOPPED_ANY` now use the existing orText helper, which falls back on "" like `||`; `??` would show an empty queue row, or stop no turn, for an empty value. page.jsdom.test.tsx adds a queued message with empty text; the test fails with `??`, which I checked.
+- Commands: tsc --noEmit; vitest on the agent pages plus format.test (215 pass); prettier drift per file equal to main.
+- Result: the same queue label and stop handling.
+- Next: Sherlock review.
