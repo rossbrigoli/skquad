@@ -1,9 +1,7 @@
-# Semantic agent memory (S-212, verified GP-3)
+# Semantic agent memory
 
-> **Status:** Implemented and live since S-212; this page is the operational
-> reference plus the GP-3 verification record (2026-12-07). The
-> GOVERNED-PARITY-PLAN §GP-3 "wire the embedder" gap predates S-212 — the
-> wiring exists; what was missing was a verification + latency record.
+> How agent memory is embedded and searched, and how to verify it on a
+> running install.
 
 ## How it works
 

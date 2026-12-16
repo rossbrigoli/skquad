@@ -3,7 +3,6 @@
 - **Status:** Accepted
 - **Date:** 2026-12-08
 - **Deciders:** Ross, the reviewer
-- **Implements:** GOVERNED-PARITY-PLAN §GP-1b follow-through (cards S-344/S-345/S-346).
 - **Supersedes:** nothing; **completes** the GP-1b pivot ([ADR-0018, host shell](0018-host-shell-not-a-capability.md) sibling doc set).
 
 ## Context

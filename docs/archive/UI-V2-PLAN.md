@@ -1,6 +1,6 @@
 # Skquad UI v2 — Build & A/B Deployment Plan
 
-**Date:** 2026-09-22 · **Design basis:** `docs/UI-REDESIGN-PROPOSAL.md`
+**Date:** 2026-09-22 · **Design basis:** [`UI-REDESIGN-PROPOSAL.md`](UI-REDESIGN-PROPOSAL.md)
 
 > **Status (2026-09-26):** This plan is shipped and closed. The v2 UI is now the only UI: `web-v2/` was renamed to `web/` and the v1 app was retired. Every "v2" reference below points at today's `web/` app.
 

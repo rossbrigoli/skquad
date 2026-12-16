@@ -2,7 +2,7 @@
    Skquad UI v2 — TOKEN LAYER
    The single source of visual values. Components must not hardcode
    colors, spacing, radius, or type sizes — reference these tokens.
-   Basis: docs/UI-REDESIGN-PROPOSAL.md §3.3; UI v3 palette and radius
+   Basis: docs/archive/UI-REDESIGN-PROPOSAL.md §3.3; UI v3 palette and radius
    scale from S-396 (dark follows skquad.ai, light is black and white).
    ============================================================ */
 

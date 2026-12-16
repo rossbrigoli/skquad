@@ -3,8 +3,8 @@
 > **Status:** v1-era design document. The IA described below (Admin/Providers
 > main-menu sections, squad-centric sidebar) reflects the **retired v1 app**.
 > As of 2026-09-26 the only UI is the v2 app in `web/` — see
-> [`UI-V2-PLAN.md`](UI-V2-PLAN.md) and
-> [`UI-REDESIGN-PROPOSAL.md`](UI-REDESIGN-PROPOSAL.md) for the current IA
+> [`UI-V2-PLAN.md`](archive/UI-V2-PLAN.md) and
+> [`UI-REDESIGN-PROPOSAL.md`](archive/UI-REDESIGN-PROPOSAL.md) for the current IA
 > (Dashboard · Inbox · Squads · Agents · Cost Management · Audit trail
 > (admins) · Settings · About, slim breadcrumb top bar). Since S-397 the menu
 > is flat: Squads opens the squad cards and Agents opens the Agents directory

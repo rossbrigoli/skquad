@@ -359,14 +359,16 @@ suite and cluster-required checks.
 
 ## Documentation
 
+The [documentation index](docs/README.md) lists every document by topic.
+
 | Area | Documents |
 | --- | --- |
 | Product scope | [Requirements](docs/REQUIREMENTS.md), [domain model](docs/domain-model.md) |
 | System design | [Architecture](docs/ARCHITECTURE.md), [data model](docs/data-model.md), [API design](docs/api-design.md), [implementation status](docs/implementation-status.md), [ADRs](docs/adr/) |
 | Agent execution | [Runtime](docs/agent-runtime.md), [task lifecycle](docs/kanban-task-lifecycle.md), [messaging](docs/collaboration-messaging.md), [plugins](docs/plugin-architecture.md), [execution reaper](docs/execution-reaper.md), [subagent task execution](docs/subagent-task-execution.md) |
-| Platform services | [LLM gateway](docs/llm-gateway.md), [tool gateway](docs/tool-gateway.md), [TG-6 browser service protocol](docs/tg6-browser-protocol.md), [per-agent browser pods](docs/browser-per-agent.md), [TG-8 grant approvals spec](docs/tg8-grant-approvals-spec.md), [resource registry](docs/resource-registry.md), [operator and deployment](docs/deployment-operator.md), [operator runbook](docs/operator-runbook.md), [embedder / memory RAG](embedder/README.md), [semantic memory](docs/memory-semantic-search.md), [inbox and notifications](docs/INBOX-NOTIFICATIONS-DESIGN.md) |
+| Platform services | [LLM gateway](docs/llm-gateway.md), [tool gateway](docs/tool-gateway.md), [TG-6 browser service protocol](docs/tg6-browser-protocol.md), [per-agent browser pods](docs/browser-per-agent.md), [TG-8 grant approvals spec](docs/tg8-grant-approvals-spec.md), [resource registry](docs/resource-registry.md), [operator and deployment](docs/deployment-operator.md), [operator runbook](docs/operator-runbook.md), [embedder / memory RAG](embedder/README.md), [semantic memory](docs/memory-semantic-search.md), [inbox and notifications](docs/archive/INBOX-NOTIFICATIONS-DESIGN.md) |
 | Operations and security | [Installation](docs/installation.md), [identity and security](docs/identity-security.md), [threat model](docs/security-threat-model.md), [layered-prompt threat model](docs/security/layered-prompt-threat-model.md), [observability and metering](docs/observability-metering.md), [CI/CD](docs/ci-cd.md), [CI offload](docs/ci-offload.md), [deploy verification](docs/deploy-verification.md), [agent storage operations](docs/agent-storage-ops.md), [testing strategy](docs/testing-strategy.md) |
-| History and plans | [Design plans](docs/plans/), [UI v2 plan](docs/UI-V2-PLAN.md), [UI redesign proposal](docs/UI-REDESIGN-PROPOSAL.md), [WP8 migration plan](docs/wp8-migration-plan.md) |
+| History | [Archive](docs/archive/) of finished plans and proposals |
 | Releases | [Versioning](docs/versioning.md) — `major.minor.build`, CI auto-increment, where the version is displayed |
 | User experience | [Web application UX](docs/web-app-ux.md) |
 
@@ -381,6 +383,12 @@ backup and monitoring strategy. Review the
 [identity and security design](docs/identity-security.md),
 [threat model](docs/security-threat-model.md), and
 [chart guidance](charts/skquad/README.md) before exposing the system.
+
+## Contributing
+
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to
+propose a change, set up a development environment and what a pull request
+needs.
 
 ## License
 

@@ -4426,3 +4426,15 @@ D
 - Commands: both chart checks (all pass, 43 in the proxy check); operator go vet and go test (146 pass); browser-proxy go build.
 - Result: PR opened.
 - Next: switch proxyImage.repository to skquad-http-proxy after a dual-published tag is pinned; ADR-0030 PR 3.
+
+## 2026-12-17 10:30 ACDT — S-482 Docs: CONTRIBUTING, missing component READMEs, retire finished plans
+- Objective: Ross's documentation clean-up, part 1 of 3: every component folder gets a README, there is a CONTRIBUTING.md, GOVERNED-PARITY-PLAN.md goes, and finished plans move out of the main docs. Ross added that docs describe the product (design, architecture, features), not progress status.
+- Files changed:
+  - New READMEs, written from the code (routes, env vars and defaults, layout, build and test commands): tool-gateway/, terminal-service/, shared/, scripts/, tests/. New docs/README.md (index by topic) and docs/archive/README.md.
+  - CONTRIBUTING.md: ways to contribute, ADR rule, layout, toolchain versions, change steps (tests, docs, WORKLOG, PR title format), local check commands, what CI requires, compatibility rules (chart and images upgrade separately, forward-only migrations, fail-closed defaults), style, license.
+  - Deleted GOVERNED-PARITY-PLAN.md; removed its mentions from docs/ci-offload.md, docs/memory-semantic-search.md and ADR-0018 (host shell) / ADR-0019.
+  - Moved to docs/archive/ (Ross chose archive over delete): UI-V2-PLAN, UI-REDESIGN-PROPOSAL, wp8-migration-plan, INBOX-NOTIFICATIONS-DESIGN and the four docs/plans/ files. Links updated in README.md, docs/web-app-ux.md, ADR-0011, ADR-0017, docs/security/layered-prompt-threat-model.md, and three web code comments. Migration SQL comments keep their old paths (the archive README says where the files went).
+  - README.md: link to the docs index and a Contributing section.
+- Commands: scripts/check_internal_names.sh (ok); a relative-link and anchor check over every tracked Markdown file (0 broken); each README claim checked against the code, chart values and CI workflow.
+- Result: no code change. The existing component READMEs (S-483) and docs/ plus the architecture diagrams (S-484) come next.
+- Next: Sherlock review.

@@ -3,7 +3,6 @@
 - **Status:** Accepted
 - **Date:** 2026-12-07
 - **Deciders:** Ross, the reviewer
-- **Implements:** GOVERNED-PARITY-PLAN §GP-4 (card S-336 series, skquad board).
 - **Supersedes nothing;** complements ADR-0015 (three-party grant model) and ADR-0017 (budget admission control).
 
 ## Context

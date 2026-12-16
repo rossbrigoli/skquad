@@ -1,8 +1,7 @@
 # CI-offload: pod = fast loop, CI = test backend
 
-> **Status:** Convention (GP-2, GOVERNED-PARITY-PLAN §GP-2). Closes G4:
-> agents stopped treating the pod as the test ground truth. CI is the
-> ground truth; the pod is a scratchpad with a fast inner loop.
+> **Convention.** CI is the ground truth for tests; the agent pod is a
+> scratchpad with a fast inner loop.
 
 ## Why
 
