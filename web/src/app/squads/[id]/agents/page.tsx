@@ -2,7 +2,7 @@
 
 import { useParams } from "next/navigation";
 import { SquadAgentCreation } from "../../../../components/SquadAgentCreation";
-import { AgentSetupChip, AgentTilesGrid } from "../../../../components/AgentTiles";
+import { AgentSetupChip } from "../../../../components/AgentTiles";
 import styles from "../../../../components/AgentTiles.module.css";
 import { EntityRow } from "../../../../components/EntityRow";
 import { Loading } from "../../../../components/Loading";
@@ -33,12 +33,10 @@ export default function SquadAgentsPage() {
 
   return (
     <>
-      <SquadAgentCreation squadId={squadId} agents={items} empty={!!agents.data && items.length === 0} onCreated={agents.refresh} standalone />
+      <SquadAgentCreation squadId={squadId} empty={!!agents.data && items.length === 0} onCreated={agents.refresh} standalone />
       {agents.error ? <div className="notice error">{agents.error}</div> : null}
       {agents.loading && !agents.data && <Loading block>Loading agents…</Loading>}
-      {items.some((agent) => agent.reports_to_agent_id) ? (
-        <AgentTilesGrid agents={items} />
-      ) : items.length > 0 && (
+      {items.length > 0 && (
         <div className={`entity-list ${styles.agentList}`}>
           {items.map((agent) => (
             <EntityRow

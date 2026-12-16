@@ -11,7 +11,6 @@ export type DashboardAgent = {
   squad_id: string;
   name: string;
   role?: string;
-  reports_to_agent_id?: string;
   status: string;
   cost?: MeteringSummary | null;
   // S-242: model + current/last task for the reusable agent tile.

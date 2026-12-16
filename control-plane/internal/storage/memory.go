@@ -536,22 +536,6 @@ func (m *MemoryStore) ListSquads(_ context.Context, ownerID string) ([]*domain.S
 	return out, nil
 }
 
-// Check the entire chain under the same lock as the write. Checking only
-// the direct manager would allow mutually reporting agents.
-func (m *MemoryStore) checkAgentManagerLocked(id, squadID, managerID string) error {
-	for managerID != "" {
-		if managerID == id {
-			return ErrAgentReportingCycle
-		}
-		manager, ok := m.agents[managerID]
-		if !ok || manager.SquadID != squadID {
-			return ErrInvalidAgentManager
-		}
-		managerID = manager.ReportsToAgentID
-	}
-	return nil
-}
-
 func (m *MemoryStore) CreateAgent(ctx context.Context, a *domain.Agent) (*domain.Agent, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -572,9 +556,6 @@ func (m *MemoryStore) CreateAgent(ctx context.Context, a *domain.Agent) (*domain
 	now := time.Now().UTC()
 	created := cloneAgent(a)
 	created.ID = uuid.NewString()
-	if err := m.checkAgentManagerLocked(created.ID, created.SquadID, created.ReportsToAgentID); err != nil {
-		return nil, err
-	}
 	// S-261: fix the friendly workspace PVC name at creation (immutable,
 	// same pattern as DeploymentName). Pre-existing agents keep '' and the
 	// operator's legacy agent-<cr-name>-workspace fallback — live volumes
@@ -655,9 +636,6 @@ func (m *MemoryStore) UpdateAgent(ctx context.Context, a *domain.Agent) (*domain
 	}
 	updated := cloneAgent(a)
 	updated.SquadID = existing.SquadID
-	if err := m.checkAgentManagerLocked(updated.ID, updated.SquadID, updated.ReportsToAgentID); err != nil {
-		return nil, err
-	}
 	updated.CreatedAt = existing.CreatedAt
 	// S-261: the workspace PVC name is fixed at creation — updates can
 	// never re-derive or clear it (renaming a live PVC is data loss).
@@ -681,12 +659,6 @@ func (m *MemoryStore) DeleteAgent(ctx context.Context, id string) error {
 	}
 	m.enqueueAgentOutboxLocked(domain.KubernetesOpDeleteAgent, agent)
 	delete(m.agents, id)
-	for _, report := range m.agents {
-		if report.ReportsToAgentID == id {
-			report.ReportsToAgentID = ""
-			report.UpdatedAt = time.Now().UTC()
-		}
-	}
 	delete(m.builtinGrants, id)   // FK cascade
 	delete(m.execSettings, id)    // FK cascade
 	delete(m.parkedSystemWeb, id) // FK cascade

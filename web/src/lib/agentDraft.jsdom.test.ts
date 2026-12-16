@@ -8,7 +8,7 @@ describe("agent drafts", () => {
   it("persists a draft within the tab and clears it after creation or discard", () => {
     const blank = agentFormInitials();
     expect(hasDraftChanges(blank)).toBe(false);
-    const draft = { ...blank, name: "reviewer", reportsToAgentId: "pm", storageEnabled: true };
+    const draft = { ...blank, name: "reviewer", storageEnabled: true };
     expect(hasDraftChanges(draft)).toBe(true);
     writeAgentDraft(key, draft);
     expect(readAgentDraft(key)).toEqual(draft);
@@ -17,9 +17,9 @@ describe("agent drafts", () => {
     expect(readAgentDraft(key)).toBeUndefined();
   });
 
-  it("retains an older draft without a manager", () => {
+  it("restores only supported fields from an older draft", () => {
     const draft = { ...agentFormInitials(), name: "reviewer", systemPrompt: "Review releases" };
-    sessionStorage.setItem(key, JSON.stringify({ ...draft, reportsToAgentId: undefined }));
+    sessionStorage.setItem(key, JSON.stringify({ ...draft, obsoleteField: "old-value" }));
     expect(readAgentDraft(key)).toEqual(draft);
   });
 

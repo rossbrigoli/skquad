@@ -27,7 +27,6 @@ vi.mock("../../components/AgentForm", () => ({
   AgentFormModal: (p: {
     title: string;
     access: { status: string };
-    agents: { name: string }[];
     draft?: { name: string };
     onSaveDraft: (v: unknown) => void;
     onSubmit: (v: unknown) => Promise<void>;
@@ -35,7 +34,6 @@ vi.mock("../../components/AgentForm", () => ({
   }) => (
     <div role="dialog" aria-label={p.title}>
       {p.access.status === "loading" ? "loading models" : "models ready"}
-      {p.agents.map((agent) => agent.name).join(", ")}
       {p.draft?.name}
       <button type="button" onClick={() => void p.onSubmit({ name: "new-one" })}>
         Create
@@ -58,7 +56,6 @@ vi.mock("../../lib/useApi", () => ({
   useApi: (path: string) => {
     env.paths.push(path);
     let data: unknown = null;
-    if (path === "/squads/s2/agents") data = [{ id: "a4", name: "scout", squad_id: "s2" }];
     if (path === "/models/me") data = [];
     if (path === "/dashboard") data = env.dashboard;
     if (path.startsWith("/dashboard/usage")) data = env.usage;
@@ -141,20 +138,6 @@ describe("AgentsPage", () => {
     expect(builder).toHaveClass("agent-tile");
     expect(builder.querySelector(".agent-tile-cost")).toHaveTextContent("Dec$1.23");
     expect(builder.querySelector(".agent-tile-spark")).not.toBeNull();
-  });
-
-  it("keeps usage on reporting cards and shows matches even if filtering hides their manager", async () => {
-    const squad = dashboard.squads[1];
-    const [reviewer, builder] = squad.agents;
-    env.dashboard = { ...dashboard, squads: [{ ...squad, agents: [reviewer, { ...builder, reports_to_agent_id: reviewer.id }] }] };
-    render(<AgentsPage />);
-    const tree = screen.getByRole("list", { name: "Agent reporting hierarchy" });
-    const report = within(tree).getByRole("link", { name: /^builder/ });
-    expect(report).toHaveTextContent("Reports to reviewer");
-    expect(report).toHaveTextContent("$1.23");
-    await userEvent.type(screen.getByRole("searchbox", { name: "Search agents" }), "builder");
-    expect(screen.getByRole("link", { name: /^builder/ })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /^reviewer/ })).not.toBeInTheDocument();
   });
 
   it("uses a neutral hint only when the dashboard omits the model label", () => {
@@ -241,13 +224,12 @@ describe("AgentsPage", () => {
     render(<AgentsPage />);
     // Nothing for the dialog is fetched until it opens.
     expect(env.paths).not.toContain("/models/me");
-    expect(env.paths).not.toContain("/squads/s2/agents");
     const research = within(screen.getByRole("region", { name: "Research" }));
     await userEvent.click(research.getByRole("button", { name: "New agent in Research" }));
     const dialog = screen.getByRole("dialog", { name: "New agent in Research" });
     expect(dialog).toHaveTextContent("models ready");
     expect(dialog).toHaveTextContent("pending-agent");
-    expect(dialog).toHaveTextContent("scout");
+    expect(env.paths).not.toContain("/squads/s2/agents");
     expect(env.paths).toContain("/models/me");
     expect(env.paths).toContain("/agent-flavors");
     await userEvent.click(within(dialog).getByRole("button", { name: "Create" }));

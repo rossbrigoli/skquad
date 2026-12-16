@@ -291,20 +291,10 @@ func (p *PostgresStore) enqueueAgentOutboxTx(ctx context.Context, tx pgx.Tx, ope
 	})
 }
 
-// agentColumns matches scanAgent for every query, including RETURNING
-// and the owner lookup that joins squads.
-const agentColumns = `
-	agents.id::text, agents.squad_id::text, agents.name, agents.role, agents.system_prompt,
-	coalesce(agents.identity_id::text, ''), coalesce(agents.ai_model_id::text, ''),
-	coalesce(agents.fallback_ai_model_id::text, ''), agents.permissions, agents.idle_timeout_sec,
-	agents.thinking_level, agents.storage_enabled, agents.storage_size, agents.deployment_name,
-	agents.workspace_pvc_name, agents.chat_reset_at, agents.status, agents.created_at, agents.updated_at,
-	agents.self_approve_allowed, agents.task_subagent_max_turns, agents.flavor, agents.chat_max_tool_steps,
-	coalesce(agents.reports_to_agent_id::text, '')`
-
 func getAgentTx(ctx context.Context, tx pgx.Tx, id string) (*domain.Agent, error) {
 	row := tx.QueryRow(ctx, `
-		SELECT `+agentColumns+`
+		SELECT id::text, squad_id::text, name, role, system_prompt, coalesce(identity_id::text, ''),
+		       coalesce(ai_model_id::text, ''), coalesce(fallback_ai_model_id::text, ''), permissions, idle_timeout_sec, thinking_level, storage_enabled, storage_size, deployment_name, workspace_pvc_name, chat_reset_at, status, created_at, updated_at, self_approve_allowed, task_subagent_max_turns, flavor, chat_max_tool_steps
 		FROM agents
 		WHERE id = $1
 	`, id)
@@ -528,10 +518,11 @@ func (p *PostgresStore) SquadNamespaceExists(ctx context.Context, namespace stri
 // ownerID (S-156 per-user agent name uniqueness).
 func (p *PostgresStore) GetAgentByNameForOwner(ctx context.Context, ownerID, name string) (*domain.Agent, error) {
 	row := p.pool.QueryRow(ctx, `
-		SELECT `+agentColumns+`
-		FROM agents
-		JOIN squads s ON s.id = agents.squad_id
-		WHERE s.owner_id = $1 AND lower(agents.name) = lower($2)
+		SELECT a.id::text, a.squad_id::text, a.name, a.role, a.system_prompt, coalesce(a.identity_id::text, ''),
+		       coalesce(a.ai_model_id::text, ''), coalesce(a.fallback_ai_model_id::text, ''), a.permissions, a.idle_timeout_sec, a.thinking_level, a.storage_enabled, a.storage_size, a.deployment_name, a.workspace_pvc_name, a.chat_reset_at, a.status, a.created_at, a.updated_at, a.self_approve_allowed, a.task_subagent_max_turns, a.flavor, a.chat_max_tool_steps
+		FROM agents a
+		JOIN squads s ON s.id = a.squad_id
+		WHERE s.owner_id = $1 AND lower(a.name) = lower($2)
 		LIMIT 1`, ownerID, name)
 	return scanAgent(row)
 }
@@ -661,7 +652,8 @@ func (p *PostgresStore) DeleteSquad(ctx context.Context, id string) error {
 		return err
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT `+agentColumns+`
+		SELECT id::text, squad_id::text, name, role, system_prompt, coalesce(identity_id::text, ''),
+		       coalesce(ai_model_id::text, ''), coalesce(fallback_ai_model_id::text, ''), permissions, idle_timeout_sec, thinking_level, storage_enabled, storage_size, deployment_name, workspace_pvc_name, chat_reset_at, status, created_at, updated_at, self_approve_allowed, task_subagent_max_turns, flavor, chat_max_tool_steps
 		FROM agents
 		WHERE squad_id = $1
 		ORDER BY name
@@ -735,49 +727,6 @@ func (p *PostgresStore) ListSquads(ctx context.Context, ownerID string) ([]*doma
 	return squads, mapPgErr(rows.Err())
 }
 
-// checkAgentManagerTx validates the manager against the persisted squad.
-// A new agent cannot already be in the chain. For updates, serialize
-// reporting changes per squad before walking the chain in a fresh snapshot
-// so simultaneous A -> B and B -> A edits cannot both succeed.
-func checkAgentManagerTx(ctx context.Context, tx pgx.Tx, id, squadID, managerID string) error {
-	if managerID == "" {
-		return nil
-	}
-	manager, err := uuid.Parse(managerID)
-	if err != nil {
-		return ErrInvalidAgentManager
-	}
-	if id != "" {
-		if err := tx.QueryRow(ctx, `
-			SELECT s.id::text FROM squads s JOIN agents a ON a.squad_id = s.id
-			WHERE a.id = $1 FOR NO KEY UPDATE OF s`, id).Scan(&squadID); err != nil {
-			return mapPgErr(err)
-		}
-	}
-	var found, cycle bool
-	err = tx.QueryRow(ctx, `
-		WITH RECURSIVE managers AS (
-			SELECT id, reports_to_agent_id FROM agents WHERE id = $1 AND squad_id = $2
-			UNION
-			SELECT a.id, a.reports_to_agent_id FROM agents a
-			JOIN managers m ON m.reports_to_agent_id = a.id
-			WHERE a.squad_id = $2
-		)
-		SELECT EXISTS (SELECT 1 FROM managers),
-		       EXISTS (SELECT 1 FROM managers WHERE id = nullif($3, '')::uuid)`,
-		manager, squadID, id).Scan(&found, &cycle)
-	if err != nil {
-		return mapPgErr(err)
-	}
-	if !found {
-		return ErrInvalidAgentManager
-	}
-	if cycle {
-		return ErrAgentReportingCycle
-	}
-	return nil
-}
-
 func (p *PostgresStore) CreateAgent(ctx context.Context, a *domain.Agent) (*domain.Agent, error) {
 	if err := validateAgentModelBinding(a); err != nil {
 		return nil, err
@@ -798,15 +747,13 @@ func (p *PostgresStore) CreateAgent(ctx context.Context, a *domain.Agent) (*doma
 	if err := rejectAgentNameClashForOwner(ctx, tx, info.ownerID, a.Name); err != nil {
 		return nil, err
 	}
-	if err := checkAgentManagerTx(ctx, tx, "", a.SquadID, a.ReportsToAgentID); err != nil {
-		return nil, err
-	}
 
 	row := tx.QueryRow(ctx, `
-		INSERT INTO agents (squad_id, name, role, system_prompt, ai_model_id, fallback_ai_model_id, permissions, idle_timeout_sec, status, storage_enabled, storage_size, deployment_name, thinking_level, self_approve_allowed, task_subagent_max_turns, flavor, chat_max_tool_steps, reports_to_agent_id)
-		VALUES ($1, $2, $3, $4, nullif($5, '')::uuid, nullif($6, '')::uuid, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, nullif($18, '')::uuid)
-		RETURNING `+agentColumns+`
-	`, a.SquadID, a.Name, a.Role, a.SystemPrompt, a.AIModelID, a.FallbackAIModelID, defaultJSON(a.Permissions, "[]"), a.IdleTimeoutSec, defaultAgentStatus(a.Status), a.StorageEnabled, defaultStorageSize(a.StorageSize), a.DeploymentName, a.ThinkingLevel, a.SelfApproveAllowed, a.TaskSubagentMaxTurns, defaultAgentFlavor(a.Flavor), a.ChatMaxToolSteps, a.ReportsToAgentID)
+		INSERT INTO agents (squad_id, name, role, system_prompt, ai_model_id, fallback_ai_model_id, permissions, idle_timeout_sec, status, storage_enabled, storage_size, deployment_name, thinking_level, self_approve_allowed, task_subagent_max_turns, flavor, chat_max_tool_steps)
+		VALUES ($1, $2, $3, $4, nullif($5, '')::uuid, nullif($6, '')::uuid, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+		RETURNING id::text, squad_id::text, name, role, system_prompt, coalesce(identity_id::text, ''),
+		          coalesce(ai_model_id::text, ''), coalesce(fallback_ai_model_id::text, ''), permissions, idle_timeout_sec, thinking_level, storage_enabled, storage_size, deployment_name, workspace_pvc_name, chat_reset_at, status, created_at, updated_at, self_approve_allowed, task_subagent_max_turns, flavor, chat_max_tool_steps
+	`, a.SquadID, a.Name, a.Role, a.SystemPrompt, a.AIModelID, a.FallbackAIModelID, defaultJSON(a.Permissions, "[]"), a.IdleTimeoutSec, defaultAgentStatus(a.Status), a.StorageEnabled, defaultStorageSize(a.StorageSize), a.DeploymentName, a.ThinkingLevel, a.SelfApproveAllowed, a.TaskSubagentMaxTurns, defaultAgentFlavor(a.Flavor), a.ChatMaxToolSteps)
 	created, err := scanAgent(row)
 	if err != nil {
 		return nil, err
@@ -909,7 +856,8 @@ func stampWorkspacePVCName(ctx context.Context, tx pgx.Tx, created *domain.Agent
 
 func (p *PostgresStore) GetAgent(ctx context.Context, id string) (*domain.Agent, error) {
 	row := p.pool.QueryRow(ctx, `
-		SELECT `+agentColumns+`
+		SELECT id::text, squad_id::text, name, role, system_prompt, coalesce(identity_id::text, ''),
+		       coalesce(ai_model_id::text, ''), coalesce(fallback_ai_model_id::text, ''), permissions, idle_timeout_sec, thinking_level, storage_enabled, storage_size, deployment_name, workspace_pvc_name, chat_reset_at, status, created_at, updated_at, self_approve_allowed, task_subagent_max_turns, flavor, chat_max_tool_steps
 		FROM agents
 		WHERE id = $1
 	`, id)
@@ -925,10 +873,6 @@ func (p *PostgresStore) UpdateAgent(ctx context.Context, a *domain.Agent) (*doma
 		return nil, mapPgErr(err)
 	}
 	defer tx.Rollback(ctx)
-
-	if err := checkAgentManagerTx(ctx, tx, a.ID, a.SquadID, a.ReportsToAgentID); err != nil {
-		return nil, err
-	}
 
 	// S-PROMPT WP2: the agent tier's revision lands in the same
 	// transaction as the agent row update.
@@ -955,11 +899,11 @@ func (p *PostgresStore) UpdateAgent(ctx context.Context, a *domain.Agent) (*doma
 		    task_subagent_max_turns = $14,
 		    flavor = $15,
 		    chat_max_tool_steps = $16,
-		    reports_to_agent_id = nullif($17, '')::uuid,
 		    updated_at = now()
 		WHERE id = $1
-		RETURNING `+agentColumns+`
-	`, a.ID, a.Name, a.Role, a.SystemPrompt, defaultJSON(a.Permissions, "[]"), a.IdleTimeoutSec, defaultAgentStatus(a.Status), a.AIModelID, a.FallbackAIModelID, a.StorageEnabled, defaultStorageSize(a.StorageSize), a.ThinkingLevel, a.SelfApproveAllowed, a.TaskSubagentMaxTurns, defaultAgentFlavor(a.Flavor), a.ChatMaxToolSteps, a.ReportsToAgentID)
+		RETURNING id::text, squad_id::text, name, role, system_prompt, coalesce(identity_id::text, ''),
+		          coalesce(ai_model_id::text, ''), coalesce(fallback_ai_model_id::text, ''), permissions, idle_timeout_sec, thinking_level, storage_enabled, storage_size, deployment_name, workspace_pvc_name, chat_reset_at, status, created_at, updated_at, self_approve_allowed, task_subagent_max_turns, flavor, chat_max_tool_steps
+	`, a.ID, a.Name, a.Role, a.SystemPrompt, defaultJSON(a.Permissions, "[]"), a.IdleTimeoutSec, defaultAgentStatus(a.Status), a.AIModelID, a.FallbackAIModelID, a.StorageEnabled, defaultStorageSize(a.StorageSize), a.ThinkingLevel, a.SelfApproveAllowed, a.TaskSubagentMaxTurns, defaultAgentFlavor(a.Flavor), a.ChatMaxToolSteps)
 	updated, err := scanAgent(row)
 	if err != nil {
 		return nil, err
@@ -984,7 +928,8 @@ func (p *PostgresStore) DeleteAgent(ctx context.Context, id string) error {
 	defer tx.Rollback(ctx)
 
 	row := tx.QueryRow(ctx, `
-		SELECT `+agentColumns+`
+		SELECT id::text, squad_id::text, name, role, system_prompt, coalesce(identity_id::text, ''),
+		       coalesce(ai_model_id::text, ''), coalesce(fallback_ai_model_id::text, ''), permissions, idle_timeout_sec, thinking_level, storage_enabled, storage_size, deployment_name, workspace_pvc_name, chat_reset_at, status, created_at, updated_at, self_approve_allowed, task_subagent_max_turns, flavor, chat_max_tool_steps
 		FROM agents
 		WHERE id = $1
 	`, id)
@@ -1010,7 +955,8 @@ func (p *PostgresStore) DeleteAgent(ctx context.Context, id string) error {
 
 func (p *PostgresStore) ListAgents(ctx context.Context, squadID string) ([]*domain.Agent, error) {
 	rows, err := p.pool.Query(ctx, `
-		SELECT `+agentColumns+`
+		SELECT id::text, squad_id::text, name, role, system_prompt, coalesce(identity_id::text, ''),
+		       coalesce(ai_model_id::text, ''), coalesce(fallback_ai_model_id::text, ''), permissions, idle_timeout_sec, thinking_level, storage_enabled, storage_size, deployment_name, workspace_pvc_name, chat_reset_at, status, created_at, updated_at, self_approve_allowed, task_subagent_max_turns, flavor, chat_max_tool_steps
 		FROM agents
 		WHERE squad_id = $1
 		ORDER BY name
@@ -1048,7 +994,8 @@ func (p *PostgresStore) SetAgentStatus(ctx context.Context, id string, status do
 		UPDATE agents
 		SET status = $2, updated_at = now()
 		WHERE id = $1
-		RETURNING `+agentColumns+`
+		RETURNING id::text, squad_id::text, name, role, system_prompt, coalesce(identity_id::text, ''),
+		          coalesce(ai_model_id::text, ''), coalesce(fallback_ai_model_id::text, ''), permissions, idle_timeout_sec, thinking_level, storage_enabled, storage_size, deployment_name, workspace_pvc_name, chat_reset_at, status, created_at, updated_at, self_approve_allowed, task_subagent_max_turns, flavor, chat_max_tool_steps
 	`, id, status)
 	agent, err := scanAgent(row)
 	if err != nil {
@@ -1191,7 +1138,8 @@ func (p *PostgresStore) SetAgentIdentityGatewayKey(ctx context.Context, agentID 
 
 func (p *PostgresStore) ListAllAgents(ctx context.Context) ([]*domain.Agent, error) {
 	rows, err := p.pool.Query(ctx, `
-		SELECT `+agentColumns+`
+		SELECT id::text, squad_id::text, name, role, system_prompt, coalesce(identity_id::text, ''),
+		       coalesce(ai_model_id::text, ''), coalesce(fallback_ai_model_id::text, ''), permissions, idle_timeout_sec, thinking_level, storage_enabled, storage_size, deployment_name, workspace_pvc_name, chat_reset_at, status, created_at, updated_at, self_approve_allowed, task_subagent_max_turns, flavor, chat_max_tool_steps
 		FROM agents
 		ORDER BY name
 	`)
@@ -4838,7 +4786,6 @@ func scanAgent(row scanner) (*domain.Agent, error) {
 		&taskSubagentMaxTurns,
 		&flavor,
 		&chatMaxToolSteps,
-		&a.ReportsToAgentID,
 	); err != nil {
 		return nil, mapPgErr(err)
 	}
@@ -5402,9 +5349,6 @@ func mapPgErr(err error) error {
 	// Foreign key violation: RESTRICTed deletes (e.g. a provider still
 	// referenced by ai_models) surface as a detectable conflict.
 	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
-		if pgErr.ConstraintName == "agents_reports_to_agent_id_fkey" {
-			return ErrInvalidAgentManager
-		}
 		return ErrConflict
 	}
 	return err

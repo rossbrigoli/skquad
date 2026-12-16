@@ -21,7 +21,6 @@ import {
 } from "../lib/agentStorage";
 import { agentFormInitials, hasDraftChanges, type AgentDraft } from "../lib/agentDraft";
 import { AgentModelSetup, modelGuidance, type AgentModelAccess } from "./AgentModelSetup";
-import { managerChoices, ReportsToField } from "./ReportsToField";
 import { IconAudit, IconBoard, IconCloud, IconKey, IconPencil, IconRefresh, IconRobot, IconSettings } from "./icons";
 import { Select } from "./Select";
 import "./creation-panel.css";
@@ -40,7 +39,6 @@ import "./creation-panel.css";
 export type AgentFormValues = {
   name: string;
   role: string;
-  reports_to_agent_id?: string;
   system_prompt: string;
   idle_timeout_sec: number;
   storage_enabled: boolean;
@@ -220,7 +218,6 @@ function ModelNotice({ access, onSetup }: { readonly access: AgentModelAccess; r
 
 export function AgentFormModal({
   initial,
-  agents = [],
   title,
   squadName,
   submitLabel,
@@ -235,7 +232,6 @@ export function AgentFormModal({
   onClose,
 }: {
   readonly initial?: Partial<Agent>;
-  readonly agents?: readonly Agent[];
   readonly title: string;
   readonly squadName?: string;
   readonly submitLabel: string;
@@ -266,9 +262,7 @@ export function AgentFormModal({
   const showGuidance = !nameLocked && access && access.status !== "ready";
   const checkingSelection = !nameLocked && !!form.aiModelId && (loading || access?.checkState === "checking");
   const canSaveDraft = onSaveDraft && hasDraftChanges(form);
-  const managers = managerChoices(agents);
-  const missingManager = !!form.reportsToAgentId && !managers.some((a) => a.id === form.reportsToAgentId);
-  const disabled = missingManager || checkingSelection || formSubmitDisabled({ ...form, promptCheck });
+  const disabled = checkingSelection || formSubmitDisabled({ ...form, promptCheck });
 
   function close() {
     if (busy) return;
@@ -357,13 +351,6 @@ export function AgentFormModal({
             <input value={form.role} onChange={(e) => change({ role: e.target.value })} placeholder="e.g. implementer" />
           </label>
         ) : <AgentRole form={form} change={change} />}
-        {(managers.length > 0 || form.reportsToAgentId) && (
-          <ReportsToField
-            choices={managers}
-            value={form.reportsToAgentId}
-            onChange={(reportsToAgentId) => change({ reportsToAgentId })}
-          />
-        )}
         <div className="field agent-instructions">
           <div className="field-label-row agent-instructions-head">
             <label htmlFor="agent-prompt">Instructions <small>(optional)</small></label>
@@ -444,7 +431,6 @@ function formSubmitDisabled({
 function buildAgentFormValues({
   name,
   role,
-  reportsToAgentId,
   systemPrompt,
   idleTimeout,
   storageEnabled,
@@ -455,7 +441,6 @@ function buildAgentFormValues({
   return {
     name: name.trim(),
     role: role.trim(),
-    ...(reportsToAgentId ? { reports_to_agent_id: reportsToAgentId } : {}),
     system_prompt: systemPrompt,
     idle_timeout_sec: idleTimeout.trim() === "" ? 0 : Number(idleTimeout),
     storage_enabled: storageEnabled,

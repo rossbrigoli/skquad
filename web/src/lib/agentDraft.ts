@@ -6,7 +6,6 @@ export function agentFormInitials(initial?: Partial<Agent>) {
   return {
     name: initial?.name ?? "",
     aiModelId: initial?.ai_model_id ?? "",
-    reportsToAgentId: initial?.reports_to_agent_id ?? "",
     // S-294: flavor picker — name only; the server resolves the image.
     flavor: agentFlavorOf(initial),
     role: initial?.role ?? "",
@@ -36,10 +35,8 @@ export function agentDraftKey(ownerId: string, squadId: string) {
 export function readAgentDraft(key: string): AgentDraft | undefined {
   try {
     const value = JSON.parse(sessionStorage.getItem(key) ?? "null");
-    // A draft saved before reporting lines were available has no manager.
-    if (value && typeof value === "object" && !("reportsToAgentId" in value)) value.reportsToAgentId = "";
     if (value && fields.every((field) => typeof value[field] === typeof defaults[field])) {
-      return value;
+      return Object.fromEntries(fields.map((field) => [field, value[field]])) as AgentDraft;
     }
   } catch {
     // Storage may be unavailable or the draft may predate a schema change.

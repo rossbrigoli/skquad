@@ -58,51 +58,6 @@ function renderCreate(onSubmit = vi.fn().mockResolvedValue(undefined)) {
 }
 
 describe("AgentFormModal create mode", () => {
-  it("can report to a manager before either agent has a model", async () => {
-    const onSubmit = vi.fn();
-    render(
-      <AgentFormModal
-        title="New agent"
-        submitLabel="Create"
-        agents={[
-          { id: "pm", name: "Project Manager", squad_id: "sq" },
-          { id: "lead", name: "Team Lead", squad_id: "sq", ai_model_id: "m1", identity_id: "lead-id" },
-        ]}
-        onSubmit={onSubmit}
-        onClose={vi.fn()}
-      />,
-    );
-    await userEvent.type(screen.getByPlaceholderText("e.g. coder-1"), "Backend Engineer");
-    const manager = screen.getByRole("combobox", { name: "Reports to" });
-    expect(selectedValue(manager)).toBe("");
-    expect(screen.getByText(/Choose who this agent can ask/)).toBeInTheDocument();
-    await chooseOption(manager, "lead");
-    expect(screen.getByText(/With AI and messaging enabled/)).toBeInTheDocument();
-    await chooseOption(manager, "pm");
-    expect(screen.getByText(/Finish AI setup for Project Manager/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Create" }));
-    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ name: "Backend Engineer", reports_to_agent_id: "pm" }));
-    expect(onSubmit.mock.calls[0][0]).not.toHaveProperty("ai_model_id");
-  });
-
-  it("requires a decision when a draft's manager is removed", async () => {
-    const onSubmit = vi.fn();
-    render(
-      <AgentFormModal
-        title="New agent"
-        submitLabel="Create"
-        draft={{ ...agentFormInitials(), name: "Engineer", reportsToAgentId: "removed" }}
-        onSubmit={onSubmit}
-        onClose={vi.fn()}
-      />,
-    );
-    const submit = screen.getByRole("button", { name: "Create" });
-    expect(submit).toBeDisabled();
-    await chooseOption(screen.getByRole("combobox", { name: "Reports to" }), "");
-    await userEvent.click(submit);
-    expect(onSubmit.mock.calls[0][0]).not.toHaveProperty("reports_to_agent_id");
-  });
-
   it("creates an agent with a name and no model when Connect later is selected", async () => {
     const onSubmit = renderCreate();
     const submit = screen.getByRole("button", { name: "Create" });

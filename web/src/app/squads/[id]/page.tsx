@@ -111,7 +111,7 @@ export default function SquadCockpitPage() {
       ) : null}
 
       <section style={{ marginTop: "var(--space-5)" }}>
-        <SquadAgentCreation squadId={squadId} agents={agentItems} empty={empty} onCreated={agents.refresh} />
+        <SquadAgentCreation squadId={squadId} empty={empty} onCreated={agents.refresh} />
         {agents.error ? <div className="notice error">{agents.error}</div> : null}
         {agentItems.length > 0 && <AgentTilesGrid agents={agentItems} />}
       </section>

@@ -30,16 +30,11 @@
   text-align: center;
 }
 
-.tree, .tree ul {
+.roster {
   list-style: none;
-  padding: 0;
   margin: 0;
-}
-
-.tree {
   --row-height: 56px;
   --avatar: 30px;
-  --connector: 1px solid var(--ink-faint);
   padding: var(--space-1) var(--space-3) var(--space-2);
   max-height: calc(6 * var(--row-height) + var(--space-3));
   overflow-y: auto;
@@ -79,39 +74,4 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-.tree li {
-  position: relative;
-  container-type: inline-size;
-}
-
-/* Connect the manager's avatar to the middle of each reporting row. */
-.tree ul {
-  padding-left: var(--avatar);
-}
-
-.tree ul > li::before, .tree ul > li:not(:last-child)::after {
-  content: "";
-  position: absolute;
-  left: calc(var(--avatar) / -2);
-  top: 0;
-  bottom: 0;
-  border-left: var(--connector);
-}
-
-.tree ul > li::before {
-  top: calc((var(--avatar) - var(--row-height)) / 2);
-  height: calc(var(--row-height) - var(--avatar) / 2);
-  width: var(--space-3);
-  border-bottom: var(--connector);
-  border-bottom-left-radius: var(--radius-md);
-}
-
-/* Stop indenting once deeper levels would crowd the status and name. */
-@container (width < 15rem) {
-  .tree ul {
-    padding-left: 0;
-    --connector: none;
-  }
 }

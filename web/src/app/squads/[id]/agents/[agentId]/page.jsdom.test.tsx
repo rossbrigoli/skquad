@@ -1310,42 +1310,6 @@ describe("configuration tab", () => {
     expect(env.patches[0].body).not.toHaveProperty("chat_max_tool_steps");
   });
 
-  it("edits the manager and excludes self, descendants and agents outside the squad", async () => {
-    env.agents = [
-      agent({ ai_model_id: "", fallback_ai_model_id: "", identity_id: undefined }),
-      agent({ id: "pm", name: "Project Manager" }),
-      agent({ id: "junior", name: "Junior", reports_to_agent_id: "ag1" }),
-      agent({ id: "intern", name: "Intern", reports_to_agent_id: "junior" }),
-      agent({ id: "other", name: "Other", squad_id: "sq2" }),
-    ];
-    render(<AgentProfilePage />);
-    await openConfigTab();
-    const manager = screen.getByRole("combobox", { name: "Reports to" });
-    expect(await optionLabels(manager)).toEqual(["No manager", "Project Manager"]);
-    await chooseOption(manager, "pm");
-    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await vi.waitFor(() => expect(env.patches).toHaveLength(1));
-    expect(env.patches[0].body).toEqual({ reports_to_agent_id: "pm" });
-  });
-
-  it("links the manager in the header and supports clearing the reporting line", async () => {
-    env.agents = [agent({ reports_to_agent_id: "pm" }), agent({ id: "pm", name: "Project Manager" })];
-    env.builtinGrants = {
-      ...bgView([]),
-      groups: [{ key: "messaging", label: "Messaging", tools: [{ name: "send_message", enabled: true, granted: false }] }],
-    };
-    render(<AgentProfilePage />);
-    expect(screen.getByRole("link", { name: "Project Manager" })).toHaveAttribute("href", "/squads/sq1/agents/pm");
-    await openConfigTab();
-    const manager = screen.getByRole("combobox", { name: "Reports to" });
-    expect(selectedValue(manager)).toBe("pm");
-    expect(await screen.findByText(/Grant send_message under Built-in tools/)).toBeInTheDocument();
-    await chooseOption(manager, "");
-    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await vi.waitFor(() => expect(env.patches).toHaveLength(1));
-    expect(env.patches[0].body).toEqual({ reports_to_agent_id: "" });
-  });
-
   it("keeps settings editable and chat history readable before setup", async () => {
     env.agents = [agent({ ai_model_id: "", fallback_ai_model_id: "", identity_id: undefined })];
     env.chat = [chatMsg("c1", "user", "Earlier message")];

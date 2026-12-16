@@ -8,27 +8,26 @@ const team: DashboardSquad = {
   id: "production",
   name: "Production Team",
   agents: [
-    { id: "be", squad_id: "production", name: "Backend Engineer", status: "busy", reports_to_agent_id: "pm" },
+    { id: "be", squad_id: "production", name: "Backend Engineer", status: "busy" },
     { id: "pm", squad_id: "production", name: "Project Manager", status: "idle" },
-    { id: "me", squad_id: "production", name: "Mobile Engineer", status: "blocked", reports_to_agent_id: "pm" },
+    { id: "me", squad_id: "production", name: "Mobile Engineer", status: "blocked" },
     { id: "ops", squad_id: "production", name: "Operations", status: "paused" },
   ],
 };
 
 describe("Dashboard team overview", () => {
-  it("links the squad and lists direct reports under their manager with current statuses", () => {
+  it("links the squad and lists agents in squad order with their current statuses", () => {
     render(<TeamOverview squads={[team]} />);
     expect(screen.getByRole("link", { name: "Production Team" })).toHaveAttribute("href", "/squads/production");
     expect(screen.getByText("4 agents")).toBeInTheDocument();
     const roster = within(screen.getByRole("list", { name: "Agents in Production Team" }));
-    expect(roster.getAllByRole("link")[0]).toHaveAccessibleName("Project Manager, Idle");
-    const reports = within(roster.getByRole("list", { name: "Direct reports to Project Manager" }));
-    expect(reports.getByRole("link", { name: "Backend Engineer, Running" })).toHaveAttribute(
-      "href", "/squads/production/agents/be",
-    );
-    expect(reports.getByRole("link", { name: "Mobile Engineer, Blocked" })).toBeInTheDocument();
-    expect(reports.queryByText("Operations")).toBeNull();
-    expect(roster.getByRole("link", { name: "Operations, Paused" })).toBeInTheDocument();
+    const links = roster.getAllByRole("link");
+    expect(links).toHaveLength(4);
+    expect(links[0]).toHaveAccessibleName("Backend Engineer, Running");
+    expect(links[0]).toHaveAttribute("href", "/squads/production/agents/be");
+    expect(links[1]).toHaveAccessibleName("Project Manager, Idle");
+    expect(links[2]).toHaveAccessibleName("Mobile Engineer, Blocked");
+    expect(links[3]).toHaveAccessibleName("Operations, Paused");
   });
 
   it("keeps the selected squad across polls and falls back when it leaves scope", async () => {

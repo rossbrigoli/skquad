@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { reportingGroups, type AgentNode } from "../../components/AgentTiles";
 import { Select } from "../../components/Select";
 import { StatusChip } from "../../components/StatusChip";
 import type { Agent } from "../../lib/api";
@@ -13,7 +12,7 @@ import { agentHref } from "../../lib/menu";
 import { agentStatus, statusLabels } from "../../lib/status";
 import styles from "./TeamOverview.module.css";
 
-function TeamRow({ agent, reports = [] }: { readonly agent: Agent; readonly reports?: readonly AgentNode[] }) {
+function TeamRow({ agent }: { readonly agent: Agent }) {
   const status = agentStatus(agent);
   return (
     <li>
@@ -27,11 +26,6 @@ function TeamRow({ agent, reports = [] }: { readonly agent: Agent; readonly repo
         <span className={styles.name} title={agent.name}>{agent.name}</span>
         <StatusChip status={status} />
       </Link>
-      {reports.length > 0 && (
-        <ul aria-label={`Direct reports to ${agent.name}`}>
-          {reports.map((node) => <TeamRow key={node.agent.id} {...node} />)}
-        </ul>
-      )}
     </li>
   );
 }
@@ -41,7 +35,6 @@ export function TeamOverview({ squads }: { readonly squads: readonly DashboardSq
   const squad = squads.find((item) => item.id === selected) ?? squads[0];
   if (!squad) return null;
   const agents = squad.agents ?? [];
-  const { teams, independent } = reportingGroups(agents);
   const count = plural(agents.length, "agent");
   const href = `/squads/${squad.id}`;
   return (
@@ -69,9 +62,8 @@ export function TeamOverview({ squads }: { readonly squads: readonly DashboardSq
       {agents.length === 0 ? (
         <p className={styles.empty}>No agents in this squad yet.</p>
       ) : (
-        <ul className={styles.tree} key={squad.id} aria-label={`Agents in ${squad.name}`}>
-          {teams.map((node) => <TeamRow key={node.agent.id} {...node} />)}
-          {independent.map(({ agent }) => <TeamRow key={agent.id} agent={agent} />)}
+        <ul className={styles.roster} key={squad.id} aria-label={`Agents in ${squad.name}`}>
+          {agents.map((agent) => <TeamRow key={agent.id} agent={agent} />)}
         </ul>
       )}
     </section>

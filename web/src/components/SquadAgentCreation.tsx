@@ -19,7 +19,6 @@ import styles from "./SquadAgentCreation.module.css";
 
 type CreationProps = {
   readonly squadId: string;
-  readonly agents: readonly Agent[];
   readonly empty: boolean;
   readonly onCreated: () => void;
   readonly standalone?: boolean;
@@ -50,7 +49,7 @@ function AgentHeading({ standalone, children }: { readonly standalone?: boolean;
   );
 }
 
-function OwnerActions({ squadId, squadName, agents, draftKey, empty, onCreated, standalone }: CreationProps & {
+function OwnerActions({ squadId, squadName, draftKey, empty, onCreated, standalone }: CreationProps & {
   readonly squadName: string;
   readonly draftKey: string;
 }) {
@@ -110,7 +109,6 @@ function OwnerActions({ squadId, squadName, agents, draftKey, empty, onCreated, 
         <AgentFormModal
           title="New agent"
           squadName={squadName}
-          agents={agents}
           submitLabel="Create agent"
           access={access}
           startWithModel={panel.value === "model"}

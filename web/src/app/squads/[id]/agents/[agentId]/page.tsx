@@ -93,8 +93,6 @@ import { ChatApprovalCard } from "../../../../../components/ChatApprovalCard";
 import { useAgentConfirmations } from "../../../../../lib/useAgentConfirmations";
 import { AgentInboxPanel } from "../../../../../components/AgentInboxPanel";
 import { AgentSetupNotice } from "../../../../../components/AgentSetupNotice";
-import { managerChoices, ReportsToField } from "../../../../../components/ReportsToField";
-import { agentHref } from "../../../../../lib/menu";
 import { AgentScheduledJobsPanel } from "../../../../../components/AgentScheduledJobsPanel";
 import { AgentMemoryPanel } from "../../../../../components/AgentMemoryPanel";
 import { WorkspaceExplorer } from "../../../../../components/WorkspaceExplorer";
@@ -140,7 +138,7 @@ import { BuiltinGrantsSection } from "../../../../../components/BuiltinGrantsSec
 import { CommandAccessDisclosure } from "../../../../../components/ExecSettingsSection";
 import { useExecSettings } from "../../../../../lib/useExecSettings";
 import { useBuiltinGrants } from "../../../../../lib/useBuiltinGrants";
-import { grantableBuiltinNames, type BuiltinGrantsView, type BuiltinGrantTool } from "../../../../../lib/builtinGrants";
+import { grantableBuiltinNames, type BuiltinGrantsView } from "../../../../../lib/builtinGrants";
 import { browserChip } from "../../../../../lib/browserState";
 import type { AgentInboxSnapshot } from "../../../../../lib/inbox";
 import {
@@ -627,7 +625,6 @@ function errMsg(err: unknown, fallback: string): string {
 // grants in Settings.
 function AgentHeader({
   agent,
-  manager,
   squadId,
   squadName,
   restartNote,
@@ -635,7 +632,6 @@ function AgentHeader({
   stalled,
 }: {
   readonly agent: Agent | undefined;
-  readonly manager?: Agent;
   readonly squadId: string;
   readonly squadName: string | undefined;
   readonly restartNote: string;
@@ -668,12 +664,6 @@ function AgentHeader({
               <Link href={`/squads/${squadId}`}>{squadName}</Link>
             </>
           ) : null}
-          {manager && (
-            <>
-              {" · Reports to "}
-              <Link href={agentHref(squadId, manager.id)}>{manager.name}</Link>
-            </>
-          )}
         </div>
       </div>
       <div className="agent-header-actions">
@@ -1078,7 +1068,6 @@ export default function AgentProfilePage() {
     <>
       <AgentHeader
         agent={agent}
-        manager={agents.data?.find((member) => member.id === agent?.reports_to_agent_id)}
         squadId={squadId}
         squadName={squad?.name}
         restartNote={restartNote}
@@ -1149,7 +1138,6 @@ export default function AgentProfilePage() {
         <AgentConfigPane
           key={agentId}
           agent={agent}
-          managers={managerChoices(agents.data ?? [], agent)}
           isOwner={isOwner}
           token={token}
           squadId={squadId}
@@ -1251,7 +1239,6 @@ function agentCaughtUp(agentUpdatedAt: string | undefined, savedUpdatedAt: strin
 // The values the Settings form edits and saves together (one PATCH).
 type AgentConfigValues = {
   role: string;
-  reportsToAgentId: string;
   prompt: string;
   idleTimeout: string;
   storageEnabled: boolean;
@@ -1275,7 +1262,6 @@ function agentConfigInitials(
 ): AgentConfigValues {
   return {
     role: agent.role ?? "",
-    reportsToAgentId: agent.reports_to_agent_id ?? "",
     // S-183: empty = follow the platform idle scale-to-zero setting (0).
     idleTimeout: agent.idle_timeout_sec ? String(agent.idle_timeout_sec) : "",
     storageEnabled: agent.storage_enabled ?? false,
@@ -1307,7 +1293,6 @@ function agentConfigInitials(
 function agentConfigChanges(saved: AgentConfigValues, v: AgentConfigValues): string[] {
   const checks: [string, boolean][] = [
     ["role", v.role !== saved.role],
-    ["manager", v.reportsToAgentId !== saved.reportsToAgentId],
     ["prompt", v.prompt !== saved.prompt],
     ["idle timeout", Number(v.idleTimeout || 0) !== Number(saved.idleTimeout || 0)],
     ["durable workspace", v.storageEnabled !== saved.storageEnabled],
@@ -1327,12 +1312,6 @@ function agentConfigChanges(saved: AgentConfigValues, v: AgentConfigValues): str
 // self-approve override, the turn budget, the thinking level) stay out of
 // it otherwise, so "inherit" never clobbers a value the form did not touch.
 function agentConfigPatch(saved: AgentConfigValues, v: AgentConfigValues): Record<string, unknown> {
-  // A reporting change alone should not rewrite the prompt or rebind
-  // the gateway key, particularly when a model grant has since changed.
-  const managerChanged = v.reportsToAgentId !== saved.reportsToAgentId;
-  if (managerChanged && agentConfigChanges(saved, v).length === 1) {
-    return { reports_to_agent_id: v.reportsToAgentId };
-  }
   // Pending agents can save instructions without touching either model slot.
   const binding = v.primary ? buildBindingPayload(v.primary, v.fallback) : {};
   const body: Record<string, unknown> = {
@@ -1346,7 +1325,6 @@ function agentConfigPatch(saved: AgentConfigValues, v: AgentConfigValues): Recor
     // no-op server-side, and a change re-resolves the image.
     flavor: v.flavor,
   };
-  if (managerChanged) body.reports_to_agent_id = v.reportsToAgentId;
   if (v.selfApprove !== saved.selfApprove) body.self_approve_allowed = v.selfApprove;
   // S-298: empty sends null so the per-agent override is cleared.
   if (v.turnBudget !== saved.turnBudget) {
@@ -1398,15 +1376,11 @@ function QueueSummary({ agentId }: { readonly agentId: string }) {
 
 function GeneralSettings({
   agentName,
-  managers,
-  messaging,
   values,
   update,
   flavors,
 }: {
   readonly agentName: string;
-  readonly managers: readonly Agent[];
-  readonly messaging?: BuiltinGrantTool;
   readonly values: AgentConfigValues;
   readonly update: UpdateConfig;
   readonly flavors: AgentFlavor[];
@@ -1414,7 +1388,7 @@ function GeneralSettings({
   return (
     <SettingsSection id="agent-general" title="General" hint="Who the agent is and how it runs tasks.">
       <div className="settings-card">
-        <div className="settings-grid cols-3">
+        <div className="settings-grid cols-2">
           <label className="field">
             <span>Name</span>
             <input value={agentName} disabled />
@@ -1424,12 +1398,6 @@ function GeneralSettings({
             <span>Role</span>
             <input value={values.role} onChange={(e) => update({ role: e.target.value })} placeholder="e.g. implementer" />
           </label>
-          <ReportsToField
-            choices={managers}
-            messaging={messaging}
-            value={values.reportsToAgentId}
-            onChange={(reportsToAgentId) => update({ reportsToAgentId })}
-          />
         </div>
         <div className="settings-grid cols-3">
           {/* S-294: toolchain flavor. Changing it rebuilds the agent pod
@@ -1616,7 +1584,6 @@ function BrowserSettingRow({
 
 function AgentConfigPane({
   agent,
-  managers,
   isOwner,
   token,
   squadId,
@@ -1638,7 +1605,6 @@ function AgentConfigPane({
   onSaved,
 }: {
   readonly agent: Agent;
-  readonly managers: readonly Agent[];
   readonly isOwner: boolean;
   readonly token: string;
   readonly squadId: string;
@@ -1753,7 +1719,6 @@ function AgentConfigPane({
   }
 
   const missingPrimary = values.primary === "" && Boolean(saved.primary || values.fallback);
-  const missingManager = !!values.reportsToAgentId && !managers.some((a) => a.id === values.reportsToAgentId);
   const saveDisabled =
     changes.length === 0 ||
     busy ||
@@ -1761,7 +1726,6 @@ function AgentConfigPane({
     storageInvalid ||
     turnBudgetInvalid ||
     chatBudgetInvalid ||
-    missingManager ||
     missingPrimary;
   const saveBlockers = [
     promptBlocked ? "Fix the prompt errors before saving." : "",
@@ -1769,7 +1733,6 @@ function AgentConfigPane({
     turnBudgetInvalid ? "Turn budget must be between 1 and 512." : "",
     chatBudgetInvalid ? "Chat tool budget must be between 2 and 128." : "",
     missingPrimary ? "A primary model is required." : "",
-    missingManager ? "Choose an available manager or clear Reports to." : "",
   ].filter(Boolean);
 
   // S-398 (UI v3): Settings as framed sections with a section index on the
@@ -1782,14 +1745,7 @@ function AgentConfigPane({
       <div className="settings-layout">
         <SettingsNav sections={SETTINGS_SECTIONS} />
         <div className="settings-body">
-          <GeneralSettings
-            agentName={agent.name}
-            managers={managers}
-            messaging={builtinView?.groups.flatMap((group) => group.tools).find((tool) => tool.name === "send_message")}
-            values={values}
-            update={update}
-            flavors={flavors}
-          />
+          <GeneralSettings agentName={agent.name} values={values} update={update} flavors={flavors} />
 
           <SettingsSection id="agent-model" title="Model" hint="The model the agent uses, and its default thinking level.">
             <div className="settings-card">

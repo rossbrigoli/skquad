@@ -13,7 +13,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { AgentFormModal } from "../../components/AgentForm";
 import { useAgentModelAccess } from "../../components/AgentModelSetup";
-import { AgentTile, AgentTilesGrid } from "../../components/AgentTiles";
+import { AgentTile } from "../../components/AgentTiles";
 import { EmptyState } from "../../components/EmptyState";
 import { Loading } from "../../components/Loading";
 import { IconSearch } from "../../components/icons";
@@ -51,8 +51,7 @@ export default function AgentsPage() {
   const [bucket, setBucket] = useState<AgentBucketFilter>("all");
   const [squadId, setSquadId] = useState("");
   const { token, user } = useAuth();
-  // S-476: only fetch creation data for the selected squad. Dashboard
-  // summaries lack the model and identity IDs needed for manager hints.
+  // S-476: models and flavors load only while the creation dialog is open.
   const [creatingIn, setCreatingIn] = useState<{
     id: string;
     name: string;
@@ -61,7 +60,6 @@ export default function AgentsPage() {
   } | null>(null);
   const access = useAgentModelAccess(!!creatingIn);
   const flavors = useApi<AgentFlavorsPayload>(creatingIn ? "/agent-flavors" : "");
-  const members = useApi<Agent[]>(creatingIn ? `/squads/${creatingIn.id}/agents` : "", 0, { resetOnPathChange: true });
   // S-431: /agents?status=error (the dashboard's "Agents in error" tile)
   // opens with that status filter on.
   useEffect(() => {
@@ -181,9 +179,8 @@ export default function AgentsPage() {
               </button>
             )}
           </div>
-          <AgentTilesGrid
-            agents={agents}
-            renderTile={(agent, reporting) => {
+          <div className="agent-tile-grid">
+            {agents.map((agent) => {
               const figures = agentCardFigures(agent.id, usage.data, agentSeries);
               // Dashboard summaries omit binding IDs. A missing label can
               // also mean the model registry was temporarily unavailable.
@@ -191,7 +188,6 @@ export default function AgentsPage() {
                 <AgentTile
                   key={agent.id}
                   agent={agent}
-                  reporting={reporting}
                   href={agentHref(squad.id, agent.id)}
                   setupHint={agent.model?.trim() ? undefined : "Check setup"}
                   costLabel={usage.data ? formatMoneyCents(figures.cost, currency) : undefined}
@@ -199,15 +195,14 @@ export default function AgentsPage() {
                   activity={usage.data ? figures.bars : undefined}
                 />
               );
-            }}
-          />
+            })}
+          </div>
         </section>
       ))}
       {creatingIn && (
         <AgentFormModal
           title={`New agent in ${creatingIn.name}`}
           submitLabel="Create agent"
-          agents={members.data ?? []}
           access={access}
           draft={creatingIn.draft}
           onSaveDraft={(draft) => writeAgentDraft(creatingIn.draftKey, draft)}
