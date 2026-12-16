@@ -4272,3 +4272,10 @@ D
 - Commands: tsc --noEmit; vitest on the agent pages plus format.test (215 pass); prettier drift per file equal to main.
 - Result: the same queue label and stop handling.
 - Next: Sherlock review.
+
+## 2026-12-16 12:40 ACDT — #612 follow-up: Stop picks the right message on a time tie (Claude Code)
+
+- Objective: review nit on #617. For two pending messages with the same created_at, the Postgres cancel query broke the tie by id DESC while the runtime answers by id ASC, so Stop could cancel the queued message instead of the one being answered.
+- Files changed: control-plane storage CancelChatTurn tie-break `CASE WHEN pending THEN id END ASC`; postgres_wide_test ties two messages' created_at and checks Stop cancels the first message ListPendingMessages returns.
+- Commands: storage tests against Postgres 16 + pgvector (pass; the new check fails 8/8 without the fix); httpapi cancel tests.
+- Result: PR open. api-server image only.

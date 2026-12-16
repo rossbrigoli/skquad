@@ -3988,6 +3988,7 @@ func (p *PostgresStore) CancelChatTurn(ctx context.Context, agentID, messageID s
 			  AND ($6 = '' OR m.id::text = $6)
 			ORDER BY (m.status = $4) DESC,
 			         CASE WHEN m.status = $4 THEN m.created_at END ASC,
+			         CASE WHEN m.status = $4 THEN m.id END ASC,
 			         m.created_at DESC, m.id DESC
 			LIMIT 1
 		)
