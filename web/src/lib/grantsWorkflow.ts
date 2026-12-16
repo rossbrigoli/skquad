@@ -3,6 +3,8 @@
 // control-plane JSON exactly (domain.GrantRequest, domain.PendingConfirmation,
 // domain.StandingGrant from slices B/C1 — see control-plane/internal/domain/types.go).
 
+import { orText } from "./format";
+
 export type GrantLintFinding = {
   code: string;
   severity: string; // "block" | "warn"
@@ -78,11 +80,31 @@ export type AgentConfirmation = {
   created_at: string;
   decided_at?: string;
   decided_by_name?: string;
+  // Who may decide: the squad owner (a command) or the resource's owner
+  // (platform admins too). Absent from an older control plane.
+  approver?: "squad_owner" | "resource_owner";
+  approver_name?: string;
   display?: string;
   exec_argv?: string[];
   args_hash?: string;
   denied_reason?: string;
 };
+
+// approverText tells someone who cannot decide a request who can.
+export function approverText(c: Pick<AgentConfirmation, "approver" | "approver_name" | "resource_name">): string {
+  const name = c.approver_name?.trim();
+  if (c.approver === "squad_owner") {
+    return name ? `Only ${name}, the squad owner, can approve this.` : "Only the squad owner can approve this.";
+  }
+  if (c.approver === "resource_owner") {
+    // orText, not ??: a blank name still falls back.
+    const what = orText(c.resource_name?.trim(), "this resource");
+    return name
+      ? `Only ${name}, who owns ${what}, or a platform admin can approve this.`
+      : `Only the owner of ${what} or a platform admin can approve this.`;
+  }
+  return "Waiting for the person who approves these requests.";
+}
 
 export type AgentConfirmationsResponse = {
   agent_id: string;

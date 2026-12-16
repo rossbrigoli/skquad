@@ -59,6 +59,8 @@ import {
 import { formatRelativeTime, leaseState, orText, plural } from "../../../../../lib/format";
 import {
   agentTurnPending,
+  chatQueue,
+  inAnswerOrder,
   chatContextTokens,
   chatToolCalls,
   isTurnErrorMessage,
@@ -138,7 +140,7 @@ import { BuiltinGrantsSection } from "../../../../../components/BuiltinGrantsSec
 import { CommandAccessDisclosure } from "../../../../../components/ExecSettingsSection";
 import { useExecSettings } from "../../../../../lib/useExecSettings";
 import { useBuiltinGrants } from "../../../../../lib/useBuiltinGrants";
-import { grantableBuiltinNames, type BuiltinGrantsView } from "../../../../../lib/builtinGrants";
+import { SQUAD_OWNER_ONLY_NOTE, grantableBuiltinNames, type BuiltinGrantsView } from "../../../../../lib/builtinGrants";
 import { browserChip } from "../../../../../lib/browserState";
 import type { AgentInboxSnapshot } from "../../../../../lib/inbox";
 import {
@@ -380,6 +382,51 @@ function useRegistryNames(
   return resolved?.key === key ? resolved : { names: new Map(), browsers: new Set(), done: key === "" };
 }
 
+// A grant row's Edit and Revoke (none for a read-only viewer).
+function GrantRowActions({
+  grant,
+  revoking,
+  revokingId,
+  builtinGrantsSupported,
+  onEdit,
+  onRevoke,
+}: Readonly<{
+  grant: AgentPermission;
+  revoking: boolean;
+  revokingId: string;
+  builtinGrantsSupported: boolean;
+  onEdit: (grant: AgentPermission) => void;
+  onRevoke: (grant: AgentPermission) => void;
+}>) {
+  return (
+    <>
+      {["git", "rest", "api"].includes(grant.resource_type as string) ? (
+        // S-358: constraints are editable in place — no revoke/regrant dance.
+        <button type="button" className="btn btn-sm" disabled={revoking} onClick={() => onEdit(grant)}>
+          Edit
+        </button>
+      ) : null}
+      {builtinGrantsSupported && isSystemWebResource({ id: grant.resource_id, type: grant.resource_type }) ? (
+        // S-390: revoking system-web here would also revoke the
+        // web_fetch built-in (ADR-0023 D6); it is managed there.
+        <span className="entity-meta">Manage under Built-in tools → Web Permissions</span>
+      ) : (
+        <button
+          type="button"
+          className="btn btn-sm btn-danger"
+          disabled={revoking}
+          // The PUT replaces the whole set, so the parent builds it
+          // from a fresh read (lib/agentGrantSet), never from this
+          // list, which may be stale.
+          onClick={() => onRevoke(grant)}
+        >
+          {revokingId && revokingId === grant.id ? <Loading>Revoking…</Loading> : "Revoke"}
+        </button>
+      )}
+    </>
+  );
+}
+
 function GrantedResourcesSection({
   grants,
   registry,
@@ -391,6 +438,7 @@ function GrantedResourcesSection({
   onGrantClick,
   onEdit,
   onRevoke,
+  readOnly = false,
 }: Readonly<{
   grants: AgentPermission[];
   // S-416: the resource names, read once by the Settings pane (its
@@ -411,6 +459,8 @@ function GrantedResourcesSection({
   onGrantClick: () => void;
   onEdit: (grant: AgentPermission) => void;
   onRevoke: (grant: AgentPermission) => Promise<void>;
+  // A platform admin who does not own the squad: the list, no changes.
+  readOnly?: boolean;
 }>) {
   const { names, browsers, done } = registry;
   // The grant being revoked and the last revoke failure, shown above the
@@ -450,10 +500,13 @@ function GrantedResourcesSection({
     <section style={{ marginTop: "var(--space-5)" }}>
       <div className="section-head">
         <h2>Granted resources</h2>
-        <button type="button" className="btn btn-sm" disabled={revoking} onClick={onGrantClick}>
-          + Grant access
-        </button>
+        {readOnly ? null : (
+          <button type="button" className="btn btn-sm" disabled={revoking} onClick={onGrantClick}>
+            + Grant access
+          </button>
+        )}
       </div>
+      {readOnly ? <p className="field-hint">{SQUAD_OWNER_ONLY_NOTE}</p> : null}
       {revokeError ? (
         <div className="notice error" role="alert">
           {revokeError}{" "}
@@ -525,28 +578,15 @@ function GrantedResourcesSection({
                   </div>
                   <div className="entity-side">
                     <span className="entity-meta">{formatRelativeTime(grant.created_at)}</span>
-                    {["git", "rest", "api"].includes(grant.resource_type as string) ? (
-                      // S-358: constraints are editable in place — no revoke/regrant dance.
-                      <button type="button" className="btn btn-sm" disabled={revoking} onClick={() => onEdit(grant)}>
-                        Edit
-                      </button>
-                    ) : null}
-                    {builtinGrantsSupported && isSystemWebResource({ id: grant.resource_id, type: grant.resource_type }) ? (
-                      // S-390: revoking system-web here would also revoke the
-                      // web_fetch built-in (ADR-0023 D6); it is managed there.
-                      <span className="entity-meta">Manage under Built-in tools → Web Permissions</span>
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-danger"
-                        disabled={revoking}
-                        // The PUT replaces the whole set, so the parent builds it
-                        // from a fresh read (lib/agentGrantSet), never from this
-                        // list, which may be stale.
-                        onClick={() => void revoke(grant)}
-                      >
-                        {revokingId && revokingId === grant.id ? <Loading>Revoking…</Loading> : "Revoke"}
-                      </button>
+                    {readOnly ? null : (
+                      <GrantRowActions
+                        grant={grant}
+                        revoking={revoking}
+                        revokingId={revokingId}
+                        builtinGrantsSupported={builtinGrantsSupported}
+                        onEdit={onEdit}
+                        onRevoke={(g) => void revoke(g)}
+                      />
                     )}
                   </div>
                 </div>
@@ -1050,10 +1090,10 @@ export default function AgentProfilePage() {
   );
   const squad = squads.data?.find((sq) => sq.id === squadId);
   const isOwner = !!user && squad?.owner_id === user.id;
-  // S-455: wait for ownership before showing workspace and memory controls.
-  // Keep the token-mode and missing-owner fallback limited to these two tabs.
+  // S-455: workspace, memory and grants keep the token-mode and missing-owner
+  // fallback. AI setup and identity changes require a confirmed owner.
   const ownerKnown = !user || squads.data !== null || !!squads.error;
-  const canManageFilesAndMemory = !user || (ownerKnown && (!squad?.owner_id || isOwner));
+  const ownsSquad = !user || (ownerKnown && (!squad?.owner_id || isOwner));
 
   // S3776: resetChat/restartAgent/identityAction now live at module scope
   // (runResetChat/runRestartAgent/runIdentityAction above).
@@ -1088,11 +1128,11 @@ export default function AgentProfilePage() {
       <AgentSectionTabs tab={tab} onSelect={setTab} />
 
       {tab === "scheduled" ? <AgentScheduledJobsPanel agentId={agentId} /> : null}
-      {tab === "memory" ? <AgentMemoryPanel agentId={agentId} canAdd={canManageFilesAndMemory} /> : null}
+      {tab === "memory" ? <AgentMemoryPanel agentId={agentId} canAdd={ownsSquad} /> : null}
 
       {tab === "workspace" && !ownerKnown && <Loading block>Loading workspace…</Loading>}
       {tab === "workspace" && ownerKnown ? (
-        <WorkspaceExplorer agentId={agentId} token={token} ownerOnly={!canManageFilesAndMemory} />
+        <WorkspaceExplorer agentId={agentId} token={token} ownerOnly={!ownsSquad} />
       ) : null}
 
       {!agent && (tab === "chat" || tab === "config") && <Loading block>Loading agent…</Loading>}
@@ -1138,7 +1178,8 @@ export default function AgentProfilePage() {
         <AgentConfigPane
           key={agentId}
           agent={agent}
-          isOwner={isOwner}
+          ownsSquad={ownsSquad}
+          canManageIdentity={isOwner}
           token={token}
           squadId={squadId}
           boundModelLabel={modelInfo.label}
@@ -1584,7 +1625,7 @@ function BrowserSettingRow({
 
 function AgentConfigPane({
   agent,
-  isOwner,
+  canManageIdentity,
   token,
   squadId,
   boundModelLabel,
@@ -1603,9 +1644,10 @@ function AgentConfigPane({
   onPreviewEffective,
   onRequestDelete,
   onSaved,
+  ownsSquad = true,
 }: {
   readonly agent: Agent;
-  readonly isOwner: boolean;
+  readonly canManageIdentity: boolean;
   readonly token: string;
   readonly squadId: string;
   readonly boundModelLabel: string;
@@ -1629,6 +1671,10 @@ function AgentConfigPane({
   readonly onPreviewEffective: () => void;
   readonly onRequestDelete: () => void;
   readonly onSaved: () => void;
+  // False for a platform admin who does not own the squad: grants and
+  // command access are shown read-only (the control plane lets them read,
+  // not change).
+  readonly ownsSquad?: boolean;
 }) {
   const fromAgent = agentConfigInitials(agent, thinkingLevels, defaultThinkingLevel);
   // S-439: after a save the form keeps the values it saved, and they are
@@ -1807,13 +1853,14 @@ function AgentConfigPane({
                 </div>
               </SettingsDisclosure>
               <SettingsDisclosure id="agent-builtin-tools" title="Built-in tools" summary={builtinSummary(builtinView, builtinGrants.error)}>
-                <BuiltinGrantsSection grants={builtinGrants} blocked={resourceWriteBusy} />
+                <BuiltinGrantsSection grants={builtinGrants} blocked={resourceWriteBusy} readOnly={!ownsSquad} />
               </SettingsDisclosure>
               <CommandAccessDisclosure
                 agentId={agent.id}
                 token={token}
                 settings={execSettings}
                 execGranted={builtinView?.granted.includes("exec")}
+                readOnly={!ownsSquad}
               />
               <SettingsDisclosure id="agent-resources" title="Resources" summary={resourcesSummary(grants, registry.names)}>
                 <GrantedResourcesSection
@@ -1827,13 +1874,14 @@ function AgentConfigPane({
                   onGrantClick={() => onGrantClick(builtinGrantsSupported)}
                   onEdit={(g) => onEditGrant(g, builtinGrantsSupported)}
                   onRevoke={onRevoke}
+                  readOnly={!ownsSquad}
                 />
               </SettingsDisclosure>
               <SettingsDisclosure id="agent-effective-tools" title="Effective tools" summary="What the agent can call, and why">
                 <AgentToolsSection
                   agentId={agent.id}
                   grantsKey={`${resourceGrantsKey}|${(builtinView?.granted ?? []).join(",")}`}
-                  builtinGrant={builtinGrantAction}
+                  builtinGrant={ownsSquad ? builtinGrantAction : undefined}
                 />
               </SettingsDisclosure>
               <SettingsDisclosure
@@ -1844,7 +1892,7 @@ function AgentConfigPane({
                 <RuntimeIdentitySection
                   hasIdentity={!!agent.identity_id}
                   hasModel={!!agent.ai_model_id}
-                  isOwner={isOwner}
+                  isOwner={canManageIdentity}
                   busy={identityBusy}
                   error={identityError}
                   onAction={onIdentityAction}
@@ -2136,6 +2184,64 @@ function ChatThreadTail({
 
 // ADR-0031 (S-477): the live replies to draw, none once the user stopped the
 // turn, and how much they hold (the scroll follows it).
+// #612: stopped without a message id (older control plane): hide the
+// in-progress indicator until the next send, as before.
+const STOPPED_ANY = "*";
+
+function useChatQueue(messages: Message[], stoppedId: string | null) {
+  return useMemo(() => {
+    const sorted = sortChatMessages(messages);
+    const { answering, queued } = chatQueue(sorted);
+    const waiting = new Set(queued.map((m) => m.id));
+    const thread = inAnswerOrder(sorted).filter((m) => !waiting.has(m.id));
+    const stopRequested =
+      stoppedId === STOPPED_ANY || (stoppedId !== null && (answering?.id ?? stoppedId) === stoppedId);
+    return { sorted, thread, queued, stopRequested };
+  }, [messages, stoppedId]);
+}
+
+function ChatQueueList({
+  queued,
+  agentName,
+  removingId,
+  onRemove,
+}: Readonly<{
+  queued: readonly Message[];
+  agentName: string;
+  removingId: string | null;
+  onRemove?: (id: string) => void;
+}>) {
+  if (queued.length === 0) return null;
+  return (
+    <section className="chat-queue" aria-label="Queued messages">
+      <div className="chat-queue-head">
+        Queued for {agentName} · {queued.length}
+        <span className="chat-queue-hint">sent one at a time, after the current reply</span>
+      </div>
+      <ol className="chat-queue-list">
+        {queued.map((m) => (
+          <li key={m.id} className="chat-queue-item">
+            <span className="chat-queue-text" title={m.payload?.message ?? ""}>
+              {m.payload?.message || "(image)"}
+            </span>
+            {onRemove && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={removingId === m.id}
+                onClick={() => onRemove(m.id)}
+                aria-label="Remove this queued message"
+              >
+                {removingId === m.id ? <Loading>Removing…</Loading> : "Remove"}
+              </button>
+            )}
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
 function useLiveReplies(liveTurns: LiveTurns, sorted: readonly Message[], stopped: boolean) {
   return useMemo(() => {
     const views = stopped ? [] : liveTurnViews(liveTurns, new Set(sorted.map((m) => m.id)));
@@ -2246,8 +2352,11 @@ function ChatThread({
   const [error, setError] = useState("");
   // S-175: stop button — suppress the pending-turn indicator from the
   // moment cancel is requested, without waiting for the chat poll to
-  // catch the new "cancelled" status. Cleared on the next send.
-  const [stopRequested, setStopRequested] = useState(false);
+  // catch the new "cancelled" status. Cleared on the next send. #612: it
+  // holds the message that was stopped, so a queued message that starts
+  // next shows as in progress again.
+  const [stoppedId, setStoppedId] = useState<string | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
   const [cancelBusy, setCancelBusy] = useState(false);
   // S-163: subagent transparency — the thread shown in the side panel.
   const [openSubagent, setOpenSubagent] = useState<SubagentInfo | null>(null);
@@ -2270,9 +2379,11 @@ function ChatThread({
   // S-154: throttle for the wake-on-typing ping (once a minute max).
   const lastWakeAt = useRef(0);
 
-  const sorted = useMemo(() => sortChatMessages(messages), [messages]);
+  // #612: messages sent while the agent works wait above the composer, and
+  // the thread shows each one after the reply it waited for.
+  const { sorted, thread, queued, stopRequested } = useChatQueue(messages, stoppedId);
   const markerViews = useMemo(() => taskMarkerViews(sorted), [sorted]);
-  const placed = useMemo(() => placeByTime(sorted, timed ?? []), [sorted, timed]);
+  const placed = useMemo(() => placeByTime(thread, timed ?? []), [thread, timed]);
   // ADR-0031 (S-477): replies being written, until the chat has them.
   const { views: liveViews, size: liveSize } = useLiveReplies(liveTurns, sorted, stopRequested);
   // S-154: while the newest message is the user's (no agent reply yet),
@@ -2427,7 +2538,7 @@ function ChatThread({
             </p>
           </div>
         ) : (
-          sorted.map((msg) => (
+          thread.map((msg) => (
             <Fragment key={msg.id}>
               <TimedChatItems items={placed.before.get(msg.id)} />
               {renderChatEntry(msg)}
@@ -2439,6 +2550,12 @@ function ChatThread({
         {footer}
       </div>
       {error ? <div className="notice error" style={{ margin: "var(--space-2) var(--space-3) 0" }}>{error}</div> : null}
+      <ChatQueueList
+        queued={queued}
+        agentName={agentName}
+        removingId={removingId}
+        onRemove={readOnly ? undefined : removeQueued}
+      />
       {!readOnly && <>
       <form
         className="chat-composer composer-box"
@@ -2472,7 +2589,6 @@ function ChatThread({
           ref={textareaRef}
           value={draft}
           rows={1}
-          disabled={generating}
           onChange={(e) => {
             // S-154: start warming a scaled-to-zero agent as soon as the
             // user begins typing, so the pod is up by send time.
@@ -2496,7 +2612,7 @@ function ChatThread({
           }}
           placeholder={
             generating
-              ? `Waiting for ${agentName} to finish…`
+              ? `Message ${agentName}… it waits until the current reply is done`
               : `Message ${agentName}… (/reset, /restart)`
           }
           onKeyDown={(e) => {
@@ -2568,7 +2684,7 @@ function ChatThread({
           <button
             type="button"
             className="chat-attach-btn"
-            disabled={uploadBusy || generating || pendingAttachments.length >= MAX_MESSAGE_ATTACHMENTS}
+            disabled={uploadBusy || pendingAttachments.length >= MAX_MESSAGE_ATTACHMENTS}
             onClick={() => fileInputRef.current?.click()}
             aria-label="Attach image"
             title={uploadBusy ? "Uploading…" : "Attach image (or paste)"}
@@ -2596,8 +2712,9 @@ function ChatThread({
           />
           <ContextLabel tokens={contextTokens} window={contextWindow} />
           {generating ? (
-            /* S-175: while a turn is in flight the send button becomes a
-               STOP button — cancels the active chat turn server-side. */
+            /* S-175: while a turn is in flight a STOP button cancels the
+               active chat turn server-side. #612: Send stays beside it, so
+               the next message can wait its turn. */
             <button
               type="button"
               className="chat-send stop"
@@ -2615,22 +2732,21 @@ function ChatThread({
               )}
               Stop
             </button>
-          ) : (
-            <button
-              type="submit"
-              className="chat-send"
-              disabled={busy || (draft.trim() === "" && pendingAttachments.length === 0)}
-              aria-label="Send message"
-              title="Send"
-            >
-              Send
-              {busy ? <Loading compact label="Sending…" /> : (
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                  <path d="M5 12h14M13 6l6 6-6 6" />
-                </svg>
-              )}
-            </button>
-          )}
+          ) : null}
+          <button
+            type="submit"
+            className="chat-send"
+            disabled={busy || (draft.trim() === "" && pendingAttachments.length === 0)}
+            aria-label="Send message"
+            title={generating ? "Send — it waits until the current reply is done" : "Send"}
+          >
+            Send
+            {busy ? <Loading compact label="Sending…" /> : (
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <path d="M5 12h14M13 6l6 6-6 6" />
+              </svg>
+            )}
+          </button>
         </div>
       </form>
       <div className="chat-hint">Enter to send · Shift+Enter for a new line</div>
@@ -2677,12 +2793,12 @@ function ChatThread({
     }
     // S-194: an image with no text is still a message (the runtime
     // synthesizes the attachment reference for the agent).
-    if (draft.trim() === "" && pendingAttachments.length === 0) return;
+    if (busy || (draft.trim() === "" && pendingAttachments.length === 0)) return;
     setBusy(true);
     setError("");
     // S-175: a fresh send re-arms the pending-turn indicator and forces
     // the thread to scroll to the new message.
-    setStopRequested(false);
+    setStoppedId(null);
     stickToBottom.current = true;
     try {
       await apiPost(`/agents/${agentId}/chat`, token, {
@@ -2735,13 +2851,28 @@ function ChatThread({
     setCancelBusy(true);
     setError("");
     try {
-      await apiPost(`/agents/${agentId}/chat/cancel`, token, {});
-      setStopRequested(true);
+      const res = await apiPost<{ cancelled?: boolean; message_id?: string }>(`/agents/${agentId}/chat/cancel`, token, {});
+      setStoppedId(res?.message_id || STOPPED_ANY);
       onSent();
     } catch (err) {
       setError(err instanceof Error ? err.message : "cancel failed");
     } finally {
       setCancelBusy(false);
+    }
+  }
+
+  // #612: take one queued message out of the line before the agent gets
+  // to it. The server marks it cancelled; the runtime skips it.
+  async function removeQueued(messageId: string) {
+    setRemovingId(messageId);
+    setError("");
+    try {
+      await apiPost(`/agents/${agentId}/chat/cancel`, token, { message_id: messageId });
+      onSent();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "could not remove the message");
+    } finally {
+      setRemovingId(null);
     }
   }
 }

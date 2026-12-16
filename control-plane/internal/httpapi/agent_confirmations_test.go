@@ -114,6 +114,8 @@ func TestAgentConfirmationsForOtherReaders(t *testing.T) {
 		require.Equal(t, "exec#git", v.Tool)
 		require.Equal(t, domain.ConfirmationDenied, v.State)
 		require.Equal(t, "Owner", v.DecidedByName)
+		require.Equal(t, "squad_owner", v.Approver, who)
+		require.Equal(t, "Owner", v.ApproverName, who)
 		require.Empty(t, v.ExecArgv, who)
 		require.Empty(t, v.Display, who)
 		require.Empty(t, v.ArgsHash, who)
@@ -142,6 +144,8 @@ func TestAgentConfirmationsTG8Authority(t *testing.T) {
 		require.Len(t, got.Confirmations, 1)
 		require.Equal(t, want, got.Confirmations[0].CanDecide, who)
 		require.Equal(t, "Owner's bucket", got.Confirmations[0].ResourceName)
+		require.Equal(t, "resource_owner", got.Confirmations[0].Approver, who)
+		require.Equal(t, "Owner", got.Confirmations[0].ApproverName, who)
 		if want {
 			require.Equal(t, "put a.txt", got.Confirmations[0].Display)
 		}

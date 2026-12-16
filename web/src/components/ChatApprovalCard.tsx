@@ -12,6 +12,7 @@ import {
   confirmationDecisionChip,
   confirmationDecisionLabel,
   confirmationOutcomeText,
+  approverText,
   type AgentConfirmation,
   type ConfirmationState,
 } from "../lib/grantsWorkflow";
@@ -65,7 +66,7 @@ export function ChatApprovalCard({
         </p>
       )}
       {pending && !confirmation.can_decide ? (
-        <p className="chat-approval-outcome">Waiting for the person who approves these requests.</p>
+        <p className="chat-approval-outcome">{approverText(confirmation)}</p>
       ) : null}
       {confirmation.can_decide && confirmation.state === "pending" ? (
         <ConfirmationActions

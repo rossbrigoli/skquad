@@ -4233,3 +4233,35 @@ D
 - Commands: /versionz → 0.2.653 (bf6f0292). As the e2e user: created squad s457-live-check and agent "runner" on gpt-4.1-mini (granted the model to the e2e user), granted exec, then via /proxy: PUT exec-settings medium [ls,wc,echo] → chat "ls / | wc -l"; PUT high [ls] → chat "uname -a" → GET /agents/:id/confirmations and /confirmations?mine=true&inbox_message_id=… → approve-once → second approve-once (409) → chat again → deny with reason. Agent image PATH ownership checked by the reviewer on the image (no cluster change).
 - Result: all as designed: pipe refused at medium; approval asked at high, same request in chat and Inbox, the outcome with decider shows in the Inbox lookup, 409 on a second answer, ran with approval=once; asked again next time; denial reason reached the agent; 304 on ETag repeat through the proxy. PATH dirs root:root 755, not writable by uid 65532.
 - Next: browser look at the two cards (the test squad is kept for it); then ADR-0029/0030.
+
+## 2026-12-16 11:09 ACDT — S-457: say who approves a command (Claude Code)
+
+- Objective: Ross's browser test: the read-only chat card did not say who can approve, and an agent told Ross a denial came from "the platform owner" (the runtime text said only "the owner").
+- Files changed: control-plane/internal/httpapi/agent_confirmations.go (+test): chat list rows carry `approver` (squad_owner / resource_owner) and `approver_name`. web: grantsWorkflow.ts `approverText`, ChatApprovalCard.tsx shows it to readers who cannot decide (+tests). agent-runtime exec_approval.py, exec_tiers.py: every model-visible "the owner" → "the squad owner" (+test). Drill check text. Docs: api-design, web-app-ux, ADR-0028.
+- Commands: go test ./internal/httpapi -run TestAgentConfirmations (7 pass); gocognit ≤15; runtime unittest test_exec_approval/test_exec_tiers (41 OK); web tsc; vitest grantsWorkflow + ChatApprovalCard (32 pass).
+- Result: PR open. Needs api-server, agent-runtime and web images.
+- Next: platform admin read access to an agent's grants (separate PR).
+
+## 2026-12-16 11:14 ACDT — S-457: platform admins can read an agent's grants (Claude Code)
+
+- Objective: Ross (browser test, as a platform admin on a squad he does not own) saw "you do not own this squad" on Built-in tools, Command access and Effective tools, and an empty Resources list. He asked that platform admins can see an agent's grants.
+- Files changed: control-plane/internal/httpapi: new `loadAgentForSettingsRead` (squad owner, or a platform admin via the squad read check) on GET /builtin-grants, /exec-settings, /tools, /permissions; the PUTs stay `loadOwnedAgent`; tests flip the admin GETs to 200 and keep the admin PUTs at 403. web: agent Settings pass `readOnly` (= not the squad owner) to BuiltinGrantsSection (status chips, no Grant all/Revoke all/switches), ExecSettingsSection (radios disabled, list read-only, no Save), Granted resources (no Grant access/Edit/Revoke; GrantRowActions split out), Effective tools (no grant action); note SQUAD_OWNER_ONLY_NOTE; new BuiltinGrantsSection test, ExecSettingsSection test. Docs: api-design (four GET rows), web-app-ux.
+- Commands: go test ./internal/httpapi (ok); web tsc; vitest full (2400 pass).
+- Result: PR open. Squad members with only read access still get 403 on these GETs (unchanged).
+- Next: review; deploy with api-server and web.
+
+## 2026-12-16 11:40 ACDT — S-480 Sonar: approverText empty-name fallback
+- Objective: clear the 1 issue on main's own scan of 25af5428: typescript:S6606 at web/src/lib/grantsWorkflow.ts:98, `c.resource_name?.trim() || "this resource"` (from #613). No behaviour change.
+- Files changed: grantsWorkflow.ts now uses the existing `orText` helper (lib/format.ts), which falls back on an empty string like `||` does; `??` would have shown "who owns ." for a blank name. grantsWorkflow.test.ts adds the blank-name case.
+- Commands: tsc --noEmit; vitest src/lib plus the confirmation and approval card components (91 files, 1384 tests pass); prettier drift per file equal to main.
+- Result: the same approver text for every input.
+- Next: Sherlock review.
+
+## 2026-12-16 11:54 ACDT — #612: send messages while the agent is working (Claude Code)
+
+- Objective: GitHub issue #612 (bug): the message box is disabled while the agent works. Ross asked for a fix. Users want to queue the next message, see what is queued, and stop or remove things.
+- Finding: the server already queued such messages (pending, answered one at a time, acked only when the turn ends). Only the web composer blocked them. Two problems would have shown once it opened: Stop cancelled the newest unanswered message (a queued one, not the turn running), and the runtime's history for the running turn included messages sent after it.
+- Files changed: control-plane storage `CancelChatTurn(ctx, agentID, messageID)`: no id = the oldest pending message (the one being answered), else the newest delivered one; an id cancels that queued message (Postgres + memory, tests). httpapi chat cancel takes an optional `{message_id}` body (tests). agent-runtime `_history_before`: the prompt history stops at the current message (test). web: composer stays open with Send next to Stop; `chatQueue` (answering + queued) and `inAnswerOrder` (a message that waited shows after the reply it waited for) in lib/chat; queued messages show above the composer with Remove; Stop hides the indicator only for the turn it stopped; `.chat-queue` styles. docs/api-design chat/cancel row.
+- Commands: go test ./internal/httpapi (cancel/chat) and ./internal/storage with Postgres 16 + pgvector (pass); runtime pytest (976 pass); web tsc; vitest --coverage (2412 pass, branches 91.07%); sonarjs complexity clean; local browser check (next start, stubbed API): queue shows, Remove sends message_id, after the first reply the second message moves below it.
+- Result: PR open. Needs api-server, agent-runtime and web images. With an old api-server, Remove would cancel the newest message (the body is ignored); deploy api-server first.
+- Next: review and deploy.

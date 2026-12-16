@@ -2085,6 +2085,35 @@ class LLMMessageHandlerTest(unittest.TestCase):
                 ],
             )
 
+    def test_history_stops_at_current_message(self):
+        # #612: a message the user sent while the agent was busy waits in
+        # line for its own turn; the current turn must not see it.
+        with tempfile.TemporaryDirectory() as tmp:
+            config = self._config(tmp)
+            seen = {}
+
+            def fake_completion(**kwargs):
+                seen.update(kwargs)
+                return fake_completion_response("ok")
+
+            current = user_msg("m-1", "First question")
+            queued = user_msg("m-2", "Second question, sent while you work")
+            history = [user_msg("h-1", "Hi"), agent_msg("h-2", "Hello"), current, queued]
+            client = FakeChatClient(claimed_task=None, messages=[], history=history)
+            handler = LLMMessageHandler(completion=fake_completion, client=client)
+
+            handler.handle_message(current, config)
+
+            contents = [m["content"] for m in seen["messages"]]
+            self.assertEqual(
+                contents[1:],
+                [
+                    "Hi",
+                    "Hello",
+                    '<skquad_human trust="human" from="user-1">First question</skquad_human>',
+                ],
+            )
+
     def test_missing_virtual_key_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             credential = Path(tmp) / "agent"

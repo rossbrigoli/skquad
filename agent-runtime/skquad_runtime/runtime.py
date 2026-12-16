@@ -2817,6 +2817,7 @@ class LLMMessageHandler:
             history = self._control_plane(config).list_message_history()
         except Exception:
             history = []
+        history = _history_before(history, message.id)
         prior = [
             item
             for item in history
@@ -4166,6 +4167,19 @@ def served_model(response: object, requested: str) -> str:
 MAX_TOOL_REMINDERS = 2
 # A tidy-up reads up to 5 pages and sends up to 5 batches, plus reminders.
 MEMORY_PLAN_MIN_STEPS = 16
+
+
+def _history_before(history: list[RuntimeMessage], message_id: str) -> list[RuntimeMessage]:
+    """#612: the thread as it stood when the user sent this message.
+
+    History comes oldest first. Messages the user sent after this one wait
+    in line for their own turns, so the agent must not see (and answer)
+    them yet. When the message is not in the history, it is kept whole.
+    """
+    for index, item in enumerate(history):
+        if item.id == message_id:
+            return history[:index]
+    return history
 
 
 def pending_tool_reminder(plugins: Sequence[object]) -> str:

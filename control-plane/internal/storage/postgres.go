@@ -3958,12 +3958,13 @@ func (p *PostgresStore) ResetAgentChat(ctx context.Context, agentID, squadID, tr
 	return archived, resetAt, nil
 }
 
-// CancelChatTurn (S-175) marks the newest still-live user chat message for
-// the agent as cancelled. "Live" = pending/delivered, after the chat-reset
+// CancelChatTurn (S-175) marks a still-live user chat message for the
+// agent as cancelled. "Live" = pending/delivered, after the chat-reset
 // boundary, and not yet answered by the agent (a human-chat reply carries
-// the trigger message id as its correlation_id). Returns ErrNotFound when
-// there is no live turn.
-func (p *PostgresStore) CancelChatTurn(ctx context.Context, agentID string) (*domain.Message, error) {
+// the trigger message id as its correlation_id). An empty messageID picks
+// the turn being answered (#612): the oldest pending message first, then
+// the newest delivered one. Returns ErrNotFound when there is no live turn.
+func (p *PostgresStore) CancelChatTurn(ctx context.Context, agentID, messageID string) (*domain.Message, error) {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return nil, mapPgErr(err)
@@ -3984,13 +3985,16 @@ func (p *PostgresStore) CancelChatTurn(ctx context.Context, agentID string) (*do
 				SELECT 1 FROM messages r
 				WHERE r.from_type = 'agent' AND r.correlation_id = m.id
 			  )
-			ORDER BY m.created_at DESC, m.id DESC
+			  AND ($6 = '' OR m.id::text = $6)
+			ORDER BY (m.status = $4) DESC,
+			         CASE WHEN m.status = $4 THEN m.created_at END ASC,
+			         m.created_at DESC, m.id DESC
 			LIMIT 1
 		)
 		RETURNING id::text, from_type, from_id::text, to_agent_id::text, squad_id::text,
 		          type, payload, status, coalesce(correlation_id::text, ''), attempts, max_attempts,
 		          next_retry_at, expires_at, timeout_at, terminal_reason, created_at, delivered_at
-	`, agentID, domain.MessageCancelled, "cancelled by user", domain.MessagePending, domain.MessageDelivered)
+	`, agentID, domain.MessageCancelled, "cancelled by user", domain.MessagePending, domain.MessageDelivered, messageID)
 	updated, err := scanMessage(row)
 	if err != nil {
 		return nil, err

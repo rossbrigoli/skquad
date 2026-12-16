@@ -2716,6 +2716,59 @@ button.squad-tab.active {
   color: var(--status-blocked);
 }
 
+/* #612: messages sent while the agent works, waiting above the composer. */
+.chat-queue {
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.chat-queue-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.chat-queue-hint {
+  font-weight: 400;
+  color: var(--ink-faint);
+}
+
+.chat-queue-list {
+  list-style: none;
+  margin: var(--space-1) 0 0;
+  padding: 0;
+}
+
+.chat-queue-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+}
+
+.chat-queue-item + .chat-queue-item {
+  border-top: 1px solid var(--line);
+}
+
+.chat-queue-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--text-sm);
+  color: var(--ink);
+}
+
 .chat-hint {
   text-align: center;
   font-size: var(--text-xs);

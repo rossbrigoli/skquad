@@ -3117,7 +3117,7 @@ func (m *MemoryStore) FailMessage(ctx context.Context, agentID string, messageID
 	return cloneMessage(msg), nil
 }
 
-func (m *MemoryStore) CancelChatTurn(_ context.Context, agentID string) (*domain.Message, error) {
+func (m *MemoryStore) CancelChatTurn(_ context.Context, agentID, messageID string) (*domain.Message, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.agents[agentID]; !ok {
@@ -3126,10 +3126,13 @@ func (m *MemoryStore) CancelChatTurn(_ context.Context, agentID string) (*domain
 	resetAt := m.agents[agentID].ChatResetAt
 	var live *domain.Message
 	for _, msg := range m.messages {
+		if messageID != "" && msg.ID != messageID {
+			continue
+		}
 		if !m.cancelableChatTurnLocked(msg, agentID, resetAt) {
 			continue
 		}
-		if live == nil || msg.CreatedAt.After(live.CreatedAt) {
+		if live == nil || answeredBefore(msg, live) {
 			live = msg
 		}
 	}
@@ -3139,6 +3142,20 @@ func (m *MemoryStore) CancelChatTurn(_ context.Context, agentID string) (*domain
 	live.Status = domain.MessageCancelled
 	live.TerminalReason = "cancelled by user"
 	return cloneMessage(live), nil
+}
+
+// answeredBefore orders live chat turns the way the runtime answers them
+// (#612): pending messages first, oldest first; then delivered ones,
+// newest first.
+func answeredBefore(a, b *domain.Message) bool {
+	aPending := a.Status == domain.MessagePending
+	if aPending != (b.Status == domain.MessagePending) {
+		return aPending
+	}
+	if a.CreatedAt.Equal(b.CreatedAt) {
+		return aPending == (a.ID < b.ID)
+	}
+	return aPending == a.CreatedAt.Before(b.CreatedAt)
 }
 
 // cancelableChatTurnLocked reports whether one message is a live

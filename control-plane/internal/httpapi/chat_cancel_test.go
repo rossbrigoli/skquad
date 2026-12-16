@@ -155,3 +155,82 @@ func TestAgentGetMessageScopedToOwnMessages(t *testing.T) {
 	// Another agent gets 404, never the message.
 	doAgentJSONNoBody(t, handler, other.ID, otherCredential, http.MethodGet, pathMyMessagesPrefix+sent.ID, nil, http.StatusNotFound)
 }
+
+// #612: a message sent while the agent works waits in line. Stop cancels
+// the turn being answered (the oldest pending message), not the queued
+// one; a message_id cancels just that queued message.
+func TestCancelAgentChatTurnWithQueuedMessage(t *testing.T) {
+	t.Parallel()
+
+	handler := New(testConfig(), storage.NewMemoryStore())
+
+	var squad domain.Squad
+	doJSON(t, handler, http.MethodPost, pathSquads, map[string]any{
+		"name": "Queue Squad",
+	}, http.StatusCreated, &squad)
+	var agent domain.Agent
+	doJSON(t, handler, http.MethodPost, pathSquadsPrefix+squad.ID+pathAgents, map[string]any{
+		"name": "Queue Agent",
+	}, http.StatusCreated, &agent)
+
+	var first, second, third domain.Message
+	for _, m := range []struct {
+		text string
+		out  *domain.Message
+	}{{"first", &first}, {"second", &second}, {"third", &third}} {
+		doJSON(t, handler, http.MethodPost, pathAgentsPrefix+agent.ID+"/chat", map[string]any{
+			"message": m.text,
+		}, http.StatusCreated, m.out)
+	}
+
+	type cancelResult struct {
+		Cancelled bool   `json:"cancelled"`
+		MessageID string `json:"message_id"`
+	}
+	var queued cancelResult
+	doJSON(t, handler, http.MethodPost, pathAgentsPrefix+agent.ID+"/chat/cancel", map[string]any{
+		"message_id": third.ID,
+	}, http.StatusOK, &queued)
+	require.True(t, queued.Cancelled)
+	require.Equal(t, third.ID, queued.MessageID)
+
+	var again cancelResult
+	doJSON(t, handler, http.MethodPost, pathAgentsPrefix+agent.ID+"/chat/cancel", map[string]any{
+		"message_id": third.ID,
+	}, http.StatusOK, &again)
+	require.False(t, again.Cancelled, "a cancelled message cannot be cancelled twice")
+
+	var stop cancelResult
+	doJSON(t, handler, http.MethodPost, pathAgentsPrefix+agent.ID+"/chat/cancel", map[string]any{}, http.StatusOK, &stop)
+	require.True(t, stop.Cancelled)
+	require.Equal(t, first.ID, stop.MessageID, "stop cancels the turn being answered")
+
+	statuses := map[string]domain.MessageStatus{}
+	var history []domain.Message
+	doJSON(t, handler, http.MethodGet, pathAgentsPrefix+agent.ID+"/chat", nil, http.StatusOK, &history)
+	for _, msg := range history {
+		statuses[msg.ID] = msg.Status
+	}
+	require.Equal(t, domain.MessageCancelled, statuses[first.ID])
+	require.Equal(t, domain.MessagePending, statuses[second.ID])
+	require.Equal(t, domain.MessageCancelled, statuses[third.ID])
+}
+
+func TestCancelAgentChatTurnBadBody(t *testing.T) {
+	t.Parallel()
+
+	handler := New(testConfig(), storage.NewMemoryStore())
+
+	var squad domain.Squad
+	doJSON(t, handler, http.MethodPost, pathSquads, map[string]any{
+		"name": "Bad Body Squad",
+	}, http.StatusCreated, &squad)
+	var agent domain.Agent
+	doJSON(t, handler, http.MethodPost, pathSquadsPrefix+squad.ID+pathAgents, map[string]any{
+		"name": "Bad Body Agent",
+	}, http.StatusCreated, &agent)
+
+	doJSONNoBody(t, handler, http.MethodPost, pathAgentsPrefix+agent.ID+"/chat/cancel", map[string]any{
+		"unknown": true,
+	}, http.StatusBadRequest)
+}

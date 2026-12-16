@@ -5,7 +5,8 @@ package httpapi
 //	GET /api/v1/agents/{agentID}/exec-settings
 //	PUT /api/v1/agents/{agentID}/exec-settings   (If-Match required)
 //
-// Squad owner only (loadOwnedAgent, like /builtin-grants). The view carries
+// GET: the squad owner or a platform admin (loadAgentForSettingsRead);
+// PUT: the squad owner only (loadOwnedAgent), like /builtin-grants. The view carries
 // the agent's own tier and list, the platform floor (the exec policy's
 // minTier) and the effective tier the runtime enforces. The ETag covers
 // the agent's canonical settings and is sent as the header and the body
@@ -78,7 +79,7 @@ func minTierOf(policy json.RawMessage) string {
 
 // GET /api/v1/agents/{agentID}/exec-settings
 func (s *Server) getAgentExecSettings(w http.ResponseWriter, r *http.Request) {
-	agent, ok := s.loadOwnedAgent(w, r)
+	agent, ok := s.loadAgentForSettingsRead(w, r)
 	if !ok {
 		return
 	}

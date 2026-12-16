@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/api";
 import { parseExecSettingsView, type ExecSettingsView } from "../lib/execSettings";
+import { SQUAD_OWNER_ONLY_NOTE } from "../lib/builtinGrants";
 import type { ExecSettingsState } from "../lib/useExecSettings";
 
 const env = vi.hoisted(() => ({ apiPut: vi.fn() }));
@@ -48,6 +49,15 @@ beforeEach(() => {
 });
 
 describe("ExecSettingsSection", () => {
+  it("shows a read-only view to someone who may not change it", () => {
+    render(<ExecSettingsSection agentId="a1" token="tok" settings={state()} readOnly />);
+    expect(screen.getByRole("radio", { name: "Medium" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "High" })).toBeDisabled();
+    expect(screen.getByLabelText("Allowed commands")).toHaveAttribute("readonly");
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(screen.getByText(SQUAD_OWNER_ONLY_NOTE)).toBeInTheDocument();
+  });
+
   it("shows the tier, its explanation and the list", () => {
     renderSection(state());
     expect(screen.getByRole("radio", { name: "Medium" })).toBeChecked();
