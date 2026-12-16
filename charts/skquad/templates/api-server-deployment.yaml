@@ -26,6 +26,11 @@
 {{- if not (kindIs "bool" (get (.Values.chatStreaming | default dict) "enabled")) }}
   {{- fail (printf "chatStreaming.enabled must be a boolean (true or false, unquoted); got %v" (get (.Values.chatStreaming | default dict) "enabled" | toJson)) }}
 {{- end }}
+{{- range $m := (get (.Values.chatStreaming | default dict) "disabledModels" | default list) }}
+  {{- if or (not (kindIs "string" $m)) (contains "," $m) (eq (trim $m) "") }}
+    {{- fail (printf "chatStreaming.disabledModels must list model names (non-empty strings without commas); got %v" ($m | toJson)) }}
+  {{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

@@ -502,6 +502,21 @@ func agentEnv(agent *skquadv1.Agent) []corev1.EnvVar {
 	if gatewayURL := os.Getenv("SKQUAD_TOOL_GATEWAY_URL"); gatewayURL != "" {
 		env = append(env, corev1.EnvVar{Name: "SKQUAD_TOOL_GATEWAY_URL", Value: gatewayURL})
 	}
+	return append(env, chatStreamingEnv()...)
+}
+
+// chatStreamingEnv passes the ADR-0031 chat streaming switch and the list
+// of models that keep non-streamed calls to agent pods. Only when set: an
+// operator without them (the default, streaming off) leaves the pod spec
+// unchanged, so rolling this operator out restarts no agent.
+func chatStreamingEnv() []corev1.EnvVar {
+	var env []corev1.EnvVar
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("SKQUAD_AGENT_CHAT_STREAMING")), "true") {
+		env = append(env, corev1.EnvVar{Name: "SKQUAD_CHAT_STREAMING", Value: "true"})
+	}
+	if models := strings.TrimSpace(os.Getenv("SKQUAD_AGENT_CHAT_STREAMING_DISABLED_MODELS")); models != "" {
+		env = append(env, corev1.EnvVar{Name: "SKQUAD_CHAT_STREAMING_DISABLED_MODELS", Value: models})
+	}
 	return env
 }
 

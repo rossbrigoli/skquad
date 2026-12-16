@@ -352,12 +352,19 @@ checks both in CI. An api-server image older than ADR-0024 ignores them.
 ### Chat streaming (ADR-0031)
 
 `chatStreaming.enabled` (default `false`): `SKQUAD_CHAT_STREAMING` on the
-api-server. With `true` the api-server serves
+api-server, and through the operator on agent pods. With `true` agents
+stream chat replies as the model writes them: the api-server serves
 `GET /api/v1/agents/{id}/chat/stream`, a Server-Sent Events stream for the
-agent's chat page (squad owner and platform admins only). With `false` that
-endpoint answers 404 and the page keeps polling. This release sends pings
-only, to check the browser path; agent pods start sending tokens in a later
-release, which also passes the switch to them.
+agent's chat page (squad owner and platform admins only), and takes the
+agents' events on `POST /api/v1/agents/me/chat/stream`. With `false` both
+answer 404, agents make plain calls and the page keeps polling. The operator
+adds the env var to agent pods only when it is `true`, so turning it on (or
+off again) restarts the agents once; leaving it off changes no agent pod.
+
+`chatStreaming.disabledModels` (default `[]`): model names whose provider
+failed the streaming parity or usage check (ADR-0031 D2/D7,
+`scripts/chat_stream_parity.py`). Chat turns on these models keep
+non-streamed calls. Each entry must be a non-empty name without commas.
 
 Each api-server replica holds at most 256 streams, and 4 per agent per
 user; past either limit the endpoint answers 503 and the page keeps polling.
