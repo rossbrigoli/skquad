@@ -1,4 +1,4 @@
-# Deploy verification (CD-tool-agnostic)
+# Deploy Verification
 
 > **Status:** Implemented as `scripts/deploycheck.sh` + this procedure (GP-1e,
 > [ADR-0019](adr/0019-cd-tool-agnostic-deploy-path.md)). Agents answering

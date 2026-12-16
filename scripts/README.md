@@ -9,7 +9,7 @@ rest are tools for operators. Their unit tests live in
 | Script | What it checks | Where it runs |
 | --- | --- | --- |
 | `check_internal_names.sh` | No tracked file names internal hosts or tooling. Deliberate hits are listed in `internal-names-allowlist.txt`. `WORKLOG.md` is exempt. | CI, every PR |
-| `check_docs_freshness.sh` | `docs/implementation-status.md` has a well-formed `Last reviewed:` date. `--enforce-age` also fails when the date is too old. | CI (format), weekly workflow (age) |
+| `check_docs_freshness.sh` | `docs/ARCHITECTURE.md` has a well-formed `Last reviewed:` date. `--enforce-age` also fails when the date is too old. | CI (format), weekly workflow (age) |
 | `go-version-sync.py` | Every `go.mod`, Dockerfile and CI job uses the Go version in `.go-version` (`check`), and the CI runner's preinstalled Go matches it (`runner-drift`). | CI |
 
 ## Chart render checks

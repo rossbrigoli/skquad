@@ -1,4 +1,4 @@
-# TG-8 — Risk Tiers, Approval Workflows, Owner Inbox, Grant-Change Linter (v1 spec)
+# Risk Tiers, Approvals, Owner Inbox and Grant-Change Linter
 
 Implements docs/tool-gateway.md §8–9 (ADR-0015 patterns). Card S-254 (TG-8).
 This pins component interfaces so slices build in parallel.

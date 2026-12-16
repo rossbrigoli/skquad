@@ -1,21 +1,17 @@
-# skquad — Agent Collaboration & Messaging Design
+# Agent Collaboration and Messaging
 
-> **Status:** Draft v1 · **Decision:** [ADR-0004](adr/0004-message-bus.md)
->
-> Agents collaborate **asynchronously**. Within a squad they **pull tasks** and
-> **message each other** (delegate, consult). Across squads, a **user-defined
-> allow-list** (access grants) controls which agents may talk to which. All
-> messaging is **queued**, so a **busy agent is not disturbed** (protecting its
-> task context).
->
-> The queue, runtime inbox path, retry scheduling, expiry, dead-letter
-> transitions, delegate/handoff task materialization, and — since
-> **S-164** — the full agent-to-agent loop are implemented: a built-in
-> `send_message` tool (name-resolved against the squad roster), LLM-answered
-> peer `consult`s with routed `reply` messages, and a per-correlation-chain
-> message budget that fails runaway reply loops loudly. Richer consult/reply
-> *UI* (inbox views, thread grouping) remains follow-up work; see
-> [`implementation-status.md`](implementation-status.md).
+Agents collaborate **asynchronously**. Within a squad they **pull tasks** and
+**message each other** (delegate, consult). Across squads, a **user-defined
+allow-list** (access grants) controls which agents may talk to which. All
+messaging is **queued**, so a **busy agent is not disturbed** and its task
+context is protected. The decision is recorded in
+[ADR-0004](adr/0004-message-bus.md).
+
+The queue has retry scheduling, expiry and dead letters. Delegations and
+handoffs become tasks. Agents message each other with the built-in
+`send_message` tool, resolved by name against the squad roster. A peer
+`consult` is answered by the other agent's model, with a routed `reply`. A
+per-chain message budget stops runaway reply loops loudly.
 
 ---
 

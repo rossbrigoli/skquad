@@ -1,4 +1,4 @@
-# CI-offload: pod = fast loop, CI = test backend
+# CI Offload: the Pod Is the Fast Loop, CI Is the Test Backend
 
 > **Convention.** CI is the ground truth for tests; the agent pod is a
 > scratchpad with a fast inner loop.

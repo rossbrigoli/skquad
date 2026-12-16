@@ -1,13 +1,9 @@
-# skquad — Requirements
+# skquad Requirements
 
-> **Status:** Refined (v1) · **Owner:** Ross · **Last updated:** 2026-08-22
->
-> skquad is an **open-source, cloud-native Agentic AI platform**. The goal is a
-> simple, easy-to-use platform where a user can create AI agents **in minutes**.
->
-> This remains the product target. The current implemented slice and deferred
-> requirements are reconciled in
-> [`implementation-status.md`](implementation-status.md).
+skquad is an **open-source, cloud-native agentic AI platform**: a simple,
+easy-to-use platform where a user can create AI agents **in minutes**. This
+document states what the product must do. The design that meets it is in
+[`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 ---
 

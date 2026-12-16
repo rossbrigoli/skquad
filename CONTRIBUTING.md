@@ -117,7 +117,7 @@ Every CI job must pass before a pull request is merged:
   security-relevant shapes are asserted (see [`scripts/`](scripts/README.md)).
 - **Repository hygiene.** No tracked file may contain private hostnames or
   internal tool names (`scripts/check_internal_names.sh`), and
-  `docs/implementation-status.md` must keep a valid `Last reviewed:` date.
+  `docs/ARCHITECTURE.md` must keep a valid `Last reviewed:` date.
 
 ## Compatibility rules
 

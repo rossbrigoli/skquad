@@ -1,16 +1,15 @@
-# skquad — Control Plane API Design
+# Control Plane API
 
-> **Status:** Draft v1
->
-> The **API server** exposes a **REST API** for the web app and external
-> clients. It is the single entry point: it performs **authN** (OIDC JWT),
-> **authZ** (user RBAC + access grants), and all domain CRUD. It also queues
-> `Squad`/`Agent` CR intents that the Kubernetes outbox worker writes for the
-> operator to reconcile.
->
-> This document describes the target API shape. Implemented endpoints and
-> deferred cross-cutting behavior are reconciled in
-> [`implementation-status.md`](implementation-status.md).
+The **API server** exposes a **REST API** for the web app and external
+clients. It is the single entry point:
+
+- it performs **authN** (OIDC JWT, agent credentials, workload tokens);
+- it performs **authZ** (user RBAC and access grants);
+- it handles all domain CRUD;
+- it queues `Squad` and `Agent` resource changes, which the Kubernetes outbox
+  worker writes for the operator to reconcile.
+
+The component is in [`control-plane/`](../control-plane/README.md).
 
 ---
 

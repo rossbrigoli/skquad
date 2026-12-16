@@ -1,4 +1,4 @@
-# TG-6 Browser Service — Pinned Protocol (v1)
+# Browser Service Protocol
 
 Implements docs/tool-gateway.md §5.3 + §6.4 and ADR-0014. This document is the
 single source of truth for the wire contract between the tool-gateway `browser`

@@ -1,4 +1,4 @@
-# One browser pod per agent (S-375)
+# One Browser Pod per Agent
 
 - **Status:** Accepted. Ross decided the direction on 2026-12-12. The reviewer approved the design and the §9 decisions the same day, with the additions in §9 and §10. One adversarial review (security, correctness and operations) is folded in; §10 lists its findings.
 - **Supersedes:** the shared, pooled browser-service of ADR-0014. ADR-0014's quarantine model stays: browsing runs outside the agent pod, in `skquad-browser`, behind the tool gateway and the egress proxy.

@@ -1,16 +1,11 @@
-# skquad — Central LLM Gateway Design
+# LLM Gateway
 
-> **Status:** Draft v1 · **Decision:** [ADR-0002](adr/0002-llm-gateway.md)
->
-> The LLM gateway is the **single, model-agnostic endpoint** that **all agent
-> LLM calls** flow through. It is intended to be the enforcement point for
-> **metering, cost, BYOM routing, and agent permissions**. It is implemented
-> with the **LiteLLM proxy**.
->
-> The LiteLLM proxy, virtual-key provisioning, the metering callback path, and
-> key lifecycle enforcement (update/revoke on permission change, drift
-> reconciliation) are implemented. Full budget hardening remains follow-up
-> work; see [`implementation-status.md`](implementation-status.md).
+The LLM gateway is the **single, model-agnostic endpoint** that **all agent
+LLM calls** go through. It is the enforcement point for **model access,
+metering, cost and bring-your-own-model routing**. It is built on the
+**LiteLLM proxy** ([ADR-0002](adr/0002-llm-gateway.md)), and the control plane
+manages each agent's virtual key through its whole lifecycle. The component is
+in [`llm-gateway/`](../llm-gateway/README.md).
 
 ---
 

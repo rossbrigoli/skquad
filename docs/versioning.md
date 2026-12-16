@@ -1,4 +1,4 @@
-# Skquad Versioning (S-141)
+# Versioning
 
 Skquad uses semantic versioning in the shape **`major.minor.build`** (e.g. `0.1.100`).
 Every component in a release carries the same version, and the build number

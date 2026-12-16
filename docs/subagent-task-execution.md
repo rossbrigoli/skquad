@@ -1,4 +1,4 @@
-# Subagent Task Execution — Design Spec
+# Subagent Task Execution
 
 > **Status:** Implemented (ADR-0016 series, #250; follow-ups: turn budget S-298 #252, thread snapshot S-301 #256); on by default through the operator (`SKQUAD_TASK_SUBAGENT_ENABLED=true`, runtime's own default is false).
 > Companion to [ADR-0016](adr/0016-agent-driven-board-transitions.md).

@@ -1,20 +1,14 @@
-# skquad — Resource Registry Design
+# Resource Registry
 
-> **Status:** Draft v1
->
-> The **resource registry** is the catalog of things agents can use: **LLM
-> providers, skills, tools, APIs, knowledge bases, and project workspaces**.
-> The **platform admin registers** resources; the **squad owner grants** agents
-> access to them.
->
-> Registry CRUD, permission grants, and sanitized runtime resource discovery are
-> implemented. Since TG-1…TG-8 the **tool gateway** is the enforcement point
-> for `web`/`rest`/`mcp`/`git`/`browser` traffic, and grants carry risk
-> tiers, ceilings, confirmation gates and standing grants (see
-> [`tool-gateway.md`](tool-gateway.md),
-> [`tg8-grant-approvals-spec.md`](tg8-grant-approvals-spec.md)). Deeper
-> connector semantics remain follow-up work;
-> see [`implementation-status.md`](implementation-status.md).
+The **resource registry** is the catalog of things agents can use: **LLM
+providers, skills, tools, APIs, knowledge bases and project workspaces**. The
+**platform admin registers** resources, and the **squad owner grants** agents
+access to them.
+
+The **tool gateway** enforces grants for `web`, `rest`, `mcp`, `git`, `ssh`
+and `browser` traffic. Grants carry risk tiers, ceilings, confirmation gates
+and standing grants. See [`tool-gateway.md`](tool-gateway.md) and
+[`tg8-grant-approvals-spec.md`](tg8-grant-approvals-spec.md).
 
 ---
 

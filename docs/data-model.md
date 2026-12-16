@@ -1,4 +1,4 @@
-# skquad — Data Model (Postgres)
+# Data Model (Postgres)
 
 > **Status:** Draft v1 · **Decision:** [ADR-0005](adr/0005-persistence.md)
 >

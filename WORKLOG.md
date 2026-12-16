@@ -4451,3 +4451,13 @@ D
   - After rebasing on #632: the proxy is `<release>-http-proxy` in its own namespace (`skquad-egress`); browser-proxy, browser-service, operator and root READMEs say so.
 - Commands: link and anchor check (0 broken); scripts/check_internal_names.sh (ok).
 - Result: docs only. Stacked on S-482 (#631); the PR opens once #631 merges.
+
+## 2026-12-17 — S-484: architecture overview and docs/ describe the product
+
+- Ask (Ross): docs/ correct and current, architecture diagrams updated for the recent changes, docs about the product not progress. Ross chose to archive implementation-status.md and point the freshness check elsewhere.
+- Changes:
+  - docs/ARCHITECTURE.md rewritten: system diagram with the shared egress proxy in its own namespace (#632), agent egress path, terminal and k8s-mcp; control-plane background workers; sequence diagrams for task execution and streamed chat; governed tool calls with confirmations, exec risk tiers and tool-call audit; isolation and egress (ADR-0021, 0024, 0025, 0027, 0028, 0029, 0031). Carries "Last reviewed: 2026-12-17".
+  - implementation-status.md moved to docs/archive/ (links repointed). check_docs_freshness.sh, ci.yml, docs-freshness.yml, ci-cd.md, scripts/README.md, CONTRIBUTING.md now name docs/ARCHITECTURE.md; the bug template links the docs index.
+  - Status banners replaced by product intros in 13 design docs; doc titles lose TG/S labels; ADR index status column without PR, S or slice notes.
+- Commands: check_docs_freshness.sh (ok) and its 35 tests; check_internal_names.sh (ok); link and anchor check (0 broken); workflow YAML parses.
+- Result: docs and CI wiring only. In-body S-number cleanup and the web-app-ux rewrite follow on S-486.

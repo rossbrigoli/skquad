@@ -1,15 +1,11 @@
-# skquad — Agent Runtime Design
+# Agent Runtime
 
-> **Status:** Draft v1 · **Decision:** [ADR-0001](adr/0001-agent-runtime.md)
->
-> The agent runtime is the **thin custom harness** that runs inside each agent
-> pod. It owns the agent's lifecycle, task-scoped context, the core work loop,
-> and the plugin interface. It is **model-agnostic** (via LiteLLM) and
-> **extensible** (via plugins).
->
-> Current runtime behavior is partial but functional. See
-> [`implementation-status.md`](implementation-status.md) for implemented
-> features and remaining runtime safety gaps.
+The agent runtime is the **thin custom harness** that runs inside each agent
+pod. It owns the agent's lifecycle, task-scoped context, the core work loop,
+chat turns and the plugin interface. It is **model-agnostic** (through
+LiteLLM) and **extensible** (through plugins). The decision is recorded in
+[ADR-0001](adr/0001-agent-runtime.md); the component is in
+[`agent-runtime/`](../agent-runtime/README.md).
 
 ---
 
