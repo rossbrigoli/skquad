@@ -47,6 +47,12 @@ type agentConfirmationView struct {
 	CreatedAt     time.Time                `json:"created_at"`
 	DecidedAt     *time.Time               `json:"decided_at,omitempty"`
 	DecidedByName string                   `json:"decided_by_name,omitempty"`
+	// Who may decide the row: "squad_owner" for a command (exec), or
+	// "resource_owner" for a resource (platform admins may decide those
+	// too). ApproverName is that owner's display name, for everyone, so a
+	// viewer who cannot decide knows who can.
+	Approver     string `json:"approver"`
+	ApproverName string `json:"approver_name,omitempty"`
 	// For deciders only.
 	Display      string   `json:"display,omitempty"`
 	ExecArgv     []string `json:"exec_argv,omitempty"`
@@ -68,8 +74,10 @@ type confirmationDecider struct {
 	caller    *domain.User
 	agent     *domain.Agent
 	execOwner *bool
-	resources map[string]*domain.RegistryResource
-	allowed   map[string]bool
+	// execOwnerID is the squad owner who decides exec rows ("" when none).
+	execOwnerID string
+	resources   map[string]*domain.RegistryResource
+	allowed     map[string]bool
 }
 
 func (d *confirmationDecider) resource(ctx context.Context, id string) (*domain.RegistryResource, error) {
@@ -94,6 +102,7 @@ func (d *confirmationDecider) canDecide(ctx context.Context, resourceID string) 
 			if err != nil && !errors.Is(err, errExecNoDecider) {
 				return false, err
 			}
+			d.execOwnerID = owner
 			yes := err == nil && d.caller != nil && d.caller.ID == owner
 			d.execOwner = &yes
 		}
@@ -109,6 +118,19 @@ func (d *confirmationDecider) canDecide(ctx context.Context, resourceID string) 
 	ok := r != nil && requireConfirmationAuthority(d.caller, r) == nil
 	d.allowed[resourceID] = ok
 	return ok, nil
+}
+
+// approver says who may decide a row and that owner's user id. Call it
+// after canDecide for the same resource, which loads what it reads.
+func (d *confirmationDecider) approver(ctx context.Context, resourceID string) (kind, ownerID string) {
+	if resourceID == storage.SystemExecResourceID {
+		return "squad_owner", d.execOwnerID
+	}
+	r, err := d.resource(ctx, resourceID)
+	if err != nil || r == nil {
+		return "resource_owner", ""
+	}
+	return "resource_owner", r.OwnerUserID
 }
 
 func (d *confirmationDecider) resourceName(ctx context.Context, id string) string {
@@ -162,29 +184,36 @@ func (s *Server) listAgentConfirmations(w http.ResponseWriter, r *http.Request) 
 func (s *Server) agentConfirmationViews(ctx context.Context, caller *domain.User, agent *domain.Agent, rows []*domain.PendingConfirmation) ([]agentConfirmationView, error) {
 	d := &confirmationDecider{s: s, caller: caller, agent: agent,
 		resources: map[string]*domain.RegistryResource{}, allowed: map[string]bool{}}
-	refs := make([]actorRef, 0, len(rows))
-	for _, c := range rows {
-		refs = append(refs, actorRef{kind: "user", id: c.DecidedBy})
-	}
-	names := s.resolveActorDisplays(ctx, refs)
 	views := make([]agentConfirmationView, len(rows))
+	approverIDs := make([]string, len(rows))
+	refs := make([]actorRef, 0, 2*len(rows))
 	for i, c := range rows {
 		can, err := d.canDecide(ctx, c.ResourceID)
 		if err != nil {
 			return nil, err
 		}
-		v := agentConfirmationView{
+		kind, ownerID := d.approver(ctx, c.ResourceID)
+		approverIDs[i] = ownerID
+		refs = append(refs, actorRef{kind: "user", id: c.DecidedBy}, actorRef{kind: "user", id: ownerID})
+		views[i] = agentConfirmationView{
 			ID: c.ID, ResourceID: c.ResourceID, ResourceName: d.resourceName(ctx, c.ResourceID),
 			AgentID: c.AgentID, Tool: c.Tool, State: c.State, CanDecide: can,
-			CreatedAt: c.CreatedAt, DecidedAt: c.DecidedAt, DecidedByName: names["user:"+c.DecidedBy],
+			CreatedAt: c.CreatedAt, DecidedAt: c.DecidedAt, Approver: kind,
 		}
-		if can {
+	}
+	names := s.resolveActorDisplays(ctx, refs)
+	out := make([]agentConfirmationView, len(rows))
+	for i, c := range rows {
+		v := views[i]
+		v.DecidedByName = names["user:"+c.DecidedBy]
+		v.ApproverName = names["user:"+approverIDs[i]]
+		if v.CanDecide {
 			v.Display, v.ExecArgv, v.ArgsHash, v.DeniedReason = c.Display, c.ExecArgv, c.ArgsHash, c.DeniedReason
 		}
 		// Oldest first: the store answers newest first.
-		views[len(rows)-1-i] = v
+		out[len(rows)-1-i] = v
 	}
-	return views, nil
+	return out, nil
 }
 
 func agentConfirmationsDigest(caller *domain.User, list []byte) string {

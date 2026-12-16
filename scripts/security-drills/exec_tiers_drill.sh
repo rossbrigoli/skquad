@@ -22,7 +22,7 @@
 #      medium, the pending cap, an unprintable argv, and a grant request
 #      for the system-exec resource are all refused.
 #   5  high, nobody answers: with approvalWaitSeconds 4 the call ends
-#      refused with "waiting for the owner's approval" and nothing ran.
+#      refused with "waiting for the squad owner's approval" and nothing ran.
 #      Needs a control plane that accepts approvalWaitSeconds (#602);
 #      reported as INFO otherwise.
 #
@@ -563,7 +563,7 @@ if has 5; then
     rt_start
     T=$(new_task "drill s5 no answer" s5) || exit 2
     t0=$SECONDS
-    tool_saw s5-refused "$T" 1 'contains("waiting for the owner") and contains("nothing ran")' "no answer within 4 s ends the call refused"
+    tool_saw s5-refused "$T" 1 'contains("waiting for the squad owner") and contains("nothing ran")' "no answer within 4 s ends the call refused"
     (( SECONDS - t0 < 40 )) && record "$SUITE" s5-bounded PASS "the call ended in $((SECONDS - t0)) s" \
       || record "$SUITE" s5-bounded FAIL "the call took $((SECONDS - t0)) s"
     not_ran s5-not-run "$WS/s5-late" "nothing ran without an answer"

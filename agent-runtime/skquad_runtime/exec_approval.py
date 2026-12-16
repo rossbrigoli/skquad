@@ -131,7 +131,7 @@ class ExecApprover:
             return Approval(
                 mode="error",
                 error=(
-                    "exec: refused: the command holds characters the owner cannot be shown "
+                    "exec: refused: the command holds characters the squad owner cannot be shown "
                     "(control, format or separator characters), so it cannot be sent for approval"
                 ),
             )
@@ -184,10 +184,10 @@ class ExecApprover:
     # -- control-plane round trips -------------------------------------------
 
     def _ask(self, argv: list[str], program: str) -> Mapping[str, object]:
-        return self._post(CONFIRMATIONS_PATH, {"argv": argv, "program": program}, "ask the owner")
+        return self._post(CONFIRMATIONS_PATH, {"argv": argv, "program": program}, "ask the squad owner")
 
     def _consume(self, conf_id: str, argv: list[str]) -> Mapping[str, object]:
-        return self._post(f"{CONFIRMATIONS_PATH}/{conf_id}/consume", {"argv": argv}, "check the owner's answer")
+        return self._post(f"{CONFIRMATIONS_PATH}/{conf_id}/consume", {"argv": argv}, "check the squad owner's answer")
 
     def _post(self, path: str, body: dict, what: str) -> Mapping[str, object]:
         req = request.Request(
@@ -224,10 +224,10 @@ _HTTP_REFUSALS = {
     ),
     "no_decider": "exec: refused: the agent's squad has no owner who can approve commands",
     "too_many_pending": (
-        "exec: refused: too many commands are already waiting for the owner's approval; "
+        "exec: refused: too many commands are already waiting for the squad owner's approval; "
         "wait for answers before asking for more"
     ),
-    "invalid_exec_argv": "exec: refused: the control plane will not show this command to the owner",
+    "invalid_exec_argv": "exec: refused: the control plane will not show this command to the squad owner",
     "tool_disabled": "exec: refused: exec is disabled by platform policy",
     "tool_not_granted": "exec: refused: this agent no longer holds the exec tool",
 }
@@ -257,7 +257,7 @@ def _timed_out(conf_id: str) -> Approval:
         mode="timeout",
         confirmation_id=conf_id,
         error=(
-            f"exec: waiting for the owner's approval (confirmation {conf_id}); nothing ran. "
+            f"exec: waiting for the squad owner's approval (confirmation {conf_id}); nothing ran. "
             "Run the same command again later: an approval is used then, and a denial is reported."
         ),
     )
@@ -266,7 +266,7 @@ def _timed_out(conf_id: str) -> Approval:
 def _refused(conf_id: str, reason: str) -> Approval:
     if reason.startswith("denied_by_owner"):
         why = reason.partition(":")[2].strip()
-        text = "exec: the owner denied this command" + (f": {why}" if why else "")
+        text = "exec: the squad owner denied this command" + (f": {why}" if why else "")
     elif reason == "exec_tier_changed":
         text = "exec: refused: the agent's exec tier changed while it waited; the approval was not used"
     else:

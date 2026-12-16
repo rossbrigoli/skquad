@@ -4233,3 +4233,11 @@ D
 - Commands: /versionz → 0.2.653 (bf6f0292). As the e2e user: created squad s457-live-check and agent "runner" on gpt-4.1-mini (granted the model to the e2e user), granted exec, then via /proxy: PUT exec-settings medium [ls,wc,echo] → chat "ls / | wc -l"; PUT high [ls] → chat "uname -a" → GET /agents/:id/confirmations and /confirmations?mine=true&inbox_message_id=… → approve-once → second approve-once (409) → chat again → deny with reason. Agent image PATH ownership checked by the reviewer on the image (no cluster change).
 - Result: all as designed: pipe refused at medium; approval asked at high, same request in chat and Inbox, the outcome with decider shows in the Inbox lookup, 409 on a second answer, ran with approval=once; asked again next time; denial reason reached the agent; 304 on ETag repeat through the proxy. PATH dirs root:root 755, not writable by uid 65532.
 - Next: browser look at the two cards (the test squad is kept for it); then ADR-0029/0030.
+
+## 2026-12-16 11:09 ACDT — S-457: say who approves a command (Claude Code)
+
+- Objective: Ross's browser test: the read-only chat card did not say who can approve, and an agent told Ross a denial came from "the platform owner" (the runtime text said only "the owner").
+- Files changed: control-plane/internal/httpapi/agent_confirmations.go (+test): chat list rows carry `approver` (squad_owner / resource_owner) and `approver_name`. web: grantsWorkflow.ts `approverText`, ChatApprovalCard.tsx shows it to readers who cannot decide (+tests). agent-runtime exec_approval.py, exec_tiers.py: every model-visible "the owner" → "the squad owner" (+test). Drill check text. Docs: api-design, web-app-ux, ADR-0028.
+- Commands: go test ./internal/httpapi -run TestAgentConfirmations (7 pass); gocognit ≤15; runtime unittest test_exec_approval/test_exec_tiers (41 OK); web tsc; vitest grantsWorkflow + ChatApprovalCard (32 pass).
+- Result: PR open. Needs api-server, agent-runtime and web images.
+- Next: platform admin read access to an agent's grants (separate PR).
