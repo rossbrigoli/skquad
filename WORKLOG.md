@@ -4368,3 +4368,11 @@ D
 - Commands: bash -n; offline suite 19/19 pass locally.
 - Result: pushed to the open PR branch.
 - The measured D4 answer stands (Groot's manual python raw-socket re-run): Flannel delivers forged sources — same-node intact, cross-node pod-IP spoofs SNAT to the node. Agent egress stays off on this cluster until per-node anti-spoof rules exist.
+## 2026-12-17 02:59 ACDT — S-467: squad egress API, host list and private-only CIDR grants (ADR-0029 PR 3a) (Claude Code)
+
+- Objective: Ross asked to implement the host list per ADR-0029/0030. The order was agreed with the reviewer (CP API, then operator wiring behind a setting, rename after the dual image publish #625, ADR-0030 PR 3, web, drills; the reviewer asked for the spoofing drill early).
+- Files changed: control-plane/internal/domain/squad_egress.go (+test), httpapi/squad_egress_handlers.go (+test), server.go (routes; create checks egress; PATCH requires an object), storage/storage.go, postgres.go (SetSquadEgress CAS with row lock; UpdateSquad keeps stored egress in SQL), memory.go (same), storage/squad_egress_pg_test.go, docs/api-design.md, docs/deployment-operator.md, docs/implementation-status.md, docs/adr/0029-agent-egress-proxy.md (implementation notes), WORKLOG.md.
+- Commands: go test ./... (control-plane), Postgres test against the local s457-pg container, gocognit -over 15, gosec -severity high, a mutation check (dropping the PATCH egress keep fails TestSquadPatchKeepsStoredEgress).
+- Result: PR opened. A stored public grant warns without naming a release yet; PR 3b's operator condition will name it.
+- Next: spoofing drill script (for the cluster side to run), PR 3b operator wiring behind a setting, then the rename after #625 ships both image names.
+
