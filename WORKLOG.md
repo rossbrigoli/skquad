@@ -4279,3 +4279,12 @@ D
 - Files changed: control-plane storage CancelChatTurn tie-break `CASE WHEN pending THEN id END ASC`; postgres_wide_test ties two messages' created_at and checks Stop cancels the first message ListPendingMessages returns.
 - Commands: storage tests against Postgres 16 + pgvector (pass; the new check fails 8/8 without the fix); httpapi cancel tests.
 - Result: PR open. api-server image only.
+
+## 2026-12-17 00:24 ACDT — S-457: exec timeout text no longer promises a reported late denial (Claude Code)
+
+- Objective: the 0.2.658 live check (after #613/#614) found the runtime's timeout text promised "a denial is reported", but a denial given after the runtime stopped waiting is not; asking again creates a new request. Ross chose to keep that (a re-ask may have a different purpose, so the squad owner decides again) and fix only the text; he also asked why the wait is bounded (recorded in ADR-0028).
+- Live check on 0.2.658: platform admin reads of builtin-grants, exec-settings, tools and permissions on an agent in a squad they do not own return 200; the PUTs return 403 and nothing changed; confirmations carry approver squad_owner with the name; the runtime says "the squad owner". Late denial: c87ceeda timed out, was denied, and the re-ask created 93e4d553 (pending).
+- Files changed: agent-runtime/skquad_runtime/exec_approval.py (timeout text), agent-runtime/tests/test_exec_approval.py, docs/agent-runtime.md, docs/adr/0028-exec-risk-tiers.md (implementation note), WORKLOG.md.
+- Commands: venv python -m unittest tests.test_exec_approval tests.test_exec_tiers (41 OK); scripts/check_internal_names.sh.
+- Result: PR open (claude/S-457-timeout-wording).
+- Next: review, merge, deploy; new agent pods pick up the text.

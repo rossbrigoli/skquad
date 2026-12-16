@@ -346,3 +346,15 @@ who can (`approver`, `approver_name` on the chat list: the squad owner
 for a command, the resource owner or a platform admin otherwise), and
 every exec text the model sees says "the squad owner" instead of "the
 owner", which a model had read as "the platform owner".
+
+After the 0.2.658 live check (S-457): the runtime's timeout text no
+longer promises that a late denial is reported. A denial given after the
+runtime stopped waiting closes that request only; asking again for the
+same argv creates a new request, because the agent may need the command
+for a different reason and the squad owner decides each ask. A late
+approval is still used once inside its 15-minute TTL: it covers that
+exact argv, which does the same thing whatever the reason. The wait
+stays bounded (`approvalWaitSeconds`, default 300, at most 3600): a
+waiting call holds the agent's turn, a restart ends it anyway, and a
+command run hours after the conversation moved on would surprise the
+squad owner.
