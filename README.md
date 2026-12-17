@@ -335,6 +335,15 @@ Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to
 propose a change, set up a development environment and what a pull request
 needs.
 
+### What do the `S-###` references in the code mean?
+
+Comments, test names and commit messages across this repository cite work
+items like `(S-283)`. Those are cards from the private kanban board skquad
+was built on; the full set has been migrated here as closed issues, labelled
+`archived-kanban`. To resolve any reference, search issues for it, e.g.
+`s-283 in:title label:archived-kanban`. New work is tracked in plain GitHub
+issues — please don't add new `S-###` references to code.
+
 ## License
 
 Licensed under the [Apache License 2.0](LICENSE).
