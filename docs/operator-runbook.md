@@ -856,10 +856,10 @@ hosts); the render fails otherwise.
   hand). The shared browser Deployment rolls for its new `BROWSER_PROXY`;
   the operator restarts for its new env and updates every per-agent
   browser Deployment. Page loads fail until a browser pod has the new URL
-  and the new proxy is ready: expect a minute or two. The image is still
-  pulled as `skquad-browser-proxy` (`browserService.proxyImage`); the same
-  build is published as `skquad-http-proxy`, and the default switches once
-  a tag published under both names is pinned.
+  and the new proxy is ready: expect a minute or two. The image is
+  `skquad-http-proxy` (`browserService.proxyImage`). Builds from 0.2.668
+  on are also published as `skquad-browser-proxy`; a tag pin older than
+  that needs `proxyImage.repository` set to `skquad-browser-proxy`.
 
 There is no per-pod proxy sidecar mode.
 

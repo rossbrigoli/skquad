@@ -4503,3 +4503,12 @@ D
 - Left as is: test fixtures and examples that use `rossbrigoli/...` as sample repo names, docs/archive, WORKLOG history. The Go module paths are S-489 (#1111).
 - Commands: link and anchor check (0 broken); check_internal_names.sh (ok); check_docs_freshness.sh (ok); issue templates parse.
 - Result: docs, templates and one build-arg default; no behaviour change.
+
+## 2026-12-17 21:38 ACDT — S-467: the http-proxy image becomes the chart default (Claude Code)
+
+- Objective: finish ADR-0029 D7 step 2. The chart default `browserService.proxyImage.repository` is now `ghcr.io/skquad-ai/skquad-http-proxy`.
+- Why now: every release from 0.2.668 on is published under both names, and the k3s test cluster now pins 0.2.684. That pin came after the skquad-ai image incident: the new org's packages started private and 8 pods were in ImagePullBackOff until Ross made them public; Sherlock verified the recovery.
+- Files changed: charts/skquad/values.yaml, charts/skquad/README.md, browser-proxy/README.md, docs/ci-cd.md, docs/operator-runbook.md, docs/adr/0029-agent-egress-proxy.md, WORKLOG.md.
+- Commands: both chart checks pass; helm template renders the proxy as skquad-http-proxy.
+- Result: PR opened.
+- Next: D7 step 3 (stop publishing skquad-browser-proxy; the workflow change is Sherlock's); ADR-0030 PR 3.

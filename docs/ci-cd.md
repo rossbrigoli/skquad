@@ -117,7 +117,7 @@ Published images use the GHCR namespace `skquad-ai`:
 | Embedder | `ghcr.io/skquad-ai/skquad-embedder` (CUDA variant: same image, tags with a `-cuda` suffix) |
 | Terminal service | `ghcr.io/skquad-ai/skquad-terminal-service` |
 | Browser service | `ghcr.io/skquad-ai/skquad-browser-service` |
-| Egress proxy (`http-proxy`, built from `browser-proxy/`) | `ghcr.io/skquad-ai/skquad-browser-proxy` and `ghcr.io/skquad-ai/skquad-http-proxy`: the same build under both names (ADR-0029 D7); the chart pulls `skquad-browser-proxy` until clusters pin a tag published under both |
+| Egress proxy (`http-proxy`, built from `browser-proxy/`) | `ghcr.io/skquad-ai/skquad-http-proxy`, the chart default; the same build is also published as `ghcr.io/skquad-ai/skquad-browser-proxy` until that name is retired (ADR-0029 D7) |
 | Agent flavor `full` | `ghcr.io/skquad-ai/skquad-agent-full` |
 
 Tags:

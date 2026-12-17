@@ -312,3 +312,7 @@ caller's hosts). The image repository value stays `skquad-browser-proxy`
 until a tag published under both names is pinned; the values keys stay under
 `browserService` and the source directory keeps `browser-proxy/`, so
 existing overrides and the build workflows apply unchanged.
+
+The image repository default became `skquad-http-proxy` once the k3s test
+cluster pinned a release published under both names (0.2.684; the first
+was 0.2.668). D7 step 3, retiring the old name, follows.
