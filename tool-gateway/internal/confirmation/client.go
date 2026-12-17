@@ -23,7 +23,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/cpclient"
 )
 
 // ErrUnavailable means the CP could not deliver a usable confirmation

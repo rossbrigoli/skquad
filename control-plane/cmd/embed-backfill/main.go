@@ -17,10 +17,10 @@ import (
 	"os"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/backfill"
-	"github.com/rossbrigoli/skquad/control-plane/internal/config"
-	"github.com/rossbrigoli/skquad/control-plane/internal/embeddings"
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/control-plane/internal/backfill"
+	"github.com/skquad-ai/skquad/control-plane/internal/config"
+	"github.com/skquad-ai/skquad/control-plane/internal/embeddings"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
 )
 
 func main() {

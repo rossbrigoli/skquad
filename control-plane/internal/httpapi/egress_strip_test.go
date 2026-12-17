@@ -15,9 +15,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/egresspolicy"
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/egresspolicy"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
 )
 
 // s386ToolNames are tool names that contain a denylisted substring.

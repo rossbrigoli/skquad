@@ -37,7 +37,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // maxMemoryImportBatchItems bounds one import request.

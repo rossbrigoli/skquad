@@ -8,8 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
 )
 
 // wakeFixture creates a squad + agent + identity with an APPLIED upsert_agent

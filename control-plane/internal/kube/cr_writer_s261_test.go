@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // S-261: the CR writer mirrors the control-plane-fixed workspace PVC name

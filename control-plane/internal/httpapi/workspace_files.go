@@ -31,8 +31,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/config"
-	"github.com/rossbrigoli/skquad/control-plane/internal/kube"
+	"github.com/skquad-ai/skquad/control-plane/internal/config"
+	"github.com/skquad-ai/skquad/control-plane/internal/kube"
 )
 
 // workspaceRoot mirrors the operator's defaultWorkspaceMountPath.

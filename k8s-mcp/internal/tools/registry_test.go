@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/rossbrigoli/skquad/k8s-mcp/internal/config"
-	"github.com/rossbrigoli/skquad/k8s-mcp/internal/k8s"
+	"github.com/skquad-ai/skquad/k8s-mcp/internal/config"
+	"github.com/skquad-ai/skquad/k8s-mcp/internal/k8s"
 )
 
 // fakeAPI records requests and serves canned Kubernetes API responses.

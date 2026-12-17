@@ -32,10 +32,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/config"
-	"github.com/rossbrigoli/skquad/control-plane/internal/kube"
-	"github.com/rossbrigoli/skquad/control-plane/internal/metrics"
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/control-plane/internal/config"
+	"github.com/skquad-ai/skquad/control-plane/internal/kube"
+	"github.com/skquad-ai/skquad/control-plane/internal/metrics"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
 )
 
 const (

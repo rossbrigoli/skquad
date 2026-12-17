@@ -22,7 +22,7 @@ import (
 	"log"
 	"net/http"
 
-	"github.com/rossbrigoli/skquad/k8s-mcp/internal/tools"
+	"github.com/skquad-ai/skquad/k8s-mcp/internal/tools"
 )
 
 // ProtocolVersion matches what the skquad gateway advertises on

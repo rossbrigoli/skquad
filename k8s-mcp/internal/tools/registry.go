@@ -28,8 +28,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/rossbrigoli/skquad/k8s-mcp/internal/config"
-	"github.com/rossbrigoli/skquad/k8s-mcp/internal/k8s"
+	"github.com/skquad-ai/skquad/k8s-mcp/internal/config"
+	"github.com/skquad-ai/skquad/k8s-mcp/internal/k8s"
 )
 
 // Result is a tool invocation outcome rendered into an MCP tool result.

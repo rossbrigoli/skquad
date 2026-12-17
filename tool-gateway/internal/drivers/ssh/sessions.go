@@ -22,8 +22,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/confirmation"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/confirmation"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/drivers"
 )
 
 // EmergencyMaxTTLMinutes caps emergency-lane session credentials

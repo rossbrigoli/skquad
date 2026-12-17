@@ -10,9 +10,9 @@ import (
 	"encoding/json"
 	"slices"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/egresspolicy"
-	"github.com/rossbrigoli/skquad/shared/mcppolicy"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/egresspolicy"
+	"github.com/skquad-ai/skquad/shared/mcppolicy"
 )
 
 // effectiveMCPCeiling is the ceiling the gateway enforces for an mcp

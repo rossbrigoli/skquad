@@ -3,7 +3,7 @@ package httpapi
 import (
 	"testing"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // S-439: tri-state decode of the per-agent chat tool budget. Absent or

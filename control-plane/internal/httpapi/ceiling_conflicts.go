@@ -16,9 +16,9 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/egresspolicy"
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/egresspolicy"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
 )
 
 // ceilingGrantConflict is one grant that exceeds a proposed ceiling.

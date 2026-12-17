@@ -15,7 +15,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	skquadv1 "github.com/rossbrigoli/skquad/operator/internal/api/v1"
+	skquadv1 "github.com/skquad-ai/skquad/operator/internal/api/v1"
 )
 
 func int32ptr(v int32) *int32 { return &v }

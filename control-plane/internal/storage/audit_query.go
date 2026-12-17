@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // AuditQuery (S-402) is the structured audit-log query behind the Audit

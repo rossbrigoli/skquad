@@ -10,7 +10,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 func operatingModelKeys(t *testing.T, raw json.RawMessage) map[string]json.RawMessage {

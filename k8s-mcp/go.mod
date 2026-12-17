@@ -1,4 +1,4 @@
-module github.com/rossbrigoli/skquad/k8s-mcp
+module github.com/skquad-ai/skquad/k8s-mcp
 
 go 1.26.8
 

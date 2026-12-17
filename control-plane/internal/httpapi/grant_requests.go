@@ -33,10 +33,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/egresspolicy"
-	"github.com/rossbrigoli/skquad/control-plane/internal/grantlint"
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/egresspolicy"
+	"github.com/skquad-ai/skquad/control-plane/internal/grantlint"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
 )
 
 // GrantChangeSnapshot aliases the §A pinned linter snapshot — the real

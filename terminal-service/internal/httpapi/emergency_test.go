@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossbrigoli/skquad/terminal-service/internal/recorder"
-	"github.com/rossbrigoli/skquad/terminal-service/internal/sshexec"
+	"github.com/skquad-ai/skquad/terminal-service/internal/recorder"
+	"github.com/skquad-ai/skquad/terminal-service/internal/sshexec"
 )
 
 // captureStarter records the last open request so cert-TTL clamping is

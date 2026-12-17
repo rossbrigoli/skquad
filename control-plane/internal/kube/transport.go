@@ -13,7 +13,7 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/config"
+	"github.com/skquad-ai/skquad/control-plane/internal/config"
 )
 
 // newK8sTLSConfig derives the TLS settings every in-cluster client uses

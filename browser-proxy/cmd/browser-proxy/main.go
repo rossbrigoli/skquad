@@ -16,9 +16,9 @@ import (
 
 	"k8s.io/client-go/rest"
 
-	"github.com/rossbrigoli/skquad/browser-proxy/internal/callers"
-	"github.com/rossbrigoli/skquad/browser-proxy/internal/proxy"
-	"github.com/rossbrigoli/skquad/shared/netguard"
+	"github.com/skquad-ai/skquad/browser-proxy/internal/callers"
+	"github.com/skquad-ai/skquad/browser-proxy/internal/proxy"
+	"github.com/skquad-ai/skquad/shared/netguard"
 )
 
 // callerRulesEnv turns on per-caller rules (ADR-0029): "on" or "off".

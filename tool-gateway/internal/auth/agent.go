@@ -24,7 +24,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/policy"
 )
 
 // AgentPrincipal is the resolved caller identity attached to the request context.

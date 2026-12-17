@@ -1,11 +1,11 @@
-module github.com/rossbrigoli/skquad/browser-proxy
+module github.com/skquad-ai/skquad/browser-proxy
 
 go 1.26.8
 
 toolchain go1.26.12
 
 require (
-	github.com/rossbrigoli/skquad/shared v0.0.0
+	github.com/skquad-ai/skquad/shared v0.0.0
 	k8s.io/api v0.37.4
 	k8s.io/apimachinery v0.37.4
 	k8s.io/client-go v0.37.4
@@ -58,4 +58,4 @@ require (
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
 
-replace github.com/rossbrigoli/skquad/shared => ../shared
+replace github.com/skquad-ai/skquad/shared => ../shared

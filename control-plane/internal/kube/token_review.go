@@ -23,7 +23,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/config"
+	"github.com/skquad-ai/skquad/control-plane/internal/config"
 )
 
 // tokenReviewResponseCap bounds the TokenReview response body.

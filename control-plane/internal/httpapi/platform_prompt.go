@@ -22,7 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/promptcompo"
+	"github.com/skquad-ai/skquad/control-plane/internal/promptcompo"
 )
 
 // loadPlatformPromptOverride reads the operator platform-prompt override

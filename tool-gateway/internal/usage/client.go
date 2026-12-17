@@ -25,7 +25,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/cpclient"
 )
 
 // Report is one per-resource usage report. Count defaults to 1 per

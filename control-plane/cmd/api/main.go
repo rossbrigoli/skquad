@@ -18,12 +18,12 @@ import (
 	// timezone is rejected: "unknown time zone Australia/Adelaide".
 	_ "time/tzdata"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/auth"
-	"github.com/rossbrigoli/skquad/control-plane/internal/config"
-	"github.com/rossbrigoli/skquad/control-plane/internal/httpapi"
-	"github.com/rossbrigoli/skquad/control-plane/internal/kube"
-	"github.com/rossbrigoli/skquad/control-plane/internal/metrics"
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/control-plane/internal/auth"
+	"github.com/skquad-ai/skquad/control-plane/internal/config"
+	"github.com/skquad-ai/skquad/control-plane/internal/httpapi"
+	"github.com/skquad-ai/skquad/control-plane/internal/kube"
+	"github.com/skquad-ai/skquad/control-plane/internal/metrics"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
 )
 
 // readHeaderTimeout bounds how long a client may take to send request

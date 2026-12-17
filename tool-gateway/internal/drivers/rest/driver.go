@@ -43,10 +43,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rossbrigoli/skquad/shared/netguard"
+	"github.com/skquad-ai/skquad/shared/netguard"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/credentials"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/credentials"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/drivers"
 )
 
 // Timeout is the fixed per-call upstream timeout (the rest ceiling shape

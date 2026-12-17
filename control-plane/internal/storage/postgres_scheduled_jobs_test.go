@@ -15,7 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 func pgDueJob(t *testing.T, store *PostgresStore, agentID, squadID, createdBy, title string, nextRun time.Time) *domain.ScheduledJob {

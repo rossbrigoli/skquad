@@ -32,9 +32,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/egresspolicy"
-	"github.com/rossbrigoli/skquad/control-plane/internal/kube"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/egresspolicy"
+	"github.com/skquad-ai/skquad/control-plane/internal/kube"
 )
 
 // errSecretStoreUnconfigured guards BYO writes when no K8s Secret

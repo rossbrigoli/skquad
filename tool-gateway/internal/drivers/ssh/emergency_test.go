@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/confirmation"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/confirmation"
 )
 
 // emergencyTerminal fakes the terminal-service session endpoints and

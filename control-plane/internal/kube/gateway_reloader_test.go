@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/config"
+	"github.com/skquad-ai/skquad/control-plane/internal/config"
 )
 
 // S-189 coverage: gateway rollout-restart helper (S-GWREG).

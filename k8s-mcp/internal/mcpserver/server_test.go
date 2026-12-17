@@ -10,8 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/rossbrigoli/skquad/k8s-mcp/internal/config"
-	"github.com/rossbrigoli/skquad/k8s-mcp/internal/tools"
+	"github.com/skquad-ai/skquad/k8s-mcp/internal/config"
+	"github.com/skquad-ai/skquad/k8s-mcp/internal/tools"
 )
 
 const testToken = "s3cr3t-bearer-token"

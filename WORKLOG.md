@@ -4488,3 +4488,10 @@ D
 - Files changed: `agent-runtime/flavors/full/Dockerfile` (`GO_IMAGE` default and its comment).
 - Commands: `python scripts/go-version-sync.py check` (ok); confirmed the `golang:1.26.12` tag exists on Docker Hub. Image not built or scanned locally.
 - Result: the next Images build ships Go 1.26.12 in agent-full; the Image scan run after it confirms the findings are gone.
+
+## 2026-12-17 — S-489: Go module paths follow the repo to skquad-ai
+
+- Ask (Ross): the repo moved to github.com/skquad-ai/skquad; update the Go module paths.
+- Changes: the 7 modules (shared, browser-proxy, k8s-mcp, terminal-service, tool-gateway, operator, control-plane) are now `github.com/skquad-ai/skquad/<module>`: go.mod module lines, the three `replace ... => ../shared` directives and requires, every import (935 lines in 480 files), and the module path named in shared/README.md. No other file names a package path (no ldflags or config). Test fixtures that use `rossbrigoli/...` as sample repo or image names are left as they are.
+- Commands: per module `go build ./...`, `go vet ./...`, `go test ./...` (all pass), `go mod tidy -diff` (no change). gofmt reports the same 17 files before and after (existing formatting, not touched here).
+- Result: no behaviour change. Open branches that touch Go imports will need a rebase; the conflicts are import lines only.

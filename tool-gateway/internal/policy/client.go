@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/cpclient"
 )
 
 // ErrPolicyUnavailable means the policy for an agent could not be resolved

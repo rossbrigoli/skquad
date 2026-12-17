@@ -1,4 +1,4 @@
-module github.com/rossbrigoli/skquad/operator
+module github.com/skquad-ai/skquad/operator
 
 go 1.26.8
 

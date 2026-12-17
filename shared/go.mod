@@ -1,4 +1,4 @@
-module github.com/rossbrigoli/skquad/shared
+module github.com/skquad-ai/skquad/shared
 
 go 1.26.8
 

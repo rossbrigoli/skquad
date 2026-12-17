@@ -16,7 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
-	"github.com/rossbrigoli/skquad/terminal-service/internal/caclient"
+	"github.com/skquad-ai/skquad/terminal-service/internal/caclient"
 )
 
 // testSSHServer is a minimal in-process SSH server exercising the

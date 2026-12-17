@@ -7,7 +7,7 @@ package mcp
 import (
 	"encoding/json"
 
-	"github.com/rossbrigoli/skquad/shared/mcppolicy"
+	"github.com/skquad-ai/skquad/shared/mcppolicy"
 )
 
 // DefaultMaxArgsBytes is applied when no policy layer sets a cap.
