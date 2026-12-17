@@ -204,20 +204,20 @@ port 8080 answers 404 for both.
 
 The chart defaults to GHCR images published by the repository workflows:
 
-- `ghcr.io/rossbrigoli/skquad-api-server`
-- `ghcr.io/rossbrigoli/skquad-operator`
-- `ghcr.io/rossbrigoli/skquad-llm-gateway`
-- `ghcr.io/rossbrigoli/skquad-tool-gateway` (also runs the fence canary)
-- `ghcr.io/rossbrigoli/skquad-agent-runtime`
-- `ghcr.io/rossbrigoli/skquad-web`
-- `ghcr.io/rossbrigoli/skquad-embedder`
+- `ghcr.io/skquad-ai/skquad-api-server`
+- `ghcr.io/skquad-ai/skquad-operator`
+- `ghcr.io/skquad-ai/skquad-llm-gateway`
+- `ghcr.io/skquad-ai/skquad-tool-gateway` (also runs the fence canary)
+- `ghcr.io/skquad-ai/skquad-agent-runtime`
+- `ghcr.io/skquad-ai/skquad-web`
+- `ghcr.io/skquad-ai/skquad-embedder`
 - optional: `skquad-browser-service`, the http-proxy (published as both
   `skquad-browser-proxy`, the chart default for now, and
   `skquad-http-proxy`), `skquad-terminal-service` (with `smallstep/step-ca`),
   `skquad-k8s-mcp`
 
 An empty `tag` means the chart `appVersion`. A released chart
-(`oci://ghcr.io/rossbrigoli/charts/skquad`) carries the exact release there;
+(`oci://ghcr.io/skquad-ai/charts/skquad`) carries the exact release there;
 a git checkout follows the `major.minor` series.
 
 Override `image.*.repository` and `image.*.tag` for local builds, private

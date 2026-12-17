@@ -42,11 +42,11 @@ The next release run (149) is therefore **0.1.100**, the one after (150) is
 component image is tagged with that version:
 
 ```
-ghcr.io/rossbrigoli/skquad-api-server:0.1.100     (+ :0.1, :sha-<sha>, :latest)
-ghcr.io/rossbrigoli/skquad-operator:0.1.100
-ghcr.io/rossbrigoli/skquad-agent-runtime:0.1.100
-ghcr.io/rossbrigoli/skquad-llm-gateway:0.1.100
-ghcr.io/rossbrigoli/skquad-web:0.1.100
+ghcr.io/skquad-ai/skquad-api-server:0.1.100     (+ :0.1, :sha-<sha>, :latest)
+ghcr.io/skquad-ai/skquad-operator:0.1.100
+ghcr.io/skquad-ai/skquad-agent-runtime:0.1.100
+ghcr.io/skquad-ai/skquad-llm-gateway:0.1.100
+ghcr.io/skquad-ai/skquad-web:0.1.100
 ```
 
 and passes `SKQUAD_VERSION` / `SKQUAD_COMMIT` as Docker build args.

@@ -100,7 +100,7 @@ Sum of default pod *requests* for the control plane (with bundled Postgres):
 ### Images
 
 Release images are public GHCR images:
-`ghcr.io/rossbrigoli/skquad-{api-server,operator,llm-gateway,tool-gateway,agent-runtime,web,embedder,browser-service,browser-proxy,http-proxy,terminal-service}`,
+`ghcr.io/skquad-ai/skquad-{api-server,operator,llm-gateway,tool-gateway,agent-runtime,web,embedder,browser-service,browser-proxy,http-proxy,terminal-service}`,
 tagged `major.minor.build` (e.g. `0.1.299`) — see
 [versioning.md](versioning.md). Override `image.*.repository`/`image.*.tag`
 for private mirrors or `sha-<digest>` pinning.
@@ -186,7 +186,7 @@ Clearing the value puts agents back on the default runtime.
 ## 3. Generic install (any flavor)
 
 ```bash
-git clone https://github.com/rossbrigoli/skquad && cd skquad
+git clone https://github.com/skquad-ai/skquad && cd skquad
 
 # Review first:
 helm lint charts/skquad -f my-values.yaml

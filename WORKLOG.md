@@ -4495,3 +4495,11 @@ D
 - Changes: the 7 modules (shared, browser-proxy, k8s-mcp, terminal-service, tool-gateway, operator, control-plane) are now `github.com/skquad-ai/skquad/<module>`: go.mod module lines, the three `replace ... => ../shared` directives and requires, every import (935 lines in 480 files), and the module path named in shared/README.md. No other file names a package path (no ldflags or config). Test fixtures that use `rossbrigoli/...` as sample repo or image names are left as they are.
 - Commands: per module `go build ./...`, `go vet ./...`, `go test ./...` (all pass), `go mod tidy -diff` (no change). gofmt reports the same 17 files before and after (existing formatting, not touched here).
 - Result: no behaviour change. Open branches that touch Go imports will need a rebase; the conflicts are import lines only.
+
+## 2026-12-17 — S-490: repo links and image paths point at skquad-ai
+
+- Ask (Ross): after the move to github.com/skquad-ai/skquad, update the web links.
+- Changes: `https://github.com/rossbrigoli/skquad` becomes `https://github.com/skquad-ai/skquad` in the README (badges, clone command), CONTRIBUTING, the issue templates and docs (installation, deployment-operator, deploy-verification, ci-offload's API URL). Documented image and chart paths move to `ghcr.io/skquad-ai` (chart README, ci-cd, installation, versioning, deploy-verification), matching where #1110 publishes. The agent-full Dockerfile's local-build `BASE_IMAGE` default and an operator comment follow; CI already passes `BASE_IMAGE` explicitly.
+- Left as is: test fixtures and examples that use `rossbrigoli/...` as sample repo names, docs/archive, WORKLOG history. The Go module paths are S-489 (#1111).
+- Commands: link and anchor check (0 broken); check_internal_names.sh (ok); check_docs_freshness.sh (ok); issue templates parse.
+- Result: docs, templates and one build-arg default; no behaviour change.

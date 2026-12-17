@@ -12,7 +12,7 @@
 # build-flavor-full) to the skquad-agent-runtime image of the SAME
 # release version (the flavor build runs after the matrix build).
 # The default only exists for local/manual builds.
-ARG BASE_IMAGE=ghcr.io/rossbrigoli/skquad-agent-runtime:latest
+ARG BASE_IMAGE=ghcr.io/skquad-ai/skquad-agent-runtime:latest
 # Toolchain upstream images, pinned by version tag:
 #   node:22        - current Node LTS line (npm ships with it).
 #   golang:1.26.12 - matches the control-plane go.mod `toolchain`

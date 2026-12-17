@@ -7,7 +7,7 @@ needs before it can be merged.
 ## Ways to contribute
 
 - **Report a bug** or **request a feature** with the
-  [issue templates](https://github.com/rossbrigoli/skquad/issues/new/choose).
+  [issue templates](https://github.com/skquad-ai/skquad/issues/new/choose).
   Search existing issues first.
 - **Improve the docs.** Corrections are always welcome; the docs should
   describe how skquad works today.

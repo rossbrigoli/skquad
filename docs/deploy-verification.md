@@ -69,9 +69,9 @@ line for machine reading.
 
 ```bash
 scripts/deploycheck.sh \
-  --repo https://github.com/rossbrigoli/skquad.git \
+  --repo https://github.com/skquad-ai/skquad.git \
   --expect-sha "$(git rev-parse origin/main)" \
-  --image ghcr.io/rossbrigoli/skquad-api-server:0.1.427 \
+  --image ghcr.io/skquad-ai/skquad-api-server:0.1.427 \
   --namespace skquad-system --workload deploy/skquad-api-server \
   [--kubectl] [--url https://skquad.example.com/api/healthz]
 ```

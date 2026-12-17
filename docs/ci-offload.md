@@ -52,7 +52,7 @@ system:
    ```text
    wait_for add
      title: "CI for PR #NNN"
-     url:   https://api.github.com/repos/rossbrigoli/skquad/actions/runs?head_sha=<sha>&per_page=1
+     url:   https://api.github.com/repos/skquad-ai/skquad/actions/runs?head_sha=<sha>&per_page=1
      done_when: {json_field: "workflow_runs.0.status", equals: "completed"}
      deadline: <now + ~1h>
    ```

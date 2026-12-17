@@ -103,22 +103,22 @@ workflow or `.grype.yaml` runs it too.
 
 ## Image Publishing
 
-Published images use the GHCR namespace `rossbrigoli`:
+Published images use the GHCR namespace `skquad-ai`:
 
 | Component | Image |
 |-----------|-------|
-| API server | `ghcr.io/rossbrigoli/skquad-api-server` |
-| Operator | `ghcr.io/rossbrigoli/skquad-operator` |
-| Agent runtime | `ghcr.io/rossbrigoli/skquad-agent-runtime` |
-| LLM gateway | `ghcr.io/rossbrigoli/skquad-llm-gateway` |
-| Web | `ghcr.io/rossbrigoli/skquad-web` |
-| Tool gateway (also runs the fence canary) | `ghcr.io/rossbrigoli/skquad-tool-gateway` |
-| K8s MCP server | `ghcr.io/rossbrigoli/skquad-k8s-mcp` |
-| Embedder | `ghcr.io/rossbrigoli/skquad-embedder` (CUDA variant: same image, tags with a `-cuda` suffix) |
-| Terminal service | `ghcr.io/rossbrigoli/skquad-terminal-service` |
-| Browser service | `ghcr.io/rossbrigoli/skquad-browser-service` |
-| Egress proxy (`http-proxy`, built from `browser-proxy/`) | `ghcr.io/rossbrigoli/skquad-browser-proxy` and `ghcr.io/rossbrigoli/skquad-http-proxy`: the same build under both names (ADR-0029 D7); the chart pulls `skquad-browser-proxy` until clusters pin a tag published under both |
-| Agent flavor `full` | `ghcr.io/rossbrigoli/skquad-agent-full` |
+| API server | `ghcr.io/skquad-ai/skquad-api-server` |
+| Operator | `ghcr.io/skquad-ai/skquad-operator` |
+| Agent runtime | `ghcr.io/skquad-ai/skquad-agent-runtime` |
+| LLM gateway | `ghcr.io/skquad-ai/skquad-llm-gateway` |
+| Web | `ghcr.io/skquad-ai/skquad-web` |
+| Tool gateway (also runs the fence canary) | `ghcr.io/skquad-ai/skquad-tool-gateway` |
+| K8s MCP server | `ghcr.io/skquad-ai/skquad-k8s-mcp` |
+| Embedder | `ghcr.io/skquad-ai/skquad-embedder` (CUDA variant: same image, tags with a `-cuda` suffix) |
+| Terminal service | `ghcr.io/skquad-ai/skquad-terminal-service` |
+| Browser service | `ghcr.io/skquad-ai/skquad-browser-service` |
+| Egress proxy (`http-proxy`, built from `browser-proxy/`) | `ghcr.io/skquad-ai/skquad-browser-proxy` and `ghcr.io/skquad-ai/skquad-http-proxy`: the same build under both names (ADR-0029 D7); the chart pulls `skquad-browser-proxy` until clusters pin a tag published under both |
+| Agent flavor `full` | `ghcr.io/skquad-ai/skquad-agent-full` |
 
 Tags:
 
