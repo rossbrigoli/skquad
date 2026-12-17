@@ -1,6 +1,6 @@
 """Unit tests for scripts/sonar-severity-gate.py (S-189, test-only).
 
-All HTTP is mocked — no real SonarQube/task-board traffic, no sleeps.
+All HTTP is mocked — no real SonarQube/GitHub traffic, no sleeps.
 """
 
 import sys
@@ -20,7 +20,7 @@ def base_env(monkeypatch):
     monkeypatch.setenv("SONAR_TOKEN", "tok")
     monkeypatch.setenv("SONAR_PROJECT", "skquad")
     monkeypatch.setenv("GATE_SETTLE_SECONDS", "0")
-    for opt in ("SKIP_KANBUNNY", "GATE_TYPES", "KANBUNNY_URL", "KANBUNNY_TOKEN", "KANBUNNY_BOARD"):
+    for opt in ("SKIP_ISSUE_SYNC", "GATE_TYPES", "GITHUB_TOKEN", "GITHUB_REPOSITORY", "GITHUB_API_URL"):
         monkeypatch.delenv(opt, raising=False)
 
 
@@ -176,87 +176,85 @@ def test_format_finding_rule_falls_back_to_rule_name():
 
 
 # ---------------------------------------------------------------------------
-# sync_kanbunny
+# sync_issue
 # ---------------------------------------------------------------------------
 
 class HttpRecorder:
-    def __init__(self, cards):
-        self.cards = cards
+    def __init__(self, issues):
+        self.issues = issues
         self.calls = []
 
     def __call__(self, url, token, method="GET", body=None):
         self.calls.append((url, method, body))
         if method == "GET":
-            return self.cards
-        return {"id": "new-card-1"}
+            return self.issues
+        return {"number": 42}
 
 
-def kanbunny_env(monkeypatch):
-    monkeypatch.setenv("KANBUNNY_URL", "http://kb.test/")
-    monkeypatch.setenv("KANBUNNY_TOKEN", "kbtok")
-    monkeypatch.setenv("KANBUNNY_BOARD", "board-1")
+def github_env(monkeypatch):
+    monkeypatch.setenv("GITHUB_API_URL", "http://gh.test/")
+    monkeypatch.setenv("GITHUB_TOKEN", "ghtok")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
 
 
-def test_sync_creates_card_when_none_exist(monkeypatch):
-    kanbunny_env(monkeypatch)
+def test_sync_creates_issue_when_none_exist(monkeypatch):
+    github_env(monkeypatch)
     rec = HttpRecorder([])
     monkeypatch.setattr(sg, "http_json", rec)
-    sg.sync_kanbunny([{"key": "i1", "severity": "CRITICAL", "message": "m"}])
+    sg.sync_issue([{"key": "i1", "severity": "CRITICAL", "message": "m"}])
     posts = [c for c in rec.calls if c[1] == "POST"]
     assert len(posts) == 1
     url, _, body = posts[0]
-    assert url == "http://kb.test/api/boards/board-1/cards"
-    assert body["assignee"] == "Sherlock"
-    assert body["column"] == "todo"
-    assert body["priority"] == 1
+    assert url == "http://gh.test/repos/o/r/issues"
+    assert body["labels"] == ["sonar-gate"]
     assert sg.MARKER in body["title"]
     assert "(1)" in body["title"]
 
 
-def test_sync_updates_existing_open_card(monkeypatch):
-    kanbunny_env(monkeypatch)
-    existing = [{"id": "c1", "title": f"🔴 {sg.MARKER} (1) [sonar:old]", "column": "in-progress"}]
+def test_sync_updates_existing_open_issue(monkeypatch):
+    github_env(monkeypatch)
+    existing = [{"number": 7, "title": f"🔴 {sg.MARKER} (1) [sonar:old]"}]
     rec = HttpRecorder(existing)
     monkeypatch.setattr(sg, "http_json", rec)
-    sg.sync_kanbunny([{"key": "i1"}, {"key": "i2"}])
+    sg.sync_issue([{"key": "i1"}, {"key": "i2"}])
     patches = [c for c in rec.calls if c[1] == "PATCH"]
     posts = [c for c in rec.calls if c[1] == "POST"]
     assert len(patches) == 1 and not posts
-    assert patches[0][0] == "http://kb.test/api/cards/c1"
+    assert patches[0][0] == "http://gh.test/repos/o/r/issues/7"
     assert "(2)" in patches[0][2]["title"]
 
 
-def test_sync_ignores_closed_columns_and_creates_new(monkeypatch):
-    kanbunny_env(monkeypatch)
-    done = [{"id": "c1", "title": sg.MARKER, "column": "done"}]
-    rec = HttpRecorder(done)
+def test_sync_ignores_issues_without_marker_and_creates_new(monkeypatch):
+    github_env(monkeypatch)
+    other = [{"number": 7, "title": "unrelated open issue"}]
+    rec = HttpRecorder(other)
     monkeypatch.setattr(sg, "http_json", rec)
-    sg.sync_kanbunny([{"key": "i1"}])
+    sg.sync_issue([{"key": "i1"}])
     assert any(c[1] == "POST" for c in rec.calls)
     assert not any(c[1] == "PATCH" for c in rec.calls)
 
 
 def test_sync_marker_is_stable_for_same_key_set_and_changes_when_it_changes(monkeypatch):
-    kanbunny_env(monkeypatch)
+    github_env(monkeypatch)
     titles = []
     for findings in ([{"key": "a"}, {"key": "b"}], [{"key": "a"}, {"key": "b"}], [{"key": "c"}]):
         rec = HttpRecorder([])
         monkeypatch.setattr(sg, "http_json", rec)
-        sg.sync_kanbunny(findings)
+        sg.sync_issue(findings)
         titles.append([c for c in rec.calls if c[1] == "POST"][0][2]["title"])
     assert titles[0] == titles[1]  # same set → same marker
     assert titles[0].split("[sonar:")[1] != titles[2].split("[sonar:")[1]
 
 
 def test_sync_truncates_listing_beyond_max_listed(monkeypatch):
-    kanbunny_env(monkeypatch)
+    github_env(monkeypatch)
     rec = HttpRecorder([])
     monkeypatch.setattr(sg, "http_json", rec)
     findings = [{"key": f"k{n}", "severity": "CRITICAL", "message": f"m{n}"} for n in range(53)]
-    sg.sync_kanbunny(findings)
-    desc = [c for c in rec.calls if c[1] == "POST"][0][2]["description"]
-    assert "and 3 more" in desc
-    assert "- **CRITICAL**" in desc
+    sg.sync_issue(findings)
+    body = [c for c in rec.calls if c[1] == "POST"][0][2]["body"]
+    assert "and 3 more" in body
+    assert "- **CRITICAL**" in body
 
 
 # ---------------------------------------------------------------------------
@@ -275,7 +273,7 @@ def patch_gate(monkeypatch, first, second, smells=0):
 
     monkeypatch.setattr(sg, "fetch_findings", fake_fetch2)
     monkeypatch.setattr(sg, "count_findings", lambda *a, **k: smells)
-    monkeypatch.setattr(sg, "sync_kanbunny", lambda f: calls.__setitem__("sync", calls["sync"] + 1))
+    monkeypatch.setattr(sg, "sync_issue", lambda f: calls.__setitem__("sync", calls["sync"] + 1))
     monkeypatch.setattr(sg.time, "sleep", lambda s: calls["sleeps"].append(s))
     return calls
 
@@ -301,16 +299,16 @@ def test_main_recheck_clean_avoids_false_failure(monkeypatch):
     assert calls["sync"] == 0
 
 
-def test_main_persistent_findings_fail_and_skip_kanbunny(monkeypatch, capsys):
-    monkeypatch.setenv("SKIP_KANBUNNY", "1")
+def test_main_persistent_findings_fail_and_skip_issue_sync(monkeypatch, capsys):
+    monkeypatch.setenv("SKIP_ISSUE_SYNC", "1")
     finding = {"key": "i1", "severity": "BLOCKER", "message": "bad"}
     calls = patch_gate(monkeypatch, [finding], [finding])
     assert sg.main() == 1
     assert calls["sync"] == 0
-    assert "skipped (SKIP_KANBUNNY=1)" in capsys.readouterr().out
+    assert "skipped (SKIP_ISSUE_SYNC=1)" in capsys.readouterr().out
 
 
-def test_main_persistent_findings_fail_and_sync_kanbunny(monkeypatch):
+def test_main_persistent_findings_fail_and_sync_issue(monkeypatch):
     finding = {"key": "i1", "severity": "CRITICAL", "message": "bad"}
     calls = patch_gate(monkeypatch, [finding], [finding])
     assert sg.main() == 1

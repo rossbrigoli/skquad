@@ -1,11 +1,9 @@
 name: Go drift weekly (S-266)
 
 # Weekly proactive check that the skquad self-hosted runner's pre-seeded Go
-# still matches the app runtime (.go-version). On drift, ping the K-45 card
-# (cluster task board) so the SRE refreshes the runner image before it bites a
-# release. Reuses the task-board token secret and URL variable the SonarQube
-# severity gate files cards with; the card id is the repository variable
-# REFRESH_CARD_ID. No new secrets.
+# still matches the app runtime (.go-version). On drift, open a GitHub issue
+# labelled go-drift so the SRE refreshes the runner image before it bites a
+# release. Uses the workflow token only - no repository secrets needed.
 
 on:
   schedule:
@@ -15,6 +13,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   drift:
@@ -23,36 +22,49 @@ jobs:
     runs-on: [self-hosted, skquad]
     timeout-minutes: 10
     env:
-      KANBUNNY_URL: ${{ vars.KANBUNNY_URL }}
-      KANBUNNY_TOKEN: ${{ secrets.KANBUNNY_TOKEN }}
-      REFRESH_CARD_ID: ${{ vars.REFRESH_CARD_ID }} # runner-image refresh card (K-45)
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - uses: actions/checkout@v7
       - name: Drift check (runner pre-seeded Go vs .go-version)
         run: python3 scripts/go-version-sync.py runner-drift
-      - name: Ping the runner-image refresh card (K-45) on drift
-        if: failure() && env.KANBUNNY_TOKEN != ''
+      - name: Open a GitHub issue on drift
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 - <<'PY'
           import json, os, urllib.request
-          body = json.dumps({
-              "body": (
-                  "⚠️ Weekly Go drift check (skquad S-266): the skquad runner "
-                  "image's pre-seeded Go no longer matches skquad `.go-version`. "
-                  "Please refresh the runner image pre-seed per the runbook on "
-                  f"this card. Failing run: {os.environ['RUN_URL']}"
+          base = (os.environ.get("GITHUB_API_URL") or "https://api.github.com").rstrip("/")
+          repo = os.environ["GITHUB_REPOSITORY"]
+          hdr = {"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+                 "Content-Type": "application/json",
+                 "Accept": "application/vnd.github+json"}
+          def get(path):
+              req = urllib.request.Request(f"{base}{path}", headers=hdr)
+              with urllib.request.urlopen(req, timeout=15) as r:
+                  return json.load(r)
+          def post(path, payload):
+              req = urllib.request.Request(
+                  f"{base}{path}", data=json.dumps(payload).encode(),
+                  method="POST", headers=hdr)
+              with urllib.request.urlopen(req, timeout=15) as r:
+                  return json.load(r)
+          open_issues = get(f"/repos/{repo}/issues?state=open&labels=go-drift")
+          if any("[go-drift]" in i.get("title", "") for i in open_issues):
+              print("go-drift: open tracking issue already exists; not duplicating")
+          else:
+              issue = post(
+                  f"/repos/{repo}/issues",
+                  {
+                      "title": "\u26a0\ufe0f [go-drift] runner Go toolchain != .go-version (S-266)",
+                      "body": (
+                          "Weekly Go drift check (S-266): the skquad runner image's "
+                          "pre-seeded Go no longer matches skquad `.go-version`. "
+                          "Refresh the runner image pre-seed per the runbook. "
+                          f"Failing run: {os.environ['RUN_URL']}"
+                      ),
+                      "labels": ["go-drift"],
+                  },
               )
-          }).encode()
-          req = urllib.request.Request(
-              f"{os.environ['KANBUNNY_URL'].rstrip('/')}/api/cards/"
-              f"{os.environ['REFRESH_CARD_ID']}/comments",
-              data=body, method="POST",
-              headers={
-                  "Authorization": f"Bearer {os.environ['KANBUNNY_TOKEN']}",
-                  "Content-Type": "application/json",
-              },
-          )
-          with urllib.request.urlopen(req, timeout=15) as resp:
-              print(f"task board ping status {resp.status}")
+              print(f"go-drift: opened issue #{issue['number']}")
           PY

@@ -745,13 +745,13 @@ jobs:
       - k8s-mcp
     runs-on: [self-hosted, skquad]
     timeout-minutes: 45
+    # The severity gate files/updates a tracking issue (label sonar-gate).
+    permissions:
+      contents: read
+      issues: write
     env:
       SONAR_URL: http://sonarqube-sonarqube.sonarqube.svc.cluster.local:9000
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-      # Task-board location: repository variables, kept out of the public repo.
-      KANBUNNY_URL: ${{ vars.KANBUNNY_URL }}
-      KANBUNNY_TOKEN: ${{ secrets.KANBUNNY_TOKEN }}
-      KANBUNNY_BOARD: ${{ vars.KANBUNNY_BOARD }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -834,7 +834,9 @@ jobs:
         env:
           SONAR_SCANNER_OPTS: "-Xmx1g"
         run: .sonar-scanner/sonar-scanner-*/bin/sonar-scanner -Dsonar.host.url="$SONAR_URL"
-      - name: Critical/High severity gate (+ task-board card)
+      - name: Critical/High severity gate (+ GitHub tracking issue)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/sonar-severity-gate.py
 
   security-sca:
