@@ -9,8 +9,8 @@ body:
         Thanks for taking the time to file a bug report!
 
         Before you submit, please:
-        - Search [existing issues](https://github.com/rossbrigoli/skquad/issues) to avoid duplicates.
-        - Check the [documentation](https://github.com/rossbrigoli/skquad/blob/main/docs/README.md) — skquad is pre-1.0.
+        - Search [existing issues](https://github.com/skquad-ai/skquad/issues) to avoid duplicates.
+        - Check the [documentation](https://github.com/skquad-ai/skquad/blob/main/docs/README.md) — skquad is pre-1.0.
 
   - type: textarea
     id: what-happened

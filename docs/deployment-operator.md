@@ -275,7 +275,7 @@ api-server carries scrape annotations for an existing cluster Prometheus on
 The lab cluster deploys Skquad through a separate GitOps repo:
 
 - Application: `apps/app-skquad.yaml` in the GitOps repo
-- Source repo: `https://github.com/rossbrigoli/skquad`
+- Source repo: `https://github.com/skquad-ai/skquad`
 - Source path: `charts/skquad`
 - Destination namespace: `skquad-system`
 - Image tags: pinned, immutable image tags from the Skquad Images workflow, promoted by a GitOps commit (see [ci-cd.md](ci-cd.md) and [versioning.md](versioning.md))

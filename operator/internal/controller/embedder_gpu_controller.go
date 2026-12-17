@@ -79,7 +79,7 @@ type EmbedderGPUConfig struct {
 	// RuntimeConfigMapKey is the data key holding the runtime value.
 	RuntimeConfigMapKey string
 	// ImageByRuntime maps a resolved Runtime to a full container image
-	// ref (e.g. cuda -> ghcr.io/rossbrigoli/skquad-embedder:0.1.192-cuda).
+	// ref (e.g. cuda -> ghcr.io/skquad-ai/skquad-embedder:0.1.192-cuda).
 	// The reconciler patches container[0].Image to the entry for the
 	// effective runtime. Missing entries leave the image untouched.
 	ImageByRuntime map[Runtime]string

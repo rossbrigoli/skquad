@@ -4,13 +4,13 @@
    <img src="docs/images/logo/skquad-banner.png" style="width: 50%; height: auto;" alt="skquad">                                         
 <br />
   <div>
-    <a href="https://github.com/rossbrigoli/skquad/actions/workflows/ci.yml">
-      <img src="https://github.com/rossbrigoli/skquad/actions/workflows/ci.yml/badge.svg" alt="CI">
+    <a href="https://github.com/skquad-ai/skquad/actions/workflows/ci.yml">
+      <img src="https://github.com/skquad-ai/skquad/actions/workflows/ci.yml/badge.svg" alt="CI">
     </a>
-    <a href="https://github.com/rossbrigoli/skquad/actions/workflows/images.yml">
-      <img src="https://github.com/rossbrigoli/skquad/actions/workflows/images.yml/badge.svg" alt="Images">
+    <a href="https://github.com/skquad-ai/skquad/actions/workflows/images.yml">
+      <img src="https://github.com/skquad-ai/skquad/actions/workflows/images.yml/badge.svg" alt="Images">
     </a>
-    <a href="https://github.com/rossbrigoli/skquad/blob/main/LICENSE">
+    <a href="https://github.com/skquad-ai/skquad/blob/main/LICENSE">
       <img src="https://img.shields.io/badge/License-Apache%202.0-brightgreen.svg?style=flat" alt="License: Apache 2.0">
     </a>
   </div>
@@ -181,7 +181,7 @@ minikube) plus Helm. You need:
   (NVIDIA/AMD/Intel); without a GPU the embedder runs on CPU.
 
 ```bash
-git clone https://github.com/rossbrigoli/skquad && cd skquad
+git clone https://github.com/skquad-ai/skquad && cd skquad
 
 # One-time: the values the chart requires (the render fails without them);
 # keep this file and reuse it on upgrades.
