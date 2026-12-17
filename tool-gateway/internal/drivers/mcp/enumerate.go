@@ -26,7 +26,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/rossbrigoli/skquad/shared/netguard"
+	"github.com/skquad-ai/skquad/shared/netguard"
 )
 
 // EnumerateResult is the outcome of a successful enumeration.

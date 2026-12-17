@@ -14,12 +14,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/audit"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/auth"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/boundary"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
-	webdriver "github.com/rossbrigoli/skquad/tool-gateway/internal/drivers/web"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/audit"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/auth"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/boundary"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/drivers"
+	webdriver "github.com/skquad-ai/skquad/tool-gateway/internal/drivers/web"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/policy"
 )
 
 // setWebGrant configures a snapshot for the agent carrying one web grant.

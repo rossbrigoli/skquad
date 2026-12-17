@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // SystemExecResourceID is the fixed id of the system-exec resource

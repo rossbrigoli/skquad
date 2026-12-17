@@ -22,7 +22,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
 )
 
 // cancelChatRequest is the optional body of POST .../chat/cancel. Without

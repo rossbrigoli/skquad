@@ -17,9 +17,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/metrics"
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/metrics"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
 )
 
 // histogramCountSum collects a histogram collector and returns the

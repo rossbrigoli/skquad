@@ -15,8 +15,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/egresspolicy"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/egresspolicy"
 )
 
 // writeViolations renders a structured 400 for validation failures. The

@@ -18,7 +18,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // agentFlavorNames lists the flavors an agent may select: the implicit

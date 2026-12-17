@@ -26,7 +26,7 @@
 // absent.
 package policy
 
-import "github.com/rossbrigoli/skquad/shared/confirmgate"
+import "github.com/skquad-ai/skquad/shared/confirmgate"
 
 // ConfirmationRequired reports whether the grant gates the dispatched
 // tool/operation behind owner confirmation (TG-8 §C). Checks Config

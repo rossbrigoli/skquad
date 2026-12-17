@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rossbrigoli/skquad/terminal-service/internal/apply"
+	"github.com/skquad-ai/skquad/terminal-service/internal/apply"
 )
 
 // ApplyStatusPending is the pre-run state of a queued apply.

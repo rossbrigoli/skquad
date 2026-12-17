@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // S-439: chat_max_tool_steps round-trips through create, update, get and

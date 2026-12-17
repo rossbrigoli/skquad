@@ -3,7 +3,7 @@ package storage
 import (
 	"context"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // S-447: memory-store mirror of postgres_memory_delete.go.

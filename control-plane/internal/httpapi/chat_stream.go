@@ -21,8 +21,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/metrics"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/metrics"
 )
 
 // Stream timings and limits (ADR-0031 D1). Vars so tests can shorten them.

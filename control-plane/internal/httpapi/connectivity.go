@@ -35,7 +35,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // providerTestTimeout bounds every S-180 upstream call so a hung

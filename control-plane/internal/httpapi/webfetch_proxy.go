@@ -8,7 +8,7 @@
 //
 // Security (same contract the runtime previously enforced locally):
 //   - SSRF guard at DIAL time via the SHARED netguard library
-//     (github.com/rossbrigoli/skquad/shared/netguard — TG-3 single
+//     (github.com/skquad-ai/skquad/shared/netguard — TG-3 single
 //     source of truth, also consumed by tool-gateway): every resolved
 //     destination IP is checked (loopback, RFC1918, CGNAT 100.64/10,
 //     link-local incl. cloud metadata, multicast, reserved, IPv6 ULA)
@@ -43,10 +43,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rossbrigoli/skquad/shared/netguard"
+	"github.com/skquad-ai/skquad/shared/netguard"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
 )
 
 const (

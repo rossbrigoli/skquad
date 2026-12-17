@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/breakglass"
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/breakglass"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // breakGlassLocalIssuer and subject identify the break-glass principal in the

@@ -60,11 +60,11 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/rossbrigoli/skquad/control-plane/internal/config"
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/control-plane/internal/config"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
 
-	"github.com/rossbrigoli/skquad/shared/mcppolicy"
+	"github.com/skquad-ai/skquad/shared/mcppolicy"
 )
 
 // Audit actions for the drift surface (admin review events).

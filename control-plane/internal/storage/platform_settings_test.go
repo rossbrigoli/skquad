@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // S-183: platform settings parity — memory and Postgres expose the same

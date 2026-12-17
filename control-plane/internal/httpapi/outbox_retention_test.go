@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
 )
 
 // pruneStore counts PruneKubernetesOutbox calls and returns scripted batches.

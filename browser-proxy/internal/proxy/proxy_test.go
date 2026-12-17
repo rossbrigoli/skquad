@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossbrigoli/skquad/shared/netguard"
+	"github.com/skquad-ai/skquad/shared/netguard"
 )
 
 // stubResolver maps hostnames to fixed IPs (DNS-rebinding simulation).

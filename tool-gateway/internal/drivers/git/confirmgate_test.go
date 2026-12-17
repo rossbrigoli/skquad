@@ -21,9 +21,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/confirmation"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/confirmation"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/drivers"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/policy"
 )
 
 // fakeConf is a scripted confirmation client.

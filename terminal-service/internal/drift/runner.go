@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/rossbrigoli/skquad/terminal-service/internal/apply"
+	"github.com/skquad-ai/skquad/terminal-service/internal/apply"
 )
 
 // ResourceLister provides the artifact-enabled resources (CP-backed).

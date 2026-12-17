@@ -16,12 +16,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/audit"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/auth"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/boundary"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/audit"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/auth"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/boundary"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/cpclient"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/drivers"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/policy"
 )
 
 // cpStub is a controllable stand-in for the CP /internal/v1/policy endpoint.

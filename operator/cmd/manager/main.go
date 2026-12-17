@@ -27,8 +27,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	skquadv1 "github.com/rossbrigoli/skquad/operator/internal/api/v1"
-	"github.com/rossbrigoli/skquad/operator/internal/controller"
+	skquadv1 "github.com/skquad-ai/skquad/operator/internal/api/v1"
+	"github.com/skquad-ai/skquad/operator/internal/controller"
 )
 
 var scheme = runtime.NewScheme()

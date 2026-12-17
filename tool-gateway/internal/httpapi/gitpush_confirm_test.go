@@ -25,13 +25,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/audit"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/auth"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/boundary"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/confirmation"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
-	gitdriver "github.com/rossbrigoli/skquad/tool-gateway/internal/drivers/git"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/audit"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/auth"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/boundary"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/confirmation"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/drivers"
+	gitdriver "github.com/skquad-ai/skquad/tool-gateway/internal/drivers/git"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/policy"
 )
 
 // fakePushConfirm is an in-memory CP confirmation service: check opens a

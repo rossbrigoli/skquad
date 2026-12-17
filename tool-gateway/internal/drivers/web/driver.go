@@ -33,10 +33,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rossbrigoli/skquad/shared/htmltext"
-	"github.com/rossbrigoli/skquad/shared/netguard"
+	"github.com/skquad-ai/skquad/shared/htmltext"
+	"github.com/skquad-ai/skquad/shared/netguard"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/drivers"
 )
 
 const (

@@ -11,7 +11,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // includeGrants reports whether the caller asked for grant counts.

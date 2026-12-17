@@ -14,8 +14,8 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/egresspolicy"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/egresspolicy"
 )
 
 // authPayloadTypesMsg is the 400 message for an `auth` payload on a type

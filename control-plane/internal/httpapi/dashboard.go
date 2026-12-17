@@ -28,7 +28,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // dashboardProbeTimeout bounds each provider liveness probe. It is a

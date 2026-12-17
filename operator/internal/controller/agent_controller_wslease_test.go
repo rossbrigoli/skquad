@@ -13,7 +13,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 
-	skquadv1 "github.com/rossbrigoli/skquad/operator/internal/api/v1"
+	skquadv1 "github.com/skquad-ai/skquad/operator/internal/api/v1"
 )
 
 func wsLeaseAgent(t *testing.T, lease string) *skquadv1.Agent {

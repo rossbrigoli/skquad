@@ -26,8 +26,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
 	"github.com/stretchr/testify/require"
 )
 

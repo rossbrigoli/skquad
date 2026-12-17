@@ -23,7 +23,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/policy"
 )
 
 // StaleCandidate is a live git grant whose ceiling serves the requested

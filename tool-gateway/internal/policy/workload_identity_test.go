@@ -12,7 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/cpclient"
 )
 
 // S-359 (ADR-0021 release N): in workload-identity mode the policy fetch

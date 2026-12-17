@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/drivers"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

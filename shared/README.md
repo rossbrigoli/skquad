@@ -4,7 +4,7 @@ A small Go module of security-critical code that more than one service must
 enforce the same way. Keeping one copy means the control plane, the tool
 gateway and the egress proxy cannot drift apart on what they allow.
 
-Module path: `github.com/rossbrigoli/skquad/shared`. The consumers use it
+Module path: `github.com/skquad-ai/skquad/shared`. The consumers use it
 through a `replace` directive in their `go.mod`, so a change here takes
 effect in all of them at once.
 

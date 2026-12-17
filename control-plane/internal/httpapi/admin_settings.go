@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // idleScaleToZero bounds (minutes) accepted from the admin API.

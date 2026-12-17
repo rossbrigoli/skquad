@@ -39,7 +39,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // driftGitRevRE accepts full 40-char lowercase SHAs (same contract as

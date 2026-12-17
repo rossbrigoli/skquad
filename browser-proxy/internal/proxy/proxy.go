@@ -27,8 +27,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/rossbrigoli/skquad/browser-proxy/internal/callers"
-	"github.com/rossbrigoli/skquad/shared/netguard"
+	"github.com/skquad-ai/skquad/browser-proxy/internal/callers"
+	"github.com/skquad-ai/skquad/shared/netguard"
 )
 
 // CallerRules decides what the caller at clientIP may reach (ADR-0029

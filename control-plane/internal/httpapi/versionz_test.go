@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
 )
 
 // R2: /api/v1/versionz is unauthenticated and reports SKQUAD_VERSION /

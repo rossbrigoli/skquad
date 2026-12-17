@@ -57,9 +57,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/audit"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
-	mcpdriver "github.com/rossbrigoli/skquad/tool-gateway/internal/drivers/mcp"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/audit"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/cpclient"
+	mcpdriver "github.com/skquad-ai/skquad/tool-gateway/internal/drivers/mcp"
 )
 
 // InternalTokenHeader carries the gateway<->CP shared internal token

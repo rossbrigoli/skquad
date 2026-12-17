@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/promptcompo"
+	"github.com/skquad-ai/skquad/control-plane/internal/promptcompo"
 )
 
 func TestLoadPlatformPromptOverrideUnset(t *testing.T) {

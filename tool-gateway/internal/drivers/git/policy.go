@@ -19,7 +19,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/drivers"
 )
 
 // gitConfigShape is the resource endpoint_config for a git resource.

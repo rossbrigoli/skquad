@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossbrigoli/skquad/browser-proxy/internal/callers"
-	"github.com/rossbrigoli/skquad/shared/netguard"
+	"github.com/skquad-ai/skquad/browser-proxy/internal/callers"
+	"github.com/skquad-ai/skquad/shared/netguard"
 )
 
 // stubRules answers every connection with one decision and records the

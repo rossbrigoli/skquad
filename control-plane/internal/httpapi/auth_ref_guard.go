@@ -31,8 +31,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/config"
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/config"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // cpResolvesAuthRef: types whose auth_ref Secret the CP reads and serves.

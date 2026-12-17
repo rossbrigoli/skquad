@@ -7,7 +7,7 @@ import (
 	"log"
 	"net/http"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // S-437: deprecating or deleting a model removes its own gateway

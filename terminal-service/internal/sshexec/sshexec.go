@@ -20,7 +20,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
-	"github.com/rossbrigoli/skquad/terminal-service/internal/caclient"
+	"github.com/skquad-ai/skquad/terminal-service/internal/caclient"
 )
 
 // Errors surfaced to the HTTP layer (mapped to stable codes).

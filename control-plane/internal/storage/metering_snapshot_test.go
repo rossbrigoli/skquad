@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // WP5 (ADR-0010 D8 + Risk 3): the metering row must carry the served

@@ -35,8 +35,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/audit"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/audit"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/drivers"
 )
 
 // sshToolFamily is the closed set of operations routable to the ssh

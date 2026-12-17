@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossbrigoli/skquad/terminal-service/internal/apply"
+	"github.com/skquad-ai/skquad/terminal-service/internal/apply"
 )
 
 // stubApplyEngine mirrors the SessionStarter stub pattern: tests inject

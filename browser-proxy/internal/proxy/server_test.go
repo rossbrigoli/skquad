@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossbrigoli/skquad/shared/netguard"
+	"github.com/skquad-ai/skquad/shared/netguard"
 )
 
 // syncBuffer is a goroutine-safe log sink.

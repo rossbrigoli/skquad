@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/rossbrigoli/skquad/shared/mcppolicy/paritytest"
+	"github.com/skquad-ai/skquad/shared/mcppolicy/paritytest"
 )
 
 // TestParityFixture (S-387): over the wire bytes of every case, the fold

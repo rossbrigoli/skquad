@@ -28,10 +28,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/egresspolicy"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/egresspolicy"
 
-	"github.com/rossbrigoli/skquad/shared/mcppolicy"
+	"github.com/skquad-ai/skquad/shared/mcppolicy"
 )
 
 // mcpRegFailure is a registration/update failure with a pre-mapped HTTP

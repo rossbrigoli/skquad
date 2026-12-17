@@ -25,7 +25,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/config"
+	"github.com/skquad-ai/skquad/control-plane/internal/config"
 )
 
 // Service status values.

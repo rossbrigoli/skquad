@@ -1,4 +1,4 @@
-module github.com/rossbrigoli/skquad/terminal-service
+module github.com/skquad-ai/skquad/terminal-service
 
 go 1.26.0
 

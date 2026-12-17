@@ -6,7 +6,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // UpdateScheduledJob applies an S-442 edit in one statement, in a

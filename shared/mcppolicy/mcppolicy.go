@@ -23,7 +23,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/rossbrigoli/skquad/shared/confirmgate"
+	"github.com/skquad-ai/skquad/shared/confirmgate"
 )
 
 // DefaultMaxArgsBytes is applied when no policy layer sets a cap

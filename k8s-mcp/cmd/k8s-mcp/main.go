@@ -18,10 +18,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/rossbrigoli/skquad/k8s-mcp/internal/config"
-	"github.com/rossbrigoli/skquad/k8s-mcp/internal/k8s"
-	"github.com/rossbrigoli/skquad/k8s-mcp/internal/mcpserver"
-	"github.com/rossbrigoli/skquad/k8s-mcp/internal/tools"
+	"github.com/skquad-ai/skquad/k8s-mcp/internal/config"
+	"github.com/skquad-ai/skquad/k8s-mcp/internal/k8s"
+	"github.com/skquad-ai/skquad/k8s-mcp/internal/mcpserver"
+	"github.com/skquad-ai/skquad/k8s-mcp/internal/tools"
 )
 
 // fatalFormat prefixes a fatal startup or serve error.

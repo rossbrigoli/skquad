@@ -17,13 +17,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/audit"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/auth"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/boundary"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/credentials"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
-	gitdriver "github.com/rossbrigoli/skquad/tool-gateway/internal/drivers/git"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/audit"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/auth"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/boundary"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/credentials"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/drivers"
+	gitdriver "github.com/skquad-ai/skquad/tool-gateway/internal/drivers/git"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/policy"
 )
 
 const gitFakeToken = "FAKE-GIT-TOKEN-route-test-999"

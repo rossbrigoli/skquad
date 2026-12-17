@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // S-289 (ADR-0016 D8): board_policy document round-trip and the
