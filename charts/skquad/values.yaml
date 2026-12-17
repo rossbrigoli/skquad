@@ -3,26 +3,26 @@
 # An empty tag means the chart appVersion (see Chart.yaml).
 image:
   apiServer:
-    repository: ghcr.io/rossbrigoli/skquad-api-server
+    repository: ghcr.io/skquad-ai/skquad-api-server
     tag: ""
   operator:
-    repository: ghcr.io/rossbrigoli/skquad-operator
+    repository: ghcr.io/skquad-ai/skquad-operator
     tag: ""
   llmGateway:
-    repository: ghcr.io/rossbrigoli/skquad-llm-gateway
+    repository: ghcr.io/skquad-ai/skquad-llm-gateway
     tag: ""
   toolGateway:
-    repository: ghcr.io/rossbrigoli/skquad-tool-gateway
+    repository: ghcr.io/skquad-ai/skquad-tool-gateway
     tag: ""
   # MIG-7: scoped Kubernetes/gitops MCP server.
   k8sMcp:
-    repository: ghcr.io/rossbrigoli/skquad-k8s-mcp
+    repository: ghcr.io/skquad-ai/skquad-k8s-mcp
     tag: ""
   agentRuntime:
-    repository: ghcr.io/rossbrigoli/skquad-agent-runtime
+    repository: ghcr.io/skquad-ai/skquad-agent-runtime
     tag: ""
   web:
-    repository: ghcr.io/rossbrigoli/skquad-web
+    repository: ghcr.io/skquad-ai/skquad-web
     tag: ""
 replicas:
   apiServer: 2
@@ -150,17 +150,17 @@ observability:
 # upstream images) — see docs/adr/0018-agent-flavors.md.
 # Published flavor images (built by .github/workflows/images.yml):
 #   full — base runtime + Node 22 LTS/npm + Go (S-326):
-#          ghcr.io/rossbrigoli/skquad-agent-full
+#          ghcr.io/skquad-ai/skquad-agent-full
 # Example (digest is a placeholder — pin the real one before production):
 #   agentFlavors:
-#     full: "ghcr.io/rossbrigoli/skquad-agent-full@sha256:<digest>"
+#     full: "ghcr.io/skquad-ai/skquad-agent-full@sha256:<digest>"
 #
 # GP-0: an entry may also be a map — image plus a per-flavor pod resource
 # class (plain Kubernetes quantities). The resource tier sizes the pod the
 # toolchain needs; it changes capability, never authorization.
 #   agentFlavors:
 #     full:
-#       image: "ghcr.io/rossbrigoli/skquad-agent-full@sha256:<digest>"
+#       image: "ghcr.io/skquad-ai/skquad-agent-full@sha256:<digest>"
 #       cpuRequest: 250m
 #       memoryRequest: 1Gi
 #       cpuLimit: "2"
@@ -673,7 +673,7 @@ embedder:
   backfillOnUpgrade: true
   replicas: 1
   image:
-    repository: ghcr.io/rossbrigoli/skquad-embedder
+    repository: ghcr.io/skquad-ai/skquad-embedder
     tag: ""
   imagePullPolicy: IfNotPresent
   # ADR-0013: per-runtime image variants. The operator patches the
@@ -970,14 +970,14 @@ browserService:
   enabled: false
   namespace: skquad-browser
   image:
-    repository: ghcr.io/rossbrigoli/skquad-browser-service
+    repository: ghcr.io/skquad-ai/skquad-browser-service
     tag: ""
   # The http-proxy image. Builds are published as both
   # skquad-browser-proxy and skquad-http-proxy (ADR-0029 D7 step 1); the
   # default switches to skquad-http-proxy once the clusters pin a tag
   # published under both names (chart/image skew).
   proxyImage:
-    repository: ghcr.io/rossbrigoli/skquad-browser-proxy
+    repository: ghcr.io/skquad-ai/skquad-browser-proxy
     tag: ""
   imagePullPolicy: IfNotPresent
   port: 8090
@@ -1165,7 +1165,7 @@ terminalService:
   enabled: false
   namespace: skquad-terminal
   image:
-    repository: ghcr.io/rossbrigoli/skquad-terminal-service
+    repository: ghcr.io/skquad-ai/skquad-terminal-service
     tag: ""
   imagePullPolicy: IfNotPresent
   port: 8091

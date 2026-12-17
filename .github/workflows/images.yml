@@ -22,7 +22,7 @@ env:
   DOCKERHUB_NAMESPACE: brigss007
   DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
   DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-  GHCR_NAMESPACE: rossbrigoli
+  GHCR_NAMESPACE: skquad-ai
 
 jobs:
   gate:
