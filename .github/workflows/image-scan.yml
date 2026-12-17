@@ -40,7 +40,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GHCR_NAMESPACE: rossbrigoli
+  GHCR_NAMESPACE: skquad-ai
   # Grype is a pinned release binary checked against a pinned SHA-256, not a
   # third-party action: in March 2026 attackers moved the tags of
   # aquasecurity/trivy-action and setup-trivy to code that stole CI secrets.
@@ -77,7 +77,7 @@ jobs:
           - image: skquad-browser-service
           - image: skquad-browser-proxy
     env:
-      IMAGE_REF: ghcr.io/rossbrigoli/${{ matrix.image }}:latest${{ matrix.tag_suffix }}
+      IMAGE_REF: ghcr.io/skquad-ai/${{ matrix.image }}:latest${{ matrix.tag_suffix }}
       REPORT_NAME: ${{ matrix.image }}${{ matrix.tag_suffix }}
     steps:
       - uses: actions/checkout@v7
