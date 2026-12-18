@@ -7,7 +7,7 @@ dependencies = [
     # Pinned exactly for deterministic rebuilds (S-220). Bump deliberately, not
     # by accident: 1.113.2 was tested for startup time, memory, the control
     # plane's admin calls and metering in S-424 (2026-12-14).
-    "litellm[proxy]==1.113.2",
+    "litellm[proxy]==1.113.4",
     "prisma>=0.15",
     "psycopg[binary]>=3.1",
 ]
