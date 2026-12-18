@@ -21,9 +21,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/config"
-	"github.com/rossbrigoli/skquad/control-plane/internal/grantlint"
-	"github.com/rossbrigoli/skquad/control-plane/internal/metrics"
+	"github.com/skquad-ai/skquad/control-plane/internal/config"
+	"github.com/skquad-ai/skquad/control-plane/internal/grantlint"
+	"github.com/skquad-ai/skquad/control-plane/internal/metrics"
 )
 
 // Handlers are the per-listener HTTP handlers of one control plane.

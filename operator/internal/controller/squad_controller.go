@@ -19,7 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	skquadv1 "github.com/rossbrigoli/skquad/operator/internal/api/v1"
+	skquadv1 "github.com/skquad-ai/skquad/operator/internal/api/v1"
 )
 
 const (
@@ -56,6 +56,9 @@ type SquadReconciler struct {
 	client.Client
 	Scheme                      *runtime.Scheme
 	APIServerServiceAccountName string
+	// Egress (ADR-0029) is the agent egress setting: the proxy policy for
+	// squads with hosts, and the PublicEgressGrant condition's release.
+	Egress AgentEgressConfig
 }
 
 // Reconcile ensures the squad namespace exists and records basic status.
@@ -122,6 +125,7 @@ func (r *SquadReconciler) ensureBaseResources(ctx context.Context, squad *skquad
 		r.ensureDNSEgressNetworkPolicy,
 		r.ensurePlatformEgressNetworkPolicy,
 		r.ensureGrantedEgressNetworkPolicy,
+		r.ensureHTTPProxyEgressNetworkPolicy,
 		r.ensureResourceQuota,
 	}
 	for _, ensure := range ensureers {
@@ -146,6 +150,7 @@ func (r *SquadReconciler) markSquadReady(ctx context.Context, squad *skquadv1.Sq
 		Message:            fmt.Sprintf("Namespace %s base resources are ready", namespaceName),
 		ObservedGeneration: squad.Generation,
 	})
+	setCondition(&squad.Status.Conditions, r.Egress.publicEgressGrantCondition(squad))
 	if err := r.Status().Update(ctx, squad); err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
@@ -159,6 +164,7 @@ func (r *SquadReconciler) cleanupSquad(ctx context.Context, squad *skquadv1.Squa
 		&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: dnsEgressPolicyName, Namespace: namespaceName}},
 		&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: platformEgressPolicyName, Namespace: namespaceName}},
 		&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: grantedEgressPolicyName, Namespace: namespaceName}},
+		&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: httpProxyEgressPolicyName, Namespace: namespaceName}},
 		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: apiSecretWriterBinding, Namespace: namespaceName}},
 		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: apiSecretWriterRoleName, Namespace: namespaceName}},
 		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: apiWorkspaceExecBinding, Namespace: namespaceName}},

@@ -7,9 +7,9 @@ import (
 
 	dto "github.com/prometheus/client_model/go"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/metrics"
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/metrics"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
 )
 
 // S-377: an upsert for a squad/agent whose row is gone must be applied as

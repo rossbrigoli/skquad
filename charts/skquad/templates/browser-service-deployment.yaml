@@ -3,8 +3,8 @@
 TG-6 quarantine pod (docs/tg6-browser-protocol.md §4/§5/§7): browser-service,
 Playwright MCP + session API on :8090 (internal-token auth).
 
-S-376 (ADR-0027): one container. Chromium uses the shared browser-proxy
-Service (BROWSER_PROXY, browser-proxy.yaml), and the egress label lets the
+S-376 (ADR-0027): one container. Chromium uses the shared http-proxy
+Service (BROWSER_PROXY, http-proxy.yaml), and the egress label lets the
 NetworkPolicy limit this pod to that proxy. The label is on the template
 only, never the selector (immutable).
 */ -}}
@@ -56,7 +56,7 @@ spec:
             - name: POOL_SIZE
               value: {{ .Values.browserService.poolSize | quote }}
             - name: BROWSER_PROXY
-              value: {{ include "skquad.browserProxyURL" . | quote }}
+              value: {{ include "skquad.httpProxyURL" . | quote }}
             - name: BROWSER_INTERNAL_TOKEN
               valueFrom:
                 secretKeyRef:

@@ -21,9 +21,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/rossbrigoli/skquad/terminal-service/internal/apply"
-	"github.com/rossbrigoli/skquad/terminal-service/internal/recorder"
-	"github.com/rossbrigoli/skquad/terminal-service/internal/sshexec"
+	"github.com/skquad-ai/skquad/terminal-service/internal/apply"
+	"github.com/skquad-ai/skquad/terminal-service/internal/recorder"
+	"github.com/skquad-ai/skquad/terminal-service/internal/sshexec"
 )
 
 // LiveSession is the subset of an interactive session the API needs;

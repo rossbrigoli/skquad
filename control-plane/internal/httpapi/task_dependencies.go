@@ -15,8 +15,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
 )
 
 // getTaskDependencies returns {depends_on: [...], dependents: [...]} for a task.

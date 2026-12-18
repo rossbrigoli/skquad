@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // S-189 coverage: CRWriter delete paths (404-tolerant, error-propagating).

@@ -21,7 +21,7 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/cpclient"
 )
 
 // ErrUnavailable means the secret for a resource could not be resolved

@@ -12,8 +12,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/k8sname"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/k8sname"
 )
 
 const (
@@ -424,10 +424,66 @@ func (m *MemoryStore) UpdateSquad(ctx context.Context, s *domain.Squad) (*domain
 	updated.Namespace = existing.Namespace
 	updated.CreatedAt = existing.CreatedAt
 	updated.UpdatedAt = time.Now().UTC()
+	// ADR-0029: the stored egress stays; only SetSquadEgress changes it.
+	keptEgress, err := operatingModelKeepingEgress(updated.OperatingModel, existing.OperatingModel)
+	if err != nil {
+		return nil, err
+	}
+	updated.OperatingModel = keptEgress
 	if intent := DrainPromptRevision(ctx); intent != nil && existing.Prompt != updated.Prompt {
 		m.appendPromptRevisionLocked(intent, updated.Prompt)
 	}
 	m.squads[s.ID] = updated
+	m.enqueueSquadOutboxLocked(domain.KubernetesOpUpsertSquad, updated)
+	m.drainPendingAuditsLocked(ctx, updated.ID)
+	return cloneSquad(updated), nil
+}
+
+// operatingModelKeepingEgress returns next with the "egress" key of
+// stored (or none, when stored has none), as the Postgres UpdateSquad does.
+func operatingModelKeepingEgress(next, stored json.RawMessage) (json.RawMessage, error) {
+	model := map[string]json.RawMessage{}
+	if len(next) > 0 {
+		if err := json.Unmarshal(next, &model); err != nil {
+			return nil, fmt.Errorf("operating_model: %w", err)
+		}
+		if model == nil {
+			model = map[string]json.RawMessage{}
+		}
+	}
+	delete(model, "egress")
+	var old map[string]json.RawMessage
+	if len(stored) > 0 && json.Unmarshal(stored, &old) == nil {
+		if e, ok := old["egress"]; ok {
+			model["egress"] = e
+		}
+	}
+	return json.Marshal(model)
+}
+
+// SetSquadEgress implements Store.SetSquadEgress.
+func (m *MemoryStore) SetSquadEgress(ctx context.Context, squadID string, egress domain.SquadEgress, expectedETag string) (*domain.Squad, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.squads[squadID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	current, err := domain.SquadEgressFromOperatingModel(existing.OperatingModel)
+	if err != nil {
+		return nil, err
+	}
+	if domain.SquadEgressETag(current) != expectedETag {
+		return nil, ErrPreconditionFailed
+	}
+	model, err := domain.OperatingModelWithEgress(existing.OperatingModel, egress)
+	if err != nil {
+		return nil, err
+	}
+	updated := cloneSquad(existing)
+	updated.OperatingModel = model
+	updated.UpdatedAt = time.Now().UTC()
+	m.squads[squadID] = updated
 	m.enqueueSquadOutboxLocked(domain.KubernetesOpUpsertSquad, updated)
 	m.drainPendingAuditsLocked(ctx, updated.ID)
 	return cloneSquad(updated), nil

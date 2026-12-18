@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/boundary"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/boundary"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/cpclient"
 )
 
 // Config holds all tool-gateway settings.

@@ -16,7 +16,7 @@ import (
 	"log"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/config"
+	"github.com/skquad-ai/skquad/control-plane/internal/config"
 )
 
 // embedderPlaceholderAPIKey satisfies litellm's non-empty api_key

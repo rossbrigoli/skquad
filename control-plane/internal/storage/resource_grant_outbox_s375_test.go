@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // S-375: grant-derived Agent CR fields (workspaceSecrets, the per-agent

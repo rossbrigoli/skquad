@@ -4265,3 +4265,241 @@ D
 - Commands: go test ./internal/httpapi (cancel/chat) and ./internal/storage with Postgres 16 + pgvector (pass); runtime pytest (976 pass); web tsc; vitest --coverage (2412 pass, branches 91.07%); sonarjs complexity clean; local browser check (next start, stubbed API): queue shows, Remove sends message_id, after the first reply the second message moves below it.
 - Result: PR open. Needs api-server, agent-runtime and web images. With an old api-server, Remove would cancel the newest message (the body is ignored); deploy api-server first.
 - Next: review and deploy.
+
+## 2026-12-16 12:20 ACDT — S-481 Sonar: chat queue and cancel empty-text fallbacks
+- Objective: clear the 2 issues on main's own scan of d4ef59a3. Both are typescript:S6606 in the agent page, from #617 (chat queue). No behaviour change.
+- Files changed: web/src/app/squads/[id]/agents/[agentId]/page.tsx: `m.payload?.message || "(image)"` and `res?.message_id || STOPPED_ANY` now use the existing orText helper, which falls back on "" like `||`; `??` would show an empty queue row, or stop no turn, for an empty value. page.jsdom.test.tsx adds a queued message with empty text; the test fails with `??`, which I checked.
+- Commands: tsc --noEmit; vitest on the agent pages plus format.test (215 pass); prettier drift per file equal to main.
+- Result: the same queue label and stop handling.
+- Next: Sherlock review.
+
+## 2026-12-16 12:40 ACDT — #612 follow-up: Stop picks the right message on a time tie (Claude Code)
+
+- Objective: review nit on #617. For two pending messages with the same created_at, the Postgres cancel query broke the tie by id DESC while the runtime answers by id ASC, so Stop could cancel the queued message instead of the one being answered.
+- Files changed: control-plane storage CancelChatTurn tie-break `CASE WHEN pending THEN id END ASC`; postgres_wide_test ties two messages' created_at and checks Stop cancels the first message ListPendingMessages returns.
+- Commands: storage tests against Postgres 16 + pgvector (pass; the new check fails 8/8 without the fix); httpapi cancel tests.
+- Result: PR open. api-server image only.
+
+## 2026-12-17 00:24 ACDT — S-457: exec timeout text no longer promises a reported late denial (Claude Code)
+
+- Objective: the 0.2.658 live check (after #613/#614) found the runtime's timeout text promised "a denial is reported", but a denial given after the runtime stopped waiting is not; asking again creates a new request. Ross chose to keep that (a re-ask may have a different purpose, so the squad owner decides again) and fix only the text; he also asked why the wait is bounded (recorded in ADR-0028).
+- Live check on 0.2.658: platform admin reads of builtin-grants, exec-settings, tools and permissions on an agent in a squad they do not own return 200; the PUTs return 403 and nothing changed; confirmations carry approver squad_owner with the name; the runtime says "the squad owner". Late denial: c87ceeda timed out, was denied, and the re-ask created 93e4d553 (pending).
+- Files changed: agent-runtime/skquad_runtime/exec_approval.py (timeout text), agent-runtime/tests/test_exec_approval.py, docs/agent-runtime.md, docs/adr/0028-exec-risk-tiers.md (implementation note), WORKLOG.md.
+- Commands: venv python -m unittest tests.test_exec_approval tests.test_exec_tiers (41 OK); scripts/check_internal_names.sh.
+- Result: PR open (claude/S-457-timeout-wording).
+- Next: review, merge, deploy; new agent pods pick up the text.
+## 2026-12-16 02:52 ACDT — S-477 PR 2b: the runtime streams chat turns; operator and chart switches
+- Objective: the agent half of ADR-0031 D2, stacked on PR 2a (#605): user chat turns call the model with stream=True and publish tokens, reasoning and tool lines while the turn runs.
+- Files changed:
+  - agent-runtime/skquad_runtime/chat_stream.py (new): ChatStreamPublisher (background thread, batches every ~150 ms or ~400 characters, a tool line at once, contiguous seq per event, at most 2,000 characters and 3,500 encoded bytes per event, 64 events per post; any failed post stops it for the turn); ChatTurnStream.call (stream=True with include_usage, rebuild with litellm.stream_chunk_builder, cancel check about once a second with the model stream closed on cancel, StreamUnavailable when nothing streamed, thinking time).
+  - runtime.py: CHAT_TURN_STREAM contextvar opened per user chat turn when SKQUAD_CHAT_STREAMING is on and the model is not in SKQUAD_CHAT_STREAMING_DISABLED_MODELS; every chat model call (and the forced final one) goes through _call_model, which falls back to a plain call for the rest of the turn if the provider will not stream; tool started/finished lines; flush (at most 1 s) before interim and final replies; thinking_ms on the reply; ControlPlaneClient.post_chat_stream.
+  - operator: SKQUAD_CHAT_STREAMING and the disabled-model list reach agent pods only when set, so this rollout restarts no agent.
+  - chart: the operator gets chatStreaming.enabled and chatStreaming.disabledModels (new, list of names, guarded); README; the chart check covers both.
+  - scripts/chat_stream_parity.py (new): the D2/D7 exit check per model (tool calls, real usage, prompt tokens; text differences are warnings).
+- Commands: runtime unittest discover with coverage (999 tests pass, chat_stream.py 98%, total 91%); operator go test ./...; check_chat_streaming_template.sh with BASE_REF=origin/main and every other chart check; names gate; parity script logic checked offline with fake completions.
+- Result: ready for review. The switch must stay off until the parity script passes for every model the gateway routes (or the failing ones are listed in disabledModels). Not run yet: it needs a gateway key and makes a few billed calls per model.
+- Next: run the parity check with approval, then PR 3 (the chat page).
+
+## 2026-12-16 12:10 ACDT — S-477: parity script runs reasoning models at their default temperature (Claude Code)
+
+- Objective: the billed parity run (approved by Ross today, run on the k3s test cluster) failed gpt-6.1-sol only because reasoning models reject temperature 0; at temperature 1 all four prompts passed.
+- Files changed: scripts/chat_stream_parity.py `_call_pair` retries both calls without temperature when the model refuses it, and warns; tests/scripts two new tests (13 pass; scripts coverage 97%).
+- Result: parity on sonnet-5-5, gpt-4.1-mini, gpt-6.1-sol and the qwen flash model passes. claude-opus-5-5 could not be tested: the gateway's Anthropic key for the opus deployments is rejected (401), also on plain calls.
+- Next: fix the opus provider key, re-run claude-opus-5-5, then take #606 out of draft.
+
+## 2026-12-17 00:26 ACDT — S-477: #606 ready without the opus parity check (Claude Code)
+
+- Objective: take #606 out of draft. Ross decided the opus check can wait: the gateway's Anthropic key gives 401 on plain calls too, so streaming cannot make the opus agents worse; the live test uses gpt-4.1-mini (parity PASS).
+- Files changed: WORKLOG.md (rebase onto main kept both sides).
+- Commands: runtime pytest (1000 pass); scripts tests (103 pass); names and docs gates.
+- Result: ready for review. Opus parity stays open until the key is fixed.
+- Next: review, merge and deploy; turn chatStreaming on; one live test message to a gpt-4.1-mini agent.
+
+## 2026-12-17 00:37 ACDT — S-477: Sonar fixes on #606 (Claude Code)
+
+- Objective: clear the 4 new Sonar issues the Code Quality session reported on #606 (6a56385c) before it merges.
+- Files changed: scripts/chat_stream_parity.py (run_model 25 → compare and report helpers); agent-runtime/skquad_runtime/chat_stream.py (ChatTurnStream.call 20 → _consume and _publish_chunk, same clock order); runtime.py (_complete_with_tools 18: the stream step is passed to _call_model, one except with _model_call_failed for cancel or failure); test_chat_stream_s477.py (assertFalse).
+- Commands: cognitive_complexity over every function in the changed files (none over 15); runtime pytest (1000 pass); scripts tests (103 pass, parity script 99%).
+- Result: pushed; no behaviour change.
+
+## 2026-12-15 19:39 ACDT — S-467: ADR-0029 draft, agent egress through an allow-listed proxy (Claude Code)
+- Objective: Ross's rules from 2026-12-15: traffic the control plane starts itself may go out directly; traffic an agent steers goes through a governed path; agents do not talk TCP directly to internet services; reuse browser-proxy instead of adding a component. Build tools (npm, pip, go, git over HTTPS) need a way out.
+- Files changed: `docs/adr/0029-agent-egress-proxy.md` (new, Proposed), `docs/adr/README.md` (index row).
+- Commands: `scripts/check_internal_names.sh`.
+- Result: draft ADR. Decisions: a second browser-proxy Deployment in allow-list mode; per-squad host list with registry presets; caller identity from pod and Squad informers; operator sets HTTPS_PROXY/NO_PROXY; public CIDR grants refused and later dropped; rename to egress-proxy later. Three open questions for the reviewer.
+- Next: reviewer review, then Ross accepts; PR 1 proxy allow-list mode.
+
+## 2026-12-15 21:10 ACDT — S-467 / S-468 (browser namespace): one shared http-proxy; browser pods in the squad namespace (Claude Code)
+- Objective: Ross's decisions on 2026-12-15: reuse the one browser-proxy for agents too (no second Deployment), rename it `http-proxy`, and run per-agent browser pods in the squad's namespace, since they belong to the squad and the operator creates and labels every pod there.
+- Files changed: `docs/adr/0029-agent-egress-proxy.md` (one shared proxy with rules per caller: browser → any public host, agent → its squad's list, anything else refused; why our own code rather than Squid or Smokescreen; rename order), `docs/adr/0030-browser-pods-in-squad-namespace.md` (new: role labels set by the operator, role-scoped squad policies, squad quota covers browsers, Pod Security restricted on squad namespaces, Secrets, migration), `docs/adr/README.md`.
+- Commands: `scripts/check_internal_names.sh`.
+- Result: both ADRs Proposed; the reviewer has not yet seen the changes. Card S-468 is the board's number; #582 used S-468 without a card.
+- Next: reviewer review, then Ross accepts; then build.
+
+
+## 2026-12-17 02:52 ACDT — S-467: ADR-0029/0030 PR brought up to date; token residual recorded (Claude Code)
+
+- Objective: Ross asked to implement the host list per ADR-0029 and ADR-0030. #580 (both ADRs, accepted 2026-12-15) was still open; merged main into it so it can land before the next PRs.
+- Decision (Ross, 2026-12-17): asked whether a host on the list lets an agent use a token it obtains (git push to github.com, api.github.com) outside the git/REST resources. Kept the design: the list stays free-form and owner-set, with the content-host warning; the residual is now written in ADR-0029 Consequences. web_fetch stays on the tool gateway and is not subject to the list.
+- Files changed: docs/adr/README.md (0029, 0030, 0031 rows), docs/adr/0029-agent-egress-proxy.md (token residual, stale "still Ross's decision" line removed), WORKLOG.md.
+- Commands: git merge origin/main; union.py WORKLOG.md; scripts/check_internal_names.sh.
+- Result: branch pushed; done so far: ADR-0029 PR 1 (#585 caller rules), ADR-0030 PR 1 (#584 role-scoped squad policies).
+- Next: ADR-0029 PR 3 (control plane egress.hosts API, D6 CIDR containment), operator wiring, rename (image build publishes both names first), ADR-0030 PR 3 (browsers in the squad namespace), web, drill.
+
+## 2026-12-17 03:05 ACDT — S-467: pod source-address spoofing drill (ADR-0029 D4) (Claude Code)
+
+- Objective: the reviewer asked to run the D4 spoofing check early, since it decides whether PR 3b ships behind its setting as planned or node nftables work comes first. I cannot run cluster commands, so this adds the drill for the cluster side to run.
+- Files changed: scripts/security-drills/egress_spoof_drill.sh (new), scripts/security-drills/tests/egress_spoof_drill_test.sh (new, stub kubectl), docs/operator-runbook.md (new drill section), WORKLOG.md.
+- Commands: bash scripts/security-drills/tests/egress_spoof_drill_test.sh (16 checks: drops, a leak, a blind capture, one node, a used address skipped); bash -n; scripts/check_internal_names.sh.
+- Result: PR opened. The offline test caught a drill bug before review: the "unused address" was the next IP after the victim, which can be a real pod (in the test, the sender itself); it now picks an address no pod or node holds.
+- Next: run on the k3s test cluster (cluster side); the offline test could join CI next to secret_probe_test.sh (ci.yml is the reviewer's).
+## 2026-12-17 02:59 ACDT — Dialog fixes: aligned checkboxes, dark-mode dialogs stand out, no Kubernetes words (Claude Code)
+
+- Objective: Ross's two UI bugs: misaligned checkboxes in the REST resource dialog, and dark-mode dialogs that blend into the page.
+- Cause: a bare `.field-checkbox` label (no `.field`) was not a flex row, and its checkbox kept the 32px `.field input` min-height, so the text dropped below the box. Dark dialogs used `--surface` with no border over a warm grey backdrop that lightened the near-black page to almost the dialog's colour. `--surface-raised` and `--border` were used but never defined (the notification popover had no border).
+- Files changed: web/src/app/globals.css (`.field-checkbox` flex row with the app's 16px box; `.field-checks` wrapping row; new `--surface-raised`, `--overlay`, `--shadow-overlay` tokens in light and both dark blocks; modal card and the notification, user, select, date-range, combobox and template popovers use them with a `--line-strong` border); RestResourcePanel and the agent page grant form (method lists use `.field-checks`); Rest/Git/Ssh resource panels, settings provider dialog and the delete-squad dialog (no Kubernetes words).
+- Commands: `tsc --noEmit`; `vitest run --coverage` (167 files, 2416 tests, 91.08% branches); names and docs gates; local build with a stubbed API, dark and light screenshots (each checkbox centred on its label; dialog and popovers raised with a visible edge).
+- Result: PR open.
+- Not changed: other `var(--border)` uses (notifications page, inbox) still have no border; the About page operator label and the agent resource-limit errors still say Kubernetes.
+## 2026-12-17 03:10 ACDT — S-467: dual-publish the proxy image under both names (Sherlock)
+
+- Objective: ADR-0029 D7 step 1 — the image build publishes `skquad-http-proxy` alongside `skquad-browser-proxy` for one release, so the chart can switch names without chart/image skew (D7 order: build dual → chart switch → drop old).
+- Files changed: .github/workflows/images.yml — matrix entry `browser-proxy` gains `extra_images: skquad-http-proxy`; both metadata steps (GHCR + Docker Hub) append the extra image when set (empty for every other component, so no behaviour change elsewhere).
+- Commands: actionlint runs in CI (no local binary); next Images release must show both names at the same version.
+- Result: PR open.
+- Next: after the release carries both names, Claude Code does the chart switch (D7 step 2).
+
+## 2026-12-17 04:20 ACDT — S-467: spoof drill fixed after Groot's live run (Sherlock)
+
+- Objective: the first drill run on lab-k3s (Groot) exposed the sender tool missing — netshoot v0.17 (== latest, digest-verified) has no hping3; every send silently failed, so the run's spoof PASSes were vacuous and the controls correctly FAILed.
+- Files changed: scripts/security-drills/egress_spoof_drill.sh (python3 IP_HDRINCL SYN sender replaces hping3; preflight probes python3+tcpdump and exits 2 on a missing tool; a failed send now FAILs its check instead of looking like "nothing arrived"); tests (stub updated, new broken-send scenario: no vacuous PASS, 19 checks); ci.yml runs the offline suite next to secret_probe_test.sh.
+- Commands: bash -n; offline suite 19/19 pass locally.
+- Result: pushed to the open PR branch.
+- The measured D4 answer stands (Groot's manual python raw-socket re-run): Flannel delivers forged sources — same-node intact, cross-node pod-IP spoofs SNAT to the node. Agent egress stays off on this cluster until per-node anti-spoof rules exist.
+## 2026-12-17 02:59 ACDT — S-467: squad egress API, host list and private-only CIDR grants (ADR-0029 PR 3a) (Claude Code)
+
+- Objective: Ross asked to implement the host list per ADR-0029/0030. The order was agreed with the reviewer (CP API, then operator wiring behind a setting, rename after the dual image publish #625, ADR-0030 PR 3, web, drills; the reviewer asked for the spoofing drill early).
+- Files changed: control-plane/internal/domain/squad_egress.go (+test), httpapi/squad_egress_handlers.go (+test), server.go (routes; create checks egress; PATCH requires an object), storage/storage.go, postgres.go (SetSquadEgress CAS with row lock; UpdateSquad keeps stored egress in SQL), memory.go (same), storage/squad_egress_pg_test.go, docs/api-design.md, docs/deployment-operator.md, docs/implementation-status.md, docs/adr/0029-agent-egress-proxy.md (implementation notes), WORKLOG.md.
+- Commands: go test ./... (control-plane), Postgres test against the local s457-pg container, gocognit -over 15, gosec -severity high, a mutation check (dropping the PATCH egress keep fails TestSquadPatchKeepsStoredEgress).
+- Result: PR opened. A stored public grant warns without naming a release yet; PR 3b's operator condition will name it.
+- Next: spoofing drill script (for the cluster side to run), PR 3b operator wiring behind a setting, then the rename after #625 ships both image names.
+
+## 2026-12-17 03:13 ACDT — S-467: operator agent egress wiring behind agentEgress.enabled (ADR-0029 PR 3b) (Claude Code)
+
+- Objective: ADR-0029 D5/D6 in the operator and chart, off by default until the spoofing drill (#628, being run on the cluster) passes.
+- Files changed: operator/internal/controller/agent_egress.go (+test: setting, proxy env, policy, PublicEgressGrant condition, squad-to-agents mapping), agent_controller.go (proxy env on agent pods of squads with hosts), agent_orphan.go (mapSquadToAgents), squad_controller.go (allow-http-proxy-egress, condition, cleanup), cmd/manager/main.go, netpol_guard_test.go and runtime_class_test.go (new arg); chart values agentEgress.{enabled,publicGrantRemovalRelease}, _helpers.tpl (skquad.agentEgress fails the render without caller rules or the browser service, or as a string), operator-deployment.yaml env, browser-networkpolicy.yaml (proxy ingress admits agent pods from squad namespaces when on); scripts/check_browser_proxy_template.sh (agent egress assertions and self-tests); docs/deployment-operator.md §9, browser-proxy/README.md, WORKLOG.md.
+- Commands: go test ./... (operator), gocognit -over 15, gosec -severity high (one G109 fixed by ParseInt 32), bash scripts/check_browser_proxy_template.sh and the other chart checks, default helm render diffed against main (identical).
+- Result: PR opened. The removal release is a chart value, empty by default ("a later release"); it is named when the drill schedule is known.
+- Next: ADR-0029 implementation note and status row once #627 merges (both touch them); the rename after the dual publish (#625 merged); ADR-0030 PR 3.
+
+## 2026-12-17 03:27 ACDT — S-467: agent egress needs the spoofing drill recorded as passed (Claude Code)
+
+- Objective: review of #629 asked for a render gate. The cluster-side run of the drill found Flannel lets same-node spoofed sources through (cross-node pod-IP spoofs are SNAT'd to the node IP, which maps to no pod, so the proxy fails closed there).
+- Also: my first drill used hping3, which no netshoot release ships; every send failed silently and only the controls caught it. The reviewer fixed it on #628 (python3 raw-socket sender, tool preflight, failed sends FAIL).
+- Files changed: charts/skquad values (agentEgress.spoofDrillPassed, spoofDrillPassedOn), _helpers.tpl (fail without both), scripts/check_browser_proxy_template.sh (three more render failures), docs/deployment-operator.md, WORKLOG.md.
+- Commands: bash scripts/check_browser_proxy_template.sh (all pass).
+- Next: a card for node anti-spoof rules on the k3s test cluster (cluster work); the rename to http-proxy.
+
+## 2026-12-17 03:22 ACDT — Chat: random working verbs and a progress indicator beside the thinking level (Claude Code)
+
+- Objective: Ross's chat enhancement: an in-progress indicator under the message box next to the thinking level while a reply streams or before the final reply; random verbs instead of "Combobulating…"; the "<Verb>…" row stays until the turn's last reply.
+- Files changed: web/src/lib/workingVerbs.ts (+test): 20 "-ing" words, one picked at random. Agent page: `working` = turn pending or a reply still streaming; `useWorkingVerb` keeps one verb per answered user message; `ChatThreadTail` draws the live replies and then the verb row (before, the row hid as soon as a reply streamed); `ComposerWorking` (spinner + verb, role=status) beside the thinking level. globals.css: `.composer-working` styles after the thinking control (slower spin with reduced motion). Page tests find the indicator by test id; new tests for the composer status, one verb per turn, the row below a streaming reply, streaming alone, and nothing in progress. docs/web-app-ux.md.
+- Commands: `tsc --noEmit`; `vitest run --coverage` (168 files, 2425 tests, 91.1% branches); sonarjs cognitive complexity (page under 15 after moving the composer indicator into its own component); names and docs gates.
+- Result: PR open.
+
+## 2026-12-17 04:05 ACDT — S-467: upstream Groot's checksum fix (Sherlock)
+
+- Objective: Groot's v2 drill run caught two sender bugs (struct.error from 0x5000 in a 1-byte field; zero-TCP-checksum SYNs dropped upstream of the receiver tap on flannel/k3s — proven by v1/v2/v3 A/B/C). The send-failure path correctly turned both into loud FAILs, never vacuous PASSes.
+- Files changed: egress_spoof_drill.sh send() — 0x50 data-offset, proper IP+TCP checksums over the pseudo-header, always IP_HDRINCL with the sender's own IP for controls; comment corrected (checksum validity matters on this path).
+- Commands: bash -n; offline suite 19/19.
+- Result: official D4 record stands — Flannel FAIL (2 PASS controls, 5 FAIL spoofs; cross-node pod-IP spoof arrives masqueraded as the sender node IP). Pushed to the PR branch.
+
+## 2026-12-17 03:55 ACDT — S-467: http-proxy in its own namespace (ADR-0029 D7 step 2) (Claude Code)
+
+- Objective: Ross asked for the rename now. The shared proxy becomes `<release>-http-proxy` (component `http-proxy`) in `browserService.proxy.namespace` (default `skquad-egress`), with the browser and agent wiring following it.
+- Kept on purpose: the image repository default stays `skquad-browser-proxy`. The k3s test cluster pins proxyImage 0.2.632, which predates the dual publish (#625), so `skquad-http-proxy:0.2.632` does not exist. A follow-up switches it once a dual-published tag is pinned. Also kept: the values keys under `browserService` (the cluster's overrides keep applying), the source directory `browser-proxy/` and the check script name (both are used by the CI and image workflows, which I don't edit), and the drill check ids.
+- Files changed:
+  - charts: http-proxy.yaml and http-proxy-rbac.yaml (renamed from browser-proxy*), new http-proxy-namespace.yaml and http-proxy-networkpolicy.yaml, browser-networkpolicy.yaml (the via-proxy rule names the proxy namespace; the proxy policies moved out), _helpers.tpl (httpProxy* helpers; the namespace must be a DNS label distinct from the release and browser namespaces), operator and browser env, values, README.
+  - The render fails when the proxy namespace is in k8sMcp.readNamespaces.
+  - scripts/check_browser_proxy_template.sh: now namespace-aware, with 4 new render failures and 3 new self-tests. scripts/check_browser_per_agent_template.sh also updated.
+  - operator tests and comments; proxy and browser-service comments; drill-cronjob note; docs (runbook move section, ADR-0029 note, status, threat model, protocol, per-agent, ci-cd, installation, README).
+- Commands: both chart checks (all pass, 43 in the proxy check); operator go vet and go test (146 pass); browser-proxy go build.
+- Result: PR opened.
+- Next: switch proxyImage.repository to skquad-http-proxy after a dual-published tag is pinned; ADR-0030 PR 3.
+
+## 2026-12-17 10:30 ACDT — S-482 Docs: CONTRIBUTING, missing component READMEs, retire finished plans
+- Objective: Ross's documentation clean-up, part 1 of 3: every component folder gets a README, there is a CONTRIBUTING.md, GOVERNED-PARITY-PLAN.md goes, and finished plans move out of the main docs. Ross added that docs describe the product (design, architecture, features), not progress status.
+- Files changed:
+  - New READMEs, written from the code (routes, env vars and defaults, layout, build and test commands): tool-gateway/, terminal-service/, shared/, scripts/, tests/. New docs/README.md (index by topic) and docs/archive/README.md.
+  - CONTRIBUTING.md: ways to contribute, ADR rule, layout, toolchain versions, change steps (tests, docs, WORKLOG, PR title format), local check commands, what CI requires, compatibility rules (chart and images upgrade separately, forward-only migrations, fail-closed defaults), style, license.
+  - Deleted GOVERNED-PARITY-PLAN.md; removed its mentions from docs/ci-offload.md, docs/memory-semantic-search.md and ADR-0018 (host shell) / ADR-0019.
+  - Moved to docs/archive/ (Ross chose archive over delete): UI-V2-PLAN, UI-REDESIGN-PROPOSAL, wp8-migration-plan, INBOX-NOTIFICATIONS-DESIGN and the four docs/plans/ files. Links updated in README.md, docs/web-app-ux.md, ADR-0011, ADR-0017, docs/security/layered-prompt-threat-model.md, and three web code comments. Migration SQL comments keep their old paths (the archive README says where the files went).
+  - README.md: link to the docs index and a Contributing section.
+- Commands: scripts/check_internal_names.sh (ok); a relative-link and anchor check over every tracked Markdown file (0 broken); each README claim checked against the code, chart values and CI workflow.
+- Result: no code change. The existing component READMEs (S-483) and docs/ plus the architecture diagrams (S-484) come next.
+- Next: Sherlock review.
+
+## 2026-12-17 — S-483: component READMEs match the code
+
+- Ask (Ross): make every README accurate to what is built, about the product (design, features), not progress.
+- Changes:
+  - Rewritten from the code: operator (CRDs, squad and agent reconcile, browsers, sweeps, flags and env), llm-gateway (keys, callbacks, image), web (pages, auth modes, env; replaces the create-next-app template), agent-runtime (work loop, streaming, tool kinds, exec tiers, Git helper, images), browser-proxy (caller rules, audit, shutdown).
+  - control-plane: the stale "implemented slice" list is now a capabilities table; test section with SKQUAD_TEST_DATABASE_URL.
+  - browser-service, charts/skquad, embedder, k8s-mcp: S-numbers, release-N notes and "upcoming slice" lines removed; image-skew notes kept in plain words.
+  - Root README: status badge and "Current status / gaps" replaced by a Features section; duplicate dev-deployment section folded into Getting Started; terminal-service and shared rows fixed. docs/installation.md anchors follow.
+  - Agent egress through the shared proxy (#629, `agentEgress.enabled`) added to the operator, browser-proxy and root READMEs after rebasing on it.
+  - After rebasing on #632: the proxy is `<release>-http-proxy` in its own namespace (`skquad-egress`); browser-proxy, browser-service, operator and root READMEs say so.
+- Commands: link and anchor check (0 broken); scripts/check_internal_names.sh (ok).
+- Result: docs only. Stacked on S-482 (#631); the PR opens once #631 merges.
+
+## 2026-12-17 — S-484: architecture overview and docs/ describe the product
+
+- Ask (Ross): docs/ correct and current, architecture diagrams updated for the recent changes, docs about the product not progress. Ross chose to archive implementation-status.md and point the freshness check elsewhere.
+- Changes:
+  - docs/ARCHITECTURE.md rewritten: system diagram with the shared egress proxy in its own namespace (#632), agent egress path, terminal and k8s-mcp; control-plane background workers; sequence diagrams for task execution and streamed chat; governed tool calls with confirmations, exec risk tiers and tool-call audit; isolation and egress (ADR-0021, 0024, 0025, 0027, 0028, 0029, 0031). Carries "Last reviewed: 2026-12-17".
+  - implementation-status.md moved to docs/archive/ (links repointed). check_docs_freshness.sh, ci.yml, docs-freshness.yml, ci-cd.md, scripts/README.md, CONTRIBUTING.md now name docs/ARCHITECTURE.md; the bug template links the docs index.
+  - Status banners replaced by product intros in 13 design docs; doc titles lose TG/S labels; ADR index status column without PR, S or slice notes.
+- Commands: check_docs_freshness.sh (ok) and its 35 tests; check_internal_names.sh (ok); link and anchor check (0 broken); workflow YAML parses.
+- Result: docs and CI wiring only. In-body S-number cleanup and the web-app-ux rewrite follow on S-486.
+
+## 2026-12-17 — S-486: docs/ in product voice; web-app-ux rewritten
+
+- Ask (Ross): the documentation describes the product (design, architecture, features), not progress status.
+- Changes:
+  - Ticket, work-package and release tags removed from the bodies of docs/*.md; history and "phase" notes rewritten as present-tense design (tool-gateway, security-threat-model, browser-per-agent, memory-semantic-search, operator-runbook, deploy-verification and others). Stale TODOs dropped after checking the code (api-design gates are in server.go). Heading anchors that changed are fixed in the linking docs and the chart README.
+  - docs/web-app-ux.md rewritten for the current app: menu and routes, dashboard with platform health, inbox, squad tabs and board columns, agent page (chat, approvals, routines, settings, memory), creating squads and agents with AI model binding, cost, audit, settings tabs, resources, role table, live updates (ETag polling, streamed chat), look and feel. The v1 sidebar, squad-level LLM and WebSocket plans are gone. The agent idle timeout is now named as an in-app Platform setting.
+  - Rebased on #632: its new proxy text (http-proxy in `skquad-egress`) kept, with the ticket tags and S-376/S-433 history stripped the same way.
+- Commands: link and anchor check (0 broken); check_internal_names.sh (ok); check_docs_freshness.sh (ok).
+- Result: docs only. Stacked on S-484; the PR opens after S-483 and S-484.
+
+## 2026-12-17 06:40 ACST — S-488: Sonar round on main 750c23ad (S6819; S1313 hotspots reviewed)
+
+- Ask (Ross, hourly Sonar loop): clear the open issues and hotspots on main.
+- Findings on main 750c23ad: 1 issue (typescript:S6819), 8 hotspots (go:S1313); gate ERROR on new_violations and new_security_hotspots_reviewed.
+- Changes:
+  - web: the chat composer's "working" indicator is an `<output>` instead of a span with `role="status"` (same implicit status role, same class, same test id). The jsdom test now checks the element is `<output>` and is found by the status role.
+  - Hotspots: the 8 go:S1313 hotspots are the private-range tables in control-plane `squad_egress.go` and operator `agent_egress.go` (RFC 1918, RFC 6598 100.64.0.0/10, RFC 4193 fc00::/7). They only classify squad CIDR grants as private or public; nothing connects to them. Reviewed as SAFE in SonarQube with that reason. No code change for them.
+- Commands: vitest (168 files, 2425 tests pass); tsc --noEmit (ok); sonarjs eslint on the page (no sonarjs findings). No Go or Python change, so go vet/test, gocognit and the agent-runtime unittest were not needed.
+- Result: no behaviour change.
+
+## 2026-12-17 — agent-full image: Go 1.26.12
+
+- Objective: clear fixable Go standard library findings in the `skquad-agent-full` image scan. The image still copied its Go toolchain from `golang:1.26.11`, while `.go-version` and every go.mod moved to 1.26.12 in #391. The Go version sync check did not flag it: it looks at `*/Dockerfile*` for `ARG GO_VERSION`, and this file is nested deeper and uses `ARG GO_IMAGE`.
+- Files changed: `agent-runtime/flavors/full/Dockerfile` (`GO_IMAGE` default and its comment).
+- Commands: `python scripts/go-version-sync.py check` (ok); confirmed the `golang:1.26.12` tag exists on Docker Hub. Image not built or scanned locally.
+- Result: the next Images build ships Go 1.26.12 in agent-full; the Image scan run after it confirms the findings are gone.
+
+## 2026-12-17 — S-489: Go module paths follow the repo to skquad-ai
+
+- Ask (Ross): the repo moved to github.com/skquad-ai/skquad; update the Go module paths.
+- Changes: the 7 modules (shared, browser-proxy, k8s-mcp, terminal-service, tool-gateway, operator, control-plane) are now `github.com/skquad-ai/skquad/<module>`: go.mod module lines, the three `replace ... => ../shared` directives and requires, every import (935 lines in 480 files), and the module path named in shared/README.md. No other file names a package path (no ldflags or config). Test fixtures that use `rossbrigoli/...` as sample repo or image names are left as they are.
+- Commands: per module `go build ./...`, `go vet ./...`, `go test ./...` (all pass), `go mod tidy -diff` (no change). gofmt reports the same 17 files before and after (existing formatting, not touched here).
+- Result: no behaviour change. Open branches that touch Go imports will need a rebase; the conflicts are import lines only.
+
+## 2026-12-17 — S-490: repo links and image paths point at skquad-ai
+
+- Ask (Ross): after the move to github.com/skquad-ai/skquad, update the web links.
+- Changes: `https://github.com/rossbrigoli/skquad` becomes `https://github.com/skquad-ai/skquad` in the README (badges, clone command), CONTRIBUTING, the issue templates and docs (installation, deployment-operator, deploy-verification, ci-offload's API URL). Documented image and chart paths move to `ghcr.io/skquad-ai` (chart README, ci-cd, installation, versioning, deploy-verification), matching where #1110 publishes. The agent-full Dockerfile's local-build `BASE_IMAGE` default and an operator comment follow; CI already passes `BASE_IMAGE` explicitly.
+- Left as is: test fixtures and examples that use `rossbrigoli/...` as sample repo names, docs/archive, WORKLOG history. The Go module paths are S-489 (#1111).
+- Commands: link and anchor check (0 broken); check_internal_names.sh (ok); check_docs_freshness.sh (ok); issue templates parse.
+- Result: docs, templates and one build-arg default; no behaviour change.

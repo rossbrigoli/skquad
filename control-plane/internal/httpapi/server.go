@@ -26,19 +26,19 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/auth"
-	"github.com/rossbrigoli/skquad/control-plane/internal/breakglass"
-	"github.com/rossbrigoli/skquad/control-plane/internal/config"
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/egresspolicy"
-	"github.com/rossbrigoli/skquad/control-plane/internal/embeddings"
-	"github.com/rossbrigoli/skquad/control-plane/internal/grantlint"
-	"github.com/rossbrigoli/skquad/control-plane/internal/kube"
-	"github.com/rossbrigoli/skquad/control-plane/internal/metrics"
-	"github.com/rossbrigoli/skquad/control-plane/internal/promptcompo"
-	"github.com/rossbrigoli/skquad/control-plane/internal/search"
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
-	"github.com/rossbrigoli/skquad/shared/mcppolicy"
+	"github.com/skquad-ai/skquad/control-plane/internal/auth"
+	"github.com/skquad-ai/skquad/control-plane/internal/breakglass"
+	"github.com/skquad-ai/skquad/control-plane/internal/config"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/egresspolicy"
+	"github.com/skquad-ai/skquad/control-plane/internal/embeddings"
+	"github.com/skquad-ai/skquad/control-plane/internal/grantlint"
+	"github.com/skquad-ai/skquad/control-plane/internal/kube"
+	"github.com/skquad-ai/skquad/control-plane/internal/metrics"
+	"github.com/skquad-ai/skquad/control-plane/internal/promptcompo"
+	"github.com/skquad-ai/skquad/control-plane/internal/search"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/shared/mcppolicy"
 )
 
 const (
@@ -987,6 +987,8 @@ func (s *Server) publicRouter() http.Handler {
 
 			r.Get("/squads/{squadID}/board", s.getBoard)
 			// S-289 (ADR-0016 D8): squad board policy (owner-only, audited).
+			r.Get("/squads/{squadID}/egress", s.getSquadEgress)
+			r.Put("/squads/{squadID}/egress", s.setSquadEgress)
 			r.Get("/squads/{squadID}/board-policy", s.getBoardPolicy)
 			r.Put("/squads/{squadID}/board-policy", s.putBoardPolicy)
 			r.Get("/squads/{squadID}/metering", s.getSquadMetering)
@@ -2811,6 +2813,10 @@ func (s *Server) createSquad(w http.ResponseWriter, r *http.Request) {
 	if len(req.OperatingModel) == 0 {
 		req.OperatingModel = json.RawMessage(`{}`)
 	}
+	// ADR-0029: egress given at creation gets the PUT /egress checks.
+	if !validCreateOperatingModel(w, req.OperatingModel) {
+		return
+	}
 
 	u := currentUser(r.Context())
 	// S-156: a user may not create two squads with the same name (other
@@ -2906,6 +2912,11 @@ func (s *Server) updateSquad(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.OperatingModel != nil {
+		// ADR-0029: the store keeps the stored "egress" key whatever the
+		// body says; PUT /squads/{id}/egress is the only way to change it.
+		if !operatingModelIsObject(w, *req.OperatingModel) {
+			return
+		}
 		squad.OperatingModel = *req.OperatingModel
 	}
 

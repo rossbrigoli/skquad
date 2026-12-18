@@ -20,8 +20,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/k8sname"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/k8sname"
 )
 
 const (
@@ -547,13 +547,65 @@ func (p *PostgresStore) UpdateSquad(ctx context.Context, s *domain.Squad) (*doma
 		SET name = $2,
 		    mission = $3,
 		    prompt = $4,
-		    operating_model = $5,
+		    operating_model = CASE
+		        WHEN squads.operating_model ? 'egress'
+		        THEN ($5::jsonb - 'egress') || jsonb_build_object('egress', squads.operating_model->'egress')
+		        ELSE $5::jsonb - 'egress'
+		    END,
 		    status = $6,
 		    board_policy = $7,
 		    updated_at = now()
 		WHERE id = $1
 		RETURNING id::text, name, mission, prompt, operating_model, owner_id::text, namespace, status, created_at, updated_at, board_policy
 	`, s.ID, s.Name, s.Mission, s.Prompt, defaultJSON(s.OperatingModel, "{}"), defaultSquadStatus(s.Status), boardPolicyJSON(s.BoardPolicy))
+	updated, err := scanSquad(row)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.enqueueSquadOutboxTx(ctx, tx, domain.KubernetesOpUpsertSquad, updated); err != nil {
+		return nil, err
+	}
+	if err := p.writePendingAuditsTx(ctx, tx, updated.ID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, mapPgErr(err)
+	}
+	return updated, nil
+}
+
+// SetSquadEgress replaces the squad's egress settings under a
+// compare-and-set on their ETag (ADR-0029 D3). The row is locked first, so
+// a concurrent UpdateSquad (which keeps the stored egress) cannot
+// interleave.
+func (p *PostgresStore) SetSquadEgress(ctx context.Context, squadID string, egress domain.SquadEgress, expectedETag string) (*domain.Squad, error) {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, mapPgErr(err)
+	}
+	defer tx.Rollback(ctx)
+
+	var raw []byte
+	if err := tx.QueryRow(ctx, `SELECT operating_model FROM squads WHERE id = $1 FOR UPDATE`, squadID).Scan(&raw); err != nil {
+		return nil, mapPgErr(err)
+	}
+	current, err := domain.SquadEgressFromOperatingModel(raw)
+	if err != nil {
+		return nil, err
+	}
+	if domain.SquadEgressETag(current) != expectedETag {
+		return nil, ErrPreconditionFailed
+	}
+	model, err := domain.OperatingModelWithEgress(raw, egress)
+	if err != nil {
+		return nil, err
+	}
+	row := tx.QueryRow(ctx, `
+		UPDATE squads
+		SET operating_model = $2, updated_at = now()
+		WHERE id = $1
+		RETURNING id::text, name, mission, prompt, operating_model, owner_id::text, namespace, status, created_at, updated_at, board_policy
+	`, squadID, []byte(model))
 	updated, err := scanSquad(row)
 	if err != nil {
 		return nil, err
@@ -3988,6 +4040,7 @@ func (p *PostgresStore) CancelChatTurn(ctx context.Context, agentID, messageID s
 			  AND ($6 = '' OR m.id::text = $6)
 			ORDER BY (m.status = $4) DESC,
 			         CASE WHEN m.status = $4 THEN m.created_at END ASC,
+			         CASE WHEN m.status = $4 THEN m.id END ASC,
 			         m.created_at DESC, m.id DESC
 			LIMIT 1
 		)

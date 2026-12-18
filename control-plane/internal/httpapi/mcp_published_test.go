@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/shared/mcppolicy/paritytest"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/shared/mcppolicy/paritytest"
 )
 
 // TestMCPParityFixture (S-387): for every case of the shared table, the

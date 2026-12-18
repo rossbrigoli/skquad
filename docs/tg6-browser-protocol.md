@@ -1,4 +1,4 @@
-# TG-6 Browser Service — Pinned Protocol (v1)
+# Browser Service Protocol
 
 Implements docs/tool-gateway.md §5.3 + §6.4 and ADR-0014. This document is the
 single source of truth for the wire contract between the tool-gateway `browser`
@@ -10,7 +10,7 @@ Two modes, chosen by the chart flag `browserService.perAgent.enabled`:
 - **Shared mode** (flag off, the default): one browser-service Deployment
   serves every agent. §1–§7 describe it; turning per-agent mode on or off
   does not change them.
-- **Per-agent mode** (flag on, S-375): one browser pod per agent that holds
+- **Per-agent mode** (flag on): one browser pod per agent that holds
   a browser grant. §9 lists what differs. Design:
   [browser-per-agent.md](browser-per-agent.md).
 
@@ -19,7 +19,7 @@ Two modes, chosen by the chart flag `browserService.perAgent.enabled`:
 - Browser service listens on `:8090` (HTTP, cleartext in-cluster).
 - **Control plane ↔ service and gateway ↔ service control calls** carry
   `Authorization: Bearer <SKQUAD_BROWSER_INTERNAL_TOKEN>` (same generation
-  pattern as `SKQUAD_GATEWAY_INTERNAL_TOKEN`, TG-5). Missing/wrong → 401.
+  pattern as `SKQUAD_GATEWAY_INTERNAL_TOKEN`). Missing/wrong → 401.
 - MCP tool calls are authenticated by the **session token** (see §3), not the
   internal token. The service accepts MCP calls only with a valid session token.
 - In per-agent mode the control token is a per-pod token derived from a key,
@@ -49,7 +49,7 @@ Response `201`:
 - `expires_at = now + max_session_minutes` (hard cap) and idle timeout applies
   independently (default 600 s).
 - No capacity (pool exhausted + queue timeout 30 s) → `503 {"error":"browser_busy"}`.
-- **Per-agent mode** (S-375, `BROWSER_AGENT_ID` set; see `docs/browser-per-agent.md`):
+- **Per-agent mode** (`BROWSER_AGENT_ID` set; see `docs/browser-per-agent.md`):
   - a create for any other `agent_id` → `403 {"error":"agent_mismatch"}`;
   - creates run one at a time;
   - when a live session has the same `task_id`, `resource_id` and policy
@@ -82,7 +82,7 @@ gateway driver; agents never see or supply it).
 - `tools/call` → MCP `CallToolResult`: `{"content":[{"type":"text","text":"…"}],"isError":bool}`.
 
 Errors (JSON-RPC level, not tool results):
-- `-32000 navigation_failed:<net::code>` — infrastructure failure during navigation (proxy down, DNS dead, broken network service). The gateway maps this unknown code to a plain tool error, so infra failures never masquerade as policy denials (S-383).
+- `-32000 navigation_failed:<net::code>` — infrastructure failure during navigation (proxy down, DNS dead, broken network service). The gateway maps this unknown code to a plain tool error, so infra failures never masquerade as policy denials.
 - `-32001 session_invalid` — missing/unknown/expired/wrong-agent token.
 - `-32002 ceiling_exceeded` — navigation/policy violation (host denied, max_pages, size cap).
 - `-32003 browser_busy` — no instance available.
@@ -111,7 +111,7 @@ Errors (JSON-RPC level, not tool results):
   session; destroyed on close/idle/reap. No profile persistence.
 - **Process isolation:** the pool hands out instances EXCLUSIVELY and each
   instance serves ONE session: when the session ends it is closed, never
-  reused (S-375 step 2). Two sessions, concurrent or consecutive, never
+  reused. Two sessions, concurrent or consecutive, never
   share a Chromium process. Pool size configurable (`POOL_SIZE`, default
   4; each instance ≈ 150–300 MB). `BROWSER_POOL_WARM` (default 0) fresh
   instances can be launched ahead so a new session doesn't wait for a
@@ -120,14 +120,14 @@ Errors (JSON-RPC level, not tool results):
   between instances (execute-only Chromium, orphan reaping) is described
   in security-threat-model.md §5.
 
-## 5. Egress proxy (browser-proxy, Go)
+## 5. Egress proxy (http-proxy, Go; source `browser-proxy/`)
 
 - Forward proxy on `:8888` (HTTP CONNECT + absolute-URI GET). Chromium is
   launched with `--proxy-server=<BROWSER_PROXY>`.
-- Where it runs (S-376, ADR-0027): one shared Deployment and ClusterIP
+- Where it runs (ADR-0027): one shared Deployment and ClusterIP
   Service in `skquad-browser` (HPA 2–6). Every browser pod's
   `BROWSER_PROXY` is the Service URL. The per-pod sidecar of earlier
-  releases is gone (S-433).
+  releases is gone.
 - Uses `shared/netguard` Guard: dial-time IP pinning, blocks loopback/RFC1918/
   CGNAT/link-local/metadata/IPv6 ULA. Only ports 80/443 allowed.
 - No auth. NetworkPolicy lets only browser pods reach the proxy port.
@@ -156,24 +156,24 @@ Errors (JSON-RPC level, not tool results):
 
 - ns `skquad-browser`, default-deny all ingress+egress.
 - No ingress to browser pods except from the tool-gateway (control + MCP).
-- Shared proxy (S-376, ADR-0027): browser pods carry
+- Shared proxy (ADR-0027): browser pods carry
   `skquad.io/browser-egress=proxy` and may reach DNS (the CoreDNS pods,
-  `k8s-app=kube-dns` in kube-system, on 53; S-434) and the browser-proxy
-  pods on the proxy port, nothing else. The proxy pods accept only browser
-  pods and may reach the same DNS pods and public 80/443 minus every
+  `k8s-app=kube-dns` in kube-system, on 53) and the http-proxy
+  pods (in their own namespace, `skquad-egress`; ADR-0029 D7) on the proxy
+  port, nothing else. The proxy pods accept only browser pods (and, with
+  agent egress on, agent pods) and may reach the same DNS pods and public 80/443 minus every
   private and cluster range. A browser pod without the label matches no egress
-  allow policy, so it has no egress at all (S-433 removed the legacy
-  public 80/443 rule for sidecar pods).
+  allow policy, so it has no egress at all.
 - Gateway egress += `skquad-browser` pods on 8090.
 
 ## 8. v1 non-goals
 
-- Authenticated browsing / cookie vault (TG-7).
+- Authenticated browsing / cookie vault.
 - Pod-per-session gVisor isolation (future).
 - Screenshot object-storage refs: v1 returns base64 preview through the
   gateway; object-storage offload is a follow-up (card note).
 
-## 9. Per-agent mode (S-375)
+## 9. Per-agent mode
 
 This section applies only with `browserService.perAgent.enabled: true`
 (which also needs `browserService.enabled`). The chart turns that one value
@@ -246,10 +246,10 @@ a pod that is not there yet (§9.4).
   key. A previous key shorter than 32 bytes, or equal to the current one, is
   ignored. Bump `tokenKeySecret.version` after rotating K, so the gateway
   and operator restart and the operator rolls every browser pod.
-- **Precondition.** Do not turn per-agent mode on before S-381 lands (the CP
-  resolves only a resource's own managed `auth_ref`, PR #434; threat model
-  T15). Until then a platform admin could point a resource's `auth_ref` at
-  K's Secret, and K derives the token for every agent's browser.
+- **Why `auth_ref` is restricted.** The control plane resolves only a
+  resource's own managed `auth_ref` (threat model T15). Otherwise a platform
+  admin could point a resource's `auth_ref` at K's Secret, and K derives the
+  token for every agent's browser.
 
 ### 9.3 Fail closed: `browser_unconfigured`
 

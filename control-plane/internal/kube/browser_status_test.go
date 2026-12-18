@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // browserAgentListJSON builds an AgentList; FRESH and STALE stand for

@@ -15,7 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 const taskDepRefColumns = `t.id::text, t.task_number, t.title, t.status, coalesce(t.assignee_agent_id::text, '')`

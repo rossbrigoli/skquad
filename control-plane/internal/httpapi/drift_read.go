@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // driftReportsHistoryLimit caps the recent-history block so one admin

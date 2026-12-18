@@ -575,11 +575,11 @@ export function ProviderModal({
     }
   }
 
-  let keyPlaceholder = "Paste API key (stored as a Kubernetes Secret)";
-  let keyHint = "Stored as a Kubernetes Secret by the platform — no manual kubectl needed.";
+  let keyPlaceholder = "Paste API key (kept by the platform)";
+  let keyHint = "Kept by the platform and never shown again.";
   if (provider?.has_api_key) {
     keyPlaceholder = formatMaskedApiKey(provider.api_key_masked);
-    keyHint = "Stored as a Kubernetes Secret by the platform. Leave blank to keep the current key.";
+    keyHint = "Kept by the platform and never shown again. Leave blank to keep the current key.";
   } else if (inline) {
     keyPlaceholder = "Paste your provider API key";
     keyHint = "Use a provider key, separate from your Skquad login. Leave blank for a keyless server.";

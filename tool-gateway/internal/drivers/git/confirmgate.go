@@ -48,9 +48,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/confirmation"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/confirmation"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/drivers"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/policy"
 )
 
 // ConfirmationClient is the TG-8 confirmation surface the push gate needs.

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/config"
+	"github.com/skquad-ai/skquad/control-plane/internal/config"
 )
 
 // S-189 coverage: pod restart helper (S-162).

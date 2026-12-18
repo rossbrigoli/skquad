@@ -1,6 +1,6 @@
-# skquad — Tool Gateway & Governed Egress Design
+# Tool Gateway and Governed Egress
 
-> **Status:** Implemented (TG-1…TG-10) and deployed; originally drafted 2026-10-06 as a design for review. Sections marked "As built" record where the shipped code differs from the original design.
+> **Status:** Implemented and deployed; originally drafted 2026-10-06 as a design for review. Sections marked "As built" record where the shipped code differs from the original design.
 > **Author:** skquad maintainers, 2026-10-06
 > **Supersedes/extends:** [resource-registry.md](resource-registry.md) (connector semantics),
 > [ADR-0012](adr/0012-builtin-platform-tools.md) BT-6 (control-plane fetch proxy)
@@ -107,12 +107,10 @@ explicitly granted object — never an implicit hole.
    projected ServiceAccount token (TokenReview, ADR-0021); see §5.2
    "CP↔gateway authentication".)
 
-   > **As built, S-359 (internal API hardening, ADR-0021).** The
-   > credential fetch shipped as `GET /internal/v1/credentials?resource=<id>&agent=<id>`
-   > with no mTLS and no caller identity; until S-359 the whole
-   > `/internal/v1` surface on the api-server's `:8080` relied on
-   > NetworkPolicy alone, which every squad pod could pass. Since release
-   > N+1:
+   > **As built ([ADR-0021](adr/0021-cp-internal-workload-identity.md)).**
+   > The credential fetch is
+   > `GET /internal/v1/credentials?resource=<id>&agent=<id>`, protected as
+   > follows:
    >
    > - **Internal listener only.** `/policy`, `/credentials`,
    >   `/confirmation/check`, `/confirmation/consume`, `/resource-usage`
@@ -136,9 +134,7 @@ explicitly granted object — never an implicit hole.
    >   `http://<api-server>-internal:8081/internal/v1/credentials?resource=R&agent=B`,
    >   carries no ServiceAccount token: only the gateway's CP clients
    >   attach it, never a driver. It gets 401.
-   > - The interim PR-1b source-IP guard and PR-1c shared-token check on the
-   >   legacy `:8080` routes were removed with those routes in N+1.
-   > - **PR-1 grant checks in the CP:** `/credentials` requires `agent=`
+   > - **Grant checks in the CP:** `/credentials` requires `agent=`
    >   (UUID) and an active grant on the resource from the same source as
    >   the `/policy` snapshot (`403 credential_not_granted`; uniform for
    >   unknown resources). Every access, served or denied, is audited
@@ -150,7 +146,7 @@ explicitly granted object — never an implicit hole.
    >   `/resource-usage` accepts `count` 1..1000 and a timestamp within
    >   ±1h of server time. The api-server sets `ReadHeaderTimeout: 10s`.
 
-   > **Secret strip in the policy document (as built, S-386).** Registry
+   > **Secret strip in the policy document (as built).** Registry
    > schemas keep secrets out of `endpoint_config`, `policy_ceiling` and
    > grant `constraints` (credentials live behind `auth_ref`). As defense in
    > depth, the CP still strips secret-looking keys before it emits these
@@ -165,9 +161,9 @@ explicitly granted object — never an implicit hole.
    > drops the rule or parameter itself:
    >
    > - `per_tool` at the top of an `mcp` ceiling or constraints (tool names;
-   >   before S-386 a rule for `rotate_token` or `get_credentials` was lost
-   >   in transit, so the TG-8 confirmation gate never saw it and the call
-   >   ran without owner approval);
+   >   a rule for `rotate_token` or `get_credentials` that was lost in
+   >   transit would let the call skip the confirmation gate and run without
+   >   owner approval);
    > - `host_groups` at the top of an `ssh` ceiling (group names). Grant
    >   constraints carry `host_groups_allow`, never `host_groups`, so ssh
    >   constraints get the full strip;
@@ -218,7 +214,7 @@ explicitly granted object — never an implicit hole.
   binary in the skquad repo (`tool-gateway/`, Go). Stateless; HPA on RPS.
 - **Authn:** existing agent credentials (ADR-0007). Same verifier as CP.
   No anonymous access.
-- **CP↔gateway authentication (as built, S-359, ADR-0021 release N+1):**
+- **CP↔gateway authentication ([ADR-0021](adr/0021-cp-internal-workload-identity.md)):**
   - **Gateway → CP: workload identity.** The gateway runs as its own
     ServiceAccount (chart `toolGateway.serviceAccount`, no RBAC, no
     automounted API token). The chart mounts a projected token for the CP's
@@ -245,7 +241,7 @@ explicitly granted object — never an implicit hole.
     token (`SKQUAD_GATEWAY_INTERNAL_TOKEN`, chart
     `toolGateway.internalToken` / `toolGateway.internalTokenSecret`,
     required when the gateway is enabled) as `X-Skquad-Internal-Token` on
-    `POST /internal/mcp/enumerate` (TG-5), and the gateway requires it
+    `POST /internal/mcp/enumerate`, and the gateway requires it
     there. That is its only use. It is distinct from the LiteLLM callback
     token. A gateway without it logs a startup warning and answers 503 on
     enumerate (MCP registration and the MCP drift scanner stop working).
@@ -262,14 +258,10 @@ explicitly granted object — never an implicit hole.
   - Network: the gateway's egress policy reaches the api-server on the
     `internal` port only, and the api-server's ingress policy admits the
     gateway pods there.
-  - History: release N added the listener and identity, N-b switched the
-    gateway over behind `toolGateway.controlPlaneIdentity.enabled`, and
-    N+1 removed that switch, the legacy routes, the PR-1b source-IP guard
-    and the PR-1c shared token in the gateway → CP direction. A leftover
-    `controlPlaneIdentity.enabled` or `controlPlaneUrl` value is ignored.
-    Rolling back means reverting the N+1 chart and images together.
+  - A leftover `toolGateway.controlPlaneIdentity.enabled` or
+    `toolGateway.controlPlaneUrl` value from an older chart is ignored.
 - **Route table:** cached view of registry+grants (TTL 30 s, ETag). Cache miss
-  → fail-closed (deny), never fail-open. As built (S-368):
+  → fail-closed (deny), never fail-open. As built:
   - Concurrent misses for one agent share a single CP fetch (single-flight).
   - The fetch is detached from any one caller's cancellation, so an
     aborted request neither fails the other waiters nor marks the CP
@@ -299,10 +291,10 @@ explicitly granted object — never an implicit hole.
   live before the agent container starts; the gateway refuses traffic for
   unconfirmed generations. (OpenShell holds launch until the supervisor
   confirms the boundary — same property, adapted to our netpol topology.)
-  > **As built (S-364):** the gateway's own `/readyz` requires a *proven*
+  > **As built:** the gateway's own `/readyz` requires a *proven*
   > egress fence. The `probe` verifier (chart default) dials a canary the
   > gateway NetworkPolicy must block: the dedicated fence canary below
-  > (chart default since S-364 step 2), or the API Service
+  > (the chart default), or the API Service
   > `kubernetes.default.svc:443` with `toolGateway.fenceCanary.enabled:
   > false`.
   > - **Confirm:** after 3 consecutive blocked dials (timeout, refused or
@@ -326,7 +318,7 @@ explicitly granted object — never an implicit hole.
   >   pod (observed on the lab: about 2s). The 3-consecutive-blocked rule
   >   keeps the pod NotReady until the policy lands; a reachable dial in
   >   that window just resets the streak.
-  > - **Dispatch gate (S-364 follow-up):** every tool dispatch route
+  > - **Dispatch gate:** every tool dispatch route
   >   (`/v1/echo`, `/v1/web/fetch`, `/v1/rest/*`, `/v1/mcp/*/call`,
   >   `/v1/ssh/*`, `/git/*`, `/internal/mcp/enumerate`) also refuses with
   >   `503 {"error":"boundary_unconfirmed"}` while the fence is
@@ -365,7 +357,7 @@ explicitly granted object — never an implicit hole.
   > an explicit opt-in for clusters without NetworkPolicy enforcement and
   > logs a warning. Unknown verifier names fail startup.
   >
-  > **As built (S-364 step 1): dedicated fence canary.** The API Service
+  > **As built: dedicated fence canary.** The API Service
   > canary has two gaps: it only proves that the port rule blocks 6443,
   > never that `toolGateway.clusterCIDRs` (the except-list of the
   > `0.0.0.0/0:80,443` rule) is right; and on managed clusters whose API
@@ -373,7 +365,7 @@ explicitly granted object — never an implicit hole.
   > reachable, so the gateway never becomes Ready. A refused dial to a
   > ClusterIP Service with no endpoints (kube-proxy REJECT) would also read
   > as "blocked". `toolGateway.fenceCanary.enabled: true` (the chart
-  > default since step 2) addresses these for the pod CIDR. It
+  > default) addresses these for the pod CIDR. It
   > **replaces** the API Service canary (`kubernetes.default.svc:443` is
   > no longer probed); it does not add to it.
   > - **Workload:** a Deployment (2 replicas by default) in the release
@@ -424,18 +416,16 @@ explicitly granted object — never an implicit hole.
   >   (for example Cilium's default), a blocked result proves that the
   >   0.0.0.0/0 rule does not admit pod IPs, not that `clusterCIDRs` is
   >   correct.
-  > - **Precedence (step 2):** a non-empty `toolGateway.boundaryCanary` is
+  > - **Precedence:** a non-empty `toolGateway.boundaryCanary` is
   >   used verbatim, always; otherwise, with `fenceCanary.enabled` (the
   >   default) and `boundaryVerifier: probe` (the default), the gateway
   >   probes the fence canary; otherwise `kubernetes.default.svc:443`. The
   >   fence-canary objects render only in the middle case, so a custom
   >   canary or a `static` / `none` verifier never leaves two pods running
-  >   that nothing probes, and those installs render exactly what they did
-  >   before step 2. In step 1 a `boundaryCanary` together with
-  >   `fenceCanary.enabled` failed the render. Step 2 drops that check so
-  >   that values files which set `boundaryCanary` keep rendering after the
-  >   default flip; `/internal/verify-boundary` names the canary actually
-  >   probed.
+  >   that nothing probes. A `boundaryCanary` together with
+  >   `fenceCanary.enabled` renders, so values files that set
+  >   `boundaryCanary` keep working; `/internal/verify-boundary` names the
+  >   canary actually probed.
   > - **Availability:** a canary with no ready pods makes the probe
   >   inconclusive (`dns: ...`); after 3 intervals + the dial timeout (32s
   >   by default) the fence reads as unconfirmed, the gateway goes
@@ -458,25 +448,21 @@ explicitly granted object — never an implicit hole.
   >   in which that IP reads as blocked; with 2 replicas a dial still
   >   reaches the live one, so the window only matters if every resolved
   >   IP is dead at once.
-  > - **Chart/image skew:** step 1 (#420) shipped the canary off by
-  >   default. Step 2 makes `fenceCanary.enabled: true` the default, so the
-  >   API Service canary is no longer the default. The canary runs
-  >   `image.toolGateway` (same repository and tag as the gateway), and
-  >   gateway images older than step 1 accept only a single `host:port` (a
-  >   list fails startup) and do not contain the canary binary. So the new
-  >   default needs `image.toolGateway.tag` at step 1 or later. With an
+  > - **Chart/image skew:** `fenceCanary.enabled: true` is the default, so
+  >   the API Service canary is not. The canary runs `image.toolGateway`
+  >   (same repository and tag as the gateway). Gateway images that predate
+  >   the fence canary accept only a single `host:port` (a list fails
+  >   startup) and do not contain the canary binary, so the default needs a
+  >   gateway image that includes it. With an
   >   older image the new gateway pods crash-loop, so the rollout stalls
   >   with the old pods still serving (the default rolling update removes
   >   no old pod below 4 replicas), and the canary pods sit in
   >   `StartError`; set `fenceCanary.enabled: false` until the image is
-  >   upgraded. Values that already set `fenceCanary.enabled: true` (the
-  >   k3s test cluster has since 2026-12-12) render the same Kubernetes
-  >   objects before and after step 2 (only a template comment changes);
-  >   values that set `false`, set `boundaryCanary`, or use the `static` or
-  >   `none` verifier still get the pre-step-1 render.
+  >   upgraded. Values that set `false`, set `boundaryCanary`, or use the
+  >   `static` or `none` verifier render no canary objects.
   > - **When to turn it off** (`toolGateway.fenceCanary.enabled: false`,
-  >   back to the API Service canary): while the gateway image is older than
-  >   step 1, or on a self-managed cluster where you cannot run the two
+  >   back to the API Service canary): while the gateway image predates the
+  >   fence canary, or on a self-managed cluster where you cannot run the two
   >   extra pods and accept that `clusterCIDRs` is then unproven. Not on
   >   managed clusters: there the API Service canary is reachable and the
   >   gateway never becomes Ready. Nor because the gateway stays NotReady
@@ -509,29 +495,29 @@ Full rationale in ADR-0014. Summary:
 - **Ephemeral contexts:** one browser context per (agent, task), destroyed on
   session end or idle timeout (10 min). No persistent profiles in v1.
 - **Egress quarantine:** its own default-deny netpol; egress only to public web
-  via a forward proxy applying the same SSRF/IP-pin guard (since S-376 one
-  shared browser-proxy Deployment, ADR-0027). No route to any
+  via a forward proxy applying the same SSRF/IP-pin guard (one shared
+  http-proxy Deployment in its own namespace, ADR-0027 and ADR-0029). No route to any
   cluster-internal address, including `skquad-system`.
 - **Session brokering:** the gateway's `browser` driver creates/binds sessions:
   `session ↔ (agent_id, task_id, resource_id)`; all browser MCP calls are
   checked against the binding. Orphan sweeper reaps leaked contexts.
 - v1 = **unauthenticated browsing only**. Authenticated flows (BYO login,
-  cookie injection from vault) = Phase 3.5 (TG-7), because a browser holding
+  cookie injection from vault) = Phase 3.5, because a browser holding
   a logged-in session to a personal account is a materially higher risk tier.
 - **Multi-tenant concurrency (Ross Q1, 2026-10-06):** agents never share a
   browser *process*. The service maintains a **warm pool of browser
   instances**; each session binds one instance exclusively (one context per
-  instance) → process-level isolation between agents. Since S-375 step 2 an
-  instance is closed when its session ends, never handed to a later
-  session. Separate processes alone don't isolate agents while Chromium
-  runs without its sandbox (all uid 1000); see security-threat-model.md §5
-  for what step 2 adds and what stays open until step 3. A crash/exploit kills
+  instance), so agents are isolated at the process level. An instance is
+  closed when its session ends, never handed to a later session. Separate
+  processes alone don't isolate agents while Chromium runs without its
+  sandbox (all uid 1000); see security-threat-model.md §5 for what the
+  service adds and what stays open. A crash/exploit kills
   only that agent's session (retryable error), not co-residents. Capacity:
   headless Chromium ≈ 150–300 MB/instance → ~20 concurrent sessions per
   8 GB worker. Enforcement: `max_sessions_per_agent: 1`, global instance cap,
   queue-with-timeout ("browser busy") instead of OOM. Pod-per-session
   (gVisor-grade) isolation is a future option if the threat model escalates.
-- **Per-agent browser pods (S-375, `browserService.perAgent.enabled`, off
+- **Per-agent browser pods (`browserService.perAgent.enabled`, off
   by default; design in [browser-per-agent.md](browser-per-agent.md)):**
   every agent with a browser grant gets its own browser-service pod
   `browser-<agentId>` in `skquad-browser`, created by the operator. In this
@@ -582,8 +568,8 @@ Semantics = today's BT-6 `web_fetch`, relocated:
 - Registration: platform admin registers the system `web` endpoint with a
   ceiling (rate, maxBytes, allowPrivateNetwork=false). Granting it to an
   agent reproduces today's behavior — explicitly, with an audit trail.
-- Since S-390 ([ADR-0023](adr/0023-per-agent-builtin-tool-grants.md),
-  migration 0076) the system-web grant follows the agent's `web_fetch`
+- With [ADR-0023](adr/0023-per-agent-builtin-tool-grants.md)
+  (migration 0076), the system-web grant follows the agent's `web_fetch`
   built-in grant: the control-plane store grants it with `web_fetch` and
   revokes it with `web_fetch` (and an explicit add or drop through
   `/permissions` grants or revokes `web_fetch`), and the 0071 creation
@@ -653,9 +639,9 @@ ceiling:
   max_args_bytes: 32768
 ```
 
-- **One fold (S-387):** the effective policy (config ∧ ceiling ∧ grant
+- **One fold:** the effective policy (config ∧ ceiling ∧ grant
   constraints, tool allow/deny globs, per-tool confirmation) lives in
-  `shared/mcppolicy`, and the TG-8 confirmation gate in
+  `shared/mcppolicy`, and the confirmation gate in
   `shared/confirmgate`. The gateway's mcp driver enforces them, and the
   control plane uses the same code (for `tools_allow` wildcard matching
   and for the list it publishes to agents), so the two cannot drift
@@ -663,14 +649,14 @@ ceiling:
   is tested by the shared fold, by the gateway driver behind the
   owner-confirmation gate, and by the control plane (what it sends the
   gateway and what it publishes).
-- **Drift-pending tools are denied at the gateway (S-387):** the control
+- **Drift-pending tools are denied at the gateway:** the control
   plane sends an mcp ceiling with its drift-pending tool names added to
   `tools_deny`, so a pending tool stays uncallable whichever allow entry
   would admit it (an exact name in the ceiling or grant, a ceiling PATCH
   back to `*`, or a grant wildcard). The stored ceiling is unchanged;
   pending clears only through approve-tools or when the tool leaves the
   upstream server.
-- **Published list (S-387):** `GET /agents/me/resources` (and the task
+- **Published list:** `GET /agents/me/resources` (and the task
   context) carries `mcp_tools` for every mcp grant that is not a
   browser: `{"tools": [...]}`, the snapshot names `mcp_call` can call
   through the gateway, computed with `mcppolicy.Publish` from the bytes
@@ -687,7 +673,7 @@ ceiling:
   reach through an existing grant.
 - Agent-facing tools: `mcp_list(resource_id)`, `mcp_call(resource_id, tool, args)`.
   The runtime offers them for every mcp grant that is not a browser (a
-  browser grant is served by the `browser` built-in, S-387). `mcp_list`
+  browser grant is served by the `browser` built-in). `mcp_list`
   and the prompt's resource line render the published `mcp_tools`
   (`tools=none` when it is empty; patterns as "any tool matching …");
   against an older control plane without the field they fall back to the
@@ -696,7 +682,7 @@ ceiling:
   size limits; `requires_confirmation` tools return `pending_confirmation` and
   only execute after the owning human approves via the web UI (approval event
   audited).
-- Results wrapped as untrusted content (existing S-PROMPT WP3 wrapping).
+- Results wrapped as untrusted content (the layered prompt's dynamic-layer wrapping).
 - **Transport scope (resolved, 2026-10-06):** v1 speaks **streamable-HTTP
   only** (single `/mcp` endpoint; legacy SSE fallback optional). Confirmed
   network-capable for the first BYO targets: GitHub MCP supports streamable
@@ -734,7 +720,7 @@ ceiling:
   default-deny. Read-only grants may omit `receive-pack` entirely (GET +
   upload-pack only → structurally read-only).
 - **Write governance:** push permission = grant includes `git:push` for the
-  repo. **Push-ref policy (S-345):** optional `push_refs_allow: ["refs/heads/agent/*", …]`
+  repo. **Push-ref policy:** optional `push_refs_allow: ["refs/heads/agent/*", …]`
   on the ceiling and/or grant narrows WHICH refs a push may move — the
   gateway parses the receive-pack command section (through gzip, replaying
   the original bytes untouched) and refuses non-matching refs before any
@@ -745,7 +731,7 @@ ceiling:
   without branch protection (GitHub free private). Where the git host
   offers branch protection/rulesets, use them as defense-in-depth for
   non-proxy traffic.
-  **The parser fails closed (S-421).** It reads optional leading
+  **The parser fails closed.** It reads optional leading
   `shallow <oid>` lines (pushes from a shallow clone), then the commands
   up to the flush-pkt; SHA-1 and SHA-256 object ids are both accepted.
   Anything else before the flush is refused as `push_body_malformed`:
@@ -755,8 +741,8 @@ ceiling:
   `identity` or `gzip` is refused as `push_body_uninspectable`. A
   flush-only body (git's auth probe) carries no commands and passes.
   These checks apply to every push, whether or not `push_refs_allow` is
-  set. Before S-421, a shallow-clone or SHA-256 push read as zero refs
-  and passed `push_refs_allow`.
+  set, so a shallow-clone or SHA-256 push cannot read as zero refs and
+  pass `push_refs_allow`.
 - **Owner approval for protected refs (ADR-0025):** optional
   `push_refs_confirm: ["refs/heads/main", "refs/tags/**", …]` on the
   ceiling and/or grant. The git resource form edits the ceiling's list,
@@ -864,7 +850,7 @@ ceiling:
   acts on (for example GitLab `merge_request.merge_when_pipeline_succeeds`
   with `merge_request.target=main`) move a gated ref through the forge,
   like a forge API merge; only forge branch protection stops those.
-  Upstream symbolic refs are covered (S-425): `receive-pack` updates a
+  Upstream symbolic refs are covered: `receive-pack` updates a
   symref's target, so if the forge has `refs/heads/master` as a symref
   to `refs/heads/main` (common during a rename), a push to `master`
   moves `main`. When a push to a repo with `push_refs_confirm` updates
@@ -894,7 +880,7 @@ ceiling:
   owner: bob's credential can push to the repo outside the platform
   anyway, so only forge branch protection stops him. Unset keeps
   today's behaviour exactly.
-- **Audit:** clone/fetch/push events with repo, refs requested (S-345 gate
+- **Audit:** clone/fetch/push events with repo, refs requested (the push gate's
   input), refs advanced (parsed from receive-pack report-status), agent/task
   identity. When `push_refs_confirm` applies, the `git_push` event also
   carries `gate` (`none`, `pending`, `approved_once`, `standing`, `denied`,
@@ -903,7 +889,7 @@ ceiling:
   a held push is audited as a deny with status 202. Commit-level
   attribution remains via the existing `skquad/<agent-id>` author-stamp
   convention.
-- **Stale remotes (S-342):** git-resource re-registration mints a new id,
+- **Stale remotes:** git-resource re-registration mints a new id,
   silently breaking every workspace clone that still points at the old id
   (`403 no_git_grant` with no actionable signal). The gateway now distinguishes
   this case: when the agent holds a *live* git grant whose ceiling serves the
@@ -957,12 +943,12 @@ browser: put the privileged protocol behind a service.
   only; no cluster-internal routes.
 - **Risk tier: high.** Grant = prod resource-owner approval + admin co-sign.
 
-**M1 implementation notes (S-256, 2026-10-08):**
+**M1 implementation notes (2026-10-08):**
 
 - **CA: `step-ca`** chosen over Vault (not deployed here; step-ca is the
   lighter fit). Deployed in `skquad-terminal` as an islander: ingress
   only from terminal-service, zero egress.
-- **Deny-pattern gate identity:** the gateway drives the TG-8
+- **Deny-pattern gate identity:** the gateway drives the
   confirmation client with tool identity
   `ssh_exec#<host>#deny:<pattern>` and
   `args_hash = ArgsHash(resource, "ssh_exec", canonical{host,command})`.
@@ -1010,7 +996,7 @@ browser: put the privileged protocol behind a service.
    out of the box but is a heavyweight auth/UI universe; viable substitute
    backend behind the same tool surface (build-vs-buy call for Ross).
 
-### 6.7 Artifact executor — sysadmin mutation lane (Ross, 2026-10-06; S-257)
+### 6.7 Artifact executor — sysadmin mutation lane (Ross, 2026-10-06)
 
 **Core principle:** mutation happens through **approved change artifacts**,
 not keystrokes. The agent authors an Ansible playbook, opens a git PR, and
@@ -1025,7 +1011,7 @@ revert is `git revert` + re-apply — no bespoke rollback machinery.
 #### Resource model
 
 The **ssh resource type is extended** (not a new type): playbook apply
-shares the TG-10 trust domain — same hosts, same SSH CA, same known_hosts,
+shares the terminal service's trust domain — same hosts, same SSH CA, same known_hosts,
 same quarantine service. A separate type would duplicate the ceiling
 machinery for zero isolation gain (isolation comes from the quarantine ns,
 which is already shared).
@@ -1079,7 +1065,7 @@ agent-authored content):
 2. **Mirror allowlist:** package tasks must restrict sources to
    `mirrors_allow` from the ceiling.
 3. **Deny-pattern reuse:** `command:`/`shell:` tasks are matched against
-   the same TG-10 deny globs (`rm -rf *`, `dd of=`, `mkfs`, …). A
+   the same terminal-service deny globs (`rm -rf *`, `dd of=`, `mkfs`, …). A
    playbook needing them is refused — such needs go through the emergency
    interactive lane (§6.6) instead.
 4. Lint findings are stored on the apply record regardless of outcome.
@@ -1092,7 +1078,7 @@ for `zypper`; `apt`/`yum`/`dnf`/`package` are core builtins; runtime base
 moved from distroless/static to `python:3.12-slim-bookworm` because
 ansible-core 2.21 requires Python ≥ 3.12). Runs `ansible-playbook` with an
 inventory generated from the selected `host_group` (CA cert + known_hosts
-wired via `ansible_ssh_common_args`, reusing the TG-10 `caclient`/`sshexec`).
+wired via `ansible_ssh_common_args`, reusing the terminal service's `caclient`/`sshexec`).
 
 * **Async job API:** `POST /v1/applies` → `apply_id`; the gateway tool
   waits up to `timeout_seconds` (default 120s, ceiling max 900s) and
@@ -1125,7 +1111,7 @@ creates one owner Inbox digest; further drift the same day is recorded
 (report rows) but does **not** re-notify. Day boundary is the CP's
 local-midnight window (see `drift_ingest.go`).
 
-**Chart wiring (S-378):** `terminalService.drift.enabled` (with
+**Chart wiring:** `terminalService.drift.enabled` (with
 `terminalService.enabled`) needs a drift ingest token; the render fails
 without `terminalService.drift.ingestTokenSecret.name` or
 `terminalService.drift.ingestToken`. One Secret name and key feeds both
@@ -1138,9 +1124,8 @@ same name and key in both. If the release-namespace copy of a
 pre-created Secret is missing, the api-server still starts and the drift
 routes answer 503 `drift_ingest_unconfigured` (the bypass drill's
 `drift-runner-vs-cp` check reports it). Changing the inline token, the
-Secret name or the key rolls the api-server. Before S-378 the api-server
-got the token only through `apiServer.extraEnv`; such an entry still
-wins and the chart then adds none.
+Secret name or the key rolls the api-server. An `apiServer.extraEnv`
+entry for the token wins, and the chart then adds none.
 
 #### Revert
 
@@ -1150,8 +1135,8 @@ No special machinery: `git revert` the playbook PR → merge →
 
 #### Emergency interactive lane
 
-For incidents where the playbook lane is too slow: TG-10
-`ssh_session_open` gains `emergency: true` + `incident_id` (required
+For incidents where the playbook lane is too slow, the terminal service's
+`ssh_session_open` takes `emergency: true` + `incident_id` (required
 pair). Policy in the emergency lane:
 
 * session TTL forced ≤ **30 minutes**;
@@ -1162,7 +1147,7 @@ pair). Policy in the emergency lane:
 
 This is a policy fold on the existing session path, not new infra.
 
-**Implemented (TG-11 slice E, 2026-10-09) — actual semantics:**
+**Semantics:**
 
 * Refusal codes (gateway and terminal-service both validate the pair,
   fail-closed): `emergency_without_incident_id`,
@@ -1183,7 +1168,7 @@ This is a policy fold on the existing session path, not new infra.
   `standing` is refused with `standing_grant_not_allowed_in_emergency`.
   Only a one-time approval (consume mode `once`) releases the bytes.
 * Deny-pattern inspection covers **complete lines** of interactive
-  stdin (deny globs, same TG-10 semantics); gated bytes are held in
+  stdin (deny globs, same semantics as the terminal service); gated bytes are held in
   the gateway and released only after approval. Allow-list misses
   (`CommandDeny`) are not enforced on interactive stdin — the lane
   doc scopes the gate to deny patterns.
@@ -1202,7 +1187,7 @@ capability. Grant constraints may narrow:
 * `host_groups_allow: ["staging"]` — least-privilege by group;
 * `check_only: true` — dry-run-only grants (great for audit agents).
 
-Confirmation-gate identity (TG-8 fold): `ssh_apply#<host_group>#<playbook>`
+Confirmation-gate identity: `ssh_apply#<host_group>#<playbook>`
 — tier drives approvers: medium = resource owner; high = owner + admin
 co-sign (existing grant co-sign machinery).
 
@@ -1299,14 +1284,14 @@ exhaustively): a grant's `constraints` must be a subset of the resource's
 `policy_ceiling` (methods ⊆, tools ⊆, rates ≤, sizes ≤,
 `egress_class` equal). Reject with structured error listing violations.
 Every path that writes a grant's constraints runs the same check: `PUT
-/agents/{id}/permissions` and the grant-request workflow (S-391). `POST
+/agents/{id}/permissions` and the grant-request workflow. `POST
 /grant-requests` answers 400 `grant_escalation` (same shape as the PUT)
 before it auto-approves or stores a request. `approve-owner` and
 `approve-admin` re-check against the ceiling as it is then, because it may
 have narrowed since the request was made: they answer 409
 `grant_scope_exceeds_ceiling` with the violations, change nothing, and
 leave the request pending so its authority can deny it.
-The invariant also holds when the ceiling moves (S-389). A resource `PATCH`
+The invariant also holds when the ceiling moves. A resource `PATCH`
 that changes `policy_ceiling` or `endpoint_config`, and `POST
 /registry/mcp/{id}/approve-tools`, check every existing grant that has
 its own constraints against the new ceiling. If any exceed it, the update
@@ -1407,9 +1392,9 @@ different hats per resource.
 | SSRF via registered endpoint (metadata, internal admin) | Shared dial-time guard: resolve→pin→blocklist; per-redirect recheck; `internal` class opt-in only |
 | DNS rebinding | IP pinning at connect time (BT-6 pattern, reused) |
 | Credential exfil to agent | Secrets only in vault; gateway injects at call time; responses scrubbed of `authorization`/`set-cookie` headers before returning to agent |
-| Secret material leaking through the policy document or runtime resource view | Schemas forbid secrets in config/ceiling/constraints; the CP also strips secret-looking keys on emit, schema-aware so tool, group and parameter NAMES survive while only reader-needed structure passes under a secret-looking name (§5.1 item 5, S-386) |
-| Prompt injection via fetched/MCP/browser content | Existing untrusted-wrapping (WP3); browser extracts marked untrusted; no auto-execution of fetched content |
-| MCP upstream tool drift (new malicious tool) | Snapshot + deny-by-default + admin review event. Every re-enumeration after registration goes through the same drift step: the drift scan, `POST /registry/mcp/{id}/re-enumerate`, and a credential or upstream URL rotation (`PATCH`, S-388; audit `registry.mcp.drift_detected` with trigger `rotation`). A tool that is new upstream and matched by a ceiling wildcard is pending and denied until `approve-tools` |
+| Secret material leaking through the policy document or runtime resource view | Schemas forbid secrets in config/ceiling/constraints; the CP also strips secret-looking keys on emit, schema-aware so tool, group and parameter NAMES survive while only reader-needed structure passes under a secret-looking name (§5.1 item 5) |
+| Prompt injection via fetched/MCP/browser content | Existing untrusted-wrapping; browser extracts marked untrusted; no auto-execution of fetched content |
+| MCP upstream tool drift (new malicious tool) | Snapshot + deny-by-default + admin review event. Every re-enumeration after registration goes through the same drift step: the drift scan, `POST /registry/mcp/{id}/re-enumerate`, and a credential or upstream URL rotation (`PATCH`; audit `registry.mcp.drift_detected` with trigger `rotation`). A tool that is new upstream and matched by a ceiling wildcard is pending and denied until `approve-tools` |
 | Browser exploit / drive-by | Quarantine namespace, ephemeral contexts, no internal routes, no persistent state, seccomp/read-only rootfs |
 | Gateway compromise | Gateway holds no long-lived secrets; per-call vault reads are scoped+audited; minimal image; netpol limits lateral movement (cannot reach CP DB, Postgres, etc.) |
 | Agent bypasses gateway | Netpol default-deny; bypass tests in CI (direct connect attempts must fail) |
@@ -1427,9 +1412,9 @@ different hats per resource.
 | 5 | Confirmation-gate UX | **Owner Inbox** message with 3 actions: Deny / Approve / Approve-This-and-Future (standing grant object — visible, scoped, revocable, expiring; see §9). |
 | 6 | `project_workspace` (git) | **Folded into the gateway** as the `git` driver (§6.5). |
 
-Remaining open items (non-blocking, refine during build):
+Open questions:
 
-- Standing-grant default expiry (suggest 90 days) and renewal UX — TG-8 detail.
+- Standing-grant default expiry (90 days suggested) and the renewal UX.
 - Whether SonarQube is registered primarily as `mcp` (rich tool surface) or
   `rest` (raw API) or both — recommend **mcp** first since the official
   server exists; `rest` only if agents need endpoints the MCP doesn't cover.
@@ -1478,9 +1463,9 @@ service).
 
 **Decision (Ross agreed, 2026-10-06): Hybrid — Option C.**
 
-1. **Adopt now** into this architecture: prover-style grant-change linting
-   (§8 inv. 4 → TG-8), fail-closed launch verification (§5.2 → TG-1),
-   generation-bound tokens (§5.2 → TG-2).
+1. **Adopt** into this architecture: prover-style grant-change linting
+   (§8 inv. 4), fail-closed launch verification (§5.2) and
+   generation-bound tokens (§5.2).
 2. **Do not adopt** OpenShell as the runtime layer mid-flight: v0.1.x API
    churn would convert our build risk into their upgrade risk while our
    gateway is still unwritten.

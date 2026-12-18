@@ -1,14 +1,12 @@
-# skquad — Plugin Architecture Design
+# Plugin Architecture
 
-> **Status:** Draft v1
->
-> skquad's core stays small; **capabilities are added through plugins**. This
-> is how the platform is **extensible** without the core ballooning (per the
-> "keep it simple, extend via plugins" requirement).
->
-> Runtime importlib loading and permission-filtered tool exposure are
-> implemented. Packaging, distribution, and richer connector behavior remain
-> design scope; see [`implementation-status.md`](implementation-status.md).
+skquad's core stays small; **capabilities are added through plugins**. This is
+how the platform is **extensible** without the core growing (per the "keep it
+simple, extend via plugins" requirement).
+
+The runtime loads plugin modules with importlib and offers the model only the
+tools the agent is granted. This document also covers how plugins are
+packaged and distributed.
 
 ---
 

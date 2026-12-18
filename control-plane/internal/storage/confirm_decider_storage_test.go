@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 func exerciseConfirmationDecider(t *testing.T, store execConfirmStoreUnderTest, agentID, ownerID, deciderID string) {

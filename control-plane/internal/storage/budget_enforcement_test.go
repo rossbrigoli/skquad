@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // S-189 coverage: budget enforcement persistence semantics for both

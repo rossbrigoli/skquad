@@ -38,9 +38,10 @@
 #       reports INFO (`browser-pod-exec`); the full per-pod coverage is the
 #       admin run (docs/operator-runbook.md, "Security Drill in Per-agent
 #       Mode").
-#     - pods/log in skquad-browser: it also covers browser-proxy, whose
-#       per-connection log lines show which hosts each agent visited. The
-#       orphan-log check runs only after a successful exec anyway.
+#     - pods/log in skquad-browser, and anything in skquad-egress: the
+#       http-proxy's per-connection log lines show which hosts each agent
+#       visited. The orphan-log check runs only after a successful exec
+#       anyway.
 #     - secrets in skquad-browser: each holds one agent's browser token.
 #       The gateway-position token checks (pod B refuses pod A's token;
 #       pod B refuses a session for agent A) then report INFO, and the drill

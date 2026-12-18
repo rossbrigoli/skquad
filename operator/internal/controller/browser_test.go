@@ -16,7 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	skquadv1 "github.com/rossbrigoli/skquad/operator/internal/api/v1"
+	skquadv1 "github.com/skquad-ai/skquad/operator/internal/api/v1"
 )
 
 const (
@@ -32,8 +32,8 @@ func brConfig() BrowserConfig {
 		Enabled:      true,
 		NamePrefix:   "browser-",
 		ServiceImage: "skquad/browser-service:test",
-		// S-376: the shared browser-proxy Service (canonical form).
-		SharedProxyURL: "http://skquad-browser-proxy.skquad-browser.svc.cluster.local:8888",
+		// S-376: the shared http-proxy Service (canonical form).
+		SharedProxyURL: "http://skquad-http-proxy.skquad-egress.svc.cluster.local:8888",
 		PullPolicy:     corev1.PullIfNotPresent,
 		Port:           8090,
 		Resources: corev1.ResourceRequirements{
@@ -200,7 +200,7 @@ func TestBrowserDeploymentSpecHardening(t *testing.T) {
 	for _, e := range svc.Env {
 		env[e.Name] = e
 	}
-	for k, v := range map[string]string{"POOL_SIZE": "1", "BROWSER_POOL_WARM": "0", "BROWSER_AGENT_ID": brAgentID, "BROWSER_PROXY": "http://skquad-browser-proxy.skquad-browser.svc.cluster.local:8888", "HOME": "/tmp", "PORT": "8090"} {
+	for k, v := range map[string]string{"POOL_SIZE": "1", "BROWSER_POOL_WARM": "0", "BROWSER_AGENT_ID": brAgentID, "BROWSER_PROXY": "http://skquad-http-proxy.skquad-egress.svc.cluster.local:8888", "HOME": "/tmp", "PORT": "8090"} {
 		if env[k].Value != v {
 			t.Fatalf("env %s = %q, want %q", k, env[k].Value, v)
 		}
@@ -718,7 +718,7 @@ func TestBrowserConfigFromChartDefaults(t *testing.T) {
 		EnvBrowserPerAgent:       "true",
 		EnvBrowserNamePrefix:     "browser-",
 		EnvBrowserServiceImage:   "ghcr.io/rossbrigoli/skquad-browser-service:0.1.0",
-		EnvBrowserSharedProxyURL: "http://skquad-browser-proxy.skquad-browser.svc.cluster.local:8888",
+		EnvBrowserSharedProxyURL: "http://skquad-http-proxy.skquad-egress.svc.cluster.local:8888",
 		EnvBrowserPullPolicy:     "IfNotPresent",
 		EnvBrowserPort:           "8090",
 		EnvBrowserExecutable:     "",

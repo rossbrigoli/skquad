@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossbrigoli/skquad/terminal-service/internal/caclient"
-	"github.com/rossbrigoli/skquad/terminal-service/internal/recorder"
-	"github.com/rossbrigoli/skquad/terminal-service/internal/sshexec"
+	"github.com/skquad-ai/skquad/terminal-service/internal/caclient"
+	"github.com/skquad-ai/skquad/terminal-service/internal/recorder"
+	"github.com/skquad-ai/skquad/terminal-service/internal/sshexec"
 )
 
 func testServer(t *testing.T, cfg Config) *httptest.Server {

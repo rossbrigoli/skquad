@@ -1,12 +1,11 @@
-# CI-offload: pod = fast loop, CI = test backend
+# CI Offload: the Pod Is the Fast Loop, CI Is the Test Backend
 
-> **Status:** Convention (GP-2, GOVERNED-PARITY-PLAN §GP-2). Closes G4:
-> agents stopped treating the pod as the test ground truth. CI is the
-> ground truth; the pod is a scratchpad with a fast inner loop.
+> **Convention.** CI is the ground truth for tests; the agent pod is a
+> scratchpad with a fast inner loop.
 
 ## Why
 
-Agent pods are ephemeral, resource-tiered (`agentFlavors` resources, GP-0),
+Agent pods are ephemeral, resource-tiered (`agentFlavors` resources),
 and scale to zero between wakes (ADR-0003 lease semantics). A full test
 matrix run inside a pod is slow, competes with the agent's own turn budget,
 and — critically — is **not authoritative**: nothing downstream trusts a
@@ -45,7 +44,7 @@ system:
 
 1. `git push` the branch through the git gateway proxy, open the PR via
    `github-rest` (`POST /repos/{owner}/{repo}/pulls`).
-2. Watch it with **`wait_for`** (S-330): the platform polls an HTTPS GET +
+2. Watch it with **`wait_for`**: the platform polls an HTTPS GET +
    condition on your behalf — zero LLM tokens while waiting — and wakes you
    with a task carrying the outcome. Minimum interval is 600 s; for a
    sub-10-min suite a short in-turn poll loop is fine instead.
@@ -53,7 +52,7 @@ system:
    ```text
    wait_for add
      title: "CI for PR #NNN"
-     url:   https://api.github.com/repos/rossbrigoli/skquad/actions/runs?head_sha=<sha>&per_page=1
+     url:   https://api.github.com/repos/skquad-ai/skquad/actions/runs?head_sha=<sha>&per_page=1
      done_when: {json_field: "workflow_runs.0.status", equals: "completed"}
      deadline: <now + ~1h>
    ```
@@ -63,12 +62,11 @@ system:
    fix, push, repeat.
 3. Merge per repo policy (squash, all checks green). Tag bumps in the
    GitOps repo go through the agent **git resource write grant** branch+PR
-   flow (GP-1b), never a hand-edit of the GitOps repo.
+   flow, never a hand-edit of the GitOps repo.
 
-## One-time load test (full-flavor pod, 2026-12-07)
+## Load test (full-flavor pod, 2026-12-07)
 
-Run inside the live full-flavor pod (GP-0 class `250m/1Gi → 2/2Gi`, agent
-`48da5ca3`), results on card 9139564b:
+Run inside a full-flavor agent pod (resource class `250m/1Gi → 2/2Gi`):
 
 | Suite | In full-flavor pod | Verdict |
 |-------|--------------------|---------|

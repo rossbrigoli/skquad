@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/auth"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/boundary"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/usage"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/auth"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/boundary"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/drivers"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/policy"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/usage"
 )
 
 // recordingReporter captures usage reports for assertions.

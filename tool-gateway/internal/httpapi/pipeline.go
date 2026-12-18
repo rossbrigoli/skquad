@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/audit"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/auth"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/audit"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/auth"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/drivers"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/policy"
 )
 
 // Steps shared by the governed handlers (kill switch, boundary fence,

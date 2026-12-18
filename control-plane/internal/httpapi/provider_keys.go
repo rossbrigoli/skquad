@@ -13,8 +13,8 @@ import (
 	"log"
 	"strings"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/kube"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/kube"
 )
 
 // ProviderKeyStore is the Secret backend for provider API keys. The

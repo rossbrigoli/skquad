@@ -1,0 +1,19 @@
+{{- if .Values.browserService.enabled }}
+{{- /*
+ADR-0029 D2/D7: the shared http-proxy's own namespace. It holds the proxy
+only; default-deny policies (http-proxy-networkpolicy.yaml) admit browser
+pods and, with agentEgress.enabled, agent pods, and give the proxy public
+80/443 egress. Pod Security enforces the restricted profile as a second
+floor.
+*/ -}}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ include "skquad.httpProxyNamespace" . }}
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: http-proxy
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+{{- end }}

@@ -1,4 +1,4 @@
-# Agent Workspace Storage Operations (S-135 … S-139)
+# Agent Workspace Storage Operations
 
 Operational reference for the per-agent durable workspace PVCs: sizing,
 quotas, disk-full behaviour, orphan garbage collection, retention,
@@ -6,16 +6,18 @@ monitoring, and the backup stance.
 
 ## Architecture recap
 
-- **S-135** — `Agent.spec.storage {enabled,size,storageClass,mountPath}`;
-  the operator create-or-adopts `agent-<name>-workspace` (RWO) in the
-  squad namespace before the Deployment, uses `Recreate` strategy, and
-  cleans the PVC via the agent finalizer unless opted out.
-- **S-136** — the runtime resolves the PVC as its workspace base; layout
-  `git/`, `tasks/`, `scratch/` under the mount.
-- **S-137** — task journal + crash-resume + TTL GC of task dirs.
-- **S-138** — API/UI size selection; platform knobs on the api-server.
-- **S-139** (this doc) — operational safety: operator-side cap
-  admission, disk-full handling, orphan PVC GC, metrics.
+- **Volume.** `Agent.spec.storage {enabled,size,storageClass,mountPath}`.
+  The operator creates or adopts `agent-<name>-workspace` (RWO) in the
+  squad namespace before the Deployment, uses the `Recreate` strategy, and
+  deletes the PVC through the agent finalizer unless told to keep it.
+- **Layout.** The runtime uses the PVC as its workspace base, with `git/`,
+  `tasks/` and `scratch/` under the mount.
+- **Crash resume.** A task journal lets a re-claimed task resume, and old
+  task directories are removed after a TTL.
+- **Sizing.** Users pick a size in the API and UI; platform limits are set
+  on the api-server.
+- **Safety** (this doc). Operator-side size cap, disk-full handling, orphan
+  PVC clean-up and metrics.
 
 ## Backup stance: git is the backup, the PVC is a cache
 
@@ -44,14 +46,14 @@ The durable workspace PVC survives pod restarts and crashes, but it is
 | Helm (api-server) | `apiServer.defaultAgentStorageSize` → `SKQUAD_DEFAULT_AGENT_STORAGE_SIZE` | `2Gi` | UI/API default size |
 | Helm (api-server) | `apiServer.maxAgentStorageSize` → `SKQUAD_MAX_AGENT_STORAGE` | `10Gi` | API validation ceiling |
 | Helm (api-server) | `apiServer.storageClass` → `SKQUAD_STORAGE_CLASS` | `""` (cluster default) | Platform storage class |
-| Helm (operator) | `operator.maxAgentStorage` → `SKQUAD_MAX_AGENT_STORAGE` | `10Gi` | **Operator admission cap** (S-139) |
+| Helm (operator) | `operator.maxAgentStorage` → `SKQUAD_MAX_AGENT_STORAGE` | `10Gi` | **Operator admission cap** |
 | Operator | `SKQUAD_ORPHAN_PVC_SWEEP_INTERVAL_MINUTES` | `15` | Orphan GC sweep interval |
 | Runtime | `SKQUAD_MIN_FREE_BYTES` | `104857600` (100 MiB) | Disk-full floor per task |
-| Runtime | `SKQUAD_TASK_DIR_TTL_DAYS` | (see S-137) | Task dir TTL GC |
-| Runtime | `SKQUAD_WORKSPACE_MOUNT_PATH` | `/workspace` | Injected by the operator when storage is enabled (S-139 follow-up to S-136) so runtime auto-resolution matches a non-default `spec.storage.mountPath` |
-| Annotation | `skquad.io/retain-pvc: "true"` on the **Agent** | absent | Keep PVC when the Agent is deleted (S-135) |
-| Annotation | `skquad.io/retain-pvc: "true"` on the **PVC** | absent | Orphan GC reports but never deletes (S-139) |
-| Label | `skquad.io/workspace-pvc: "true"` on the PVC | set by operator | Identifies platform-managed workspace claims (S-139) |
+| Runtime | `SKQUAD_TASK_DIR_TTL_DAYS` | see the runtime | Task dir TTL GC |
+| Runtime | `SKQUAD_WORKSPACE_MOUNT_PATH` | `/workspace` | Injected by the operator when storage is enabled, so runtime auto-resolution matches a non-default `spec.storage.mountPath` |
+| Annotation | `skquad.io/retain-pvc: "true"` on the **Agent** | absent | Keep PVC when the Agent is deleted |
+| Annotation | `skquad.io/retain-pvc: "true"` on the **PVC** | absent | Orphan GC reports but never deletes |
+| Label | `skquad.io/workspace-pvc: "true"` on the PVC | set by operator | Identifies platform-managed workspace claims |
 
 Keep the operator cap and the API cap consistent (`operator.maxAgentStorage`
 = `apiServer.maxAgentStorageSize`) unless you deliberately want the
@@ -115,8 +117,7 @@ Everything passing the guards is deleted with a `WorkspacePVCOrphanCleaned`
 event. Note: deleting a Squad deletes its namespace, so Squad-level
 cleanup does not rely on this sweep; the GC targets agent-shaped leaks.
 
-**Migration note:** PVCs created before S-139 lack the marker label.
-They are invisible to the GC until the owning agent reconciles once, at
+**Older PVCs:** a PVC without the marker label is invisible to the GC until the owning agent reconciles once, at
 which point the operator migrates the label onto the existing claim in
 place (adoption is otherwise unchanged).
 
@@ -124,8 +125,7 @@ place (adoption is otherwise unchanged).
 
 The operator already serves Prometheus metrics via the controller-runtime
 metrics server (`--metrics-bind-address`, default `:8080`, port named
-`metrics`). S-139 adds three collectors on that same endpoint (no new
-infra):
+`metrics`). Three collectors cover workspace storage on that endpoint:
 
 | Metric | Type | Meaning |
 |---|---|---|

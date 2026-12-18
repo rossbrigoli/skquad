@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // consultTimeoutReason (S-173) is the terminal_reason carried by the

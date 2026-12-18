@@ -24,7 +24,7 @@ const (
 	EnvBrowserPort         = "SKQUAD_BROWSER_PORT"
 	EnvBrowserExecutable   = "SKQUAD_BROWSER_EXECUTABLE"
 	EnvBrowserResources    = "SKQUAD_BROWSER_RESOURCES"
-	// EnvBrowserSharedProxyURL (S-376): the shared browser-proxy Service
+	// EnvBrowserSharedProxyURL (S-376): the shared http-proxy Service
 	// URL, Chromium's only way out. Required for per-agent create.
 	EnvBrowserSharedProxyURL = "SKQUAD_BROWSER_SHARED_PROXY_URL"
 	EnvBrowserNodeSelector   = "SKQUAD_BROWSER_NODE_SELECTOR"

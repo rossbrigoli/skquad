@@ -20,9 +20,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/promptcompo"
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/promptcompo"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
 )
 
 // promptFailure is a structured draft-validation failure mapped to HTTP 400.

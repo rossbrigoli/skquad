@@ -1,20 +1,14 @@
-# skquad — Resource Registry Design
+# Resource Registry
 
-> **Status:** Draft v1
->
-> The **resource registry** is the catalog of things agents can use: **LLM
-> providers, skills, tools, APIs, knowledge bases, and project workspaces**.
-> The **platform admin registers** resources; the **squad owner grants** agents
-> access to them.
->
-> Registry CRUD, permission grants, and sanitized runtime resource discovery are
-> implemented. Since TG-1…TG-8 the **tool gateway** is the enforcement point
-> for `web`/`rest`/`mcp`/`git`/`browser` traffic, and grants carry risk
-> tiers, ceilings, confirmation gates and standing grants (see
-> [`tool-gateway.md`](tool-gateway.md),
-> [`tg8-grant-approvals-spec.md`](tg8-grant-approvals-spec.md)). Deeper
-> connector semantics remain follow-up work;
-> see [`implementation-status.md`](implementation-status.md).
+The **resource registry** is the catalog of things agents can use: **LLM
+providers, skills, tools, APIs, knowledge bases and project workspaces**. The
+**platform admin registers** resources, and the **squad owner grants** agents
+access to them.
+
+The **tool gateway** enforces grants for `web`, `rest`, `mcp`, `git`, `ssh`
+and `browser` traffic. Grants carry risk tiers, ceilings, confirmation gates
+and standing grants. See [`tool-gateway.md`](tool-gateway.md) and
+[`tg8-grant-approvals-spec.md`](tg8-grant-approvals-spec.md).
 
 ---
 
@@ -38,8 +32,8 @@
 | **API** | An external HTTP endpoint. | Agent runtime (tool/connector). |
 | **Knowledge Base** | A vector database collection. | Agent runtime (RAG connector). |
 | **Project Workspace** | git repo / Jira / Confluence. | Agent runtime (workspace connector). |
-| **MCP Server** (TG-5) | A registered streamable-HTTP MCP endpoint (snapshot + drift detection). | Tool gateway `mcp` driver. |
-| **Browser session** (TG-6) | Managed Chromium, registered as an `mcp`-type resource whose grant selects `driver: "browser"`. | Tool gateway `browser` driver → `browser-service` quarantine zone. |
+| **MCP Server** | A registered streamable-HTTP MCP endpoint (snapshot + drift detection). | Tool gateway `mcp` driver. |
+| **Browser session** | Managed Chromium, registered as an `mcp`-type resource whose grant selects `driver: "browser"`. | Tool gateway `browser` driver → `browser-service` quarantine zone. |
 
 ---
 
@@ -81,7 +75,7 @@ Squad owner → "Grant agent X access to resource Y"
   → enforced at the relevant component
 ```
 
-### 4a. Ceilings, risk tiers and confirmation (TG-8, shipped 0.1.270)
+### 4a. Ceilings, risk tiers and confirmation (shipped 0.1.270)
 
 Grants carry two governance fields beyond "allow":
 
@@ -99,7 +93,7 @@ Grants carry two governance fields beyond "allow":
   `pending_confirmation`) until the owner decides **deny / approve-once /
   approve-standing**; the retry carries `X-Skquad-Confirmation-Id`. The
   gate is fail-closed: gateway cannot reach the control plane ⇒ 503, the
-  tool never runs. Malformed gating config also gates the call (S-365):
+  tool never runs. Malformed gating config also gates the call:
   a layer that isn't an object, a non-boolean flag, or a non-object
   `per_tool` (or entry for the called tool) all count as "confirmation
   required". The audit detail carries `config_problem`.
@@ -201,7 +195,7 @@ project_workspace(
 - A **git repo / Jira / Confluence** the agent can read/write via a workspace
   connector.
 
-### 5.7 Browser (via MCP, TG-6)
+### 5.7 Browser (via MCP)
 ```
 registry_resource(
   type = "mcp",              # browser rides the MCP resource type
@@ -250,7 +244,7 @@ belongs to the runtime/plugin-loader slice.
 - The **control plane** resolves the ref when a resource is used; it never
   returns raw secrets to clients.
 - **Least privilege:** each resource's credential is scoped to that resource.
-- **CP-managed refs (S-381):** for `rest`, `git`, `mcp` and `ssh` the
+- **CP-managed refs:** for `rest`, `git`, `mcp` and `ssh` the
   control plane writes `auth_ref` itself when an admin sends a credential in
   the `auth` payload. A client-supplied `auth_ref` is rejected on create
   (400 `auth_ref_not_allowed`); on update only an empty or unchanged value is
@@ -291,7 +285,7 @@ belongs to the runtime/plugin-loader slice.
   platform-wide).
 - **Discovery** — search/filter the registry in the web app (later).
 
-## AI Model binding — drill notes (2026-09-25, S-114)
+## AI Model binding — drill notes (2026-09-25)
 
 - Binding an agent's `ai_model_id`/`fallback_ai_model_id` via `PATCH
   /api/v1/agents/{id}` is **owner-only** (`ensureSquadAccess(ownerOnly=true)`);

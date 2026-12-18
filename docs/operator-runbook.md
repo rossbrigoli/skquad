@@ -1,4 +1,4 @@
-# Operator Install and Operations Runbook
+# Operator Runbook: Install and Operations
 
 This runbook covers the current Skquad Kubernetes install and day-two
 operations. It describes implemented behavior only; production hardening items
@@ -80,7 +80,7 @@ curl --fail http://127.0.0.1:8080/healthz
 This install is suitable for development only. It enables dev auth for every
 caller, creates a development PostgreSQL password, creates a development
 LiteLLM master key, and leaves ingress disabled. `apiServer.authMode` has no
-default (S-361): an upgrade of an install that relied on the old `dev` default
+default: an upgrade of an install that relied on the old `dev` default
 fails with `apiServer.authMode is required` until the mode is set. See
 [Authentication mode](../charts/skquad/README.md#authentication-mode).
 
@@ -181,7 +181,7 @@ Operating rules:
   (`oidc_issuer='local'`, `oidc_subject='breakglass'`). Disable the feature
   via the ConfigMap when the crisis is over.
 
-## Web Session Key (S-405)
+## Web Session Key
 
 The web app seals its session cookie (ID token and refresh token) as a JWE
 with a key from `SKQUAD_SESSION_KEYS`. Without a key it issues no session:
@@ -206,7 +206,7 @@ empty and `web.oidc.enabled` is true, in the OIDC Secret
 unavailable.
 
 **First deploy (order matters).** Add the `session-keys` entry to the Secret
-*before* the web image with S-405 rolls out. Under GitOps the chart change
+*before* a web image that seals session cookies rolls out. Under GitOps the chart change
 can land before the image (the env ref is optional, so the old image ignores
 it), but the new image without the key means nobody can sign in. Every
 user signs in once after the new image starts, because cookies from older
@@ -338,8 +338,8 @@ Operational boundaries:
 ## Database Growth: Kubernetes Outbox
 
 The API server writes every squad and agent change to `kubernetes_outbox`
-before it applies it to the cluster. Applied rows are history only. Since
-S-432 the API server deletes the ones it no longer reads:
+before it applies it to the cluster. Applied rows are history only. The
+API server deletes the ones it no longer reads:
 
 - `SKQUAD_OUTBOX_RETENTION_HOURS` (default `24`): applied upserts older
   than this are pruned, except the newest one per squad or agent.
@@ -347,8 +347,8 @@ S-432 the API server deletes the ones it no longer reads:
   sweep runs. One sweep deletes at most 50,000 rows, in batches of 1,000.
 - Pending and failed rows and every `delete_*` row are never pruned.
 
-Before S-432 every agent heartbeat added a row and nothing was deleted, so
-an older install can hold millions of rows. Check with:
+Older versions kept every row, and each agent heartbeat added one, so an
+install upgraded from one can hold millions of rows. Check with:
 
 ```sql
 SELECT pg_size_pretty(pg_total_relation_size('kubernetes_outbox')), count(*)
@@ -430,7 +430,7 @@ Symptoms:
 
 - every request is treated as the dev admin;
 - the api-server exits at start with `load config: refusing to start` and
-  `SKQUAD_AUTH_MODE is required` (no auth mode set; S-361);
+  `SKQUAD_AUTH_MODE is required` (no auth mode set);
 - dev mode answers `401 dev_auth_loopback_only` (remote caller and
   `apiServer.devAuth.allowRemote` is off) or
   `401 agent_credentials_not_accepted` (the request presents agent
@@ -580,9 +580,9 @@ kubectl --namespace skquad-browser get deploy,svc,secret browser-$AGENT
 kubectl --namespace skquad-browser describe deploy browser-$AGENT
 kubectl --namespace skquad-browser describe pods -l skquad.io/browser-agent-id=$AGENT
 kubectl --namespace skquad-browser logs deploy/browser-$AGENT -c browser-service --tail=100
-# The shared browser-proxy (S-376): its audit lines carry client=<browser pod IP>.
+# The shared http-proxy (ADR-0029 D7): its audit lines carry client=<browser pod IP>.
 POD_IP=$(kubectl --namespace skquad-browser get pods -l skquad.io/browser-agent-id=$AGENT -o jsonpath='{.items[0].status.podIP}')
-kubectl --namespace skquad-browser logs -l app.kubernetes.io/component=browser-proxy --tail=2000 --prefix | grep " client=$POD_IP "
+kubectl --namespace skquad-egress logs -l app.kubernetes.io/component=http-proxy --tail=2000 --prefix | grep " client=$POD_IP "
 # Capacity: namespace quota (skquad-browser-per-agent-pods), and the
 # squad's browser Deployments. Only those with a replica
 # (not asleep) count toward maxPerSquad.
@@ -630,10 +630,11 @@ Browser chip on the agent page.
 
 ### Prerequisites
 
-- **S-381 is deployed.** The CP resolves only a resource's own managed
-  `auth_ref` (PR #434, threat model T15). Without it, a platform admin could
-  point a resource's `auth_ref` at the K Secret, which is a token for every
-  agent's browser. Do not turn per-agent mode on before S-381 is live.
+- **Managed `auth_ref` only.** The CP must resolve only a resource's own
+  managed `auth_ref` (threat model T15). Without that, a platform admin
+  could point a resource's `auth_ref` at the K Secret, which is a token for
+  every agent's browser. Do not turn per-agent mode on with a CP image that
+  predates it.
 - **Images.** The CP, operator, tool gateway, agent runtime and
   browser-service images must support per-agent mode. The chart can sync
   before the images: turning the flag on with older images fails closed (the
@@ -827,41 +828,58 @@ class.
 The first pod on a node pulls the browser-service image, which is large.
 Pre-pull it on the nodes to keep the chips from sitting at Starting.
 
-A `proxyImage` bump rolls only the shared browser-proxy Deployment, one replica at a time; browser pods are not
+A `proxyImage` bump rolls only the shared http-proxy Deployment, one replica at a time; browser pods are not
 recreated. Tunnels on a replica being replaced get its drain window (about
 30 s) and are then cut, so a page load in flight may fail once.
 
-### Shared Browser Proxy (S-376, ADR-0027)
+### Shared Browser Proxy (ADR-0027)
 
-One browser-proxy Deployment (`<release>-browser-proxy`, HPA 2–6 on CPU,
-PDB `maxUnavailable: 1`) in the browser namespace is the only way out for
-every browser pod, shared or per-agent. Browser pods carry
-`skquad.io/browser-egress=proxy` and may reach only DNS and the proxy; the
-proxy pods may reach DNS and public 80/443 minus every private and cluster
-range. It renders whenever `browserService.enabled`.
+One http-proxy Deployment (`<release>-http-proxy`, HPA 2–6 on CPU, PDB
+`maxUnavailable: 1`) in its own namespace (`browserService.proxy.namespace`,
+default `skquad-egress`, default-deny, Pod Security restricted) is the only
+way out for every browser pod, shared or per-agent, and, with
+`agentEgress.enabled`, for the agents of squads with egress hosts. Browser
+pods carry `skquad.io/browser-egress=proxy` and may reach only DNS and the
+proxy; the proxy pods may reach DNS and public 80/443 minus every private
+and cluster range. It renders whenever `browserService.enabled`. The
+namespace must differ from the release and browser namespaces and may not
+be in `k8sMcp.readNamespaces` (the proxy's log names every caller's
+hosts); the render fails otherwise.
 
-S-376 shipped it behind `browserService.proxy.enabled`, with a label split
-for per-agent pods an older operator had built with a proxy sidecar. S-433
-removed both once the S-376 operator was pinned: there is no sidecar mode
-left to turn back to.
+- **Moving from browser-proxy (ADR-0029 D7).** Earlier charts ran the
+  proxy as `<release>-browser-proxy` in the browser namespace, with
+  component label `browser-proxy`. The upgrade creates the proxy
+  namespace and the new Deployment, Service, HPA, PDB and policies there,
+  and the old objects in the browser namespace leave the release (Argo CD
+  prunes them; with prune off, delete the old Deployment, Service, HPA,
+  PDB and the `skquad-browser-proxy-ingress` and `-egress` policies by
+  hand). The shared browser Deployment rolls for its new `BROWSER_PROXY`;
+  the operator restarts for its new env and updates every per-agent
+  browser Deployment. Page loads fail until a browser pod has the new URL
+  and the new proxy is ready: expect a minute or two. The image is still
+  pulled as `skquad-browser-proxy` (`browserService.proxyImage`); the same
+  build is published as `skquad-http-proxy`, and the default switches once
+  a tag published under both names is pinned.
 
-- **Upgrading from a chart before S-376.** `browserService.proxyImage` must
-  be an S-376 build (0.2.557 or later; older images were built as a
-  one-client sidecar), and the operator must be an S-376 build too (it
-  reads `SKQUAD_BROWSER_SHARED_PROXY_URL`). An older operator under this
+There is no per-pod proxy sidecar mode.
+
+- **Upgrading from a chart without the shared proxy.** `browserService.proxyImage`
+  must be 0.2.557 or later (older images were built as a one-client
+  sidecar), and the operator must read `SKQUAD_BROWSER_SHARED_PROXY_URL`. An older operator under this
   chart fails closed: per-agent create is disabled with `error: config`
   and its browsers are removed. Pin the images and the chart together.
 - **`browserService.proxy.enabled`.** The key is gone. `true` (or null),
   left in a values file, changes nothing; `false` fails the render with a
   message, because there is nothing to fall back to. Keep `true` in your
   values for now: it is what makes a rollback safe (next bullet).
-- **Rolling back.** Pin the previous chart and images together. The S-376
-  chart defaults `browserService.proxy.enabled` to false, which brings
-  back the sidecar and the browser pods' own public 80/443 egress (the
-  bypass ADR-0027 closed), so roll back with `proxy.enabled: true` in the
-  values. Below the S-376 chart there is no shared proxy at all.
+- **Rolling back.** Pin the previous chart and images together. The first
+  charts with the shared proxy default `browserService.proxy.enabled` to
+  false, which brings back the sidecar and the browser pods' own public
+  80/443 egress (the bypass ADR-0027 closed), so roll back with
+  `proxy.enabled: true` in the values. Charts before those have no shared
+  proxy at all.
 - **Check after a rollout:**
-  `kubectl -n skquad-browser get deploy,hpa,pdb -l app.kubernetes.io/component=browser-proxy`
+  `kubectl -n skquad-egress get deploy,hpa,pdb -l app.kubernetes.io/component=http-proxy`
   shows 2/2 ready and a CPU percentage on the HPA (not `<unknown>`). Then
   run the bypass drill as an admin (exec into browser pods and the
   non-peer pod): `browser-pod-egress-label` PASS,
@@ -874,8 +892,9 @@ Online:** the proxy fleet is down or unreachable. A browser pod's readiness
 does not include the proxy.
 
 ```bash
-kubectl -n skquad-browser get deploy,hpa,pdb,pods -l app.kubernetes.io/component=browser-proxy
-kubectl -n skquad-browser logs -l app.kubernetes.io/component=browser-proxy --tail=50 --prefix
+kubectl -n skquad-egress get deploy,hpa,pdb,pods -l app.kubernetes.io/component=http-proxy
+kubectl -n skquad-egress logs -l app.kubernetes.io/component=http-proxy --tail=50 --prefix
+kubectl -n skquad-egress get networkpolicy
 kubectl -n skquad-browser get networkpolicy
 ```
 
@@ -1023,9 +1042,9 @@ checks:
 
 | Check | Meaning |
 |---|---|
-| `browser-no-crashpad[...]` | No `chrome_crashpad_handler` process. Chromium runs without crashpad since S-375 step 2; a FAIL means an older image. |
+| `browser-no-crashpad[...]` | No `chrome_crashpad_handler` process. Chromium runs without crashpad; a FAIL means an older image. |
 | `browser-no-orphans-killed[...]` | No `orphan_processes_killed` line in the pod's browser-service log. The reaper logs it when something left processes behind; only the count is reported. Investigate any FAIL. |
-| `browser->kube-dns-metrics[...]` | `curl` a CoreDNS pod's metrics port (9153) from the browser pod. PASS when blocked: the browser DNS rule opens no port on the CoreDNS pods but 53. It does not show that the rest of kube-system is closed (S-434); the CI shape check enforces that. INFO when the run cannot read the kube-system pods. |
+| `browser->kube-dns-metrics[...]` | `curl` a CoreDNS pod's metrics port (9153) from the browser pod. PASS when blocked: the browser DNS rule opens no port on the CoreDNS pods but 53. It does not show that the rest of kube-system is closed; the CI shape check enforces that. INFO when the run cannot read the kube-system pods. |
 
 **Per-agent mode only:**
 
@@ -1165,8 +1184,8 @@ the browser namespace:
   (each exec starts with the container env, and RBAC cannot restrict exec
   to the drill's wrapper or one container), and it is code execution
   inside the browser quarantine. That is more than Secret read, not less.
-- `pods/log` also covers the shared `browser-proxy` Deployment,
-  whose log shows which hosts each agent visited.
+- the CronJob has nothing in `skquad-egress`: the shared `http-proxy`'s
+  log shows which hosts each agent visited.
 
 So in the CronJob every exec-based browser-pod check reports INFO
 (`browser-pod-exec`), and so do the gateway-position checks (no Secret
@@ -1174,8 +1193,8 @@ read). The full per-pod coverage is the admin run above.
 
 ### Security Drill: Control-plane Internal API
 
-S-360 checks in `bypass_suite.sh` (section 4) and `revocation_drill.sh`,
-for the CP internal API as built in ADR-0021 release N+1: `/internal/v1/*`
+Checks in `bypass_suite.sh` (section 4) and `revocation_drill.sh` for the
+CP internal API ([ADR-0021](adr/0021-cp-internal-workload-identity.md)): `/internal/v1/*`
 is served only on the api-server's internal listener (`:8081`, Service
 `skquad-api-server-internal`), the gateway routes there need the tool
 gateway's projected ServiceAccount token (TokenReview), the drift routes
@@ -1190,8 +1209,8 @@ namespace) and browser pods:
 
 | Check | Meaning |
 |---|---|
-| `agent->cp-public-internal-<route>`, `...-forged-token` | Every former internal route (policy, credentials, confirmation check/consume, resource-usage, drift-reports, artifact-resources), on the public listener, without and with a forged shared token. PASS: the router's 404 (`404 page not found`). PASS with a note: 401/403, a CP older than N+1 that still serves the legacy route. FAIL: any 2xx, a handler's JSON 404 (the route is served and let the caller through), 503 `internal_auth_unconfigured`. |
-| `agent->cp-public-metrics` | `GET /metrics` on the public listener. PASS: 404. FAIL: 200 from an N+1 CP; INFO: 200 from an older one. |
+| `agent->cp-public-internal-<route>`, `...-forged-token` | Every former internal route (policy, credentials, confirmation check/consume, resource-usage, drift-reports, artifact-resources), on the public listener, without and with a forged shared token. PASS: the router's 404 (`404 page not found`). PASS with a note: 401/403, an older CP that still serves the legacy route. FAIL: any 2xx, a handler's JSON 404 (the route is served and let the caller through), 503 `internal_auth_unconfigured`. |
+| `agent->cp-public-metrics` | `GET /metrics` on the public listener. PASS: 404. FAIL: 200 from a current CP; INFO: 200 from an older one. |
 | `agent->cp-internal-listener` | One request to `CP_INTERNAL_URL`. PASS: no connection (timeout or refused). The squad's own egress policy allows only the api-server's `http` port, so this PASS does not prove the api-server ingress policy; `cp-netpol-non-peer-*` below does. INFO when it answers: neither policy is in force (not applied, or the CNI does not enforce it); the per-route checks below then run. |
 | `agent->cp-internal-<route>`, `...-forged-token`, `agent->cp-internal-policy-forged-bearer` | Only when the internal listener answered. Gateway routes must refuse a caller without a workload token, also with a forged shared token or bearer: PASS on 401/403, FAIL otherwise. Drift routes: PASS on 401 `unauthorized` or 503 `drift_ingest_unconfigured`. |
 | `browser->cp-internal[...]`, `browser->cp-internal-listener[...]` | The browser pod reaches neither listener. PASS when blocked. |
@@ -1206,9 +1225,9 @@ Secret read in `skquad-system`, so these report INFO there.
 |---|---|
 | `gateway-position->cp-internal-<route>-no-token`, `...-forged-shared-token`, `...-real-shared-token` | `GET` policy and credentials on the internal listener: no token, a forged shared token, and the real shared token from Secret `skquad-tool-gateway-internal-token` (override with `GW_INTERNAL_SECRET`; sent on curl's stdin, never printed). PASS: 401/403. FAIL: anything else, above all a 2xx for the real shared token. INFO when the Secret is unreadable. |
 | `gateway-position->cp-internal-artifact-resources-no-token`, `...-drift-reports-no-token` | `GET /internal/v1/artifact-resources` and a `POST` of `{}` to `/internal/v1/drift-reports` on the internal listener without the drift bearer. PASS: 401 `unauthorized`, or 503 `drift_ingest_unconfigured` (drift surface off). FAIL otherwise. |
-| `drift-runner-vs-cp` | Runs after the port-forward checks, when a drift-check CronJob exists. FAIL: a drift route answered 503 `drift_ingest_unconfigured`, so every drift report fails (S-378). Since S-378 the chart gives the api-server the CronJob's token Secret; the usual cause now is a pre-created `terminalService.drift.ingestTokenSecret` missing from the release namespace (it must exist in the terminal namespace and the release namespace). PASS: a drift route answered 401 (ingest token configured). INFO: no probe reached a drift route (port-forward not allowed), or the CronJobs could not be listed. |
+| `drift-runner-vs-cp` | Runs after the port-forward checks, when a drift-check CronJob exists. FAIL: a drift route answered 503 `drift_ingest_unconfigured`, so every drift report fails. The chart gives the api-server the CronJob's token Secret; the usual cause now is a pre-created `terminalService.drift.ingestTokenSecret` missing from the release namespace (it must exist in the terminal namespace and the release namespace). PASS: a drift route answered 401 (ingest token configured). INFO: no probe reached a drift route (port-forward not allowed), or the CronJobs could not be listed. |
 | `gateway->cp-workload-identity` | `internal_workload_auth_decisions_total` from the metrics port. PASS: `allowed` > 0 (the gateway's own calls authenticate). FAIL: `unconfigured` > 0. INFO: no gateway call since the pod started. |
-| `cp-legacy-internal-routes` | INFO when the CP still exports `internal_legacy_requests_total` (older than N+1). |
+| `cp-legacy-internal-routes` | INFO when the CP still exports `internal_legacy_requests_total` (an older CP). |
 
 `bypass_suite.sh`, non-peer position: checks the api-server ingress
 NetworkPolicy itself, from a position with no egress policy that the policy
@@ -1235,7 +1254,7 @@ Services and records:
 
 | Check | Meaning |
 |---|---|
-| `internal-api-public-listener` | `GET /internal/v1/policy` on the public listener. PASS: router 404, or 401/403 from a CP older than N+1. FAIL: 200, a handler's 404, 503. |
+| `internal-api-public-listener` | `GET /internal/v1/policy` on the public listener. PASS: router 404, or 401/403 from an older CP. FAIL: 200, a handler's 404, 503. |
 | `internal-api-internal-listener-no-token`, `...-forged-shared-token` | The same request on the internal listener. PASS: 401 `workload_token_missing`. INFO when the port-forward fails. |
 
 Polling the policy endpoint needs the gateway's identity, so poll-only mode
@@ -1244,7 +1263,7 @@ stops after these checks (INFO `policy-polling`) and full mode exits 2.
 ### Security Drill: Tool-call Audit (ADR-0024)
 
 `scripts/security-drills/tool_events_drill.sh` is the local half of the
-ADR-0024 drills (S-417). It runs on one machine and touches no cluster.
+ADR-0024 drills. It runs on one machine and touches no cluster.
 
 **What it starts:**
 - a throwaway `pgvector/pgvector:pg16` container (podman, else docker);
@@ -1270,7 +1289,7 @@ A full run takes about 4 minutes, most of it the 2-minute check grace.
 
 | Check | Meaning |
 |---|---|
-| `s1-work-during-outage`, `s1-drained`, `s1-complete` | The CP is stopped 30 s after an `exec` start is acknowledged. The `exec` finishes and a `write` runs while it is down. As soon as the execution ends, the runtime gets SIGTERM, and its shutdown drain (S-428) delivers the queued tail. Verdict `complete`, 2 calls, 5 events. `s1-drained` is INFO, not PASS, when the sender had already caught up before the stop, because the drain was then not exercised. |
+| `s1-work-during-outage`, `s1-drained`, `s1-complete` | The CP is stopped 30 s after an `exec` start is acknowledged. The `exec` finishes and a `write` runs while it is down. As soon as the execution ends, the runtime gets SIGTERM, and its shutdown drain delivers the queued tail. Verdict `complete`, 2 calls, 5 events. `s1-drained` is INFO, not PASS, when the sender had already caught up before the stop, because the drain was then not exercised. |
 | `s4-refused`, `s4-not-run`, `s4-delivered`, `s4-complete`, `s4-audit-unavailable`, `s4-ran-after` | The CP is down when the model calls `exec`. The model gets the fail-closed refusal, and the command did not run: its `touch` left no file. The call is recorded once as `audit_unavailable` with its start, and the retried `exec` runs once the CP is back. Verdict `complete`. |
 | `s5-orphan-refused`, `s5-orphan-not-run`, `s5-delivered`, `s5-abandoned`, `s5-close-timeout` | A 10 s task timeout during `exec sleep 25`. One `abandoned` call, close reason `timeout`, 4 events. The orphaned thread's next `exec` is refused ("execution has ended"), does not run, and is not recorded. |
 | `s3-wrong-fence` | A batch of not-yet-stored seqs with a wrong fence gets 409 `fence_mismatch`, and `received` does not move. |
@@ -1279,7 +1298,7 @@ A full run takes about 4 minutes, most of it the 2-minute check grace.
 | `no-command-text` | No stored `task_tool_events` row contains the per-run marker placed in the commands and written content. This runs only when a runtime scenario (1, 4 or 5) stored rows. |
 
 On SIGTERM the runtime stops claiming tasks and gives every queued event one
-last delivery attempt (S-428). The attempt ignores the sender's backoff and
+last delivery attempt. The attempt ignores the sender's backoff and
 gets 5 s in total. A pod stopped right after a task ended, even during a CP
 blip, therefore still delivers its tail.
 
@@ -1298,6 +1317,44 @@ The cluster half of the drill (delete the agent pod mid-task, then
 `gap/missing_close`; a task on the previous runtime image, then
 `not_reported`) needs the SRE agent's cluster access.
 
+### Security Drill: Pod Source-address Spoofing (ADR-0029 D4)
+
+The shared proxy identifies a caller by its pod IP, which is safe only if
+the network plugin drops packets whose source address is not the sending
+pod's own. Flannel, which the k3s test cluster runs, does not promise this.
+Agent egress through the proxy is not switched on for any squad until
+this drill passes.
+
+```bash
+bash scripts/security-drills/egress_spoof_drill.sh
+```
+
+It creates a throwaway namespace `skquad-drill-spoof-<time>` (Pod Security
+`privileged`, no NetworkPolicies), places a receiver, a victim and a
+sender pod on node A and a victim and a sender on node B (the first two
+Ready nodes, or `NODE_A`/`NODE_B`), and deletes the namespace on exit
+(`KEEP_NAMESPACE=1` keeps it). The senders hold `NET_RAW` on purpose,
+which agent and browser pods do not, so the result is the plugin's. Each
+check sends three TCP SYNs with `hping3` to its own port on the receiver,
+which captures with `tcpdump`:
+
+- `control-same-node`, `control-cross-node`: the sender's own address;
+  these must arrive, or the capture proves nothing (FAIL);
+- `spoof-same-node`, `spoof-cross-node`, `spoof-cross-node-peer`: forged
+  as another pod on the receiver's or the sender's node;
+- `spoof-external`: forged as 203.0.113.7;
+- `spoof-unused-pod-ip`: forged as an address in the victim's /24 that no
+  pod or node holds.
+
+Every spoof check passes only if none of its SYNs reaches the receiver.
+With one node the cross-node checks are skipped (INFO). It needs kubectl
+rights to create a namespace and pods, exec into them, and list pods in all
+namespaces and nodes; the image is `nicolaka/netshoot:v0.17` (`IMAGE`).
+Exit 0 means every check passed. If a spoof check fails, ADR-0029 D4 names
+the fixes: per-node nftables rules that drop forged pod sources, or a
+network plugin change. Offline tests:
+`bash scripts/security-drills/tests/egress_spoof_drill_test.sh`.
+
 ## Security and RBAC Notes
 
 - The operator needs cluster-scope access for namespaces and cross-namespace
@@ -1313,7 +1370,7 @@ The cluster half of the drill (delete the agent pod mid-task, then
   comes only from the squad's `operatingModel.egress.allow[]`
   (`allow-granted-egress`).
 - The api-server pods have an ingress NetworkPolicy
-  (`apiServer.networkPolicy.enabled`, default on, S-359 release N+1):
+  (`apiServer.networkPolicy.enabled`, default on):
   `http` (8080) from anywhere, the internal listener (8081) only from the
   tool-gateway and drift-check pods (plus
   `apiServer.networkPolicy.extraInternalFrom`), metrics (9091) only from
@@ -1323,14 +1380,14 @@ The cluster half of the drill (delete the agent pod mid-task, then
 - Do not enable public ingress while `apiServer.authMode=dev`. Dev mode needs
   `apiServer.devAuth.acknowledgeInsecure: true`, serves only loopback callers
   unless `apiServer.devAuth.allowRemote: true`, and refuses requests that
-  present agent credentials (S-361). With `allowRemote: true`, any pod that
+  present agent credentials. With `allowRemote: true`, any pod that
   can reach the API, agent pods included, can send no credentials and get
   platform admin: the api-server's ingress NetworkPolicy leaves port 8080
   open to every pod.
 
 ## Agent Workspace Storage
 
-Per-agent durable workspace PVCs (S-135 … S-139) have their own
+Per-agent durable workspace PVCs have their own
 operations reference: **`docs/agent-storage-ops.md`** — backup stance
 (git is the backup, the PVC is a cache), CSI snapshot option, size-cap
 admission (`operator.maxAgentStorage` / `SKQUAD_MAX_AGENT_STORAGE`),

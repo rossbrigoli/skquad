@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/policy"
 )
 
 func snapWithGitGrants(grants ...policy.Grant) *policy.Snapshot {

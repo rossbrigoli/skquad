@@ -23,7 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	skquadv1 "github.com/rossbrigoli/skquad/operator/internal/api/v1"
+	skquadv1 "github.com/skquad-ai/skquad/operator/internal/api/v1"
 )
 
 const (
@@ -157,6 +157,9 @@ type AgentReconciler struct {
 	// the node's default runtime (the field stays unset). Validated at
 	// startup by AgentRuntimeClassFromEnv.
 	RuntimeClassName string
+	// Egress (ADR-0029 D5): agent pods of a squad with egress hosts get the
+	// proxy env while the setting is on. Zero value: off.
+	Egress AgentEgressConfig
 }
 
 // eventf emits a warning event if a Recorder is wired; never fails a
@@ -214,6 +217,10 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, err
 	}
 
+	proxyEnv, err := r.agentProxyEnv(ctx, &agent)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	deployment := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: deploymentNameFor(&agent), Namespace: namespace},
 	}
@@ -222,7 +229,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		// Recompute inside the closure: CreateOrUpdate fetches the current
 		// Deployment first, and desiredReplicas depends on its current
 		// spec.replicas (idle scale-down logic).
-		replicas = r.applyAgentDeploymentSpec(ctx, &agent, deployment)
+		replicas = r.applyAgentDeploymentSpec(ctx, &agent, deployment, proxyEnv)
 		return nil
 	})
 	if err != nil {
@@ -261,7 +268,7 @@ func (r *AgentReconciler) reconcileDelete(ctx context.Context, agent *skquadv1.A
 // applyAgentDeploymentSpec sets the desired Deployment state for the agent
 // and returns the desired replica count computed against the Deployment's
 // current state.
-func (r *AgentReconciler) applyAgentDeploymentSpec(ctx context.Context, agent *skquadv1.Agent, deployment *appsv1.Deployment) int32 {
+func (r *AgentReconciler) applyAgentDeploymentSpec(ctx context.Context, agent *skquadv1.Agent, deployment *appsv1.Deployment, proxyEnv []corev1.EnvVar) int32 {
 	replicas := desiredReplicas(agent, deployment, time.Now)
 	labels := agentLabels(agent)
 	ensureAgentLabels(&deployment.Labels, agent)
@@ -290,7 +297,7 @@ func (r *AgentReconciler) applyAgentDeploymentSpec(ctx context.Context, agent *s
 			ContainerPort: runtimeHTTPPort,
 			Protocol:      corev1.ProtocolTCP,
 		}},
-		Env:            agentEnv(agent),
+		Env:            append(agentEnv(agent), proxyEnv...),
 		LivenessProbe:  httpProbe("/healthz"),
 		ReadinessProbe: httpProbe("/readyz"),
 		Resources:      r.agentResourceRequirements(ctx, agent),
@@ -501,6 +508,21 @@ func agentEnv(agent *skquadv1.Agent) []corev1.EnvVar {
 	// omitted entirely, so the runtime stays fail-closed (no tool).
 	if gatewayURL := os.Getenv("SKQUAD_TOOL_GATEWAY_URL"); gatewayURL != "" {
 		env = append(env, corev1.EnvVar{Name: "SKQUAD_TOOL_GATEWAY_URL", Value: gatewayURL})
+	}
+	return append(env, chatStreamingEnv()...)
+}
+
+// chatStreamingEnv passes the ADR-0031 chat streaming switch and the list
+// of models that keep non-streamed calls to agent pods. Only when set: an
+// operator without them (the default, streaming off) leaves the pod spec
+// unchanged, so rolling this operator out restarts no agent.
+func chatStreamingEnv() []corev1.EnvVar {
+	var env []corev1.EnvVar
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("SKQUAD_AGENT_CHAT_STREAMING")), "true") {
+		env = append(env, corev1.EnvVar{Name: "SKQUAD_CHAT_STREAMING", Value: "true"})
+	}
+	if models := strings.TrimSpace(os.Getenv("SKQUAD_AGENT_CHAT_STREAMING_DISABLED_MODELS")); models != "" {
+		env = append(env, corev1.EnvVar{Name: "SKQUAD_CHAT_STREAMING_DISABLED_MODELS", Value: models})
 	}
 	return env
 }
@@ -1031,7 +1053,9 @@ func (r *AgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(r.mapAgentLabeledResource)).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.mapAgentResourcesConfigMap)).
 		// S-377: a Squad resource that appears wakes its orphaned agents.
-		Watches(&skquadv1.Squad{}, handler.EnqueueRequestsFromMapFunc(r.mapSquadToOrphanedAgents)).
+		// ADR-0029: with agent egress on, a Squad change wakes all its
+		// agents, so a host list that empties or fills reaches their env.
+		Watches(&skquadv1.Squad{}, handler.EnqueueRequestsFromMapFunc(r.mapSquadToAgents)).
 		Complete(r)
 }
 
@@ -1072,6 +1096,24 @@ func (r *AgentReconciler) mapAgentLabeledResource(ctx context.Context, obj clien
 		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&agents.Items[i])})
 	}
 	return requests
+}
+
+// agentProxyEnv (ADR-0029 D5) returns the proxy env when the setting is
+// on and the agent's squad has egress hosts, else nil.
+func (r *AgentReconciler) agentProxyEnv(ctx context.Context, agent *skquadv1.Agent) ([]corev1.EnvVar, error) {
+	if !r.Egress.Enabled() {
+		return nil, nil
+	}
+	var squads skquadv1.SquadList
+	if err := r.List(ctx, &squads, client.InNamespace(agent.Namespace)); err != nil {
+		return nil, err
+	}
+	for i := range squads.Items {
+		if squads.Items[i].Spec.SquadID == agent.Spec.SquadID && r.Egress.squadUsesProxy(&squads.Items[i]) {
+			return r.Egress.agentProxyEnv(agent), nil
+		}
+	}
+	return nil, nil
 }
 
 func (r *AgentReconciler) squadNamespaceForAgent(ctx context.Context, agent *skquadv1.Agent) (string, error) {

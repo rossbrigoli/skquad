@@ -28,8 +28,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
 )
 
 // confirmationChatLimit is how many of the newest confirmations the chat

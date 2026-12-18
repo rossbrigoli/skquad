@@ -7,7 +7,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 	"github.com/stretchr/testify/require"
 )
 

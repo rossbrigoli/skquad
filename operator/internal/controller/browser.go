@@ -14,7 +14,7 @@ package controller
 //     browser-service hardening, BROWSER_AGENT_ID pinning.
 //
 // Egress (S-376, ADR-0027). The pod has one container, and Chromium uses
-// the shared browser-proxy Deployment at SharedProxyURL. The pod template
+// the shared http-proxy Deployment at SharedProxyURL. The pod template
 // carries skquad.io/browser-egress=proxy, which the chart's NetworkPolicy
 // uses to allow egress to the proxy only. The per-pod proxy sidecar is
 // gone (S-433): without a proxy URL, per-agent create stays disabled.
@@ -50,7 +50,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	skquadv1 "github.com/rossbrigoli/skquad/operator/internal/api/v1"
+	skquadv1 "github.com/skquad-ai/skquad/operator/internal/api/v1"
 )
 
 const (
@@ -62,7 +62,7 @@ const (
 	browserModePerAgent = "per-agent"
 	LabelBrowserAgentID = "skquad.io/browser-agent-id"
 	// LabelBrowserEgress marks pod templates whose egress goes through the
-	// shared browser-proxy (S-376). Template only, never a selector:
+	// shared http-proxy (S-376). Template only, never a selector:
 	// selectors are immutable and existing Deployments must keep theirs.
 	LabelBrowserEgress   = "skquad.io/browser-egress"
 	browserEgressProxy   = "proxy"
@@ -112,7 +112,7 @@ type BrowserConfig struct {
 	// with a digit ("browser-").
 	NamePrefix   string
 	ServiceImage string
-	// SharedProxyURL is the shared browser-proxy Service URL (S-376), in
+	// SharedProxyURL is the shared http-proxy Service URL (S-376), in
 	// the canonical form http://host:port. Chromium's BROWSER_PROXY.
 	// Required for per-agent create.
 	SharedProxyURL    string

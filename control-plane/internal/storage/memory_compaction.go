@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // MemoryCompactionStore persists tidy-up plans and applies them.

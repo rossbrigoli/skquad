@@ -1,15 +1,11 @@
-# skquad — Agent Runtime Design
+# Agent Runtime
 
-> **Status:** Draft v1 · **Decision:** [ADR-0001](adr/0001-agent-runtime.md)
->
-> The agent runtime is the **thin custom harness** that runs inside each agent
-> pod. It owns the agent's lifecycle, task-scoped context, the core work loop,
-> and the plugin interface. It is **model-agnostic** (via LiteLLM) and
-> **extensible** (via plugins).
->
-> Current runtime behavior is partial but functional. See
-> [`implementation-status.md`](implementation-status.md) for implemented
-> features and remaining runtime safety gaps.
+The agent runtime is the **thin custom harness** that runs inside each agent
+pod. It owns the agent's lifecycle, task-scoped context, the core work loop,
+chat turns and the plugin interface. It is **model-agnostic** (through
+LiteLLM) and **extensible** (through plugins). The decision is recorded in
+[ADR-0001](adr/0001-agent-runtime.md); the component is in
+[`agent-runtime/`](../agent-runtime/README.md).
 
 ---
 
@@ -218,11 +214,14 @@ effective `tier` and `allowedCommands` (`skquad_runtime/exec_tiers.py`):
   policy's `approvalWaitSeconds` (default 300, at most 3600; `0` checks
   once). Keep it well below the agent's turn and tool-call budget, so the
   agent sees this wait end rather than its turn being cut off; an owner
-  who answers later is still honoured when the command is run again (an
+  who approves later is still honoured when the command is run again (an
   approval lasts 15 minutes). A standing approval or an earlier unused one runs at once. With
   no answer in time nothing runs and the tool error names the
   confirmation: running the same command again later uses the owner's
-  answer. A denial is reported with the owner's reason. Just before an
+  approval. A denial given while the runtime waits is reported with the
+  owner's reason; one given after the wait ended only closes that
+  request, and running the command again asks the owner again (a new
+  ask may have a new reason). Just before an
   approved command runs, its program is resolved again and must be the
   path the owner saw; the owner approves a path, not the file's bytes, so
   a script the agent can rewrite can change after approval. The wait does
@@ -276,18 +275,17 @@ The shipped message handler (`LLMMessageHandler`) powers the agent chat window:
 - **User-authored messages** (sent from the web UI via
   `POST /api/v1/agents/:id/chat`) are answered by calling the LLM gateway with
   the agent's recent chat history as context. The system prompt is the
-  composed four-tier prompt fetched at wake (S-PROMPT WP3; the legacy
-  `SKQUAD_AGENT_SYSTEM_PROMPT` env path was removed in WP6/S-147). The LLM
+  composed four-tier prompt fetched at wake. The LLM
   response is posted back into the agent's own chat history as an
   agent-authored `reply` (correlated to the original message).
-- **Chat tool calls (S-122):** when the agent has plugins loaded, their tool
+- **Chat tool calls:** when the agent has plugins loaded, their tool
   schemas are offered to the model on the chat path too. If the model issues
   tool calls, the handler executes them (bounded by the chat tool budget,
   default 8 model steps; see below) and feeds results back before producing the final reply. Every
   invocation is recorded into the reply's `payload.tool_calls` array as
   `{name, arguments, ok, result}` (result truncated to
   `CHAT_TOOL_RESULT_MAX_CHARS`, default 500) so the web chat can render an
-  expandable "what the agent did" block. S-418: `arguments` are the
+  expandable "what the agent did" block. `arguments` are the
   ADR-0024 call-event fields of the tool (`tool_events.chat_tool_arguments`),
   never the raw arguments, and result text is credential-redacted before
   the trim (`chat_tool_text`). Subagent threads (the chat `subagent` entry
@@ -295,7 +293,7 @@ The shipped message handler (`LLMMessageHandler`) powers the agent chat window:
   the control plane applies them again on write. A turn that exhausts the tool budget
   without a final answer is failed (retried/dead-lettered) rather than posted
   as a partial reply.
-- **Chat tool budget (S-439):** the number of model steps one chat reply may
+- **Chat tool budget:** the number of model steps one chat reply may
   take. The last step is always kept for the text answer: when the model
   still asks for a tool there, the runtime tells it the budget is spent and
   forces a text-only reply, so the default of 8 allows 7 tool rounds. The
@@ -307,21 +305,21 @@ The shipped message handler (`LLMMessageHandler`) powers the agent chat window:
   `SKQUAD_AGENT_CHAT_MAX_TOOL_STEPS` (chart `agent.chatMaxToolSteps`,
   default `"8"`). Claimed tasks have their own budget, the task turn
   budget (docs/subagent-task-execution.md).
-- **Context-size reporting (S-122):** the handler reads the prompt-token count
+- **Context-size reporting:** the handler reads the prompt-token count
   the gateway reported for the final chat call (`usage.prompt_tokens`, with an
   `input_tokens` fallback) and stores it on the reply as
   `payload.context_tokens`. The web chat's tiny status bar shows the most
   recent agent reply's `context_tokens` — the real context size of the last
   LLM turn, not an estimate. It is absent until a runtime that reports usage
   answers, in which case the UI shows a waiting placeholder.
-- **Reset thread (S-162):** `POST /api/v1/agents/:id/chat/reset` moves the
+- **Reset thread:** `POST /api/v1/agents/:id/chat/reset` moves the
   agent's `chat_reset_at` boundary to now. Messages created at or before it
   stop being returned by the chat history API and stop being included in the
   runtime's contextual prompt. Before the boundary moves, the visible
   transcript is archived into `agent_memory` (provenance `chat_reset`,
   trust `distilled`) so the agent can still recall it semantically. The
   web chat exposes this as a "Reset chat" button with a confirm.
-- **Restart agent (S-162):** `POST /api/v1/agents/:id/restart` deletes the
+- **Restart agent:** `POST /api/v1/agents/:id/restart` deletes the
   agent's pods by the `skquad.io/agent-id` label through the Kubernetes API
   (same raw-HTTP + projected-token pattern as the provider-key Secret
   store); the owning Deployment recreates them. Used when an agent is stuck
@@ -355,7 +353,7 @@ the task-context endpoint and sends non-empty task completion summaries back to
 the control plane for per-agent memory persistence. Runtime prompt assembly
 labels each memory row with trust, provenance, review status, and source task,
 and instructs the model to treat memory as contextual evidence rather than
-commands. Memory writes are embedded automatically (S-212): the chart sets
+commands. Memory writes are embedded automatically: the chart sets
 `SKQUAD_MEMORY_EMBEDDINGS_ENABLED=true` by default
 (`apiServer.memoryEmbeddings.enabled`; the bare binary defaults to false), see
 [semantic agent memory](memory-semantic-search.md); explicit "remember" commands,
@@ -401,8 +399,8 @@ variables:
 | `SKQUAD_TASK_SUMMARY_MAX_CHARS` | Maximum task completion summary sent back to the control plane. Defaults to `4000`. |
 | `SKQUAD_PLUGIN_MODULES` | Comma-separated plugin import specs (`module`, `module:factory`, `module:plugin`, or `module:Plugin`). |
 | `SKQUAD_ENABLED_PLUGINS` | Optional comma-separated allowlist of loaded plugin names. Missing enabled names fail startup. |
-| `SKQUAD_BUILTIN_TOOLS_ENABLED` | Built-in tools kill switch (ADR-0012), default `true`. `false` skips the `GET /api/v1/agents/me/tools` fetch and runs the agent with no built-in tools, `spawn_subagent` included (S-390). |
-| `SKQUAD_SUBAGENT_ENABLED` | Deployment kill switch for `spawn_subagent` (S-160), default `true`. It is one of two gates: the tool is wired only when this is on AND the wake's `/agents/me/tools` response lists `spawn_subagent` with `enabled: true` (platform flag and the agent's Subagents grant, ADR-0023). A missing entry, a 404 from an old control plane, or the built-in tools kill switch all leave it unwired. A subagent never gets `spawn_subagent` itself, and a loaded plugin that claims the name is dropped at composition. |
+| `SKQUAD_BUILTIN_TOOLS_ENABLED` | Built-in tools kill switch (ADR-0012), default `true`. `false` skips the `GET /api/v1/agents/me/tools` fetch and runs the agent with no built-in tools, `spawn_subagent` included. |
+| `SKQUAD_SUBAGENT_ENABLED` | Deployment kill switch for `spawn_subagent`, default `true`. It is one of two gates: the tool is wired only when this is on AND the wake's `/agents/me/tools` response lists `spawn_subagent` with `enabled: true` (platform flag and the agent's Subagents grant, ADR-0023). A missing entry, a 404 from an old control plane, or the built-in tools kill switch all leave it unwired. A subagent never gets `spawn_subagent` itself, and a loaded plugin that claims the name is dropped at composition. |
 | `SKQUAD_SUBAGENT_MAX_TURNS` | LLM-turn cap for one `spawn_subagent` run. Defaults to `12`. |
 
 The runtime readiness check reports only booleans for secret presence; it never
@@ -423,7 +421,7 @@ primitive, a default LiteLLM/plugin handler, and permission-scoped runtime
 resource discovery. After an idle loop iteration, the runtime calls
 `GET /api/v1/agents/me/work/wait` so the control plane can wake it on
 Postgres-backed task or inbox notifications (each control-plane replica holds
-one LISTEN connection for all waiting agents, S-438; a wait holds no pooled
+one LISTEN connection for all waiting agents; a wait holds no pooled
 connection); if that wait path fails, the
 runtime falls back to sleeping for the configured interval. The runtime process
 starts the task loop when `SKQUAD_TASK_LOOP_ENABLED` is true while continuing
@@ -583,7 +581,7 @@ lifecycle hooks land in later registry/runtime slices.
     On shutdown (SIGTERM, through uvicorn's lifespan), the task loop
     stops claiming, and every queued event gets one last delivery attempt
     with the backoff ignored. The attempt has 5 s in total and stops at
-    the first failure (S-428). An execution that ended before the stop,
+    the first failure. An execution that ended before the stop,
     even during a control-plane blip, then keeps its trail. One still
     running at SIGTERM has queued no close and reads as `missing_close`.
     A plain-text 404 (older control plane) or `tool_events_disabled`
@@ -633,7 +631,7 @@ and the pod can scale to zero). Durable state lives in Postgres.
 
 ---
 
-## 13. Git Workspace Sync (S-84 v1)
+## 13. Git Workspace Sync
 
 When a task's agent holds an active `project_workspace` grant of kind
 `git`, the runtime treats the repo as the durable working area (see

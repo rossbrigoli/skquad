@@ -47,9 +47,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers/mcp"
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/policy"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/drivers"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/drivers/mcp"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/policy"
 )
 
 // Timeout bounds each upstream exchange (control + MCP).

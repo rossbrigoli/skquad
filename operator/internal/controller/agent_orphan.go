@@ -23,7 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	skquadv1 "github.com/rossbrigoli/skquad/operator/internal/api/v1"
+	skquadv1 "github.com/skquad-ai/skquad/operator/internal/api/v1"
 )
 
 const (
@@ -112,6 +112,29 @@ func (r *AgentReconciler) markAgentOrphaned(ctx context.Context, agent *skquadv1
 // mapSquadToOrphanedAgents wakes the orphaned agents of a Squad resource
 // that appears (or changes), so they recover without waiting for
 // orphanRequeue. Agents that are not orphaned are left alone.
+// mapSquadToAgents enqueues the squad's orphaned agents, or all of them
+// while agent egress is on (ADR-0029 D5).
+func (r *AgentReconciler) mapSquadToAgents(ctx context.Context, obj client.Object) []reconcile.Request {
+	if !r.Egress.Enabled() {
+		return r.mapSquadToOrphanedAgents(ctx, obj)
+	}
+	squad, ok := obj.(*skquadv1.Squad)
+	if !ok || squad.Spec.SquadID == "" {
+		return nil
+	}
+	var agents skquadv1.AgentList
+	if err := r.List(ctx, &agents, client.InNamespace(squad.Namespace)); err != nil {
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range agents.Items {
+		if agents.Items[i].Spec.SquadID == squad.Spec.SquadID {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&agents.Items[i])})
+		}
+	}
+	return requests
+}
+
 func (r *AgentReconciler) mapSquadToOrphanedAgents(ctx context.Context, obj client.Object) []reconcile.Request {
 	squad, ok := obj.(*skquadv1.Squad)
 	if !ok || squad.Spec.SquadID == "" {

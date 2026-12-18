@@ -38,7 +38,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/drivers"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/drivers"
 )
 
 const (

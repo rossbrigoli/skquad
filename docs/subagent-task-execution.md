@@ -1,9 +1,9 @@
-# Subagent Task Execution — Design Spec
+# Subagent Task Execution
 
-> **Status:** Implemented (ADR-0016 series, #250; follow-ups: turn budget S-298 #252, thread snapshot S-301 #256); on by default through the operator (`SKQUAD_TASK_SUBAGENT_ENABLED=true`, runtime's own default is false).
+> On by default through the operator (`SKQUAD_TASK_SUBAGENT_ENABLED=true`;
+> the runtime's own default is false).
 > Companion to [ADR-0016](adr/0016-agent-driven-board-transitions.md).
-> Builds on the existing `spawn_subagent` machinery (S-160/S-163,
-> `agent-runtime/skquad_runtime/subagents.py`).
+> Builds on the existing `spawn_subagent` machinery (> `agent-runtime/skquad_runtime/subagents.py`).
 
 ## 1. Goal
 
@@ -23,7 +23,7 @@ subagent spawned by the assignee agent, so that:
 ## 2. Non-goals
 
 - Separate pods/jobs for subagents. The subagent remains an **in-process
-  nested LLM loop** (S-160 model). No new scheduling surface.
+  nested LLM loop**, like `spawn_subagent`. No new scheduling surface.
 - Subagent board access. The subagent **never** calls `board.*` verbs.
   All board transitions belong to the parent (see §5 lease rule).
 - Replacing ad-hoc `spawn_subagent` (digging/lookup). Task execution
@@ -65,36 +65,34 @@ sequenceDiagram
   usual. Subagent work happens *under* the parent's execution. Crash of
   the pod kills both; the reaper re-queues per the existing model
   (kanban-task-lifecycle §8–9). No new failure domain.
-- **I2 — Subagent starts from empty context.** Same as S-160: only the
+- **I2 — Subagent starts from empty context.** As with `spawn_subagent`, only the
   TaskBrief is in context. The composed system prompt is inherited
   byte-identical; `board.*` and `spawn_subagent` are stripped from the
   subagent tool list (no recursion, no board writes).
 - **I3 — Only the TaskResult crosses back.** Intermediate tool outputs
-  stay in the subagent. The S-163 transparency caps still apply for the
+  stay in the subagent. The subagent transparency caps still apply for the
   chat-visible progress thread.
 - **I4 — Parent review is against artifacts, not prose.** The parent
   verifies `changed_files`/`commit_sha`/`tests_run` against the actual
   workspace before completing the task. A TaskResult whose claimed SHA
   doesn't match the workspace is a forced `review_needed=true`.
 
-### Visibility (S-301)
+### Visibility
 
 Nested-run transparency is a **replaceable snapshot**, not a message
 stream. After each completed turn the runner publishes
-`{"thread": [...], "turns": N, "steps": [...]}` (the S-163-captured
+`{"thread": [...], "turns": N, "steps": [...]}` (the captured
 thread, caps included) to `POST /agents/me/tasks/{id}/subagent-thread`,
 which overwrites the view on the active `task_execution` row. The chat
 task card's **Details** button opens the same right-hand
 `SubagentThreadPanel` used by the regular `spawn_subagent` chip, polling
 `GET /tasks/{id}/subagent-thread`.
 
-The S-299 design (one `[subagent] turn N` message row per nested turn,
-inline in the chat and the task card) was retired: those rows surfaced
-in the main chat feed — which lists every message addressed to the
-agent — and buried useful lifecycle events under up to 80 noise lines
-per run. Migration 0067 purges the historical rows.
+Nested turns are not written as chat messages: in the main chat feed,
+which lists every message addressed to the agent, they would bury the
+lifecycle events under up to 80 lines per run.
 
-**Lifecycle markers (S-301 follow-up, revised).** The main chat marks a
+**Lifecycle markers.** The main chat marks a
 task run with three explicit events the control plane writes into the
 thread (each carrying `task_lifecycle` + `task_ref` + `task_title`):
 
@@ -209,29 +207,28 @@ carried **verbatim** into the brief so nothing is lost in paraphrase.
 | Env / setting | Default | Purpose |
 |---|---|---|
 | `SKQUAD_TASK_SUBAGENT_ENABLED` | `true` | Master switch; `false` = legacy in-loop execution (fallback path preserved). |
-| `SKQUAD_TASK_SUBAGENT_MAX_TURNS` | `128` (S-298) | Task profile (distinct from ad-hoc 12). Injected by the operator: per-agent `spec.taskSubagentMaxTurns` wins; else the operator's `SKQUAD_AGENT_TASK_SUBAGENT_MAX_TURNS` (platform default 128). |
+| `SKQUAD_TASK_SUBAGENT_MAX_TURNS` | `128` | Task profile (distinct from ad-hoc 12). Injected by the operator: per-agent `spec.taskSubagentMaxTurns` wins; else the operator's `SKQUAD_AGENT_TASK_SUBAGENT_MAX_TURNS` (platform default 128). |
 | `SKQUAD_TASK_REWORK_MAX` | `2` | Rework spawns per cycle. |
 | `SKQUAD_SUBAGENT_*` (existing) | unchanged | Ad-hoc digging profile. |
 
-S-298: the turn budget is user-configurable per agent from the agent
+The turn budget is user-configurable per agent from the agent
 Configuration tab ("Task turn budget", 1–512; empty = inherit the
 platform default). Chain: UI → `PATCH /agents/{id}` →
 `agents.task_subagent_max_turns` (nullable) → Agent CR
 `spec.taskSubagentMaxTurns` → operator → pod env.
 
-S-439: chat replies have a separate budget, the "Chat tool budget" next
+Chat replies have a separate budget, the "Chat tool budget" next
 to it (2–128 model steps; empty = the platform default of 8). It does
 not affect tasks; see docs/agent-runtime.md.
 
-Kill-switch behaviour: with the feature disabled, the runtime falls back
-to today's direct task loop — this spec must not remove that path until
-the new one has survived one full release cycle.
+Kill-switch behaviour: with the feature disabled, the runtime runs tasks
+in its direct task loop.
 
 ## 8. Metering & observability
 
 - All subagent LLM calls carry `skquad_subagent: true` **and**
-  `skquad_task_id` in gateway metadata (extends S-160 marker) →
-  per-task cost rollups and the S-269 resource-metering dim line up.
+  `skquad_task_id` in gateway metadata, so per-task cost rollups and
+  resource metering line up.
 - New metrics: `skquad_task_subagent_runs_total{outcome,failure_class}`,
   `skquad_task_subagent_turns_used` (histogram),
   `skquad_task_rework_total`.

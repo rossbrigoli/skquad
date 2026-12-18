@@ -1,6 +1,11 @@
 import type { ReactNode } from "react";
 import styles from "./Loading.module.css";
 
+// Use the mark alone inside controls with their own status semantics.
+export function LoadingMark() {
+  return <span className={styles.mark} aria-hidden="true" />;
+}
+
 // Use the same mark for full sections, inline progress and icon-only controls.
 export function Loading({
   block = false,
@@ -15,11 +20,10 @@ export function Loading({
   readonly hint?: string;
   readonly children?: ReactNode;
 }) {
-  const mark = <span className={styles.mark} aria-hidden="true" />;
   if (block) {
     return (
       <div className={`empty-state ${styles.block}`} role="status">
-        {mark}
+        <LoadingMark />
         <span className="empty-title">{children ?? label}</span>
         {hint ? <span>{hint}</span> : null}
       </div>
@@ -27,7 +31,7 @@ export function Loading({
   }
   return (
     <span className={styles.inline} role="status" aria-label={compact ? label : undefined}>
-      {mark}
+      <LoadingMark />
       {compact ? null : children ?? label}
     </span>
   );

@@ -1,4 +1,4 @@
-# skquad — Deployment & Operator Design
+# Deployment and Operator
 
 > **Status:** Draft v1 · **Decision:** [ADR-0006](adr/0006-deployment.md), [ADR-0003](adr/0003-scale-to-zero.md)
 >
@@ -161,7 +161,7 @@ When the operator sees an `Agent` CR:
      wake-ups before using the fallback interval.
    - **Probes:** `/healthz`, `/readyz`.
    - **Resources:** requests/limits (configurable).
-   - **RuntimeClass (optional, S-419):** `spec.runtimeClassName` from
+   - **RuntimeClass (optional):** `spec.runtimeClassName` from
      `SKQUAD_AGENT_RUNTIME_CLASS` (chart `agent.runtimeClassName`),
      left unset when empty. See §9.1.
 2. **React to the control plane's desired activity signal.**
@@ -177,7 +177,7 @@ When the operator sees an `Agent` CR:
    finalizer and explicitly deletes the agent Deployment in the squad namespace
    before releasing the Agent CR. This avoids relying on invalid cross-namespace
    owner references.
-6. **Orphaned agents (S-377):** when no `Squad` CR has the agent's `squadId`
+6. **Orphaned agents:** when no `Squad` CR has the agent's `squadId`
    and the squad namespace does not exist or is being deleted (checked with
    an uncached read), the operator sets phase `Orphaned`, `Ready=False` and
    an `Orphaned` condition (reason `SquadNotFound`), emits one warning event,
@@ -275,12 +275,12 @@ api-server carries scrape annotations for an existing cluster Prometheus on
 The lab cluster deploys Skquad through a separate GitOps repo:
 
 - Application: `apps/app-skquad.yaml` in the GitOps repo
-- Source repo: `https://github.com/rossbrigoli/skquad`
+- Source repo: `https://github.com/skquad-ai/skquad`
 - Source path: `charts/skquad`
 - Destination namespace: `skquad-system`
 - Image tags: pinned, immutable image tags from the Skquad Images workflow, promoted by a GitOps commit (see [ci-cd.md](ci-cd.md) and [versioning.md](versioning.md))
 - Auth: `apiServer.authMode: oidc`, set explicitly (the chart has no default
-  auth mode since S-361)
+  auth mode)
 
 This gives the project a deployable lab target without exposing a dev-auth API
 over an internal-only hostname (e.g. `*.example.internal`).
@@ -310,7 +310,7 @@ over an internal-only hostname (e.g. `*.example.internal`).
   chart's ClusterRole `skquad-api-agent-workspace-exec`, which nothing binds
   cluster-wide: the operator attaches it per squad namespace with a
   RoleBinding, holding only `get` and `bind` on that one ClusterRole by
-  `resourceNames` (S-415). The
+  `resourceNames`. The
   operator also has **no list/watch** on the fixed-name resources it
   manages (`skquad-agent` SA, `skquad-api-agent-secret-writer` Role/RoleBinding,
   `default-deny` / `allow-dns-egress` / `allow-skquad-platform-egress` /
@@ -348,6 +348,15 @@ over an internal-only hostname (e.g. `*.example.internal`).
     ]}}
     ```
 
+    The squad owner sets grants with `PUT /api/v1/squads/:id/egress`
+    (ADR-0029 D6): a new or changed grant must lie wholly inside a private
+    range (RFC 1918, CGNAT `100.64.0.0/10`, IPv6 ULA); a public grant stored
+    earlier is still rendered, with a warning, until the release that stops
+    rendering public grants. Internet hosts go on the squad's host list
+    instead, `spec.operatingModel.egress.hosts[]`, which the shared proxy
+    reads (ADR-0029 D3; the operator wiring that points agent pods at the
+    proxy is not built yet).
+
     Semantics: **fail-closed** — invalid CIDRs/ports or malformed JSON abort
     reconciliation without widening any policy; an empty/absent allowlist
     removes `allow-granted-egress` so only platform defaults remain.
@@ -355,6 +364,36 @@ over an internal-only hostname (e.g. `*.example.internal`).
     must be granted via their published address ranges; a brokered egress proxy
     (gateway-mediated git access) is the upgrade path if CIDR churn becomes a
     problem.
+
+    The Squad's **`PublicEgressGrant`** condition (ADR-0029 D6) is `True`
+    when a grant is not wholly inside a private range (RFC 1918, CGNAT
+    `100.64.0.0/10`, IPv6 ULA). The grant is still rendered; the message
+    names the grants and the release that stops rendering them (chart
+    `agentEgress.publicGrantRemovalRelease`, operator env
+    `SKQUAD_PUBLIC_EGRESS_GRANT_REMOVAL_RELEASE`; unset reads "a later
+    release").
+  - **The shared proxy** (ADR-0029 D5), for agent pods of squads with a host
+    list, only with chart `agentEgress.enabled` (off by default; it needs
+    `browserService.proxy.callerRules.enabled`). The operator (env
+    `SKQUAD_AGENT_EGRESS_PROXY_URL`, `_NAMESPACE`, `_POD_LABELS`) then:
+    - renders `allow-http-proxy-egress` in each squad namespace whose
+      `spec.operatingModel.egress.hosts` is not empty: agent pods to the
+      proxy pods on the proxy port; removed when the list empties;
+    - gives those squads' agent pods `HTTPS_PROXY`, `HTTP_PROXY` and the
+      lower-case twins, and `NO_PROXY` of `.svc`, `.cluster.local`,
+      `localhost` and the host names of the control plane, LLM gateway and
+      tool gateway URLs (names only, no CIDRs), so the runtime's own calls
+      skip the proxy. Changing a list between empty and not empty restarts
+      the squad's agents once.
+
+    The proxy then lets each agent reach only its squad's hosts. An
+    invalid operator setting leaves agent egress off and is logged. The
+    chart refuses `agentEgress.enabled` unless `agentEgress.spoofDrillPassed`
+    is `true` with `agentEgress.spoofDrillPassedOn` (a date): the record
+    that `scripts/security-drills/egress_spoof_drill.sh` passed on this
+    cluster's network plugin (ADR-0029 D4). Flannel fails it (same-node
+    spoofs arrive, measured 2026-12-17), so a Flannel cluster needs node
+    rules that drop forged pod sources first.
 - Agent pods run with `automountServiceAccountToken: false` (the runtime never
   calls the Kubernetes API; credentials arrive as projected Secret volumes) and
   a hardened container securityContext (`runAsNonRoot`, no privilege
@@ -367,7 +406,7 @@ over an internal-only hostname (e.g. `*.example.internal`).
 - The **control plane** is reachable by squad agents (for API + gateway +
   queue) but squad namespaces cannot reach each other.
 
-### 9.1 Sandboxed RuntimeClass (S-419)
+### 9.1 Sandboxed RuntimeClass
 
 The hardening above does not change one fact: agent pods share the node
 kernel. An admin who installs gVisor or Kata (see
@@ -380,7 +419,7 @@ agent pods under it.
   subdomain) stops the operator with
   `invalid agent RuntimeClass setting`, like the other startup errors in
   `cmd/manager/main.go`; the chart refuses to render one first. Per-agent
-  browser pods (S-375) take `SKQUAD_BROWSER_RUNTIME_CLASS`
+  browser pods take `SKQUAD_BROWSER_RUNTIME_CLASS`
   (`browserService.perAgent.runtimeClassName`) through the browser config,
   where an invalid name disables per-agent create (fail closed) instead.
   The two settings are independent.
@@ -391,7 +430,7 @@ agent pods under it.
   included. Chart-built pods (control plane, gateways, fence canary,
   embedder) are not affected; the embedder keeps its own `nvidia` class for
   CUDA.
-- **Skew.** An operator image without S-419 ignores the env var: it reads
+- **Skew.** An operator image without RuntimeClass support ignores the env var: it reads
   its config by fixed names. Agent pods keep the default runtime until the
   new operator runs.
 - **Missing RuntimeClass.** The API server rejects the pods and the
@@ -446,7 +485,7 @@ Check these before turning it on:
   (CRDs installed first). The values must provide the shared CP->gateway
   internal token (used only for MCP enumerate; the gateway authenticates to the CP with its ServiceAccount token, ADR-0021) (`toolGateway.internalTokenSecret.name` or
   `toolGateway.internalToken`) and `apiServer.authMode` (`oidc`, or `dev`
-  with `apiServer.devAuth.acknowledgeInsecure: true`; S-361). The render
+  with `apiServer.devAuth.acknowledgeInsecure: true`). The render
   fails without either. See
   [`charts/skquad/README.md`](../charts/skquad/README.md#authentication-mode).
 - **Configure:** set values (Postgres, OIDC, LLM providers, idle timeout,
@@ -455,7 +494,7 @@ Check these before turning it on:
 - **Upgrade:** `helm upgrade` — the operator + control plane roll out; CRDs are
   versioned for backward compatibility. An install that relied on the old
   `apiServer.authMode: dev` default must now set `authMode` explicitly, or the
-  upgrade fails to render (S-361).
+  upgrade fails to render.
 - **Uninstall:** `helm uninstall` — removes the control plane; squad namespaces
   are removed via the operator (or manually).
 

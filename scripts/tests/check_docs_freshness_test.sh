@@ -121,15 +121,15 @@ TEST_TODAY="2026-99-99" expect "bad DOCS_FRESHNESS_TODAY is a usage error" 2 "DO
 rm -f "$WORK/status.md"
 expect "missing file fails" 1 "file not found" "-"
 
-# The real ledger has a well-formed, non-future date (format check only; the
+# The real doc (docs/ARCHITECTURE.md) has a well-formed, non-future date (format check only; the
 # age is the scheduled workflow's job).
 set +e
 out="$(bash "$CHECK" 2>&1)"; got=$?
 set -e
 if [[ "$got" == 0 && "$out" != *"::error"* ]]; then
-  PASSES=$((PASSES + 1)); echo "ok   - repository ledger passes PR mode"
+  PASSES=$((PASSES + 1)); echo "ok   - repository doc passes PR mode"
 else
-  FAILS=$((FAILS + 1)); echo "FAIL - repository ledger passes PR mode (exit $got)"
+  FAILS=$((FAILS + 1)); echo "FAIL - repository doc passes PR mode (exit $got)"
   printf '%s\n' "$out" | sed 's/^/       /'
 fi
 

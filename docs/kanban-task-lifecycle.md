@@ -1,14 +1,10 @@
-# skquad — Kanban Board & Task Lifecycle Design
+# Kanban Board and Task Lifecycle
 
-> **Status:** Draft v1
->
-> Each squad has a **Kanban board** — the **primary work surface** for the
-> squad. **Tasks** are the unit of work. Agents **pick up tasks** assigned to
-> them; their **working context resets before each new task**.
->
-> Basic task assignment, claim, status, runtime context, execution leases, and
-> fenced terminal updates are implemented. Remaining hardening is tracked in
-> [`implementation-status.md`](implementation-status.md).
+Each squad has a **Kanban board**, the **primary work surface** for the
+squad. **Tasks** are the unit of work. Agents **pick up tasks** assigned to
+them, and their **working context resets before each new task**. Executions
+are leased and fenced, so a crashed worker's task is recovered
+([`execution-reaper.md`](execution-reaper.md)).
 
 ---
 
@@ -21,14 +17,14 @@
 
 | Column | Meaning |
 |--------|---------|
-| `backlog` | Not ready to start / not yet prioritized. **Never claimable by agents** (S-213, S-228): invisible to every agent pickup/listing path until a human moves it out. |
+| `backlog` | Not ready to start / not yet prioritized. **Never claimable by agents**: invisible to every agent pickup/listing path until a human moves it out. |
 | `todo` | TO DO — **ready to start, prioritized by the squad owner**. The only column agents pick up from. |
 | `in-progress` | An agent is actively working on it. |
 | `in-review` | Work done, awaiting review (by an agent or user). |
 | `done` | Complete. |
 | `blocked` | Cannot proceed (dependency, missing access, error). |
 
-**Pickup rule (S-228):** agents may only claim/start tasks in `todo`
+**Pickup rule:** agents may only claim/start tasks in `todo`
 (or resume their own `in-progress` task after a crash). Claiming or
 starting anything else — `backlog` included — is rejected server-side
 with a machine-readable 409 (`task_in_backlog` / `task_not_claimable`).
@@ -227,7 +223,7 @@ sequenceDiagram
    protect the task.** If the pod dies mid-task: the lease lapses → the
    reaper re-queues the task (~4 min) → a future pod picks it up. The
    idle timer is irrelevant in that path.
-4. **Budget enforcement (S-203 WP3) exploits this:** for a budget-blocked
+4. **Budget enforcement uses this:** for a budget-blocked
    owner the operator applies `idleTimeout=0` on the Agent CR, so the pod
    tears down **immediately at end of turn** (no idle window), and the
    wake guard refuses to reschedule until the budget is raised. Blocked
@@ -244,7 +240,7 @@ See [execution-reaper.md](execution-reaper.md) for the reaper design and
 
 ---
 
-## 10. Budget Enforcement (S-203)
+## 10. Budget Enforcement
 
 Cost Management enforces a per-user monthly budget (own budget row → else
 platform default → else unlimited) and an optional platform-wide monthly
@@ -266,31 +262,31 @@ Warnings fire at **80%** and **90%**; **100%** additionally blocks.
 Each threshold claims an atomic `budget_notify_markers` row keyed by
 (user, calendar-month, source+threshold): the winner writes **both**
 the inbox message (`budget_warning`/`budget_stopped`) **and** the bell
-notification (`NotificationBudgetWarning`/`NotificationBudgetStopped`,
-S-203 WP4) — so exactly-once per threshold per month holds across all
-channels, even under concurrent turns. Bell delivery honors the S-199
+notification (`NotificationBudgetWarning`/`NotificationBudgetStopped`),
+so exactly-once per threshold per month holds across all
+channels, even under concurrent turns. Bell delivery honors the user's
 mute preferences (fail-open); the bell deep-links to `/costs`.
 
 ### Block & resume semantics
 
 | Transition | What happens |
 |---|---|
-| **Block** (spend > 0 and ≥ budget) | `budget_blocks` row per user/month; every **start** path refuses (wake endpoint, message/task-driven busy transitions, heartbeat idle→busy upgrade); user-facing **sends are rejected before the message row is created** — typed `402 budget_blocked` / `503 budget_verification_failed` (S-320, `checkBudgetForSend`); pending chat rows to the user's agents are expired (`expired_budget`, audit-kept) so a later raise cannot resurrect them; CRs are re-mirrored with `idleTimeout=0` (§9 coupling pt. 4) so idle-warm pods scale to zero immediately and busy pods die at end of turn. |
+| **Block** (spend > 0 and ≥ budget) | `budget_blocks` row per user/month; every **start** path refuses (wake endpoint, message/task-driven busy transitions, heartbeat idle→busy upgrade); user-facing **sends are rejected before the message row is created** — typed `402 budget_blocked` / `503 budget_verification_failed` (`checkBudgetForSend`); pending chat rows to the user's agents are expired (`expired_budget`, audit-kept) so a later raise cannot resurrect them; CRs are re-mirrored with `idleTimeout=0` (§9 coupling pt. 4) so idle-warm pods scale to zero immediately and busy pods die at end of turn. |
 | **Resume** (budget raised/reset, platform limit cleared) | Block row clears for the period; agents are re-mirrored with the normal idle timeout; scheduling resumes automatically. |
 
-**Fail-closed (S-319):** a budget-check *error* is typed
+**Fail-closed:** a budget-check *error* is typed
 `BudgetUnverifiable` and treated like a block on all start paths, and
 the CR mirror zeroes the idle timeout on check errors too. A check
 error never disturbs an already-busy agent (never-interrupt guardrail,
 ADR-0017).
 
-**Task-assignment asymmetry (S-320/WI-6):** unlike chat, a task
+**Task-assignment asymmetry:** unlike chat, a task
 assigned to a blocked agent **stays on the board** (planners assign
 ahead of resets; bulk assignment must not fail mid-batch). Execution
 is gated at the start path, and task detail surfaces
 `blocked: budget` for the assignee.
 
-**Overrun reporting (S-321):** MTD is actuals — nothing clamps to
+**Overrun reporting:** MTD is actuals — nothing clamps to
 the cap. The budget views expose `overrun_usd` (per user) and
 `platform_overrun_usd` separately; the accepted overrun is cap +
 one turn's cost (ADR-0017).

@@ -13,7 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/storage"
+	"github.com/skquad-ai/skquad/control-plane/internal/storage"
 )
 
 func TestDashboardProviderHealthFollowsRecheckAndEdit(t *testing.T) {

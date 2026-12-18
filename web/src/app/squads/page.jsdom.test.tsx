@@ -122,6 +122,7 @@ describe("SquadsPage list states", () => {
     expect(alpha).toHaveClass("squad-card");
     expect(alpha.textContent).toContain("ship it");
     expect(alpha.textContent).toContain("Owned by you");
+    expect(alpha.querySelector(".squad-card-owner-avatar")).toHaveTextContent("R");
     expect(alpha.querySelector(".squad-card-count")).toHaveTextContent("3 agents");
     expect(alpha.querySelector(".squad-card-dots .sr-only")).toHaveTextContent("1 running, 1 idle, 1 in error");
     // Only December counts towards the month-to-date cost.
@@ -141,6 +142,18 @@ describe("SquadsPage list states", () => {
     env.dashboard = { squads: [{ id: "sq1", name: "Alpha", agents: [] }] };
     render(<SquadsPage />);
     expect(screen.getByRole("link", { name: /Add first agent/ })).toHaveAttribute("href", "/squads/sq1?newAgent=1");
+  });
+
+  it.each([
+    ["Ross", "R"],
+    ["Ross Brigoli", "RB"],
+    ["Grace Brewster Hopper", "GB"],
+  ])("shows initials for the signed-in owner %s as %s", (name, initials) => {
+    env.user = { id: "u1", name };
+    env.squads = [{ id: "sq1", name: "Alpha", owner_id: "u1" }];
+    render(<SquadsPage />);
+    const card = screen.getByRole("link", { name: /Alpha/ });
+    expect(card.querySelector(".squad-card-owner-avatar")?.textContent).toBe(initials);
   });
 
   it("admin path fetches /squads?all=true", () => {

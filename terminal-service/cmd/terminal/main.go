@@ -20,11 +20,11 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 
-	"github.com/rossbrigoli/skquad/terminal-service/internal/apply"
-	"github.com/rossbrigoli/skquad/terminal-service/internal/caclient"
-	"github.com/rossbrigoli/skquad/terminal-service/internal/drift"
-	"github.com/rossbrigoli/skquad/terminal-service/internal/httpapi"
-	"github.com/rossbrigoli/skquad/terminal-service/internal/recorder"
+	"github.com/skquad-ai/skquad/terminal-service/internal/apply"
+	"github.com/skquad-ai/skquad/terminal-service/internal/caclient"
+	"github.com/skquad-ai/skquad/terminal-service/internal/drift"
+	"github.com/skquad-ai/skquad/terminal-service/internal/httpapi"
+	"github.com/skquad-ai/skquad/terminal-service/internal/recorder"
 )
 
 func env(k, def string) string {

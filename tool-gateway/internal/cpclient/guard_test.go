@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const importPath = "github.com/rossbrigoli/skquad/tool-gateway/internal/cpclient"
+const importPath = "github.com/skquad-ai/skquad/tool-gateway/internal/cpclient"
 
 // pkgFacts is what the guard needs to know about one package (non-test
 // files only).

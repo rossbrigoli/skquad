@@ -1,4 +1,4 @@
-// Attention-first merge (docs/UI-REDESIGN-PROPOSAL.md): the inbox is not a
+// Attention-first merge (docs/archive/UI-REDESIGN-PROPOSAL.md): the inbox is not a
 // message list, it is a prioritised queue of everything that needs a human.
 // Pure functions — no fetching here, so the ranking is unit-testable.
 

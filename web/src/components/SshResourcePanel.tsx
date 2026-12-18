@@ -253,7 +253,7 @@ export function SshResourceModal({
                   value={form.secrets[f.field] ?? ""}
                   onChange={(e) => setSecret(f.field, e.target.value)}
                   autoComplete="new-password"
-                  placeholder={isEdit ? "write-only — leave blank to keep current" : "stored as a managed K8s Secret, never re-displayed"}
+                  placeholder={isEdit ? "write-only — leave blank to keep current" : "kept by the platform, never shown again"}
                 />
               </label>
             ))

@@ -9,7 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/config"
+	"github.com/skquad-ai/skquad/control-plane/internal/config"
 )
 
 // S-431: platform service status from Deployments and their pods.

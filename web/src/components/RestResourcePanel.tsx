@@ -47,7 +47,7 @@ function secretPlaceholder(hasStoredCredential: boolean, isEdit: boolean): strin
   // agents may authenticate via per-agent credentials (TG-4c). Blank means
   // "change nothing", never "keep a resource-level secret that exists".
   if (isEdit) return "no resource-level credential — blank changes nothing; type to set one";
-  return "stored as a managed K8s Secret, never re-displayed";
+  return "kept by the platform, never shown again";
 }
 
 function asNumberOpt(value: unknown): string {
@@ -280,7 +280,7 @@ export function RestResourceModal({
         ))}
         <div className="field">
           <span>Allowed methods (ceiling)</span>
-          <div className="field-row">
+          <div className="field-checks">
             {REST_HTTP_METHODS.map((m) => (
               <label key={m} className="field-checkbox">
                 <input type="checkbox" checked={form.methods.includes(m)} onChange={() => toggleMethod(m)} />

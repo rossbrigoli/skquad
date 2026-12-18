@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""SonarQube Critical/High severity gate with task-board mirroring (S-102).
+"""SonarQube Critical/High severity gate with GitHub issue tracking (S-102).
 
 Run after a sonar-scanner analysis. Fails the CI pipeline when the project
-carries open Critical or High findings, and mirrors the finding set
-into a task-board card so the work is tracked, not just red.
+carries open Critical or High findings, and mirrors the finding set into a
+GitHub issue (label `sonar-gate`) so the work is tracked, not just red.
 
 Severity mapping: SonarQube's scale is INFO/MINOR/MAJOR/CRITICAL/BLOCKER.
 "High" in the card's language maps to CRITICAL; "Critical" maps to BLOCKER.
@@ -13,14 +13,15 @@ Environment:
   SONAR_URL        SonarQube base URL (required)
   SONAR_TOKEN      SonarQube token (required)
   SONAR_PROJECT    project key (default: skquad)
-  KANBUNNY_URL     task board base URL (required unless SKIP_KANBUNNY=1)
-  KANBUNNY_TOKEN   task board bearer token (required unless SKIP_KANBUNNY=1)
-  KANBUNNY_BOARD   task board id (required unless SKIP_KANBUNNY=1)
-  SKIP_KANBUNNY    "1" to skip card sync (still fails on findings)
+  GITHUB_TOKEN     GitHub token with issues:write (required unless SKIP_ISSUE_SYNC=1)
+  GITHUB_REPOSITORY  "owner/repo" to file the tracking issue in (required
+                     unless SKIP_ISSUE_SYNC=1; GitHub Actions sets it)
+  GITHUB_API_URL   API base (default: https://api.github.com)
+  SKIP_ISSUE_SYNC  "1" to skip issue sync (still fails on findings)
 
 Exit codes:
   0  no open Critical/High findings
-  1  findings present (card synced when enabled)
+  1  findings present (issue synced when enabled)
   2  tool/communication error (fail closed: a blind gate is not a gate)
 """
 
@@ -33,7 +34,7 @@ import urllib.parse
 import urllib.request
 
 MARKER = "Sonar Critical/High"
-OPEN_COLUMNS = {"todo", "in-progress", "blocked"}
+ISSUE_LABEL = "sonar-gate"
 MAX_LISTED = 50
 
 
@@ -107,10 +108,10 @@ def format_finding(issue: dict) -> str:
     return f"- **{sev}** `{rule}` — `{comp}:{line}` — {msg}"
 
 
-def sync_kanbunny(findings: list[dict]) -> None:
-    base = env("KANBUNNY_URL").rstrip("/")
-    token = env("KANBUNNY_TOKEN")
-    board = env("KANBUNNY_BOARD")
+def sync_issue(findings: list[dict]) -> None:
+    base = (os.environ.get("GITHUB_API_URL", "").strip() or "https://api.github.com").rstrip("/")
+    token = env("GITHUB_TOKEN")
+    repo = env("GITHUB_REPOSITORY")
 
     keys = sorted(issue.get("key", "?") for issue in findings)
     digest = hashlib.sha256(":".join(keys).encode()).hexdigest()[:10]
@@ -124,7 +125,7 @@ def sync_kanbunny(findings: list[dict]) -> None:
         if len(findings) > MAX_LISTED
         else ""
     )
-    description = (
+    body = (
         f"Auto-created by the skquad CI security gate (S-102 policy: "
         f"Critical/High findings block the pipeline).\n\n"
         f"Set marker: `{marker}` (changes when the finding set changes)\n\n"
@@ -132,35 +133,25 @@ def sync_kanbunny(findings: list[dict]) -> None:
         f"&componentKeys={project}\n\n{listing}{more}"
     )
 
-    cards = http_json(f"{base}/api/boards/{board}/cards", token)
-    existing = [
-        c
-        for c in cards
-        if MARKER in c.get("title", "") and c.get("column", "todo") in OPEN_COLUMNS
-    ]
+    qs = urllib.parse.urlencode({"state": "open", "labels": ISSUE_LABEL})
+    issues = http_json(f"{base}/repos/{repo}/issues?{qs}", token)
+    existing = [i for i in issues if MARKER in i.get("title", "")]
     if existing:
-        card = existing[0]
         http_json(
-            f"{base}/api/cards/{card['id']}",
+            f"{base}/repos/{repo}/issues/{existing[0]['number']}",
             token,
             method="PATCH",
-            body={"title": title, "description": description},
+            body={"title": title, "body": body},
         )
-        print(f"task board: updated card {card['id']} ({title})")
+        print(f"issue tracker: updated issue #{existing[0]['number']} ({title})")
     else:
         created = http_json(
-            f"{base}/api/boards/{board}/cards",
+            f"{base}/repos/{repo}/issues",
             token,
             method="POST",
-            body={
-                "title": title,
-                "description": description,
-                "assignee": "Sherlock",
-                "column": "todo",
-                "priority": 1,
-            },
+            body={"title": title, "body": body, "labels": [ISSUE_LABEL]},
         )
-        print(f"task board: created card {created.get('id', '?')} ({title})")
+        print(f"issue tracker: created issue #{created.get('number', '?')} ({title})")
 
 
 def main() -> int:
@@ -213,10 +204,10 @@ def main() -> int:
     for finding in findings[:MAX_LISTED]:
         print(format_finding(finding))
 
-    if os.environ.get("SKIP_KANBUNNY") == "1":
-        print("task board: skipped (SKIP_KANBUNNY=1)")
+    if os.environ.get("SKIP_ISSUE_SYNC") == "1":
+        print("issue tracker: skipped (SKIP_ISSUE_SYNC=1)")
     else:
-        sync_kanbunny(findings)
+        sync_issue(findings)
 
     return 1
 

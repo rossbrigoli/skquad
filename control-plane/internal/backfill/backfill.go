@@ -15,7 +15,7 @@ import (
 	"log"
 	"strings"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // RowStore is the storage surface the backfill needs.

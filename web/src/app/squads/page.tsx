@@ -28,6 +28,7 @@ import type { DashboardPayload, DashboardSquad } from "../../lib/dashboard";
 import { agentInitials, costCaption, monthToDateCost, seriesById, squadSummary } from "../../lib/directory";
 import { formatMoneyCents } from "../../lib/format";
 import { buildSquadDirectory, ownerNameFor, type SquadStatusFilter } from "../../lib/squadDirectory";
+import { initialsFor } from "../../lib/usermenu";
 import type { DashboardUsagePayload } from "../../lib/usage";
 import { Select } from "../../components/Select";
 import "../../components/creation-panel.css";
@@ -154,6 +155,7 @@ function SquadsContent() {
               dash={dashSquads.get(squad.id)}
               canAdd={!!user?.id && user.id === squad.owner_id}
               ownerName={ownerNameFor(squad, dashSquads.get(squad.id), user?.id)}
+              myInitials={initialsFor(user?.name, user?.email)}
               costLabel={
                 usage.data
                   ? formatMoneyCents(monthToDateCost(squadSeries.get(squad.id), usage.data.mtd_start), currency)
@@ -184,6 +186,7 @@ function SquadCard({
   dash,
   ownerName,
   canAdd,
+  myInitials,
   costLabel,
   costCaption,
 }: {
@@ -191,6 +194,7 @@ function SquadCard({
   readonly dash: DashboardSquad | undefined;
   readonly ownerName: string;
   readonly canAdd: boolean;
+  readonly myInitials: string;
   readonly costLabel?: string;
   readonly costCaption: string;
 }) {
@@ -209,7 +213,7 @@ function SquadCard({
             </span>
             <span className="squad-card-owner">
               <span className="squad-card-owner-avatar" aria-hidden="true">
-                {ownerName === "you" ? "Y" : agentInitials(ownerName)}
+                {ownerName === "you" ? myInitials : agentInitials(ownerName)}
               </span>
               Owned by {ownerName}
             </span>

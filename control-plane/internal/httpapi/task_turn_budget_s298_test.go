@@ -3,7 +3,7 @@ package httpapi
 import (
 	"testing"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // S-298: tri-state decode of the per-agent task-subagent turn budget.

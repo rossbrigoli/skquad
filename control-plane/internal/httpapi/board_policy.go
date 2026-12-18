@@ -3,7 +3,7 @@ package httpapi
 import (
 	"net/http"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // Squad board policy (S-289, ADR-0016 D8).

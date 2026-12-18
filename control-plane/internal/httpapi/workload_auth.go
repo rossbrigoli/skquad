@@ -55,9 +55,9 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/config"
-	"github.com/rossbrigoli/skquad/control-plane/internal/kube"
-	"github.com/rossbrigoli/skquad/control-plane/internal/metrics"
+	"github.com/skquad-ai/skquad/control-plane/internal/config"
+	"github.com/skquad-ai/skquad/control-plane/internal/kube"
+	"github.com/skquad-ai/skquad/control-plane/internal/metrics"
 )
 
 const (

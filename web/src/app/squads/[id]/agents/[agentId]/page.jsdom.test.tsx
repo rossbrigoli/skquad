@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const env = vi.hoisted(() => ({
+  liveTurns: {} as Record<string, unknown>,
   // S-455: owner_id of squad sq1 in the admin squads list (undefined = not sent).
   squadOwner: undefined as string | undefined,
   // S-455: the admin squads list has not loaded yet.
@@ -188,6 +189,12 @@ vi.mock("../../../../../components/RestAgentCredential", () => ({
   ),
 }));
 
+// ADR-0031: live turns come from env; the rest of the module is real.
+vi.mock("../../../../../lib/chatStream", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../../../lib/chatStream")>();
+  return { ...actual, useChatStream: () => ({ turns: env.liveTurns, healthy: false, replyTick: 0 }) };
+});
+
 vi.mock("../../../../../lib/auth", () => ({
   useAuth: () => ({
     token: "tok",
@@ -361,7 +368,8 @@ vi.mock("../../../../../lib/api", () => ({
 }));
 
 import AgentProfilePage from "./page";
-import * as chatStream from "../../../../../lib/chatStream";
+import { applyChatStreamEvent } from "../../../../../lib/chatStream";
+import { WORKING_VERBS } from "../../../../../lib/workingVerbs";
 import { chooseOption, optionLabels, selectedValue } from "../../../../../test/select";
 
 // S-390: a GET /builtin-grants view over three groups. exec is disabled
@@ -452,6 +460,7 @@ function chatMsg(id: string, from: "user" | "agent", text: string, extra: Record
 }
 
 beforeEach(() => {
+  env.liveTurns = {};
   env.execSettings = undefined;
   env.agentConfirmations = [];
   env.squadOwner = "me";
@@ -1049,27 +1058,22 @@ describe("chat thread", () => {
     );
   });
 
-  it("replaces the waiting indicator with a streaming reply and keeps the composer open", async () => {
+  it("keeps the working status and composer available as a reply starts streaming", async () => {
     env.chat = [chatMsg("c1", "user", "waiting", { status: "queued" })];
-    const stream = vi.spyOn(chatStream, "useChatStream").mockReturnValue({ turns: {}, healthy: true, replyTick: 0 });
-    try {
-      const { rerender } = render(<AgentProfilePage />);
-      expect(await screen.findByText("Combobulating…")).toHaveAttribute("role", "status");
-      const turns = chatStream.applyChatStreamEvent({}, "delta", { turn: "c1", seq: 1, text: "Working on it" }, Date.now());
-      stream.mockReturnValue({ turns, healthy: true, replyTick: 0 });
-      rerender(<AgentProfilePage />);
-      expect(screen.getByTestId("chat-live-reply")).toHaveTextContent("Working on it");
-      expect(screen.queryByText("Combobulating…")).not.toBeInTheDocument();
-      expect(screen.getByPlaceholderText("Message coder… it waits until the current reply is done")).toBeEnabled();
-    } finally {
-      stream.mockRestore();
-    }
+    const { rerender } = render(<AgentProfilePage />);
+    const row = await screen.findByTestId("chat-working");
+    const verb = within(row).getByRole("status").textContent;
+    env.liveTurns = applyChatStreamEvent({}, "delta", { turn: "c1", seq: 1, text: "Working on it" }, Date.now());
+    rerender(<AgentProfilePage />);
+    expect(screen.getByTestId("chat-live-reply")).toHaveTextContent("Working on it");
+    expect(screen.getByTestId("chat-working").textContent).toBe(verb);
+    expect(screen.getByPlaceholderText("Message coder… it waits until the current reply is done")).toBeEnabled();
   });
 
   it("pending agent turn keeps the composer open and offers stop", async () => {
     env.chat = [chatMsg("c1", "user", "waiting", { status: "queued" })];
     render(<AgentProfilePage />);
-    expect(await screen.findByText("Combobulating…")).toHaveAttribute("role", "status");
+    expect(await screen.findByTestId("chat-working")).toBeInTheDocument();
     // #612: the next message can be typed and sent; it waits its turn.
     expect(screen.getByPlaceholderText("Message coder… it waits until the current reply is done")).toBeEnabled();
     expect(screen.getByRole("button", { name: "Send message" })).toBeInTheDocument();
@@ -1084,7 +1088,7 @@ describe("chat thread", () => {
 
   // S-262: the indicator must survive the first response chunk and stay
   // until the turn-complete signal (final non-interim reply).
-  it("multi-message turn: interim reply renders and Combobulating stays", async () => {
+  it("multi-message turn: interim reply renders and the working indicator stays", async () => {
     env.chat = [
       chatMsg("c1", "user", "big task", { status: "delivered" }),
       chatMsg("c2", "agent", "First I will check the logs", {
@@ -1095,7 +1099,7 @@ describe("chat thread", () => {
     // The interim progress note is rendered…
     expect(await screen.findByText("First I will check the logs")).toBeInTheDocument();
     // …but the turn is not over: indicator still showing, stop offered.
-    expect(screen.getByText("Combobulating…")).toBeInTheDocument();
+    expect(screen.getByTestId("chat-working")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Stop agent turn" })).toBeInTheDocument();
     // #612: Send stays next to Stop.
     expect(screen.getByRole("button", { name: "Send message" })).toBeInTheDocument();
@@ -1115,7 +1119,7 @@ describe("chat thread", () => {
     expect(within(queue).getByText("third ask")).toBeInTheDocument();
     expect(within(queue).queryByText("first ask")).not.toBeInTheDocument();
     expect(within(queue).getByText(/Queued for coder · 2/)).toBeInTheDocument();
-    expect(screen.getByText("Combobulating…")).toBeInTheDocument();
+    expect(screen.getByTestId("chat-working")).toBeInTheDocument();
     const removes = within(queue).getAllByRole("button", { name: "Remove this queued message" });
     await userEvent.click(removes[1]);
     await vi.waitFor(() =>
@@ -1128,10 +1132,22 @@ describe("chat thread", () => {
     expect(env.refreshes).toContain("/agents/ag1/chat");
   });
 
+  // S-481: a queued message with no text (an image only) still shows a
+  // label: orText falls back on "" like the || it replaced.
+  it("a queued message with empty text shows (image)", async () => {
+    env.chat = [
+      chatMsg("c1", "user", "first ask", { status: "pending" }),
+      chatMsg("c2", "user", "", { status: "pending" }),
+    ];
+    render(<AgentProfilePage />);
+    const queue = await screen.findByRole("region", { name: "Queued messages" });
+    expect(within(queue).getByText("(image)")).toBeInTheDocument();
+  });
+
   it("sends while the agent works", async () => {
     env.chat = [chatMsg("c1", "user", "first ask", { status: "pending" })];
     render(<AgentProfilePage />);
-    await screen.findByText("Combobulating…");
+    await screen.findByTestId("chat-working");
     await userEvent.type(screen.getByPlaceholderText("Message coder… it waits until the current reply is done"), "next one");
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() =>
@@ -1151,7 +1167,7 @@ describe("chat thread", () => {
       }),
     ];
     const { rerender } = render(<AgentProfilePage />);
-    await screen.findByText("Combobulating…");
+    await screen.findByTestId("chat-working");
     // Final (non-interim) reply lands → turn complete.
     env.chat = [
       ...env.chat,
@@ -1161,10 +1177,81 @@ describe("chat thread", () => {
     ];
     rerender(<AgentProfilePage />);
     await vi.waitFor(() => {
-      expect(screen.queryByText("Combobulating…")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("chat-working")).not.toBeInTheDocument();
     });
     expect(screen.getByPlaceholderText("Message coder… (/reset, /restart)")).toBeEnabled();
     expect(screen.getByRole("button", { name: "Send message" })).toBeInTheDocument();
+  });
+
+  it("a working verb shows in the thread and beside the thinking level", async () => {
+    env.chat = [chatMsg("c1", "user", "first ask", { status: "pending" })];
+    render(<AgentProfilePage />);
+    const row = await screen.findByTestId("chat-working");
+    const label = row.textContent ?? "";
+    expect(WORKING_VERBS).toContain(label.replace("…", ""));
+    const composer = screen.getByTestId("composer-working");
+    expect(composer).toHaveTextContent(label);
+    // <output> carries the status role implicitly (no explicit role attribute).
+    expect(composer.tagName).toBe("OUTPUT");
+    expect(screen.getAllByRole("status")).toContain(composer);
+  });
+
+  it("each turn gets its own verb, kept while the turn runs", async () => {
+    const random = vi.spyOn(Math, "random").mockReturnValue(0);
+    env.chat = [chatMsg("c1", "user", "first ask", { status: "pending" })];
+    const { rerender } = render(<AgentProfilePage />);
+    expect(await screen.findByTestId("chat-working")).toHaveTextContent(`${WORKING_VERBS[0]}…`);
+    random.mockReturnValue(0.06);
+    rerender(<AgentProfilePage />);
+    expect(screen.getByTestId("chat-working")).toHaveTextContent(`${WORKING_VERBS[0]}…`);
+    env.chat = [
+      chatMsg("c1", "user", "first ask", { status: "delivered" }),
+      chatMsg("c2", "agent", "first answer", { correlation_id: "c1" }),
+      chatMsg("c3", "user", "second ask", { status: "pending", created_at: new Date().toISOString() }),
+    ];
+    rerender(<AgentProfilePage />);
+    await vi.waitFor(() => expect(screen.getByTestId("chat-working")).toHaveTextContent(`${WORKING_VERBS[1]}…`));
+    random.mockRestore();
+  });
+
+  it("the working verb stays below a reply that is streaming in", async () => {
+    env.chat = [chatMsg("c1", "user", "first ask", { status: "pending" })];
+    env.liveTurns = {
+      c1: { turn: "c1", seq: 2, text: "Partial answer", reasoning: "", tools: [], stored: [], status: "live", updatedAt: 1 },
+    };
+    render(<AgentProfilePage />);
+    expect(await screen.findByText("Partial answer")).toBeInTheDocument();
+    const live = screen.getByTestId("chat-live-reply");
+    const row = screen.getByTestId("chat-working");
+    expect(live.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByTestId("composer-working")).toBeInTheDocument();
+  });
+
+  it("a reply still streaming keeps the indicator after the chat looks finished", async () => {
+    env.chat = [
+      chatMsg("c1", "user", "first ask", { status: "delivered" }),
+      chatMsg("c2", "agent", "first answer", { correlation_id: "c1" }),
+    ];
+    env.liveTurns = {
+      c9: { turn: "c9", seq: 1, text: "Still going", reasoning: "", tools: [], stored: [], status: "live", updatedAt: 1 },
+    };
+    render(<AgentProfilePage />);
+    expect(await screen.findByText("Still going")).toBeInTheDocument();
+    expect(screen.getByTestId("chat-working")).toBeInTheDocument();
+    expect(screen.getByTestId("composer-working")).toBeInTheDocument();
+    // Stop is only for a pending turn.
+    expect(screen.queryByRole("button", { name: "Stop agent turn" })).not.toBeInTheDocument();
+  });
+
+  it("no indicator when nothing is in progress", async () => {
+    env.chat = [
+      chatMsg("c1", "user", "first ask", { status: "delivered" }),
+      chatMsg("c2", "agent", "first answer", { correlation_id: "c1" }),
+    ];
+    render(<AgentProfilePage />);
+    expect(await screen.findByText("first answer")).toBeInTheDocument();
+    expect(screen.queryByTestId("chat-working")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("composer-working")).not.toBeInTheDocument();
   });
 
   it("turn_error closure ends the turn: indicator gone and send enabled", async () => {
@@ -1176,7 +1263,7 @@ describe("chat thread", () => {
     ];
     render(<AgentProfilePage />);
     expect(await screen.findByText("couldn't finish this turn")).toBeInTheDocument();
-    expect(screen.queryByText("Combobulating…")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("chat-working")).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText("Message coder… (/reset, /restart)")).toBeEnabled();
     // S-265: the closure must be VISIBLY an error — distinct bubble styling
     // and an "LLM error" badge, not a normal-looking agent reply.
@@ -2179,7 +2266,7 @@ describe("branch coverage extras 2", () => {
   it("non-Error cancel failure shows the generic cancel message", async () => {
     env.chat = [chatMsg("c1", "user", "waiting", { status: "queued" })];
     render(<AgentProfilePage />);
-    await screen.findByText("Combobulating…");
+    await screen.findByTestId("chat-working");
     // Wake/cancel both go through apiPost; let wake pass, fail the cancel.
     env.postThrow = "weird string failure";
     await userEvent.click(screen.getByRole("button", { name: "Stop agent turn" }));

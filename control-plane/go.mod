@@ -1,4 +1,4 @@
-module github.com/rossbrigoli/skquad/control-plane
+module github.com/skquad-ai/skquad/control-plane
 
 go 1.26.8
 
@@ -38,8 +38,8 @@ require (
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/robfig/cron/v3 v3.0.1
-	github.com/rossbrigoli/skquad/shared v0.0.0
+	github.com/skquad-ai/skquad/shared v0.0.0
 	golang.org/x/sync v0.25.0
 )
 
-replace github.com/rossbrigoli/skquad/shared => ../shared
+replace github.com/skquad-ai/skquad/shared => ../shared

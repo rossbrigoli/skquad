@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rossbrigoli/skquad/tool-gateway/internal/credentials"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/credentials"
 )
 
 // oauthSkew trims the cached token lifetime so a token is refreshed

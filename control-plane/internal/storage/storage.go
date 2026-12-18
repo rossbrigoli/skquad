@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // ErrNotFound is returned when a requested entity does not exist.
@@ -290,6 +290,12 @@ type SquadStore interface {
 	// UpdateBoardPolicy replaces the whole board-policy document
 	// (S-289). Pending same-transaction audits are drained with the update.
 	UpdateBoardPolicy(ctx context.Context, squadID string, policy domain.BoardPolicy) (*domain.Squad, error)
+	// SetSquadEgress replaces the "egress" object of the squad's
+	// operating model (ADR-0029) when the stored one still has
+	// expectedETag (domain.SquadEgressETag), else ErrPreconditionFailed.
+	// The row update, the Squad resource outbox event and pending audits
+	// commit together. UpdateSquad never changes the stored egress.
+	SetSquadEgress(ctx context.Context, squadID string, egress domain.SquadEgress, expectedETag string) (*domain.Squad, error)
 	DeleteSquad(ctx context.Context, id string) error
 	ListSquads(ctx context.Context, ownerID string) ([]*domain.Squad, error) // ownerID "" = all
 }

@@ -258,7 +258,8 @@ def _timed_out(conf_id: str) -> Approval:
         confirmation_id=conf_id,
         error=(
             f"exec: waiting for the squad owner's approval (confirmation {conf_id}); nothing ran. "
-            "Run the same command again later: an approval is used then, and a denial is reported."
+            "If it is still needed, run the same command again later: an approval given meanwhile "
+            "is used once; otherwise the squad owner is asked again."
         ),
     )
 

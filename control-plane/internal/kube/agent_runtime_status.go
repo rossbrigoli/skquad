@@ -3,7 +3,7 @@ package kube
 import (
 	"strings"
 
-	"github.com/rossbrigoli/skquad/control-plane/internal/domain"
+	"github.com/skquad-ai/skquad/control-plane/internal/domain"
 )
 
 // AgentStates is what one Agent CR says about an agent: its browser pod

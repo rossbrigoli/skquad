@@ -33,7 +33,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "skquad.operatorImage" -}}
-{{- printf "%s:%s" .Values.image.operator.repository .Values.image.operator.tag -}}
+{{- printf "%s:%s" .Values.image.operator.repository (.Values.image.operator.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
 {{- define "skquad.apiServerName" -}}
@@ -109,7 +109,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "skquad.apiServerImage" -}}
-{{- printf "%s:%s" .Values.image.apiServer.repository .Values.image.apiServer.tag -}}
+{{- printf "%s:%s" .Values.image.apiServer.repository (.Values.image.apiServer.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
 {{- define "skquad.llmGatewayName" -}}
@@ -117,7 +117,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "skquad.llmGatewayImage" -}}
-{{- printf "%s:%s" .Values.image.llmGateway.repository .Values.image.llmGateway.tag -}}
+{{- printf "%s:%s" .Values.image.llmGateway.repository (.Values.image.llmGateway.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
 {{- define "skquad.llmGatewayMasterKeySecretName" -}}
@@ -141,7 +141,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "skquad.webImage" -}}
-{{- printf "%s:%s" .Values.image.web.repository .Values.image.web.tag -}}
+{{- printf "%s:%s" .Values.image.web.repository (.Values.image.web.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
 {{- define "skquad.postgresName" -}}
@@ -161,7 +161,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "skquad.embedderImage" -}}
-{{- printf "%s:%s" .Values.embedder.image.repository .Values.embedder.image.tag -}}
+{{- printf "%s:%s" .Values.embedder.image.repository (.Values.embedder.image.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
 {{- define "skquad.toolGatewayName" -}}
@@ -169,7 +169,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "skquad.toolGatewayImage" -}}
-{{- printf "%s:%s" .Values.image.toolGateway.repository .Values.image.toolGateway.tag -}}
+{{- printf "%s:%s" .Values.image.toolGateway.repository (.Values.image.toolGateway.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
 {{- /* S-364 step 1: dedicated in-cluster fence canary (headless Service name). */ -}}
@@ -226,11 +226,11 @@ kubernetes.default.svc:443
 {{- end -}}
 
 {{- define "skquad.browserServiceImage" -}}
-{{- printf "%s:%s" .Values.browserService.image.repository .Values.browserService.image.tag -}}
+{{- printf "%s:%s" .Values.browserService.image.repository (.Values.browserService.image.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
-{{- define "skquad.browserProxyImage" -}}
-{{- printf "%s:%s" .Values.browserService.proxyImage.repository .Values.browserService.proxyImage.tag -}}
+{{- define "skquad.httpProxyImage" -}}
+{{- printf "%s:%s" .Values.browserService.proxyImage.repository (.Values.browserService.proxyImage.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
 {{- define "skquad.browserInternalTokenSecretName" -}}
@@ -249,21 +249,71 @@ S-375: "true" when per-agent browser pods are on (docs/browser-per-agent.md
 {{- if and .Values.browserService.enabled .Values.browserService.perAgent.enabled -}}true{{- end -}}
 {{- end -}}
 
-{{- /* S-376 (ADR-0027): the shared browser-proxy Deployment and Service. */ -}}
-{{- define "skquad.browserProxyName" -}}
-{{- printf "%s-browser-proxy" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- /* The shared http-proxy Deployment and Service (ADR-0027, renamed
+from browser-proxy by ADR-0029 D7). */ -}}
+{{- define "skquad.httpProxyName" -}}
+{{- printf "%s-http-proxy" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- /* ADR-0029 D2/D7: the proxy's own namespace. It must be a DNS label
+and differ from the release and browser namespaces: its default-deny
+policies cover the whole namespace. */ -}}
+{{- define "skquad.httpProxyNamespace" -}}
+{{- $ns := toString .Values.browserService.proxy.namespace -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $ns) -}}
+{{- fail "browserService.proxy.namespace must be a namespace name (a DNS label)" -}}
+{{- end -}}
+{{- if or (eq $ns .Release.Namespace) (eq $ns (toString .Values.browserService.namespace)) -}}
+{{- fail "browserService.proxy.namespace must differ from the release namespace and browserService.namespace: the proxy's default-deny policies cover its whole namespace" -}}
+{{- end -}}
+{{- $ns -}}
 {{- end -}}
 
 {{- /* S-467: the proxy's read-only ClusterRole and binding. ':' cannot
 appear in a namespace name, so two installs never share it (as
 skquad.apiServerTokenReviewName). */ -}}
-{{- define "skquad.browserProxyCallerRulesName" -}}
-{{- printf "%s:%s-callers" .Values.browserService.namespace (include "skquad.browserProxyName" .) -}}
+{{- define "skquad.httpProxyCallerRulesName" -}}
+{{- printf "%s:%s-callers" (include "skquad.httpProxyNamespace" .) (include "skquad.httpProxyName" .) -}}
 {{- end -}}
 
-{{- /* Chromium's proxy URL with the shared browser-proxy. */ -}}
-{{- define "skquad.browserProxyURL" -}}
-{{- printf "http://%s.%s.svc.cluster.local:%v" (include "skquad.browserProxyName" .) .Values.browserService.namespace .Values.browserService.proxyPort -}}
+{{- /* ADR-0029 D5 (S-467): "true" when agent egress through the shared
+proxy is on, else empty. Fails the render when it is not an unquoted
+boolean, when the proxy or its caller rules are off (without caller rules
+the proxy would serve an agent like a browser: any public host), or when
+the spoofing drill is not recorded as passed on this cluster (D4). */ -}}
+{{- define "skquad.agentEgress" -}}
+{{- $on := .Values.agentEgress.enabled -}}
+{{- if not (kindIs "bool" $on) -}}
+{{- fail "agentEgress.enabled must be an unquoted boolean" -}}
+{{- end -}}
+{{- if $on -}}
+{{- if not .Values.browserService.enabled -}}
+{{- fail "agentEgress.enabled requires browserService.enabled (the shared proxy runs with the browser service)" -}}
+{{- end -}}
+{{- $cr := .Values.browserService.proxy.callerRules -}}
+{{- if not (and $cr $cr.enabled) -}}
+{{- fail "agentEgress.enabled requires browserService.proxy.callerRules.enabled: without caller rules the proxy would let an agent reach any public host" -}}
+{{- end -}}
+{{- $passed := .Values.agentEgress.spoofDrillPassed -}}
+{{- if not (and (kindIs "bool" $passed) $passed) -}}
+{{- fail "agentEgress.enabled requires agentEgress.spoofDrillPassed=true (an unquoted boolean): run scripts/security-drills/egress_spoof_drill.sh on this cluster first; the proxy identifies callers by pod IP, which is safe only if the network plugin drops forged sources (ADR-0029 D4)" -}}
+{{- end -}}
+{{- if not (regexMatch "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" (toString .Values.agentEgress.spoofDrillPassedOn)) -}}
+{{- fail "agentEgress.spoofDrillPassed needs agentEgress.spoofDrillPassedOn: the date the drill passed on this cluster, YYYY-MM-DD" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{- /* The labels that select the shared http-proxy pods, as JSON. */ -}}
+{{- define "skquad.httpProxyPodLabels" -}}
+{{- dict "app.kubernetes.io/name" (include "skquad.name" .) "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/component" "http-proxy" | toJson -}}
+{{- end -}}
+
+{{- /* The shared http-proxy's URL: Chromium's BROWSER_PROXY and the
+agents' HTTPS_PROXY. */ -}}
+{{- define "skquad.httpProxyURL" -}}
+{{- printf "http://%s.%s.svc.cluster.local:%v" (include "skquad.httpProxyName" .) (include "skquad.httpProxyNamespace" .) .Values.browserService.proxyPort -}}
 {{- end -}}
 
 {{- define "skquad.browserTokenKeySecretName" -}}
@@ -291,7 +341,7 @@ Usage: include "skquad.runtimeClassName" (list "<values path>" <value>)
 {{- end -}}
 
 {{- define "skquad.terminalServiceImage" -}}
-{{- printf "%s:%s" .Values.terminalService.image.repository .Values.terminalService.image.tag -}}
+{{- printf "%s:%s" .Values.terminalService.image.repository (.Values.terminalService.image.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
 {{- define "skquad.stepCAName" -}}
@@ -359,7 +409,7 @@ gets the variable twice.
 {{- end -}}
 
 {{- define "skquad.k8sMcpImage" -}}
-{{- printf "%s:%s" .Values.image.k8sMcp.repository .Values.image.k8sMcp.tag -}}
+{{- printf "%s:%s" .Values.image.k8sMcp.repository (.Values.image.k8sMcp.tag | default .Chart.AppVersion) -}}
 {{- end -}}
 
 {{- /*
