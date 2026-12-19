@@ -171,11 +171,13 @@ type policySnapshot struct {
 }
 
 // squadWorkloadNamespace is the namespace the operator reconciles for a
-// squad (operator SquadNamespace): spec.namespace, written from
-// squad.Namespace, else squad-<id>.
+// squad: spec.namespace, written verbatim from squad.Namespace, else
+// squad-<id>. It must equal the operator's SquadNamespace; both sides pin
+// the same cases (TestSquadWorkloadNamespaceFollowsOperator here,
+// TestSquadNamespaceMatchesControlPlane in the operator).
 func squadWorkloadNamespace(squad *domain.Squad) string {
-	if ns := strings.TrimSpace(squad.Namespace); ns != "" {
-		return ns
+	if squad.Namespace != "" {
+		return squad.Namespace
 	}
 	return "squad-" + squad.ID
 }

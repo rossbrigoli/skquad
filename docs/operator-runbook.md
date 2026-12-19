@@ -976,6 +976,12 @@ browser-service images must all support it before the value is set. Then:
    The last command should list nothing once every agent has reconciled.
    The orphan sweeper (start and every 15 minutes) removes anything left.
 
+Right after a switch, the gateway may still hold an agent's cached policy
+snapshot for up to its cache TTL (`SKQUAD_TOOL_GATEWAY_POLICY_TTL`, default
+30 s). Browser calls in that window can fail as `browser_starting` or
+`browser_namespace_unknown`, and open browser sessions end with the moved
+pod. This is expected and clears on its own.
+
 To move back, set `browser` and sync. The operator recreates each browser in
 `skquad-browser` and removes the squad-namespace set; the squad policies and
 quota room go, and the operator's RoleBinding stays in a squad namespace only

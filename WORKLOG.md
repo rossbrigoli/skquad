@@ -4535,5 +4535,8 @@ D
   - CP httpapi and kube tests;
   - all CI chart checks;
   - docs freshness and internal-names checks.
-- Result: all pass locally. The design choices (per-squad binding instead of wider operator rights; namespace via the policy snapshot) are with Sherlock.
-- Next: PR, review, then PR 4 (the drill, then enforce and the default flips to squad). Agent egress stays off until S-485.
+- Result: all pass locally. Sherlock agreed with both design choices: the per-squad binding instead of wider operator rights, and the namespace via the policy snapshot. His notes are folded in:
+  - the CP and operator namespace rules pin the same cases;
+  - the threat model says RoleBinding create is not name-scoped;
+  - the runbook covers the cache window right after a mode switch.
+- Next: PR, review, then PR 4 (the drill, which must expect that cache window; then enforce, and the default flips to squad). Agent egress stays off until S-485.

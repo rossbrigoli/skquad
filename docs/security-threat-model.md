@@ -778,9 +778,10 @@ layers above stay. What changes with the flag on:
   browsers in squad namespaces (ADR-0030) the operator holds `bind` on
   ClusterRole `skquad-operator-squad-browser` (Services
   get/list/create/update/patch/delete, Pods get/list) and binds it to
-  itself per squad namespace while browsers run there. A compromised
-  operator could bind it in any namespace where it may create RoleBindings,
-  so it could manage Services and read pod specs there. That is the same
+  itself per squad namespace while browsers run there. RoleBinding create
+  is not name-scoped, so a compromised operator could create a binding
+  under any name, to any subject, in any namespace, granting Services
+  management and pod reads there. That is the same
   shape as the workspace-exec grant above, and narrower than putting those
   rights in its ClusterRole, which would apply everywhere at once and
   without a visible RoleBinding write.
