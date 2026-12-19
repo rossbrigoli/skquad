@@ -5,7 +5,7 @@
 # Renders the chart with `helm template` and asserts:
 #
 #   1. the render FAILS, with a clear message, when apiServer.authMode is
-#      unset, empty, or anything but "oidc"/"dev";
+#      unset, empty, or anything but "oidc"/"token"/"dev";
 #   2. authMode=dev FAILS without apiServer.devAuth.acknowledgeInsecure=true,
 #      and the message says dev mode makes callers platform admin;
 #   3. authMode=oidc renders SKQUAD_AUTH_MODE=oidc plus the OIDC env, and no
@@ -24,6 +24,11 @@
 #      nothing alarming in oidc mode. helm template does not render
 #      NOTES.txt, so the check renders the helper through a probe template
 #      in a temporary copy of the chart.
+#
+#   8. (ADR-0032) authMode=token renders the admin allow list and audience,
+#      the admin ServiceAccount, the web's forwarder env and notes with the
+#      token command; it FAILS together with web.oidc.enabled; other modes
+#      render none of it.
 #
 # Needs helm. Exit 0 = all assertions pass.
 
@@ -168,7 +173,29 @@ expect_text "notes, oidc: no warning"                         "$TMP/notes-oidc.t
 expect_text "notes, oidc: no platform-admin text"             "$TMP/notes-oidc.txt" lacks "platform admin"
 expect_text "notes, oidc: no allowRemote text"                "$TMP/notes-oidc.txt" lacks "allowRemote"
 
-# --- 8. self-test: the env reader is not vacuous ---------------------------
+# --- 8. token mode (ADR-0032) ---------------------------------------------
+TOKEN=(--set apiServer.authMode=token)
+ADMIN_SA="system:serviceaccount:$NS:skquad-admin"
+render "$TMP/token.yaml" "${TOKEN[@]}"
+expect_env "token: SKQUAD_AUTH_MODE=token (set once)"         "$TMP/token.yaml" SKQUAD_AUTH_MODE token
+expect_env "token: the chart's admin ServiceAccount"          "$TMP/token.yaml" SKQUAD_TOKEN_AUTH_ADMINS "$ADMIN_SA"
+expect_env "token: audience"                                  "$TMP/token.yaml" SKQUAD_TOKEN_AUTH_AUDIENCE skquad-console
+expect_env "token: no allow-remote env"                       "$TMP/token.yaml" SKQUAD_DEV_AUTH_ALLOW_REMOTE ABSENT
+render "$TMP/token-more.yaml" "${TOKEN[@]}" --set 'apiServer.tokenAuth.additionalAdmins={system:serviceaccount:ops:alice}'
+expect_env "token: additional admins are appended"            "$TMP/token-more.yaml" SKQUAD_TOKEN_AUTH_ADMINS "$ADMIN_SA,system:serviceaccount:ops:alice"
+render_fails "token + web.oidc.enabled fails"               "cannot be combined with web.oidc.enabled" "${TOKEN[@]}" --set web.oidc.enabled=true
+helm template skquad "$CHART" --namespace "$NS" "${BASE[@]}" "${TOKEN[@]}" > "$TMP/token-all.yaml" || exit 2
+expect_env "token: web forwards /api/v1"                      "$TMP/token-all.yaml" SKQUAD_API_FORWARD true
+expect_text "token: admin ServiceAccount rendered"            "$TMP/token-all.yaml" has "name: skquad-admin"
+helm template skquad "$CHART" --namespace "$NS" "${BASE[@]}" "${DEV_ACK[@]}" > "$TMP/dev-all.yaml" || exit 2
+expect_env "dev: web does not forward /api/v1"                "$TMP/dev-all.yaml" SKQUAD_API_FORWARD ABSENT
+expect_text "dev: no admin ServiceAccount"                    "$TMP/dev-all.yaml" lacks "name: skquad-admin"
+notes "$TMP/notes-token.txt" "${TOKEN[@]}"
+expect_text "notes, token: the token command"                 "$TMP/notes-token.txt" has "create token skquad-admin --audience=skquad-console"
+expect_text "notes, token: web port-forward"                  "$TMP/notes-token.txt" has "port-forward service/skquad-web 3000:80"
+expect_text "notes, token: no warning"                        "$TMP/notes-token.txt" lacks "WARNING"
+
+# --- 9. self-test: the env reader is not vacuous ---------------------------
 printf '            - name: SKQUAD_AUTH_MODE\n              value: "dev"\n            - name: SKQUAD_AUTH_MODE\n              value: "oidc"\n' > "$TMP/dup.yaml"
 if [[ "$(env_values "$TMP/dup.yaml" SKQUAD_AUTH_MODE | paste -sd, -)" == "dev,oidc" ]]; then
   say "self-test: a duplicated SKQUAD_AUTH_MODE is seen twice" PASS

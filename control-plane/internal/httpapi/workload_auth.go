@@ -53,6 +53,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/skquad-ai/skquad/control-plane/internal/config"
@@ -132,6 +133,10 @@ type workloadAuthenticator struct {
 	reviewer TokenReviewer
 	audience string
 	now      func() time.Time
+	// surface names what the tokens sign in to, for logs; reviews counts
+	// its TokenReviews.
+	surface string
+	reviews *prometheus.CounterVec
 	// limiter caps TokenReviews for cache misses (nil = unlimited; tests
 	// only).
 	limiter *reviewLimiter
@@ -155,6 +160,8 @@ func newWorkloadAuthenticator(reviewer TokenReviewer, audience string, now func(
 		reviewer: reviewer,
 		audience: audience,
 		now:      now,
+		surface:  "internal listener",
+		reviews:  metrics.InternalTokenReviews,
 		limiter:  newReviewLimiter(),
 		positive: map[workloadCacheKey]workloadCacheEntry{},
 		negative: map[workloadCacheKey]time.Time{},
@@ -206,8 +213,8 @@ func (a *workloadAuthenticator) authenticate(ctx context.Context, source, token 
 			return cachedWorkloadResult(user, ok)
 		}
 		if a.limiter != nil && !a.limiter.allow(source, a.now()) {
-			metrics.InternalTokenReviews.WithLabelValues("throttled").Inc()
-			logWorkloadThrottled(source)
+			a.reviews.WithLabelValues("throttled").Inc()
+			logWorkloadThrottled(a.surface, source)
 			return "", errWorkloadThrottled
 		}
 		return a.review(ctx, key, token, claims.exp)
@@ -231,17 +238,17 @@ func (a *workloadAuthenticator) review(ctx context.Context, key workloadCacheKey
 	defer cancel()
 	st, err := a.reviewer.Review(rctx, token, []string{a.audience})
 	if err != nil {
-		metrics.InternalTokenReviews.WithLabelValues("error").Inc()
-		slog.Warn("S-359: TokenReview failed; internal listener failing closed (503)", "error", err)
+		a.reviews.WithLabelValues("error").Inc()
+		slog.Warn("TokenReview failed; failing closed (503)", "surface", a.surface, "error", err)
 		return "", errWorkloadUnavailable
 	}
 	now := a.now()
 	if !st.Authenticated || st.Username == "" || !slices.Contains(st.Audiences, a.audience) {
-		metrics.InternalTokenReviews.WithLabelValues("unauthenticated").Inc()
+		a.reviews.WithLabelValues("unauthenticated").Inc()
 		a.storeNegative(key, now.Add(workloadNegativeTTL))
 		return "", errWorkloadUnauthenticated
 	}
-	metrics.InternalTokenReviews.WithLabelValues("authenticated").Inc()
+	a.reviews.WithLabelValues("authenticated").Inc()
 	// Positive cache: min(now+60s, exp). An exp not in the future (within
 	// the skew leeway) ⇒ do not cache (the next call reviews again).
 	if exp.After(now) {
@@ -389,10 +396,10 @@ func (l *reviewLimiter) source(key string, now time.Time) *tokenBucket {
 
 var workloadThrottleLog = &rejectLogLimiter{interval: 10 * time.Second}
 
-func logWorkloadThrottled(source string) {
+func logWorkloadThrottled(surface, source string) {
 	if suppressed, ok := workloadThrottleLog.allow(time.Now()); ok {
-		slog.Warn("S-359: TokenReview rate limit reached on the internal listener; answering 503 without a review",
-			"source", source, "suppressed_since_last", suppressed)
+		slog.Warn("TokenReview rate limit reached; answering 503 without a review",
+			"surface", surface, "source", source, "suppressed_since_last", suppressed)
 	}
 }
 

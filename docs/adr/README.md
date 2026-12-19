@@ -46,6 +46,7 @@ added.
 | [0029](0029-agent-egress-proxy.md) | One Shared `http-proxy` for Agent and Browser Egress | Accepted; agent side on with `agentEgress.enabled` (default off) |
 | [0030](0030-browser-pods-in-squad-namespace.md) | Per-Agent Browser Pods Run in the Squad's Namespace | Accepted |
 | [0031](0031-streaming-chat-replies.md) | Streaming Chat Replies to the Browser over SSE | Proposed; on with `chatStreaming.enabled` (default off) |
+| [0032](0032-token-auth-mode.md) | Token Sign-In Mode with Kubernetes ServiceAccount Tokens | Proposed |
 
 ### Referencing a duplicated number
 

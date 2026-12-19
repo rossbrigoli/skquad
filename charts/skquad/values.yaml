@@ -338,9 +338,20 @@ apiServer:
   # render fails unless this is set.
   #   oidc - validate bearer JWTs from apiServer.oidc.issuer. Use this for
   #          anything other than a throwaway local install.
+  #   token - sign in with a Kubernetes ServiceAccount token
+  #          (`kubectl create token`); no identity provider needed. See
+  #          tokenAuth below.
   #   dev  - no login: every caller is a platform admin (the dev principal).
   #          Also needs devAuth.acknowledgeInsecure=true.
   authMode: ""
+  # Only read when authMode=token. The chart creates the ServiceAccount
+  # "<fullname>-admin" (no RBAC) and admits it as platform admin.
+  tokenAuth:
+    # Audience a sign-in token must carry.
+    audience: skquad-console
+    # More ServiceAccounts to admit as platform admin, each as
+    # system:serviceaccount:<namespace>:<name>.
+    additionalAdmins: []
   # Only read when authMode=dev.
   devAuth:
     # Must be true for authMode=dev, to confirm you accept that any caller

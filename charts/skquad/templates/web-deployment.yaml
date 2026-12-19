@@ -49,6 +49,14 @@ spec:
               value: {{ printf "http://%s.%s.svc.cluster.local/api/v1" (include "skquad.apiServerName" .) .Release.Namespace | quote }}
             - name: NEXT_PUBLIC_SKQUAD_API_BASE_URL
               value: {{ .Values.web.apiBaseUrl | quote }}
+            {{- if eq (include "skquad.apiServerAuthMode" .) "token" }}
+            # ADR-0032: forward /api/v1 to the API, so a port-forward of the
+            # web Service is enough; show how to get a token.
+            - name: SKQUAD_API_FORWARD
+              value: "true"
+            - name: SKQUAD_TOKEN_HINT
+              value: {{ include "skquad.tokenCommand" . | quote }}
+            {{- end }}
             {{- if .Values.web.publicBaseUrl }}
             # Externally visible origin. Required because Next.js resolves
             # request.url from its own bind address behind our proxy chain, which

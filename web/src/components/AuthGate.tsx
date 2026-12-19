@@ -37,6 +37,7 @@ export function AuthGate({ children }: { readonly children: ReactNode }) {
         <p style={{ color: "var(--ink-muted)", marginTop: 0 }}>
           Paste your Skquad API token. The v2 UI talks to the same control-plane API as v1.
         </p>
+        <TokenHint />
         <form
           onSubmit={(event: FormEvent) => {
             event.preventDefault();
@@ -59,6 +60,32 @@ export function AuthGate({ children }: { readonly children: ReactNode }) {
         {error ? <div className="notice error" style={{ marginTop: "var(--space-3)" }}>{error}</div> : null}
       </div>
     </div>
+  );
+}
+
+// The command that creates a token, when the deployment provides one.
+function TokenHint() {
+  const [hint, setHint] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/auth/config", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : {}))
+      .then((c: { tokenHint?: string }) => {
+        if (!cancelled) setHint(c.tokenHint ?? "");
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (!hint) return null;
+  return (
+    <p style={{ color: "var(--ink-muted)" }}>
+      Create a token with:
+      <code style={{ display: "block", overflowWrap: "anywhere", marginTop: "var(--space-1)" }}>{hint}</code>
+    </p>
   );
 }
 

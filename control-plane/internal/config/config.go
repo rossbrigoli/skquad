@@ -27,7 +27,15 @@ const (
 	AuthDev AuthMode = "dev"
 	// AuthOIDC validates Bearer JWTs against the configured OIDC issuer.
 	AuthOIDC AuthMode = "oidc"
+	// AuthToken validates Kubernetes ServiceAccount tokens with a
+	// TokenReview and admits the ServiceAccounts in TokenAuthAdmins. It
+	// needs no identity provider.
+	AuthToken AuthMode = "token"
 )
+
+// DefaultTokenAuthAudience is the audience console tokens carry when
+// SKQUAD_TOKEN_AUTH_AUDIENCE is unset.
+const DefaultTokenAuthAudience = "skquad-console"
 
 // Config holds all control-plane settings.
 type Config struct {
@@ -47,6 +55,11 @@ type Config struct {
 	// OIDCAdminGroups binds IdP group claims to platform_admin. Without it every
 	// OIDC principal lands as RoleUser and the admin UI is unreachable.
 	OIDCAdminGroups []string
+	// TokenAuthAudience and TokenAuthAdmins configure AuthMode=token: the
+	// audience a ServiceAccount token must carry, and the exact usernames
+	// (system:serviceaccount:<namespace>:<name>) that are platform admin.
+	TokenAuthAudience string   // SKQUAD_TOKEN_AUTH_AUDIENCE
+	TokenAuthAdmins   []string // SKQUAD_TOKEN_AUTH_ADMINS (comma-separated)
 	// BreakGlass* configure an OIDC-independent admin path (see
 	// internal/breakglass). Everything here is ConfigMap-safe EXCEPT the two
 	// secrets, which must come from a SealedSecret:
@@ -281,6 +294,8 @@ func load(checkAuth bool) (*Config, error) {
 		IssuerURL:                 os.Getenv("SKQUAD_OIDC_ISSUER"),
 		Audience:                  os.Getenv("SKQUAD_OIDC_AUDIENCE"),
 		OIDCAdminGroups:           envList("SKQUAD_OIDC_ADMIN_GROUPS"),
+		TokenAuthAudience:         tokenAuthAudienceFromEnv(),
+		TokenAuthAdmins:           envList("SKQUAD_TOKEN_AUTH_ADMINS"),
 		BreakGlassEnabled:         envBool("SKQUAD_BREAKGLASS_ENABLED", false),
 		BreakGlassUsername:        strings.TrimSpace(os.Getenv("SKQUAD_BREAKGLASS_USERNAME")),
 		BreakGlassPasswordHash:    strings.TrimSpace(os.Getenv("SKQUAD_BREAKGLASS_PASSWORD_HASH")),
@@ -365,14 +380,16 @@ func load(checkAuth bool) (*Config, error) {
 func (c *Config) validateAuth() error {
 	switch c.AuthMode {
 	case AuthDev, AuthOIDC:
+	case AuthToken:
+		return c.validateTokenAuth()
 	case "":
 		// S-361: no default. Falling back to dev made every unauthenticated
 		// caller a platform admin.
-		return fmt.Errorf("config: SKQUAD_AUTH_MODE is required: set %q (with SKQUAD_OIDC_ISSUER and SKQUAD_OIDC_AUDIENCE), or %q for local development only (every caller becomes a platform admin)",
-			AuthOIDC, AuthDev)
+		return fmt.Errorf("config: SKQUAD_AUTH_MODE is required: set %q (with SKQUAD_OIDC_ISSUER and SKQUAD_OIDC_AUDIENCE), %q (with SKQUAD_TOKEN_AUTH_ADMINS, in a cluster), or %q for local development only (every caller becomes a platform admin)",
+			AuthOIDC, AuthToken, AuthDev)
 	default:
-		return fmt.Errorf("config: unknown SKQUAD_AUTH_MODE %q (want %q or %q)",
-			c.AuthMode, AuthDev, AuthOIDC)
+		return fmt.Errorf("config: unknown SKQUAD_AUTH_MODE %q (want %q, %q or %q)",
+			c.AuthMode, AuthDev, AuthOIDC, AuthToken)
 	}
 	if c.AuthMode == AuthOIDC && c.IssuerURL == "" {
 		return fmt.Errorf("config: SKQUAD_OIDC_ISSUER is required when SKQUAD_AUTH_MODE=oidc")
@@ -381,6 +398,47 @@ func (c *Config) validateAuth() error {
 		return fmt.Errorf("config: SKQUAD_OIDC_AUDIENCE is required when SKQUAD_AUTH_MODE=oidc")
 	}
 	return nil
+}
+
+func tokenAuthAudienceFromEnv() string {
+	if v := strings.TrimSpace(os.Getenv("SKQUAD_TOKEN_AUTH_AUDIENCE")); v != "" {
+		return v
+	}
+	return DefaultTokenAuthAudience
+}
+
+// validateTokenAuth fails closed: token mode needs the Kubernetes API for
+// TokenReview, at least one well-formed admin, and an audience of its own.
+func (c *Config) validateTokenAuth() error {
+	if !c.K8sEnabled {
+		return fmt.Errorf("config: SKQUAD_AUTH_MODE=token needs SKQUAD_K8S_ENABLED=true: tokens are validated with a Kubernetes TokenReview")
+	}
+	if c.TokenAuthAudience == "" || c.TokenAuthAudience == c.InternalAudience {
+		return fmt.Errorf("config: SKQUAD_TOKEN_AUTH_AUDIENCE must be set and differ from SKQUAD_INTERNAL_AUDIENCE")
+	}
+	if len(c.TokenAuthAdmins) == 0 {
+		return fmt.Errorf("config: SKQUAD_TOKEN_AUTH_ADMINS is required when SKQUAD_AUTH_MODE=token (%s<namespace>:<name>, comma-separated)", serviceAccountUsernamePrefix)
+	}
+	for _, admin := range c.TokenAuthAdmins {
+		if _, _, ok := SplitServiceAccountUsername(admin); !ok {
+			return fmt.Errorf("config: SKQUAD_TOKEN_AUTH_ADMINS: %q is not %s<namespace>:<name>", admin, serviceAccountUsernamePrefix)
+		}
+	}
+	return nil
+}
+
+// SplitServiceAccountUsername returns the namespace and name of a
+// ServiceAccount username. Wildcards are refused.
+func SplitServiceAccountUsername(username string) (namespace, name string, ok bool) {
+	rest, found := strings.CutPrefix(username, serviceAccountUsernamePrefix)
+	if !found || strings.ContainsAny(rest, "* ") {
+		return "", "", false
+	}
+	namespace, name, found = strings.Cut(rest, ":")
+	if !found || namespace == "" || name == "" || strings.Contains(name, ":") {
+		return "", "", false
+	}
+	return namespace, name, true
 }
 
 func (c *Config) validate() error {

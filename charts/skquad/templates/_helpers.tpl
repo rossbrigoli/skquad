@@ -414,7 +414,7 @@ gets the variable twice.
 
 {{- /*
 S-361 (SEC-0.4): apiServer.authMode has no default and fails closed.
-Returns the validated mode ("oidc" or "dev") for SKQUAD_AUTH_MODE.
+Returns the validated mode ("oidc", "token" or "dev") for SKQUAD_AUTH_MODE.
   - unset or anything else -> render fails;
   - dev -> also needs apiServer.devAuth.acknowledgeInsecure=true, because
     dev mode makes every caller a platform admin with no login.
@@ -428,11 +428,36 @@ Returns the validated mode ("oidc" or "dev") for SKQUAD_AUTH_MODE.
 dev
 {{- else if eq $mode "oidc" -}}
 oidc
-{{- else if eq $mode "" -}}
-{{- fail "apiServer.authMode is required: set it to \"oidc\" (with apiServer.oidc.issuer and apiServer.oidc.audience), or to \"dev\" for a development install only (no login; every caller is a platform admin; also needs apiServer.devAuth.acknowledgeInsecure=true). The chart no longer defaults to dev. See charts/skquad/README.md, Authentication mode." -}}
-{{- else -}}
-{{- fail (printf "apiServer.authMode %q is not supported: use \"oidc\", or \"dev\" for a development install only. See charts/skquad/README.md, Authentication mode." $mode) -}}
+{{- else if eq $mode "token" -}}
+{{- if and .Values.web.enabled .Values.web.oidc.enabled -}}
+{{- fail "apiServer.authMode=token cannot be combined with web.oidc.enabled: the web would sign in with OIDC and the API would refuse those tokens. Turn web.oidc.enabled off, or use apiServer.authMode=oidc." -}}
 {{- end -}}
+token
+{{- else if eq $mode "" -}}
+{{- fail "apiServer.authMode is required: set it to \"oidc\" (with apiServer.oidc.issuer and apiServer.oidc.audience), to \"token\" (sign in with a Kubernetes ServiceAccount token), or to \"dev\" for a development install only (no login; every caller is a platform admin; also needs apiServer.devAuth.acknowledgeInsecure=true). The chart no longer defaults to dev. See charts/skquad/README.md, Authentication mode." -}}
+{{- else -}}
+{{- fail (printf "apiServer.authMode %q is not supported: use \"oidc\" or \"token\", or \"dev\" for a development install only. See charts/skquad/README.md, Authentication mode." $mode) -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* ADR-0032: token auth mode. The ServiceAccount the chart creates as
+the console admin, the usernames the API admits, and the command that makes
+a token. */ -}}
+{{- define "skquad.tokenAdminName" -}}
+{{- printf "%s-admin" (include "skquad.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "skquad.tokenAdmins" -}}
+{{- $own := printf "system:serviceaccount:%s:%s" .Release.Namespace (include "skquad.tokenAdminName" .) -}}
+{{- concat (list $own) (dig "tokenAuth" "additionalAdmins" (list) .Values.apiServer) | join "," -}}
+{{- end -}}
+
+{{- define "skquad.tokenAudience" -}}
+{{- dig "tokenAuth" "audience" "" .Values.apiServer | default "skquad-console" -}}
+{{- end -}}
+
+{{- define "skquad.tokenCommand" -}}
+{{- printf "kubectl -n %s create token %s --audience=%s --duration=8h" .Release.Namespace (include "skquad.tokenAdminName" .) (include "skquad.tokenAudience" .) -}}
 {{- end -}}
 
 {{- /* S-361: true when dev mode may serve non-loopback callers.
@@ -469,6 +494,17 @@ admin. Do not run untrusted agents or prompts on this install.
 The API serves loopback callers only. Reach it with:
 
   kubectl -n {{ .Release.Namespace }} port-forward service/{{ include "skquad.apiServerName" . }} 8080:80
+{{- end }}
+{{- else if eq (include "skquad.apiServerAuthMode" .) "token" }}
+
+Sign-in: Kubernetes ServiceAccount token. Create one with:
+
+  {{ include "skquad.tokenCommand" . }}
+{{- if .Values.web.enabled }}
+
+then open http://localhost:3000 after:
+
+  kubectl -n {{ .Release.Namespace }} port-forward service/{{ include "skquad.webName" . }} 3000:80
 {{- end }}
 {{- else }}
 

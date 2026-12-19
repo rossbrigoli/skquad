@@ -212,7 +212,9 @@ render fails:
 
 - the shared CP->gateway internal token, whenever `toolGateway.enabled` (the
   default): `toolGateway.internalToken` or `toolGateway.internalTokenSecret.name`;
-- `apiServer.authMode`: `oidc`, or `dev` for a development install only. `dev`
+- `apiServer.authMode`: `oidc`; `token` (sign in with a Kubernetes
+  ServiceAccount token, no identity provider:
+  [Token mode](../charts/skquad/README.md#token-mode)); or `dev` for a development install only. `dev`
   means no login, so every caller is a platform admin; the chart also requires
   `apiServer.devAuth.acknowledgeInsecure: true` for it. Dev mode serves only
   loopback callers (a `kubectl port-forward` to the api-server; a web app run

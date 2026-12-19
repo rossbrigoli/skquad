@@ -47,6 +47,13 @@ files concurrently.
 
 ## Authentication mode
 
+`SKQUAD_AUTH_MODE=token` ([ADR-0032](../docs/adr/0032-token-auth-mode.md))
+admits Kubernetes ServiceAccount tokens after a TokenReview. It needs
+`SKQUAD_K8S_ENABLED=true`, `SKQUAD_TOKEN_AUTH_ADMINS` (comma-separated
+`system:serviceaccount:<namespace>:<name>`, each a platform admin) and
+optionally `SKQUAD_TOKEN_AUTH_AUDIENCE` (default `skquad-console`). The
+service refuses to start otherwise.
+
 `SKQUAD_AUTH_MODE` is required and has no default. If it is unset,
 blank, or anything but `oidc` or `dev`, config loading fails and the server
 logs `load config: refusing to start` and exits 1. `embed-backfill` serves no

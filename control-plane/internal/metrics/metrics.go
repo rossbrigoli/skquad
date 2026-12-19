@@ -109,6 +109,13 @@ var InternalTokenReviews = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Help: "TokenReview requests made by the control plane for the internal listener (S-359 release N), by result (authenticated|unauthenticated|error|throttled; throttled = refused by the rate limit, no apiserver call).",
 }, []string{"result"})
 
+// ConsoleTokenReviews counts TokenReview calls for console sign-in
+// (SKQUAD_AUTH_MODE=token), with the same results as InternalTokenReviews.
+var ConsoleTokenReviews = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "console_tokenreviews_total",
+	Help: "TokenReview requests made by the control plane for console sign-in (token auth mode), by result (authenticated|unauthenticated|error|throttled).",
+}, []string{"result"})
+
 // InternalTokenReviewResults is the finite result vocabulary.
 var InternalTokenReviewResults = []string{"authenticated", "unauthenticated", "error", "throttled"}
 
@@ -281,6 +288,7 @@ func init() {
 		BudgetFanoutRemirrorDuration,
 		InternalWorkloadAuthDecisions,
 		InternalTokenReviews,
+		ConsoleTokenReviews,
 		AgentWorkWaits,
 		AgentWorkWaitSeconds,
 		AuditWriteFailures,
@@ -299,6 +307,7 @@ func init() {
 	}
 	for _, result := range InternalTokenReviewResults {
 		InternalTokenReviews.WithLabelValues(result).Add(0)
+		ConsoleTokenReviews.WithLabelValues(result).Add(0)
 	}
 	for _, reason := range ChatStreamRejectReasons {
 		ChatStreamsRejected.WithLabelValues(reason).Add(0)

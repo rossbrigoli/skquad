@@ -16,7 +16,7 @@ Two values have no default, and the render fails without them:
   Secret (recommended) or `toolGateway.internalToken` inline. The control
   plane presents it to the gateway's MCP enumerate endpoint; it is never used
   towards the control plane;
-- `apiServer.authMode`: `oidc`, or `dev` for a development install only.
+- `apiServer.authMode`: `oidc` or `token`, or `dev` for a development install only.
   See [Authentication mode](#authentication-mode).
 
 See [`docs/installation.md`](../../docs/installation.md). A local development
@@ -45,12 +45,13 @@ warning) from `templates/NOTES.txt`.
 ## Authentication mode
 
 `apiServer.authMode` decides how the API server authenticates people. It has
-no default: the render fails unless it is `oidc` or `dev`, and the
+no default: the render fails unless it is `oidc`, `token` or `dev`, and the
 chart always renders it as `SKQUAD_AUTH_MODE`.
 
 | Value | Behaviour |
 | --- | --- |
 | `oidc` | Validates bearer JWTs from `apiServer.oidc.issuer` for `apiServer.oidc.audience`; `apiServer.oidc.adminGroups` bootstraps `platform_admin`. Use it for every install that is not a throwaway local one. |
+| `token` | Sign-in with a Kubernetes ServiceAccount token, no identity provider. See [Token mode](#token-mode). |
 | `dev` | No login. Every caller becomes the fixed dev principal, a `platform_admin`. The render also needs `apiServer.devAuth.acknowledgeInsecure: true`, or it fails with a message saying so. |
 
 Dev mode has two more limits, enforced by the API server:
@@ -85,18 +86,40 @@ Dev mode has two more limits, enforced by the API server:
 > have an `exec` tool, so treat every agent on a dev install with
 > `allowRemote` as a platform admin. Do not run untrusted agents or prompts there.
 
-The break-glass login (`breakGlass.*`) is checked first and works the same in
-both modes.
+The break-glass login (`breakGlass.*`) is checked first in every mode.
 
 Values:
 
-- `apiServer.authMode` (default `""`, required): `oidc` or `dev`
+- `apiServer.authMode` (default `""`, required): `oidc`, `token` or `dev`
   (`SKQUAD_AUTH_MODE`). Case-sensitive.
 - `apiServer.devAuth.acknowledgeInsecure` (default `false`): must be `true`
   when `authMode` is `dev`.
 - `apiServer.devAuth.allowRemote` (default `false`): with `authMode: dev`,
   renders `SKQUAD_DEV_AUTH_ALLOW_REMOTE=true`; the render fails if
   `ingress.enabled` or `ingressRoute.enabled` is also on. Ignored with `oidc`.
+
+- `apiServer.tokenAuth.audience` (default `skquad-console`): the audience a
+  sign-in token must carry, with `authMode: token`.
+- `apiServer.tokenAuth.additionalAdmins` (default `[]`): more
+  `system:serviceaccount:<namespace>:<name>` users to admit as platform admin.
+
+### Token mode
+
+`apiServer.authMode: token` signs people in with a Kubernetes ServiceAccount
+token ([ADR-0032](../../docs/adr/0032-token-auth-mode.md)). The chart creates
+`<fullname>-admin`, a ServiceAccount with no RBAC, and the API admits it as
+platform admin after a TokenReview. It needs no ingress: the web forwards
+`/api/v1` to the API.
+
+```
+kubectl -n skquad-system create token skquad-admin --audience=skquad-console --duration=8h
+kubectl -n skquad-system port-forward service/skquad-web 3000:80
+```
+
+Open `http://localhost:3000` and paste the token. Anyone who may create
+`serviceaccounts/token` in the release namespace can sign in as admin. Token
+mode needs api-server and web images that support it; older api-server images
+refuse to start with it.
 
 > [!IMPORTANT]
 > **Upgrade note (breaking, chart 0.2.0).** Older charts defaulted to
