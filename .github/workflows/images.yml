@@ -19,7 +19,7 @@ permissions:
   actions: read
 
 env:
-  DOCKERHUB_NAMESPACE: brigss007
+  DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
   DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
   DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
   GHCR_NAMESPACE: skquad-ai
@@ -179,6 +179,8 @@ jobs:
           # build the commit that actually triggered the CI run.
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
+      - uses: docker/setup-qemu-action@v4
+
       - uses: docker/setup-buildx-action@v4
 
       - name: Docker metadata
@@ -209,6 +211,7 @@ jobs:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
           push: ${{ github.event_name != 'pull_request' }}
+          platforms: ${{ matrix.platforms || 'linux/amd64,linux/arm64' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
@@ -219,7 +222,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.component }}
 
       - name: Docker Hub metadata
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && env.DOCKERHUB_NAMESPACE != ''
         id: dockerhub-meta
         uses: docker/metadata-action@v6
         with:
@@ -234,7 +237,7 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Login to Docker Hub
-        if: github.event_name != 'pull_request' && env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
+        if: github.event_name != 'pull_request' && env.DOCKERHUB_NAMESPACE != '' && env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
         uses: docker/login-action@v4
         with:
           username: ${{ env.DOCKERHUB_USERNAME }}
@@ -243,11 +246,12 @@ jobs:
       # The CUDA embedder variant is ~3GB+ per release and only ever pulled
       # from GHCR in-cluster, so it is not mirrored to Docker Hub.
       - name: Mirror image to Docker Hub
-        if: github.event_name != 'pull_request' && env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' && matrix.component != 'embedder-cuda'
+        if: github.event_name != 'pull_request' && env.DOCKERHUB_NAMESPACE != '' && env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' && matrix.component != 'embedder-cuda'
         uses: docker/build-push-action@v7
         with:
           context: ${{ matrix.context }}
           push: true
+          platforms: ${{ matrix.platforms || 'linux/amd64,linux/arm64' }}
           tags: ${{ steps.dockerhub-meta.outputs.tags }}
           labels: ${{ steps.dockerhub-meta.outputs.labels }}
           build-args: |
@@ -269,6 +273,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - uses: docker/setup-qemu-action@v4
 
       - uses: docker/setup-buildx-action@v4
 
@@ -299,6 +305,7 @@ jobs:
           context: agent-runtime/flavors/full
           file: agent-runtime/flavors/full/Dockerfile
           push: ${{ github.event_name != 'pull_request' }}
+          platforms: linux/amd64,linux/arm64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |

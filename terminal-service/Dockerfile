@@ -11,7 +11,8 @@ ARG GO_VERSION=1.26.12
 ARG ANSIBLE_CORE_VERSION=2.21.5
 ARG COMMUNITY_GENERAL_VERSION=13.5.0
 
-FROM golang:${GO_VERSION}-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS build
+ARG TARGETARCH
 WORKDIR /src
 
 COPY go.mod go.sum ./
@@ -21,7 +22,7 @@ RUN go mod download
 # file, credentials) can reach the build layers.
 COPY cmd ./cmd
 COPY internal ./internal
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/skquad-terminal-service ./cmd/terminal
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/skquad-terminal-service ./cmd/terminal
 
 # Ansible layer: pinned venv + pinned collections, built in a throwaway
 # stage so the runtime only ever sees the final artifacts.

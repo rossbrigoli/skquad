@@ -3,7 +3,8 @@
 #   docker build -f control-plane/Dockerfile .
 ARG GO_VERSION=1.26.12
 
-FROM golang:${GO_VERSION}-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS build
+ARG TARGETARCH
 WORKDIR /src
 
 COPY shared/go.mod shared/go.sum ./shared/
@@ -13,8 +14,8 @@ RUN go mod download
 
 COPY shared /src/shared
 COPY control-plane /src/control-plane
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/skquad-api ./cmd/api \
- && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/embed-backfill ./cmd/embed-backfill
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/skquad-api ./cmd/api \
+ && CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/embed-backfill ./cmd/embed-backfill
 
 FROM alpine:3.25
 # Build commit for /versionz and the About page. CI's images workflow
