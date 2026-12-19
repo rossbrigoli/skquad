@@ -857,9 +857,12 @@ hosts); the render fails otherwise.
   the operator restarts for its new env and updates every per-agent
   browser Deployment. Page loads fail until a browser pod has the new URL
   and the new proxy is ready: expect a minute or two. The image is
-  `skquad-http-proxy` (`browserService.proxyImage`). Builds from 0.2.668
-  on are also published as `skquad-browser-proxy`; a tag pin older than
-  that needs `proxyImage.repository` set to `skquad-browser-proxy`.
+  `ghcr.io/skquad-ai/skquad-http-proxy` (`browserService.proxyImage`),
+  also published as `skquad-browser-proxy`. `ghcr.io/skquad-ai` holds
+  builds from 0.2.684 on; older builds stay under `ghcr.io/rossbrigoli`.
+  A pin from 0.2.668 to 0.2.683 needs `proxyImage.repository` set to
+  `ghcr.io/rossbrigoli/skquad-http-proxy`, and one before 0.2.668 needs
+  `ghcr.io/rossbrigoli/skquad-browser-proxy`.
 
 There is no per-pod proxy sidecar mode.
 

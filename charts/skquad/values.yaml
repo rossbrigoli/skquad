@@ -972,9 +972,12 @@ browserService:
   image:
     repository: ghcr.io/skquad-ai/skquad-browser-service
     tag: ""
-  # The http-proxy image (ADR-0029 D7). Builds from 0.2.668 on are also
-  # published as skquad-browser-proxy until that name is retired; a tag
-  # pin older than 0.2.668 needs repository: .../skquad-browser-proxy.
+  # The http-proxy image (ADR-0029 D7), also published as
+  # skquad-browser-proxy until that name is retired. ghcr.io/skquad-ai
+  # holds builds from 0.2.684 on. Older builds stay under
+  # ghcr.io/rossbrigoli: a pin from 0.2.668 to 0.2.683 needs
+  # repository: ghcr.io/rossbrigoli/skquad-http-proxy, and one before
+  # 0.2.668 needs ghcr.io/rossbrigoli/skquad-browser-proxy.
   proxyImage:
     repository: ghcr.io/skquad-ai/skquad-http-proxy
     tag: ""
