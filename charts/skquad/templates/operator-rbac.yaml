@@ -207,6 +207,7 @@ rules:
       - allow-dns-egress
       - allow-skquad-platform-egress
       - allow-granted-egress
+      - allow-http-proxy-egress
   - apiGroups:
       - ""
     resources:

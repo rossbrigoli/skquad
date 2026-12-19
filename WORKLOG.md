@@ -4503,3 +4503,10 @@ D
 - Left as is: test fixtures and examples that use `rossbrigoli/...` as sample repo names, docs/archive, WORKLOG history. The Go module paths are S-489 (#1111).
 - Commands: link and anchor check (0 broken); check_internal_names.sh (ok); check_docs_freshness.sh (ok); issue templates parse.
 - Result: docs, templates and one build-arg default; no behaviour change.
+
+## 2026-12-19 — Operator may delete allow-http-proxy-egress (#1115)
+
+- Objective: squad reconcile and deletion fail on default installs because the operator's ClusterRole does not list the proxy egress NetworkPolicy.
+- Files changed: charts/skquad/templates/operator-rbac.yaml; operator/internal/controller/squad_rbac_test.go (new).
+- Commands: go vet ./... and go test ./... in operator (pass); the new test fails without the chart change.
+- Result: the operator may delete the policy. Not tried on a cluster.
