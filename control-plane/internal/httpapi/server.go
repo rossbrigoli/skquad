@@ -268,6 +268,8 @@ type Server struct {
 	// ServiceAccount tokens on the internal listener via TokenReview.
 	// nil ⇒ unconfigured: every workload-guarded route answers 503.
 	workloadAuth *workloadAuthenticator
+	// tokenAuth authenticates console sign-in in token auth mode.
+	tokenAuth *workloadAuthenticator
 	// workloadRoles is the exact ServiceAccount username → role map
 	// (cfg.InternalWorkloadRoles). Unknown username ⇒ 403.
 	workloadRoles map[string]string
@@ -722,6 +724,7 @@ func buildServer(cfg *config.Config, store Store, deps serverDeps) *Server {
 
 	// S-359 (ADR-0021): workload identity for the internal listener.
 	s.workloadAuth = resolveWorkloadAuth(cfg, deps)
+	s.tokenAuth = resolveTokenAuth(cfg, deps)
 	if cfg != nil {
 		s.workloadRoles = cfg.InternalWorkloadRoles
 	}
@@ -1240,6 +1243,8 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			s.serveDevAuth(w, r, next)
 		case config.AuthOIDC:
 			s.serveOIDCAuth(w, r, next)
+		case config.AuthToken:
+			s.serveTokenAuth(w, r, next)
 		default:
 			writeError(w, http.StatusInternalServerError, "internal", "unsupported auth mode")
 		}

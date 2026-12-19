@@ -87,6 +87,19 @@ describe("AuthGate", () => {
     expect(auth.setToken).toHaveBeenCalledWith("tok-99");
   });
 
+  it("shows how to create a token when the deployment says so", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({ ok: true, json: async () => ({ mode: "token", tokenHint: "kubectl create token x" }) }),
+    );
+    render(
+      <AuthGate>
+        <p>secret</p>
+      </AuthGate>,
+    );
+    expect(await screen.findByText("kubectl create token x")).toBeInTheDocument();
+  });
+
   it("OIDC: renders the SSO chooser and navigates to /auth/login", async () => {
     auth.mode = "oidc";
     vi.stubGlobal(

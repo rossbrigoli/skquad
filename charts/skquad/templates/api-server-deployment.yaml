@@ -144,10 +144,18 @@ spec:
                   name: {{ .Values.breakGlass.secretName | default "skquad-breakglass" | quote }}
                   key: jwt-key
                   optional: true
-            # S-361: always rendered, and only ever "oidc" or "dev" (the
-            # helper fails the render otherwise). Older images read it too.
+            # S-361: always rendered, and only ever "oidc", "token" or "dev"
+            # (the helper fails the render otherwise). Older images read it
+            # too; images without token mode refuse to start on "token".
             - name: SKQUAD_AUTH_MODE
               value: {{ include "skquad.apiServerAuthMode" . | quote }}
+            {{- if eq (include "skquad.apiServerAuthMode" .) "token" }}
+            # ADR-0032: who may sign in with a ServiceAccount token.
+            - name: SKQUAD_TOKEN_AUTH_AUDIENCE
+              value: {{ include "skquad.tokenAudience" . | quote }}
+            - name: SKQUAD_TOKEN_AUTH_ADMINS
+              value: {{ include "skquad.tokenAdmins" . | quote }}
+            {{- end }}
             {{- if include "skquad.devAuthAllowRemote" . }}
             # S-361: dev mode serves non-loopback callers. Older images
             # ignore this variable (they serve everyone in dev mode).

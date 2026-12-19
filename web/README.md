@@ -106,3 +106,12 @@ web/
 ```sh
 docker build -t skquad-web web   # run from the repo root
 ```
+
+## Token auth mode in a cluster
+
+With `SKQUAD_API_FORWARD=true` (set by the chart when
+`apiServer.authMode: token`), the web server forwards `/api/v1/*` to
+`SKQUAD_API_BASE_URL`, passing the caller's `Authorization` header and adding
+no credential of its own. `SKQUAD_TOKEN_HINT` is shown on the sign-in form.
+The forwarder is off otherwise, and always off in OIDC mode. See
+[ADR-0032](../docs/adr/0032-token-auth-mode.md).

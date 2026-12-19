@@ -89,7 +89,7 @@ group bindings misconfigured, all admins accidentally demoted).
 a fixed dev principal and promotes it to `platform_admin`. It exists for local
 development only, so it is opt-in and fenced:
 
-- **No default.** `SKQUAD_AUTH_MODE` must be `oidc` or `dev`; unset or unknown
+- **No default.** `SKQUAD_AUTH_MODE` must be `oidc`, `token` or `dev`; unset or unknown
   values stop the API server at startup. The Helm chart has no default either:
   `apiServer.authMode` is required, and `dev` also needs
   `apiServer.devAuth.acknowledgeInsecure: true`.
@@ -119,6 +119,20 @@ development only, so it is opt-in and fenced:
 Guard order on a human route: break-glass token → agent credential present,
 by header or by bearer hash (401) → non-loopback peer without the remote flag
 (401) → dev principal.
+
+### 2.3 Token auth mode
+
+`SKQUAD_AUTH_MODE=token` signs people in with a Kubernetes ServiceAccount
+token, without an identity provider
+([ADR-0032](adr/0032-token-auth-mode.md)).
+
+- The token must carry the console audience and pass a TokenReview, and its
+  username must be listed in `SKQUAD_TOKEN_AUTH_ADMINS`. Listed users are
+  `platform_admin`; there are no other roles.
+- Guard order: break-glass token → agent credential present (401) → missing or
+  invalid token (401) → TokenReview unavailable or throttled (503) → username
+  not listed (403).
+- There is no loopback rule: every caller must present a valid token.
 
 ---
 
