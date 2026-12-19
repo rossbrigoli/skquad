@@ -211,10 +211,9 @@ The chart defaults to GHCR images published by the repository workflows:
 - `ghcr.io/skquad-ai/skquad-agent-runtime`
 - `ghcr.io/skquad-ai/skquad-web`
 - `ghcr.io/skquad-ai/skquad-embedder`
-- optional: `skquad-browser-service`, the http-proxy (published as both
-  `skquad-browser-proxy`, the chart default for now, and
-  `skquad-http-proxy`), `skquad-terminal-service` (with `smallstep/step-ca`),
-  `skquad-k8s-mcp`
+- optional: `skquad-browser-service`, `skquad-http-proxy` (also published as
+  `skquad-browser-proxy` until that name is retired),
+  `skquad-terminal-service` (with `smallstep/step-ca`), `skquad-k8s-mcp`
 
 An empty `tag` means the chart `appVersion`. A released chart
 (`oci://ghcr.io/skquad-ai/charts/skquad`) carries the exact release there;

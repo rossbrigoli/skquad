@@ -972,12 +972,14 @@ browserService:
   image:
     repository: ghcr.io/skquad-ai/skquad-browser-service
     tag: ""
-  # The http-proxy image. Builds are published as both
-  # skquad-browser-proxy and skquad-http-proxy (ADR-0029 D7 step 1); the
-  # default switches to skquad-http-proxy once the clusters pin a tag
-  # published under both names (chart/image skew).
+  # The http-proxy image (ADR-0029 D7), also published as
+  # skquad-browser-proxy until that name is retired. ghcr.io/skquad-ai
+  # holds builds from 0.2.684 on. Older builds stay under
+  # ghcr.io/rossbrigoli: a pin from 0.2.668 to 0.2.683 needs
+  # repository: ghcr.io/rossbrigoli/skquad-http-proxy, and one before
+  # 0.2.668 needs ghcr.io/rossbrigoli/skquad-browser-proxy.
   proxyImage:
-    repository: ghcr.io/skquad-ai/skquad-browser-proxy
+    repository: ghcr.io/skquad-ai/skquad-http-proxy
     tag: ""
   imagePullPolicy: IfNotPresent
   port: 8090
