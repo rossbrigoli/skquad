@@ -2,12 +2,14 @@ package controller
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // Operator env for per-agent browser pods (S-375). The chart renders
@@ -34,6 +36,16 @@ const (
 	EnvBrowserMaxPerSquad    = "SKQUAD_BROWSER_MAX_PER_SQUAD"
 	EnvBrowserIdleCapMinutes = "SKQUAD_BROWSER_IDLE_CAP_MINUTES"
 	EnvBrowserMaxLifetimeH   = "SKQUAD_BROWSER_MAX_LIFETIME_HOURS"
+	// EnvBrowserPerAgentNamespace (ADR-0030 D7) is where per-agent browser
+	// pods run: "browser" (the browser namespace, the default) or "squad"
+	// (each agent's squad namespace). Read with per-agent mode off too, so
+	// cleanup and the squad RBAC follow the same mode.
+	EnvBrowserPerAgentNamespace = "SKQUAD_BROWSER_PER_AGENT_NAMESPACE"
+	// EnvBrowserProxyNamespace and EnvBrowserProxyPodLabels select the
+	// shared http-proxy pods for the squad egress policy of browser pods
+	// in squad namespaces. Required in squad mode.
+	EnvBrowserProxyNamespace = "SKQUAD_BROWSER_PROXY_NAMESPACE"
+	EnvBrowserProxyPodLabels = "SKQUAD_BROWSER_PROXY_POD_LABELS"
 	// EnvBrowserTokenKey is K (docs/browser-per-agent.md §4), from a
 	// secretKeyRef marked optional: a missing Secret disables per-agent
 	// create instead of crash-looping the operator.
@@ -60,12 +72,13 @@ func BrowserConfigFromEnv(getenv func(string) string) (BrowserConfig, error) {
 		prefixErr = fmt.Errorf("%s %q does not form a DNS label with an agent id", EnvBrowserNamePrefix, cfg.NamePrefix)
 		cfg.NamePrefix = defaultBrowserNamePrefix
 	}
+	modeErr := cfg.readNamespaceMode(getenv)
 	on, _ := strconv.ParseBool(strings.TrimSpace(getenv(EnvBrowserPerAgent)))
 	if !on {
-		return cfg, prefixErr
+		return cfg, errors.Join(prefixErr, modeErr)
 	}
-	if prefixErr != nil {
-		return disabled(cfg, prefixErr)
+	if err := errors.Join(prefixErr, modeErr); err != nil {
+		return disabled(cfg, err)
 	}
 	cfg.ServiceImage = strings.TrimSpace(getenv(EnvBrowserServiceImage))
 	if raw := strings.TrimSpace(getenv(EnvBrowserSharedProxyURL)); raw != "" {
@@ -90,6 +103,9 @@ func BrowserConfigFromEnv(getenv func(string) string) (BrowserConfig, error) {
 	if err := cfg.readScheduling(getenv); err != nil {
 		return disabled(cfg, err)
 	}
+	if err := cfg.readSquadProxy(getenv); err != nil {
+		return disabled(cfg, err)
+	}
 	if err := cfg.Validate(); err != nil {
 		return disabled(cfg, err)
 	}
@@ -97,8 +113,44 @@ func BrowserConfigFromEnv(getenv func(string) string) (BrowserConfig, error) {
 	return cfg, nil
 }
 
-// disabled keeps the namespace and name prefix (cleanup) and drops
-// everything else.
+// readNamespaceMode reads EnvBrowserPerAgentNamespace. An unknown value
+// keeps browser mode and returns an error, which disables per-agent create.
+func (cfg *BrowserConfig) readNamespaceMode(getenv func(string) string) error {
+	switch mode := strings.TrimSpace(getenv(EnvBrowserPerAgentNamespace)); mode {
+	case "", browserNamespaceModeBrowser:
+		return nil
+	case browserNamespaceModeSquad:
+		cfg.InSquadNamespace = true
+		return nil
+	default:
+		return fmt.Errorf("%s must be %q or %q", EnvBrowserPerAgentNamespace, browserNamespaceModeBrowser, browserNamespaceModeSquad)
+	}
+}
+
+// readSquadProxy reads the proxy pods' namespace and labels, which squad
+// mode needs for the browser pods' egress policy. The port comes from the
+// shared proxy URL.
+func (cfg *BrowserConfig) readSquadProxy(getenv func(string) string) error {
+	if !cfg.InSquadNamespace {
+		return nil
+	}
+	namespace := strings.TrimSpace(getenv(EnvBrowserProxyNamespace))
+	if errs := validation.IsDNS1123Label(namespace); len(errs) > 0 {
+		return fmt.Errorf("%s %q is not a namespace name", EnvBrowserProxyNamespace, namespace)
+	}
+	labels := map[string]string{}
+	if err := json.Unmarshal([]byte(getenv(EnvBrowserProxyPodLabels)), &labels); err != nil || len(labels) == 0 {
+		return fmt.Errorf("%s must be a non-empty JSON object of labels", EnvBrowserProxyPodLabels)
+	}
+	for k, v := range labels {
+		if len(validation.IsQualifiedName(k)) > 0 || len(validation.IsValidLabelValue(v)) > 0 {
+			return fmt.Errorf("%s: invalid label %q=%q", EnvBrowserProxyPodLabels, k, v)
+		}
+	}
+	cfg.ProxyNamespace, cfg.ProxyPodLabels = namespace, labels
+	return nil
+}
+
 // readSizing reads the ports, the per-squad cap and the lifetime limits.
 func (cfg *BrowserConfig) readSizing(getenv func(string) string) error {
 	var err error
@@ -145,8 +197,11 @@ func (cfg *BrowserConfig) readScheduling(getenv func(string) string) error {
 	return nil
 }
 
+// disabled keeps the namespace, name prefix and namespace mode (cleanup)
+// and drops everything else.
 func disabled(cfg BrowserConfig, err error) (BrowserConfig, error) {
-	return BrowserConfig{Namespace: cfg.Namespace, NamePrefix: cfg.NamePrefix}, fmt.Errorf("per-agent browser pods disabled: %w", err)
+	return BrowserConfig{Namespace: cfg.Namespace, NamePrefix: cfg.NamePrefix, InSquadNamespace: cfg.InSquadNamespace},
+		fmt.Errorf("per-agent browser pods disabled: %w", err)
 }
 
 // validBrowserNamePrefix: prefix + a 36-character UUID must be a DNS-1035

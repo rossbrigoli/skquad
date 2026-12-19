@@ -520,12 +520,16 @@ Full rationale in ADR-0014. Summary:
 - **Per-agent browser pods (`browserService.perAgent.enabled`, off
   by default; design in [browser-per-agent.md](browser-per-agent.md)):**
   every agent with a browser grant gets its own browser-service pod
-  `browser-<agentId>` in `skquad-browser`, created by the operator. In this
-  mode the gateway's `browser` driver:
-  - routes to `http://browser-<agentId>.skquad-browser.svc.cluster.local.:8090`
+  `browser-<agentId>` in `skquad-browser`, or with
+  `browserService.perAgent.namespace: squad` in the agent's squad
+  namespace, created by the operator. In this mode the gateway's `browser`
+  driver:
+  - routes to `http://browser-<agentId>.<namespace>.svc.cluster.local.:8090`
     (trailing dot: no search-domain expansion), only for a lowercase-UUID
     agent id, and ignores the grant's `url`. There is no fallback to the
-    shared Service;
+    shared Service. In squad mode the namespace is `squad_namespace` from
+    the agent's policy snapshot; a missing value or one that is not a DNS
+    label denies the call with `browser_namespace_unknown`;
   - authenticates session control with `hex(HMAC-SHA256(K,
     "skquad-browser-pod:v1:" + agentId))`, the token the operator puts in
     the pod. During a K rotation a 401 is retried once with the previous K

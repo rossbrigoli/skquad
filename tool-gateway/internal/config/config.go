@@ -101,12 +101,16 @@ type Config struct {
 // browser driver then denies browser calls (browser_unconfigured), and
 // the gateway keeps serving everything else.
 type BrowserPerAgent struct {
-	Enabled     bool   // SKQUAD_BROWSER_PER_AGENT
-	Namespace   string // SKQUAD_BROWSER_NAMESPACE (default skquad-browser)
-	NamePrefix  string // SKQUAD_BROWSER_NAME_PREFIX (default browser-)
-	Port        int    // SKQUAD_BROWSER_PORT (default 8090)
-	Key         []byte // SKQUAD_BROWSER_TOKEN_KEY
-	PreviousKey []byte // SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS
+	Enabled bool // SKQUAD_BROWSER_PER_AGENT
+	// InSquadNamespace: SKQUAD_BROWSER_PER_AGENT_NAMESPACE=squad (ADR-0030
+	// D1), browser pods run in each agent's squad namespace. "browser" or
+	// unset keeps them in Namespace; any other value fails startup.
+	InSquadNamespace bool
+	Namespace        string // SKQUAD_BROWSER_NAMESPACE (default skquad-browser)
+	NamePrefix       string // SKQUAD_BROWSER_NAME_PREFIX (default browser-)
+	Port             int    // SKQUAD_BROWSER_PORT (default 8090)
+	Key              []byte // SKQUAD_BROWSER_TOKEN_KEY
+	PreviousKey      []byte // SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS
 }
 
 // Load reads configuration from the process environment.
@@ -167,6 +171,15 @@ func Load() (*Config, error) {
 			Port:        intVar("SKQUAD_BROWSER_PORT", 8090),
 			Key:         []byte(os.Getenv("SKQUAD_BROWSER_TOKEN_KEY")),
 			PreviousKey: []byte(os.Getenv("SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS")),
+		}
+	}
+	if cfg.Browser.Enabled {
+		switch mode := envString("SKQUAD_BROWSER_PER_AGENT_NAMESPACE", "browser"); mode {
+		case "browser":
+		case "squad":
+			cfg.Browser.InSquadNamespace = true
+		default:
+			errs = append(errs, fmt.Errorf("SKQUAD_BROWSER_PER_AGENT_NAMESPACE must be browser or squad, got %q", mode))
 		}
 	}
 	errs = append(errs, validateCPWorkloadIdentity(cfg.CPInternalURL, cfg.CPTokenFile)...)

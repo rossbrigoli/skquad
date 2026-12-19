@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/skquad-ai/skquad/tool-gateway/internal/drivers"
+	"github.com/skquad-ai/skquad/tool-gateway/internal/policy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -35,7 +36,7 @@ func newPerAgentDriver(t *testing.T, f *fakeService, pa PerAgentConfig) (*Driver
 	t.Cleanup(srv.Close)
 	d := NewWithPerAgent("", pa)
 	d.podHTTP = &http.Client{Timeout: Timeout}
-	d.podBase = func(string) string { return srv.URL }
+	d.podBase = func(string, string) string { return srv.URL }
 	return d, srv
 }
 
@@ -60,7 +61,7 @@ func TestBrowserPodTokenVector(t *testing.T) {
 }
 
 func TestPodBaseURLIsFullyQualified(t *testing.T) {
-	assert.Equal(t, "http://browser-"+paAgent+".skquad-browser.svc.cluster.local.:8090", paConfig().podBaseURL(paAgent))
+	assert.Equal(t, "http://browser-"+paAgent+".skquad-browser.svc.cluster.local.:8090", paConfig().podBaseURL(paAgent, "skquad-browser"))
 }
 
 func TestPerAgentConfigValidate(t *testing.T) {
@@ -172,7 +173,7 @@ func TestPerAgentUnreachablePodIsBrowserStarting(t *testing.T) {
 	require.NoError(t, l.Close())
 
 	d := NewWithPerAgent("", paConfig())
-	d.podBase = func(string) string { return "http://" + addr }
+	d.podBase = func(string, string) string { return "http://" + addr }
 	_, err = d.Handle(context.Background(), callReq(paAgent, `{"tool":"browser.navigate","arguments":{"url":"https://example.com"}}`, browserGrant("", "", "")))
 	var ue *drivers.UnavailableError
 	require.True(t, errors.As(err, &ue), "got %v", err)
@@ -251,7 +252,7 @@ func TestPerAgentSessionPinnedToIssuingPod(t *testing.T) {
 	// The routing answer changes (another instance); the live session's
 	// calls and its close still go to the pod that issued it.
 	other, otherHits := sharedTrap(t)
-	d.podBase = func(string) string { return other.URL }
+	d.podBase = func(string, string) string { return other.URL }
 	_, err = d.Handle(context.Background(), callReq(paAgent, `{"tool":"browser.extract","arguments":{}}`, g))
 	require.NoError(t, err)
 	assert.Zero(t, *otherHits)
@@ -263,4 +264,79 @@ func TestPerAgentSessionPinnedToIssuingPod(t *testing.T) {
 	closed := len(f.closedIDs)
 	f.mu.Unlock()
 	assert.Equal(t, 1, closed)
+}
+
+// ADR-0030: browser pods in the agent's squad namespace.
+
+func squadModeConfig() PerAgentConfig {
+	c := paConfig()
+	c.InSquadNamespace = true
+	c.Namespace = ""
+	return c
+}
+
+func callReqInSquad(agentID, squadNamespace, payload string, grant *policy.Grant) *drivers.Request {
+	req := callReq(agentID, payload, grant)
+	req.Agent.Snapshot = &policy.Snapshot{AgentID: agentID, SquadNamespace: squadNamespace}
+	return req
+}
+
+func TestSquadModeValidateNeedsNoBrowserNamespace(t *testing.T) {
+	require.NoError(t, squadModeConfig().Validate())
+}
+
+func TestSquadModePodNamespace(t *testing.T) {
+	c := squadModeConfig()
+	ns, ok := c.podNamespace("team-a")
+	assert.True(t, ok)
+	assert.Equal(t, "team-a", ns)
+	assert.Equal(t, "http://browser-"+paAgent+".team-a.svc.cluster.local.:8090", c.podBaseURL(paAgent, ns))
+	for _, bad := range []string{"", "Team-A", "team.a", "evil.example.com.", "-team", "a234567890123456789012345678901234567890123456789012345678901234"} {
+		_, ok := c.podNamespace(bad)
+		assert.False(t, ok, bad)
+	}
+	// Browser-namespace mode ignores the snapshot's namespace.
+	ns, ok = paConfig().podNamespace("team-a")
+	assert.True(t, ok)
+	assert.Equal(t, "skquad-browser", ns)
+}
+
+func TestSquadModeRoutesToSquadNamespace(t *testing.T) {
+	f := newFakeService(BrowserPodToken([]byte(paKey), paAgent))
+	d, srv := newPerAgentDriver(t, f, squadModeConfig())
+	var gotNamespace string
+	d.podBase = func(_, namespace string) string {
+		gotNamespace = namespace
+		return srv.URL
+	}
+	trap, hits := sharedTrap(t)
+	resp, err := d.Handle(context.Background(), callReqInSquad(paAgent, "team-a", `{"tool":"browser.navigate","arguments":{"url":"https://example.com"}}`, browserGrant(trap.URL+"/mcp", "", "")))
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "team-a", gotNamespace)
+	assert.Zero(t, *hits)
+}
+
+func TestSquadModeUnknownNamespaceFailsClosed(t *testing.T) {
+	for name, req := range map[string]func(*policy.Grant) *drivers.Request{
+		"no snapshot": func(g *policy.Grant) *drivers.Request {
+			return callReq(paAgent, `{"tool":"browser.navigate","arguments":{"url":"https://example.com"}}`, g)
+		},
+		"empty namespace": func(g *policy.Grant) *drivers.Request {
+			return callReqInSquad(paAgent, "", `{"tool":"browser.navigate","arguments":{"url":"https://example.com"}}`, g)
+		},
+		"not a DNS label": func(g *policy.Grant) *drivers.Request {
+			return callReqInSquad(paAgent, "evil.example.com", `{"tool":"browser.navigate","arguments":{"url":"https://example.com"}}`, g)
+		},
+	} {
+		f := newFakeService(BrowserPodToken([]byte(paKey), paAgent))
+		d, _ := newPerAgentDriver(t, f, squadModeConfig())
+		podCalls := 0
+		d.podBase = func(string, string) string { podCalls++; return "http://127.0.0.1:1" }
+		trap, hits := sharedTrap(t)
+		_, err := d.Handle(context.Background(), req(browserGrant(trap.URL+"/mcp", "", "")))
+		assert.Equal(t, ReasonNamespaceUnknown, deniedReason(t, err), name)
+		assert.Zero(t, podCalls, name)
+		assert.Zero(t, *hits, "%s: never falls back to the shared Service", name)
+	}
 }

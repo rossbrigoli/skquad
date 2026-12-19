@@ -249,6 +249,20 @@ S-375: "true" when per-agent browser pods are on (docs/browser-per-agent.md
 {{- if and .Values.browserService.enabled .Values.browserService.perAgent.enabled -}}true{{- end -}}
 {{- end -}}
 
+{{- /* ADR-0030: browserService.perAgent.namespace, "browser" or "squad". */ -}}
+{{- define "skquad.browserPerAgentNamespaceMode" -}}
+{{- $mode := default "browser" .Values.browserService.perAgent.namespace -}}
+{{- if not (has $mode (list "browser" "squad")) -}}
+{{- fail (printf "browserService.perAgent.namespace must be \"browser\" or \"squad\", got %q" $mode) -}}
+{{- end -}}
+{{- $mode -}}
+{{- end -}}
+
+{{- /* True when per-agent browser pods run in squad namespaces. */ -}}
+{{- define "skquad.browsersInSquads" -}}
+{{- if and (include "skquad.browserPerAgent" .) (eq (include "skquad.browserPerAgentNamespaceMode" .) "squad") -}}true{{- end -}}
+{{- end -}}
+
 {{- /* The shared http-proxy Deployment and Service (ADR-0027, renamed
 from browser-proxy by ADR-0029 D7). */ -}}
 {{- define "skquad.httpProxyName" -}}

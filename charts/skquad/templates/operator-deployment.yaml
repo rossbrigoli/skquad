@@ -180,6 +180,14 @@ spec:
             # under a custom prefix.
             - name: SKQUAD_BROWSER_NAME_PREFIX
               value: {{ .Values.browserService.perAgent.namePrefix | quote }}
+            # ADR-0030: browser or squad namespaces. Read with perAgent off
+            # too, so cleanup and the squad bindings follow the mode.
+            - name: SKQUAD_BROWSER_PER_AGENT_NAMESPACE
+              value: {{ include "skquad.browserPerAgentNamespaceMode" . | quote }}
+            # The subject of the operator's browser binding in squad
+            # namespaces.
+            - name: SKQUAD_OPERATOR_SERVICE_ACCOUNT_NAME
+              value: {{ include "skquad.operatorName" . | quote }}
             {{- end }}
             {{- if include "skquad.browserPerAgent" . }}
             {{- $pa := .Values.browserService.perAgent }}
@@ -199,6 +207,12 @@ spec:
             # http-proxy; it is their only way out (S-433).
             - name: SKQUAD_BROWSER_SHARED_PROXY_URL
               value: {{ include "skquad.httpProxyURL" . | quote }}
+            # ADR-0030: the proxy pods, for the egress policy of browser
+            # pods in squad namespaces.
+            - name: SKQUAD_BROWSER_PROXY_NAMESPACE
+              value: {{ include "skquad.httpProxyNamespace" . | quote }}
+            - name: SKQUAD_BROWSER_PROXY_POD_LABELS
+              value: {{ include "skquad.httpProxyPodLabels" . | quote }}
             - name: SKQUAD_BROWSER_NODE_SELECTOR
               value: {{ $pa.nodeSelector | toJson | quote }}
             - name: SKQUAD_BROWSER_TOLERATIONS

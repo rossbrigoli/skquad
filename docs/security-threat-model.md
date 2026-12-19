@@ -210,6 +210,12 @@ model, not a production certification.
     can fill the namespace quota, and other agents' browsers then show
     `error: quota`.
 
+    With `browserService.perAgent.namespace: squad` (ADR-0030) browser
+    pods run in their squad's namespace instead. The squad's ResourceQuota
+    covers them (with room for `maxPerSquad` browsers), so a busy squad
+    fills only its own quota and the residual above goes away. The
+    per-squad cap, idle cap and PriorityClass stay.
+
 ### T11. Network-policy startup race (exfiltration window at pod birth)
 - **Threat:** A freshly scheduled pod in a squad namespace runs for ~1–3 s
   before the CNI finishes enforcing the namespace NetworkPolicies. A pod
@@ -768,6 +774,16 @@ layers above stay. What changes with the flag on:
 
   `bind` must stay `resourceNames`-scoped: unscoped `bind` on clusterroles
   would let the operator grant cluster-admin.
+- **The operator can grant itself the squad-browser ClusterRole.** For
+  browsers in squad namespaces (ADR-0030) the operator holds `bind` on
+  ClusterRole `skquad-operator-squad-browser` (Services
+  get/list/create/update/patch/delete, Pods get/list) and binds it to
+  itself per squad namespace while browsers run there. A compromised
+  operator could bind it in any namespace where it may create RoleBindings,
+  so it could manage Services and read pod specs there. That is the same
+  shape as the workspace-exec grant above, and narrower than putting those
+  rights in its ClusterRole, which would apply everywhere at once and
+  without a visible RoleBinding write.
 - **Shared node kernel (agent pods).** By default agent pods share the node
   kernel, so a kernel exploit from an agent's `exec` tool reaches the node
   and every pod on it. **Mitigation:** pod hardening (always on) and, where

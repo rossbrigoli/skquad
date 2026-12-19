@@ -4,12 +4,17 @@ package browser
 //
 // With per-agent mode on, every agent that holds a browser grant has its
 // own browser-service pod, created by the operator as
-// <prefix><agentId>.<namespace>. The driver:
+// <prefix><agentId>.<namespace>. The namespace is the browser namespace,
+// or with InSquadNamespace (ADR-0030) the agent's squad namespace from
+// its policy snapshot. The driver:
 //
 //   - routes each agent to its own pod by a fully qualified name with a
 //     trailing dot, so the resolver never tries search domains and an
 //     NXDOMAIN window can never send the token to some other host;
 //   - ignores the grant's url and never falls back to the shared Service;
+//   - in squad-namespace mode, refuses the call (browser_namespace_unknown)
+//     when the snapshot carries no squad namespace or one that is not a
+//     DNS label, so a stale or bad answer never builds another host name;
 //   - authenticates session control with a per-pod token derived from K,
 //     hex(HMAC-SHA256(K, "skquad-browser-pod:v1:" + agentId)), the same
 //     value the operator writes into the pod's Secret;
@@ -53,6 +58,10 @@ const StartingRetryAfter = 5 * time.Second
 // because a quota-blocked pod looks the same from here.
 const ReasonBrowserStarting = "browser_starting"
 
+// ReasonNamespaceUnknown: squad-namespace mode, and the agent's policy
+// snapshot carries no usable squad namespace.
+const ReasonNamespaceUnknown = "browser_namespace_unknown"
+
 // agentIDPattern: only a lowercase UUID may become part of a hostname.
 var agentIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
@@ -64,19 +73,22 @@ var prefixPattern = regexp.MustCompile(`^[a-z0-9][-a-z0-9]*$`)
 
 // PerAgentConfig configures per-agent mode. Zero value = off.
 type PerAgentConfig struct {
-	Enabled     bool
-	Namespace   string
-	NamePrefix  string
-	Port        int
-	Key         []byte // K, current
-	PreviousKey []byte // K, previous (rotation); optional
+	Enabled bool
+	// InSquadNamespace (ADR-0030 D1): browser pods run in each agent's
+	// squad namespace, not in Namespace.
+	InSquadNamespace bool
+	Namespace        string
+	NamePrefix       string
+	Port             int
+	Key              []byte // K, current
+	PreviousKey      []byte // K, previous (rotation); optional
 }
 
 // Validate reports why per-agent mode cannot route. The driver then
 // denies browser calls with browser_unconfigured (fail closed); it never
 // falls back to the shared Service.
 func (c PerAgentConfig) Validate() error {
-	if !dnsLabelPattern.MatchString(c.Namespace) || len(c.Namespace) > 63 {
+	if !c.InSquadNamespace && !validNamespace(c.Namespace) {
 		return fmt.Errorf("browser namespace %q is not a DNS label", c.Namespace)
 	}
 	if !prefixPattern.MatchString(c.NamePrefix) || len(c.NamePrefix)+36 > 63 {
@@ -91,10 +103,25 @@ func (c PerAgentConfig) Validate() error {
 	return nil
 }
 
-// podBaseURL is the agent's own browser pod. The trailing dot makes the
-// name fully qualified.
-func (c PerAgentConfig) podBaseURL(agentID string) string {
-	return fmt.Sprintf("http://%s%s.%s.svc.cluster.local.:%d", c.NamePrefix, agentID, c.Namespace, c.Port)
+// validNamespace: a namespace name that may become part of a host name.
+func validNamespace(ns string) bool {
+	return len(ns) <= 63 && dnsLabelPattern.MatchString(ns)
+}
+
+// podNamespace is the namespace of the agent's browser pod: the browser
+// namespace, or in squad-namespace mode the agent's squad namespace,
+// which must be a DNS label.
+func (c PerAgentConfig) podNamespace(squadNamespace string) (string, bool) {
+	if !c.InSquadNamespace {
+		return c.Namespace, true
+	}
+	return squadNamespace, validNamespace(squadNamespace)
+}
+
+// podBaseURL is the agent's own browser pod in namespace. The trailing dot
+// makes the name fully qualified.
+func (c PerAgentConfig) podBaseURL(agentID, namespace string) string {
+	return fmt.Sprintf("http://%s%s.%s.svc.cluster.local.:%d", c.NamePrefix, agentID, namespace, c.Port)
 }
 
 // controlTokens are the tokens to try for session control, current key

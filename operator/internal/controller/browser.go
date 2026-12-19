@@ -4,7 +4,8 @@ package controller
 //
 // The control plane sets spec.browser on an Agent CR when per-agent browser
 // mode is on and the agent holds an active browser grant. For such an agent
-// the operator runs, in the browser namespace (skquad-browser):
+// the operator runs, in the browser namespace (skquad-browser), or with
+// InSquadNamespace in the agent's squad namespace (ADR-0030 D1):
 //
 //   - Secret     browser-<agentId>: the pod's token, derived from the key K
 //     (HMAC-SHA256(K, "skquad-browser-pod:v1:"+agentId)), written with
@@ -23,6 +24,11 @@ package controller
 // (the chart renders it only with per-agent mode on). Delete, scale-to-zero
 // and the orphan sweeper run whenever the browser namespace is configured,
 // so turning the mode off removes every per-agent object.
+//
+// Namespace mode (ADR-0030 D7). The browser goes in the mode's namespace;
+// a set left in the other one (the browser namespace, or the squad
+// namespace) by a mode switch is removed on the same pass, so switching
+// either way moves each browser once.
 //
 // The operator follows spec.browser, not its own flag: the control plane
 // decides the mode, so an operator rollout cannot flap browser pods.
@@ -82,6 +88,10 @@ const (
 
 	defaultBrowserNamePrefix = "browser-"
 
+	// EnvBrowserPerAgentNamespace values (ADR-0030 D7).
+	browserNamespaceModeBrowser = "browser"
+	browserNamespaceModeSquad   = "squad"
+
 	// browserTokenPrefix versions the derived token (§4).
 	browserTokenPrefix = "skquad-browser-pod:v1:" // #nosec G101 -- HMAC domain-separation prefix, not a credential
 	// minBrowserKeyLen: HMAC accepts an empty key, and HMAC("", ...) is
@@ -134,6 +144,15 @@ type BrowserConfig struct {
 	MaxLifetime time.Duration
 	// Key is K, the token derivation key (§4). Never logged.
 	Key []byte
+	// InSquadNamespace (ADR-0030 D1): per-agent browser objects live in
+	// each agent's squad namespace instead of Namespace. Kept when create
+	// is disabled, so cleanup knows the mode.
+	InSquadNamespace bool
+	// ProxyNamespace and ProxyPodLabels select the shared http-proxy pods
+	// for the egress policy of browser pods in squad namespaces (squad
+	// mode only).
+	ProxyNamespace string
+	ProxyPodLabels map[string]string
 }
 
 // Validate reports why per-agent create cannot be enabled, or nil.
@@ -158,6 +177,17 @@ func (c BrowserConfig) Validate() error {
 	}
 	if canonical != c.SharedProxyURL {
 		return fmt.Errorf("browser shared proxy URL is not in canonical form http://host:port")
+	}
+	// ADR-0030 D4: the squad quota limits CPU and memory, so the API
+	// server rejects a pod there that does not declare them.
+	if c.InSquadNamespace {
+		for _, list := range []corev1.ResourceList{c.Resources.Requests, c.Resources.Limits} {
+			for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+				if q, ok := list[name]; !ok || q.IsZero() {
+					return fmt.Errorf("browser resources must set cpu and memory requests and limits when browsers run in squad namespaces (the squad quota requires them)")
+				}
+			}
+		}
 	}
 	// S-419: a bad RuntimeClass name would leave every browser pod
 	// uncreatable; disable per-agent create with a clear reason instead.
@@ -294,29 +324,74 @@ func (r *AgentReconciler) reconcileBrowser(ctx context.Context, agent *skquadv1.
 	if strings.TrimSpace(cfg.Namespace) == "" || agent.Spec.AgentID == "" {
 		return browserResult{}, nil
 	}
-	if agent.Spec.Browser == nil {
-		return browserResult{}, r.removeBrowserIfPresent(ctx, agent)
+	// The squad namespace is resolved from the cached Squad list; when it
+	// cannot be, removal still runs in the browser namespace.
+	squadNS, squadErr := r.findSquadNamespaceForBrowser(ctx, agent)
+	target, other := cfg.Namespace, squadNS
+	if cfg.InSquadNamespace {
+		target, other = squadNS, cfg.Namespace
 	}
-	if !cfg.Enabled {
-		if err := r.removeBrowserIfPresent(ctx, agent); err != nil {
+	if agent.Spec.Browser == nil || !cfg.Enabled {
+		if err := r.removeBrowserEverywhere(ctx, agent, target, other); err != nil {
 			return browserResult{}, err
+		}
+		if agent.Spec.Browser == nil {
+			return browserResult{}, nil
 		}
 		return browserResult{
 			status:  browserStatus(skquadv1.BrowserPhaseError, "config", false, agent),
 			requeue: browserStatusRefresh,
 		}, nil
 	}
-	return r.applyBrowser(ctx, agent)
+	if target == "" {
+		return browserResult{}, squadErr
+	}
+	res, err := r.applyBrowser(ctx, agent, target)
+	if err != nil {
+		return browserResult{}, err
+	}
+	if other != "" && other != target {
+		if err := r.removeBrowserIfPresent(ctx, agent, other, false); err != nil {
+			return browserResult{}, err
+		}
+	}
+	return res, nil
 }
 
-// removeBrowserIfPresent deletes the agent's browser objects when its
-// Deployment exists (a cached read) or status still reports a browser.
-// Order: Secret, Service, Deployment, so a leftover Deployment always marks
-// a leftover set for the next pass and the sweeper.
-func (r *AgentReconciler) removeBrowserIfPresent(ctx context.Context, agent *skquadv1.Agent) error {
+// findSquadNamespaceForBrowser is the agent's squad namespace, or "" and
+// the error when it cannot be resolved.
+func (r *AgentReconciler) findSquadNamespaceForBrowser(ctx context.Context, agent *skquadv1.Agent) (string, error) {
+	ns, _, err := r.findSquadNamespace(ctx, agent)
+	if err != nil {
+		return "", err
+	}
+	return ns, nil
+}
+
+// removeBrowserEverywhere removes the agent's browser set from the mode's
+// namespace (where status may report a set without a Deployment) and from
+// the other namespace (only when a Deployment is there).
+func (r *AgentReconciler) removeBrowserEverywhere(ctx context.Context, agent *skquadv1.Agent, target, other string) error {
+	if target != "" {
+		if err := r.removeBrowserIfPresent(ctx, agent, target, true); err != nil {
+			return err
+		}
+	}
+	if other != "" && other != target {
+		return r.removeBrowserIfPresent(ctx, agent, other, false)
+	}
+	return nil
+}
+
+// removeBrowserIfPresent deletes the agent's browser objects in namespace
+// when its Deployment exists there (a cached read) or, with
+// statusMayReport, status still reports a browser. Order: Secret, Service,
+// Deployment, so a leftover Deployment always marks a leftover set for the
+// next pass and the sweeper.
+func (r *AgentReconciler) removeBrowserIfPresent(ctx context.Context, agent *skquadv1.Agent, namespace string, statusMayReport bool) error {
 	name := browserObjectName(r.Browser, agent.Spec.AgentID)
 	var dep appsv1.Deployment
-	err := r.Get(ctx, client.ObjectKey{Namespace: r.Browser.Namespace, Name: name}, &dep)
+	err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &dep)
 	found := err == nil
 	switch {
 	case found:
@@ -324,19 +399,32 @@ func (r *AgentReconciler) removeBrowserIfPresent(ctx context.Context, agent *skq
 		// No Deployment. A leftover Secret or Service can only follow a
 		// browser that status still reports, and never an Error/config
 		// status: that one is written after this removal already ran.
+		if !statusMayReport {
+			return nil
+		}
 		if st := agent.Status.Browser; st == nil || (st.Phase == skquadv1.BrowserPhaseError && st.Reason == "config") {
 			return nil
 		}
 	default:
 		return err
 	}
-	if err := deleteBrowserObjects(ctx, r.Client, r.Browser.Namespace, name); err != nil {
+	if found && !isPerAgentBrowser(&dep.ObjectMeta) {
+		// Same name, not ours: never delete it.
+		return nil
+	}
+	if err := deleteBrowserObjects(ctx, r.Client, namespace, name); err != nil {
 		return err
 	}
 	if found {
-		r.eventf(agent, corev1.EventTypeNormal, "BrowserRemoved", "removed browser pod %s/%s", r.Browser.Namespace, name)
+		r.eventf(agent, corev1.EventTypeNormal, "BrowserRemoved", "removed browser pod %s/%s", namespace, name)
 	}
 	return nil
+}
+
+// isPerAgentBrowser: the object carries the operator's per-agent browser
+// labels. In a squad namespace a name match alone is not enough.
+func isPerAgentBrowser(meta *metav1.ObjectMeta) bool {
+	return meta.Labels[LabelBrowserMode] == browserModePerAgent && meta.Labels[labelManagedBy] == managedBy
 }
 
 func deleteBrowserObjects(ctx context.Context, c client.Client, namespace, name string) error {
@@ -353,12 +441,12 @@ func deleteBrowserObjects(ctx context.Context, c client.Client, namespace, name 
 	return nil
 }
 
-func (r *AgentReconciler) applyBrowser(ctx context.Context, agent *skquadv1.Agent) (browserResult, error) {
+func (r *AgentReconciler) applyBrowser(ctx context.Context, agent *skquadv1.Agent, namespace string) (browserResult, error) {
 	cfg := r.Browser
 	name := browserObjectName(cfg, agent.Spec.AgentID)
 	now := time.Now().UTC()
 
-	current, err := r.currentBrowserDeployment(ctx, cfg.Namespace, name)
+	current, err := r.currentBrowserDeployment(ctx, namespace, name)
 	if err != nil {
 		return browserResult{}, err
 	}
@@ -372,7 +460,7 @@ func (r *AgentReconciler) applyBrowser(ctx context.Context, agent *skquadv1.Agen
 
 	// Per-squad cap, checked on every scale-up from zero.
 	if replicas > 0 && currentReplicas == 0 && cfg.MaxPerSquad > 0 {
-		blocked, err := r.enforceBrowserSquadCap(ctx, agent, current)
+		blocked, err := r.enforceBrowserSquadCap(ctx, agent, namespace, current)
 		if err != nil || blocked != nil {
 			return browserResultOrZero(blocked), err
 		}
@@ -380,14 +468,14 @@ func (r *AgentReconciler) applyBrowser(ctx context.Context, agent *skquadv1.Agen
 
 	// Secret and Service before the Deployment, so a pod never starts
 	// against a missing token or is unreachable once ready.
-	if err := r.applyBrowserSecret(ctx, agent, name); err != nil {
+	if err := r.applyBrowserSecret(ctx, agent, namespace, name); err != nil {
 		return browserResult{}, err
 	}
-	if err := r.applyBrowserService(ctx, agent, name); err != nil {
+	if err := r.applyBrowserService(ctx, agent, namespace, name); err != nil {
 		return browserResult{}, err
 	}
 
-	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cfg.Namespace}}
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
 	op, err := controllerutil.CreateOrUpdate(ctx, r.Client, dep, func() error {
 		r.applyBrowserDeploymentSpec(agent, dep, replicas, now)
 		stampBrowserIdleSince(dep, idleSince)
@@ -397,7 +485,7 @@ func (r *AgentReconciler) applyBrowser(ctx context.Context, agent *skquadv1.Agen
 		return browserResult{}, err
 	}
 	if op == controllerutil.OperationResultCreated {
-		r.eventf(agent, corev1.EventTypeNormal, "BrowserCreated", "created browser pod %s/%s", cfg.Namespace, name)
+		r.eventf(agent, corev1.EventTypeNormal, "BrowserCreated", "created browser pod %s/%s", namespace, name)
 	}
 	return r.observeBrowser(ctx, agent, dep, replicas)
 }
@@ -418,9 +506,9 @@ func (r *AgentReconciler) currentBrowserDeployment(ctx context.Context, namespac
 // enforceBrowserSquadCap refuses a scale-up from zero once the squad runs
 // MaxPerSquad browsers: it scales the existing Deployment (if any) to zero
 // and returns the quota result. A nil result means the scale-up may go on.
-func (r *AgentReconciler) enforceBrowserSquadCap(ctx context.Context, agent *skquadv1.Agent, current *appsv1.Deployment) (*browserResult, error) {
+func (r *AgentReconciler) enforceBrowserSquadCap(ctx context.Context, agent *skquadv1.Agent, namespace string, current *appsv1.Deployment) (*browserResult, error) {
 	cfg := r.Browser
-	running, err := r.runningSquadBrowsers(ctx, agent)
+	running, err := r.runningSquadBrowsers(ctx, agent, namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -546,7 +634,9 @@ func browserIdleSince(agent *skquadv1.Agent) time.Time {
 	return agent.Status.Browser.IdleSince.Time
 }
 
-func (r *AgentReconciler) runningSquadBrowsers(ctx context.Context, agent *skquadv1.Agent) (int, error) {
+// runningSquadBrowsers counts the squad's other running browsers in
+// namespace, where the mode puts them.
+func (r *AgentReconciler) runningSquadBrowsers(ctx context.Context, agent *skquadv1.Agent, namespace string) (int, error) {
 	// Uncached: two agents of one squad reconciled back to back must not
 	// both pass the cap on a cache that has not seen the first scale-up.
 	var reader client.Reader = r.Client
@@ -554,7 +644,7 @@ func (r *AgentReconciler) runningSquadBrowsers(ctx context.Context, agent *skqua
 		reader = r.APIReader
 	}
 	var deps appsv1.DeploymentList
-	if err := reader.List(ctx, &deps, client.InNamespace(r.Browser.Namespace), client.MatchingLabels{
+	if err := reader.List(ctx, &deps, client.InNamespace(namespace), client.MatchingLabels{
 		LabelBrowserMode: browserModePerAgent,
 		labelSquadID:     agent.Spec.SquadID,
 	}); err != nil {
@@ -585,12 +675,12 @@ func (r *AgentReconciler) scaleBrowserToZero(ctx context.Context, dep *appsv1.De
 
 // applyBrowserSecret writes the token Secret with server-side apply: no
 // read of the Secret, ever (ADR-0009 posture).
-func (r *AgentReconciler) applyBrowserSecret(ctx context.Context, agent *skquadv1.Agent, name string) error {
+func (r *AgentReconciler) applyBrowserSecret(ctx context.Context, agent *skquadv1.Agent, namespace, name string) error {
 	secret := &corev1.Secret{
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
-			Namespace: r.Browser.Namespace,
+			Namespace: namespace,
 			Labels:    browserDeploymentLabels(agent),
 		},
 		Type: corev1.SecretTypeOpaque,
@@ -601,8 +691,8 @@ func (r *AgentReconciler) applyBrowserSecret(ctx context.Context, agent *skquadv
 
 // applyBrowserService forces the whole spec on every pass: a pre-existing
 // or tampered Service must not redirect the pod token.
-func (r *AgentReconciler) applyBrowserService(ctx context.Context, agent *skquadv1.Agent, name string) error {
-	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: r.Browser.Namespace}}
+func (r *AgentReconciler) applyBrowserService(ctx context.Context, agent *skquadv1.Agent, namespace, name string) error {
+	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, svc, func() error {
 		svc.Labels = browserDeploymentLabels(agent)
 		svc.Spec.Type = corev1.ServiceTypeClusterIP
@@ -762,7 +852,7 @@ func (r *AgentReconciler) observeBrowser(ctx context.Context, agent *skquadv1.Ag
 		return browserResult{status: browserStatus(skquadv1.BrowserPhaseAsleep, "", false, agent), requeue: browserStatusRefresh}, nil
 	}
 	if reason, failed := deploymentFailure(dep); failed {
-		podReason, err := r.browserPodWaitingReason(ctx, agent)
+		podReason, err := r.browserPodWaitingReason(ctx, agent, dep.Namespace)
 		if err == nil && podReason != "" {
 			reason = podReason
 		}
@@ -776,7 +866,7 @@ func (r *AgentReconciler) observeBrowser(ctx context.Context, agent *skquadv1.Ag
 	if browserDeploymentOnline(dep) {
 		return browserResult{status: browserStatus(skquadv1.BrowserPhaseOnline, "", true, agent), requeue: browserStatusRefresh}, nil
 	}
-	podReason, err := r.browserPodWaitingReason(ctx, agent)
+	podReason, err := r.browserPodWaitingReason(ctx, agent, dep.Namespace)
 	if err != nil {
 		return browserResult{}, err
 	}
@@ -818,12 +908,12 @@ func deploymentFailure(dep *appsv1.Deployment) (string, bool) {
 	return "", false
 }
 
-// browserPodWaitingReason lists the agent's browser pods (uncached; the
-// Role allows get/list in the browser namespace) and maps a container
-// waiting reason to a fixed code.
-func (r *AgentReconciler) browserPodWaitingReason(ctx context.Context, agent *skquadv1.Agent) (string, error) {
+// browserPodWaitingReason lists the agent's browser pods in namespace
+// (uncached; a Role in the browser namespace, or the squad binding, allows
+// get/list) and maps a container waiting reason to a fixed code.
+func (r *AgentReconciler) browserPodWaitingReason(ctx context.Context, agent *skquadv1.Agent, namespace string) (string, error) {
 	var pods corev1.PodList
-	if err := r.List(ctx, &pods, client.InNamespace(r.Browser.Namespace), client.MatchingLabels{
+	if err := r.List(ctx, &pods, client.InNamespace(namespace), client.MatchingLabels{
 		LabelBrowserAgentID: agent.Spec.AgentID,
 		LabelBrowserMode:    browserModePerAgent,
 	}); err != nil {

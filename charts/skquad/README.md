@@ -385,6 +385,7 @@ then name it here:
 | Value | Default | Effect |
 | --- | --- | --- |
 | `agent.runtimeClassName` | `""` | RuntimeClass for every agent pod, netpol-guard init container included. Rendered as `SKQUAD_AGENT_RUNTIME_CLASS` on the operator only when set. |
+| `browserService.perAgent.namespace` | `browser` | Where per-agent browser pods run: `browser` (`browserService.namespace`) or `squad` (each agent's squad namespace, ADR-0030). Squad mode needs CPU and memory requests and limits in `browserService.perAgent.resources`. Any other value fails the render. |
 | `browserService.perAgent.runtimeClassName` | `""` | RuntimeClass for per-agent browser pods, rendered as `SKQUAD_BROWSER_RUNTIME_CLASS` with per-agent mode on. Independent of the agent setting. |
 
 - Empty (the default) adds nothing to the manifests, and agent pods keep

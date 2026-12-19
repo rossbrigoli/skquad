@@ -119,6 +119,10 @@ spec:
               value: "true"
             - name: SKQUAD_BROWSER_NAMESPACE
               value: {{ .Values.browserService.namespace | quote }}
+            # ADR-0030: "squad" routes each agent to its browser in its
+            # squad namespace, taken from the agent's policy snapshot.
+            - name: SKQUAD_BROWSER_PER_AGENT_NAMESPACE
+              value: {{ include "skquad.browserPerAgentNamespaceMode" . | quote }}
             - name: SKQUAD_BROWSER_NAME_PREFIX
               value: {{ $pa.namePrefix | quote }}
             - name: SKQUAD_BROWSER_PORT

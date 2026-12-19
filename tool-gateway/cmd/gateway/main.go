@@ -148,12 +148,13 @@ func logCPMode(cp cpclient.Endpoint, haveSharedToken bool) {
 func newBrowserDriver(cfg *config.Config) *browserdriver.Driver {
 	b := cfg.Browser
 	d := browserdriver.NewWithPerAgent(cfg.BrowserInternalToken, browserdriver.PerAgentConfig{
-		Enabled:     b.Enabled,
-		Namespace:   b.Namespace,
-		NamePrefix:  b.NamePrefix,
-		Port:        b.Port,
-		Key:         b.Key,
-		PreviousKey: b.PreviousKey,
+		Enabled:          b.Enabled,
+		InSquadNamespace: b.InSquadNamespace,
+		Namespace:        b.Namespace,
+		NamePrefix:       b.NamePrefix,
+		Port:             b.Port,
+		Key:              b.Key,
+		PreviousKey:      b.PreviousKey,
 	})
 	if err := d.PerAgentError(); err != nil {
 		log.Printf("WARNING: per-agent browser routing disabled, browser calls are denied: %v", err)

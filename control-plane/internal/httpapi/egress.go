@@ -162,6 +162,22 @@ type policySnapshot struct {
 	// grant, which never reaches the git driver). Read by the gateway as
 	// tool-gateway/internal/policy.Snapshot.GitGatedRepos.
 	GitGatedRepos []gitGatedRepo `json:"git_gated_repos,omitempty"`
+	// SquadNamespace (ADR-0030) is the agent's squad namespace, where the
+	// operator runs its per-agent browser pod when browsers live in squad
+	// namespaces. The gateway builds the pod's host name from it and
+	// refuses the call when it is missing or not a DNS label. Read as
+	// tool-gateway/internal/policy.Snapshot.SquadNamespace.
+	SquadNamespace string `json:"squad_namespace,omitempty"`
+}
+
+// squadWorkloadNamespace is the namespace the operator reconciles for a
+// squad (operator SquadNamespace): spec.namespace, written from
+// squad.Namespace, else squad-<id>.
+func squadWorkloadNamespace(squad *domain.Squad) string {
+	if ns := strings.TrimSpace(squad.Namespace); ns != "" {
+		return ns
+	}
+	return "squad-" + squad.ID
 }
 
 // gitGatedRepo is one git_gated_repos entry: a git resource's base_url
@@ -663,6 +679,15 @@ func (s *Server) buildPolicySnapshot(ctx context.Context, agentID string) (*poli
 	snap := &policySnapshot{
 		AgentID: agent.ID,
 		Grants:  []policyGrant{},
+	}
+	if agent.SquadID != "" {
+		squad, err := s.store.GetSquad(ctx, agent.SquadID)
+		switch {
+		case err == nil && squad != nil:
+			snap.SquadNamespace = squadWorkloadNamespace(squad)
+		case err != nil && !isNotFound(err):
+			return nil, err
+		}
 	}
 	identity, err := s.store.GetAgentIdentity(ctx, agent.ID)
 	switch {
