@@ -14,6 +14,18 @@
 //   primary is a 400 (fallback_same_as_primary).
 
 import { formatRate, type AIModel } from "./aimodels";
+import type { Agent } from "./api";
+
+// Use the full squad agent record. Dashboard summaries and the initial
+// create response can omit an identity even after successful provisioning.
+export function agentNeedsSetup(agent: Pick<Agent, "ai_model_id" | "identity_id">): boolean {
+  return !agent.ai_model_id || !agent.identity_id;
+}
+
+export function assigneeOption(agent: Agent) {
+  const disabled = agentNeedsSetup(agent);
+  return { value: agent.id, label: disabled ? `${agent.name} · Setup needed` : agent.name, disabled };
+}
 
 // --- Option filtering --------------------------------------------------
 

@@ -22,6 +22,7 @@ import {
   type ExecStandingScope,
   type PendingConfirmation,
 } from "../lib/grantsWorkflow";
+import { Loading } from "./Loading";
 
 export type ConfirmationAnswer = "approved_once" | "approved_standing" | "denied";
 
@@ -241,6 +242,7 @@ export function ConfirmationActions({
           {error}
         </div>
       ) : null}
+      {busy && <Loading>Saving decision…</Loading>}
       {hidden ? null : <div className="confirmation-actions">{forms[form]}</div>}
     </>
   );

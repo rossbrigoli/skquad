@@ -40,13 +40,6 @@ vi.mock("../../../../../lib/auth", () => ({
 }));
 
 // Chrome components are irrelevant here — pass children straight through.
-vi.mock("../../../../../components/AuthGate", () => ({
-  AuthGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-vi.mock("../../../../../components/AppShell", () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
 const ROSS_ID = "11111111-1111-4111-8111-111111111111";
 const BOB_ID = "22222222-2222-4222-8222-222222222222";
 const GHOST_AGENT_ID = "33333333-3333-4333-8333-333333333333";
@@ -62,7 +55,7 @@ function seed() {
     updated_at: new Date().toISOString(),
   };
   apiData["/squads/s1/agents"] = [
-    { id: BOB_ID, squad_id: "s1", name: "Bob" },
+    { id: BOB_ID, squad_id: "s1", name: "Bob", ai_model_id: "m1", identity_id: "identity" },
     { id: GHOST_AGENT_ID, squad_id: "s1", name: "Ghost" },
   ];
   apiData["/tasks/t1/messages"] = [
@@ -197,6 +190,13 @@ describe("collapsible sections (requirement 4)", () => {
 });
 
 describe("agent chat button (requirement 5)", () => {
+  it("explains why an agent cannot take a reassignment until setup is complete", () => {
+    render(<TaskDetailPage />);
+    fireEvent.click(screen.getByRole("combobox", { name: /Reassign/ }));
+    expect(screen.getByRole("option", { name: "Ghost · Setup needed" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("option", { name: "Bob" })).not.toHaveAttribute("aria-disabled");
+  });
+
   it("lives in the lease/assignee row and is labelled 'Talk to Bob'", () => {
     render(<TaskDetailPage />);
     const talk = screen.getByRole("link", { name: "Talk to Bob" });

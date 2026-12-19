@@ -13,6 +13,7 @@ import { useState } from "react";
 import { apiPatch, apiPost, type RegistryResource } from "../lib/api";
 import { useApi } from "../lib/useApi";
 import { useAuth } from "../lib/auth";
+import { Loading } from "./Loading";
 import { DeleteResourceButton } from "./DeleteResourceButton";
 import { EmptyState } from "./EmptyState";
 import { Modal, ModalForm } from "./Modal";
@@ -72,7 +73,9 @@ export function ResourceRegistryPanel({
         ) : null}
       </div>
       {resources.error ? <div className="notice error">{resources.error}</div> : null}
-      {items.length === 0 && !resources.loading ? (
+      {resources.loading && !items.length ? (
+        <Loading>Loading resources…</Loading>
+      ) : items.length === 0 ? (
         <EmptyState title={`No ${label.toLowerCase()} registered`} hint="Register one so agents can be granted access." />
       ) : (
         <div className="entity-list">

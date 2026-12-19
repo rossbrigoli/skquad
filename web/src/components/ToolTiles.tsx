@@ -18,6 +18,7 @@
 
 import Link from "next/link";
 import { toolTileHref, type ToolItem } from "../lib/toolsPage";
+import { Loading } from "./Loading";
 import { ToggleSwitch } from "./ToggleSwitch";
 
 // ToolPlaceholderLogo is the stand-in artwork for registered tools that
@@ -74,7 +75,7 @@ export function ToolTile({
     <div className="tool-tile-wrap">
       <Link href={toolTileHref(tool.id)} className="tool-tile" aria-label={`Configure ${tool.name}`}>
         <span className="tool-tile-logo">
-          {tool.kind === "builtin" ? <ToolIcon /> : <ToolPlaceholderLogo />}
+          {pending ? <Loading compact label="Saving…" /> : tool.kind === "builtin" ? <ToolIcon /> : <ToolPlaceholderLogo />}
         </span>
         <span className="tool-tile-name">
           {tool.name}

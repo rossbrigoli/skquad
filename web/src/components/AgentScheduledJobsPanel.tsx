@@ -43,6 +43,7 @@ import {
   type RoutineStatus,
   type ScheduledJobsResponse,
 } from "../lib/scheduledJobs";
+import { Loading } from "./Loading";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { IconPlus, IconRepeat } from "./icons";
@@ -220,6 +221,7 @@ function RoutineCard({
         <RoutineNotice job={job} status={status} />
       </div>
       <div className="routine-actions">
+        {busy && <Loading compact label={`Updating ${name}…`} />}
         <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onEdit(job)} aria-label={`Edit ${name}`}>
           Edit
         </button>
@@ -530,6 +532,7 @@ export function AgentScheduledJobsPanel({ agentId }: { readonly agentId: string 
   if (jobs.error) {
     return <p className="field-hint">Routines unavailable: {jobs.error}</p>;
   }
+  if (jobs.loading && !jobs.data) return <Loading>Loading routines…</Loading>;
 
   const list = jobs.data?.jobs ?? [];
   const active = list.filter((j) => j.enabled).length;

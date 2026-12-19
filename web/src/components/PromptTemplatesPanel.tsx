@@ -13,6 +13,7 @@
 // bulk action backed by DELETE /prompt-templates/bulk.
 
 import { useEffect, useRef, useState } from "react";
+import { Loading } from "./Loading";
 import { Modal, ModalForm } from "./Modal";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { EmptyState } from "./EmptyState";
@@ -90,7 +91,7 @@ export function PromptTemplatesPanel({
             aria-label={`Delete ${selectionSize} selected templates`}
             onClick={() => setPendingBulk(true)}
           >
-            {bulkBusy ? "Deleting…" : "Delete selected"}
+            Delete selected
           </button>
         ) : null}
       </fieldset>
@@ -105,7 +106,7 @@ export function PromptTemplatesPanel({
 
   function renderTemplateList() {
     if (loading && templates.length === 0) {
-      return <p className="field-hint">Loading templates…</p>;
+      return <p className="field-hint"><Loading>Loading templates…</Loading></p>;
     }
     if (templates.length === 0) {
       return (

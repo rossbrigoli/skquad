@@ -20,6 +20,7 @@ import {
   saveNotificationPreferences,
   type NotificationPreferences,
 } from "../lib/notificationPrefs";
+import { Loading } from "./Loading";
 import { SettingsSaveBar, SettingsSection } from "./SettingsLayout";
 import { ToggleSwitch } from "./ToggleSwitch";
 
@@ -118,7 +119,7 @@ export function NotificationPreferencesPanel() {
         <h2>Notifications</h2>
         <p>
           Alerts on the bell at the top of every page. They are all on until you turn one off; your choices apply to you
-          only. <span className="notify-count">{loading ? "" : `${onCount} of ${ALL_NOTIFICATION_TYPES.length} on`}</span>
+          only. <span className="notify-count">{loading ? <Loading>Loading preferences…</Loading> : `${onCount} of ${ALL_NOTIFICATION_TYPES.length} on`}</span>
         </p>
       </header>
       {GROUPS.map((group) => (

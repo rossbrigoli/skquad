@@ -14,7 +14,9 @@ const env = vi.hoisted(() => ({
   refresh: null as unknown as import("vitest").Mock<() => void>,
 }));
 
-vi.mock("../../lib/auth", () => ({ useAuth: () => ({ token: "tok", mode: "token" }) }));
+vi.mock("../../lib/auth", () => ({
+  useAuth: () => ({ token: "tok", mode: "token", user: { id: "me", role: "member" } }),
+}));
 
 vi.mock("../../lib/api", () => ({
   apiPost: (...args: unknown[]) => env.apiPost(...args),
@@ -24,12 +26,15 @@ vi.mock("../../lib/api", () => ({
 vi.mock("../../components/AgentForm", () => ({
   AgentFormModal: (p: {
     title: string;
-    modelsLoading?: boolean;
+    access: { status: string };
+    draft?: { name: string };
+    onSaveDraft: (v: unknown) => void;
     onSubmit: (v: unknown) => Promise<void>;
     onClose: () => void;
   }) => (
     <div role="dialog" aria-label={p.title}>
-      {p.modelsLoading ? "loading models" : "models ready"}
+      {p.access.status === "loading" ? "loading models" : "models ready"}
+      {p.draft?.name}
       <button type="button" onClick={() => void p.onSubmit({ name: "new-one" })}>
         Create
       </button>
@@ -41,19 +46,10 @@ vi.mock("../../components/AgentForm", () => ({
 }));
 
 vi.mock("next/link", () => ({
-  default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
-    <a href={href} {...rest}>
-      {children}
-    </a>
-  ),
-}));
-
-vi.mock("../../components/AuthGate", () => ({
-  AuthGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
-vi.mock("../../components/AppShell", () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  default: ({ children, ...props }: React.ComponentProps<"a"> & { prefetch?: boolean }) => {
+    delete props.prefetch;
+    return <a {...props}>{children}</a>;
+  },
 }));
 
 vi.mock("../../lib/useApi", () => ({
@@ -68,6 +64,7 @@ vi.mock("../../lib/useApi", () => ({
 }));
 
 import AgentsPage from "./page";
+import { agentDraftKey, agentFormInitials, readAgentDraft, writeAgentDraft } from "../../lib/agentDraft";
 import { chooseOption } from "../../test/select";
 
 const dashboard = {
@@ -78,12 +75,14 @@ const dashboard = {
     {
       id: "s2",
       name: "Research",
+      owner_id: "me",
       owner_name: "Ada",
       agents: [{ id: "a4", squad_id: "s2", name: "scout", role: "Market research", status: "busy", model: "opus" }],
     },
     {
       id: "s1",
       name: "Platform",
+      owner_id: "me",
       owner_name: "Ross",
       agents: [
         { id: "a2", squad_id: "s1", name: "reviewer", role: "Pull request review", status: "idle", model: "sonnet" },
@@ -141,6 +140,18 @@ describe("AgentsPage", () => {
     expect(builder.querySelector(".agent-tile-spark")).not.toBeNull();
   });
 
+  it("uses a neutral hint only when the dashboard omits the model label", () => {
+    const squad = dashboard.squads[0];
+    const agent = { ...squad.agents[0], id: "a5", name: "writer", model: undefined };
+    env.dashboard = { ...dashboard, squads: [{ ...squad, agents: [...squad.agents, agent] }] };
+    render(<AgentsPage />);
+    const writer = screen.getByRole("link", { name: "writer, running" });
+    expect(writer).toHaveAccessibleDescription("Check setup");
+    expect(writer).toHaveTextContent("Running");
+    expect(screen.getByRole("link", { name: "scout, running" })).not.toHaveTextContent("Check setup");
+    expect(screen.queryByText("Setup needed")).not.toBeInTheDocument();
+  });
+
   it("filters by status and shows how many agents each status has", async () => {
     const user = userEvent.setup();
     render(<AgentsPage />);
@@ -179,7 +190,6 @@ describe("AgentsPage", () => {
   });
 
   it("limits to one squad", async () => {
-    const user = userEvent.setup();
     render(<AgentsPage />);
     await chooseOption(screen.getByRole("combobox", { name: "Squad" }), "s2");
     expect(groupNames()).toEqual(["Research"]);
@@ -209,6 +219,8 @@ describe("AgentsPage", () => {
   });
 
   it("S-476: each squad section has a New agent button that creates the agent in that squad", async () => {
+    const draftKey = agentDraftKey("me", "s2");
+    writeAgentDraft(draftKey, { ...agentFormInitials(), name: "pending-agent" });
     render(<AgentsPage />);
     // Nothing for the dialog is fetched until it opens.
     expect(env.paths).not.toContain("/models/me");
@@ -216,12 +228,23 @@ describe("AgentsPage", () => {
     await userEvent.click(research.getByRole("button", { name: "New agent in Research" }));
     const dialog = screen.getByRole("dialog", { name: "New agent in Research" });
     expect(dialog).toHaveTextContent("models ready");
+    expect(dialog).toHaveTextContent("pending-agent");
+    expect(env.paths).not.toContain("/squads/s2/agents");
     expect(env.paths).toContain("/models/me");
     expect(env.paths).toContain("/agent-flavors");
     await userEvent.click(within(dialog).getByRole("button", { name: "Create" }));
     expect(env.apiPost).toHaveBeenCalledWith("/squads/s2/agents", "tok", { name: "new-one" });
     expect(env.refresh).toHaveBeenCalled();
+    expect(readAgentDraft(draftKey)).toBeUndefined();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("only offers creation in squads owned by the signed-in user", () => {
+    const [research, platform] = dashboard.squads;
+    env.dashboard = { ...dashboard, squads: [{ ...research, owner_id: "someone-else" }, platform] };
+    render(<AgentsPage />);
+    expect(screen.queryByRole("button", { name: "New agent in Research" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "New agent in Platform" })).toBeEnabled();
   });
 
   it("S-476: closing the dialog creates nothing", async () => {

@@ -28,12 +28,11 @@
 // calls bar.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AuthGate } from "../../components/AuthGate";
-import { AppShell } from "../../components/AppShell";
 import { BarChart } from "../../components/BarChart";
 import { SegmentedToggle } from "../../components/ChartToggles";
 import { DateRangePicker, rangeIsValid, type DateRange } from "../../components/DateRangePicker";
 import { EmptyState } from "../../components/EmptyState";
+import { Loading } from "../../components/Loading";
 import { MetricTile } from "../../components/MetricTile";
 import { AdminBudgetPanel } from "../../components/AdminBudgetPanel";
 import { useAuth } from "../../lib/auth";
@@ -203,7 +202,7 @@ function ResourceMeteringSection({ range }: { readonly range: DateRange }) {
   const most = ranked.reduce((m, r) => Math.max(m, r.calls), 0);
 
   if (metering.loading && !metering.data) {
-    return null;
+    return <Loading>Loading resource usage…</Loading>;
   }
   return (
     <section className="dashboard-section" aria-labelledby="resource-usage-title">
@@ -316,7 +315,7 @@ export default function CostsPage() {
       return isAdmin ? <AdminBudgetPanel token={token} /> : null;
     }
     if (loading && !summary) {
-      return <EmptyState title="Crunching numbers…" hint="Aggregating metering across your squads." />;
+      return <Loading block hint="Aggregating metering across your squads.">Crunching numbers…</Loading>;
     }
     return summary ? (
       <CostTabContent
@@ -331,29 +330,25 @@ export default function CostsPage() {
   }
 
   return (
-    <AuthGate>
-      <AppShell>
-        <div className="dashboard costs-page">
-          <div className="costs-head">
-            <div className="page-head">
-              <h1 className="page-title">Cost management</h1>
-              {activeTab === "cost" ? (
-                <div className="page-head-actions">
-                  <DateRangePicker range={range} onChange={setRange} label="Cost range" />
-                </div>
-              ) : null}
+    <div className="dashboard costs-page">
+      <div className="costs-head">
+        <div className="page-head">
+          <h1 className="page-title">Cost management</h1>
+          {activeTab === "cost" ? (
+            <div className="page-head-actions">
+              <DateRangePicker range={range} onChange={setRange} label="Cost range" />
             </div>
-            <div className="tabs">
-              <TabButton active={activeTab === "cost"} label="Cost" onClick={() => setTab("cost")} />
-              {isAdmin ? (
-                <TabButton active={activeTab === "budget"} label="Budget" onClick={() => setTab("budget")} />
-              ) : null}
-            </div>
-          </div>
-          {error ? <div className="notice error">{error}</div> : null}
-          {renderTabContent()}
+          ) : null}
         </div>
-      </AppShell>
-    </AuthGate>
+        <div className="tabs">
+          <TabButton active={activeTab === "cost"} label="Cost" onClick={() => setTab("cost")} />
+          {isAdmin ? (
+            <TabButton active={activeTab === "budget"} label="Budget" onClick={() => setTab("budget")} />
+          ) : null}
+        </div>
+      </div>
+      {error ? <div className="notice error">{error}</div> : null}
+      {renderTabContent()}
+    </div>
   );
 }

@@ -4,10 +4,12 @@
 // visibility per route.
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { collapseKey } from "../lib/collapsible";
 
 const env = vi.hoisted(() => ({
   pathname: "/dashboard",
+  search: "",
   inboxUnread: 0,
   user: null as null | { id: string; name?: string; role?: string },
 }));
@@ -28,6 +30,7 @@ vi.mock("next/image", () => ({
 
 vi.mock("next/navigation", () => ({
   usePathname: () => env.pathname,
+  useSearchParams: () => new URLSearchParams(env.search),
 }));
 
 vi.mock("../lib/auth", () => ({
@@ -89,12 +92,56 @@ vi.mock("./UserMenu", () => ({
 import { AppShell } from "./AppShell";
 
 beforeEach(() => {
+  window.localStorage.removeItem(collapseKey("sidebar"));
   env.pathname = "/dashboard";
+  env.search = "";
   env.inboxUnread = 0;
   env.user = { id: "u1", name: "Ross" };
 });
 
 describe("AppShell primary rail", () => {
+  it("keeps the sidebar and top bar mounted while the content changes", async () => {
+    const { rerender } = render(<AppShell>Overview</AppShell>);
+    const rail = screen.getByRole("navigation", { name: "Primary navigation" });
+    const header = screen.getByRole("banner");
+    await userEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+    env.pathname = "/agents";
+    rerender(<AppShell>Agent directory</AppShell>);
+    expect(screen.getByRole("navigation", { name: "Primary navigation" })).toBe(rail);
+    expect(screen.getByRole("banner")).toBe(header);
+    expect(within(rail).getByRole("link", { current: "page" })).toHaveAttribute("href", "/agents");
+    expect(screen.getByRole("button", { name: "Expand sidebar" })).toBeInTheDocument();
+    expect(screen.getByRole("main")).toHaveTextContent("Agent directory");
+
+    env.pathname = "/squads/sq1/tasks/t9";
+    rerender(<AppShell>Task</AppShell>);
+    expect(screen.getByTestId("squad-tabs")).toBeInTheDocument();
+    expect(header).toHaveTextContent("T-42");
+    env.pathname = "/squads/sq1/agents/ag1";
+    rerender(<AppShell>Chat</AppShell>);
+    expect(screen.queryByTestId("squad-tabs")).not.toBeInTheDocument();
+    expect(header).toHaveTextContent("coder-1");
+    expect(header).not.toHaveTextContent("T-42");
+  });
+
+  it("follows settings query changes in the same navigation rail", () => {
+    env.user = { id: "u1", role: "platform_admin" };
+    env.pathname = "/settings";
+    const { rerender } = render(<AppShell>Settings</AppShell>);
+    const rail = within(screen.getByRole("navigation", { name: "Primary navigation" }));
+    const selected = () => rail.getByRole("link", { current: "page" });
+    expect(selected()).toHaveAttribute("href", "/settings?tab=ai-models");
+    env.search = "?tab=access";
+    rerender(<AppShell>Users</AppShell>);
+    expect(selected()).toHaveAttribute("href", "/settings?tab=users");
+    env.search = "?tab=permissions";
+    rerender(<AppShell>Permissions</AppShell>);
+    expect(selected()).toHaveAttribute("href", "/settings?tab=permissions");
+    env.pathname = "/agents";
+    rerender(<AppShell>Agents</AppShell>);
+    expect(selected()).toHaveAttribute("href", "/agents");
+  });
+
   it("renders brand + nav and marks the active route", () => {
     render(
       <AppShell>
@@ -142,6 +189,32 @@ describe("AppShell primary rail", () => {
     expect(rail.queryByRole("button", { name: /expand|collapse/i })).not.toBeInTheDocument();
   });
 
+  it("keeps links named and the current route marked when the sidebar is collapsed", async () => {
+    env.pathname = "/squads/sq1/agents/ag1";
+    env.inboxUnread = 3;
+    const { container } = render(<AppShell>Agent</AppShell>);
+    await userEvent.click(screen.getByRole("button", { name: "Collapse sidebar", expanded: true }));
+    expect(container.querySelector(".shell")).toHaveClass("rail-collapsed");
+    expect(screen.getByRole("button", { name: "Expand sidebar", expanded: false })).toBeInTheDocument();
+    const rail = within(screen.getByRole("navigation", { name: "Primary navigation" }));
+    expect(rail.getByRole("link", { name: "Agents", current: "page" })).toHaveAttribute("href", "/agents");
+    expect(rail.getByRole("link", { name: "Squads" })).toHaveAttribute("href", "/squads");
+    expect(rail.getByRole("link", { name: "Inbox, 3 unread" })).toHaveAttribute("href", "/inbox");
+  });
+
+  it("remembers the sidebar preference across pages and lets the user expand it again", async () => {
+    const { unmount } = render(<AppShell>Dashboard</AppShell>);
+    await userEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+    expect(window.localStorage.getItem(collapseKey("sidebar"))).toBe("0");
+    unmount();
+    env.pathname = "/squads";
+    const { container } = render(<AppShell>Squads</AppShell>);
+    expect(container.querySelector(".shell")).toHaveClass("rail-collapsed");
+    await userEvent.click(screen.getByRole("button", { name: "Expand sidebar", expanded: false }));
+    expect(container.querySelector(".shell")).not.toHaveClass("rail-collapsed");
+    expect(screen.getByRole("button", { name: "Collapse sidebar", expanded: true })).toBeInTheDocument();
+  });
+
   it("marks Agents active on an agent page and Squads inactive (S-397)", () => {
     env.pathname = "/squads/sq1/agents/ag1";
     render(
@@ -154,7 +227,7 @@ describe("AppShell primary rail", () => {
     expect(rail.getByRole("link", { name: "Squads" }).className).not.toContain("active");
   });
 
-  it("toggles the mobile drawer open and closed", async () => {
+  it("toggles the tablet drawer open and closed", async () => {
     const { container } = render(
       <AppShell>
         <p>x</p>
@@ -235,5 +308,64 @@ describe("AppShell primary rail", () => {
       </AppShell>,
     );
     expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toHaveTextContent("T-42");
+  });
+
+  it("highlights only Resources on its nested Settings route", () => {
+    env.pathname = "/settings/resources";
+    render(<AppShell>Resources</AppShell>);
+    const rail = within(screen.getByRole("navigation", { name: "Primary navigation" }));
+    expect(rail.getByRole("link", { current: "page" })).toHaveAttribute("href", "/settings/resources");
+  });
+});
+
+describe("AppShell phone navigation", () => {
+  beforeEach(() => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps workspace routes, active agent and unread count in the bottom bar", () => {
+    env.pathname = "/squads/sq1/agents/ag1";
+    env.inboxUnread = 5;
+    render(<AppShell>Agent</AppShell>);
+    const bar = within(screen.getByRole("navigation", { name: "Primary navigation" }));
+    expect(bar.getByRole("link", { name: "Home" })).toHaveAttribute("href", "/dashboard");
+    expect(bar.getByRole("link", { name: "Squads" })).toHaveAttribute("href", "/squads");
+    expect(bar.getByRole("link", { name: "Agents", current: "page" })).toHaveAttribute("href", "/agents");
+    expect(bar.getByRole("link", { name: "Inbox, 5 unread" })).toHaveAttribute("href", "/inbox");
+    expect(bar.getByRole("button", { name: "More" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: "Open menu" })).not.toBeInTheDocument();
+  });
+
+  it("opens profile, theme, and permitted links in More", async () => {
+    render(<AppShell>Dashboard</AppShell>);
+    await userEvent.click(screen.getByRole("button", { name: "More" }));
+    const drawer = within(screen.getByRole("dialog", { name: "Navigation menu" }));
+    expect(screen.queryByRole("button", { name: /(?:expand|collapse) sidebar/i })).not.toBeInTheDocument();
+    expect(drawer.getByTestId("theme-toggle")).toBeInTheDocument();
+    expect(drawer.getByTestId("user-menu")).toBeInTheDocument();
+    expect(drawer.getByRole("link", { name: "AI providers" })).toHaveAttribute("href", "/settings?tab=providers");
+    expect(drawer.queryByRole("link", { name: /Users|AI Models|Templates|Audit trail/ })).not.toBeInTheDocument();
+    await userEvent.click(drawer.getByRole("button", { name: "Close menu" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("exposes admin setup links and marks the selected settings tab", async () => {
+    env.user = { id: "u1", role: "platform_admin" };
+    env.pathname = "/settings";
+    env.search = "?tab=users";
+    render(<AppShell>Settings</AppShell>);
+    await userEvent.click(screen.getByRole("button", { name: "More", current: "location" }));
+    const drawer = within(screen.getByRole("dialog", { name: "Navigation menu" }));
+    expect(drawer.getByRole("link", { name: "AI Models" })).toHaveAttribute("href", "/settings?tab=ai-models");
+    expect(drawer.getByRole("link", { current: "page" })).toHaveAttribute("href", "/settings?tab=users");
+    expect(drawer.getByRole("link", { name: "Audit trail" })).toHaveAttribute("href", "/audit");
   });
 });

@@ -25,14 +25,7 @@ const env = vi.hoisted(() => ({
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: env.push }),
-}));
-
-vi.mock("../../components/AuthGate", () => ({
-  AuthGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
-vi.mock("../../components/AppShell", () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  useSearchParams: () => new URLSearchParams(window.location.search),
 }));
 
 // Heavy admin panels have their own suites — stub them so this file only
@@ -213,6 +206,29 @@ describe("SettingsPage member (non-admin) surface", () => {
 });
 
 describe("SettingsPage admin tab dispatch", () => {
+  it("waits for model data on first load and keeps cached models visible during refresh", () => {
+    setApi("/registry/ai-providers", []);
+    setApi(MODELS, null, { loading: true });
+    const { rerender } = render(<SettingsPage />);
+    expect(screen.getByRole("status")).toHaveTextContent("Loading providers and models…");
+    expect(screen.queryByText("No AI models registered")).not.toBeInTheDocument();
+
+    setApi(MODELS, [orphanModel], { loading: true });
+    rerender(<SettingsPage />);
+    expect(screen.queryByText("Loading providers and models…")).not.toBeInTheDocument();
+    expect(screen.getByRole("row", { name: /Orphan/ })).toBeInTheDocument();
+  });
+
+  it("follows sidebar tab changes without remounting Settings", () => {
+    const { rerender } = render(<SettingsPage />);
+    window.history.replaceState(null, "", "/settings?tab=users");
+    rerender(<SettingsPage />);
+    expect(screen.getByRole("heading", { name: "Users" })).toBeInTheDocument();
+    window.history.replaceState(null, "", "/settings");
+    rerender(<SettingsPage />);
+    expect(screen.getByRole("heading", { name: "Model landscape" })).toBeInTheDocument();
+  });
+
   it("maps the default providers tab to the merged AI Models view", () => {
     render(<SettingsPage />);
     expect(screen.getByRole("button", { name: "AI Models" })).toBeInTheDocument();

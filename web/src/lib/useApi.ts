@@ -23,7 +23,11 @@ import { useAuth } from "./auth";
 //   - Before the session is known the hook reports loading, not an error.
 //     It used to report "not authenticated", which pages showed as an
 //     error banner for the moment between sign-in and the first answer.
-export type UseApiOptions = { readonly resetOnPathChange?: boolean };
+export type UseApiOptions = {
+  readonly resetOnPathChange?: boolean;
+  // Persistent layouts can revalidate on navigation without clearing cached data.
+  readonly revalidateKey?: string;
+};
 
 type TaggedState<T> = ApiState<T> & { path: string; errorStatus: number };
 
@@ -44,7 +48,7 @@ export function useApi<T>(
   path: string,
   pollMs = 0,
   options: UseApiOptions = {},
-): ApiState<T> & { errorStatus: number; refresh: () => void } {
+): ApiState<T> & { errorStatus: number; refresh: () => void; refreshAsync: () => Promise<void> } {
   const { token, mode, user } = useAuth();
   const authed = mode === "oidc" ? !!user : !!token;
   const identity = mode === "oidc" ? user?.id ?? "" : token;
@@ -105,20 +109,23 @@ export function useApi<T>(
       if (document.visibilityState === "visible") load(false);
     }, pollMs);
     return () => window.clearInterval(timer);
-  }, [load, pollMs, tick]);
+  }, [load, pollMs, tick, options.revalidateKey]);
 
   const refresh = useCallback(() => setTick((t) => t + 1), []);
+  // For a user-initiated check that needs to show progress until the read
+  // settles. Use the same cache, error handling and stale-response guard.
+  const refreshAsync = useCallback(() => load(true), [load]);
 
   if (state.path !== path) {
     // The path changed and its first load has not landed: a cached answer
     // for the new path is right at once.
     const cached = key ? readApiCache<T>(key) : undefined;
     if (cached !== undefined) {
-      return { data: cached, loading: false, error: "", errorStatus: 0, refresh };
+      return { data: cached, loading: false, error: "", errorStatus: 0, refresh, refreshAsync };
     }
     if (options.resetOnPathChange) {
-      return { data: null, loading: true, error: "", errorStatus: 0, refresh };
+      return { data: null, loading: true, error: "", errorStatus: 0, refresh, refreshAsync };
     }
   }
-  return { data: state.data, loading: state.loading, error: state.error, errorStatus: state.errorStatus, refresh };
+  return { data: state.data, loading: state.loading, error: state.error, errorStatus: state.errorStatus, refresh, refreshAsync };
 }

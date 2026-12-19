@@ -8,6 +8,7 @@
 // keeps its own DB field; the control plane prepends it to the squad
 // context at injection time (prompt_handlers.go, S-179 composition).
 import { useEffect, useState } from "react";
+import { Loading } from "./Loading";
 import { EmptyState } from "./EmptyState";
 import { Modal } from "./Modal";
 import { EffectivePromptPanel } from "./EffectivePromptPanel";
@@ -105,7 +106,9 @@ export function SquadContextSection({
           What an agent actually receives: platform → organization → squad → agent, composed by
           the control plane. Read-only.
         </p>
-        {agentItems.length === 0 && !agents.loading ? (
+        {agents.loading && !agentItems.length ? (
+          <Loading>Loading agents…</Loading>
+        ) : agentItems.length === 0 ? (
           <EmptyState title="No agents in this squad" hint="Add an agent to preview its composed prompt." />
         ) : (
           <div className="entity-list">

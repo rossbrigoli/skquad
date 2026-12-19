@@ -1,0 +1,69 @@
+.heading {
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.heading h1 { margin: 0; }
+
+.actions {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.actions :global(.btn) { min-height: 44px; }
+
+.welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
+  padding: clamp(28px, 6vw, 64px) var(--space-4);
+  text-align: center;
+}
+
+.icon {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.welcome h2 {
+  margin: 0;
+  font-size: 22px;
+  letter-spacing: -0.4px;
+}
+
+.welcome p {
+  margin: var(--space-2) 0 0;
+  max-width: 420px;
+  color: var(--ink-muted);
+  font-size: var(--text-md);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.success {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.success p {
+  margin: var(--space-2) 0 0;
+  color: var(--ink-muted);
+  line-height: 1.6;
+}
+
+@media (max-width: 767px) {
+  .welcome .actions, .success .actions { width: 100%; }
+  .actions :global(.btn) { flex: 1; }
+}

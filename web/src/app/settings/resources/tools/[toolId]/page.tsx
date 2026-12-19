@@ -18,11 +18,10 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useParams } from "next/navigation";
-import { AppShell } from "../../../../../components/AppShell";
-import { AuthGate } from "../../../../../components/AuthGate";
 import { BuiltinToolConfig } from "../../../../../components/BuiltinToolConfig";
 import { DeleteResourceButton } from "../../../../../components/DeleteResourceButton";
 import { EmptyState } from "../../../../../components/EmptyState";
+import { Loading } from "../../../../../components/Loading";
 import { StatusChip } from "../../../../../components/StatusChip";
 import { useAuth } from "../../../../../lib/auth";
 import { useApi } from "../../../../../lib/useApi";
@@ -37,15 +36,13 @@ export default function ToolConfigPage() {
   const isAdmin = isPlatformAdmin(user?.role);
 
   return (
-    <AuthGate>
-      <AppShell>
-        {isBuiltinToolName(toolId) ? (
-          <BuiltinToolRoute name={toolId} isAdmin={isAdmin} />
-        ) : (
-          <RegistryToolRoute id={toolId} isAdmin={isAdmin} />
-        )}
-      </AppShell>
-    </AuthGate>
+    <>
+      {isBuiltinToolName(toolId) ? (
+        <BuiltinToolRoute name={toolId} isAdmin={isAdmin} />
+      ) : (
+        <RegistryToolRoute id={toolId} isAdmin={isAdmin} />
+      )}
+    </>
   );
 }
 
@@ -110,7 +107,7 @@ function RegistryToolRoute({ id, isAdmin }: { readonly id: string; readonly isAd
       );
     }
     if (resource.loading && !resource.data) {
-      return <div className="notice">Loading tool…</div>;
+      return <Loading block>Loading tool…</Loading>;
     }
     if (resource.data) {
       return <RegistryToolForm resource={resource.data} isAdmin={isAdmin} onSaved={() => resource.refresh()} />;
@@ -244,7 +241,7 @@ function RegistryToolForm({
               disabled={busy || !dirty || name.trim() === ""}
               onClick={() => { void save(); }}
             >
-              Save changes
+              {busy ? <Loading>Saving…</Loading> : "Save changes"}
             </button>
             {savedNote ? (
               <output className="notice" aria-live="polite">{savedNote}</output>

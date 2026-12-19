@@ -1,0 +1,363 @@
+.dashboard:global(.dashboard) {
+  container-type: inline-size;
+  gap: var(--space-4);
+}
+
+.dashboard > * {
+  min-width: 0;
+}
+
+.dashboard > :global(.metric-grid) {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.dashboard > :global(.metric-grid):not(:has(> :nth-child(4))) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.dashboard :global(.metric) {
+  gap: var(--space-1);
+  overflow-wrap: anywhere;
+}
+
+.dashboard :global(.metric-head) svg {
+  color: var(--ink-muted);
+}
+
+.dashboard :global(.metric-label) {
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+
+.dashboard :global(.metric-counts) {
+  gap: var(--space-1);
+}
+
+.dashboard :global(.metric-value) {
+  font-size: var(--text-2xl);
+}
+
+.pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.pair > :only-child {
+  grid-column: 1 / -1;
+}
+
+.providerSetup {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+}
+
+.providerSetup h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
+.providerSetup p {
+  margin: var(--space-1) 0 0;
+  line-height: 1.45;
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.cloud {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent-text);
+  border-radius: var(--radius-xl);
+}
+
+.providerSetup a {
+  flex: none;
+  min-height: 40px;
+  margin-left: auto;
+}
+
+.usage:global(.card) {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.usage :global(.dashboard-section-head) {
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--line);
+  justify-content: space-between;
+}
+
+.usage :global(.chart-toggles) {
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-3) 0;
+}
+
+.usage :global(.segmented) {
+  height: auto;
+}
+
+.usage :global(.segmented-btn) {
+  min-height: var(--space-5);
+}
+
+.plot {
+  padding: var(--space-3) var(--space-4);
+}
+
+/* Reserve the width of the formatted amounts so they never cover bars.
+   Align the date row with the plot rather than the amount column. */
+.plot :global(.chart-wrap) {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+
+.plot :global(.chart-wrap) > * {
+  grid-column: 1 / -1;
+}
+
+.plot :global(.chart-frame) {
+  display: grid;
+  grid-template-columns: subgrid;
+}
+
+.plot :global(.chart-yaxis) {
+  position: relative;
+  display: grid;
+  grid-area: 1 / 1;
+}
+
+.plot :global(.chart-y-label) {
+  position: relative;
+  grid-area: 1 / 1;
+  left: auto;
+  text-align: end;
+  color: var(--ink-muted);
+}
+
+.plot :global(.chart-svg),
+.plot :global(.chart-wrap) > :global(.chart-xaxis) {
+  grid-column: 2;
+}
+
+.plot :global(.chart-legend-item) {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.noUsage {
+  display: grid;
+  flex: 1;
+  place-content: center;
+  justify-items: center;
+  gap: var(--space-1);
+  min-height: 120px;
+  padding: var(--space-4);
+  text-align: center;
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.noUsage strong {
+  color: var(--ink);
+  font-weight: 550;
+}
+
+.noUsage svg {
+  margin-bottom: var(--space-1);
+}
+
+.setup {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  padding: var(--space-5);
+  border-radius: var(--radius-xl);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+  overflow-wrap: anywhere;
+}
+
+.setup h2 {
+  margin: 0;
+  font-size: var(--text-xl);
+}
+
+.setup p {
+  margin: 0;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+
+.steps {
+  margin: var(--space-3) 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  list-style: none;
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.steps li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.steps li > span:first-child {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  font-weight: 600;
+  background: var(--surface-sunken);
+}
+
+.steps li[aria-current] {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.steps li[aria-current] > span:first-child {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.steps li.done > span:first-child {
+  color: var(--status-done);
+  background: var(--status-done-bg);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.actions :is(a, button) {
+  min-height: 44px;
+  justify-content: center;
+}
+
+@container (max-width: 680px) {
+  .dashboard > :global(.metric-grid),
+  .dashboard > :global(.metric-grid):not(:has(> :nth-child(4))) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-2);
+  }
+
+  .dashboard :global(.metric):last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
+  .pair {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+
+  .providerSetup {
+    display: grid;
+    align-items: start;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: var(--space-3);
+    padding: var(--space-3);
+  }
+
+  .providerSetup a {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  .dashboard :global(.page-head) {
+    gap: var(--space-2);
+  }
+
+  .dashboard :global(.page-head-sub) {
+    order: 1;
+    flex-basis: 100%;
+  }
+
+  .setup {
+    padding: var(--space-4);
+  }
+
+  .steps {
+    flex-direction: column;
+  }
+
+  .actions {
+    width: 100%;
+  }
+
+  .actions :is(a, button) {
+    flex: 1 1 auto;
+  }
+
+  .dashboard :global(.metric) {
+    padding: var(--space-3);
+  }
+
+  .dashboard :global(.metric-value) {
+    font-size: var(--text-xl);
+  }
+
+  .dashboard :global(.page-title) {
+    font-size: var(--text-xl);
+  }
+
+  .dashboard :global(.range-picker-button),
+  .dashboard :global(.range-picker-preset),
+  .usage :global(.segmented-btn) {
+    min-height: 40px;
+  }
+
+  .usage :global(.segmented-btn) {
+    padding-inline: var(--space-2);
+  }
+}
+
+@media (pointer: coarse) {
+  .dashboard :global(.range-picker-button),
+  .dashboard :global(.range-picker-preset),
+  .providerSetup a,
+  .usage :global(.segmented-btn) {
+    min-height: 44px;
+  }
+}
+
+@container (max-width: 345px) {
+  .providerSetup {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .cloud {
+    display: none;
+  }
+
+  .usage :global(.segmented-btn) {
+    padding-inline: var(--space-1);
+  }
+
+  .dashboard :global(.range-picker-button) {
+    padding-inline: var(--space-2);
+    gap: var(--space-1);
+  }
+}

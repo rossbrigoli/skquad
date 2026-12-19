@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Loading } from "./Loading";
 import { Collapsible } from "./Collapsible";
 import { useApi } from "../lib/useApi";
 import type { AgentBuiltinToolView, AgentGrantToolView, AgentToolsView } from "../lib/api";
@@ -197,6 +198,7 @@ export function AgentToolsSection({
       </section>
     );
   }
+  if (tools.loading && !tools.data) return <Loading>Loading effective tools…</Loading>;
   if (!tools.data || !Array.isArray(tools.data.builtin)) return null;
   const builtin = tools.data.builtin;
   const grantTools = Array.isArray(tools.data.grant_tools) ? tools.data.grant_tools : [];

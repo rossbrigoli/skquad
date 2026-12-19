@@ -10,6 +10,7 @@ import { isPlatformAdmin } from "../lib/aimodels";
 import type { RegistryResource } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useApi } from "../lib/useApi";
+import { Loading } from "./Loading";
 import { EmptyState } from "./EmptyState";
 import { McpServerModal } from "./McpServerModal";
 import { StatusChip } from "./StatusChip";
@@ -43,7 +44,9 @@ export function McpResourcePanel() {
         ) : null}
       </div>
       {resources.error ? <div className="notice error">{resources.error}</div> : null}
-      {items.length === 0 && !resources.loading ? (
+      {resources.loading && !items.length ? (
+        <Loading>Loading MCP servers…</Loading>
+      ) : items.length === 0 ? (
         <EmptyState
           title="No MCP servers yet"
           hint="Add a server, then approve the tools agents may call on the server's page."

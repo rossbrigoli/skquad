@@ -11,6 +11,7 @@
 // control-plane workspace_files.go).
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Loading } from "./Loading";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Modal } from "./Modal";
 import { EmptyState } from "./EmptyState";
@@ -90,16 +91,15 @@ export function WorkspaceExplorer({
   readonly ownerOnly?: boolean;
 }) {
   const [cwd, setCwd] = useState("");
-  const [entries, setEntries] = useState<readonly WorkspaceEntry[]>([]);
+  // A pending folder listing is distinct from a known empty folder.
+  const [entries, setEntries] = useState<readonly WorkspaceEntry[] | null>(null);
   const [clipboard, setClipboard] = useState<Clipboard | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [confirmEntry, setConfirmEntry] = useState<WorkspaceEntry | null>(null);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [waking, setWaking] = useState(false);
-  // S-473: true until the first listing (or error) arrives, so the frame
-  // shows a loader instead of a misleading "Empty folder".
-  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
   const uploadRef = useRef<HTMLInputElement>(null);
@@ -116,13 +116,12 @@ export function WorkspaceExplorer({
           setEntries(sortWorkspaceEntries(listing.entries ?? []));
           setError("");
           setWaking(false);
-          setLoading(false);
           return;
         } catch (err) {
           if (err instanceof AgentWakingError) {
             if (attempt >= 30) {
               setWaking(false);
-              setLoading(false);
+              setEntries([]);
               setError("The agent did not finish waking. Try again in a moment.");
               return;
             }
@@ -133,7 +132,6 @@ export function WorkspaceExplorer({
           }
           setEntries([]);
           setWaking(false);
-          setLoading(false);
           setError(errMsg(err, "Could not list the workspace."));
           return;
         }
@@ -148,8 +146,18 @@ export function WorkspaceExplorer({
     fire(load(cwd));
   }, [cwd, load, ownerOnly]);
 
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      await load(cwd);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   const go = (dir: string) => {
     setNote("");
+    if (dir !== cwd) setEntries(null);
     setCwd(dir);
   };
 
@@ -276,14 +284,15 @@ export function WorkspaceExplorer({
       <div className="ws-bar">
         <WsPathBar cwd={cwd} crumbs={crumbs} onGo={go} />
         <div className="ws-actions">
+          {busy && !modal && !confirmEntry && !waking && <Loading compact label="Working…" />}
           {clipboard ? (
             <button type="button" className="btn" disabled={busy} onClick={() => fire(paste())}>
               <IconClipboard />
               Paste
             </button>
           ) : null}
-          <button type="button" className="btn btn-ghost ws-icon-btn" disabled={busy} onClick={() => fire(load(cwd))} aria-label="Refresh" title="Refresh">
-            <IconRefresh />
+          <button type="button" className="btn btn-ghost ws-icon-btn" disabled={busy || refreshing} onClick={() => fire(refresh())} aria-label="Refresh" title="Refresh">
+            {refreshing && !waking && entries !== null ? <Loading compact label="Refreshing…" /> : <IconRefresh />}
           </button>
           <button type="button" className="btn" disabled={busy} onClick={() => setModal({ kind: "newFolder" })}>
             <IconFolderPlus />
@@ -329,8 +338,8 @@ export function WorkspaceExplorer({
           fire(uploadFiles(Array.from(e.dataTransfer.files)));
         }}
       >
-        <WsBody loading={waking || loading} waking={waking} empty={entries.length === 0 && cwd === ""}>
-          <WsTable cwd={cwd} crumbs={crumbs} parent={parent} entries={entries} onGo={go}>
+        <WsBody loading={waking || entries === null} waking={waking} empty={entries?.length === 0 && cwd === ""}>
+          <WsTable cwd={cwd} crumbs={crumbs} parent={parent} entries={entries ?? []} onGo={go}>
             {(entry) => (
               <WsRow
                 key={entry.name}
@@ -612,7 +621,7 @@ function WsModalForm({
   const [name, setName] = useState(modal.kind === "rename" ? modal.original : "");
   const [folder, setFolder] = useState(cwd);
   const title = modalTitle(modal);
-  const submitLabel = busy ? "Working…" : modalSubmitLabel(modal);
+  const submitLabel = busy ? <Loading>Working…</Loading> : modalSubmitLabel(modal);
   return (
     <Modal title={title} onClose={onCancel}>
       <label className="field">
@@ -642,9 +651,6 @@ function WsModalForm({
   );
 }
 
-// WsLoader (S-473): fills the file frame while the first listing loads or
-// the agent's pod wakes up. A spinner, not a progress bar: how long a wake
-// takes is not known. The elapsed seconds show that it is still going.
 // The listing area: the loader while the agent wakes or the folder loads,
 // the empty state for an empty workspace root, else the table (children).
 export function WsBody({
@@ -658,6 +664,7 @@ export function WsBody({
   return <>{children}</>;
 }
 
+// S-473: show elapsed time while waiting for the agent to wake.
 export function WsLoader({ waking }: { readonly waking: boolean }) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
@@ -665,17 +672,18 @@ export function WsLoader({ waking }: { readonly waking: boolean }) {
     return () => window.clearInterval(timer);
   }, []);
   return (
-    <output className="ws-loader" aria-live="polite">
-      <span className="spinner" aria-hidden="true" />
-      <span className="ws-loader-text">
-        <strong>{waking ? "Waking the agent up…" : "Loading files…"}</strong>
-        {waking ? (
-          <span className="ws-loader-hint">
-            The agent was stopped to save resources. Its files show here once it is running; this usually takes under a
-            minute. {seconds > 0 ? `${seconds}s` : ""}
-          </span>
-        ) : null}
-      </span>
-    </output>
+    <div className="ws-loader">
+      <Loading>
+        <span className="ws-loader-text">
+          <strong>{waking ? "Waking the agent up…" : "Loading files…"}</strong>
+          {waking ? (
+            <span className="ws-loader-hint">
+              The agent was stopped to save resources. Its files usually appear within a minute.
+              {seconds > 0 ? <span aria-hidden="true"> {`${seconds}s`}</span> : null}
+            </span>
+          ) : null}
+        </span>
+      </Loading>
+    </div>
   );
 }

@@ -26,6 +26,15 @@ function series(id: string, name: string, values: Record<string, number>): Usage
 const identity = (n: number) => String(n);
 
 describe("BarChart", () => {
+  it("spaces out the labels on a compact plot without dropping daily data", () => {
+    const week = Array.from({ length: 7 }, (_, i) => `2026-10-0${i + 1}`);
+    const model = buildStackedChart(week, [series("a", "Alpha", { "2026-10-02": 30 })], "tokens");
+    const html = renderToStaticMarkup(createElement(BarChart, { model, formatValue: identity, maxDayLabels: 4 }));
+    expect(html).toContain("2026-10-02 · Alpha: 30");
+    expect(html.match(/class="chart-xlabel">\d+ Oct/g)).toHaveLength(3);
+    expect(html).not.toContain(">7 Oct<");
+  });
+
   it("renders one svg with stacked rects and legend entries", () => {
     const model = buildStackedChart(days, [
       series("a", "Alpha", { "2026-10-01": 30 }),

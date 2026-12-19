@@ -1,0 +1,29 @@
+.notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-block: var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--status-warning) 30%, var(--line));
+  overflow-wrap: anywhere;
+}
+
+.notice p {
+  margin: var(--space-1) 0 0;
+}
+
+.notice p:not([role="alert"]) {
+  color: var(--ink);
+}
+
+.notice button {
+  flex-shrink: 0;
+  min-height: 44px;
+}
+
+@media (max-width: 767px) {
+  .notice {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

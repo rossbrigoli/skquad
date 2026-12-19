@@ -9,10 +9,9 @@
 
 import Link from "next/link";
 import { useMemo, useState, type ReactNode } from "react";
-import { AppShell } from "../../../components/AppShell";
-import { AuthGate } from "../../../components/AuthGate";
 import { DeleteResourceButton } from "../../../components/DeleteResourceButton";
 import { GitResourceModal } from "../../../components/GitResourcePanel";
+import { Loading } from "../../../components/Loading";
 import { McpServerModal } from "../../../components/McpServerModal";
 import { SettingsTabs } from "../../../components/SettingsTabs";
 import { ResourceModal } from "../../../components/ResourceRegistryPanel";
@@ -363,89 +362,89 @@ export default function ResourcesPage() {
   // empty ones are listed compactly at the end.
   const filled = RESOURCE_SECTIONS.filter((s) => errorFor(s) !== "" || (!isLoading(s) && (countFor(s) ?? 0) > 0));
   const empty = RESOURCE_SECTIONS.filter((s) => errorFor(s) === "" && !isLoading(s) && (countFor(s) ?? 0) === 0);
+  const loading = RESOURCE_SECTIONS.some(isLoading);
 
   return (
-    <AuthGate>
-      <AppShell>
-        {/* S-416: the Settings title and tab bar stay on this page
-            (SettingsResources board), so the other tabs are one click away. */}
-        <h1 className="page-title">Settings</h1>
-        <SettingsTabs activeTab="resources" isAdmin={isAdmin} />
-        {!isAdmin ? (
-          <div className="notice" style={{ marginBottom: "var(--space-4)" }}>
-            You are signed in as <strong>{user?.role ?? "user"}</strong>. Registering or changing resources requires the{" "}
-            <strong>platform_admin</strong> role.
-          </div>
-        ) : null}
-        <div className="settings-layout resources-layout">
-          <nav className="settings-nav" aria-label="Resource types">
-            <input
-              type="search"
-              className="nav-filter"
-              placeholder="Filter resources"
-              aria-label="Filter resources"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            {RESOURCE_SECTIONS.map((s) => {
-              const n = countFor(s);
-              return (
-                <a key={s.id} href={`#${s.id}`}>
-                  <span>{s.label}</span>
-                  <span className="nav-count">{n ?? "…"}</span>
-                </a>
-              );
-            })}
-          </nav>
-          <div className="settings-body">
-            {filled.map((s) =>
-              s.key === "tools" ? (
-                <ToolsSection
-                  key={s.id}
-                  section={s}
-                  items={visibleTools}
-                  error={errorFor(s)}
-                  isAdmin={isAdmin}
-                  filtering={filtering}
-                  onAdd={() => setEditing({ section: s, resource: null })}
-                />
-              ) : (
-                <RegistrySection
-                  key={s.id}
-                  section={s}
-                  items={visible(s.key)}
-                  error={errorFor(s)}
-                  isAdmin={isAdmin}
-                  onAdd={() => setEditing({ section: s, resource: null })}
-                  onEdit={(r) => setEditing({ section: s, resource: r })}
-                  onDeleted={() => listFor(s.key).refresh()}
-                />
-              ),
-            )}
-            {filtering && filled.length === 0 ? (
-              <p className="resource-empty-text">Nothing matches “{query.trim()}”.</p>
-            ) : null}
-            {filtering ? null : (
-              <EmptySections
-                sections={empty}
-                isAdmin={isAdmin}
-                onAdd={(s) => setEditing({ section: s, resource: null })}
-              />
-            )}
-          </div>
+    <>
+      {/* S-416: the Settings title and tab bar stay on this page
+          (SettingsResources board), so the other tabs are one click away. */}
+      <h1 className="page-title">Settings</h1>
+      <SettingsTabs activeTab="resources" isAdmin={isAdmin} />
+      {!isAdmin ? (
+        <div className="notice" style={{ marginBottom: "var(--space-4)" }}>
+          You are signed in as <strong>{user?.role ?? "user"}</strong>. Registering or changing resources requires the{" "}
+          <strong>platform_admin</strong> role.
         </div>
-        {editing ? (
-          <EditorModal
-            editing={editing}
-            onClose={() => setEditing(null)}
-            onSaved={() => {
-              if (editing.section.key === "tools") lists.tools.refresh();
-              else listFor(editing.section.key).refresh();
-              setEditing(null);
-            }}
+      ) : null}
+      <div className="settings-layout resources-layout">
+        <nav className="settings-nav" aria-label="Resource types">
+          <input
+            type="search"
+            className="nav-filter"
+            placeholder="Filter resources"
+            aria-label="Filter resources"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
           />
-        ) : null}
-      </AppShell>
-    </AuthGate>
+          {RESOURCE_SECTIONS.map((s) => {
+            const n = countFor(s);
+            return (
+              <a key={s.id} href={`#${s.id}`}>
+                <span>{s.label}</span>
+                {n !== null ? <span className="nav-count">{n}</span> : null}
+              </a>
+            );
+          })}
+        </nav>
+        <div className="settings-body">
+          {filled.map((s) =>
+            s.key === "tools" ? (
+              <ToolsSection
+                key={s.id}
+                section={s}
+                items={visibleTools}
+                error={errorFor(s)}
+                isAdmin={isAdmin}
+                filtering={filtering}
+                onAdd={() => setEditing({ section: s, resource: null })}
+              />
+            ) : (
+              <RegistrySection
+                key={s.id}
+                section={s}
+                items={visible(s.key)}
+                error={errorFor(s)}
+                isAdmin={isAdmin}
+                onAdd={() => setEditing({ section: s, resource: null })}
+                onEdit={(r) => setEditing({ section: s, resource: r })}
+                onDeleted={() => listFor(s.key).refresh()}
+              />
+            ),
+          )}
+          {loading ? <Loading block={filled.length === 0}>Loading resources…</Loading> : null}
+          {filtering && !loading && filled.length === 0 ? (
+            <p className="resource-empty-text">Nothing matches “{query.trim()}”.</p>
+          ) : null}
+          {filtering ? null : (
+            <EmptySections
+              sections={empty}
+              isAdmin={isAdmin}
+              onAdd={(s) => setEditing({ section: s, resource: null })}
+            />
+          )}
+        </div>
+      </div>
+      {editing ? (
+        <EditorModal
+          editing={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            if (editing.section.key === "tools") lists.tools.refresh();
+            else listFor(editing.section.key).refresh();
+            setEditing(null);
+          }}
+        />
+      ) : null}
+    </>
   );
 }

@@ -25,24 +25,20 @@ vi.mock("next/link", () => ({
     </a>
   ),
 }));
-vi.mock("../../../components/AuthGate", () => ({
-  AuthGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-vi.mock("../../../components/AppShell", () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
 vi.mock("../../../components/DeleteResourceButton", () => ({
   DeleteResourceButton: ({ path }: { path: string }) => <button type="button" data-path={path}>Delete</button>,
 }));
 
 function fakeModal(testId: string) {
-  return (p: ModalProps) => (
-    <div data-testid={testId} data-resource={p.resource?.name ?? ""} data-type={p.resourceType ?? ""}>
-      <button type="button" onClick={p.onSaved}>
-        Save
-      </button>
-    </div>
-  );
+  return function FakeModal(p: ModalProps) {
+    return (
+      <div data-testid={testId} data-resource={p.resource?.name ?? ""} data-type={p.resourceType ?? ""}>
+        <button type="button" onClick={p.onSaved}>
+          Save
+        </button>
+      </div>
+    );
+  };
 }
 vi.mock("../../../components/RestResourcePanel", () => ({ RestResourceModal: fakeModal("rest-modal") }));
 vi.mock("../../../components/GitResourcePanel", () => ({ GitResourceModal: fakeModal("git-modal") }));
@@ -105,6 +101,23 @@ beforeEach(() => {
 });
 
 describe("Resources page (admin)", () => {
+  it("shares one loader across pending lists and waits before reporting no matches", async () => {
+    const user = userEvent.setup();
+    env.api["/registry/mcp"] = { loading: true };
+    env.api["/registry/ssh?include=grants"] = { loading: true };
+    const { rerender } = render(<ResourcesPage />);
+    expect(screen.getByRole("status")).toHaveTextContent("Loading resources…");
+    expect(screen.getByRole("row", { name: /GitHub API/ })).toBeInTheDocument();
+    await user.type(screen.getByRole("searchbox", { name: "Filter resources" }), "zzz");
+    expect(screen.queryByText(/Nothing matches/)).not.toBeInTheDocument();
+
+    env.api["/registry/mcp"] = { data: [] };
+    env.api["/registry/ssh?include=grants"] = { data: [] };
+    rerender(<ResourcesPage />);
+    expect(screen.queryByText("Loading resources…")).not.toBeInTheDocument();
+    expect(screen.getByText(/Nothing matches/)).toBeInTheDocument();
+  });
+
   it("indexes every type with its count and filters them", async () => {
     const user = userEvent.setup();
     render(<ResourcesPage />);

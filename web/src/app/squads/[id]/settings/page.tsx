@@ -7,10 +7,9 @@
 // The page is the designated home for future squad-level knobs.
 import { useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { AuthGate } from "../../../../components/AuthGate";
-import { AppShell } from "../../../../components/AppShell";
 import { ConfirmDialog } from "../../../../components/ConfirmDialog";
 import { EmptyState } from "../../../../components/EmptyState";
+import { Loading } from "../../../../components/Loading";
 import { SquadContextSection } from "../../../../components/SquadContextSection";
 import { SquadAccessGrantsPanel } from "../../../../components/SquadAccessGrantsPanel";
 import { SettingsNav, SettingsSaveBar, SettingsSection, UnitInput, type SettingsNavSection } from "../../../../components/SettingsLayout";
@@ -91,58 +90,58 @@ export default function SquadSettingsPage() {
   const agents = useApi<Agent[]>(canManage ? `/squads/${squadId}/agents` : "", 0);
 
   return (
-    <AuthGate>
-      <AppShell>
-        {/* S-416: the squad header (name, tabs) comes from AppShell. The
-            page is laid out like agent Settings: an index on the left,
-            titled sections of cards on the right. */}
-        {!squad && !squads.loading ? (
-          <EmptyState title="Squad not found" hint="It may have been removed." />
-        ) : null}
+    <>
+      {/* S-416: the squad header (name, tabs) comes from AppShell. The
+          page is laid out like agent Settings: an index on the left,
+          titled sections of cards on the right. */}
+      {squads.loading && !squads.data ? (
+        <Loading block>Loading squad settings…</Loading>
+      ) : !squad ? (
+        <EmptyState title="Squad not found" hint="It may have been removed." />
+      ) : null}
 
-        {squad ? (
-          <div className="settings-layout">
-            <SettingsNav sections={squadSettingsSections(canManage, isOwner)} />
-            <div className="settings-body">
-              <BoardPolicyPanel canManage={canManage} squadId={squadId} policy={policy} agents={agents} />
+      {squad ? (
+        <div className="settings-layout">
+          <SettingsNav sections={squadSettingsSections(canManage, isOwner)} />
+          <div className="settings-body">
+            <BoardPolicyPanel canManage={canManage} squadId={squadId} policy={policy} agents={agents} />
 
-              {/* S-350: direct squad access grants (talk/add_task/ping to a
-                  user or agent). Gated on isOwner, NOT canManage: the backend
-                  endpoints are strictly owner-only (loadOwnedSquad rejects
-                  even platform admins), unlike board policy (S-304). */}
-              {isOwner ? (
-                <SettingsSection
-                  id="squad-access"
-                  title="Access grants"
-                  hint="Who may talk to this squad's agents, add tasks or ping them."
-                >
-                  <div className="settings-card settings-card-pad settings-embedded">
-                    <SquadAccessGrantsPanel squadId={squadId} agents={agents.data ?? []} />
-                  </div>
-                </SettingsSection>
-              ) : null}
-
-              {/* T-12: the Squad Context tab was merged into Settings. Its
-                  content (mission + squad-context editor, effective-prompt
-                  preview, revision history) renders here as a section,
-                  gated exactly as the old /squads/<id>/prompt page was —
-                  any squad viewer, no owner gate. */}
+            {/* S-350: direct squad access grants (talk/add_task/ping to a
+                user or agent). Gated on isOwner, NOT canManage: the backend
+                endpoints are strictly owner-only (loadOwnedSquad rejects
+                even platform admins), unlike board policy (S-304). */}
+            {isOwner ? (
               <SettingsSection
-                id="squad-context"
-                title="Squad context"
-                hint="The mission and the squad's layer of every agent's prompt."
+                id="squad-access"
+                title="Access grants"
+                hint="Who may talk to this squad's agents, add tasks or ping them."
               >
                 <div className="settings-card settings-card-pad settings-embedded">
-                  <SquadContextSection squad={squad} onSaved={squads.refresh} />
+                  <SquadAccessGrantsPanel squadId={squadId} agents={agents.data ?? []} />
                 </div>
               </SettingsSection>
+            ) : null}
 
-              <SquadDangerZone squad={squad} token={token} onDeleted={() => router.push("/squads")} />
-            </div>
+            {/* T-12: the Squad Context tab was merged into Settings. Its
+                content (mission + squad-context editor, effective-prompt
+                preview, revision history) renders here as a section,
+                gated exactly as the old /squads/<id>/prompt page was —
+                any squad viewer, no owner gate. */}
+            <SettingsSection
+              id="squad-context"
+              title="Squad context"
+              hint="The mission and the squad's layer of every agent's prompt."
+            >
+              <div className="settings-card settings-card-pad settings-embedded">
+                <SquadContextSection squad={squad} onSaved={squads.refresh} />
+              </div>
+            </SettingsSection>
+
+            <SquadDangerZone squad={squad} token={token} onDeleted={() => router.push("/squads")} />
           </div>
-        ) : null}
-      </AppShell>
-    </AuthGate>
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -161,6 +160,9 @@ function BoardPolicyPanel({
 }) {
   if (!canManage) {
     return <output className="notice">Only the squad owner can view and edit board policy.</output>;
+  }
+  if (policy.loading && !policy.data) {
+    return <Loading>Loading board policy…</Loading>;
   }
   return (
     <>

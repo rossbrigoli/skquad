@@ -1,0 +1,434 @@
+.shell .shell-rail {
+  height: 100dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-block: var(--space-4);
+}
+
+.shell-rail .rail-brand-block {
+  margin-bottom: var(--space-1);
+}
+
+.shell-rail .rail-label {
+  font-weight: 600;
+  color: var(--ink-muted);
+  padding-block: var(--space-4) var(--space-2);
+}
+
+.shell-rail .nav-item {
+  flex-shrink: 0;
+  min-height: 36px;
+  border-radius: var(--radius-lg);
+}
+
+.shell-rail .rail-footer {
+  padding-top: var(--space-3);
+}
+
+.shell-rail .user-popover {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.shell .topbar-crumbs {
+  flex: 1;
+}
+
+.shell .sidebar-toggle {
+  display: none;
+}
+
+/* Only the docked sidebar collapses. Tablet and phone drawers keep their labels. */
+@media (width >= 1024px) {
+  .shell .sidebar-toggle {
+    display: inline-grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    margin-left: calc(-1 * var(--space-2));
+    padding: 0;
+    border-radius: var(--radius-lg);
+    flex: none;
+  }
+
+  .shell.rail-collapsed {
+    --rail-primary: 72px;
+  }
+
+  .rail-collapsed > .shell-rail {
+    z-index: 41;
+    min-width: 0;
+    padding-inline: var(--space-2);
+  }
+
+  .rail-collapsed .rail-brand-block,
+  .rail-collapsed .nav-item,
+  .rail-collapsed .user-menu-button {
+    justify-content: center;
+    padding-inline: 0;
+  }
+
+  .rail-collapsed .rail-brand { padding-inline: 0; }
+  .rail-collapsed .rail-wordmark,
+  .rail-collapsed .rail-brand-version,
+  .rail-collapsed .rail-brand-block + .rail-label,
+  .rail-collapsed .user-menu-chevron {
+    display: none;
+  }
+
+  .rail-collapsed .rail-label {
+    font-size: 0;
+    padding: 0;
+    margin: var(--space-2) var(--space-3);
+    border-top: 1px solid var(--line);
+  }
+
+  .rail-collapsed .nav-item {
+    min-height: 40px;
+  }
+
+  .rail-collapsed .nav-item-main > svg {
+    width: 19px;
+    height: 19px;
+  }
+
+  /* Fixed labels can extend past the scrolling rail without widening it.
+     Keep them in the accessibility tree even when visually hidden. */
+  .rail-collapsed .nav-item-label {
+    position: fixed;
+    left: calc(var(--rail-primary) + var(--space-2));
+    pointer-events: none;
+    opacity: 0;
+    white-space: nowrap;
+    background: var(--ink);
+    color: var(--surface);
+    border-radius: var(--radius-lg);
+    padding: var(--space-2) var(--space-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .rail-collapsed .nav-item:is(:hover, :focus-visible) .nav-item-label {
+    opacity: 1;
+  }
+
+  .rail-collapsed .nav-badge {
+    position: absolute;
+    top: 5px;
+    right: 8px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    padding: 0;
+    font-size: 0;
+  }
+
+  .rail-collapsed .user-menu-id {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+
+  .rail-collapsed .user-popover {
+    position: fixed;
+    inset: auto auto var(--space-4) calc(var(--rail-primary) + var(--space-2));
+    width: 240px;
+    max-height: calc(100dvh - var(--space-6));
+    overflow-y: auto;
+    margin: 0;
+  }
+}
+
+@media (width >= 1024px) and (prefers-reduced-motion: no-preference) {
+  .shell {
+    transition: grid-template-columns var(--motion-base) var(--ease-out);
+  }
+}
+
+.shell-menu-trigger,
+.shell-menu-close {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border-radius: var(--radius-lg);
+  color: var(--ink);
+  background: transparent;
+  font-size: var(--text-2xl);
+  border: 0;
+  cursor: pointer;
+}
+
+.shell-menu-trigger,
+.phone-nav {
+  display: none;
+}
+
+.shell-menu-trigger:hover,
+.shell-menu-close:hover {
+  background: var(--surface-sunken);
+}
+
+.shell-menu-drawer {
+  position: fixed;
+  inset: 0 auto 0 0;
+  height: 100dvh;
+  max-height: none;
+  width: min(320px, 90vw);
+  max-width: none;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: var(--rail-bg);
+  color: var(--ink);
+}
+
+.shell-menu-drawer::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+html:has(.shell-menu-drawer[open]) {
+  overflow: hidden;
+}
+
+.shell-menu-drawer .nav-item,
+.shell-menu-drawer .user-menu-button {
+  min-height: 44px;
+}
+
+.shell-menu-drawer .user-popover-link {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+.shell .crumb-link {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shell .settings-tabs {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scroll-padding-inline: var(--space-3);
+}
+
+.shell .settings-tabs button {
+  flex-shrink: 0;
+}
+
+.shell .settings-tabs,
+.shell .squad-tabs {
+  overflow-y: hidden;
+}
+
+.shell .settings-tabs button,
+.shell .squad-tab {
+  margin-bottom: 0;
+}
+
+.shell .squad-header .agent-header-id {
+  flex: 1;
+}
+
+@media (width < 1024px) {
+  .shell:has(> .content-col) {
+    --topbar-height: 52px;
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 100dvh;
+  }
+
+  .shell > .shell-rail {
+    display: none;
+  }
+
+  .shell .topbar {
+    min-height: var(--topbar-height);
+    padding-inline: var(--space-4);
+    gap: var(--space-2);
+  }
+
+  .shell-menu-trigger {
+    display: inline-grid;
+  }
+
+  .shell .notif-bell-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .shell .notif-badge {
+    top: 0;
+    right: 0;
+  }
+
+  .shell .theme-toggle-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .shell .theme-toggle-btn:focus-within {
+    outline: 2px solid var(--focus);
+  }
+
+  .shell .settings-tabs button,
+  .shell .squad-tab,
+  .shell .crumb-link {
+    min-height: 44px;
+    align-content: center;
+  }
+}
+
+@media (width < 768px) {
+  html:has(.shell) {
+    --phone-nav-height: calc(64px + env(safe-area-inset-bottom));
+    scroll-padding-bottom: var(--phone-nav-height);
+  }
+
+  .shell > .content-col {
+    padding-bottom: var(--phone-nav-height);
+  }
+
+  .shell .content-col > .content {
+    padding: var(--space-4);
+  }
+
+  /* Sticky save controls must stay above the fixed phone navigation. */
+  .shell .settings-save-bar,
+  .shell .config-save-bar.is-dirty {
+    bottom: var(--phone-nav-height);
+  }
+
+  .shell :not(.settings-body) > .settings-save-bar {
+    margin-inline: calc(-1 * var(--space-4));
+    margin-bottom: calc(-1 * var(--space-4));
+    padding-inline: var(--space-4);
+  }
+
+  .shell .topbar {
+    padding-right: var(--space-2);
+  }
+
+  .shell .crumb:not(:nth-last-child(-n + 2)),
+  .shell .crumb:nth-last-child(2) .crumb-sep {
+    display: none;
+  }
+
+  .shell .crumb:nth-last-child(2) {
+    max-width: 45%;
+  }
+
+  .shell .squad-header .squad-tabs,
+  .shell .squad-tabs.agent-tabs {
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .shell .squad-tabs.agent-tabs {
+    flex-wrap: wrap;
+    flex-shrink: 0;
+    row-gap: 0;
+  }
+
+  .shell .agent-tabs .squad-tab {
+    font-size: var(--text-sm);
+  }
+
+  .shell .squad-header .squad-tab,
+  .shell .agent-tabs .squad-tab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+  }
+
+  .phone-nav {
+    display: grid;
+    position: fixed;
+    z-index: 40;
+    inset: auto 0 0;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    height: var(--phone-nav-height);
+    padding: var(--space-1) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    background: var(--surface);
+    border-top: 1px solid var(--line);
+  }
+
+  .phone-nav :is(a, button) {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-1);
+    padding: 0;
+    border: 0;
+    font-size: var(--text-xs);
+    font-weight: 500;
+    background: none;
+    color: var(--ink-muted);
+    cursor: pointer;
+  }
+
+  .phone-nav .nav-item-main {
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .phone-nav [aria-current],
+  .phone-nav [aria-expanded=true] {
+    font-weight: 600;
+    color: var(--accent-text);
+  }
+
+  .phone-nav [aria-current]::before {
+    content: "";
+    width: var(--space-6);
+    height: 2px;
+    position: absolute;
+    top: calc(-1 * var(--space-1));
+    background: var(--accent);
+    border-radius: var(--radius-round);
+  }
+
+  .phone-nav .nav-badge {
+    position: absolute;
+    left: calc(50% + var(--space-1));
+    top: 0;
+    padding: 0 var(--space-1);
+    border-radius: var(--radius-round);
+  }
+
+  .shell-menu-drawer {
+    inset: auto 0 0;
+    height: auto;
+    width: 100%;
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  }
+
+  .shell-menu-drawer .shell-rail {
+    height: auto;
+    max-height: calc(100dvh - var(--space-6));
+    padding: var(--space-2) var(--space-4) calc(var(--space-4) + env(safe-area-inset-bottom));
+    border: none;
+  }
+
+  .shell-menu-drawer .rail-footer {
+    margin-top: var(--space-4);
+  }
+
+  .shell-theme {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-left: var(--space-3);
+    margin-bottom: var(--space-3);
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+}

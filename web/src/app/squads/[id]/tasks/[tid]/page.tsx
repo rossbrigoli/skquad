@@ -5,15 +5,16 @@ import Link from "next/link";
 import { useRef, useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { ActivityFeed } from "../../../../../components/ActivityFeed";
-import { AuthGate } from "../../../../../components/AuthGate";
 import { ConfirmDialog } from "../../../../../components/ConfirmDialog";
 import { Modal, ModalForm } from "../../../../../components/Modal";
-import { AppShell } from "../../../../../components/AppShell";
 import { AttachmentThumbs } from "../../../../../components/AttachmentThumbs";
 import { Collapsible } from "../../../../../components/Collapsible";
 import { EmptyState } from "../../../../../components/EmptyState";
+import { Loading } from "../../../../../components/Loading";
 import { StatusChip } from "../../../../../components/StatusChip";
 import { useApi } from "../../../../../lib/useApi";
+import { agentNeedsSetup, assigneeOption } from "../../../../../lib/agentLlm";
+import { agentHref } from "../../../../../lib/menu";
 import { useAuth } from "../../../../../lib/auth";
 import { apiDelete, apiGet, apiPatch, apiPost, apiUploadImage, type Agent, type AuditEntry, type Message, type Task, type TaskDependencies, type TaskDependencyRef, type TaskToolEvents } from "../../../../../lib/api";
 import { eventSummary, toolEventsBadge, worstExecution } from "../../../../../lib/toolEvents";
@@ -133,90 +134,86 @@ export default function TaskDetailPage() {
 
   if (task.error) {
     return (
-      <AuthGate>
-        <AppShell>
-          <EmptyState title="Task not found" hint={task.error} />
-        </AppShell>
-      </AuthGate>
+      <EmptyState title="Task not found" hint={task.error} />
     );
   }
 
   if (!current) {
     return (
-      <AuthGate>
-        <AppShell>
-          <EmptyState title="Loading task…" hint="Fetching task, thread and history." />
-        </AppShell>
-      </AuthGate>
+      <Loading block hint="Fetching task, thread and history.">Loading task…</Loading>
     );
   }
 
   return (
-    <AuthGate>
-      <AppShell>
-        <TaskHeader
-          task={current}
-          squadId={squadId}
-          assignee={assignee}
-          onEdit={() => setEditing(true)}
-          onDelete={() => setDeleting(true)}
-        />
-        {current.description ? (
-          <p style={{ whiteSpace: "pre-wrap", marginTop: "var(--space-3)" }}>{current.description}</p>
-        ) : null}
+    <>
+      <TaskHeader
+        task={current}
+        squadId={squadId}
+        assignee={assignee}
+        onEdit={() => setEditing(true)}
+        onDelete={() => setDeleting(true)}
+      />
+      {current.description ? (
+        <p style={{ whiteSpace: "pre-wrap", marginTop: "var(--space-3)" }}>{current.description}</p>
+      ) : null}
 
-        {resultInfo ? (
-          <section className={`result-panel ${resultInfo.tone}`} aria-label="Task result">
-            <div className="result-head">
-              <span className={`chip ${resultInfo.tone === "blocked" ? "chip-blocked" : "chip-done"}`}>
-                {resultInfo.label}
-              </span>
-              {resultInfo.at ? <span className="muted">{formatRelativeTime(resultInfo.at)}</span> : null}
-            </div>
-            <p className="result-text">{resultInfo.text}</p>
-          </section>
-        ) : null}
-
-        {actionError ? <div className="notice error">{actionError}</div> : null}
-
-        {/* S-278: task dependencies — declare "depends on", see what's waiting. */}
-        <DependenciesSection squadId={squadId} taskId={taskId} onChanged={() => task.refresh()} />
-
-        <section style={{ marginTop: "var(--space-4)" }}>
-          <h2 style={{ fontSize: "var(--text-lg)", margin: "0 0 var(--space-2)" }}>Actions</h2>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-2)", alignItems: "center" }}>
-            {MOVE_TARGETS.filter((t) => t.status !== current.status).map((t) => (
-              <button key={t.status} type="button" className="btn" disabled={busy} onClick={() => void move(t.status)}>
-                Move to {t.label}
-              </button>
-            ))}
-            <label style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
-              <span className="muted">Reassign:</span>
-              <Select
-                value={current.assignee_agent_id ?? ""}
-                placeholder="select agent…"
-                disabled={busy}
-                onChange={(v) => void reassign(v)}
-                options={(agents.data || []).map((agent) => ({ value: agent.id, label: agent.name }))}
-              />
-            </label>
+      {resultInfo ? (
+        <section className={`result-panel ${resultInfo.tone}`} aria-label="Task result">
+          <div className="result-head">
+            <span className={`chip ${resultInfo.tone === "blocked" ? "chip-blocked" : "chip-done"}`}>
+              {resultInfo.label}
+            </span>
+            {resultInfo.at ? <span className="muted">{formatRelativeTime(resultInfo.at)}</span> : null}
           </div>
+          <p className="result-text">{resultInfo.text}</p>
         </section>
+      ) : null}
 
-        <TaskThreadSection
-          current={current}
-          messages={messages}
-          attachBusy={attachBusy}
-          attachInputRef={attachInputRef}
-          onAttach={(file) => void attachImage(file)}
-        />
+      {actionError ? <div className="notice error">{actionError}</div> : null}
 
-        {/* S-417 (ADR-0024 D7): tool calls the agent reported, with a gap badge. */}
-        <ToolEventsSection squadId={squadId} taskId={taskId} />
+      {/* S-278: task dependencies — declare "depends on", see what's waiting. */}
+      <DependenciesSection squadId={squadId} taskId={taskId} onChanged={() => task.refresh()} />
 
-        {/* S-235: status timeline is collapsible (expanded by default;
-            session-persisted via the shared Collapsible pattern). */}
-        <Collapsible id={`task-timeline-${taskId}`} initialOpen title="Status timeline">
+      <section style={{ marginTop: "var(--space-4)" }}>
+        <h2 style={{ fontSize: "var(--text-lg)", margin: "0 0 var(--space-2)" }}>Actions</h2>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-2)", alignItems: "center" }}>
+          {MOVE_TARGETS.filter((t) => t.status !== current.status).map((t) => (
+            <button key={t.status} type="button" className="btn" disabled={busy} onClick={() => void move(t.status)}>
+              Move to {t.label}
+            </button>
+          ))}
+          <label style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+            <span className="muted">Reassign:</span>
+            <Select
+              value={current.assignee_agent_id ?? ""}
+              placeholder="select agent…"
+              disabled={busy || (agents.loading && !agents.data)}
+              onChange={(v) => void reassign(v)}
+              options={(agents.data || []).map(assigneeOption)}
+            />
+          </label>
+          {busy && <Loading>Updating task…</Loading>}
+        </div>
+      </section>
+
+      <TaskThreadSection
+        current={current}
+        messages={messages}
+        loading={thread.loading && !thread.data}
+        attachBusy={attachBusy}
+        attachInputRef={attachInputRef}
+        onAttach={(file) => void attachImage(file)}
+      />
+
+      {/* S-417 (ADR-0024 D7): tool calls the agent reported, with a gap badge. */}
+      <ToolEventsSection squadId={squadId} taskId={taskId} />
+
+      {/* S-235: status timeline is collapsible (expanded by default;
+          session-persisted via the shared Collapsible pattern). */}
+      <Collapsible id={`task-timeline-${taskId}`} initialOpen title="Status timeline">
+        {audit.loading && !audit.data ? (
+          <Loading>Loading status timeline…</Loading>
+        ) : (
           <ActivityFeed
             squadId={squadId}
             entries={timeline}
@@ -224,35 +221,35 @@ export default function TaskDetailPage() {
             emptyTitle="No recorded changes yet"
             emptyHint="Status moves, assignments and messages on this task appear here."
           />
-        </Collapsible>
+        )}
+      </Collapsible>
 
-        {editing ? (
-          <Modal title="Edit task" onClose={() => setEditing(false)}>
-            <TaskEditForm
-              task={current}
-              token={token}
-              onCancel={() => setEditing(false)}
-              onSaved={() => {
-                setEditing(false);
-                task.refresh();
-              }}
-            />
-          </Modal>
-        ) : null}
-
-        {deleting ? (
-          <ConfirmDialog
-            title="Delete this task?"
-            body={`“${current.title}” and its full message history will be removed. This cannot be undone.`}
-            onConfirm={async () => {
-              await apiDelete(`/tasks/${taskId}`, token);
-              router.push(`/squads/${squadId}/board`);
+      {editing ? (
+        <Modal title="Edit task" onClose={() => setEditing(false)}>
+          <TaskEditForm
+            task={current}
+            token={token}
+            onCancel={() => setEditing(false)}
+            onSaved={() => {
+              setEditing(false);
+              task.refresh();
             }}
-            onClose={() => setDeleting(false)}
           />
-        ) : null}
-      </AppShell>
-    </AuthGate>
+        </Modal>
+      ) : null}
+
+      {deleting ? (
+        <ConfirmDialog
+          title="Delete this task?"
+          body={`“${current.title}” and its full message history will be removed. This cannot be undone.`}
+          onConfirm={async () => {
+            await apiDelete(`/tasks/${taskId}`, token);
+            router.push(`/squads/${squadId}/board`);
+          }}
+          onClose={() => setDeleting(false)}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -331,10 +328,10 @@ function TaskHeader({
         </p>
         {assignee ? (
           <Link
-            href={`/squads/${squadId}/agents/${assignee.id}`}
+            href={agentHref(squadId, assignee.id)}
             className="btn btn-sm btn-primary"
           >
-            Talk to {assignee.name}
+            {agentNeedsSetup(assignee) ? `View setup for ${assignee.name}` : `Talk to ${assignee.name}`}
           </Link>
         ) : null}
       </div>
@@ -397,12 +394,14 @@ function TaskEditForm({
 function TaskThreadSection({
   current,
   messages,
+  loading,
   attachBusy,
   attachInputRef,
   onAttach,
 }: {
   readonly current: Task;
   readonly messages: Message[];
+  readonly loading: boolean;
   readonly attachBusy: boolean;
   readonly attachInputRef: React.RefObject<HTMLInputElement | null>;
   readonly onAttach: (file: File) => void;
@@ -413,7 +412,7 @@ function TaskThreadSection({
       initialOpen
       title={
         <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
-          Thread <span className="chip chip-idle">{messages.length}</span>
+          Thread {!loading && <span className="chip chip-idle">{messages.length}</span>}
         </span>
       }
     >
@@ -438,11 +437,13 @@ function TaskThreadSection({
             onClick={() => attachInputRef.current?.click()}
             title={attachBusy ? "Uploading…" : "Attach an image (png/jpg/gif/webp, ≤5 MB)"}
           >
-            {attachBusy ? "Uploading…" : "📎 Attach image"}
+            {attachBusy ? <Loading>Uploading…</Loading> : "📎 Attach image"}
           </button>
         </div>
       ) : null}
-      {messages.length === 0 ? (
+      {loading ? (
+        <Loading>Loading task messages…</Loading>
+      ) : messages.length === 0 ? (
         <EmptyState
           title={current.assignee_agent_id ? "No task messages yet" : "Assign an agent to start a thread"}
           hint="Messages here are scoped to this task and delivered to the assigned agent."
@@ -508,6 +509,7 @@ function DependenciesSection({
     const timer = setTimeout(async () => {
       if (q.length < 2) {
         setResults([]);
+        setSearching(false);
         return;
       }
       setSearching(true);
@@ -576,7 +578,9 @@ function DependenciesSection({
       </h2>
       {error ? <div className="notice error">{error}</div> : null}
 
-      {dependsOn.length === 0 ? (
+      {deps.loading && !deps.data ? (
+        <Loading>Loading dependencies…</Loading>
+      ) : dependsOn.length === 0 ? (
         <p className="muted" style={{ margin: "0 0 var(--space-2)" }}>
           This task does not depend on anything yet.
         </p>
@@ -598,7 +602,12 @@ function DependenciesSection({
           disabled={busy}
           onChange={(e) => setQuery(e.target.value)}
         />
-        {searching ? <div className="muted" style={{ marginTop: "var(--space-1)" }}>Searching…</div> : null}
+        {busy && <Loading>Updating dependencies…</Loading>}
+        {searching ? (
+          <div className="muted" style={{ marginTop: "var(--space-1)" }}>
+            <Loading>Searching…</Loading>
+          </div>
+        ) : null}
         {!searching && results.length > 0 ? (
           <div className="entity-list" style={{ marginTop: "var(--space-1)" }}>
             {results.map((t) => (

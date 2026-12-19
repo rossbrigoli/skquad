@@ -16,12 +16,27 @@
 // status chip says "Running"; failed agents keep a red border.
 
 import Link from "next/link";
+import { useId } from "react";
 import { RuntimePresence } from "./RuntimePresence";
 import { StatusChip } from "./StatusChip";
+import { agentNeedsSetup } from "../lib/agentLlm";
 import { agentInitials, type ActivityBar } from "../lib/directory";
 import { agentStatus, type StatusKey } from "../lib/status";
 import type { Agent, AgentTaskBrief } from "../lib/api";
 import { orText } from "../lib/format";
+import { agentHref } from "../lib/menu";
+import styles from "./AgentTiles.module.css";
+
+type SetupHint = "Setup needed" | "Check setup";
+
+export function AgentSetupChip({ hint = "Setup needed", id }: { readonly hint?: SetupHint; readonly id?: string }) {
+  const pending = hint === "Setup needed";
+  return (
+    <span id={id} className={pending ? "chip chip-pending" : "chip chip-idle"}>
+      {hint}
+    </span>
+  );
+}
 
 // agentTileClass maps a status to the tile modifier class. Kept exported
 // so the class contract is unit-testable without rendering.
@@ -75,6 +90,7 @@ export function AgentTile({
   costLabel,
   costCaption = "Cost",
   activity,
+  setupHint,
   variant,
 }: {
   readonly agent: Agent;
@@ -85,17 +101,25 @@ export function AgentTile({
   readonly costCaption?: string;
   // S-397: daily activity for the sparkline (see lib/directory activityBars).
   readonly activity?: readonly ActivityBar[];
+  readonly setupHint?: SetupHint;
   // S-242: optional styling hook (see agentTileClass).
   readonly variant?: string;
 }) {
   const status = agentStatus(agent);
+  const hintId = useId();
   const taskLine = agentTaskLine(agent);
   const hasFoot = Boolean(agent.model) || Boolean(costLabel) || Boolean(activity);
   // S-427: no prefetch. A page of tiles prefetched one dynamic route each,
   // all at load time on the same server that answers /proxy, which slowed
   // the page's own data. Links in other lists and cards do the same.
   return (
-    <Link href={href} prefetch={false} className={agentTileClass(status, variant)} aria-label={`${agent.name}, ${status}`}>
+    <Link
+      href={href}
+      prefetch={false}
+      className={agentTileClass(status, variant)}
+      aria-label={`${agent.name}, ${status}`}
+      aria-describedby={setupHint ? hintId : undefined}
+    >
       <span className="agent-tile-head">
         <span className="agent-tile-avatar" aria-hidden="true">
           {agentInitials(agent.name)}
@@ -113,7 +137,7 @@ export function AgentTile({
           <RuntimePresence agent={agent} />
         </span>
       </span>
-      <span className="agent-tile-now">
+      <span className={setupHint ? `agent-tile-now ${styles.withHint}` : "agent-tile-now"}>
         {taskLine ? (
           <span className="agent-tile-task" title={taskLine}>
             {taskLine}
@@ -121,6 +145,7 @@ export function AgentTile({
         ) : (
           <span className="agent-tile-quiet">No tasks yet</span>
         )}
+        {setupHint && <AgentSetupChip id={hintId} hint={setupHint} />}
       </span>
       {hasFoot ? (
         <span className="agent-tile-foot">
@@ -147,7 +172,12 @@ export function AgentTilesGrid({ agents }: { readonly agents: readonly Agent[] }
   return (
     <div className="agent-tile-grid">
       {agents.map((agent) => (
-        <AgentTile key={agent.id} agent={agent} href={`/squads/${agent.squad_id}/agents/${agent.id}`} />
+        <AgentTile
+          key={agent.id}
+          agent={agent}
+          href={agentHref(agent.squad_id, agent.id)}
+          setupHint={agentNeedsSetup(agent) ? "Setup needed" : undefined}
+        />
       ))}
     </div>
   );

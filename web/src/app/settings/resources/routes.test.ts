@@ -8,6 +8,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
+const layoutSource = readFileSync(new URL("../../layout.tsx", import.meta.url), "utf8");
 const indexSource = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
 const toolsSource = readFileSync(new URL("./tools/page.tsx", import.meta.url), "utf8");
 const configSource = readFileSync(
@@ -27,7 +28,12 @@ const mcpDetailSource = readFileSync(
 describe("Resources page (S-401: one page)", () => {
   it("renders every type as a section from the shared catalog", () => {
     expect(indexSource).toContain("RESOURCE_SECTIONS");
-    expect(indexSource).toContain("<AppShell>");
+  });
+
+  it("uses the shared authenticated shell without mounting a second sidebar", () => {
+    expect(layoutSource).toContain("<AuthGate>");
+    expect(layoutSource).toContain("<AppShell>");
+    expect(indexSource).not.toContain("<AppShell");
   });
 });
 

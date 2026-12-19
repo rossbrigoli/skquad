@@ -95,6 +95,20 @@ function tileClassFor(markup: string, agentId: string): string {
     expect(cls).toBe("agent-tile");
   });
 
+  it("keeps the runtime status alongside setup guidance on incomplete squad agents", () => {
+    const tile = renderToStaticMarkup(createElement(AgentTilesGrid, { agents: [agents[1]] }));
+    expect(tile).toContain('aria-label="Breaker, error"');
+    expect(tile).toContain('class="chip chip-error"');
+    expect(tile).toContain("Setup needed");
+  });
+
+  it("accepts a complete model binding even when the model label is unavailable", () => {
+    const agent = { ...agents[2], ai_model_id: "model-1", identity_id: "identity-1" };
+    const tile = renderToStaticMarkup(createElement(AgentTilesGrid, { agents: [agent] }));
+    expect(tile).not.toContain("Setup needed");
+    expect(tile).not.toContain("Check setup");
+  });
+
   it("S-230/S-242: costLabel renders a plain-amount cost line; omitted means no cost element", () => {
     const withCost = renderToStaticMarkup(
       createElement(AgentTile, { agent: agents[0], href: "/squads/s1/agents/a1", costLabel: "USD 1.2500" }),

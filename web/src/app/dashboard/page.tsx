@@ -1,45 +1,23 @@
 "use client";
 
-// Dashboard (S-116) — landing page. One aggregated GET /dashboard call
-// powers squads + agents, costs, provider liveness and the resource
-// overview. Platform admins see everything (scope "all"); everyone else
-// sees owned + granted squads.
-//
-// S-190 adds GET /dashboard/usage: daily stacked-bar histograms per squad
-// and per agent with a tokens/cost toggle, and cost + token counts per
-// provider and per model in the AI Providers section.
-//
-// S-399 (UI v3): four metric cards (Users for admins, Squads, Agents with
-// running and error counts, Cost over a date range that defaults to this
-// month and covers the whole platform for admins). Every agent in scope is
-// in the usage series; the Resources section is gone (Settings → Resources
-// lists them).
-//
-// S-416: laid out as the Dashboard board: the date range is a button in
-// the page header (no Refresh button; the data polls), the chart controls
-// are small segmented controls, each squad is its own section headed by
-// its name, an agent count and "Open squad →", and AI providers are
-// one-line cards.
-//
-// S-431 (ADR-0026): the dashboard answers "is the platform healthy, and
-// what needs attention" (GET /dashboard/health). The per-squad agent
-// sections are gone (the Agents and Squads pages list them). New: Needs
-// attention, Platform services beside AI providers and Storage, Recent
-// errors, active users on the Users card and the month's pace on the Cost
-// card. Against an API without /dashboard/health the new sections stay
-// hidden.
+// The dashboard response scopes the team and metrics to the caller.
+// Only cost and usage follow the date range. Health and team status are live.
 
-import { useState, type ReactNode } from "react";
-import { AuthGate } from "../../components/AuthGate";
-import { AppShell } from "../../components/AppShell";
+import { useState } from "react";
+import Link from "next/link";
+import { modelGuidance, useAgentModelAccess } from "../../components/AgentModelSetup";
 import { BarChart } from "../../components/BarChart";
-import { EmptyState } from "../../components/EmptyState";
+import { Loading } from "../../components/Loading";
 import { MetricTile } from "../../components/MetricTile";
+import { IconBoard, IconCalendar, IconCloud, IconRobot, IconSquads, IconUser } from "../../components/icons";
 import { ProviderTilesGrid } from "../../components/ProviderTiles";
 import { NeedsAttention, PlatformServices, RecentErrors, StorageCard } from "../../components/PlatformHealth";
 import { ModeToggle, SourceToggle } from "../../components/ChartToggles";
 import { DateRangePicker, rangeIsValid, type DateRange } from "../../components/DateRangePicker";
 import { useApi } from "../../lib/useApi";
+import { useAuth } from "../../lib/auth";
+import { TeamOverview } from "./TeamOverview";
+import styles from "./Dashboard.module.css";
 import { formatCompact, formatMoneyCents, plural } from "../../lib/format";
 import {
   buildStackedChart,
@@ -54,7 +32,6 @@ import {
   blockedTaskCount,
   monthPace,
   nearLimit,
-  type AttentionTile,
   type DashboardHealthPayload,
 } from "../../lib/dashboardHealth";
 import {
@@ -124,7 +101,7 @@ export default function DashboardPage() {
   const { data: usage, error: usageError } = useApi<DashboardUsagePayload>(`/dashboard/usage?days=30${rangeQuery}`, POLL_MS);
   // S-431: platform health. An older API answers 404: the new sections
   // stay hidden and no error shows.
-  const { data: health } = useApi<DashboardHealthPayload>("/dashboard/health", POLL_MS);
+  const { data: health, error: healthError, errorStatus: healthStatus } = useApi<DashboardHealthPayload>("/dashboard/health", POLL_MS);
   const [mode, setMode] = useState<ChartMode>("tokens");
   const [source, setSource] = useState<ChartSource>("squads");
   const totals = dashboardTotals(data);
@@ -136,7 +113,8 @@ export default function DashboardPage() {
   const providerUsage = providerUsageMap(usage?.providers);
   // S-416: the platform monthly limit under the Cost card (admins only;
   // the endpoint is platform_admin-only on the server too).
-  const { data: budgets } = useApi<AdminBudgetsPayload>(isAdmin ? "/admin/budgets" : "", POLL_MS);
+  const { data: budgets, error: budgetError } = useApi<AdminBudgetsPayload>(isAdmin ? "/admin/budgets" : "", POLL_MS);
+  const missingBudget = isAdmin && !budgets;
   const { seriesNoun, rangeLabel } = usageLabels(usage, range, source);
   // Rendered on every poll, so relative times stay current.
   // eslint-disable-next-line react-hooks/purity -- intentional: the poll re-render is what ages the times.
@@ -147,139 +125,201 @@ export default function DashboardPage() {
     agentsInError: totals.agentsError,
     health: health ?? null,
     budgetsNearLimit: budgetsNearLimit(isAdmin, budgets?.users, health?.budget),
-  });
+  }).filter((tile) => !missingBudget || tile.id !== "budget");
 
   return (
-    <AuthGate>
-      <AppShell>
-        <div className="dashboard">
-          <div className="page-head">
-            <h1 className="page-title">Dashboard</h1>
-            {data ? (
-              <span className="page-head-sub">
-                {isAdmin ? "Platform-wide · you are a platform admin" : "Your squads and the ones shared with you"}
-              </span>
-            ) : null}
-            <div className="page-head-actions">
-              <DateRangePicker range={range} onChange={setRange} label="Date range" />
-            </div>
+    <div className={`dashboard ${styles.dashboard}`}>
+      <div className="page-head">
+        <h1 className="page-title">Dashboard</h1>
+        {data ? (
+          <span className="page-head-sub">
+            {isAdmin ? "Platform admin" : "Your squads and the ones shared with you"}
+          </span>
+        ) : null}
+        <div className="page-head-actions">
+          <DateRangePicker range={range} onChange={setRange} label="Date range" />
+        </div>
+      </div>
+      {error ? <div className="notice error">{error}</div> : null}
+      {usageError ? <div className="notice error">Usage series unavailable: {usageError}</div> : null}
+      {healthError && healthStatus !== 404 ? <div className="notice error">Platform health unavailable. {healthError}</div> : null}
+      {budgetError ? <div className="notice error">Budget check unavailable. {budgetError}</div> : null}
+      {loading && !data ? (
+        <Loading block hint="Checking services, squads, costs and providers.">Loading your dashboard…</Loading>
+      ) : data ? (
+        <>
+          {totals.agents === 0 ? <FirstAgentSetup dashboard={data} /> : null}
+          {totals.agents > 0 && data.providers.length === 0 ? (
+            <ProviderSetup isAdmin={isAdmin} agents={totals.agents} />
+          ) : null}
+          <MetricGrid
+            totals={totals}
+            isAdmin={isAdmin}
+            usage={usage}
+            currency={currency}
+            range={range}
+            platformBudget={budgets?.platform}
+            health={health}
+          />
+
+          {health ? (
+            <NeedsAttention
+              tiles={tiles}
+              checksIncomplete={missingBudget}
+              scopeNote={isAdmin ? undefined : "In your squads"}
+            />
+          ) : null}
+          {data.providers.length > 0 ? (
+            <section className="dashboard-section" aria-labelledby="dashboard-providers">
+              <div className="dashboard-section-head">
+                <h2 id="dashboard-providers">AI providers</h2>
+                {isAdmin ? <Link className="dashboard-section-link" href="/settings?tab=ai-models">Manage providers →</Link> : null}
+              </div>
+              <ProviderTilesGrid providers={data.providers} usageMap={providerUsage} currency={currency} />
+            </section>
+          ) : null}
+          <div className={styles.pair}>
+            {data.squads.length > 0 ? <TeamOverview squads={data.squads} /> : null}
+            <section className={`card ${styles.usage}`} aria-labelledby="dashboard-usage">
+              <div className="dashboard-section-head">
+                <h2 id="dashboard-usage">Daily usage</h2>
+                <span className="dashboard-section-sub">
+                  {rangeLabel}{usageChart.hasData ? ` · ${seriesNoun}` : ""}
+                </span>
+              </div>
+              <div className="chart-toggles">
+                <SourceToggle source={source} onChange={setSource} />
+                <ModeToggle mode={mode} onChange={setMode} />
+              </div>
+              <UsagePlot
+                model={usageChart}
+                mode={mode}
+                formatValue={formatValue}
+                available={!!usage}
+                error={!!usageError}
+                caption={`${usageChart.all.length === 1 ? usageChart.all[0].name : seriesNoun} · ${rangeLabel}`}
+              />
+            </section>
           </div>
-          {error ? <div className="notice error">{error}</div> : null}
-          {usageError ? <div className="notice error">Usage series unavailable: {usageError}</div> : null}
-          {loading && !data ? (
-            <EmptyState title="Loading your dashboard…" hint="Checking services, squads, costs and providers." />
-          ) : (
+
+          {health ? (
             <>
-              <MetricGrid
-                totals={totals}
-                isAdmin={isAdmin}
-                usage={usage}
-                currency={currency}
-                range={range}
-                platformBudget={budgets?.platform}
-                health={health}
-              />
-
-              <HealthTop
-                health={health}
-                isAdmin={isAdmin}
-                tiles={tiles}
-                now={now}
-                providers={<ProvidersSection providers={data?.providers} providerUsage={providerUsage} currency={currency} />}
-              />
-
-              {/* S-201: one chart, two controls: which series (Squads |
-                  Agents) and which metric (Tokens | Cost). S-426: the
-                  window is the header's date range. */}
-              <section className="dashboard-section" aria-labelledby="dashboard-usage">
-                <div className="dashboard-section-head">
-                  <h2 id="dashboard-usage">Daily usage</h2>
-                  <span className="dashboard-section-sub">
-                    {rangeLabel} · {isAdmin ? `all ${seriesNoun}` : seriesNoun}
-                  </span>
-                  <div className="chart-toggles">
-                    <SourceToggle source={source} onChange={setSource} />
-                    <ModeToggle mode={mode} onChange={setMode} />
-                  </div>
-                </div>
-                <div className="card chart-card">
-                  <BarChart model={usageChart} formatValue={formatValue} />
-                </div>
-              </section>
-
-              {health ? <RecentErrors errors={health.recent_errors} showAuditLink={isAdmin} now={now} /> : null}
+              <PlatformServices services={health.services} checkedAt={health.checked_at} now={now} />
+              <div className={styles.pair}>
+                {health.storage ? <StorageCard storage={health.storage} /> : null}
+                <RecentErrors errors={health.recent_errors} showAuditLink={isAdmin} now={now} />
+              </div>
             </>
-          )}
-        </div>
-      </AppShell>
-    </AuthGate>
+          ) : null}
+        </>
+      ) : null}
+    </div>
   );
 }
 
-// HealthTop: Needs attention and the Platform services row beside AI
-// providers and Storage (S-431). Against an API without /dashboard/health
-// only the providers column remains.
-function HealthTop({
-  health,
-  isAdmin,
-  tiles,
-  now,
-  providers,
-}: {
-  readonly health: DashboardHealthPayload | null;
-  readonly isAdmin: boolean;
-  readonly tiles: readonly AttentionTile[];
-  readonly now: number;
-  readonly providers: ReactNode;
-}) {
-  if (!health) return <>{providers}</>;
+function FirstAgentSetup({ dashboard }: { readonly dashboard: DashboardPayload }) {
+  const { user } = useAuth();
+  const owned = dashboard.squads.filter((squad) => user && squad.owner_id === user.id);
+  const access = useAgentModelAccess();
+  const guidance = modelGuidance(access);
+  const first = owned.length === 1 ? owned[0] : null;
+  const agentLink = first ? `/squads/${first.id}?newAgent=1` : "/squads";
+  const modelLink = first ? `/squads/${first.id}?newAgent=model` : access.status === "grant" ? "/settings?tab=users" : "/settings?tab=ai-models";
+  const hint = first ? `Add an agent to ${first.name}. You can connect AI now or later.` : "Choose which squad will own your first agent.";
+  const steps = [
+    { label: "Create a squad", done: owned.length > 0 },
+    { label: "Add an agent", done: false },
+    { label: "Connect AI for chat and tasks", done: false },
+  ];
+  const current = steps.findIndex((step) => !step.done);
   return (
-    <>
-      <NeedsAttention
-        tiles={tiles}
-        scopeNote={isAdmin ? "Each opens the list behind it" : "In your squads · each opens the list behind it"}
-      />
-      {/* S-431: services beside AI providers and Storage, as on the
-          design board. S-429: a rejected provider key shows here at a
-          glance. */}
-      <div className="dashboard-health-grid">
-        <PlatformServices services={health.services} checkedAt={health.checked_at} now={now} />
-        <div className="dashboard-health-side">
-          {providers}
-          {health.storage ? <StorageCard storage={health.storage} /> : null}
-        </div>
+    <section className={`card ${styles.setup}`} aria-labelledby="setup-title">
+      <div>
+        <h2 id="setup-title">Set up your first agent</h2>
+        <ol className={styles.steps}>
+          {steps.map((step, index) => (
+            <li key={step.label} aria-current={current === index ? "step" : undefined} className={step.done ? styles.done : undefined}>
+              <span aria-hidden="true">{step.done ? "✓" : index + 1}</span>
+              {step.done ? <span className="sr-only">Completed </span> : null}
+              {step.label}
+            </li>
+          ))}
+        </ol>
+        <p role="status">{owned.length ? hint : "Give your team a name and a shared goal."}</p>
       </div>
-    </>
-  );
-}
-
-// S-416: AI providers as one-line cards (status dot, name, latency · cost).
-function ProvidersSection({
-  providers,
-  providerUsage,
-  currency,
-}: {
-  readonly providers?: DashboardPayload["providers"];
-  readonly providerUsage: ReturnType<typeof providerUsageMap>;
-  readonly currency: string;
-}) {
-  return (
-    <section className="dashboard-section" aria-labelledby="dashboard-providers">
-      <div className="dashboard-section-head">
-        <h2 id="dashboard-providers">AI providers</h2>
+      <div className={styles.actions}>
+        {owned.length ? (
+          <Link className="btn btn-primary" href={agentLink}>{first ? "Add first agent" : "Choose a squad"}</Link>
+        ) : (
+          <Link className="btn btn-primary" href="/squads?newSquad=1">Create squad</Link>
+        )}
+        {owned.length > 0 && guidance?.label ? (
+          guidance.retry ? (
+            <button className="btn" type="button" onClick={access.refresh} disabled={access.checkState === "checking"}>
+              {access.checkState === "checking" ? <Loading>{guidance.label}</Loading> : guidance.label}
+            </button>
+          ) : <Link className="btn" href={modelLink}>{guidance.label}</Link>
+        ) : null}
       </div>
-      {(providers?.length ?? 0) === 0 ? (
-        <EmptyState title="No providers registered" hint="Register providers in Settings → AI Models." />
-      ) : (
-        <ProviderTilesGrid providers={providers!} usageMap={providerUsage} currency={currency} />
-      )}
     </section>
   );
 }
 
-// S-189/S3776: the tiles grid extracted from DashboardPage (cognitive
-// complexity split). S-431: Users shows who was active in the last 15
-// minutes (admins only, from /dashboard/health).
+function ProviderSetup({ isAdmin, agents }: { readonly isAdmin: boolean; readonly agents: number }) {
+  const who = agents === 1 ? "your agent" : `each of your ${agents} agents`;
+  return (
+    <section className={`card ${styles.providerSetup}`} aria-labelledby="dashboard-providers">
+      <span className={styles.cloud}><IconCloud size={20} /></span>
+      <div>
+        <h2 id="dashboard-providers">No AI provider connected</h2>
+        <p>{isAdmin
+          ? `To start running tasks, connect a provider and choose a model for ${who}.`
+          : "Ask a platform admin to connect a provider and grant you access to a model."}</p>
+      </div>
+      {isAdmin ? (
+        <Link className="btn btn-primary" href="/settings?tab=ai-models">
+          Connect provider <span aria-hidden="true">→</span>
+        </Link>
+      ) : null}
+    </section>
+  );
+}
+
+function UsagePlot({
+  model,
+  mode,
+  formatValue,
+  available,
+  error,
+  caption,
+}: {
+  readonly model: UsageCharts["agents"];
+  readonly mode: ChartMode;
+  readonly formatValue: (n: number) => string;
+  readonly available: boolean;
+  readonly error: boolean;
+  readonly caption: string;
+}) {
+  if (model.hasData) {
+    return (
+      <div className={styles.plot}>
+        <BarChart model={model} formatValue={formatValue} height={190} maxDayLabels={4} />
+      </div>
+    );
+  }
+  if (!available) {
+    return <div className={styles.noUsage}>{error ? "Usage unavailable" : <Loading>Loading usage…</Loading>}</div>;
+  }
+  return (
+    <div className={styles.noUsage} role="status">
+      <IconBoard size={20} />
+      <strong>{mode === "tokens" ? "No token usage recorded" : "No costs recorded"}</strong>
+      <span>{caption}</span>
+    </div>
+  );
+}
+
+// Active users come from health. Older servers only send the platform total.
 function MetricGrid({
   totals,
   isAdmin,
@@ -298,41 +338,36 @@ function MetricGrid({
   readonly health: DashboardHealthPayload | null;
 }) {
   const users = health?.users;
+  const userCount = users?.total ?? usage?.platform?.users;
   return (
     <div className="metric-grid">
-      {isAdmin && users ? (
-        <MetricTile
-          label="Users"
-          value={users.total}
-          sub={
-            <span className="metric-counts">
-              <span className={users.active > 0 ? "is-active" : undefined}>
-                <span className="metric-dot is-active" aria-hidden="true" />
-                {users.active} active in the last {users.window_minutes} min
-              </span>
-            </span>
-          }
-        />
-      ) : null}
-      {isAdmin && !users && usage?.platform ? <MetricTile label="Users" value={usage.platform.users} sub="on the platform" /> : null}
-      <MetricTile label="Squads" value={totals.squads} sub={isAdmin ? "all squads" : "owned and shared with you"} />
       <MetricTile
         label="Agents"
+        action={<IconRobot />}
         value={totals.agents}
         attention={totals.agentsError > 0}
         sub={
           <span className="metric-counts">
-            <span className="is-running">
-              <span className="metric-dot is-running" aria-hidden="true" />
-              {totals.agentsRunning} running
-            </span>
-            <span className={totals.agentsError > 0 ? "is-error" : undefined}>
-              <span className="metric-dot is-error" aria-hidden="true" />
-              {totals.agentsError} in error
-            </span>
+            {totals.agentsIdle > 0 ? <span>{totals.agentsIdle} idle · </span> : null}
+            <span className={totals.agentsRunning > 0 ? "is-running" : undefined}>{totals.agentsRunning} running</span>
+            {totals.agentsError > 0 ? <span className="is-error"> · {totals.agentsError} in error</span> : null}
           </span>
         }
       />
+      <MetricTile
+        label="Squads"
+        action={<IconSquads />}
+        value={totals.squads}
+        sub={totals.tasks > 0 ? plural(totals.tasks, "task") : "No tasks yet"}
+      />
+      {isAdmin && userCount !== undefined ? (
+        <MetricTile
+          label="Users"
+          action={<IconUser />}
+          value={userCount}
+          sub={users ? `${users.active} active in the last ${users.window_minutes} min` : "On the platform"}
+        />
+      ) : null}
       <CostTile
         usage={usage}
         currency={currency}
@@ -345,8 +380,8 @@ function MetricGrid({
   );
 }
 
-// CostTile: cost over the header's date range, which shows in the card's
-// corner. Admins see the whole platform; the server applies the same scope
+// CostTile: cost over the header's date range. Admins see the whole
+// platform. The server applies the same scope
 // as the rest of the dashboard. For "This month" the bar shows the monthly
 // limit (the platform's for admins, the member's own budget otherwise) and
 // S-431 adds where the month is heading at the current pace.
@@ -375,13 +410,12 @@ function CostTile({
   // The limit is monthly, so the bar shows only for "This month".
   const thisMonth = range.preset === "this-month";
   const limitBar = thisMonth ? costLimit(isAdmin, platformBudget, ownBudget) : null;
-  const scope = isAdmin ? "whole platform" : "your squads";
   return (
     <MetricTile
       label="Cost"
       value={shown ? formatMoneyCents(shown.cost, currency) : "—"}
-      sub={limitBar ? undefined : scope}
-      action={from && to ? <span className="metric-aside">{formatCostRangeShort(from, to)}</span> : undefined}
+      sub={from && to ? <span className="metric-aside">{formatCostRangeShort(from, to)}</span> : undefined}
+      action={<IconCalendar size={16} />}
     >
       {limitBar ? <LimitBar {...limitBar} /> : null}
     </MetricTile>

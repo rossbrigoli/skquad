@@ -40,6 +40,7 @@ import {
 import { formatRelativeTime, orText, plural } from "../lib/format";
 import { buildDeadLetterQuery, type InboxMessageRow } from "../lib/inbox";
 import { useApi } from "../lib/useApi";
+import { Loading } from "./Loading";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { EmptyState } from "./EmptyState";
 import { IconSearch } from "./icons";
@@ -404,7 +405,7 @@ function BulkBar({
     <div className="diag-bulk" role="toolbar" aria-label="Selected messages">
       <span className="diag-bulk-count">{count} selected</span>
       <button type="button" className="btn btn-sm" disabled={busy} onClick={onReplay}>
-        {busy ? "Working…" : "Replay selected"}
+        Replay selected
       </button>
       <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={onDelete}>
         Delete selected
@@ -595,8 +596,9 @@ export function DiagnosticsPanel() {
       </div>
 
       <Notices error={list.error} note={note} />
+      {busy && !deleting && <Loading>Replaying messages…</Loading>}
 
-      {view === "loading" ? <EmptyState title="Loading diagnostics…" hint="Fetching undelivered messages." /> : null}
+      {view === "loading" ? <Loading block hint="Fetching undelivered messages.">Loading diagnostics…</Loading> : null}
 
       {view === "delivered" ? (
         <EmptyState

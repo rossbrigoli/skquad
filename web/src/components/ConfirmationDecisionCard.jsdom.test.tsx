@@ -235,9 +235,16 @@ describe("answered elsewhere (ADR-0028 D5)", () => {
 
   it("names the owner as you after answering here", async () => {
     env.confirmations = [pendingConf()];
+    let finish!: () => void;
+    env.approveOnce.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
     render(<ConfirmationDecisionCard messageId="m1" />);
     await userEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    expect(screen.getByRole("status")).toHaveTextContent("Saving decision…");
+    expect(screen.getByText("Approved once")).toBeInTheDocument();
+    expect(screen.queryByText(/This card is final/)).not.toBeInTheDocument();
+    finish();
     expect(await screen.findByText(/Approved once by you\./)).toBeInTheDocument();
+    expect(screen.queryByText("Saving decision…")).not.toBeInTheDocument();
   });
 
   it("reloads on a 409 and shows the answer that won", async () => {

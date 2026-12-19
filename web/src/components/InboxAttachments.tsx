@@ -23,6 +23,7 @@ import { useState } from "react";
 import { apiGetBlob, type InboxAttachmentMeta } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { formatBytes, uploadFetchPath } from "../lib/uploads";
+import { Loading } from "./Loading";
 import { AttachmentThumbs } from "./AttachmentThumbs";
 
 // Mirrors the control plane's safeInlineImage (inbox_attachments.go):
@@ -113,7 +114,7 @@ export function InboxAttachments({
                   void download(att);
                 }}
               >
-                {busyId === att.id ? "Downloading…" : "Download"}
+                {busyId === att.id ? <Loading>Downloading…</Loading> : "Download"}
               </button>
               {failedId === att.id ? (
                 <span className="inbox-attachment-error">Download failed — try again.</span>

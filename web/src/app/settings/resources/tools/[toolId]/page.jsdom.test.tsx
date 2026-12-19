@@ -31,14 +31,6 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: env.push }),
 }));
 
-vi.mock("../../../../../components/AuthGate", () => ({
-  AuthGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
-vi.mock("../../../../../components/AppShell", () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
 // The pinned builtin policy form has its own suite; here we assert routing
 // and gating only, so a stub is enough.
 vi.mock("../../../../../components/BuiltinToolConfig", () => ({

@@ -7,6 +7,7 @@
 // /settings?tab=<id>, which the Settings page reads on load.
 
 import { useRouter } from "next/navigation";
+import { useLayoutEffect, useRef } from "react";
 
 // S-117: "appearance" and "session" tabs removed — theme switching lives
 // in the top-right ThemeToggle and session details/sign-out in the
@@ -53,6 +54,25 @@ export function settingsTabFromQuery(search: string): SettingsTab | null {
   return LEGACY_TAB_IDS[raw] ?? null;
 }
 
+const ADMIN_ONLY_TABS: ReadonlySet<SettingsTab> = new Set<SettingsTab>([
+  "ai-models",
+  "users",
+  "organization",
+  "templates",
+  "diagnostics",
+  "platform",
+]);
+
+// The sidebar and the Settings page must agree on the visible tab.
+// Admins manage providers under AI Models. Members see read-only providers
+// when a deep link points to an admin-only tab.
+export function resolveSettingsTab(tab: SettingsTab, isAdmin: boolean): SettingsTab {
+  if (isAdmin) {
+    return tab === "providers" ? "ai-models" : tab;
+  }
+  return ADMIN_ONLY_TABS.has(tab) ? "providers" : tab;
+}
+
 // TabButton: one settings tab button (S-126 / S3358: keeps the ternary
 // class logic out of the JSX tree).
 function TabButton({ active, label, onClick }: { readonly active: boolean; readonly label: string; readonly onClick: () => void }) {
@@ -74,6 +94,15 @@ export function SettingsTabs({
   readonly onSelect?: (tab: SettingsTab) => void;
 }) {
   const router = useRouter();
+  const row = useRef<HTMLElement>(null);
+  // A sidebar or More link can select a tab outside the visible strip.
+  useLayoutEffect(() => {
+    const tabs = row.current;
+    if (tabs && tabs.scrollWidth > tabs.clientWidth) {
+      tabs.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [activeTab]);
+
   const select = (tab: SettingsTab) => {
     if (onSelect) onSelect(tab);
     else router.push(`/settings?tab=${tab}`);
@@ -82,7 +111,7 @@ export function SettingsTabs({
     <TabButton active={activeTab === id} label={label} onClick={() => select(id)} />
   );
   return (
-    <div className="tabs">
+    <nav className="tabs settings-tabs" aria-label="Settings sections" ref={row}>
       {isAdmin ? tab("ai-models", "AI Models") : tab("providers", "AI providers")}
       <TabButton
         active={activeTab === "resources"}
@@ -104,6 +133,6 @@ export function SettingsTabs({
       {/* S-199: notification mute preferences are per-user, so every
           signed-in human sees this tab (not admin-only). */}
       {tab("notifications", "Notifications")}
-    </div>
+    </nav>
   );
 }

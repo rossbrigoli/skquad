@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   payload: null as unknown,
+  loading: false,
   error: "",
   refresh: vi.fn(),
 }));
@@ -21,7 +22,7 @@ vi.mock("../lib/auth", () => ({
 vi.mock("../lib/useApi", () => ({
   useApi: () => ({
     data: state.payload,
-    loading: false,
+    loading: state.loading,
     error: state.error,
     refresh: state.refresh,
   }),
@@ -91,6 +92,7 @@ function job(overrides: Partial<ScheduledJob> = {}): ScheduledJob {
 
 beforeEach(() => {
   state.payload = null;
+  state.loading = false;
   state.error = "";
   state.refresh.mockReset();
   mockedPause.mockReset();
@@ -101,6 +103,18 @@ beforeEach(() => {
 });
 
 describe("AgentScheduledJobsPanel", () => {
+  it("shows progress until the first load, then offers to create a routine", () => {
+    state.loading = true;
+    const { rerender } = render(<AgentScheduledJobsPanel agentId="ag-1" />);
+    expect(screen.getByRole("status")).toHaveTextContent("Loading routines…");
+    expect(screen.queryByRole("button", { name: /New routine/ })).not.toBeInTheDocument();
+    state.loading = false;
+    state.payload = { jobs: [] };
+    rerender(<AgentScheduledJobsPanel agentId="ag-1" />);
+    expect(screen.queryByText("Loading routines…")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /New routine/ })).toBeEnabled();
+  });
+
   it("shows the unavailable note on error", () => {
     state.error = "403 forbidden";
     render(<AgentScheduledJobsPanel agentId="ag-1" />);

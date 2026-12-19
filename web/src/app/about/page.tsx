@@ -5,9 +5,8 @@
 // by the Helm chart from the deployed image tags). Accessible to all
 // roles; the shell already requires auth.
 
-import { AuthGate } from "../../components/AuthGate";
-import { AppShell } from "../../components/AppShell";
 import { AboutBanner } from "../../components/AboutBanner";
+import { Loading } from "../../components/Loading";
 import { useApi } from "../../lib/useApi";
 import { buildInfo, versionLabel, versionText } from "../../lib/buildInfo";
 
@@ -32,7 +31,7 @@ export default function AboutPage() {
 
   function renderVersions() {
     if (versions.loading) {
-      return <p className="about-muted">loading versions…</p>;
+      return <p className="about-muted"><Loading>loading versions…</Loading></p>;
     }
     if (versions.error) {
       return <p className="about-muted">versions unavailable: {versions.error}</p>;
@@ -52,33 +51,29 @@ export default function AboutPage() {
   }
 
   return (
-    <AuthGate>
-      <AppShell>
-        <section className="about-page">
-          <AboutBanner />
+    <section className="about-page">
+      <AboutBanner />
 
-          <h1 className="about-title">About Skquad</h1>
+      <h1 className="about-title">About Skquad</h1>
 
-          {/* S-141: release identity of this build — semantic version + commit. */}
-          <p className="about-build">
-            <span className="about-build-version">{versionLabel}</span>
-            <span className="about-build-commit" title={buildInfo.commit}>
-              commit {versionText(buildInfo.shortCommit)}
-            </span>
-          </p>
+      {/* S-141: release identity of this build — semantic version + commit. */}
+      <p className="about-build">
+        <span className="about-build-version">{versionLabel}</span>
+        <span className="about-build-commit" title={buildInfo.commit}>
+          commit {versionText(buildInfo.shortCommit)}
+        </span>
+      </p>
 
-          <p className="about-license">
-            Skquad is open source software licensed under the{" "}
-            <a href="https://www.apache.org/licenses/LICENSE-2.0" target="_blank" rel="noopener noreferrer">
-              Apache License, Version 2.0
-            </a>
-            {"."}
-          </p>
+      <p className="about-license">
+        Skquad is open source software licensed under the{" "}
+        <a href="https://www.apache.org/licenses/LICENSE-2.0" target="_blank" rel="noopener noreferrer">
+          Apache License, Version 2.0
+        </a>
+        {"."}
+      </p>
 
-          <h2 className="about-versions-heading">Component versions</h2>
-          {renderVersions()}
-        </section>
-      </AppShell>
-    </AuthGate>
+      <h2 className="about-versions-heading">Component versions</h2>
+      {renderVersions()}
+    </section>
   );
 }

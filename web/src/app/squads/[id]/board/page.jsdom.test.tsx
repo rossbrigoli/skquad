@@ -3,38 +3,40 @@
 // control that reuses the S-194 upload flow: upload into the squad,
 // then post the attachment onto the new task's thread. The control is
 // locked until an assignee is picked (thread messages need a recipient).
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { TaskCreateModal } from "./page";
+import SquadBoardPage, { TaskCreateModal } from "./page";
 import * as api from "../../../../lib/api";
-import { pickOption } from "../../../../test/select";
+import { pickOption, selectedValue } from "../../../../test/select";
 
 vi.mock("next/link", () => ({
-  default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
-    <a href={typeof href === "string" ? href : "#"} {...rest}>
+  default: ({ href, children, className }: { href: string; children: React.ReactNode; className?: string }) => (
+    <a href={href} className={className}>
       {children}
     </a>
   ),
 }));
 
 vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(window.location.search),
   useParams: () => ({ id: "s1" }),
   useRouter: () => ({ push: vi.fn() }),
 }));
 
+const agents = vi.hoisted(() => [] as api.Agent[]);
+const readyAgent: api.Agent = { id: "a1", squad_id: "s1", name: "Bob", ai_model_id: "m1", identity_id: "i1" };
+
 vi.mock("../../../../lib/useApi", () => ({
-  useApi: () => ({ data: null, loading: false, error: "", refresh: () => undefined }),
+  useApi: (path: string) => ({
+    data: path === "/squads/s1/agents" ? agents : null,
+    loading: false,
+    error: "",
+    refresh: () => undefined,
+  }),
 }));
 
 vi.mock("../../../../lib/auth", () => ({
   useAuth: () => ({ token: "tok", mode: "token", user: null, authed: true }),
-}));
-
-vi.mock("../../../../components/AuthGate", () => ({
-  AuthGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-vi.mock("../../../../components/AppShell", () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
 vi.mock("../../../../lib/api", async (importOriginal) => {
@@ -56,7 +58,7 @@ function renderModal() {
   return render(
     <TaskCreateModal
       columnLabel="Backlog"
-      agents={[{ id: "a1", squad_id: "s1", name: "Bob" } as api.Agent]}
+      agents={[readyAgent]}
       squadId="s1"
       token="tok"
       targetStatus="backlog"
@@ -69,6 +71,79 @@ function renderModal() {
 beforeEach(() => {
   vi.mocked(api.apiPost).mockClear();
   vi.mocked(api.apiUploadImage).mockClear();
+});
+
+describe("task shortcut after agent creation", () => {
+  afterEach(() => {
+    agents.length = 0;
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("preselects the new squad agent after a cache refresh and clears only assign on submission", async () => {
+    window.history.replaceState(null, "", "/squads/s1/board?assign=a1&view=all#tasks");
+    const { rerender } = render(<SquadBoardPage />);
+    expect(screen.getByRole("heading", { name: "New task → To do" })).toBeInTheDocument();
+    agents.push(readyAgent);
+    rerender(<SquadBoardPage />);
+    expect(selectedValue(screen.getByLabelText(/Assignee/))).toBe("a1");
+    expect(api.apiPost).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText(/Title/), { target: { value: "First task" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create task" }));
+    await waitFor(() => expect(window.location.search).toBe("?view=all"));
+    expect(window.location.hash).toBe("#tasks");
+    expect(api.apiPost).toHaveBeenCalledWith(
+      "/squads/s1/board/tasks", "tok", expect.objectContaining({ status: "todo", assignee_agent_id: "a1" }),
+    );
+  });
+
+  it("ignores agents outside this squad, consumes the shortcut on cancel and leaves later tasks unassigned", () => {
+    agents.push({ ...readyAgent, squad_id: "s2" });
+    window.history.replaceState(null, "", "/squads/s1/board?assign=a1&view=all");
+    render(<SquadBoardPage />);
+    expect(selectedValue(screen.getByLabelText(/Assignee/))).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(window.location.search).toBe("?view=all");
+    agents[0].squad_id = "s1";
+    fireEvent.click(screen.getByRole("button", { name: "+ Add task" }));
+    expect(selectedValue(screen.getByLabelText(/Assignee/))).toBe("");
+    expect(api.apiPost).not.toHaveBeenCalled();
+  });
+
+  it("keeps the user's choice when the agent list refreshes", () => {
+    agents.push(readyAgent);
+    window.history.replaceState(null, "", "/squads/s1/board?assign=a1");
+    const { rerender } = render(<SquadBoardPage />);
+    pickOption(screen.getByLabelText(/Assignee/), "");
+    rerender(<SquadBoardPage />);
+    expect(selectedValue(screen.getByLabelText(/Assignee/))).toBe("");
+  });
+
+  it("leaves an unfinished agent unassigned even via a shortcut and allows saving the task", async () => {
+    agents.push({ id: "a1", squad_id: "s1", name: "Bob" });
+    window.history.replaceState(null, "", "/squads/s1/board?assign=a1");
+    render(<SquadBoardPage />);
+    expect(selectedValue(screen.getByLabelText(/Assignee/))).toBe("");
+    expect(screen.getByText(/finish AI setup in Agents/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Attach image/ })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/Title/), { target: { value: "Plan work" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create task" }));
+    await waitFor(() => expect(window.location.search).toBe(""));
+    expect(api.apiPost).toHaveBeenCalledWith(
+      "/squads/s1/board/tasks", "tok", expect.objectContaining({ assignee_agent_id: "" }),
+    );
+  });
+
+  it("disables agents awaiting identity setup while keeping connected agents selectable", () => {
+    agents.push(readyAgent, { id: "a2", squad_id: "s1", name: "Sam", ai_model_id: "m1" });
+    render(<SquadBoardPage />);
+    fireEvent.click(screen.getByRole("button", { name: "+ Add task" }));
+    const assignee = screen.getByLabelText(/Assignee/);
+    fireEvent.click(assignee);
+    expect(screen.getByRole("option", { name: /Sam · Setup needed/ })).toHaveAttribute("aria-disabled", "true");
+    pickOption(assignee, "a1");
+    expect(selectedValue(assignee)).toBe("a1");
+  });
 });
 
 describe("dialog sizing (requirement 6)", () => {

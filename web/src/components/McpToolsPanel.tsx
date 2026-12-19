@@ -29,6 +29,7 @@ import {
   type MCPDriftOutcome,
   type McpToolState,
 } from "../lib/mcpTools";
+import { Loading } from "./Loading";
 import { StatusChip } from "./StatusChip";
 
 const STATE_CHIPS: Record<McpToolState, { readonly key: string; readonly label: string }> = {
@@ -218,10 +219,11 @@ export function McpToolsPanel({
       <div className="section-head">
         <h2 style={{ margin: 0 }}>MCP tools</h2>
         <span className="entity-side">
+          {busy && <Loading>Working…</Loading>}
           {pendingCount > 0 ? <StatusChip status="in-review" /> : null}
           {isAdmin ? (
             <button type="button" className="btn btn-sm" disabled={busy} onClick={() => { void reEnumerate(); }}>
-              {busy ? "Working…" : "Re-enumerate"}
+              Re-enumerate
             </button>
           ) : null}
         </span>

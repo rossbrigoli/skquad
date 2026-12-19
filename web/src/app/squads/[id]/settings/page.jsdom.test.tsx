@@ -24,14 +24,6 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: env2.push }),
 }));
 
-vi.mock("../../../../components/AuthGate", () => ({
-  AuthGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
-vi.mock("../../../../components/AppShell", () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
 vi.mock("../../../../components/EmptyState", () => ({
   EmptyState: ({ title }: { title: string }) => <div>{title}</div>,
 }));

@@ -94,6 +94,17 @@ describe("useApi", () => {
     expect(mockedGet).toHaveBeenCalledTimes(2);
   });
 
+  it("refreshAsync waits for fresh data and reports failures through the normal error state", async () => {
+    mockedGet.mockResolvedValueOnce("initial").mockResolvedValueOnce("updated").mockRejectedValueOnce(new Error("offline"));
+    const { result } = renderHook(() => useApi<string>("/manual-check"));
+    await waitFor(() => expect(result.current.data).toBe("initial"));
+    await act(async () => result.current.refreshAsync());
+    expect(result.current.data).toBe("updated");
+    await act(async () => result.current.refreshAsync());
+    expect(result.current.error).toBe("offline");
+    expect(result.current.data).toBeNull();
+  });
+
   it("polls on an interval only while the document is visible", async () => {
     vi.useFakeTimers();
     mockedGet.mockResolvedValue("v");
@@ -179,6 +190,20 @@ describe("useApi", () => {
   });
 
   describe("cache (S-427)", () => {
+    it("refreshes a persistent header on navigation without clearing the current value", async () => {
+      mockedGet.mockResolvedValueOnce("original").mockResolvedValueOnce("edited");
+      const { result, rerender } = renderHook(
+        (route: string) => useApi<string>("/squads", 0, { revalidateKey: route }),
+        { initialProps: "/squads/one/settings" },
+      );
+      await waitFor(() => expect(result.current.data).toBe("original"));
+      rerender("/squads/one/settings");
+      expect(mockedGet).toHaveBeenCalledTimes(1);
+      rerender("/squads/one/board");
+      expect(result.current).toMatchObject({ data: "original", loading: false });
+      await waitFor(() => expect(result.current.data).toBe("edited"));
+    });
+
     it("shows a path's last answer at once on the next mount, then refreshes it", async () => {
       mockedGet.mockResolvedValueOnce("first");
       const first = renderHook(() => useApi<string>("/cached"));

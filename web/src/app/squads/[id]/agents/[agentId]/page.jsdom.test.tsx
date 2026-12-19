@@ -98,16 +98,11 @@ vi.mock("next/link", () => ({
 }));
 
 vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(window.location.search),
   useParams: () => ({ id: "sq1", agentId: "ag1" }),
   useRouter: () => ({ push: env.push }),
 }));
 
-vi.mock("../../../../../components/AuthGate", () => ({
-  AuthGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-vi.mock("../../../../../components/AppShell", () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
 vi.mock("../../../../../components/ActivityFeed", () => ({
   ActivityFeed: ({ entries }: { entries: unknown[] }) => (
     <div data-testid="activity-feed">{`feed:${entries.length}`}</div>
@@ -373,6 +368,7 @@ vi.mock("../../../../../lib/api", () => ({
 }));
 
 import AgentProfilePage from "./page";
+import { applyChatStreamEvent } from "../../../../../lib/chatStream";
 import { WORKING_VERBS } from "../../../../../lib/workingVerbs";
 import { chooseOption, optionLabels, selectedValue } from "../../../../../test/select";
 
@@ -420,6 +416,7 @@ function agent(overrides: Record<string, unknown> = {}) {
     role: "implementer",
     status: "busy",
     ai_model_id: "m1",
+    identity_id: "idn1",
     fallback_ai_model_id: "m2",
     idle_timeout_sec: 600,
     storage_enabled: true,
@@ -466,7 +463,7 @@ beforeEach(() => {
   env.liveTurns = {};
   env.execSettings = undefined;
   env.agentConfirmations = [];
-  env.squadOwner = undefined;
+  env.squadOwner = "me";
   env.squadsLoading = false;
   env.agents = [agent()];
   env.agentsLoading = false;
@@ -520,14 +517,6 @@ beforeEach(() => {
   env.refreshes = [];
   env.push = vi.fn();
 });
-
-function chip(label: string): HTMLElement {
-  // S-332: the agent screen now also has a "Workspace" tab button; the
-  // metric chips live under .metric-chip, so prefer that match.
-  const el =
-    screen.getAllByText(label).find((n) => n.closest(".metric-chip") !== null) ?? screen.getByText(label);
-  return (el.closest(".metric-chip") ?? el.parentElement) as HTMLElement;
-}
 
 // S-416: Settings opens with its Prompt, tools & grants rows closed; the
 // tests that reach into a row open them all.
@@ -622,12 +611,25 @@ describe("title + tabs", () => {
 
   it("S-455: an admin who does not own the squad gets a notice, not file controls", async () => {
     env.squadOwner = "someone-else";
+    env.agents = [agent({ ai_model_id: "", identity_id: undefined })];
     render(<AgentProfilePage />);
+    expect(screen.getByText(/Ask the squad owner to finish setup/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Connect AI" })).not.toBeInTheDocument();
     const tabs = screen.getByRole("navigation", { name: "Agent sections" });
     await userEvent.click(within(tabs).getByRole("button", { name: "Workspace" }));
     expect(screen.getByTestId("workspace-explorer")).toHaveAttribute("data-owner-only", "true");
     await userEvent.click(within(tabs).getByRole("button", { name: "Memory" }));
     expect(screen.getByTestId("memory-panel")).toHaveAttribute("data-can-add", "false");
+  });
+
+  it("keeps workspace access when owner_id is omitted without enabling model setup", async () => {
+    env.squadOwner = undefined;
+    env.agents = [agent({ ai_model_id: "", identity_id: undefined })];
+    render(<AgentProfilePage />);
+    expect(screen.queryByRole("button", { name: "Connect AI" })).not.toBeInTheDocument();
+    const tabs = screen.getByRole("navigation", { name: "Agent sections" });
+    await userEvent.click(within(tabs).getByRole("button", { name: "Workspace" }));
+    expect(screen.getByTestId("workspace-explorer")).toHaveAttribute("data-owner-only", "false");
   });
 
   it("S-455: until the squad list is in, no workspace controls and no Add memories", async () => {
@@ -637,6 +639,7 @@ describe("title + tabs", () => {
     const tabs = screen.getByRole("navigation", { name: "Agent sections" });
     await userEvent.click(within(tabs).getByRole("button", { name: "Workspace" }));
     expect(screen.queryByTestId("workspace-explorer")).not.toBeInTheDocument();
+    expect(screen.getByText("Loading workspace…")).toBeInTheDocument();
     await userEvent.click(within(tabs).getByRole("button", { name: "Memory" }));
     expect(screen.getByTestId("memory-panel")).toHaveAttribute("data-can-add", "false");
   });
@@ -792,6 +795,19 @@ describe("chat thread", () => {
     render(<AgentProfilePage />);
     await screen.findByText("coder is listening");
     expect(screen.queryByRole("article", { name: /Approval request/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps approvals visible without enabling chat when setup is incomplete", async () => {
+    env.agents = [agent({ identity_id: undefined })];
+    env.agentConfirmations = [{
+      id: "cf1", agent_id: "ag1", resource_id: "r1", tool: "exec#make",
+      state: "pending", can_decide: true, created_at: new Date().toISOString(),
+      display: "Run: make test", exec_argv: ["make", "test"],
+    }];
+    render(<AgentProfilePage />);
+    expect(await screen.findByText("Run: make test")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Finish setup" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Send message" })).not.toBeInTheDocument();
   });
 
   it("empty thread shows the listening state (S-304: reset is a /reset command)", () => {
@@ -1042,6 +1058,18 @@ describe("chat thread", () => {
     );
   });
 
+  it("keeps the working status and composer available as a reply starts streaming", async () => {
+    env.chat = [chatMsg("c1", "user", "waiting", { status: "queued" })];
+    const { rerender } = render(<AgentProfilePage />);
+    const row = await screen.findByTestId("chat-working");
+    const verb = within(row).getByRole("status").textContent;
+    env.liveTurns = applyChatStreamEvent({}, "delta", { turn: "c1", seq: 1, text: "Working on it" }, Date.now());
+    rerender(<AgentProfilePage />);
+    expect(screen.getByTestId("chat-live-reply")).toHaveTextContent("Working on it");
+    expect(screen.getByTestId("chat-working").textContent).toBe(verb);
+    expect(screen.getByPlaceholderText("Message coder… it waits until the current reply is done")).toBeEnabled();
+  });
+
   it("pending agent turn keeps the composer open and offers stop", async () => {
     env.chat = [chatMsg("c1", "user", "waiting", { status: "queued" })];
     render(<AgentProfilePage />);
@@ -1059,8 +1087,7 @@ describe("chat thread", () => {
   });
 
   // S-262: the indicator must survive the first response chunk and stay
-  // until the turn-complete signal (final non-interim reply), with the
-  // composer locked the whole time.
+  // until the turn-complete signal (final non-interim reply).
   it("multi-message turn: interim reply renders and the working indicator stays", async () => {
     env.chat = [
       chatMsg("c1", "user", "big task", { status: "delivered" }),
@@ -1412,12 +1439,47 @@ describe("configuration tab", () => {
     expect(env.patches[0].body).not.toHaveProperty("chat_max_tool_steps");
   });
 
-  it("agent without a primary model blocks save with a reason", async () => {
-    env.agents = [agent({ ai_model_id: "", fallback_ai_model_id: "" })];
+  it("keeps settings editable and chat history readable before setup", async () => {
+    env.agents = [agent({ ai_model_id: "", fallback_ai_model_id: "", identity_id: undefined })];
+    env.chat = [chatMsg("c1", "user", "Earlier message")];
     render(<AgentProfilePage />);
+    expect(screen.getByText("Setup needed")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Connect AI" })).toBeEnabled();
+    expect(screen.getByText("Earlier message")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send message" })).not.toBeInTheDocument();
     await openConfigTab();
-    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
-    expect(screen.getByText("A primary model is required.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Provision identity now" })).toBeDisabled();
+    await userEvent.type(screen.getByLabelText("Role"), "x");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await vi.waitFor(() => expect(env.patches).toHaveLength(1));
+    expect(env.patches[0].body).toMatchObject({ role: "implementerx" });
+    expect(env.patches[0].body).not.toHaveProperty("ai_model_id");
+    expect(env.patches[0].body).not.toHaveProperty("fallback_ai_model_id");
+  });
+
+  it("opens chat once a connected agent has its identity", () => {
+    env.agents = [agent({ identity_id: undefined })];
+    const { rerender } = render(<AgentProfilePage />);
+    expect(screen.getByRole("button", { name: "Finish setup" })).toBeEnabled();
+    expect(screen.queryByText("coder is listening")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send message" })).not.toBeInTheDocument();
+    env.agents = [agent()];
+    rerender(<AgentProfilePage />);
+    expect(screen.queryByText("Setup needed")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send message" })).toBeInTheDocument();
+  });
+
+  it("keeps edits to a pending agent when a model is connected from the notice", async () => {
+    env.agents = [agent({ ai_model_id: "", fallback_ai_model_id: "", identity_id: undefined })];
+    const { rerender } = render(<AgentProfilePage />);
+    expect(screen.getByText("coder is saved")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Review settings" }));
+    await userEvent.type(screen.getByLabelText("Role"), "x");
+    env.agents = [agent({ fallback_ai_model_id: "" })];
+    rerender(<AgentProfilePage />);
+    expect(screen.getByLabelText("Role")).toHaveValue("implementerx");
+    expect(selectedValue(screen.getByLabelText("Primary model (required)"))).toBe("m1");
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
   });
 
   it("invalid storage size blocks save with a reason", async () => {
@@ -1899,6 +1961,7 @@ describe("branch coverage extras", () => {
     env.agents = [];
     env.agentsLoading = true;
     render(<AgentProfilePage />);
+    expect(screen.getByText("Loading agent…")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Agent" })).toBeInTheDocument();
     expect(document.querySelector(".agent-header-sub")).toHaveTextContent(/^No role set · Platform team$/);
     expect(screen.queryByRole("button", { name: "Restart agent" })).not.toBeInTheDocument();
@@ -2152,9 +2215,8 @@ describe("branch coverage extras 2", () => {
     const save = screen.getByRole("button", { name: "Save changes" });
     expect(save).toBeDisabled();
     await userEvent.type(screen.getByPlaceholderText("e.g. implementer"), "worker");
-    // The UI requires a primary model before saving.
-    expect(screen.getByText("A primary model is required.")).toBeInTheDocument();
-    await chooseOption(screen.getByLabelText("Primary model (required)"), "m1");
+    expect(save).toBeEnabled();
+    await chooseOption(screen.getByLabelText("Primary model (optional)"), "m1");
     await userEvent.click(save);
     await vi.waitFor(() => expect(env.patches).toHaveLength(1));
     expect(env.patches[0].body).toEqual({
