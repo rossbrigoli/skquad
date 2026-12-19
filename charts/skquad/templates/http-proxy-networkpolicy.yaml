@@ -52,6 +52,21 @@ spec:
       ports:
         - protocol: TCP
           port: {{ .Values.browserService.proxyPort }}
+    {{- if include "skquad.browsersInSquads" . }}
+    # ADR-0030 D3: per-agent browser pods in squad namespaces. The proxy's
+    # caller rules allow browser pods any public host, as before.
+    - from:
+        - namespaceSelector:
+            matchExpressions:
+              - key: skquad.io/squad-id
+                operator: Exists
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: browser-service
+      ports:
+        - protocol: TCP
+          port: {{ .Values.browserService.proxyPort }}
+    {{- end }}
     {{- if include "skquad.agentEgress" . }}
     # ADR-0029 D2/D5 (S-467): agent pods in squad namespaces. The proxy's
     # caller rules allow each only its squad's hosts; the operator points

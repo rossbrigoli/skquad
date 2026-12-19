@@ -160,6 +160,8 @@ rules:
     resourceNames:
       - skquad-api-agent-secret-writer
       - skquad-api-agent-workspace-exec
+      # ADR-0030: the operator's own browser binding in squad namespaces.
+      - skquad-operator-squad-browser
   # S-415: the squad reconciler binds the api-server to the
   # skquad-api-agent-workspace-exec ClusterRole (api-server-rbac.yaml) in
   # each squad namespace. bind lets the operator do that without holding
@@ -175,6 +177,9 @@ rules:
       - bind
     resourceNames:
       - skquad-api-agent-workspace-exec
+      # ADR-0030: bound by the squad reconciler to the operator itself in
+      # squad namespaces that hold per-agent browsers.
+      - skquad-operator-squad-browser
   - apiGroups:
       - apps
     resources:
@@ -299,6 +304,40 @@ subjects:
     name: {{ include "skquad.operatorName" . }}
     namespace: {{ .Release.Namespace }}
 {{- if .Values.browserService.enabled }}
+---
+# ADR-0030: what the operator needs in a squad namespace that holds
+# per-agent browser pods: their Services, and pod reads for status. The
+# operator holds only get+bind on this ClusterRole (above); the squad
+# reconciler binds it to the operator per squad namespace while browsers
+# run there or one is left there, so these rights never apply cluster-wide.
+# Rendered whenever the browser namespace exists, so a switch back to the
+# browser namespace can still clean up.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: skquad-operator-squad-browser
+  labels:
+    {{- include "skquad.labels" . | nindent 4 }}
+    app.kubernetes.io/component: operator
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - services
+    verbs:
+      - get
+      - list
+      - create
+      - update
+      - patch
+      - delete
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
 ---
 # S-375 (docs/browser-per-agent.md §5): per-agent browser Services in the
 # browser namespace. The ClusterRole carries no Services rights, so this

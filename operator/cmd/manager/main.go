@@ -188,19 +188,22 @@ func main() {
 	// reach) and keeps the operator up.
 	egressCfg := logAgentEgressConfig(controller.AgentEgressConfigFromEnv(os.Getenv))
 	agentReconciler.Egress = egressCfg
+	// S-375: per-agent browser pods. A bad or missing config disables
+	// per-agent create (fail closed) but keeps cleanup and the operator up.
+	// Logging extracted to logBrowserConfig for S3776. The squad
+	// reconciler reads it too (ADR-0030: browsers in squad namespaces).
+	browserCfg := logBrowserConfig(controller.BrowserConfigFromEnv(os.Getenv))
 	if err := (&controller.SquadReconciler{
 		Client:                      mgr.GetClient(),
 		Scheme:                      mgr.GetScheme(),
 		APIServerServiceAccountName: envOrDefault(envAPIServerServiceAccount, "skquad-api-server"),
 		Egress:                      egressCfg,
+		Browser:                     browserCfg,
+		OperatorServiceAccountName:  envOrDefault(envOperatorServiceAccount, "skquad-operator"),
 	}).SetupWithManager(mgr); err != nil {
 		ctrl.Log.Error(err, "unable to create Squad controller")
 		os.Exit(1)
 	}
-	// S-375: per-agent browser pods. A bad or missing config disables
-	// per-agent create (fail closed) but keeps cleanup and the operator up.
-	// Logging extracted to logBrowserConfig for S3776.
-	browserCfg := logBrowserConfig(controller.BrowserConfigFromEnv(os.Getenv))
 	agentReconciler.Browser = browserCfg
 	agentReconciler.APIReader = mgr.GetAPIReader()
 	agentReconciler.Client = mgr.GetClient()
@@ -280,12 +283,17 @@ func main() {
 // grants to the API server inside squad namespaces.
 const envAPIServerServiceAccount = "SKQUAD_API_SERVER_SERVICE_ACCOUNT_NAME"
 
+// envOperatorServiceAccount names the operator's own ServiceAccount, which
+// the Squad reconciler binds to the browser ClusterRole in squad
+// namespaces when browsers run there (ADR-0030).
+const envOperatorServiceAccount = "SKQUAD_OPERATOR_SERVICE_ACCOUNT_NAME"
+
 // orphanPVCGCRunnable builds the S-139 manager runnable: one sweep at
 // startup, then a fixed-interval sweep until the context ends.
 // orphanBrowserGCRunnable sweeps per-agent browser objects whose Agent is
 // gone, at start and every 15 minutes.
 func orphanBrowserGCRunnable(mgr manager.Manager, cfg controller.BrowserConfig) manager.Runnable {
-	gc := &controller.OrphanBrowserGC{Client: mgr.GetClient(), Namespace: cfg.Namespace, NamePrefix: cfg.NamePrefix}
+	gc := &controller.OrphanBrowserGC{Client: mgr.GetClient(), Namespace: cfg.Namespace, NamePrefix: cfg.NamePrefix, InSquadNamespace: cfg.InSquadNamespace}
 	return manager.RunnableFunc(func(ctx context.Context) error {
 		sweep := func() {
 			removed, err := gc.Sweep(ctx)

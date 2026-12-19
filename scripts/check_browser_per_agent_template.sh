@@ -33,8 +33,16 @@
 #        (get list create update patch delete) and Pods (get list);
 #   4. perAgent on FAILS the render without tokenKeySecret.name, and with
 #      browserService.namespace in k8sMcp.readNamespaces (any agent with a
-#      k8s-mcp grant could read every agent's browser pods and logs).
+#      k8s-mcp grant could read every agent's browser pods and logs), and
+#      with perAgent.namespace other than browser or squad.
 #   5. self-test: a policy that misses per-agent pods is reported.
+#   6. perAgent.namespace=squad (ADR-0030): the operator and gateway both
+#      get SKQUAD_BROWSER_PER_AGENT_NAMESPACE=squad, the operator the proxy
+#      pods' namespace and labels (matching the proxy Deployment); the
+#      gateway's egress and the proxy's ingress reach browser pods in squad
+#      namespaces; the skquad-operator-squad-browser ClusterRole holds only
+#      Services and pod reads, and the operator may only get and bind it by
+#      name. In browser mode none of the squad rules render.
 #
 # Needs helm and python3 with PyYAML. Exit 0 = all assertions pass.
 
@@ -121,6 +129,7 @@ shared_svc = [s for s in find("Service", ns=BNS) if s["metadata"]["name"].endswi
 quota = find("ResourceQuota", ns=BNS)
 pclass = find("PriorityClass")
 role = [r for r in find("Role", ns=BNS) if r["metadata"]["name"].endswith("-operator-browser")]
+squad_role = find("ClusterRole", name="skquad-operator-squad-browser")
 pols = {p["metadata"]["name"]: p for p in find("NetworkPolicy", ns=BNS)}
 ALLOW = ["skquad-browser-ingress-from-tool-gateway", "skquad-browser-egress-via-proxy"]
 COMPONENT = {"app.kubernetes.io/component": "browser-service"}
@@ -129,12 +138,14 @@ EGRESS_LABEL = {"skquad.io/browser-egress": "proxy"}
 if mode == "off":
     if browser_env(op) or browser_env(cp) or browser_env(gw):
         errs.append(f"S-375 env rendered with browserService off: {browser_env(op) + browser_env(cp) + browser_env(gw)}")
-    if role or quota or pclass:
-        errs.append("browser Role/quota/PriorityClass rendered with browserService off")
+    if role or quota or pclass or squad_role:
+        errs.append("browser Role/ClusterRole/quota/PriorityClass rendered with browserService off")
 
 elif mode == "shared":
-    if browser_env(op) != ["SKQUAD_BROWSER_NAMESPACE", "SKQUAD_BROWSER_NAME_PREFIX"]:
-        errs.append(f"operator env with perAgent off must be the namespace and name prefix only (cleanup), got {browser_env(op)}")
+    if browser_env(op) != ["SKQUAD_BROWSER_NAMESPACE", "SKQUAD_BROWSER_NAME_PREFIX", "SKQUAD_BROWSER_PER_AGENT_NAMESPACE"]:
+        errs.append(f"operator env with perAgent off must be the namespace, name prefix and namespace mode only (cleanup), got {browser_env(op)}")
+    if not squad_role:
+        errs.append("skquad-operator-squad-browser ClusterRole missing with browserService on (cleanup after a switch back needs it)")
     elif op["SKQUAD_BROWSER_NAMESPACE"].get("value") != BNS:
         errs.append("SKQUAD_BROWSER_NAMESPACE is not the browser namespace")
     if browser_env(cp) or browser_env(gw):
@@ -150,7 +161,56 @@ elif mode == "shared":
         if "app.kubernetes.io/instance" not in sel or sel.get("app.kubernetes.io/component") != "browser-service":
             errs.append(f"{n}: perAgent off must keep selectorLabels + component, got {sel}")
 
-elif mode == "perAgent":
+elif mode in ("perAgent", "squad"):
+    want_mode = "squad" if mode == "squad" else "browser"
+    for who, env in (("operator", op), ("gateway", gw)):
+        if env.get("SKQUAD_BROWSER_PER_AGENT_NAMESPACE", {}).get("value") != want_mode:
+            errs.append(f"{who} SKQUAD_BROWSER_PER_AGENT_NAMESPACE is not {want_mode}")
+    if op.get("SKQUAD_OPERATOR_SERVICE_ACCOUNT_NAME", {}).get("value") != "skquad-operator":
+        errs.append("operator lacks SKQUAD_OPERATOR_SERVICE_ACCOUNT_NAME (the subject of its squad browser binding)")
+    import json as _json
+    proxy_dep = [d for d in find("Deployment", ns="skquad-egress") if d["metadata"]["name"].endswith("-http-proxy")]
+    want_labels = proxy_dep[0]["spec"]["template"]["metadata"]["labels"] if proxy_dep else {}
+    got_labels = _json.loads(op.get("SKQUAD_BROWSER_PROXY_POD_LABELS", {}).get("value") or "{}")
+    if not got_labels or any(want_labels.get(k) != v for k, v in got_labels.items()):
+        errs.append(f"SKQUAD_BROWSER_PROXY_POD_LABELS {got_labels} do not select the proxy pods {want_labels}")
+    if op.get("SKQUAD_BROWSER_PROXY_NAMESPACE", {}).get("value") != "skquad-egress":
+        errs.append("SKQUAD_BROWSER_PROXY_NAMESPACE is not the proxy namespace")
+    squad_peer = lambda peer: (peer.get("namespaceSelector", {}).get("matchExpressions") == [{"key": "skquad.io/squad-id", "operator": "Exists"}]
+                               and peer.get("podSelector", {}).get("matchLabels") == COMPONENT)
+    gwpol = [p for p in find("NetworkPolicy") if p["metadata"]["name"].endswith("-tool-gateway-egress")]
+    gw_squad = [r for r in (gwpol[0]["spec"].get("egress", []) if gwpol else []) if any(squad_peer(x) for x in r.get("to", []))]
+    proxy_in = find("NetworkPolicy", name="skquad-http-proxy-ingress", ns="skquad-egress")
+    px_squad = [r for r in (proxy_in[0]["spec"].get("ingress", []) if proxy_in else []) if any(squad_peer(x) for x in r.get("from", []))]
+    if mode == "squad":
+        if len(gw_squad) != 1 or [pp.get("port") for pp in gw_squad[0].get("ports", [])] != [8090]:
+            errs.append("tool-gateway egress does not reach browser pods in squad namespaces on 8090 only")
+        if len(px_squad) != 1 or [pp.get("port") for pp in px_squad[0].get("ports", [])] != [8888]:
+            errs.append("http-proxy ingress does not admit browser pods from squad namespaces on 8888 only")
+    elif gw_squad or px_squad:
+        errs.append("squad-namespace browser rules rendered in browser mode")
+    if not squad_role:
+        errs.append("skquad-operator-squad-browser ClusterRole missing")
+    else:
+        got = {}
+        for r in squad_role[0]["rules"]:
+            for res in r["resources"]:
+                got.setdefault(res, set()).update(r["verbs"])
+        if got != {"services": {"get", "list", "create", "update", "patch", "delete"}, "pods": {"get", "list"}}:
+            errs.append(f"skquad-operator-squad-browser grants {got}")
+    opcr = [d for d in find("ClusterRole") if d["metadata"]["name"] == "skquad-operator"]
+    bind_ok = binding_ok = False
+    for r in (opcr[0]["rules"] if opcr else []):
+        names = r.get("resourceNames") or []
+        if "clusterroles" in r.get("resources", []) and "skquad-operator-squad-browser" in names and set(r["verbs"]) == {"get", "bind"}:
+            bind_ok = True
+        if "rolebindings" in r.get("resources", []) and "skquad-operator-squad-browser" in names:
+            binding_ok = True
+        if "clusterroles" in r.get("resources", []) and "bind" in r.get("verbs", []) and not names:
+            errs.append("the operator may bind any ClusterRole")
+    if not bind_ok or not binding_ok:
+        errs.append("the operator cannot get+bind skquad-operator-squad-browser by name, or manage its binding")
+if mode in ("perAgent", "squad"):
     if shared_dep or shared_svc:
         errs.append("shared browser-service Deployment/Service still rendered with perAgent on")
     if cp.get("SKQUAD_BROWSER_PER_AGENT", {}).get("value") != "true":
@@ -158,7 +218,8 @@ elif mode == "perAgent":
     want = ["SKQUAD_BROWSER_EXECUTABLE", "SKQUAD_BROWSER_IDLE_CAP_MINUTES", "SKQUAD_BROWSER_IMAGE_PULL_POLICY",
             "SKQUAD_BROWSER_MAX_LIFETIME_HOURS", "SKQUAD_BROWSER_MAX_PER_SQUAD", "SKQUAD_BROWSER_NAMESPACE",
             "SKQUAD_BROWSER_NAME_PREFIX", "SKQUAD_BROWSER_NODE_SELECTOR", "SKQUAD_BROWSER_PER_AGENT",
-            "SKQUAD_BROWSER_PORT", "SKQUAD_BROWSER_PRIORITY_CLASS", "SKQUAD_BROWSER_RESOURCES",
+            "SKQUAD_BROWSER_PER_AGENT_NAMESPACE", "SKQUAD_BROWSER_PORT", "SKQUAD_BROWSER_PRIORITY_CLASS",
+            "SKQUAD_BROWSER_PROXY_NAMESPACE", "SKQUAD_BROWSER_PROXY_POD_LABELS", "SKQUAD_BROWSER_RESOURCES",
             "SKQUAD_BROWSER_RUNTIME_CLASS", "SKQUAD_BROWSER_SERVICE_IMAGE", "SKQUAD_BROWSER_SHARED_PROXY_URL",
             "SKQUAD_BROWSER_TOKEN_KEY", "SKQUAD_BROWSER_TOLERATIONS"]
     if browser_env(op) != want:
@@ -167,10 +228,11 @@ elif mode == "perAgent":
     if op.get("SKQUAD_BROWSER_PER_AGENT", {}).get("value") != "true":
         errs.append("operator lacks SKQUAD_BROWSER_PER_AGENT=true")
     gw_want = ["SKQUAD_BROWSER_NAMESPACE", "SKQUAD_BROWSER_NAME_PREFIX", "SKQUAD_BROWSER_PER_AGENT",
-               "SKQUAD_BROWSER_PORT", "SKQUAD_BROWSER_TOKEN_KEY", "SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS"]
+               "SKQUAD_BROWSER_PER_AGENT_NAMESPACE", "SKQUAD_BROWSER_PORT", "SKQUAD_BROWSER_TOKEN_KEY",
+               "SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS"]
     if browser_env(gw) != gw_want:
         errs.append(f"gateway S-375 env mismatch: got {browser_env(gw)}")
-    for name in ("SKQUAD_BROWSER_NAMESPACE", "SKQUAD_BROWSER_NAME_PREFIX", "SKQUAD_BROWSER_PORT"):
+    for name in ("SKQUAD_BROWSER_NAMESPACE", "SKQUAD_BROWSER_NAME_PREFIX", "SKQUAD_BROWSER_PORT", "SKQUAD_BROWSER_PER_AGENT_NAMESPACE"):
         if gw.get(name, {}).get("value") != op.get(name, {}).get("value"):
             errs.append(f"gateway and operator disagree on {name}")
     for name in ("SKQUAD_BROWSER_TOKEN_KEY", "SKQUAD_BROWSER_TOKEN_KEY_PREVIOUS"):
@@ -276,10 +338,14 @@ PY
 render "$TMP/off.yaml" "${BASE[@]}"
 render "$TMP/shared.yaml" "${BS[@]}"
 render "$TMP/pa.yaml" "${PA[@]}"
+render "$TMP/squad.yaml" "${PA[@]}" --set browserService.perAgent.namespace=squad
 
 assert "browserService off: no S-375 objects or env" off "$TMP/off.yaml"
 assert "perAgent off: shared service, cleanup-only operator env" shared "$TMP/shared.yaml"
 assert "perAgent on: env, K, policies, quota, PriorityClass, Role" perAgent "$TMP/pa.yaml"
+assert "perAgent in squad namespaces: env, gateway/proxy rules, RBAC" squad "$TMP/squad.yaml"
+render_fails "perAgent.namespace other than browser or squad fails the render" \
+  "browserService.perAgent.namespace must be" "${PA[@]}" --set browserService.perAgent.namespace=skquad-browser
 render_fails "perAgent on without tokenKeySecret.name fails the render" \
   "requires browserService.perAgent.tokenKeySecret.name" "${BS[@]}" --set browserService.perAgent.enabled=true
 render_fails "perAgent on with the browser namespace in k8sMcp.readNamespaces fails" \
@@ -289,6 +355,18 @@ render_fails "perAgent on with the browser namespace in k8sMcp.readNamespaces fa
 sed 's/^\(      \)app.kubernetes.io\/component: browser-service$/\1app.kubernetes.io\/instance: skquad\n&/' "$TMP/pa.yaml" > "$TMP/pa-bad.yaml"
 assert "self-test: a policy that misses per-agent pods is reported" perAgent "$TMP/pa-bad.yaml" \
   "does not select per-agent browser pods"
+# Self-test: dropping the gateway's squad rule is reported.
+python3 - "$TMP/squad.yaml" "$TMP/squad-bad.yaml" <<'PY'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+for d in docs:
+    if d.get("kind") == "NetworkPolicy" and d["metadata"]["name"].endswith("-tool-gateway-egress"):
+        d["spec"]["egress"] = [r for r in d["spec"]["egress"]
+                               if not any((p.get("namespaceSelector") or {}).get("matchExpressions") for p in r.get("to", []))]
+yaml.safe_dump_all(docs, open(sys.argv[2], "w"))
+PY
+assert "self-test: a gateway without the squad browser rule is reported" squad "$TMP/squad-bad.yaml" \
+  "tool-gateway egress does not reach browser pods in squad namespaces"
 
 if [[ $FAILS -gt 0 ]]; then echo "$FAILS assertion(s) failed"; exit 1; fi
 echo "all assertions passed"

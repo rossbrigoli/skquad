@@ -554,3 +554,21 @@ func requireAgentPodSelector(t *testing.T, sel metav1.LabelSelector, policy stri
 		t.Fatalf("%s pod selector = %#v, want only %s=%s", policy, sel, agentPodNameLabel, agentPodName)
 	}
 }
+
+// The control plane derives the same namespace for the gateway's policy
+// snapshot (control-plane squadWorkloadNamespace, pinned with the same cases
+// in TestSquadWorkloadNamespaceFollowsOperator). A drift would send the
+// gateway to the wrong namespace when browsers run in squad namespaces.
+func TestSquadNamespaceMatchesControlPlane(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ id, namespace, want string }{
+		{"s1", "team-a", "team-a"},
+		{"s1", "", "squad-s1"},
+		{"22222222-2222-2222-2222-222222222222", "", "squad-22222222-2222-2222-2222-222222222222"},
+	} {
+		squad := &skquadv1.Squad{Spec: skquadv1.SquadSpec{SquadID: c.id, Namespace: c.namespace}}
+		if got := SquadNamespace(squad); got != c.want {
+			t.Fatalf("SquadNamespace(%q, %q) = %q, want %q", c.id, c.namespace, got, c.want)
+		}
+	}
+}

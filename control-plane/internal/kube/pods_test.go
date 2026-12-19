@@ -239,3 +239,22 @@ func TestRunningPodForAgentNoRunningPod(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNoRunningPod", err)
 	}
 }
+
+// ADR-0030 D6: with browser pods in squad namespaces, workspace exec and
+// restart must still find agent pods only. They list pods by
+// skquad.io/agent-id; the operator labels a browser pod with
+// skquad.io/browser-agent-id instead and never with skquad.io/agent-id
+// (operator pod_roles_s468_test.go), so a browser pod never matches.
+func TestWorkspaceExecSelectorNeverMatchesBrowserPods(t *testing.T) {
+	if LabelAgentID != "skquad.io/agent-id" {
+		t.Fatalf("LabelAgentID = %q; the operator sets skquad.io/agent-id on agent pods only", LabelAgentID)
+	}
+	browserPod := map[string]string{
+		"app.kubernetes.io/component": "browser-service",
+		"skquad.io/browser-agent-id":  "agent-b",
+		"skquad.io/browser-mode":      "per-agent",
+	}
+	if _, ok := browserPod[LabelAgentID]; ok {
+		t.Fatal("a browser pod would match the workspace exec selector")
+	}
+}

@@ -40,9 +40,9 @@ grant saved ──► upsert_agent outbox event ──► CP outbox worker deriv
                                                          │
                                                          ▼
            operator reconciles Agent CR ──► browser-<agentId> Deployment + Service + token Secret
-                                            (namespace skquad-browser)
+                                            (namespace skquad-browser, or the agent's squad namespace, §3.7)
                                                          │
-     gateway browser driver ──► http://browser-<agentId>.skquad-browser.svc.cluster.local.:8090
+     gateway browser driver ──► http://browser-<agentId>.<namespace>.svc.cluster.local.:8090
                                                          │
      operator writes status.browser ──► CP reads the Agent CRs ──► agent API ──► web indicator
 ```
@@ -138,7 +138,7 @@ When `spec.browser` is set and the squad is under its cap, the operator applies,
 
 ### 3.4 Gateway
 
-- With the flag on, the browser driver routes each agent to `http://<prefix><agentId>.<namespace>.svc.cluster.local.:<port>`.
+- With the flag on, the browser driver routes each agent to `http://<prefix><agentId>.<namespace>.svc.cluster.local.:<port>`. The namespace is `skquad-browser`, or in squad mode the agent's squad namespace from its policy snapshot (§3.7).
   - The trailing dot stops search-path expansion, so an NXDOMAIN window never sends the token to a host search domain.
   - The agent id is already authenticated (the credential is checked against the CP snapshot). The driver also checks that it is a lowercase UUID before building a hostname.
   - The grant's `url` is ignored, and the driver never falls back to the shared Service.
@@ -177,6 +177,41 @@ These changes apply only when `BROWSER_AGENT_ID` is set:
 The residual risk, a compromised renderer persisting into the same agent's later sessions within those bounds, goes in the ADR and the threat model. The Chromium sandbox step removes most of it.
 
 *Rejected:* browser-service exiting after each session. Kubelet restarts the container with exponential back-off (up to 5 minutes, reset only after 10 minutes of uptime), so an agent that browses often would wait minutes for its browser.
+
+### 3.7 Browsers in squad namespaces (ADR-0030)
+
+`browserService.perAgent.namespace` decides where per-agent browser pods run:
+
+- `browser` (the default): in `skquad-browser`, as described above.
+- `squad`: in each agent's squad namespace, next to its agent pods. The squad's quota then covers its browsers, deleting a squad deletes them with the namespace, and the http-proxy sees which squad a browser belongs to.
+
+The chart passes the setting to the operator and the gateway (`SKQUAD_BROWSER_PER_AGENT_NAMESPACE`), so they cannot disagree. Any other value fails the render.
+
+**Operator.**
+
+- The browser objects (Secret, Service, Deployment) are the same in both modes; only the namespace differs. The squad namespace comes from the Squad resource (`spec.namespace`, else `squad-<squadId>`).
+- On every pass the operator also removes the agent's browser set from the other namespace, if one is there. Switching the setting either way therefore moves each browser once, and its open session is lost. The orphan sweeper treats a live agent's set in the wrong namespace as an orphan too, and never looks outside the browser namespace and the squad namespaces. Removal never deletes an object that has the browser's name but not the per-agent labels.
+- The per-squad cap counts the squad's browsers in the namespace the mode uses.
+- In squad mode the browser resources must set CPU and memory requests and limits: the squad quota limits all four, so the API server would reject the pod otherwise. Without them per-agent create is disabled with `error: config`.
+
+**What the squad reconciler adds to a squad namespace in squad mode:**
+
+| Object | Purpose |
+|---|---|
+| NetworkPolicy `allow-browser-ingress` | Browser pods (`app.kubernetes.io/component: browser-service`) accept connections only from tool-gateway pods in the release namespace, on the named port `http`. |
+| NetworkPolicy `allow-browser-proxy-egress` | Browser pods reach the shared http-proxy pods (namespace and labels from `SKQUAD_BROWSER_PROXY_NAMESPACE` and `_POD_LABELS`, port from the shared proxy URL). DNS comes from `allow-dns-egress`; nothing else is allowed. |
+| RoleBinding `skquad-operator-squad-browser` | Binds the operator to the chart's ClusterRole of the same name in this namespace: Services (get, list, create, update, patch, delete) and Pods (get, list). |
+| Quota room | `maxPerSquad` more pods, and `maxPerSquad` × the browser requests and limits on CPU and memory. With `maxPerSquad: 0` no room is added. |
+
+The squad's other policies select agent pods only (`allow-skquad-platform-egress`, `allow-granted-egress`, `allow-http-proxy-egress`), so a browser pod reaches DNS and the proxy and nothing else, and only the tool gateway reaches it. Agent pods cannot reach it either.
+
+**Operator rights.** The operator's ClusterRole holds no Services rights and no pod reads. In squad mode it needs both in squad namespaces. Rather than granting them cluster-wide, the chart installs `skquad-operator-squad-browser`, the operator holds only `get` and `bind` on it by name, and the squad reconciler binds it per squad namespace. The binding stays while the mode is `squad`, and in browser mode only while a per-agent browser Deployment is still left in the namespace, so a switch back can clean up. Service and Pod reads stay uncached (`DisableFor`), so no cluster-wide informer starts.
+
+**Gateway.** The control plane's agent policy snapshot carries `squad_namespace`. In squad mode the browser driver builds the pod's host name from it. A missing value, or one that is not a DNS label, denies the call with `browser_namespace_unknown`; the driver never falls back to the shared Service or another namespace. The snapshot is cached like the rest of the policy (TTL and ETag), so routing adds no control-plane call. The pod token is an HMAC over the agent id, so it does not change with the namespace.
+
+**Chart.** In squad mode the tool gateway's egress policy and the http-proxy's ingress policy each gain a rule for browser pods in namespaces labelled `skquad.io/squad-id`, on the browser port and the proxy port. Neither rule renders in browser mode.
+
+**Workspace exec.** The control plane finds an agent's pod for workspace browsing, exec and restart by `skquad.io/agent-id`. Browser pods carry `skquad.io/browser-agent-id` instead, so they are never selected, wherever they run.
 
 ## 4. Per-pod token
 
@@ -233,7 +268,7 @@ With the flag on:
 
   **Shared proxy (ADR-0027).** Every browser pod's template carries `skquad.io/browser-egress=proxy` (the operator sets it, §3.2), and the egress policy selects on it: DNS and the http-proxy pods (in their own namespace, `browserService.proxy.namespace`, default `skquad-egress`; named browser-proxy and in `skquad-browser` before ADR-0029 D7) on the proxy port, nothing else. The http-proxy pods (component `http-proxy`) accept only browser pods (and, with agent egress on, agent pods) and have the public 80/443-minus-private egress themselves. A pod without the label has no egress at all. Runbook: "Shared browser proxy".
 - **Eviction.** Under memory pressure kubelet ranks pods by whether their usage exceeds their memory request, then by priority, then by how far usage exceeds the request. Browser memory requests equal limits (1Gi), so a browser pod never exceeds its request. Agent pods that burst past their requests are therefore evicted before browser pods, and the PriorityClass only orders pods within the same group. This trades eviction order for no memory overcommit, and the quota counts real reservations. Pods stay Burstable because the CPU request is below the limit; that affects CPU only. Revisit if node pressure shows up in drills.
-- The operator's namespaced Role in `skquad-browser` covers Services (get, list, create, update, patch, delete) and Pods (get, list). The ClusterRole already covers Deployments and Secrets. It is rendered whenever `browserService.enabled`, so cleanup still works with the flag off.
+- The operator's namespaced Role in `skquad-browser` covers Services (get, list, create, update, patch, delete) and Pods (get, list). The ClusterRole already covers Deployments and Secrets. It is rendered whenever `browserService.enabled`, so cleanup still works with the flag off. The `skquad-operator-squad-browser` ClusterRole for squad mode (§3.7) is rendered under the same condition.
 - The CRD gains `spec.browser` and `status.browser`. ArgoCD applies CRDs on the k3s test cluster; other installs need a manual apply, noted in the runbook.
 - A new CI template check, `scripts/check_browser_per_agent_template.sh`, asserts that:
   - the flag-off render is unchanged;

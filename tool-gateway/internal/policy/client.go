@@ -62,7 +62,10 @@ type Snapshot struct {
 	CredentialHash string          `json:"credential_hash"`
 	Grants         []Grant         `json:"grants"`
 	GitGatedRepos  json.RawMessage `json:"git_gated_repos,omitempty"`
-	FetchedAt      time.Time       `json:"-"`
+	// SquadNamespace (ADR-0030) is the agent's squad namespace, where its
+	// per-agent browser pod runs in squad-namespace mode.
+	SquadNamespace string    `json:"squad_namespace,omitempty"`
+	FetchedAt      time.Time `json:"-"`
 }
 
 // Lookup returns the fresh-or-fetched snapshot for an agent, or

@@ -505,6 +505,20 @@ func TestLoadBrowserPerAgent(t *testing.T) {
 		PreviousKey: []byte("prev"),
 	}, cfg.Browser)
 
+	// ADR-0030: the per-agent namespace mode.
+	t.Setenv("SKQUAD_BROWSER_PER_AGENT_NAMESPACE", "browser")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.False(t, cfg.Browser.InSquadNamespace)
+	t.Setenv("SKQUAD_BROWSER_PER_AGENT_NAMESPACE", "squad")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.True(t, cfg.Browser.InSquadNamespace)
+	t.Setenv("SKQUAD_BROWSER_PER_AGENT_NAMESPACE", "Squad")
+	_, err = Load()
+	require.ErrorContains(t, err, "SKQUAD_BROWSER_PER_AGENT_NAMESPACE")
+	t.Setenv("SKQUAD_BROWSER_PER_AGENT_NAMESPACE", "")
+
 	t.Setenv("SKQUAD_BROWSER_PER_AGENT", "maybe")
 	_, err = Load()
 	require.ErrorContains(t, err, "SKQUAD_BROWSER_PER_AGENT")

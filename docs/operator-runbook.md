@@ -946,6 +946,52 @@ with reason `config`. Running pods keep their old priority until they are
 recreated. With `priorityClass.create: false`, the class named by
 `priorityClass.name` must already exist.
 
+### Moving Browsers into Squad Namespaces
+
+`browserService.perAgent.namespace: squad` runs each agent's browser in its
+squad namespace instead of `skquad-browser` (ADR-0030,
+docs/browser-per-agent.md §3.7). The operator, tool-gateway and
+browser-service images must all support it before the value is set. Then:
+
+1. Check that `browserService.perAgent.resources` sets CPU and memory
+   requests and limits (the defaults do). Without them the operator
+   disables per-agent create and browsers show Error `config`.
+2. Set the value and sync. The operator and gateway restart with
+   `SKQUAD_BROWSER_PER_AGENT_NAMESPACE=squad`.
+3. The squad reconciler adds `allow-browser-ingress`,
+   `allow-browser-proxy-egress`, the `skquad-operator-squad-browser`
+   RoleBinding and the quota room to every squad namespace. For each agent
+   with a browser, the operator creates the browser set in the squad
+   namespace and deletes the old one in `skquad-browser`. An open browser
+   session is lost once.
+4. Check one squad:
+
+   ```bash
+   kubectl --namespace <squad-namespace> get networkpolicy allow-browser-ingress allow-browser-proxy-egress
+   kubectl --namespace <squad-namespace> get rolebinding skquad-operator-squad-browser
+   kubectl --namespace <squad-namespace> get deploy,svc -l skquad.io/browser-mode=per-agent
+   kubectl --namespace skquad-browser get deploy -l skquad.io/browser-mode=per-agent
+   ```
+
+   The last command should list nothing once every agent has reconciled.
+   The orphan sweeper (start and every 15 minutes) removes anything left.
+
+Right after a switch, the gateway may still hold an agent's cached policy
+snapshot for up to its cache TTL (`SKQUAD_TOOL_GATEWAY_POLICY_TTL`, default
+30 s). Browser calls in that window can fail as `browser_starting` or
+`browser_namespace_unknown`, and open browser sessions end with the moved
+pod. This is expected and clears on its own.
+
+To move back, set `browser` and sync. The operator recreates each browser in
+`skquad-browser` and removes the squad-namespace set; the squad policies and
+quota room go, and the operator's RoleBinding stays in a squad namespace only
+while a browser set is still left there.
+
+If browser calls fail with `browser_namespace_unknown`, the gateway found no
+usable squad namespace in the agent's policy snapshot. Check that the agent's
+squad exists, and that the control-plane image includes `squad_namespace` in
+the snapshot.
+
 ### Turning Per-agent Mode Off
 
 Set `browserService.perAgent.enabled: false`, keep

@@ -4512,3 +4512,31 @@ D
 - Commands: both chart checks pass; helm template renders the proxy as skquad-http-proxy.
 - Result: PR opened.
 - Next: D7 step 3 (stop publishing skquad-browser-proxy; the workflow change is Sherlock's); ADR-0030 PR 3.
+
+## 2026-12-20 00:26 ACDT — S-468: ADR-0030 PR 3, browsers in squad namespaces behind a setting (Claude Code)
+- Objective: ADR-0030 PR 3. `browserService.perAgent.namespace` (`browser` default, `squad`) decides where per-agent browser pods run. In squad mode, the operator creates each browser in the agent's squad namespace and the gateway routes there; the default changes nothing.
+- Control plane: the agent policy snapshot carries `squad_namespace` (squad DB namespace, else squad-<id>, matching the operator's SquadNamespace). A test pins that workspace exec selects pods by skquad.io/agent-id, which browser pods never carry.
+- Gateway: `SKQUAD_BROWSER_PER_AGENT_NAMESPACE`. In squad mode the browser driver builds the pod host from the snapshot's namespace and denies `browser_namespace_unknown` when it is missing or not a DNS label. It never falls back.
+- Operator:
+  - The browser goes in the mode's namespace, and a set left in the other namespace is removed on the same pass. The cap counts in the mode's namespace.
+  - Removal never deletes a same-named object without the per-agent labels.
+  - The orphan sweep covers squad namespaces too, and treats a live agent's set in the wrong namespace as an orphan.
+  - Squad mode needs cpu and memory requests and limits.
+- Squad reconciler, squad mode only:
+  - `allow-browser-ingress` (tool gateway only, named port http);
+  - `allow-browser-proxy-egress` (shared proxy pods);
+  - a RoleBinding of the operator to the chart's `skquad-operator-squad-browser` ClusterRole (Services CRUD, pods get/list). The operator holds only get+bind on it by name. In browser mode it is kept only while a browser Deployment is left in the namespace;
+  - quota room of maxPerSquad × the browser requests and limits, plus pods.
+- Chart: the setting with a render check; operator and gateway env; gateway egress and proxy ingress rules for browser pods in squad namespaces (squad mode only); the ClusterRole and the operator's bind on it.
+- Files changed: control-plane/internal/httpapi/egress.go (+test), control-plane/internal/kube/pods_test.go, tool-gateway (config, policy snapshot, browser driver + tests, main), operator (browser.go, browser_config.go, browser_gc.go, squad_browser.go, squad_controller.go, main.go, browser_squad_ns_test.go), charts/skquad (values, _helpers, operator/gateway deployments, operator-rbac, gateway and proxy network policies, README), scripts/check_browser_per_agent_template.sh, docs (browser-per-agent §3.7, tool-gateway, operator-runbook, security-threat-model, ADR-0030), WORKLOG.md.
+- Commands:
+  - `go test -race ./...` (operator);
+  - gateway browser, config and policy tests;
+  - CP httpapi and kube tests;
+  - all CI chart checks;
+  - docs freshness and internal-names checks.
+- Result: all pass locally. Sherlock agreed with both design choices: the per-squad binding instead of wider operator rights, and the namespace via the policy snapshot. His notes are folded in:
+  - the CP and operator namespace rules pin the same cases;
+  - the threat model says RoleBinding create is not name-scoped;
+  - the runbook covers the cache window right after a mode switch.
+- Next: PR, review, then PR 4 (the drill, which must expect that cache window; then enforce, and the default flips to squad). Agent egress stays off until S-485.

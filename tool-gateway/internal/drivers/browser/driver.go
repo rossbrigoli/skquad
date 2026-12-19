@@ -119,7 +119,7 @@ type Driver struct {
 	perAgent    PerAgentConfig
 	perAgentErr error
 	podHTTP     *http.Client
-	podBase     func(agentID string) string
+	podBase     func(agentID, namespace string) string
 
 	mu            sync.Mutex
 	sessions      map[string][]*session // agentID → active sessions (creation order)
@@ -173,16 +173,21 @@ type target struct {
 }
 
 // resolveTarget folds the policy and picks the browser instance.
-func (d *Driver) resolveTarget(grant *policy.Grant, agentID string) (*target, error) {
+// squadNamespace is the agent's squad namespace from its policy snapshot.
+func (d *Driver) resolveTarget(grant *policy.Grant, agentID, squadNamespace string) (*target, error) {
 	if d.perAgent.Enabled {
 		if !agentIDPattern.MatchString(agentID) {
 			return nil, drivers.Denied("agent_identity_invalid")
+		}
+		namespace, ok := d.perAgent.podNamespace(squadNamespace)
+		if !ok {
+			return nil, drivers.Denied(ReasonNamespaceUnknown)
 		}
 		pol, err := effectivePolicy(grant.Config, grant.Ceiling, grant.Constraints, false)
 		if err != nil {
 			return nil, drivers.Denied("invalid_policy")
 		}
-		base := d.podBase(agentID)
+		base := d.podBase(agentID, namespace)
 		pol.ServiceURL = base
 		// One pod holds at most one session (docs/browser-per-agent.md §3.4).
 		if pol.MaxSessionsPerAgent > 1 {
@@ -236,15 +241,18 @@ func (d *Driver) Handle(ctx context.Context, req *drivers.Request) (*drivers.Res
 	if err != nil {
 		return nil, err
 	}
-	agentID := ""
+	agentID, squadNamespace := "", ""
 	if req.Agent != nil {
 		agentID = req.Agent.AgentID
+		if req.Agent.Snapshot != nil {
+			squadNamespace = req.Agent.Snapshot.SquadNamespace
+		}
 	}
 	if agentID == "" {
 		return nil, drivers.Denied("agent_identity_missing")
 	}
 
-	tgt, err := d.resolveTarget(req.Grant, agentID)
+	tgt, err := d.resolveTarget(req.Grant, agentID, squadNamespace)
 	if err != nil {
 		return nil, err
 	}
