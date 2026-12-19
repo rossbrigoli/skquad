@@ -129,8 +129,9 @@ Tags:
 - `latest` on the default branch.
 - `<semver>` and `<major>.<minor>` on `v*.*.*` tags.
 
-Docker Hub mirroring uses the namespace `brigss007` and expects GitHub Actions
-secrets:
+Docker Hub mirroring reads the namespace from the repository variable
+`DOCKERHUB_NAMESPACE` and is skipped when it is unset. GHCR publishes under
+the `skquad-ai` organisation. It also expects GitHub Actions secrets:
 
 - `DOCKERHUB_USERNAME`
 - `DOCKERHUB_TOKEN`

@@ -3,7 +3,8 @@
 #   docker build -t skquad-k8s-mcp ./k8s-mcp
 ARG GO_VERSION=1.26.12
 
-FROM golang:${GO_VERSION}-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS build
+ARG TARGETARCH
 WORKDIR /src
 
 COPY go.mod go.sum ./
@@ -13,7 +14,7 @@ RUN go mod download
 # file, credentials) can reach the build layers.
 COPY cmd ./cmd
 COPY internal ./internal
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/skquad-k8s-mcp ./cmd/k8s-mcp
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/skquad-k8s-mcp ./cmd/k8s-mcp
 
 # Hardened minimal runtime (mirrors tool-gateway: minimal image, no shell,
 # read-only rootfs enforced at the pod securityContext).

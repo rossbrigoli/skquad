@@ -3,7 +3,8 @@
 #   docker build -f tool-gateway/Dockerfile .
 ARG GO_VERSION=1.26.12
 
-FROM golang:${GO_VERSION}-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS build
+ARG TARGETARCH
 WORKDIR /src/tool-gateway
 
 COPY shared/go.mod shared/go.sum /src/shared/
@@ -15,7 +16,7 @@ COPY tool-gateway ./
 # S-364 step 1: the dedicated fence canary ships in the SAME image (no extra
 # image pipeline). The chart's fence-canary Deployment runs it with
 # command ["skquad-fence-canary"]; the gateway entrypoint is unchanged.
-ENV CGO_ENABLED=0 GOOS=linux
+ENV CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH
 RUN go build -trimpath -ldflags="-s -w" \
       -o /out/skquad-tool-gateway ./cmd/gateway \
  && go build -trimpath -ldflags="-s -w" \

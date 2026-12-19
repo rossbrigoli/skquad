@@ -7,7 +7,8 @@
 #   docker build -f browser-proxy/Dockerfile .
 ARG GO_VERSION=1.26.12
 
-FROM golang:${GO_VERSION}-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS build
+ARG TARGETARCH
 WORKDIR /src/browser-proxy
 
 COPY shared/go.mod shared/go.sum /src/shared/
@@ -16,7 +17,7 @@ RUN go mod download
 
 COPY shared /src/shared
 COPY browser-proxy ./
-ENV CGO_ENABLED=0 GOOS=linux
+ENV CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH
 RUN go build -trimpath -ldflags="-s -w" \
       -o /out/browser-proxy ./cmd/browser-proxy
 
